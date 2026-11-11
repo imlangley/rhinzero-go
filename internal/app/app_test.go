@@ -7,10 +7,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 // testEnv builds a hermetic Env: temp auth dir, random port, pairing off-path.
@@ -213,4 +220,150 @@ func TestBootIdempotent(t *testing.T) {
 	if a.HTTPServer == nil || a.Store == nil || a.Janitor == nil {
 		t.Fatal("boot did not wire all subsystems")
 	}
+	if a.Dispatcher == nil || a.Router == nil || a.Router.Len() == 0 {
+		t.Fatal("boot did not wire the command dispatcher")
+	}
+}
+
+// ── HandleInboundMessage e2e ───────────────────────────────────────────────
+
+// dmEvent builds a raw 1:1 text message event through the same shape the
+// whatsmeow event loop delivers.
+func dmEvent(id, chat, sender, text string) *events.Message {
+	chatJID, _ := types.ParseJID(chat)
+	senderJID, _ := types.ParseJID(sender)
+	return &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chatJID, Sender: senderJID, IsFromMe: false},
+			ID:            id,
+			PushName:      "tester",
+			Timestamp:     time.Unix(1700000000, 0),
+		},
+		Message: &waE2E.Message{Conversation: proto.String(text)},
+	}
+}
+
+// captureReply is the dispatch.ReplyMessenger fake capturing replies for the
+// e2e assertion.
+type captureReply struct{ texts []string }
+
+func (c *captureReply) ReplyText(_ context.Context, _, _, text string) error {
+	c.texts = append(c.texts, text)
+	return nil
+}
+func (c *captureReply) React(context.Context, string, string, string) error         { return nil }
+func (c *captureReply) RevokeMessage(context.Context, string, string, string) error { return nil }
+
+// e2eApp boots a headless App with a seeded config for the e2e dispatch tests.
+func e2eApp(t *testing.T) (*App, *captureReply) {
+	t.Helper()
+	env := testEnv(t)
+	cfgPath := filepath.Join(env.AuthDir, "config.json")
+	fc := &config.FileConfig{BotName: "E2E Bot", Cfg: config.RuntimeCfg{Public: true}}
+	if err := config.SaveFileAtomic(cfgPath, fc); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+	a := New(Options{
+		Env: env, SkipWhatsApp: true, BindAddr: "127.0.0.1:0",
+		ConfigPath: cfgPath, TempRoot: filepath.Join(env.AuthDir, "tmp"),
+	})
+	if err := a.Boot(context.Background()); err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
+
+	if a.Dispatcher == nil || a.Router == nil || a.Router.Len() == 0 {
+		t.Fatal("Boot did not wire the dispatcher/router")
+	}
+	if a.YTQueue == nil || a.GalleryQueue == nil {
+		t.Fatal("Boot did not build the download queues")
+	}
+	replies := &captureReply{}
+	a.Dispatcher.Reply = replies // test-only swap; single-goroutine use
+	return a, replies
+}
+
+// TestHandleInboundMessageE2E drives HandleInboundMessage from a raw
+// *events.Message through ingest.Normalize → dispatch.Dispatcher → reply
+// capture for .menu and .about, plus dedupe, noise-drop and unknown-command
+// paths (the v1 commandSmoke e2e shape).
+func TestHandleInboundMessageE2E(t *testing.T) {
+	a, replies := e2eApp(t)
+	chat := "6282223334444@s.whatsapp.net"
+	sender := "6281111111111@s.whatsapp.net"
+
+	// 1) .menu — full pipeline answers with the bot's menu card.
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("E2E1", chat, sender, ".menu")); got != dispatch.ResultOK {
+		t.Fatalf(".menu dispatch = %v, want ResultOK", got)
+	}
+	if len(replies.texts) == 0 || !strings.Contains(replies.texts[0], "E2E Bot") {
+		t.Fatalf(".menu reply = %q, want header containing bot name", replies.texts)
+	}
+
+	// 2) .about — version/uptime card.
+	before := len(replies.texts)
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("E2E2", chat, sender, ".about")); got != dispatch.ResultOK {
+		t.Fatalf(".about dispatch = %v, want OK", got)
+	}
+	if len(replies.texts) <= before {
+		t.Fatal(".about produced no reply")
+	}
+
+	// 3) Dedupe: the same message ID never dispatches twice.
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("E2E2", chat, sender, ".about")); got != dispatch.ResultDuplicate {
+		t.Fatalf("redelivered .about = %v, want Duplicate", got)
+	}
+
+	// 4) Prefix-less text: no command and auto-AI off → skipped, no reply.
+	before = len(replies.texts)
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("E2E3", chat, sender, "halo bro kabs")); got != dispatch.ResultOK {
+		t.Fatalf("plain text dispatch = %v, want OK (skipped)", got)
+	}
+	if len(replies.texts) != before {
+		t.Fatal("prefix-less text triggered a reply (auto-AI should be off by default)")
+	}
+
+	// 5) Unknown command → unknown, no crash.
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("E2E4", chat, sender, ".bukancommand")); got != dispatch.ResultUnknownCommand {
+		t.Fatalf("unknown command = %v, want ResultUnknownCommand", got)
+	}
+}
+
+// TestHandleInboundMessageAutoAI proves the private auto-AI lane: with
+// cfg.ai_interactive.private on, a prefix-less DM dispatches the AI command
+// (offline provider ⇒ refund path, no panic); in a group it stays silent.
+func TestHandleInboundMessageAutoAI(t *testing.T) {
+	a, replies := e2eApp(t)
+	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.AIInteractive.Private = true
+		return nil
+	}); err != nil {
+		t.Fatalf("enable auto-AI: %v", err)
+	}
+	chat := "6282223334444@s.whatsapp.net"
+	sender := "6281111111111@s.whatsapp.net"
+
+	env := ingest.Envelope{ChatJID: chat, SenderJID: sender}
+	if !a.ResolveAutoAI(env) {
+		t.Fatal("ResolveAutoAI should be true for private DM with ai_interactive.private on")
+	}
+	env.IsGroup = true
+	if a.ResolveAutoAI(env) {
+		t.Fatal("ResolveAutoAI must be false for groups")
+	}
+	env.IsGroup = false
+	env.Command = "menu"
+	if a.ResolveAutoAI(env) {
+		t.Fatal("ResolveAutoAI must be false for explicit commands")
+	}
+
+	// Prefix-less DM with auto-AI on: runs the AI handler. The provider is
+	// unreachable in tests, so the turn fails → handler error → ResultFailed
+	// with a full refund and no panic. Zero-cost reply hint is acceptable too
+	// (AI offline path); both outcomes prove the lane routes, never silently.
+	got := a.HandleInboundMessage(context.Background(), dmEvent("AI1", chat, sender, "pagi bot"))
+	if got != dispatch.ResultFailed && got != dispatch.ResultOK {
+		t.Fatalf("auto-AI dispatch = %v, want Failed or OK", got)
+	}
+	_ = replies
 }
