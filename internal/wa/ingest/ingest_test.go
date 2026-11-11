@@ -1,0 +1,576 @@
+package ingest
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	waCommon "go.mau.fi/whatsmeow/proto/waCommon"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+// ---- tiny pointer + assert helpers -----------------------------------------
+
+func ptrStr(s string) *string    { return &s }
+func ptrBool(b bool) *bool       { return &b }
+func ptrU32(v uint32) *uint32    { return &v }
+func ptrU64(v uint64) *uint64    { return &v }
+func idOf(i int) string          { return "m" + string(rune('0'+i)) }
+func chatStr(j types.JID) string { return j.String() }
+
+func assertEqual[T comparable](t *testing.T, name string, got, want T) {
+	t.Helper()
+	if got != want {
+		t.Errorf("%s = %v, want %v", name, got, want)
+	}
+}
+
+func assertDeepEqual[T any](t *testing.T, name string, got, want T) {
+	t.Helper()
+	if !deepEqual(got, want) {
+		t.Errorf("%s = %#v, want %#v", name, got, want)
+	}
+}
+
+// deepEqual compares values without the testify dependency; falls back to
+// fmt-based %#v comparison for struct trees used in these tests.
+func deepEqual[T any](a, b T) bool {
+	return fmt.Sprintf("%#v", any(a)) == fmt.Sprintf("%#v", any(b))
+}
+
+// ---- helpers ---------------------------------------------------------------
+
+func groupJID() types.JID { return types.JID{User: "12025550123", Server: "g.us"} }
+
+func userJID(n string) types.JID { return types.JID{User: n, Server: types.DefaultUserServer} }
+
+func msgEvent(chat, sender types.JID, fromMe bool, msg *waE2E.Message) *events.Message {
+	return &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chat, Sender: sender, IsGroup: chat.Server == "g.us", IsFromMe: fromMe},
+			ID:            "TESTID1",
+			PushName:      "tester",
+			Timestamp:     time.Unix(1700000000, 0),
+		},
+		Message: msg,
+	}
+}
+
+var defaultOpts = NormalizeOptions{Prefixes: []string{"."}}
+
+// ---- unwrap.go -------------------------------------------------------------
+
+func TestUnwrapMessageNestedEphemeralViewOnceV2Image(t *testing.T) {
+	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Caption:    ptrStr("cat pic"),
+		Mimetype:   ptrStr("image/jpeg"),
+		FileLength: ptrU64(2048),
+	}}
+	wrapped := &waE2E.Message{
+		EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: leaf},
+		}},
+	}
+	inner, kind := UnwrapMessage(wrapped)
+	if inner != leaf {
+		t.Errorf("inner = %v, want the ImageMessage leaf", inner)
+	}
+	assertEqual(t, "wrapperKind", kind, WrapperViewOnceV2)
+	assertEqual(t, "media kind", DetectMediaKind(wrapped), MediaImage)
+
+	info := MediaInfoOf(wrapped)
+	assertEqual(t, "info kind", info.Kind, MediaImage)
+	assertEqual(t, "mime", info.MimeType, "image/jpeg")
+	assertEqual(t, "size", info.Size, uint64(2048))
+}
+
+func TestUnwrapMessageDepthCap(t *testing.T) {
+	// Crafted loop: a message that wraps itself. Must terminate.
+	loop := &waE2E.Message{}
+	loop.EphemeralMessage = &waE2E.FutureProofMessage{Message: loop}
+	if inner, _ := UnwrapMessage(loop); inner == nil {
+		t.Error("depth-capped unwrap returned nil")
+	}
+}
+
+func TestDetectMediaKindTable(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  *waE2E.Message
+		want MediaKind
+	}{
+		{"nil", nil, MediaNone},
+		{"image", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}, MediaImage},
+		{"video", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}}, MediaVideo},
+		{"ptv", &waE2E.Message{PtvMessage: &waE2E.VideoMessage{}}, MediaVideo},
+		{"gif", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{GifPlayback: ptrBool(true)}}, MediaGif},
+		{"sticker", &waE2E.Message{StickerMessage: &waE2E.StickerMessage{}}, MediaSticker},
+		{"animated sticker", &waE2E.Message{StickerMessage: &waE2E.StickerMessage{IsAnimated: ptrBool(true)}}, MediaAnimatedSticker},
+		{"audio", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{}}, MediaAudio},
+		{"voice note", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: ptrBool(true)}}, MediaVoiceNote},
+		{"document", &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{}}, MediaDocument},
+		{"contact", &waE2E.Message{ContactMessage: &waE2E.ContactMessage{}}, MediaContact},
+		{"location", &waE2E.Message{LocationMessage: &waE2E.LocationMessage{}}, MediaLocation},
+		{"text", &waE2E.Message{Conversation: ptrStr("hi")}, MediaNone},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertEqual(t, tc.name, DetectMediaKind(tc.msg), tc.want)
+		})
+	}
+}
+
+func TestExtractTextTable(t *testing.T) {
+	cases := []struct {
+		name         string
+		msg          *waE2E.Message
+		text, button string
+	}{
+		{"conversation", &waE2E.Message{Conversation: ptrStr("hello")}, "hello", ""},
+		{"extended", &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: ptrStr("hey")}}, "hey", ""},
+		{"image caption", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: ptrStr("look")}}, "look", ""},
+		{"video caption", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Caption: ptrStr("vid")}}, "vid", ""},
+		{"ptv caption", &waE2E.Message{PtvMessage: &waE2E.VideoMessage{Caption: ptrStr("ptv")}}, "ptv", ""},
+		{"doc caption", &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Caption: ptrStr("doc")}}, "doc", ""},
+		{"button response", &waE2E.Message{ButtonsResponseMessage: &waE2E.ButtonsResponseMessage{SelectedButtonID: ptrStr(".menu")}}, "", ".menu"},
+		{"list response", &waE2E.Message{ListResponseMessage: &waE2E.ListResponseMessage{
+			SingleSelectReply: &waE2E.ListResponseMessage_SingleSelectReply{SelectedRowID: ptrStr(".set ephemeral on")},
+		}}, "", ".set ephemeral on"},
+		{"template button", &waE2E.Message{TemplateButtonReplyMessage: &waE2E.TemplateButtonReplyMessage{SelectedID: ptrStr(".sticker")}}, "", ".sticker"},
+		{"native flow", &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+			InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
+				NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+					ParamsJSON: ptrStr(`{"id":".set ephemeral on"}`),
+				},
+			},
+		}}, "", ".set ephemeral on"},
+		{"native flow bad json", &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+			InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
+				NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+					ParamsJSON: ptrStr(`{not json`),
+				},
+			},
+		}}, "", ""},
+		{"wrapped leaf", &waE2E.Message{
+			EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{Conversation: ptrStr("deep")}},
+		}, "deep", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			text, button := ExtractText(tc.msg)
+			assertEqual(t, "text", text, tc.text)
+			assertEqual(t, "buttonOrListID", button, tc.button)
+		})
+	}
+}
+
+// ---- envelope.go -----------------------------------------------------------
+
+func TestNormalizeTable(t *testing.T) {
+	base := userJID("628123456789")
+	other := userJID("628111111111")
+	cases := []struct {
+		name         string
+		opts         NormalizeOptions
+		chat         types.JID
+		sender       types.JID
+		fromMe       bool
+		msg          *waE2E.Message
+		wantDecision Decision
+		wantReason   string
+		wantCmd      string
+		wantPrefix   string
+		wantArgs     []string
+	}{
+		{
+			name: "plain message passes through",
+			chat: base, sender: base,
+			msg:          &waE2E.Message{Conversation: ptrStr("just chatting")},
+			wantDecision: DecisionNext,
+		},
+		{
+			name: "simple command",
+			chat: base, sender: base,
+			msg:          &waE2E.Message{Conversation: ptrStr(".MENU all")},
+			wantDecision: DecisionNext,
+			wantCmd:      "menu", wantPrefix: ".", wantArgs: []string{"all"},
+		},
+		{
+			name: "command with url args",
+			chat: base, sender: base,
+			msg:          &waE2E.Message{Conversation: ptrStr(".yt https://youtu.be/dQw4w9WgXcQ nice")},
+			wantDecision: DecisionNext,
+			wantCmd:      "yt", wantPrefix: ".", wantArgs: []string{"https://youtu.be/dQw4w9WgXcQ", "nice"},
+		},
+		{
+			name: "custom prefixes longest match",
+			opts: NormalizeOptions{Prefixes: []string{".", "!!"}},
+			chat: base, sender: base,
+			msg:          &waE2E.Message{Conversation: ptrStr("!!ping")},
+			wantDecision: DecisionNext,
+			wantCmd:      "ping", wantPrefix: "!!",
+		},
+		{
+			name: "interactive native flow routes to set",
+			chat: base, sender: base,
+			msg: &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+				InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
+					NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+						ParamsJSON: ptrStr(`{"id":".set ephemeral on"}`),
+					},
+				},
+			}},
+			wantDecision: DecisionNext,
+			wantCmd:      "set", wantPrefix: ".", wantArgs: []string{"ephemeral", "on"},
+		},
+		{
+			name: "status broadcast skipped",
+			chat: types.JID{User: "status", Server: "broadcast"}, sender: other,
+			msg:          &waE2E.Message{Conversation: ptrStr(".menu")},
+			wantDecision: DecisionSkip, wantReason: "broadcast",
+		},
+		{
+			name: "group broadcast list skipped",
+			chat: types.JID{User: "1234-5678", Server: "broadcast"}, sender: other,
+			msg:          &waE2E.Message{Conversation: ptrStr("hello")},
+			wantDecision: DecisionSkip, wantReason: "broadcast",
+		},
+		{
+			name: "newsletter skipped",
+			chat: types.JID{User: "1234", Server: "newsletter"}, sender: other,
+			msg:          &waE2E.Message{Conversation: ptrStr("news")},
+			wantDecision: DecisionSkip, wantReason: "newsletter",
+		},
+		{
+			name: "protocol-only frame skipped",
+			chat: base, sender: other,
+			msg:          &waE2E.Message{SenderKeyDistributionMessage: &waE2E.SenderKeyDistributionMessage{}},
+			wantDecision: DecisionSkip, wantReason: "protocol_only",
+		},
+		{
+			name: "ephemeral setting sync skipped",
+			chat: base, sender: other,
+			msg: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+				Type:                waE2E.ProtocolMessage_EPHEMERAL_SETTING.Enum(),
+				EphemeralExpiration: ptrU32(604800),
+			}},
+			wantDecision: DecisionSkip, wantReason: "protocol_only",
+		},
+		{
+			name: "loopback echo dropped",
+			chat: base, sender: base, fromMe: true,
+			msg:          &waE2E.Message{Conversation: ptrStr("echo of myself")},
+			wantDecision: DecisionSkip, wantReason: "from_me",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := tc.opts
+			if len(opts.Prefixes) == 0 {
+				opts.Prefixes = defaultOpts.Prefixes
+			}
+			env, decision, reason := Normalize(msgEvent(tc.chat, tc.sender, tc.fromMe, tc.msg), opts)
+			assertEqual(t, "decision", decision, tc.wantDecision)
+			assertEqual(t, "reason", reason, tc.wantReason)
+			if tc.wantDecision != DecisionNext {
+				return
+			}
+			assertEqual(t, "command", env.Command, tc.wantCmd)
+			assertEqual(t, "prefix", env.Prefix, tc.wantPrefix)
+			assertDeepEqual(t, "args", env.Args, tc.wantArgs)
+			assertEqual(t, "messageID", env.MessageID, "TESTID1")
+			assertEqual(t, "pushName", env.PushName, "tester")
+		})
+	}
+}
+
+func TestNormalizeEditedMessage(t *testing.T) {
+	edited := &waE2E.Message{
+		EditedMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			ProtocolMessage: &waE2E.ProtocolMessage{
+				Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+				EditedMessage: &waE2E.Message{Conversation: ptrStr("now with fixes")},
+			},
+		}},
+	}
+	env, decision, reason := Normalize(msgEvent(userJID("628123456789"), userJID("628123456789"), false, edited), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if !env.IsEdit || env.RawText != "now with fixes" {
+		t.Errorf("IsEdit=%v RawText=%q, want edit with new text", env.IsEdit, env.RawText)
+	}
+}
+
+func TestNormalizeEditedMessageViaProtocolFrame(t *testing.T) {
+	// whatsmeow delivers edits wrapped in a top-level ProtocolMessage frame.
+	proto := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+		Key:           &waCommon.MessageKey{ID: ptrStr("ORIGINALID")},
+		EditedMessage: &waE2E.Message{Conversation: ptrStr("edited text")},
+	}}
+	env, decision, reason := Normalize(msgEvent(userJID("628123456789"), userJID("628123456789"), false, proto), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if !env.IsEdit || env.MessageID != "ORIGINALID" || env.RawText != "edited text" {
+		t.Errorf("IsEdit=%v MessageID=%q RawText=%q, want edited ORIGINALID", env.IsEdit, env.MessageID, env.RawText)
+	}
+}
+
+func TestNormalizeViewOnceFlagAndExpiration(t *testing.T) {
+	wrapped := &waE2E.Message{
+		ProtocolMessage: &waE2E.ProtocolMessage{EphemeralExpiration: ptrU32(86400)},
+		ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			ImageMessage: &waE2E.ImageMessage{Mimetype: ptrStr("image/png")},
+		}},
+	}
+	env, decision, reason := Normalize(msgEvent(userJID("628123456789"), userJID("628123456789"), false, wrapped), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if !env.IsViewOnce || env.EphemeralExpiration != 86400 || env.Media.Kind != MediaImage {
+		t.Errorf("IsViewOnce=%v expiration=%d media=%v, want view-once image with expiry",
+			env.IsViewOnce, env.EphemeralExpiration, env.Media.Kind)
+	}
+}
+
+func TestNormalizeSelfCommandD(t *testing.T) {
+	chat, self := userJID("628123456789"), userJID("628000000000")
+	selfOpts := NormalizeOptions{Prefixes: []string{"."}, AllowFromMeCommands: true}
+
+	// Self-command .d allowed: NEXT.
+	env, decision, reason := Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: ptrStr(".d")}), selfOpts)
+	if decision != DecisionNext {
+		t.Fatalf("self command decision = %d (%s), want next", decision, reason)
+	}
+	if env.Command != "d" || !env.IsFromMe {
+		t.Errorf("command=%q IsFromMe=%v, want d + from-me", env.Command, env.IsFromMe)
+	}
+
+	// Self-command not allowed: SKIP.
+	_, decision, reason = Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: ptrStr(".d")}), defaultOpts)
+	if decision != DecisionSkip {
+		t.Errorf("disallowed self command decision = %d (%s), want skip", decision, reason)
+	}
+
+	// Self message without command: SKIP even when allowed.
+	_, decision, reason = Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: ptrStr("hello self")}), selfOpts)
+	if decision != DecisionSkip {
+		t.Errorf("self non-command decision = %d (%s), want skip", decision, reason)
+	}
+}
+
+func TestNormalizeQuotedImageForSticker(t *testing.T) {
+	sender := userJID("628123456789")
+	quoted := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Mimetype:   ptrStr("image/jpeg"),
+		FileLength: ptrU64(4096),
+	}}
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: ptrStr(".s"),
+		ContextInfo: &waE2E.ContextInfo{
+			StanzaID:      ptrStr("QUOTED1"),
+			Participant:   ptrStr(sender.String()),
+			QuotedMessage: quoted,
+		},
+	}}
+	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, msg), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if env.Quoted == nil {
+		t.Fatal("quoted = nil, want quoted image")
+	}
+	if env.Quoted.StanzaID != "QUOTED1" || env.Quoted.Participant != sender.String() {
+		t.Errorf("stanzaID=%q participant=%q, want QUOTED1 + %s", env.Quoted.StanzaID, env.Quoted.Participant, sender)
+	}
+	if env.Quoted.RawQuoted != quoted {
+		t.Error("RawQuoted should be the original quoted message pointer")
+	}
+	if env.Quoted.Media.Kind != MediaImage || env.Quoted.Media.Size != 4096 {
+		t.Errorf("quoted media = %+v, want image 4096 bytes", env.Quoted.Media)
+	}
+	if env.Command != "s" {
+		t.Errorf("command = %q, want s", env.Command)
+	}
+}
+
+func TestNormalizeReaction(t *testing.T) {
+	sender := userJID("628123456789")
+	msg := &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{
+		Text: ptrStr("👍"),
+		Key:  &waCommon.MessageKey{ID: ptrStr("TARGET1"), RemoteJID: ptrStr(chatStr(groupJID()))},
+	}}
+	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, msg), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if env.Kind != KindReaction || env.ReactionEmoji != "👍" || env.ReactionTargetID != "TARGET1" {
+		t.Errorf("kind=%d emoji=%q target=%q, want reaction 👍 on TARGET1", env.Kind, env.ReactionEmoji, env.ReactionTargetID)
+	}
+}
+
+func TestNormalizeURLExtraction(t *testing.T) {
+	sender := userJID("628123456789")
+	text := "watch this https://youtu.be/dQw4w9WgXcQ?si=x_(trailer) and https://example.com, ok?"
+	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, &waE2E.Message{Conversation: ptrStr(text)}), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	want := []string{"https://youtu.be/dQw4w9WgXcQ?si=x_(trailer", "https://example.com"}
+	assertDeepEqual(t, "urls", env.URLs, want)
+}
+
+func TestNormalizeMentions(t *testing.T) {
+	sender := userJID("628123456789")
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        ptrStr("hi @628111"),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"628111111111@s.whatsapp.net"}},
+	}}
+	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, msg), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	assertDeepEqual(t, "mentions", env.MentionedJIDs, []string{"628111111111@s.whatsapp.net"})
+}
+
+func TestNormalizeNilAndEmpty(t *testing.T) {
+	if _, decision, _ := Normalize(nil, defaultOpts); decision != DecisionError {
+		t.Errorf("nil event decision = %d, want error", decision)
+	}
+	if _, decision, _ := Normalize(msgEvent(userJID("628123456789"), userJID("628123456789"), false, nil), defaultOpts); decision != DecisionError {
+		t.Errorf("nil message decision = %d, want error", decision)
+	}
+	_, decision, reason := Normalize(msgEvent(userJID("628123456789"), userJID("628123456789"), false, &waE2E.Message{}), defaultOpts)
+	if decision != DecisionSkip || reason != "empty_frame" {
+		t.Errorf("empty frame = %d/%s, want skip/empty_frame", decision, reason)
+	}
+}
+
+func TestNormalizeSenderLID(t *testing.T) {
+	chat := groupJID()
+	sender := types.JID{User: "987654321", Server: "lid"}
+	alt := userJID("628123456789")
+	env, decision, reason := Normalize(msgEvent(chat, sender, false, &waE2E.Message{Conversation: ptrStr("hi")}), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if env.SenderLID != sender.String() || env.SenderJID != sender.String() {
+		t.Errorf("lid=%q jid=%q, want lid %s", env.SenderLID, env.SenderJID, sender)
+	}
+
+	env, _, _ = Normalize(msgEvent(chat, alt, false, &waE2E.Message{Conversation: ptrStr("hi")}), defaultOpts)
+	if env.SenderJID != alt.String() {
+		t.Errorf("jid = %q, want %q", env.SenderJID, alt)
+	}
+}
+
+// ---- dedupe.go -------------------------------------------------------------
+
+func TestDeduperJournal(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	d := NewDeduper(0, 0, 0)
+
+	assertEqual(t, "first", d.Acquire("chat1", "m1", now), AcquireProcess)
+	assertEqual(t, "in-flight dup", d.Acquire("chat1", "m1", now.Add(time.Second)), AcquireDuplicate)
+	d.Mark("chat1", "m1", OutcomeSucceeded, now.Add(2*time.Second))
+	assertEqual(t, "succeeded dup", d.Acquire("chat1", "m1", now.Add(3*time.Second)), AcquireDuplicate)
+
+	// Failed once -> exactly one retry, then locked out.
+	assertEqual(t, "second msg first", d.Acquire("chat1", "m2", now), AcquireProcess)
+	d.Mark("chat1", "m2", OutcomeFailedRetryOnce, now.Add(time.Second))
+	assertEqual(t, "retry granted", d.Acquire("chat1", "m2", now.Add(2*time.Second)), AcquireRetry)
+	assertEqual(t, "retry in flight", d.Acquire("chat1", "m2", now.Add(3*time.Second)), AcquireDuplicate)
+	d.Mark("chat1", "m2", OutcomeFailedRetryOnce, now.Add(4*time.Second))
+	assertEqual(t, "poison locked out", d.Acquire("chat1", "m2", now.Add(5*time.Second)), AcquireDuplicate)
+}
+
+func TestDeduperMissingIDDispatchesOnce(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	d := NewDeduper(0, 0, 0)
+	assertEqual(t, "no-id 1", d.Acquire("chat1", "", now), AcquireProcess)
+	assertEqual(t, "no-id 2", d.Acquire("chat1", "", now), AcquireProcess)
+}
+
+func TestDeduperBoundedEviction(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	d := NewDeduper(3, 0, 0)
+	for i := 0; i < 3; i++ {
+		assertEqual(t, "fill "+idOf(i), d.Acquire("chat1", idOf(i), now), AcquireProcess)
+	}
+	assertEqual(t, "m0 within window", d.Acquire("chat1", idOf(0), now), AcquireDuplicate)
+	assertEqual(t, "m3 overflow", d.Acquire("chat1", "m3", now), AcquireProcess)
+	assertEqual(t, "m0 after eviction", d.Acquire("chat1", idOf(0), now), AcquireProcess)
+}
+
+func TestDeduperMaxChatsEviction(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	d := NewDeduper(2, 2, 0)
+	d.Acquire("chat-a", "m1", now)
+	d.Acquire("chat-b", "m1", now)
+	d.Acquire("chat-c", "m1", now) // evicts least-recently-accessed chat-a
+	if len(d.chats) != 2 {
+		t.Errorf("chats = %d, want 2", len(d.chats))
+	}
+	assertEqual(t, "evicted chat fresh", d.Acquire("chat-a", "m1", now.Add(time.Second)), AcquireProcess)
+}
+
+func TestDeduperPruneExpiresEntries(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	d := NewDeduper(0, 0, time.Minute)
+	assertEqual(t, "pre-prune", d.Acquire("chat1", "m1", now), AcquireProcess)
+	d.Prune(now.Add(90 * time.Second))
+	if len(d.chats) != 0 {
+		t.Errorf("chats after prune = %d, want 0", len(d.chats))
+	}
+	assertEqual(t, "post-prune redelivery", d.Acquire("chat1", "m1", now.Add(91*time.Second)), AcquireProcess)
+}
+
+func TestDeduperConcurrentAcquire(t *testing.T) {
+	d := NewDeduper(0, 0, 0)
+	now := time.Now()
+	done := make(chan AcquireResult, 32)
+	for i := 0; i < 32; i++ {
+		go func() { done <- d.Acquire("chat1", "race", now) }()
+	}
+	processes := 0
+	for i := 0; i < 32; i++ {
+		if r := <-done; r != AcquireDuplicate {
+			processes++
+		}
+	}
+	if processes > 2 {
+		t.Errorf("processes = %d, want at most first delivery + one retry", processes)
+	}
+}
+
+// ---- benchmark -------------------------------------------------------------
+
+func BenchmarkNormalize(b *testing.B) {
+	evt := msgEvent(groupJID(), userJID("628123456789"), false, &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: ptrStr(".yt https://www.youtube.com/watch?v=dQw4w9WgXcQ a very long argument list to exercise real command parsing 1234567890"),
+		},
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		env, decision, _ := Normalize(evt, defaultOpts)
+		if decision != DecisionNext || env.Command != "yt" {
+			b.Fatalf("unexpected normalize result: %d %q", decision, env.Command)
+		}
+	}
+}
+
+// Asserts the blueprint performance budget: normalization must stay under 5µs.
+func TestNormalizeUnderBudget(t *testing.T) {
+	res := testing.Benchmark(BenchmarkNormalize)
+	nsPerOp := float64(res.T.Nanoseconds()) / float64(res.N)
+	t.Logf("BenchmarkNormalize: %d ns/op, %d allocs/op", int(nsPerOp), int(res.AllocsPerOp()))
+	if nsPerOp > 5_000 {
+		t.Errorf("normalize budget exceeded: %.0f ns/op (limit 5000)", nsPerOp)
+	}
+}
