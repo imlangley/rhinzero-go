@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image/jpeg"
 	"image/png"
 	"strings"
 
@@ -136,7 +137,9 @@ func (d *Deps) burikCmd() dispatch.HandlerFunc {
 		}
 		out := mediaimage.ApplyBurik(img, level)
 		var buf bytes.Buffer
-		if err := png.Encode(&buf, out); err != nil {
+		// v1 re-encodes the fried image (ffmpeg -q:v 22 jpg). JPEG at quality
+		// 90 keeps the full-res result sharp without the PNG cloud cost.
+		if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: 90}); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("burik encode: %w", err)
 		}

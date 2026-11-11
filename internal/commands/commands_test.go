@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -27,6 +29,7 @@ const (
 type captureMessenger struct {
 	replies []string
 	revoked [][3]string // chat, sender, msgID
+	sent    []*waE2E.Message
 }
 
 func (f *captureMessenger) ReplyText(_ context.Context, _, _, _, text string) error {
@@ -38,6 +41,12 @@ func (f *captureMessenger) React(context.Context, string, string, string) error 
 
 func (f *captureMessenger) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
+	return nil
+}
+
+// Send captures a direct proto send (ContactsArrayMessage etc.).
+func (f *captureMessenger) Send(_ context.Context, _ string, msg *waE2E.Message) error {
+	f.sent = append(f.sent, msg)
 	return nil
 }
 
@@ -150,8 +159,11 @@ func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 	if !strings.Contains(full, "TestBot") || !strings.Contains(full, "UMUM") || !strings.Contains(full, "OWNER") {
 		t.Fatalf("menu missing header/categories:\n%s", full)
 	}
-	if !strings.Contains(full, "7 perintah") {
+	if !strings.Contains(full, "8 perintah") {
 		t.Fatalf("menu missing command count:\n%s", full)
+	}
+	if !strings.Contains(full, "ownercontact") {
+		t.Fatalf("menu missing new .owner aliases:\n%s", full)
 	}
 	filtered := h.reply(t, "m2", userJID, "menu", "owner")
 	if !strings.Contains(filtered, "OWNER") || strings.Contains(filtered, "UMUM") {
@@ -377,20 +389,43 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	if sent == nil {
 		t.Fatal("menu with InteractiveSender did not send the interactive message")
 	}
-	lm := sent.GetListMessage()
-	if lm == nil || len(lm.GetSections()) == 0 {
-		t.Fatalf("sent interactive message carries no list sections: %+v", sent)
+	// NativeFlowMenu uses InteractiveMessage (not bare ListMessage — the fix
+	// for err-479 in LID-addressed groups; others.js:441-449 parity).
+	im := sent.GetInteractiveMessage()
+	if im == nil {
+		t.Fatalf("sent interactive message carries no InteractiveMessage: %+v", sent)
 	}
-	rowCounts := 0
-	for _, sec := range lm.GetSections() {
-		rowCounts += len(sec.GetRows())
+	nf := im.GetNativeFlowMessage()
+	if nf == nil {
+		t.Fatal("expected NativeFlowMessage")
 	}
-	if rowCounts == 0 {
+	if len(nf.GetButtons()) != 1 || nf.GetButtons()[0].GetName() != "single_select" {
+		t.Fatalf("native_flow buttons = %+v, want 1 button name=single_select", nf.GetButtons())
+	}
+	var params struct {
+		Title    string `json:"title"`
+		Sections []struct {
+			Rows []struct {
+				ID string `json:"id"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(nf.GetButtons()[0].GetButtonParamsJSON()), &params); err != nil {
+		t.Fatalf("buttonParamsJSON: %v", err)
+	}
+	if params.Title != "All Menu" {
+		t.Fatalf("params title = %q, want All Menu", params.Title)
+	}
+	rowCount := 0
+	for _, s := range params.Sections {
+		rowCount += len(s.Rows)
+	}
+	if rowCount == 0 {
 		t.Fatal("interactive list has zero rows")
 	}
 	// First row id must be a runnable command (ingest feeds it back as
 	// "<cmd>" → the row itself cycles the menu/router contract).
-	if got := lm.GetSections()[0].GetRows()[0].GetRowID(); !strings.HasPrefix(got, ".") {
+	if got := params.Sections[0].Rows[0].ID; !strings.HasPrefix(got, ".") {
 		t.Fatalf("first row id = %q, want a .command string", got)
 	}
 
@@ -403,6 +438,36 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	h3 := newHarness(t)
 	if out := h3.reply(t, "menu-i3", ownerJID, "menu"); !strings.Contains(out, "perintah") {
 		t.Fatalf("text fallback .menu = %q", out)
+	}
+}
+
+// TestMenuFallbackOnlyOnDefinitiveReject pins the F4 gate: a definitive server
+// reject (whatsmeow.ErrServerReturnedError, e.g. 479) falls back to the text
+// menu, while an ambiguous failure (timeout / no ACK) stays SILENT so an
+// accepted-but-unacked send is never double-delivered.
+func TestMenuFallbackOnlyOnDefinitiveReject(t *testing.T) {
+	// Definitive reject ⇒ text fallback.
+	h := newHarness(t)
+	h.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
+		return fmt.Errorf("wa adapter: send interactive: %w 479", whatsmeow.ErrServerReturnedError)
+	})
+	if out := h.reply(t, "menu-fb-reject", ownerJID, "menu"); !strings.Contains(out, "perintah") {
+		t.Fatalf("definitive reject should fall back to text, got %q", out)
+	}
+
+	// Ambiguous error (deadline) ⇒ no text fallback (no reply at all).
+	h2 := newHarness(t)
+	called := false
+	h2.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
+		called = true
+		return context.DeadlineExceeded
+	})
+	h2.run(t, "menu-fb-timeout", ownerJID, "menu")
+	if !called {
+		t.Fatal("interactive sender was never called")
+	}
+	if len(h2.msgr.replies) != 0 {
+		t.Fatalf("ambiguous send must not double-deliver, got replies %v", h2.msgr.replies)
 	}
 }
 

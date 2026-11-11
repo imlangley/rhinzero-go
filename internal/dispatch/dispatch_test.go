@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // ---------- fakes ----------
@@ -38,6 +40,8 @@ func (f *fakeMessenger) RevokeMessage(_ context.Context, chat, sender, msgID str
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
 	return nil
 }
+
+func (f *fakeMessenger) Send(context.Context, string, *waE2E.Message) error { return nil }
 
 type fakeGroups struct {
 	banned map[string]bool
@@ -553,5 +557,72 @@ func TestDispatchTypingPresenceDisabledSendsNothing(t *testing.T) {
 	}
 	if len(fp.calls) != 0 {
 		t.Fatalf("presence calls = %d, want 0 when autotyping off", len(fp.calls))
+	}
+}
+
+// ---------- command_latency (v1 dispatcher.js:388 parity) ----------
+
+func countLatencyLogs(t *testing.T, buf *bytes.Buffer) (count int, outcome string) {
+	t.Helper()
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		if !strings.Contains(line, "command_latency") {
+			continue
+		}
+		count++
+		for _, field := range strings.Fields(line) {
+			if val, ok := strings.CutPrefix(field, "outcome="); ok {
+				outcome = val
+			}
+		}
+	}
+	return count, outcome
+}
+
+func TestDispatchCommandLatencyLoggedOnceOnSuccess(t *testing.T) {
+	var buf bytes.Buffer
+	p := newPipeline(t, RouteSpec{Name: "ok", Category: "misc", Handler: func(context.Context, *CommandContext) error { return nil }})
+	p.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-lat-ok", "ok"), time.Now()); got != ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	count, outcome := countLatencyLogs(t, &buf)
+	if count != 1 {
+		t.Fatalf("command_latency logged %d times, want exactly 1:\n%s", count, buf.String())
+	}
+	if outcome != "ok" {
+		t.Fatalf("outcome = %q, want ok", outcome)
+	}
+	if !strings.Contains(buf.String(), "msg_id=msg-lat-ok") || !strings.Contains(buf.String(), "cmd=ok") {
+		t.Fatalf("latency line missing ids/cmd:\n%s", buf.String())
+	}
+}
+
+func TestDispatchCommandLatencyLoggedOnceOnHandlerError(t *testing.T) {
+	var buf bytes.Buffer
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return errors.New("boom") }))
+	p.grantCredits(t, 100)
+	p.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-lat-fail", "paid"), time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed", got)
+	}
+	count, outcome := countLatencyLogs(t, &buf)
+	if count != 1 {
+		t.Fatalf("command_latency logged %d times, want exactly 1:\n%s", count, buf.String())
+	}
+	if outcome != "failed" {
+		t.Fatalf("outcome = %q, want failed", outcome)
+	}
+}
+
+func TestDispatchUnknownCommandLogsLatency(t *testing.T) {
+	var buf bytes.Buffer
+	p := newPipeline(t)
+	p.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-lat-unknown", "nosuch"), time.Now()); got != ResultUnknownCommand {
+		t.Fatalf("dispatch = %v, want ResultUnknownCommand", got)
+	}
+	count, outcome := countLatencyLogs(t, &buf)
+	if count != 1 || outcome != "unknown" {
+		t.Fatalf("command_latency count=%d outcome=%q, want 1/unknown:\n%s", count, outcome, buf.String())
 	}
 }
