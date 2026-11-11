@@ -21,6 +21,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -147,6 +148,7 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	svc.RegisterHandler(func(anyEvt any) {
 		switch evt := anyEvt.(type) {
 		case *events.Message:
+			a.autoRead(svc, evt)
 			_ = a.HandleInboundMessage(context.Background(), evt)
 		case *events.GroupInfo:
 			// Archive hygiene: when the bot leaves/is kicked, drop the group's
@@ -154,6 +156,22 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 			adapter.forgetOnBotLeave(context.Background(), evt)
 		}
 	})
+}
+
+// autoRead fire-and-forgets a read receipt per v1 client.js:210 — gated on
+// autoreadpc (private) / autoreadgc (group), never blocking dispatch.
+func (a *App) autoRead(svc *wa.Service, evt *events.Message) {
+	if evt == nil || evt.Info.IsFromMe || a.ConfigMgr == nil {
+		return
+	}
+	cfg := a.ConfigMgr.Snapshot().Cfg
+	if !(evt.Info.IsGroup && cfg.AutoReadGC) && !(!evt.Info.IsGroup && cfg.AutoReadPC) {
+		return
+	}
+	if evt.Info.ID == "" {
+		return
+	}
+	svc.Sender().MarkRead(evt.Info.Chat, evt.Info.Sender, []types.MessageID{evt.Info.ID})
 }
 
 // HandleInboundMessage runs one raw WhatsApp event through the full pipeline:

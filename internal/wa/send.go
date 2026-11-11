@@ -235,6 +235,22 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 	return SendResult{ID: resp.ID}, nil
 }
 
+// MarkRead fire-and-forgets a read receipt (v1 client.js autoreadpc/gc:
+// Promise.resolve(sendReceipt).catch(() => {})). Errors are logged, never
+// returned — reading must never break dispatch.
+func (s *Sender) MarkRead(chat, sender types.JID, ids []types.MessageID) {
+	if s.client == nil || len(ids) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.client.MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
+			s.logger.Warn("wa_markread_failed", "err", err)
+		}
+	}()
+}
+
 // AdditionalNodesHelper re-exports the binary node type so call sites can build
 // SendRequestExtra without importing whatsmeow/binary themselves.
 type Node = binary.Node
