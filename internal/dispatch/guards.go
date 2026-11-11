@@ -387,8 +387,8 @@ func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Enve
 // full cost came back, never a promised auto-return or a "processing" state
 // that nothing queued, and never a refunded amount on a Noop lease (owner /
 // cost-0 was never charged). A failed or zero refund says so and points at the
-// owner. No provider error, URL or key reaches user text. A nil context, reply
-// target or lease is a no-op.
+// owner. No provider error, URL or key reaches user text. A nil command
+// context or lease (a bare test wire) is a no-op.
 //
 // shortcut: a handler that still sends its own hint AND returns nil gets this
 // extra failure line; upgrade each such handler to return a *UsageError (the

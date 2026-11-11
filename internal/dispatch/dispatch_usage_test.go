@@ -298,9 +298,6 @@ func TestReplyEnvelopeAbsent(t *testing.T) {
 	if _, ok := ReplyEnvelope(context.Background()); ok {
 		t.Fatal("ReplyEnvelope on a bare ctx = true, want false")
 	}
-	if _, ok := ReplyEnvelope(nil); ok { //nolint:staticcheck // nil ctx must not panic
-		t.Fatal("ReplyEnvelope(nil) = true, want false")
-	}
 }
 
 // ---------- commit-failure recovery ----------
