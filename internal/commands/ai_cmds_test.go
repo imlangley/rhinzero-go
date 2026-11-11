@@ -1,0 +1,144 @@
+package commands
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/ai/composer"
+	"github.com/imlangley/rhinzero-go/internal/ai/pel"
+	"github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+)
+
+// fakeAIProvider captures the request; it never opens a network connection.
+type fakeAIProvider struct {
+	called int
+	req    ai.ChatRequest
+	reply  string
+}
+
+func (f *fakeAIProvider) Complete(_ context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+	f.called++
+	f.req = req
+	return ai.ChatResponse{Text: f.reply, Model: "fake"}, nil
+}
+
+// testComposeInput builds a persona-backed base prompt for the engine.
+func testComposeInput(t *testing.T) composer.ComposeInput {
+	t.Helper()
+	cache, err := composer.NewPersonaCache(filepath.Join("..", "..", "persona"))
+	if err != nil {
+		t.Fatalf("persona cache: %v", err)
+	}
+	return composer.ComposeInput{Cache: cache, BotFullName: "Rhinzero"}
+}
+
+// rhinHarness builds a Deps wired to a real pel.Engine over a fake provider.
+// newHarness freezes the registry, so this rebuilds a fresh registry with both
+// the builtins and the AI command family registered before freezing once.
+func rhinHarness(t *testing.T) (*harness, *fakeAIProvider) {
+	t.Helper()
+	h := newHarness(t)
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: t.TempDir() + "/ai.sqlite"})
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	provider := &fakeAIProvider{reply: "hai juga"}
+	engine := &pel.Engine{
+		Provider: provider,
+		Tools:    tools.NewCatalog(nil, tools.CatalogOptions{DB: db}),
+		DB:       db,
+		Config:   config.Env{PELEnabled: false, MaxTokens: 512},
+		Prompt:   testComposeInput(t),
+	}
+	h.deps.AI = engine
+	h.deps.DB = db
+	h.deps.Credits = credits.NewService(db)
+
+	// Rebuild the router with builtins + AI family before the single Freeze.
+	reg := dispatch.NewRegistry()
+	if err := Register(reg, h.deps); err != nil {
+		t.Fatalf("register builtins: %v", err)
+	}
+	if err := registerAICommands(reg, h.deps); err != nil {
+		t.Fatalf("register ai commands: %v", err)
+	}
+	h.reg = reg
+	h.router = reg.Freeze()
+	h.deps.Router = h.router
+	return h, provider
+}
+
+// TestRhinEmptyTurnSkipsProvider: `.rhin` with no text and no image must reply
+// with the usage hint and never call the provider (empty user turn = the
+// "empty room" hallucination bug).
+func TestRhinEmptyTurnSkipsProvider(t *testing.T) {
+	h, provider := rhinHarness(t)
+	route, ok := h.router.Lookup("rhin")
+	if !ok {
+		t.Fatal("rhin not registered")
+	}
+	env := ingest.Envelope{
+		MessageID: "rhin-empty", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "rhin",
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: env,
+		Timer:    observability.StartTiming("rhin", observability.ChatDM),
+		Reply:    h.msgr,
+	}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	if provider.called != 0 {
+		t.Fatalf("provider called %d times on an empty turn, want 0", provider.called)
+	}
+	if len(h.msgr.replies) == 0 || !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "mau ngobrol apa") {
+		t.Fatalf("empty turn did not return the usage hint: %v", h.msgr.replies)
+	}
+}
+
+// TestRhinPassesUserTextAndContext: a real text turn sends the actual user
+// words to the provider and carries the per-turn profile block.
+func TestRhinPassesUserTextAndContext(t *testing.T) {
+	h, provider := rhinHarness(t)
+	route, _ := h.router.Lookup("rhin")
+	env := ingest.Envelope{
+		MessageID: "rhin-text", ChatJID: userJID, SenderJID: userJID,
+		PushName: "Budi", Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Command: "rhin", RawArgs: "jelasin black hole singkat",
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: env,
+		Timer:    observability.StartTiming("rhin", observability.ChatDM),
+		Reply:    h.msgr,
+	}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	if provider.called != 1 {
+		t.Fatalf("provider called %d times, want 1", provider.called)
+	}
+	var userText string
+	for _, m := range provider.req.Messages {
+		if m.Role == ai.RoleUser {
+			userText = m.Text
+		}
+	}
+	if userText != "jelasin black hole singkat" {
+		t.Errorf("user message = %q, want the exact user words", userText)
+	}
+	if sys := provider.req.Messages[0].Text; !strings.Contains(sys, "[SELF PROFILE]") || !strings.Contains(sys, "Budi") {
+		t.Errorf("system prompt missing per-turn profile:\n%s", sys)
+	}
+}
