@@ -49,19 +49,10 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 	return nil
 }
 
-// stickerMetadata builds the WhatsApp EXIF pack metadata from config.
+// stickerMetadata builds the WhatsApp EXIF pack metadata — v1 hardcodes the
+// 『 R 』 pair on every default sticker path (helpers/Events/maker.js).
 func (d *Deps) stickerMetadata() sticker.Metadata {
-	meta := sticker.Metadata{PackName: "Rhinzero Sticker", Publisher: "Rhinzero"}
-	if d.Config != nil {
-		snap := d.Config.Snapshot()
-		if snap.BotName != "" {
-			meta.PackName = snap.BotName + " Sticker"
-		}
-		if snap.OwnerName != "" {
-			meta.Publisher = snap.OwnerName
-		}
-	}
-	return meta
+	return sticker.Metadata{PackName: "『 R 』", Publisher: "『 R 』"}
 }
 
 // requireMedia resolves the input media for a maker command. On miss it calls
@@ -71,7 +62,7 @@ func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, us
 	hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 	if !hasMedia || d.Media == nil || d.DownloadMedia == nil {
 		cc.MarkMediaFailed()
-		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		return nil, "", "", false
 	}
 	data, mime, err := d.DownloadMedia(ctx, env)
@@ -85,7 +76,8 @@ func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, us
 // ── .s / .swm ───────────────────────────────────────────────────────────────
 
 func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
-	const usage = "📎 reply/attach gambar atau video (maks 10 detik) dengan caption `.s`"
+	// v1 works on reply/attached media (no caption required).
+	const usage = "reply/attach gambar atau video (maks 10 detik)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, quotedID, ok := d.requireMedia(ctx, cc, usage)
 		if !ok {
@@ -93,10 +85,16 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 		}
 		meta := d.stickerMetadata()
 		if mode == "wm" {
-			// .swm packname|author
-			if pack, author, found := strings.Cut(strings.TrimSpace(cc.Envelope.RawArgs), "|"); found {
-				meta.PackName, meta.Publisher = strings.TrimSpace(pack), strings.TrimSpace(author)
+			// v1 maker.js:462-506: the whole args text is the packname
+			// (required — usage hint when missing), author stays 『 R 』.
+			pack := strings.TrimSpace(cc.Envelope.RawArgs)
+			if pack == "" {
+				cc.MarkMediaFailed()
+				_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
+					"bikin sticker dengan watermark teks")
+				return nil
 			}
+			meta.PackName = pack
 		}
 		isVideo := strings.HasPrefix(mime, "video/") || mime == "image/gif"
 		webp, _, err := ffmpeg.ConvertToSticker(ctx, data, isVideo, meta)
@@ -202,7 +200,7 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 		text := strings.TrimSpace(env.RawArgs)
 		if text == "" {
 			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		if d.Media == nil {
 			cc.MarkMediaFailed()
@@ -235,7 +233,7 @@ func (d *Deps) bratCmd() dispatch.HandlerFunc {
 		text := strings.TrimSpace(env.RawArgs)
 		if text == "" {
 			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		if d.Media == nil {
 			cc.MarkMediaFailed()

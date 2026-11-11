@@ -93,8 +93,7 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			sub = strings.ToLower(env.Args[0])
 		}
 		if d.GroupsTransport == nil {
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"adapter grup belum siap — sub-command grup butuh koneksi WA aktif 🤖")
+			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — sub-command grup butuh koneksi WA aktif 🤖")
 			return nil
 		}
 		switch sub {
@@ -103,25 +102,25 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			if err != nil {
 				return fmt.Errorf("group resetlink: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "🔗 Link baru: "+link)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "🔗 Link baru: "+link)
 		case "open":
 			if err := d.GroupsTransport.GroupSetOpen(ctx, env.ChatJID, false); err != nil {
 				return fmt.Errorf("group open: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "🔓 grup dibuka")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "🔓 grup dibuka")
 		case "close":
 			if err := d.GroupsTransport.GroupSetOpen(ctx, env.ChatJID, true); err != nil {
 				return fmt.Errorf("group close: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "🔒 grup ditutup")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "🔒 grup ditutup")
 		case "linkgc", "link":
 			link, err := d.GroupsTransport.GroupInviteLink(ctx, env.ChatJID, false)
 			if err != nil {
 				return fmt.Errorf("group linkgc: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "🔗 "+link)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "🔗 "+link)
 		default:
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 	}
 }
@@ -166,11 +165,10 @@ func (d *Deps) kickCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		target := targetMemberJID(cc)
 		if target == "" {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		if d.GroupsTransport == nil {
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"adapter grup belum siap — .kick butuh koneksi WA aktif 🤖")
+			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — .kick butuh koneksi WA aktif 🤖")
 			return nil
 		}
 		add := strings.EqualFold(env.Command, "add")
@@ -184,9 +182,9 @@ func (d *Deps) kickCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("kick/add: %w", err)
 		}
 		if add {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "✅ udah ditambahin ke grup")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ udah ditambahin ke grup")
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "✅ udah dikeluarin dari grup")
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ udah dikeluarin dari grup")
 	}
 }
 
@@ -198,11 +196,10 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		target := targetMemberJID(cc)
 		if target == "" {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		if d.GroupsTransport == nil {
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"adapter grup belum siap — .promote butuh koneksi WA aktif 🤖")
+			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — .promote butuh koneksi WA aktif 🤖")
 			return nil
 		}
 		// The typed word carries the verb: .demote arrives as Command=="demote"
@@ -218,9 +215,9 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("promote/demote: %w", err)
 		}
 		if demote {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "✅ demote sukses")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ demote sukses")
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "✅ promote sukses")
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ promote sukses")
 	}
 }
 
@@ -231,7 +228,7 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if len(env.Args) == 0 {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		// The typed word carries the polarity (v1: let isOn = cht.cmd == "on").
 		turnOn := !strings.EqualFold(env.Command, "off")
@@ -245,7 +242,7 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 		antibot := feature == "antibot"
 		antitoxic := feature == "antitoxic"
 		if !welcome && !antilink && !antibot && !antitoxic {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		switch {
 		case welcome:
@@ -269,8 +266,7 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 		if turnOn {
 			state = "ON"
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-			fmt.Sprintf("✅ fitur *%s* sekarang *%s*", feature, state))
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf("✅ fitur *%s* sekarang *%s*", feature, state))
 	}
 }
 
@@ -292,7 +288,7 @@ func (d *Deps) antilinkCmd() dispatch.HandlerFunc {
 		case "off":
 			mode = groups.AntilinkOff
 		default:
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		g, err := d.loadSettings(ctx, env.ChatJID)
 		if err != nil {
@@ -302,8 +298,7 @@ func (d *Deps) antilinkCmd() dispatch.HandlerFunc {
 		if err := d.saveSettings(ctx, g); err != nil {
 			return err
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-			fmt.Sprintf("✅ antilink mode: *%s*", mode))
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf("✅ antilink mode: *%s*", mode))
 	}
 }
 
@@ -325,8 +320,7 @@ func (d *Deps) boolToggleCmd(apply func(*store.GroupSettings, bool)) dispatch.Ha
 		if on {
 			state = "ON"
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-			fmt.Sprintf("✅ *%s* sekarang *%s*", env.Command, state))
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf("✅ *%s* sekarang *%s*", env.Command, state))
 	}
 }
 
@@ -337,7 +331,7 @@ func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if len(env.Args) == 0 {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		target := strings.TrimPrefix(strings.ToLower(env.Args[0]), ".")
 		g, err := d.loadSettings(ctx, env.ChatJID)
@@ -356,24 +350,20 @@ func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
 		}
 		if isBan {
 			if found {
-				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-					"command *"+target+"* udah diblokir di grup ini 🙂")
+				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "command *"+target+"* udah diblokir di grup ini 🙂")
 			}
 			next = append(next, target)
 		} else if !found {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"command *"+target+"* emang ga diblokir di grup ini 🤷")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "command *"+target+"* emang ga diblokir di grup ini 🤷")
 		}
 		g.BannedCmdsJSON = groups.SetBannedCmds(next)
 		if err := d.saveSettings(ctx, g); err != nil {
 			return err
 		}
 		if isBan {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"✅ command *"+target+"* diblokir di grup ini")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ command *"+target+"* diblokir di grup ini")
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-			"✅ blokir command *"+target+"* dibuka")
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ blokir command *"+target+"* dibuka")
 	}
 }
 
@@ -385,7 +375,7 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
 		if text == "" {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		g, err := d.loadSettings(ctx, env.ChatJID)
 		if err != nil {
@@ -402,7 +392,6 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 		if err := d.saveSettings(ctx, g); err != nil {
 			return err
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-			"✅ template tersimpan, preview:\n"+text)
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ template tersimpan, preview:\n"+text)
 	}
 }

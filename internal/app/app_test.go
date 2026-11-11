@@ -247,7 +247,7 @@ func dmEvent(id, chat, sender, text string) *events.Message {
 // e2e assertion.
 type captureReply struct{ texts []string }
 
-func (c *captureReply) ReplyText(_ context.Context, _, _, text string) error {
+func (c *captureReply) ReplyText(_ context.Context, _, _, _, text string) error {
 	c.texts = append(c.texts, text)
 	return nil
 }

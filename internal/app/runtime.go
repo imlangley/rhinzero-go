@@ -143,6 +143,13 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	wiring.dispatcher.Reply = adapter
 	wiring.dispatcher.Groups = adapter
 	wiring.dispatcher.AbortReaction = adapter.abortReaction
+	wiring.dispatcher.Presence = adapter
+	wiring.dispatcher.AutoTyping = func() bool {
+		if a.ConfigMgr == nil {
+			return false
+		}
+		return a.ConfigMgr.Snapshot().Cfg.AutoTyping
+	}
 	svc.Sender().AddHook(ephemeralSendHook(a))
 	svc.RegisterHandler(func(anyEvt any) {
 		switch evt := anyEvt.(type) {
