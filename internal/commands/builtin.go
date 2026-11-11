@@ -86,6 +86,9 @@ type Deps struct {
 	// InteractiveSender sends a pre-built interactive proto (list menu).
 	// nil ⇒ .menu degrades to the text fallback.
 	InteractiveSender InteractiveSender
+	// GameRenderer sends a pre-built rich-HTML bubble (game family).
+	// nil → .game degrades to the text fallback.
+	GameRenderer RichHTMLSender
 }
 
 // ── Mockable domain surfaces (v1's mythical "handler without a socket") ─────
@@ -192,7 +195,10 @@ func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
 	if err := registerUtilCommands(reg, deps); err != nil {
 		return err
 	}
-	return registerGroupCommands(reg, deps)
+	if err := registerGroupCommands(reg, deps); err != nil {
+		return err
+	}
+	return registerGameCommands(reg, deps)
 }
 
 // Register registers all builtin commands into reg.

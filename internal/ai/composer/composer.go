@@ -88,13 +88,20 @@ func Compose(in ComposeInput) ([]ai.Message, error) {
 
 	msgs := []ai.Message{{Role: ai.RoleSystem, Text: system}}
 	if in.Path == ai.PathFinalSynthesis && strings.TrimSpace(in.EvidencePacket) != "" {
-		msgs = append(msgs, ai.Message{
-			Role: ai.RoleUser,
-			Text: "[GROUNDED EVIDENCE FOR FINAL ANSWER]\n" + in.EvidencePacket +
-				"\n\nFinal answer only. Natural chat voice. No tools. No raw page dump.",
-		})
+		msgs = append(msgs, FinalEvidenceMessage(in.EvidencePacket))
 	}
 	return msgs, nil
+}
+
+// FinalEvidenceMessage wraps the grounded-evidence packet as the final user
+// message of a synthesis turn (v1 webTools.js:2798-2801). Exported so the PEL
+// engine can place the conversation tail first and the packet last.
+func FinalEvidenceMessage(packet string) ai.Message {
+	return ai.Message{
+		Role: ai.RoleUser,
+		Text: "[GROUNDED EVIDENCE FOR FINAL ANSWER]\n" + packet +
+			"\n\nFinal answer only. Natural chat voice. No tools. No raw page dump.",
+	}
 }
 
 func (in ComposeInput) names() (bot, nick, owner string) {

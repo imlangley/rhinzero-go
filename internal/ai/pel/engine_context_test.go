@@ -119,6 +119,69 @@ func TestRunTurnGroupDropsPaidFields(t *testing.T) {
 	}
 }
 
+// TestSynthesisCarriesConversationTail proves the final synthesis call keeps
+// recent conversation context (v1 buildFinalSynthesisMessages) while never
+// pulling another chat's rows, and still ends with the evidence packet.
+func TestSynthesisCarriesConversationTail(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	chat := "62811@s.whatsapp.net"
+	other := "62899@s.whatsapp.net"
+	// Prior conversation in the same chat.
+	if err := db.AppendAIMessage(ctx, chat, chat, "user", "namaku Budi", 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AppendAIMessage(ctx, chat, chat, "assistant", "halo Budi", 3); err != nil {
+		t.Fatal(err)
+	}
+	// A different chat that must never appear in this synthesis.
+	if err := db.AppendAIMessage(ctx, other, other, "user", "RAHASIA CHAT LAIN", 5); err != nil {
+		t.Fatal(err)
+	}
+
+	step := 0
+	var synth ai.ChatRequest
+	p := providerFunc(func(_ context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+		step++
+		switch step {
+		case 1:
+			return ai.ChatResponse{ToolCalls: []ai.ToolCall{{ID: "s1", Name: "web_search", Arguments: []byte(`{"query":"x"}`)}}, FinishReason: "tool_calls"}, nil
+		case 2:
+			return ai.ChatResponse{Text: "done"}, nil
+		default:
+			synth = req
+			return ai.ChatResponse{Text: "final", Model: "fake"}, nil
+		}
+	})
+	engine := testEngine(t, p, tools.NewCatalog(nil, tools.CatalogOptions{
+		SearchBackend: func(context.Context, string) (string, error) { return "result", nil },
+	}), db)
+	engine.Prompt = composer.ComposeInput{Cache: testCache(t)}
+	if _, err := engine.RunTurn(ctx, TurnRequest{
+		ChatJID: chat, SenderJID: chat, Text: "tadi namaku siapa ya jelasin panjang lebar",
+		ToolContext: ai.ToolContext{ChatJID: chat, SenderJID: chat},
+	}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+
+	var blob strings.Builder
+	for _, m := range synth.Messages {
+		blob.WriteString(m.Text + "\n")
+	}
+	all := blob.String()
+	if !strings.Contains(all, "namaku Budi") {
+		t.Errorf("synthesis lost prior conversation context:\n%s", all)
+	}
+	if strings.Contains(all, "RAHASIA CHAT LAIN") {
+		t.Errorf("synthesis leaked another chat's history:\n%s", all)
+	}
+	// Evidence packet must be the LAST message (v1 order).
+	last := synth.Messages[len(synth.Messages)-1]
+	if !strings.Contains(last.Text, "GROUNDED EVIDENCE") {
+		t.Errorf("evidence packet is not the final message: %q", last.Text)
+	}
+}
+
 func testCache(t *testing.T) *composer.PersonaCache {
 	t.Helper()
 	cache, err := composer.NewPersonaCache("../../../persona")
