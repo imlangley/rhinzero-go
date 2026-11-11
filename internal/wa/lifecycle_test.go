@@ -1,6 +1,7 @@
 // lifecycle_test.go — Phase 1 lifecycle invariants for the WA transport:
-// one stable Sender, cancellation-safe fan-out, joined workers, and the
-// stored-credential pairing decision. No network, no real pairing.
+// one stable Sender, cancellation-safe fan-out, a single completion owner for
+// workers, the stored-credential pairing decision, and the bounded aux lane.
+// No network, no real pairing.
 package wa
 
 import (
@@ -95,15 +96,13 @@ func TestHookRegisteredOnOneHandleAppliesToAnother(t *testing.T) {
 // of blocking the whatsmeow stream callback forever.
 func TestFanOutDoesNotHangAfterCancel(t *testing.T) {
 	svc := newTestService(t, Options{})
-	ctx, cancel := context.WithCancel(context.Background())
-	svc.rootCtx = ctx
 	svc.RegisterHandler(func(any) {})
 
-	// Fill the bounded queue without a pump running.
+	// Fill the bounded queue without a pump running, then cancel.
 	for i := 0; i < cap(svc.evtCh); i++ {
 		svc.evtCh <- func() {}
 	}
-	cancel()
+	svc.cancel()
 
 	done := make(chan struct{})
 	go func() {
@@ -115,6 +114,10 @@ func TestFanOutDoesNotHangAfterCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("fanOut hung after cancellation with a full queue")
 	}
+	// The precheck must reject outright: nothing may be queued after cancel.
+	if len(svc.evtCh) != cap(svc.evtCh) {
+		t.Fatal("fanOut queued an event after cancellation")
+	}
 }
 
 // TestPumpDrainsQueuedEventsInOrder pins the FIFO contract phase 2 must keep:
@@ -123,7 +126,6 @@ func TestPumpDrainsQueuedEventsInOrder(t *testing.T) {
 	svc := newTestService(t, Options{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	svc.rootCtx = ctx
 
 	var mu sync.Mutex
 	var order []int
@@ -133,8 +135,8 @@ func TestPumpDrainsQueuedEventsInOrder(t *testing.T) {
 		mu.Unlock()
 	})
 
-	svc.wg.Add(1)
-	go func() { defer svc.wg.Done(); svc.pump(ctx) }()
+	done := make(chan struct{})
+	go func() { defer close(done); svc.pump(ctx) }()
 	for i := 0; i < 20; i++ {
 		svc.fanOut(i)
 	}
@@ -161,19 +163,21 @@ func TestPumpDrainsQueuedEventsInOrder(t *testing.T) {
 	}
 }
 
-// TestDisconnectJoinsWorkers proves Disconnect returns only after the pump and
-// aux workers have exited, so the caller can close the store safely.
+// TestDisconnectJoinsWorkers proves Disconnect returns only after every worker
+// the supervisor owns has exited, so the caller can close the store safely.
+// It drives the real supervisor rather than hand-rolled goroutines, so the
+// single-completion-owner contract is what is under test.
 func TestDisconnectJoinsWorkers(t *testing.T) {
 	svc := newTestService(t, Options{})
-	ctx, cancel := context.WithCancel(context.Background())
-	svc.rootCtx = ctx
-	svc.cancel = cancel
-	svc.wg.Add(2)
-	go func() { defer svc.wg.Done(); svc.pump(ctx) }()
-	go func() { defer svc.wg.Done(); svc.aux(ctx) }()
+	startSupervisor(t, svc)
 
 	if err := svc.DisconnectContext(context.Background()); err != nil {
 		t.Fatalf("DisconnectContext: %v", err)
+	}
+	select {
+	case <-svc.done:
+	default:
+		t.Fatal("DisconnectContext returned before the supervisor finished")
 	}
 	if got := svc.State(); got != string(StateDisconnected) {
 		t.Fatalf("state after disconnect = %q, want %q", got, StateDisconnected)
@@ -184,24 +188,40 @@ func TestDisconnectJoinsWorkers(t *testing.T) {
 	}
 }
 
-// TestDisconnectContextHonoursDeadline proves a worker that ignores
-// cancellation surfaces as an error instead of a silent close-underneath.
+// startSupervisor publishes the service as Boot does (without connecting) and
+// runs the single worker supervisor, so tests exercise the real ownership path.
+func startSupervisor(t *testing.T, svc *Service) {
+	t.Helper()
+	svc.mu.Lock()
+	svc.bootStarted = true
+	svc.mu.Unlock()
+	go svc.supervise()
+	close(svc.startCh)
+}
+
+// TestDisconnectContextHonoursDeadline proves an in-flight handler that ignores
+// cancellation is not silently severed: the join deadline surfaces as an error
+// instead of the caller closing the store underneath live work.
 func TestDisconnectContextHonoursDeadline(t *testing.T) {
 	svc := newTestService(t, Options{})
-	block := make(chan struct{})
-	defer close(block)
-	svc.rootCtx = context.Background()
-	svc.wg.Add(1)
-	go func() {
-		defer svc.wg.Done()
-		<-block // deliberately ignores cancellation
-	}()
+	startSupervisor(t, svc)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	svc.RegisterHandler(func(any) {
+		close(started)
+		<-release // a hung handler: ignores cancellation on purpose
+	})
+	svc.fanOut("event")
+	<-started // the pump is now blocked inside the handler
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if err := svc.DisconnectContext(ctx); err == nil {
-		t.Fatal("DisconnectContext returned nil despite an unjoined worker")
+		close(release)
+		t.Fatal("DisconnectContext returned nil despite an unjoined handler")
 	}
+	close(release) // let the handler finish so cleanup is clean
 }
 
 // TestNeedsPairingUsesStoredCredentials pins the session decision: a device
@@ -243,36 +263,18 @@ func TestMarkTerminalIsOneShot(t *testing.T) {
 	}
 }
 
-// TestSenderCarriesServiceContext proves the Sender's background parent is the
-// service context once Boot binds it, so fire-and-forget receipts are cancelled
-// with the service rather than dangling on context.Background.
-func TestSenderCarriesServiceContext(t *testing.T) {
-	svc := newTestService(t, Options{})
-	if svc.Sender().baseCtx() == nil {
-		t.Fatal("baseCtx must never be nil")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	dev := svc.opts.Store.Whatsmeow().NewDevice()
-	svc.Sender().setClient(whatsmeow.NewClient(dev, nil), ctx)
-	cancel()
-	if svc.Sender().baseCtx().Err() == nil {
-		t.Fatal("Sender.baseCtx must follow the service context cancellation")
-	}
-}
-
 // TestAuxLaneRunsInOrderAndJoins proves the fixed bounded auxiliary lane
 // executes queued transport work serially and that its worker exits on
 // cancellation (so Disconnect joins it instead of leaking).
 func TestAuxLaneRunsInOrderAndJoins(t *testing.T) {
 	svc := newTestService(t, Options{})
 	ctx, cancel := context.WithCancel(context.Background())
-	svc.rootCtx = ctx
-	svc.cancel = cancel
-	svc.wg.Add(1)
-	go func() { defer svc.wg.Done(); svc.aux(ctx) }()
+	defer cancel()
 
 	var mu sync.Mutex
 	var order []int
+	done := make(chan struct{})
+	go func() { defer close(done); svc.aux(ctx) }()
 	for i := 0; i < 10; i++ {
 		i := i
 		if !svc.enqueueAux(func() {
@@ -306,8 +308,11 @@ func TestAuxLaneRunsInOrderAndJoins(t *testing.T) {
 		t.Fatalf("aux lane ran %d/10 jobs", got)
 	}
 
-	if err := svc.DisconnectContext(context.Background()); err != nil {
-		t.Fatalf("DisconnectContext must join the aux worker: %v", err)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("aux worker did not exit on cancellation")
 	}
 }
 
@@ -315,9 +320,7 @@ func TestAuxLaneRunsInOrderAndJoins(t *testing.T) {
 // service is cancelled, so the ordered callback cannot deadlock on shutdown.
 func TestEnqueueAuxRefusesAfterCancel(t *testing.T) {
 	svc := newTestService(t, Options{})
-	ctx, cancel := context.WithCancel(context.Background())
-	svc.rootCtx = ctx
-	cancel()
+	svc.cancel()
 
 	done := make(chan bool, 1)
 	go func() { done <- svc.enqueueAux(func() {}) }()
@@ -337,9 +340,6 @@ func TestEnqueueAuxRefusesAfterCancel(t *testing.T) {
 // releases that caller.
 func TestEnqueueAuxBackpressuresWhenFull(t *testing.T) {
 	svc := newTestService(t, Options{})
-	ctx, cancel := context.WithCancel(context.Background())
-	svc.rootCtx = ctx
-
 	for i := 0; i < cap(svc.auxCh); i++ {
 		if !svc.enqueueAux(func() {}) {
 			t.Fatalf("enqueueAux(%d) refused below capacity", i)
@@ -355,7 +355,7 @@ func TestEnqueueAuxBackpressuresWhenFull(t *testing.T) {
 		// Expected: saturated lane backpressures.
 	}
 
-	cancel() // releases the blocked caller
+	svc.cancel() // releases the blocked caller
 	select {
 	case ok := <-blocked:
 		if ok {
@@ -364,4 +364,65 @@ func TestEnqueueAuxBackpressuresWhenFull(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancellation did not release the backpressured enqueue")
 	}
+}
+
+// TestSenderMarkReadUsesTrackedLane proves a read receipt is submitted to the
+// service's fixed aux lane instead of spawning a goroutine per event, and that
+// a cancelled service drops it rather than blocking.
+func TestSenderMarkReadUsesTrackedLane(t *testing.T) {
+	svc := newTestService(t, Options{})
+	dev := svc.opts.Store.Whatsmeow().NewDevice()
+	svc.sender.setClient(newClientForTest(dev), svc.rootCtx, svc.auxCh)
+
+	to := types.NewJID("62811", types.DefaultUserServer)
+	svc.Sender().MarkRead(to, to, []types.MessageID{"MSG-1"})
+	if len(svc.auxCh) != 1 {
+		t.Fatalf("MarkRead queued %d aux jobs, want 1", len(svc.auxCh))
+	}
+
+	// Drain and run the queued job: with no socket the receipt fails, which is
+	// logged and swallowed (reading must never break dispatch).
+	job := <-svc.auxCh
+	job()
+
+	svc.cancel()
+	svc.Sender().MarkRead(to, to, []types.MessageID{"MSG-2"})
+	if len(svc.auxCh) != 0 {
+		t.Fatal("MarkRead queued work after the service was cancelled")
+	}
+}
+
+// TestPairManagerCodeIssuedIsNotPaired pins that a server-minted link code is
+// reported as code_issued, never as a paired/logged-in session.
+func TestPairManagerCodeIssuedIsNotPaired(t *testing.T) {
+	pm := NewPairManager(PairOptions{
+		Mode:       "code",
+		Phone:      "628123456789",
+		CodeClient: stubCodeClient{code: "ABCD1234"},
+	})
+	pm.attemptCode(context.Background())
+	if got := pm.Status(); got != "code_issued" {
+		t.Fatalf("status after code issuance = %q, want code_issued", got)
+	}
+	pm.MarkPaired()
+	if got := pm.Status(); got != "paired" {
+		t.Fatalf("status after MarkPaired = %q, want paired", got)
+	}
+	select {
+	case <-pm.pairedCh:
+	default:
+		t.Fatal("MarkPaired must close the paired channel")
+	}
+}
+
+type stubCodeClient struct{ code string }
+
+func (s stubCodeClient) RequestPairCode(context.Context, string) (string, error) {
+	return s.code, nil
+}
+
+// newClientForTest builds a whatsmeow client over a fresh device (no socket);
+// used where a non-nil client is needed to reach the client-level call path.
+func newClientForTest(dev *store.Device) *whatsmeow.Client {
+	return whatsmeow.NewClient(dev, nil)
 }

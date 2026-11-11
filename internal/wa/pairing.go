@@ -47,12 +47,29 @@ type PairManager struct {
 	qrCh chan string
 
 	mu       sync.Mutex
-	status   string // "requesting_code" | "rate_limited_qr_fallback" | "qr_only" | "paired"
+	status   string // "requesting_code" | "rate_limited_qr_fallback" | "qr_only" | "code_issued" | "paired"
 	code     string // last server-minted pairing code (display only)
 	lastQR   string
 	qrWrites int
 	attempts int
 	stopped  bool
+
+	// pairedCh is closed once the device is ACTUALLY paired (PairSuccess).
+	// Issuing a link code only means the server minted a code — it must never
+	// be reported as logged in.
+	pairedOnce sync.Once
+	pairedCh   chan struct{}
+}
+
+// MarkPaired records a genuine PairSuccess and stops the pairing loop. Safe to
+// call more than once and from the event goroutine.
+func (p *PairManager) MarkPaired() {
+	p.pairedOnce.Do(func() {
+		p.mu.Lock()
+		p.status = "paired"
+		p.mu.Unlock()
+		close(p.pairedCh)
+	})
 }
 
 // NewPairManager builds a pairing supervisor.
@@ -66,7 +83,7 @@ func NewPairManager(opts PairOptions) *PairManager {
 	if opts.RetryMax <= 0 {
 		opts.RetryMax = 8
 	}
-	return &PairManager{opts: opts, qrCh: make(chan string, 8), status: "starting"}
+	return &PairManager{opts: opts, qrCh: make(chan string, 8), status: "starting", pairedCh: make(chan struct{})}
 }
 
 // PushQR delivers a fresh QR payload (called from the event bridge).
@@ -133,6 +150,12 @@ func (p *PairManager) Run(ctx context.Context) {
 		select {
 		case qr := <-p.qrCh:
 			p.writeQR(qr)
+		case <-p.pairedCh:
+			if retryTimer != nil {
+				retryTimer.Stop()
+			}
+			p.opts.Logger.Info("pairing_complete")
+			return
 		case <-retryC:
 			// Code endpoint may have drained its bucket — re-poll (v1
 			// schedulePairingCodeRetry), until the retry cap.
@@ -195,7 +218,9 @@ func (p *PairManager) attemptCode(ctx context.Context) {
 	case err == nil:
 		p.mu.Lock()
 		p.code = code
-		p.status = "paired"
+		// A server-minted code is NOT a paired device: the phone still has to
+		// type it. Only events.PairSuccess marks the session paired.
+		p.status = "code_issued"
 		p.mu.Unlock()
 		// Server-minted code is what the phone types; display it grouped.
 		p.opts.Logger.Info("pairing_code_ready", "display", groupCode(code))

@@ -7,6 +7,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/wa"
 )
 
 // TestTerminalNotifyIsOneShotAndNonBlocking proves the OnTerminal callback can
@@ -74,16 +76,30 @@ func TestTerminalNotificationReachesShutdownPath(t *testing.T) {
 	}
 }
 
-// TestShutdownJoinsWABeforeStoreClose proves the ordering: when a WhatsApp
-// service is attached, Disconnect (join) is recorded before store_closed.
-func TestShutdownJoinsWABeforeStoreClose(t *testing.T) {
+// TestShutdownDisconnectsAttachedServiceBeforeStoreClose proves the ordering
+// with a REAL *wa.Service attached to the App (not a headless boot with no
+// WhatsApp): Shutdown must disconnect that service, record wa_disconnected, and
+// only then record store_closed. The service is built over the App's own store
+// exactly as Boot does, so this exercises the production WA pointer.
+func TestShutdownDisconnectsAttachedServiceBeforeStoreClose(t *testing.T) {
 	env := testEnv(t)
 	a := New(Options{Env: env, SkipWhatsApp: true, BindAddr: "127.0.0.1:0", TempRoot: env.AuthDir})
 	if err := a.Boot(context.Background()); err != nil {
 		t.Fatalf("Boot: %v", err)
 	}
+	svc, err := wa.New(wa.Options{Store: a.Store, Env: env})
+	if err != nil {
+		t.Fatalf("wa.New: %v", err)
+	}
+	a.WA = svc
+
 	if err := a.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+
+	// The App actually disconnected the retained service.
+	if got := svc.State(); got != string(wa.StateDisconnected) {
+		t.Fatalf("attached service state after shutdown = %q, want disconnected", got)
 	}
 
 	steps := a.Steps()
@@ -100,21 +116,34 @@ func TestShutdownJoinsWABeforeStoreClose(t *testing.T) {
 		t.Fatalf("shutdown steps missing WA/store entries: %v", steps)
 	}
 	if waIdx > storeIdx {
-		t.Fatalf("store closed before WA joined: %v", steps)
+		t.Fatalf("store closed before WA disconnected: %v", steps)
 	}
 }
 
-// TestBootFailureLeavesNoServiceRunning proves a failed WA boot does not leak a
-// service: shutdownQuiet is reached with the service retained, so the store
-// closes only after Disconnect joined the workers.
-func TestBootFailureLeavesNoServiceRunning(t *testing.T) {
+// TestShutdownQuietDisconnectsAttachedService proves the boot-failure teardown
+// path (shutdownQuiet) also disconnects a genuinely attached service before
+// closing the store, and is idempotent. Note: the invariant "the store is never
+// closed underneath unjoined service work" — DisconnectContext returning an
+// error so Shutdown leaves the store open — is proven directly in the wa
+// package (TestDisconnectContextHonoursDeadline), where a blocked worker can be
+// injected; *wa.Service is a concrete type, so the App cannot be handed a
+// failing fake here.
+func TestShutdownQuietDisconnectsAttachedService(t *testing.T) {
 	env := testEnv(t)
 	a := New(Options{Env: env, SkipWhatsApp: true, BindAddr: "127.0.0.1:0", TempRoot: env.AuthDir})
 	if err := a.Boot(context.Background()); err != nil {
 		t.Fatalf("Boot: %v", err)
 	}
-	// Simulate the boot-failure teardown path directly: it must be idempotent
-	// with a normal Shutdown and never panic on a nil WA service.
+	svc, err := wa.New(wa.Options{Store: a.Store, Env: env})
+	if err != nil {
+		t.Fatalf("wa.New: %v", err)
+	}
+	a.WA = svc
+
 	a.shutdownQuiet()
+	if got := svc.State(); got != string(wa.StateDisconnected) {
+		t.Fatalf("shutdownQuiet left the service in state %q, want disconnected", got)
+	}
+	// Idempotent: a second call must not panic or re-run teardown.
 	a.shutdownQuiet()
 }
