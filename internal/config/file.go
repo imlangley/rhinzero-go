@@ -86,10 +86,17 @@ type AIInteractive struct {
 
 // AIGuardConfig is v1 helpers/interactive/privateAutoAiGuard.js's
 // cfg.private_auto_ai_guard shape (verified against the live v1 config).
+// Enabled is a pointer: v1 defaults the guard to ON and only an explicit
+// `enabled:false` disables it, so an absent key must not read as false.
 type AIGuardConfig struct {
-	Enabled            bool                    `json:"enabled"`
+	Enabled            *bool                   `json:"enabled,omitempty"`
 	CodeContextKeyword []string                `json:"code_context_keywords"`
 	Categories         []AIGuardCategoryConfig `json:"categories"`
+}
+
+// GuardEnabled reports the effective enabled state (nil = v1 default true).
+func (c *AIGuardConfig) GuardEnabled() bool {
+	return c == nil || c.Enabled == nil || *c.Enabled
 }
 
 // AIGuardCategoryConfig is one guard category: every keyword group must match;
@@ -166,6 +173,9 @@ var cfgKnownKeys = map[string]bool{
 	"prefixes": true, "similarCmd": true, "ai_voice": true, "ai_config": true,
 	"ephemeral": true, "ephemeralGroup": true, "ephemeralPrivate": true,
 	"affinity_tiers": true, "first": true, "menu": true,
+	// Typed in this struct (see the field comments above) — explicit so the
+	// extras map only carries keys the struct does not model.
+	"call": true, "reactsw": true, "private_auto_ai_guard": true,
 }
 
 // UnmarshalJSON decodes known fields and records unknown root keys as extras.
