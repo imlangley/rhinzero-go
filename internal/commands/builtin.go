@@ -14,18 +14,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/buildinfo"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 // EphemeralOnSeconds is the v1 EPHEMERAL_ON_SECONDS on value.
 const EphemeralOnSeconds = 86400
 
-// Deps carries every service the builtin commands need. Router is assigned
-// by the boot shell right after Registry.Freeze, before the first dispatch.
+// Deps carries every service the builtin + domain commands need. Router is
+// assigned by the boot shell right after Registry.Freeze, before the first
+// dispatch. Media/group/AI/download fields are optional: commands degrade to
+// usage hints when the live WhatsApp adapter (M5 shell) is absent, and every
+// NULLABLE surface is an interface so tests fake it 100% offline.
 type Deps struct {
 	Router  *dispatch.Router
 	Credits *credits.Service
@@ -34,6 +41,88 @@ type Deps struct {
 	// Tiers is cfg.cfg.affinity_tiers (custom XP ladder override).
 	Tiers     map[string]int
 	StartedAt time.Time
+
+	// Media sends + download plumbing for sticker/image/voice commands
+	// (nil ⇒ media commands answer with a usage hint).
+	Media MediaMessenger
+	// DownloadMedia resolves one Envelope's attached/quoted media bytes.
+	// nil ⇒ same usage-hint degradation.
+	DownloadMedia DownloadMediaFunc
+	// BotJID is the bot's own canonical user JID (group admin checks).
+	BotJID string
+
+	// AI plumbing for the M3 command family (nil ⇒ AI commands answer a
+	// "AI belum dikonfigurasi" hint and refund).
+	AI         *pel.Engine
+	ImageEditP ai.ImageEditProvider
+
+	// GroupActionTransport drives the kick/promote/demote/link/photo calls
+	// (nil ⇒ those sub-commands degrade to an "adapter belum siap" hint).
+	GroupsTransport GroupActionTransport
+
+	// Queue is the yt-dlp download queue, GalleryQueue the gallery-dl one
+	// (nil ⇒ downloader commands answer an offline hint and refund).
+	Queue        *download.Queue
+	GalleryQueue *download.Queue
+	// TempDir overrides os.TempDir for download scratch dirs (tests).
+	TempDir string
+}
+
+// ── Mockable domain surfaces (v1's mythical "handler without a socket") ─────
+
+// MediaMessenger is the optional media/outbound surface domain commands use.
+// ReplyMessenger stays text/react/revoke for guards + builtin commands; media
+// commands type-assert the additional interface on Deps.Media so the builtin
+// tests never need a stub, and the M5 WhatsApp adapter satisfies both with
+// one type.
+type MediaMessenger interface {
+	// SendSticker sends a WebP sticker, quoting quotedID when non-empty.
+	SendSticker(ctx context.Context, chatJID, quotedID string, webp []byte) error
+	// SendImage sends an image with an optional caption.
+	SendImage(ctx context.Context, chatJID, quotedID, caption string, img []byte) error
+	// SendVideo sends a video with an optional caption.
+	SendVideo(ctx context.Context, chatJID, quotedID, caption string, video []byte) error
+	// SendAudio sends audio; ptt=true sends it as a voice note.
+	SendAudio(ctx context.Context, chatJID, quotedID string, audio []byte, ptt bool) error
+}
+
+// DownloadMediaFunc resolves one envelope's media bytes (attached message or
+// its quoted target) plus the sniffed MIME type.
+type DownloadMediaFunc func(ctx context.Context, env ingest.Envelope) (data []byte, mime string, err error)
+
+// GroupActionTransport is the WhatsApp group-mutation surface the admin
+// commands drive (v1 client.group.*).
+type GroupActionTransport interface {
+	// GroupInviteLink returns the group's invite link; reset forces a new one.
+	GroupInviteLink(ctx context.Context, groupJID string, reset bool) (string, error)
+	// GroupSetOpen opens (locked==false) or closes (locked==true) the group.
+	GroupSetOpen(ctx context.Context, groupJID string, locked bool) error
+	// GroupParticipants returns the current participant JIDs.
+	GroupParticipants(ctx context.Context, groupJID string) ([]string, error)
+	// GroupKick / GroupPromote / GroupDemote mutate membership+ranks.
+	GroupKick(ctx context.Context, groupJID, userJID string) error
+	GroupPromote(ctx context.Context, groupJID, userJID string) error
+	GroupDemote(ctx context.Context, groupJID, userJID string) error
+}
+
+// RegisterAll registers the builtin core plus every domain command family
+// (AI M3, maker M4, downloader M5, group M6). Domain command registration
+// degrades to usage hints, it never fails boot when the live adapter or the
+// AI provider is absent — only duplicate/alias collisions abort the boot.
+func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
+	if err := Register(reg, deps); err != nil {
+		return err
+	}
+	if err := registerAICommands(reg, deps); err != nil {
+		return err
+	}
+	if err := registerMakerCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := registerDownloaderCommands(reg, deps); err != nil {
+		return err
+	}
+	return registerGroupCommands(reg, deps)
 }
 
 // Register registers all builtin commands into reg.
