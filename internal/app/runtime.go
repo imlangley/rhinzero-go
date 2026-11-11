@@ -19,7 +19,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/groups"
-	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow/types/events"
@@ -225,7 +224,9 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 }
 
 // moderateGroup runs the red-lane moderation checks for a group frame.
-// handled=true means moderation already decided the outcome.
+// handled=true means moderation already decided the outcome. Enforcement
+// mirrors v1 interactive.js: antilink/antitoxic delete the offending message
+// (antilink kick additionally removes the sender), antibot kicks the sender.
 func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope) (dispatch.Result, bool) {
 	a.mu.Lock()
 	wiring := a.pending
@@ -246,12 +247,29 @@ func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope) (dispatch.
 		if verdict.Action == groups.ActionNone {
 			continue
 		}
-		// Enforcement (delete/kick) needs the live adapter; until the
-		// WhatsApp shell lands the verdict is logged and the frame dropped.
 		a.Logger.Warn("moderation_hit",
 			"chat", env.ChatJID, "action", string(verdict.Action),
 			"reason", verdict.Reason, "matched", verdict.Matched,
 			"msg_id", env.MessageID)
+		// Enforcement needs the live adapter (wired with WhatsApp); absent or
+		// failing, log and still stop the frame — never propagate the error.
+		switch verdict.Action {
+		case groups.ActionDelete:
+			if runner, ok := wiring.cmdDeps.Media.(dispatch.ReplyMessenger); ok {
+				_ = runner.RevokeMessage(ctx, env.ChatJID, env.SenderJID, env.MessageID)
+			} else {
+				a.Logger.Warn("moderation_missing_adapter")
+			}
+		case groups.ActionKick:
+			transport, ok := wiring.cmdDeps.GroupsTransport.(commands.GroupActionTransport)
+			if !ok {
+				a.Logger.Warn("moderation_missing_adapter")
+				return dispatch.ResultOK, true
+			}
+			if err := transport.GroupKick(ctx, env.ChatJID, env.SenderJID); err != nil {
+				a.Logger.Warn("moderation_kick_failed", "err", err.Error())
+			}
+		}
 		return dispatch.ResultOK, true
 	}
 	return dispatch.ResultOK, false
@@ -268,6 +286,3 @@ func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
 	}
 	return a.ConfigMgr.Snapshot().Cfg.AIInteractive.Private
 }
-
-// store keeps the import used when compiled without the WhatsApp adapter.
-var _ = store.ErrNotFound

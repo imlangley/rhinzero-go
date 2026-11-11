@@ -1,5 +1,5 @@
 // Package groups ports v1's helpers/Events/group.js moderation helpers
-// (admin/botAdmin guards, antilink, antibot, antitoxic, bancmd/unbancmd) and
+// (antilink, antibot, antitoxic, bancmd/unbancmd settings) and
 // v1's connection/chatArchive.js (forgetChat + stale group pruning, M6.3).
 package groups
 
@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -31,14 +30,6 @@ const (
 	ActionNone   ModerationAction = ""
 	ActionDelete ModerationAction = "delete"
 	ActionKick   ModerationAction = "kick"
-)
-
-// Sentinel errors surfaced by the guards.
-var (
-	ErrNotAdmin      = errors.New("groups: sender is not a group admin")
-	ErrBotNotAdmin   = errors.New("groups: bot is not a group admin")
-	ErrNotInGroup    = errors.New("groups: sender is not a group participant")
-	ErrCommandBanned = errors.New("groups: command is banned in this group")
 )
 
 // InviteLinkPattern matches WhatsApp group invite links
@@ -69,54 +60,6 @@ func Settings(ctx context.Context, db *store.DB, groupJID string) (store.GroupSe
 		return store.GroupSettings{GroupJID: groupJID, AntilinkMode: DefaultAntilinkMode}, nil
 	}
 	return g, err
-}
-
-// --- admin / botAdmin guards (v1 group.js isAdmin / isBotAdmin) -------------
-
-// senderAdmin reports whether memberJID is an admin or super-admin of the group.
-func senderAdmin(meta GroupSnapshot, memberJID string) bool {
-	for _, p := range meta.Participants {
-		if p.JID == memberJID {
-			return p.Admin != ""
-		}
-	}
-	return false
-}
-
-// senderInGroup reports whether memberJID is a participant (any rank).
-func senderInGroup(meta GroupSnapshot, memberJID string) bool {
-	for _, p := range meta.Participants {
-		if p.JID == memberJID {
-			return true
-		}
-	}
-	return false
-}
-
-// RequireAdmin asserts the sender is a group admin (a command marked
-// isAdmin in v1 must fail closed when they are not).
-func RequireAdmin(meta GroupSnapshot, senderJID string) error {
-	if !senderAdmin(meta, senderJID) {
-		return fmt.Errorf("%w: %s", ErrNotAdmin, senderJID)
-	}
-	return nil
-}
-
-// RequireBotAdmin asserts the bot itself is a group admin — enforcement
-// actions (delete / kick) need it, and every guard must fail closed without it.
-func RequireBotAdmin(meta GroupSnapshot, botJID string) error {
-	if !senderAdmin(meta, botJID) {
-		return fmt.Errorf("%w: %s", ErrBotNotAdmin, botJID)
-	}
-	return nil
-}
-
-// RequireParticipant asserts the sender is still a member of the group.
-func RequireParticipant(meta GroupSnapshot, senderJID string) error {
-	if !senderInGroup(meta, senderJID) {
-		return fmt.Errorf("%w: %s", ErrNotInGroup, senderJID)
-	}
-	return nil
 }
 
 // --- antilink (v1 antilink detector + delete/kick enforcement) --------------
@@ -222,47 +165,4 @@ func SetBannedCmds(cmds []string) string {
 		return ""
 	}
 	return string(b)
-}
-
-// BannedCmdVerdict fires a delete when the message invokes a command this
-// group has banned (v1 bancmd / unbancmd).
-func BannedCmdVerdict(settings store.GroupSettings, msg string, prefixes ...string) ModerationVerdict {
-	banned := BannedCmds(settings)
-	if len(banned) == 0 {
-		return ModerationVerdict{Action: ActionNone}
-	}
-	cmd, ok := extractCommand(msg, prefixes)
-	if !ok {
-		return ModerationVerdict{Action: ActionNone}
-	}
-	for _, b := range banned {
-		if strings.EqualFold(b, cmd) {
-			return ModerationVerdict{Action: ActionDelete, Reason: "banned command", Matched: cmd}
-		}
-	}
-	return ModerationVerdict{Action: ActionNone}
-}
-
-// extractCommand pulls the bare command word out of the first line ("!sticker
-// foo" → "sticker") under any of the accepted prefixes.
-func extractCommand(msg string, prefixes []string) (string, bool) {
-	line := strings.TrimSpace(strings.SplitN(msg, "\n", 2)[0])
-	if line == "" {
-		return "", false
-	}
-	if len(prefixes) == 0 {
-		prefixes = []string{".", "!", "/", "#"}
-	}
-	for _, p := range prefixes {
-		if !strings.HasPrefix(line, p) {
-			continue
-		}
-		rest := strings.TrimPrefix(line, p)
-		if rest == "" {
-			continue
-		}
-		word := strings.Fields(rest)[0]
-		return strings.TrimPrefix(strings.ToLower(word), p), true
-	}
-	return "", false
 }
