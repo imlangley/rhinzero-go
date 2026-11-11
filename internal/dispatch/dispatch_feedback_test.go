@@ -1,0 +1,355 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/credits"
+)
+
+// txCost returns the single ledger row's recorded cost.
+func (p *pipeline) txCost(t *testing.T) int64 {
+	t.Helper()
+	var cost int64
+	if err := p.db.QueryRow(`SELECT cost FROM credit_transactions`).Scan(&cost); err != nil {
+		t.Fatalf("load tx cost: %v", err)
+	}
+	return cost
+}
+
+// credits returns the canonical user's permanent balance.
+func (p *pipeline) credits(t *testing.T) int64 {
+	t.Helper()
+	prof, err := p.db.GetProfile(context.Background(), credits.CanonicalUserJID(userJID))
+	if err != nil {
+		t.Fatalf("get profile: %v", err)
+	}
+	return prof.Credits
+}
+
+// ---------- alias-specific cost ----------
+
+// TestDispatchCostUsesTypedTrigger proves the reserve uses the ACTUAL trigger
+// the user typed, not the canonical route name: .brat and .brathd share one
+// handler but carry different table costs (v1 getCommandCreditCost(cht.cmd)).
+func TestDispatchCostUsesTypedTrigger(t *testing.T) {
+	// Semantic evidence from the (unmodified) cost table.
+	if got := credits.CommandCost("brat").Cost; got != 1 {
+		t.Fatalf("CommandCost(brat) = %d, want 1", got)
+	}
+	if got := credits.CommandCost("brathd").Cost; got != 2 {
+		t.Fatalf("CommandCost(brathd) = %d, want 2", got)
+	}
+
+	route := RouteSpec{Name: "brat", Aliases: []string{"brathd"}, Category: "maker",
+		Handler: func(context.Context, *CommandContext) error { return nil }}
+
+	// .brat (canonical): cost 1.
+	p1 := newPipeline(t, route)
+	p1.grantCredits(t, 100)
+	if got := p1.d.Dispatch(context.Background(), dmEnv("alias-brat", "brat"), time.Now()); got != ResultOK {
+		t.Fatalf("brat dispatch = %v, want OK", got)
+	}
+	if c := p1.txCost(t); c != 1 {
+		t.Fatalf("brat ledger cost = %d, want 1", c)
+	}
+
+	// .brathd (alias, same handler): cost 2 — the trigger's cost wins over the
+	// canonical name's.
+	p2 := newPipeline(t, route)
+	p2.grantCredits(t, 100)
+	if got := p2.d.Dispatch(context.Background(), dmEnv("alias-brathd", "brathd"), time.Now()); got != ResultOK {
+		t.Fatalf("brathd dispatch = %v, want OK", got)
+	}
+	if c := p2.txCost(t); c != 2 {
+		t.Fatalf("brathd ledger cost = %d, want 2 (alias trigger cost)", c)
+	}
+}
+
+// TestDispatchUnknownTriggerCannotBypass proves an unknown command never
+// reaches the reserve (the Router rejects it first), so it cannot pick a free
+// cost. Belt-and-braces on the credit path.
+func TestDispatchUnknownTriggerCannotBypass(t *testing.T) {
+	p := newPipeline(t, RouteSpec{Name: "brat", Category: "maker",
+		Handler: func(context.Context, *CommandContext) error { return nil }})
+	p.grantCredits(t, 100)
+	if got := p.d.Dispatch(context.Background(), dmEnv("alias-unknown", "notacmd"), time.Now()); got != ResultUnknownCommand {
+		t.Fatalf("unknown dispatch = %v, want ResultUnknownCommand", got)
+	}
+	if n := p.txCount(t); n != 0 {
+		t.Fatalf("unknown command wrote %d ledger rows, want 0", n)
+	}
+}
+
+// ---------- refund truth ----------
+
+// TestDispatchMediaFailureReportsFullRefund proves a non-owner media failure
+// reports the actual full refund (amount == cost).
+func TestDispatchMediaFailureReportsFullRefund(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(_ context.Context, cc *CommandContext) error {
+		cc.MarkMediaFailed()
+		return nil
+	}))
+	p.grantCredits(t, 100)
+	if got := p.d.Dispatch(context.Background(), dmEnv("fb-full", "paid"), time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed", got)
+	}
+	if status := p.txStatus(t); status != "refunded" {
+		t.Fatalf("tx status = %s, want refunded", status)
+	}
+	if len(p.msgr.replies) != 1 || !strings.Contains(p.msgr.replies[0], "penuh") {
+		t.Fatalf("full-refund feedback = %q, want a full-refund claim", p.msgr.replies)
+	}
+}
+
+// TestDispatchOwnerMediaFailureClaimsNoAmount proves the Noop path (owner /
+// cost-0) never fakes a refunded amount: nothing was charged.
+func TestDispatchOwnerMediaFailureClaimsNoAmount(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(_ context.Context, cc *CommandContext) error {
+		cc.MarkMediaFailed()
+		return nil
+	}))
+	env := dmEnv("fb-owner", "paid")
+	env.SenderJID = ownerJID
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultFailed {
+		t.Fatalf("owner media dispatch = %v, want Failed", got)
+	}
+	if n := p.txCount(t); n != 0 {
+		t.Fatalf("owner wrote %d ledger rows, want 0 (Noop)", n)
+	}
+	if len(p.msgr.replies) != 1 {
+		t.Fatalf("replies = %q, want one media-failure line", p.msgr.replies)
+	}
+	reply := p.msgr.replies[0]
+	for _, banned := range []string{"penuh", "refund", "credit lu"} {
+		if strings.Contains(reply, banned) {
+			t.Fatalf("owner media reply %q fakes a refunded amount (contains %q)", reply, banned)
+		}
+	}
+}
+
+// TestRefundFeedbackPartialAndError exercises the copy helper directly for the
+// partial-amount and refund-error cases the current table cannot reach
+// end-to-end (no cost carries a DefaultRefundRatio yet).
+func TestRefundFeedbackPartialAndError(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	send := func(lease *credits.Lease, amount int64, refundErr error) string {
+		before := len(p.msgr.replies)
+		cc := &CommandContext{Envelope: dmEnv("fb-unit", "paid"), Reply: p.msgr}
+		p.d.refundFeedback(context.Background(), logger, cc, cc.Envelope, "paid", lease, amount, refundErr, nil)
+		if len(p.msgr.replies) != before+1 {
+			t.Fatalf("refundFeedback sent %d replies, want 1", len(p.msgr.replies)-before)
+		}
+		return p.msgr.replies[len(p.msgr.replies)-1]
+	}
+
+	// Partial: cost 35, only 18 came back — never claim "penuh".
+	partial := send(&credits.Lease{Cost: 35}, 18, nil)
+	if strings.Contains(partial, "penuh") {
+		t.Fatalf("partial refund claimed full: %q", partial)
+	}
+	if !strings.Contains(partial, "18") || !strings.Contains(partial, "35") {
+		t.Fatalf("partial refund missing actual amounts: %q", partial)
+	}
+
+	// Error: never claim success.
+	failed := send(&credits.Lease{Cost: 35}, 0, errors.New("db down"))
+	if strings.Contains(failed, "penuh") || strings.Contains(failed, "✅") {
+		t.Fatalf("errored refund claimed success: %q", failed)
+	}
+
+	// Full: amount == cost.
+	full := send(&credits.Lease{Cost: 35}, 35, nil)
+	if !strings.Contains(full, "penuh") {
+		t.Fatalf("full refund not reported as full: %q", full)
+	}
+}
+
+// TestDispatchHandlerErrorSendsOneMessage proves a handler error is no longer
+// silent for the user: exactly one bounded generic failure+refund message, with
+// no provider error, URL or key leaked into the text.
+func TestDispatchHandlerErrorSendsOneMessage(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+		return errors.New("upstream https://provider.example/secret?key=sk-LEAK")
+	}))
+	p.grantCredits(t, 100)
+	if got := p.d.Dispatch(context.Background(), dmEnv("fb-err", "paid"), time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed", got)
+	}
+	if status := p.txStatus(t); status != "refunded" {
+		t.Fatalf("tx status = %s, want refunded", status)
+	}
+	if len(p.msgr.replies) != 1 {
+		t.Fatalf("replies = %q, want exactly one failure message", p.msgr.replies)
+	}
+	reply := p.msgr.replies[0]
+	if !strings.Contains(reply, "paid") || !strings.Contains(reply, "refund") {
+		t.Fatalf("failure reply missing command/refund: %q", reply)
+	}
+	for _, leak := range []string{"provider.example", "sk-LEAK", "https://"} {
+		if strings.Contains(reply, leak) {
+			t.Fatalf("failure reply leaked %q: %q", leak, reply)
+		}
+	}
+}
+
+// ---------- canceled-request credit cleanup ----------
+
+// TestDispatchCancelDuringHandlerRefundsOnce proves the financial cleanup of an
+// already-admitted command survives request cancellation: using the canceled
+// request ctx for the refund would leave the lease reserved. The reservation
+// must be refunded exactly once and the balance restored.
+func TestDispatchCancelDuringHandlerRefundsOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	p := newPipeline(t, paidRoute(func(hctx context.Context, _ *CommandContext) error {
+		close(started)
+		<-hctx.Done() // hold until the request is canceled
+		return hctx.Err()
+	}))
+	p.grantCredits(t, 100)
+
+	type outcome struct {
+		res Result
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		done <- outcome{p.d.Dispatch(ctx, dmEnv("fb-cancel", "paid"), time.Now())}
+	}()
+
+	<-started
+	cancel()
+	select {
+	case got := <-done:
+		if got.res != ResultFailed {
+			t.Fatalf("canceled dispatch = %v, want Failed", got.res)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("dispatch did not return after cancellation")
+	}
+
+	if status := p.txStatus(t); status != "refunded" {
+		t.Fatalf("tx status = %s, want refunded (canceled refund must still commit)", status)
+	}
+	if n := p.txCount(t); n != 1 {
+		t.Fatalf("%d ledger rows, want 1 (single reservation)", n)
+	}
+	if bal := p.credits(t); bal != 100 {
+		t.Fatalf("balance = %d, want 100 (refunded exactly once)", bal)
+	}
+}
+
+// TestDispatchCanceledRequestStillClearsTyping proves the presence cleanup runs
+// on a detached budget: a canceled request still emits the final paused, and
+// no composing ping lands after it.
+func TestDispatchCanceledRequestStillClearsTyping(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	p := newPipeline(t, paidRoute(func(hctx context.Context, _ *CommandContext) error {
+		close(started)
+		<-hctx.Done()
+		return hctx.Err()
+	}))
+	fp := newPresenceRecorder()
+	p.d.Presence = fp
+	p.d.AutoTyping = func() bool { return true }
+	p.grantCredits(t, 100)
+
+	done := make(chan Result, 1)
+	go func() { done <- p.d.Dispatch(ctx, dmEnv("fb-cancel-presence", "paid"), time.Now()) }()
+	<-started
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("dispatch did not return after cancellation")
+	}
+
+	calls := fp.snapshot()
+	if len(calls) < 2 || !calls[0] || calls[len(calls)-1] {
+		t.Fatalf("presence calls = %v, want composing… then exactly one trailing pause", calls)
+	}
+	for i, composing := range calls[:len(calls)-1] {
+		if !composing {
+			t.Fatalf("presence call %d = paused before the final pause: %v", i, calls)
+		}
+	}
+}
+
+// ---------- typing renewal helper ----------
+
+// presenceRecorder is a mutex-guarded ChatPresence fake: the renewal goroutine
+// appends while the handler goroutine may read, so it cannot share the plain
+// slice fake from dispatch_test.go race-free.
+type presenceRecorder struct {
+	mu    sync.Mutex
+	calls []bool
+}
+
+func newPresenceRecorder() *presenceRecorder { return &presenceRecorder{} }
+
+func (r *presenceRecorder) SendChatState(_ context.Context, _ string, composing bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, composing)
+	return nil
+}
+
+func (r *presenceRecorder) snapshot() []bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]bool(nil), r.calls...)
+}
+
+// TestTypingSessionRenewsThenSinglePause proves the renewal loop with an
+// injected short interval: composing repeats, and the join guarantees exactly
+// one trailing pause with nothing after it.
+func TestTypingSessionRenewsThenSinglePause(t *testing.T) {
+	rec := newPresenceRecorder()
+	session := startTypingSession(context.Background(), rec, "chat@x", 5*time.Millisecond, time.Second, 50*time.Millisecond)
+	time.Sleep(40 * time.Millisecond) // let several renewals fire
+	session.Stop(context.Background())
+
+	calls := rec.snapshot()
+	if len(calls) < 3 {
+		t.Fatalf("presence calls = %v, want the first ping plus renewals", calls)
+	}
+	if !calls[0] {
+		t.Fatalf("first call = paused, want composing: %v", calls)
+	}
+	if calls[len(calls)-1] {
+		t.Fatalf("last call = composing, want the single trailing pause: %v", calls)
+	}
+	pauses := 0
+	for _, composing := range calls {
+		if !composing {
+			pauses++
+		}
+	}
+	if pauses != 1 {
+		t.Fatalf("pauses = %d, want exactly 1: %v", pauses, calls)
+	}
+	// Stop is idempotent; a second call must not add another pause.
+	session.Stop(context.Background())
+	if got := rec.snapshot(); len(got) != len(calls) {
+		t.Fatalf("second Stop changed calls: %d -> %d", len(calls), len(got))
+	}
+}
+
+// TestTypingSessionNilPresenceIsNoop proves the helper degrades to a nil session
+// when presence/chat is absent, so callers never branch on chatstate support.
+func TestTypingSessionNilPresenceIsNoop(t *testing.T) {
+	if s := startTypingSession(context.Background(), nil, "chat@x", 0, 0, 0); s != nil {
+		t.Fatal("nil presence must yield a nil session")
+	}
+	var s *typingSession
+	s.Stop(context.Background()) // nil-receiver Stop must not panic
+}
