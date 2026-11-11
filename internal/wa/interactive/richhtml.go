@@ -1,11 +1,12 @@
 // richhtml.go - rich-HTML chat bubble builder, the Go port of v1
-// toolkit/ui/richHtml.js: the wire shape proven to render inline HTML in a
-// WhatsApp chat bubble (v1 live-tested 2026-09-04).
+// toolkit/ui/richHtml.js Source v1 wire contract (v1 live-tested 2026-09-04,
+// its own repo note); current-device render QA is pending on this port.
 //
 // Envelope: botForwardedMessage.message.richResponseMessage with a
-// GenAIaeacdsnwHtmlPrimitive carrying the raw markup inside the base64
-// unifiedResponse JSON. Android shows a one-time "Unduh" confirmation for
-// unsigned bot content - every third-party bot ships with the same tap.
+// GenAIaeacdsnwHtmlPrimitive carrying the raw markup inside the
+// unifiedResponse JSON. The v1 note about a one-time "Unduh" confirmation
+// for unsigned bot content is the v1 client observation; device QA on this
+// port is pending.
 package interactive
 
 import (
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	waAICommon "go.mau.fi/whatsmeow/proto/waAICommon"
 	waAICommonDeprecated "go.mau.fi/whatsmeow/proto/waAICommonDeprecated"
@@ -32,72 +34,84 @@ const MaxHTMLBytes = 900_000
 const htmlPrimitiveType = "GenAIaeacdsnwHtmlPrimitive"
 const singleLayoutViewModelType = "GenAISingleLayoutViewModel"
 
-// generateID produces a random 8-4-4-4-12 hex ID (v1 randomUUID response_id
-// is a client-generated opaque token; hex UUID keeps the same shape without
-// importing a UUID package).
+// generateID produces a random RFC 4122 v4-shaped ID (version and variant
+// bits set) matching v1's crypto.randomUUID response_id token shape.
 func generateID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", fmt.Errorf("richhtml: response id: %w", err)
 	}
+	b[6] = (b[6] & 0x0f) | 0x40 // version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 variant
 	s := hex.EncodeToString(b[:])
 	return s[0:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:32], nil
 }
 
-// Header mirrors the __typename'd JSON the Android client parses out of the
-// unified response. Field names are the pinned proto JSON contract.
-type Header struct {
-	ResponseID string `json:"response_id"`
-	Sections   []struct {
-		ViewModel struct {
-			Primitive struct {
-				TypeName       string   `json:"__typename"`
-				Payload        string   `json:"payload"`
-				TrustedSources []string `json:"trusted_sources"`
-			} `json:"primitive"`
-			TypeName string `json:"__typename"`
-		} `json:"view_model"`
-	} `json:"sections"`
+// richResponse is the __typename'd unified-response JSON the client parses.
+// Field names are the pinned v1 wire contract (camelCase + __typename), not
+// Go conventions, hence the non-standard tags.
+type richResponse struct {
+	ResponseID string        `json:"response_id"`
+	Sections   []richSection `json:"sections"`
 }
 
-// Build assembles the bot-forwarded rich-HTML message: the raw HTML rides a
-// GenAIaeacdsnwHtmlPrimitive inside base64(unifiedResponse JSON) - the JSON
-// is the ONLY serialization of the data field (proto bytes, never re-encoded);
-// title becomes the bot disclaimer text (<= 120 chars) and fallbackText the
+type richSection struct {
+	ViewModel richViewModel `json:"view_model"`
+}
+
+type richViewModel struct {
+	Primitive richPrimitive `json:"primitive"`
+	TypeName  string        `json:"__typename"`
+}
+
+type richPrimitive struct {
+	TypeName       string   `json:"__typename"`
+	Payload        string   `json:"payload"`
+	TrustedSources []string `json:"trusted_sources"`
+}
+
+// truncateRunes caps s to max runes (byte slicing would split multi-byte
+// characters).
+func truncateRunes(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:max])
+}
+
+// BuildRichHTML assembles the bot-forwarded rich-HTML message: the raw HTML
+// rides a GenAIaeacdsnwHtmlPrimitive inside the unifiedResponse JSON, whose
+// bytes are stored directly in the proto data field (bytes on the wire,
+// base64 appears only in JSON serializers of that field - one serialization,
+// never re-encoded). Source v1 wire contract; device render QA pending.
+// title becomes the bot disclaimer text (<= 120 runes) and fallbackText the
 // always-shown text submessage (the grace for clients that cannot render
 // rich HTML). Errors on empty HTML or size overrun.
-func Build(html, title, fallbackText string) (*waE2E.Message, error) {
-	markup := html
-	if strings.TrimSpace(markup) == "" {
+func BuildRichHTML(html, title, fallbackText string) (*waE2E.Message, error) {
+	if strings.TrimSpace(html) == "" {
 		return nil, errors.New("richhtml: html is required")
 	}
-	if len(markup) > MaxHTMLBytes {
-		return nil, fmt.Errorf("richhtml: payload too large (%d bytes, max %d)", len(markup), MaxHTMLBytes)
+	if len(html) > MaxHTMLBytes {
+		return nil, fmt.Errorf("richhtml: payload too large (%d bytes, max %d)", len(html), MaxHTMLBytes)
 	}
 	responseID, err := generateID()
 	if err != nil {
 		return nil, err
 	}
-	var h Header
-	h.ResponseID = responseID
-	h.Sections = make([]struct {
-		ViewModel struct {
-			Primitive struct {
-				TypeName       string   `json:"__typename"`
-				Payload        string   `json:"payload"`
-				TrustedSources []string `json:"trusted_sources"`
-			} `json:"primitive"`
-			TypeName string `json:"__typename"`
-		} `json:"view_model"`
-	}, 1)
-	if err := json.Unmarshal([]byte(fmt.Sprintf(
-		`{"response_id":%q,"sections":[{"view_model":{"primitive":{"__typename":"%s","payload":%s,"trusted_sources":[]},"__typename":"%s"}}]}`,
-		responseID, htmlPrimitiveType,
-		mustJSONString(markup), singleLayoutViewModelType,
-	)), &h); err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(h)
+	data, err := json.Marshal(richResponse{
+		ResponseID: responseID,
+		Sections: []richSection{{
+			ViewModel: richViewModel{
+				Primitive: richPrimitive{
+					TypeName:       htmlPrimitiveType,
+					Payload:        html,
+					TrustedSources: []string{},
+				},
+				TypeName: singleLayoutViewModelType,
+			},
+		}},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("richhtml: unified response: %w", err)
 	}
@@ -105,13 +119,9 @@ func Build(html, title, fallbackText string) (*waE2E.Message, error) {
 	if strings.TrimSpace(messageText) == "" {
 		messageText = "game"
 	}
-	if len(messageText) > 400 {
-		messageText = messageText[:400]
-	}
-	disclaimer := title
-	if len(disclaimer) > 120 {
-		disclaimer = disclaimer[:120]
-	}
+	messageText = truncateRunes(messageText, 400)
+	disclaimer := truncateRunes(title, 120)
+
 	msgType := waAICommonDeprecated.AIRichResponseMessageType_AI_RICH_RESPONSE_TYPE_STANDARD
 	subType := waAICommonDeprecated.AIRichResponseSubMessageType_AI_RICH_RESPONSE_TEXT
 	forwardOrigin := waE2E.ContextInfo_META_AI
@@ -148,14 +158,4 @@ func Build(html, title, fallbackText string) (*waE2E.Message, error) {
 			},
 		},
 	}, nil
-}
-
-// mustJSONString JSON-escapes s for inline template assembly.
-func mustJSONString(s string) string {
-	b, err := json.Marshal(s)
-	if err != nil {
-		// json.Marshal of a string cannot fail; never bet the payload on it.
-		return `""`
-	}
-	return string(b)
 }
