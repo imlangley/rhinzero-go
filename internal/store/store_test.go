@@ -333,7 +333,7 @@ func TestExpireStaleReservationsGlobal(t *testing.T) {
 	// Anchor deterministically inside a single 12h WIB window (13:00 WIB -> 13:31 WIB)
 	// so real wall-clock crossings near 00:00/12:00 WIB never make this test time-of-day flaky.
 	baseNow := time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC).UnixMilli() // 13:00 WIB
-	futureSameWindow := baseNow + 31*60*1000                               // 13:31 WIB
+	futureSameWindow := baseNow + 31*60*1000                             // 13:31 WIB
 	for _, jid := range []string{"a@s.whatsapp.net", "b@s.whatsapp.net"} {
 		if _, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Cost: 2, NowMS: baseNow}); err != nil {
 			t.Fatalf("reserve %s: %v", jid, err)
@@ -356,7 +356,7 @@ func TestExpireStaleReservationsGlobal(t *testing.T) {
 	// Cross-window case (11:40 WIB -> 12:11 WIB): stale daily_used from the prior
 	// window must NOT inflate the new window, while permanent balance_used IS restored.
 	crossStart := time.Date(2026, 11, 11, 4, 40, 0, 0, time.UTC).UnixMilli() // 11:40 WIB
-	crossSweep := crossStart + 31*60*1000                                     // 12:11 WIB
+	crossSweep := crossStart + 31*60*1000                                    // 12:11 WIB
 	if _, err := db.GetOrCreateProfile(ctx, "c@s.whatsapp.net", ""); err != nil {
 		t.Fatal(err)
 	}
