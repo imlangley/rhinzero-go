@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05070d">
+<link rel="icon" href="data:,">
+<title>Tic Tac Toe</title>
+<style>
+:root{
+  --bg:#05070d;--panel:#0b1020;--panel2:#0e1428;--line:#1c2542;
+  --text:#eef1f8;--dim:#8a93ad;--accent:#33e2ff;--amber:#c9b458;
+  --purple:#a855ff;--green:#3ef7a3;--red:#ff4d6d;--gold:#ffd84d;
+}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;
+  user-select:none;-webkit-user-select:none}
+html,body{min-height:100vh;background:var(--bg);color:var(--text);overscroll-behavior:none;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+body{background:radial-gradient(120% 80% at 50% 0%,#101436 0%,var(--bg) 58%)}
+#app{min-height:100vh;max-width:460px;margin:0 auto;display:flex;flex-direction:column;gap:11px;
+  align-items:center;padding:calc(12px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom))}
+#top{width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px}
+#ttl{font-size:15px;font-weight:700;letter-spacing:.18em;color:var(--accent)}
+#ttl small{display:block;font-size:9px;letter-spacing:.16em;color:var(--dim);font-weight:600;margin-top:3px}
+.chip{background:var(--panel);border:1px solid var(--line);color:var(--dim);border-radius:9px;
+  padding:9px 13px;font:700 11px/1 inherit;letter-spacing:.1em;cursor:pointer;min-width:96px}
+.chip:active{color:var(--text);border-color:var(--accent)}
+#stats{width:100%;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);
+  border-radius:12px;padding:9px 11px;text-align:center;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.stat span{display:block;font-size:8px;letter-spacing:.14em;color:var(--dim);font-weight:700}
+.stat b{display:block;font-size:20px;font-weight:800;margin-top:3px;font-variant-numeric:tabular-nums}
+.stat.w b{color:var(--green)}
+.stat.d b{color:var(--amber)}
+.stat.l b{color:var(--red)}
+#status{font-size:12px;font-weight:700;letter-spacing:.16em;color:var(--dim);min-height:16px;text-align:center}
+#status.x{color:var(--accent)}
+#status.o{color:var(--purple)}
+#status.end{color:var(--gold)}
+#board{position:relative;display:grid;grid-template-columns:repeat(3,1fr);
+  grid-template-rows:repeat(3,1fr);gap:9px}
+.cell{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);
+  border-radius:16px;display:flex;align-items:center;justify-content:center;cursor:pointer;
+  box-shadow:0 7px 20px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.05);
+  transition:background .15s,border-color .15s}
+.cell:active{transform:translateY(1px)}
+.cell.win{background:#1a2140;border-color:var(--gold);
+  box-shadow:0 0 20px rgba(255,216,77,.3),inset 0 0 16px rgba(255,216,77,.12)}
+.mark{width:60%;height:60%;fill:none;stroke-linecap:round}
+.x line{stroke:var(--accent);stroke-width:11;
+  filter:drop-shadow(0 0 5px rgba(51,226,255,.55));
+  stroke-dasharray:64;stroke-dashoffset:64;animation:draw .2s ease-out forwards}
+.x line:nth-child(2){animation-delay:.11s}
+.o circle{stroke:var(--purple);stroke-width:11;
+  filter:drop-shadow(0 0 5px rgba(168,85,255,.55));
+  stroke-dasharray:146;stroke-dashoffset:146;animation:draw .26s ease-out forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+#winline{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;
+  transition:opacity .18s}
+#winline.show{opacity:1}
+#wl{stroke:var(--gold);stroke-width:7;stroke-linecap:round;fill:none;
+  filter:drop-shadow(0 0 7px rgba(255,216,77,.85))}
+#winline.show #wl{animation:drawLine .34s ease-out forwards}
+@keyframes drawLine{to{stroke-dashoffset:0}}
+#hint{font-size:10px;letter-spacing:.18em;color:var(--dim);font-weight:700;text-align:center;
+  min-height:13px}
+#hint.go{color:var(--accent);animation:pulse 1.5s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.5}50%{opacity:1}}
+#actions{display:flex;gap:8px;margin-top:auto;width:100%}
+.act{flex:1;background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);
+  color:var(--text);border-radius:12px;padding:14px 10px;font:700 11px/1 inherit;letter-spacing:.12em;
+  cursor:pointer;box-shadow:0 5px 14px rgba(0,0,0,.35)}
+.act:active{border-color:var(--accent);background:#132039;transform:translateY(1px)}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <div id="ttl">TIC TAC TOE<small id="subtitle">MINIMAX OPPONENT</small></div>
+    <button class="chip" id="modebtn">VS AI</button>
+  </div>
+  <div id="stats">
+    <div class="stat w"><span id="lw">WINS</span><b id="tw">0</b></div>
+    <div class="stat d"><span>DRAWS</span><b id="td">0</b></div>
+    <div class="stat l"><span id="ll">LOSSES</span><b id="tl">0</b></div>
+  </div>
+  <div id="status" class="x">YOUR TURN — X</div>
+  <div id="board">
+    <svg id="winline" viewBox="0 0 300 300" preserveAspectRatio="none"><line id="wl" x1="0" y1="0" x2="0" y2="0"/></svg>
+  </div>
+  <div id="hint">TAP A CELL TO PLAY</div>
+  <div id="actions">
+    <button class="act" id="newbtn">NEW ROUND</button>
+    <button class="act" id="clearbtn">RESET TALLY</button>
+  </div>
+</div>
+<script>
+(function(){
+"use strict";
+var LINES=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+var X_SVG='<svg class="mark x" viewBox="0 0 100 100"><line x1="28" y1="28" x2="72" y2="72"/><line x1="72" y1="28" x2="28" y2="72"/></svg>';
+var O_SVG='<svg class="mark o" viewBox="0 0 100 100"><circle cx="50" cy="50" r="23"/></svg>';
+var BLUNDER=0.2;
+var board=document.getElementById("board");
+var wsvg=document.getElementById("winline"),wl=document.getElementById("wl");
+var statusEl=document.getElementById("status"),hintEl=document.getElementById("hint");
+var modeBtn=document.getElementById("modebtn"),subEl=document.getElementById("subtitle");
+var tw=document.getElementById("tw"),td=document.getElementById("td"),tl=document.getElementById("tl");
+var lw=document.getElementById("lw"),ll=document.getElementById("ll");
+var cells=[];
+var bd,turn,mode="ai",done=false,tally={w:0,d:0,l:0},thinking=false,lastWin=null;
+
+function buildBoard(){
+  for(var i=0;i<9;i++){
+    var c=document.createElement("div");
+    c.className="cell";c.setAttribute("data-i",String(i));
+    board.appendChild(c);cells.push(c);
+  }
+  board.appendChild(wsvg);
+}
+function layout(){
+  var b=Math.max(210,Math.min(window.innerWidth-32,window.innerHeight*0.42,340));
+  board.style.width=b+"px";board.style.height=b+"px";
+  if(lastWin)drawWinLine(lastWin);
+}
+function winnerOf(g){
+  for(var i=0;i<LINES.length;i++){
+    var L=LINES[i],a=g[L[0]];
+    if(a&&a===g[L[1]]&&a===g[L[2]])return {p:a,line:L};
+  }
+  return null;
+}
+function isFull(g){
+  for(var i=0;i<9;i++)if(!g[i])return false;
+  return true;
+}
+function minimax(g,player,depth){
+  var w=winnerOf(g);
+  if(w)return w.p==="O"?10-depth:depth-10;
+  if(isFull(g))return 0;
+  var best=player==="O"?-99:99;
+  for(var i=0;i<9;i++){
+    if(g[i])continue;
+    g[i]=player;
+    var s=minimax(g,player==="O"?"X":"O",depth+1);
+    g[i]=null;
+    if(player==="O"){if(s>best)best=s;}else if(s<best)best=s;
+  }
+  return best;
+}
+function legalMoves(g){
+  var out=[];for(var i=0;i<9;i++)if(!g[i])out.push(i);
+  return out;
+}
+function pickAiMove(){
+  var free=legalMoves(bd);
+  if(!free.length)return -1;
+  if(free.length===9)return 4;
+  if(Math.random()<BLUNDER)return free[Math.floor(Math.random()*free.length)];
+  var bestScore=-99,picks=[];
+  for(var i=0;i<free.length;i++){
+    bd[free[i]]="O";
+    var s=minimax(bd,"X",1);
+    bd[free[i]]=null;
+    if(s>bestScore){bestScore=s;picks=[free[i]];}
+    else if(s===bestScore)picks.push(free[i]);
+  }
+  return picks[Math.floor(Math.random()*picks.length)];
+}
+function setStatus(text,cls){
+  statusEl.textContent=text;
+  statusEl.className=cls||"";
+}
+function tallyHud(){
+  if(mode==="ai"){
+    lw.textContent="WINS";ll.textContent="LOSSES";
+    tw.textContent=tally.w;td.textContent=tally.d;tl.textContent=tally.l;
+  }else{
+    lw.textContent="X WINS";ll.textContent="O WINS";
+    tw.textContent=tally.w;td.textContent=tally.d;tl.textContent=tally.l;
+  }
+}
+function score(){return tally.w*10+tally.d*3;}
+function drawWinLine(line){
+  lastWin=line;
+  var br=board.getBoundingClientRect();
+  var a=cells[line[0]].getBoundingClientRect();
+  var c=cells[line[2]].getBoundingClientRect();
+  var x1=a.left+a.width/2-br.left,y1=a.top+a.height/2-br.top;
+  var x2=c.left+c.width/2-br.left,y2=c.top+c.height/2-br.top;
+  var len=Math.sqrt((x2-x1)*(x2-x1)+(y2-y1)*(y2-y1))+2;
+  wsvg.setAttribute("viewBox","0 0 "+Math.round(br.width)+" "+Math.round(br.height));
+  wl.setAttribute("x1",Math.round(x1));wl.setAttribute("y1",Math.round(y1));
+  wl.setAttribute("x2",Math.round(x2));wl.setAttribute("y2",Math.round(y2));
+  wl.style.strokeDasharray=len;
+  wl.style.strokeDashoffset=len;
+  wsvg.classList.remove("show");
+  void wsvg.getBoundingClientRect();
+  wsvg.classList.add("show");
+}
+function finish(result,line){
+  done=true;
+  if(line){
+    line.forEach(function(i){cells[i].classList.add("win");});
+    drawWinLine(line);
+  }
+  if(result==="X"){
+    tally.w++;
+    setStatus(mode==="ai"?"YOU WIN":"X WINS","end");
+  }else if(result==="O"){
+    if(mode==="ai")tally.l++;else tally.w++;
+    setStatus(mode==="ai"?"AI WINS":"O WINS","end");
+  }else{
+    tally.d++;
+    setStatus("DRAW","end");
+  }
+  tallyHud();
+  hintEl.textContent="TAP BOARD OR NEW ROUND TO PLAY AGAIN";
+  hintEl.className="go";
+  report(score());
+}
+function place(i,p){
+  bd[i]=p;
+  cells[i].innerHTML=p==="X"?X_SVG:O_SVG;
+  cells[i].classList.add("taken");
+}
+function afterMove(){
+  var w=winnerOf(bd);
+  if(w){finish(w.p,w.line);return true;}
+  if(isFull(bd)){finish("draw",null);return true;}
+  return false;
+}
+function aiTurn(){
+  if(done||mode!=="ai")return;
+  thinking=true;
+  setStatus("AI THINKING","o");
+  setTimeout(function(){
+    thinking=false;
+    if(done||mode!=="ai")return;
+    var m=pickAiMove();
+    if(m<0)return;
+    place(m,"O");
+    if(afterMove())return;
+    turn="X";
+    setStatus(mode==="ai"?"YOUR TURN — X":"X TO MOVE","x");
+  },280);
+}
+function tap(i){
+  if(done){newRound();return;}
+  if(thinking)return;
+  if(mode==="ai"&&turn!=="X")return;
+  if(bd[i])return;
+  var p=turn;
+  place(i,p);
+  if(afterMove())return;
+  turn=p==="X"?"O":"X";
+  if(mode==="ai"){
+    if(turn==="O")aiTurn();
+    else setStatus("YOUR TURN — X","x");
+  }else{
+    setStatus(turn==="X"?"X TO MOVE":"O TO MOVE",turn==="X"?"x":"o");
+  }
+}
+function newRound(){
+  bd=new Array(9).fill(null);
+  turn="X";done=false;thinking=false;lastWin=null;
+  cells.forEach(function(c){c.innerHTML="";c.className="cell";});
+  wsvg.classList.remove("show");
+  wl.style.strokeDashoffset="0";
+  hintEl.textContent=mode==="ai"?"TAP A CELL TO PLAY":"X STARTS — TAP A CELL";
+  hintEl.className="";
+  setStatus(mode==="ai"?"YOUR TURN — X":"X TO MOVE","x");
+}
+function setMode(m){
+  mode=m;
+  modeBtn.textContent=mode==="ai"?"VS AI":"2 PLAYER";
+  subEl.textContent=mode==="ai"?"MINIMAX OPPONENT":"LOCAL PASS AND PLAY";
+  tally={w:0,d:0,l:0};
+  tallyHud();
+  newRound();
+}
+buildBoard();
+cells.forEach(function(c,i){
+  c.addEventListener("pointerdown",function(e){
+    e.preventDefault();
+    tap(i);
+  });
+});
+board.addEventListener("pointerdown",function(e){
+  if(!done)return;
+  if(e.target.closest&&e.target.closest(".cell"))return;
+  e.preventDefault();
+  newRound();
+});
+modeBtn.addEventListener("pointerdown",function(e){
+  e.preventDefault();
+  setMode(mode==="ai"?"2p":"ai");
+});
+document.getElementById("newbtn").addEventListener("pointerdown",function(e){
+  e.preventDefault();newRound();
+});
+document.getElementById("clearbtn").addEventListener("pointerdown",function(e){
+  e.preventDefault();tally={w:0,d:0,l:0};tallyHud();
+});
+window.addEventListener("keydown",function(e){
+  var k=e.key;
+  if(k>="1"&&k<="9"){tap(parseInt(k,10)-1);e.preventDefault();return;}
+  if(k==="r"||k==="R")newRound();
+  if(k==="m"||k==="M")setMode(mode==="ai"?"2p":"ai");
+});
+window.addEventListener("resize",layout);
+function report(){}
+layout();setMode("ai");tallyHud();
+})();
+</script>
+</body>
+</html>
