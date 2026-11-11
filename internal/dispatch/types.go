@@ -1,0 +1,83 @@
+// Package dispatch routes inbound command envelopes to compiled handlers.
+//
+// v1 (helpers/eventHub/dispatcher.js + loader.js) re-ran every module's
+// registration function on each invocation inside a per-file serial
+// reloadQueues chain. v2 builds the command table ONCE at boot (Registry →
+// Freeze → Router) and dispatches with an O(1) immutable map lookup, so
+// concurrent commands never serialize on registration.
+//
+// The guard pipeline lives in guards.go (Dispatcher): dedupe → mode/ban →
+// reaction guard → permission guards → rate limit → credit reserve → handler
+// → commit/refund. Failed commands NEVER burn user credits.
+package dispatch
+
+import (
+	"context"
+	"sync/atomic"
+
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+)
+
+// ReplyMessenger is the outbound surface handlers and guards may use. The bot
+// adapter (M5) provides the implementation; tests provide fakes.
+type ReplyMessenger interface {
+	// ReplyText sends text to chatJID, quoting targetMsgID when non-empty.
+	ReplyText(ctx context.Context, chatJID, quotedID, text string) error
+	// React sets emoji on targetMsgID (an empty emoji clears the reaction).
+	React(ctx context.Context, chatJID, targetMsgID, emoji string) error
+	// RevokeMessage unsend-stanza senderJID's msgID in chatJID.
+	RevokeMessage(ctx context.Context, chatJID, senderJID, msgID string) error
+}
+
+// GroupInspector answers per-group moderation questions lazily (only the
+// guards that actually need them pay the metadata round-trip).
+type GroupInspector interface {
+	IsGroupAdmin(ctx context.Context, groupJID, userJID string) (isUserAdmin, isBotAdmin bool, err error)
+	IsCommandBanned(ctx context.Context, groupJID, cmd string) (bool, error)
+}
+
+// HandlerFunc is one command's implementation. Returning nil only counts as
+// success when the handler did not call MarkMediaFailed; both handlers and
+// media plumbing report failure through the CommandContext, never silently.
+type HandlerFunc func(ctx context.Context, cc *CommandContext) error
+
+// RouteSpec is the declarative registration for one command.
+type RouteSpec struct {
+	Name        string // canonical command word, e.g. "menu"
+	Aliases     []string
+	Category    string
+	Description string
+
+	OwnerOnly        bool
+	AdminOnly        bool
+	BotAdminRequired bool
+	GroupOnly        bool
+	PrivateOnly      bool
+	AllowReaction    bool
+	RateLimitPerMin  int // 0 = unlimited
+	CustomCost       *int64
+	Handler          HandlerFunc
+}
+
+// CommandContext is passed to every handler invocation.
+type CommandContext struct {
+	Envelope        ingest.Envelope
+	Timer           *observability.CommandTimer
+	IsOwner         bool
+	IsGroupAdmin    bool
+	IsBotGroupAdmin bool
+	CreditLease     *credits.Lease
+	Reply           ReplyMessenger
+
+	mediaFailed atomic.Bool
+}
+
+// MarkMediaFailed tells the dispatcher the command failed part-way (e.g. the
+// media could not be fetched/sent) so the credit lease is refunded with the
+// command's media refund ratio instead of committed.
+func (cc *CommandContext) MarkMediaFailed() { cc.mediaFailed.Store(true) }
+
+// MediaFailed reports whether MarkMediaFailed was called.
+func (cc *CommandContext) MediaFailed() bool { return cc.mediaFailed.Load() }
