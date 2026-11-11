@@ -69,6 +69,8 @@ type RuntimeCfg struct {
 	Menu             MenuCfg        `json:"menu"`
 	// Call is v1 cfg.call {block, reject} (index.js:641 — anti-call policy).
 	Call CallCfg `json:"call,omitempty"`
+	// ReactSW is v1 cfg.reactsw (index.js:424 — auto-react stories).
+	ReactSW ReactSWCfg `json:"reactsw,omitempty"`
 	// PrivateAutoAIGuard is v1's cfg.private_auto_ai_guard (verbatim shape).
 	// Nil → the code-context fallback applies (see app/autoguard.go).
 	PrivateAutoAIGuard *AIGuardConfig `json:"private_auto_ai_guard,omitempty"`
@@ -102,6 +104,12 @@ type AIGuardCategoryConfig struct {
 type CallCfg struct {
 	Block  bool `json:"block"`
 	Reject bool `json:"reject"`
+}
+
+// ReactSWCfg is v1 cfg.reactsw (index.js:424): auto-react to stories.
+type ReactSWCfg struct {
+	On     bool     `json:"on"`
+	Emojis []string `json:"emojis"`
 }
 
 type AIFileCfg struct {
