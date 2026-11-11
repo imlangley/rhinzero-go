@@ -56,6 +56,27 @@ type GroupInspector interface {
 // media plumbing report failure through the CommandContext, never silently.
 type HandlerFunc func(ctx context.Context, cc *CommandContext) error
 
+// UsageError reports "the input was wrong / there was nothing to do here" — a
+// help-shaped outcome, not a command failure. A handler returns it (or any
+// error wrapping it) instead of sending its own hint and returning nil, so the
+// dispatcher can refund the lease in FULL exactly once, send exactly one usage
+// message, skip the usage counter, and journal the frame as served instead of
+// retryable.
+//
+// Message is the single user-facing hint; empty means "say nothing". The
+// dispatcher owns the send, so the handler must not reply on this path.
+type UsageError struct {
+	Message string
+}
+
+// Error implements error.
+func (e *UsageError) Error() string {
+	if e == nil || e.Message == "" {
+		return "dispatch: usage"
+	}
+	return "dispatch: usage: " + e.Message
+}
+
 // RouteSpec is the declarative registration for one command.
 type RouteSpec struct {
 	Name        string // canonical command word, e.g. "menu"
