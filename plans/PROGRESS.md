@@ -19,8 +19,15 @@
 | M1.2 | **DONE** | `feat/m1-2-config` (5d8715d, merged fbc6801) | `go test ./internal/config` PASS; `BenchmarkSnapshot` = **0.4–3.0 ns/op, 0 allocs**; recovery 0-byte→`.bak` & corrupt→`.invalid` (`ErrConfigInvalidPreserved`) teruji; unknown JSON fields preserved; `configs/config.example.json` `owner=[]` | Tanpa rewrite-tick 20 detik v1; menulis hanya saat `.set` mutasi |
 | M1.3 | **DONE** | `feat/m1-3-4-observability-health` (08cb719, merged 9a06fed) | `go test ./internal/observability` PASS; PII redactor JID/phone/token/key precompiled + ASCII pre-scan (`6.9 µs/op`); `CommandTimer` µs monotonic; `HashSender` SHA-256 | — |
 | M1.4 | **DONE** | `feat/m1-3-4-observability-health` (f515d00, merged 9a06fed) | `go test ./internal/health` PASS; `/health`, `/health?details=1` (30s TTL cache, 20 concurrent calls = 1 probe), `/livez`, `/readyz` (200/503 di semua trigger), `404 {"status":"not_found"}` cocok v1 | — |
-| M1.5 | **DONE** | `feat/m1-5-store` (20540db, merged ddd9d59) | 16/16 test PASS; 20-goroutine reserve race → tepat 10 sukses / 10 `ErrInsufficientCredits`, saldo akhir 0, `0 SQLITE_BUSY`; `TestWhatsmeowContainerSmoke` PASS; **lookup @10k rows p99 = 0.520 ms** (budget <10 ms → **19× lebih kencang dari budget**) | Split SQLite: `.auth/whatsmeow-<session>.sqlite` + `.auth/app-data.sqlite`, writer 1 conn `BEGIN IMMEDIATE` + reader pool `NumCPU()` `query_only` |
-| M1.6 / M2.1 / M2.4 / M3.0+M3.4+M3.5 | WIP | worktree batch 2 | — | wiring App + ingest + credits + AI contract/composer/honesty |
+| M1.5 | **DONE** | `feat/m1-5-store` (20540db, merged ddd9d59; fix 8e7c53e/1248130) | 16/16 test PASS; 20-goroutine reserve race → tepat 10 sukses / 10 `ErrInsufficientCredits`, saldo akhir 0, `0 SQLITE_BUSY`; `TestWhatsmeowContainerSmoke` PASS; **lookup @10k rows p99 = 0.520 ms** (budget <10 ms → **19× lebih kencang dari budget**); cross-window WIB expiry test ditambahkan | Split SQLite: `.auth/whatsmeow-<session>.sqlite` + `.auth/app-data.sqlite`, writer 1 conn `BEGIN IMMEDIATE` + reader pool `NumCPU()` `query_only` |
+| M1.6 | WIP | `wt-m1-6` (`feat/m1-6-app-wiring`) | — | `internal/wa`, `internal/wa/interactive`, `internal/jobs/janitor`, `internal/app`, `cmd/rhinzero` |
+| M2.1 | **DONE** | `feat/m2-1-ingest` (165ff01, merged) | `go test ./internal/wa/ingest` PASS; `BenchmarkNormalize` = **1.19–1.43 µs/op, 10 allocs** (budget <5 µs); unwrap 8-depth cap, `NativeFlow` button ID routing, dedupe journal retry-once (first→process, dup→drop, failed→1× retry lalu lock) | — |
+| M2.4 | **DONE** | `feat/m2-4-credits` (24a0233, merged) | 17/17 test PASS; `soulbound` owner-only invariant (10M XP non-owner = `inseparable`); WIB 12h rollover; zero-DB-write bypass untuk owner/cost-0; `PublicGroupSummary()` zero plan/balance leak | — |
+| M3.0 | **DONE** | `feat/m3-0-4-5-ai-composer` (6c07808, merged) | `internal/ai/contract.go`: `Provider`, `ImageEditProvider`, `Tool`, `Registry`, 7 `ModelTier`, 4 `PromptPath` | — |
+| M3.4 | **DONE** | `feat/m3-0-4-5-ai-composer` (6c07808, merged) | 19/19 test `internal/ai/composer` PASS; `PersonaCache` di atas `os.Root` dgn invalidasi `(ModTime,Size)`; `ExtractCoreSection` cap 1850 char; DM vs Group privacy boundary teruji | — |
+| M3.5 | **DONE** | `feat/m3-0-4-5-ai-composer` (6c07808, merged) | Honesty invariant (`NOTHING READ` / `SEARCH SNIPPETS ONLY` / `PAGE READ` + anti-dismissal `halu`/`fanfic`/`hoax`/`ngarang`/`spoiler palsu`) terbukti hadir di **ke-4 jalur prompt** (`direct_default`, `direct_offline`, `tool_planning`, `final_synthesis`) | Menutup temuan Adversarial Review #7 |
+| M3.6 | **DONE** | `feat/m3-0-4-5-ai-composer` (6c07808, merged) | 10/10 test `internal/ai/compaction` PASS; threshold 64k / ceiling 256k / keep 25; paste tunggal 300k token masuk `ActionTruncateOversizedSingle` dgn marker eksplisit (tidak pernah silent drop) | — |
+| M2.2+2.3+2.5 / M3.1+3.2+3.3+3.7 / M4.1..4.4 / M5+M6 | WIP | worktree batch 3 (`wt-m2-dispatch`, `wt-m3-ai-runtime`, `wt-m4-media`, `wt-m5-m6-dl-groups`) | — | berjalan paralel |
 
 † **Bukti M0.0 (2026-11-11, semua dari sumber resmi):**
 
@@ -70,6 +77,9 @@
 | `internal/observability/` | `slog` JSON/text dengan PII/panel redactor, `CommandTimer`, `TraceMeta` |
 | `internal/health/` | Preflight checks + `/health`, `/livez`, `/readyz` (kontrak JSON v1 + cache 30s) |
 | `internal/store/` | SQLite normalized (`modernc`), split WA/app DB, WAL writer(1)+reader(NumCPU) pool, atomic credit ledger |
+| `internal/wa/ingest/` | Unwrap pesan berlapis (max depth 8), normalisasi `Envelope`, `NativeFlow` button routing, dedupe journal retry-once |
+| `internal/credits/` | Tabel cost command O(1), WIB 12h window, affinity tier (`soulbound` owner-only), `OwnerMatcher` atomic, DM vs Group boundary |
+| `internal/ai/` · `composer/` · `compaction/` | Kontrak AI, `PersonaCache` (`os.Root`), komposisi 4 jalur prompt + Honesty Invariant, compaction 64k/256k |
 | `persona/**` | 7 file prompt sistem Rhin disalin verbatim dari v1 (SHA-256 verified) |
 | `configs/config.example.json` · `.env.example` | Template konfigurasi public-safe (`owner=[]`, tanpa secret) |
 
