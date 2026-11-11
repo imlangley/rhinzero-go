@@ -23,7 +23,8 @@ const (
 )
 
 // ErrQueueFull is returned by Submit when the bounded wait queue is at 100%
-// capacity (v1 YtDlpQueueFullError / gallery-dl queue-full shape).
+// capacity (v1 YtDlpQueueFullError / gallery-dl queue-full shape) or when the
+// queue has been shut down.
 var ErrQueueFull = errors.New("download: queue full")
 
 // ErrURLRejected is returned by Submit when the URL fails SSRF validation.
@@ -36,22 +37,47 @@ const (
 	DefaultMaxQueue    = 20
 )
 
+// job is one queued download task. Its context derives from the submitting
+// handler's context — so a canceled handler cancels the work instead of
+// letting it run to completion against a dead chat — and is additionally
+// canceled when the queue shuts down, so queued work never starts after Close.
+type job struct {
+	ctx    context.Context
+	run    func(context.Context) error
+	cancel context.CancelFunc
+}
+
 // Queue is a bounded worker pool for download jobs: `concurrency` workers
 // drain a wait queue of capacity `maxQueue`. Submit rejects with ErrQueueFull
 // once every worker slot is busy and the wait queue is full.
+//
+// Lifecycle contract: Close cancels queued and in-flight job contexts and
+// joins the workers before returning, so no job can still be sending media
+// after shutdown has moved on to the WhatsApp socket or the store.
 type Queue struct {
 	name        string
 	concurrency int
 	maxQueue    int
-	jobs        chan func(context.Context)
+	jobs        chan *job
 	active      atomic.Int64
-	mu          sync.RWMutex
-	closed      bool
+
+	// live tracks jobs that have not finished yet (queued + running) so Close
+	// can cancel each one synchronously before it joins the workers. A plain
+	// AfterFunc watcher would be asynchronous and could let a worker pick up a
+	// queued job with a still-live context.
+	liveMu sync.Mutex
+	live   map[*job]struct{}
+
+	wg sync.WaitGroup
+
+	closeOnce sync.Once
+	mu        sync.RWMutex
+	closed    bool
 }
 
 // NewQueue builds a queue and starts its workers. concurrency <= 0 falls back
 // to DefaultConcurrency, maxQueue <= 0 to DefaultMaxQueue. The queue lives for
-// the process lifetime; jobs keep running until the channel is closed via Close.
+// the process lifetime; Close cancels remaining work and joins the workers.
 func NewQueue(name string, concurrency, maxQueue int) *Queue {
 	if concurrency <= 0 {
 		concurrency = DefaultConcurrency
@@ -63,8 +89,10 @@ func NewQueue(name string, concurrency, maxQueue int) *Queue {
 		name:        name,
 		concurrency: concurrency,
 		maxQueue:    maxQueue,
-		jobs:        make(chan func(context.Context), maxQueue),
+		jobs:        make(chan *job, maxQueue),
+		live:        make(map[*job]struct{}),
 	}
+	q.wg.Add(concurrency)
 	for i := 0; i < concurrency; i++ {
 		go q.worker()
 	}
@@ -72,49 +100,126 @@ func NewQueue(name string, concurrency, maxQueue int) *Queue {
 }
 
 func (q *Queue) worker() {
-	for job := range q.jobs {
-		q.active.Add(1)
-		job(context.Background())
-		q.active.Add(-1)
+	defer q.wg.Done()
+	for j := range q.jobs {
+		if j == nil {
+			continue
+		}
+		q.runJob(j)
 	}
+}
+
+// runJob executes one job. The job function is always invoked exactly once
+// with the job context. A job that was still queued when Close ran is invoked
+// with an already-canceled context — Close sets the closed flag before the
+// workers can pick the job up, and this check turns that into cancellation —
+// so it cannot start a subprocess or send into a dead chat. Invocation is what
+// unblocks the caller waiting on its done channel; in-flight work is canceled
+// by Close's cancelLive. Close joins these calls.
+func (q *Queue) runJob(j *job) {
+	if q.Closed() {
+		j.cancel()
+	}
+	q.active.Add(1)
+	defer func() {
+		// A panicking job must not kill the worker or wedge Close's join.
+		_ = recover()
+		q.active.Add(-1)
+		q.untrack(j)
+		j.cancel()
+	}()
+	_ = j.run(j.ctx)
 }
 
 // Submit validates the URL (SSRF: only public http/https targets are allowed,
 // v1 getPublicHttpUrl) and enqueues fn. When all worker slots are busy and the
 // wait queue is at maxQueue, ErrQueueFull is returned immediately.
+//
+// fn runs with a context derived from ctx (its values are retained and its
+// cancellation propagates) plus queue-shutdown cancellation. A ctx that is
+// already canceled is rejected up front so no work is ever started for it.
 func (q *Queue) Submit(ctx context.Context, rawURL string, fn func(context.Context) error) error {
 	if err := ValidatePublicURL(rawURL); err != nil {
 		return err
 	}
+	if fn == nil {
+		return errors.New("download: submit needs a job function")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("download: %s submit canceled: %w", q.name, err)
+	}
+
+	jobCtx, cancel := context.WithCancel(ctx)
+	j := &job{ctx: jobCtx, run: fn, cancel: cancel}
+
+	// The RLock is held across the send: Close takes the write lock before
+	// closing the channel, so a concurrent Submit can never send on a closed
+	// channel (no send-on-closed panic), and the closed flag is checked under
+	// the same lock that Close flips it.
 	q.mu.RLock()
-	defer q.mu.RUnlock()
 	if q.closed {
+		q.mu.RUnlock()
+		cancel()
 		return fmt.Errorf("%w: %s queue shut down", ErrQueueFull, q.name)
 	}
-	job := func(c context.Context) { _ = fn(c) }
+	q.track(j)
 	select {
-	case q.jobs <- job:
+	case q.jobs <- j:
+		q.mu.RUnlock()
 		return nil
 	default:
 		queued := len(q.jobs)
+		q.mu.RUnlock()
+		q.untrack(j)
+		cancel()
 		return fmt.Errorf("%w (%d/%d)", ErrQueueFull, queued, q.maxQueue)
 	}
 }
 
-// Close shuts the queue down: the queue rejects further submits, workers drain
-// remaining jobs and exit. Idempotent.
+// track/untrack keep the live set that Close walks to cancel every outstanding
+// job context synchronously.
+func (q *Queue) track(j *job) {
+	q.liveMu.Lock()
+	q.live[j] = struct{}{}
+	q.liveMu.Unlock()
+}
+
+func (q *Queue) untrack(j *job) {
+	q.liveMu.Lock()
+	delete(q.live, j)
+	q.liveMu.Unlock()
+}
+
+// cancelLive cancels the context of every not-yet-finished job.
+func (q *Queue) cancelLive() {
+	q.liveMu.Lock()
+	for j := range q.live {
+		j.cancel()
+	}
+	q.liveMu.Unlock()
+}
+
+// Close shuts the queue down: further submits are rejected, queued and
+// in-flight job contexts are canceled, workers exit, and Close joins them
+// before returning. Idempotent and safe to call concurrently.
+//
+// Callers must not call Close from inside a job (it waits on that job).
 func (q *Queue) Close() {
-	if q.Closed() {
-		return
-	}
-	q.mu.Lock()
-	if q.closed {
+	q.closeOnce.Do(func() {
+		q.mu.Lock()
+		q.closed = true
+		// Cancel every outstanding job BEFORE closing the channel: a job still
+		// sitting in the channel is then invoked with an already-canceled
+		// context, so it cannot start a subprocess or send after shutdown.
+		// Order matters — cancel first, then release the workers.
+		q.cancelLive()
+		close(q.jobs)
 		q.mu.Unlock()
-		return
-	}
-	q.closed = true
-	close(q.jobs)
-	q.mu.Unlock()
+	})
+	q.wg.Wait()
 }
 
 // Closed reports whether Close has run (shutdown test seam).
