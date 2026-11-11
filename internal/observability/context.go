@@ -28,12 +28,6 @@ func WithTrace(ctx context.Context, meta TraceMeta) context.Context {
 	return context.WithValue(ctx, traceKey{}, meta)
 }
 
-// TraceFrom extracts the TraceMeta stored by WithTrace.
-func TraceFrom(ctx context.Context) (TraceMeta, bool) {
-	meta, ok := ctx.Value(traceKey{}).(TraceMeta)
-	return meta, ok
-}
-
 // HashSender derives a stable, privacy-safe 12-hex-char sender identifier
 // from a JID or phone number. The raw input is never logged.
 func HashSender(jidOrPhone string) string {

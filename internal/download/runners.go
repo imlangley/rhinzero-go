@@ -3,11 +3,8 @@ package download
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -348,36 +345,6 @@ func classifyGalleryDLError(err error) error {
 	default:
 		return fmt.Errorf("%w: %v", ErrSubprocessFailed, err)
 	}
-}
-
-// VerifyBinary verifies an executable exists and, when expectedSHA256 is
-// non-empty, that its SHA-256 matches the pin (v1 M5.3 provisioning checksum;
-// catches a corrupt or tampered binary before it is ever executed).
-func VerifyBinary(ctx context.Context, path, expectedSHA256 string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrDependencyMissing, path, err)
-	}
-	if info.IsDir() {
-		return fmt.Errorf("%w: %s is a directory", ErrDependencyMissing, path)
-	}
-	if expectedSHA256 == "" {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("%w: open %s: %v", ErrDependencyMissing, path, err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return fmt.Errorf("download: hash %s: %w", path, err)
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(got, expectedSHA256) {
-		return fmt.Errorf("download: %s sha256 mismatch: got %s want %s", path, got, expectedSHA256)
-	}
-	return nil
 }
 
 // SystemExec is the production ExecRunner: a plain os/exec subprocess with

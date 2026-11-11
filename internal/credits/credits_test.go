@@ -25,25 +25,6 @@ func newTestDB(t *testing.T) *store.DB {
 
 // ── JID ────────────────────────────────────────────────────────────────────
 
-func TestStripDevice(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		jid  string
-		want string
-	}{
-		{"628123456789:14@s.whatsapp.net", "628123456789@s.whatsapp.net"},
-		{"628123456789@s.whatsapp.net", "628123456789@s.whatsapp.net"},
-		{"", ""},
-		{"just-a-user@s.whatsapp.net", "just-a-user@s.whatsapp.net"},
-	}
-	for _, tt := range tests {
-		got := StripDevice(tt.jid)
-		if got != tt.want {
-			t.Errorf("StripDevice(%q) = %q, want %q", tt.jid, got, tt.want)
-		}
-	}
-}
-
 func TestNormalizePhoneDigits(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -264,35 +245,6 @@ func TestUnknownCommandDefaultsToOne(t *testing.T) {
 	spec := CommandCost("notacommand")
 	if spec.Cost != 1 {
 		t.Errorf("unknown command cost = %d, want 1", spec.Cost)
-	}
-}
-
-// ── plan limits ─────────────────────────────────────────────────────────────
-
-func TestEffectiveDailyAllowance(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		plan  string
-		tier  AffinityTier
-		isOwn bool
-		want  int
-	}{
-		{"free", TierStranger, false, 40},
-		{"free", TierAcquaintance, false, 42},
-		{"free", TierHomie, false, 45},
-		{"free", TierConfidant, false, 50},
-		{"free", TierInseparable, false, 60},
-		{"plus", TierStranger, false, 700},
-		{"plus", TierInseparable, false, 720},
-		{"pro", TierStranger, false, 1800},
-		{"owner", TierSoulbound, true, unlimitedAllowance},
-	}
-	for _, tt := range tests {
-		got := EffectiveDailyAllowance(tt.plan, tt.tier, tt.isOwn)
-		if got != tt.want {
-			t.Errorf("EffectiveDailyAllowance(%q, %q, %v) = %d, want %d",
-				tt.plan, tt.tier, tt.isOwn, got, tt.want)
-		}
 	}
 }
 

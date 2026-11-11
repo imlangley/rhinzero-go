@@ -5,7 +5,6 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"image/draw"
 	"io"
 
 	"github.com/disintegration/imaging"
@@ -46,25 +45,6 @@ func ApplyBurik(img image.Image, level int) *image.NRGBA {
 	pixelated := imaging.Resize(small, b.Dx(), b.Dy(), imaging.NearestNeighbor)
 	// A subtle blur takes off the hardest nearest-neighbor edges.
 	return imaging.Blur(pixelated, float64(max(0, 5-level))*0.35)
-}
-
-// FlipHorizontal mirrors img from left to right.
-func FlipHorizontal(img image.Image) *image.NRGBA { return imaging.FlipH(img) }
-
-// Grayscale converts img to grayscale.
-func Grayscale(img image.Image) *image.NRGBA { return imaging.Grayscale(img) }
-
-// Invert inverts the RGB channels while preserving alpha.
-func Invert(img image.Image) *image.NRGBA {
-	out := image.NewNRGBA(img.Bounds())
-	draw.Draw(out, out.Bounds(), img, img.Bounds().Min, draw.Src)
-	for y := out.Bounds().Min.Y; y < out.Bounds().Max.Y; y++ {
-		for x := out.Bounds().Min.X; x < out.Bounds().Max.X; x++ {
-			i := out.PixOffset(x, y)
-			out.Pix[i], out.Pix[i+1], out.Pix[i+2] = 255-out.Pix[i], 255-out.Pix[i+1], 255-out.Pix[i+2]
-		}
-	}
-	return out
 }
 
 // DecodeBounded decodes a single image only after validating its dimensions.

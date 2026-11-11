@@ -5,7 +5,6 @@ package pel
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -416,6 +415,3 @@ func looksLikeInvalidToolHandoff(text string) bool {
 	text = strings.TrimSpace(text)
 	return strings.HasPrefix(text, "{") && (strings.Contains(text, `"tool_calls"`) || strings.Contains(text, `"name"`) && strings.Contains(text, `"arguments"`)) || strings.Contains(text, "<tool_call") || strings.Contains(text, "to=functions.")
 }
-
-// Compile-time use (the raw args type is part of tool-call records).
-var _ = json.Valid
