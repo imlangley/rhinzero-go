@@ -1,0 +1,678 @@
+// owner_cmds.go — owner credit/profile command family (v1
+// helpers/Events/affinity.js setplan/addcredit/setaffinity/affinitylist/
+// resetcredit + owner.js listuser/banned).
+//
+// Every route here is OwnerOnly and every one that reports per-user state is
+// PrivateOnly: a group room never sees another user's balance, plan or ban.
+// Mutations go through internal/store/owner_repo.go, which writes only its own
+// columns inside one transaction — the caller is told a write failed instead
+// of being shown a fake success.
+//
+// Deliberately NOT ported (irreversible or guessing at unknown storage):
+// .getdata/.setdata/.deldata arbitrary store dumps, .clearsesi/.csesi session
+// wipes, .update self-exec, .backup, .offline/.online and .addowner/.delowner
+// (shared config, owned elsewhere).
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+)
+
+// OwnerVerifier reports whether a sender JID is a configured owner. The type
+// is dispatch.OwnerCheck's, so the boot shell passes
+// credits.OwnerMatcher.IsOwner directly — no adapter closure, no second owner
+// source of truth.
+type OwnerVerifier = dispatch.OwnerCheck
+
+// ownerWIBZone is UTC+7 (WIB, no DST) for ban-deadline rendering, matching the
+// credit window's zone.
+var ownerWIBZone = time.FixedZone("WIB", 7*60*60)
+
+// maxTopupAmount bounds one manual credit adjustment. Anything larger is a
+// typo (or an attempt to overflow), never a real top-up.
+const maxTopupAmount int64 = 1_000_000_000
+
+// listPageSize is the fixed page size for .listuser.
+const listPageSize = 20
+
+// maxListOffset caps paging so a single command can never walk the whole DB.
+const maxListOffset = 10_000
+
+// affinityTiers is the owner-facing tier ladder in rank order (v1
+// AFFINITY_TIERS keys). soulbound is listed last: it is grantable only to a
+// verified owner.
+var affinityTiers = []struct {
+	Key   string
+	Label string
+}{
+	{string(credits.TierStranger), "Stranger"},
+	{string(credits.TierAcquaintance), "Acquaintance"},
+	{string(credits.TierHomie), "Homie"},
+	{string(credits.TierConfidant), "Confidant"},
+	{string(credits.TierInseparable), "Inseparable"},
+	{string(credits.TierSoulbound), "Soulbound"},
+}
+
+func tierLabel(key string) string {
+	for _, t := range affinityTiers {
+		if t.Key == key {
+			return t.Label
+		}
+	}
+	return key
+}
+
+// ── target resolution ──────────────────────────────────────────────────────
+
+// errTargetMissing means the command carried no resolvable target. Owner
+// mutations never fall back to the sender: v1 shows a tutorial instead, so a
+// typo can never silently rewrite the owner's own plan or balance.
+var errTargetMissing = errors.New("owner: target missing")
+
+// errTargetOpaqueLID means the only candidate target is an @lid identity. A
+// LID carries no phone number, and deriving one from its digits is an invalid
+// assumption — the command refuses rather than writing to a guessed key.
+var errTargetOpaqueLID = errors.New("owner: target is an opaque LID")
+
+// ownerTarget is one resolved command target.
+type ownerTarget struct {
+	JID    string
+	Source string // "mention" | "quoted" | "phone"
+}
+
+// resolveOwnerTarget picks the command target in v1 priority order: an
+// explicit mentioned JID, then the quoted participant's phone form, then a
+// phone number typed in the args. Nothing else — no self fallback, no
+// amount-as-phone, no LID digit derivation.
+func resolveOwnerTarget(env ingest.Envelope) (ownerTarget, error) {
+	if jid := firstPhoneMention(env.MentionedJIDs); jid != "" {
+		return ownerTarget{JID: jid, Source: "mention"}, nil
+	}
+	if jid := quotedPhoneTarget(env); jid != "" {
+		return ownerTarget{JID: jid, Source: "quoted"}, nil
+	}
+	if jid := phoneArgTarget(env.Args); jid != "" {
+		return ownerTarget{JID: jid, Source: "phone"}, nil
+	}
+	// A quote or mention that resolved to nothing phone-shaped is still an
+	// attempt to address someone: report the LID rather than "missing".
+	if looksOpaqueLID(env) {
+		return ownerTarget{}, errTargetOpaqueLID
+	}
+	return ownerTarget{}, errTargetMissing
+}
+
+// firstPhoneMention returns the first mentioned JID that is a real phone
+// address. Mentioned @lid entries are skipped (opaque, no PN derivation).
+func firstPhoneMention(mentions []string) string {
+	for _, m := range mentions {
+		if jid := phoneJID(m); jid != "" {
+			return jid
+		}
+	}
+	return ""
+}
+
+// quotedPhoneTarget resolves the quoted participant. QuotedParticipantAlt is
+// only trusted when it is a phone JID: ingest sets it from the same stanza's
+// sender forms, so it is a legitimate source pair rather than a guess.
+func quotedPhoneTarget(env ingest.Envelope) string {
+	if env.QuotedParticipantAlt != "" {
+		if jid := phoneJID(env.QuotedParticipantAlt); jid != "" {
+			return jid
+		}
+	}
+	if env.Quoted != nil {
+		return phoneJID(env.Quoted.Participant)
+	}
+	return ""
+}
+
+// phoneArgTarget finds a phone number typed in the args. The 10-digit floor
+// plus the 62/0 prefix rule is what keeps a credit amount ("100") from ever
+// being read as a phone number.
+func phoneArgTarget(args []string) string {
+	for _, arg := range args {
+		if jid := phoneJID(arg); jid != "" {
+			return jid
+		}
+	}
+	return ""
+}
+
+// phoneJID normalizes one raw value to a canonical phone JID, or "" when it is
+// not a phone address. @lid, @g.us and other servers are rejected outright.
+func phoneJID(raw string) string {
+	value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+	if value == "" {
+		return ""
+	}
+	if at := strings.Index(value, "@"); at >= 0 {
+		if value[at+1:] != "s.whatsapp.net" {
+			return "" // @lid / @g.us / bridge: never a phone target
+		}
+		value = value[:at]
+	}
+	if colon := strings.Index(value, ":"); colon >= 0 {
+		value = value[:colon] // strip the companion device suffix
+	}
+	digits := digitsOnly(value)
+	if digits == "" {
+		return ""
+	}
+	if strings.HasPrefix(digits, "0") {
+		digits = "62" + digits[1:]
+	}
+	if !strings.HasPrefix(digits, "62") || len(digits) < 10 {
+		return ""
+	}
+	return digits + "@s.whatsapp.net"
+}
+
+// digitsOnly strips every non-digit rune (device suffix included).
+func digitsOnly(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// looksOpaqueLID reports whether the frame addressed someone we could not turn
+// into a phone JID, i.e. a LID-only mention or quote.
+func looksOpaqueLID(env ingest.Envelope) bool {
+	for _, m := range env.MentionedJIDs {
+		if strings.HasSuffix(m, "@lid") {
+			return true
+		}
+	}
+	if env.Quoted != nil && strings.HasSuffix(env.Quoted.Participant, "@lid") {
+		return true
+	}
+	return false
+}
+
+// ── arg helpers ────────────────────────────────────────────────────────────
+
+// argsWithoutTarget drops the tokens that spell the resolved target (mention
+// token, phone forms, bare user part) so the remaining args are the command's
+// real values — the v1 parseArgsWithoutTarget contract.
+func argsWithoutTarget(env ingest.Envelope, targetJID string) []string {
+	user := strings.SplitN(targetJID, "@", 2)[0]
+	zeroForm := ""
+	if strings.HasPrefix(user, "62") {
+		zeroForm = "0" + user[2:]
+	}
+	out := make([]string, 0, len(env.Args))
+	for _, arg := range env.Args {
+		if strings.HasPrefix(arg, "@") {
+			continue // mention token
+		}
+		digits := digitsOnly(arg)
+		if digits != "" && (digits == user || digits == zeroForm) {
+			continue // the target, typed as a number
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+// numericArg returns the first all-digit token, parsed as int64.
+func numericArg(args []string) (int64, bool) {
+	for _, arg := range args {
+		if !isDigits(arg) {
+			continue
+		}
+		n, err := strconv.ParseInt(arg, 10, 64)
+		if err != nil {
+			return 0, false // overflow / malformed: never silently clamp
+		}
+		return n, true
+	}
+	return 0, false
+}
+
+// lastArg returns the last non-empty arg lowercased.
+func lastArg(args []string) string {
+	for i := len(args) - 1; i >= 0; i-- {
+		if v := strings.TrimSpace(args[i]); v != "" {
+			return strings.ToLower(v)
+		}
+	}
+	return ""
+}
+
+// ── usage tutorials (v1 formatCreditTargetTutorial) ────────────────────────
+
+// ownerTargetUsage is the truthful per-command usage text shown when the
+// target (or a required value) is missing. Unknown commands get no borrowed
+// example value (v1 formatCreditTargetTutorial).
+func ownerTargetUsage(cmd string) string {
+	var value, note string
+	switch cmd {
+	case "setplan":
+		value, note = "pro", "pilihan plan: "+planKeyList()
+	case "addcredit":
+		value, note = "100", "isi jumlah credit angka positif."
+	case "setaffinity":
+		value, note = "homie", "pilihan tier: "+tierKeyList()
+	case "resetcredit":
+		note = "target wajib diisi, ga perlu value tambahan."
+	case "listuser":
+		note = "opsional: nomor halaman."
+	case "banned":
+		value, note = "1d", "durasi wajib, contoh 30m / 12h / 7d."
+	case "unbanned":
+		note = "target wajib diisi."
+	}
+	suffix := ""
+	if value != "" {
+		suffix = " " + value
+	}
+	lines := []string{
+		"tag/reply/isi nomor usernya dulu.",
+		"Format yang support:",
+		"- ." + cmd + " @user" + suffix,
+		"- reply chat user terus ." + cmd + suffix,
+		"- ." + cmd + " 628xxxxxxxxxx" + suffix,
+		"- ." + cmd + " 08xxxxxxxxxx" + suffix,
+	}
+	if note != "" {
+		lines = append(lines, note)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// planKeyList lists assignable plans (owner is never assignable).
+func planKeyList() string {
+	keys := make([]string, 0, len(credits.Plans))
+	for key := range credits.Plans {
+		if key == "owner" {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ", ")
+}
+
+// tierKeyList lists the assignable affinity tiers.
+func tierKeyList() string {
+	keys := make([]string, 0, len(affinityTiers))
+	for _, t := range affinityTiers {
+		keys = append(keys, t.Key)
+	}
+	return strings.Join(keys, ", ")
+}
+
+// ── reply helpers ──────────────────────────────────────────────────────────
+
+// replyText sends one plain-text reply (v1 cht.reply parity, no new UI).
+func replyText(ctx context.Context, cc *dispatch.CommandContext, text string) error {
+	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
+}
+
+// displayNumber is the bare user part of a JID (v1 displayNumber).
+func displayNumber(jid string) string { return strings.SplitN(jid, "@", 2)[0] }
+
+// targetFailureText maps a resolution failure onto the honest reply.
+func targetFailureText(cmd string, err error) string {
+	if errors.Is(err, errTargetOpaqueLID) {
+		return "target-nya cuma kebaca sebagai LID (tanpa nomor HP), jadi ga bisa dipakai buat command ini.\n" +
+			"tag/reply user dari nomor HP-nya, atau tulis nomornya langsung.\n\n" + ownerTargetUsage(cmd)
+	}
+	return ownerTargetUsage(cmd)
+}
+
+// ── registration ───────────────────────────────────────────────────────────
+
+// RegisterOwnerCommands registers the owner credit/profile family. isOwnerJID
+// guards the soulbound tier; pass nil and soulbound assignment is refused for
+// every target (fail closed, never a guessed owner).
+//
+// Registration is a separate seam on purpose: the boot shell calls it from
+// RegisterAll after the owner matcher exists.
+func RegisterOwnerCommands(reg *dispatch.Registry, deps *Deps, isOwnerJID OwnerVerifier) error {
+	if deps == nil || deps.DB == nil {
+		return errors.New("commands: owner commands need a store")
+	}
+	specs := []dispatch.RouteSpec{
+		{Name: "setplan", Aliases: []string{"userplan"}, Category: "owner", OwnerOnly: true,
+			Description: "Set plan user (owner)", Handler: deps.setPlanCmd()},
+		{Name: "addcredit", Aliases: []string{"topupcredit"}, Category: "owner", OwnerOnly: true,
+			Description: "Tambah credit permanen user (owner)", Handler: deps.addCreditCmd()},
+		{Name: "setaffinity", Aliases: []string{"setaff"}, Category: "owner", OwnerOnly: true,
+			Description: "Set tier affinity user (owner)", Handler: deps.setAffinityCmd(isOwnerJID)},
+		{Name: "affinitylist", Aliases: []string{"afflist"}, Category: "owner", OwnerOnly: true,
+			PrivateOnly: true, Description: "Daftar user per tier affinity (owner, DM)",
+			Handler: deps.affinityListCmd()},
+		{Name: "resetcredit", Aliases: []string{"resetlimit", "resetrate"}, Category: "owner", OwnerOnly: true,
+			Description: "Reset jatah harian & rate limit user (owner)", Handler: deps.resetCreditCmd()},
+		{Name: "listuser", Category: "owner", OwnerOnly: true, PrivateOnly: true,
+			Description: "Daftar user per halaman (owner, DM)", Handler: deps.listUserCmd()},
+		{Name: "banned", Category: "owner", OwnerOnly: true,
+			Description: "Ban user sementara (owner)", Handler: deps.banCmd(true)},
+		{Name: "unbanned", Category: "owner", OwnerOnly: true,
+			Description: "Cabut ban user (owner)", Handler: deps.banCmd(false)},
+	}
+	for _, s := range specs {
+		if err := reg.Register(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ── .setplan / .userplan ───────────────────────────────────────────────────
+
+func (d *Deps) setPlanCmd() dispatch.HandlerFunc {
+	const cmd = "setplan"
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		target, err := resolveOwnerTarget(cc.Envelope)
+		if err != nil {
+			return replyText(ctx, cc, targetFailureText(cmd, err))
+		}
+		plan := lastArg(argsWithoutTarget(cc.Envelope, target.JID))
+		if plan == "" {
+			return replyText(ctx, cc, ownerTargetUsage(cmd))
+		}
+		if plan == "owner" {
+			// The owner plan is the unlimited sentinel, not a sellable tier:
+			// assigning it would hand out unlimited credit for free.
+			return replyText(ctx, cc, "plan owner ga bisa di-set lewat command ini 🚫\npilihan: "+planKeyList())
+		}
+		info, ok := credits.Plans[plan]
+		if !ok {
+			return replyText(ctx, cc, "plan ga valid. pilihan: "+planKeyList())
+		}
+		if err := d.DB.SetPlan(ctx, target.JID, plan); err != nil {
+			return fmt.Errorf("setplan: %w", err)
+		}
+		return replyText(ctx, cc, fmt.Sprintf("✅ plan *%s* → %s\ncredit: %d/12 jam\nharga: %s",
+			displayNumber(target.JID), info.Name, info.CreditLimit, planPriceLabel(info)))
+	}
+}
+
+// planPriceLabel renders the plan price or "gratis".
+func planPriceLabel(p credits.Plan) string {
+	if p.Price <= 0 {
+		return "gratis"
+	}
+	return fmt.Sprintf("Rp%d/bulan", p.Price)
+}
+
+// ── .addcredit / .topupcredit ──────────────────────────────────────────────
+
+func (d *Deps) addCreditCmd() dispatch.HandlerFunc {
+	const cmd = "addcredit"
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		target, err := resolveOwnerTarget(cc.Envelope)
+		if err != nil {
+			return replyText(ctx, cc, targetFailureText(cmd, err))
+		}
+		amount, ok := numericArg(argsWithoutTarget(cc.Envelope, target.JID))
+		if !ok || amount <= 0 {
+			return replyText(ctx, cc, ownerTargetUsage(cmd))
+		}
+		if amount > maxTopupAmount {
+			return replyText(ctx, cc, fmt.Sprintf("jumlah kegedean 🙏 maksimal %d credit per sekali tambah.", maxTopupAmount))
+		}
+		balance, err := d.DB.AddTopupCredit(ctx, target.JID, amount, "manual_topup")
+		if err != nil {
+			if errors.Is(err, store.ErrCreditOverflow) {
+				return replyText(ctx, cc, "saldo user udah mentok batas maksimum, topup dibatalin (ga ada yang ditulis).")
+			}
+			return fmt.Errorf("addcredit: %w", err)
+		}
+		return replyText(ctx, cc, fmt.Sprintf("✅ +%d credit permanen buat %s\ntotal topup sekarang: %d",
+			amount, displayNumber(target.JID), balance))
+	}
+}
+
+// ── .setaffinity / .setaff ─────────────────────────────────────────────────
+
+func (d *Deps) setAffinityCmd(isOwnerJID OwnerVerifier) dispatch.HandlerFunc {
+	const cmd = "setaffinity"
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		target, err := resolveOwnerTarget(cc.Envelope)
+		if err != nil {
+			return replyText(ctx, cc, targetFailureText(cmd, err))
+		}
+		tier := lastArg(argsWithoutTarget(cc.Envelope, target.JID))
+		if tier == "" || !isKnownTier(tier) {
+			return replyText(ctx, cc, "tier ga valid. pilihan: "+tierKeyList())
+		}
+		if tier == string(credits.TierSoulbound) {
+			// Soulbound is the owner tier: it exists only for a verified owner
+			// and can never be reached by XP or granted by override to anyone
+			// else. The target is a phone JID here, so no LID is available to
+			// match on.
+			if isOwnerJID == nil || !isOwnerJID(target.JID, "") {
+				return replyText(ctx, cc,
+					"soulbound khusus owner terverifikasi 🚫\ntarget ini bukan owner, jadi ga bisa dikasih lewat override.")
+			}
+		}
+		if err := d.DB.SetAffinityOverride(ctx, target.JID, tier); err != nil {
+			return fmt.Errorf("setaffinity: %w", err)
+		}
+		return replyText(ctx, cc, fmt.Sprintf("✅ affinity %s → %s", displayNumber(target.JID), tierLabel(tier)))
+	}
+}
+
+// isKnownTier reports whether key is one of the ladder tiers.
+func isKnownTier(key string) bool {
+	for _, t := range affinityTiers {
+		if t.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// ── .affinitylist / .afflist ───────────────────────────────────────────────
+
+func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
+	const perTierLimit = 25
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		var b strings.Builder
+		b.WriteString("✦ AFFINITY LIST\n")
+		total := 0
+		for _, t := range affinityTiers {
+			users, err := d.DB.ListProfilesByAffinity(ctx, t.Key, perTierLimit)
+			if err != nil {
+				return fmt.Errorf("affinitylist: %w", err)
+			}
+			if len(users) == 0 {
+				continue
+			}
+			total += len(users)
+			fmt.Fprintf(&b, "\n%s (%d)\n", t.Label, len(users))
+			for _, u := range users {
+				fmt.Fprintf(&b, "- %s\n", displayNumber(u.JID))
+			}
+			if len(users) == perTierLimit {
+				fmt.Fprintf(&b, "  … maksimal %d per tier\n", perTierLimit)
+			}
+		}
+		if total == 0 {
+			b.WriteString("\nbelum ada user dengan affinity override.")
+		}
+		return replyText(ctx, cc, b.String())
+	}
+}
+
+// ── .resetcredit / .resetlimit / .resetrate ────────────────────────────────
+
+func (d *Deps) resetCreditCmd() dispatch.HandlerFunc {
+	const cmd = "resetcredit"
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		target, err := resolveOwnerTarget(cc.Envelope)
+		if err != nil {
+			return replyText(ctx, cc, targetFailureText(cmd, err))
+		}
+		if err := d.DB.ResetDailyWindow(ctx, target.JID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return replyText(ctx, cc, "user belum punya profil, jadi ga ada jatah yang bisa direset.")
+			}
+			return fmt.Errorf("resetcredit: %w", err)
+		}
+		cleared, err := d.DB.DeleteRateLimits(ctx, credits.CanonicalUserJID(target.JID))
+		if err != nil {
+			return fmt.Errorf("resetcredit rate limits: %w", err)
+		}
+		return replyText(ctx, cc, fmt.Sprintf(
+			"✅ jatah harian & rate limit %s direset\nrate limit dibersihin: %d window\nsaldo topup permanen ga disentuh.",
+			displayNumber(target.JID), cleared))
+	}
+}
+
+// ── .listuser ──────────────────────────────────────────────────────────────
+
+func (d *Deps) listUserCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		page := 1
+		if len(cc.Envelope.Args) > 0 {
+			n, err := strconv.Atoi(cc.Envelope.Args[0])
+			if err != nil || n < 1 {
+				return replyText(ctx, cc, "nomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser"))
+			}
+			page = n
+		}
+		offset := (page - 1) * listPageSize
+		if offset > maxListOffset {
+			return replyText(ctx, cc, fmt.Sprintf("halaman kegedean 🙏 maksimal halaman %d.", maxListOffset/listPageSize+1))
+		}
+		total, err := d.DB.CountProfiles(ctx)
+		if err != nil {
+			return fmt.Errorf("listuser count: %w", err)
+		}
+		users, err := d.DB.ListProfilesPage(ctx, listPageSize, offset)
+		if err != nil {
+			return fmt.Errorf("listuser: %w", err)
+		}
+		if len(users) == 0 {
+			return replyText(ctx, cc, fmt.Sprintf("halaman %d kosong. total user tercatat: %d", page, total))
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "✦ LIST USER · halaman %d · total %d\n", page, total)
+		for i, u := range users {
+			ban := ""
+			if u.Banned {
+				ban = " · BANNED"
+			}
+			fmt.Fprintf(&b, "\n%d. %s%s\n   plan: %s · topup: %d · XP: %d",
+				offset+i+1, displayNumber(u.JID), ban, u.Plan, u.Credits, u.XP)
+		}
+		if int64(offset+len(users)) < total {
+			fmt.Fprintf(&b, "\n\nnext: .listuser %d", page+1)
+		}
+		return replyText(ctx, cc, b.String())
+	}
+}
+
+// ── .banned / .unbanned ────────────────────────────────────────────────────
+
+func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
+	cmd := "unbanned"
+	if ban {
+		cmd = "banned"
+	}
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		target, err := resolveOwnerTarget(cc.Envelope)
+		if err != nil {
+			return replyText(ctx, cc, targetFailureText(cmd, err))
+		}
+		if !ban {
+			if err := d.DB.ClearBanned(ctx, target.JID); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return replyText(ctx, cc, "user belum punya profil, ga ada ban yang bisa dicabut.")
+				}
+				return fmt.Errorf("unbanned: %w", err)
+			}
+			return replyText(ctx, cc, fmt.Sprintf("✅ ban %s dicabut.", displayNumber(target.JID)))
+		}
+
+		dur, ok := parseBanDuration(argsWithoutTarget(cc.Envelope, target.JID))
+		if !ok || dur <= 0 {
+			return replyText(ctx, cc, ownerTargetUsage(cmd))
+		}
+		now := time.Now()
+		until := now.Add(dur)
+		if err := d.DB.SetBanned(ctx, target.JID, until.UnixMilli()); err != nil {
+			return fmt.Errorf("banned: %w", err)
+		}
+		return replyText(ctx, cc, fmt.Sprintf(
+			"✅ %s dibanned %s\nsampai: %s WIB\n\ncatatan: ban belum ngeblokir command/chat otomatis; runtime-nya nyusul.",
+			displayNumber(target.JID), formatDuration(dur), until.In(ownerWIBZone).Format("2006-01-02 15:04")))
+	}
+}
+
+// parseBanDuration reads the duration tokens ("30m", "12h", "7d", "1d2h")
+// left after the target is stripped. It never guesses: an unparsable token
+// fails the command.
+func parseBanDuration(args []string) (time.Duration, bool) {
+	var total time.Duration
+	found := false
+	for _, arg := range args {
+		d, ok := singleDuration(strings.ToLower(arg))
+		if !ok {
+			return 0, false
+		}
+		total += d
+		found = true
+	}
+	if !found || total <= 0 {
+		return 0, false
+	}
+	return total, true
+}
+
+// singleDuration parses one "<n><unit>" segment (s/m/h/d/w).
+func singleDuration(token string) (time.Duration, bool) {
+	if token == "" {
+		return 0, false
+	}
+	unit := token[len(token)-1]
+	numPart := token[:len(token)-1]
+	if numPart == "" || !isDigits(numPart) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(numPart, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	var unitDur time.Duration
+	switch unit {
+	case 's':
+		unitDur = time.Second
+	case 'm':
+		unitDur = time.Minute
+	case 'h':
+		unitDur = time.Hour
+	case 'd':
+		unitDur = 24 * time.Hour
+	case 'w':
+		unitDur = 7 * 24 * time.Hour
+	default:
+		return 0, false
+	}
+	// Guard against n * unit overflowing time.Duration.
+	if n > int64((1<<63-1)/unitDur) {
+		return 0, false
+	}
+	return time.Duration(n) * unitDur, true
+}
