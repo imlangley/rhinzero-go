@@ -20,6 +20,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow/types"
@@ -219,6 +220,20 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	case ingest.DecisionSkip:
 		return dispatch.ResultOK // not actionable; not a dispatch failure
 	}
+
+	// v1 client.js:214 logs every actionable frame. Hashes/ids only — the
+	// raw text and JIDs never reach the log (redaction is belt, not braces).
+	senderHash := observability.HashSender(env.SenderJID)
+	kind := "message"
+	if env.Kind == ingest.KindReaction {
+		kind = "reaction"
+	}
+	a.Logger.InfoContext(ctx, "inbound",
+		"chatKind", observability.ChatKind(env.IsGroup),
+		"msg_id", env.MessageID,
+		"cmd", env.Command,
+		"sender_hash", senderHash,
+		"kind", kind)
 
 	// Prefix-less frames (no command): drop unless the private auto-AI lane
 	// is on (v1 cfg.cfg.ai_interactive.private routes plain DMs to the AI).

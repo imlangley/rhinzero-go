@@ -75,6 +75,16 @@ func (w *waAdapter) RevokeMessage(ctx context.Context, chatJID, senderJID, msgID
 	return nil
 }
 
+// Send delivers a waE2E.Message proto to chatJID via SendProto with the
+// required interactive nodes (v1 sendContent for ContactsArrayMessage etc.).
+func (w *waAdapter) Send(ctx context.Context, chatJID string, msg *waE2E.Message) error {
+	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
+	if _, err := w.sender.SendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
+		return fmt.Errorf("wa adapter: send: %w", err)
+	}
+	return nil
+}
+
 func (w *waAdapter) SendChatState(ctx context.Context, chatJID string, composing bool) error {
 	if err := w.sender.SendChatState(ctx, parseJID(chatJID), composing); err != nil {
 		return fmt.Errorf("wa adapter: chatstate: %w", err)

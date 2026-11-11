@@ -253,6 +253,7 @@ func (c *captureReply) ReplyText(_ context.Context, _, _, _, text string) error 
 }
 func (c *captureReply) React(context.Context, string, string, string) error         { return nil }
 func (c *captureReply) RevokeMessage(context.Context, string, string, string) error { return nil }
+func (c *captureReply) Send(context.Context, string, *waE2E.Message) error          { return nil }
 
 // e2eApp boots a headless App with a seeded config for the e2e dispatch tests.
 func e2eApp(t *testing.T) (*App, *captureReply) {

@@ -18,6 +18,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // ReplyMessenger is the outbound surface handlers and guards may use. The bot
@@ -32,6 +33,9 @@ type ReplyMessenger interface {
 	React(ctx context.Context, chatJID, targetMsgID, emoji string) error
 	// RevokeMessage unsend-stanza senderJID's msgID in chatJID.
 	RevokeMessage(ctx context.Context, chatJID, senderJID, msgID string) error
+	// Send sends a waE2E.Message proto to chatJID (v1 sendContent, supports
+	// ContactsArrayMessage and other direct protos without a quote).
+	Send(ctx context.Context, chatJID string, msg *waE2E.Message) error
 }
 
 // ChatPresence shows/clears the typing indicator for a chat (v1
