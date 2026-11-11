@@ -24,14 +24,15 @@ import (
 type waAdapter struct {
 	sender *wapkg.Sender
 	client *whatsmeow.Client
-	// download is the media-bytes seam (client.DownloadAny); tests inject
-	// it to exercise selection/error logic without a live socket.
-	download func(context.Context, *waE2E.Message) ([]byte, error)
+	// download and setAnnounce are the client-IQ seams; tests inject them to
+	// exercise selection/polarity logic without a live socket.
+	download    func(context.Context, *waE2E.Message) ([]byte, error)
+	setAnnounce func(context.Context, types.JID, bool) error
 }
 
 func newWAAdapter(svc *wapkg.Service) *waAdapter {
 	c := svc.Client()
-	return &waAdapter{sender: svc.Sender(), client: c, download: c.DownloadAny}
+	return &waAdapter{sender: svc.Sender(), client: c, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce}
 }
 
 // ── commands.MediaMessenger ────────────────────────────────────────────────
@@ -92,9 +93,9 @@ func (w *waAdapter) GroupSetOpen(ctx context.Context, groupJID string, locked bo
 	if err != nil {
 		return fmt.Errorf("wa adapter: parse group jid: %w", err)
 	}
-	// GroupSetOpen locks/unlocks; "open" is the announce mode (admins-only
-	// when closed — v1 groupSetting 0/1 semantics inverted).
-	if err := w.client.SetGroupAnnounce(ctx, jid, !locked); err != nil {
+	// locked means "only admins may send" == WhatsApp announce mode
+	// (v1 group.js: open -> announcement false, close -> announcement true).
+	if err := w.setAnnounce(ctx, jid, locked); err != nil {
 		return fmt.Errorf("wa adapter: set announce: %w", err)
 	}
 	return nil
