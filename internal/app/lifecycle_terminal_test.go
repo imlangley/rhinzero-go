@@ -5,6 +5,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -76,11 +78,15 @@ func TestTerminalNotificationReachesShutdownPath(t *testing.T) {
 	}
 }
 
-// TestShutdownDisconnectsAttachedServiceBeforeStoreClose proves the ordering
-// with a REAL *wa.Service attached to the App (not a headless boot with no
-// WhatsApp): Shutdown must disconnect that service, record wa_disconnected, and
-// only then record store_closed. The service is built over the App's own store
-// exactly as Boot does, so this exercises the production WA pointer.
+// TestShutdownDisconnectsAttachedServiceBeforeStoreClose attaches a REAL
+// *wa.Service to the App and proves two things it actually exercises: Shutdown
+// disconnects that service (state becomes disconnected) and records
+// wa_disconnected before store_closed. It does not prove the store is kept open
+// on a join timeout — *wa.Service is concrete, so a failing Disconnect cannot
+// be injected here; that invariant is proven in package wa by
+// TestDisconnectContextHonoursDeadline (blocked handler -> DisconnectContext
+// returns an error) and TestBootFailureJoinsWorkers (genuine failed Boot joins
+// every worker before returning).
 func TestShutdownDisconnectsAttachedServiceBeforeStoreClose(t *testing.T) {
 	env := testEnv(t)
 	a := New(Options{Env: env, SkipWhatsApp: true, BindAddr: "127.0.0.1:0", TempRoot: env.AuthDir})
@@ -93,6 +99,11 @@ func TestShutdownDisconnectsAttachedServiceBeforeStoreClose(t *testing.T) {
 	}
 	a.WA = svc
 
+	// The store is open going in (a live handle answers a ping).
+	if err := a.Store.Ping(context.Background()); err != nil {
+		t.Fatalf("store not open before shutdown: %v", err)
+	}
+
 	if err := a.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
@@ -100,6 +111,10 @@ func TestShutdownDisconnectsAttachedServiceBeforeStoreClose(t *testing.T) {
 	// The App actually disconnected the retained service.
 	if got := svc.State(); got != string(wa.StateDisconnected) {
 		t.Fatalf("attached service state after shutdown = %q, want disconnected", got)
+	}
+	// The store is closed only after that (it answers no more pings).
+	if err := a.Store.Ping(context.Background()); err == nil {
+		t.Fatal("store still open after Shutdown completed")
 	}
 
 	steps := a.Steps()
@@ -120,14 +135,34 @@ func TestShutdownDisconnectsAttachedServiceBeforeStoreClose(t *testing.T) {
 	}
 }
 
+// TestBootFailureLeavesStoreUsableAfterWAFailure drives a GENUINE WhatsApp boot
+// failure: the whatsmeow sqlite path is a directory, so the container cannot
+// open and store.Open fails inside Boot. Boot must return the error and leave no
+// service running over a half-built store (Store stays nil, so nothing is closed
+// underneath a worker). No network, no real pairing.
+func TestBootFailureLeavesStoreUsableAfterWAFailure(t *testing.T) {
+	env := testEnv(t)
+	// A directory where the whatsmeow sqlite file must go: opening it fails.
+	if err := os.MkdirAll(filepath.Join(env.AuthDir, "whatsmeow-"+env.SessionID+".sqlite"), 0o755); err != nil {
+		t.Fatalf("seed bad whatsmeow path: %v", err)
+	}
+	a := New(Options{Env: env, BindAddr: "127.0.0.1:0", TempRoot: env.AuthDir})
+
+	err := a.Boot(context.Background())
+	if err == nil {
+		t.Fatal("Boot succeeded with an unusable whatsmeow container, want failure")
+	}
+	if a.Store != nil {
+		t.Fatal("failed Boot left a store attached; shutdownQuiet would close it under a half-built runtime")
+	}
+	if a.WA != nil {
+		t.Fatal("failed Boot left a WA service attached")
+	}
+}
+
 // TestShutdownQuietDisconnectsAttachedService proves the boot-failure teardown
-// path (shutdownQuiet) also disconnects a genuinely attached service before
-// closing the store, and is idempotent. Note: the invariant "the store is never
-// closed underneath unjoined service work" — DisconnectContext returning an
-// error so Shutdown leaves the store open — is proven directly in the wa
-// package (TestDisconnectContextHonoursDeadline), where a blocked worker can be
-// injected; *wa.Service is a concrete type, so the App cannot be handed a
-// failing fake here.
+// path (shutdownQuiet) disconnects an attached service before closing the store
+// and is idempotent.
 func TestShutdownQuietDisconnectsAttachedService(t *testing.T) {
 	env := testEnv(t)
 	a := New(Options{Env: env, SkipWhatsApp: true, BindAddr: "127.0.0.1:0", TempRoot: env.AuthDir})
