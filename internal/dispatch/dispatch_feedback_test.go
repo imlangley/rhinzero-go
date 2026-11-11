@@ -23,6 +23,19 @@ func (p *pipeline) txCost(t *testing.T) int64 {
 	return cost
 }
 
+// txStatusAndRefunded reads the ledger row's final state: status plus the
+// actual amount restored. This is the source of truth a balance can only
+// approximate, so cancellation tests assert on it directly.
+func (p *pipeline) txStatusAndRefunded(t *testing.T) (string, int64) {
+	t.Helper()
+	var status string
+	var refunded int64
+	if err := p.db.QueryRow(`SELECT status, refunded FROM credit_transactions`).Scan(&status, &refunded); err != nil {
+		t.Fatalf("load tx status/refunded: %v", err)
+	}
+	return status, refunded
+}
+
 // credits returns the canonical user's permanent balance.
 func (p *pipeline) credits(t *testing.T) int64 {
 	t.Helper()
@@ -241,6 +254,12 @@ func TestDispatchCancelDuringHandlerRefundsOnce(t *testing.T) {
 	}
 	if n := p.txCount(t); n != 1 {
 		t.Fatalf("%d ledger rows, want 1 (single reservation)", n)
+	}
+	// Ledger is the source of truth: exactly one row, refunded once, full
+	// amount restored, and the balance matches.
+	status, refunded := p.txStatusAndRefunded(t)
+	if status != "refunded" || refunded != 1 {
+		t.Fatalf("ledger = {%s, refunded:%d}, want {refunded, 1}", status, refunded)
 	}
 	if bal := p.credits(t); bal != 100 {
 		t.Fatalf("balance = %d, want 100 (refunded exactly once)", bal)
