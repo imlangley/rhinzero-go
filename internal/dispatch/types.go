@@ -66,7 +66,6 @@ type RouteSpec struct {
 	PrivateOnly      bool
 	AllowReaction    bool
 	RateLimitPerMin  int // 0 = unlimited
-	CustomCost       *int64
 	Handler          HandlerFunc
 }
 

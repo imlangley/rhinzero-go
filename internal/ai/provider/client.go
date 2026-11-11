@@ -29,7 +29,6 @@ type Client struct {
 	apiKey  string
 	models  map[ai.ModelTier]string
 	http    *http.Client
-	now     func() time.Time
 }
 
 // New builds a Client from env. RHIN_API_BASE_URL defaults to the v1
@@ -50,20 +49,9 @@ func New(env config.Env) *Client {
 			ai.TierImageEdit: firstNonEmpty(env.ImageEditModel, env.Model, env.FallbackModel),
 		},
 		http: &http.Client{},
-		now:  time.Now,
 	}
 	return c
 }
-
-// WithHTTP overrides the transport (tests inject httptest servers through
-// the base URL instead; this exists for custom timeouts/proxies).
-func (c *Client) WithHTTP(h *http.Client) *Client {
-	c.http = h
-	return c
-}
-
-// ModelForTier exposes the router mapping (diagnostics + tests).
-func (c *Client) ModelForTier(tier ai.ModelTier) string { return c.models[tier] }
 
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
