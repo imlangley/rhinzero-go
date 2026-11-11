@@ -119,7 +119,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 		// Unknown commands consume nothing: not journaled (a corrected
 		// redelivery stays dispatchable), and reactions get explicit abort
 		// feedback rather than silence.
-		if env.Kind == ingest.KindReaction {
+		if env.Kind == ingest.KindReaction && d.AbortReaction != nil {
 			d.AbortReaction(ctx, nil, "unknown_command")
 		}
 		return ResultUnknownCommand
@@ -156,7 +156,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 	// are loud (v1 Anti-Pattern #8).
 	if env.Kind == ingest.KindReaction && !spec.AllowReaction && env.ReactionTargetID != "" {
 		logger.Warn("reaction_command_aborted", slog.String("reason", "reaction_not_allowed"), slog.String("cmd", spec.Name))
-		d.AbortReaction(ctx, cc, "reaction_not_allowed")
+		if d.AbortReaction != nil {
+			d.AbortReaction(ctx, cc, "reaction_not_allowed")
+		}
 		return finish(false)(ResultGuardRejected)
 	}
 	timer.Mark(observability.StageGuard)

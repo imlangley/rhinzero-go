@@ -448,3 +448,73 @@ func TestDispatchTimerStages(t *testing.T) {
 		}
 	}
 }
+
+// TestDispatchNilAbortReactionDoesNotPanic proves a wiring regression (a
+// Dispatcher running with AbortReaction unset) can never crash the process:
+// reaction frames return a guard verdict without a nil-func call.
+func TestDispatchNilAbortReactionDoesNotPanic(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p.d.AbortReaction = nil
+
+	// 1) Reaction on a route without AllowReaction: guard reject, no panic.
+	env := dmEnv("msg-react-nil", "paid")
+	env.Kind = ingest.KindReaction
+	env.ReactionEmoji = "👍"
+	env.ReactionTargetID = "target-9"
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultGuardRejected {
+		t.Fatalf("dispatch = %v, want GuardRejected without panicking", got)
+	}
+
+	// 2) Reaction resolving to an unknown command: unknown verdict, no panic.
+	env2 := dmEnv("msg-react-nil2", "nosuchcmd")
+	env2.Kind = ingest.KindReaction
+	env2.ReactionTargetID = "target-10"
+	if got := p.d.Dispatch(context.Background(), env2, time.Now()); got != ResultUnknownCommand {
+		t.Fatalf("dispatch unknown = %v, want ResultUnknownCommand without panicking", got)
+	}
+}
+
+// adminGroups answers per-JID admin state (FIX 3 seam: the wired Groups
+// inspector must let group admins through AdminOnly/BotAdminRequired guards).
+type adminGroups struct{ fakeGroups }
+
+func (a *adminGroups) IsGroupAdmin(_ context.Context, _, userJID string) (bool, bool, error) {
+	return userJID != "628333333333@s.whatsapp.net", true, nil
+}
+
+// TestDispatchAdminGuardPassesForGroupAdmin proves a group member whose
+// IsGroupAdmin=true passes the AdminOnly+BotAdminRequired guards (the FIX 1
+// Groups wiring is what makes this possible in production).
+func TestDispatchAdminGuardPassesForGroupAdmin(t *testing.T) {
+	ran := 0
+	p := newPipeline(t, RouteSpec{
+		Name: "kick", Category: "group", GroupOnly: true,
+		AdminOnly: true, BotAdminRequired: true,
+		Handler: func(context.Context, *CommandContext) error { ran++; return nil },
+	})
+	ag := &adminGroups{fakeGroups{banned: map[string]bool{}}}
+	p.d.Groups = ag
+	env := dmEnv("msg-admin", "kick")
+	env.IsGroup = true
+	env.ChatJID = groupJID
+	env.SenderJID = "628222222222@s.whatsapp.net" // admin per adminGroups
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
+		t.Fatalf("admin dispatch = %v, want OK (guards must pass for group admins)", got)
+	}
+	if ran != 1 {
+		t.Fatalf("handler ran %d times, want 1", ran)
+	}
+
+	// Non-admin in the same group is rejected by the same guard.
+	ran = 0
+	env2 := dmEnv("msg-nonadmin", "kick")
+	env2.IsGroup = true
+	env2.ChatJID = groupJID
+	env2.SenderJID = "628333333333@s.whatsapp.net" // not owner, not admin
+	if got := p.d.Dispatch(context.Background(), env2, time.Now()); got != ResultGuardRejected {
+		t.Fatalf("non-admin dispatch = %d, want GuardRejected (%d)", got, ResultGuardRejected)
+	}
+	if ran != 0 {
+		t.Fatalf("handler ran %d times for non-admin, want 0", ran)
+	}
+}

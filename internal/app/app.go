@@ -303,6 +303,7 @@ func (a *App) Boot(ctx context.Context) error {
 	}
 
 	// 6) WhatsApp (skipped for headless smoke & CI tests).
+	var waSvc *wa.Service
 	if !a.opts.SkipWhatsApp {
 		svc, err := wa.New(wa.Options{
 			Store:      db,
@@ -319,9 +320,7 @@ func (a *App) Boot(ctx context.Context) error {
 		a.mu.Lock()
 		a.WA = svc
 		a.mu.Unlock()
-		// Attach media/group/ephemeral surfaces + subscribe the inbound
-		// handler to every whatsmeow event.
-		attachWhatsAppRuntime(a, svc)
+		waSvc = svc
 	}
 
 	// 6.5) Runtime pipeline: credits, AI stack, command registry → freeze →
@@ -329,6 +328,13 @@ func (a *App) Boot(ctx context.Context) error {
 	// even in SkipWhatsApp mode so the headless smoke tests dispatch for real.
 	if err := a.wireRuntime(ctx, deduper, ytQueue, galQueue); err != nil {
 		return bootFailed(err)
+	}
+
+	// 6.6) Attach the live WhatsApp surfaces (media messenger, group
+	// transport, dispatcher Reply/Groups/AbortReaction, ephemeral hook,
+	// inbound subscription) — needs the pending wiring built above.
+	if waSvc != nil {
+		attachWhatsAppRuntime(a, waSvc)
 	}
 
 	// 7) Janitor + ready (deduper prune registered before start).
@@ -372,6 +378,18 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.mu.Lock()
 	a.record("janitor_stopped")
 	a.mu.Unlock()
+
+	// 2.5) Close the download queues: workers drain remaining jobs and exit
+	// (no step recorded — an internal teardown, not part of the v1 order).
+	a.mu.Lock()
+	yt, gal := a.YTQueue, a.GalleryQueue
+	a.mu.Unlock()
+	if yt != nil {
+		yt.Close()
+	}
+	if gal != nil {
+		gal.Close()
+	}
 
 	// 3) Disconnect WA cleanly.
 	a.mu.Lock()
@@ -422,12 +440,19 @@ func (a *App) shutdownQuiet() {
 	was := a.shuttingDown
 	a.shuttingDown = true
 	jan, svc, db, srv := a.Janitor, a.WA, a.Store, a.HTTPServer
+	yt, gal := a.YTQueue, a.GalleryQueue
 	a.mu.Unlock()
 	if was {
 		return
 	}
 	if jan != nil {
 		jan.Stop()
+	}
+	if yt != nil {
+		yt.Close()
+	}
+	if gal != nil {
+		gal.Close()
 	}
 	if svc != nil {
 		svc.Disconnect()

@@ -571,3 +571,48 @@ func TestLeaseRefundIdempotent(t *testing.T) {
 		t.Errorf("second refund = %d, want 0 (idempotent)", amt2)
 	}
 }
+
+// TestRefundMediaFailedUsesSpecRatio proves the mediaFailed param selects the
+// CostSpec refund ratio: a lease whose spec carries DefaultRefundRatio refunds
+// only that fraction on MarkMediaFailed, and in full on a plain error.
+func TestRefundMediaFailedUsesSpecRatio(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	svc := NewService(db)
+	jid := "628111111115"
+	if _, err := db.GetOrCreateProfile(ctx, CanonicalUserJID(jid), "Media"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if err := db.AddCredits(ctx, CanonicalUserJID(jid), 100); err != nil {
+		t.Fatalf("fund: %v", err)
+	}
+
+	lease, err := svc.ReserveForCommand(ctx, jid, "txt2img", false) // cost 35
+	if err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	// Simulate a spec with a media refund ratio (test-only injection; the
+	// lease carries the ratio it got from the CostSpec).
+	lease.refundRatio = 0.5
+
+	if _, err := lease.Refund(ctx, false, "plain_error"); err != nil {
+		t.Fatalf("plain refund: %v", err)
+	}
+	p, _ := db.GetProfile(ctx, CanonicalUserJID(jid))
+	if p.DailyCredits != 40 {
+		t.Fatalf("plain error refund restored %d, want full 40", p.DailyCredits)
+	}
+	// Re-reserve and refund as a media failure: the 0.5 ratio applies.
+	lease2, err := svc.ReserveForCommand(ctx, jid, "txt2img", false)
+	if err != nil {
+		t.Fatalf("re-reserve: %v", err)
+	}
+	lease2.refundRatio = 0.5
+	amount, err := lease2.Refund(ctx, true, "media_failed")
+	if err != nil {
+		t.Fatalf("media refund: %v", err)
+	}
+	if amount != 18 { // store rounds 35 * 0.5 up (refund never under-restores)
+		t.Fatalf("media refund amount = %d, want the 0.5 ratio of 35 (rounded up)", amount)
+	}
+}
