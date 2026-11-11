@@ -202,6 +202,30 @@ func TestDisconnectJoinsWorkers(t *testing.T) {
 	}
 }
 
+// TestBootSingleFlightAndDerivedCtx proves two things at once: Boot is
+// single-flight (a re-entrant call is a no-op, so startCh/done are never
+// double-closed) and it derives the lifecycle context from the caller, so
+// cancelling the caller's ctx joins every service worker.
+func TestBootSingleFlightAndDerivedCtx(t *testing.T) {
+	svc := newTestService(t, Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+
+	if err := svc.Boot(ctx); err != nil {
+		t.Fatalf("first Boot: %v", err)
+	}
+	// Re-entrant Boot must be a harmless no-op (no second supervisor).
+	if err := svc.Boot(ctx); err != nil {
+		t.Fatalf("re-entrant Boot returned %v, want nil", err)
+	}
+
+	cancel() // the caller's ctx is the lifecycle parent
+	select {
+	case <-svc.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelling the Boot ctx did not join the service workers")
+	}
+}
+
 // startSupervisor publishes the service as Boot does (without connecting) and
 // runs the single worker supervisor, so tests exercise the real ownership path.
 func startSupervisor(t *testing.T, svc *Service) {

@@ -288,6 +288,32 @@ func TestPairRunStopsOnRealPairSuccess(t *testing.T) {
 	}
 }
 
+// TestPairEarlyPairSuccessSkipsCodeRequest proves a genuine PairSuccess that
+// lands BEFORE Run starts makes Run return immediately: it must not overwrite
+// the paired status and must not request a link code the phone no longer needs.
+func TestPairEarlyPairSuccessSkipsCodeRequest(t *testing.T) {
+	fc := &fakeCodeClient{}
+	opts := shortInterval()
+	opts.CodeClient = fc
+	p := NewPairManager(opts)
+
+	p.MarkPaired() // PairSuccess arrived before Run
+
+	runDone := make(chan struct{})
+	go func() { defer close(runDone); p.Run(context.Background()) }()
+	select {
+	case <-runDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return early after an already-complete pairing")
+	}
+	if got := p.Status(); got != "paired" {
+		t.Fatalf("status = %q, want paired (Run must not downgrade it)", got)
+	}
+	if fc.callCount() != 0 {
+		t.Fatalf("Run requested %d link codes after a real PairSuccess, want 0", fc.callCount())
+	}
+}
+
 // TestPairRetainsInitialQRBeforeRun proves a QR that arrives before Run starts
 // is buffered (qrCh) and still written once the loop begins — the first QR is
 // never discarded. This is what lets Boot install the manager before
