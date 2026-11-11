@@ -247,7 +247,7 @@ func dmEvent(id, chat, sender, text string) *events.Message {
 // e2e assertion.
 type captureReply struct{ texts []string }
 
-func (c *captureReply) ReplyText(_ context.Context, _, _, text string) error {
+func (c *captureReply) ReplyText(_ context.Context, _, _, _, text string) error {
 	c.texts = append(c.texts, text)
 	return nil
 }
@@ -366,4 +366,14 @@ func TestHandleInboundMessageAutoAI(t *testing.T) {
 		t.Fatalf("auto-AI dispatch = %v, want Failed or OK", got)
 	}
 	_ = replies
+
+	// The user's words must reach the AI turn: the prefix-less frame has no
+	// RawArgs from resolveCommand, so the promote step must carry RawText.
+	rows, err := a.Store.ListAIMessages(context.Background(), chat, 0)
+	if err != nil {
+		t.Fatalf("ListAIMessages: %v", err)
+	}
+	if len(rows) == 0 || rows[len(rows)-1].Content != "pagi bot" {
+		t.Fatalf("AI user turn = %+v, want last row content %q", rows, "pagi bot")
+	}
 }

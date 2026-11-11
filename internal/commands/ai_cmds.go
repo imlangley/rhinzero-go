@@ -84,8 +84,7 @@ func dynamicEditAliases() []string {
 func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.AI == nil {
-			_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-				"fitur AI lagi offline nih, coba lagi nanti ya 🙏")
+			_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "fitur AI lagi offline nih, coba lagi nanti ya 🙏")
 			return nil // AI offline is not a handler error — don't burn credit
 		}
 		env := cc.Envelope
@@ -120,7 +119,7 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		if result.Text == "" {
 			return nil
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, result.Text)
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, result.Text)
 	}
 }
 
@@ -151,8 +150,7 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 		if err := d.DB.ResetAIChat(ctx, cc.Envelope.ChatJID); err != nil {
 			return fmt.Errorf("resetaichat: %w", err)
 		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-			"✅ sesi AI chat di-reset. obrolan fresh mulai sekarang! 💬")
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "✅ sesi AI chat di-reset. obrolan fresh mulai sekarang! 💬")
 	}
 }
 
@@ -171,8 +169,7 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 		env := cc.Envelope
 		if env.Media.Kind == ingest.MediaNone && (env.Quoted == nil || env.Quoted.Media.Kind == ingest.MediaNone) {
 			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"📎 reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "📎 reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`")
 		}
 		prompt := env.RawArgs
 		if prompt == "" {
@@ -188,8 +185,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 	env := cc.Envelope
 	if d.ImageEditP == nil {
 		cc.MarkMediaFailed()
-		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-			"image editor lagi ga aktif 🙏 coba lagi nanti.")
+		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "image editor lagi ga aktif 🙏 coba lagi nanti.")
 		return nil
 	}
 	var image []byte
@@ -198,8 +194,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		// adapter (tests) there is nothing to fetch so we flag a media miss.
 		if d.Media == nil || d.DownloadMedia == nil {
 			cc.MarkMediaFailed()
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"📎 butuh gambar dari pesan / reply, tapi adapter media belum siap.")
+			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap.")
 			return nil
 		}
 		data, mime, err := d.DownloadMedia(ctx, env)
@@ -210,8 +205,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		mime, err = vision.ValidateImage(data, mime)
 		if err != nil {
 			cc.MarkMediaFailed()
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"gambar ga didukung 🤔 pakai JPEG/PNG/WebP ukuran < 8MB ya.")
+			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "gambar ga didukung 🤔 pakai JPEG/PNG/WebP ukuran < 8MB ya.")
 			return nil
 		}
 		image = data
@@ -244,12 +238,11 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 		args := env.Args
 		// .aipreset or .aipreset list → show preset catalog.
 		if len(args) == 0 || strings.EqualFold(args[0], "list") {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, vision.PresetList())
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.PresetList())
 		}
 		presetArg := strings.ToLower(args[0])
 		if _, ok := vision.FindPreset(presetArg); !ok {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"preset ga ditemukan 🤔 ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "preset ga ditemukan 🤔 ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`")
 		}
 		// preset + optional prompt text.
 		prompt := ""
@@ -268,12 +261,11 @@ func (d *Deps) aiEdit() dispatch.HandlerFunc {
 		args := env.Args
 		// .aiedit or .aiedit list → show edit catalog.
 		if len(args) == 0 || strings.EqualFold(args[0], "list") {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, vision.EditList())
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.EditList())
 		}
 		editArg := strings.ToLower(args[0])
 		if _, ok := vision.FindEdit(editArg); !ok {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"edit ga ditemukan 🤔 ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "edit ga ditemukan 🤔 ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`")
 		}
 		// edit + optional prompt text (runs image-edit with the edit prompt).
 		prompt := ""

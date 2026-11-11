@@ -24,11 +24,20 @@ import (
 // adapter (M5) provides the implementation; tests provide fakes.
 type ReplyMessenger interface {
 	// ReplyText sends text to chatJID, quoting targetMsgID when non-empty.
-	ReplyText(ctx context.Context, chatJID, quotedID, text string) error
+	// quotedSender is the quoted message's original sender JID (v1 builds
+	// contextInfo.participant from it); pass "" when quoting nothing or the
+	// sender is unknown.
+	ReplyText(ctx context.Context, chatJID, quotedID, quotedSender, text string) error
 	// React sets emoji on targetMsgID (an empty emoji clears the reaction).
 	React(ctx context.Context, chatJID, targetMsgID, emoji string) error
 	// RevokeMessage unsend-stanza senderJID's msgID in chatJID.
 	RevokeMessage(ctx context.Context, chatJID, senderJID, msgID string) error
+}
+
+// ChatPresence shows/clears the typing indicator for a chat (v1
+// presence.sendChatstate composing/paused). Non-fatal: errors are ignored.
+type ChatPresence interface {
+	SendChatState(ctx context.Context, chatJID string, composing bool) error
 }
 
 // GroupInspector answers per-group moderation questions lazily (only the

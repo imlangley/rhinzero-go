@@ -93,6 +93,9 @@ func TestAttachWiresDispatcherSurfaces(t *testing.T) {
 	if d.AbortReaction == nil {
 		t.Fatal("Dispatcher.AbortReaction not wired by attachWhatsAppRuntime")
 	}
+	if d.Presence == nil || d.AutoTyping == nil {
+		t.Fatal("Dispatcher chat presence not wired by attachWhatsAppRuntime")
+	}
 	if d.DefaultRateLimitPerMin <= 0 {
 		t.Fatalf("DefaultRateLimitPerMin = %d, want a production default > 0", d.DefaultRateLimitPerMin)
 	}

@@ -49,54 +49,59 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 	return nil
 }
 
-// stickerMetadata builds the WhatsApp EXIF pack metadata from config.
+// stickerMetadata builds the WhatsApp EXIF pack metadata — v1 hardcodes the
+// 『 R 』 pair on every default sticker path (helpers/Events/maker.js).
 func (d *Deps) stickerMetadata() sticker.Metadata {
-	meta := sticker.Metadata{PackName: "Rhinzero Sticker", Publisher: "Rhinzero"}
-	if d.Config != nil {
-		snap := d.Config.Snapshot()
-		if snap.BotName != "" {
-			meta.PackName = snap.BotName + " Sticker"
-		}
-		if snap.OwnerName != "" {
-			meta.Publisher = snap.OwnerName
-		}
-	}
-	return meta
+	return sticker.Metadata{PackName: "『 R 』", Publisher: "『 R 』"}
 }
 
 // requireMedia resolves the input media for a maker command. On miss it calls
-// MarkMediaFailed and sends the usage hint; ok=false means stop.
-func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, usage string) ([]byte, string, string, bool) {
+// MarkMediaFailed and sends the usage hint; ok=false means stop, and err
+// (download failure / empty body) must be returned by the handler so the
+// dispatcher logs the real cause instead of an err=null media_failed.
+func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, usage string) ([]byte, string, string, bool, error) {
 	env := cc.Envelope
 	hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 	if !hasMedia || d.Media == nil || d.DownloadMedia == nil {
-		cc.MarkMediaFailed()
-		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
-		return nil, "", "", false
+		// v1 maker.js:330: no media → usage reply only, never a failure
+		// (MarkMediaFailed here made the dispatcher add a refund reply).
+		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+		return nil, "", "", false, nil
 	}
 	data, mime, err := d.DownloadMedia(ctx, env)
-	if err != nil || len(data) == 0 {
+	if err != nil {
 		cc.MarkMediaFailed()
-		return nil, "", "", false
+		return nil, "", "", false, fmt.Errorf("media download: %w", err)
 	}
-	return data, mime, env.MessageID, true
+	if len(data) == 0 {
+		cc.MarkMediaFailed()
+		return nil, "", "", false, fmt.Errorf("media download: empty response")
+	}
+	return data, mime, env.MessageID, true, nil
 }
 
 // ── .s / .swm ───────────────────────────────────────────────────────────────
 
 func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
-	const usage = "📎 reply/attach gambar atau video (maks 10 detik) dengan caption `.s`"
+	// v1 works on reply/attached media (no caption required).
+	const usage = "reply/attach gambar atau video (maks 10 detik)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, mime, quotedID, ok := d.requireMedia(ctx, cc, usage)
+		data, mime, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
-			return nil
+			return mediaErr
 		}
 		meta := d.stickerMetadata()
 		if mode == "wm" {
-			// .swm packname|author
-			if pack, author, found := strings.Cut(strings.TrimSpace(cc.Envelope.RawArgs), "|"); found {
-				meta.PackName, meta.Publisher = strings.TrimSpace(pack), strings.TrimSpace(author)
+			// v1 maker.js:462-506: the whole args text is the packname
+			// (required — usage hint when missing), author stays 『 R 』.
+			pack := strings.TrimSpace(cc.Envelope.RawArgs)
+			if pack == "" {
+				cc.MarkMediaFailed()
+				_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
+					"bikin sticker dengan watermark teks")
+				return nil
 			}
+			meta.PackName = pack
 		}
 		isVideo := strings.HasPrefix(mime, "video/") || mime == "image/gif"
 		webp, _, err := ffmpeg.ConvertToSticker(ctx, data, isVideo, meta)
@@ -116,9 +121,9 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 func (d *Deps) burikCmd() dispatch.HandlerFunc {
 	const usage = "📎 reply/attach gambar dengan caption `.burik`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, _, quotedID, ok := d.requireMedia(ctx, cc, usage)
+		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
-			return nil
+			return mediaErr
 		}
 		img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
 		if err != nil {
@@ -162,9 +167,9 @@ func atoiOr(args []string, def int) int {
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 	const usage = "📎 reply/attach gambar dengan caption `.smeme teks atas | teks bawah`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, _, quotedID, ok := d.requireMedia(ctx, cc, usage)
+		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
-			return nil
+			return mediaErr
 		}
 		top, bottom, _ := strings.Cut(strings.TrimSpace(cc.Envelope.RawArgs), "|")
 		top, bottom = strings.TrimSpace(top), strings.TrimSpace(bottom)
@@ -202,7 +207,7 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 		text := strings.TrimSpace(env.RawArgs)
 		if text == "" {
 			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		if d.Media == nil {
 			cc.MarkMediaFailed()
@@ -235,7 +240,7 @@ func (d *Deps) bratCmd() dispatch.HandlerFunc {
 		text := strings.TrimSpace(env.RawArgs)
 		if text == "" {
 			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
 		if d.Media == nil {
 			cc.MarkMediaFailed()
@@ -259,9 +264,9 @@ func (d *Deps) bratCmd() dispatch.HandlerFunc {
 func (d *Deps) triggeredCmd() dispatch.HandlerFunc {
 	const usage = "📎 reply/attach gambar dengan caption `.triggered`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, _, quotedID, ok := d.requireMedia(ctx, cc, usage)
+		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
-			return nil
+			return mediaErr
 		}
 		img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
 		if err != nil {
