@@ -21,6 +21,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/health"
 	"github.com/imlangley/rhinzero-go/internal/jobs"
 	"github.com/imlangley/rhinzero-go/internal/observability"
@@ -330,6 +331,16 @@ func (a *App) Boot(ctx context.Context) error {
 		return bootFailed(err)
 	}
 
+	// 6.55) Cookie cache (v1 galleryDl.js#syncProviderCookieFiles): the
+	// downloader hot path reads provider cookie files; this sync regenerates
+	// them from the merged yt-dlp exports when their mtime changed. Root is
+	// the process working directory (v1 ROOT_DIR); v2 has no cookie-dir
+	// config, so ".cookies" beside the bot is the wired location.
+	cookieCache := download.NewCookieCache(".")
+	if _, err := cookieCache.SyncIfNeeded(); err != nil {
+		a.Logger.Warn("cookie_sync_initial_failed", "err", err.Error())
+	}
+
 	// 6.6) Attach the live WhatsApp surfaces (media messenger, group
 	// transport, dispatcher Reply/Groups/AbortReaction, ephemeral hook,
 	// inbound subscription) — needs the pending wiring built above.
@@ -337,12 +348,37 @@ func (a *App) Boot(ctx context.Context) error {
 		attachWhatsAppRuntime(a, waSvc)
 	}
 
-	// 7) Janitor + ready (deduper prune registered before start).
+	// 7) Janitor + ready (dedupe prune + stale-group prune registered before
+	// start). The group prune uses the stored group archive as candidates and
+	// the live joined-group list plus a per-group GetGroupInfo check as
+	// confirmation (v1 ephemeralPolicy#pruneStaleGroups: raw 400/403 must NOT
+	// prune).
 	jan := jobs.New(jobs.Options{
 		Store:  db,
 		Logger: a.Logger,
 	})
 	jan.Register("ingest_dedupe_prune", func(jctx context.Context) { deduper.Prune(time.Now()) })
+	jan.Register("download_cookie_sync", func(jctx context.Context) {
+		if _, err := cookieCache.SyncIfNeeded(); err != nil {
+			a.Logger.Warn("cookie_sync_failed", "err", err.Error())
+		}
+	})
+	if waSvc != nil {
+		jan.Register("groups_archive_prune", func(jctx context.Context) {
+			known, err := a.Store.ListKnownGroupJIDs(jctx)
+			if err != nil || len(known) == 0 {
+				return
+			}
+			report, err := groups.PruneStaleGroups(jctx, a.Store, known, pruneInspector{client: waSvc.Client()})
+			if err != nil {
+				a.Logger.Warn("groups_archive_prune_failed", "err", err.Error())
+				return
+			}
+			if len(report.Pruned) > 0 {
+				a.Logger.Info("groups_archive_pruned", "count", len(report.Pruned))
+			}
+		})
+	}
 	jan.Start(ctx)
 	a.mu.Lock()
 	a.Janitor = jan
