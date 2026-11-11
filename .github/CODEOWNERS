@@ -1,0 +1,20 @@
+# Default owner for everything
+* @imlangley
+
+# Sensitive paths — explicit review required
+# Live system prompts: NEVER edited casually or as docs cleanup
+/persona/ @imlangley
+# WhatsApp protocol layer (session, credentials, send paths)
+/internal/wa/ @imlangley
+# AI provider clients, tool loop, prompt composition
+/internal/ai/ @imlangley
+# SQLite schema, migrations, and all persisted state
+/internal/store/ @imlangley
+# Feature costs, credit reservation (money-adjacent logic)
+/internal/credits/ @imlangley
+# Deployment artifacts and host configuration
+/deploy/ @imlangley
+# CI, templates, governance
+/.github/ @imlangley
+# Release configuration (artifact contents — host config must never ship)
+/.goreleaser.yml @imlangley
