@@ -138,10 +138,6 @@ func TestPackTransportEmptyAndOutOfRange(t *testing.T) {
 func TestPackTransportSkipsUnreadableSticker(t *testing.T) {
 	st := newPackStore(t)
 	seedStore(t, st, 3)
-	refs, err := st.PackRefs(context.Background(), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
 	bundle, err := st.BuildBundle(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("build: %v", err)
@@ -149,7 +145,7 @@ func TestPackTransportSkipsUnreadableSticker(t *testing.T) {
 	defer bundle.Remove()
 	// Delete one blob behind the index's back; the transport must skip it and
 	// still deliver the rest.
-	if err := removeBlob(st, refs[1].Hash); err != nil {
+	if err := removeBlob(st, bundle.Stickers[1].Hash); err != nil {
 		t.Fatalf("remove blob: %v", err)
 	}
 	media := &recordingMedia{}

@@ -319,10 +319,10 @@ type StickerRef struct {
 	Animated bool
 }
 
-// PackRefs returns the ordered sticker references of pack packNumber as a
+// packRefs returns the ordered sticker references of pack packNumber as a
 // consecutive StickersPerPack slice of the cache. It returns ErrPackEmpty when
 // the cache is empty and ErrPackNotFound when the number is past the end.
-func (s *Store) PackRefs(ctx context.Context, packNumber int) ([]StickerRef, error) {
+func (s *Store) packRefs(ctx context.Context, packNumber int) ([]StickerRef, error) {
 	if packNumber < 1 {
 		return nil, ErrPackNotFound
 	}
@@ -362,8 +362,8 @@ func emojiOr(e string) string {
 	return e
 }
 
-// StickerBytes reads one cached sticker's bytes (bounded to MaxStickerBytes).
-func (s *Store) StickerBytes(ctx context.Context, hash string) ([]byte, error) {
+// stickerBytes reads one cached sticker's bytes (bounded to MaxStickerBytes).
+func (s *Store) stickerBytes(ctx context.Context, hash string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

@@ -61,12 +61,12 @@ func (b *Bundle) StickerBytes(ctx context.Context, hash string) ([]byte, error) 
 	if b == nil || b.store == nil {
 		return nil, errors.New("pack: bundle has no backing store")
 	}
-	return b.store.StickerBytes(ctx, hash)
+	return b.store.stickerBytes(ctx, hash)
 }
 
 // BuildBundle assembles pack packNumber from the ordered cache.
 func (s *Store) BuildBundle(ctx context.Context, packNumber int) (*Bundle, error) {
-	refs, err := s.PackRefs(ctx, packNumber)
+	refs, err := s.packRefs(ctx, packNumber)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (s *Store) BuildBundle(ctx context.Context, packNumber int) (*Bundle, error
 	var cover []byte
 	coverAnimated := false
 	for i, ref := range refs {
-		raw, err := s.StickerBytes(ctx, ref.Hash)
+		raw, err := s.stickerBytes(ctx, ref.Hash)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("pack: read sticker %s: %w", ref.Hash, err)
