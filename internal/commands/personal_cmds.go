@@ -165,8 +165,8 @@ func (d *Deps) remindAdd(ctx context.Context, cc *dispatch.CommandContext, args 
 	}
 
 	now := time.Now()
-	if err := validateReminderText(text, now.UnixMilli()+durationMS, now.UnixMilli()); err != nil {
-		return replyPersonal(ctx, cc, err.Error())
+	if msg := validateReminderText(text, now.UnixMilli()+durationMS, now.UnixMilli()); msg != "" {
+		return replyPersonal(ctx, cc, msg)
 	}
 	chatJID := cc.Envelope.SenderJID // private target: the owner's own DM
 	rem, err := d.DB.CreateReminder(ctx, store.CreateReminderInput{
@@ -203,22 +203,25 @@ func personalLen(s string) int {
 }
 
 // validateReminderText applies v1 validateReminderInput (text + delay window).
-func validateReminderText(text string, dueAtMS, nowMS int64) error {
+// It returns the v1 user-facing message, or "" when the input is valid: these
+// are UI strings that must match v1 byte-for-byte (trailing period included),
+// not sentinel errors.
+func validateReminderText(text string, dueAtMS, nowMS int64) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return errors.New("isi reminder kosong.")
+		return "isi reminder kosong."
 	}
 	if personalLen(text) > personalMaxReminderChar {
-		return errors.New("isi reminder kepanjangan.")
+		return "isi reminder kepanjangan."
 	}
 	delta := dueAtMS - nowMS
 	if delta < personalMinDelayMS {
-		return errors.New("minimal reminder 30 detik dari sekarang.")
+		return "minimal reminder 30 detik dari sekarang."
 	}
 	if delta > personalMaxDelayMS {
-		return errors.New("maksimal reminder 365 hari dari sekarang.")
+		return "maksimal reminder 365 hari dari sekarang."
 	}
-	return nil
+	return ""
 }
 
 func formatReminderList(rems []store.Reminder) string {
@@ -304,8 +307,8 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 			items = append(items, item)
 		}
 	}
-	if err := validateChecklistInput(title, items); err != nil {
-		return replyPersonal(ctx, cc, err.Error())
+	if msg := validateChecklistInput(title, items); msg != "" {
+		return replyPersonal(ctx, cc, msg)
 	}
 	list, err := d.DB.CreateChecklist(ctx, cc.Envelope.SenderJID, title, items, time.Now().UnixMilli())
 	if err != nil {
@@ -348,26 +351,27 @@ func (d *Deps) checklistDone(ctx context.Context, cc *dispatch.CommandContext, i
 }
 
 // validateChecklistInput applies v1 validateChecklistInput (title/items caps).
-func validateChecklistInput(title string, items []string) error {
+// It returns the v1 user-facing message, or "" when the input is valid.
+func validateChecklistInput(title string, items []string) string {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return errors.New("judul checklist kosong.")
+		return "judul checklist kosong."
 	}
 	if personalLen(title) > personalMaxTitleChar {
-		return errors.New("judul checklist kepanjangan.")
+		return "judul checklist kepanjangan."
 	}
 	if len(items) == 0 {
-		return errors.New("item checklist kosong.")
+		return "item checklist kosong."
 	}
 	if len(items) > personalMaxItems {
-		return fmt.Errorf("maksimal %d item per checklist.", personalMaxItems)
+		return fmt.Sprintf("maksimal %d item per checklist.", personalMaxItems)
 	}
 	for _, item := range items {
 		if personalLen(item) > personalMaxItemChar {
-			return errors.New("ada item checklist yang kepanjangan.")
+			return "ada item checklist yang kepanjangan."
 		}
 	}
-	return nil
+	return ""
 }
 
 func formatChecklistList(lists []store.Checklist) string {
