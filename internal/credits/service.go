@@ -147,10 +147,19 @@ var ErrLeaseFinalized = errors.New("credits: lease already finalized")
 
 // ReserveForCommand resolves the cost for cmd and reserves credits unless the
 // caller is an owner or the command is free. A denied reservation returns
-// ErrInsufficientCredits (from the store).
+// ErrInsufficientCredits (from the store). The static CommandCost table is the
+// only source for this convenience wrapper.
 func (s *Service) ReserveForCommand(ctx context.Context, jid, cmd string, isOwner bool) (*Lease, error) {
+	return s.ReserveForCommandSpec(ctx, jid, cmd, isOwner, CommandCost(cmd))
+}
+
+// ReserveForCommandSpec reserves using a caller-supplied CostSpec. The
+// dispatcher uses it to bill the ACTUAL trigger while honouring the resolved
+// route's canonical identity (a catalog alias of the voice route bills the
+// elevenlabs tier, v1 featureCosts.js isVoiceAlias). cmd stays the ledger
+// Command, so the row keeps the exact trigger the user typed.
+func (s *Service) ReserveForCommandSpec(ctx context.Context, jid, cmd string, isOwner bool, spec CostSpec) (*Lease, error) {
 	canonical := CanonicalUserJID(jid)
-	spec := CommandCost(cmd)
 	if isOwner || spec.Cost <= 0 {
 		// Zero DB write contention: owners and free commands never touch the
 		// ledger (v1 owner bypass, cost-0 commands).
