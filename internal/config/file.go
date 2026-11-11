@@ -67,6 +67,9 @@ type RuntimeCfg struct {
 	AffinityTiers    map[string]int `json:"affinity_tiers"`
 	First            FirstCfg       `json:"first"`
 	Menu             MenuCfg        `json:"menu"`
+	// PrivateAutoAIGuard is v1's cfg.private_auto_ai_guard (verbatim shape).
+	// Nil → the code-context fallback applies (see app/autoguard.go).
+	PrivateAutoAIGuard *AIGuardConfig `json:"private_auto_ai_guard,omitempty"`
 
 	extras map[string]json.RawMessage // keys inside "cfg" outside the known set
 }
@@ -75,6 +78,22 @@ type AIInteractive struct {
 	Group        bool `json:"group"`
 	Private      bool `json:"private"`
 	PartResponse bool `json:"partResponse"`
+}
+
+// AIGuardConfig is v1 helpers/interactive/privateAutoAiGuard.js's
+// cfg.private_auto_ai_guard shape (verified against the live v1 config).
+type AIGuardConfig struct {
+	Enabled            bool                    `json:"enabled"`
+	CodeContextKeyword []string                `json:"code_context_keywords"`
+	Categories         []AIGuardCategoryConfig `json:"categories"`
+}
+
+// AIGuardCategoryConfig is one guard category: every keyword group must match;
+// requires_machine_signal additionally demands machine-generated wording.
+type AIGuardCategoryConfig struct {
+	Reason                string     `json:"reason"`
+	KeywordGroups         [][]string `json:"keyword_groups"`
+	RequiresMachineSignal bool       `json:"requires_machine_signal"`
 }
 
 type AIFileCfg struct {

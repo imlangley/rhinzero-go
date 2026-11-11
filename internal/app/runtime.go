@@ -305,7 +305,8 @@ func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope) (dispatch.
 }
 
 // ResolveAutoAI reports whether a prefix-less private message should run the
-// AI chat (v1 cfg.cfg.ai_interactive.private).
+// AI chat (v1 cfg.cfg.ai_interactive.private + privateAutoAiGuard: OTP/code
+// and machine-generated traffic skip the lane; owners bypass the guard).
 func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
 	if env.Command != "" || env.IsGroup {
 		return false
@@ -313,5 +314,11 @@ func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
 	if a.ConfigMgr == nil {
 		return false
 	}
-	return a.ConfigMgr.Snapshot().Cfg.AIInteractive.Private
+	if !a.ConfigMgr.Snapshot().Cfg.AIInteractive.Private {
+		return false
+	}
+	if a.autoAIGuardReason(env.RawText) != "" {
+		return false
+	}
+	return true
 }
