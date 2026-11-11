@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
@@ -30,6 +31,11 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
+
+// leaseFinalizeTimeout bounds the detached financial commit/refund of an
+// already-admitted command. It is a separate short budget, not the request
+// lifetime: a canceled request must still close its reservation.
+const leaseFinalizeTimeout = 5 * time.Second
 
 // Result is the dispatch outcome (observability + tests).
 type Result uint8
@@ -207,9 +213,18 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 		}
 	}
 
-	// Credit reserve.
+	// Credit reserve. Cost is looked up by the ACTUAL trigger the user typed
+	// (v1 getCommandCreditCost(cht.cmd)): aliases sharing one handler can
+	// carry different table costs (.brat 1 vs .brathd 2). An empty trigger
+	// falls back to the canonical route name, preserving the old behavior;
+	// the Router already proved the trigger resolves, so no free string
+	// reaches the cost table.
 	timer.Mark(observability.StageReserve)
-	lease, err := d.Credits.ReserveForCommand(ctx, env.SenderJID, spec.Name, cc.IsOwner)
+	costTrigger := strings.ToLower(strings.TrimSpace(env.Command))
+	if costTrigger == "" {
+		costTrigger = spec.Name
+	}
+	lease, err := d.Credits.ReserveForCommand(ctx, env.SenderJID, costTrigger, cc.IsOwner)
 	if err != nil {
 		if errors.Is(err, store.ErrInsufficientCredits) {
 			return d.creditReply(logger, ctx, finish(false), cc, env, spec.Name)
@@ -221,11 +236,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 	// Handler with panic recovery: a panicking command is a failed command
 	// with a full refund, never a crashed process and never a burned credit.
 	timer.Mark(observability.StageHandler)
-	// v1 dispatcher.js:350-372: composing before the handler, paused after
-	// (cfg.autotyping). Fire-and-forget, never fatal.
+	// v1 runtimeHelpers.js withThinkingPresence: composing before the work,
+	// renewed while it runs, one paused after (cfg.autotyping gate). The
+	// session joins its ticker goroutine before the final paused.
 	if d.Presence != nil && d.AutoTyping != nil && d.AutoTyping() {
-		_ = d.Presence.SendChatState(ctx, env.ChatJID, true)
-		defer func() { _ = d.Presence.SendChatState(ctx, env.ChatJID, false) }()
+		session := startTypingSession(ctx, d.Presence, env.ChatJID, typingRenewInterval, typingRenewCap, typingSendTimeout)
+		defer session.Stop(ctx)
 	}
 	handlerErr := func() (herr error) {
 		defer func() {
@@ -238,24 +254,33 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 		return spec.Handler(ctx, cc)
 	}()
 
+	// Financial finalization runs on a short DETACHED budget: an already
+	// admitted command must still close its reservation exactly once even
+	// when the request context was canceled. context.WithoutCancel is used
+	// ONLY here, never to detach network work.
+	finalizeCtx, cancelFinalize := context.WithTimeout(context.WithoutCancel(ctx), leaseFinalizeTimeout)
+	defer cancelFinalize()
+
 	if handlerErr == nil && !cc.MediaFailed() {
-		if err := lease.Commit(ctx); err != nil {
-			logger.Warn("lease_commit_failed", slog.Any("err", err))
+		if err := lease.Commit(finalizeCtx); err != nil {
+			// Honest failure: never report success, and never count usage,
+			// over an uncommitted lease.
+			logger.Error("lease_commit_failed", slog.Any("err", err))
+			return d.fail(logger, finish(true), env, err, "lease_commit_failed")
 		}
-		d.recordUsage(ctx, env.SenderJID, logger)
+		d.recordUsage(finalizeCtx, env.SenderJID, logger)
 		return finish(false)(ResultOK)
 	}
+
 	reason := "command_failed"
 	if cc.MediaFailed() {
 		reason = "media_failed"
 	}
-	if _, err := lease.Refund(ctx, cc.MediaFailed(), reason); err != nil {
-		logger.Warn("lease_refund_failed", slog.Any("err", err))
+	amount, refundErr := lease.Refund(finalizeCtx, cc.MediaFailed(), reason)
+	if refundErr != nil {
+		logger.Warn("lease_refund_failed", slog.Any("err", refundErr))
 	}
-	if handlerErr == nil {
-		// Media failure without a Go error: still user-visible feedback.
-		d.reply(ctx, logger, cc, env, "yah, proses medianya gagal 😢 credit lu udah direfund penuh kok.")
-	}
+	d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, amount, refundErr, handlerErr)
 	return d.fail(logger, finish(true), env, handlerErr, reason)
 }
 
@@ -283,6 +308,40 @@ func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Enve
 		slog.String("outcome", outcome),
 		slog.Int64("elapsed_ms", elapsed),
 	)
+}
+
+// refundFeedback sends the ONE bounded user-visible outcome for a failed
+// command. It reports the ACTUAL refunded amount (never "penuh" when only a
+// partial ratio came back), never claims a refund that errored, stays silent
+// on a Noop lease (owner / cost-0 — nothing was charged, so there is no
+// amount to fake), and never leaks a provider error, URL or key into user
+// text. A nil context, reply target or lease is a no-op.
+//
+// shortcut: a handler that already sent its own hint AND returned nil still
+// gets this media-failure line (pre-existing double-send). Detecting that
+// needs a usage/sent-message return seam; out of this dispatcher's scope.
+func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, specName string, lease *credits.Lease, amount int64, refundErr, handlerErr error) {
+	if cc == nil || cc.Reply == nil || lease == nil {
+		return
+	}
+	prefix := "yah, proses medianya gagal 😢"
+	if handlerErr != nil {
+		prefix = fmt.Sprintf("aduh, command *%s* gagal diproses 😢", specName)
+	}
+	msg := prefix
+	if !lease.Noop { // owners / cost-0 commands have no amount to report
+		switch {
+		case refundErr != nil:
+			msg += " credit lu belum bisa direfund, nanti balik sendiri ya 🙏"
+		case amount >= int64(lease.Cost) && lease.Cost > 0:
+			msg += " credit lu udah direfund penuh kok ✅"
+		case amount > 0:
+			msg += fmt.Sprintf(" credit lu cuma direfund %d dari %d ya.", amount, lease.Cost)
+		default:
+			msg += " refund credit lu lagi diproses, cek sebentar lagi ya."
+		}
+	}
+	d.reply(ctx, logger, cc, env, msg)
 }
 
 // rateLimitFor resolves the effective per-minute limit for a route.
