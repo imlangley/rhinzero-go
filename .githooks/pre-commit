@@ -1,0 +1,16 @@
+#!/usr/bin/env sh
+set -eu
+
+staged_go="$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.go$' || true)"
+if [ -z "$staged_go" ]; then
+  exit 0
+fi
+
+unformatted="$(gofmt -l $staged_go)"
+if [ -n "$unformatted" ]; then
+  echo "pre-commit: unformatted Go files (run 'gofmt -w .'):" >&2
+  echo "$unformatted" >&2
+  exit 1
+fi
+
+go vet ./...
