@@ -39,7 +39,14 @@ archives:
           - zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     # INVARIANT (M1.2 / M8.2): never add live config.json, .env, .auth/, or *.sqlite here.
-    # Extra files (persona/, configs/config.example.json) are added in M1.1b/M1.2 once they exist.
+    files:
+      - LICENSE*
+      - README*
+      - CONTRIBUTING*
+      - SECURITY*
+      - persona/**/*
+      - configs/config.example.json
+      - .env.example
 
 checksum:
   name_template: "checksums.txt"
