@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,6 +98,11 @@ type YTDLPOptions struct {
 	ProxyURL   string
 	MaxHeight  int    // video height cap (default 720)
 	AudioFmt   string // audio only: m4a (default) | mp3 | opus
+	// MaxFileMB caps the download (--max-filesize). Callers that must read the
+	// file into RAM pass the same (tighter) byte cap they enforce there, so
+	// yt-dlp rejects an oversized file instead of writing it to disk first.
+	// <= 0 falls back to ytdlpMaxFileMB (v1 YTDLP_MAX_MB=150).
+	MaxFileMB int
 }
 
 // GalleryDLOptions tunes one gallery-dl invocation.
@@ -123,6 +129,10 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 	if maxHeight <= 0 {
 		maxHeight = 720
 	}
+	maxFileMB := opts.MaxFileMB
+	if maxFileMB <= 0 {
+		maxFileMB = ytdlpMaxFileMB
+	}
 	audioFmt := opts.AudioFmt
 	if audioFmt == "" {
 		audioFmt = "m4a"
@@ -138,14 +148,14 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		"--socket-timeout", "20",
 		"--retries", "2",
 		"--fragment-retries", "2",
-		"--max-filesize", fmt.Sprintf("%dM", ytdlpMaxFileMB),
+		"--max-filesize", fmt.Sprintf("%dM", maxFileMB),
 		"--match-filter", fmt.Sprintf("!is_live & duration <= %d", ytdlpMaxDurationSec),
 		"--paths", tempDir,
 		"-o", ytdlpOutputTemplate,
 		"--print", "after_move:" + ytdlpFilePrefix + "%(filepath)s",
 	}
 
-	if cookiePath := resolveCookieFile(opts); cookiePath != "" {
+	if cookiePath := resolveCookieFile(input, opts, true); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
 	if opts.ProxyURL != "" {
@@ -207,7 +217,7 @@ func BuildGalleryDLArgs(input, tempDir string, opts GalleryDLOptions) []string {
 		"--write-metadata",
 		"--print", "after:" + galleryDLFilePrefix + "%(path)s",
 	}
-	if cookiePath := resolveCookieFile(opts.toCookieOpts()); cookiePath != "" {
+	if cookiePath := resolveCookieFile(input, opts.toCookieOpts(), false); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
 	if opts.ProxyURL != "" {
@@ -222,26 +232,105 @@ func (o GalleryDLOptions) toCookieOpts() YTDLPOptions {
 }
 
 // resolveCookieFile picks the cookie file for one invocation: an explicit
-// path wins, otherwise the first existing file in the provider's .cookies dir.
-func resolveCookieFile(opts YTDLPOptions) string {
+// path wins, otherwise the provider file for the download URL, then the merged
+// exports (v1 cookieRegistry#cookieCandidatesFor: provider-specific first,
+// generic last — never a blanket first-instagram file for an unrelated host).
+// Only file existence is consulted; cookie contents are never read.
+//
+// respectIPBound mirrors v1's per-resolver opt-out: yt-dlp drops cookies for
+// IP-bound hosts, gallery-dl keeps them as a last resort (different transport).
+func resolveCookieFile(input string, opts YTDLPOptions, respectIPBound bool) string {
 	if opts.CookieFile != "" {
 		return opts.CookieFile
 	}
 	if opts.CookiesDir == "" {
 		return ""
 	}
-	// Provider-specific first (v1 cookieRegistry), then the merged exports.
-	candidates := []string{
-		"instagram-cookies.txt", "reddit-cookies.txt", "x-cookies.txt",
-		"cookies-active.txt", "cookies.txt",
+	// The runner launches yt-dlp with Dir = tempDir, so a relative --cookies
+	// path would resolve under the temp dir instead of the bot root. Anchor it.
+	dir, err := filepath.Abs(opts.CookiesDir)
+	if err != nil {
+		dir = opts.CookiesDir
 	}
-	for _, name := range candidates {
-		p := filepath.Join(opts.CookiesDir, name)
+	for _, name := range cookieCandidatesFor(input, respectIPBound) {
+		p := filepath.Join(dir, name)
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p
 		}
 	}
 	return ""
+}
+
+// cookieCandidatesFor lists the cookie file names to try for a URL, ordered
+// provider-specific first then the merged exports (v1 PROVIDER_COOKIE_FILES +
+// GENERIC_COOKIE_FILES). With respectIPBound set, IP-bound hosts (YouTube,
+// Facebook) get NO candidates: replaying a session bound to the exporter's IP
+// makes extraction fail on content that downloads fine cookie-less (v1
+// IP_BOUND_HOSTS / respectIpBound).
+func cookieCandidatesFor(input string, respectIPBound bool) []string {
+	if respectIPBound && isIPBoundCookieHost(input) {
+		return nil
+	}
+	var names []string
+	if provider := providerCookieFileFor(input); provider != "" {
+		names = append(names, provider)
+	}
+	return append(names, "cookies-active.txt", "cookies.txt")
+}
+
+// providerCookieFileFor maps a host to its provider cookie file name, or ""
+// when the host has none (v1 providerCookieFileFor).
+func providerCookieFileFor(input string) string {
+	host := hostnameOf(input)
+	for _, entry := range []struct {
+		file   string
+		suffix []string
+	}{
+		{"tiktok-cookies.txt", []string{"tiktok.com", "douyin.com"}},
+		{"instagram-cookies.txt", []string{"instagram.com"}},
+		{"reddit-cookies.txt", []string{"reddit.com", "redd.it"}},
+		{"x-cookies.txt", []string{"x.com", "twitter.com"}},
+		{"pinterest-cookies.txt", []string{"pinterest.com", "pin.it"}},
+		{"vimeo-cookies.txt", []string{"vimeo.com"}},
+		{"facebook-cookies.txt", []string{"facebook.com", "fb.watch", "fb.com"}},
+	} {
+		if hostMatches(host, entry.suffix) {
+			return entry.file
+		}
+	}
+	return ""
+}
+
+// isIPBoundCookieHost reports whether a URL's host is in the IP-bound set
+// (v1 IP_BOUND_HOSTS). A bare non-URL input falls back to a substring check,
+// matching v1's hostnameOf-empty branch.
+func isIPBoundCookieHost(input string) bool {
+	host := hostnameOf(input)
+	if host != "" {
+		return hostMatches(host, []string{"youtube.com", "youtu.be", "music.youtube.com", "facebook.com", "fb.watch", "fb.com"})
+	}
+	lower := strings.ToLower(input)
+	return strings.Contains(lower, "youtube.com") || strings.Contains(lower, "youtu.be")
+}
+
+// hostnameOf extracts the lowercased host from a URL, or "" when input is not
+// a parseable URL (v1 hostnameOf).
+func hostnameOf(input string) string {
+	u, err := url.Parse(strings.TrimSpace(input))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// hostMatches reports whether host equals, or is a subdomain of, any suffix.
+func hostMatches(host string, suffixes []string) bool {
+	for _, s := range suffixes {
+		if host == s || strings.HasSuffix(host, "."+s) {
+			return true
+		}
+	}
+	return false
 }
 
 // Run executes one yt-dlp download. input must already be SSRF-validated by
