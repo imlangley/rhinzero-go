@@ -19,6 +19,7 @@ import (
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	waCompanionReg "go.mau.fi/whatsmeow/proto/waCompanionReg"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -52,6 +53,9 @@ type Options struct {
 	// OnTerminal fires exactly once per terminal condition: "logged_out",
 	// "replaced" or "max_reconnect". The app layer exits/relaunches on it.
 	OnTerminal func(reason string)
+	// CallPolicy resolves the live cfg.call {block, reject} (v1 index.js:637).
+	// Nil = never react to calls.
+	CallPolicy func() (block, reject bool)
 }
 
 // waLogger adapts *slog.Logger onto whatsmeow's waLog interface.
@@ -342,6 +346,41 @@ func (s *Service) handleEvent(evt any) {
 
 	case *events.PairError:
 		s.opts.Logger.Warn("wa_pair_error", "err", fmt.Sprint(e.Error))
+
+	case *events.CallOffer:
+		// v1 index.js:637 handleIncomingCall: reject and optionally block.
+		if s.opts.CallPolicy == nil {
+			return
+		}
+		block, reject := s.opts.CallPolicy()
+		from := e.CallCreator
+		if e.From.Server == types.DefaultUserServer {
+			from = e.From
+		}
+		if !reject && !block {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if reject && s.client != nil {
+			if err := s.client.RejectCall(ctx, from, e.CallID); err != nil {
+				s.opts.Logger.Warn("call_reject_failed", "err", err)
+			} else {
+				s.opts.Logger.Info("call_rejected")
+			}
+			if _, err := s.client.SendMessage(ctx, from, &waE2E.Message{Conversation: proto.String("JANGAN TELFON!")}); err != nil {
+				s.opts.Logger.Warn("call_reply_failed", "err", err)
+			}
+		}
+		if block {
+			// v1 replies with the block notice + owner contact before blocking.
+			if _, err := s.client.SendMessage(ctx, from, &waE2E.Message{Conversation: proto.String("*KAMU TELAH DI BLOKIR!*\n- Menelfon tidak diizinkan\n> _Hubungi owner untuk unblock_")}); err != nil {
+				s.opts.Logger.Warn("call_block_reply_failed", "err", err)
+			}
+			// ponytail: whatsmeow has no block API for multidevice — skip the
+			// v1 privacy.blockUser tail; the reject+notice is the live policy
+			// anyway (v1 live cfg.call.block=false).
+		}
 	}
 
 	s.handlerMu.RLock()

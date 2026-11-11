@@ -67,6 +67,8 @@ type RuntimeCfg struct {
 	AffinityTiers    map[string]int `json:"affinity_tiers"`
 	First            FirstCfg       `json:"first"`
 	Menu             MenuCfg        `json:"menu"`
+	// Call is v1 cfg.call {block, reject} (index.js:641 — anti-call policy).
+	Call CallCfg `json:"call,omitempty"`
 	// PrivateAutoAIGuard is v1's cfg.private_auto_ai_guard (verbatim shape).
 	// Nil → the code-context fallback applies (see app/autoguard.go).
 	PrivateAutoAIGuard *AIGuardConfig `json:"private_auto_ai_guard,omitempty"`
@@ -94,6 +96,12 @@ type AIGuardCategoryConfig struct {
 	Reason                string     `json:"reason"`
 	KeywordGroups         [][]string `json:"keyword_groups"`
 	RequiresMachineSignal bool       `json:"requires_machine_signal"`
+}
+
+// CallCfg is v1 cfg.call (index.js:641): reject rings, optionally block.
+type CallCfg struct {
+	Block  bool `json:"block"`
+	Reject bool `json:"reject"`
 }
 
 type AIFileCfg struct {
