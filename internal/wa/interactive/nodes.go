@@ -37,17 +37,12 @@ var BOT_NODE = binary.Node{
 }
 
 // zapoAttachesBizNode reports whether whatsmeow natively attaches a biz node
-// for this message kind. listMessage and buttonsMessage get it automatically.
+// for this message kind. listMessage gets it automatically.
 func zapoAttachesBizNode(msg *waE2E.Message) bool {
 	if msg == nil {
 		return false
 	}
-	// List and buttons (native flow) get the biz node from whatsmeow itself.
-	if msg.ListMessage != nil {
-		return true
-	}
-	// buttonsMessage in waE2E: not used here (we build via interactive)
-	return false
+	return msg.ListMessage != nil
 }
 
 // needsBizNode reports whether this message kind needs the biz node injected.
@@ -109,12 +104,6 @@ func hasNodeOfTag(nodes []binary.Node, tag string) bool {
 		}
 	}
 	return false
-}
-
-// AdditionalNodesOf is shorthand for building a WhatsApp SendRequestExtra with
-// the correct additional nodes for an interactive send.
-func AdditionalNodesOf(jid types.JID, msg *waE2E.Message) []binary.Node {
-	return InteractiveAdditionalNodes(jid, msg, nil)
 }
 
 // SendRequestExtraOf builds a SendRequestExtra with the correct AdditionalNodes.

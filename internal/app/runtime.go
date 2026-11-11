@@ -134,18 +134,25 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	if wiring == nil || wiring.cmdDeps == nil {
 		return
 	}
-	adapter := newWAAdapter(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net")
+	adapter := newWAAdapter(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.Logger)
 	wiring.cmdDeps.Media = adapter
 	wiring.cmdDeps.GroupsTransport = adapter
 	wiring.cmdDeps.DownloadMedia = adapter.downloadMedia
 	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
+	wiring.cmdDeps.EphemeralToggle = buildEphemeralToggle(svc, wiring.cmdDeps.BotJID)
+	wiring.cmdDeps.InteractiveSender = adapter
 	wiring.dispatcher.Reply = adapter
 	wiring.dispatcher.Groups = adapter
 	wiring.dispatcher.AbortReaction = adapter.abortReaction
 	svc.Sender().AddHook(ephemeralSendHook(a))
 	svc.RegisterHandler(func(anyEvt any) {
-		if evt, ok := anyEvt.(*events.Message); ok {
+		switch evt := anyEvt.(type) {
+		case *events.Message:
 			_ = a.HandleInboundMessage(context.Background(), evt)
+		case *events.GroupInfo:
+			// Archive hygiene: when the bot leaves/is kicked, drop the group's
+			// record (v1 chatArchive.js). Best-effort, never blocks the loop.
+			adapter.forgetOnBotLeave(context.Background(), evt)
 		}
 	})
 }
