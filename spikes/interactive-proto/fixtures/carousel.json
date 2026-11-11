@@ -1,0 +1,44 @@
+{
+  "interactiveMessage":  {
+    "carouselMessage":  {
+      "cards":  [
+        {
+          "nativeFlowMessage":  {
+            "buttons":  [
+              {
+                "name":  "quick_reply",
+                "buttonParamsJSON":  "{\"display_text\":\"Open\",\"id\":\"c1\"}"
+              }
+            ]
+          },
+          "header":  {
+            "title":  "Card 1"
+          },
+          "body":  {
+            "text":  "Card body"
+          }
+        },
+        {
+          "nativeFlowMessage":  {
+            "buttons":  [
+              {
+                "name":  "quick_reply",
+                "buttonParamsJSON":  "{\"display_text\":\"Open\",\"id\":\"c2\"}"
+              }
+            ]
+          },
+          "header":  {
+            "title":  "Card 2"
+          },
+          "body":  {
+            "text":  "Card body"
+          }
+        }
+      ],
+      "messageVersion":  1
+    },
+    "body":  {
+      "text":  "Cards"
+    }
+  }
+}
