@@ -49,6 +49,12 @@ const (
 // number of active rows for the feature.
 var ErrPersonalCapReached = errors.New("store: personal item limit reached")
 
+// ErrInvalidOwner is returned when a create carries an empty owner (or chat)
+// key. v1 rejected these ("target reminder ga valid." / "owner checklist ga
+// valid."); without the guard an empty owner key would be readable by any
+// caller that also passes "".
+var ErrInvalidOwner = errors.New("store: personal owner is empty")
+
 // ErrItemOutOfRange is returned by MarkChecklistItemDone when the 1-based
 // position names no item on the checklist.
 var ErrItemOutOfRange = errors.New("store: checklist item out of range")
@@ -134,6 +140,9 @@ type CreateReminderInput struct {
 // has MaxActiveReminders pending/sending rows. The cap check and insert share
 // one transaction so concurrent creates cannot exceed the cap.
 func (db *DB) CreateReminder(ctx context.Context, in CreateReminderInput, now int64) (Reminder, error) {
+	if in.OwnerJID == "" || in.ChatJID == "" {
+		return Reminder{}, ErrInvalidOwner
+	}
 	id, err := newPersonalID(reminderIDPrefix)
 	if err != nil {
 		return Reminder{}, err
@@ -392,6 +401,9 @@ type Checklist struct {
 // already has MaxActiveChecklists active rows. Cap check + both inserts share
 // one transaction.
 func (db *DB) CreateChecklist(ctx context.Context, ownerJID, title string, items []string, now int64) (Checklist, error) {
+	if ownerJID == "" {
+		return Checklist{}, ErrInvalidOwner
+	}
 	id, err := newPersonalID(checklistIDPrefix)
 	if err != nil {
 		return Checklist{}, err

@@ -65,12 +65,18 @@ func newPersonalHarness(t *testing.T) *personalHarness {
 // run dispatches one .remind/.checklist invocation with a raw argument string.
 func (h *personalHarness) run(t *testing.T, cmd, rawArgs string, group bool) {
 	t.Helper()
+	h.runAs(t, cmd, rawArgs, group, userJID)
+}
+
+// runAs is run with an explicit raw sender JID (e.g. a device-suffixed form).
+func (h *personalHarness) runAs(t *testing.T, cmd, rawArgs string, group bool, sender string) {
+	t.Helper()
 	chat := userJID
 	if group {
 		chat = "120363000000000000@g.us"
 	}
 	env := ingest.Envelope{
-		MessageID: "m-" + cmd, ChatJID: chat, SenderJID: userJID,
+		MessageID: "m-" + cmd, ChatJID: chat, SenderJID: sender,
 		Timestamp: time.Now(), Kind: ingest.KindMessage, IsGroup: group,
 		Prefix: ".", Command: cmd, RawArgs: rawArgs,
 	}
@@ -117,6 +123,39 @@ func TestPersonalRegistrationNoCollisions(t *testing.T) {
 }
 
 // ── .remind add ────────────────────────────────────────────────────────────
+
+// TestPersonalOwnerCanonicalizationBindsOneRow proves a device-suffixed sender
+// (`6281...:14@s.whatsapp.net`) and the bare phone form share one owner row and
+// the DM target is the canonical bare JID — never the raw device-suffixed form.
+func TestPersonalOwnerCanonicalizationBindsOneRow(t *testing.T) {
+	h := newPersonalHarness(t)
+	const deviceSender = "628111111111:14@s.whatsapp.net"
+
+	h.runAs(t, "remind", "add 10 menit|minum obat", false, deviceSender)
+	// The reply was delivered to the bare owner JID, not the device form.
+	if got := h.msgr.last().ChatJID; got != userJID {
+		t.Fatalf("reply chat = %q, want canonical %q", got, userJID)
+	}
+	// The stored row is keyed and targeted canonically.
+	list, err := h.db.ListReminders(context.Background(), userJID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].OwnerJID != userJID || list[0].ChatJID != userJID {
+		t.Fatalf("reminder row not canonicalized: %+v", list)
+	}
+
+	// A checklist add through the same device-suffixed sender lands under the
+	// same canonical owner (no second owner row).
+	h.runAs(t, "checklist", "add Belanja|beras", false, deviceSender)
+	chks, err := h.db.ListChecklists(context.Background(), userJID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chks) != 1 || chks[0].OwnerJID != userJID {
+		t.Fatalf("checklist not canonicalized: %+v", chks)
+	}
+}
 
 func TestRemindAddPersistsOwnerBoundReminder(t *testing.T) {
 	h := newPersonalHarness(t)

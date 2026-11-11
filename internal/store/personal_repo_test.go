@@ -356,6 +356,39 @@ func TestReminderPersistsParityFields(t *testing.T) {
 	}
 }
 
+func TestCreateRejectsEmptyOwner(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	// An empty owner/chat key would make the row readable by any caller passing
+	// "" — v1 rejected it, and so must the store trust boundary.
+	if _, err := db.CreateReminder(ctx, CreateReminderInput{
+		OwnerJID: "", ChatJID: "x@s.whatsapp.net", Text: "a", DueAt: 9_000_000_000_000,
+	}, 1); !errors.Is(err, ErrInvalidOwner) {
+		t.Fatalf("empty owner reminder: want ErrInvalidOwner, got %v", err)
+	}
+	if _, err := db.CreateReminder(ctx, CreateReminderInput{
+		OwnerJID: "x@s.whatsapp.net", ChatJID: "", Text: "a", DueAt: 9_000_000_000_000,
+	}, 1); !errors.Is(err, ErrInvalidOwner) {
+		t.Fatalf("empty chat reminder: want ErrInvalidOwner, got %v", err)
+	}
+	if _, err := db.CreateChecklist(ctx, "", "Belanja", []string{"x"}, 1); !errors.Is(err, ErrInvalidOwner) {
+		t.Fatalf("empty owner checklist: want ErrInvalidOwner, got %v", err)
+	}
+
+	// Nothing was persisted under the empty key.
+	list, err := db.ListReminders(ctx, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("empty-owner reminders persisted: %+v", list)
+	}
+	if lists, err := db.ListChecklists(ctx, "", 10); err != nil || len(lists) != 0 {
+		t.Fatalf("empty-owner checklists persisted: %+v err=%v", lists, err)
+	}
+}
+
 func TestRecoverStaleClaims(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
