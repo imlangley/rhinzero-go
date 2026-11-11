@@ -12,7 +12,7 @@
 | `github.com/disintegration/imaging` | **v1.6.2** | 2026-11-11 | rilis tagged terakhir; stabil (tidak rilis sejak 2019 — terima, scope resize/convert sederhana) | <https://proxy.golang.org/github.com/disintegration/imaging/@latest> |
 | `github.com/PuerkitoBio/goquery` | **v1.13.0** | 2026-08-27 (rilis); dipin 2026-11-11 | scraping (ganti `cheerio` v1) | <https://proxy.golang.org/github.com/PuerkitoBio/goquery/@latest> |
 | `github.com/skip2/go-qrcode` | **v0.0.0-20200617195104-da1b6568686e** | 2026-11-11 | QR pairing PNG; tak ada rilis tagged (pseudo-version); alternatif `rsc.io/qr` bila perlu | <https://proxy.golang.org/github.com/skip2/go-qrcode/@latest> |
-| `github.com/HugoSmits86/nativewebp` | **v1.3.0** | 2026-05-10 (rilis); dipin 2026-11-11 | encoder WebP pure-Go (bukan muxer — EXIF writer sendiri per ADR-0004/M0.3) | <https://proxy.golang.org/github.com/HugoSmits86/nativewebp/@latest> |
+| `github.com/HugoSmits86/nativewebp` | **v1.3.0** | 2026-05-10 (rilis); dipin 2026-11-11 | encoder WebP pure-Go (bukan muxer — EXIF writer sendiri per ADR-0004/M0.3). **M0.3 verdict: PASS** — writer RIFF sendiri + nativewebp; byte-identical dgn node-webpmux (round-trip VP8/VP8L/animated ✅); **M0.4 verdict: PASS** — buttons/list/carousel constructible + marshal ✅ via whatsmeow pin. | <https://proxy.golang.org/github.com/HugoSmits86/nativewebp/@latest> |
 | `golangci-lint` (tool) | **v2.15.0** | 2026-10-16 (rilis); dipin 2026-11-11 | linter v2 config; dipin via `go tool` di M1.1a | <https://github.com/golangci/golangci-lint/releases/tag/v2.15.0> |
 | `goreleaser` (tool) | **v2.20.1** | 2026-11-11 (rilis saat ini) | release artifact multi-OS | <https://github.com/goreleaser/goreleaser/releases/tag/v2.20.1> |
 | `ffmpeg` (binary host) | pin saat M5.3 provisioning | — | arch-pinned + checksum; versi ditentukan saat provisioning | - |
@@ -29,5 +29,4 @@ business name from GetUserInfo (#1334)` — additive. Karena tak ada tagged rele
 ## Yang belum divalidasi (sengaja, jangan anggap done)
 
 - Interop `modernc.org/sqlite` × `whatsmeow/store/sqlstore` → **M0.2** (ADR-0003).
-- EXIF sticker writer → **M0.3** (ADR-0004); `webpexif` sengaja TIDAK dipin
-  (recon riset: untagged/young — tertib jadi fallback, bukan pin).
+- ~~EXIF sticker writer~~ → **M0.3 DONE** (ADR-0004 accepted: writer RIFF sendiri; bukti `spikes/sticker-exif/RESULTS.md`); `webpexif` tetap TIDAK dipin.
