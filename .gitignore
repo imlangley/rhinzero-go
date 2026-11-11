@@ -1,26 +1,47 @@
 # Operator-local: never commit
-AGENTS.md
+/AGENTS.md
 .env
 .env.*
 !.env.example
 
-# Runtime state / session
+# Live config & backups (template lives at configs/config.example.json; live config.json is NEVER tracked or packaged)
+/config.json
+/config.json.bak*
+/config.json.invalid*
+configs/config.json
+configs/config.json.bak*
+configs/config.json.invalid*
+
+# Runtime state / session / secrets
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
 .auth/
 .cookies/
+.bin/
+.tmp/
 data/
+*.log
 
-# Build artifacts
+# Build & test artifacts
 /dist/
+/bin/
+/rhinzero
+/rhinzero.exe
 *.exe
+*.out
+coverage.txt
+coverage.html
 
-# Spike throwaway artifacts
+# Throwaway spikes
 /tmp/
 /spikes/
 
-# Agent/editor state
-.opencode/
+# Agent / editor state
+.opencode*
 .claude/
+CLAUDE.md
 .omo/
+.sisyphus/
+.kiro/
+graphify-out/
