@@ -4,7 +4,7 @@
 // size cap, cancellation, unsafe URL, and the audio-not-ptt send shape.
 //
 // Contract under test: the handler NEVER replies. No-work paths return
-// *UsageError (dispatcher refunds in FULL and sends the single message); real
+// *dispatch.UsageError (dispatcher refunds in FULL and sends the single message); real
 // failures return a plain error (dispatcher owns the failure line). A handler
 // reply on either path would double the user-visible message once the
 // dispatcher correction lands, so these tests assert zero handler replies.
@@ -77,14 +77,14 @@ func (h *voiceHarness) run(t *testing.T, cmd, rawArgs string) error {
 	return route.Spec.Handler(context.Background(), cc)
 }
 
-// wantUsage asserts the handler returned a *UsageError carrying want (a
+// wantUsage asserts the handler returned a *dispatch.UsageError carrying want (a
 // substring) and sent NO reply of its own.
 func (h *voiceHarness) wantUsage(t *testing.T, cmd, rawArgs, want string) {
 	t.Helper()
 	err := h.run(t, cmd, rawArgs)
-	var ue *UsageError
+	var ue *dispatch.UsageError
 	if !errors.As(err, &ue) {
-		t.Fatalf("handler %q err = %v, want *UsageError", cmd, err)
+		t.Fatalf("handler %q err = %v, want *dispatch.UsageError", cmd, err)
 	}
 	if !strings.Contains(ue.Message, want) {
 		t.Fatalf("usage message = %q, want substring %q", ue.Message, want)
@@ -102,9 +102,9 @@ func (h *voiceHarness) wantPlainError(t *testing.T, cmd, rawArgs string) error {
 	if err == nil {
 		t.Fatalf("handler %q succeeded, want a failure error", cmd)
 	}
-	var ue *UsageError
+	var ue *dispatch.UsageError
 	if errors.As(err, &ue) {
-		t.Fatalf("handler %q err = *UsageError, want a plain failure error", cmd)
+		t.Fatalf("handler %q err = *dispatch.UsageError, want a plain failure error", cmd)
 	}
 	if len(h.media.replies) != 0 {
 		t.Fatalf("handler %q must not reply on failure (double-message risk): %v", cmd, h.media.replies)
@@ -185,10 +185,9 @@ func TestVoiceAliasDedupesAndSkipsReserved(t *testing.T) {
 	}
 }
 
-// TestVoiceCostParity pins the v1 table: only "voice" and "elevenlabs" carry 8
-// (media). The corrected dispatcher bills the ACTUAL trigger, so .tts/.vn and a
-// dynamic voice alias fall to the v1 default (1) — no alias cost is invented.
-func TestVoiceCostParity(t *testing.T) {
+// TestVoiceStaticCostTable covers the static table only. Catalog aliases are
+// billed by the dispatcher's source-verified voice branch, not this lookup.
+func TestVoiceStaticCostTable(t *testing.T) {
 	for _, tc := range []struct {
 		trigger string
 		cost    int
@@ -197,7 +196,7 @@ func TestVoiceCostParity(t *testing.T) {
 		{"elevenlabs", 8},
 		{"tts", 1},     // alias of voice, not in v1 featureCosts
 		{"vn", 1},      // alias of voice, not in v1 featureCosts
-		{"prabowo", 1}, // dynamic voice alias, not in v1 featureCosts
+		{"prabowo", 1}, // static fallback; dispatch applies isVoiceAlias cost 8
 	} {
 		if spec := credits.CommandCost(tc.trigger); spec.Cost != tc.cost {
 			t.Errorf("trigger %q cost = %d, want %d", tc.trigger, spec.Cost, tc.cost)
@@ -225,9 +224,9 @@ func TestVoiceDefaultCatalogListingLowercases(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{})
 	h.wantUsage(t, "voice", "list", "18 available")
 	// Re-run to capture the full card via a fresh UsageError.
-	var ue *UsageError
+	var ue *dispatch.UsageError
 	if err := h.run(t, "voice", "list"); !errors.As(err, &ue) {
-		t.Fatalf("want *UsageError, got %v", err)
+		t.Fatalf("want *dispatch.UsageError, got %v", err)
 	}
 	for _, want := range []string{"`maskhanid`", "`myka`", "`celzoid`"} {
 		if !strings.Contains(ue.Message, want) {
