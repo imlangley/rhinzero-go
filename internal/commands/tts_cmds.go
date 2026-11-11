@@ -9,11 +9,20 @@
 //
 // Wiring: RegisterVoiceCommands is the single entry point. The parent resolves
 // the voice catalog from configExtras at startup and passes it here, so no
-// voice list is invented in this package.
+// voice list is invented in this package. This file does NOT register itself
+// into builtin/app; the parent threads it.
 //
-// Missing provider/voice/key and provider failures send exactly one user
-// message and return an error so the dispatcher refunds the full reservation
-// (see usageFail) — a request that cannot be served never burns credits.
+// Outcome contract (matches the corrected dispatcher): the handler never sends
+// its own hint.
+//   - "nothing to do / bad input" (empty or unknown voice, empty text, no
+//     provider key) returns *UsageError so the dispatcher refunds in FULL and
+//     sends exactly one usage message (or none when Message is empty).
+//   - a real failure (provider limit, malformed body, timeout, send error) is
+//     returned as a plain error so the dispatcher owns the single failure
+//     message and the refund.
+//
+// Neither path replies directly: a handler reply plus a returned error would
+// double the user-visible message once the dispatcher correction lands.
 package commands
 
 import (
@@ -27,8 +36,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/tts"
 )
 
-// ttsCategory groups the family in .menu (matches the "media" cost category
-// credits.CommandCost already assigns to voice/elevenlabs).
+// ttsCategory groups the family in .menu (media).
 const ttsCategory = "media"
 
 // DefaultVoices is the v1 static voice catalog (toolkit/set/global.js:235-254),
@@ -52,6 +60,30 @@ type VoiceOptions struct {
 	Fetch tts.FetchFunc
 }
 
+// UsageError reports "the input was wrong / there was nothing to do here" — a
+// help-shaped outcome, not a command failure. The handler returns it instead of
+// replying, so the dispatcher can refund the lease in FULL exactly once and
+// send exactly one usage message; the handler never replies on this path.
+//
+// Shape-compatible with dispatch.UsageError{Message string}.
+//
+// shortcut: mirrored locally only because internal/dispatch is not writable in
+// this lane. When dispatch.UsageError lands, the parent swaps every
+// &UsageError{Message: …} for &dispatch.UsageError{Message: …} (one-line change
+// per site) and deletes this type.
+type UsageError struct {
+	// Message is the single user-facing hint (empty means say nothing).
+	Message string
+}
+
+// Error implements error.
+func (e *UsageError) Error() string {
+	if e == nil || e.Message == "" {
+		return "commands: usage"
+	}
+	return "commands: usage: " + e.Message
+}
+
 // ResolveVoices returns the operator-supplied catalog from configExtras, or
 // DefaultVoices when none is supplied — the parent never has to read live
 // config/.env just to get a usable catalog.
@@ -66,9 +98,11 @@ func ResolveVoices(configured []string) []string {
 // catalog voice) and .elevenlabs. An empty catalog falls back to DefaultVoices
 // (v1 staticData.voices), so the meta commands always have something to list.
 //
-// Cost parity: the dispatcher reserves credits on RouteSpec.Name, so every
-// dynamic voice alias charges the canonical "voice" entry (8, media) and
-// .elevenlabs charges 8 as well — no per-alias cost table is needed.
+// Cost: the corrected dispatcher bills the ACTUAL trigger the user typed
+// (v1 getCommandCreditCost(cht.cmd)). v1 featureCosts lists only "voice" and
+// "elevenlabs" (8, media); a dynamic voice alias (e.g. .prabowo) and .tts/.vn
+// are not in that table, so they bill the v1 default (1). No per-alias cost is
+// invented here.
 func RegisterVoiceCommands(reg *dispatch.Registry, deps *Deps, opts VoiceOptions) error {
 	voices := ResolveVoices(opts.Voices)
 	v := &voiceCommands{deps: deps, voices: voices, env: opts.Env, fetch: opts.Fetch}
@@ -152,60 +186,32 @@ func (v *voiceCommands) catalog() string {
 	return b.String()
 }
 
-// reply is the single-message feedback helper.
-func reply(ctx context.Context, cc *dispatch.CommandContext, text string) error {
-	env := cc.Envelope
-	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
-}
-
-// usageFail sends one user-facing message and returns err so the dispatcher
-// refunds the full reservation: a missing voice/key, a provider limit, or an
-// invalid/oversized body must never burn the caller's credits.
-//
-// Returning an error (rather than MarkMediaFailed) is deliberate: the
-// media-failure path makes the dispatcher add its own second "media gagal"
-// reply, while an error path refunds and stays silent. The sentinel wraps
-// cleanly (errors.Is) so the parent's ErrUsage dispatcher seam can later
-// classify these without re-parsing text — until then a returned error is the
-// only single-message, zero-charge path.
-func usageFail(ctx context.Context, cc *dispatch.CommandContext, text string, err error) error {
-	_ = reply(ctx, cc, text)
-	return err
-}
-
 // synthesizeAndSend is the shared tail: clean the text, call the relay, send
 // the audio as an ordinary MP3 (v1 sends audio/mpeg with ai:true — never a
-// voice note, so ptt=false).
+// voice note, so ptt=false). It never replies: no-work paths return
+// *UsageError, failures return a plain error (see the file header contract).
 func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.CommandContext, voice, text string) error {
 	env := cc.Envelope
 	clean := tts.CleanText(text)
 	if clean == "" {
-		return usageFail(ctx, cc, "teksnya kosong setelah dibersihin 🙏 coba tulis lagi tanpa wkwk.",
-			fmt.Errorf("%w: empty text", tts.ErrUsage))
+		return &UsageError{Message: "teksnya kosong setelah dibersihin 🙏 coba tulis lagi tanpa wkwk."}
 	}
 	if v.deps == nil || v.deps.Media == nil {
-		return usageFail(ctx, cc, "adapter media belum siap — butuh koneksi WA aktif 🤖",
-			fmt.Errorf("%w: media adapter offline", tts.ErrUsage))
+		return &UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif 🤖"}
 	}
 	client := v.client()
 	if !client.Configured() {
-		return usageFail(ctx, cc, "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏",
-			fmt.Errorf("%w: elevenlabs key not configured", tts.ErrUsage))
+		return &UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏"}
 	}
 	audio, err := client.ElevenLabs(ctx, voice, clean, tts.DefaultSpeed)
 	if err != nil {
-		switch {
-		case errors.Is(err, tts.ErrProviderLimit):
-			return usageFail(ctx, cc, "lagi mentok limit suara dari penyedia, coba lagi nanti ya 🙏", err)
-		case errors.Is(err, tts.ErrTooLarge), errors.Is(err, tts.ErrNotAudio):
-			return usageFail(ctx, cc, "penyedia balikin audio yang ga valid, coba lagi nanti 🙏", err)
-		case errors.Is(err, tts.ErrUsage):
-			return usageFail(ctx, cc, "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏", err)
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			return usageFail(ctx, cc, "gagal bikin suara, coba lagi nanti 🙏", err)
-		default:
-			return fmt.Errorf("voice: %w", err)
+		if errors.Is(err, tts.ErrUsage) {
+			// Config-shaped, not a transient failure: no charge, one hint.
+			return &UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏"}
 		}
+		// Provider limit / malformed body / timeout: a real failure. The
+		// dispatcher owns the single failure line and the refund.
+		return fmt.Errorf("voice: %w", err)
 	}
 	if err := v.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, false); err != nil {
 		return fmt.Errorf("voice send: %w", err)
@@ -218,6 +224,7 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 // voiceCmd is v1's combined meta + alias handler: the meta commands show the
 // catalog (no args or "list") or delegate `voice <name> <text>`; an alias
 // command carries the voice name in Envelope.Command and the text in RawArgs.
+// Every no-work branch returns *UsageError so listing costs nothing.
 func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
@@ -227,28 +234,28 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 		switch cmd {
 		case "voice", "tts", "vn":
 			if args == "" || strings.EqualFold(args, "list") {
-				return reply(ctx, cc, v.catalog())
+				return &UsageError{Message: v.catalog()}
 			}
 			fields := strings.Fields(args)
 			voice := tts.ResolveVoice(fields[0], v.voices)
 			if voice == "" {
-				return reply(ctx, cc, "voice ga ada, ketik `.voice list`")
+				return &UsageError{Message: "voice ga ada, ketik `.voice list`"}
 			}
 			text := strings.TrimSpace(strings.TrimPrefix(args, fields[0]))
 			if text == "" {
 				// v1 delegates `voice <name>` with no text to the elevenlabs
-				// handler, whose empty-text branch replies the catalog card.
-				return reply(ctx, cc, v.catalog())
+				// handler, whose empty-text branch shows the catalog.
+				return &UsageError{Message: v.catalog()}
 			}
 			return v.synthesizeAndSend(ctx, cc, voice, text)
 		default:
 			// Alias invocation: the command word itself is the voice name.
 			voice := tts.ResolveVoice(cmd, v.voices)
 			if voice == "" {
-				return reply(ctx, cc, "voice ga ada, ketik `.voice list`")
+				return &UsageError{Message: "voice ga ada, ketik `.voice list`"}
 			}
 			if args == "" {
-				return reply(ctx, cc, "Harap sertakan teks untuk diucapkan!")
+				return &UsageError{Message: "Harap sertakan teks untuk diucapkan!"}
 			}
 			return v.synthesizeAndSend(ctx, cc, voice, args)
 		}
@@ -258,13 +265,13 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 // ── .elevenlabs ─────────────────────────────────────────────────────────────
 
 // elevenLabsCmd is v1's `.elevenlabs voice|text` (also `voice text`): a missing
-// or unknown voice, or empty text, replies with the catalog card instead of
-// making a request.
+// or unknown voice, or empty text, is a no-work usage outcome (catalog card,
+// no charge) instead of a request.
 func (v *voiceCommands) elevenLabsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		voice, text := tts.ParseVoiceText(cc.Envelope.RawArgs, v.voices)
 		if voice == "" || text == "" {
-			return reply(ctx, cc, v.catalog())
+			return &UsageError{Message: v.catalog()}
 		}
 		return v.synthesizeAndSend(ctx, cc, voice, text)
 	}
