@@ -1,0 +1,193 @@
+// Package ai holds the foundational AI contracts shared by the provider
+// adapters (M3.1), tool registry (M3.2), router (M3.3) and composer (M3.4+).
+// Pure data + interfaces only — no network, no side effects.
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
+
+// Role is a chat message role (OpenAI-style set).
+type Role string
+
+const (
+	RoleSystem    Role = "system"
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
+)
+
+// MediaPart is one inline media attachment on a user message (vision input).
+type MediaPart struct {
+	MimeType string `json:"mimeType,omitempty"`
+	Data     []byte `json:"data,omitempty"` // raw bytes; URL-based inputs carry Data==nil and URL!=""
+	URL      string `json:"url,omitempty"`
+}
+
+// ToolCall is a model-emitted tool invocation (or a caller's record of one).
+type ToolCall struct {
+	ID        string          `json:"id,omitempty"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+// Message is one turn in a chat conversation. Text is the only required field;
+// tool-result messages set Role=RoleTool plus ToolCallID/Name.
+type Message struct {
+	Role        Role        `json:"role"`
+	Text        string      `json:"text"`
+	ImageInputs []MediaPart `json:"imageInputs,omitempty"`
+	ToolCalls   []ToolCall  `json:"toolCalls,omitempty"`
+	ToolCallID  string      `json:"toolCallId,omitempty"`
+	Name        string      `json:"name,omitempty"`
+}
+
+// ModelTier classifies a model by the job it serves. A provider may map
+// several tiers to the same underlying model.
+type ModelTier int
+
+const (
+	TierMain      ModelTier = iota // default conversational model
+	TierFast                       // cheap/fast (tool rounds, compaction)
+	TierFallback                   // last-resort availability model
+	TierVision                     // image understanding
+	TierSearch                     // web search backend
+	TierWebFetch                   // web fetch/crawl backend
+	TierImageEdit                  // image generation/editing
+)
+
+// ChatRequest is one completion request. Tools, when non-empty, are offered
+// to the model for function calling.
+type ChatRequest struct {
+	Model       string        `json:"model,omitempty"`
+	Tier        ModelTier     `json:"tier,omitempty"`
+	Messages    []Message     `json:"messages"`
+	MaxTokens   int           `json:"maxTokens,omitempty"`
+	Temperature float64       `json:"temperature,omitempty"`
+	Tools       []ToolSpec    `json:"tools,omitempty"`
+	Timeout     time.Duration `json:"timeout,omitempty"`
+}
+
+// TokenUsage reports billed usage from a completion.
+type TokenUsage struct {
+	InputTokens  int `json:"inputTokens"`
+	OutputTokens int `json:"outputTokens"`
+	TotalTokens  int `json:"totalTokens"`
+}
+
+// ChatResponse is one completion result.
+type ChatResponse struct {
+	Text         string     `json:"text"`
+	FinishReason string     `json:"finishReason,omitempty"` // stop | tool_calls | length | error
+	ToolCalls    []ToolCall `json:"toolCalls,omitempty"`
+	Usage        TokenUsage `json:"usage"`
+	Model        string     `json:"model,omitempty"`
+}
+
+// Provider is a chat-completion backend.
+type Provider interface {
+	Complete(ctx context.Context, req ChatRequest) (ChatResponse, error)
+}
+
+// ImageEditRequest describes one image edit/generation job.
+type ImageEditRequest struct {
+	Prompt    string    `json:"prompt"`
+	Image     MediaPart `json:"image,omitempty"` // empty = generate from prompt
+	Preset    string    `json:"preset,omitempty"`
+	MaxImages int       `json:"maxImages,omitempty"`
+}
+
+// ImageEditResponse returns the produced image bytes.
+type ImageEditResponse struct {
+	Data     []byte `json:"data"`
+	MimeType string `json:"mimeType"`
+}
+
+// ImageEditProvider is an image generation/editing backend.
+type ImageEditProvider interface {
+	EditImage(ctx context.Context, req ImageEditRequest) (ImageEditResponse, error)
+}
+
+// ToolSpec declares a tool to the model. Parameters is a JSON Schema object.
+// SafeBroadly marks tools that may be offered in any chat (no privacy or
+// spam risk); RequiresMedia tools only appear when the turn has media;
+// OwnerOnly/AdminOnly gate by sender role; MaxSuccessPerTurn bounds spam
+// (0 = unlimited).
+type ToolSpec struct {
+	Name              string          `json:"name"`
+	Description       string          `json:"description"`
+	Parameters        json.RawMessage `json:"parameters"`
+	SafeBroadly       bool            `json:"safeBroadly"`
+	RequiresMedia     bool            `json:"requiresMedia"`
+	OwnerOnly         bool            `json:"ownerOnly"`
+	AdminOnly         bool            `json:"adminOnly"`
+	MaxSuccessPerTurn int             `json:"maxSuccessPerTurn"`
+}
+
+// ToolContext carries per-turn chat facts a tool may need, already resolved
+// by the router. Tools must treat these as authoritative (pre-validated).
+type ToolContext struct {
+	ChatJID   string
+	SenderJID string
+	IsGroup   bool
+	IsOwner   bool
+	IsAdmin   bool
+	HasMedia  bool
+}
+
+// ToolResult is the outcome of a tool execution, fed back to the model as a
+// tool-role message.
+type ToolResult struct {
+	Content string `json:"content"`
+	IsError bool   `json:"isError"`
+}
+
+// Tool is one executable tool. Execute receives raw JSON arguments exactly
+// as emitted by the model; implementations must validate before use.
+type Tool interface {
+	Spec() ToolSpec
+	Execute(ctx context.Context, tc ToolContext, rawArgs json.RawMessage) (ToolResult, error)
+}
+
+// Registry resolves tools by name and lists available ones.
+type Registry interface {
+	Get(name string) (Tool, bool)
+	List() []Tool
+}
+
+// PromptPath models the four system-prompt paths a turn can take. Every
+// path must carry the anti-dismissal honesty rule (see internal/ai/composer).
+type PromptPath int
+
+const (
+	// PathDirectDefault is the tool-free direct reply (~65% of turns): full
+	// persona (AGENTS/SOUL/CAPABILITIES/MEMORY) + default mode + turn blocks.
+	PathDirectDefault PromptPath = iota
+	// PathDirectOffline is the offline-owner / short-reply mode: persona +
+	// modes/offline.md with runtime placeholder substitution.
+	PathDirectOffline
+	// PathToolPlanning is the PEL tool-selection round: token-light "Core"
+	// identity extraction + web/tool instruction.
+	PathToolPlanning
+	// PathFinalSynthesis is the PEL post-evidence final answer: full persona
+	// + final-answer rules + [EVIDENCE STATUS] block.
+	PathFinalSynthesis
+)
+
+// String returns the stable path name used in logs and tests.
+func (p PromptPath) String() string {
+	switch p {
+	case PathDirectDefault:
+		return "direct_default"
+	case PathDirectOffline:
+		return "direct_offline"
+	case PathToolPlanning:
+		return "tool_planning"
+	case PathFinalSynthesis:
+		return "final_synthesis"
+	default:
+		return "unknown"
+	}
+}
