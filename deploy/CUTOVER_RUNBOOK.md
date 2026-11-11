@@ -60,8 +60,16 @@ is written (dry-run), fix or escalate before proceeding.
 
 ## 4. Session pass
 
-- Copy the WhatsApp session so v2 sees the same device: `.auth/whatsmeow-<session>.sqlite` is created on first v2 start; re-pair from the phone is the fallback (never reuse a possibly-corrupt session silently).
+- The v1 zapo session (`.auth/zapo-default.sqlite`) is **unreadable** by v2 —
+  a re-pair as a new linked device is required (same number). Use the pairing
+  code printed in `journalctl` (`pairing_code_ready`, format `XXXX-XXXX`;
+  server-minted — cannot be chosen). The phone types it under
+  Settings → Linked devices → Link with phone number instead of scanning a QR.
 - **Do NOT copy any `config.json` from the repo/template over the live one.** If a key must change, edit the live file now, while the process is down.
+- Schema adaptations applied to the staged v1 config (v1 → v2 typed schema):
+  `cfg.prefix` (string) → `cfg.prefixes` (array); `cfg.affinity_tiers`
+  (objects with `xpReq`) → map of ints; `cfg.ephemeral*` (bool) → int.
+  v1's `menu.ownerContacts` (string entries) loads as-is since commit `cb8a613`.
 
 ## 5. Start v2
 
@@ -94,9 +102,13 @@ curl -fsS http://127.0.0.1:8080/readyz # wait for 200 "ready"
 systemctl stop rhinzero-go                      # 1. stop v2
 rm -f /opt/rhinzero-go/.auth/app-data.sqlite    # 2. remove migrated v2 data (v1 backup intact)
 cp -a /opt/rhinzero/backup-auth-$TS/.auth/. /opt/rhinzero/.auth/   # 3. restore .auth (idempotent; backup was read-only-verified)
-pm2 resurrect || pm2 start rhinzero             # 4. start v1
-curl -fsS http://127.0.0.1:8080/health          # 5. v1 health green
+systemctl enable --now rhinzero-pm2             # 4. start v1 (systemd-managed PM2 unit, verified live)
+curl -fsS http://127.0.0.1:8080/health          # 5. v1 health green (adjust port if v1 differs)
 ```
+
+Live-verified rollback (2026-11-11): `systemctl stop rhinzero-go && systemctl
+enable --now rhinzero-pm2` — v1 stays installed and untouched at `/opt/rhinzero`
+(`.auth/app-data.sqlite`, `zapo-default.sqlite`, `.env`, config).
 
 Then send the test message from the owner device to confirm v1 answers.
 v2 data file stays deleted until a new migration window: rollback never
