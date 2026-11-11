@@ -330,14 +330,16 @@ func TestStaleReservationExpiryRestoresBuckets(t *testing.T) {
 func TestExpireStaleReservationsGlobal(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
-	// Two users reserve; force both stale via the global sweep in the future.
-	future := time.Now().UnixMilli() + 31*60*1000
+	// Anchor deterministically inside a single 12h WIB window (13:00 WIB -> 13:31 WIB)
+	// so real wall-clock crossings near 00:00/12:00 WIB never make this test time-of-day flaky.
+	baseNow := time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC).UnixMilli() // 13:00 WIB
+	futureSameWindow := baseNow + 31*60*1000                               // 13:31 WIB
 	for _, jid := range []string{"a@s.whatsapp.net", "b@s.whatsapp.net"} {
-		if _, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Cost: 2}); err != nil {
+		if _, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Cost: 2, NowMS: baseNow}); err != nil {
 			t.Fatalf("reserve %s: %v", jid, err)
 		}
 	}
-	n, err := db.ExpireStaleReservations(ctx, future)
+	n, err := db.ExpireStaleReservations(ctx, futureSameWindow)
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -349,6 +351,24 @@ func TestExpireStaleReservationsGlobal(t *testing.T) {
 		if p.DailyCredits != planLimits["free"] {
 			t.Fatalf("%s daily=%d, want full reset restore", jid, p.DailyCredits)
 		}
+	}
+
+	// Cross-window case (11:40 WIB -> 12:11 WIB): stale daily_used from the prior
+	// window must NOT inflate the new window, while permanent balance_used IS restored.
+	crossStart := time.Date(2026, 11, 11, 4, 40, 0, 0, time.UTC).UnixMilli() // 11:40 WIB
+	crossSweep := crossStart + 31*60*1000                                     // 12:11 WIB
+	if err := db.AddCredits(ctx, "c@s.whatsapp.net", 10); err != nil {
+		t.Fatalf("seed permanent credits: %v", err)
+	}
+	if _, err := db.ReserveCredits(ctx, ReserveRequest{JID: "c@s.whatsapp.net", Cost: 45, NowMS: crossStart}); err != nil {
+		t.Fatalf("reserve cross-window: %v", err)
+	}
+	if n, err := db.ExpireStaleReservations(ctx, crossSweep); err != nil || n != 1 {
+		t.Fatalf("cross-window sweep n=%d err=%v", n, err)
+	}
+	pc, _ := db.GetProfile(ctx, "c@s.whatsapp.net")
+	if pc.DailyCredits != 0 || pc.Credits != 10 {
+		t.Fatalf("cross-window restore got daily=%d credits=%d, want daily=0 credits=10", pc.DailyCredits, pc.Credits)
 	}
 }
 
