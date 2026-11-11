@@ -49,39 +49,40 @@ func (p *pipeline) credits(t *testing.T) int64 {
 // ---------- alias-specific cost ----------
 
 // TestDispatchCostUsesTypedTrigger proves the reserve uses the ACTUAL trigger
-// the user typed, not the canonical route name: .brat and .brathd share one
-// handler but carry different table costs (v1 getCommandCreditCost(cht.cmd)).
+// the user typed, not the canonical route name: .aipreset and its dynamic
+// preset alias .naruto share one handler but differ in the v1 cost table
+// (aipreset=20 in featureCosts.js; naruto is not listed → default 1).
 func TestDispatchCostUsesTypedTrigger(t *testing.T) {
 	// Semantic evidence from the (unmodified) cost table.
-	if got := credits.CommandCost("brat").Cost; got != 1 {
-		t.Fatalf("CommandCost(brat) = %d, want 1", got)
+	if got := credits.CommandCost("aipreset").Cost; got != 20 {
+		t.Fatalf("CommandCost(aipreset) = %d, want 20", got)
 	}
-	if got := credits.CommandCost("brathd").Cost; got != 2 {
-		t.Fatalf("CommandCost(brathd) = %d, want 2", got)
+	if got := credits.CommandCost("naruto").Cost; got != 1 {
+		t.Fatalf("CommandCost(naruto) = %d, want the unlisted-command default 1", got)
 	}
 
-	route := RouteSpec{Name: "brat", Aliases: []string{"brathd"}, Category: "maker",
+	route := RouteSpec{Name: "aipreset", Aliases: []string{"naruto"}, Category: "ai",
 		Handler: func(context.Context, *CommandContext) error { return nil }}
 
-	// .brat (canonical): cost 1.
+	// .aipreset (canonical): cost 20.
 	p1 := newPipeline(t, route)
 	p1.grantCredits(t, 100)
-	if got := p1.d.Dispatch(context.Background(), dmEnv("alias-brat", "brat"), time.Now()); got != ResultOK {
-		t.Fatalf("brat dispatch = %v, want OK", got)
+	if got := p1.d.Dispatch(context.Background(), dmEnv("alias-aipreset", "aipreset"), time.Now()); got != ResultOK {
+		t.Fatalf("aipreset dispatch = %v, want OK", got)
 	}
-	if c := p1.txCost(t); c != 1 {
-		t.Fatalf("brat ledger cost = %d, want 1", c)
+	if c := p1.txCost(t); c != 20 {
+		t.Fatalf("aipreset ledger cost = %d, want 20", c)
 	}
 
-	// .brathd (alias, same handler): cost 2 — the trigger's cost wins over the
+	// .naruto (alias, same handler): cost 1 — the trigger's cost wins over the
 	// canonical name's.
 	p2 := newPipeline(t, route)
 	p2.grantCredits(t, 100)
-	if got := p2.d.Dispatch(context.Background(), dmEnv("alias-brathd", "brathd"), time.Now()); got != ResultOK {
-		t.Fatalf("brathd dispatch = %v, want OK", got)
+	if got := p2.d.Dispatch(context.Background(), dmEnv("alias-naruto", "naruto"), time.Now()); got != ResultOK {
+		t.Fatalf("naruto dispatch = %v, want OK", got)
 	}
-	if c := p2.txCost(t); c != 2 {
-		t.Fatalf("brathd ledger cost = %d, want 2 (alias trigger cost)", c)
+	if c := p2.txCost(t); c != 1 {
+		t.Fatalf("naruto ledger cost = %d, want 1 (alias trigger cost, not canonical 20)", c)
 	}
 }
 
