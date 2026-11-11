@@ -280,6 +280,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 	if refundErr != nil {
 		logger.Warn("lease_refund_failed", slog.Any("err", refundErr))
 	}
+	// refundFeedback detaches its own short send budget: the request ctx is
+	// often already canceled here, and the one message that says what actually
+	// happened must not be dropped because of it.
 	d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, amount, refundErr, handlerErr)
 	return d.fail(logger, finish(true), env, handlerErr, reason)
 }
@@ -311,15 +314,17 @@ func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Enve
 }
 
 // refundFeedback sends the ONE bounded user-visible outcome for a failed
-// command. It reports the ACTUAL refunded amount (never "penuh" when only a
-// partial ratio came back), never claims a refund that errored, stays silent
-// on a Noop lease (owner / cost-0 — nothing was charged, so there is no
-// amount to fake), and never leaks a provider error, URL or key into user
-// text. A nil context, reply target or lease is a no-op.
+// command. It reports the ACTUAL refunded amount — never "penuh" unless the
+// full cost came back, never a promised auto-return or a "processing" state
+// that nothing queued, and never a refunded amount on a Noop lease (owner /
+// cost-0 was never charged). A failed or zero refund says so and points at the
+// owner. No provider error, URL or key reaches user text. A nil context, reply
+// target or lease is a no-op.
 //
-// shortcut: a handler that already sent its own hint AND returned nil still
-// gets this media-failure line (pre-existing double-send). Detecting that
-// needs a usage/sent-message return seam; out of this dispatcher's scope.
+// shortcut: one failure line is always sent, even when a handler already sent
+// its own hint and returned nil (two messages); upgrade when the usage /
+// sent-message return seam lands and the dispatcher can tell the difference.
+// The extra message is deliberate — never silently drop the financial outcome.
 func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, specName string, lease *credits.Lease, amount int64, refundErr, handlerErr error) {
 	if cc == nil || cc.Reply == nil || lease == nil {
 		return
@@ -331,17 +336,22 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	msg := prefix
 	if !lease.Noop { // owners / cost-0 commands have no amount to report
 		switch {
-		case refundErr != nil:
-			msg += " credit lu belum bisa direfund, nanti balik sendiri ya 🙏"
-		case amount >= int64(lease.Cost) && lease.Cost > 0:
-			msg += " credit lu udah direfund penuh kok ✅"
-		case amount > 0:
-			msg += fmt.Sprintf(" credit lu cuma direfund %d dari %d ya.", amount, lease.Cost)
+		case refundErr != nil || amount <= 0:
+			// Nothing proved a retry is queued or that the refund will succeed,
+			// so promise neither: state the actual amount received.
+			msg += fmt.Sprintf(" refund belum berhasil, hubungi owner ya 🙏 (diterima %d dari %d).", amount, lease.Cost)
+		case amount < int64(lease.Cost):
+			msg += fmt.Sprintf(" credit lu cuma direfund %d dari %d, hubungi owner kalau ada kendala ya.", amount, lease.Cost)
 		default:
-			msg += " refund credit lu lagi diproses, cek sebentar lagi ya."
+			msg += fmt.Sprintf(" credit lu udah direfund penuh (%d dari %d) ✅", amount, lease.Cost)
 		}
 	}
-	d.reply(ctx, logger, cc, env, msg)
+	// Detach from a possibly-canceled request ctx with a short bounded budget:
+	// this is the final financial feedback for an already-admitted command, so
+	// a cancellation must not silence it.
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), typingCleanupTimeout)
+	defer cancel()
+	d.reply(sendCtx, logger, cc, env, msg)
 }
 
 // rateLimitFor resolves the effective per-minute limit for a route.
