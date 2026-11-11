@@ -44,15 +44,6 @@ func (m *personalMessenger) last() sentText {
 	return m.sent[len(m.sent)-1]
 }
 
-// texts joins every captured body for substring assertions.
-func (m *personalMessenger) texts() string {
-	parts := make([]string, len(m.sent))
-	for i, s := range m.sent {
-		parts[i] = s.Text
-	}
-	return strings.Join(parts, "\n---\n")
-}
-
 type personalHarness struct {
 	db   *store.DB
 	msgr *personalMessenger
@@ -580,36 +571,36 @@ func TestChecklistHelpFallbacks(t *testing.T) {
 // ── validation helpers ─────────────────────────────────────────────────────
 
 func TestValidateChecklistInputParity(t *testing.T) {
-	if err := validateChecklistInput("Belanja", []string{"beras"}); err != nil {
-		t.Fatalf("valid input rejected: %v", err)
+	if msg := validateChecklistInput("Belanja", []string{"beras"}); msg != "" {
+		t.Fatalf("valid input rejected: %q", msg)
 	}
-	if err := validateChecklistInput("", []string{"beras"}); err == nil || err.Error() != "judul checklist kosong." {
-		t.Fatalf("empty title = %v", err)
+	if msg := validateChecklistInput("", []string{"beras"}); msg != "judul checklist kosong." {
+		t.Fatalf("empty title = %q", msg)
 	}
-	if err := validateChecklistInput(strings.Repeat("x", 121), []string{"a"}); err == nil || err.Error() != "judul checklist kepanjangan." {
-		t.Fatalf("long title = %v", err)
+	if msg := validateChecklistInput(strings.Repeat("x", 121), []string{"a"}); msg != "judul checklist kepanjangan." {
+		t.Fatalf("long title = %q", msg)
 	}
-	if err := validateChecklistInput("a", nil); err == nil || err.Error() != "item checklist kosong." {
-		t.Fatalf("empty items = %v", err)
+	if msg := validateChecklistInput("a", nil); msg != "item checklist kosong." {
+		t.Fatalf("empty items = %q", msg)
 	}
-	if err := validateChecklistInput("a", []string{strings.Repeat("x", 201)}); err == nil || err.Error() != "ada item checklist yang kepanjangan." {
-		t.Fatalf("long item = %v", err)
+	if msg := validateChecklistInput("a", []string{strings.Repeat("x", 201)}); msg != "ada item checklist yang kepanjangan." {
+		t.Fatalf("long item = %q", msg)
 	}
 }
 
 func TestValidateReminderTextParity(t *testing.T) {
 	now := int64(1_000_000)
-	if err := validateReminderText("x", now+30_000, now); err != nil {
-		t.Fatalf("30s boundary rejected: %v", err)
+	if msg := validateReminderText("x", now+30_000, now); msg != "" {
+		t.Fatalf("30s boundary rejected: %q", msg)
 	}
-	if err := validateReminderText("x", now+29_999, now); err == nil || err.Error() != "minimal reminder 30 detik dari sekarang." {
-		t.Fatalf("29.999s = %v", err)
+	if msg := validateReminderText("x", now+29_999, now); msg != "minimal reminder 30 detik dari sekarang." {
+		t.Fatalf("29.999s = %q", msg)
 	}
-	if err := validateReminderText("x", now+365*24*60*60*1000, now); err != nil {
-		t.Fatalf("365d boundary rejected: %v", err)
+	if msg := validateReminderText("x", now+365*24*60*60*1000, now); msg != "" {
+		t.Fatalf("365d boundary rejected: %q", msg)
 	}
-	if err := validateReminderText("x", now+366*24*60*60*1000, now); err == nil || err.Error() != "maksimal reminder 365 hari dari sekarang." {
-		t.Fatalf("366d = %v", err)
+	if msg := validateReminderText("x", now+366*24*60*60*1000, now); msg != "maksimal reminder 365 hari dari sekarang." {
+		t.Fatalf("366d = %q", msg)
 	}
 }
 
@@ -619,16 +610,16 @@ func TestValidateReminderTextUsesJSLength(t *testing.T) {
 	now := int64(1_000_000)
 	// 250 emoji = 500 UTF-16 units: exactly at v1's cap.
 	atCap := strings.Repeat("\U0001F600", 250)
-	if err := validateReminderText(atCap, now+60_000, now); err != nil {
-		t.Fatalf("500 UTF-16 units rejected: %v", err)
+	if msg := validateReminderText(atCap, now+60_000, now); msg != "" {
+		t.Fatalf("500 UTF-16 units rejected: %q", msg)
 	}
 	over := strings.Repeat("\U0001F600", 251) // 502 units
-	if err := validateReminderText(over, now+60_000, now); err == nil || err.Error() != "isi reminder kepanjangan." {
-		t.Fatalf("502 UTF-16 units = %v, want length error", err)
+	if msg := validateReminderText(over, now+60_000, now); msg != "isi reminder kepanjangan." {
+		t.Fatalf("502 UTF-16 units = %q, want length error", msg)
 	}
 	// 500 ASCII chars stay valid (no off-by-one from the code-unit count).
-	if err := validateReminderText(strings.Repeat("a", 500), now+60_000, now); err != nil {
-		t.Fatalf("500 ASCII rejected: %v", err)
+	if msg := validateReminderText(strings.Repeat("a", 500), now+60_000, now); msg != "" {
+		t.Fatalf("500 ASCII rejected: %q", msg)
 	}
 }
 
