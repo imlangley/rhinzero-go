@@ -246,3 +246,73 @@ func (f *fakeCodeClient) callCount() int {
 	defer f.mu.Unlock()
 	return f.calls
 }
+
+// TestPairRunStopsOnRealPairSuccess proves the loop is stopped by a genuine
+// PairSuccess (MarkPaired), not by a minted code: after code_issued the loop
+// keeps serving QR rotations until ctx ends OR a real pairing arrives, and
+// MarkPaired alone makes Run return with the context still alive.
+func TestPairRunStopsOnRealPairSuccess(t *testing.T) {
+	fc := &fakeCodeClient{}
+	opts := shortInterval()
+	opts.CodeClient = fc
+	p := NewPairManager(opts)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan struct{})
+	go func() { defer close(runDone); p.Run(ctx) }()
+
+	deadline := time.Now().Add(time.Second)
+	for p.Status() != "code_issued" && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if p.Status() != "code_issued" {
+		t.Fatalf("status = %q, want code_issued before pairing completes", p.Status())
+	}
+
+	// A minted code must NOT end the loop: it is still running.
+	select {
+	case <-runDone:
+		t.Fatal("Run returned on code issuance, before any real PairSuccess")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	p.MarkPaired() // the real PairSuccess
+	select {
+	case <-runDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not stop after a real PairSuccess")
+	}
+	if p.Status() != "paired" {
+		t.Fatalf("status after PairSuccess = %q, want paired", p.Status())
+	}
+}
+
+// TestPairRetainsInitialQRBeforeRun proves a QR that arrives before Run starts
+// is buffered (qrCh) and still written once the loop begins — the first QR is
+// never discarded. This is what lets Boot install the manager before
+// ConnectContext while starting Run only afterwards.
+func TestPairRetainsInitialQRBeforeRun(t *testing.T) {
+	opts := shortInterval()
+	opts.Mode = "qr"
+	opts.QRPNGPath = filepath.Join(t.TempDir(), "wa-qr.png")
+	p := NewPairManager(opts)
+
+	// Server pushes the very first QR while Run is not yet started.
+	p.PushQR("2@FIRSTBEFORE")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go p.Run(ctx)
+
+	deadline := time.Now().Add(time.Second)
+	for qrWritten(p) == 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if got := qrWritten(p); got == 0 {
+		t.Fatal("the QR pushed before Run started was discarded")
+	}
+	if _, err := os.Stat(opts.QRPNGPath); err != nil {
+		t.Fatalf("QR PNG missing for the pre-Run rotation: %v", err)
+	}
+}
