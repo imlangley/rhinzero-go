@@ -22,18 +22,27 @@ least once on staging. If rollback cannot be proven, cutover does not start.
 
 ## 1. Stop v1 and back up (window opens)
 
-```bash
-pm2 stop rhinzero || true
-pm2 delete rhinzero           # free the session: one process per number
-pgrep -af node               # verify nothing still holds the session
-systemctl stop rhinzero-go 2>/dev/null || true
+The existing v1 runtime is owned by `rhinzero-pm2.service`; stop that service
+without deleting its saved PM2 definition. Verify both runtimes are inactive
+before pairing or starting either one.
 
-# Backup EVERYTHING before touching data
+```bash
+systemctl disable --now rhinzero-pm2
+systemctl stop rhinzero-go
+if systemctl is-active --quiet rhinzero-pm2 || systemctl is-active --quiet rhinzero-go; then
+  echo 'STOP: a bot runtime is still active' >&2
+  exit 1
+fi
+
+# Both writers are stopped; preserve the SQLite files and any WAL/SHM sidecars.
 TS=$(date +%Y%m%d-%H%M%S)
 cp -a /opt/rhinzero/.auth /opt/rhinzero/backup-auth-$TS
-cp -a /opt/rhinzero-go/config.json /opt/rhinzero/backup-config-$TS.json   # live config only
-sha256sum /opt/rhinzero/.auth/app-data.sqlite | tee /opt/rhinzero/backup-auth-$TS/app-data.sha256
+cp -a /opt/rhinzero-go/config.json /opt/rhinzero/backup-config-$TS.json
+sha256sum /opt/rhinzero/.auth/app-data.sqlite > /opt/rhinzero/backup-auth-$TS/app-data.sha256
 ```
+
+If an operator still runs a bot outside those units, stop that specific process
+and prove it exited before continuing. Do not kill unrelated Node processes.
 
 ## 2. Dry-run migration on the real data (copy)
 
