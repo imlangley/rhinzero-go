@@ -259,3 +259,109 @@ func TestSenderCarriesServiceContext(t *testing.T) {
 		t.Fatal("Sender.baseCtx must follow the service context cancellation")
 	}
 }
+
+// TestAuxLaneRunsInOrderAndJoins proves the fixed bounded auxiliary lane
+// executes queued transport work serially and that its worker exits on
+// cancellation (so Disconnect joins it instead of leaking).
+func TestAuxLaneRunsInOrderAndJoins(t *testing.T) {
+	svc := newTestService(t, Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.rootCtx = ctx
+	svc.cancel = cancel
+	svc.wg.Add(1)
+	go func() { defer svc.wg.Done(); svc.aux(ctx) }()
+
+	var mu sync.Mutex
+	var order []int
+	for i := 0; i < 10; i++ {
+		i := i
+		if !svc.enqueueAux(func() {
+			mu.Lock()
+			order = append(order, i)
+			mu.Unlock()
+		}) {
+			t.Fatalf("enqueueAux(%d) refused while running", i)
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(order)
+		mu.Unlock()
+		if n == 10 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mu.Lock()
+	for i, v := range order {
+		if v != i {
+			t.Fatalf("aux order[%d]=%d, want %d", i, v, i)
+		}
+	}
+	got := len(order)
+	mu.Unlock()
+	if got != 10 {
+		t.Fatalf("aux lane ran %d/10 jobs", got)
+	}
+
+	if err := svc.DisconnectContext(context.Background()); err != nil {
+		t.Fatalf("DisconnectContext must join the aux worker: %v", err)
+	}
+}
+
+// TestEnqueueAuxRefusesAfterCancel proves the aux enqueue never hangs once the
+// service is cancelled, so the ordered callback cannot deadlock on shutdown.
+func TestEnqueueAuxRefusesAfterCancel(t *testing.T) {
+	svc := newTestService(t, Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.rootCtx = ctx
+	cancel()
+
+	done := make(chan bool, 1)
+	go func() { done <- svc.enqueueAux(func() {}) }()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("enqueueAux accepted work after cancellation")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("enqueueAux hung after cancellation")
+	}
+}
+
+// TestEnqueueAuxBackpressuresWhenFull proves the lane is genuinely bounded:
+// with no worker draining it, a full queue blocks the caller (honest
+// backpressure) rather than spawning unbounded goroutines — and cancellation
+// releases that caller.
+func TestEnqueueAuxBackpressuresWhenFull(t *testing.T) {
+	svc := newTestService(t, Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.rootCtx = ctx
+
+	for i := 0; i < cap(svc.auxCh); i++ {
+		if !svc.enqueueAux(func() {}) {
+			t.Fatalf("enqueueAux(%d) refused below capacity", i)
+		}
+	}
+
+	blocked := make(chan bool, 1)
+	go func() { blocked <- svc.enqueueAux(func() {}) }()
+	select {
+	case <-blocked:
+		t.Fatal("enqueueAux accepted work past capacity (unbounded)")
+	case <-time.After(100 * time.Millisecond):
+		// Expected: saturated lane backpressures.
+	}
+
+	cancel() // releases the blocked caller
+	select {
+	case ok := <-blocked:
+		if ok {
+			t.Fatal("enqueueAux reported success after cancellation")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not release the backpressured enqueue")
+	}
+}

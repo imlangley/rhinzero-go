@@ -503,18 +503,19 @@ func (s *Service) handleEvent(evt any) {
 			if !block {
 				return
 			}
-			// v1 sends the block notice, THEN blocks. Send through the stable
-			// Sender so policy hooks apply; block for real and only then report
-			// success — a rejected block must not claim the user was blocked.
-			if _, err := s.sender.SendText(ctx, from,
-				"*KAMU TELAH DI BLOKIR!*\n- Menelfon tidak diizinkan\n> _Hubungi owner untuk unblock_"); err != nil {
-				s.opts.Logger.Warn("call_block_reply_failed", "err", err)
-			}
+			// Block FIRST via the real API; a rejected block must not claim the
+			// user was blocked. The notice goes out only after success.
 			if _, err := client.UpdateBlocklist(ctx, from, events.BlocklistChangeActionBlock, ""); err != nil {
 				s.opts.Logger.Error("call_block_failed", "jid", from.String(), "err", err)
 				return
 			}
 			s.opts.Logger.Info("call_blocked", "jid", from.String())
+			// Notice through the stable Sender so policy hooks apply. WhatsApp
+			// still delivers messages the blocker sends after blocking.
+			if _, err := s.sender.SendText(ctx, from,
+				"*KAMU TELAH DI BLOKIR!*\n- Menelfon tidak diizinkan\n> _Hubungi owner untuk unblock_"); err != nil {
+				s.opts.Logger.Warn("call_block_reply_failed", "err", err)
+			}
 		})
 
 	default:
