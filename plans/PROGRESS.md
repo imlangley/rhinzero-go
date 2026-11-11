@@ -11,8 +11,10 @@
 | M0.2 | **DONE** | `spike/m0-2-sqlite-topology` | modernc v1.62.0 × whatsmeow sqlstore PASS: `sqlstore.NewWithDB(db,"sqlite",nil)` + DSN pragma (WAL, busy_timeout 10000, FK ON); 12 worker × 30 dtk concurrent (10k profil + store whatsmeow) → **0 error** SQLITE_BUSY/locked/deadlock; p50 **1.1 ms**, p99 **13 ms** (lookup by jid); integritas `SUM(credits)=10000000` exact setelah N transfer; restart-recovery app-table + `whatsmeow_device` + `whatsmeow_sessions` OK. Limitasi: `-race` & mattn **tidak dites lokal** (cgo/`gcc` tidak ada di PATH) → follow-up CI Linux. Bukti: `spikes/sqlite-topology/RESULTS.md`, `docs/adr/0003-sqlite-driver.md` (Accepted) | Spike sengaja di-track untuk bukti, dihapus belakangan; cgo unavailable lokal |
 | M0.3 | **DONE** | `spike/m0-3-4-sticker-interactive` (commit 1) | `go test ./...` di `spikes/sticker-exif/` → 5/5 PASS (TestGoldenOutputMatchesNodeWebpmux, TestOddSizeChunkPadding, TestRoundTripVP8VP8LAnimated/{vp8,vp8l,animated}, TestEXIFBasicFields, TestParseStickerJSONRejectsBadInput); 4 fixtures (VP8, VP8L, animated, golden-v1 output) | ADR-0004 **Accepted** (writer RIFF sendiri, tanpa webpexif/tanpa webpmux). Device rendering **DEFERRED ke M8 QA** |
 | M0.4 | **DONE** | `spike/m0-3-4-sticker-interactive` (commit 2) | `go vet` + `go run .` di `spikes/interactive-proto/` → `buttons/list/carousel serialized`; 9 fixtures (`.bin`/`.hex`/`.json` per construct) | Compile+serialize proof ✅; biz/bot stanza node = `SendRequestExtra.AdditionalNodes` saat send (bukan proto field); **Device QA DEFERRED ke M8** |
-| M0.1–M0.6 | todo | — | — | M0.5 = **gate M1** (parity inventory) |
-| M1.1a dst. | todo | — | — | —
+| M0.5 | **DONE** | commit di branch ini | `plans/parity-inventory.md` (310 baris): 138 ev.on → PARITY 4 / MOCKED_UP ~30 / DEFERRED ~100 / REJECTED 3; core go-live ~35 item (§E); spot-check orchestrator 7/7 baris cocok sumber v1 | **gate M1 terbuka** |
+| M0.1 | **DEFERRED** | — | butuh nomor WA aktif (O6: tidak ada nomor kedua) → digabung ke jendela QA M8.1 + cutover M8.3 | tidak menghalangi M1; M1.6 echo test jadwalkan dgn owner |
+| M0.6 | **DEFERRED** | — | idem M0.1 — vision/media-large device path saat jendela QA; batas ukuran/waktu tetap diimplement di M3.7/M4 dari angka riset | idem |
+| M1.1a dst. | todo | — | — | M0 selesai; M1 boleh mulai |
 
 † **Bukti M0.0 (2026-11-11, semua dari sumber resmi):**
 
