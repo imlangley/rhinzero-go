@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/config"
 )
 
 // TestBuildOwnerContactsFromStrings verifies the string-phone fallback path
@@ -66,5 +68,59 @@ func TestBuildOwnerContactsFromObjects(t *testing.T) {
 func TestBuildOwnerContactsEmpty(t *testing.T) {
 	if len(buildOwnerContacts(nil, nil, nil)) != 0 {
 		t.Fatal("empty should produce zero contacts")
+	}
+}
+
+// TestOwnerContactsNoConfig asserts the handler replies "kontak owner belum
+// dikonfigurasi" when neither menu.ownerContacts nor FileConfig.Owner is set.
+func TestOwnerContactsNoConfig(t *testing.T) {
+	h := newHarness(t)
+	if got := h.reply(t, "own-no-cfg", userJID, "owner"); !strings.Contains(got, "kontak owner belum dikonfigurasi") {
+		t.Fatalf("owner reply = %q, want no-config message", got)
+	}
+}
+
+// TestOwnerContactsRegistered verifies the command and its aliases are all
+// resolvable (v1 listmenu:["ownercontact"] — others.js:~105).
+func TestOwnerContactsRegistered(t *testing.T) {
+	h := newHarness(t)
+	for _, name := range []string{"owner", "ownercontact", "kontakowner", "contactowner", "ownercontacts"} {
+		if _, ok := h.router.Lookup(name); !ok {
+			t.Errorf("command %q not registered", name)
+		}
+	}
+}
+
+// TestOwnerContactsSendsContactsArray asserts the happy path sends a
+// ContactsArrayMessage with the configured display name and one ContactMessage
+// per owner (v1 sendOwnerContacts — others.js:84-98).
+func TestOwnerContactsSendsContactsArray(t *testing.T) {
+	h := newHarness(t)
+	if err := h.cfg.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.Menu.OwnerContacts = []json.RawMessage{
+			json.RawMessage(`{"number":"628123000000","displayName":"Rhin"}`),
+		}
+		fc.Owner = []string{"628999000111"}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed owner contacts: %v", err)
+	}
+	h.run(t, "own-send", userJID, "owner")
+	if len(h.msgr.sent) != 1 {
+		t.Fatalf("sends = %d, want 1 ContactsArrayMessage", len(h.msgr.sent))
+	}
+	cam := h.msgr.sent[0].GetContactsArrayMessage()
+	if cam == nil {
+		t.Fatalf("sent message is not ContactsArrayMessage: %+v", h.msgr.sent[0])
+	}
+	if cam.GetDisplayName() != "1 Kontak" {
+		t.Fatalf("displayName = %q, want 1 Kontak", cam.GetDisplayName())
+	}
+	if got := len(cam.GetContacts()); got != 1 {
+		t.Fatalf("contacts = %d, want 1 (configured list wins over Owner fallback)", got)
+	}
+	vcard := cam.GetContacts()[0].GetVcard()
+	if !strings.Contains(vcard, "628123000000") || !strings.Contains(vcard, "FN:Rhin") {
+		t.Fatalf("vcard = %q, want digits+FN:Rhin", vcard)
 	}
 }

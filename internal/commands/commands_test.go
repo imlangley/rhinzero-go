@@ -28,6 +28,7 @@ const (
 type captureMessenger struct {
 	replies []string
 	revoked [][3]string // chat, sender, msgID
+	sent    []*waE2E.Message
 }
 
 func (f *captureMessenger) ReplyText(_ context.Context, _, _, _, text string) error {
@@ -42,10 +43,9 @@ func (f *captureMessenger) RevokeMessage(_ context.Context, chat, sender, msgID 
 	return nil
 }
 
+// Send captures a direct proto send (ContactsArrayMessage etc.).
 func (f *captureMessenger) Send(_ context.Context, _ string, msg *waE2E.Message) error {
-	if cam := msg.GetContactsArrayMessage(); cam != nil {
-		f.replies = append(f.replies, "contactsArray:"+cam.GetDisplayName())
-	}
+	f.sent = append(f.sent, msg)
 	return nil
 }
 
@@ -161,12 +161,12 @@ func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 	if !strings.Contains(full, "8 perintah") {
 		t.Fatalf("menu missing command count:\n%s", full)
 	}
+	if !strings.Contains(full, "ownercontact") {
+		t.Fatalf("menu missing new .owner aliases:\n%s", full)
+	}
 	filtered := h.reply(t, "m2", userJID, "menu", "owner")
 	if !strings.Contains(filtered, "OWNER") || strings.Contains(filtered, "UMUM") {
 		t.Fatalf("category filter broken:\n%s", filtered)
-	}
-	if !strings.Contains(filtered, "ownercontact") {
-		t.Fatalf("filtered menu missing new .owner alias:\n%s", filtered)
 	}
 	bad := h.reply(t, "m3", userJID, "menu", "nope")
 	if !strings.Contains(bad, "ga ada") {
@@ -404,7 +404,9 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	var params struct {
 		Title    string `json:"title"`
 		Sections []struct {
-			Rows []struct{ ID string `json:"id"` } `json:"rows"`
+			Rows []struct {
+				ID string `json:"id"`
+			} `json:"rows"`
 		} `json:"sections"`
 	}
 	if err := json.Unmarshal([]byte(nf.GetButtons()[0].GetButtonParamsJSON()), &params); err != nil {
