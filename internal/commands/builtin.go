@@ -1,0 +1,463 @@
+// Package commands wires the foundational user-facing commands (menu,
+// about, profile/status card, pricing, affinity, owner .set shell, and
+// .d/.del revoke) onto the dispatch Registry. Handlers are closures over a
+// shared Deps snapshot; every registration happens once at boot — there is
+// no per-invocation re-registration (the v1 hot-reload tax).
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/buildinfo"
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/store"
+)
+
+// EphemeralOnSeconds is the v1 EPHEMERAL_ON_SECONDS on value.
+const EphemeralOnSeconds = 86400
+
+// Deps carries every service the builtin commands need. Router is assigned
+// by the boot shell right after Registry.Freeze, before the first dispatch.
+type Deps struct {
+	Router  *dispatch.Router
+	Credits *credits.Service
+	DB      *store.DB // XP point-lookup for .profile/.affinity
+	Config  *config.Manager
+	// Tiers is cfg.cfg.affinity_tiers (custom XP ladder override).
+	Tiers     map[string]int
+	StartedAt time.Time
+}
+
+// Register registers all builtin commands into reg.
+func Register(reg *dispatch.Registry, deps *Deps) error {
+	if deps.StartedAt.IsZero() {
+		deps.StartedAt = time.Now()
+	}
+	specs := []dispatch.RouteSpec{
+		{Name: "menu", Aliases: []string{"m", "commands", "allmenu"}, Category: "umum",
+			Description: "Daftar semua perintah", Handler: deps.menu()},
+		{Name: "about", Aliases: []string{"help", "info", "ping", "runtime"}, Category: "umum",
+			Description: "Info bot, versi & latensi", Handler: deps.about()},
+		{Name: "profile", Aliases: []string{"limit", "credit", "credits", "me", "status", "myplan", "balance", "cek"}, Category: "umum",
+			Description: "Status credit & affinity kamu", Handler: deps.profile()},
+		{Name: "pricing", Aliases: []string{"plan", "plans", "topup", "buycredit"}, Category: "umum",
+			Description: "Daftar harga plan & topup", Handler: deps.pricing()},
+		{Name: "affinity", Aliases: []string{"tier", "tiers", "level", "xp"}, Category: "umum",
+			Description: "Ladder affinity & XP", Handler: deps.affinity()},
+		{Name: "set", Category: "owner", OwnerOnly: true,
+			Description: "Pengaturan runtime bot (owner)", Handler: deps.set()},
+		{Name: "d", Aliases: []string{"del", "delete"}, Category: "umum",
+			Description: "Hapus pesan bot yang di-reply", Handler: deps.del()},
+	}
+	for _, s := range specs {
+		if err := reg.Register(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------- .menu ----------
+
+func (dp *Deps) menu() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		var b strings.Builder
+		botName := "Rhinzero"
+		if dp.Config != nil {
+			if name := dp.Config.Snapshot().BotName; name != "" {
+				botName = name
+			}
+		}
+		role := "User"
+		if cc.IsOwner {
+			role = "Owner"
+		}
+		fmt.Fprintf(&b, "╭─⬡〔 ✦ %s 〕─⬡\n│ 👤 %s · %s\n│ 📚 %d perintah\n", botName, cc.Envelope.PushName, role, dp.Router.Len())
+
+		filter := ""
+		if len(cc.Envelope.Args) > 0 {
+			filter = strings.ToLower(cc.Envelope.Args[0])
+		}
+		matched := false
+		for _, cat := range dp.Router.Categories() {
+			if filter != "" && filter != strings.ToLower(cat.Category) {
+				continue
+			}
+			matched = true
+			fmt.Fprintf(&b, "\n╭─⬡〔 %s 〕─⬡\n", strings.ToUpper(cat.Category))
+			for _, cmd := range cat.Commands {
+				fmt.Fprintf(&b, "│ ◦ .%s", cmd.Name)
+				if len(cmd.Aliases) > 0 {
+					fmt.Fprintf(&b, " (%s)", strings.Join(cmd.Aliases, "/"))
+				}
+				if cmd.Description != "" {
+					fmt.Fprintf(&b, " — %s", cmd.Description)
+				}
+				b.WriteString("\n")
+			}
+			b.WriteString("╰────────────────⬡\n")
+		}
+		if !matched {
+			cats := make([]string, 0, len(dp.Router.Categories()))
+			for _, c := range dp.Router.Categories() {
+				cats = append(cats, c.Category)
+			}
+			fmt.Fprintf(&b, "\nKategori %q ga ada. Pilihan: %s", filter, strings.Join(cats, ", "))
+		}
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, b.String())
+	}
+}
+
+// ---------- .about ----------
+
+func (dp *Deps) about() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		version, commit, goVer := buildinfo.Summary()
+		uptime := "baru aja nyala"
+		if !dp.StartedAt.IsZero() {
+			uptime = formatDuration(time.Since(dp.StartedAt))
+		}
+		latency := "-"
+		if snap := cc.Timer.Snapshot(); snap != nil {
+			latency = fmt.Sprintf("%.1f ms", float64(snap["total"])/1000)
+		}
+		botName := "Rhinzero"
+		if dp.Config != nil {
+			if name := dp.Config.Snapshot().BotName; name != "" {
+				botName = name
+			}
+		}
+		text := fmt.Sprintf("ℹ️ *%s*\nVersi: %s\nCommit: %s\nGo: %s\nUptime: %s\nLatensi dispatch: %s",
+			botName, version, commit, goVer, uptime, latency)
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, text)
+	}
+}
+
+// ---------- .profile (STATUS card) ----------
+
+func (dp *Deps) profile() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		st, err := dp.Credits.PeekStatus(ctx, cc.Envelope.SenderJID, cc.Envelope.PushName, cc.IsOwner, dp.Tiers)
+		if err != nil {
+			return fmt.Errorf("profile: %w", err)
+		}
+		// Paid plan and balances never leak into a group room (v1 DM vs Group
+		// boundary): the group card uses the redacted summary.
+		if cc.Envelope.IsGroup {
+			st = st.PublicGroupSummary()
+		}
+		xp := dp.xpOf(ctx, cc.Envelope.SenderJID)
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, renderProfile(st, cc.IsOwner, xp))
+	}
+}
+
+func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64) string {
+	name := "Unknown"
+	if st.JID != "" {
+		name = strings.SplitN(st.JID, "@", 2)[0]
+	}
+	var b strings.Builder
+	b.WriteString("╭─⬡〔 ✦ STATUS 〕─⬡\n")
+	fmt.Fprintf(&b, "│ Nomor: %s\n", name)
+	fmt.Fprintf(&b, "│ Status: %s\n", map[bool]string{true: "Owner", false: "User"}[isOwner])
+	if st.Plan != "" || st.Unlimited {
+		fmt.Fprintf(&b, "│ Plan: %s\n", st.PlanName)
+		switch {
+		case st.Unlimited:
+			b.WriteString("│ Credit: ∞\n")
+		default:
+			b.WriteString(creditLine(st))
+			fmt.Fprintf(&b, "│ Topup: %d\n", st.TopupBalance)
+			fmt.Fprintf(&b, "│ Total sisa: %d\n", st.TotalRemaining)
+		}
+	}
+	fmt.Fprintf(&b, "│ Affinity: %s\n", affinityLabel(st))
+	fmt.Fprintf(&b, "│ XP: %d\n", xp)
+	if st.Affinity.NextTier != "" {
+		fmt.Fprintf(&b, "│ Next: %s (%d XP lagi)\n", st.Affinity.NextTier, st.Affinity.XPToNext)
+	} else {
+		b.WriteString("│ Next: udah mentok\n")
+	}
+	fmt.Fprintf(&b, "│ Reset: %s\n", st.Window.NextResetLabel)
+	b.WriteString("╰────────────────⬡")
+	return b.String()
+}
+
+// creditLine is v1 creditLineFor: used/limit with the affinity bonus spelled
+// out when one applies.
+func creditLine(st credits.UserCreditStatus) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "│ Credit: %d/%d", st.PlanRemaining, st.PlanLimit)
+	if st.AffinityBonus > 0 {
+		fmt.Fprintf(&b, " (%d+%d bonus)", st.BasePlanLimit, st.AffinityBonus)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+func affinityLabel(st credits.UserCreditStatus) string {
+	if st.Affinity.Tier == credits.TierSoulbound {
+		return "Soulbound (Owner)"
+	}
+	return st.Affinity.TierLabel
+}
+
+// xpOf point-reads the user's XP; missing profiles read as 0 (free plan).
+func (dp *Deps) xpOf(ctx context.Context, senderJID string) int64 {
+	if dp.DB == nil {
+		return 0
+	}
+	p, err := dp.DB.GetProfile(ctx, credits.CanonicalUserJID(senderJID))
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("profile_xp_lookup_failed", slog.Any("err", err))
+		}
+		return 0
+	}
+	return p.XP
+}
+
+// ---------- .pricing / .affinity ----------
+
+func (dp *Deps) pricing() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		var b strings.Builder
+		b.WriteString("╭─⬡〔 ✦ PRICING 〕─⬡\n")
+		plans := make([]credits.Plan, 0, len(credits.Plans))
+		for _, p := range credits.Plans {
+			if p.Key == "owner" {
+				continue
+			}
+			plans = append(plans, p)
+		}
+		sort.Slice(plans, func(i, j int) bool { return plans[i].Price < plans[j].Price })
+		for _, p := range plans {
+			fmt.Fprintf(&b, "│ ◦ %s — Rp%d / %d credit harian\n", p.Name, p.Price, p.CreditLimit)
+		}
+		b.WriteString("╰────────────────⬡\n╭─⬡〔 ✦ TOPUP 〕─⬡\n")
+		pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
+		for _, p := range credits.TopupPackages {
+			pkgs = append(pkgs, p)
+		}
+		sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
+		for _, p := range pkgs {
+			fmt.Fprintf(&b, "│ ◦ %s — Rp%d / %d credit permanen\n", p.Name, p.Price, p.Credit)
+		}
+		b.WriteString("╰────────────────⬡\ntopup credit ga ikut reset 🙌")
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, b.String())
+	}
+}
+
+func (dp *Deps) affinity() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		st, err := dp.Credits.PeekStatus(ctx, cc.Envelope.SenderJID, cc.Envelope.PushName, cc.IsOwner, dp.Tiers)
+		if err != nil {
+			return fmt.Errorf("affinity: %w", err)
+		}
+		var b strings.Builder
+		b.WriteString("╭─⬡〔 ✦ AFFINITY 〕─⬡\n")
+		fmt.Fprintf(&b, "│ Kamu: %s · XP %d\n", affinityLabel(st), dp.xpOf(ctx, cc.Envelope.SenderJID))
+		if st.Affinity.NextTier != "" {
+			fmt.Fprintf(&b, "│ Next: %s (%d XP lagi)\n", st.Affinity.NextTier, st.Affinity.XPToNext)
+		}
+		b.WriteString("╰────────────────⬡\n")
+		b.WriteString("Ladder:\n")
+		for _, t := range ladderRows(dp.Tiers) {
+			fmt.Fprintf(&b, "◦ %s — %d XP\n", t.label, t.threshold)
+		}
+		b.WriteString("👑 Soulbound — khusus owner, ga bisa dicapai pake XP.")
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, b.String())
+	}
+}
+
+type ladderRow struct {
+	label     string
+	threshold int
+}
+
+func ladderRows(custom map[string]int) []ladderRow {
+	names := []struct {
+		key   credits.AffinityTier
+		label string
+	}{
+		{credits.TierStranger, "Stranger"},
+		{credits.TierAcquaintance, "Acquaintance"},
+		{credits.TierHomie, "Homie"},
+		{credits.TierConfidant, "Confidant"},
+		{credits.TierInseparable, "Inseparable"},
+	}
+	rows := make([]ladderRow, 0, len(names))
+	for _, n := range names {
+		if v, ok := custom[string(n.key)]; ok && v >= 0 {
+			rows = append(rows, ladderRow{n.label, v})
+			continue
+		}
+		rows = append(rows, ladderRow{n.label, credits.DefaultTierThresholds[string(n.key)]})
+	}
+	return rows
+}
+
+// ---------- .set (owner-only runtime config shell) ----------
+
+func (dp *Deps) set() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		cfg := dp.Config.Snapshot()
+		args := cc.Envelope.Args
+		if len(args) == 0 {
+			c := &cfg.Cfg
+			text := fmt.Sprintf("⚙️ Setting:\npublic: %s\nautotyping: %s\nautoreadpc: %s\nautoreadgc: %s\nlinkpreview: %s\nephemeral: %s",
+				onOff(c.Public), onOff(c.AutoTyping), onOff(c.AutoReadPC), onOff(c.AutoReadGC), onOff(c.LinkPreview),
+				ephemeralLabel(c))
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, text)
+		}
+		key := strings.ToLower(args[0])
+		val := ""
+		if len(args) > 1 {
+			val = strings.ToLower(strings.Join(args[1:], " "))
+		}
+		if key == "ephemeral" {
+			return dp.setEphemeral(ctx, cc, val)
+		}
+		apply := boolToggle(key)
+		if apply == nil {
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+				"setting ga dikenal 🤔 pilihan: public, autotyping, autoreadpc, autoreadgc, linkpreview, ephemeral")
+		}
+		if val == "" {
+			current := apply(&dp.Config.Snapshot().Cfg)
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+				fmt.Sprintf("%s sekarang: %s", key, onOff(*current)))
+		}
+		v, ok := parseOnOff(val)
+		if !ok {
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+				fmt.Sprintf("nilai %q ga valid, pakai on/off.", val))
+		}
+		if err := dp.Config.Update(func(fc *config.FileConfig) error {
+			*apply(&fc.Cfg) = v
+			return nil
+		}); err != nil {
+			return fmt.Errorf("set %s: %w", key, err)
+		}
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+			fmt.Sprintf("✅ %s → %s", key, onOff(v)))
+	}
+}
+
+func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, val string) error {
+	switch val {
+	case "on":
+	case "off":
+	case "group-on", "group-off", "priv-on", "priv-off":
+	default:
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+			"pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
+	}
+	err := dp.Config.Update(func(fc *config.FileConfig) error {
+		c := &fc.Cfg
+		switch val {
+		case "on":
+			c.Ephemeral, c.EphemeralGroup, c.EphemeralPrivate = EphemeralOnSeconds, EphemeralOnSeconds, EphemeralOnSeconds
+		case "off":
+			c.Ephemeral, c.EphemeralGroup, c.EphemeralPrivate = 0, 0, 0
+		case "group-on":
+			c.EphemeralGroup = EphemeralOnSeconds
+		case "group-off":
+			c.EphemeralGroup = 0
+		case "priv-on":
+			c.EphemeralPrivate = EphemeralOnSeconds
+		case "priv-off":
+			c.EphemeralPrivate = 0
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("set ephemeral: %w", err)
+	}
+	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+		fmt.Sprintf("✅ ephemeral %s → %s", val, ephemeralLabel(&dp.Config.Snapshot().Cfg)))
+}
+
+// boolToggle returns a pointer into RuntimeCfg for a toggle key, or nil.
+func boolToggle(key string) func(*config.RuntimeCfg) *bool {
+	switch key {
+	case "public":
+		return func(c *config.RuntimeCfg) *bool { return &c.Public }
+	case "autotyping":
+		return func(c *config.RuntimeCfg) *bool { return &c.AutoTyping }
+	case "autoreadpc":
+		return func(c *config.RuntimeCfg) *bool { return &c.AutoReadPC }
+	case "autoreadgc":
+		return func(c *config.RuntimeCfg) *bool { return &c.AutoReadGC }
+	case "linkpreview":
+		return func(c *config.RuntimeCfg) *bool { return &c.LinkPreview }
+	default:
+		return nil
+	}
+}
+
+func parseOnOff(v string) (bool, bool) {
+	switch v {
+	case "on", "true", "1":
+		return true, true
+	case "off", "false", "0":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func onOff(v bool) string {
+	if v {
+		return "On"
+	}
+	return "Off"
+}
+
+func ephemeralLabel(c *config.RuntimeCfg) string {
+	g, p := c.EphemeralGroup > 0, c.EphemeralPrivate > 0
+	if g == p {
+		return onOff(g)
+	}
+	return fmt.Sprintf("Grup %s · Privat %s", onOff(g), onOff(p))
+}
+
+// ---------- .d / .del / .delete ----------
+
+func (dp *Deps) del() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		q := cc.Envelope.Quoted
+		if q == nil || q.StanzaID == "" {
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+				"reply pesan bot yang mau lu delete ya 🙏")
+		}
+		if err := cc.Reply.RevokeMessage(ctx, cc.Envelope.ChatJID, q.Participant, q.StanzaID); err != nil {
+			return fmt.Errorf("revoke: %w", err)
+		}
+		return nil
+	}
+}
+
+func formatDuration(d time.Duration) string {
+	d = d.Truncate(time.Minute)
+	days := int64(d / (24 * time.Hour))
+	d -= time.Duration(days) * 24 * time.Hour
+	hours := int64(d / time.Hour)
+	minutes := int64((d % time.Hour) / time.Minute)
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh %dm", days, hours, minutes)
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	default:
+		return fmt.Sprintf("%dm", minutes)
+	}
+}
