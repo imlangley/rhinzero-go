@@ -29,7 +29,7 @@ type captureMessenger struct {
 	revoked [][3]string // chat, sender, msgID
 }
 
-func (f *captureMessenger) ReplyText(_ context.Context, _, _, text string) error {
+func (f *captureMessenger) ReplyText(_ context.Context, _, _, _, text string) error {
 	f.replies = append(f.replies, text)
 	return nil
 }

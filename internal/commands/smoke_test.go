@@ -37,7 +37,7 @@ type fakeMedia struct {
 	failNext  bool
 }
 
-func (f *fakeMedia) ReplyText(_ context.Context, _, _, text string) error {
+func (f *fakeMedia) ReplyText(_ context.Context, _, _, _, text string) error {
 	f.replies = append(f.replies, text)
 	return nil
 }

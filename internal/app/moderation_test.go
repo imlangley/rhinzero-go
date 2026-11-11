@@ -47,8 +47,10 @@ type fakeEnforcement struct {
 	kickErr error
 }
 
-func (f *fakeEnforcement) ReplyText(context.Context, string, string, string) error { return nil }
-func (f *fakeEnforcement) React(context.Context, string, string, string) error     { return nil }
+func (f *fakeEnforcement) ReplyText(context.Context, string, string, string, string) error {
+	return nil
+}
+func (f *fakeEnforcement) React(context.Context, string, string, string) error { return nil }
 func (f *fakeEnforcement) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
 	return nil

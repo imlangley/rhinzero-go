@@ -52,10 +52,10 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 
 // ── dispatch.ReplyMessenger ────────────────────────────────────────────────
 
-func (w *waAdapter) ReplyText(ctx context.Context, chatJID, quotedID, text string) error {
+func (w *waAdapter) ReplyText(ctx context.Context, chatJID, quotedID, quotedSender, text string) error {
 	chat := parseJID(chatJID)
 	if quotedID != "" {
-		_, err := w.sender.SendReply(ctx, chat, text, wapkg.ReplyKey{RemoteJID: chatJID, ID: quotedID})
+		_, err := w.sender.SendReply(ctx, chat, text, wapkg.ReplyKey{RemoteJID: chatJID, ID: quotedID, Participant: quotedSender})
 		return err
 	}
 	_, err := w.sender.SendText(ctx, chat, text)
@@ -71,6 +71,13 @@ func (w *waAdapter) React(ctx context.Context, chatJID, targetMsgID, emoji strin
 func (w *waAdapter) RevokeMessage(ctx context.Context, chatJID, senderJID, msgID string) error {
 	if _, err := w.client.RevokeMessage(ctx, parseJID(chatJID), types.MessageID(msgID)); err != nil {
 		return fmt.Errorf("wa adapter: revoke: %w", err)
+	}
+	return nil
+}
+
+func (w *waAdapter) SendChatState(ctx context.Context, chatJID string, composing bool) error {
+	if err := w.sender.SendChatState(ctx, parseJID(chatJID), composing); err != nil {
+		return fmt.Errorf("wa adapter: chatstate: %w", err)
 	}
 	return nil
 }

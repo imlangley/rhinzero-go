@@ -64,6 +64,10 @@ type Dispatcher struct {
 	Config func() bool
 	// Groups is optional; when nil group metadata checks are skipped.
 	Groups GroupInspector
+	// Presence is the optional chatstate hook (typing indicator); when nil,
+	// or AutoTyping is false, no chatstate is sent (v1 cfg.autotyping gate).
+	Presence   ChatPresence
+	AutoTyping func() bool
 	// AbortReaction is required so a rejected reaction is never silent.
 	AbortReaction AbortReactionFunc
 	// DefaultRateLimitPerMin applies when RouteSpec.RateLimitPerMin == 0;
@@ -213,6 +217,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 	// Handler with panic recovery: a panicking command is a failed command
 	// with a full refund, never a crashed process and never a burned credit.
 	timer.Mark(observability.StageHandler)
+	// v1 dispatcher.js:350-372: composing before the handler, paused after
+	// (cfg.autotyping). Fire-and-forget, never fatal.
+	if d.Presence != nil && d.AutoTyping != nil && d.AutoTyping() {
+		_ = d.Presence.SendChatState(ctx, env.ChatJID, true)
+		defer func() { _ = d.Presence.SendChatState(ctx, env.ChatJID, false) }()
+	}
 	handlerErr := func() (herr error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -285,7 +295,7 @@ func (d *Dispatcher) reply(ctx context.Context, logger *slog.Logger, cc *Command
 	if env.Kind == ingest.KindReaction {
 		quoted = env.ReactionTargetID
 	}
-	if err := cc.Reply.ReplyText(ctx, env.ChatJID, quoted, msg); err != nil {
+	if err := cc.Reply.ReplyText(ctx, env.ChatJID, quoted, env.SenderJID, msg); err != nil {
 		logger.Warn("guard_reply_failed", slog.Any("err", err))
 	}
 }
