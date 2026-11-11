@@ -190,6 +190,13 @@ func find[T any](items []T, name string, fieldName func(T) string) (T, bool) {
 // RunImageEdit runs one image edit/generation through the provider's
 // ImageEditProvider. presetOrEdit may name a preset/edit from the catalog;
 // its prompt replaces freeText when found. image may be nil (txt2img).
+//
+// The provider's OUTPUT is validated here, not trusted: the returned bytes must
+// be non-empty, within MaxImageBytes, and actually decode as JPEG/PNG/WebP by
+// magic bytes. The provider's own MimeType field is never trusted — upstream
+// payload decoding (provider.decodeImagePayload) falls back to "image/jpeg"
+// for unknown bytes, which would otherwise let arbitrary binary reach
+// d.Media.SendImage.
 func RunImageEdit(ctx context.Context, ep ai.ImageEditProvider, presetOrEdit, freeText string, image []byte) (ai.ImageEditResponse, error) {
 	if ep == nil {
 		return ai.ImageEditResponse{}, errors.New("vision: image-edit provider required")
@@ -211,5 +218,16 @@ func RunImageEdit(ctx context.Context, ep ai.ImageEditProvider, presetOrEdit, fr
 		}
 		req.Image = ai.MediaPart{MimeType: mime, Data: image}
 	}
-	return ep.EditImage(ctx, req)
+	resp, err := ep.EditImage(ctx, req)
+	if err != nil {
+		return ai.ImageEditResponse{}, err
+	}
+	mime, err := ValidateImage(resp.Data, resp.MimeType)
+	if err != nil {
+		return ai.ImageEditResponse{}, fmt.Errorf("vision: provider returned an unusable image: %w", err)
+	}
+	// Replace the provider's claimed MIME with the sniffed one: the bytes are
+	// authoritative and the downstream sender must not carry a lie.
+	resp.MimeType = mime
+	return resp, nil
 }
