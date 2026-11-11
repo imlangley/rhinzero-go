@@ -1,0 +1,58 @@
+# PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
+
+> Dibaca PERTAMA saat lanjut kerja setelah jeda. Di-update di setiap PR merge.
+> Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
+
+## Status per Step
+
+| Step | Status | PR/Commit | Bukti | Catatan |
+| --- | --- | --- | --- | --- |
+| M0.0 | **DONE** | `chore/m0-0-stack-refresh` (commit dgn STACK.md + file ini) | Stack refresh 2026-11-11 dibawah; sumber resmi per-baris di `plans/STACK.md` † | Prasyarat M1.1a: upgrade toolchain lokal 1.27.3 → 1.27.4 |
+| M0.1–M0.6 | todo | — | — | M0.5 = **gate M1** (parity inventory) |
+| M1.1a dst. | todo | — | — | —
+
+† **Bukti M0.0 (2026-11-11, semua dari sumber resmi):**
+
+- Go: `go.dev/dl?mode=json` → stable terbaru **go1.27.4** (lokal terpasang 1.27.3; `go version`). URL: <https://go.dev/dl/?mode=json>
+- whatsmeow: `proxy.golang.org/go.mau.fi/whatsmeow/@latest` → **v0.0.0-20261110152934-c88388f983b4**; `.info` → SHA `c88388f983b4bc43dfd0bcc2b46969fcde82d61f`; GitHub tags API → **kosong** (belum ada tagged release); 40 commit terakhir di-scan breaking/api-change/rename/remove → **0 hit**; commit terakhir `c88388f98` "user: return the verified business name from GetUserInfo (#1334)" (additive). URL: <https://proxy.golang.org/go.mau.fi/whatsmeow/@v/v0.0.0-20261110152934-c88388f983b4.info> · <https://api.github.com/repos/tulir/whatsmeow/commits?per_page=40>
+- modernc.org/sqlite: `@latest` → **v1.62.0** (2026-11-07). URL: <https://proxy.golang.org/modernc.org/sqlite/@latest>
+- mattn/go-sqlite3 (fallback): `@latest` → **v1.14.53** (2026-11-05). URL: <https://proxy.golang.org/github.com/mattn/go-sqlite3/@latest>
+- disintegration/imaging: `@latest` → **v1.6.2** (2019; tagged terakhir, stabil). URL: <https://proxy.golang.org/github.com/disintegration/imaging/@latest>
+- PuerkitoBio/goquery: `@latest` → **v1.13.0** (2026-08-27). URL: <https://proxy.golang.org/github.com/PuerkitoBio/goquery/@latest>
+- skip2/go-qrcode: `@latest` → **v0.0.0-20200617195104-da1b6568686e** (pseudo; tak pernah tagged). URL: <https://proxy.golang.org/github.com/skip2/go-qrcode/@latest>
+- HugoSmits86/nativewebp: `@latest` → **v1.3.0** (2026-05-10). URL: <https://proxy.golang.org/github.com/HugoSmits86/nativewebp/@latest>
+- golangci-lint: releases/latest → **v2.15.0** (2026-10-16). URL: <https://github.com/golangci/golangci-lint/releases/tag/v2.15.0>
+- goreleaser: releases/latest → **v2.20.1** (2026-11-11). URL: <https://github.com/goreleaser/goreleaser/releases/tag/v2.20.1>
+- ffmpeg / yt-dlp / gallery-dl: **UNVERIFIED untuk sekarang** — sengaja dipin di M5.3 (provisioning), bukan sekarang.
+
+## Keputusan di Lapangan
+
+- **2026-11-11 (M0.0):** User menyebut file plan `plans/BLUEPRINT.md` — file sebenarnya
+  `plans/rhinzero-go-v2-blueprint.md`. Dikonfirmasi user lewat chat; disimpan di sini
+  supaya referensi salah nama tidak membingungkan nanti.
+- **2026-11-11 (pra-M0.0):** Repo GitHub `imlangley/rhinzero-go` ternyata **belum ada**
+  (bukan "kosong tapi sudah dibuatkan") — verifikasi `gh repo view` gagal 404, lalu
+  **dibuat `gh repo create --private`** (private sekarang; public kalau owner putuskan).
+  Bootstrap minimal sesuai instruksi user: `git init -b main` + `.gitignore` minimal
+  (AGENTS.md/.env/*.sqlite/.auth/dist/artefak spike) + commit `29f8451 "docs: add v2
+  blueprint"` langsung ke main + push. **TANPA** CI/PR template/CODEOWNERS/branch
+  protection (itu M1.1a/M1.1b).
+- **2026-11-11 (M0.0):** Toolchain lokal = go1.27.3, stable terbaru = go1.27.4.
+  Upgrade toolchain adalah **prasyarat M1.1a**, bukan bagian M0.0 (M0.0 jangan
+  sentuh lingkungan build) — dicatat agar M1.1a tidak melewatkannya.
+- **2026-11-11 (M0.0):** whatsmeow belum punya tagged release sampai hari ini
+  (tags API kosong) → pin pseudo-version + SHA 40-hex di STACK.md; aturan: **re-pin
+  terjadi di M0.1**, jangan di sini (M0.0 hanya memverifikasi "terbaru saat ini").
+
+## Peta File v2
+
+| File | Fungsi satu kalimat |
+| --- | --- |
+| `plans/rhinzero-go-v2-blueprint.md` | Blueprint induk v2 (stack, arsitektur, M0–M8, risk, budget kinerja) |
+| `plans/STACK.md` | Pin per dependency + tanggal + sumber; acuan M1.1a & audit |
+| `plans/PROGRESS.md` | File ini — ledger kemajuan + keputusan lapangan (§2.2) |
+| `.gitignore` | Minimal (operator-local/runtime/artefak spike) — M1.1a boleh perluas |
+
+## Deviasi dari v1
+
+(input M0.5 / M1 dst. — belum ada, masih blueprint)
