@@ -97,25 +97,11 @@ func (p *PairManager) Status() string {
 	return p.status
 }
 
-// Code returns the last server-minted pairing code ("" if none yet).
-func (p *PairManager) Code() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.code
-}
-
 // Attempts returns how many link-code requests were made (test hook).
 func (p *PairManager) Attempts() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.attempts
-}
-
-// QRWritten counts how many QR PNGs were rendered (test hook).
-func (p *PairManager) QRWritten() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.qrWrites
 }
 
 // Run drives the pairing loop until paired or ctx is done.

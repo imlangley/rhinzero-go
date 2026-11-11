@@ -70,8 +70,8 @@ type PersonaCache struct {
 	warns   []string
 }
 
-// NewPersonaCache opens dir as the persona root. Callers own the lifetime
-// and must Close it.
+// NewPersonaCache opens dir as the persona root. The cache lives for the
+// whole process; the root is never closed (one fd, closed at exit).
 func NewPersonaCache(dir string) (*PersonaCache, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -80,18 +80,7 @@ func NewPersonaCache(dir string) (*PersonaCache, error) {
 	return &PersonaCache{root: root, entries: make(map[string]*personaFile)}, nil
 }
 
-// Close releases the persona root.
-func (c *PersonaCache) Close() error { return c.root.Close() }
-
-// Warnings returns every warning recorded so far (missing sections, caps).
-func (c *PersonaCache) Warnings() []string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	out := make([]string, len(c.warns))
-	copy(out, c.warns)
-	return out
-}
-
+// warnf records a warning for the tests (never fatal).
 func (c *PersonaCache) warnf(format string, args ...any) {
 	c.mu.Lock()
 	c.warns = append(c.warns, fmt.Sprintf(format, args...))

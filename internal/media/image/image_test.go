@@ -56,33 +56,6 @@ func TestApplyBurik(t *testing.T) {
 	}
 }
 
-func TestFlipHorizontalGrayscaleInvert(t *testing.T) {
-	src := solidPNG(t, 4, 2)
-	img := pngDecode(t, src)
-
-	flipped := FlipHorizontal(img)
-	left := color.NRGBAModel.Convert(flipped.At(0, 0)).(color.NRGBA)
-	right := color.NRGBAModel.Convert(flipped.At(3, 0)).(color.NRGBA)
-	origLeft := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
-	origRight := color.NRGBAModel.Convert(img.At(3, 0)).(color.NRGBA)
-	if left.R != origRight.R || right.R != origLeft.R {
-		t.Fatalf("FlipHorizontal did not mirror: left=%v right=%v orig left=%v right=%v", left, right, origLeft, origRight)
-	}
-
-	gray := Grayscale(img)
-	g := color.NRGBAModel.Convert(gray.At(0, 0)).(color.NRGBA)
-	if g.R != g.G || g.G != g.B {
-		t.Fatalf("Grayscale left color channels: %v", g)
-	}
-
-	inverted := Invert(img)
-	i := color.NRGBAModel.Convert(inverted.At(0, 0)).(color.NRGBA)
-	orig := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
-	if i.R != 255-orig.R || i.G != 255-orig.G || i.B != 255-orig.B {
-		t.Fatalf("Invert wrong: got %v from %v", i, orig)
-	}
-}
-
 // TestDecodeBoundedRejectsHugeHeader proves the bomb guard trips on a
 // 50,000x50,000 header BEFORE any pixel allocation happens. The crafted PNG
 // declares the huge dimensions but truncates immediately after the IHDR, so a

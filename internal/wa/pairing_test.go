@@ -57,11 +57,17 @@ func TestPairCodeSuccess(t *testing.T) {
 
 	// Wait for the first attempt to land.
 	deadline := time.Now().Add(time.Second)
-	for p.Code() == "" && time.Now().Before(deadline) {
+	for p.Status() != "paired" && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if p.Code() != "ABCD1234" {
-		t.Fatalf("code = %q, want ABCD1234", p.Code())
+	if p.Status() != "paired" {
+		t.Fatalf("status = %q, want paired", p.Status())
+	}
+	p.mu.Lock()
+	code := p.code
+	p.mu.Unlock()
+	if code != "ABCD1234" {
+		t.Fatalf("code = %q, want ABCD1234", code)
 	}
 	if p.Status() != "paired" {
 		t.Fatalf("status = %q, want paired", p.Status())
@@ -91,10 +97,10 @@ func TestPairCode429FallsBackToQR(t *testing.T) {
 	// Push a QR as the server would during code pairing.
 	p.PushQR("2@" + "AAAA")
 	deadline := time.Now().Add(time.Second)
-	for p.QRWritten() == 0 && time.Now().Before(deadline) {
+	for qrWritten(p) == 0 && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if p.QRWritten() == 0 {
+	if qrWritten(p) == 0 {
 		t.Fatal("QR PNG was not written after 429 fallback")
 	}
 	if _, err := os.Stat(opts.QRPNGPath); err != nil {
@@ -173,12 +179,19 @@ func TestPairWriteQRSequential(t *testing.T) {
 		p.PushQR("2@ROT" + string(rune('A'+i)))
 	}
 	deadline := time.Now().Add(time.Second)
-	for p.QRWritten() < 3 && time.Now().Before(deadline) {
+	for qrWritten(p) < 3 && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if p.QRWritten() != 3 {
-		t.Fatalf("qrWrites = %d, want 3 (no rotation dropped)", p.QRWritten())
+	if got := qrWritten(p); got != 3 {
+		t.Fatalf("qrWrites = %d, want 3 (no rotation dropped)", got)
 	}
+}
+
+// qrWritten reads the pairing supervisor's PNG write counter.
+func qrWritten(p *PairManager) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.qrWrites
 }
 
 func TestWriteQRPNGAtomicReplace(t *testing.T) {

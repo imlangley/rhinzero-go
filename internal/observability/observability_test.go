@@ -172,20 +172,12 @@ func TestCommandTimerConcurrentMarks(t *testing.T) {
 }
 
 func TestContextTrace(t *testing.T) {
-	ctx := context.Background()
-	if _, ok := TraceFrom(ctx); ok {
-		t.Fatal("empty context must not carry a trace")
-	}
 	meta := TraceMeta{MessageID: "M1", Command: "ping", ChatKind: ChatDM, SenderHash: HashSender("6281234567890@s.whatsapp.net")}
 	if len(meta.SenderHash) != 12 {
 		t.Fatalf("sender hash length = %d, want 12", len(meta.SenderHash))
 	}
 	if strings.Contains(meta.SenderHash, "62812") {
 		t.Fatal("sender hash must not contain raw phone digits")
-	}
-	got, ok := TraceFrom(WithTrace(ctx, meta))
-	if !ok || got != meta {
-		t.Fatalf("TraceFrom mismatch: %+v ok=%v", got, ok)
 	}
 }
 

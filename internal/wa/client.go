@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -41,12 +39,6 @@ const (
 	StateConnected    State = "connected"
 	StateLoggedOut    State = "logged_out"
 	StateReplaced     State = "replaced"
-)
-
-// Reconnect backoff constants (v1 client.js parity).
-const (
-	backoffBase = 3 * time.Second
-	backoffMax  = 5 * time.Minute
 )
 
 // Options configures Service.
@@ -244,13 +236,6 @@ func (s *Service) Sender() *Sender {
 // media download and group IQs call client-level APIs Sender doesn't wrap.
 func (s *Service) Client() *whatsmeow.Client { return s.client }
 
-// PairManager exposes the active pairing supervisor (nil once paired).
-func (s *Service) PairManager() *PairManager {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.pairMgr
-}
-
 // Disconnect stops the event loop and closes the websocket cleanly.
 func (s *Service) Disconnect() {
 	s.mu.Lock()
@@ -369,19 +354,6 @@ func (s *Service) clearCredentials() {
 	} else {
 		s.opts.Logger.Info("wa_credentials_cleared")
 	}
-}
-
-// Backoff computes the jittered exponential reconnect delay (v1
-// computeBackoffMs: 3s base, 5m cap, ±30% jitter; hard shifts the exponent +3).
-func Backoff(attempt int, hard bool) time.Duration {
-	exponent := attempt
-	if hard {
-		exponent += 3
-	}
-	exponential := math.Min(float64(backoffMax), float64(backoffBase)*math.Pow(2, float64(max(0, exponent))))
-	jitter := exponential * 0.3 * (rand.Float64()*2 - 1)
-	delay := time.Duration(math.Max(float64(backoffBase), exponential+jitter))
-	return min(delay, backoffMax)
 }
 
 // WriteQRPNG renders qr as a PNG at path (640px, EC level M), written atomically

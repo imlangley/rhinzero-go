@@ -19,7 +19,7 @@ func newTestCache(t *testing.T) *PersonaCache {
 	if err != nil {
 		t.Fatalf("NewPersonaCache: %v", err)
 	}
-	t.Cleanup(func() { _ = c.Close() })
+	t.Cleanup(func() { _ = c.root.Close() })
 	return c
 }
 
@@ -460,14 +460,17 @@ func TestPersonaCacheRejectsEscape(t *testing.T) {
 	if got := c.Section("../go.mod"); got != "" {
 		t.Errorf("os.Root escape must yield empty, got %d chars", len(got))
 	}
+	c.mu.RLock()
+	warns := append([]string(nil), c.warns...)
+	c.mu.RUnlock()
 	found := false
-	for _, w := range c.Warnings() {
+	for _, w := range warns {
 		if strings.Contains(w, "../go.mod") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("escape attempt must record a warning, got %v", c.Warnings())
+		t.Errorf("escape attempt must record a warning, got %v", warns)
 	}
 }
 
@@ -477,14 +480,17 @@ func TestPersonaCacheMissingSectionWarns(t *testing.T) {
 	if got := c.Section("modes/does_not_exist.md"); got != "" {
 		t.Errorf("missing section must be empty, got %q", got)
 	}
+	c.mu.RLock()
+	warns := append([]string(nil), c.warns...)
+	c.mu.RUnlock()
 	found := false
-	for _, w := range c.Warnings() {
+	for _, w := range warns {
 		if strings.Contains(w, "modes/does_not_exist.md") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("missing section must record a warning, got %v", c.Warnings())
+		t.Errorf("missing section must record a warning, got %v", warns)
 	}
 }
 

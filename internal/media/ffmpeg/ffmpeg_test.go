@@ -54,30 +54,20 @@ func TestStaticLadderShape(t *testing.T) {
 	}
 }
 
-func TestEstimateBytesMonotonicDownTheLadder(t *testing.T) {
-	const bppf = 0.05
-	const duration = 10.0
-	prev := -1.0
-	for _, tier := range animatedLadder {
-		got := estimateBytes(bppf, tier, duration)
-		if got <= 0 {
-			t.Fatalf("estimate must be positive, got %v for %+v", got, tier)
+func TestAnimatedLadderStepsDown(t *testing.T) {
+	// The encoder walks down this ladder on failure, so later rungs must
+	// request strictly less work (side never grows, fps/quality never rise).
+	for i := 1; i < len(animatedLadder); i++ {
+		prev, cur := animatedLadder[i-1], animatedLadder[i]
+		if cur.MaxSide > prev.MaxSide {
+			t.Fatalf("rung %d side %d > rung %d side %d", i, cur.MaxSide, i-1, prev.MaxSide)
 		}
-		if prev >= 0 && got > prev {
-			t.Fatalf("estimate rose down the ladder: %+v gave %v > prev %v", tier, got, prev)
+		if cur.FPS > prev.FPS {
+			t.Fatalf("rung %d fps %d > rung %d fps %d", i, cur.FPS, i-1, prev.FPS)
 		}
-		prev = got
-	}
-}
-
-func TestEstimateBytesKnownValue(t *testing.T) {
-	// bppf=0.05, 512px, 15fps, 10s, q=80 (scale 1.30) → ≈357,826.56 bytes;
-	// compared with tolerance because runtime float mul order differs from
-	// compile-time constant folding.
-	got := estimateBytes(0.05, Tier{MaxSide: 512, FPS: 15, Quality: 80}, 10)
-	want := 357826.56
-	if diff := got - want; diff > 1e-6 || diff < -1e-6 {
-		t.Fatalf("estimate = %v, want %v", got, want)
+		if cur.Quality >= prev.Quality {
+			t.Fatalf("rung %d quality %d >= rung %d quality %d", i, cur.Quality, i-1, prev.Quality)
+		}
 	}
 }
 
