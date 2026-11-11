@@ -1,10 +1,9 @@
-// Package interactive provides production builders for WhatsApp native-flow
-// single-select lists, plus the <biz>/<bot> stanza nodes that ride along via
-// whatsmeow.SendRequestExtra.AdditionalNodes. Two list surfaces are wired
-// (both the .menu path): BuildListMessage (bare ListMessage) and
-// BuildNativeFlowMenu (InteractiveMessage native_flow). buttons/carousel
-// builders were removed as genuinely unused — reintroduce them with their
-// caller, not speculatively.
+// Package interactive provides the production builder for the WhatsApp
+// native-flow `.menu` payload (InteractiveMessage + NativeFlowMessage), plus
+// the <biz>/<bot> stanza nodes that ride along via
+// whatsmeow.SendRequestExtra.AdditionalNodes. BuildListMessage (bare
+// ListMessage) was removed: .menu never sends it and it had no caller — a
+// builder comes back with its caller, not speculatively.
 //
 // On the group err-479 report: bare ListMessage was the observed failing send
 // (production log), and v1 sends `.menu` as an interactiveMessage native_flow
@@ -100,52 +99,4 @@ func BuildNativeFlowMenu(header, body, footer string, sections []ListSection) (*
 		im.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(footer)}
 	}
 	return &waE2E.Message{InteractiveMessage: im}, nil
-}
-
-// BuildListMessage builds a single-select list message
-// (waE2E.ListMessage_SINGLE_SELECT — the spike proved the enum is
-// ListMessage_SINGLE_SELECT, not ListMessage_LIST).
-func BuildListMessage(title, description, buttonText, footer string, sections []ListSection) (*waE2E.Message, error) {
-	if buttonText == "" {
-		buttonText = "Menu"
-	}
-	if len(sections) == 0 {
-		return nil, fmt.Errorf("interactive: at least one section is required")
-	}
-	pbSections := make([]*waE2E.ListMessage_Section, 0, len(sections))
-	for i, sec := range sections {
-		if len(sec.Rows) == 0 {
-			return nil, fmt.Errorf("interactive: section %q has no rows", sec.Title)
-		}
-		rows := make([]*waE2E.ListMessage_Row, 0, len(sec.Rows))
-		for j, row := range sec.Rows {
-			rowID := row.RowID
-			if rowID == "" {
-				rowID = fmt.Sprintf("row_%d_%d", i, j)
-			}
-			pbRows := &waE2E.ListMessage_Row{
-				RowID: proto.String(rowID),
-				Title: proto.String(row.Title),
-			}
-			if row.Description != "" {
-				pbRows.Description = proto.String(row.Description)
-			}
-			rows = append(rows, pbRows)
-		}
-		pbSections = append(pbSections, &waE2E.ListMessage_Section{
-			Title: proto.String(sec.Title),
-			Rows:  rows,
-		})
-	}
-	list := &waE2E.ListMessage{
-		Title:       proto.String(title),
-		Description: proto.String(description),
-		ButtonText:  proto.String(buttonText),
-		ListType:    waE2E.ListMessage_SINGLE_SELECT.Enum(),
-		Sections:    pbSections,
-	}
-	if footer != "" {
-		list.FooterText = proto.String(footer)
-	}
-	return &waE2E.Message{ListMessage: list}, nil
 }
