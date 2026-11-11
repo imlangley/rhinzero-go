@@ -119,7 +119,9 @@ type Service struct {
 	bootStarted bool
 }
 
-// New builds a Service. Boot opens the connection.
+// New builds a Service. Boot opens the connection. rootCtx is a placeholder
+// cancelled on a failed/never-run Boot; Boot itself derives the real lifecycle
+// context from the caller's ctx so shutdown follows the App's cancels.
 func New(opts Options) (*Service, error) {
 	if opts.Store == nil {
 		return nil, errors.New("wa: Store is required")
@@ -246,8 +248,13 @@ func (s *Service) enqueueAux(f func()) bool {
 // On error every service worker is cancelled and joined before returning, so
 // the caller can close the store immediately afterwards.
 func (s *Service) Boot(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.Lock()
-	if s.client != nil {
+	if s.bootStarted {
+		// Single-flight: a concurrent or re-entrant Boot must not start a
+		// second supervisor (which would double-close startCh/done).
 		s.mu.Unlock()
 		return nil
 	}
@@ -256,17 +263,25 @@ func (s *Service) Boot(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New("wa: whatsmeow container not opened (store Options.WhatsmeowPath missing)")
 	}
+	s.bootStarted = true
+	// Derive the real lifecycle context from the caller's ctx so cancelling the
+	// App's boot/run context cancels every service worker. The New-time
+	// placeholder is released here.
+	oldCancel := s.cancel
+	rootCtx, cancel := context.WithCancel(ctx)
+	s.rootCtx = rootCtx
+	s.cancel = cancel
 	// Single completion owner: one supervisor goroutine, started before any
 	// callback can be accepted. Every worker is started by that supervisor, so
 	// no worker is ever Added after a join has begun.
-	s.bootStarted = true
 	go s.supervise()
 	s.mu.Unlock()
+	oldCancel() // release the New-time placeholder parent
 
 	booted := false
 	defer func() {
 		if !booted {
-			s.cancel()
+			cancel()
 			s.mu.Lock()
 			c := s.client
 			s.mu.Unlock()
