@@ -56,9 +56,13 @@ type Edit struct {
 	Prompt string
 }
 
-// Presets ported from v1 aifilters (sdimg2img weight|prompt format is
-// collapsed to plain prompt text; the leading "N[...]" block is preserved
-// verbatim because the image-edit backend parses it).
+// Presets ported from v1 aifilters (helpers/Events/ai.js:407-420 —
+// sdimg2img weight|prompt format collapsed to plain prompt text; the leading
+// "N[...]" block is preserved verbatim because the image-edit backend parses
+// it). NOTE: v1's aifilters has NO ghibli key — ghibli lives only in the edits
+// map, and v1's preset LIST displays it under Style/Effect even though it is
+// not selectable as a preset (v1 display inconsistency). We keep ghibli out of
+// Presets so `.ghibli` resolves through the edit path like v1.
 var Presets = []Preset{
 	{Name: "naruto", Prompt: "1552[11850:0.7]|Naruto uzumaki, Anime Naruto, wearing a konoha headband"},
 	{Name: "statue", Prompt: "1552[469:0.9]|stone statue"},
@@ -71,9 +75,6 @@ var Presets = []Preset{
 	{Name: "cyberpunk", Prompt: "1548[]|cyberpunk"},
 	{Name: "wangdong", Prompt: "1552[13077:0.9]"},
 	{Name: "cartoon", Prompt: "916[]"},
-	// ghibli appears as filter AND edit in v1; the edit prompt is the
-	// canonical Ghibli style-transfer text.
-	{Name: "ghibli", Prompt: "convert the image into Studio Ghibli style animation, soft hand-drawn colors, warm lighting, dreamy atmosphere, high detail background painting, expressive character design"},
 }
 
 // Edits ported from v1 edits map (skin-color ops + character/style ops).
@@ -117,22 +118,26 @@ func FindEdit(name string) (Edit, bool) {
 	return find(Edits, name, func(e Edit) string { return e.Name })
 }
 
-// PresetList renders the .aipreset list reply (v1 grouped layout).
+// PresetList renders the .aipreset list reply. v1 (ai.js:432-444) hardcodes
+// the groups and prints them verbatim — including `ghibli`, which v1 lists
+// under Style/Effect but never actually carries in aifilters. We reproduce the
+// literal v1 text so the display matches even though `.ghibli` routes to the
+// edit path (FindPreset("ghibli") is false, matching v1).
 func PresetList() string {
-	groups := map[string][]string{
-		"Anime/Cartoon": {"naruto", "luffy", "disney", "disney3d", "disney3d_ip", "disneypixar", "cartoon"},
-		"Style/Effect":  {"cyberpunk", "wangdong", "ghibli"},
-		"Patung/Statue": {"statue", "jadipatung"},
+	groups := []struct {
+		name  string
+		items []string
+	}{
+		{"Anime/Cartoon", []string{"naruto", "luffy", "disney", "disney3d", "disney3d_ip", "disneypixar", "cartoon"}},
+		{"Style/Effect", []string{"cyberpunk", "wangdong", "ghibli"}},
+		{"Patung/Statue", []string{"statue", "jadipatung"}},
 	}
-	order := []string{"Anime/Cartoon", "Style/Effect", "Patung/Statue"}
 	var b strings.Builder
 	fmt.Fprintf(&b, "*AI Presets* _(%d available)_\n\n", len(Presets))
-	for _, g := range order {
-		b.WriteString("_" + g + "_\n")
-		for _, name := range groups[g] {
-			if _, ok := FindPreset(name); ok {
-				b.WriteString("▸ `" + name + "`\n")
-			}
+	for _, g := range groups {
+		b.WriteString("_" + g.name + "_\n")
+		for _, name := range g.items {
+			b.WriteString("▸ `" + name + "`\n")
 		}
 		b.WriteString("\n")
 	}
