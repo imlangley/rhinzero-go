@@ -6,9 +6,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
@@ -16,9 +19,11 @@ import (
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -30,15 +35,19 @@ type waAdapter struct {
 	// db backs the group-ban lookup; botJID the bot-admin flag.
 	db     *store.DB
 	botJID string
+	logger *slog.Logger
 	// download and setAnnounce are the client-IQ seams; tests inject them to
 	// exercise selection/polarity logic without a live socket.
 	download    func(context.Context, *waE2E.Message) ([]byte, error)
 	setAnnounce func(context.Context, types.JID, bool) error
 }
 
-func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string) *waAdapter {
+func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.Logger) *waAdapter {
 	c := svc.Client()
-	return &waAdapter{sender: svc.Sender(), client: c, db: db, botJID: botJID, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce}
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &waAdapter{sender: svc.Sender(), client: c, db: db, botJID: botJID, logger: logger, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce}
 }
 
 // ── dispatch.ReplyMessenger ────────────────────────────────────────────────
@@ -268,7 +277,173 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	return data, mime, nil
 }
 
+// ── Group archive hygiene (v1 connection/chatArchive.js) ──────────────────
+
+// forgetOnBotLeave is the events.GroupInfo hook: when THIS bot appears in
+// evt.Leave (kicked or left), the group's archive record is dropped
+// (v1 forgetChat on stubTypeMsg leave/kick).
+func (w *waAdapter) forgetOnBotLeave(ctx context.Context, evt *events.GroupInfo) {
+	if evt == nil || len(evt.Leave) == 0 {
+		return
+	}
+	me := parseJID(w.botJID).ToNonAD()
+	for _, jid := range evt.Leave {
+		if jid.ToNonAD() != me {
+			continue
+		}
+		// Best-effort (v1): a store failure never breaks the event path.
+		if err := groups.ForgetChat(ctx, w.db, evt.JID.String()); err != nil {
+			w.logger.Warn("group_archive_forget_failed", "jid", evt.JID.String(), "err", err.Error())
+		}
+		return
+	}
+}
+
+// pruneInspector adapts the whatsmeow client onto groups.GroupExistenceInspector.
+// Symbol note: whatsmeow has no queryAllGroups/queryGroupMetadata symbols —
+// GetJoinedGroups is group.queryAllGroups and GetGroupInfo is
+// group.queryGroupMetadata.
+type pruneInspector struct {
+	client *whatsmeow.Client
+}
+
+func (p pruneInspector) QueryAllGroups(ctx context.Context) ([]string, error) {
+	infos, err := p.client.GetJoinedGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(infos))
+	for _, g := range infos {
+		out = append(out, g.JID.String())
+	}
+	return out, nil
+}
+
+// GroupStillExists positively proves membership via GetGroupInfo
+// (group.queryGroupMetadata). Definitive absence (404 → ErrGroupNotFound)
+// reports (false, nil); anything else — raw 400/403, transport trouble —
+// reports an error so the pruner KEEPS the record instead of guessing
+// (v1 groupStillExists: absence must never be inferred from an error shape
+// that a non-admin member of a live group also gets).
+func (p pruneInspector) GroupStillExists(ctx context.Context, groupJID string) (bool, error) {
+	jid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return false, fmt.Errorf("prune inspector: parse group jid: %w", err)
+	}
+	if _, err := p.client.GetGroupInfo(ctx, jid); err != nil {
+		if errors.Is(err, whatsmeow.ErrGroupNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("prune inspector: group info %s: %w", groupJID, err)
+	}
+	return true, nil
+}
+
 // ── Ephemeral send hook ────────────────────────────────────────────────────
+
+// ephemeralTransport adapts the whatsmeow client onto ephemeral.Transport
+// (v1 client.group.* / client.profile.* shape the policy package drives).
+// Symbol note: whatsmeow has no SetGroupEphemeralOn/Off or
+// SetDefaultDisappearingMode — SetDisappearingTimer IS both group paths
+// (non-zero → <ephemeral expiration>, 0 → the boolean <not_ephemeral> IQ),
+// and SetDefaultDisappearingTimer is the account default.
+type ephemeralTransport struct {
+	client  *whatsmeow.Client
+	selfJID string
+}
+
+func (t ephemeralTransport) SetGroupEphemeralOn(ctx context.Context, groupJID string, durationSec uint32) error {
+	return t.setGroupTimer(ctx, groupJID, time.Duration(durationSec)*time.Second)
+}
+
+func (t ephemeralTransport) SetGroupEphemeralOff(ctx context.Context, groupJID string) error {
+	return t.setGroupTimer(ctx, groupJID, 0)
+}
+
+func (t ephemeralTransport) setGroupTimer(ctx context.Context, groupJID string, d time.Duration) error {
+	jid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return fmt.Errorf("ephemeral transport: parse group jid: %w", err)
+	}
+	if err := t.client.SetDisappearingTimer(ctx, jid, d, time.Now()); err != nil {
+		return fmt.Errorf("ephemeral transport: set group timer: %w", err)
+	}
+	return nil
+}
+
+func (t ephemeralTransport) SetDefaultDisappearingMode(ctx context.Context, durationSec uint32) error {
+	if err := t.client.SetDefaultDisappearingTimer(ctx, time.Duration(durationSec)*time.Second); err != nil {
+		return fmt.Errorf("ephemeral transport: set default timer: %w", err)
+	}
+	return nil
+}
+
+func (t ephemeralTransport) QueryGroupMetadata(ctx context.Context, groupJID string) (ephemeral.GroupMeta, error) {
+	jid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return ephemeral.GroupMeta{}, fmt.Errorf("ephemeral transport: parse group jid: %w", err)
+	}
+	info, err := t.client.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return ephemeral.GroupMeta{}, fmt.Errorf("ephemeral transport: group info: %w", err)
+	}
+	isAdmin := false
+	me := parseJID(t.selfJID).ToNonAD().String()
+	for _, p := range info.Participants {
+		for _, id := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+			if !id.IsEmpty() && id.ToNonAD().String() == me {
+				isAdmin = p.IsAdmin || p.IsSuperAdmin
+				break
+			}
+		}
+	}
+	return ephemeral.GroupMeta{JID: groupJID, Ephemeral: info.GroupEphemeral.DisappearingTimer, IsBotAdmin: isAdmin}, nil
+}
+
+// buildEphemeralToggle returns the Deps.EphemeralToggle closure: account
+// default via ToggleScope, groups via SweepGroups (quirks d/e: parallel,
+// jittered, metadata-probed, aborts after 5 consecutive failures — v1
+// applyEphemeralToChats).
+func buildEphemeralToggle(svc *wapkg.Service, botJID string) ephemeral.ToggleFunc {
+	tr := ephemeralTransport{client: svc.Client(), selfJID: botJID}
+	return func(ctx context.Context, states ephemeral.ScopeStates, scope ephemeral.Scope, enabled bool) error {
+		if err := ephemeral.ToggleScope(ctx, tr, states, scope, enabled, nil); err != nil {
+			return err
+		}
+		if scope == ephemeral.ScopePrivate {
+			return nil // no group traffic for a private-only sweep (v1 parity)
+		}
+		groups, err := svc.Client().GetJoinedGroups(ctx)
+		if err != nil {
+			return fmt.Errorf("ephemeral: list joined groups: %w", err)
+		}
+		jids := make([]string, 0, len(groups))
+		for _, g := range groups {
+			jids = append(jids, g.JID.String())
+		}
+		target := uint32(0)
+		if enabled {
+			target = ephemeral.OnSeconds
+		}
+		result := ephemeral.SweepGroups(ctx, tr, jids, target, ephemeral.SweepOptions{})
+		if result.Aborted {
+			return fmt.Errorf("ephemeral: group sweep aborted after %d consecutive failures", ephemeral.AbortAfterFails)
+		}
+		return nil
+	}
+}
+
+// ── commands.InteractiveSender ─────────────────────────────────────────────
+
+// SendInteractive sends a pre-built interactive proto (list menu) with the
+// biz/bot nodes the payload needs (v1 carousel.js resolveInteractiveNodes).
+func (w *waAdapter) SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error {
+	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
+	if _, err := w.sender.SendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
+		return fmt.Errorf("wa adapter: send interactive: %w", err)
+	}
+	return nil
+}
 
 // ephemeralSendHook stamps the resolved ephemeral expiration onto every
 // outbound message per the global policy (v1 applyEphemeralPolicy).
@@ -283,8 +458,9 @@ func ephemeralSendHook(a *App) wapkg.SendHook {
 			group, priv, all = snap.Cfg.EphemeralGroup, snap.Cfg.EphemeralPrivate, snap.Cfg.Ephemeral
 		}
 		states := ephemeral.ScopeStates{All: all, Group: group, Private: priv}
-		isGroup := strings.HasSuffix(strings.ToLower(to.String()), "@g.us")
-		if expiration := ephemeral.ResolveExpiration(states, isGroup); expiration > 0 {
+		// ApplySendPolicy is the per-JID send guard v1 ran on every outbound
+		// path; it resolves the expiration to stamp (0 = off).
+		if expiration := ephemeral.ApplySendPolicy(states, to.String(), ephemeral.IsGroupJID(to.String())); expiration > 0 {
 			stampEphemeralExpiration(msg, expiration)
 		}
 		return msg

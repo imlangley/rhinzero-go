@@ -170,19 +170,16 @@ func IsScopeEnabled(states ScopeStates, scope Scope) bool {
 // IsGroupJID reports whether a JID addresses a group chat (v1 isGroupChatJid).
 func IsGroupJID(jid string) bool { return strings.HasSuffix(strings.ToLower(jid), "@g.us") }
 
+// ToggleFunc is the full `.set ephemeral` application surface the command
+// layer gets from the app wiring: it carries the config snapshot, the live
+// transport and the joined-group list behind one call
+// (v1 owner.js ephemeral switch handler).
+type ToggleFunc func(ctx context.Context, states ScopeStates, scope Scope, enabled bool) error
+
 // isPrivateJID reports whether a JID addresses a 1:1 chat (v1 isPrivateChatJid).
 func isPrivateJID(jid string) bool {
 	lower := strings.ToLower(jid)
 	return strings.HasSuffix(lower, "@s.whatsapp.net") || strings.HasSuffix(lower, "@lid")
-}
-
-// scopeForJID narrows one chat to its scope: groups → group, everything else
-// addressed as private (status/broadcast never reach the send guard).
-func scopeForJID(jid string) Scope {
-	if IsGroupJID(jid) {
-		return ScopeGroup
-	}
-	return ScopePrivate
 }
 
 // ResolveExpiration returns the expiration to attach to a chat in the given
