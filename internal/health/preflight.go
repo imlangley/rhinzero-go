@@ -234,7 +234,7 @@ func keysAny(keys []string) []any {
 
 func checkRequiredConfig(cfg map[string]string, keys []string) []Check {
 	if cfg == nil {
-		// Config layer is not wired in v2 yet; absence is not a failure.
+		// Optional config keys: absence is not a failure.
 		return nil
 	}
 	for _, key := range keys {

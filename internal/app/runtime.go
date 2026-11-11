@@ -128,6 +128,7 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	adapter := newWAAdapter(svc)
 	wiring.cmdDeps.Media = adapter
 	wiring.cmdDeps.GroupsTransport = adapter
+	wiring.cmdDeps.DownloadMedia = adapter.downloadMedia
 	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
 	svc.Sender().AddHook(ephemeralSendHook(a))
 	svc.RegisterHandler(func(anyEvt any) {
