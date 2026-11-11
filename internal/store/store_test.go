@@ -357,6 +357,9 @@ func TestExpireStaleReservationsGlobal(t *testing.T) {
 	// window must NOT inflate the new window, while permanent balance_used IS restored.
 	crossStart := time.Date(2026, 11, 11, 4, 40, 0, 0, time.UTC).UnixMilli() // 11:40 WIB
 	crossSweep := crossStart + 31*60*1000                                     // 12:11 WIB
+	if _, err := db.GetOrCreateProfile(ctx, "c@s.whatsapp.net", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.AddCredits(ctx, "c@s.whatsapp.net", 10); err != nil {
 		t.Fatalf("seed permanent credits: %v", err)
 	}
