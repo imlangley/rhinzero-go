@@ -318,8 +318,11 @@ func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.M
 	if len(req.Images) > 0 && userText == "" {
 		userText = "[User sent image]"
 	}
+	// Carry the vision inputs into synthesis: the planning rounds saw them, so
+	// dropping them here would make the model answer about an image it can no
+	// longer see (v1 keeps `image` on the final call).
 	msgs := append(system,
-		ai.Message{Role: ai.RoleUser, Text: userText},
+		ai.Message{Role: ai.RoleUser, Text: userText, ImageInputs: req.Images},
 	)
 	resp, err := e.Provider.Complete(ctx, ai.ChatRequest{
 		Tier:      ai.TierMain,
