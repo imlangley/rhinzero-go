@@ -431,6 +431,14 @@ func (s *Service) Client() *whatsmeow.Client {
 	return s.client
 }
 
+// currentClient is the locked client read for the event goroutine. Boot writes
+// s.client under s.mu, so unlocked reads here would be a data race.
+func (s *Service) currentClient() *whatsmeow.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client
+}
+
 // SetStatusStoryPolicy wires the live status-story policy (v1 cfg.reactsw +
 // cfg.autoreadsw): reactOn with emojis reacts to stories, else readSW marks
 // them read. Call once after boot; nil clears.
@@ -558,7 +566,7 @@ func (s *Service) handleEvent(evt any) {
 		if !reject && !block {
 			return
 		}
-		client := s.client
+		client := s.currentClient()
 		if client == nil {
 			return
 		}
@@ -622,10 +630,10 @@ func (s *Service) handleStatusStory(evt any) {
 	if s.statusStory != nil {
 		reactswOn, emojis, readsw = s.statusStory()
 	}
-	if reactswOn && len(emojis) > 0 && s.client != nil {
+	client := s.currentClient()
+	if client != nil && reactswOn && len(emojis) > 0 {
 		emoji := emojis[time.Now().UnixNano()%int64(len(emojis))]
 		chat, senderJID, msgID := msg.Info.Chat, msg.Info.MessageSource.Sender, msg.Info.ID
-		client := s.client
 		s.enqueueAux(func() {
 			ctx, cancel := context.WithTimeout(s.rootCtx, 10*time.Second)
 			defer cancel()
@@ -635,9 +643,8 @@ func (s *Service) handleStatusStory(evt any) {
 		})
 		return
 	}
-	if readsw && msg.Info.ID != "" && s.client != nil {
+	if client != nil && readsw && msg.Info.ID != "" {
 		chat, senderJID, msgID := msg.Info.Chat, msg.Info.Sender, msg.Info.ID
-		client := s.client
 		s.enqueueAux(func() {
 			ctx, cancel := context.WithTimeout(s.rootCtx, 10*time.Second)
 			defer cancel()
