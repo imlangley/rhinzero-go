@@ -56,21 +56,27 @@ func (d *Deps) stickerMetadata() sticker.Metadata {
 }
 
 // requireMedia resolves the input media for a maker command. On miss it calls
-// MarkMediaFailed and sends the usage hint; ok=false means stop.
-func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, usage string) ([]byte, string, string, bool) {
+// MarkMediaFailed and sends the usage hint; ok=false means stop, and err
+// (download failure / empty body) must be returned by the handler so the
+// dispatcher logs the real cause instead of an err=null media_failed.
+func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, usage string) ([]byte, string, string, bool, error) {
 	env := cc.Envelope
 	hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 	if !hasMedia || d.Media == nil || d.DownloadMedia == nil {
 		cc.MarkMediaFailed()
 		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
-		return nil, "", "", false
+		return nil, "", "", false, nil
 	}
 	data, mime, err := d.DownloadMedia(ctx, env)
-	if err != nil || len(data) == 0 {
+	if err != nil {
 		cc.MarkMediaFailed()
-		return nil, "", "", false
+		return nil, "", "", false, fmt.Errorf("media download: %w", err)
 	}
-	return data, mime, env.MessageID, true
+	if len(data) == 0 {
+		cc.MarkMediaFailed()
+		return nil, "", "", false, fmt.Errorf("media download: empty response")
+	}
+	return data, mime, env.MessageID, true, nil
 }
 
 // ── .s / .swm ───────────────────────────────────────────────────────────────
@@ -79,9 +85,9 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 	// v1 works on reply/attached media (no caption required).
 	const usage = "reply/attach gambar atau video (maks 10 detik)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, mime, quotedID, ok := d.requireMedia(ctx, cc, usage)
+		data, mime, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
-			return nil
+			return mediaErr
 		}
 		meta := d.stickerMetadata()
 		if mode == "wm" {
@@ -114,9 +120,9 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 func (d *Deps) burikCmd() dispatch.HandlerFunc {
 	const usage = "📎 reply/attach gambar dengan caption `.burik`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, _, quotedID, ok := d.requireMedia(ctx, cc, usage)
+		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
-			return nil
+			return mediaErr
 		}
 		img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
 		if err != nil {
@@ -160,9 +166,9 @@ func atoiOr(args []string, def int) int {
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 	const usage = "📎 reply/attach gambar dengan caption `.smeme teks atas | teks bawah`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, _, quotedID, ok := d.requireMedia(ctx, cc, usage)
+		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
-			return nil
+			return mediaErr
 		}
 		top, bottom, _ := strings.Cut(strings.TrimSpace(cc.Envelope.RawArgs), "|")
 		top, bottom = strings.TrimSpace(top), strings.TrimSpace(bottom)
@@ -257,9 +263,9 @@ func (d *Deps) bratCmd() dispatch.HandlerFunc {
 func (d *Deps) triggeredCmd() dispatch.HandlerFunc {
 	const usage = "📎 reply/attach gambar dengan caption `.triggered`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, _, quotedID, ok := d.requireMedia(ctx, cc, usage)
+		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
-			return nil
+			return mediaErr
 		}
 		img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
 		if err != nil {
