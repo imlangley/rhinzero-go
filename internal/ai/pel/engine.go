@@ -306,24 +306,23 @@ func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.M
 	prompt.Path = ai.PathFinalSynthesis
 	prompt.Now = now
 	prompt.Evidence = ev
-	prompt.EvidencePacket = packet
+	// Packet is appended LAST (v1 webTools.js:2795 "conversation first, then
+	// grounded packet last"), so we do not let Compose splice it after the
+	// system message.
 	system, err := composer.Compose(prompt)
 	if err != nil {
 		return "", fmt.Errorf("pel: compose synthesis prompt: %w", err)
 	}
-	// Synthesis uses current user + evidence, not raw tool protocol messages.
-	// The composer appends the grounded-evidence packet as the final user
-	// message — keep it.
-	userText := req.Text
-	if len(req.Images) > 0 && userText == "" {
-		userText = "[User sent image]"
+	// v1 keeps a short tail of the conversation (webTools.js:2735-2752: drop
+	// tool blobs, keep the last 6 messages with a strong packet, else 10) so
+	// the model retains intent and pronouns. history is this chat's own rows
+	// including the current user turn (which carries the vision inputs), so no
+	// cross-chat context can leak and the image still reaches synthesis.
+	msgs := append([]ai.Message{}, system...)
+	msgs = append(msgs, synthesisTail(history)...)
+	if strings.TrimSpace(packet) != "" {
+		msgs = append(msgs, composer.FinalEvidenceMessage(packet))
 	}
-	// Carry the vision inputs into synthesis: the planning rounds saw them, so
-	// dropping them here would make the model answer about an image it can no
-	// longer see (v1 keeps `image` on the final call).
-	msgs := append(system,
-		ai.Message{Role: ai.RoleUser, Text: userText, ImageInputs: req.Images},
-	)
 	resp, err := e.Provider.Complete(ctx, ai.ChatRequest{
 		Tier:      ai.TierMain,
 		Messages:  msgs,
@@ -333,6 +332,28 @@ func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.M
 		return "", fmt.Errorf("pel: synthesis completion: %w", err)
 	}
 	return SanitizeFinalReply(resp.Text), nil
+}
+
+// synthesisTail keeps the recent conversation for the final synthesis call,
+// mirroring v1 buildFinalSynthesisMessages: drop assistant turns that carry
+// tool calls, drop assistant text that is really a leaked tool handoff, and
+// keep only the last maxTail messages. history is already this chat's rows.
+func synthesisTail(history []ai.Message) []ai.Message {
+	const maxTail = 10
+	out := make([]ai.Message, 0, min(len(history), maxTail))
+	for _, m := range history {
+		if m.Role == ai.RoleTool || len(m.ToolCalls) > 0 {
+			continue // raw tool protocol never belongs in synthesis
+		}
+		if m.Role == ai.RoleAssistant && looksLikeInvalidToolHandoff(m.Text) {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) > maxTail {
+		out = out[len(out)-maxTail:]
+	}
+	return out
 }
 
 func (e *Engine) persistCompletion(ctx context.Context, req TurnRequest, text string, now func() time.Time) error {
