@@ -340,14 +340,16 @@ func (dp *Deps) ownerContacts() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		var raw []json.RawMessage
 		var defaults map[string]string
+		var fallback []string
 		displayName := ""
 		if dp.Config != nil {
 			snap := dp.Config.Snapshot()
 			raw = snap.Cfg.Menu.OwnerContacts
 			defaults = snap.Cfg.Menu.OwnerContactDefaults
 			displayName = snap.Cfg.Menu.OwnerContactsDisplayName
+			fallback = snap.Owner
 		}
-		contacts := buildOwnerContacts(raw, defaults, dp.Config.Snapshot().Owner)
+		contacts := buildOwnerContacts(raw, defaults, fallback)
 		if len(contacts) == 0 {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "kontak owner belum dikonfigurasi")
 		}
