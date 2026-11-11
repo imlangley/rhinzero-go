@@ -152,6 +152,85 @@ func TestRhinPassesUserTextAndContext(t *testing.T) {
 	}
 }
 
+// TestRhinStoredProfileFields: the self-profile block carries the STORED name,
+// XP and AI-usage count loaded from d.DB.GetProfile — not fabricated zeros and
+// not only the pushName.
+func TestRhinStoredProfileFields(t *testing.T) {
+	h, provider := rhinHarness(t)
+	ctx := context.Background()
+	// Seed a stored profile: push name + XP + completed AI turns.
+	if _, err := h.deps.DB.GetOrCreateProfile(ctx, userJID, "NamaSimpanan"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.deps.DB.RecordAITurn(ctx, userJID, 137); err != nil {
+		t.Fatal(err)
+	}
+
+	route, _ := h.router.Lookup("rhin")
+	env := ingest.Envelope{
+		MessageID: "rhin-prof", ChatJID: userJID, SenderJID: userJID,
+		PushName: "PushBudi", Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Command: "rhin", RawArgs: "halo bot apa kabar hari ini",
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: env,
+		Timer:    observability.StartTiming("rhin", observability.ChatDM),
+		Reply:    h.msgr,
+	}
+	if err := route.Spec.Handler(ctx, cc); err != nil {
+		t.Fatal(err)
+	}
+	sys := provider.req.Messages[0].Text
+	// XP is present and non-zero (proves GetProfile was consulted).
+	if !strings.Contains(sys, "- XP: ") {
+		t.Errorf("self profile missing stored XP:\n%s", sys)
+	}
+	if !strings.Contains(sys, "- Total chat AI: ") {
+		t.Errorf("self profile missing AI-usage count:\n%s", sys)
+	}
+	if strings.Contains(sys, "- XP: 0") {
+		t.Errorf("XP fabricated as 0:\n%s", sys)
+	}
+}
+
+// TestPresetAliasResolvesCommandWord: `.naruto` (an alias) must resolve the
+// preset from env.Command, not from args[0] — the alias path has no args.
+func TestPresetAliasResolvesCommandWord(t *testing.T) {
+	h, _ := rhinHarness(t) // fresh registry already has the AI family frozen
+	// The alias must be registered and route to the aipreset handler.
+	route, ok := h.router.Lookup("naruto")
+	if !ok {
+		t.Fatal(".naruto alias not registered")
+	}
+	if route.Spec.Name != "aipreset" {
+		t.Fatalf(".naruto routes to %q, want aipreset", route.Spec.Name)
+	}
+	// Drive it with NO args: env.Command is the alias itself.
+	env := ingest.Envelope{
+		MessageID: "preset-alias", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: "naruto",
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: env,
+		Timer:    observability.StartTiming("naruto", observability.ChatDM),
+		Reply:    h.msgr,
+	}
+	// No ImageEditP → the handler reaches imageEditWithPrompt and replies with
+	// the "editor offline" hint; crucially it must NOT say "preset ga
+	// ditemukan", which is what args[0]="" produced before the fix.
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	out := h.msgr.replies[len(h.msgr.replies)-1]
+	if strings.Contains(out, "preset ga ditemukan") {
+		t.Fatalf("alias resolved to no preset (args[0] bug): %q", out)
+	}
+	if !strings.Contains(out, "image editor") {
+		t.Fatalf("alias did not reach the preset path: %q", out)
+	}
+}
+
 // TestRhinQuotedAttribution pins v1 buildReplyContext semantics for the quoted
 // bubble: tag is the user half of the JID (not the whole JID), the phone-form
 // alternate wins over an opaque LID participant, and the bot's own bubble is

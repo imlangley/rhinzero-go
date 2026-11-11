@@ -93,12 +93,16 @@ func TestRunImageEditPresetAndFilter(t *testing.T) {
 }
 
 func TestCatalogLists(t *testing.T) {
-	for _, want := range []string{"naruto", "luffy", "cyberpunk", "ghibli", "disney"} {
+	for _, want := range []string{"naruto", "luffy", "cyberpunk", "disney"} {
 		if _, ok := FindPreset(want); !ok {
 			t.Errorf("preset %q missing", want)
 		}
 	}
-	for _, want := range []string{"hitamkan", "chibi", "ironman", "jadifigur", "hd", "remove_bg"} {
+	// v1 aifilters has no ghibli key — it lives only in the edits map.
+	if _, ok := FindPreset("ghibli"); ok {
+		t.Error("ghibli must not be a preset (v1 aifilters has no ghibli)")
+	}
+	for _, want := range []string{"hitamkan", "chibi", "ironman", "jadifigur", "hd", "remove_bg", "ghibli"} {
 		if _, ok := FindEdit(want); !ok {
 			t.Errorf("edit %q missing", want)
 		}
@@ -107,7 +111,11 @@ func TestCatalogLists(t *testing.T) {
 	if _, ok := FindPreset("NARUTO"); !ok {
 		t.Error("preset lookup not case-insensitive")
 	}
-	if !strings.Contains(PresetList(), "naruto") || !strings.Contains(EditList(), "ironman") {
+	// The list still displays ghibli (v1 hardcodes it in the text).
+	if !strings.Contains(PresetList(), "naruto") || !strings.Contains(PresetList(), "ghibli") {
+		t.Error("preset list missing entries")
+	}
+	if !strings.Contains(EditList(), "ironman") {
 		t.Error("list renderers missing entries")
 	}
 }
