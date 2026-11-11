@@ -43,6 +43,9 @@ type Deps struct {
 	Credits *credits.Service
 	DB      *store.DB // XP point-lookup for .profile/.affinity
 	Config  *config.Manager
+	// Env carries the typed environment (provider keys: XTERM_API_KEY,
+	// TENOR_API_KEY, TERMAI_CDN_KEY) for the utility commands.
+	Env *config.Env
 	// Tiers is cfg.cfg.affinity_tiers (custom XP ladder override).
 	Tiers     map[string]int
 	StartedAt time.Time
@@ -64,6 +67,10 @@ type Deps struct {
 	// GroupActionTransport drives the kick/promote/demote/link/photo calls
 	// (nil ⇒ those sub-commands degrade to an "adapter belum siap" hint).
 	GroupsTransport GroupActionTransport
+
+	// GroupLister drives the read-only group surfaces (.listgc/.infogc/
+	// .tagall/.hidetag/.leave). nil ⇒ same degradation hint.
+	GroupLister GroupLister
 
 	// Queue is the yt-dlp download queue, GalleryQueue the gallery-dl one
 	// (nil ⇒ downloader commands answer an offline hint and refund).
@@ -125,6 +132,31 @@ type GroupActionTransport interface {
 	GroupDemote(ctx context.Context, groupJID, userJID string) error
 }
 
+// GroupLister provides the read-only group metadata operations needed by the
+// lightweight group commands. Kept separate from GroupActionTransport so
+// existing fakes and mutation-only adapters remain valid.
+type GroupLister interface {
+	ListGroups(ctx context.Context) ([]GroupSummary, error)
+	GroupInfo(ctx context.Context, groupJID, viewerJID string) (GroupDetail, error)
+	GroupMembers(ctx context.Context, groupJID string) ([]string, error)
+	LeaveGroup(ctx context.Context, groupJID string) error
+	// SendMentions sends text mentioning users (v1 sendMessage {text, mentions}).
+	SendMentions(ctx context.Context, chatJID, quotedID, quotedSender, text string, mentions []string) error
+}
+
+type GroupSummary struct {
+	JID, Subject string
+	Created      time.Time
+}
+
+type GroupDetail struct {
+	JID, Subject, Topic, Owner                string
+	Created                                   time.Time
+	Size                                      int
+	Announce, Locked, IsBotAdmin, IsUserAdmin bool
+	Admins                                    []string
+}
+
 // RegisterAll registers the builtin core plus every domain command family
 // (AI M3, maker M4, downloader M5, group M6). Domain command registration
 // degrades to usage hints, it never fails boot when the live adapter or the
@@ -140,6 +172,9 @@ func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
 		return err
 	}
 	if err := registerDownloaderCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := registerUtilCommands(reg, deps); err != nil {
 		return err
 	}
 	return registerGroupCommands(reg, deps)

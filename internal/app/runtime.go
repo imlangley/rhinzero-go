@@ -92,6 +92,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		Credits:      creditSvc,
 		DB:           db,
 		Config:       a.ConfigMgr,
+		Env:          &a.Env,
 		Tiers:        tiers,
 		StartedAt:    time.Now(),
 		AI:           engine,
@@ -140,6 +141,7 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	welc := newWelcomer(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.Logger)
 	wiring.cmdDeps.Media = adapter
 	wiring.cmdDeps.GroupsTransport = adapter
+	wiring.cmdDeps.GroupLister = adapter
 	wiring.cmdDeps.DownloadMedia = adapter.downloadMedia
 	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
 	wiring.cmdDeps.EphemeralToggle = buildEphemeralToggle(svc, wiring.cmdDeps.BotJID)
