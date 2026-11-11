@@ -143,6 +143,11 @@ func targetMemberJID(cc *dispatch.CommandContext) string {
 		}
 	}
 	if env.Quoted != nil && env.Quoted.Participant != "" {
+		// Prefer the phone form of the quoted participant: v1 data and the
+		// member lists are keyed by phone JIDs; the raw form can be an @lid.
+		if env.QuotedParticipantAlt != "" {
+			return env.QuotedParticipantAlt
+		}
 		return env.Quoted.Participant
 	}
 	return ""

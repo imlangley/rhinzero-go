@@ -458,13 +458,64 @@ func TestNormalizeSenderLID(t *testing.T) {
 	if decision != DecisionNext {
 		t.Fatalf("decision = %d (%s), want next", decision, reason)
 	}
+	// The LID form is preserved in SenderLID; SenderJID now equals the LID
+	// string only when no phone JID is present in the event.
 	if env.SenderLID != sender.String() || env.SenderJID != sender.String() {
-		t.Errorf("lid=%q jid=%q, want lid %s", env.SenderLID, env.SenderJID, sender)
+		t.Errorf("lid=%q jid=%q, want both %s (no phone in event)", env.SenderLID, env.SenderJID, sender)
 	}
 
 	env, _, _ = Normalize(msgEvent(chat, alt, false, &waE2E.Message{Conversation: ptrStr("hi")}), defaultOpts)
 	if env.SenderJID != alt.String() {
 		t.Errorf("jid = %q, want %q", env.SenderJID, alt)
+	}
+}
+
+func TestNormalizeLIDSenderDMCanonicalizesChat(t *testing.T) {
+	lid := types.JID{User: "30168034869324", Server: "lid"}
+	phone := userJID("628515911924")
+	dm := types.JID{User: "30168034869324", Server: "lid"}
+	evt := msgEvent(dm, lid, false, &waE2E.Message{Conversation: ptrStr("hai")})
+	evt.Info.AddressingMode = types.AddressingModeLID
+	evt.Info.SenderAlt = phone
+	env, decision, reason := Normalize(evt, defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if env.SenderJID != phone.String() {
+		t.Errorf("SenderJID = %q, want %q", env.SenderJID, phone.String())
+	}
+	if env.SenderLID != lid.String() {
+		t.Errorf("SenderLID = %q, want %q", env.SenderLID, lid.String())
+	}
+	if env.ChatJID != phone.String() {
+		t.Errorf("ChatJID = %q, want %q (DM canonicalizes to phone)", env.ChatJID, phone.String())
+	}
+}
+
+func TestNormalizeLIDSenderDMNoPhoneFallback(t *testing.T) {
+	lid := types.JID{User: "30168034869324", Server: "lid"}
+	evt := msgEvent(lid, lid, false, &waE2E.Message{Conversation: ptrStr("hai")})
+	env, _, _ := Normalize(evt, defaultOpts)
+	if env.SenderJID != lid.String() {
+		t.Errorf("SenderJID = %q, want LID fallback %q", env.SenderJID, lid.String())
+	}
+	if env.ChatJID != lid.String() {
+		t.Errorf("ChatJID = %q, want LID fallback %q", env.ChatJID, lid.String())
+	}
+}
+
+func TestNormalizeLIDSenderGroupChatUnchanged(t *testing.T) {
+	lid := types.JID{User: "30168034869324", Server: "lid"}
+	phone := userJID("628515911924")
+	evt := msgEvent(groupJID(), lid, false, &waE2E.Message{Conversation: ptrStr("halo")})
+	evt.Info.AddressingMode = types.AddressingModeLID
+	evt.Info.SenderAlt = phone
+	env, _, _ := Normalize(evt, defaultOpts)
+	if env.SenderJID != phone.String() {
+		t.Errorf("SenderJID = %q, want %q", env.SenderJID, phone.String())
+	}
+	if env.ChatJID != groupJID().String() {
+		t.Errorf("ChatJID = %q, want group id %q unchanged", env.ChatJID, groupJID().String())
 	}
 }
 
