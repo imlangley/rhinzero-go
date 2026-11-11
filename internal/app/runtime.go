@@ -20,6 +20,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow/types"
@@ -91,6 +92,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		Credits:      creditSvc,
 		DB:           db,
 		Config:       a.ConfigMgr,
+		Env:          &a.Env,
 		Tiers:        tiers,
 		StartedAt:    time.Now(),
 		AI:           engine,
@@ -136,8 +138,10 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 		return
 	}
 	adapter := newWAAdapter(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.Logger)
+	welc := newWelcomer(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.Logger)
 	wiring.cmdDeps.Media = adapter
 	wiring.cmdDeps.GroupsTransport = adapter
+	wiring.cmdDeps.GroupLister = adapter
 	wiring.cmdDeps.DownloadMedia = adapter.downloadMedia
 	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
 	wiring.cmdDeps.EphemeralToggle = buildEphemeralToggle(svc, wiring.cmdDeps.BotJID)
@@ -162,6 +166,8 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 			// Archive hygiene: when the bot leaves/is kicked, drop the group's
 			// record (v1 chatArchive.js). Best-effort, never blocks the loop.
 			adapter.forgetOnBotLeave(context.Background(), evt)
+			// Welcome/goodbye notices (v1 stubTypeMsg.js).
+			welc.handle(context.Background(), evt)
 		}
 	})
 }
@@ -219,6 +225,20 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	case ingest.DecisionSkip:
 		return dispatch.ResultOK // not actionable; not a dispatch failure
 	}
+
+	// v1 client.js:214 logs every actionable frame. Hashes/ids only — the
+	// raw text and JIDs never reach the log (redaction is belt, not braces).
+	senderHash := observability.HashSender(env.SenderJID)
+	kind := "message"
+	if env.Kind == ingest.KindReaction {
+		kind = "reaction"
+	}
+	a.Logger.InfoContext(ctx, "inbound",
+		"chatKind", observability.ChatKind(env.IsGroup),
+		"msg_id", env.MessageID,
+		"cmd", env.Command,
+		"sender_hash", senderHash,
+		"kind", kind)
 
 	// Prefix-less frames (no command): drop unless the private auto-AI lane
 	// is on (v1 cfg.cfg.ai_interactive.private routes plain DMs to the AI).

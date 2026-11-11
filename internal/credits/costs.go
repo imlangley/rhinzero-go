@@ -170,7 +170,7 @@ var commandCosts = map[string]CostSpec{
 	"stiker":            {Cost: 0, Category: "status", ExemptReadOnly: true},
 	"setiker":           {Cost: 0, Category: "status", ExemptReadOnly: true},
 	"s":                 {Cost: 0, Category: "status", ExemptReadOnly: true},
-	"swm":               {Cost: 0, Category: "status", ExemptReadOnly: true},
+	"swm":               {Cost: 1, Category: "media"},
 	"smeme":             {Cost: 1, Category: "media"},
 	"qc":                {Cost: 1, Category: "media"},
 	"quoted":            {Cost: 1, Category: "media"},
@@ -216,14 +216,28 @@ var commandCosts = map[string]CostSpec{
 	"paketsticker":      {Cost: 1, Category: "media"},
 	"stickermeme":       {Cost: 1, Category: "media"},
 	"stikermeme":        {Cost: 1, Category: "media"},
+	"mix":               {Cost: 1, Category: "media"},
+	"rvo":               {Cost: 1, Category: "utility"},
+	"rvome":             {Cost: 1, Category: "utility"},
+	"getviewonce":       {Cost: 1, Category: "utility"},
+	"tagall":            {Cost: 1, Category: "utility"},
+	"tag":               {Cost: 1, Category: "utility"},
+	"hidetag":           {Cost: 1, Category: "utility"},
+	"h":                 {Cost: 1, Category: "utility"},
+	"listgc":            {Cost: 1, Category: "utility"},
+	"listgroup":         {Cost: 1, Category: "utility"},
+	"closetime":         {Cost: 1, Category: "utility"},
+	"opentime":          {Cost: 1, Category: "utility"},
+	"leave":             {Cost: 1, Category: "utility"},
+	"keluar":            {Cost: 1, Category: "utility"},
 }
 
-// CommandCost looks up the cost for a command in O(1). Empty / unknown
-// commands default to cost 1 (v1 parity: the fallback return value).
+// CommandCost looks up static trigger costs in O(1). Empty commands are free;
+// unknown triggers cost 1. Catalog voice aliases are resolved by the dispatcher.
 func CommandCost(cmd string) CostSpec {
 	key := strings.ToLower(strings.TrimSpace(cmd))
 	if key == "" {
-		return CostSpec{Cost: 1, Category: "ai"}
+		return CostSpec{Cost: 0, Category: "status", ExemptReadOnly: true}
 	}
 	if _, ok := zeroCostCommands[key]; ok {
 		return CostSpec{Cost: 0, Category: "status", ExemptReadOnly: true}
