@@ -79,6 +79,8 @@ type Service struct {
 	handlers  []func(any)
 	evtCh     chan func() // serialized async handler pump (order-preserving)
 
+	statusStory func() (reactOn bool, emojis []string, readSW bool) // set by app (cfg.reactsw/autoreadsw)
+
 	mu         sync.Mutex
 	state      State
 	failures   int // consecutive disconnects since last success
@@ -276,6 +278,13 @@ func (s *Service) ResolveLIDToPN(ctx context.Context, jid string) string {
 	return pn.String()
 }
 
+// SetStatusStoryPolicy wires the live status-story policy (v1 cfg.reactsw +
+// cfg.autoreadsw): reactOn with emojis reacts to stories, else readSW marks
+// them read. Call once after boot; nil clears.
+func (s *Service) SetStatusStoryPolicy(fn func() (reactOn bool, emojis []string, readSW bool)) {
+	s.statusStory = fn
+}
+
 // Disconnect stops the event loop and closes the websocket cleanly.
 func (s *Service) Disconnect() {
 	s.mu.Lock()
@@ -381,8 +390,49 @@ func (s *Service) handleEvent(evt any) {
 			// v1 privacy.blockUser tail; the reject+notice is the live policy
 			// anyway (v1 live cfg.call.block=false).
 		}
-	}
 
+	default:
+		s.handleStatusStory(evt)
+	}
+	s.fanOut(evt)
+}
+
+// handleStatusStory reacts to / reads status@broadcast updates (v1
+// index.js:424-442): cfg.reactsw.on → random emoji react; else
+// cfg.autoreadsw → read receipt. Everything else ignores stories. The policy
+// closure (SetStatusStoryPolicy) carries both live flags.
+func (s *Service) handleStatusStory(evt any) {
+	msg, ok := evt.(*events.Message)
+	if !ok || msg == nil || msg.Info.Chat.Server != "broadcast" || msg.Info.Chat.User != "status" || msg.Info.IsFromMe {
+		return
+	}
+	var reactswOn bool
+	var emojis []string
+	readsw := false
+	if s.statusStory != nil {
+		reactswOn, emojis, readsw = s.statusStory()
+	}
+	if reactswOn && len(emojis) > 0 && s.client != nil {
+		emoji := emojis[time.Now().UnixNano()%int64(len(emojis))]
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := s.client.SendMessage(ctx, msg.Info.Chat, s.client.BuildReaction(
+			msg.Info.Chat, msg.Info.MessageSource.Sender, msg.Info.ID, emoji)); err != nil {
+			s.opts.Logger.Warn("status_react_failed", "err", err)
+		}
+		return
+	}
+	if readsw && msg.Info.ID != "" && s.client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.client.MarkRead(ctx, []types.MessageID{msg.Info.ID}, time.Now(), msg.Info.Chat, msg.Info.Sender); err != nil {
+			s.opts.Logger.Warn("status_read_failed", "err", err)
+		}
+	}
+}
+
+// fanOut delivers evt to registered handlers on the async pump.
+func (s *Service) fanOut(evt any) {
 	s.handlerMu.RLock()
 	handlers := append([]func(any){}, s.handlers...)
 	s.handlerMu.RUnlock()

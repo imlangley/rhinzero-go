@@ -322,6 +322,16 @@ func (a *App) Boot(ctx context.Context) error {
 		if err != nil {
 			return bootFailed(fmt.Errorf("app: wa: %w", err))
 		}
+		svc.SetStatusStoryPolicy(func() (reactOn bool, emojis []string, readSW bool) {
+			if a.ConfigMgr == nil {
+				return false, nil, false
+			}
+			cfg := a.ConfigMgr.Snapshot().Cfg
+			if cfg.ReactSW.On {
+				return true, cfg.ReactSW.Emojis, false
+			}
+			return false, nil, cfg.AutoReadSW
+		})
 		if err := svc.Boot(ctx); err != nil {
 			return bootFailed(fmt.Errorf("app: wa boot: %w", err))
 		}
