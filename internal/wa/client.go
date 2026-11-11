@@ -240,6 +240,10 @@ func (s *Service) Sender() *Sender {
 	return &Sender{client: s.client, logger: s.opts.Logger}
 }
 
+// Client exposes the underlying whatsmeow client for the app adapter, whose
+// media download and group IQs call client-level APIs Sender doesn't wrap.
+func (s *Service) Client() *whatsmeow.Client { return s.client }
+
 // PairManager exposes the active pairing supervisor (nil once paired).
 func (s *Service) PairManager() *PairManager {
 	s.mu.Lock()
