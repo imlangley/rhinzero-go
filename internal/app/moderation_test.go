@@ -11,6 +11,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // moderationTestApp boots a headless App with a seeded config and swaps in a
@@ -55,6 +56,7 @@ func (f *fakeEnforcement) RevokeMessage(_ context.Context, chat, sender, msgID s
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
 	return nil
 }
+func (f *fakeEnforcement) Send(context.Context, string, *waE2E.Message) error { return nil }
 func (f *fakeEnforcement) GroupInviteLink(context.Context, string, bool) (string, error) {
 	return "", nil
 }

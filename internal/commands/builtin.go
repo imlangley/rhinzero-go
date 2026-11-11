@@ -7,6 +7,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,6 +27,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // EphemeralOnSeconds is the v1 EPHEMERAL_ON_SECONDS on value.
@@ -151,6 +153,8 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "menu", Aliases: []string{"m", "commands", "allmenu"}, Category: "umum",
 			Description: "Daftar semua perintah", Handler: deps.menu()},
+		{Name: "owner", Aliases: []string{"ownercontact", "kontakowner", "contactowner", "ownercontacts"}, Category: "umum",
+			Description: "Kontak owner bot", Handler: deps.ownerContacts()},
 		{Name: "about", Aliases: []string{"help", "info", "ping", "runtime"}, Category: "umum",
 			Description: "Info bot, versi & latensi", Handler: deps.about()},
 		{Name: "profile", Aliases: []string{"limit", "credit", "credits", "me", "status", "myplan", "balance", "cek"}, Category: "umum",
@@ -223,8 +227,13 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 				}
 				sections = append(sections, interactive.ListSection{Title: strings.ToUpper(cat.Category), Rows: rows})
 			}
-			if msg, err := interactive.BuildListMessage(header, "Pilih perintah:", "Menu", "", sections); err == nil {
-				return dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
+			if msg, err := interactive.BuildNativeFlowMenu(header, "Pilih perintah:", "Rhin", sections); err == nil {
+				// Send failure (e.g. 479 on LID groups) falls back to the
+				// text menu instead of a silent dispatch_failed.
+				if err := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err == nil {
+					return nil
+				}
+				// send error ⇒ text fallback below.
 			}
 			// build error ⇒ text fallback below (invalid catalog shapes are
 			// impossible with a frozen router, but never bet the menu on it).
@@ -247,6 +256,115 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			b.WriteString("╰────────────────⬡")
 		}
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
+	}
+}
+
+// ---------- .owner contacts (v1 others.js sendOwnerContacts) ----------
+
+// ownerContact is one normalized contact entry (v1 buildOwnerContacts).
+type ownerContact struct {
+	Name  string
+	Vcard string
+}
+
+// buildOwnerContacts normalizes cfg menu.ownerContacts (string digits or an
+// object with number/displayName/email/url keys) into vCards, falling back to
+// FileConfig.Owner phone numbers (v1 global.owner) — others.js:37-99.
+func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallback []string) []ownerContact {
+	type objContact struct {
+		Number      string `json:"number"`
+		DisplayName string `json:"displayName"`
+		Email       string `json:"email"`
+		URL         string `json:"url"`
+	}
+	normalize := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return r
+			}
+			return -1
+		}, s)
+	}
+	var raws []objContact
+	for _, el := range raw {
+		var s string
+		if err := json.Unmarshal(el, &s); err == nil {
+			raws = append(raws, objContact{Number: s})
+			continue
+		}
+		var o objContact
+		if err := json.Unmarshal(el, &o); err == nil {
+			raws = append(raws, o)
+		}
+	}
+	if len(raws) == 0 {
+		for _, n := range fallback {
+			raws = append(raws, objContact{Number: n})
+		}
+	}
+	out := make([]ownerContact, 0, len(raws))
+	for _, c := range raws {
+		digits := normalize(c.Number)
+		if digits == "" {
+			continue
+		}
+		name := c.DisplayName
+		if name == "" {
+			name = "+" + digits
+		}
+		var b strings.Builder
+		b.WriteString("BEGIN:VCARD\nVERSION:3.0\n")
+		fmt.Fprintf(&b, "FN:%s\n", name)
+		fmt.Fprintf(&b, "TEL;type=CELL;type=VOICE;waid=%s:+%s\n", digits, digits)
+		email := c.Email
+		if email == "" {
+			email = defaults["email"]
+		}
+		if email != "" {
+			fmt.Fprintf(&b, "item2.EMAIL;type=INTERNET:%s\nitem2.X-ABLabel:Email\n", email)
+		}
+		url := c.URL
+		if url == "" {
+			url = defaults["url"]
+		}
+		if url != "" {
+			fmt.Fprintf(&b, "item3.URL:%s\nitem3.X-ABLabel:Instagram\n", url)
+		}
+		b.WriteString("END:VCARD")
+		out = append(out, ownerContact{Name: name, Vcard: b.String()})
+	}
+	return out
+}
+
+func (dp *Deps) ownerContacts() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		var raw []json.RawMessage
+		var defaults map[string]string
+		displayName := ""
+		if dp.Config != nil {
+			snap := dp.Config.Snapshot()
+			raw = snap.Cfg.Menu.OwnerContacts
+			defaults = snap.Cfg.Menu.OwnerContactDefaults
+			displayName = snap.Cfg.Menu.OwnerContactsDisplayName
+		}
+		contacts := buildOwnerContacts(raw, defaults, dp.Config.Snapshot().Owner)
+		if len(contacts) == 0 {
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "kontak owner belum dikonfigurasi")
+		}
+		if displayName == "" {
+			displayName = fmt.Sprintf("%d Kontak", len(contacts))
+		}
+		pbContacts := make([]*waE2E.ContactMessage, 0, len(contacts))
+		for _, c := range contacts {
+			pbContacts = append(pbContacts, &waE2E.ContactMessage{
+				DisplayName: proto.String(c.Name),
+				Vcard:       proto.String(c.Vcard),
+			})
+		}
+		return cc.Reply.Send(ctx, cc.Envelope.ChatJID, &waE2E.Message{ContactsArrayMessage: &waE2E.ContactsArrayMessage{
+			DisplayName: proto.String(displayName),
+			Contacts:    pbContacts,
+		}})
 	}
 }
 

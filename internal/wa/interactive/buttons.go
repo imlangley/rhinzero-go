@@ -1,7 +1,9 @@
 // Package interactive provides production builders for WhatsApp native-flow
 // single-select lists, plus the <biz>/<bot> stanza nodes that ride along via
-// whatsmeow.SendRequestExtra.AdditionalNodes. Only the list surface is wired
-// (the .menu path); buttons/carousel builders were removed as genuinely
+// whatsmeow.SendRequestExtra.AdditionalNodes. Two list surfaces are wired
+// (both the .menu path): BuildListMessage (bare ListMessage) and
+// BuildNativeFlowMenu (InteractiveMessage native_flow — the one accepted in
+// LID-addressed groups). buttons/carousel builders were removed as genuinely
 // unused — reintroduce them with their caller, not speculatively.
 //
 // List construction proven by the M0.4 spike (spikes/interactive-proto,
@@ -10,6 +12,7 @@
 package interactive
 
 import (
+	"encoding/json"
 	"fmt"
 
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -27,6 +30,64 @@ type ListRow struct {
 type ListSection struct {
 	Title string
 	Rows  []ListRow
+}
+
+// BuildNativeFlowMenu builds a native-flow interactive message
+// (InteractiveMessage + NativeFlowMessage with a single_select button) —
+// the v1 `.menu` shape (others.js default menuOption). Bare ListMessage is
+// rejected by the server in LID-addressed groups (err 479), so this is the
+// builder the menu must use there; paramsJSON mirrors others.js:441-449:
+// {"title":"All Menu","sections":[{title, highlight_label?, rows:[{title,
+// description?, id}]}]}.
+func BuildNativeFlowMenu(header, body, footer string, sections []ListSection) (*waE2E.Message, error) {
+	if len(sections) == 0 {
+		return nil, fmt.Errorf("interactive: at least one section is required")
+	}
+	type nfRow struct {
+		Title       string `json:"title"`
+		Description string `json:"description,omitempty"`
+		ID          string `json:"id"`
+	}
+	type nfSection struct {
+		Title          string  `json:"title"`
+		HighlightLabel string  `json:"highlight_label,omitempty"`
+		Rows           []nfRow `json:"rows"`
+	}
+	nfSections := make([]nfSection, 0, len(sections))
+	for i, sec := range sections {
+		if len(sec.Rows) == 0 {
+			return nil, fmt.Errorf("interactive: section %q has no rows", sec.Title)
+		}
+		rows := make([]nfRow, 0, len(sec.Rows))
+		for j, row := range sec.Rows {
+			id := row.RowID
+			if id == "" {
+				id = fmt.Sprintf("row_%d_%d", i, j)
+			}
+			rows = append(rows, nfRow{Title: row.Title, Description: row.Description, ID: id})
+		}
+		nfSections = append(nfSections, nfSection{Title: sec.Title, Rows: rows})
+	}
+	params, err := json.Marshal(map[string]any{"title": "All Menu", "sections": nfSections})
+	if err != nil {
+		return nil, fmt.Errorf("interactive: marshal params: %w", err)
+	}
+	im := &waE2E.InteractiveMessage{
+		Header: &waE2E.InteractiveMessage_Header{Title: proto.String(header)},
+		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(body)},
+		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+				Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+					{Name: proto.String("single_select"), ButtonParamsJSON: proto.String(string(params))},
+				},
+				MessageVersion: proto.Int32(1),
+			},
+		},
+	}
+	if footer != "" {
+		im.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(footer)}
+	}
+	return &waE2E.Message{InteractiveMessage: im}, nil
 }
 
 // BuildListMessage builds a single-select list message

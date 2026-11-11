@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -38,6 +39,13 @@ func (f *captureMessenger) React(context.Context, string, string, string) error 
 
 func (f *captureMessenger) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
+	return nil
+}
+
+func (f *captureMessenger) Send(_ context.Context, _ string, msg *waE2E.Message) error {
+	if cam := msg.GetContactsArrayMessage(); cam != nil {
+		f.replies = append(f.replies, "contactsArray:"+cam.GetDisplayName())
+	}
 	return nil
 }
 
@@ -150,12 +158,15 @@ func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 	if !strings.Contains(full, "TestBot") || !strings.Contains(full, "UMUM") || !strings.Contains(full, "OWNER") {
 		t.Fatalf("menu missing header/categories:\n%s", full)
 	}
-	if !strings.Contains(full, "7 perintah") {
+	if !strings.Contains(full, "8 perintah") {
 		t.Fatalf("menu missing command count:\n%s", full)
 	}
 	filtered := h.reply(t, "m2", userJID, "menu", "owner")
 	if !strings.Contains(filtered, "OWNER") || strings.Contains(filtered, "UMUM") {
 		t.Fatalf("category filter broken:\n%s", filtered)
+	}
+	if !strings.Contains(filtered, "ownercontact") {
+		t.Fatalf("filtered menu missing new .owner alias:\n%s", filtered)
 	}
 	bad := h.reply(t, "m3", userJID, "menu", "nope")
 	if !strings.Contains(bad, "ga ada") {
@@ -377,20 +388,41 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	if sent == nil {
 		t.Fatal("menu with InteractiveSender did not send the interactive message")
 	}
-	lm := sent.GetListMessage()
-	if lm == nil || len(lm.GetSections()) == 0 {
-		t.Fatalf("sent interactive message carries no list sections: %+v", sent)
+	// NativeFlowMenu uses InteractiveMessage (not bare ListMessage — the fix
+	// for err-479 in LID-addressed groups; others.js:441-449 parity).
+	im := sent.GetInteractiveMessage()
+	if im == nil {
+		t.Fatalf("sent interactive message carries no InteractiveMessage: %+v", sent)
 	}
-	rowCounts := 0
-	for _, sec := range lm.GetSections() {
-		rowCounts += len(sec.GetRows())
+	nf := im.GetNativeFlowMessage()
+	if nf == nil {
+		t.Fatal("expected NativeFlowMessage")
 	}
-	if rowCounts == 0 {
+	if len(nf.GetButtons()) != 1 || nf.GetButtons()[0].GetName() != "single_select" {
+		t.Fatalf("native_flow buttons = %+v, want 1 button name=single_select", nf.GetButtons())
+	}
+	var params struct {
+		Title    string `json:"title"`
+		Sections []struct {
+			Rows []struct{ ID string `json:"id"` } `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(nf.GetButtons()[0].GetButtonParamsJSON()), &params); err != nil {
+		t.Fatalf("buttonParamsJSON: %v", err)
+	}
+	if params.Title != "All Menu" {
+		t.Fatalf("params title = %q, want All Menu", params.Title)
+	}
+	rowCount := 0
+	for _, s := range params.Sections {
+		rowCount += len(s.Rows)
+	}
+	if rowCount == 0 {
 		t.Fatal("interactive list has zero rows")
 	}
 	// First row id must be a runnable command (ingest feeds it back as
 	// "<cmd>" → the row itself cycles the menu/router contract).
-	if got := lm.GetSections()[0].GetRows()[0].GetRowID(); !strings.HasPrefix(got, ".") {
+	if got := params.Sections[0].Rows[0].ID; !strings.HasPrefix(got, ".") {
 		t.Fatalf("first row id = %q, want a .command string", got)
 	}
 

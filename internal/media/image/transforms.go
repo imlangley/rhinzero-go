@@ -25,8 +25,10 @@ func ResizeFit512(img image.Image) *image.NRGBA {
 	return imaging.PasteCenter(canvas, fit)
 }
 
-// ApplyBurik emulates the low-resolution, noisy look used by v1's .burik
-// command. Level is clamped to 1..10 and controls downscale strength.
+// ApplyBurik is the v1 full-res deepfry look (helpers/Events/maker.js .burik
+// image path): pixelate via a temporary downscale, then resharpen to the
+// ORIGINAL dimensions — the output is never smaller than the input. Level
+// (clamped 1..10) controls pixelation strength only, not output size.
 func ApplyBurik(img image.Image, level int) *image.NRGBA {
 	if level < 1 {
 		level = 1
@@ -38,13 +40,17 @@ func ApplyBurik(img image.Image, level int) *image.NRGBA {
 	if b.Empty() {
 		return imaging.New(1, 1, color.NRGBA{})
 	}
+	// Pixelate: down to (11-level)% then back up at the source size.
 	factor := 11 - level // level=1 -> 10%, level=10 -> full resolution
 	w := max(1, b.Dx()*factor/100)
 	h := max(1, b.Dy()*factor/100)
 	small := imaging.Resize(img, w, h, imaging.Linear)
-	pixelated := imaging.Resize(small, b.Dx(), b.Dy(), imaging.NearestNeighbor)
-	// A subtle blur takes off the hardest nearest-neighbor edges.
-	return imaging.Blur(pixelated, float64(max(0, 5-level))*0.35)
+	out := imaging.Resize(small, b.Dx(), b.Dy(), imaging.NearestNeighbor)
+	// Deepfry finish: saturate, sharpen, extra contrast — no dimension loss.
+	out = imaging.AdjustSaturation(out, 140)
+	out = imaging.Sharpen(out, 1.5)
+	out = imaging.AdjustContrast(out, 20)
+	return out
 }
 
 // DecodeBounded decodes a single image only after validating its dimensions.

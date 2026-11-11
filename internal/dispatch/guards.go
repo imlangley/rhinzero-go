@@ -82,6 +82,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 	if logger == nil {
 		logger = slog.Default()
 	}
+	dispatchStarted := time.Now()
 	chatKind := observability.ChatDM
 	if env.IsGroup {
 		chatKind = observability.ChatGroup
@@ -95,9 +96,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 	})
 	timer.Mark(observability.StageIngest)
 
-	// finish journals the outcome and closes the timing span. Guard
-	// rejections journal Succeeded (the frame was served — a redelivery is a
-	// true duplicate); handler failures journal FailedRetryOnce.
+	// finish journals the outcome, closes the timing span, and emits the
+	// single command_latency line (v1 dispatcher.js:388 parity).
 	finish := func(failed bool) func(Result) Result {
 		return func(result Result) Result {
 			outcome := ingest.OutcomeSucceeded
@@ -106,6 +106,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 			}
 			d.Deduper.Mark(env.ChatJID, env.MessageID, outcome, now)
 			timer.Mark(observability.StageSend)
+			logCommandLatency(ctx, logger, env, chatKind, timer, result, dispatchStarted)
 			return result
 		}
 	}
@@ -126,6 +127,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 		if env.Kind == ingest.KindReaction && d.AbortReaction != nil {
 			d.AbortReaction(ctx, nil, "unknown_command")
 		}
+		// v1 logs unknown lookups too (outcome NOTFOUND) — no timer exists
+		// yet, so latency is measured inline.
+		logCommandLatency(ctx, logger, env, chatKind, nil, ResultUnknownCommand, dispatchStarted)
 		return ResultUnknownCommand
 	}
 	spec := &route.Spec
@@ -253,6 +257,32 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 		d.reply(ctx, logger, cc, env, "yah, proses medianya gagal 😢 credit lu udah direfund penuh kok.")
 	}
 	return d.fail(logger, finish(true), env, handlerErr, reason)
+}
+
+func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Envelope, chatKind string, timer *observability.CommandTimer, result Result, started time.Time) {
+	outcome := "ok"
+	switch result {
+	case ResultUnknownCommand:
+		outcome = "unknown"
+	case ResultGuardRejected, ResultInsufficientCredits:
+		outcome = "rejected"
+	case ResultFailed:
+		outcome = "failed"
+	}
+	var elapsed int64
+	if timer != nil {
+		elapsed = timer.Snapshot()[observability.StageTotal] / 1000
+	} else {
+		elapsed = time.Since(started).Milliseconds()
+	}
+	logger.InfoContext(ctx, "command_latency",
+		slog.String("cmd", env.Command),
+		slog.String("chatKind", chatKind),
+		slog.String("msg_id", env.MessageID),
+		slog.String("sender_hash", observability.HashSender(env.SenderJID)),
+		slog.String("outcome", outcome),
+		slog.Int64("elapsed_ms", elapsed),
+	)
 }
 
 // rateLimitFor resolves the effective per-minute limit for a route.
