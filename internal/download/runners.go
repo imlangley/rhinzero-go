@@ -26,22 +26,14 @@ type ExecOptions struct {
 	Dir       string
 	Timeout   int64 // milliseconds, 0 = no timeout
 	ProxyURL  string
-	ProxyEnv  bool // also export http_proxy/https_proxy for the child
-	OutputCap int  // max bytes of stdout/stderr to keep (default 128 KiB)
+	OutputCap int // max bytes of stdout/stderr to keep (default 128 KiB)
 	// Env appends extra "KEY=value" entries to the inherited environment.
 	Env []string
 }
 
-// RunnerError classifies a failed download subprocess (v1 error taxonomy,
-// mapped onto the resolver chain kinds v2 callers already know).
-type RunnerError struct {
-	Kind    string // "timeout" | "rate_limited" | "file_too_large" | "unsupported_url" | "dependency_missing" | "failed"
-	Message string
-}
-
-func (e *RunnerError) Error() string { return e.Message }
-
-// Sentinel kinds for errors.Is-style classification.
+// Sentinel kinds for errors.Is-style classification. Every runner failure is
+// wrapped around one of these, so callers classify with errors.Is and never
+// depend on a concrete error type.
 var (
 	ErrTimeout           = errors.New("download: subprocess timeout")
 	ErrRateLimited       = errors.New("download: rate limited")
@@ -116,12 +108,6 @@ type GalleryDLOptions struct {
 	MaxItems   int
 	MaxFileMB  int
 }
-
-// ytdlpTempRoot is the confined temp dir prefix v1 uses for downloads.
-const ytdlpTempPrefix = "rhin-ytdlp-"
-
-// galleryDLTempPrefix is the confined temp dir prefix v1 uses for galleries.
-const galleryDLTempPrefix = "rhin-gallery-dl-"
 
 // BuildYTDLPArgs builds the discrete CLI args for one yt-dlp download.
 // tempDir must be a confined per-job temp directory (the output template
