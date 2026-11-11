@@ -44,7 +44,9 @@
 | M6.1 | **DONE** | `feat/m5-m6-dl-groups` (ce962e8, merged ca686fc) | `go test ./internal/groups` PASS; admin/botAdmin guard, antilink (`off`/`delete`/`kick`), antibot, antitoxic, bancmd/unbancmd | — |
 | M6.2 | **DONE** | `feat/m5-m6-dl-groups` (ce962e8, merged ca686fc) | `go test ./internal/wa/ephemeral` PASS; lulus ke-6 acceptance test quirks v1 (`TestQuirkA..F`: tolak `duration=0`, group OFF via `setSetting(jid,"ephemeral",false)`, rewrite `setDisappearingMode`, sweep concurrency 6 + jitter 120–400ms + abort 5 gagal berurutan, resolve group metadata dulu, `ApplySendPolicy`) | — |
 | M6.3 | **DONE** | `feat/m5-m6-dl-groups` (ce962e8, merged ca686fc) | `ForgetChat` + `PruneStaleGroups` lulus acceptance test: raw `400`/`403 not-authorized` **tidak pernah** memicu prune grup tanpa konfirmasi `QueryAllGroups` + `GroupStillExists` | — |
-| Core wiring + M8.0/M8.2 | WIP | `wt-full-wiring` & `wt-m8-migrate-deploy` | — | 2 lane terakhir berjalan paralel |
+| Core wiring + M8.0/M8.2 | **DONE** | `feat/core-domain-commands-wiring` (01005af, merged a94ceaa) | 27 paket PASS, `BenchmarkLookup` tak berubah; every-command smoke 50+ case lintas family (DM & grup) + credit commit/refund/owner-bypass; `internal/app` e2e `HandleInboundMessage` dari `*events.Message` (`.menu`, `.about`, dedupe, noise drop, auto-AI lane) | Lane pernah terhenti ECONNRESET → dilanjutkan di session sama; panic `Deduper=nil` diperbaiki orchestrator |
+| WA adapter penutup | **DONE** | `feat/final-wa-adapters` (8a9c4f2 + c693486, merged e92bba3) | **NOL stub** (grep `not wired\|TODO\|FIXME` = 0); `DownloadMedia` via `Client.DownloadAny` (quoted diutamakan, media absen/gagal → error ⇒ kredit refund); 6 IQ grup via `GetGroupInviteLink`/`SetGroupAnnounce`/`GetGroupInfo`/`UpdateGroupParticipants`; **BUG ditemukan & diperbaiki**: polaritas `open/close` terbalik (`adapter.go` `!locked`) → dikoreksi + test `TestGroupSetOpenAnnouncePolarity` | 30 paket PASS; cross-build linux 29.7 MB static |
+| Audit pembersihan | WIP | paladin read-only audit (deadcode/overengineering/korektnes) | — | findings → perbaikan terakhir |
 
 † **Bukti M0.0 (2026-11-11, semua dari sumber resmi):**
 
