@@ -77,6 +77,11 @@ type App struct {
 	shuttingDown bool
 	steps        []string // shutdown step log (test spy)
 
+	// terminal carries the one-shot WhatsApp terminal condition to the main
+	// run loop (logged_out / replaced / max_reconnect). Buffered so the
+	// whatsmeow callback never blocks; a duplicate is dropped, not queued.
+	terminal chan string
+
 	preflight *health.PreflightReport
 	// pending holds the boot-built command deps whose live WhatsApp
 	// surfaces attach in attachWhatsAppRuntime.
@@ -98,7 +103,23 @@ func New(opts Options) *App {
 	if opts.ConfigPath == "" {
 		opts.ConfigPath = "config.json"
 	}
-	return &App{Env: opts.Env, Logger: opts.Logger, opts: opts}
+	return &App{Env: opts.Env, Logger: opts.Logger, opts: opts, terminal: make(chan string, 1)}
+}
+
+// TerminalNotify returns the channel the main run loop selects on alongside OS
+// signals. It receives at most one reason ("logged_out", "replaced",
+// "max_reconnect"); the receive side maps it to a nonzero exit so systemd
+// Restart=on-failure owns recovery. Buffered + one-shot: the whatsmeow callback
+// never blocks, and a duplicate terminal condition is dropped.
+func (a *App) TerminalNotify() <-chan string { return a.terminal }
+
+// notifyTerminal is the wa.OnTerminal callback: never blocks, never calls
+// Shutdown (the event goroutine joins itself on Disconnect).
+func (a *App) notifyTerminal(reason string) {
+	select {
+	case a.terminal <- reason:
+	default: // already delivered; drop the duplicate
+	}
 }
 
 // Boot runs the v1 boot sequence. On error everything opened so far is torn
@@ -310,7 +331,7 @@ func (a *App) Boot(ctx context.Context) error {
 			Store:      db,
 			Env:        a.Env,
 			Logger:     a.Logger,
-			OnTerminal: func(reason string) { a.Logger.Error("wa_terminal", "reason", reason) },
+			OnTerminal: a.notifyTerminal,
 			CallPolicy: func() (block, reject bool) {
 				if a.ConfigMgr == nil {
 					return false, false
@@ -322,6 +343,12 @@ func (a *App) Boot(ctx context.Context) error {
 		if err != nil {
 			return bootFailed(fmt.Errorf("app: wa: %w", err))
 		}
+		// Retain the service BEFORE Boot so a failing Boot still reaches
+		// shutdownQuiet, which cancels + joins its workers before the store
+		// closes (otherwise a boot error leaks the pump over a closed DB).
+		a.mu.Lock()
+		a.WA = svc
+		a.mu.Unlock()
 		svc.SetStatusStoryPolicy(func() (reactOn bool, emojis []string, readSW bool) {
 			if a.ConfigMgr == nil {
 				return false, nil, false
@@ -335,9 +362,6 @@ func (a *App) Boot(ctx context.Context) error {
 		if err := svc.Boot(ctx); err != nil {
 			return bootFailed(fmt.Errorf("app: wa boot: %w", err))
 		}
-		a.mu.Lock()
-		a.WA = svc
-		a.mu.Unlock()
 		waSvc = svc
 	}
 
@@ -432,7 +456,28 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.record("janitor_stopped")
 	a.mu.Unlock()
 
-	// 2.5) Close the download queues: workers drain remaining jobs and exit
+	// 2.5) Disconnect WA FIRST (cancel in-flight work, join service workers)
+	// so no worker is still touching the store when it closes. Queues close
+	// after, then the store.
+	a.mu.Lock()
+	svc := a.WA
+	a.mu.Unlock()
+	if svc != nil {
+		if err := svc.DisconnectContext(ctx); err != nil {
+			// Workers did not join inside the shutdown bound: leave the store
+			// open rather than pull it out from under live workers.
+			a.mu.Lock()
+			a.record("wa_disconnect_timeout")
+			a.mu.Unlock()
+			a.Logger.Error("wa_disconnect_timeout", "err", err)
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.record("wa_disconnected")
+	a.mu.Unlock()
+
+	// 2.6) Close the download queues: workers drain remaining jobs and exit
 	// (no step recorded — an internal teardown, not part of the v1 order).
 	a.mu.Lock()
 	yt, gal := a.YTQueue, a.GalleryQueue
@@ -443,17 +488,6 @@ func (a *App) Shutdown(ctx context.Context) error {
 	if gal != nil {
 		gal.Close()
 	}
-
-	// 3) Disconnect WA cleanly.
-	a.mu.Lock()
-	svc := a.WA
-	a.mu.Unlock()
-	if svc != nil {
-		svc.Disconnect()
-	}
-	a.mu.Lock()
-	a.record("wa_disconnected")
-	a.mu.Unlock()
 
 	// 4) Close store (PRAGMA optimize + WAL checkpoint/close inside Close).
 	a.mu.Lock()
@@ -501,14 +535,16 @@ func (a *App) shutdownQuiet() {
 	if jan != nil {
 		jan.Stop()
 	}
+	// Service workers join BEFORE the store closes (cancel → socket → join),
+	// so a boot failure can never leave a pump running over a closed DB.
+	if svc != nil {
+		svc.Disconnect()
+	}
 	if yt != nil {
 		yt.Close()
 	}
 	if gal != nil {
 		gal.Close()
-	}
-	if svc != nil {
-		svc.Disconnect()
 	}
 	if db != nil {
 		_ = db.Close()
