@@ -236,6 +236,22 @@ func (s *Service) Sender() *Sender {
 // media download and group IQs call client-level APIs Sender doesn't wrap.
 func (s *Service) Client() *whatsmeow.Client { return s.client }
 
+// ResolveLIDToPN best-effort resolves a "<digits>@lid" string to its phone
+// form via whatsmeow's LID store. Returns "" for non-LIDs or unknown mapping.
+// Callers should prefer the stanza's own SenderAlt and only fall back here;
+// this is never used on the inbound hot path.
+func (s *Service) ResolveLIDToPN(ctx context.Context, jid string) string {
+	l, err := types.ParseJID(jid)
+	if err != nil || l.Server != types.HiddenUserServer || l.IsEmpty() || s.client == nil {
+		return ""
+	}
+	pn, err := s.client.Store.LIDs.GetPNForLID(ctx, l)
+	if err != nil || pn.IsEmpty() {
+		return ""
+	}
+	return pn.String()
+}
+
 // Disconnect stops the event loop and closes the websocket cleanly.
 func (s *Service) Disconnect() {
 	s.mu.Lock()

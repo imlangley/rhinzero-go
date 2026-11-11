@@ -85,6 +85,29 @@ func TestOwnerMatcherReload(t *testing.T) {
 	}
 }
 
+func TestOwnerMatcherTable(t *testing.T) {
+	// Owner configured as a phone number and as a raw LID form.
+	m := NewOwnerMatcher([]string{"628123456789", "30168034869324@lid"}, nil)
+	cases := []struct {
+		name      string
+		senderJID string
+		senderLID string
+		want      bool
+	}{
+		{"phone jid match", "628123456789@s.whatsapp.net", "", true},
+		{"lid jid match when owner list has the lid", "", "30168034869324@lid", true},
+		{"phone jid with device suffix", "628123456789:14@s.whatsapp.net", "", true},
+		{"lid match with device suffix", "30168034869324:0@lid", "30168034869324:0@lid", true},
+		{"unrelated sender", "445566777@s.whatsapp.net", "987654321@lid", false},
+		{"empty everything", "", "", false},
+	}
+	for _, tc := range cases {
+		if got := m.IsOwner(tc.senderJID, tc.senderLID); got != tc.want {
+			t.Errorf("%s: IsOwner(%q, %q) = %v, want %v", tc.name, tc.senderJID, tc.senderLID, got, tc.want)
+		}
+	}
+}
+
 // ── affinity ───────────────────────────────────────────────────────────────
 
 func TestSoulboundOwnerOnlyInvariant(t *testing.T) {
