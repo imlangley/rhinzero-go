@@ -100,8 +100,8 @@ func TestMigrateParityAndRemodel(t *testing.T) {
 	if report.SourceCreditSum != 4207 || report.TargetCreditSum != 4207 {
 		t.Fatalf("credit sum src=%d tgt=%d want 4207", report.SourceCreditSum, report.TargetCreditSum)
 	}
-	if report.SourceDailyCreditSum != 130 || report.TargetDailyCreditSum != 130 {
-		t.Fatalf("daily credit sum src=%d tgt=%d want 130", report.SourceDailyCreditSum, report.TargetDailyCreditSum)
+	if report.SourceDailyCreditSum != 570 || report.TargetDailyCreditSum != 570 {
+		t.Fatalf("daily credit sum src=%d tgt=%d want 570 (700 plus limit - 130 periodCreditUsed)", report.SourceDailyCreditSum, report.TargetDailyCreditSum)
 	}
 	if report.SourceXPSum != 306 || report.TargetXPSum != 306 {
 		t.Fatalf("xp sum src=%d tgt=%d want 306", report.SourceXPSum, report.TargetXPSum)
@@ -125,7 +125,7 @@ func TestMigrateParityAndRemodel(t *testing.T) {
 		t.Fatalf("GetProfile: %v", err)
 	}
 	if p.Plan != "plus" || p.PushName != "Rin" || p.LID != "111@lid" || p.Credits != 4200 ||
-		p.DailyCredits != 130 || p.XP != 306 || p.AIUsageCount != 102 || p.CommandCount != 57 {
+		p.DailyCredits != 570 || p.XP != 306 || p.AIUsageCount != 102 || p.CommandCount != 57 {
 		t.Fatalf("remodeled profile wrong: %+v", p)
 	}
 	if p.AffinityOverride.Valid && p.AffinityOverride.String != "soulbound" && p.ExtraJSON == "{}" {
