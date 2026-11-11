@@ -127,13 +127,25 @@ func TestVoiceRegistrationAliasesAndCollisions(t *testing.T) {
 	}
 }
 
-func TestVoiceRegistrationEmptyCatalogKeepsMetaCommands(t *testing.T) {
+func TestVoiceRegistrationEmptyCatalogFallsBackToDefault(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{})
-	if _, ok := h.router.Lookup("voice"); !ok {
-		t.Fatal("voice must register with an empty catalog")
+	for _, alias := range []string{"voice", "elevenlabs", "tts", "vn", "prabowo", "maskhanid", "myka", "celzoid"} {
+		if _, ok := h.router.Lookup(alias); !ok {
+			t.Fatalf("default-catalog alias %q missing", alias)
+		}
 	}
-	if _, ok := h.router.Lookup("elevenlabs"); !ok {
-		t.Fatal("elevenlabs must register with an empty catalog")
+	// Provider name casing is preserved in the catalog, aliases are lowercased.
+	if got := ResolveVoices(nil); len(got) != 18 {
+		t.Fatalf("DefaultVoices has %d entries, want 18", len(got))
+	}
+	found := false
+	for _, n := range DefaultVoices {
+		if n == "MasKhanID" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("DefaultVoices must preserve provider casing (MasKhanID)")
 	}
 }
 
@@ -180,11 +192,32 @@ func TestVoiceCatalogListing(t *testing.T) {
 	}
 }
 
-func TestVoiceEmptyCatalogHint(t *testing.T) {
-	h := newVoiceHarness(t, VoiceOptions{})
-	h.runOK(t, "voice", "")
-	if out := h.lastReply(t); !strings.Contains(out, "belum diisi operator") {
-		t.Fatalf("empty catalog reply = %q", out)
+// TestVoiceDefaultCatalogListingLowercases proves the 18-entry v1 default list
+// renders lowercased (v1 `v.toLowerCase()`) while the relay still receives the
+// provider's original casing.
+func TestVoiceDefaultCatalogListingLowercases(t *testing.T) {
+	var captured string
+	h := newVoiceHarness(t, VoiceOptions{
+		Env:   &config.Env{XTermAPIKey: "k"},
+		Fetch: fetchStub(&captured, sampleMP3, nil),
+	})
+	h.runOK(t, "voice", "list")
+	out := h.lastReply(t)
+	if !strings.Contains(out, "18 available") {
+		t.Fatalf("default catalog card = %q", out)
+	}
+	for _, want := range []string{"`maskhanid`", "`myka`", "`celzoid`"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("default catalog missing lowercased %s:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "MasKhanID") {
+		t.Fatalf("catalog must lowercase entries:\n%s", out)
+	}
+	// The relay still gets the provider's exact casing for a cased name.
+	h.runOK(t, "maskhanid", "halo dunia")
+	if q := mustQuery(t, captured); q.Get("voice") != "MasKhanID" {
+		t.Fatalf("relay voice = %q, want provider casing MasKhanID", q.Get("voice"))
 	}
 }
 

@@ -31,6 +31,16 @@ import (
 // credits.CommandCost already assigns to voice/elevenlabs).
 const ttsCategory = "media"
 
+// DefaultVoices is the v1 static voice catalog (toolkit/set/global.js:235-254),
+// used as the fallback when configExtras carries no voice list. It is a safe,
+// non-secret default; provider name casing is preserved (MasKhanID, Myka,
+// CelzoID) while dynamic aliases register lowercased.
+var DefaultVoices = []string{
+	"prabowo", "yanzgpt", "bella", "megawati", "echilling", "adam",
+	"thomas_shelby", "michi_jkt48", "nokotan", "jokowi", "boboiboy",
+	"keqing", "anya", "yanami_anna", "MasKhanID", "Myka", "raiden", "CelzoID",
+}
+
 // VoiceOptions carries the operator-resolved voice catalog plus the env view
 // the relay needs. Voices comes from migrated configExtras; Env supplies the
 // XTERM_API_KEY that outranks config.json api.xterm.key (v1 xtermApi.js).
@@ -42,17 +52,28 @@ type VoiceOptions struct {
 	Fetch tts.FetchFunc
 }
 
+// ResolveVoices returns the operator-supplied catalog from configExtras, or
+// DefaultVoices when none is supplied — the parent never has to read live
+// config/.env just to get a usable catalog.
+func ResolveVoices(configured []string) []string {
+	if len(configured) > 0 {
+		return configured
+	}
+	return DefaultVoices
+}
+
 // RegisterVoiceCommands registers .voice (aliases tts, vn, plus one alias per
-// catalog voice) and .elevenlabs. An empty catalog still registers the meta
-// commands, which then answer with the "belum diisi" hint.
+// catalog voice) and .elevenlabs. An empty catalog falls back to DefaultVoices
+// (v1 staticData.voices), so the meta commands always have something to list.
 //
 // Cost parity: the dispatcher reserves credits on RouteSpec.Name, so every
 // dynamic voice alias charges the canonical "voice" entry (8, media) and
 // .elevenlabs charges 8 as well — no per-alias cost table is needed.
 func RegisterVoiceCommands(reg *dispatch.Registry, deps *Deps, opts VoiceOptions) error {
-	v := &voiceCommands{deps: deps, voices: opts.Voices, env: opts.Env, fetch: opts.Fetch}
+	voices := ResolveVoices(opts.Voices)
+	v := &voiceCommands{deps: deps, voices: voices, env: opts.Env, fetch: opts.Fetch}
 	specs := []dispatch.RouteSpec{
-		{Name: "voice", Aliases: append([]string{"tts", "vn"}, dynamicVoiceAliases(opts.Voices)...),
+		{Name: "voice", Aliases: append([]string{"tts", "vn"}, dynamicVoiceAliases(voices)...),
 			Category: ttsCategory, Description: "Teks jadi suara (multi voice ElevenLabs)",
 			Handler: v.voiceCmd()},
 		{Name: "elevenlabs",
@@ -67,11 +88,11 @@ func RegisterVoiceCommands(reg *dispatch.Registry, deps *Deps, opts VoiceOptions
 	return nil
 }
 
-// dynamicVoiceAliases turns each catalog voice into a command alias (v1
-// Data.voices.map(a => a.toLowerCase())), keeping the operator's spelling in
-// the alias list while the registry lowercases for lookup. Names that are
-// empty, duplicated, or already claimed by the meta commands are dropped so
-// registration cannot collide.
+// dynamicVoiceAliases turns each catalog voice into a lowercase command alias
+// (v1 Data.voices.map(a => a.toLowerCase())). The catalog itself keeps the
+// provider's name casing so the relay receives it verbatim; only the alias and
+// the listing are lowercased. Names that are empty, duplicated, or already
+// claimed by the meta commands are dropped so registration cannot collide.
 func dynamicVoiceAliases(voices []string) []string {
 	if len(voices) == 0 {
 		return nil
@@ -87,7 +108,7 @@ func dynamicVoiceAliases(voices []string) []string {
 			continue
 		}
 		taken[key] = struct{}{}
-		out = append(out, strings.TrimSpace(name))
+		out = append(out, key)
 	}
 	return out
 }
@@ -119,11 +140,9 @@ func (v *voiceCommands) client() *tts.Client {
 	return tts.NewClient(tts.Options{BaseURL: base, APIKey: key, Fetch: v.fetch})
 }
 
-// catalog renders the v1 `.voice list` card.
+// catalog renders the v1 `.voice list` card, lowercasing each entry the way v1
+// does (Data.voices.map(v => v.toLowerCase())).
 func (v *voiceCommands) catalog() string {
-	if len(v.voices) == 0 {
-		return "voice list belum diisi operator 🙏 coba lagi nanti."
-	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "*Voice Models* _(%d available)_\n\n", len(v.voices))
 	for _, name := range v.voices {
