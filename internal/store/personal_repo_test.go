@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -21,6 +22,72 @@ func mustCreateReminder(t *testing.T, db *DB, owner, text string, dueAt, now int
 		t.Fatalf("create reminder: %v", err)
 	}
 	return r
+}
+
+// TestUpgradeFromV1SchemaAppliesPersonalTables covers the real deployment path:
+// an existing app-data DB already at migration 1 must gain the personal tables
+// on the next Open without disturbing the v1 rows.
+func TestUpgradeFromV1SchemaAppliesPersonalTables(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.sqlite")
+
+	// Build a DB with only migration 1 applied, as a live v2 deployment from
+	// before this change would have (a v1 credit row proves the old data
+	// survives the upgrade).
+	db, err := Open(ctx, Options{AppDataPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ReserveCredits(ctx, ReserveRequest{
+		JID: "6281@s.whatsapp.net", Command: "rhin", Cost: 1, PushName: "Rhin", NowMS: 1_000_000,
+	}); err != nil {
+		t.Fatalf("seed v1 row: %v", err)
+	}
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		// Roll the bookkeeping back to v1 only, dropping the personal tables,
+		// so the next Open replays migration 2 against real v1 data.
+		for _, table := range []string{
+			"personal_checklist_items", "personal_checklists", "personal_reminders",
+		} {
+			if _, err := tx.Exec(`DROP TABLE ` + table); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(`DELETE FROM schema_migrations WHERE version = 2`)
+		return err
+	}); err != nil {
+		t.Fatalf("roll back to v1: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := Open(ctx, Options{AppDataPath: path})
+	if err != nil {
+		t.Fatalf("upgrade open: %v", err)
+	}
+	defer db2.Close()
+
+	// The personal tables exist and are usable.
+	r, err := db2.CreateReminder(ctx, CreateReminderInput{
+		OwnerJID: "6281@s.whatsapp.net", ChatJID: "6281@s.whatsapp.net", Text: "x", DueAt: 9_000_000_000_000,
+	}, 2_000_000)
+	if err != nil {
+		t.Fatalf("create after upgrade: %v", err)
+	}
+	if !ValidReminderID(r.ReminderID) {
+		t.Fatalf("bad id after upgrade: %q", r.ReminderID)
+	}
+	// The v1 profile row survived untouched (a 1-cost reserve came off the
+	// daily allowance, not permanent credits).
+	var credits, daily int64
+	if err := db2.QueryRow(`SELECT credits, daily_credits FROM user_profiles WHERE jid = ?`,
+		"6281@s.whatsapp.net").Scan(&credits, &daily); err != nil {
+		t.Fatalf("v1 profile lost: %v", err)
+	}
+	if credits != 0 || daily != 39 {
+		t.Fatalf("profile credits=%d daily=%d, want 0/39 (40 free - 1 reserved)", credits, daily)
+	}
 }
 
 // ── reminder IDs and owner isolation ───────────────────────────────────────
