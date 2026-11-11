@@ -1,4 +1,7 @@
 // Command rhinzero is the WhatsApp automation bot runtime (v2, Go).
+//
+// Boot: dotenv → typed env → logger → App (health server, store, config,
+// preflight, WhatsApp, janitor) → run until SIGINT/SIGTERM → ordered shutdown.
 package main
 
 import (
@@ -6,19 +9,22 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/app"
 	"github.com/imlangley/rhinzero-go/internal/buildinfo"
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/health"
+	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		slog.Error("fatal", "err", err)
+		// Logger may not exist yet; plain stderr is fine for fatal.
+		fmt.Fprintln(os.Stderr, "fatal:", err)
 		os.Exit(1)
 	}
 }
@@ -26,6 +32,9 @@ func main() {
 func run(args []string) error {
 	fs := flag.NewFlagSet("rhinzero", flag.ContinueOnError)
 	showVersion := fs.Bool("version", false, "print build version and exit")
+	envFile := fs.String("env-file", ".env", "path to the dotenv file loaded before env parsing")
+	configPath := fs.String("config", "config.json", "path to config.json")
+	checkOnly := fs.Bool("check", false, "validate config + preflight + store open/close, then exit 0 (systemd ExecStartPre / deploy smoke)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -35,55 +44,108 @@ func run(args []string) error {
 		return err
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	slog.SetDefault(logger)
-
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
+	// dotenv first so file values feed LoadEnv (real env still wins).
+	if err := config.LoadDotEnvFile(*envFile); err != nil {
+		return fmt.Errorf("env-file: %w", err)
 	}
-
-	startedAt := time.Now()
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = fmt.Fprintf(w, `{"status":"healthy","uptime":%d}`, int64(time.Since(startedAt).Seconds()))
-	})
-	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"live"}`))
-	})
-
-	srv := &http.Server{
-		Addr:              ":" + port,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	errCh := make(chan error, 1)
-	go func() {
-		logger.Info("boot", "version", ver, "commit", commit, "go", goVer, "addr", srv.Addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-		close(errCh)
-	}()
-
-	select {
-	case err := <-errCh:
+	env := config.LoadEnv(os.LookupEnv)
+	if err := env.Validate(); err != nil {
 		return err
-	case <-ctx.Done():
-		logger.Info("shutdown_signal_received")
+	}
+	logger := observability.NewLogger(observability.Options{Level: env.LogLevel})
+
+	if *checkOnly {
+		return runCheck(env, *configPath)
 	}
 
-	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutCtx)
+	// Temporary root (v1 sets TMPDIR/TEMP to <cwd>/.tmp before anything else).
+	tempRoot := env.TempRoot
+	if tempRoot == "" {
+		tempRoot = ".tmp"
+	}
+	env.TempRoot = tempRoot
+
+	a := app.New(app.Options{Env: env, ConfigPath: *configPath, Logger: logger})
+	if err := a.Boot(context.Background()); err != nil {
+		return err
+	}
+
+	// Block until SIGINT/SIGTERM.
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	logger.Info("running", "addr", a.Addr, "mode", env.Mode)
+	<-sigCtx.Done()
+	logger.Info("shutdown_signal_received")
+
+	return a.Shutdown(context.Background())
+}
+
+// runCheck implements -check: config load, preflight, store open/close — exit
+// 0 on success so deploy smoke / systemd ExecStartPre can gate on it.
+func runCheck(env config.Env, configPath string) error {
+	tempRoot := env.TempRoot
+	if tempRoot == "" {
+		tempRoot = ".tmp"
+	}
+
+	cfg, recovery, err := config.LoadFileWithRecovery(configPath)
+	switch {
+	case err == nil:
+		fmt.Println("check: config OK", configPath)
+		if recovery == config.RecoveryRestoredFromBackup {
+			fmt.Println("check: config restored from backup")
+		}
+	case errors.Is(err, config.ErrConfigMissing):
+		fmt.Println("check: config missing (boot would bootstrap in dev):", configPath)
+	default:
+		return fmt.Errorf("check: config: %w", err)
+	}
+
+	cfgMap := map[string]string{}
+	if cfg != nil {
+		cfgMap["owner"] = fmt.Sprint(len(cfg.Owner))
+		cfgMap["botname"] = cfg.BotName
+		cfgMap["cfg"] = cfg.Locale
+	} else {
+		cfgMap = nil
+	}
+	envMap := map[string]string{"WA_PHONE_NUMBER": env.WAPhoneNumber}
+	report := health.RunPreflight(context.Background(), health.PreflightInput{
+		Env: envMap, Config: cfgMap, TempDir: tempRoot,
+	})
+	fmt.Println("check: preflight", report.Status)
+	if env.StrictPreflight {
+		if strictErr := report.StrictError(); strictErr != nil {
+			return strictErr
+		}
+	}
+
+	// Store open/close proves migrations + WAL pragmas are healthy.
+	authDir := env.AuthDir
+	if authDir == "" {
+		authDir = ".auth"
+	}
+	db, err := store.Open(context.Background(), store.Options{
+		AppDataPath:   "__check__app-data.sqlite",
+		WhatsmeowPath: "__check__whatsmeow.sqlite",
+	})
+	if err != nil {
+		return fmt.Errorf("check: store: %w", err)
+	}
+	if err := db.Ping(context.Background()); err != nil {
+		db.Close()
+		return fmt.Errorf("check: store ping: %w", err)
+	}
+	if err := db.Close(); err != nil {
+		return fmt.Errorf("check: store close: %w", err)
+	}
+	os.Remove("__check__app-data.sqlite")
+	os.Remove("__check__app-data.sqlite-wal")
+	os.Remove("__check__app-data.sqlite-shm")
+	os.Remove("__check__whatsmeow.sqlite")
+	os.Remove("__check__whatsmeow.sqlite-wal")
+	os.Remove("__check__whatsmeow.sqlite-shm")
+	fmt.Println("check: store OK")
+	fmt.Println("check: OK")
+	return nil
 }
