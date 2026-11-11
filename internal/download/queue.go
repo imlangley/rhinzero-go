@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/imlangley/rhinzero-go/internal/health"
@@ -44,6 +45,8 @@ type Queue struct {
 	maxQueue    int
 	jobs        chan func(context.Context)
 	active      atomic.Int64
+	mu          sync.RWMutex
+	closed      bool
 }
 
 // NewQueue builds a queue and starts its workers. concurrency <= 0 falls back
@@ -83,6 +86,11 @@ func (q *Queue) Submit(ctx context.Context, rawURL string, fn func(context.Conte
 	if err := ValidatePublicURL(rawURL); err != nil {
 		return err
 	}
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	if q.closed {
+		return fmt.Errorf("%w: %s queue shut down", ErrQueueFull, q.name)
+	}
 	job := func(c context.Context) { _ = fn(c) }
 	select {
 	case q.jobs <- job:
@@ -93,8 +101,28 @@ func (q *Queue) Submit(ctx context.Context, rawURL string, fn func(context.Conte
 	}
 }
 
-// Close shuts the queue down: workers drain remaining jobs and exit.
-func (q *Queue) Close() { close(q.jobs) }
+// Close shuts the queue down: the queue rejects further submits, workers drain
+// remaining jobs and exit. Idempotent.
+func (q *Queue) Close() {
+	if q.Closed() {
+		return
+	}
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	q.closed = true
+	close(q.jobs)
+	q.mu.Unlock()
+}
+
+// Closed reports whether Close has run (shutdown test seam).
+func (q *Queue) Closed() bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.closed
+}
 
 // Status snapshots the queue load for /readyz (health.QueueStatus). A wait
 // queue at >= 80% capacity sets NearCapacity; 100% full sets Saturated.

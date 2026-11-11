@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -19,20 +22,57 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// waAdapter satisfies commands.MediaMessenger + GroupActionTransport over
-// one *wa.Service.
+// waAdapter satisfies commands.MediaMessenger + GroupActionTransport + the
+// dispatcher's ReplyMessenger + GroupInspector over one *wa.Service.
 type waAdapter struct {
 	sender *wapkg.Sender
 	client *whatsmeow.Client
+	// db backs the group-ban lookup; botJID the bot-admin flag.
+	db     *store.DB
+	botJID string
 	// download and setAnnounce are the client-IQ seams; tests inject them to
 	// exercise selection/polarity logic without a live socket.
 	download    func(context.Context, *waE2E.Message) ([]byte, error)
 	setAnnounce func(context.Context, types.JID, bool) error
 }
 
-func newWAAdapter(svc *wapkg.Service) *waAdapter {
+func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string) *waAdapter {
 	c := svc.Client()
-	return &waAdapter{sender: svc.Sender(), client: c, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce}
+	return &waAdapter{sender: svc.Sender(), client: c, db: db, botJID: botJID, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce}
+}
+
+// ── dispatch.ReplyMessenger ────────────────────────────────────────────────
+
+func (w *waAdapter) ReplyText(ctx context.Context, chatJID, quotedID, text string) error {
+	chat := parseJID(chatJID)
+	if quotedID != "" {
+		_, err := w.sender.SendReply(ctx, chat, text, wapkg.ReplyKey{RemoteJID: chatJID, ID: quotedID})
+		return err
+	}
+	_, err := w.sender.SendText(ctx, chat, text)
+	return err
+}
+
+func (w *waAdapter) React(ctx context.Context, chatJID, targetMsgID, emoji string) error {
+	// An empty emoji clears the existing reaction (v1 react parity).
+	_, err := w.sender.SendReaction(ctx, parseJID(chatJID), emoji, wapkg.ReplyKey{RemoteJID: chatJID, ID: targetMsgID})
+	return err
+}
+
+func (w *waAdapter) RevokeMessage(ctx context.Context, chatJID, senderJID, msgID string) error {
+	if _, err := w.client.RevokeMessage(ctx, parseJID(chatJID), types.MessageID(msgID)); err != nil {
+		return fmt.Errorf("wa adapter: revoke: %w", err)
+	}
+	return nil
+}
+
+// abortReaction is the dispatcher's reject hook for reaction frames: a ❌ on
+// the reaction target (v1 abortReaction → reactStage "failed" parity).
+func (w *waAdapter) abortReaction(ctx context.Context, cc *dispatch.CommandContext, reason string) {
+	if cc == nil || cc.Envelope.ReactionTargetID == "" {
+		return
+	}
+	_ = w.React(ctx, cc.Envelope.ChatJID, cc.Envelope.ReactionTargetID, "❌")
 }
 
 // ── commands.MediaMessenger ────────────────────────────────────────────────
@@ -117,6 +157,57 @@ func (w *waAdapter) GroupParticipants(ctx context.Context, groupJID string) ([]s
 	return out, nil
 }
 
+// ── dispatch.GroupInspector ────────────────────────────────────────────────
+
+// IsGroupAdmin resolves both admin flags from one GetGroupInfo round-trip.
+// LID and phone fallbacks match mixed-addressing groups (v1 group.js admin
+// set carries both shapes).
+func (w *waAdapter) IsGroupAdmin(ctx context.Context, groupJID, userJID string) (bool, bool, error) {
+	jid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return false, false, fmt.Errorf("wa adapter: parse group jid: %w", err)
+	}
+	info, err := w.client.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return false, false, fmt.Errorf("wa adapter: group info: %w", err)
+	}
+	isAdmin := func(member string) bool {
+		mj, err := types.ParseJID(member)
+		if err != nil || mj.IsEmpty() {
+			return false
+		}
+		me := mj.ToNonAD().String()
+		for _, p := range info.Participants {
+			matched := false
+			for _, id := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+				if !id.IsEmpty() && id.ToNonAD().String() == me {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				return p.IsAdmin || p.IsSuperAdmin
+			}
+		}
+		return false
+	}
+	return isAdmin(userJID), isAdmin(w.botJID), nil
+}
+
+// IsCommandBanned reads the group's banned_cmds list from the store.
+func (w *waAdapter) IsCommandBanned(ctx context.Context, groupJID, cmd string) (bool, error) {
+	g, err := groups.Settings(ctx, w.db, groupJID)
+	if err != nil {
+		return false, fmt.Errorf("wa adapter: group settings: %w", err)
+	}
+	for _, b := range groups.BannedCmds(g) {
+		if strings.EqualFold(b, cmd) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // groupMemberMutation drives one membership/rank IQ; action selects the
 // whatsmeow operation.
 func (w *waAdapter) groupMemberMutation(ctx context.Context, groupJID, userJID string, action whatsmeow.ParticipantChange) error {
@@ -136,6 +227,10 @@ func (w *waAdapter) groupMemberMutation(ctx context.Context, groupJID, userJID s
 
 func (w *waAdapter) GroupKick(ctx context.Context, groupJID, userJID string) error {
 	return w.groupMemberMutation(ctx, groupJID, userJID, whatsmeow.ParticipantChangeRemove)
+}
+
+func (w *waAdapter) GroupAdd(ctx context.Context, groupJID, userJID string) error {
+	return w.groupMemberMutation(ctx, groupJID, userJID, whatsmeow.ParticipantChangeAdd)
 }
 
 func (w *waAdapter) GroupPromote(ctx context.Context, groupJID, userJID string) error {

@@ -112,6 +112,10 @@ func (f *fakeGroups) GroupKick(_ context.Context, _, target string) error {
 	f.calls = append(f.calls, "kick:"+target)
 	return nil
 }
+func (f *fakeGroups) GroupAdd(_ context.Context, _, target string) error {
+	f.calls = append(f.calls, "add:"+target)
+	return nil
+}
 func (f *fakeGroups) GroupPromote(_ context.Context, _, target string) error {
 	f.calls = append(f.calls, "promote:"+target)
 	return nil
@@ -351,8 +355,9 @@ func TestSmokeGroupFamilyInGroup(t *testing.T) {
 		{"open", "group", "open"},
 		{"close", "group", "close"},
 		{"promote", "promote", "628111111111"},
-		{"demote", "promote", "demote 628111111111"},
+		{"demote-alias", "demote", "628111111111"},
 		{"on-welcome", "on", "welcome"},
+		{"off-alias", "off", "welcome"},
 		{"antilink-on", "antilink", "on"},
 		{"antilink-kick", "antilink", "kick"},
 		{"antibot-on", "antibot", "on"},
@@ -478,4 +483,97 @@ func TestSmokeAllAliasesDispatch(t *testing.T) {
 			t.Fatalf("alias %q not found in frozen router", alias)
 		}
 	}
+}
+
+// TestSmokeAliasVerbsAssertBehavior dispatches every paired-verb alias and
+// asserts WHICH operation fired (not just that lookup resolved): the typed
+// word env.Command must carry the verb (v1 cht.cmd parity). Regression guard
+// for the audit's mis-dispatch fixes (.off / .demote / .add / .setleave).
+func TestSmokeAliasVerbsAssertBehavior(t *testing.T) {
+	h := newSmokeHarness(t)
+	target := "628555000111@s.whatsapp.net"
+
+	type verdict struct {
+		calls []string            // fakeGroups verb call(s)
+		rows  store.GroupSettings // settings row after the dispatch
+	}
+	run := func(cmd, args string) verdict {
+		h.deps.GroupsTransport = h.groups
+		h.groups.calls = nil
+		env := ingest.Envelope{
+			MessageID: "aliasverb-" + cmd, ChatJID: "120363021212121212@g.us",
+			SenderJID: ownerJID, Timestamp: time.Now(), Kind: ingest.KindMessage,
+			IsGroup: true, Prefix: ".", Command: cmd, RawArgs: args, Args: fieldsOf(args),
+		}
+		d := &dispatch.Dispatcher{
+			Router: h.router, Credits: h.deps.Credits, DB: h.deps.DB,
+			Deduper:       ingest.NewDeduper(0, 0, 0),
+			Reply:         &captureMessenger{},
+			Owner:         func(jid, _ string) bool { return jid == ownerJID },
+			Groups:        &fakeInspector{admin: true, botAdmin: true},
+			AbortReaction: func(context.Context, *dispatch.CommandContext, string) {},
+		}
+		if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+			t.Fatalf(".%s %q = %v, want OK", cmd, args, got)
+		}
+		g, err := h.deps.DB.GetGroupSettings(context.Background(), env.ChatJID)
+		if err != nil && err != store.ErrNotFound {
+			t.Fatalf("settings read: %v", err)
+		}
+		return verdict{calls: append([]string{}, h.groups.calls...), rows: g}
+	}
+
+	t.Run("off-sets-welcome-false", func(t *testing.T) {
+		// Seed ON, then .off must turn it OFF (old code used the fixed
+		// turnOn=true param and switched it ON instead).
+		v := run("on", "welcome")
+		if !v.rows.WelcomeEnabled {
+			t.Fatalf("seed .on welcome: settings = %+v, want WelcomeEnabled", v.rows)
+		}
+		v = run("off", "welcome")
+		if v.rows.WelcomeEnabled {
+			t.Fatalf(".off welcome left WelcomeEnabled true (settings %+v)", v.rows)
+		}
+	})
+	t.Run("on-sets-welcome-true", func(t *testing.T) {
+		if v := run("on", "welcome"); !v.rows.WelcomeEnabled {
+			t.Fatalf(".on welcome left WelcomeEnabled false")
+		}
+	})
+	t.Run("demote-demotes", func(t *testing.T) {
+		v := run("demote", target)
+		if len(v.calls) != 1 || v.calls[0] != "demote:"+target {
+			t.Fatalf(".demote called %v, want [demote:<target>]", v.calls)
+		}
+	})
+	t.Run("promote-promotes", func(t *testing.T) {
+		v := run("promote", target)
+		if len(v.calls) != 1 || v.calls[0] != "promote:"+target {
+			t.Fatalf(".promote called %v, want [promote:<target>]", v.calls)
+		}
+	})
+	t.Run("add-adds", func(t *testing.T) {
+		v := run("add", target)
+		if len(v.calls) != 1 || v.calls[0] != "add:"+target {
+			t.Fatalf(".add called %v, want [add:<target>] (old code kicked!)", v.calls)
+		}
+	})
+	t.Run("kick-kicks", func(t *testing.T) {
+		v := run("kick", target)
+		if len(v.calls) != 1 || v.calls[0] != "kick:"+target {
+			t.Fatalf(".kick called %v, want [kick:<target>]", v.calls)
+		}
+	})
+	t.Run("setleave-writes-leave", func(t *testing.T) {
+		v := run("setleave", "dadah @user")
+		if v.rows.LeaveText != "dadah @user" {
+			t.Fatalf(".setleave wrote LeaveText=%q WelcomeText=%q, want leave template", v.rows.LeaveText, v.rows.WelcomeText)
+		}
+	})
+	t.Run("setwelcome-writes-welcome", func(t *testing.T) {
+		v := run("setwelcome", "halo @user")
+		if v.rows.WelcomeText != "halo @user" || !v.rows.WelcomeEnabled {
+			t.Fatalf(".setwelcome wrote WelcomeText=%q enabled=%v, want welcome template on", v.rows.WelcomeText, v.rows.WelcomeEnabled)
+		}
+	})
 }
