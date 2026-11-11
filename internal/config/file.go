@@ -101,7 +101,7 @@ type MenuCfg struct {
 	ThumbnailURL             string            `json:"thumbnailUrl"`
 	OwnerContactsDisplayName string            `json:"ownerContactsDisplayName"`
 	OwnerContactDefaults     map[string]string `json:"ownerContactDefaults"`
-	OwnerContacts            []map[string]any  `json:"ownerContacts"`
+	OwnerContacts            []json.RawMessage `json:"ownerContacts"`
 	Video                    string            `json:"video"`
 	ActiveType               string            `json:"activeType"`
 }
