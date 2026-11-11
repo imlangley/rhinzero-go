@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
@@ -79,6 +80,14 @@ func personalArg(args string, n int) string {
 	return ""
 }
 
+// personalOwner canonicalizes the sender to the stable owner key the rest of
+// the codebase persists (guards.go rate-limit scope, credit ledger, profiles):
+// a device-suffixed or formatted JID must not fork a second owner row or
+// mis-target the DM. Same idiom as credits.CanonicalUserJID callers elsewhere.
+func personalOwner(cc *dispatch.CommandContext) string {
+	return credits.CanonicalUserJID(cc.Envelope.SenderJID)
+}
+
 // replyPersonal sends plain text to the current chat.
 func replyPersonal(ctx context.Context, cc *dispatch.CommandContext, text string) error {
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
@@ -93,7 +102,7 @@ func replyPersonalPrivate(ctx context.Context, cc *dispatch.CommandContext, deta
 	if !cc.Envelope.IsGroup {
 		return replyPersonal(ctx, cc, detail)
 	}
-	if err := cc.Reply.ReplyText(ctx, cc.Envelope.SenderJID, "", "", detail); err != nil {
+	if err := cc.Reply.ReplyText(ctx, personalOwner(cc), "", "", detail); err != nil {
 		return replyPersonal(ctx, cc, "🔒 data personal ga gua tampilin di grup. chat gua di DM, nanti detailnya gua kirim ke situ.")
 	}
 	return replyPersonal(ctx, cc, groupAck)
@@ -111,7 +120,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 		case "add":
 			return d.remindAdd(ctx, cc, args)
 		case "list":
-			rems, err := d.DB.ListReminders(ctx, cc.Envelope.SenderJID, 20)
+			rems, err := d.DB.ListReminders(ctx, personalOwner(cc), 20)
 			if err != nil {
 				return fmt.Errorf("remind list: %w", err)
 			}
@@ -122,7 +131,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 			if !store.ValidReminderID(id) {
 				return replyPersonal(ctx, cc, "id reminder ga valid.")
 			}
-			if err := d.DB.MarkReminderDone(ctx, cc.Envelope.SenderJID, id, time.Now().UnixMilli()); err != nil {
+			if err := d.DB.MarkReminderDone(ctx, personalOwner(cc), id, time.Now().UnixMilli()); err != nil {
 				if !errors.Is(err, store.ErrNotFound) {
 					return fmt.Errorf("remind done: %w", err)
 				}
@@ -134,7 +143,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 			if !store.ValidReminderID(id) {
 				return replyPersonal(ctx, cc, "id reminder ga valid.")
 			}
-			if err := d.DB.CancelReminder(ctx, cc.Envelope.SenderJID, id, time.Now().UnixMilli()); err != nil {
+			if err := d.DB.CancelReminder(ctx, personalOwner(cc), id, time.Now().UnixMilli()); err != nil {
 				if !errors.Is(err, store.ErrNotFound) {
 					return fmt.Errorf("remind delete: %w", err)
 				}
@@ -168,9 +177,9 @@ func (d *Deps) remindAdd(ctx context.Context, cc *dispatch.CommandContext, args 
 	if msg := validateReminderText(text, now.UnixMilli()+durationMS, now.UnixMilli()); msg != "" {
 		return replyPersonal(ctx, cc, msg)
 	}
-	chatJID := cc.Envelope.SenderJID // private target: the owner's own DM
+	chatJID := personalOwner(cc) // private target: the owner's own DM
 	rem, err := d.DB.CreateReminder(ctx, store.CreateReminderInput{
-		OwnerJID:      cc.Envelope.SenderJID,
+		OwnerJID:      personalOwner(cc),
 		ChatJID:       chatJID,
 		SourceChatJID: cc.Envelope.ChatJID,
 		Text:          text,
@@ -179,6 +188,9 @@ func (d *Deps) remindAdd(ctx context.Context, cc *dispatch.CommandContext, args 
 	if err != nil {
 		if errors.Is(err, store.ErrPersonalCapReached) {
 			return replyPersonal(ctx, cc, fmt.Sprintf("reminder aktif lu udah mentok (%d). hapus dulu yang lama.", store.MaxActiveReminders))
+		}
+		if errors.Is(err, store.ErrInvalidOwner) {
+			return replyPersonal(ctx, cc, "target reminder ga valid.")
 		}
 		return fmt.Errorf("remind add: %w", err)
 	}
@@ -264,7 +276,7 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 		case "add":
 			return d.checklistAdd(ctx, cc, args)
 		case "list":
-			lists, err := d.DB.ListChecklists(ctx, cc.Envelope.SenderJID, 10)
+			lists, err := d.DB.ListChecklists(ctx, personalOwner(cc), 10)
 			if err != nil {
 				return fmt.Errorf("checklist list: %w", err)
 			}
@@ -279,7 +291,7 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 			if !store.ValidChecklistID(id) {
 				return replyPersonal(ctx, cc, "id checklist ga valid.")
 			}
-			if err := d.DB.ArchiveChecklist(ctx, cc.Envelope.SenderJID, id, time.Now().UnixMilli()); err != nil {
+			if err := d.DB.ArchiveChecklist(ctx, personalOwner(cc), id, time.Now().UnixMilli()); err != nil {
 				if !errors.Is(err, store.ErrNotFound) {
 					return fmt.Errorf("checklist archive: %w", err)
 				}
@@ -310,10 +322,13 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 	if msg := validateChecklistInput(title, items); msg != "" {
 		return replyPersonal(ctx, cc, msg)
 	}
-	list, err := d.DB.CreateChecklist(ctx, cc.Envelope.SenderJID, title, items, time.Now().UnixMilli())
+	list, err := d.DB.CreateChecklist(ctx, personalOwner(cc), title, items, time.Now().UnixMilli())
 	if err != nil {
 		if errors.Is(err, store.ErrPersonalCapReached) {
 			return replyPersonal(ctx, cc, fmt.Sprintf("checklist aktif lu udah mentok (%d). hapus dulu yang lama.", store.MaxActiveChecklists))
+		}
+		if errors.Is(err, store.ErrInvalidOwner) {
+			return replyPersonal(ctx, cc, "owner checklist ga valid.")
 		}
 		return fmt.Errorf("checklist add: %w", err)
 	}
@@ -333,7 +348,7 @@ func (d *Deps) checklistDone(ctx context.Context, cc *dispatch.CommandContext, i
 	for _, ch := range selector {
 		position = position*10 + int(ch-'0')
 	}
-	list, err := d.DB.MarkChecklistItemDone(ctx, cc.Envelope.SenderJID, id, position, time.Now().UnixMilli())
+	list, err := d.DB.MarkChecklistItemDone(ctx, personalOwner(cc), id, position, time.Now().UnixMilli())
 	if err != nil {
 		if errors.Is(err, store.ErrItemOutOfRange) {
 			return replyPersonal(ctx, cc, "nomor item ga valid.")
