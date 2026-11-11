@@ -176,14 +176,32 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 		}
 	}
 	if env.Quoted != nil && (env.Quoted.Text != "" || env.Quoted.Media.Kind != ingest.MediaNone) {
+		// Attribution: prefer the phone form (LIDs are opaque), and split the
+		// "@server" tail for the tag — v1 buildReplyContext uses
+		// quotedSender.split("@")[0] and marks the bot's own bubbles as YOU.
+		who := env.Quoted.Participant
+		if env.QuotedParticipantAlt != "" {
+			who = env.QuotedParticipantAlt
+		}
+		tag := jidUserPart(who)
 		tc.Quoted = &pel.QuotedContext{
-			SenderName: env.Quoted.Participant,
-			SenderTag:  env.Quoted.Participant,
+			SenderName: tag,
+			SenderTag:  tag,
+			IsBot:      tag != "" && tag == jidUserPart(d.BotJID),
 			Text:       env.Quoted.Text,
 			MediaType:  mediaTypeLabel(env.Quoted.Media.Kind),
 		}
 	}
 	return tc
+}
+
+// jidUserPart returns the user half of a JID ("62812@s.whatsapp.net" →
+// "62812"); a non-JID string is returned unchanged.
+func jidUserPart(jid string) string {
+	if i := strings.IndexByte(jid, '@'); i >= 0 {
+		return jid[:i]
+	}
+	return jid
 }
 
 // mediaTypeLabel maps a MediaKind onto the short label the reply block shows.

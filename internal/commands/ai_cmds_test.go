@@ -151,3 +151,71 @@ func TestRhinPassesUserTextAndContext(t *testing.T) {
 		t.Errorf("system prompt missing per-turn profile:\n%s", sys)
 	}
 }
+
+// TestRhinQuotedAttribution pins v1 buildReplyContext semantics for the quoted
+// bubble: tag is the user half of the JID (not the whole JID), the phone-form
+// alternate wins over an opaque LID participant, and the bot's own bubble is
+// marked as YOU.
+func TestRhinQuotedAttribution(t *testing.T) {
+	h, provider := rhinHarness(t)
+	h.deps.BotJID = "628999888777@s.whatsapp.net"
+	route, _ := h.router.Lookup("rhin")
+
+	cases := []struct {
+		name      string
+		quoted    *ingest.QuotedMessage
+		alt       string
+		wantTag   string
+		wantIsBot bool
+	}{
+		{
+			name:      "phone participant splits server",
+			quoted:    &ingest.QuotedMessage{Participant: "628111222333@s.whatsapp.net", Text: "halo"},
+			wantTag:   "628111222333",
+			wantIsBot: false,
+		},
+		{
+			name:      "LID participant uses resolved phone alt",
+			quoted:    &ingest.QuotedMessage{Participant: "30168034869324@lid", Text: "halo"},
+			alt:       "628111222333@s.whatsapp.net",
+			wantTag:   "628111222333",
+			wantIsBot: false,
+		},
+		{
+			name:      "bot's own bubble is YOU",
+			quoted:    &ingest.QuotedMessage{Participant: "628999888777@s.whatsapp.net", Text: "jawaban bot"},
+			wantTag:   "628999888777",
+			wantIsBot: true,
+		},
+	}
+	for i, tc := range cases {
+		env := ingest.Envelope{
+			MessageID: "rhin-q-" + string(rune('a'+i)), ChatJID: userJID, SenderJID: userJID,
+			Timestamp: time.Now(), Kind: ingest.KindMessage,
+			Command: "rhin", RawArgs: "itu apaan", Quoted: tc.quoted,
+			QuotedParticipantAlt: tc.alt,
+		}
+		cc := &dispatch.CommandContext{
+			Envelope: env,
+			Timer:    observability.StartTiming("rhin", observability.ChatDM),
+			Reply:    h.msgr,
+		}
+		if err := route.Spec.Handler(context.Background(), cc); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		sys := provider.req.Messages[0].Text
+		if !strings.Contains(sys, "[REPLY CONTEXT]") {
+			t.Fatalf("%s: missing reply block:\n%s", tc.name, sys)
+		}
+		if !strings.Contains(sys, "Quoted speaker: "+tc.wantTag+" (@"+tc.wantTag+")") {
+			t.Errorf("%s: want speaker %q, got:\n%s", tc.name, tc.wantTag, sys)
+		}
+		wantOwner := "Quoted bubble owner: OTHER USER"
+		if tc.wantIsBot {
+			wantOwner = "Quoted bubble owner: BOT/YOU"
+		}
+		if !strings.Contains(sys, wantOwner) {
+			t.Errorf("%s: want %q, got:\n%s", tc.name, wantOwner, sys)
+		}
+	}
+}
