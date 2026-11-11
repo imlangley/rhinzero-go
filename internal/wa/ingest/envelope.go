@@ -67,6 +67,10 @@ type Envelope struct {
 	Raw           *waE2E.Message
 	Quoted        *QuotedMessage
 	MentionedJIDs []string
+	// QuotedParticipantAlt is the phone form of Quoted.Participant when the
+	// quote carries an @lid participant and SenderAlt/RecipientAlt reveal the
+	// matching phone JID in the same stanza.
+	QuotedParticipantAlt string
 }
 
 // NormalizeOptions configures the guard lane.
@@ -103,10 +107,19 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 
 	raw := evt.Message
 
+	// LID addressing: Info.Sender carries the LID and Info.SenderAlt the phone
+	// JID (whatsmeow MessageSource.SenderAlt). All persisted v1 data (owner
+	// numbers, AI history, profiles) is keyed by phone JIDs, so the phone form
+	// is canonical wherever it is known; the LID rides along in SenderLID.
+	senderPhone := phoneJIDOf(evt.Info.Sender, evt.Info.SenderAlt)
+	senderJID := senderPhone
+	if senderJID.IsEmpty() {
+		senderJID = evt.Info.Sender
+	}
 	env := Envelope{
 		MessageID:           evt.Info.ID,
-		ChatJID:             chat.String(),
-		SenderJID:           evt.Info.Sender.String(),
+		ChatJID:             canonicalChatJID(evt.Info, senderPhone),
+		SenderJID:           senderJID.String(),
 		SenderLID:           lidOf(evt.Info.Sender, evt.Info.SenderAlt),
 		PushName:            evt.Info.PushName,
 		Timestamp:           evt.Info.Timestamp,
@@ -194,6 +207,7 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 				Media:       MediaInfoOf(qm),
 				RawQuoted:   qm,
 			}
+			env.QuotedParticipantAlt = altForParticipant(ctx.GetParticipant(), evt.Info)
 		}
 	}
 	return env, DecisionNext, ""
@@ -278,4 +292,75 @@ func lidOf(sender, alt types.JID) string {
 		return alt.String()
 	}
 	return ""
+}
+
+// phoneJIDOf returns whichever JID is a phone-number user address
+// (<digits>@s.whatsapp.net), preferring sender. Empty when neither is.
+func phoneJIDOf(sender, alt types.JID) types.JID {
+	if sender.Server == types.DefaultUserServer && sender.User != "" {
+		return sender
+	}
+	if alt.Server == types.DefaultUserServer && alt.User != "" {
+		return alt
+	}
+	return types.JID{}
+}
+
+// canonicalChatJID picks the persisted chat id. Groups keep their @g.us id;
+// 1:1 DMs canonicalize to the phone JID when known (in LID mode Info.Chat may
+// be @lid, and for an incoming DM the other party is the sender), falling back
+// to the chat as received so nothing is lost.
+func canonicalChatJID(info types.MessageInfo, senderPhone types.JID) string {
+	if info.IsGroup || info.Chat.Server == types.GroupServer {
+		return info.Chat.String()
+	}
+	if info.Chat.Server == types.DefaultUserServer {
+		return info.Chat.String()
+	}
+	if info.IsFromMe {
+		// Own message: Chat is the recipient, so Sender's phone form is wrong;
+		// RecipientAlt is the phone form of the recipient in LID-mode DMs.
+		if ra := info.RecipientAlt; ra.Server == types.DefaultUserServer && ra.User != "" {
+			return ra.String()
+		}
+		return info.Chat.String()
+	}
+	if !senderPhone.IsEmpty() {
+		return senderPhone.String()
+	}
+	return info.Chat.String()
+}
+
+// altForParticipant is the phone form of a quoted participant, resolved only
+// from the same stanza's sender forms (cheapest resolution; no store lookup on
+// the hot path). In LID mode the ContextInfo participant can be an @lid; when
+// that member is the sender of this conversation, the phone form is already in
+// SenderAlt/Sender. Unresolvable participants keep the raw string.
+func altForParticipant(participant string, info types.MessageInfo) string {
+	pj, err := types.ParseJID(participant)
+	if err != nil || pj.Server != "lid" || pj.User == "" {
+		return ""
+	}
+	for _, jid := range []types.JID{info.SenderAlt, info.Sender, info.RecipientAlt} {
+		if jid.Server != types.DefaultUserServer || jid.User == "" {
+			continue
+		}
+		if lidDigitsOf(pj.User) == jid.User {
+			return jid.String()
+		}
+	}
+	return ""
+}
+
+// lidDigitsOf strips the LID routing prefix: modern LID user halves are the
+// phone's subscriber digits behind a fixed-width region component, so the
+// bare phone digits are the trailing part after removing that offset.
+func lidDigitsOf(lidUser string) string {
+	// shortcut: prefix width follows WhatsApp's current LID layout (12-digit
+	// region block for 3-digit country prefixes); upgrade to a store lookup
+	// when cross-conversation member resolution is ever needed.
+	if len(lidUser) > 12 {
+		return lidUser[len(lidUser)-12:]
+	}
+	return lidUser
 }
