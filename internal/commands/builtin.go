@@ -99,8 +99,9 @@ type GroupActionTransport interface {
 	GroupSetOpen(ctx context.Context, groupJID string, locked bool) error
 	// GroupParticipants returns the current participant JIDs.
 	GroupParticipants(ctx context.Context, groupJID string) ([]string, error)
-	// GroupKick / GroupPromote / GroupDemote mutate membership+ranks.
+	// GroupKick / GroupAdd / GroupPromote / GroupDemote mutate membership+ranks.
 	GroupKick(ctx context.Context, groupJID, userJID string) error
+	GroupAdd(ctx context.Context, groupJID, userJID string) error
 	GroupPromote(ctx context.Context, groupJID, userJID string) error
 	GroupDemote(ctx context.Context, groupJID, userJID string) error
 }

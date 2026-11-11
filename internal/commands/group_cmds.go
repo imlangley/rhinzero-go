@@ -31,7 +31,7 @@ func registerGroupCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "on", Aliases: []string{"off"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
 			Description: "Aktif/aktif-kan fitur grup (welcome/antilink/…)",
-			Handler:     deps.onOffCmd(true)},
+			Handler:     deps.onOffCmd()},
 		{Name: "antilink",
 			Category: "group", GroupOnly: true, AdminOnly: true,
 			Description: "Anti-link on/off/kick",
@@ -161,7 +161,7 @@ func isDigits(s string) bool {
 }
 
 func (d *Deps) kickCmd() dispatch.HandlerFunc {
-	const usage = "🦶 `.kick @user` atau reply pesan member yang mau dikeluarin"
+	const usage = "🦶 `.kick @user` / `.add @user` atau reply pesannya"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		target := targetMemberJID(cc)
@@ -173,8 +173,18 @@ func (d *Deps) kickCmd() dispatch.HandlerFunc {
 				"adapter grup belum siap — .kick butuh koneksi WA aktif 🤖")
 			return nil
 		}
-		if err := d.GroupsTransport.GroupKick(ctx, env.ChatJID, target); err != nil {
-			return fmt.Errorf("kick: %w", err)
+		add := strings.EqualFold(env.Command, "add")
+		var err error
+		if add {
+			err = d.GroupsTransport.GroupAdd(ctx, env.ChatJID, target)
+		} else {
+			err = d.GroupsTransport.GroupKick(ctx, env.ChatJID, target)
+		}
+		if err != nil {
+			return fmt.Errorf("kick/add: %w", err)
+		}
+		if add {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "✅ udah ditambahin ke grup")
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, "✅ udah dikeluarin dari grup")
 	}
@@ -195,7 +205,9 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 				"adapter grup belum siap — .promote butuh koneksi WA aktif 🤖")
 			return nil
 		}
-		demote := len(env.Args) > 0 && strings.EqualFold(env.Args[0], "demote")
+		// The typed word carries the verb: .demote arrives as Command=="demote"
+		// with Args[0] = the target JID.
+		demote := strings.EqualFold(env.Command, "demote")
 		var err error
 		if demote {
 			err = d.GroupsTransport.GroupDemote(ctx, env.ChatJID, target)
@@ -212,15 +224,17 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 	}
 }
 
-// ── .on / .off — master fitur grup (v1 group.js .on). ─────────────────────
+// ── .on / .off — master fitur grup (v1 group.js .on/.off). ─────────────────
 
-func (d *Deps) onOffCmd(turnOn bool) dispatch.HandlerFunc {
-	const usage = "⚙️ `.on <welcome|antilink|antibot|antitoxic>`"
+func (d *Deps) onOffCmd() dispatch.HandlerFunc {
+	const usage = "⚙️ `.on|.off <welcome|antilink|antibot|antitoxic>`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if len(env.Args) == 0 {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
 		}
+		// The typed word carries the polarity (v1: let isOn = cht.cmd == "on").
+		turnOn := !strings.EqualFold(env.Command, "off")
 		g, err := d.loadSettings(ctx, env.ChatJID)
 		if err != nil {
 			return err
@@ -377,7 +391,8 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		isLeave := len(env.Args) > 0 && strings.EqualFold(env.Args[0], "setleave")
+		// The typed word carries the template (Args are the message text).
+		isLeave := strings.EqualFold(env.Command, "setleave")
 		if isLeave {
 			g.LeaveText = text
 		} else {
