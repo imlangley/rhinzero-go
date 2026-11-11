@@ -28,12 +28,45 @@ type SendHook func(to types.JID, msg *waE2E.Message) *waE2E.Message
 
 // Sender sends messages over the underlying whatsmeow client.
 type Sender struct {
-	client *whatsmeow.Client
+	clientMu sync.RWMutex
+	client   *whatsmeow.Client
 
 	hookMu sync.RWMutex
 	hooks  []SendHook
 
 	logger *slog.Logger
+	// ctx is the service lifecycle context (set at Boot). Background sends
+	// (fire-and-forget read receipts) derive from it so they are cancelled
+	// with the service instead of dangling on context.Background.
+	ctx context.Context
+}
+
+// setClient binds the whatsmeow client and the service context once Boot has
+// created them. The Service owns exactly one Sender for its whole lifetime so
+// hooks survive boot.
+func (s *Sender) setClient(c *whatsmeow.Client, ctx context.Context) {
+	s.clientMu.Lock()
+	s.client = c
+	s.ctx = ctx
+	s.clientMu.Unlock()
+}
+
+// activeClient is the nil-safe client read every send path uses.
+func (s *Sender) activeClient() *whatsmeow.Client {
+	s.clientMu.RLock()
+	defer s.clientMu.RUnlock()
+	return s.client
+}
+
+// baseCtx is the parent for background sends: the service context once Booted,
+// else Background (headless tests before Boot).
+func (s *Sender) baseCtx() context.Context {
+	s.clientMu.RLock()
+	defer s.clientMu.RUnlock()
+	if s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
 }
 
 // AddHook registers a SendHook (order of registration is application order).
@@ -93,10 +126,11 @@ func (s *Sender) SendChatState(ctx context.Context, to types.JID, composing bool
 	if composing {
 		state = types.ChatPresenceComposing
 	}
-	if s.client == nil {
+	client := s.activeClient()
+	if client == nil {
 		return whatsmeow.ErrNotConnected
 	}
-	return s.client.SendChatPresence(ctx, to, state, types.ChatPresenceMediaText)
+	return client.SendChatPresence(ctx, to, state, types.ChatPresenceMediaText)
 }
 
 // SendReaction sends an emoji reaction ("" removes it).
@@ -137,7 +171,8 @@ type MediaSpec struct {
 
 // SendMedia uploads the media to WhatsApp servers and sends the typed message.
 func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (SendResult, error) {
-	if s.client == nil {
+	client := s.activeClient()
+	if client == nil {
 		return SendResult{}, whatsmeow.ErrNotConnected
 	}
 	var appInfo whatsmeow.MediaType
@@ -153,7 +188,7 @@ func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (S
 	default:
 		return SendResult{}, fmt.Errorf("wa: unknown media kind %q", spec.Kind)
 	}
-	resp, err := s.client.Upload(ctx, spec.Data, appInfo)
+	resp, err := client.Upload(ctx, spec.Data, appInfo)
 	if err != nil {
 		return SendResult{}, fmt.Errorf("wa: upload %s: %w", spec.Kind, err)
 	}
@@ -226,9 +261,9 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 	if msg == nil {
 		return SendResult{}, fmt.Errorf("wa: nil message")
 	}
-	if s.client == nil {
-		return SendResult{}, whatsmeow.ErrNotConnected
-	}
+	// Hooks run before the connection check: they rewrite the payload
+	// (ephemeral policy), which is independent of socket state and must stay
+	// observable even when the client is not connected yet.
 	s.hookMu.RLock()
 	hooks := append([]SendHook{}, s.hooks...)
 	s.hookMu.RUnlock()
@@ -240,6 +275,10 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 			}
 		}
 	}
+	client := s.activeClient()
+	if client == nil {
+		return SendResult{}, whatsmeow.ErrNotConnected
+	}
 	if _, err := proto.Marshal(msg); err != nil {
 		return SendResult{}, fmt.Errorf("wa: marshal message: %w", err)
 	}
@@ -247,7 +286,7 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 	if extra != nil {
 		extraArg = append(extraArg, *extra)
 	}
-	resp, err := s.client.SendMessage(ctx, to, msg, extraArg...)
+	resp, err := client.SendMessage(ctx, to, msg, extraArg...)
 	if err != nil {
 		return SendResult{}, fmt.Errorf("wa: send to %s: %w", to.ToNonAD().String(), err)
 	}
@@ -256,15 +295,18 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 
 // MarkRead fire-and-forgets a read receipt (v1 client.js autoreadpc/gc:
 // Promise.resolve(sendReceipt).catch(() => {})). Errors are logged, never
-// returned — reading must never break dispatch.
+// returned — reading must never break dispatch. The receipt derives from the
+// service context, so shutdown cancels it instead of leaving it dangling.
 func (s *Sender) MarkRead(chat, sender types.JID, ids []types.MessageID) {
-	if s.client == nil || len(ids) == 0 {
+	client := s.activeClient()
+	if client == nil || len(ids) == 0 {
 		return
 	}
+	parent := s.baseCtx()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
-		if err := s.client.MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
+		if err := client.MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
 			s.logger.Warn("wa_markread_failed", "err", err)
 		}
 	}()
