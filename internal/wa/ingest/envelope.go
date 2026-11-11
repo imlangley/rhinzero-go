@@ -62,8 +62,11 @@ type Envelope struct {
 	Args                []string
 	URLs                []string
 	Media               MediaInfo
-	Quoted              *QuotedMessage
-	MentionedJIDs       []string
+	// Raw is the attached message leaf for media download (set alongside
+	// Media; the quote target's leaf rides in Quoted.RawQuoted).
+	Raw           *waE2E.Message
+	Quoted        *QuotedMessage
+	MentionedJIDs []string
 }
 
 // NormalizeOptions configures the guard lane.
@@ -127,6 +130,7 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 	env.IsEdit = env.IsEdit || wrapperKind == WrapperEdited
 	env.IsViewOnce = strings.HasPrefix(wrapperKind, "view_once")
 	env.Media = MediaInfoOf(inner)
+	env.Raw = inner
 
 	// Reactions are their own kind; no command parsing applies.
 	if rm := inner.GetReactionMessage(); rm != nil {
@@ -162,6 +166,7 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 		}
 		env.RawText = text
 		env.Media = MediaInfoOf(inner)
+		env.Raw = inner
 	}
 	if text == "" && env.Media.Kind == MediaNone && isProtocolOnly(inner) {
 		return Envelope{}, DecisionSkip, "protocol_only"

@@ -1,17 +1,19 @@
 // adapter.go — the live WhatsApp adapter surfaces backing the command
-// layer's mockable interfaces: media messenger, group transport, ephemeral
-// send hook. One file so the app package stays the only place that knows
-// both sides. Media download needs whatsmeow's per-message cryptos; the
-// DownloadMedia hook stays nil until that adapter lands (commands refund
-// cleanly on nil, so nothing breaks).
+// layer's mockable interfaces: media messenger, group transport, media
+// download, ephemeral send hook. One file so the app package stays the only
+// place that knows both sides.
 package app
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"strings"
 
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -21,10 +23,16 @@ import (
 // one *wa.Service.
 type waAdapter struct {
 	sender *wapkg.Sender
+	client *whatsmeow.Client
+	// download and setAnnounce are the client-IQ seams; tests inject them to
+	// exercise selection/polarity logic without a live socket.
+	download    func(context.Context, *waE2E.Message) ([]byte, error)
+	setAnnounce func(context.Context, types.JID, bool) error
 }
 
 func newWAAdapter(svc *wapkg.Service) *waAdapter {
-	return &waAdapter{sender: svc.Sender()}
+	c := svc.Client()
+	return &waAdapter{sender: svc.Sender(), client: c, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce}
 }
 
 // ── commands.MediaMessenger ────────────────────────────────────────────────
@@ -66,35 +74,104 @@ func parseJID(s string) types.JID {
 
 // ── commands.GroupActionTransport ──────────────────────────────────────────
 //
-// The wa.Service does not yet expose the group-mutation IQs; each call
-// returns a clear not-implemented error so the command layer refunds and
-// reports instead of silently doing nothing. Wiring the IQs is the M6.2
-//WhatsApps-shell task; the interfaces here are already final.
+// Direct whatsmeow group IQs (v1 client.group.*).
 
-func (w *waAdapter) GroupInviteLink(context.Context, string, bool) (string, error) {
-	return "", errAdapterNotWired("group invite link")
-}
-func (w *waAdapter) GroupSetOpen(context.Context, string, bool) error {
-	return errAdapterNotWired("group open/close")
-}
-func (w *waAdapter) GroupParticipants(context.Context, string) ([]string, error) {
-	return nil, errAdapterNotWired("group participants")
-}
-func (w *waAdapter) GroupKick(context.Context, string, string) error {
-	return errAdapterNotWired("kick")
-}
-func (w *waAdapter) GroupPromote(context.Context, string, string) error {
-	return errAdapterNotWired("promote")
-}
-func (w *waAdapter) GroupDemote(context.Context, string, string) error {
-	return errAdapterNotWired("demote")
+func (w *waAdapter) GroupInviteLink(ctx context.Context, groupJID string, reset bool) (string, error) {
+	jid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return "", fmt.Errorf("wa adapter: parse group jid: %w", err)
+	}
+	link, err := w.client.GetGroupInviteLink(ctx, jid, reset)
+	if err != nil {
+		return "", fmt.Errorf("wa adapter: invite link: %w", err)
+	}
+	return link, nil
 }
 
-type adapterNotWired string
+func (w *waAdapter) GroupSetOpen(ctx context.Context, groupJID string, locked bool) error {
+	jid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return fmt.Errorf("wa adapter: parse group jid: %w", err)
+	}
+	// locked means "only admins may send" == WhatsApp announce mode
+	// (v1 group.js: open -> announcement false, close -> announcement true).
+	if err := w.setAnnounce(ctx, jid, locked); err != nil {
+		return fmt.Errorf("wa adapter: set announce: %w", err)
+	}
+	return nil
+}
 
-func (e adapterNotWired) Error() string { return "wa adapter not wired: " + string(e) }
+func (w *waAdapter) GroupParticipants(ctx context.Context, groupJID string) ([]string, error) {
+	jid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return nil, fmt.Errorf("wa adapter: parse group jid: %w", err)
+	}
+	info, err := w.client.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return nil, fmt.Errorf("wa adapter: group info: %w", err)
+	}
+	out := make([]string, len(info.Participants))
+	for i, p := range info.Participants {
+		out[i] = p.JID.String()
+	}
+	return out, nil
+}
 
-func errAdapterNotWired(what string) error { return adapterNotWired(what) }
+// groupMemberMutation drives one membership/rank IQ; action selects the
+// whatsmeow operation.
+func (w *waAdapter) groupMemberMutation(ctx context.Context, groupJID, userJID string, action whatsmeow.ParticipantChange) error {
+	gjid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return fmt.Errorf("wa adapter: parse group jid: %w", err)
+	}
+	ujid, err := types.ParseJID(userJID)
+	if err != nil {
+		return fmt.Errorf("wa adapter: parse user jid: %w", err)
+	}
+	if _, err := w.client.UpdateGroupParticipants(ctx, gjid, []types.JID{ujid}, action); err != nil {
+		return fmt.Errorf("wa adapter: %s participant: %w", action, err)
+	}
+	return nil
+}
+
+func (w *waAdapter) GroupKick(ctx context.Context, groupJID, userJID string) error {
+	return w.groupMemberMutation(ctx, groupJID, userJID, whatsmeow.ParticipantChangeRemove)
+}
+
+func (w *waAdapter) GroupPromote(ctx context.Context, groupJID, userJID string) error {
+	return w.groupMemberMutation(ctx, groupJID, userJID, whatsmeow.ParticipantChangePromote)
+}
+
+func (w *waAdapter) GroupDemote(ctx context.Context, groupJID, userJID string) error {
+	return w.groupMemberMutation(ctx, groupJID, userJID, whatsmeow.ParticipantChangeDemote)
+}
+
+// ── commands.DownloadMediaFunc ─────────────────────────────────────────────
+
+// downloadMedia resolves the command's media bytes: the quoted target when it
+// carries media, else the attached message. Errors (never empty+nil) so the
+// command layer refunds the user's credits.
+func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
+	raw := env.Raw
+	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
+		raw = env.Quoted.RawQuoted
+	}
+	if raw == nil || ingest.DetectMediaKind(raw) == ingest.MediaNone {
+		return nil, "", fmt.Errorf("wa adapter: no media in message %s", env.MessageID)
+	}
+	data, err := w.download(ctx, raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("wa adapter: download media: %w", err)
+	}
+	mime := env.Media.MimeType
+	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
+		mime = env.Quoted.Media.MimeType
+	}
+	if mime == "" {
+		mime = http.DetectContentType(data)
+	}
+	return data, mime, nil
+}
 
 // ── Ephemeral send hook ────────────────────────────────────────────────────
 
