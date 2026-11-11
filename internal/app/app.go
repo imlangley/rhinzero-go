@@ -311,6 +311,13 @@ func (a *App) Boot(ctx context.Context) error {
 			Env:        a.Env,
 			Logger:     a.Logger,
 			OnTerminal: func(reason string) { a.Logger.Error("wa_terminal", "reason", reason) },
+			CallPolicy: func() (block, reject bool) {
+				if a.ConfigMgr == nil {
+					return false, false
+				}
+				c := a.ConfigMgr.Snapshot().Cfg.Call
+				return c.Block, c.Reject
+			},
 		})
 		if err != nil {
 			return bootFailed(fmt.Errorf("app: wa: %w", err))
