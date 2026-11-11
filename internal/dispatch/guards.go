@@ -1,0 +1,323 @@
+// guards.go — the dispatcher pipeline for one ingest.Envelope.
+//
+// Order (v1 dispatcher.js parity, dedupe hoisted ahead of everything):
+//
+//	dedupe → unknown command → private-mode → group command ban →
+//	reaction guard → permission guards (OwnerOnly, GroupOnly,
+//	PrivateOnly, AdminOnly, BotAdminRequired) → rate limit →
+//	credit reserve → handler → commit / refund.
+//
+// Invariants carried over from v1:
+//   - reactions NEVER silently vanish: any rejection on the reaction path
+//     routes through AbortReaction (feedback or reaction clear).
+//   - failed commands NEVER burn credits: handler error or MarkMediaFailed
+//     refunds the lease (media-failure selects the refund ratio).
+//   - guard rejections journal OutcomeSucceeded so a redelivery is a true
+//     duplicate, never a silent retry loop.
+package dispatch
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+)
+
+// Result is the dispatch outcome (observability + tests).
+type Result uint8
+
+const (
+	ResultOK                  Result = iota // handled (committed or refunded)
+	ResultDuplicate                         // dedupe dropped a redelivery
+	ResultUnknownCommand                    // no route for Envelope.Command
+	ResultGuardRejected                     // mode/ban/reaction/permission/rate limit
+	ResultInsufficientCredits               // reservation denied
+	ResultFailed                            // handler error (retry journaled)
+)
+
+// OwnerCheck answers "is this sender an owner?" — wires directly onto
+// credits.OwnerMatcher.IsOwner(senderJID, senderLID).
+type OwnerCheck func(senderJID, senderLID string) bool
+
+// AbortReactionFunc gives rejected reactions explicit feedback (error
+// reaction or reply) instead of the v1 Anti-Pattern #8 silent blackhole.
+type AbortReactionFunc func(ctx context.Context, cc *CommandContext, reason string)
+
+// Dispatcher orchestrates guards + credit lifecycle for every command.
+// Dispatch is safe for concurrent use; all fields are set once at boot.
+type Dispatcher struct {
+	Router  *Router
+	Credits *credits.Service
+	DB      *store.DB
+	Deduper *ingest.Deduper
+	Reply   ReplyMessenger
+	Owner   OwnerCheck
+	// Config returns cfg.public; when nil the mode check is skipped.
+	Config func() bool
+	// Groups is optional; when nil group metadata checks are skipped.
+	Groups GroupInspector
+	// AbortReaction is required so a rejected reaction is never silent.
+	AbortReaction AbortReactionFunc
+	// DefaultRateLimitPerMin applies when RouteSpec.RateLimitPerMin == 0;
+	// 0 = unlimited.
+	DefaultRateLimitPerMin int
+	Logger                 *slog.Logger
+}
+
+// Dispatch runs the full guard + credit pipeline for env.
+func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time.Time) Result {
+	logger := d.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	chatKind := observability.ChatDM
+	if env.IsGroup {
+		chatKind = observability.ChatGroup
+	}
+	timer := observability.StartTiming(env.Command, chatKind)
+	ctx = observability.WithTrace(ctx, observability.TraceMeta{
+		MessageID:  env.MessageID,
+		Command:    env.Command,
+		ChatKind:   chatKind,
+		SenderHash: observability.HashSender(env.SenderJID),
+	})
+	timer.Mark(observability.StageIngest)
+
+	// finish journals the outcome and closes the timing span. Guard
+	// rejections journal Succeeded (the frame was served — a redelivery is a
+	// true duplicate); handler failures journal FailedRetryOnce.
+	finish := func(failed bool) func(Result) Result {
+		return func(result Result) Result {
+			outcome := ingest.OutcomeSucceeded
+			if failed {
+				outcome = ingest.OutcomeFailedRetryOnce
+			}
+			d.Deduper.Mark(env.ChatJID, env.MessageID, outcome, now)
+			timer.Mark(observability.StageSend)
+			return result
+		}
+	}
+
+	// Dedupe FIRST: one message id can never run twice end-to-end.
+	switch d.Deduper.Acquire(env.ChatJID, env.MessageID, now) {
+	case ingest.AcquireDuplicate:
+		return ResultDuplicate
+	case ingest.AcquireRetry:
+		logger.Info("dispatch_retry", slog.String("msg_id", env.MessageID))
+	}
+
+	route, ok := d.Router.Lookup(env.Command)
+	if !ok {
+		// Unknown commands consume nothing: not journaled (a corrected
+		// redelivery stays dispatchable), and reactions get explicit abort
+		// feedback rather than silence.
+		if env.Kind == ingest.KindReaction {
+			d.AbortReaction(ctx, nil, "unknown_command")
+		}
+		return ResultUnknownCommand
+	}
+	spec := &route.Spec
+	cc := &CommandContext{Envelope: env, Timer: timer, Reply: d.Reply}
+	if d.Owner != nil {
+		cc.IsOwner = d.Owner(env.SenderJID, env.SenderLID)
+	}
+
+	reject := func(reason, msg string) Result {
+		logger.Debug("dispatch_rejected", slog.String("reason", reason), slog.String("cmd", spec.Name))
+		d.reply(ctx, logger, cc, env, msg)
+		return finish(false)(ResultGuardRejected)
+	}
+
+	// Private mode: owners only (v1 cfg.public == false).
+	if d.Config != nil && !d.Config() && !cc.IsOwner {
+		return reject("private_mode", "bot lagi mode privat, hubungi owner buat akses ya 🙏")
+	}
+
+	// Group command ban.
+	if d.Groups != nil && env.IsGroup {
+		banned, err := d.Groups.IsCommandBanned(ctx, env.ChatJID, spec.Name)
+		if err != nil {
+			logger.Warn("group_ban_check_failed", slog.Any("err", err))
+		} else if banned {
+			return reject("command_banned",
+				fmt.Sprintf("command *%s* dihapus admin dari group ini 😶", spec.Name))
+		}
+	}
+
+	// Reaction guard: reactions only run commands that opted in, and aborts
+	// are loud (v1 Anti-Pattern #8).
+	if env.Kind == ingest.KindReaction && !spec.AllowReaction && env.ReactionTargetID != "" {
+		logger.Warn("reaction_command_aborted", slog.String("reason", "reaction_not_allowed"), slog.String("cmd", spec.Name))
+		d.AbortReaction(ctx, cc, "reaction_not_allowed")
+		return finish(false)(ResultGuardRejected)
+	}
+	timer.Mark(observability.StageGuard)
+
+	// Permission guards — v1 dispatch order: owner, group, private, admin,
+	// bot-admin.
+	switch {
+	case spec.OwnerOnly && !cc.IsOwner:
+		return reject("owner_only", "command ini khusus owner bot 🚫")
+	case spec.GroupOnly && !env.IsGroup:
+		return reject("group_only", "command ini cuma bisa dipakai di dalam group 👥")
+	case spec.PrivateOnly && env.IsGroup:
+		return reject("private_only", "command ini cuma bisa dipakai di chat pribadi 💌")
+	case spec.AdminOnly || spec.BotAdminRequired:
+		cc.IsGroupAdmin, cc.IsBotGroupAdmin = d.admins(ctx, env, logger)
+		if spec.AdminOnly && !cc.IsGroupAdmin && !cc.IsOwner {
+			return reject("admin_only", "command ini khusus admin group 🛡️")
+		}
+		if spec.BotAdminRequired && !cc.IsBotGroupAdmin && !cc.IsOwner {
+			return reject("bot_admin_required", "jadikan bot admin dulu di group ini 🤖")
+		}
+	}
+
+	// Rate limit: per user + command, one fixed 60s window in the store.
+	if limit := d.rateLimitFor(spec); limit > 0 {
+		scope := fmt.Sprintf("rl:%s:%s", credits.CanonicalUserJID(env.SenderJID), spec.Name)
+		allowed, _, retryAfterMS, err := d.DB.CheckAndIncrementRateLimit(ctx, scope, limit, 60_000, now.UnixMilli())
+		if err != nil {
+			return d.fail(logger, finish(false), env, err, "rate_limit_check_failed")
+		}
+		if !allowed {
+			secs := retryAfterMS / 1000
+			if secs < 1 {
+				secs = 1
+			}
+			return reject("rate_limited",
+				fmt.Sprintf("sabar dulu dong 🙏 command *%s* bisa dipakai lagi dalam %dd.", spec.Name, secs))
+		}
+	}
+
+	// Credit reserve.
+	timer.Mark(observability.StageReserve)
+	lease, err := d.Credits.ReserveForCommand(ctx, env.SenderJID, spec.Name, cc.IsOwner)
+	if err != nil {
+		if errors.Is(err, store.ErrInsufficientCredits) {
+			return d.creditReply(logger, ctx, finish(false), cc, env, spec.Name)
+		}
+		return d.fail(logger, finish(true), env, err, "credit_reserve_failed")
+	}
+	cc.CreditLease = lease
+
+	// Handler with panic recovery: a panicking command is a failed command
+	// with a full refund, never a crashed process and never a burned credit.
+	timer.Mark(observability.StageHandler)
+	handlerErr := func() (herr error) {
+		defer func() {
+			if r := recover(); r != nil {
+				herr = fmt.Errorf("panic in %s: %v", spec.Name, r)
+				logger.Error("command_panic",
+					slog.String("cmd", spec.Name), slog.Any("panic", r), slog.String("stack", string(debug.Stack())))
+			}
+		}()
+		return spec.Handler(ctx, cc)
+	}()
+
+	if handlerErr == nil && !cc.MediaFailed() {
+		if err := lease.Commit(ctx); err != nil {
+			logger.Warn("lease_commit_failed", slog.Any("err", err))
+		}
+		d.recordUsage(ctx, env.SenderJID, logger)
+		return finish(false)(ResultOK)
+	}
+	reason := "command_failed"
+	if cc.MediaFailed() {
+		reason = "media_failed"
+	}
+	if _, err := lease.Refund(ctx, cc.MediaFailed(), reason); err != nil {
+		logger.Warn("lease_refund_failed", slog.Any("err", err))
+	}
+	if handlerErr == nil {
+		// Media failure without a Go error: still user-visible feedback.
+		d.reply(ctx, logger, cc, env, "yah, proses medianya gagal 😢 credit lu udah direfund penuh kok.")
+	}
+	return d.fail(logger, finish(true), env, handlerErr, reason)
+}
+
+// rateLimitFor resolves the effective per-minute limit for a route.
+func (d *Dispatcher) rateLimitFor(spec *RouteSpec) int {
+	if spec.RateLimitPerMin > 0 {
+		return spec.RateLimitPerMin
+	}
+	return d.DefaultRateLimitPerMin
+}
+
+// admins resolves group admin state via the inspector; errors degrade to
+// (false, false) so the guards fail closed.
+func (d *Dispatcher) admins(ctx context.Context, env ingest.Envelope, logger *slog.Logger) (isUserAdmin, isBotAdmin bool) {
+	if d.Groups == nil || !env.IsGroup {
+		return false, false
+	}
+	ua, ba, err := d.Groups.IsGroupAdmin(ctx, env.ChatJID, env.SenderJID)
+	if err != nil {
+		logger.Warn("group_admin_check_failed", slog.Any("err", err))
+		return false, false
+	}
+	return ua, ba
+}
+
+// fail logs and journals a failed dispatch.
+func (d *Dispatcher) fail(logger *slog.Logger, fin func(Result) Result, env ingest.Envelope, err error, reason string) Result {
+	logger.Error("dispatch_failed",
+		slog.String("reason", reason), slog.String("cmd", env.Command), slog.Any("err", err))
+	return fin(ResultFailed)
+}
+
+// reply sends feedback; send errors are logged, never fatal — the guard
+// verdict stands regardless. Quoting follows the frame kind: reactions quote
+// the reaction target, messages quote the command message.
+func (d *Dispatcher) reply(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, msg string) {
+	if cc == nil || cc.Reply == nil {
+		return
+	}
+	quoted := env.MessageID
+	if env.Kind == ingest.KindReaction {
+		quoted = env.ReactionTargetID
+	}
+	if err := cc.Reply.ReplyText(ctx, env.ChatJID, quoted, msg); err != nil {
+		logger.Warn("guard_reply_failed", slog.Any("err", err))
+	}
+}
+
+// creditReply answers ErrInsufficientCredits with the live balance and the
+// WIB reset label (v1 message parity).
+func (d *Dispatcher) creditReply(logger *slog.Logger, ctx context.Context, fin func(Result) Result, cc *CommandContext, env ingest.Envelope, cmd string) Result {
+	msg := fmt.Sprintf("credit lu kurang nih 😭\ncommand *%s* butuh credit.\nsisa lu 0 credit, reset nanti.", cmd)
+	if st, err := d.Credits.PeekStatus(ctx, env.SenderJID, env.PushName, cc.IsOwner, nil); err == nil {
+		msg = fmt.Sprintf("credit lu kurang nih 😭\ncommand *%s* butuh credit.\nsisa lu %d credit, reset %s.",
+			cmd, st.TotalRemaining, st.Window.NextResetLabel)
+	} else {
+		logger.Warn("credit_status_peek_failed", slog.Any("err", err))
+	}
+	d.reply(ctx, logger, cc, env, msg)
+	return fin(ResultInsufficientCredits)
+}
+
+// recordUsage bumps the per-user command counter; best-effort telemetry on
+// top of the ledger commit, never a dispatch failure.
+func (d *Dispatcher) recordUsage(ctx context.Context, senderJID string, logger *slog.Logger) {
+	jid := credits.CanonicalUserJID(senderJID)
+	if jid == "" || d.DB == nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	err := d.DB.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO user_profiles (jid, command_count, created_at, updated_at)
+			VALUES (?, 1, ?, ?)
+			ON CONFLICT(jid) DO UPDATE SET command_count = command_count + 1, updated_at = excluded.updated_at`,
+			jid, now, now)
+		return err
+	})
+	if err != nil {
+		logger.Warn("record_usage_failed", slog.Any("err", err))
+	}
+}

@@ -1,0 +1,450 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+)
+
+// ---------- fakes ----------
+
+type fakeMessenger struct {
+	replies []string
+	reacts  [][3]string // chat, target, emoji
+	revoked [][3]string // chat, sender, msgID
+}
+
+func (f *fakeMessenger) ReplyText(_ context.Context, _, _, text string) error {
+	f.replies = append(f.replies, text)
+	return nil
+}
+
+func (f *fakeMessenger) React(_ context.Context, chat, target, emoji string) error {
+	f.reacts = append(f.reacts, [3]string{chat, target, emoji})
+	return nil
+}
+
+func (f *fakeMessenger) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
+	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
+	return nil
+}
+
+type fakeGroups struct {
+	banned map[string]bool
+}
+
+func (f *fakeGroups) IsGroupAdmin(context.Context, string, string) (bool, bool, error) {
+	return false, false, nil
+}
+
+func (f *fakeGroups) IsCommandBanned(_ context.Context, _, cmd string) (bool, error) {
+	return f.banned[cmd], nil
+}
+
+// ---------- fixtures ----------
+
+const (
+	userJID   = "628111111111@s.whatsapp.net"
+	ownerJID  = "628999999999@s.whatsapp.net"
+	groupJID  = "1203630212223333@g.us"
+	ownPrefix = "628999"
+)
+
+func dmEnv(msgID, cmd string, args ...string) ingest.Envelope {
+	return ingest.Envelope{
+		MessageID: msgID, ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: cmd, RawArgs: strings.Join(args, " "), Args: args,
+	}
+}
+
+func buildRouter(specs ...RouteSpec) *Router {
+	reg := NewRegistry()
+	for _, s := range specs {
+		if err := reg.Register(s); err != nil {
+			panic(err)
+		}
+	}
+	return reg.Freeze()
+}
+
+// pipeline is a fully wired Dispatcher against a real temp store.DB.
+type pipeline struct {
+	d       *Dispatcher
+	db      *store.DB
+	msgr    *fakeMessenger
+	groups  *fakeGroups
+	aborts  int
+	handler func(context.Context, *CommandContext) error
+}
+
+func newPipeline(t *testing.T, specs ...RouteSpec) *pipeline {
+	t.Helper()
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: t.TempDir() + "/app-data.sqlite"})
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.GetOrCreateProfile(context.Background(), userJID, "Tester"); err != nil {
+		t.Fatalf("profile setup: %v", err)
+	}
+	p := &pipeline{
+		db:     db,
+		msgr:   &fakeMessenger{},
+		groups: &fakeGroups{banned: map[string]bool{}},
+	}
+	p.d = &Dispatcher{
+		Router:  buildRouter(specs...),
+		Credits: credits.NewService(db),
+		DB:      db,
+		Deduper: ingest.NewDeduper(0, 0, 0),
+		Reply:   p.msgr,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Owner:   func(senderJID, senderLID string) bool { return strings.HasPrefix(senderJID, ownPrefix) },
+		Config:  func() bool { return true },
+		Groups:  p.groups,
+		AbortReaction: func(ctx context.Context, cc *CommandContext, reason string) {
+			p.aborts++
+			_ = p.msgr.React(ctx, cc.Envelope.ChatJID, cc.Envelope.ReactionTargetID, "❌")
+		},
+	}
+	return p
+}
+
+// grantCredits tops the permanent bucket so reservations succeed.
+func (p *pipeline) grantCredits(t *testing.T, amount int64) {
+	t.Helper()
+	if err := p.db.AddCredits(context.Background(), userJID, amount); err != nil {
+		t.Fatalf("add credits: %v", err)
+	}
+}
+
+// drainDaily forces the daily bucket to 0 for the CURRENT window so only the
+// permanent bucket can pay.
+func (p *pipeline) drainDaily(t *testing.T) {
+	t.Helper()
+	w := credits.WIBWindow(time.Now())
+	if err := p.db.SetDailyCredits(context.Background(), userJID, 0, w.Key); err != nil {
+		t.Fatalf("drain daily: %v", err)
+	}
+}
+
+func (p *pipeline) txStatus(t *testing.T) string {
+	t.Helper()
+	var status string
+	if err := p.db.QueryRow(`SELECT status FROM credit_transactions`).Scan(&status); err != nil {
+		t.Fatalf("load tx: %v", err)
+	}
+	return status
+}
+
+func (p *pipeline) txCount(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := p.db.QueryRow(`SELECT COUNT(*) FROM credit_transactions`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// paidRoute is a costed command (not in the zero-cost table → default cost 1).
+func paidRoute(handler HandlerFunc) RouteSpec {
+	return RouteSpec{Name: "paid", Category: "umum", Description: "costs one credit", Handler: handler}
+}
+
+// ---------- registry ----------
+
+func TestRegistryRejectsDuplicateCommandAndAlias(t *testing.T) {
+	reg := NewRegistry()
+	if err := reg.Register(RouteSpec{Name: "menu", Aliases: []string{"m"}, Handler: func(context.Context, *CommandContext) error { return nil }}); err != nil {
+		t.Fatalf("register menu: %v", err)
+	}
+	if err := reg.Register(RouteSpec{Name: "menu", Handler: func(context.Context, *CommandContext) error { return nil }}); err == nil {
+		t.Fatal("duplicate canonical name accepted")
+	}
+	// "m" is already an alias of menu — a later spec claiming it must fail at
+	// boot instead of silently overwriting (v1 bug class).
+	if err := reg.Register(RouteSpec{Name: "minfo", Aliases: []string{"m"}, Handler: func(context.Context, *CommandContext) error { return nil }}); err == nil {
+		t.Fatal("alias collision accepted")
+	}
+	if err := reg.Register(RouteSpec{Name: "", Handler: func(context.Context, *CommandContext) error { return nil }}); err == nil {
+		t.Fatal("empty name accepted")
+	}
+}
+
+// ---------- router ----------
+
+func TestLookupCaseInsensitiveAndUnknown(t *testing.T) {
+	rt := buildRouter(RouteSpec{Name: "menu", Aliases: []string{"m"}, Handler: func(context.Context, *CommandContext) error { return nil }})
+	if _, ok := rt.Lookup("MENU"); !ok {
+		t.Fatal("uppercase lookup missed")
+	}
+	if _, ok := rt.Lookup("m"); !ok {
+		t.Fatal("alias lookup missed")
+	}
+	if _, ok := rt.Lookup("nope"); ok {
+		t.Fatal("unknown command matched")
+	}
+}
+
+func TestLookupZeroAllocs(t *testing.T) {
+	specs := make([]RouteSpec, 0, 64)
+	for i := range 64 {
+		specs = append(specs, RouteSpec{Name: fmt.Sprintf("cmd%02d", i), Handler: func(context.Context, *CommandContext) error { return nil }})
+	}
+	rt := buildRouter(specs...)
+	allocs := testing.AllocsPerRun(1000, func() {
+		if _, ok := rt.Lookup("cmd32"); !ok {
+			t.Fatal("lookup missed")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("lookup allocates %.1f allocs/op, want 0", allocs)
+	}
+}
+
+func BenchmarkLookup(b *testing.B) {
+	specs := make([]RouteSpec, 0, 64)
+	for i := range 64 {
+		specs = append(specs, RouteSpec{Name: fmt.Sprintf("cmd%02d", i), Handler: func(context.Context, *CommandContext) error { return nil }})
+	}
+	reg := NewRegistry()
+	for _, s := range specs {
+		if err := reg.Register(s); err != nil {
+			b.Fatal(err)
+		}
+	}
+	rt := reg.Freeze()
+	keys := make([]string, 64)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("cmd%02d", i)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		if _, ok := rt.Lookup(keys[i%64]); !ok {
+			b.Fatal("lookup missed")
+		}
+	}
+}
+
+// ---------- credit lifecycle ----------
+
+func TestDispatchOwnerBypassesCost(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	env := dmEnv("msg-owner", "paid")
+	env.SenderJID = ownerJID
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
+		t.Fatalf("owner dispatch = %v, want OK", got)
+	}
+	// Owners take the Noop lease: no ledger row exists at all.
+	if n := p.txCount(t); n != 0 {
+		t.Fatalf("owner reservation wrote %d ledger rows, want 0", n)
+	}
+}
+
+func TestDispatchInsufficientCredits(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p.drainDaily(t) // 0 daily, 0 permanent
+	env := dmEnv("msg-broke", "paid")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultInsufficientCredits {
+		t.Fatalf("dispatch = %v, want insufficient", got)
+	}
+	if len(p.msgr.replies) != 1 {
+		t.Fatalf("replies = %d, want 1: %q", len(p.msgr.replies), p.msgr.replies)
+	}
+	reply := p.msgr.replies[0]
+	if !strings.Contains(reply, "kurang") || !strings.Contains(reply, "WIB") {
+		t.Fatalf("reply missing balance/reset label: %q", reply)
+	}
+}
+
+func TestDispatchSuccessCommits(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p.grantCredits(t, 100)
+	env := dmEnv("msg-ok", "paid")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	if n := p.txCount(t); n != 1 {
+		t.Fatalf("%d reservation rows, want 1", n)
+	}
+	if status := p.txStatus(t); status != "committed" {
+		t.Fatalf("tx status = %s, want committed", status)
+	}
+}
+
+func TestDispatchHandlerErrorRefundsAndRetriesOnce(t *testing.T) {
+	attempts := 0
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+		attempts++
+		return errors.New("boom")
+	}))
+	p.grantCredits(t, 100)
+	env := dmEnv("msg-fail", "paid")
+
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed", got)
+	}
+	if status := p.txStatus(t); status != "refunded" {
+		t.Fatalf("tx status = %s, want refunded (failed commands never burn credits)", status)
+	}
+
+	// Redelivery of the same message id gets exactly one retry.
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultFailed {
+		t.Fatalf("retry dispatch = %v, want Failed", got)
+	}
+	// A third redelivery is a duplicate — no more retries.
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultDuplicate {
+		t.Fatalf("third dispatch = %v, want Duplicate", got)
+	}
+	if attempts != 2 {
+		t.Fatalf("handler ran %d times, want 2 (once + one retry)", attempts)
+	}
+}
+
+func TestDispatchMediaFailedRefunds(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(ctx context.Context, cc *CommandContext) error {
+		cc.MarkMediaFailed() // media plumbing reports failure through cc
+		return nil
+	}))
+	p.grantCredits(t, 100)
+	env := dmEnv("msg-media", "paid")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed", got)
+	}
+	if status := p.txStatus(t); status != "refunded" {
+		t.Fatalf("tx status = %s, want refunded", status)
+	}
+	if len(p.msgr.replies) == 0 || !strings.Contains(p.msgr.replies[0], "refund") {
+		t.Fatalf("media-failure feedback missing: %q", p.msgr.replies)
+	}
+}
+
+func TestDispatchPanicRecoveredAndRefunded(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+		panic("kaboom")
+	}))
+	p.grantCredits(t, 100)
+	env := dmEnv("msg-panic", "paid")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed (panic must be recovered)", got)
+	}
+	if status := p.txStatus(t); status != "refunded" {
+		t.Fatalf("tx status = %s, want refunded", status)
+	}
+}
+
+// ---------- guards ----------
+
+func TestDispatchReactionAbortedNotSilent(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	env := dmEnv("msg-react", "paid")
+	env.Kind = ingest.KindReaction
+	env.ReactionEmoji = "👍"
+	env.ReactionTargetID = "target-1"
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultGuardRejected {
+		t.Fatalf("dispatch = %v, want GuardRejected", got)
+	}
+	if p.aborts != 1 {
+		t.Fatalf("AbortReaction ran %d times, want explicit feedback", p.aborts)
+	}
+	if len(p.msgr.reacts) != 1 || p.msgr.reacts[0][1] != "target-1" {
+		t.Fatalf("reaction feedback = %v, want ❌ on target-1", p.msgr.reacts)
+	}
+}
+
+func TestDispatchGuardRejectionDoesNotRetry(t *testing.T) {
+	p := newPipeline(t, RouteSpec{
+		Name: "ownerthing", OwnerOnly: true,
+		Handler: func(context.Context, *CommandContext) error { return nil },
+	})
+	env := dmEnv("msg-guard", "ownerthing")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultGuardRejected {
+		t.Fatalf("dispatch = %v, want GuardRejected", got)
+	}
+	// Guard rejections journal Succeeded: redelivery is a duplicate, never a
+	// retry of a command that was correctly refused.
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultDuplicate {
+		t.Fatalf("redelivery = %v, want Duplicate", got)
+	}
+}
+
+func TestDispatchPrivateMode(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p.d.Config = func() bool { return false }
+
+	env := dmEnv("msg-priv", "paid")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultGuardRejected {
+		t.Fatalf("non-owner = %v, want GuardRejected", got)
+	}
+	if len(p.msgr.replies) != 1 {
+		t.Fatalf("replies = %d, want polite reject", len(p.msgr.replies))
+	}
+
+	ownerEnv := dmEnv("msg-priv-owner", "paid")
+	ownerEnv.SenderJID = ownerJID
+	if got := p.d.Dispatch(context.Background(), ownerEnv, time.Now()); got != ResultOK {
+		t.Fatalf("owner = %v, want OK (owners bypass private mode)", got)
+	}
+}
+
+func TestDispatchGroupBan(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p.groups.banned["paid"] = true
+	env := dmEnv("msg-ban", "paid")
+	env.IsGroup = true
+	env.ChatJID = groupJID
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultGuardRejected {
+		t.Fatalf("dispatch = %v, want GuardRejected", got)
+	}
+	if len(p.msgr.replies) != 1 || !strings.Contains(p.msgr.replies[0], "paid") {
+		t.Fatalf("ban feedback missing: %q", p.msgr.replies)
+	}
+}
+
+func TestDispatchRateLimited(t *testing.T) {
+	p := newPipeline(t, RouteSpec{
+		Name: "spammy", RateLimitPerMin: 1,
+		Handler: func(context.Context, *CommandContext) error { return nil },
+	})
+	now := time.Now()
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-rl-1", "spammy"), now); got != ResultOK {
+		t.Fatalf("first = %v, want OK", got)
+	}
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-rl-2", "spammy"), now); got != ResultGuardRejected {
+		t.Fatalf("second = %v, want GuardRejected (rate limited)", got)
+	}
+}
+
+// ---------- observability ----------
+
+func TestDispatchTimerStages(t *testing.T) {
+	var cc *CommandContext
+	p := newPipeline(t, RouteSpec{
+		Name: "timing", Handler: func(ctx context.Context, got *CommandContext) error {
+			cc = got
+			return nil
+		},
+	})
+	env := dmEnv("msg-time", "timing")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	snap := cc.Timer.Snapshot()
+	for _, stage := range []string{observability.StageIngest, observability.StageGuard, observability.StageReserve, observability.StageHandler, observability.StageSend, observability.StageTotal} {
+		if _, ok := snap[stage]; !ok {
+			t.Fatalf("stage %q missing from timing snapshot %v", stage, snap)
+		}
+	}
+}
