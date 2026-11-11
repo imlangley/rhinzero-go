@@ -1,0 +1,253 @@
+// runtime.go — the inbound-to-reply pipeline: builds credits owner matcher,
+// AI stack, command registry (all builtin + domain commands), freezes it into
+// the immutable Router, and wires the dispatcher plus every outbound/send
+// hook (ephemeral policy). HandleInboundMessage is the single entry the
+// WhatsApp event loop calls for every events.Message.
+package app
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/ai/composer"
+	"github.com/imlangley/rhinzero-go/internal/ai/pel"
+	"github.com/imlangley/rhinzero-go/internal/ai/provider"
+	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+// pendingWiring holds components built at boot whose live WhatsApp surfaces
+// (media messenger, group transport, download front-ends) attach later, when
+// the socket exists (attachWhatsAppRuntime).
+type pendingWiring struct {
+	cmdDeps    *commands.Deps
+	dispatcher *dispatch.Dispatcher
+}
+
+// wireRuntime builds every dispatch-facing subsystem. Called once from Boot
+// with the queues + deduper already created; on error the caller tears the
+// App down.
+func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue, galQueue *download.Queue) error {
+	db := a.Store
+	if db == nil {
+		return fmt.Errorf("app: runtime wiring needs a booted store")
+	}
+
+	// Credits: owner matcher (env numbers + config.json owner list) + service.
+	var fileOwners []string
+	botName := "Rhinzero"
+	var tiers map[string]int
+	publicMode := true // fail open when no config file exists (dev bootstrap)
+	if a.ConfigMgr != nil {
+		snap := a.ConfigMgr.Snapshot()
+		fileOwners = snap.Owner
+		tiers = snap.Cfg.AffinityTiers
+		publicMode = snap.Cfg.Public
+		if snap.BotName != "" {
+			botName = snap.BotName
+		}
+	}
+	ownerMatcher := credits.NewOwnerMatcher([]string{a.Env.WAPhoneNumber}, fileOwners)
+	creditSvc := credits.NewService(db)
+
+	// AI stack: persona composer, provider client, default tool catalog, engine.
+	cache, perr := composer.NewPersonaCache("persona")
+	if perr != nil {
+		a.Logger.Warn("persona_cache_unavailable", "err", perr.Error())
+		cache = nil // composer falls back to the identity stub
+	}
+	aiProvider := provider.New(a.Env)
+	toolCatalog := aitools.NewCatalog(nil, aitools.CatalogOptions{DB: db})
+	engine := &pel.Engine{
+		Provider: aiProvider,
+		Tools:    toolCatalog,
+		DB:       db,
+		Config:   a.Env,
+		Prompt: composer.ComposeInput{
+			Cache:       cache,
+			BotFullName: botName,
+		},
+	}
+
+	// Command registry: builtins + all domain modules registered exactly
+	// once at boot, then frozen into the immutable O(1) Router.
+	registry := dispatch.NewRegistry()
+	cmdDeps := &commands.Deps{
+		Credits:      creditSvc,
+		DB:           db,
+		Config:       a.ConfigMgr,
+		Tiers:        tiers,
+		StartedAt:    time.Now(),
+		AI:           engine,
+		ImageEditP:   aiProvider,
+		Queue:        ytQueue,
+		GalleryQueue: galQueue,
+	}
+	if err := commands.RegisterAll(registry, cmdDeps); err != nil {
+		return fmt.Errorf("app: register commands: %w", err)
+	}
+	router := registry.Freeze()
+	cmdDeps.Router = router
+
+	dispatcher := &dispatch.Dispatcher{
+		Router:  router,
+		Credits: creditSvc,
+		DB:      db,
+		Deduper: deduper,
+		Owner:   ownerMatcher.IsOwner,
+		Config:  func() bool { return publicMode },
+		Logger:  a.Logger,
+	}
+	a.mu.Lock()
+	a.Router = router
+	a.Dispatcher = dispatcher
+	a.pending = &pendingWiring{cmdDeps: cmdDeps, dispatcher: dispatcher}
+	a.mu.Unlock()
+	return nil
+}
+
+// attachWhatsAppRuntime connects the live adapter surfaces (media messenger,
+// group transport, ephemeral send hook, event subscription). No-op in
+// SkipWhatsApp mode.
+func attachWhatsAppRuntime(a *App, svc *wa.Service) {
+	a.mu.Lock()
+	wiring := a.pending
+	a.mu.Unlock()
+	if wiring == nil || wiring.cmdDeps == nil {
+		return
+	}
+	adapter := newWAAdapter(svc)
+	wiring.cmdDeps.Media = adapter
+	wiring.cmdDeps.GroupsTransport = adapter
+	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
+	svc.Sender().AddHook(ephemeralSendHook(a))
+	svc.RegisterHandler(func(anyEvt any) {
+		if evt, ok := anyEvt.(*events.Message); ok {
+			_ = a.HandleInboundMessage(context.Background(), evt)
+		}
+	})
+}
+
+// HandleInboundMessage runs one raw WhatsApp event through the full pipeline:
+// dedupe → normalize → group moderation pre-check → dispatcher. It is the
+// function wa.Service.RegisterHandler subscribes to.
+func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dispatch.Result {
+	a.mu.Lock()
+	dispatcher := a.Dispatcher
+	deduper := a.Deduper
+	a.mu.Unlock()
+	if dispatcher == nil || evt == nil {
+		return dispatch.ResultFailed
+	}
+
+	// Dedupe first (v1 hoisted dedupe ahead of everything else).
+	if deduper != nil {
+		switch deduper.Acquire("", evt.Info.ID, time.Now()) {
+		case ingest.AcquireDuplicate:
+			return dispatch.ResultDuplicate
+		case ingest.AcquireRetry, ingest.AcquireProcess:
+			// proceed (retry is re-journaled below)
+		}
+	}
+
+	var prefixes []string
+	if a.ConfigMgr != nil {
+		prefixes = a.ConfigMgr.Snapshot().Cfg.Prefixes
+	}
+	env, decision, reason := ingest.Normalize(evt, ingest.NormalizeOptions{
+		Prefixes:            prefixes,
+		AllowFromMeCommands: true, // owner self-commands (.d) keep working
+	})
+	switch decision {
+	case ingest.DecisionError:
+		a.Logger.Warn("ingest_error", "reason", reason)
+		return dispatch.ResultFailed
+	case ingest.DecisionSkip:
+		return dispatch.ResultOK // not actionable; not a dispatch failure
+	}
+
+	// Prefix-less frames (no command): drop unless the private auto-AI lane
+	// is on (v1 cfg.cfg.ai_interactive.private routes plain DMs to the AI).
+	if env.Command == "" {
+		if !a.ResolveAutoAI(env) {
+			return dispatch.ResultOK
+		}
+		// Auto-AI: route the plain DM through the .rhin handler.
+		env.Command = "rhin"
+	}
+
+	// Group moderation pre-check (antilink/antibot/antitoxic red lane). The
+	// dispatcher's group-ban guard re-checks bancmd on the command path.
+	if env.IsGroup {
+		if result, handled := a.moderateGroup(ctx, env); handled {
+			return result
+		}
+	}
+
+	result := dispatcher.Dispatch(ctx, env, time.Now())
+	if deduper != nil && env.MessageID != "" {
+		outcome := ingest.OutcomeSucceeded
+		if result == dispatch.ResultFailed {
+			outcome = ingest.OutcomeFailedRetryOnce
+		}
+		deduper.Mark(env.ChatJID, env.MessageID, outcome, time.Now())
+	}
+	return result
+}
+
+// moderateGroup runs the red-lane moderation checks for a group frame.
+// handled=true means moderation already decided the outcome.
+func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope) (dispatch.Result, bool) {
+	a.mu.Lock()
+	wiring := a.pending
+	a.mu.Unlock()
+	if wiring == nil || wiring.cmdDeps == nil || wiring.cmdDeps.DB == nil {
+		return dispatch.ResultOK, false
+	}
+	g, err := groups.Settings(ctx, wiring.cmdDeps.DB, env.ChatJID)
+	if err != nil {
+		a.Logger.Warn("moderation_settings_load_failed", "err", err)
+		return dispatch.ResultOK, false // fail open; dispatcher guards re-check
+	}
+	for _, verdict := range []groups.ModerationVerdict{
+		groups.AntilinkVerdict(g, env.RawText),
+		groups.AntibotVerdict(g, env.SenderJID),
+		groups.AntitoxicVerdict(g, env.RawText),
+	} {
+		if verdict.Action == groups.ActionNone {
+			continue
+		}
+		// Enforcement (delete/kick) needs the live adapter; until the
+		// WhatsApp shell lands the verdict is logged and the frame dropped.
+		a.Logger.Warn("moderation_hit",
+			"chat", env.ChatJID, "action", string(verdict.Action),
+			"reason", verdict.Reason, "matched", verdict.Matched,
+			"msg_id", env.MessageID)
+		return dispatch.ResultOK, true
+	}
+	return dispatch.ResultOK, false
+}
+
+// ResolveAutoAI reports whether a prefix-less private message should run the
+// AI chat (v1 cfg.cfg.ai_interactive.private).
+func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
+	if env.Command != "" || env.IsGroup {
+		return false
+	}
+	if a.ConfigMgr == nil {
+		return false
+	}
+	return a.ConfigMgr.Snapshot().Cfg.AIInteractive.Private
+}
+
+// store keeps the import used when compiled without the WhatsApp adapter.
+var _ = store.ErrNotFound
