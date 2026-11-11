@@ -1,8 +1,8 @@
 package interactive
 
 import (
-	"encoding/base64"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -10,8 +10,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// decodeUnifiedResponse extracts the base64 unifiedResponse.data bytes - the
-// JSON is the ONLY serialization there; no double base64/byte encoding.
+// decodeUnifiedResponse extracts the unifiedResponse.data bytes - the JSON is
+// the ONLY serialization there; no double base64/byte encoding.
 func decodeUnifiedResponse(t *testing.T, data []byte) map[string]any {
 	t.Helper()
 	var decoded map[string]any
@@ -21,10 +21,10 @@ func decodeUnifiedResponse(t *testing.T, data []byte) map[string]any {
 	return decoded
 }
 
-func TestBuildWireShape(t *testing.T) {
-	msg, err := Build("<!DOCTYPE html><html><body>hi</body></html>", "Tic Tac Toe", "Tic Tac Toe")
+func TestBuildRichHTMLWireShape(t *testing.T) {
+	msg, err := BuildRichHTML("<!DOCTYPE html><html><body>hi</body></html>", "Tic Tac Toe", "Tic Tac Toe")
 	if err != nil {
-		t.Fatalf("Build: %v", err)
+		t.Fatalf("BuildRichHTML: %v", err)
 	}
 	mci := msg.GetMessageContextInfo()
 	if mci == nil || mci.GetBotMetadata() == nil {
@@ -73,29 +73,17 @@ func TestBuildWireShape(t *testing.T) {
 	}
 }
 
-func TestBuildUnifiedResponsePayload(t *testing.T) {
+func TestBuildRichHTMLUnifiedResponsePayload(t *testing.T) {
 	markup := "<!DOCTYPE html><title>T</title><p>aq\"ui' `test`</p>"
-	msg, err := Build(markup, "2048", "2048")
+	msg, err := BuildRichHTML(markup, "2048", "2048")
 	if err != nil {
-		t.Fatalf("Build: %v", err)
+		t.Fatalf("BuildRichHTML: %v", err)
 	}
 	ur := msg.GetBotForwardedMessage().GetMessage().GetRichResponseMessage().GetUnifiedResponse()
 	if ur == nil || len(ur.GetData()) == 0 {
 		t.Fatal("missing unifiedResponse.data")
 	}
-	// data IS the JSON (proto bytes); verify it decodes directly - no
-	// second base64/byte layer.
 	payload := decodeUnifiedResponse(t, ur.GetData())
-
-	var responseID string
-	if err := json.Unmarshal(ur.GetData(), &struct {
-		ResponseID *string `json:"response_id"`
-	}{&responseID}); err != nil || responseID == "" {
-		t.Fatalf("response_id missing/invalid: %q err=%v", responseID, err)
-	}
-	if !strings.Contains(responseID, "-") || len(responseID) != 36 {
-		t.Fatalf("response_id not UUID-shaped: %q", responseID)
-	}
 
 	sections, ok := payload["sections"].([]any)
 	if !ok || len(sections) != 1 {
@@ -118,79 +106,89 @@ func TestBuildUnifiedResponsePayload(t *testing.T) {
 	if !ok || len(ts) != 0 {
 		t.Fatalf("trusted_sources = %#v, want empty array", prim["trusted_sources"])
 	}
+	// response_id: v1 randomUUID shape + real v4 version/variant bits.
+	responseID, _ := payload["response_id"].(string)
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).
+		MatchString(responseID) {
+		t.Fatalf("response_id is not a v4 UUID: %q", responseID)
+	}
 }
 
-func TestBuildProtoMarshalRoundTrip(t *testing.T) {
-	msg, err := Build("<p>x</p>", "Catur", "Catur")
+func TestBuildRichHTMLProtoMarshalRoundTrip(t *testing.T) {
+	msg, err := BuildRichHTML("<p>x</p>", "Catur", "Catur")
 	if err != nil {
-		t.Fatalf("Build: %v", err)
+		t.Fatalf("BuildRichHTML: %v", err)
 	}
 	wire, err := proto.Marshal(msg)
 	if err != nil {
 		t.Fatalf("proto.Marshal: %v", err)
 	}
-	var back proto.Message = msg
-	_ = back // silence unused in case of refactor
-	var msg2 = msg.ProtoReflect().New().Interface()
+	msg2 := msg.ProtoReflect().New().Interface()
 	if err := proto.Unmarshal(wire, msg2); err != nil {
 		t.Fatalf("proto.Unmarshal: %v", err)
 	}
 	if !proto.Equal(msg, msg2) {
 		t.Fatal("proto round-trip changed the message")
 	}
-	// And the base64 story is literally base64(json) for the wire JSON
-	// serializers: encode/decode the data field once, compared to the
-	// decoded payload.
-	ur := msg.GetBotForwardedMessage().GetMessage().GetRichResponseMessage().GetUnifiedResponse()
-	encoded := base64.StdEncoding.EncodeToString(ur.GetData())
-	raw, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || string(raw) != string(ur.GetData()) {
-		t.Fatal("unifiedResponse.data is not plain JSON bytes (unexpected double encoding)")
-	}
 }
 
-func TestBuildFallbackTitleTruncation(t *testing.T) {
-	longTitle := strings.Repeat("x", 300)
-	msg, err := Build("<p>y</p>", longTitle, longTitle)
+func TestBuildRichHTMLTruncatesByRunes(t *testing.T) {
+	// Multi-byte runes must not be split: 150 runes of "é" (2 bytes each)
+	// become exactly 120 intact runes, never a broken sequence.
+	longTitle := strings.Repeat("é", 150)
+	msg, err := BuildRichHTML("<p>y</p>", longTitle, longTitle)
 	if err != nil {
-		t.Fatalf("Build: %v", err)
+		t.Fatalf("BuildRichHTML: %v", err)
 	}
-	bm := msg.GetMessageContextInfo().GetBotMetadata()
-	if got := bm.GetMessageDisclaimerText(); len(got) > 120 {
-		t.Fatalf("disclaimer len = %d, max 120", len(got))
+	disclaimer := msg.GetMessageContextInfo().GetBotMetadata().GetMessageDisclaimerText()
+	if got := len([]rune(disclaimer)); got != 120 {
+		t.Fatalf("disclaimer runes = %d, want 120", got)
+	}
+	if !strings.HasPrefix(longTitle, disclaimer) {
+		t.Fatal("disclaimer is not a rune prefix of the title (split multi-byte rune)")
 	}
 	sub := msg.GetBotForwardedMessage().GetMessage().GetRichResponseMessage().GetSubmessages()[0]
-	if got := sub.GetMessageText(); len(got) > 400 {
-		t.Fatalf("fallback text len = %d, max 400", len(got))
+	if got := len([]rune(sub.GetMessageText())); got > 400 {
+		t.Fatalf("fallback text runes = %v, max 400", got)
 	}
-	if got := msg.GetMessageContextInfo().GetBotMetadata().GetMessageDisclaimerText(); len(got) != 120 {
-		t.Fatalf("disclaimer should be truncated to exactly 120, got %d", len(got))
+	// ASCII cap still lands exactly on 120.
+	ascii := strings.Repeat("x", 300)
+	msg2, err := BuildRichHTML("<p>y</p>", ascii, "")
+	if err != nil {
+		t.Fatalf("BuildRichHTML: %v", err)
+	}
+	if got := msg2.GetMessageContextInfo().GetBotMetadata().GetMessageDisclaimerText(); len(got) != 120 {
+		t.Fatalf("ascii disclaimer len = %d, want 120", len(got))
 	}
 }
 
-func TestBuildEmptyHTMLRejected(t *testing.T) {
+func TestBuildRichHTMLEmptyHTMLRejected(t *testing.T) {
 	for _, html := range []string{"", "   ", "\n\t"} {
-		if msg, err := Build(html, "t", "f"); err == nil {
-			t.Fatalf("Build(%q) = %+v, want error", html, msg)
+		if msg, err := BuildRichHTML(html, "t", "f"); err == nil {
+			t.Fatalf("BuildRichHTML(%q) = %+v, want error", html, msg)
 		}
 	}
 }
 
-func TestBuildSizeCap(t *testing.T) {
+func TestBuildRichHTMLSizeCap(t *testing.T) {
 	big := strings.Repeat("a", 900_001)
-	if msg, err := Build(big, "t", "f"); err == nil {
-		t.Fatalf("Build(900k+1) = %+v, want size error", msg)
+	if msg, err := BuildRichHTML(big, "t", "f"); err == nil {
+		t.Fatalf("BuildRichHTML(900k+1) = %+v, want size error", msg)
 	}
-	// Exactly at cap is fine.
-	if _, err := Build(strings.Repeat("a", 900_000), "t", "f"); err != nil {
-		t.Fatalf("Build(900k): %v", err)
+	// Exactly at cap is fine and stays valid UTF-8 through the JSON encode.
+	msg, err := BuildRichHTML(strings.Repeat("a", 900_000), "t", "f")
+	if err != nil {
+		t.Fatalf("BuildRichHTML(900k): %v", err)
+	}
+	if !json.Valid(msg.GetBotForwardedMessage().GetMessage().GetRichResponseMessage().GetUnifiedResponse().GetData()) {
+		t.Fatal("unifiedResponse.data is not valid JSON at the size cap")
 	}
 }
 
-func TestBuildFallbackDefaults(t *testing.T) {
-	msg, err := Build("<p>z</p>", "", "")
+func TestBuildRichHTMLFallbackDefaults(t *testing.T) {
+	msg, err := BuildRichHTML("<p>z</p>", "", "")
 	if err != nil {
-		t.Fatalf("Build: %v", err)
+		t.Fatalf("BuildRichHTML: %v", err)
 	}
 	sub := msg.GetBotForwardedMessage().GetMessage().GetRichResponseMessage().GetSubmessages()[0]
 	if sub.GetMessageText() != "game" {

@@ -58,10 +58,11 @@ func (dp *Deps) gameCmd() dispatch.HandlerFunc {
 		}
 		entry, ok := games.Resolve(arg)
 		if !ok {
-			// v1 slices the unknown name to 30 chars before echoing it.
+			// v1 slices the unknown name before echoing it; by runes so a
+			// multi-byte name never splits mid-character.
 			shown := arg
-			if len(shown) > 30 {
-				shown = shown[:30]
+			if r := []rune(shown); len(r) > 30 {
+				shown = string(r[:30])
 			}
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 				fmt.Sprintf("game tidak dikenal: %q. ketik `.game` untuk daftar.", shown))
@@ -70,13 +71,17 @@ func (dp *Deps) gameCmd() dispatch.HandlerFunc {
 		if sender == nil {
 			// No rich-HTML adapter wired: the honest answer is the catalog
 			// help, never a claim that a game was sent.
+			// integration note: this path currently returns nil (counted as
+			// success). v1 charged Cost 1 for .game; when the dispatcher
+			// grows a usage-refund path, this degradation should reuse it
+			// instead of committing the lease - do not fake a success here.
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, gameHelp())
 		}
 		html, err := games.HTML(entry)
 		if err != nil {
 			return fmt.Errorf("game %s: %w", entry.Name, err)
 		}
-		msg, err := interactive.Build(html, entry.Title, entry.Title)
+		msg, err := interactive.BuildRichHTML(html, entry.Title, entry.Title)
 		if err != nil {
 			return fmt.Errorf("game %s: %w", entry.Name, err)
 		}
