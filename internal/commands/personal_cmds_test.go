@@ -11,6 +11,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // ── harness ────────────────────────────────────────────────────────────────
@@ -33,6 +34,7 @@ func (m *personalMessenger) ReplyText(_ context.Context, chatJID, _, _, text str
 }
 
 func (m *personalMessenger) React(context.Context, string, string, string) error { return nil }
+func (m *personalMessenger) Send(context.Context, string, *waE2E.Message) error  { return nil }
 func (m *personalMessenger) RevokeMessage(context.Context, string, string, string) error {
 	return nil
 }
