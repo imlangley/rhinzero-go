@@ -1,0 +1,26 @@
+# Operator-local: never commit
+AGENTS.md
+.env
+.env.*
+!.env.example
+
+# Runtime state / session
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.auth/
+.cookies/
+data/
+
+# Build artifacts
+/dist/
+*.exe
+
+# Spike throwaway artifacts
+/tmp/
+/spikes/
+
+# Agent/editor state
+.opencode/
+.claude/
+.omo/
