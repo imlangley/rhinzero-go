@@ -22,7 +22,10 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // EphemeralOnSeconds is the v1 EPHEMERAL_ON_SECONDS on value.
@@ -66,6 +69,13 @@ type Deps struct {
 	GalleryQueue *download.Queue
 	// TempDir overrides os.TempDir for download scratch dirs (tests).
 	TempDir string
+
+	// EphemeralToggle drives one `.set ephemeral` change out to WhatsApp
+	// (account default + group sweep, v1 ephemeralPolicy). nil ⇒ config-only.
+	EphemeralToggle ephemeral.ToggleFunc
+	// InteractiveSender sends a pre-built interactive proto (list menu).
+	// nil ⇒ .menu degrades to the text fallback.
+	InteractiveSender InteractiveSender
 }
 
 // ── Mockable domain surfaces (v1's mythical "handler without a socket") ─────
@@ -89,6 +99,13 @@ type MediaMessenger interface {
 // DownloadMediaFunc resolves one envelope's media bytes (attached message or
 // its quoted target) plus the sniffed MIME type.
 type DownloadMediaFunc func(ctx context.Context, env ingest.Envelope) (data []byte, mime string, err error)
+
+// InteractiveSender sends one pre-built interactive message (list menu).
+// The adapter implementation rides interactive.SendRequestExtraOf's biz/bot
+// nodes through SendProto so WhatsApp renders the native-flow payload.
+type InteractiveSender interface {
+	SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error
+}
 
 // GroupActionTransport is the WhatsApp group-mutation surface the admin
 // commands drive (v1 client.group.*).
@@ -159,7 +176,6 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 
 func (dp *Deps) menu() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		var b strings.Builder
 		botName := "Rhinzero"
 		if dp.Config != nil {
 			if name := dp.Config.Snapshot().BotName; name != "" {
@@ -170,19 +186,55 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 		if cc.IsOwner {
 			role = "Owner"
 		}
-		fmt.Fprintf(&b, "╭─⬡〔 ✦ %s 〕─⬡\n│ 👤 %s · %s\n│ 📚 %d perintah\n", botName, cc.Envelope.PushName, role, dp.Router.Len())
+		header := fmt.Sprintf("✦ %s ✦\n👤 %s · %s · 📚 %d perintah", botName, cc.Envelope.PushName, role, dp.Router.Len())
 
 		filter := ""
 		if len(cc.Envelope.Args) > 0 {
 			filter = strings.ToLower(cc.Envelope.Args[0])
 		}
-		matched := false
-		for _, cat := range dp.Router.Categories() {
-			if filter != "" && filter != strings.ToLower(cat.Category) {
-				continue
+		cats := dp.Router.Categories()
+		var matched []dispatch.CatalogEntry
+		for _, cat := range cats {
+			if filter == "" || filter == strings.ToLower(cat.Category) {
+				matched = append(matched, cat)
 			}
-			matched = true
-			fmt.Fprintf(&b, "\n╭─⬡〔 %s 〕─⬡\n", strings.ToUpper(cat.Category))
+		}
+		if len(matched) == 0 {
+			names := make([]string, 0, len(cats))
+			for _, c := range cats {
+				names = append(names, c.Category)
+			}
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+				fmt.Sprintf("Kategori %q ga ada. Pilihan: %s", filter, strings.Join(names, ", ")))
+		}
+
+		// Interactive list when the adapter can render one (v1 .menu native
+		// single-select list; row ids are ".cmd" strings — ingest feeds them
+		// back through the normal command parse).
+		if filter == "" && dp.InteractiveSender != nil {
+			sections := make([]interactive.ListSection, 0, len(matched))
+			for _, cat := range matched {
+				rows := make([]interactive.ListRow, 0, len(cat.Commands))
+				for _, cmd := range cat.Commands {
+					rows = append(rows, interactive.ListRow{
+						Title:       "." + cmd.Name,
+						Description: cmd.Description,
+						RowID:       "." + cmd.Name,
+					})
+				}
+				sections = append(sections, interactive.ListSection{Title: strings.ToUpper(cat.Category), Rows: rows})
+			}
+			if msg, err := interactive.BuildListMessage(header, "Pilih perintah:", "Menu", "", sections); err == nil {
+				return dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
+			}
+			// build error ⇒ text fallback below (invalid catalog shapes are
+			// impossible with a frozen router, but never bet the menu on it).
+		}
+
+		var b strings.Builder
+		b.WriteString(header)
+		for _, cat := range matched {
+			fmt.Fprintf(&b, "\n\n╭─⬡〔 %s 〕─⬡\n", strings.ToUpper(cat.Category))
 			for _, cmd := range cat.Commands {
 				fmt.Fprintf(&b, "│ ◦ .%s", cmd.Name)
 				if len(cmd.Aliases) > 0 {
@@ -193,14 +245,7 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 				}
 				b.WriteString("\n")
 			}
-			b.WriteString("╰────────────────⬡\n")
-		}
-		if !matched {
-			cats := make([]string, 0, len(dp.Router.Categories()))
-			for _, c := range dp.Router.Categories() {
-				cats = append(cats, c.Category)
-			}
-			fmt.Fprintf(&b, "\nKategori %q ga ada. Pilihan: %s", filter, strings.Join(cats, ", "))
+			b.WriteString("╰────────────────⬡")
 		}
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, b.String())
 	}
@@ -451,6 +496,11 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
 			"pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
 	}
+	scope, enabled, ok := ephemeral.ParseScope(val)
+	if !ok {
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
+			"pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
+	}
 	err := dp.Config.Update(func(fc *config.FileConfig) error {
 		c := &fc.Cfg
 		switch val {
@@ -472,8 +522,26 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 	if err != nil {
 		return fmt.Errorf("set ephemeral: %w", err)
 	}
+	if dp.EphemeralToggle != nil {
+		c := &dp.Config.Snapshot().Cfg
+		states := ephemeral.ScopeStates{
+			All: triState(c.Ephemeral), Group: triState(c.EphemeralGroup), Private: triState(c.EphemeralPrivate),
+		}
+		if err := dp.EphemeralToggle(ctx, states, scope, enabled); err != nil {
+			return fmt.Errorf("set ephemeral %s: %w", val, err)
+		}
+	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
 		fmt.Sprintf("✅ ephemeral %s → %s", val, ephemeralLabel(&dp.Config.Snapshot().Cfg)))
+}
+
+// triState maps the config's seconds encoding (0 = off, >0 = on with that
+// duration) onto ScopeStates' 1/-1/0 contract so IsScopeEnabled resolves.
+func triState(seconds int) int {
+	if seconds > 0 {
+		return 1
+	}
+	return -1
 }
 
 // boolToggle returns a pointer into RuntimeCfg for a toggle key, or nil.

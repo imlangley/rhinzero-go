@@ -72,13 +72,6 @@ func (c *CookieCache) cookiesDir() string {
 	return filepath.Join(c.root, cookiesDirName)
 }
 
-// Snapshot returns the current sync generation (never nil after the first
-// SyncIfNeeded; before that it is nil so callers can distinguish "no cookies
-// synced yet" from "synced and unchanged").
-func (c *CookieCache) Snapshot() *cookieSnapshot {
-	return c.snapshot.Load()
-}
-
 // SyncIfNeeded checks the merged sources' mtimes and, when any changed since
 // the last sync, rewrites the provider files. Returns whether a sync ran.
 // The check itself is two os.Stat calls on the merged sources — no blocking

@@ -136,6 +136,26 @@ func (db *DB) ForgetChat(ctx context.Context, jid string) error {
 	})
 }
 
+// ListKnownGroupJIDs returns every group JID the local archive has a
+// settings row for. These are the PruneStaleGroups candidates: a JID the
+// server's membership list no longer carries is a prune candidate.
+func (db *DB) ListKnownGroupJIDs(ctx context.Context) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT group_jid FROM group_settings`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list known group jids: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var jid string
+		if err := rows.Scan(&jid); err != nil {
+			return nil, fmt.Errorf("store: scan group jid: %w", err)
+		}
+		out = append(out, jid)
+	}
+	return out, rows.Err()
+}
+
 // CheckAndIncrementRateLimit atomically increments the counter for scopeKey
 // within a sliding fixed window (v1 rate-limit defaults: count + timestamp).
 // When the window has ended the counter resets before incrementing.

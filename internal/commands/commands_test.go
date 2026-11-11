@@ -2,6 +2,8 @@ package commands
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,7 +14,9 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 const (
@@ -321,8 +325,93 @@ func TestSetEphemeralScopes(t *testing.T) {
 	}
 }
 
-// .set is OwnerOnly — the router guard rejects non-owners before any handler
-// code runs; assert the compiled route carries the flag.
+// TestSetEphemeralFiresToggle proves the wired `.set ephemeral` handler calls
+// the toggled-out WhatsApp surface with the scope the owner asked for, after
+// the config write succeeds. nil EphemeralToggle keeps the config-only path.
+func TestSetEphemeralFiresToggle(t *testing.T) {
+	h := newHarness(t)
+	var gotScope []string
+	h.deps.EphemeralToggle = func(_ context.Context, states ephemeral.ScopeStates, scope ephemeral.Scope, enabled bool) error {
+		gotScope = append(gotScope, fmt.Sprintf("%s:%v:%d/%d/%d", scope, enabled, states.All, states.Group, states.Private))
+		return nil
+	}
+	if out := h.reply(t, "eph-wire-1", ownerJID, "set", "ephemeral", "group-on"); !strings.Contains(out, "✅") {
+		t.Fatalf("group-on reply = %q", out)
+	}
+	if out := h.reply(t, "eph-wire-2", ownerJID, "set", "ephemeral", "priv-off"); !strings.Contains(out, "✅") {
+		t.Fatalf("priv-off reply = %q", out)
+	}
+	if len(gotScope) != 2 ||
+		gotScope[0] != "group:true:-1/1/-1" ||
+		gotScope[1] != "private:false:-1/1/-1" {
+		t.Fatalf("toggle calls = %v, want group:true and private:false with tri-state snapshots", gotScope)
+	}
+
+	// A toggle failure must fail the command (the owner must see it).
+	h.deps.EphemeralToggle = func(context.Context, ephemeral.ScopeStates, ephemeral.Scope, bool) error {
+		return errors.New("socket down")
+	}
+	env := ingest.Envelope{
+		MessageID: "eph-wire-3", ChatJID: userJID, SenderJID: ownerJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: "set", Args: []string{"ephemeral", "on"},
+	}
+	route, _ := h.router.Lookup("set")
+	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("set", observability.ChatDM), Reply: h.msgr}
+	if err := route.Spec.Handler(context.Background(), cc); err == nil || !strings.Contains(err.Error(), "socket down") {
+		t.Fatalf("failed toggle error = %v, want the wrapped toggle failure", err)
+	}
+}
+
+// TestMenuSendsInteractiveList proves .menu with an InteractiveSender sends
+// the pre-built list message through it (v1 native single-select list), and
+// falls back to text when the sender is absent.
+func TestMenuSendsInteractiveList(t *testing.T) {
+	h := newHarness(t)
+	var sent *waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = msg
+		return nil
+	})
+	h.run(t, "menu-i1", ownerJID, "menu")
+	if sent == nil {
+		t.Fatal("menu with InteractiveSender did not send the interactive message")
+	}
+	lm := sent.GetListMessage()
+	if lm == nil || len(lm.GetSections()) == 0 {
+		t.Fatalf("sent interactive message carries no list sections: %+v", sent)
+	}
+	rowCounts := 0
+	for _, sec := range lm.GetSections() {
+		rowCounts += len(sec.GetRows())
+	}
+	if rowCounts == 0 {
+		t.Fatal("interactive list has zero rows")
+	}
+	// First row id must be a runnable command (ingest feeds it back as
+	// "<cmd>" → the row itself cycles the menu/router contract).
+	if got := lm.GetSections()[0].GetRows()[0].GetRowID(); !strings.HasPrefix(got, ".") {
+		t.Fatalf("first row id = %q, want a .command string", got)
+	}
+
+	// Category filter bypasses the interactive path (focused text view).
+	h2 := newHarness(t)
+	if out := h2.reply(t, "menu-i2", ownerJID, "menu", "umum"); !strings.Contains(out, "menu") {
+		t.Fatalf("filtered .menu fell back to text: %q", out)
+	}
+	// No sender: text fallback (existing parity).
+	h3 := newHarness(t)
+	if out := h3.reply(t, "menu-i3", ownerJID, "menu"); !strings.Contains(out, "perintah") {
+		t.Fatalf("text fallback .menu = %q", out)
+	}
+}
+
+type interactiveSenderFunc func(ctx context.Context, chatJID string, msg *waE2E.Message) error
+
+func (f interactiveSenderFunc) SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error {
+	return f(ctx, chatJID, msg)
+}
+
 func TestSetIsOwnerOnly(t *testing.T) {
 	h := newHarness(t)
 	route, ok := h.router.Lookup("set")
