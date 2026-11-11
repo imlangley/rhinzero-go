@@ -2,9 +2,17 @@
 // single-select lists, plus the <biz>/<bot> stanza nodes that ride along via
 // whatsmeow.SendRequestExtra.AdditionalNodes. Two list surfaces are wired
 // (both the .menu path): BuildListMessage (bare ListMessage) and
-// BuildNativeFlowMenu (InteractiveMessage native_flow — the one accepted in
-// LID-addressed groups). buttons/carousel builders were removed as genuinely
-// unused — reintroduce them with their caller, not speculatively.
+// BuildNativeFlowMenu (InteractiveMessage native_flow). buttons/carousel
+// builders were removed as genuinely unused — reintroduce them with their
+// caller, not speculatively.
+//
+// On the group err-479 report: bare ListMessage was the observed failing send
+// (production log), and v1 sends `.menu` as an interactiveMessage native_flow
+// (others.js default menuOption), so that is the v2 shape too. That the err was
+// caused by bare-ListMessage rejection in a LID-addressed group is a hypothesis
+// from third-party reports, NOT proven here; what is proven is that the v2 menu
+// now mirrors the v1 wire shape. Wrapping is per-builder in v1
+// (connection/carousel.js:210-213 defaults to viewOnce), not universal.
 //
 // List construction proven by the M0.4 spike (spikes/interactive-proto,
 // commit 62129bb), which showed these constructs serialize through
@@ -34,11 +42,15 @@ type ListSection struct {
 
 // BuildNativeFlowMenu builds a native-flow interactive message
 // (InteractiveMessage + NativeFlowMessage with a single_select button) —
-// the v1 `.menu` shape (others.js default menuOption). Bare ListMessage is
-// rejected by the server in LID-addressed groups (err 479), so this is the
-// builder the menu must use there; paramsJSON mirrors others.js:441-449:
+// the v1 `.menu` shape (others.js default menuOption). paramsJSON mirrors
+// others.js:441-449:
 // {"title":"All Menu","sections":[{title, highlight_label?, rows:[{title,
 // description?, id}]}]}.
+//
+// The message is built bare here, matching v1's bare listMessage
+// (connection/carousel.js:245) and the .menu sendContent path; v1's generic
+// sendNativeFlow defaults to a viewOnce wrapper (carousel.js:210-213), which
+// nodes.go handles identically because classification unwraps first.
 func BuildNativeFlowMenu(header, body, footer string, sections []ListSection) (*waE2E.Message, error) {
 	if len(sections) == 0 {
 		return nil, fmt.Errorf("interactive: at least one section is required")
