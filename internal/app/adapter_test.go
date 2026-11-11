@@ -7,6 +7,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 )
 
 // pngPayload is a minimal valid PNG header (http.DetectContentType → image/png).
@@ -100,5 +101,30 @@ func TestDownloadMediaSelection(t *testing.T) {
 	data, _, err = w.downloadMedia(context.Background(), env)
 	if err == nil || data != nil {
 		t.Fatalf("failed download = (%v, %v), want nil data + error", data, err)
+	}
+}
+
+// TestGroupSetOpenAnnouncePolarity pins the v1 semantic (group.js: open ->
+// announcement=false, close -> announcement=true) so the argument can never
+// silently invert again.
+func TestGroupSetOpenAnnouncePolarity(t *testing.T) {
+	var gotAnnounce bool
+	var called bool
+	w := &waAdapter{setAnnounce: func(_ context.Context, _ types.JID, announce bool) error {
+		called, gotAnnounce = true, announce
+		return nil
+	}}
+
+	if err := w.GroupSetOpen(context.Background(), "120363000000000000@g.us", false); err != nil {
+		t.Fatalf("GroupSetOpen(open): %v", err)
+	}
+	if !called || gotAnnounce {
+		t.Fatalf("open -> announce=%v, want false (group is open)", gotAnnounce)
+	}
+	if err := w.GroupSetOpen(context.Background(), "120363000000000000@g.us", true); err != nil {
+		t.Fatalf("GroupSetOpen(close): %v", err)
+	}
+	if gotAnnounce != true {
+		t.Fatalf("close -> announce=%v, want true (admins-only)", gotAnnounce)
 	}
 }
