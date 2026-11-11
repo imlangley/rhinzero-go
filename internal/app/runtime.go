@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
@@ -207,8 +208,11 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		if !a.ResolveAutoAI(env) {
 			return dispatch.ResultOK
 		}
-		// Auto-AI: route the plain DM through the .rhin handler.
+		// Auto-AI: route the plain DM through the .rhin handler, carrying
+		// the message text — resolveCommand never set RawArgs on a
+		// prefix-less frame, so without this the AI turn would be empty.
 		env.Command = "rhin"
+		env.RawArgs = strings.TrimSpace(env.RawText)
 	}
 
 	// Group moderation pre-check (antilink/antibot/antitoxic red lane). The
