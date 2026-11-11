@@ -63,7 +63,8 @@ func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, us
 	env := cc.Envelope
 	hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 	if !hasMedia || d.Media == nil || d.DownloadMedia == nil {
-		cc.MarkMediaFailed()
+		// v1 maker.js:330: no media → usage reply only, never a failure
+		// (MarkMediaFailed here made the dispatcher add a refund reply).
 		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		return nil, "", "", false, nil
 	}
