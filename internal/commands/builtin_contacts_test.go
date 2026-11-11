@@ -71,6 +71,73 @@ func TestBuildOwnerContactsEmpty(t *testing.T) {
 	}
 }
 
+// TestBuildOwnerContactsJSONNumber accepts a bare JSON number element: v1
+// coerces every element with String(contact?.number || contact), so a numeric
+// phone is valid and must not be silently skipped (menu-review F6).
+func TestBuildOwnerContactsJSONNumber(t *testing.T) {
+	raw := []json.RawMessage{
+		json.RawMessage(`628123456789`),
+		json.RawMessage(`628999000111`),
+	}
+	contacts := buildOwnerContacts(raw, nil, nil)
+	if got := len(contacts); got != 2 {
+		t.Fatalf("len(contacts) = %d, want 2 (JSON numbers must not be dropped)", got)
+	}
+	if !strings.Contains(contacts[0].Vcard, "waid=628123456789:+628123456789") {
+		t.Fatalf("vcard[0] = %q, want waid digits", contacts[0].Vcard)
+	}
+	if contacts[0].Name != "+628123456789" {
+		t.Fatalf("name[0] = %q, want +628123456789", contacts[0].Name)
+	}
+}
+
+// TestVcardEscape pins RFC 6350 §3.4 escaping of the values that could
+// otherwise forge card structure (newline) or break field splitting.
+func TestVcardEscape(t *testing.T) {
+	cases := map[string]string{
+		`plain`:        `plain`,
+		"a\nEND:VCARD": `a\nEND:VCARD`,
+		"a;b,c":        `a\;b\,c`,
+		`a\b`:          `a\\b`,
+		"":             "",
+	}
+	for in, want := range cases {
+		if got := vcardEscape(in); got != want {
+			t.Errorf("vcardEscape(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestBuildOwnerContactsVcardInjection proves an injected newline in a
+// displayName cannot terminate the vCard early.
+func TestBuildOwnerContactsVcardInjection(t *testing.T) {
+	raw := []json.RawMessage{
+		json.RawMessage(`{"number":"628123000000","displayName":"evil\nEND:VCARD\nBEGIN:VCARD"}`),
+	}
+	contacts := buildOwnerContacts(raw, nil, nil)
+	if len(contacts) != 1 {
+		t.Fatalf("len = %d, want 1", len(contacts))
+	}
+	vc := contacts[0].Vcard
+	// Count STRUCTURAL (unindented, unescaped) card delimiters: exactly one
+	// BEGIN/END pair, and the injected text kept escaped on the FN line.
+	var begins, ends int
+	for _, line := range strings.Split(vc, "\n") {
+		switch line {
+		case "BEGIN:VCARD":
+			begins++
+		case "END:VCARD":
+			ends++
+		}
+	}
+	if begins != 1 || ends != 1 {
+		t.Fatalf("vcard structure forged: begins=%d ends=%d in %q", begins, ends, vc)
+	}
+	if !strings.Contains(vc, `FN:evil\nEND:VCARD\nBEGIN:VCARD`) {
+		t.Fatalf("newlines were not escaped: %q", vc)
+	}
+}
+
 // TestOwnerContactsNoConfig asserts the handler replies "kontak owner belum
 // dikonfigurasi" when neither menu.ownerContacts nor FileConfig.Owner is set.
 func TestOwnerContactsNoConfig(t *testing.T) {

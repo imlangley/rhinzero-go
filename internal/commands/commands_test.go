@@ -17,6 +17,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -437,6 +438,36 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	h3 := newHarness(t)
 	if out := h3.reply(t, "menu-i3", ownerJID, "menu"); !strings.Contains(out, "perintah") {
 		t.Fatalf("text fallback .menu = %q", out)
+	}
+}
+
+// TestMenuFallbackOnlyOnDefinitiveReject pins the F4 gate: a definitive server
+// reject (whatsmeow.ErrServerReturnedError, e.g. 479) falls back to the text
+// menu, while an ambiguous failure (timeout / no ACK) stays SILENT so an
+// accepted-but-unacked send is never double-delivered.
+func TestMenuFallbackOnlyOnDefinitiveReject(t *testing.T) {
+	// Definitive reject ⇒ text fallback.
+	h := newHarness(t)
+	h.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
+		return fmt.Errorf("wa adapter: send interactive: %w 479", whatsmeow.ErrServerReturnedError)
+	})
+	if out := h.reply(t, "menu-fb-reject", ownerJID, "menu"); !strings.Contains(out, "perintah") {
+		t.Fatalf("definitive reject should fall back to text, got %q", out)
+	}
+
+	// Ambiguous error (deadline) ⇒ no text fallback (no reply at all).
+	h2 := newHarness(t)
+	called := false
+	h2.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
+		called = true
+		return context.DeadlineExceeded
+	})
+	h2.run(t, "menu-fb-timeout", ownerJID, "menu")
+	if !called {
+		t.Fatal("interactive sender was never called")
+	}
+	if len(h2.msgr.replies) != 0 {
+		t.Fatalf("ambiguous send must not double-deliver, got replies %v", h2.msgr.replies)
 	}
 }
 

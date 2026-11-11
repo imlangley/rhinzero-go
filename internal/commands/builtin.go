@@ -26,6 +26,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
@@ -114,6 +115,20 @@ type DownloadMediaFunc func(ctx context.Context, env ingest.Envelope) (data []by
 // nodes through SendProto so WhatsApp renders the native-flow payload.
 type InteractiveSender interface {
 	SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error
+}
+
+// errInteractiveRejected reports whether an interactive send failed in a way
+// that DEFINITIVELY proves the server did not accept the message, so a text
+// fallback cannot double-deliver. whatsmeow returns ErrServerReturnedError
+// ("server returned error <code>", send.go:469) only when the server answered
+// the send stanza with a non-zero error attr — a real reject (e.g. 479).
+//
+// Everything else (context deadline, socket close, no ACK) is AMBIGUOUS: the
+// message may have been accepted and merely not rendered/acked yet. Sending the
+// text menu then would deliver twice, so the menu handler stays silent instead.
+// An ACK is not a render confirmation either way.
+func errInteractiveRejected(err error) bool {
+	return err != nil && errors.Is(err, whatsmeow.ErrServerReturnedError)
 }
 
 // GroupActionTransport is the WhatsApp group-mutation surface the admin
@@ -263,12 +278,20 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 				sections = append(sections, interactive.ListSection{Title: strings.ToUpper(cat.Category), Rows: rows})
 			}
 			if msg, err := interactive.BuildNativeFlowMenu(header, "Pilih perintah:", "Rhin", sections); err == nil {
-				// Send failure (e.g. 479 on LID groups) falls back to the
-				// text menu instead of a silent dispatch_failed.
-				if err := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err == nil {
+				sendErr := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
+				if sendErr == nil {
 					return nil
 				}
-				// send error ⇒ text fallback below.
+				// A definitive server reject (479 etc.) ⇒ text fallback so the
+				// user still gets the menu. An ambiguous failure (timeout, no
+				// ACK) ⇒ stay silent: the interactive may already be delivered,
+				// and a second text menu would double-send.
+				if !errInteractiveRejected(sendErr) {
+					slog.Warn("menu_interactive_send_ambiguous",
+						"chat", cc.Envelope.ChatJID, "err", sendErr.Error())
+					return nil
+				}
+				// definitive reject ⇒ text fallback below.
 			}
 			// build error ⇒ text fallback below (invalid catalog shapes are
 			// impossible with a frozen router, but never bet the menu on it).
@@ -302,9 +325,11 @@ type ownerContact struct {
 	Vcard string
 }
 
-// buildOwnerContacts normalizes cfg menu.ownerContacts (string digits or an
-// object with number/displayName/email/url keys) into vCards, falling back to
-// FileConfig.Owner phone numbers (v1 global.owner) — others.js:37-99.
+// buildOwnerContacts normalizes cfg menu.ownerContacts (a bare string, a JSON
+// number, or an object with number/displayName/email/url keys) into vCards,
+// falling back to FileConfig.Owner phone numbers (v1 global.owner) —
+// others.js:37-99. v1 coerces every element with String(contact?.number ||
+// contact), so a numeric element is a valid phone, not a skip.
 func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallback []string) []ownerContact {
 	type objContact struct {
 		Number      string `json:"number"`
@@ -325,6 +350,12 @@ func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallb
 		var s string
 		if err := json.Unmarshal(el, &s); err == nil {
 			raws = append(raws, objContact{Number: s})
+			continue
+		}
+		// A JSON number (628123..., 628123.0, 6.28123e11) — v1 String()s it.
+		var num json.Number
+		if err := json.Unmarshal(el, &num); err == nil {
+			raws = append(raws, objContact{Number: num.String()})
 			continue
 		}
 		var o objContact
@@ -349,26 +380,55 @@ func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallb
 		}
 		var b strings.Builder
 		b.WriteString("BEGIN:VCARD\nVERSION:3.0\n")
-		fmt.Fprintf(&b, "FN:%s\n", name)
+		fmt.Fprintf(&b, "FN:%s\n", vcardEscape(name))
+		// waid is digits-only by construction, so it needs no escaping.
 		fmt.Fprintf(&b, "TEL;type=CELL;type=VOICE;waid=%s:+%s\n", digits, digits)
 		email := c.Email
 		if email == "" {
 			email = defaults["email"]
 		}
 		if email != "" {
-			fmt.Fprintf(&b, "item2.EMAIL;type=INTERNET:%s\nitem2.X-ABLabel:Email\n", email)
+			fmt.Fprintf(&b, "item2.EMAIL;type=INTERNET:%s\nitem2.X-ABLabel:Email\n", vcardEscape(email))
 		}
 		url := c.URL
 		if url == "" {
 			url = defaults["url"]
 		}
 		if url != "" {
-			fmt.Fprintf(&b, "item3.URL:%s\nitem3.X-ABLabel:Instagram\n", url)
+			fmt.Fprintf(&b, "item3.URL:%s\nitem3.X-ABLabel:Instagram\n", vcardEscape(url))
 		}
 		b.WriteString("END:VCARD")
 		out = append(out, ownerContact{Name: name, Vcard: b.String()})
 	}
 	return out
+}
+
+// vcardEscape applies RFC 6350 §3.4 text escaping to one vCard value:
+// backslash first, then comma/semicolon, then CR/LF as literal \n. Without
+// this a displayName like "a\nEND:VCARD" could forge card structure.
+func vcardEscape(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case ',':
+			b.WriteString(`\,`)
+		case ';':
+			b.WriteString(`\;`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			// dropped: CRLF collapses into the single \n above
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (dp *Deps) ownerContacts() dispatch.HandlerFunc {
