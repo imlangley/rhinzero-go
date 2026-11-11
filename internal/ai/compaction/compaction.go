@@ -186,14 +186,6 @@ func PlanCompaction(history []ai.Message, cfg Config) Plan {
 	}
 }
 
-// RecentTokens returns the token estimate of the preserved recent tail.
-func (p Plan) RecentTokens(history []ai.Message) int {
-	if p.Action != ActionSummarize {
-		return 0
-	}
-	return EstimateHistoryTokens(history[len(history)-p.RecentCount:])
-}
-
 // Split renders the execution inputs for an ActionSummarize plan: the text
 // handed to SummarizeFunc and the preserved recent tail.
 func Split(history []ai.Message, plan Plan) (toSummarize, recent []ai.Message) {
@@ -258,31 +250,6 @@ var ErrNoSummarizer = contextError("compaction: no summarizer configured")
 type contextError string
 
 func (e contextError) Error() string { return string(e) }
-
-// TrimToCap keeps the newest messages that fit within the hard ceiling,
-// always keeping at least one message even when it alone exceeds the cap
-// (v1 trimHistoryToCap port). Order is preserved.
-func TrimToCap(history []ai.Message, cfg Config) []ai.Message {
-	if len(history) == 0 {
-		return history
-	}
-	maxChars := cfg.maxHistory() * CharsPerToken
-	kept := make([]ai.Message, 0, len(history))
-	used := 0
-	for i := len(history) - 1; i >= 0; i-- {
-		size := len(history[i].Text)
-		if len(kept) > 0 && used+size > maxChars {
-			break
-		}
-		kept = append(kept, history[i])
-		used += size
-	}
-	// Reverse in place.
-	for l, r := 0, len(kept)-1; l < r; l, r = l+1, r-1 {
-		kept[l], kept[r] = kept[r], kept[l]
-	}
-	return kept
-}
 
 // TruncateOversizedSingle bounds a single message that alone exceeds the
 // hard cap: keep as much as fits within MaxHistoryTokens chars and append

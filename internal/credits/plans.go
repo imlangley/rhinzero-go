@@ -92,25 +92,6 @@ func WIBWindow(now time.Time) WindowInfo {
 	}
 }
 
-// EffectiveDailyAllowance returns plan base + affinity bonus for the window.
-// Owners are unlimited (allowance is nominal); unlimited plans take no
-// affinity bonus (v1 calculateCreditStatus parity).
-func EffectiveDailyAllowance(plan string, tier AffinityTier, isOwner bool) int {
-	if isOwner {
-		return unlimitedAllowance
-	}
-	p := Plans[NormalizePlan(plan, false)]
-	if p.Unlimited {
-		return unlimitedAllowance
-	}
-	return p.CreditLimit + affinityCreditBonus[string(tier)]
-}
-
-// unlimitedAllowance stands in for v1's Infinity in int form; callers treat
-// any plan whose Unlimited flag is set (or isOwner) as uncapped rather than
-// comparing against this number.
-const unlimitedAllowance = 1<<31 - 1
-
 func lowerTrim(s string) string {
 	b := []byte(s)
 	for i := range b {

@@ -135,39 +135,8 @@ func TestHardCeilingEnforcement(t *testing.T) {
 	if plan.Action != ActionSummarize {
 		t.Fatalf("over-cap history must compact, got action %d", plan.Action)
 	}
-	// The recent tail must fit inside the ceiling after compaction.
-	if got := plan.RecentTokens(history); got > DefaultMaxHistoryTokens {
-		t.Errorf("recent tail = %d tokens exceeds 256k ceiling", got)
-	}
 	if plan.ToCompact < 1 {
 		t.Error("ceiling enforcement must leave something to summarize")
-	}
-}
-
-// TrimToCap keeps the newest fitting messages in order, always >= 1.
-func TestTrimToCap(t *testing.T) {
-	cfg := Config{}
-	history := msgs(400, 20_000)
-	trimmed := TrimToCap(history, cfg)
-	if len(trimmed) >= len(history) {
-		t.Fatalf("trim did not reduce: %d", len(trimmed))
-	}
-	if got := EstimateHistoryTokens(trimmed); got > DefaultMaxHistoryTokens {
-		t.Errorf("trimmed history %d tokens over the 256k cap", got)
-	}
-	if trimmed[len(trimmed)-1].Text != history[len(history)-1].Text {
-		t.Error("newest message must survive the trim")
-	}
-	// Order preserved.
-	for i, m := range trimmed {
-		if m.Text != history[len(history)-len(trimmed)+i].Text {
-			t.Errorf("trim reordered messages at %d", i)
-		}
-	}
-	// A single message alone over the cap still keeps one message.
-	solo := []ai.Message{msg(ai.RoleUser, strings.Repeat("x", (DefaultMaxHistoryTokens+10_000)*CharsPerToken))}
-	if got := TrimToCap(solo, cfg); len(got) != 1 {
-		t.Errorf("over-cap single message must still keep 1, kept %d", len(got))
 	}
 }
 

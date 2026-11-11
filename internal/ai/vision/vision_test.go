@@ -2,7 +2,6 @@ package vision
 
 import (
 	"context"
-	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -39,52 +38,6 @@ func TestValidateImage(t *testing.T) {
 	gif := []byte("GIF89a" + strings.Repeat("\x00", 20))
 	if _, err := ValidateImage(gif, ""); err == nil {
 		t.Fatal("gif accepted")
-	}
-}
-
-func TestDataURI(t *testing.T) {
-	uri, err := DataURI(pngBytes)
-	if err != nil {
-		t.Fatalf("DataURI: %v", err)
-	}
-	if !strings.HasPrefix(uri, "data:image/png;base64,") {
-		t.Fatalf("uri prefix: %q", uri[:min(30, len(uri))])
-	}
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, "data:image/png;base64,"))
-	if err != nil || string(decoded) != string(pngBytes) {
-		t.Fatalf("roundtrip: %v", err)
-	}
-}
-
-func TestRunVisionTurn(t *testing.T) {
-	var gotReq ai.ChatRequest
-	p := providerFunc(func(_ context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
-		gotReq = req
-		return ai.ChatResponse{Text: " kucing oren "}, nil
-	})
-	out, err := RunVisionTurn(context.Background(), p, pngBytes, "apa ini?")
-	if err != nil {
-		t.Fatalf("RunVisionTurn: %v", err)
-	}
-	if out != "kucing oren" {
-		t.Fatalf("text: %q", out)
-	}
-	if gotReq.Tier != ai.TierVision || len(gotReq.Messages) != 1 {
-		t.Fatalf("request: %+v", gotReq)
-	}
-	msg := gotReq.Messages[0]
-	if len(msg.ImageInputs) != 1 || msg.ImageInputs[0].MimeType != "image/png" {
-		t.Fatalf("image inputs: %+v", msg.ImageInputs)
-	}
-	if msg.Text != "apa ini?" {
-		t.Fatalf("question: %q", msg.Text)
-	}
-	// Default question.
-	if _, err := RunVisionTurn(context.Background(), p, pngBytes, "  "); err != nil {
-		t.Fatalf("default question: %v", err)
-	}
-	if gotReq.Messages[0].Text != "Describe this image" {
-		t.Fatalf("default question text: %q", gotReq.Messages[0].Text)
 	}
 }
 

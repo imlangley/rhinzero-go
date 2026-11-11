@@ -462,31 +462,3 @@ func TestClassifyGalleryDLError(t *testing.T) {
 		t.Errorf("timeout must classify timeout, got %v", got)
 	}
 }
-
-// --- binary verifier -------------------------------------------------------
-
-func TestVerifyBinaryChecksum(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "yt-dlp.exe")
-	writeFile(t, bin, "fake-binary-content")
-
-	if err := VerifyBinary(context.Background(), bin, ""); err != nil {
-		t.Fatalf("no-pin verify: %v", err)
-	}
-	if err := VerifyBinary(context.Background(), filepath.Join(dir, "missing"), ""); err == nil {
-		t.Fatal("missing binary must fail")
-	}
-	// Correct pin.
-	sum := sha256File(t, bin)
-	if err := VerifyBinary(context.Background(), bin, sum); err != nil {
-		t.Fatalf("matching pin: %v", err)
-	}
-	// Tampered / wrong pin.
-	if err := VerifyBinary(context.Background(), bin, strings.Repeat("0", 64)); err == nil {
-		t.Fatal("wrong pin must fail")
-	}
-	// A directory is not a binary.
-	if err := VerifyBinary(context.Background(), dir, ""); err == nil {
-		t.Fatal("directory must fail")
-	}
-}

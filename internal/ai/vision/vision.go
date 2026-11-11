@@ -5,7 +5,6 @@ package vision
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,8 +12,6 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 )
-
-func base64Encode(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
 // MaxImageBytes is the hard cap for one vision/edit image input
 // (8 MiB default; WA media can exceed it and must be rejected before
@@ -43,52 +40,6 @@ func ValidateImage(data []byte, declaredMime string) (string, error) {
 	}
 	_ = declaredMime // info only; sniffed magic bytes are authoritative
 	return sniffed, nil
-}
-
-// DataURI returns the OpenAI-compatible data-URI for validated image bytes.
-func DataURI(data []byte) (string, error) {
-	mime, err := ValidateImage(data, "")
-	if err != nil {
-		return "", err
-	}
-	return "data:" + mime + ";base64," + base64Encode(data), nil
-}
-
-// RunVisionTurn asks a vision question about one image and returns the
-// model's answer text (v1 analyzeImage: image_url data URI + text prompt).
-func RunVisionTurn(ctx context.Context, p ai.Provider, image []byte, question string) (string, error) {
-	if p == nil {
-		return "", errors.New("vision: provider required")
-	}
-	uri, err := DataURI(image)
-	if err != nil {
-		return "", err
-	}
-	q := strings.TrimSpace(question)
-	if q == "" {
-		q = "Describe this image"
-	}
-	resp, err := p.Complete(ctx, ai.ChatRequest{
-		Tier: ai.TierVision,
-		Messages: []ai.Message{{
-			Role:        ai.RoleUser,
-			Text:        q,
-			ImageInputs: []ai.MediaPart{{MimeType: mimeOf(uri), Data: image}},
-		}},
-		MaxTokens: 4096,
-	})
-	if err != nil {
-		return "", fmt.Errorf("vision: completion: %w", err)
-	}
-	return strings.TrimSpace(resp.Text), nil
-}
-
-func mimeOf(dataURI string) string {
-	inner := strings.TrimPrefix(dataURI, "data:")
-	if i := strings.Index(inner, ";"); i >= 0 {
-		return inner[:i]
-	}
-	return "image/jpeg"
 }
 
 // ── Preset & filter catalog (v1 helpers/Events/ai.js aifilters + edits) ────

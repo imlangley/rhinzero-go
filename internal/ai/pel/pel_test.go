@@ -39,7 +39,6 @@ func testEngine(t *testing.T, p ai.Provider, catalog *tools.Catalog, db *store.D
 	if err != nil {
 		t.Fatalf("persona cache: %v", err)
 	}
-	t.Cleanup(func() { _ = cache.Close() })
 	return &Engine{
 		Provider: p,
 		Tools:    catalog,
