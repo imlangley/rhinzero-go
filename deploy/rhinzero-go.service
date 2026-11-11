@@ -1,0 +1,42 @@
+# rhinzero-go production systemd unit (Blue­print §8 M8.2).
+# Install: cp deploy/rhinzero-go.service /etc/systemd/system/ && systemctl daemon-reload
+# Binary lives at /opt/rhinzero-go/rhinzero; deps in /opt/rhinzero-go/.bin (see provision-deps.sh).
+
+[Unit]
+Description=rhinzero-go WhatsApp bot (v2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rhinzero
+Group=rhinzero
+WorkingDirectory=/opt/rhinzero-go
+EnvironmentFile=/opt/rhinzero-go/.env
+Environment="GOMEMLIMIT=120MiB"
+ExecStartPre=/opt/rhinzero-go/rhinzero -check
+ExecStart=/opt/rhinzero-go/rhinzero
+Restart=on-failure
+RestartSec=5s
+StartLimitBurst=5
+StartLimitIntervalSec=120s
+TimeoutStopSec=30s
+
+# Resource ceiling (Blueprint §7b performance budget)
+MemoryMax=150M
+MemoryHigh=120M
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/rhinzero-go/.auth /opt/rhinzero-go/.tmp /opt/rhinzero-go/data
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
