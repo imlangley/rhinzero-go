@@ -14,7 +14,9 @@
 | M0.5 | **DONE** | commit di branch ini | `plans/parity-inventory.md` (310 baris): 138 ev.on → PARITY 4 / MOCKED_UP ~30 / DEFERRED ~100 / REJECTED 3; core go-live ~35 item (§E); spot-check orchestrator 7/7 baris cocok sumber v1 | **gate M1 terbuka** |
 | M0.1 | **DEFERRED** | — | butuh nomor WA aktif (O6: tidak ada nomor kedua) → digabung ke jendela QA M8.1 + cutover M8.3 | tidak menghalangi M1; M1.6 echo test jadwalkan dgn owner |
 | M0.6 | **DEFERRED** | — | idem M0.1 — vision/media-large device path saat jendela QA; batas ukuran/waktu tetap diimplement di M3.7/M4 dari angka riset | idem |
-| M1.1a dst. | todo | — | — | M0 selesai; M1 boleh mulai |
+| M1.1a | **DONE** | `feat/m1-1a-scaffold` (d6beaf7, merged 9ff23b0) | `go vet` bersih, `go test -shuffle=on ./...` lulus (2 paket), `gofmt -l .` kosong, cross-build `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` = 9.96MB static, `rhinzero.exe -version` → `rhinzero 0.1.0-dev (commit=b9b886b265b0, go1.27.4)`, JSON release config valid | `go.mod` = `go 1.27.4` → toolchain auto-download terbukti (tanpa ubah instalasi global). `spikes/` dihapus dari tree (bukti tetap di ADR-0003/0004 + git history) |
+| M1.1b / M1.2 / M1.3+M1.4 / M1.5 | WIP | worktree terpisah: `wt-m1-1b`, `wt-m1-2`, `wt-m1-3-4`, `wt-m1-5` | — | isolasi worktree mencegah bentrok branch seperti insiden M0 |
+| M1.6 | todo | — | — | menunggu M1.2/1.3/1.4 merge |
 
 † **Bukti M0.0 (2026-11-11, semua dari sumber resmi):**
 
