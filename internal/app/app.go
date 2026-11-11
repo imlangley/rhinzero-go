@@ -19,11 +19,14 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/health"
 	"github.com/imlangley/rhinzero-go/internal/jobs"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 // ShutdownBound caps the whole graceful shutdown (v1 used a 30s force-exit
@@ -59,6 +62,13 @@ type App struct {
 	// Addr is the actual listen address after Boot (useful with :0).
 	Addr string
 
+	// Runtime pipeline (set by Boot; nil until wired).
+	Router       *dispatch.Router
+	Dispatcher   *dispatch.Dispatcher
+	Deduper      *ingest.Deduper
+	YTQueue      *download.Queue
+	GalleryQueue *download.Queue
+
 	opts Options
 
 	mu           sync.Mutex
@@ -67,6 +77,9 @@ type App struct {
 	steps        []string // shutdown step log (test spy)
 
 	preflight *health.PreflightReport
+	// pending holds the boot-built command deps whose live WhatsApp
+	// surfaces attach in attachWhatsAppRuntime.
+	pending *pendingWiring
 }
 
 // Steps returns the recorded shutdown step order (test spy).
@@ -117,6 +130,15 @@ func (a *App) Boot(ctx context.Context) error {
 		return fmt.Errorf("app: create temp root %s: %w", tempRoot, err)
 	}
 
+	// 1.5) Download queues + deduper — pure in-memory, cheap, and the health
+	// hook below reports their live saturation on /readyz.
+	deduper := ingest.NewDeduper(0, 0, 0)
+	ytQueue := download.NewQueue("yt-dlp", download.DefaultConcurrency, download.DefaultMaxQueue)
+	galQueue := download.NewQueue("gallery-dl", download.DefaultConcurrency, download.DefaultMaxQueue)
+	a.mu.Lock()
+	a.Deduper, a.YTQueue, a.GalleryQueue = deduper, ytQueue, galQueue
+	a.mu.Unlock()
+
 	// 2) HTTP health server FIRST — /livez answers during heavy init, and
 	// /readyz reports not_ready (store ping hook fails pre-boot) until done.
 	shuttingDown := func() bool {
@@ -154,7 +176,16 @@ func (a *App) Boot(ctx context.Context) error {
 		WhatsAppState:     waState,
 		StorePing:         storePing,
 		PreflightSnapshot: preflightSnap,
-		ReadinessTTL:      a.Env.HealthReadinessCacheTTL,
+		QueueStatuses: func() []health.QueueStatus {
+			a.mu.Lock()
+			yt, gal := a.YTQueue, a.GalleryQueue
+			a.mu.Unlock()
+			if yt == nil || gal == nil {
+				return nil
+			}
+			return []health.QueueStatus{yt.Status(), gal.Status()}
+		},
+		ReadinessTTL: a.Env.HealthReadinessCacheTTL,
 	})
 	bind := a.opts.BindAddr
 	if bind == "" {
@@ -288,13 +319,24 @@ func (a *App) Boot(ctx context.Context) error {
 		a.mu.Lock()
 		a.WA = svc
 		a.mu.Unlock()
+		// Attach media/group/ephemeral surfaces + subscribe the inbound
+		// handler to every whatsmeow event.
+		attachWhatsAppRuntime(a, svc)
 	}
 
-	// 7) Janitor + ready.
+	// 6.5) Runtime pipeline: credits, AI stack, command registry → freeze →
+	// dispatcher, ephemeral send hook, inbound handler subscription. Built
+	// even in SkipWhatsApp mode so the headless smoke tests dispatch for real.
+	if err := a.wireRuntime(ctx, deduper, ytQueue, galQueue); err != nil {
+		return bootFailed(err)
+	}
+
+	// 7) Janitor + ready (deduper prune registered before start).
 	jan := jobs.New(jobs.Options{
 		Store:  db,
 		Logger: a.Logger,
 	})
+	jan.Register("ingest_dedupe_prune", func(jctx context.Context) { deduper.Prune(time.Now()) })
 	jan.Start(ctx)
 	a.mu.Lock()
 	a.Janitor = jan
