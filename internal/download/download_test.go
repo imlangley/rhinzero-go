@@ -462,3 +462,38 @@ func TestClassifyGalleryDLError(t *testing.T) {
 		t.Errorf("timeout must classify timeout, got %v", got)
 	}
 }
+
+// TestQueueCloseIdempotentAndDrains proves Close drains pending jobs, workers
+// exit, double-Close is safe (Shutdown + shutdownQuiet can both fire), and
+// Submit after Close rejects instead of send-on-closed-channel panicking.
+func TestQueueCloseIdempotentAndDrains(t *testing.T) {
+	q := NewQueue("test", 1, 5)
+	ran := make(chan struct{}, 2)
+	submit := func() {
+		if err := q.Submit(context.Background(), "https://example.com/f", func(ctx context.Context) error {
+			ran <- struct{}{}
+			return nil
+		}); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+	}
+	submit() // runs immediately
+	submit() // queues behind it
+	q.Close()
+	q.Close() // idempotent
+
+	for range 2 {
+		select {
+		case <-ran:
+		case <-time.After(2 * time.Second):
+			t.Fatal("pending job not drained after Close")
+		}
+	}
+	if !q.Closed() {
+		t.Fatal("Closed() = false after Close")
+	}
+	err := q.Submit(context.Background(), "https://example.com/f", func(context.Context) error { return nil })
+	if err == nil {
+		t.Fatal("Submit after Close succeeded; want rejection")
+	}
+}

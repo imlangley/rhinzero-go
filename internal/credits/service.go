@@ -172,8 +172,9 @@ func (l *Lease) Commit(ctx context.Context) error {
 	return err
 }
 
-// Refund restores credits (idempotent; mediaFailed selects the partial ratio
-// when the CostSpec carries one). reason is recorded on the ledger row.
+// Refund restores credits (idempotent). Errors refund in full (v1 parity);
+// a media failure refunds the command's CostSpec.DefaultRefundRatio partial
+// ratio when the spec carries one. reason is recorded on the ledger row.
 func (l *Lease) Refund(ctx context.Context, mediaFailed bool, reason string) (int64, error) {
 	if l.Noop {
 		return 0, nil
@@ -181,11 +182,9 @@ func (l *Lease) Refund(ctx context.Context, mediaFailed bool, reason string) (in
 	var amount int64
 	var err error
 	l.once.Do(func() {
-		// Default to a full refund (v1 dispatcher refunds ratio 1 on errors);
-		// CostSpec.DefaultRefundRatio refines per command when set.
-		ratio := l.refundRatio
-		if ratio <= 0 {
-			ratio = 1
+		ratio := 1.0
+		if mediaFailed && l.refundRatio > 0 {
+			ratio = l.refundRatio
 		}
 		if reason == "" {
 			reason = "refund"
