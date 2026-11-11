@@ -3,9 +3,16 @@ module github.com/imlangley/rhinzero-go
 go 1.27.4
 
 require (
+<<<<<<< HEAD
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	go.mau.fi/whatsmeow v0.0.0-20261110152934-c88388f983b4
 	google.golang.org/protobuf v1.36.12
+=======
+	github.com/HugoSmits86/nativewebp v1.3.0
+	github.com/disintegration/imaging v1.6.2
+	go.mau.fi/whatsmeow v0.0.0-20261110152934-c88388f983b4
+	golang.org/x/image v0.24.0
+>>>>>>> feat/m4-media
 	modernc.org/sqlite v1.62.0
 )
 
