@@ -36,19 +36,46 @@ type Sender struct {
 
 	logger *slog.Logger
 	// ctx is the service lifecycle context (set at Boot). Background sends
-	// (fire-and-forget read receipts) derive from it so they are cancelled
-	// with the service instead of dangling on context.Background.
+	// (read receipts) derive from it so they are cancelled with the service.
 	ctx context.Context
+	// auxCh is the Service's tracked bounded lane; MarkRead submits there
+	// instead of spawning a goroutine per event. Nil in a bare Sender (tests).
+	auxCh chan func()
 }
 
-// setClient binds the whatsmeow client and the service context once Boot has
-// created them. The Service owns exactly one Sender for its whole lifetime so
-// hooks survive boot.
-func (s *Sender) setClient(c *whatsmeow.Client, ctx context.Context) {
+// setClient binds the whatsmeow client, the service context, and the tracked
+// aux lane once Boot has created them. The Service owns exactly one Sender for
+// its whole lifetime so hooks survive boot.
+func (s *Sender) setClient(c *whatsmeow.Client, ctx context.Context, auxCh chan func()) {
 	s.clientMu.Lock()
 	s.client = c
 	s.ctx = ctx
+	s.auxCh = auxCh
 	s.clientMu.Unlock()
+}
+
+// dispatchAux runs f on the Service's tracked aux lane, or inline when no lane
+// is bound (bare test Sender).
+func (s *Sender) dispatchAux(f func(context.Context)) {
+	s.clientMu.RLock()
+	auxCh, ctx := s.auxCh, s.ctx
+	s.clientMu.RUnlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if auxCh == nil {
+		f(ctx)
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return // service shutting down: drop, never block the caller
+	default:
+	}
+	select {
+	case auxCh <- func() { f(ctx) }:
+	case <-ctx.Done():
+	}
 }
 
 // activeClient is the nil-safe client read every send path uses.
@@ -56,17 +83,6 @@ func (s *Sender) activeClient() *whatsmeow.Client {
 	s.clientMu.RLock()
 	defer s.clientMu.RUnlock()
 	return s.client
-}
-
-// baseCtx is the parent for background sends: the service context once Booted,
-// else Background (headless tests before Boot).
-func (s *Sender) baseCtx() context.Context {
-	s.clientMu.RLock()
-	defer s.clientMu.RUnlock()
-	if s.ctx != nil {
-		return s.ctx
-	}
-	return context.Background()
 }
 
 // AddHook registers a SendHook (order of registration is application order).
@@ -293,23 +309,23 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 	return SendResult{ID: resp.ID}, nil
 }
 
-// MarkRead fire-and-forgets a read receipt (v1 client.js autoreadpc/gc:
-// Promise.resolve(sendReceipt).catch(() => {})). Errors are logged, never
-// returned — reading must never break dispatch. The receipt derives from the
-// service context, so shutdown cancels it instead of leaving it dangling.
+// MarkRead submits a read receipt to the Service's tracked bounded aux lane
+// (v1 client.js autoreadpc/gc: Promise.resolve(sendReceipt).catch(() => {})).
+// Errors are logged, never returned — reading must never break dispatch. There
+// is no goroutine per event: the lane is fixed, joined at shutdown, and the
+// receipt context derives from the service lifecycle.
 func (s *Sender) MarkRead(chat, sender types.JID, ids []types.MessageID) {
 	client := s.activeClient()
 	if client == nil || len(ids) == 0 {
 		return
 	}
-	parent := s.baseCtx()
-	go func() {
-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	s.dispatchAux(func(ctx context.Context) {
+		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if err := client.MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
+		if err := client.MarkRead(rctx, ids, time.Now(), chat, sender); err != nil {
 			s.logger.Warn("wa_markread_failed", "err", err)
 		}
-	}()
+	})
 }
 
 // AdditionalNodesHelper re-exports the binary node type so call sites can build

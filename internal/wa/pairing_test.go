@@ -55,13 +55,14 @@ func TestPairCodeSuccess(t *testing.T) {
 	defer cancel()
 	go p.Run(ctx)
 
-	// Wait for the first attempt to land.
+	// Wait for the first attempt to land. A minted code is code_issued, NOT
+	// paired — the phone still has to type it.
 	deadline := time.Now().Add(time.Second)
-	for p.Status() != "paired" && time.Now().Before(deadline) {
+	for p.Status() != "code_issued" && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if p.Status() != "paired" {
-		t.Fatalf("status = %q, want paired", p.Status())
+	if p.Status() != "code_issued" {
+		t.Fatalf("status = %q, want code_issued", p.Status())
 	}
 	p.mu.Lock()
 	code := p.code
@@ -69,11 +70,13 @@ func TestPairCodeSuccess(t *testing.T) {
 	if code != "ABCD1234" {
 		t.Fatalf("code = %q, want ABCD1234", code)
 	}
-	if p.Status() != "paired" {
-		t.Fatalf("status = %q, want paired", p.Status())
-	}
 	if fc.lastCall != "628123456789" {
 		t.Fatalf("phone = %q", fc.lastCall)
+	}
+	// Only a real PairSuccess may mark the session paired.
+	p.MarkPaired()
+	if p.Status() != "paired" {
+		t.Fatalf("status after MarkPaired = %q, want paired", p.Status())
 	}
 }
 
