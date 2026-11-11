@@ -373,3 +373,43 @@ func TestTypingSessionNilPresenceIsNoop(t *testing.T) {
 	var s *typingSession
 	s.Stop(context.Background()) // nil-receiver Stop must not panic
 }
+
+// ---------- send-API error is non-fatal ----------
+
+// errorMessenger always fails every outgoing send, standing in for a dead
+// socket. The guard verdict and the credit lifecycle must not depend on a
+// cosmetic reply succeeding.
+type errorMessenger struct{ replyAttempts int }
+
+func (m *errorMessenger) ReplyText(context.Context, string, string, string, string) error {
+	m.replyAttempts++
+	return errors.New("socket: not connected")
+}
+func (m *errorMessenger) React(context.Context, string, string, string) error { return nil }
+func (m *errorMessenger) RevokeMessage(context.Context, string, string, string) error {
+	return nil
+}
+
+// TestDispatchSendErrorDoesNotChangeVerdict proves a failing send API is a
+// proper, non-fatal error: the failure feedback is attempted once, the verdict
+// stays ResultFailed, and the lease is still refunded exactly once (the send
+// error never turns into a false success or a lost refund).
+func TestDispatchSendErrorDoesNotChangeVerdict(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+		return errors.New("handler boom")
+	}))
+	p.grantCredits(t, 100)
+	failing := &errorMessenger{}
+	p.d.Reply = failing
+
+	if got := p.d.Dispatch(context.Background(), dmEnv("fb-senderr", "paid"), time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed (send error must not alter the verdict)", got)
+	}
+	if failing.replyAttempts != 1 {
+		t.Fatalf("reply attempts = %d, want 1 (one bounded failure message)", failing.replyAttempts)
+	}
+	status, refunded := p.txStatusAndRefunded(t)
+	if status != "refunded" || refunded != 1 {
+		t.Fatalf("ledger = {%s, refunded:%d}, want {refunded, 1} despite the send error", status, refunded)
+	}
+}
