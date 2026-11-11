@@ -51,6 +51,29 @@ func TestBuildReplyContextBlockAttribution(t *testing.T) {
 	}
 }
 
+// TestComposePathsCarryRuntimeGuard: the tracked persona runtime guard (v1
+// promptMode "persona_runtime_guard", interactive.js:1950) rides every
+// full-persona path — it is loaded from persona/modes, not asserted in prose.
+func TestComposePathsCarryRuntimeGuard(t *testing.T) {
+	cache, err := NewPersonaCache("../../../persona")
+	if err != nil {
+		t.Fatalf("persona cache: %v", err)
+	}
+	guard := cache.Section(fileModeGuard)
+	if !strings.Contains(guard, "NO AI SLOP APOLOGY") {
+		t.Fatalf("tracked runtime guard file missing its section: %q", guard)
+	}
+	for _, path := range []ai.PromptPath{ai.PathDirectDefault, ai.PathDirectOffline, ai.PathFinalSynthesis} {
+		msgs, err := Compose(ComposeInput{Cache: cache, Path: path})
+		if err != nil {
+			t.Fatalf("path %v: %v", path, err)
+		}
+		if !strings.Contains(msgs[0].Text, "NO AI SLOP APOLOGY") {
+			t.Errorf("path %v missing the runtime guard block", path)
+		}
+	}
+}
+
 // TestComposePathsCarryTurnBlocks: profile/affinity/reply reach every path the
 // engine composes (direct, offline, planning, synthesis).
 func TestComposePathsCarryTurnBlocks(t *testing.T) {
