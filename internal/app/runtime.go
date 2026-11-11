@@ -137,6 +137,7 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 		return
 	}
 	adapter := newWAAdapter(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.Logger)
+	welc := newWelcomer(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.Logger)
 	wiring.cmdDeps.Media = adapter
 	wiring.cmdDeps.GroupsTransport = adapter
 	wiring.cmdDeps.DownloadMedia = adapter.downloadMedia
@@ -163,6 +164,8 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 			// Archive hygiene: when the bot leaves/is kicked, drop the group's
 			// record (v1 chatArchive.js). Best-effort, never blocks the loop.
 			adapter.forgetOnBotLeave(context.Background(), evt)
+			// Welcome/goodbye notices (v1 stubTypeMsg.js).
+			welc.handle(context.Background(), evt)
 		}
 	})
 }
