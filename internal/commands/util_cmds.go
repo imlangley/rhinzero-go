@@ -5,25 +5,18 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
-
-// httpTimeout caps every provider call (v1 fetchGuards defaults).
-const httpTimeout = 30 * time.Second
 
 // utilDeps is the per-handler fetch seam: tests override the func fields,
 // production uses the default HTTP implementations.
@@ -51,74 +44,6 @@ func newUtilDeps() *utilDeps {
 	return &utilDeps{fetchGet: httpGetBounded, fetchPostForm: httpPostForm}
 }
 
-// httpGetBounded GETs url with a content-type filter + size bound
-// (v1 fetchPublicBoundedBuffer).
-func httpGetBounded(ctx context.Context, rawURL string, maxBytes int64, acceptRe *regexp.Regexp) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("request: %w", err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	if acceptRe != nil && !acceptRe.MatchString(resp.Header.Get("Content-Type")) {
-		return nil, fmt.Errorf("unexpected content-type %q", resp.Header.Get("Content-Type"))
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
-	if err != nil {
-		return nil, fmt.Errorf("read: %w", err)
-	}
-	return data, nil
-}
-
-// httpPostForm POSTs the multipart form and returns the body (v1
-// fetchWithTimeout uploaders).
-func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
-	defer cancel()
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	for _, f := range form.Fields {
-		if f.FileName == "" {
-			if err := writer.WriteField(f.Name, string(f.Data)); err != nil {
-				return nil, fmt.Errorf("form field %s: %w", f.Name, err)
-			}
-			continue
-		}
-		part, err := writer.CreateFormFile(f.Name, f.FileName)
-		if err != nil {
-			return nil, fmt.Errorf("form file %s: %w", f.Name, err)
-		}
-		if _, err := part.Write(f.Data); err != nil {
-			return nil, fmt.Errorf("form file %s write: %w", f.Name, err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		return nil, fmt.Errorf("form close: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, body)
-	if err != nil {
-		return nil, fmt.Errorf("request: %w", err)
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-}
-
 // utilRegistry is the shared util command provider.
 type utilRegistry struct {
 	deps *Deps
@@ -130,15 +55,15 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "ssweb", Aliases: []string{"ss"}, Category: "download",
 			Description: "Screenshot halaman web", Handler: u.ssCmd()},
-		{Name: "tourl", Aliases: []string{"termaicdn"}, Category: "utility",
+		{Name: "tourl", Aliases: []string{"termaicdn", "upload", "cdn"}, Category: "utility",
 			Description: "Upload media jadi link (Termai CDN)", Handler: u.uploadCmd("termaicdn")},
 		{Name: "catbox", Category: "utility",
 			Description: "Upload media ke catbox", Handler: u.uploadCmd("catbox")},
 		{Name: "tmpfile", Aliases: []string{"tmpfiles"}, Category: "utility",
 			Description: "Upload media ke temporary link", Handler: u.uploadCmd("tmpfiles")},
-		{Name: "emojimix", Aliases: []string{"mix"}, Category: "media",
+		{Name: "emojimix", Category: "media",
 			Description: "Gabungin dua emoji jadi sticker", Handler: u.emojiMixCmd()},
-		{Name: "gtts", Aliases: []string{"tts"}, Category: "utility",
+		{Name: "gtts", Category: "utility",
 			Description: "Teks jadi suara (Google TTS)", Handler: u.ttsCmd()},
 		{Name: "lyrics", Aliases: []string{"lirik", "liriksearch"}, Category: "utility",
 			Description: "Cari lirik lagu", Handler: u.lyricsCmd()},
@@ -185,16 +110,13 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 			target = env.URLs[0]
 		}
 		if target == "" {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: usage}
 		}
 		if parsed, err := url.Parse(target); err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "link-nya ga valid atau ga aman buat di-screenshot")
+			return &dispatch.UsageError{Message: "link-nya ga valid atau ga aman buat di-screenshot"}
 		}
 		if u.deps.Media == nil {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter media belum siap — butuh koneksi WA aktif 🤖")
+			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
 		}
 		// v1: https://image.thum.io/get/width/1900/crop/1000/fullpage/<url>
 		screenshotURL := "https://image.thum.io/get/width/1900/crop/1000/fullpage/" + target
@@ -222,7 +144,7 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 		env := cc.Envelope
 		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 		if !hasMedia || u.deps.DownloadMedia == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usages[provider])
+			return &dispatch.UsageError{Message: usages[provider]}
 		}
 		data, mimeType, err := u.deps.DownloadMedia(ctx, env)
 		if err != nil {
@@ -233,7 +155,7 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("%s: empty media", provider)
 		}
-		link, err := u.upload(provider, data, mimeType)
+		link, err := u.upload(ctx, provider, data, mimeType)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("%s upload: %w", provider, err)
@@ -242,21 +164,31 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 	}
 }
 
-// upload drives one provider (v1 toolkit/uploaders/*.js).
-func (u *utilRegistry) upload(provider string, data []byte, mimeType string) (string, error) {
-	ext := "bin"
-	if exts, err := mime.ExtensionsByType(mimeType); err == nil && len(exts) > 0 {
-		ext = strings.TrimPrefix(exts[0], ".")
+// upload drives one provider (v1 toolkit/uploaders/*.js). The extension comes
+// from the bytes themselves (http.DetectContentType), never the caller's MIME
+// claim, and the uploaded filename is bounded — v1 file-type also sniffs the
+// buffer rather than trusting the message metadata.
+func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte, mimeType string) (string, error) {
+	ext, sniffed := uploadExt(data)
+	if ext == "" {
+		ext = "bin"
 	}
+	// Prefer the sniffed MIME for the blob part; fall back to the envelope's.
+	partMime := sniffed
+	if partMime == "" {
+		partMime = mimeType
+	}
+	nameHint := map[string]string{"catbox": "file", "tmpfiles": "file", "termaicdn": "file"}[provider]
+	name := boundedUploadName(nameHint, ext)
 	switch provider {
 	case "catbox":
 		// v1: POST https://catbox.moe/user/api.php, fields fileToUpload +
 		// reqtype=fileupload; response is the plain URL.
 		form := &formBody{Fields: []formField{
-			{Name: "fileToUpload", FileName: fmt.Sprintf("%d.%s", time.Now().UnixMilli(), ext), MimeType: mimeType, Data: data},
+			{Name: "fileToUpload", FileName: name, MimeType: partMime, Data: data},
 			{Name: "reqtype", FileName: "", MimeType: "", Data: []byte("fileupload")},
 		}}
-		out, err := u.ud.fetchPostForm(context.Background(), "https://catbox.moe/user/api.php", form)
+		out, err := u.ud.fetchPostForm(ctx, "https://catbox.moe/user/api.php", form)
 		if err != nil {
 			return "", err
 		}
@@ -269,9 +201,9 @@ func (u *utilRegistry) upload(provider string, data []byte, mimeType string) (st
 		// v1: POST https://tmpfiles.org/api/v1/upload, field file; the
 		// response JSON data.url gets s.org/ → s.org/dl/.
 		form := &formBody{Fields: []formField{
-			{Name: "file", FileName: fmt.Sprintf("%d.%s", time.Now().UnixMilli(), ext), MimeType: mimeType, Data: data},
+			{Name: "file", FileName: name, MimeType: partMime, Data: data},
 		}}
-		out, err := u.ud.fetchPostForm(context.Background(), "https://tmpfiles.org/api/v1/upload", form)
+		out, err := u.ud.fetchPostForm(ctx, "https://tmpfiles.org/api/v1/upload", form)
 		if err != nil {
 			return "", err
 		}
@@ -299,9 +231,9 @@ func (u *utilRegistry) upload(provider string, data []byte, mimeType string) (st
 			cdnKey = u.deps.Env.TermauCDNKey
 		}
 		form := &formBody{Fields: []formField{
-			{Name: "file", FileName: "file." + ext, MimeType: mimeType, Data: data},
+			{Name: "file", FileName: name, MimeType: partMime, Data: data},
 		}}
-		out, err := u.ud.fetchPostForm(context.Background(), "https://c.termai.cc/api/upload?key="+url.QueryEscape(cdnKey), form)
+		out, err := u.ud.fetchPostForm(ctx, "https://c.termai.cc/api/upload?key="+url.QueryEscape(cdnKey), form)
 		if err != nil {
 			return "", err
 		}
@@ -318,6 +250,48 @@ func (u *utilRegistry) upload(provider string, data []byte, mimeType string) (st
 	}
 }
 
+// uploadExt maps sniffed bytes to an extension + MIME. Only the formats the
+// uploaders actually receive map to a real extension; anything else falls back
+// to a generic binary name.
+func uploadExt(data []byte) (ext, mimeType string) {
+	switch http.DetectContentType(data) {
+	case "image/png":
+		return "png", "image/png"
+	case "image/jpeg":
+		return "jpg", "image/jpeg"
+	case "image/gif":
+		return "gif", "image/gif"
+	case "image/webp":
+		return "webp", "image/webp"
+	case "video/mp4":
+		return "mp4", "video/mp4"
+	case "audio/mpeg":
+		return "mp3", "audio/mpeg"
+	case "audio/wave", "audio/x-wav":
+		return "wav", "audio/wav"
+	case "application/ogg":
+		return "ogg", "audio/ogg"
+	case "application/pdf":
+		return "pdf", "application/pdf"
+	}
+	return "", ""
+}
+
+// boundedUploadName caps the multipart filename so a megabyte of provider/user
+// text can never become a multipart header. Trust boundary: only the extension
+// (never caller text) reaches it.
+func boundedUploadName(hint, ext string) string {
+	if hint == "" {
+		hint = "file"
+	}
+	const max = 64
+	name := hint + "." + ext
+	if len(name) > max {
+		name = name[:max]
+	}
+	return name
+}
+
 // ── .emojimix / .mix — tenor emoji kitchen (v1 maker.js:870). ───────────────
 
 func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
@@ -326,22 +300,21 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		parts := strings.SplitN(strings.TrimSpace(env.RawArgs), "+", 2)
 		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: usage}
 		}
 		key := ""
 		if u.deps.Env != nil {
 			key = u.deps.Env.TenorAPIKey
 		}
 		if key == "" {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "emojimix belum dikonfigurasi")
+			return &dispatch.UsageError{Message: "emojimix belum dikonfigurasi"}
 		}
 		if u.deps.Media == nil {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter media belum siap — butuh koneksi WA aktif 🤖")
+			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
 		}
-		api := fmt.Sprintf("https://tenor.googleapis.com/v2/featured?key=%s&contentfilter=high&media_filter=gif&component=proactive&collection=emoji_kitchen_v5&q=%s_%s",
+		// v1 maker.js:881 requests png_transparent (a still PNG) and renders a
+		// sticker from it — NOT a GIF video.
+		api := fmt.Sprintf("https://tenor.googleapis.com/v2/featured?key=%s&contentfilter=high&media_filter=png_transparent&component=proactive&collection=emoji_kitchen_v5&q=%s_%s",
 			url.QueryEscape(key), url.QueryEscape(strings.TrimSpace(parts[0])), url.QueryEscape(strings.TrimSpace(parts[1])))
 		out, err := u.ud.fetchGet(ctx, api, 1<<20, nil)
 		if err != nil {
@@ -360,55 +333,96 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("emojimix response: %w", err)
 		}
 		if len(payload.Results) < 1 {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "emoji ga support")
+			return &dispatch.UsageError{Message: "emoji ga support"}
 		}
-		gifURL := payload.Results[0].MediaFormats["gif"].URL
-		if gifURL == "" {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "emoji ga support")
+		pngURL := payload.Results[0].MediaFormats["png_transparent"].URL
+		if pngURL == "" {
+			return &dispatch.UsageError{Message: "emoji ga support"}
 		}
-		gif, err := u.ud.fetchGet(ctx, gifURL, 16<<20, nil)
+		png, err := u.ud.fetchGet(ctx, pngURL, 10<<20, regexp.MustCompile(`(?i)^image/`))
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("emojimix download: %w", err)
 		}
-		if err := u.deps.Media.SendVideo(ctx, env.ChatJID, env.MessageID, "", gif); err != nil {
+		if !isPNG(png) {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("emojimix: provider did not return a PNG")
+		}
+		webp, _, err := ffmpeg.ConvertToSticker(ctx, png, false, u.deps.stickerMetadata())
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("emojimix sticker: %w", err)
+		}
+		if err := u.deps.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
 			return fmt.Errorf("emojimix send: %w", err)
 		}
 		return nil
 	}
 }
 
-// ── .gtts / .tts — Google translate TTS (v1 services/tts/gtts.js). ─────────
+// isPNG reports whether data carries the PNG signature (8-byte magic). Cheap
+// byte-level validation so a provider returning HTML/JSON is never handed to
+// the sticker encoder as if it were an image.
+func isPNG(data []byte) bool {
+	return len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n"
+}
+
+// ── .gtts — Google translate TTS (v1 services/tts/gtts.js, helpers/Events/
+// tts.js:138). v1 sends a normal audio file (mimetype audio/mpeg), NOT a
+// voice note; .tts belongs to the separate voice family. ───────────────────
 
 func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
-	const usage = "teks jadi suara\n\ncara pake:\n• .tts id|halo\n• .tts en|hello"
+	const usage = "teks jadi suara\n\ncara pake:\n• .gtts id|halo\n• .gtts en|hello"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		lang, text, _ := strings.Cut(strings.TrimSpace(env.RawArgs), "|")
 		lang, text = strings.TrimSpace(lang), strings.TrimSpace(text)
 		if lang == "" || text == "" {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: usage}
 		}
 		if u.deps.Media == nil {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter media belum siap — butuh koneksi WA aktif 🤖")
+			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
 		}
-		// v1: GET https://translate.google.com/translate_tts?ie=UTF-8&tl=<lang>&q=<text>&client=tw-ob
+		// v1: GET https://translate.google.com/translate_tts?ie=UTF-8&tl=<lang>
+		// &q=<text>&client=tw-ob (single request; v1 chunks at MAX_CHARS=200).
+		// shortcut: no 200-char chunking yet — text longer than the provider's
+		// single-request cap may be truncated; upgrade if long gtts use appears.
 		api := fmt.Sprintf("https://translate.google.com/translate_tts?ie=UTF-8&tl=%s&q=%s&client=tw-ob",
 			url.QueryEscape(lang), url.QueryEscape(text))
-		audio, err := u.ud.fetchGet(ctx, api, 4<<20, regexp.MustCompile(`(?i)^audio/`))
+		audio, err := u.ud.fetchGet(ctx, api, 4<<20, nil)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("tts: %w", err)
+			return fmt.Errorf("gtts: %w", err)
 		}
-		if err := u.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, true); err != nil {
-			return fmt.Errorf("tts send: %w", err)
+		// Validate the actual audio bytes; a provider error page must never be
+		// sent as audio.
+		if !isAudioBytes(audio) {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("gtts: provider did not return audio")
+		}
+		if err := u.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, false); err != nil {
+			return fmt.Errorf("gtts send: %w", err)
 		}
 		return nil
 	}
+}
+
+// isAudioBytes accepts the container/codec signatures gTTS can return: an ID3
+// tag, a raw MPEG audio frame sync, an Ogg stream, or a RIFF/WAVE header.
+func isAudioBytes(data []byte) bool {
+	if len(data) >= 3 && string(data[:3]) == "ID3" {
+		return true
+	}
+	if len(data) >= 4 && data[0] == 0xFF && data[1]&0xE0 == 0xE0 {
+		return true
+	}
+	if len(data) >= 4 && string(data[:4]) == "OggS" {
+		return true
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE" {
+		return true
+	}
+	return false
 }
 
 // ── .lyrics / .lirik — Termai lyrics search (v1 search.js:792). ─────────────
@@ -419,54 +433,54 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		query := strings.TrimSpace(env.RawArgs)
 		if query == "" {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: usage}
 		}
 		base, key, ok := u.xterm()
 		if !ok {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "XTERM_API_KEY belum dikonfigurasi")
+			return &dispatch.UsageError{Message: "XTERM_API_KEY belum dikonfigurasi"}
 		}
 		api := base + "/api/search/lyrics?query=" + url.QueryEscape(query) + "&key=" + url.QueryEscape(key)
 		out, err := u.ud.fetchGet(ctx, api, 1<<20, nil)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"ga nemu liriknya 😔 mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya.")
+			return &dispatch.UsageError{Message: "ga nemu liriknya 😔 mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
 		}
+		// v1 fetchJsonWithTimeout + services/lyrics.js: the envelope is
+		// {status, data}, and the handler rejects anything without status:true
+		// AND a present data object.
 		var data struct {
-			Status           bool   `json:"status"`
-			TrackName        string `json:"track_name"`
-			ArtistName       string `json:"artist_name"`
-			AlbumName        string `json:"album_name"`
-			FirstReleaseDate string `json:"first_release_date"`
-			TrackLength      int    `json:"track_length"`
-			TrackShareURL    string `json:"track_share_url"`
-			Lyrics           string `json:"lyrics"`
+			Status bool `json:"status"`
+			Data   *struct {
+				TrackName        string `json:"track_name"`
+				ArtistName       string `json:"artist_name"`
+				AlbumName        string `json:"album_name"`
+				FirstReleaseDate string `json:"first_release_date"`
+				TrackLength      int    `json:"track_length"`
+				TrackShareURL    string `json:"track_share_url"`
+				Lyrics           string `json:"lyrics"`
+			} `json:"data"`
 		}
-		if err := json.Unmarshal(out, &data); err != nil || !data.Status {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"ga nemu liriknya 😔 mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya.")
+		if err := json.Unmarshal(out, &data); err != nil || !data.Status || data.Data == nil {
+			return &dispatch.UsageError{Message: "ga nemu liriknya 😔 mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
 		}
-		m, s := data.TrackLength/60, data.TrackLength%60
+		t := *data.Data
+		m, s := t.TrackLength/60, t.TrackLength%60
 		var b strings.Builder
 		b.WriteString("*!-======[ Lyrics 🎶 ]======-!*\n")
-		fmt.Fprintf(&b, "\n🎵 *Judul:* %s", orDash(data.TrackName))
-		if data.ArtistName != "" {
-			fmt.Fprintf(&b, "\n👨‍🎤 *Penyanyi:* %s", data.ArtistName)
+		fmt.Fprintf(&b, "\n🎵 *Judul:* %s", orDash(t.TrackName))
+		if t.ArtistName != "" {
+			fmt.Fprintf(&b, "\n👨‍🎤 *Penyanyi:* %s", t.ArtistName)
 		}
-		if data.AlbumName != "" {
-			fmt.Fprintf(&b, "\n💽 *Album:* %s", data.AlbumName)
+		if t.AlbumName != "" {
+			fmt.Fprintf(&b, "\n💽 *Album:* %s", t.AlbumName)
 		}
-		if data.FirstReleaseDate != "" {
-			fmt.Fprintf(&b, "\n📅 *Rilis:* %s", data.FirstReleaseDate)
+		if t.FirstReleaseDate != "" {
+			fmt.Fprintf(&b, "\n📅 *Rilis:* %s", t.FirstReleaseDate)
 		}
 		fmt.Fprintf(&b, "\n⏱️ *Durasi:* %d:%02d", m, s)
-		if data.TrackShareURL != "" {
-			fmt.Fprintf(&b, "\n🔗 *URL:* %s", data.TrackShareURL)
+		if t.TrackShareURL != "" {
+			fmt.Fprintf(&b, "\n🔗 *URL:* %s", t.TrackShareURL)
 		}
-		fmt.Fprintf(&b, "\n\n📝 *Lyrics:*\n%s", truncate(data.Lyrics, 6000))
+		fmt.Fprintf(&b, "\n\n📝 *Lyrics:*\n%s", truncate(t.Lyrics, 6000))
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b.String())
 	}
 }
@@ -486,7 +500,7 @@ func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 			}
 		}
 		if env.Quoted == nil || !quotedViewOnce || env.Quoted.Media.Kind == ingest.MediaNone || u.deps.Media == nil || u.deps.DownloadMedia == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "gua ga bisa ngintip foto/video 1x lihat bro")
+			return &dispatch.UsageError{Message: "gua ga bisa ngintip foto/video 1x lihat bro"}
 		}
 		data, _, err := u.deps.DownloadMedia(ctx, env)
 		if err != nil {
@@ -501,6 +515,9 @@ func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 		switch env.Quoted.Media.Kind {
 		case ingest.MediaVideo, ingest.MediaGif:
 			sendErr = u.deps.Media.SendVideo(ctx, env.ChatJID, env.MessageID, "", data)
+		case ingest.MediaAudio:
+			// v1 others.js:919 accepts audio in the view-once relay.
+			sendErr = u.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, data, false)
 		default:
 			sendErr = u.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "", data)
 		}
