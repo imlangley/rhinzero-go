@@ -88,11 +88,14 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 	if e.DB == nil {
 		return TurnResult{}, fmt.Errorf("pel: store is required")
 	}
-	if e.Now == nil {
-		e.Now = time.Now
-	}
 	if e.Tools == nil {
 		return TurnResult{}, fmt.Errorf("pel: tool catalog is required")
+	}
+	// Do NOT write e.Now here: the engine is shared across concurrent turns, so
+	// assigning it (or the nil-default below) races. Read it non-destructively.
+	now := e.Now
+	if now == nil {
+		now = time.Now
 	}
 	if req.ChatJID == "" || req.SenderJID == "" {
 		return TurnResult{}, fmt.Errorf("pel: chat and sender JIDs are required")
@@ -146,15 +149,15 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 		case short:
 			tier = ai.TierFast
 		}
-		return e.runDirect(turnCtx, req, history, path, tier)
+		return e.runDirect(turnCtx, req, history, path, tier, now)
 	}
-	return e.runPEL(turnCtx, req, history)
+	return e.runPEL(turnCtx, req, history, now)
 }
 
-func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Message, path ai.PromptPath, tier ai.ModelTier) (TurnResult, error) {
+func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Message, path ai.PromptPath, tier ai.ModelTier, now func() time.Time) (TurnResult, error) {
 	prompt := e.turnPrompt(req)
 	prompt.Path = path
-	prompt.Now = e.Now
+	prompt.Now = now
 	system, err := composer.Compose(prompt)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose direct prompt: %w", err)
@@ -172,13 +175,13 @@ func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Me
 	if text == "" {
 		text = "jawabannya kepotong/ngaco. coba ulang sekali ya."
 	}
-	if err := e.persistCompletion(ctx, req, text); err != nil {
+	if err := e.persistCompletion(ctx, req, text, now); err != nil {
 		return TurnResult{}, err
 	}
 	return TurnResult{Text: text, Path: path, Usage: resp.Usage}, nil
 }
 
-func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Message) (TurnResult, error) {
+func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Message, now func() time.Time) (TurnResult, error) {
 	maxRounds := e.Config.MaxToolRounds
 	if maxRounds <= 0 {
 		maxRounds = 15
@@ -195,7 +198,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	state := tools.NewTurnState()
 	plan := e.turnPrompt(req)
 	plan.Path = ai.PathToolPlanning
-	plan.Now = e.Now
+	plan.Now = now
 	system, err := composer.Compose(plan)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose planning prompt: %w", err)
@@ -280,7 +283,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 			final = "jawabannya kepotong/ngaco. coba ulang sekali ya."
 		}
 	} else {
-		final, err = e.synthesize(ctx, req, history, evidenceParts, ev, totals)
+		final, err = e.synthesize(ctx, req, history, evidenceParts, ev, totals, now)
 		if err != nil {
 			return TurnResult{}, err
 		}
@@ -288,7 +291,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		// (Usage/cost accounting is outside this task; RecordAITurn is the
 		// sole XP/count writer below.)
 	}
-	if err := e.persistCompletion(ctx, req, final); err != nil {
+	if err := e.persistCompletion(ctx, req, final, now); err != nil {
 		return TurnResult{}, err
 	}
 	return TurnResult{
@@ -297,11 +300,11 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	}, nil
 }
 
-func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.Message, evidenceParts []string, ev composer.EvidenceSummary, totals ai.TokenUsage) (string, error) {
+func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.Message, evidenceParts []string, ev composer.EvidenceSummary, totals ai.TokenUsage, now func() time.Time) (string, error) {
 	packet := "[EVIDENCE: " + composer.BuildEvidenceStatusBlock(ev) + "]\n\n" + strings.Join(evidenceParts, "\n\n---\n\n")
 	prompt := e.turnPrompt(req)
 	prompt.Path = ai.PathFinalSynthesis
-	prompt.Now = e.Now
+	prompt.Now = now
 	prompt.Evidence = ev
 	prompt.EvidencePacket = packet
 	system, err := composer.Compose(prompt)
@@ -329,11 +332,11 @@ func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.M
 	return SanitizeFinalReply(resp.Text), nil
 }
 
-func (e *Engine) persistCompletion(ctx context.Context, req TurnRequest, text string) error {
+func (e *Engine) persistCompletion(ctx context.Context, req TurnRequest, text string, now func() time.Time) error {
 	if err := e.DB.AppendAIMessage(ctx, req.ChatJID, req.SenderJID, string(ai.RoleAssistant), text, int64(compaction.EstimateTokens(text))); err != nil {
 		return fmt.Errorf("pel: persist assistant message: %w", err)
 	}
-	if err := e.compactHistory(ctx, req); err != nil {
+	if err := e.compactHistory(ctx, req, now); err != nil {
 		return err
 	}
 	if err := e.DB.RecordAITurn(ctx, req.SenderJID, 3); err != nil {
@@ -342,7 +345,7 @@ func (e *Engine) persistCompletion(ctx context.Context, req TurnRequest, text st
 	return nil
 }
 
-func (e *Engine) compactHistory(ctx context.Context, req TurnRequest) error {
+func (e *Engine) compactHistory(ctx context.Context, req TurnRequest, now func() time.Time) error {
 	rows, err := e.DB.ListAIMessages(ctx, req.ChatJID, 0)
 	if err != nil {
 		return fmt.Errorf("pel: reload history for compaction: %w", err)
@@ -388,7 +391,7 @@ func (e *Engine) compactHistory(ctx context.Context, req TurnRequest) error {
 			ChatJID: req.ChatJID, SenderJID: req.SenderJID,
 			Role: string(m.Role), Content: m.Text,
 			TokenEst:  int64(compaction.EstimateTokens(m.Text)),
-			CreatedAt: e.Now().UnixMilli(),
+			CreatedAt: now().UnixMilli(),
 		})
 	}
 	if err := e.DB.ReplaceCompactedHistory(ctx, req.ChatJID, summary, retained); err != nil {

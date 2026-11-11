@@ -127,3 +127,59 @@ func testCache(t *testing.T) *composer.PersonaCache {
 	}
 	return cache
 }
+
+// TestRunTurnDoesNotMutateSharedEngine: RunTurn must not write any engine field
+// (e.Now was assigned here before — a data race on the shared engine). After a
+// turn with Now unset, the field must still be nil.
+func TestRunTurnDoesNotMutateSharedEngine(t *testing.T) {
+	db := testDB(t)
+	p := &captureProvider{text: "ok"}
+	engine := testEngine(t, p, tools.NewCatalog(nil, tools.CatalogOptions{}), db)
+	engine.Now = nil // explicit: default path must not persist it
+	if _, err := engine.RunTurn(context.Background(), TurnRequest{
+		ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net", Text: "halo bot",
+		ToolContext: ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if engine.Now != nil {
+		t.Error("RunTurn mutated the shared engine.Now (race on concurrent turns)")
+	}
+}
+
+// TestRunTurnSameChatOrdering is the core-integrity invariant: when the caller
+// drives turns serially on one chat (the ingest pump's model), history order is
+// exactly input order and each turn sees the prior turn's reply. The engine
+// itself adds NO lock — ordering is the pump's, not a mutex after normalization.
+func TestRunTurnSameChatOrdering(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	chat := "62811@s.whatsapp.net"
+	var replies []string
+	p := providerFunc(func(_ context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+		// Each turn's request must contain every earlier user turn, in order.
+		var users []string
+		for _, m := range req.Messages {
+			if m.Role == ai.RoleUser {
+				users = append(users, m.Text)
+			}
+		}
+		replies = append(replies, strings.Join(users, "|"))
+		return ai.ChatResponse{Text: "r" + string(rune('0'+len(replies))), Model: "fake"}, nil
+	})
+	engine := testEngine(t, p, tools.NewCatalog(nil, tools.CatalogOptions{}), db)
+	for _, text := range []string{"first", "second", "third"} {
+		if _, err := engine.RunTurn(ctx, TurnRequest{
+			ChatJID: chat, SenderJID: chat, Text: text,
+			ToolContext: ai.ToolContext{ChatJID: chat, SenderJID: chat},
+		}); err != nil {
+			t.Fatalf("turn %q: %v", text, err)
+		}
+	}
+	want := []string{"first", "first|second", "first|second|third"}
+	for i, got := range replies {
+		if got != want[i] {
+			t.Errorf("turn %d saw history %q, want %q", i, got, want[i])
+		}
+	}
+}
