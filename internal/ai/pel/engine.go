@@ -39,6 +39,33 @@ type TurnRequest struct {
 	ToolContext ai.ToolContext
 	Offline     bool
 	ForcePEL    bool // default false follows Env.PELEnabled; tests/callers may force
+
+	// Turn carries per-turn prompt context (speaker profile, affinity, quoted
+	// attribution). The engine overlays it on a COPY of Engine.Prompt for every
+	// path — the shared base prompt is never mutated, so concurrent turns
+	// cannot bleed one user's context into another's.
+	Turn TurnContext
+}
+
+// TurnContext is the immutable per-turn prompt overlay built by the caller
+// (commands/ai_cmds.go) from the live envelope, sender profile and affinity.
+// Group turns must leave Profile.Plan/Credits empty — the composer's
+// BuildSelfProfileBlock drops them by construction when IsGroup is set.
+type TurnContext struct {
+	Profile  *composer.ProfileBlockInput
+	Affinity *composer.AffinityBlockInput
+	// Quoted is the replied-to bubble, attributed as UNTRUSTED context (never
+	// system instructions). Nil when the turn is not a reply.
+	Quoted *QuotedContext
+}
+
+// QuotedContext is one replied-to bubble for prompt attribution.
+type QuotedContext struct {
+	SenderName string
+	SenderTag  string
+	IsBot      bool
+	Text       string
+	MediaType  string
 }
 
 // TurnResult is one completed response, with audit-friendly metadata.
@@ -93,7 +120,11 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 	}
 	history := make([]ai.Message, 0, len(rows)+1)
 	for _, row := range rows {
-		history = append(history, ai.Message{Role: ai.Role(row.Role), Text: row.Content})
+		// v1 stored assistant turns with role "model" (rhinService.js:346);
+		// normalize to the OpenAI-compatible role at the read boundary so the
+		// provider never receives an unknown role. The stored row is left
+		// untouched (no destructive rewrite).
+		history = append(history, ai.Message{Role: normalizeStoredRole(row.Role), Text: row.Content})
 	}
 	userMsg := ai.Message{Role: ai.RoleUser, Text: req.Text, ImageInputs: req.Images}
 	if err := e.DB.AppendAIMessage(turnCtx, req.ChatJID, req.SenderJID, string(ai.RoleUser), req.Text, int64(compaction.EstimateTokens(req.Text))); err != nil {
@@ -121,7 +152,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 }
 
 func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Message, path ai.PromptPath, tier ai.ModelTier) (TurnResult, error) {
-	prompt := e.Prompt
+	prompt := e.turnPrompt(req)
 	prompt.Path = path
 	prompt.Now = e.Now
 	system, err := composer.Compose(prompt)
@@ -162,7 +193,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	}
 
 	state := tools.NewTurnState()
-	plan := e.Prompt
+	plan := e.turnPrompt(req)
 	plan.Path = ai.PathToolPlanning
 	plan.Now = e.Now
 	system, err := composer.Compose(plan)
@@ -268,7 +299,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 
 func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.Message, evidenceParts []string, ev composer.EvidenceSummary, totals ai.TokenUsage) (string, error) {
 	packet := "[EVIDENCE: " + composer.BuildEvidenceStatusBlock(ev) + "]\n\n" + strings.Join(evidenceParts, "\n\n---\n\n")
-	prompt := e.Prompt
+	prompt := e.turnPrompt(req)
 	prompt.Path = ai.PathFinalSynthesis
 	prompt.Now = e.Now
 	prompt.Evidence = ev
@@ -318,7 +349,7 @@ func (e *Engine) compactHistory(ctx context.Context, req TurnRequest) error {
 	}
 	history := make([]ai.Message, 0, len(rows))
 	for _, row := range rows {
-		history = append(history, ai.Message{Role: ai.Role(row.Role), Text: row.Content})
+		history = append(history, ai.Message{Role: normalizeStoredRole(row.Role), Text: row.Content})
 	}
 	plan := compaction.PlanCompaction(history, compaction.Config{})
 	if plan.Action == compaction.ActionNone {
@@ -364,6 +395,48 @@ func (e *Engine) compactHistory(ctx context.Context, req TurnRequest) error {
 		return fmt.Errorf("pel: persist compaction: %w", err)
 	}
 	return nil
+}
+
+// turnPrompt overlays the per-turn context on a COPY of the shared base
+// prompt. Engine.Prompt keeps the cached persona/base fields; the copy carries
+// only this turn's speaker profile, affinity and quoted attribution.
+func (e *Engine) turnPrompt(req TurnRequest) composer.ComposeInput {
+	prompt := e.Prompt
+	prompt.Profile = req.Turn.Profile
+	prompt.Affinity = req.Turn.Affinity
+	prompt.Reply = replyBlockInput(req.Turn.Quoted)
+	return prompt
+}
+
+// replyBlockInput maps the per-turn Quoted context onto the composer's reply
+// block, or nil when the turn is not a reply.
+func replyBlockInput(q *QuotedContext) *composer.ReplyContextInput {
+	if q == nil {
+		return nil
+	}
+	return &composer.ReplyContextInput{
+		SenderName: q.SenderName,
+		SenderTag:  q.SenderTag,
+		IsBot:      q.IsBot,
+		Text:       q.Text,
+		MediaType:  q.MediaType,
+	}
+}
+
+// normalizeStoredRole maps a persisted role onto the OpenAI-compatible set.
+// v1 wrote assistant turns as "model" (rhinService.js:346); anything unknown
+// falls back to user so a provider never receives an invalid role.
+func normalizeStoredRole(role string) ai.Role {
+	switch ai.Role(strings.ToLower(strings.TrimSpace(role))) {
+	case ai.RoleSystem:
+		return ai.RoleSystem
+	case ai.RoleAssistant, "model":
+		return ai.RoleAssistant
+	case ai.RoleTool:
+		return ai.RoleTool
+	default:
+		return ai.RoleUser
+	}
 }
 
 func toolMessage(call ai.ToolCall, result ai.ToolResult) ai.Message {

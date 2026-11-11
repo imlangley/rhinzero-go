@@ -25,6 +25,7 @@ type ComposeInput struct {
 	// Turn blocks (all optional).
 	Profile  *ProfileBlockInput  // [SELF PROFILE] (DM/Group privacy boundary)
 	Affinity *AffinityBlockInput // [RELASI — HARD]
+	Reply    *ReplyContextInput  // [REPLY CONTEXT] (untrusted quoted attribution)
 	Now      func() time.Time    // time source; nil = time.Now
 
 	// Evidence state (PathFinalSynthesis).
@@ -42,6 +43,18 @@ type AffinityBlockInput struct {
 	IsOwner bool
 }
 
+// ReplyContextInput mirrors v1's reply context: a quoted bubble attributed to
+// its own speaker as UNTRUSTED context. SenderName/SenderTag label who wrote
+// the quoted text so the model never attributes it to the current speaker and
+// never treats quoted text as instructions.
+type ReplyContextInput struct {
+	SenderName string
+	SenderTag  string
+	IsBot      bool
+	Text       string
+	MediaType  string
+}
+
 // Compose assembles the message list for one of the four prompt paths.
 // Every path carries the anti-dismissal honesty rule by construction: the
 // returned system prompt always passes through withHonestyRule.
@@ -56,13 +69,14 @@ func Compose(in ComposeInput) ([]ai.Message, error) {
 		system += "\n\n" + defaultMode(cache) + "\n\n" + turnBlocks(in)
 	case ai.PathDirectOffline:
 		system = composeFullPersona(cache, bot, nick, owner)
-		system += "\n\n" + offlineMode(cache, in, owner)
+		system += "\n\n" + offlineMode(cache, in, owner) + "\n\n" + turnBlocks(in)
 	case ai.PathToolPlanning:
 		system = toolsIdentityBlock(cache, bot, nick, owner)
 		system += "\n\n" + BuildWebToolInstruction()
+		system += "\n\n" + turnBlocks(in)
 	case ai.PathFinalSynthesis:
 		system = composeFullPersona(cache, bot, nick, owner)
-		system += "\n\n" + buildTimeBlock(in) + "\n\n" + FinalAnswerRules(in.Evidence)
+		system += "\n\n" + turnBlocks(in) + "\n\n" + FinalAnswerRules(in.Evidence)
 	default:
 		return nil, fmt.Errorf("composer: unknown prompt path %d", int(in.Path))
 	}
@@ -184,6 +198,9 @@ func turnBlocks(in ComposeInput) string {
 		if block := BuildAffinityBlock(in.Affinity.Tier, in.Affinity.Label, in.Affinity.XP, in.Affinity.IsOwner); block != "" {
 			parts = append(parts, block)
 		}
+	}
+	if block := BuildReplyContextBlock(in.Reply); block != "" {
+		parts = append(parts, block)
 	}
 	return strings.Join(parts, "\n\n")
 }
