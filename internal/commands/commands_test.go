@@ -39,6 +39,8 @@ func (f *captureMessenger) ReplyText(_ context.Context, _, _, _, text string) er
 
 func (f *captureMessenger) React(context.Context, string, string, string) error { return nil }
 
+func (f *captureMessenger) Send(_ context.Context, _ string, _ *waE2E.Message) error { return nil }
+
 func (f *captureMessenger) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
 	return nil
