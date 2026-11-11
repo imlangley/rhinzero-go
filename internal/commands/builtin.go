@@ -7,6 +7,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,7 +26,9 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // EphemeralOnSeconds is the v1 EPHEMERAL_ON_SECONDS on value.
@@ -41,6 +44,9 @@ type Deps struct {
 	Credits *credits.Service
 	DB      *store.DB // XP point-lookup for .profile/.affinity
 	Config  *config.Manager
+	// Env carries the typed environment (provider keys: XTERM_API_KEY,
+	// TENOR_API_KEY, TERMAI_CDN_KEY) for the utility commands.
+	Env *config.Env
 	// Tiers is cfg.cfg.affinity_tiers (custom XP ladder override).
 	Tiers     map[string]int
 	StartedAt time.Time
@@ -62,6 +68,10 @@ type Deps struct {
 	// GroupActionTransport drives the kick/promote/demote/link/photo calls
 	// (nil ⇒ those sub-commands degrade to an "adapter belum siap" hint).
 	GroupsTransport GroupActionTransport
+
+	// GroupLister drives the read-only group surfaces (.listgc/.infogc/
+	// .tagall/.hidetag/.leave). nil ⇒ same degradation hint.
+	GroupLister GroupLister
 
 	// Queue is the yt-dlp download queue, GalleryQueue the gallery-dl one
 	// (nil ⇒ downloader commands answer an offline hint and refund).
@@ -107,6 +117,20 @@ type InteractiveSender interface {
 	SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error
 }
 
+// errInteractiveRejected reports whether an interactive send failed in a way
+// that DEFINITIVELY proves the server did not accept the message, so a text
+// fallback cannot double-deliver. whatsmeow returns ErrServerReturnedError
+// ("server returned error <code>", send.go:469) only when the server answered
+// the send stanza with a non-zero error attr — a real reject (e.g. 479).
+//
+// Everything else (context deadline, socket close, no ACK) is AMBIGUOUS: the
+// message may have been accepted and merely not rendered/acked yet. Sending the
+// text menu then would deliver twice, so the menu handler stays silent instead.
+// An ACK is not a render confirmation either way.
+func errInteractiveRejected(err error) bool {
+	return err != nil && errors.Is(err, whatsmeow.ErrServerReturnedError)
+}
+
 // GroupActionTransport is the WhatsApp group-mutation surface the admin
 // commands drive (v1 client.group.*).
 type GroupActionTransport interface {
@@ -121,6 +145,31 @@ type GroupActionTransport interface {
 	GroupAdd(ctx context.Context, groupJID, userJID string) error
 	GroupPromote(ctx context.Context, groupJID, userJID string) error
 	GroupDemote(ctx context.Context, groupJID, userJID string) error
+}
+
+// GroupLister provides the read-only group metadata operations needed by the
+// lightweight group commands. Kept separate from GroupActionTransport so
+// existing fakes and mutation-only adapters remain valid.
+type GroupLister interface {
+	ListGroups(ctx context.Context) ([]GroupSummary, error)
+	GroupInfo(ctx context.Context, groupJID, viewerJID string) (GroupDetail, error)
+	GroupMembers(ctx context.Context, groupJID string) ([]string, error)
+	LeaveGroup(ctx context.Context, groupJID string) error
+	// SendMentions sends text mentioning users (v1 sendMessage {text, mentions}).
+	SendMentions(ctx context.Context, chatJID, quotedID, quotedSender, text string, mentions []string) error
+}
+
+type GroupSummary struct {
+	JID, Subject string
+	Created      time.Time
+}
+
+type GroupDetail struct {
+	JID, Subject, Topic, Owner                string
+	Created                                   time.Time
+	Size                                      int
+	Announce, Locked, IsBotAdmin, IsUserAdmin bool
+	Admins                                    []string
 }
 
 // RegisterAll registers the builtin core plus every domain command family
@@ -140,6 +189,9 @@ func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
 	if err := registerDownloaderCommands(reg, deps); err != nil {
 		return err
 	}
+	if err := registerUtilCommands(reg, deps); err != nil {
+		return err
+	}
 	return registerGroupCommands(reg, deps)
 }
 
@@ -151,6 +203,8 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "menu", Aliases: []string{"m", "commands", "allmenu"}, Category: "umum",
 			Description: "Daftar semua perintah", Handler: deps.menu()},
+		{Name: "owner", Aliases: []string{"ownercontact", "kontakowner", "contactowner", "ownercontacts"}, Category: "umum",
+			Description: "Kontak owner bot", Handler: deps.ownerContacts()},
 		{Name: "about", Aliases: []string{"help", "info", "ping", "runtime"}, Category: "umum",
 			Description: "Info bot, versi & latensi", Handler: deps.about()},
 		{Name: "profile", Aliases: []string{"limit", "credit", "credits", "me", "status", "myplan", "balance", "cek"}, Category: "umum",
@@ -223,8 +277,21 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 				}
 				sections = append(sections, interactive.ListSection{Title: strings.ToUpper(cat.Category), Rows: rows})
 			}
-			if msg, err := interactive.BuildListMessage(header, "Pilih perintah:", "Menu", "", sections); err == nil {
-				return dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
+			if msg, err := interactive.BuildNativeFlowMenu(header, "Pilih perintah:", "Rhin", sections); err == nil {
+				sendErr := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
+				if sendErr == nil {
+					return nil
+				}
+				// A definitive server reject (479 etc.) ⇒ text fallback so the
+				// user still gets the menu. An ambiguous failure (timeout, no
+				// ACK) ⇒ stay silent: the interactive may already be delivered,
+				// and a second text menu would double-send.
+				if !errInteractiveRejected(sendErr) {
+					slog.Warn("menu_interactive_send_ambiguous",
+						"chat", cc.Envelope.ChatJID, "err", sendErr.Error())
+					return nil
+				}
+				// definitive reject ⇒ text fallback below.
 			}
 			// build error ⇒ text fallback below (invalid catalog shapes are
 			// impossible with a frozen router, but never bet the menu on it).
@@ -247,6 +314,154 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			b.WriteString("╰────────────────⬡")
 		}
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
+	}
+}
+
+// ---------- .owner contacts (v1 others.js sendOwnerContacts) ----------
+
+// ownerContact is one normalized contact entry (v1 buildOwnerContacts).
+type ownerContact struct {
+	Name  string
+	Vcard string
+}
+
+// buildOwnerContacts normalizes cfg menu.ownerContacts (a bare string, a JSON
+// number, or an object with number/displayName/email/url keys) into vCards,
+// falling back to FileConfig.Owner phone numbers (v1 global.owner) —
+// others.js:37-99. v1 coerces every element with String(contact?.number ||
+// contact), so a numeric element is a valid phone, not a skip.
+func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallback []string) []ownerContact {
+	type objContact struct {
+		Number      string `json:"number"`
+		DisplayName string `json:"displayName"`
+		Email       string `json:"email"`
+		URL         string `json:"url"`
+	}
+	normalize := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return r
+			}
+			return -1
+		}, s)
+	}
+	var raws []objContact
+	for _, el := range raw {
+		var s string
+		if err := json.Unmarshal(el, &s); err == nil {
+			raws = append(raws, objContact{Number: s})
+			continue
+		}
+		// A JSON number (628123..., 628123.0, 6.28123e11) — v1 String()s it.
+		var num json.Number
+		if err := json.Unmarshal(el, &num); err == nil {
+			raws = append(raws, objContact{Number: num.String()})
+			continue
+		}
+		var o objContact
+		if err := json.Unmarshal(el, &o); err == nil {
+			raws = append(raws, o)
+		}
+	}
+	if len(raws) == 0 {
+		for _, n := range fallback {
+			raws = append(raws, objContact{Number: n})
+		}
+	}
+	out := make([]ownerContact, 0, len(raws))
+	for _, c := range raws {
+		digits := normalize(c.Number)
+		if digits == "" {
+			continue
+		}
+		name := c.DisplayName
+		if name == "" {
+			name = "+" + digits
+		}
+		var b strings.Builder
+		b.WriteString("BEGIN:VCARD\nVERSION:3.0\n")
+		fmt.Fprintf(&b, "FN:%s\n", vcardEscape(name))
+		// waid is digits-only by construction, so it needs no escaping.
+		fmt.Fprintf(&b, "TEL;type=CELL;type=VOICE;waid=%s:+%s\n", digits, digits)
+		email := c.Email
+		if email == "" {
+			email = defaults["email"]
+		}
+		if email != "" {
+			fmt.Fprintf(&b, "item2.EMAIL;type=INTERNET:%s\nitem2.X-ABLabel:Email\n", vcardEscape(email))
+		}
+		url := c.URL
+		if url == "" {
+			url = defaults["url"]
+		}
+		if url != "" {
+			fmt.Fprintf(&b, "item3.URL:%s\nitem3.X-ABLabel:Instagram\n", vcardEscape(url))
+		}
+		b.WriteString("END:VCARD")
+		out = append(out, ownerContact{Name: name, Vcard: b.String()})
+	}
+	return out
+}
+
+// vcardEscape applies RFC 6350 §3.4 text escaping to one vCard value:
+// backslash first, then comma/semicolon, then CR/LF as literal \n. Without
+// this a displayName like "a\nEND:VCARD" could forge card structure.
+func vcardEscape(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case ',':
+			b.WriteString(`\,`)
+		case ';':
+			b.WriteString(`\;`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			// dropped: CRLF collapses into the single \n above
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func (dp *Deps) ownerContacts() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		var raw []json.RawMessage
+		var defaults map[string]string
+		var fallback []string
+		displayName := ""
+		if dp.Config != nil {
+			snap := dp.Config.Snapshot()
+			raw = snap.Cfg.Menu.OwnerContacts
+			defaults = snap.Cfg.Menu.OwnerContactDefaults
+			displayName = snap.Cfg.Menu.OwnerContactsDisplayName
+			fallback = snap.Owner
+		}
+		contacts := buildOwnerContacts(raw, defaults, fallback)
+		if len(contacts) == 0 {
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "kontak owner belum dikonfigurasi")
+		}
+		if displayName == "" {
+			displayName = fmt.Sprintf("%d Kontak", len(contacts))
+		}
+		pbContacts := make([]*waE2E.ContactMessage, 0, len(contacts))
+		for _, c := range contacts {
+			pbContacts = append(pbContacts, &waE2E.ContactMessage{
+				DisplayName: proto.String(c.Name),
+				Vcard:       proto.String(c.Vcard),
+			})
+		}
+		return cc.Reply.Send(ctx, cc.Envelope.ChatJID, &waE2E.Message{ContactsArrayMessage: &waE2E.ContactsArrayMessage{
+			DisplayName: proto.String(displayName),
+			Contacts:    pbContacts,
+		}})
 	}
 }
 
