@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -88,14 +89,21 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			return nil // AI offline is not a handler error — don't burn credit
 		}
 		env := cc.Envelope
-		text := env.RawArgs
+		text := strings.TrimSpace(env.RawArgs)
 		// Image input: either quoted image or attached image → vision turn.
-		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
-		images := d.collectImages(ctx, env, hasMedia)
-		if hasMedia && len(images) == 0 {
-			// Media present but download failed; the error return refunds.
+		hasImage := imagePresent(env)
+		images := d.collectImages(ctx, env, hasImage)
+		if hasImage && len(images) == 0 {
+			// Image present but download failed; the error return refunds.
 			cc.MarkMediaFailed()
 			return nil
+		}
+		// Nothing to answer: no text and no usable image. Return the usage hint
+		// WITHOUT calling the provider (an empty user turn produces the "empty
+		// room" hallucination this whole lane exists to prevent).
+		if text == "" && len(images) == 0 {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+				"mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa ya 🙌")
 		}
 
 		req := pel.TurnRequest{
@@ -109,8 +117,9 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 				IsGroup:   env.IsGroup,
 				IsOwner:   cc.IsOwner,
 				IsAdmin:   cc.IsGroupAdmin,
-				HasMedia:  hasMedia,
+				HasMedia:  hasImage,
 			},
+			Turn: d.buildTurnContext(ctx, cc),
 		}
 		result, err := d.AI.RunTurn(ctx, req)
 		if err != nil {
@@ -120,6 +129,100 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			return nil
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, result.Text)
+	}
+}
+
+// imagePresent reports whether the frame carries an image-like attachment,
+// current or quoted. Voice notes, stickers and other non-vision media are
+// deliberately excluded: they must not count as "usable image" (an unsupported
+// attachment would otherwise create an empty user turn).
+func imagePresent(env ingest.Envelope) bool {
+	if env.Media.Kind == ingest.MediaImage {
+		return true
+	}
+	return env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaImage
+}
+
+// buildTurnContext assembles the per-turn prompt context from the live
+// envelope and sender status. Group turns never carry plan/credit fields — the
+// composer's BuildSelfProfileBlock drops them by construction.
+//
+// NOTE (honest parity gap): v1's self-profile also carried stored name, XP and
+// AI-usage count. PeekStatus exposes neither XP nor the stored name today, so
+// XP stays 0 and the name falls back to PushName. Exposing them needs a
+// credits.UserCreditStatus field, which is outside this lane.
+func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext) pel.TurnContext {
+	env := cc.Envelope
+	tc := pel.TurnContext{}
+	if d.Credits != nil {
+		if st, err := d.Credits.PeekStatus(ctx, env.SenderJID, env.PushName, cc.IsOwner, d.Tiers); err == nil {
+			if env.IsGroup {
+				st = st.PublicGroupSummary()
+			}
+			tc.Profile = &composer.ProfileBlockInput{
+				PushName:     env.PushName,
+				Plan:         st.PlanName,
+				Credits:      int(st.TopupBalance),
+				DailyCredits: int(st.PlanRemaining),
+				ResetLabel:   st.Window.NextResetLabel,
+				Affinity:     st.Affinity.TierLabel,
+				IsGroup:      env.IsGroup,
+			}
+			tc.Affinity = &composer.AffinityBlockInput{
+				Tier:    string(st.Affinity.Tier),
+				Label:   st.Affinity.TierLabel,
+				IsOwner: cc.IsOwner,
+			}
+		}
+	}
+	if env.Quoted != nil && (env.Quoted.Text != "" || env.Quoted.Media.Kind != ingest.MediaNone) {
+		// Attribution: prefer the phone form (LIDs are opaque), and split the
+		// "@server" tail for the tag — v1 buildReplyContext uses
+		// quotedSender.split("@")[0] and marks the bot's own bubbles as YOU.
+		who := env.Quoted.Participant
+		if env.QuotedParticipantAlt != "" {
+			who = env.QuotedParticipantAlt
+		}
+		tag := jidUserPart(who)
+		tc.Quoted = &pel.QuotedContext{
+			SenderName: tag,
+			SenderTag:  tag,
+			IsBot:      tag != "" && tag == jidUserPart(d.BotJID),
+			Text:       env.Quoted.Text,
+			MediaType:  mediaTypeLabel(env.Quoted.Media.Kind),
+		}
+	}
+	return tc
+}
+
+// jidUserPart returns the user half of a JID ("62812@s.whatsapp.net" →
+// "62812"); a non-JID string is returned unchanged.
+func jidUserPart(jid string) string {
+	if i := strings.IndexByte(jid, '@'); i >= 0 {
+		return jid[:i]
+	}
+	return jid
+}
+
+// mediaTypeLabel maps a MediaKind onto the short label the reply block shows.
+func mediaTypeLabel(k ingest.MediaKind) string {
+	switch k {
+	case ingest.MediaImage:
+		return "image"
+	case ingest.MediaVideo:
+		return "video"
+	case ingest.MediaGif:
+		return "gif"
+	case ingest.MediaSticker, ingest.MediaAnimatedSticker:
+		return "sticker"
+	case ingest.MediaAudio:
+		return "audio"
+	case ingest.MediaVoiceNote:
+		return "voice"
+	case ingest.MediaDocument:
+		return "document"
+	default:
+		return "none"
 	}
 }
 
