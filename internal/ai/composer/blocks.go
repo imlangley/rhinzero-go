@@ -1,0 +1,180 @@
+package composer
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ProfileBlockInput is the stored user profile data the self-profile block
+// may expose. In groups the paid fields (Plan, Credits, DailyCredits,
+// ResetLabel) are hard-dropped by construction — they must never leak into
+// a group prompt (v1 buildSelfProfileBlock privacy boundary, enforced by
+// the group-vs-DM leak test).
+type ProfileBlockInput struct {
+	Name         string
+	PushName     string
+	Plan         string
+	Credits      int
+	DailyCredits int
+	ResetLabel   string
+	Affinity     string
+	XP           int
+	AIUsageCount int
+	IsGroup      bool
+}
+
+// sanitizeContextSnippet mirrors v1 sanitizeContextSnippet: newline/HTML
+// stripping plus a hard char cap, so profile fields can never forge prompt
+// structure or smuggle oversized text.
+func sanitizeContextSnippet(s string, max int) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.TrimSpace(s)
+	return truncateRunes(s, max)
+}
+
+// BuildSelfProfileBlock renders the [SELF PROFILE] block for the current
+// speaker. STRICT boundary: when IsGroup is true, Plan, Credits,
+// DailyCredits and ResetLabel never appear in the output, regardless of
+// input. Name falls back to the stored profile name when PushName is empty.
+func BuildSelfProfileBlock(in ProfileBlockInput) string {
+	name := sanitizeContextSnippet(in.PushName, 80)
+	if name == "" {
+		name = sanitizeContextSnippet(in.Name, 80)
+	}
+	affinity := sanitizeContextSnippet(in.Affinity, 24)
+
+	plan := ""
+	credits := 0
+	daily := 0
+	reset := ""
+	if !in.IsGroup {
+		plan = sanitizeContextSnippet(in.Plan, 24)
+		credits = in.Credits
+		daily = in.DailyCredits
+		reset = sanitizeContextSnippet(in.ResetLabel, 40)
+	}
+
+	if name == "" && plan == "" && affinity == "" &&
+		credits == 0 && daily == 0 && reset == "" &&
+		in.XP == 0 && in.AIUsageCount == 0 {
+		return ""
+	}
+
+	var lines []string
+	lines = append(lines, "[SELF PROFILE]")
+	if in.IsGroup {
+		lines = append(lines, "Sedikit data tentang user yang sedang chat (JANGAN sebutkan mentah-mentah kecuali relevan):")
+	} else {
+		lines = append(lines, "Data profil user yang sedang chat denganmu (JANGAN sebutkan mentah-mentah kecuali relevan):")
+	}
+	if name != "" {
+		lines = append(lines, "- Nama simpanan: "+name)
+	}
+	if plan != "" {
+		lines = append(lines, "- Paket: "+plan)
+	}
+	if credits > 0 {
+		lines = append(lines, fmt.Sprintf("- Kredit: %d", credits))
+	}
+	if plan != "" && daily > 0 {
+		line := fmt.Sprintf("- Sisa kredit hari ini: %d", daily)
+		if reset != "" {
+			line += fmt.Sprintf(" (reset %s)", reset)
+		}
+		lines = append(lines, line)
+	}
+	if affinity != "" {
+		lines = append(lines, "- Affinity: "+sanitizeContextSnippet(affinity, 24))
+	}
+	if in.XP > 0 {
+		lines = append(lines, fmt.Sprintf("- XP: %d", in.XP))
+	}
+	if in.AIUsageCount > 0 {
+		lines = append(lines, fmt.Sprintf("- Total chat AI: %d", in.AIUsageCount))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// BuildAffinityBlock renders the [RELASI — HARD] block stating the
+// relationship tier and its speaking style. Mirrors v1 buildAffinityBlock:
+// never name the tier to the user, never brag about XP.
+func BuildAffinityBlock(tier, label string, xp int, isOwner bool) string {
+	tier = strings.TrimSpace(strings.ToLower(tier))
+	if tier == "" {
+		return ""
+	}
+	name := fallbackTierName(tier, label)
+	personality := fallbackTierPersonality(tier)
+
+	xpLine := ""
+	if xp > 0 {
+		xpLine = fmt.Sprintf("\n- reached at: %d XP", xp)
+	}
+	ownerLine := ""
+	if isOwner {
+		ownerLine = "\n- ini owner lu. prioritas tertinggi, access penuh, tetap pakai gaya rhin."
+	}
+	return fmt.Sprintf("[RELASI — HARD]\n- tier: %s (%s)%s\n- gaya bicara: %s\n- ini level kedekatan user ini dengan kamu; sesuaikan kadar akrabnya, TAPI jangan berubah jadi orang lain: tetap lowercase, santai Jakarta, ciri khas rhin.\n- jangan sebut nama tier ini ke user, jangan pamer XP/level. cukup tercermin di cara ngomong.%s",
+		name, tier, xpLine, personality, ownerLine)
+}
+
+// fallbackTierName derives a display name: explicit label wins, else the
+// capitalized tier key (v1 behavior).
+func fallbackTierName(tier, label string) string {
+	if label = sanitizeContextSnippet(label, 24); label != "" {
+		return label
+	}
+	if tier == "" {
+		return ""
+	}
+	r := []rune(tier)
+	return strings.ToUpper(string(r[0])) + string(r[1:])
+}
+
+// fallbackTierPersonality carries v1's AFFINITY_FALLBACK_PERSONALITY wording.
+func fallbackTierPersonality(tier string) string {
+	switch tier {
+	case "soulbound":
+		return "owner. unlimited. paling dalam, bebas, tetap ciri khas rhin"
+	case "inseparable":
+		return "udah kayak orang dalem. nyablak, jujur, ga pake basa-basi, tapi tetap niat bantu"
+	case "confidant":
+		return "deket dan percaya. bisa bahas personal, tetap santai, ga lebay"
+	case "homie":
+		return "akrab kayak temen nongkrong. jokes ringan, suportif, ga formal"
+	case "acquaintance":
+		return "udah kenal, mulai santai, tetap jaga batas"
+	case "stranger":
+		return "ramah netral, belum sok akrab"
+	default:
+		return ""
+	}
+}
+
+// JakartaLocation is the WIB timezone used for all time context (v1
+// DEFAULT_TIMEZONE).
+var JakartaLocation = mustJakarta()
+
+func mustJakarta() *time.Location {
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		return time.FixedZone("WIB", 7*3600)
+	}
+	return loc
+}
+
+// BuildTimeContextBlock renders the [CURRENT LOCAL TIME] block in WIB,
+// mirroring v1 buildCurrentTimeContext.
+func BuildTimeContextBlock(now time.Time) string {
+	local := now.In(JakartaLocation)
+	weekday := []string{"Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"}[local.Weekday()]
+	return strings.Join([]string{
+		"[CURRENT LOCAL TIME]",
+		"Timezone: WIB / Asia/Jakarta",
+		fmt.Sprintf("Now: %s (%s, Asia/Jakarta)", local.Format("2006-01-02 15:04:05"), weekday),
+		"Use this as the authoritative current date/day/time for this chat turn unless the user asks for another timezone.",
+		"Resolve relative dates like hari ini/tomorrow/besok/kemarin/kemaren/yesterday/this week from this timestamp before searching or answering. Never invent an older event year when the user means a recent relative day.",
+	}, "\n")
+}
