@@ -8,6 +8,7 @@
 | Step | Status | PR/Commit | Bukti | Catatan |
 | --- | --- | --- | --- | --- |
 | M0.0 | **DONE** | `chore/m0-0-stack-refresh` (commit dgn STACK.md + file ini) | Stack refresh 2026-11-11 dibawah; sumber resmi per-baris di `plans/STACK.md` † | Prasyarat M1.1a: upgrade toolchain lokal 1.27.3 → 1.27.4 |
+| M0.2 | **DONE** | `spike/m0-2-sqlite-topology` | modernc v1.62.0 × whatsmeow sqlstore PASS: `sqlstore.NewWithDB(db,"sqlite",nil)` + DSN pragma (WAL, busy_timeout 10000, FK ON); 12 worker × 30 dtk concurrent (10k profil + store whatsmeow) → **0 error** SQLITE_BUSY/locked/deadlock; p50 **1.1 ms**, p99 **13 ms** (lookup by jid); integritas `SUM(credits)=10000000` exact setelah N transfer; restart-recovery app-table + `whatsmeow_device` + `whatsmeow_sessions` OK. Limitasi: `-race` & mattn **tidak dites lokal** (cgo/`gcc` tidak ada di PATH) → follow-up CI Linux. Bukti: `spikes/sqlite-topology/RESULTS.md`, `docs/adr/0003-sqlite-driver.md` (Accepted) | Spike sengaja di-track untuk bukti, dihapus belakangan; cgo unavailable lokal |
 | M0.1–M0.6 | todo | — | — | M0.5 = **gate M1** (parity inventory) |
 | M1.1a dst. | todo | — | — | —
 
