@@ -88,6 +88,8 @@ func TestSecuredTransportClonesPinsAndPreserves(t *testing.T) {
 		MaxIdleConns:       7,
 		TLSClientConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
 		DisableCompression: true,
+		DialTLSContext:     func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("custom") },
+		DialTLS:            func(string, string) (net.Conn, error) { return nil, errors.New("custom") },
 	}
 	client := &http.Client{Transport: base, Timeout: 5 * time.Second}
 
@@ -105,19 +107,30 @@ func TestSecuredTransportClonesPinsAndPreserves(t *testing.T) {
 	if tr.DialContext == nil {
 		t.Fatal("DialContext not pinned on secured transport")
 	}
+	// A custom TLS dial would open the socket itself and bypass the IP pin; the
+	// clone must clear it and keep the TLS config/SNI verification instead.
+	if tr.DialTLS != nil || tr.DialTLSContext != nil {
+		t.Fatalf("custom TLS dial not cleared: DialTLS=%v DialTLSContext=%v", tr.DialTLS != nil, tr.DialTLSContext != nil)
+	}
 	// User transport settings survive the clone (Clone deep-copies the TLS
 	// config, so compare the value, not the pointer).
 	if tr.MaxIdleConns != 7 || !tr.DisableCompression || tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
 		t.Fatalf("clone dropped user settings")
 	}
 	// The caller's transport is never mutated.
-	if base.Proxy == nil || base.DialContext != nil {
-		t.Fatalf("caller transport mutated: proxy-nil=%v dial-set=%v", base.Proxy == nil, base.DialContext != nil)
+	if base.Proxy == nil || base.DialContext != nil || base.DialTLS == nil || base.DialTLSContext == nil {
+		t.Fatalf("caller transport mutated: proxy-nil=%v dialctx-set=%v dialtls-nil=%v dialtlsctx-nil=%v",
+			base.Proxy == nil, base.DialContext != nil, base.DialTLS == nil, base.DialTLSContext == nil)
 	}
 	// Client timeouts are untouched.
 	if client.Timeout != 5*time.Second {
 		t.Fatalf("client timeout changed to %v", client.Timeout)
 	}
+	// Closing the owned clone must not touch the shared transport, and a custom
+	// RoundTripper is not owned, so cleanup is a no-op for it.
+	closeOwnedTransport(tr)
+	closeOwnedTransport(http.DefaultTransport)
+	closeOwnedTransport(roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, nil }))
 
 	// Injected non-*http.Transport (offline fake) passes through untouched.
 	fake := roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, nil })
@@ -285,5 +298,49 @@ func TestSecuredTransportDialsThroughGuard(t *testing.T) {
 	}
 	if tr.Proxy == nil {
 		t.Fatal("base proxy mutated")
+	}
+}
+
+// ValidatePublicURL lowercases the scheme, so SafeFetch must use the cleaned
+// URL for the actual request or an uppercase scheme fails as "unsupported".
+func TestSafeFetchUppercaseSchemeSucceeds(t *testing.T) {
+	var seen *http.Request
+	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		seen = r
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: respBody("ok"), Request: r}, nil
+	})}
+	body, finalURL, err := SafeFetch(context.Background(), client, "HTTPS://93.184.216.34/Path?q=1", 1024)
+	if err != nil {
+		t.Fatalf("uppercase scheme fetch failed: %v", err)
+	}
+	if string(body) != "ok" {
+		t.Fatalf("body = %q", body)
+	}
+	if seen == nil || seen.URL.Scheme != "https" || seen.URL.Host != "93.184.216.34" {
+		t.Fatalf("request URL = %v, want https://93.184.216.34", seen)
+	}
+	if !strings.HasPrefix(finalURL, "https://93.184.216.34/Path") {
+		t.Fatalf("finalURL = %q", finalURL)
+	}
+}
+
+// A malformed URL parse error can embed the raw query/secret in its message
+// (and in any wrapped *url.Error.Err); SafeFetch must report generically.
+func TestSafeFetchParseErrorNotLeaked(t *testing.T) {
+	const secret = "SECRET-KEY-123"
+	ctx := context.Background()
+	// Invalid host bracket: url.Parse wraps the full raw string (secret
+	// included) in *url.Error, which echoes it via Error().
+	raw := "https://[bad-host?token=" + secret
+	_, _, err := SafeFetch(ctx, nil, raw, 1024)
+	if err == nil {
+		t.Fatal("malformed URL accepted")
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "token") {
+		t.Fatalf("parse error leaked URL: %q", err.Error())
+	}
+	_, verr := ValidatePublicURL(ctx, raw, nil)
+	if verr == nil || strings.Contains(verr.Error(), secret) {
+		t.Fatalf("ValidatePublicURL leaked: %v", verr)
 	}
 }

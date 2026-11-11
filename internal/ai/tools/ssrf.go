@@ -114,7 +114,9 @@ func ValidatePublicURL(ctx context.Context, rawURL string, lookupIP func(context
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return nil, fmt.Errorf("tools: invalid URL: %w", sanitizeURLError(err))
+		// A parse error's message (and any wrapped *url.Error.Err) can echo the
+		// raw URL including query/credentials; report generically.
+		return nil, errors.New("tools: invalid URL")
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	if u.Scheme != "http" && u.Scheme != "https" {
@@ -168,12 +170,22 @@ type dialContext interface {
 // pinnedDialContext resolves host at connect time, refuses it if ANY address
 // is non-public, and dials the validated IP rather than the hostname. That
 // closes the DNS-rebinding gap between ValidatePublicURL's check and the
-// actual TCP connect. net/http performs the TLS handshake after this returns,
-// so SNI/verification still use the original URL host.
+// actual TCP connect. Literal-IP dials are re-checked and passed through.
+// net/http performs the TLS handshake after this returns, so SNI/verification
+// still use the original URL host.
 func pinnedDialContext(d dialContext, lookup func(context.Context, string) ([]net.IP, error)) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
+			// net/http always passes host:port, but fall back to a host-only
+			// dial so a custom caller cannot skip the literal-IP guard.
+			host, port = addr, ""
+			if ip := net.ParseIP(host); ip != nil {
+				if BlockedIP(ip) {
+					return nil, fmt.Errorf("tools: %q blocked: %w", host, ErrPrivateAddress)
+				}
+				return d.DialContext(ctx, network, addr)
+			}
 			return nil, err
 		}
 		if ip := net.ParseIP(host); ip != nil {
@@ -224,9 +236,23 @@ func securedTransport(client *http.Client, lookup func(context.Context, string) 
 	}
 	c := tr.Clone() // clone before wrapping: never mutate the shared client
 	c.Proxy = nil   // an env proxy hop would bypass the IP pin on the final leg
+	// A caller's custom TLS dial (DialTLS/DialTLSContext) would open the socket
+	// itself and bypass the public-IP pin; net/http then falls back to
+	// DialContext + its own TLS handshake, keeping TLSClientConfig and SNI.
+	c.DialTLS = nil
+	c.DialTLSContext = nil
 	d := &net.Dialer{Timeout: 30 * time.Second}
 	c.DialContext = pinnedDialContext(d, lookup)
 	return c
+}
+
+// closeOwnedTransport closes the idle pool of a transport clone SafeFetch
+// created for one call, so repeated fetches do not accumulate connections. A
+// custom/shared RoundTripper is not owned and is left alone.
+func closeOwnedTransport(rt http.RoundTripper) {
+	if tr, ok := rt.(*http.Transport); ok {
+		tr.CloseIdleConnections()
+	}
 }
 
 // SafeFetch validates the URL (and every redirect hop) then performs a GET
@@ -244,7 +270,8 @@ func SafeFetch(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	if err := ctx.Err(); err != nil {
 		return nil, "", fmt.Errorf("tools: %w", err) // no request after cancel
 	}
-	if _, err := ValidatePublicURL(ctx, rawURL, nil); err != nil {
+	cleaned, err := ValidatePublicURL(ctx, rawURL, nil)
+	if err != nil {
 		return nil, "", err
 	}
 	if client == nil {
@@ -260,11 +287,18 @@ func SafeFetch(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	// Clone so the shared client never gets a caller's redirect policy.
 	c := *client
 	c.CheckRedirect = redirectErr
-	c.Transport = securedTransport(client, defaultLookup)
+	transport := securedTransport(client, defaultLookup)
+	c.Transport = transport
+	// Close only the cloned transport's idle pool, never the shared client's.
+	defer closeOwnedTransport(transport)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	// Reuse the cleaned URL (scheme-lowercased, validated) so an uppercase
+	// scheme actually works rather than being re-parsed from rawURL.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleaned.String(), nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("tools: request: %w", sanitizeURLError(err))
+		// NewRequest wraps parse failures in *url.Error, which can echo the
+		// URL; keep this generic (no context error is possible here).
+		return nil, "", errors.New("tools: invalid request URL")
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; rhinzero-go)")
 
@@ -287,7 +321,7 @@ func SafeFetch(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	if len(body) > maxBytes {
 		return nil, "", fmt.Errorf("tools: response exceeded %d bytes", maxBytes)
 	}
-	finalURL := rawURL
+	finalURL := cleaned.String()
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
