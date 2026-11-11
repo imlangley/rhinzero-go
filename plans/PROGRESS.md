@@ -15,8 +15,12 @@
 | M0.1 | **DEFERRED** | — | butuh nomor WA aktif (O6: tidak ada nomor kedua) → digabung ke jendela QA M8.1 + cutover M8.3 | tidak menghalangi M1; M1.6 echo test jadwalkan dgn owner |
 | M0.6 | **DEFERRED** | — | idem M0.1 — vision/media-large device path saat jendela QA; batas ukuran/waktu tetap diimplement di M3.7/M4 dari angka riset | idem |
 | M1.1a | **DONE** | `feat/m1-1a-scaffold` (d6beaf7, merged 9ff23b0) | `go vet` bersih, `go test -shuffle=on ./...` lulus (2 paket), `gofmt -l .` kosong, cross-build `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` = 9.96MB static, `rhinzero.exe -version` → `rhinzero 0.1.0-dev (commit=b9b886b265b0, go1.27.4)`, JSON release config valid | `go.mod` = `go 1.27.4` → toolchain auto-download terbukti (tanpa ubah instalasi global). `spikes/` dihapus dari tree (bukti tetap di ADR-0003/0004 + git history) |
-| M1.1b / M1.2 / M1.3+M1.4 / M1.5 | WIP | worktree terpisah: `wt-m1-1b`, `wt-m1-2`, `wt-m1-3-4`, `wt-m1-5` | — | isolasi worktree mencegah bentrok branch seperti insiden M0 |
-| M1.6 | todo | — | — | menunggu M1.2/1.3/1.4 merge |
+| M1.1b | **DONE** | `feat/m1-1b-governance` (232fc4b, merged 9c45cdc) | SHA-256 ke-7 file `persona/**` vs v1 `mismatches=0`; secret scan `0`; `README`, `CONTRIBUTING`, `SECURITY`, `LICENSE`, PR/Issue templates, `CODEOWNERS`, `dependabot.yml` | — |
+| M1.2 | **DONE** | `feat/m1-2-config` (5d8715d, merged fbc6801) | `go test ./internal/config` PASS; `BenchmarkSnapshot` = **0.4–3.0 ns/op, 0 allocs**; recovery 0-byte→`.bak` & corrupt→`.invalid` (`ErrConfigInvalidPreserved`) teruji; unknown JSON fields preserved; `configs/config.example.json` `owner=[]` | Tanpa rewrite-tick 20 detik v1; menulis hanya saat `.set` mutasi |
+| M1.3 | **DONE** | `feat/m1-3-4-observability-health` (08cb719, merged 9a06fed) | `go test ./internal/observability` PASS; PII redactor JID/phone/token/key precompiled + ASCII pre-scan (`6.9 µs/op`); `CommandTimer` µs monotonic; `HashSender` SHA-256 | — |
+| M1.4 | **DONE** | `feat/m1-3-4-observability-health` (f515d00, merged 9a06fed) | `go test ./internal/health` PASS; `/health`, `/health?details=1` (30s TTL cache, 20 concurrent calls = 1 probe), `/livez`, `/readyz` (200/503 di semua trigger), `404 {"status":"not_found"}` cocok v1 | — |
+| M1.5 | **DONE** | `feat/m1-5-store` (20540db, merged ddd9d59) | 16/16 test PASS; 20-goroutine reserve race → tepat 10 sukses / 10 `ErrInsufficientCredits`, saldo akhir 0, `0 SQLITE_BUSY`; `TestWhatsmeowContainerSmoke` PASS; **lookup @10k rows p99 = 0.520 ms** (budget <10 ms → **19× lebih kencang dari budget**) | Split SQLite: `.auth/whatsmeow-<session>.sqlite` + `.auth/app-data.sqlite`, writer 1 conn `BEGIN IMMEDIATE` + reader pool `NumCPU()` `query_only` |
+| M1.6 / M2.1 / M2.4 / M3.0+M3.4+M3.5 | WIP | worktree batch 2 | — | wiring App + ingest + credits + AI contract/composer/honesty |
 
 † **Bukti M0.0 (2026-11-11, semua dari sumber resmi):**
 
@@ -56,10 +60,21 @@
 | File | Fungsi satu kalimat |
 | --- | --- |
 | `plans/rhinzero-go-v2-blueprint.md` | Blueprint induk v2 (stack, arsitektur, M0–M8, risk, budget kinerja) |
+| `plans/parity-inventory.md` | Inventory 138 command + services + toolkit + env v1 → status v2 (M0.5) |
 | `plans/STACK.md` | Pin per dependency + tanggal + sumber; acuan M1.1a & audit |
 | `plans/PROGRESS.md` | File ini — ledger kemajuan + keputusan lapangan (§2.2) |
-| `.gitignore` | Minimal (operator-local/runtime/artefak spike) — M1.1a boleh perluas |
+| `docs/adr/0001..0004-*.md` | ADR: Go+whatsmeow, module path tanpa `/v2`, modernc SQLite, RIFF EXIF writer |
+| `cmd/rhinzero/main.go` | Entrypoint biner, signal handling, health HTTP server |
+| `internal/buildinfo/` | Versi/commit/Go toolchain via `-ldflags` + fallback VCS |
+| `internal/config/` | Loader `.env` + `config.json` (recovery `.bak`/`.invalid`, unknown fields preserved, atomic `Snapshot()`) |
+| `internal/observability/` | `slog` JSON/text dengan PII/panel redactor, `CommandTimer`, `TraceMeta` |
+| `internal/health/` | Preflight checks + `/health`, `/livez`, `/readyz` (kontrak JSON v1 + cache 30s) |
+| `internal/store/` | SQLite normalized (`modernc`), split WA/app DB, WAL writer(1)+reader(NumCPU) pool, atomic credit ledger |
+| `persona/**` | 7 file prompt sistem Rhin disalin verbatim dari v1 (SHA-256 verified) |
+| `configs/config.example.json` · `.env.example` | Template konfigurasi public-safe (`owner=[]`, tanpa secret) |
 
 ## Deviasi dari v1
 
-(input M0.5 / M1 dst. — belum ada, masih blueprint)
+- **IMPROVED — Storage (`internal/store` vs `toolkit/db/sqliteClient.js`):** v1 membaca seluruh tabel + `JSON.parse` tiap `findOne` (`O(N)`), serta menyimpan `creditTransactions` & `messages` sebagai JSON array di dalam blob profil. v2 memakai tabel SQL ternormalisasi + index (`O(log N)`, terukur `p99 = 0.520 ms @ 10k profil`), split file `.auth/whatsmeow-<session>.sqlite` vs `.auth/app-data.sqlite` agar ratchet Signal tidak berebut writer lock dengan ledger kredit, serta pool writer 1 koneksi (`BEGIN IMMEDIATE`) + reader `NumCPU()` (`query_only`).
+- **IMPROVED — Config persistence (`internal/config` vs `detector.js` 20s tick):** v1 menulis ulang `config.json` dari memori tiap 20 detik (rawan menimpa edit manual operator). v2 hanya menulis secara atomik (`temp + fsync + rename` + `.bak`) saat `Manager.Update` dipanggil oleh `.set`, dan membaca hot-path lewat `atomic.Pointer` (`~0.4–3 ns/op, 0 alloc`).
+- **IMPROVED — Toolchain reproduciblity (`go.mod`):** direktif `go 1.27.4` membuat Go mengunduh dan memakai toolchain exact `1.27.4` tanpa menyentuh instalasi global mesin.
