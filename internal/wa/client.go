@@ -73,6 +73,7 @@ type Service struct {
 
 	handlerMu sync.RWMutex
 	handlers  []func(any)
+	evtCh     chan func() // serialized async handler pump (order-preserving)
 
 	mu         sync.Mutex
 	state      State
@@ -93,7 +94,25 @@ func New(opts Options) (*Service, error) {
 	if opts.Env.MaxReconnect <= 0 {
 		opts.Env.MaxReconnect = 10
 	}
-	return &Service{opts: opts, state: StateDisconnected}, nil
+	return &Service{
+		opts:  opts,
+		state: StateDisconnected,
+		// ponytail: one slow AI turn must not freeze whatsmeow's stream loop
+		// (live: "Node handling took 697s") — bounded FIFO pump keeps order.
+		evtCh: make(chan func(), 256),
+	}, nil
+}
+
+// pump runs the serialized handler fan-out. Started by Boot; exits on ctx.
+func (s *Service) pump(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case h := <-s.evtCh:
+			h()
+		}
+	}
 }
 
 // Boot creates the whatsmeow client, connects, and starts pairing when the
@@ -111,6 +130,7 @@ func (s *Service) Boot(ctx context.Context) error {
 	}
 
 	ctx, s.cancel = context.WithCancel(ctx)
+	go s.pump(ctx)
 
 	// Device identity overrides (v1 resolveDeviceOverrides): unset env means
 	// keep whatsmeow's own default identity — overriding the browser breaks
@@ -311,8 +331,17 @@ func (s *Service) handleEvent(evt any) {
 	s.handlerMu.RLock()
 	handlers := append([]func(any){}, s.handlers...)
 	s.handlerMu.RUnlock()
-	for _, h := range handlers {
-		h(evt)
+	if len(handlers) == 0 || s.evtCh == nil {
+		return
+	}
+	// Async fan-out: a slow handler (AI turn, media download) must never block
+	// whatsmeow's stream loop; the pump keeps per-event order. Supervision
+	// above stays synchronous.
+	e := evt
+	s.evtCh <- func() {
+		for _, h := range handlers {
+			h(e)
+		}
 	}
 }
 
