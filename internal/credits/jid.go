@@ -39,19 +39,6 @@ func SplitJIDParts(jid string) JIDParts {
 	return JIDParts{User: user, Server: server, Device: device}
 }
 
-// StripDevice removes the ":device" companion suffix (v1 stripDevice parity):
-// "628xxx:14@s.whatsapp.net" → "628xxx@s.whatsapp.net".
-func StripDevice(jid string) string {
-	p := SplitJIDParts(jid)
-	if p.User == "" {
-		return ""
-	}
-	if p.Server == "" {
-		return p.User
-	}
-	return p.User + "@" + p.Server
-}
-
 // NormalizePhoneDigits reduces any owner/sender value — "+62 812-3456:14@s.whatsapp.net",
 // "628xxx:14@s.whatsapp.net", "628xxx" — to its bare digit string.
 func NormalizePhoneDigits(v string) string {

@@ -60,9 +60,6 @@ type Env struct {
 	GalleryDLBinary  string // GALLERY_DL_BINARY
 	DownloaderProxy  string // DOWNLOADER_PROXY
 
-	// Storage (Cloudflare R2)
-	R2 R2Config
-
 	// Keys
 	XTermAPIKey       string // XTERM_API_KEY
 	TermauCDNKey      string // TERMAI_CDN_KEY
@@ -73,18 +70,6 @@ type Env struct {
 	LogLevel                string        // LOG_LEVEL: debug|info|warn|error (default info)
 	PanelRedaction          string        // PANEL_REDACTION: off|full (default off)
 	HealthReadinessCacheTTL time.Duration // HEALTH_READINESS_CACHE_MS (default 30s)
-}
-
-// R2Config holds Cloudflare R2 upload credentials.
-type R2Config struct {
-	Enabled         bool          // R2_ENABLED
-	AccountID       string        // R2_ACCOUNT_ID
-	AccessKeyID     string        // R2_ACCESS_KEY_ID
-	SecretAccessKey string        // R2_SECRET_ACCESS_KEY
-	Bucket          string        // R2_BUCKET
-	PublicBaseURL   string        // R2_PUBLIC_BASE_URL
-	SignedURLTTL    time.Duration // R2_SIGNED_URL_TTL_SECONDS
-	MaxUploadMB     int           // R2_MAX_UPLOAD_MB
 }
 
 // LoadEnv reads the typed env contract using lookup for variable access so
@@ -124,14 +109,6 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		if v, ok := lookup(name); ok {
 			if ms, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && ms > 0 {
 				return time.Duration(ms) * time.Millisecond
-			}
-		}
-		return def
-	}
-	gs := func(name string, def time.Duration) time.Duration {
-		if v, ok := lookup(name); ok {
-			if s, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && s > 0 {
-				return time.Duration(s) * time.Second
 			}
 		}
 		return def
@@ -195,17 +172,6 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		YTDLPMaxQueue:    gi("YTDLP_MAX_QUEUE", 50),
 		GalleryDLBinary:  g("GALLERY_DL_BINARY"),
 		DownloaderProxy:  g("DOWNLOADER_PROXY"),
-
-		R2: R2Config{
-			Enabled:         gb("R2_ENABLED", false),
-			AccountID:       g("R2_ACCOUNT_ID"),
-			AccessKeyID:     g("R2_ACCESS_KEY_ID"),
-			SecretAccessKey: g("R2_SECRET_ACCESS_KEY"),
-			Bucket:          g("R2_BUCKET"),
-			PublicBaseURL:   g("R2_PUBLIC_BASE_URL"),
-			SignedURLTTL:    gs("R2_SIGNED_URL_TTL_SECONDS", time.Hour),
-			MaxUploadMB:     gi("R2_MAX_UPLOAD_MB", 512),
-		},
 
 		XTermAPIKey:       g("XTERM_API_KEY"),
 		TermauCDNKey:      g("TERMAI_CDN_KEY"),
