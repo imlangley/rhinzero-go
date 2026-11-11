@@ -22,18 +22,27 @@ least once on staging. If rollback cannot be proven, cutover does not start.
 
 ## 1. Stop v1 and back up (window opens)
 
-```bash
-pm2 stop rhinzero || true
-pm2 delete rhinzero           # free the session: one process per number
-pgrep -af node               # verify nothing still holds the session
-systemctl stop rhinzero-go 2>/dev/null || true
+The existing v1 runtime is owned by `rhinzero-pm2.service`; stop that service
+without deleting its saved PM2 definition. Verify both runtimes are inactive
+before pairing or starting either one.
 
-# Backup EVERYTHING before touching data
+```bash
+systemctl disable --now rhinzero-pm2
+systemctl stop rhinzero-go
+if systemctl is-active --quiet rhinzero-pm2 || systemctl is-active --quiet rhinzero-go; then
+  echo 'STOP: a bot runtime is still active' >&2
+  exit 1
+fi
+
+# Both writers are stopped; preserve the SQLite files and any WAL/SHM sidecars.
 TS=$(date +%Y%m%d-%H%M%S)
 cp -a /opt/rhinzero/.auth /opt/rhinzero/backup-auth-$TS
-cp -a /opt/rhinzero-go/config.json /opt/rhinzero/backup-config-$TS.json   # live config only
-sha256sum /opt/rhinzero/.auth/app-data.sqlite | tee /opt/rhinzero/backup-auth-$TS/app-data.sha256
+cp -a /opt/rhinzero-go/config.json /opt/rhinzero/backup-config-$TS.json
+sha256sum /opt/rhinzero/.auth/app-data.sqlite > /opt/rhinzero/backup-auth-$TS/app-data.sha256
 ```
+
+If an operator still runs a bot outside those units, stop that specific process
+and prove it exited before continuing. Do not kill unrelated Node processes.
 
 ## 2. Dry-run migration on the real data (copy)
 
@@ -83,9 +92,11 @@ curl -fsS http://127.0.0.1:8080/readyz # wait for 200 "ready"
 
 - [ ] `/readyz` 200 within 2 minutes of start
 - [ ] Ping the bot from the owner device; get a reply (basic text round-trip)
-- [ ] Run a credit-costing command; check the credit balance changed correctly (`GET /health?details=1`, or query `user_profiles`)
-- [ ] Spot-check a migrated user's credits/XP vs v1 backup numbers from the migration report
-- [ ] Media command (sticker/download) — proves provisioned binaries work
+- [ ] Run a credit-costing command as a non-owner; compare balance and ledger before/after through a read-only store check. `/health?details=1` does not expose credit balances. Check successful commit and an induced safe failure/refund separately.
+- [ ] Spot-check migrated credits/XP against the migration report before normal production activity; later balances may legitimately differ.
+- [ ] Sticker/download round-trip: check output format, watermark, delivery, and actual device rendering. A healthy dependency probe is not a media end-to-end test.
+- [ ] Owner DM and group: `.menu`, category selection, `.set`, and quote preview actually render. Send ACK alone does not prove client rendering.
+- [ ] Slow AI in chat A does not delay a fast command in A or B; two AI turns in A preserve history order. Deterministic local regressions establish scheduling, device checks establish observable delivery.
 
 ## 7. Rollback triggers (ANY one → roll back now)
 
@@ -96,26 +107,36 @@ curl -fsS http://127.0.0.1:8080/readyz # wait for 200 "ready"
 | systemd crash-loop | > 3 restarts (`StartLimitBurst=5` hits) |
 | Credit/XP data | any inconsistency vs migration report |
 
-## 8. Rollback (target: 60 seconds)
+## 8. Rollback (availability target: 60 seconds; not a measured guarantee)
+
+Keep both stores, sessions, and configurations intact. v1 remains installed at
+`/opt/rhinzero`; switching processes does **not** require deleting v2 data or
+restoring a backup over the preserved v1 store.
 
 ```bash
-systemctl stop rhinzero-go                      # 1. stop v2
-rm -f /opt/rhinzero-go/.auth/app-data.sqlite    # 2. remove migrated v2 data (v1 backup intact)
-cp -a /opt/rhinzero/backup-auth-$TS/.auth/. /opt/rhinzero/.auth/   # 3. restore .auth (idempotent; backup was read-only-verified)
-systemctl enable --now rhinzero-pm2             # 4. start v1 (systemd-managed PM2 unit, verified live)
-curl -fsS http://127.0.0.1:8080/health          # 5. v1 health green (adjust port if v1 differs)
+systemctl stop rhinzero-go
+if systemctl is-active --quiet rhinzero-go; then
+  echo 'STOP: v2 still active; do not start v1' >&2
+  exit 1
+fi
+systemctl enable --now rhinzero-pm2
+systemctl is-active rhinzero-pm2
+curl -fsS http://127.0.0.1:8080/health
 ```
 
-Live-verified rollback (2026-11-11): `systemctl stop rhinzero-go && systemctl
-enable --now rhinzero-pm2` — v1 stays installed and untouched at `/opt/rhinzero`
-(`.auth/app-data.sqlite`, `zapo-default.sqlite`, `.env`, config).
+The v1 installation and service were observed during cutover; the full rollback
+round-trip and 60-second target have **not** been established by a device test.
+Send an owner test message after rollback to verify the old linked-device
+session still authenticates and replies. Do not start v2 simultaneously.
 
-Then send the test message from the owner device to confirm v1 answers.
-v2 data file stays deleted until a new migration window: rollback never
-half-merges two stores.
+Activity after cutover may exist only in v2 (credits, transactions, history).
+Preserve it for a separately reviewed reconciliation before any subsequent
+migration. Do not silently re-import stale v1 balances or half-merge two stores.
+If reverting only a faulty v2 release, prefer swapping back the retained known-good
+v2 binary while preserving its current data rather than changing runtimes.
 
 ## 9. After success
 
-- `pm2 unstartup && pm2 delete rhinzero` (ensure v1 cannot auto-restart)
-- v1 → maintenance-only freeze (M8.4): stays installed at `/opt/rhinzero`, no new features
-- Record the migration report JSON in the ops log
+- Keep the v1 service stopped and disabled while v2 is active; verify the existing service's startup mechanism instead of deleting the preserved PM2 process definition.
+- Retain v1 installation, config, session, and store unchanged as the rollback anchor.
+- Record the migration report, exact deployed commit/checksum, retained binary-backup path, checks actually executed, and unverified feature/device behavior in the private ops log.
