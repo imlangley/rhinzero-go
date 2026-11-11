@@ -458,6 +458,41 @@ func TestBlockCallerNoticePrecedesBlockAndNeverClaimsSuccess(t *testing.T) {
 	}
 }
 
+// TestBootFailureJoinsWorkers proves a genuine Boot failure — the whatsmeow
+// container is closed underneath it, so GetFirstDevice errors AFTER the
+// supervisor and its workers have started — cancels and joins every service
+// worker before returning. done is closed, so the caller can safely close the
+// store immediately after a failed Boot.
+func TestBootFailureJoinsWorkers(t *testing.T) {
+	dir := t.TempDir()
+	db, err := appstore.Open(context.Background(), appstore.Options{
+		AppDataPath:   filepath.Join(dir, "app-data.sqlite"),
+		WhatsmeowPath: filepath.Join(dir, "whatsmeow.sqlite"),
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	svc, err := New(Options{Store: db})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// Fail Boot for real: the container is unusable, so device load fails.
+	if err := db.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	bootErr := svc.Boot(context.Background())
+	if bootErr == nil {
+		t.Fatal("Boot succeeded against a closed container, want a real failure")
+	}
+	// Workers joined before Boot returned: done is closed, not pending.
+	select {
+	case <-svc.done:
+	default:
+		t.Fatal("failed Boot returned with service workers still running")
+	}
+}
+
 // TestPairManagerCodeIssuedIsNotPaired pins that a server-minted link code is
 // reported as code_issued, never as a paired/logged-in session.
 func TestPairManagerCodeIssuedIsNotPaired(t *testing.T) {
