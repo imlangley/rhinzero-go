@@ -166,7 +166,7 @@ func TestRefundFeedbackPartialAndError(t *testing.T) {
 		return p.msgr.replies[len(p.msgr.replies)-1]
 	}
 
-	// Partial: cost 35, only 18 came back — never claim "penuh".
+	// Partial: cost 35, only 18 came back — never claim "penuh", report N.
 	partial := send(&credits.Lease{Cost: 35}, 18, nil)
 	if strings.Contains(partial, "penuh") {
 		t.Fatalf("partial refund claimed full: %q", partial)
@@ -175,16 +175,32 @@ func TestRefundFeedbackPartialAndError(t *testing.T) {
 		t.Fatalf("partial refund missing actual amounts: %q", partial)
 	}
 
-	// Error: never claim success.
+	// Error: never claim success, never promise an auto-return — point at owner.
 	failed := send(&credits.Lease{Cost: 35}, 0, errors.New("db down"))
 	if strings.Contains(failed, "penuh") || strings.Contains(failed, "✅") {
 		t.Fatalf("errored refund claimed success: %q", failed)
 	}
+	if !strings.Contains(failed, "owner") || strings.Contains(failed, "sendiri") {
+		t.Fatalf("errored refund must point at the owner, not promise auto-return: %q", failed)
+	}
+	if !strings.Contains(failed, "diterima 0") {
+		t.Fatalf("errored refund must state the actual 0 received: %q", failed)
+	}
 
-	// Full: amount == cost.
+	// Zero amount with no error: same factual branch — owner, actual 0, no
+	// fabricated "processing" state.
+	zero := send(&credits.Lease{Cost: 35}, 0, nil)
+	if !strings.Contains(zero, "owner") || !strings.Contains(zero, "diterima 0") {
+		t.Fatalf("zero refund must point at owner and state actual 0: %q", zero)
+	}
+	if strings.Contains(zero, "lagi diproses") {
+		t.Fatalf("zero refund fabricated a processing state: %q", zero)
+	}
+
+	// Full: amount == cost, and the message states the real numbers.
 	full := send(&credits.Lease{Cost: 35}, 35, nil)
-	if !strings.Contains(full, "penuh") {
-		t.Fatalf("full refund not reported as full: %q", full)
+	if !strings.Contains(full, "penuh") || !strings.Contains(full, "35 dari 35") {
+		t.Fatalf("full refund must report full with actual N: %q", full)
 	}
 }
 
@@ -265,6 +281,14 @@ func TestDispatchCancelDuringHandlerRefundsOnce(t *testing.T) {
 	}
 	if bal := p.credits(t); bal != 100 {
 		t.Fatalf("balance = %d, want 100 (refunded exactly once)", bal)
+	}
+	// The one financial feedback message must survive the canceled request ctx
+	// (it detaches its own short budget); silence here would hide the outcome.
+	if len(p.msgr.replies) != 1 {
+		t.Fatalf("replies = %q, want exactly one failure message despite cancellation", p.msgr.replies)
+	}
+	if !strings.Contains(p.msgr.replies[0], "paid") {
+		t.Fatalf("canceled feedback missing command name: %q", p.msgr.replies[0])
 	}
 }
 
