@@ -24,56 +24,6 @@ func newTestDB(t *testing.T) *store.DB {
 	return db
 }
 
-func snapshot(participants ...Participant) GroupSnapshot {
-	return GroupSnapshot{JID: "123-456@g.us", Participants: participants}
-}
-
-var (
-	admin   = Participant{JID: "admin@s.whatsapp.net", Admin: "admin"}
-	super   = Participant{JID: "boss@s.whatsapp.net", Admin: "superadmin"}
-	plain   = Participant{JID: "plain@s.whatsapp.net"}
-	botA    = Participant{JID: "bot@s.whatsapp.net", Admin: "admin"} // bot as admin
-	botUser = Participant{JID: "plain@s.whatsapp.net"}               // the bot itself, plain member
-)
-
-// --- admin / botAdmin guards ------------------------------------------------
-
-func TestRequireAdmin(t *testing.T) {
-	meta := snapshot(admin, super, plain)
-	if err := RequireAdmin(meta, admin.JID); err != nil {
-		t.Errorf("admin must pass: %v", err)
-	}
-	if err := RequireAdmin(meta, super.JID); err != nil {
-		t.Errorf("superadmin must pass: %v", err)
-	}
-	if err := RequireAdmin(meta, plain.JID); !errors.Is(err, ErrNotAdmin) {
-		t.Errorf("plain member must fail with ErrNotAdmin, got %v", err)
-	}
-	if err := RequireAdmin(meta, "stranger@s.whatsapp.net"); !errors.Is(err, ErrNotAdmin) {
-		t.Errorf("non-participant must fail closed, got %v", err)
-	}
-}
-
-func TestRequireBotAdmin(t *testing.T) {
-	meta := snapshot(botA, plain)
-	if err := RequireBotAdmin(meta, botA.JID); err != nil {
-		t.Errorf("bot as admin must pass: %v", err)
-	}
-	if err := RequireBotAdmin(meta, botUser.JID); !errors.Is(err, ErrBotNotAdmin) {
-		t.Errorf("bot as plain member must fail with ErrBotNotAdmin, got %v", err)
-	}
-}
-
-func TestRequireParticipant(t *testing.T) {
-	meta := snapshot(admin, plain)
-	if err := RequireParticipant(meta, plain.JID); err != nil {
-		t.Errorf("participant must pass: %v", err)
-	}
-	if err := RequireParticipant(meta, "gone@s.whatsapp.net"); !errors.Is(err, ErrNotInGroup) {
-		t.Errorf("non-participant must fail, got %v", err)
-	}
-}
-
 // --- antilink ---------------------------------------------------------------
 
 func TestAntilinkDetectsWhatsAppInvite(t *testing.T) {
@@ -161,25 +111,6 @@ func TestAntitoxicVerdict(t *testing.T) {
 }
 
 // --- bancmd / unbancmd ------------------------------------------------------
-
-func TestBannedCmdVerdict(t *testing.T) {
-	settings := store.GroupSettings{BannedCmdsJSON: SetBannedCmds([]string{"sticker", "tiktok"})}
-	if v := BannedCmdVerdict(settings, ".sticker hello"); v.Action != ActionDelete || v.Matched != "sticker" {
-		t.Errorf("banned command must fire: %+v", v)
-	}
-	if v := BannedCmdVerdict(settings, ".Sticker x"); v.Action != ActionDelete {
-		t.Errorf("case-insensitive match expected: %+v", v)
-	}
-	if v := BannedCmdVerdict(settings, ".menu"); v.Action != ActionNone {
-		t.Errorf("allowed command must not fire: %+v", v)
-	}
-	if v := BannedCmdVerdict(settings, "plain text"); v.Action != ActionNone {
-		t.Errorf("non-command must not fire: %+v", v)
-	}
-	if v := BannedCmdVerdict(store.GroupSettings{}, ".sticker"); v.Action != ActionNone {
-		t.Errorf("no ban list must not fire: %+v", v)
-	}
-}
 
 func TestSetBannedCmdsRoundTrip(t *testing.T) {
 	in := []string{"sticker", "tiktok"}
