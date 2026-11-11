@@ -106,6 +106,15 @@ func TestRhinEmptyTurnSkipsProvider(t *testing.T) {
 	if len(h.msgr.replies) == 0 || !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "mau ngobrol apa") {
 		t.Fatalf("empty turn did not return the usage hint: %v", h.msgr.replies)
 	}
+	// The original live bug was an EMPTY user row in ai_messages; the guard
+	// must return before RunTurn so nothing is persisted.
+	rows, err := h.deps.DB.ListAIMessages(context.Background(), userJID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("empty turn persisted %d ai_messages rows, want 0: %+v", len(rows), rows)
+	}
 }
 
 // TestRhinPassesUserTextAndContext: a real text turn sends the actual user
