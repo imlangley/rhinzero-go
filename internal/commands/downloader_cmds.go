@@ -82,8 +82,7 @@ func resolveDownloadURL(args []string, quotedText string) string {
 // downloaderUnavailable refunds the caller with the offline hint.
 func downloaderUnavailable(ctx context.Context, cc *dispatch.CommandContext) error {
 	cc.MarkMediaFailed()
-	_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-		"downloader lagi offline 🙏 coba lagi nanti ya.")
+	_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "downloader lagi offline 🙏 coba lagi nanti ya.")
 	return nil
 }
 
@@ -119,7 +118,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	url := resolveDownloadURL(env.Args, quoted)
 	if url == "" {
 		cc.MarkMediaFailed()
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, usage)
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 	}
 	_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, download.ReactPending)
 
@@ -132,8 +131,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 		_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, download.ReactError)
 		cc.MarkMediaFailed()
 		if errors.Is(err, download.ErrQueueFull) {
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID,
-				"antrian download penuh 😵 coba lagi beberapa menit lagi ya.")
+			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "antrian download penuh 😵 coba lagi beberapa menit lagi ya.")
 			return nil
 		}
 		return fmt.Errorf("download: %w", err)

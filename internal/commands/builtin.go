@@ -204,8 +204,7 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			for _, c := range cats {
 				names = append(names, c.Category)
 			}
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-				fmt.Sprintf("Kategori %q ga ada. Pilihan: %s", filter, strings.Join(names, ", ")))
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("Kategori %q ga ada. Pilihan: %s", filter, strings.Join(names, ", ")))
 		}
 
 		// Interactive list when the adapter can render one (v1 .menu native
@@ -247,7 +246,7 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			}
 			b.WriteString("╰────────────────⬡")
 		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, b.String())
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
 	}
 }
 
@@ -272,7 +271,7 @@ func (dp *Deps) about() dispatch.HandlerFunc {
 		}
 		text := fmt.Sprintf("ℹ️ *%s*\nVersi: %s\nCommit: %s\nGo: %s\nUptime: %s\nLatensi dispatch: %s",
 			botName, version, commit, goVer, uptime, latency)
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, text)
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 	}
 }
 
@@ -290,7 +289,7 @@ func (dp *Deps) profile() dispatch.HandlerFunc {
 			st = st.PublicGroupSummary()
 		}
 		xp := dp.xpOf(ctx, cc.Envelope.SenderJID)
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, renderProfile(st, cc.IsOwner, xp))
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, renderProfile(st, cc.IsOwner, xp))
 	}
 }
 
@@ -387,7 +386,7 @@ func (dp *Deps) pricing() dispatch.HandlerFunc {
 			fmt.Fprintf(&b, "│ ◦ %s — Rp%d / %d credit permanen\n", p.Name, p.Price, p.Credit)
 		}
 		b.WriteString("╰────────────────⬡\ntopup credit ga ikut reset 🙌")
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, b.String())
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
 	}
 }
 
@@ -409,7 +408,7 @@ func (dp *Deps) affinity() dispatch.HandlerFunc {
 			fmt.Fprintf(&b, "◦ %s — %d XP\n", t.label, t.threshold)
 		}
 		b.WriteString("👑 Soulbound — khusus owner, ga bisa dicapai pake XP.")
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, b.String())
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
 	}
 }
 
@@ -451,7 +450,7 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 			text := fmt.Sprintf("⚙️ Setting:\npublic: %s\nautotyping: %s\nautoreadpc: %s\nautoreadgc: %s\nlinkpreview: %s\nephemeral: %s",
 				onOff(c.Public), onOff(c.AutoTyping), onOff(c.AutoReadPC), onOff(c.AutoReadGC), onOff(c.LinkPreview),
 				ephemeralLabel(c))
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, text)
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 		}
 		key := strings.ToLower(args[0])
 		val := ""
@@ -463,18 +462,15 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 		}
 		apply := boolToggle(key)
 		if apply == nil {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-				"setting ga dikenal 🤔 pilihan: public, autotyping, autoreadpc, autoreadgc, linkpreview, ephemeral")
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "setting ga dikenal 🤔 pilihan: public, autotyping, autoreadpc, autoreadgc, linkpreview, ephemeral")
 		}
 		if val == "" {
 			current := apply(&dp.Config.Snapshot().Cfg)
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-				fmt.Sprintf("%s sekarang: %s", key, onOff(*current)))
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("%s sekarang: %s", key, onOff(*current)))
 		}
 		v, ok := parseOnOff(val)
 		if !ok {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-				fmt.Sprintf("nilai %q ga valid, pakai on/off.", val))
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("nilai %q ga valid, pakai on/off.", val))
 		}
 		if err := dp.Config.Update(func(fc *config.FileConfig) error {
 			*apply(&fc.Cfg) = v
@@ -482,8 +478,7 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 		}); err != nil {
 			return fmt.Errorf("set %s: %w", key, err)
 		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-			fmt.Sprintf("✅ %s → %s", key, onOff(v)))
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("✅ %s → %s", key, onOff(v)))
 	}
 }
 
@@ -493,13 +488,11 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 	case "off":
 	case "group-on", "group-off", "priv-on", "priv-off":
 	default:
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-			"pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
 	}
 	scope, enabled, ok := ephemeral.ParseScope(val)
 	if !ok {
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-			"pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
 	}
 	err := dp.Config.Update(func(fc *config.FileConfig) error {
 		c := &fc.Cfg
@@ -531,8 +524,7 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 			return fmt.Errorf("set ephemeral %s: %w", val, err)
 		}
 	}
-	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-		fmt.Sprintf("✅ ephemeral %s → %s", val, ephemeralLabel(&dp.Config.Snapshot().Cfg)))
+	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("✅ ephemeral %s → %s", val, ephemeralLabel(&dp.Config.Snapshot().Cfg)))
 }
 
 // triState maps the config's seconds encoding (0 = off, >0 = on with that
@@ -594,8 +586,7 @@ func (dp *Deps) del() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		q := cc.Envelope.Quoted
 		if q == nil || q.StanzaID == "" {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID,
-				"reply pesan bot yang mau lu delete ya 🙏")
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "reply pesan bot yang mau lu delete ya 🙏")
 		}
 		if err := cc.Reply.RevokeMessage(ctx, cc.Envelope.ChatJID, q.Participant, q.StanzaID); err != nil {
 			return fmt.Errorf("revoke: %w", err)

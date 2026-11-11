@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
@@ -144,6 +145,13 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	wiring.dispatcher.Reply = adapter
 	wiring.dispatcher.Groups = adapter
 	wiring.dispatcher.AbortReaction = adapter.abortReaction
+	wiring.dispatcher.Presence = adapter
+	wiring.dispatcher.AutoTyping = func() bool {
+		if a.ConfigMgr == nil {
+			return false
+		}
+		return a.ConfigMgr.Snapshot().Cfg.AutoTyping
+	}
 	svc.Sender().AddHook(ephemeralSendHook(a))
 	svc.RegisterHandler(func(anyEvt any) {
 		switch evt := anyEvt.(type) {
@@ -218,8 +226,11 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		if !a.ResolveAutoAI(env) {
 			return dispatch.ResultOK
 		}
-		// Auto-AI: route the plain DM through the .rhin handler.
+		// Auto-AI: route the plain DM through the .rhin handler, carrying
+		// the message text — resolveCommand never set RawArgs on a
+		// prefix-less frame, so without this the AI turn would be empty.
 		env.Command = "rhin"
+		env.RawArgs = strings.TrimSpace(env.RawText)
 	}
 
 	// Group moderation pre-check (antilink/antibot/antitoxic red lane). The

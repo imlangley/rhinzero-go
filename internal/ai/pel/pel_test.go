@@ -73,6 +73,12 @@ func TestShortGreetingToolFreeAndRecordsTurn(t *testing.T) {
 		if len(req.Tools) != 0 {
 			t.Fatal("short greeting exposed tools")
 		}
+		// First-ever turn on an empty chat: the system prompt (persona or
+		// identity stub) must still reach the model, or the model answers
+		// with an "empty room" hallucination (v1 empty-context bug).
+		if len(req.Messages) == 0 || req.Messages[0].Role != ai.RoleSystem || strings.TrimSpace(req.Messages[0].Text) == "" {
+			t.Fatalf("first turn missing non-empty system message: %+v", req.Messages)
+		}
 		return ai.ChatResponse{Text: "oi juga", Model: "fast"}, nil
 	})
 	engine := testEngine(t, p, tools.NewCatalog(nil, tools.CatalogOptions{}), db)

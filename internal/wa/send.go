@@ -60,24 +60,43 @@ type ReplyKey struct {
 	Participant string // group sender JID for group replies
 }
 
+// replyContextInfo builds the quote envelope (v1 messageBuilders.js
+// buildContextInfo: stanzaId + participant + quotedMessage; WhatsApp renders
+// an empty quote bubble when participant is missing).
+func replyContextInfo(reply ReplyKey) *waE2E.ContextInfo {
+	participant := reply.Participant
+	if participant == "" {
+		participant = reply.RemoteJID // v1: quoted.key?.participant || quoted.key?.remoteJid
+	}
+	return &waE2E.ContextInfo{
+		StanzaID:      proto.String(reply.ID),
+		Participant:   proto.String(participant),
+		QuotedMessage: &waE2E.Message{Conversation: proto.String("")},
+	}
+}
+
 // SendReply sends text quoting another message.
 func (s *Sender) SendReply(ctx context.Context, to types.JID, text string, reply ReplyKey) (SendResult, error) {
-	key := &waCommon.MessageKey{RemoteJID: proto.String(reply.RemoteJID), ID: proto.String(reply.ID)}
-	if reply.Participant != "" {
-		key.Participant = proto.String(reply.Participant)
-	}
 	msg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text: proto.String(text),
-			ContextInfo: &waE2E.ContextInfo{
-				StanzaID:      key.ID,
-				Participant:   key.Participant,
-				QuotedMessage: &waE2E.Message{Conversation: proto.String("")},
-			},
+			Text:        proto.String(text),
+			ContextInfo: replyContextInfo(reply),
 		},
 	}
-	_ = key // RemoteJID kept for call sites; ContextInfo carries StanzaID+Participant
 	return s.SendProto(ctx, to, msg, nil)
+}
+
+// SendChatState shows or clears the typing indicator in a chat (v1
+// Exp.indicateChatState / presence.sendChatstate, gated on cfg.autotyping).
+func (s *Sender) SendChatState(ctx context.Context, to types.JID, composing bool) error {
+	state := types.ChatPresencePaused
+	if composing {
+		state = types.ChatPresenceComposing
+	}
+	if s.client == nil {
+		return whatsmeow.ErrNotConnected
+	}
+	return s.client.SendChatPresence(ctx, to, state, types.ChatPresenceMediaText)
 }
 
 // SendReaction sends an emoji reaction ("" removes it).

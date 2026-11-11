@@ -37,7 +37,7 @@ type fakeMedia struct {
 	failNext  bool
 }
 
-func (f *fakeMedia) ReplyText(_ context.Context, _, _, text string) error {
+func (f *fakeMedia) ReplyText(_ context.Context, _, _, _, text string) error {
 	f.replies = append(f.replies, text)
 	return nil
 }
@@ -285,9 +285,9 @@ func TestSmokeCoreCommandFamilies(t *testing.T) {
 		{"aipreset-apply", "aipreset", "naruto", dispatch.ResultFailed},
 		{"aiedit-list", "aiedit", "", dispatch.ResultOK},
 		{"aiedit-apply", "aiedit", "ironman", dispatch.ResultFailed},
-		{"s-missing-media-refunds", "s", "", dispatch.ResultFailed},
-		{"swm-missing-media-refunds", "swm", "Pack|Author", dispatch.ResultFailed},
-		{"burik-missing-media-refunds", "burik", "", dispatch.ResultFailed},
+		{"s-missing-media-usage-only", "s", "", dispatch.ResultOK},
+		{"swm-missing-media-usage-only", "swm", "Pack|Author", dispatch.ResultOK},
+		{"burik-missing-media-usage-only", "burik", "", dispatch.ResultOK},
 		{"ytdlp-missing-url-refunds", "ytdlp", "", dispatch.ResultFailed},
 		{"ytdlp-bad-url-fails", "ytdlp", "not-a-url", dispatch.ResultFailed},
 		{"ytmp3-missing-url-refunds", "ytmp3", "", dispatch.ResultFailed},

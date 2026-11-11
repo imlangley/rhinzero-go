@@ -24,7 +24,7 @@ type fakeMessenger struct {
 	revoked [][3]string // chat, sender, msgID
 }
 
-func (f *fakeMessenger) ReplyText(_ context.Context, _, _, text string) error {
+func (f *fakeMessenger) ReplyText(_ context.Context, _, _, _, text string) error {
 	f.replies = append(f.replies, text)
 	return nil
 }
@@ -516,5 +516,42 @@ func TestDispatchAdminGuardPassesForGroupAdmin(t *testing.T) {
 	}
 	if ran != 0 {
 		t.Fatalf("handler ran %d times for non-admin, want 0", ran)
+	}
+}
+
+// ---------- chat presence (v1 cfg.autotyping parity) ----------
+
+type fakePresence struct {
+	calls []bool // true = composing, false = paused
+}
+
+func (f *fakePresence) SendChatState(_ context.Context, _ string, composing bool) error {
+	f.calls = append(f.calls, composing)
+	return nil
+}
+
+func TestDispatchTypingPresenceComposingThenPaused(t *testing.T) {
+	p := newPipeline(t, RouteSpec{Name: "ok", Category: "misc", Handler: func(context.Context, *CommandContext) error { return nil }})
+	fp := &fakePresence{}
+	p.d.Presence = fp
+	p.d.AutoTyping = func() bool { return true }
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-typing-on", "ok"), time.Now()); got != ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	if len(fp.calls) != 2 || !fp.calls[0] || fp.calls[1] {
+		t.Fatalf("presence calls = %v, want [composing paused]", fp.calls)
+	}
+}
+
+func TestDispatchTypingPresenceDisabledSendsNothing(t *testing.T) {
+	p := newPipeline(t, RouteSpec{Name: "ok", Category: "misc", Handler: func(context.Context, *CommandContext) error { return nil }})
+	fp := &fakePresence{}
+	p.d.Presence = fp
+	p.d.AutoTyping = func() bool { return false }
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-typing-off", "ok"), time.Now()); got != ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	if len(fp.calls) != 0 {
+		t.Fatalf("presence calls = %d, want 0 when autotyping off", len(fp.calls))
 	}
 }
