@@ -216,6 +216,20 @@ var commandCosts = map[string]CostSpec{
 	"paketsticker":      {Cost: 1, Category: "media"},
 	"stickermeme":       {Cost: 1, Category: "media"},
 	"stikermeme":        {Cost: 1, Category: "media"},
+	"mix":               {Cost: 1, Category: "media"},
+	"rvo":               {Cost: 1, Category: "utility"},
+	"rvome":             {Cost: 1, Category: "utility"},
+	"getviewonce":       {Cost: 1, Category: "utility"},
+	"tagall":            {Cost: 1, Category: "utility"},
+	"tag":               {Cost: 1, Category: "utility"},
+	"hidetag":           {Cost: 1, Category: "utility"},
+	"h":                 {Cost: 1, Category: "utility"},
+	"listgc":            {Cost: 1, Category: "utility"},
+	"listgroup":         {Cost: 1, Category: "utility"},
+	"closetime":         {Cost: 1, Category: "utility"},
+	"opentime":          {Cost: 1, Category: "utility"},
+	"leave":             {Cost: 1, Category: "utility"},
+	"keluar":            {Cost: 1, Category: "utility"},
 }
 
 // CommandCost looks up the cost for a command in O(1). Empty / unknown

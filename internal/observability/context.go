@@ -34,3 +34,11 @@ func HashSender(jidOrPhone string) string {
 	sum := sha256.Sum256([]byte(jidOrPhone))
 	return hex.EncodeToString(sum[:6])
 }
+
+// ChatKind maps an is-group flag onto the ChatKind constants.
+func ChatKind(isGroup bool) string {
+	if isGroup {
+		return ChatGroup
+	}
+	return ChatDM
+}
