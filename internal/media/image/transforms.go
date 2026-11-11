@@ -25,10 +25,10 @@ func ResizeFit512(img image.Image) *image.NRGBA {
 	return imaging.PasteCenter(canvas, fit)
 }
 
-// ApplyBurik is the v1 full-res deepfry look (helpers/Events/maker.js .burik
-// image path): pixelate via a temporary downscale, then resharpen to the
-// ORIGINAL dimensions — the output is never smaller than the input. Level
-// (clamped 1..10) controls pixelation strength only, not output size.
+// ApplyBurik is the v1 deepfry look (task brief params: saturation boost,
+// sharpen, high-quality encode): fry the image at FULL resolution — no
+// downscale, output dimensions always equal the input's. Level (clamped
+// 1..10) scales the fry intensity only.
 func ApplyBurik(img image.Image, level int) *image.NRGBA {
 	if level < 1 {
 		level = 1
@@ -36,20 +36,12 @@ func ApplyBurik(img image.Image, level int) *image.NRGBA {
 	if level > 10 {
 		level = 10
 	}
-	b := img.Bounds()
-	if b.Empty() {
+	if img.Bounds().Empty() {
 		return imaging.New(1, 1, color.NRGBA{})
 	}
-	// Pixelate: down to (11-level)% then back up at the source size.
-	factor := 11 - level // level=1 -> 10%, level=10 -> full resolution
-	w := max(1, b.Dx()*factor/100)
-	h := max(1, b.Dy()*factor/100)
-	small := imaging.Resize(img, w, h, imaging.Linear)
-	out := imaging.Resize(small, b.Dx(), b.Dy(), imaging.NearestNeighbor)
-	// Deepfry finish: saturate, sharpen, extra contrast — no dimension loss.
-	out = imaging.AdjustSaturation(out, 140)
-	out = imaging.Sharpen(out, 1.5)
-	out = imaging.AdjustContrast(out, 20)
+	out := imaging.AdjustSaturation(img, float64(100+level*15))
+	out = imaging.Sharpen(out, 0.5+float64(level)*0.25)
+	out = imaging.AdjustContrast(out, float64(level*4))
 	return out
 }
 
