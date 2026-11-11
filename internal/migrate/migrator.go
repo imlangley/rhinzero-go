@@ -160,7 +160,7 @@ func readSource(ctx context.Context, db *sql.DB, strict bool) (sourceData, error
 		}
 		out.report.SourceProfiles++
 		out.report.SourceCreditSum += integer(d.fields, "credits", "topupCreditBalance")
-		out.report.SourceDailyCreditSum += integer(d.fields, "dailyCredits", "periodCreditUsed")
+		out.report.SourceDailyCreditSum += resolveV1DailyCredits(d.fields)
 		out.report.SourceXPSum += integer(d.fields, "xp")
 		txs, err := array(d.fields, "creditTransactions")
 		if err != nil {
@@ -210,7 +210,7 @@ func importData(ctx context.Context, tx *sql.Tx, d sourceData) error {
 		extraJSON, _ := json.Marshal(extra)
 		created := timestamp(f, "createdAt", now)
 		updated := timestamp(f, "updatedAt", timestamp(f, "lastUpdated", created))
-		_, err := tx.ExecContext(ctx, `INSERT INTO user_profiles(jid,lid,push_name,plan,credits,daily_credits,daily_window_key,xp,ai_usage_count,command_count,affinity_override,banned,extra_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(jid) DO UPDATE SET lid=excluded.lid,push_name=excluded.push_name,plan=excluded.plan,credits=excluded.credits,daily_credits=excluded.daily_credits,daily_window_key=excluded.daily_window_key,xp=excluded.xp,ai_usage_count=excluded.ai_usage_count,command_count=excluded.command_count,affinity_override=excluded.affinity_override,banned=excluded.banned,extra_json=excluded.extra_json,created_at=excluded.created_at,updated_at=excluded.updated_at`, jid, str(f, "lid"), firstStr(f, "pushName", "name"), defaultStr(str(f, "plan"), "free"), integer(f, "credits", "topupCreditBalance"), integer(f, "dailyCredits", "periodCreditUsed"), firstStr(f, "dailyWindowKey", "creditWindowKey"), integer(f, "xp"), integer(f, "aiUsageCount"), integer(f, "commandCount", "usageCount"), nullableString(f, "affinityOverride"), boolInt(f, "banned"), string(extraJSON), created, updated)
+		_, err := tx.ExecContext(ctx, `INSERT INTO user_profiles(jid,lid,push_name,plan,credits,daily_credits,daily_window_key,xp,ai_usage_count,command_count,affinity_override,banned,extra_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(jid) DO UPDATE SET lid=excluded.lid,push_name=excluded.push_name,plan=excluded.plan,credits=excluded.credits,daily_credits=excluded.daily_credits,daily_window_key=excluded.daily_window_key,xp=excluded.xp,ai_usage_count=excluded.ai_usage_count,command_count=excluded.command_count,affinity_override=excluded.affinity_override,banned=excluded.banned,extra_json=excluded.extra_json,created_at=excluded.created_at,updated_at=excluded.updated_at`, jid, str(f, "lid"), firstStr(f, "pushName", "name"), defaultStr(str(f, "plan"), "free"), integer(f, "credits", "topupCreditBalance"), resolveV1DailyCredits(f), firstStr(f, "dailyWindowKey", "creditWindowKey"), integer(f, "xp"), integer(f, "aiUsageCount"), integer(f, "commandCount", "usageCount"), nullableString(f, "affinityOverride"), boolInt(f, "banned"), string(extraJSON), created, updated)
 		if err != nil {
 			return fmt.Errorf("profile %s: %w", jid, err)
 		}
@@ -227,13 +227,9 @@ func importData(ctx context.Context, tx *sql.Tx, d sourceData) error {
 			if id == "" {
 				id = fmt.Sprintf("v1-%s-%d", jid, i)
 			}
-			status := str(m, "status")
-			if status != "reserved" && status != "committed" && status != "refunded" && status != "expired" {
-				if status == "topup" {
-					status = "committed"
-				} else {
-					return corrupt(doc, fmt.Errorf("transaction %s has unsupported status %q", id, status))
-				}
+			status, ok := normalizeV1TxStatus(str(m, "status"))
+			if !ok {
+				return corrupt(doc, fmt.Errorf("transaction %s has unsupported status %q", id, str(m, "status")))
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO credit_transactions(tx_id,jid,command,cost,daily_used,balance_used,refunded,status,reason,created_at,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tx_id) DO UPDATE SET jid=excluded.jid,command=excluded.command,cost=excluded.cost,daily_used=excluded.daily_used,balance_used=excluded.balance_used,refunded=excluded.refunded,status=excluded.status,reason=excluded.reason,created_at=excluded.created_at,updated_at=excluded.updated_at,expires_at=excluded.expires_at`, id, jid, str(m, "command"), integer(m, "cost", "amount"), integer(m, "dailyUsed", "planAmount"), integer(m, "balanceUsed", "topupAmount"), integer(m, "refunded", "refundAmount"), status, str(m, "reason"), timestamp(m, "createdAt", now), timestamp(m, "updatedAt", timestamp(m, "createdAt", now)), timestamp(m, "expiresAt", 0))
 			if err != nil {
@@ -361,7 +357,7 @@ func sourceDigest(ds []document) string {
 		if j == "" {
 			j = doc.id
 		}
-		rs = append(rs, row{j, defaultStr(str(f, "plan"), "free"), integer(f, "credits", "topupCreditBalance"), integer(f, "dailyCredits", "periodCreditUsed"), integer(f, "xp"), integer(f, "aiUsageCount")})
+		rs = append(rs, row{j, defaultStr(str(f, "plan"), "free"), integer(f, "credits", "topupCreditBalance"), resolveV1DailyCredits(f), integer(f, "xp"), integer(f, "aiUsageCount")})
 	}
 	sort.Slice(rs, func(i, j int) bool { return rs[i].jid < rs[j].jid })
 	h := sha256.New()
@@ -369,6 +365,52 @@ func sourceDigest(ds []document) string {
 		fmt.Fprintf(h, "%s\x00%s\x00%d\x00%d\x00%d\x00%d\n", r.jid, r.plan, r.c, r.d, r.x, r.a)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func normalizeV1TxStatus(raw string) (string, bool) {
+	switch raw {
+	case "reserved":
+		return "reserved", true
+	case "committed", "topup", "deducted", "completed", "used":
+		return "committed", true
+	case "refunded", "partial_refunded":
+		return "refunded", true
+	case "expired", "expired_refunded":
+		return "expired", true
+	default:
+		return "", false
+	}
+}
+
+func resolveV1DailyCredits(f map[string]json.RawMessage) int64 {
+	if len(f["dailyCredits"]) > 0 && string(f["dailyCredits"]) != "null" {
+		return integer(f, "dailyCredits")
+	}
+	if len(f["periodCreditUsed"]) > 0 && string(f["periodCreditUsed"]) != "null" {
+		plan := defaultStr(str(f, "plan"), "free")
+		limit := v1PlanLimit(plan)
+		used := integer(f, "periodCreditUsed")
+		if limit > used {
+			return limit - used
+		}
+		return 0
+	}
+	return 0
+}
+
+func v1PlanLimit(plan string) int64 {
+	switch plan {
+	case "lite":
+		return 250
+	case "plus":
+		return 700
+	case "pro":
+		return 1800
+	case "vip", "owner":
+		return 5000
+	default:
+		return 40
+	}
 }
 func corrupt(d document, err error) error {
 	return fmt.Errorf("%w: table=%s _id=%s: %v", ErrCorruptV1Document, d.table, d.id, err)
