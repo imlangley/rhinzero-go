@@ -12,6 +12,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -144,33 +145,50 @@ func imagePresent(env ingest.Envelope) bool {
 }
 
 // buildTurnContext assembles the per-turn prompt context from the live
-// envelope and sender status. Group turns never carry plan/credit fields — the
-// composer's BuildSelfProfileBlock drops them by construction.
+// envelope, the stored profile and credit status. Group turns never carry
+// plan/credit fields — the composer's BuildSelfProfileBlock drops them by
+// construction.
 //
-// NOTE (honest parity gap): v1's self-profile also carried stored name, XP and
-// AI-usage count. PeekStatus exposes neither XP nor the stored name today, so
-// XP stays 0 and the name falls back to PushName. Exposing them needs a
-// credits.UserCreditStatus field, which is outside this lane.
+// Stored name / XP / AI-usage come from store.Profile (d.DB.GetProfile) because
+// credits.UserCreditStatus does not expose them; the profile row is the same
+// canonical-JID row the credits service reads, so there is no second source of
+// truth. A missing row is not an error — the block then carries only what
+// PeekStatus knows.
 func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext) pel.TurnContext {
 	env := cc.Envelope
 	tc := pel.TurnContext{}
+
+	var storedName string
+	var xp, aiUsage int
+	if d.DB != nil {
+		if p, err := d.DB.GetProfile(ctx, credits.CanonicalUserJID(env.SenderJID)); err == nil && p != nil {
+			storedName = p.PushName
+			xp = int(p.XP)
+			aiUsage = int(p.AIUsageCount)
+		}
+	}
+
 	if d.Credits != nil {
 		if st, err := d.Credits.PeekStatus(ctx, env.SenderJID, env.PushName, cc.IsOwner, d.Tiers); err == nil {
 			if env.IsGroup {
 				st = st.PublicGroupSummary()
 			}
 			tc.Profile = &composer.ProfileBlockInput{
+				Name:         storedName,
 				PushName:     env.PushName,
 				Plan:         st.PlanName,
 				Credits:      int(st.TopupBalance),
 				DailyCredits: int(st.PlanRemaining),
 				ResetLabel:   st.Window.NextResetLabel,
 				Affinity:     st.Affinity.TierLabel,
+				XP:           xp,
+				AIUsageCount: aiUsage,
 				IsGroup:      env.IsGroup,
 			}
 			tc.Affinity = &composer.AffinityBlockInput{
 				Tier:    string(st.Affinity.Tier),
 				Label:   st.Affinity.TierLabel,
+				XP:      xp,
 				IsOwner: cc.IsOwner,
 			}
 		}
@@ -338,19 +356,27 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 func (d *Deps) aiPreset() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		args := env.Args
-		// .aipreset or .aipreset list → show preset catalog.
-		if len(args) == 0 || strings.EqualFold(args[0], "list") {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.PresetList())
+		presetArg, prompt := "", ""
+		if env.Command != "aipreset" {
+			// Alias invocation (.naruto): the command word IS the preset, and
+			// any trailing text is the free prompt. v1 ai.js:453-455 does the
+			// same (cht.cmd → aifilters key).
+			presetArg = env.Command
+			prompt = strings.TrimSpace(env.RawArgs)
+		} else {
+			args := env.Args
+			// .aipreset or .aipreset list → show preset catalog.
+			if len(args) == 0 || strings.EqualFold(args[0], "list") {
+				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.PresetList())
+			}
+			presetArg = strings.ToLower(args[0])
+			// preset + optional prompt text.
+			if len(args) > 1 {
+				prompt = strings.Join(args[1:], " ")
+			}
 		}
-		presetArg := strings.ToLower(args[0])
 		if _, ok := vision.FindPreset(presetArg); !ok {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "preset ga ditemukan 🤔 ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`")
-		}
-		// preset + optional prompt text.
-		prompt := ""
-		if len(args) > 1 {
-			prompt = strings.Join(args[1:], " ")
 		}
 		return d.imageEditWithPrompt(ctx, cc, presetArg, prompt)
 	}
@@ -361,19 +387,26 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 func (d *Deps) aiEdit() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		args := env.Args
-		// .aiedit or .aiedit list → show edit catalog.
-		if len(args) == 0 || strings.EqualFold(args[0], "list") {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.EditList())
+		editArg, prompt := "", ""
+		if env.Command != "aiedit" {
+			// Alias invocation (.ironman): the command word IS the edit, and
+			// any trailing text is the free prompt (v1 ai.js:524-525).
+			editArg = env.Command
+			prompt = strings.TrimSpace(env.RawArgs)
+		} else {
+			args := env.Args
+			// .aiedit or .aiedit list → show edit catalog.
+			if len(args) == 0 || strings.EqualFold(args[0], "list") {
+				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.EditList())
+			}
+			editArg = strings.ToLower(args[0])
+			// edit + optional prompt text.
+			if len(args) > 1 {
+				prompt = strings.Join(args[1:], " ")
+			}
 		}
-		editArg := strings.ToLower(args[0])
 		if _, ok := vision.FindEdit(editArg); !ok {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "edit ga ditemukan 🤔 ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`")
-		}
-		// edit + optional prompt text (runs image-edit with the edit prompt).
-		prompt := ""
-		if len(args) > 1 {
-			prompt = strings.Join(args[1:], " ")
 		}
 		return d.imageEditWithPrompt(ctx, cc, editArg, prompt)
 	}

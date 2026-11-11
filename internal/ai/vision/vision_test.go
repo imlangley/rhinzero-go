@@ -92,13 +92,57 @@ func TestRunImageEditPresetAndFilter(t *testing.T) {
 	}
 }
 
+// TestRunImageEditRejectsBadProviderOutput proves the provider's OUTPUT is
+// validated by magic bytes, not trusted: arbitrary binary, empty data, and
+// oversized payloads must all be rejected before a caller can send them.
+func TestRunImageEditRejectsBadProviderOutput(t *testing.T) {
+	cases := []struct {
+		name string
+		resp ai.ImageEditResponse
+	}{
+		{"arbitrary binary with lying mime", ai.ImageEditResponse{Data: []byte("#!/bin/sh\nrm -rf /\n"), MimeType: "image/jpeg"}},
+		{"empty data", ai.ImageEditResponse{Data: nil, MimeType: "image/png"}},
+		{"oversized", ai.ImageEditResponse{Data: make([]byte, MaxImageBytes+1), MimeType: "image/png"}},
+		{"gif rejected", ai.ImageEditResponse{Data: append([]byte("GIF89a"), make([]byte, 20)...), MimeType: "image/gif"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ep := editProviderFunc(func(context.Context, ai.ImageEditRequest) (ai.ImageEditResponse, error) {
+				return tc.resp, nil
+			})
+			if _, err := RunImageEdit(context.Background(), ep, "", "make it blue", nil); err == nil {
+				t.Fatal("bad provider output was accepted")
+			}
+		})
+	}
+}
+
+// TestRunImageEditSniffsOutputMime: a truthful-looking MIME claim is replaced
+// with the sniffed one so downstream senders never carry a lie.
+func TestRunImageEditSniffsOutputMime(t *testing.T) {
+	ep := editProviderFunc(func(context.Context, ai.ImageEditRequest) (ai.ImageEditResponse, error) {
+		return ai.ImageEditResponse{Data: pngBytes, MimeType: "image/jpeg"}, nil // lie
+	})
+	out, err := RunImageEdit(context.Background(), ep, "", "make it blue", nil)
+	if err != nil {
+		t.Fatalf("valid png rejected: %v", err)
+	}
+	if out.MimeType != "image/png" {
+		t.Errorf("mime = %q, want sniffed image/png", out.MimeType)
+	}
+}
+
 func TestCatalogLists(t *testing.T) {
-	for _, want := range []string{"naruto", "luffy", "cyberpunk", "ghibli", "disney"} {
+	for _, want := range []string{"naruto", "luffy", "cyberpunk", "disney"} {
 		if _, ok := FindPreset(want); !ok {
 			t.Errorf("preset %q missing", want)
 		}
 	}
-	for _, want := range []string{"hitamkan", "chibi", "ironman", "jadifigur", "hd", "remove_bg"} {
+	// v1 aifilters has no ghibli key — it lives only in the edits map.
+	if _, ok := FindPreset("ghibli"); ok {
+		t.Error("ghibli must not be a preset (v1 aifilters has no ghibli)")
+	}
+	for _, want := range []string{"hitamkan", "chibi", "ironman", "jadifigur", "hd", "remove_bg", "ghibli"} {
 		if _, ok := FindEdit(want); !ok {
 			t.Errorf("edit %q missing", want)
 		}
@@ -107,7 +151,11 @@ func TestCatalogLists(t *testing.T) {
 	if _, ok := FindPreset("NARUTO"); !ok {
 		t.Error("preset lookup not case-insensitive")
 	}
-	if !strings.Contains(PresetList(), "naruto") || !strings.Contains(EditList(), "ironman") {
+	// The list still displays ghibli (v1 hardcodes it in the text).
+	if !strings.Contains(PresetList(), "naruto") || !strings.Contains(PresetList(), "ghibli") {
+		t.Error("preset list missing entries")
+	}
+	if !strings.Contains(EditList(), "ironman") {
 		t.Error("list renderers missing entries")
 	}
 }
