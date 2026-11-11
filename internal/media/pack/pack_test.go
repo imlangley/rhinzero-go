@@ -75,7 +75,7 @@ func TestCaptureDedupesAndOrdersByFirstSeen(t *testing.T) {
 		t.Fatalf("recapture: %v", err)
 	}
 
-	refs, err := s.PackRefs(context.Background(), 1)
+	refs, err := s.packRefs(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("refs: %v", err)
 	}
@@ -116,14 +116,14 @@ func TestCaptureRejectsInvalidAndOversize(t *testing.T) {
 
 func TestDuplicateMissingBlobHashRejected(t *testing.T) {
 	s := newStore(t)
-	if _, err := s.StickerBytes(context.Background(), "../../etc/passwd"); err == nil {
+	if _, err := s.stickerBytes(context.Background(), "../../etc/passwd"); err == nil {
 		t.Error("path-traversal hash accepted")
 	}
-	if _, err := s.StickerBytes(context.Background(), "deadbeef"); err == nil {
+	if _, err := s.stickerBytes(context.Background(), "deadbeef"); err == nil {
 		t.Error("short hash accepted")
 	}
 	// A syntactically valid but absent hash is a clean miss, not an escape.
-	if _, err := s.StickerBytes(context.Background(), sha256Hex([]byte("x"))); err == nil {
+	if _, err := s.stickerBytes(context.Background(), sha256Hex([]byte("x"))); err == nil {
 		t.Error("missing blob returned without error")
 	}
 }
@@ -180,7 +180,7 @@ func TestPersistenceSurvivesRestart(t *testing.T) {
 	if stats.Total != 1 {
 		t.Fatalf("after restart total = %d, want 1", stats.Total)
 	}
-	got, err := s2.StickerBytes(ctx, sha256Hex(raw))
+	got, err := s2.stickerBytes(ctx, sha256Hex(raw))
 	if err != nil {
 		t.Fatalf("sticker bytes after restart: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestCaptureOrderStableWithinSameTick(t *testing.T) {
 			t.Fatalf("capture %d: %v", i, err)
 		}
 	}
-	refs, err := s.PackRefs(ctx, 1)
+	refs, err := s.packRefs(ctx, 1)
 	if err != nil {
 		t.Fatalf("refs: %v", err)
 	}
@@ -242,16 +242,16 @@ func TestCaptureOrderStableWithinSameTick(t *testing.T) {
 func TestPackRefsRejectsBadNumber(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
-	if _, err := s.PackRefs(ctx, 1); !errors.Is(err, ErrPackEmpty) {
+	if _, err := s.packRefs(ctx, 1); !errors.Is(err, ErrPackEmpty) {
 		t.Errorf("empty cache err = %v, want ErrPackEmpty", err)
 	}
 	if err := s.Capture(ctx, variantSticker(t, 1), "🦏"); err != nil {
 		t.Fatalf("capture: %v", err)
 	}
-	if _, err := s.PackRefs(ctx, 0); !errors.Is(err, ErrPackNotFound) {
+	if _, err := s.packRefs(ctx, 0); !errors.Is(err, ErrPackNotFound) {
 		t.Errorf("pack 0 err = %v, want ErrPackNotFound", err)
 	}
-	if _, err := s.PackRefs(ctx, 2); !errors.Is(err, ErrPackNotFound) {
+	if _, err := s.packRefs(ctx, 2); !errors.Is(err, ErrPackNotFound) {
 		t.Errorf("pack 2 err = %v, want ErrPackNotFound", err)
 	}
 }
@@ -536,7 +536,7 @@ func TestCaptureRespectsContextCancel(t *testing.T) {
 	if err := s.Capture(ctx, variantSticker(t, 1), "🦏"); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled capture err = %v, want context.Canceled", err)
 	}
-	if _, err := s.PackRefs(ctx, 1); !errors.Is(err, context.Canceled) {
+	if _, err := s.packRefs(ctx, 1); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled refs err = %v, want context.Canceled", err)
 	}
 }
