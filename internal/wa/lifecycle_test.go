@@ -6,7 +6,10 @@ package wa
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +22,17 @@ import (
 
 	appstore "github.com/imlangley/rhinzero-go/internal/store"
 )
+
+// containsAnyFold reports whether s contains any of subs, ignoring case.
+func containsAnyFold(s string, subs ...string) bool {
+	low := strings.ToLower(s)
+	for _, sub := range subs {
+		if strings.Contains(low, strings.ToLower(sub)) {
+			return true
+		}
+	}
+	return false
+}
 
 // newTestService builds a Service over a throwaway store (no connection, no
 // pairing). The store is closed via t.Cleanup.
@@ -367,28 +381,80 @@ func TestEnqueueAuxBackpressuresWhenFull(t *testing.T) {
 }
 
 // TestSenderMarkReadUsesTrackedLane proves a read receipt is submitted to the
-// service's fixed aux lane instead of spawning a goroutine per event, and that
-// a cancelled service drops it rather than blocking.
+// service's fixed aux lane instead of spawning a goroutine per event (goroutine
+// count stays flat), and that a cancelled service drops it rather than blocking.
 func TestSenderMarkReadUsesTrackedLane(t *testing.T) {
 	svc := newTestService(t, Options{})
 	dev := svc.opts.Store.Whatsmeow().NewDevice()
 	svc.sender.setClient(newClientForTest(dev), svc.rootCtx, svc.auxCh)
 
 	to := types.NewJID("62811", types.DefaultUserServer)
-	svc.Sender().MarkRead(to, to, []types.MessageID{"MSG-1"})
-	if len(svc.auxCh) != 1 {
-		t.Fatalf("MarkRead queued %d aux jobs, want 1", len(svc.auxCh))
+	before := runtime.NumGoroutine()
+	for i := 0; i < 20; i++ {
+		svc.Sender().MarkRead(to, to, []types.MessageID{"MSG-1"})
+	}
+	if after := runtime.NumGoroutine(); after > before+2 {
+		t.Fatalf("MarkRead spawned goroutines per event: %d -> %d", before, after)
+	}
+	if got := len(svc.auxCh); got != 20 {
+		t.Fatalf("MarkRead queued %d aux jobs, want 20", got)
 	}
 
-	// Drain and run the queued job: with no socket the receipt fails, which is
+	// Drain and run the queued jobs: with no socket the receipts fail, which is
 	// logged and swallowed (reading must never break dispatch).
-	job := <-svc.auxCh
-	job()
+	for i := 0; i < 20; i++ {
+		(<-svc.auxCh)()
+	}
 
 	svc.cancel()
 	svc.Sender().MarkRead(to, to, []types.MessageID{"MSG-2"})
 	if len(svc.auxCh) != 0 {
 		t.Fatal("MarkRead queued work after the service was cancelled")
+	}
+}
+
+// TestBlockCallerNoticePrecedesBlockAndNeverClaimsSuccess pins the anti-call
+// honesty rule: the neutral notice is sent BEFORE the block API, and the
+// returned error is the block API's, so a rejected block is not reported as
+// success. The notice text must not claim the caller is already blocked.
+func TestBlockCallerNoticePrecedesBlockAndNeverClaimsSuccess(t *testing.T) {
+	var order []string
+	var noticeText string
+	notice := func(_ context.Context, text string) error {
+		order = append(order, "notice")
+		noticeText = text
+		return nil
+	}
+	block := func(context.Context) error {
+		order = append(order, "block")
+		return nil
+	}
+	if err := blockCaller(context.Background(), notice, block); err != nil {
+		t.Fatalf("blockCaller returned %v, want nil on success", err)
+	}
+	if len(order) != 2 || order[0] != "notice" || order[1] != "block" {
+		t.Fatalf("order = %v, want [notice block]", order)
+	}
+	if noticeText != callBlockNotice {
+		t.Fatalf("notice = %q, want the neutral pre-block text", noticeText)
+	}
+	if containsAnyFold(noticeText, "telah di blokir", "telah diblokir", "kamu telah") {
+		t.Fatalf("notice claims a completed block before the API: %q", noticeText)
+	}
+
+	// A rejected block propagates the error: the caller must not treat it as
+	// success. The notice still goes first (it may still be deliverable).
+	order = nil
+	blockErr := errors.New("server rejected block")
+	err := blockCaller(context.Background(), notice, func(context.Context) error {
+		order = append(order, "block")
+		return blockErr
+	})
+	if !errors.Is(err, blockErr) {
+		t.Fatalf("blockCaller error = %v, want the block API error", err)
+	}
+	if len(order) != 2 || order[0] != "notice" {
+		t.Fatalf("notice must precede the failing block: order = %v", order)
 	}
 }
 

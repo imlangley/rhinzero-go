@@ -463,10 +463,6 @@ func (s *Service) DisconnectContext(ctx context.Context) error {
 	// exited, so a single wait covers pump + aux + pairing.
 	select {
 	case <-s.done:
-		// All work has stopped: now — and only now — clear credentials for a
-		// genuine logged-out session, on a bounded context. Replaced never
-		// deletes the session (another process owns it).
-		s.cleanupOnShutdown()
 		s.setState(StateDisconnected)
 		return nil
 	case <-ctx.Done():
@@ -474,24 +470,21 @@ func (s *Service) DisconnectContext(ctx context.Context) error {
 	}
 }
 
-// cleanupOnShutdown deletes stored credentials after a genuine logout once all
-// workers have stopped. It runs a bounded delete, never from the event
-// callback, and skips deletion for any non-logged-out terminal or resumed run.
-func (s *Service) cleanupOnShutdown() {
-	s.mu.Lock()
-	loggedOut := s.state == StateLoggedOut
-	c := s.client
-	s.mu.Unlock()
-	if !loggedOut || c == nil || c.Store == nil || c.Store.ID == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := c.Store.Delete(ctx); err != nil {
-		s.opts.Logger.Error("wa_credentials_clear_failed", "err", err)
-		return
-	}
-	s.opts.Logger.Info("wa_credentials_cleared")
+// callBlockNotice is the neutral pre-block message. It deliberately does not
+// say the caller is blocked: the block may still fail.
+const callBlockNotice = "Panggilan tidak diizinkan. Akses chat akan diblokir; hubungi owner kalau perlu bantuan."
+
+// blockCaller applies the v1 call-block order with the corrected honesty rule:
+// a neutral notice is sent first (a failure there is non-fatal — the block is
+// the point), then the real block. The returned error is the block API's, so a
+// rejected block never reports success.
+func blockCaller(
+	ctx context.Context,
+	notice func(context.Context, string) error,
+	block func(context.Context) error,
+) error {
+	_ = notice(ctx, callBlockNotice)
+	return block(ctx)
 }
 
 // handleEvent is the whatsmeow event hook: supervision + fan-out.
@@ -587,14 +580,21 @@ func (s *Service) handleEvent(evt any) {
 			if !block {
 				return
 			}
-			// Neutral notice BEFORE the attempt: it must not claim the block
-			// already happened. Success is only logged after the API returns
-			// without error, and a rejected block reports failure, not success.
-			if _, err := s.sender.SendText(ctx, from,
-				"Panggilan tidak diizinkan. Akses chat akan diblokir; hubungi owner kalau perlu bantuan."); err != nil {
-				s.opts.Logger.Warn("call_block_notice_failed", "err", err)
-			}
-			if _, err := client.UpdateBlocklist(ctx, from, events.BlocklistChangeActionBlock, ""); err != nil {
+			// v1 index.js:637 order, corrected: a neutral notice first (it must
+			// never claim the block already happened), then the real block, and
+			// success only when the API returned without error.
+			if err := blockCaller(ctx,
+				func(ctx context.Context, text string) error {
+					if _, err := s.sender.SendText(ctx, from, text); err != nil {
+						s.opts.Logger.Warn("call_block_notice_failed", "err", err)
+						return err
+					}
+					return nil
+				},
+				func(ctx context.Context) error {
+					_, err := client.UpdateBlocklist(ctx, from, events.BlocklistChangeActionBlock, "")
+					return err
+				}); err != nil {
 				s.opts.Logger.Error("call_block_failed", "jid", from.String(), "err", err)
 				return
 			}
