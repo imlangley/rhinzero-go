@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 )
 
 // ErrInvalidAmount is returned when a credit adjustment is not a positive
@@ -26,15 +27,67 @@ var ErrInvalidAmount = errors.New("store: credit amount must be positive")
 // balance past its maximum; nothing is written.
 var ErrCreditOverflow = errors.New("store: credit balance overflow")
 
+// ErrBanOverflow is returned when a ban deadline would exceed the int64
+// millisecond range; nothing is written.
+var ErrBanOverflow = errors.New("store: ban deadline overflow")
+
+// ErrInvalidTarget is returned when a mutation is handed an empty or
+// malformed user key. Mutations never write a blank/arbitrary key.
+var ErrInvalidTarget = errors.New("store: invalid target jid")
+
+// ErrInvalidPlan / ErrInvalidTier reject out-of-range enum values at the store
+// boundary so a bad caller can never persist an unknown plan/tier.
+var (
+	ErrInvalidPlan = errors.New("store: invalid plan")
+	ErrInvalidTier = errors.New("store: invalid affinity tier")
+)
+
+// validateUserJID trims and rejects an empty key or one whose user part is
+// empty ("@server"). Both the bare form and `<user>@<server>` are allowed so
+// this stays consistent with the rest of the store's untyped jid columns.
+func validateUserJID(jid string) (string, error) {
+	key := strings.TrimSpace(jid)
+	if key == "" {
+		return "", ErrInvalidTarget
+	}
+	if at := strings.Index(key, "@"); at == 0 {
+		return "", ErrInvalidTarget
+	}
+	return key, nil
+}
+
+// knownPlan reports whether plan is a stored plan key (owner is inert here —
+// the verified-owner bypass lives in credits.Service).
+func knownPlan(plan string) bool {
+	if plan == "owner" {
+		return true
+	}
+	_, ok := planLimits[plan]
+	return ok
+}
+
+// knownTier reports whether tier is one of the canonical affinity keys.
+func knownTier(tier string) bool {
+	_, ok := affinityCreditBonus[strings.ToLower(strings.TrimSpace(tier))]
+	return ok
+}
+
 // SetPlan sets one profile's plan, creating the row when absent (v1
 // appData.setPlan upsert). Only plan + updated_at move.
 func (db *DB) SetPlan(ctx context.Context, jid, plan string) error {
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return err
+	}
+	if !knownPlan(plan) {
+		return ErrInvalidPlan
+	}
 	now := nowMillis()
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, plan, created_at, updated_at)
 			VALUES (?, ?, ?, ?)
 			ON CONFLICT(jid) DO UPDATE SET plan = excluded.plan, updated_at = excluded.updated_at`,
-			jid, plan, now, now); err != nil {
+			key, plan, now, now); err != nil {
 			return fmt.Errorf("store: set plan: %w", err)
 		}
 		return nil
@@ -44,13 +97,21 @@ func (db *DB) SetPlan(ctx context.Context, jid, plan string) error {
 // SetAffinityOverride writes the explicit affinity tier (v1 setAffinity). Only
 // affinity_override + updated_at move; XP and credits stay untouched.
 func (db *DB) SetAffinityOverride(ctx context.Context, jid, tier string) error {
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return err
+	}
+	normalized := strings.ToLower(strings.TrimSpace(tier))
+	if !knownTier(normalized) {
+		return ErrInvalidTier
+	}
 	now := nowMillis()
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, affinity_override, created_at, updated_at)
 			VALUES (?, ?, ?, ?)
 			ON CONFLICT(jid) DO UPDATE SET affinity_override = excluded.affinity_override,
 				updated_at = excluded.updated_at`,
-			jid, tier, now, now); err != nil {
+			key, normalized, now, now); err != nil {
 			return fmt.Errorf("store: set affinity override: %w", err)
 		}
 		return nil
@@ -65,6 +126,10 @@ func (db *DB) AddTopupCredit(ctx context.Context, jid string, amount int64, reas
 	if amount <= 0 {
 		return 0, ErrInvalidAmount
 	}
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return 0, err
+	}
 	if reason == "" {
 		reason = "manual_topup"
 	}
@@ -76,24 +141,24 @@ func (db *DB) AddTopupCredit(ctx context.Context, jid string, amount int64, reas
 	var balance int64
 	err = db.WriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, created_at, updated_at)
-			VALUES (?, ?, ?) ON CONFLICT(jid) DO NOTHING`, jid, now, now); err != nil {
+			VALUES (?, ?, ?) ON CONFLICT(jid) DO NOTHING`, key, now, now); err != nil {
 			return fmt.Errorf("store: ensure profile: %w", err)
 		}
 		var current int64
-		if err := tx.QueryRow(`SELECT credits FROM user_profiles WHERE jid = ?`, jid).Scan(&current); err != nil {
+		if err := tx.QueryRow(`SELECT credits FROM user_profiles WHERE jid = ?`, key).Scan(&current); err != nil {
 			return fmt.Errorf("store: load credits: %w", err)
 		}
 		if current > math.MaxInt64-amount {
 			return ErrCreditOverflow
 		}
 		if _, err := tx.Exec(`UPDATE user_profiles SET credits = credits + ?, updated_at = ?
-			WHERE jid = ?`, amount, now, jid); err != nil {
+			WHERE jid = ?`, amount, now, key); err != nil {
 			return fmt.Errorf("store: add topup credit: %w", err)
 		}
 		if _, err := tx.Exec(`INSERT INTO credit_transactions
 			(tx_id, jid, command, cost, daily_used, balance_used, status, reason, created_at, updated_at, expires_at)
 			VALUES (?, ?, 'addcredit', ?, 0, 0, 'committed', ?, ?, ?, 0)`,
-			txID, jid, amount, reason, now, now); err != nil {
+			txID, key, amount, reason, now, now); err != nil {
 			return fmt.Errorf("store: journal topup: %w", err)
 		}
 		balance = current + amount
@@ -105,15 +170,21 @@ func (db *DB) AddTopupCredit(ctx context.Context, jid string, amount int64, reas
 	return balance, nil
 }
 
-// ResetDailyWindow resets the caller's 12h allowance to the plan limit and
-// pins the current WIB window key. Permanent credits and open reservations
-// are deliberately left alone.
+// ResetDailyWindow resets the caller's 12h allowance to the effective plan
+// limit (plan + stored affinity bonus) and pins the current WIB window key.
+// Permanent credits and open reservations are deliberately left alone.
 func (db *DB) ResetDailyWindow(ctx context.Context, jid string) error {
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return err
+	}
 	now := nowMillis()
 	w := wibWindow(now)
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
 		var plan string
-		err := tx.QueryRow(`SELECT plan FROM user_profiles WHERE jid = ?`, jid).Scan(&plan)
+		var override sql.NullString
+		err := tx.QueryRow(`SELECT plan, affinity_override FROM user_profiles WHERE jid = ?`,
+			key).Scan(&plan, &override)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -121,7 +192,7 @@ func (db *DB) ResetDailyWindow(ctx context.Context, jid string) error {
 			return fmt.Errorf("store: load plan: %w", err)
 		}
 		if _, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, daily_window_key = ?, updated_at = ?
-			WHERE jid = ?`, planLimit(plan), w.Key, now, jid); err != nil {
+			WHERE jid = ?`, effectiveDailyAllowance(plan, override.String), w.Key, now, key); err != nil {
 			return fmt.Errorf("store: reset daily window: %w", err)
 		}
 		return nil
@@ -130,11 +201,18 @@ func (db *DB) ResetDailyWindow(ctx context.Context, jid string) error {
 
 // DeleteRateLimits clears the per-command rate-limit windows for one user
 // (scope keys are "rl:<jid>:<command>"; the dispatcher keys them by canonical
-// user JID).
+// user JID). Matching uses the literal prefix through substr(), never LIKE:
+// a user key containing SQL wildcards ('_' / '%') must not reach another user.
 func (db *DB) DeleteRateLimits(ctx context.Context, jid string) (int64, error) {
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return 0, err
+	}
+	prefix := "rl:" + key + ":"
 	var deleted int64
-	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM rate_limits WHERE scope_key LIKE ?`, "rl:"+jid+":%")
+	err = db.WriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM rate_limits WHERE substr(scope_key, 1, ?) = ?`,
+			len(prefix), prefix)
 		if err != nil {
 			return fmt.Errorf("store: delete rate limits: %w", err)
 		}
@@ -144,61 +222,255 @@ func (db *DB) DeleteRateLimits(ctx context.Context, jid string) (int64, error) {
 	return deleted, err
 }
 
+// ── ban r/w ────────────────────────────────────────────────────────────────
+
 // SetBanned marks a profile banned until untilMS and records that deadline in
 // extra_json ("bannedUntil") so the bool never loses the v1 expiry. Every
-// other extra_json key is preserved.
+// other extra_json key is preserved. This is the absolute writer; the command
+// path uses ExtendBan to match v1's extend-from-active-expiry rule.
 func (db *DB) SetBanned(ctx context.Context, jid string, untilMS int64) error {
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return err
+	}
 	now := nowMillis()
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		return writeBanTx(tx, key, untilMS, now)
+	})
+}
+
+// ExtendBan bans one profile for duration, extending from an already-active
+// ban's expiry when present (v1 owner.js:1501: the new deadline is
+// max(activeUntil, now) + duration). Read and write happen in one transaction,
+// so a concurrent extension cannot be lost. Returns the new absolute deadline.
+func (db *DB) ExtendBan(ctx context.Context, jid string, duration time.Duration, nowMS int64) (int64, error) {
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return 0, err
+	}
+	if duration <= 0 {
+		return 0, ErrInvalidAmount
+	}
+	if nowMS == 0 {
+		nowMS = nowMillis()
+	}
+	durMS := duration.Milliseconds()
+	var until int64
+	err = db.WriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, created_at, updated_at)
-			VALUES (?, ?, ?) ON CONFLICT(jid) DO NOTHING`, jid, now, now); err != nil {
+			VALUES (?, ?, ?) ON CONFLICT(jid) DO NOTHING`, key, nowMS, nowMS); err != nil {
 			return fmt.Errorf("store: ensure profile: %w", err)
 		}
-		extra, err := readExtraJSON(tx, jid)
+		extra, err := readExtraJSON(tx, key)
 		if err != nil {
 			return err
 		}
-		raw, _ := json.Marshal(untilMS)
-		extra["bannedUntil"] = raw
-		encoded, err := json.Marshal(extra)
+		active, ok, err := banDeadline(extra)
 		if err != nil {
-			return fmt.Errorf("store: encode extra json: %w", err)
+			return err
 		}
-		if _, err := tx.Exec(`UPDATE user_profiles SET banned = 1, extra_json = ?, updated_at = ?
-			WHERE jid = ?`, string(encoded), now, jid); err != nil {
-			return fmt.Errorf("store: set banned: %w", err)
+		base := nowMS
+		if ok && active > base {
+			base = active
 		}
-		return nil
+		if base > math.MaxInt64-durMS {
+			return ErrBanOverflow
+		}
+		until = base + durMS
+		return writeBanExtra(tx, key, extra, until, nowMS)
 	})
+	if err != nil {
+		return 0, err
+	}
+	return until, nil
+}
+
+// writeBanTx ensures the row exists then stores banned=1 + the deadline.
+func writeBanTx(tx *sql.Tx, jid string, untilMS, now int64) error {
+	if _, err := tx.Exec(`INSERT INTO user_profiles (jid, created_at, updated_at)
+		VALUES (?, ?, ?) ON CONFLICT(jid) DO NOTHING`, jid, now, now); err != nil {
+		return fmt.Errorf("store: ensure profile: %w", err)
+	}
+	extra, err := readExtraJSON(tx, jid)
+	if err != nil {
+		return err
+	}
+	return writeBanExtra(tx, jid, extra, untilMS, now)
+}
+
+// writeBanExtra records the deadline in extra_json and flips banned on.
+func writeBanExtra(tx *sql.Tx, jid string, extra map[string]json.RawMessage, untilMS, now int64) error {
+	raw, _ := json.Marshal(untilMS)
+	extra["bannedUntil"] = raw
+	encoded, err := json.Marshal(extra)
+	if err != nil {
+		return fmt.Errorf("store: encode extra json: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE user_profiles SET banned = 1, extra_json = ?, updated_at = ?
+		WHERE jid = ?`, string(encoded), now, jid); err != nil {
+		return fmt.Errorf("store: set banned: %w", err)
+	}
+	return nil
+}
+
+// clearBanFieldsTx drops the ban deadline keys and flips banned off, leaving
+// every other extra_json key intact.
+func clearBanFieldsTx(tx *sql.Tx, jid string, extra map[string]json.RawMessage, now int64) error {
+	delete(extra, "bannedUntil")
+	delete(extra, "banned")
+	encoded, err := json.Marshal(extra)
+	if err != nil {
+		return fmt.Errorf("store: encode extra json: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE user_profiles SET banned = 0, extra_json = ?, updated_at = ?
+		WHERE jid = ?`, string(encoded), now, jid); err != nil {
+		return fmt.Errorf("store: clear banned: %w", err)
+	}
+	return nil
 }
 
 // ClearBanned lifts the ban and drops the stored deadline. Other extra_json
 // keys survive.
 func (db *DB) ClearBanned(ctx context.Context, jid string) error {
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return err
+	}
 	now := nowMillis()
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM user_profiles WHERE jid = ?`, jid).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM user_profiles WHERE jid = ?`, key).Scan(&n); err != nil {
 			return fmt.Errorf("store: check profile: %w", err)
 		}
 		if n == 0 {
 			return ErrNotFound
 		}
-		extra, err := readExtraJSON(tx, jid)
+		extra, err := readExtraJSON(tx, key)
 		if err != nil {
 			return err
 		}
-		delete(extra, "bannedUntil")
-		encoded, err := json.Marshal(extra)
-		if err != nil {
-			return fmt.Errorf("store: encode extra json: %w", err)
-		}
-		if _, err := tx.Exec(`UPDATE user_profiles SET banned = 0, extra_json = ?, updated_at = ?
-			WHERE jid = ?`, string(encoded), now, jid); err != nil {
-			return fmt.Errorf("store: clear banned: %w", err)
-		}
-		return nil
+		return clearBanFieldsTx(tx, key, extra, now)
 	})
+}
+
+// UserBanned reports whether jid is under an active ban at nowMS. It is the
+// minimal guard reader for the parent's dispatch wiring:
+//
+//   - no profile row, or banned=0 → (false, nil), no write.
+//   - active ban (deadline in the future) → (true, nil), no write.
+//   - expired ban → (false, nil) and ONLY the ban fields are cleared
+//     (every other extra_json key, credit and history column survive).
+//   - malformed ban state (corrupt extra_json or a non-numeric deadline, or a
+//     banned flag with no recoverable deadline) → (true, err): FAIL CLOSED,
+//     the row is left untouched so nothing is silently wiped.
+//
+// The expired-clear re-reads and re-checks inside one write transaction, so a
+// ban extended concurrently between the read and the clear is never erased.
+func (db *DB) UserBanned(ctx context.Context, jid string, nowMS int64) (bool, error) {
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return false, err
+	}
+	if nowMS == 0 {
+		nowMS = nowMillis()
+	}
+	var banned int
+	var raw string
+	err = db.QueryRowContext(ctx, `SELECT banned, extra_json FROM user_profiles WHERE jid = ?`, key).
+		Scan(&banned, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: load ban state: %w", err)
+	}
+	if banned == 0 {
+		return false, nil
+	}
+	extra, err := decodeExtraJSON(raw)
+	if err != nil {
+		return true, err // corrupt extra_json → fail closed
+	}
+	until, ok, err := banDeadline(extra)
+	if err != nil {
+		return true, err // malformed deadline → fail closed
+	}
+	if !ok {
+		// banned flag with no recoverable deadline (e.g. a migrated row whose
+		// timestamp collapsed to the bool): stay denied.
+		return true, nil
+	}
+	if until > nowMS {
+		return true, nil
+	}
+	return db.clearExpiredBan(ctx, key, nowMS)
+}
+
+// clearExpiredBan clears an expired ban under the write lock, re-checking the
+// deadline first. It returns true when the ban turned out to be active again
+// (extended between the caller's read and this transaction) and was left as-is.
+func (db *DB) clearExpiredBan(ctx context.Context, key string, nowMS int64) (bool, error) {
+	stillActive := false
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		var banned int
+		var raw string
+		err := tx.QueryRow(`SELECT banned, extra_json FROM user_profiles WHERE jid = ?`, key).
+			Scan(&banned, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("store: load ban state: %w", err)
+		}
+		if banned == 0 {
+			return nil
+		}
+		extra, err := decodeExtraJSON(raw)
+		if err != nil {
+			return err
+		}
+		until, ok, err := banDeadline(extra)
+		if err != nil {
+			return err
+		}
+		if !ok || until > nowMS {
+			// Extended (or malformed) since the read: keep the ban.
+			stillActive = true
+			return nil
+		}
+		return clearBanFieldsTx(tx, key, extra, nowMS)
+	})
+	if err != nil {
+		return false, err
+	}
+	return stillActive, nil
+}
+
+// banDeadline extracts the ban deadline (unix ms) from a parsed extra_json map.
+// It reads "bannedUntil" (v2) then a legacy numeric "banned" timestamp. A
+// present-but-non-numeric deadline is malformed and returns an error so the
+// caller can fail closed instead of guessing.
+func banDeadline(extra map[string]json.RawMessage) (int64, bool, error) {
+	for _, key := range []string{"bannedUntil", "banned"} {
+		raw, ok := extra[key]
+		if !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" || trimmed == "null" {
+			continue
+		}
+		var n int64
+		if err := json.Unmarshal(raw, &n); err == nil {
+			return n, true, nil
+		}
+		var f float64
+		if err := json.Unmarshal(raw, &f); err == nil {
+			return int64(f), true, nil
+		}
+		return 0, false, fmt.Errorf("store: malformed ban deadline %s=%s", key, trimmed)
+	}
+	return 0, false, nil
 }
 
 // readExtraJSON loads one column's extra_json as a key→raw map. A corrupt
@@ -208,13 +480,19 @@ func readExtraJSON(tx *sql.Tx, jid string) (map[string]json.RawMessage, error) {
 	if err := tx.QueryRow(`SELECT extra_json FROM user_profiles WHERE jid = ?`, jid).Scan(&raw); err != nil {
 		return nil, fmt.Errorf("store: load extra json: %w", err)
 	}
+	return decodeExtraJSON(raw)
+}
+
+// decodeExtraJSON parses an extra_json column value. A corrupt value is an
+// error so callers fail closed instead of overwriting the operator's data.
+func decodeExtraJSON(raw string) (map[string]json.RawMessage, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "null" {
 		return map[string]json.RawMessage{}, nil
 	}
 	extra := map[string]json.RawMessage{}
 	if err := json.Unmarshal([]byte(trimmed), &extra); err != nil {
-		return nil, fmt.Errorf("store: decode extra json for %s: %w", jid, err)
+		return nil, fmt.Errorf("store: decode extra json: %w", err)
 	}
 	return extra, nil
 }
