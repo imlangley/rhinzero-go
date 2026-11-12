@@ -113,13 +113,7 @@ func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, e
 
 	resp, err := uploadClient().Do(req)
 	if err != nil {
-		// *url.Error echoes the full URL (query/key); strip it but keep the
-		// cause so errors.Is still matches ctx and ErrPrivateAddress.
-		var uerr *url.Error
-		if errors.As(err, &uerr) && uerr.Err != nil {
-			err = uerr.Err
-		}
-		return nil, fmt.Errorf("fetch: %w", err)
+		return nil, fmt.Errorf("fetch: %w", sanitizeFetchError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -240,4 +234,16 @@ func is307or308(prev, req *http.Request) bool {
 // sameHost compares host (hostname:port) case-insensitively.
 func sameHost(a, b *url.URL) bool {
 	return strings.EqualFold(a.Host, b.Host)
+}
+
+// sanitizeFetchError strips net/http's *url.Error so its echoed URL — which
+// carries the provider query key — never reaches a log or an error string.
+// The wrapped cause is preserved so errors.Is still matches context and
+// ErrPrivateAddress (tools.SafeFetch does the same for GETs).
+func sanitizeFetchError(err error) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) && uerr.Err != nil {
+		return uerr.Err
+	}
+	return err
 }
