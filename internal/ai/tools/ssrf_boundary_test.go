@@ -301,6 +301,102 @@ func TestSecuredTransportDialsThroughGuard(t *testing.T) {
 	}
 }
 
+// ── NewPublicHTTPClient ────────────────────────────────────────────────────
+
+func TestNewPublicHTTPClientCopiesAndPins(t *testing.T) {
+	base := &http.Client{
+		Timeout:       5 * time.Second,
+		Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConns: 9},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+	}
+	got := NewPublicHTTPClient(base)
+	if got == base {
+		t.Fatal("returned the caller's client, not a copy")
+	}
+	if got.Timeout != 5*time.Second {
+		t.Fatalf("client settings lost: timeout=%v", got.Timeout)
+	}
+	if got.CheckRedirect == nil {
+		t.Fatal("redirect policy not installed")
+	}
+	tr, ok := got.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type = %T, want pinned *http.Transport", got.Transport)
+	}
+	if tr.Proxy != nil || tr.DialContext == nil || tr.MaxIdleConns != 9 {
+		t.Fatalf("clone not pinned/preserved: proxy-nil=%v dial=%v idle=%d", tr.Proxy == nil, tr.DialContext != nil, tr.MaxIdleConns)
+	}
+	// Caller's client and transport are untouched.
+	if base.Transport == got.Transport || base.CheckRedirect == nil {
+		t.Fatal("caller client mutated")
+	}
+	if bt, _ := base.Transport.(*http.Transport); bt != nil && (bt.Proxy == nil || bt.DialContext != nil) {
+		t.Fatal("caller transport mutated")
+	}
+
+	// nil base must still pin a real transport, never fall back to a bare dial.
+	def := NewPublicHTTPClient(nil)
+	dtr, ok := def.Transport.(*http.Transport)
+	if !ok || dtr.DialContext == nil || dtr.Proxy != nil {
+		t.Fatalf("nil base not pinned: %T", def.Transport)
+	}
+	if def == http.DefaultClient {
+		t.Fatal("nil base returned the shared DefaultClient")
+	}
+
+	// The dial guard refuses a blocked literal without opening a socket.
+	if _, err := tr.DialContext(context.Background(), "tcp", "10.0.0.5:80"); !errors.Is(err, ErrPrivateAddress) {
+		t.Fatalf("pinned dial of LAN literal err = %v, want ErrPrivateAddress", err)
+	}
+}
+
+func TestNewPublicHTTPClientRedirectGuard(t *testing.T) {
+	c := NewPublicHTTPClient(nil)
+	// A private redirect target is refused before the next request.
+	req, _ := http.NewRequest(http.MethodGet, "http://192.168.1.50/steal", nil)
+	if err := c.CheckRedirect(req, []*http.Request{{}}); !errors.Is(err, ErrPrivateAddress) {
+		t.Fatalf("private redirect err = %v, want ErrPrivateAddress", err)
+	}
+	// A chain beyond the hop cap is refused.
+	reqOK, _ := http.NewRequest(http.MethodGet, "https://93.184.216.34/next", nil)
+	via := make([]*http.Request, MaxRedirectHops+1)
+	if err := c.CheckRedirect(reqOK, via); err == nil {
+		t.Fatal("hop cap not enforced")
+	}
+}
+
+// A trusted offline fake (non-*http.Transport) is shared via the copy, not
+// mutated or closed by the package.
+func TestNewPublicHTTPClientKeepsTrustedFake(t *testing.T) {
+	fake := roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, nil })
+	got := NewPublicHTTPClient(&http.Client{Transport: fake})
+	if _, ok := got.Transport.(roundTripperFunc); !ok {
+		t.Fatalf("trusted fake replaced: %T", got.Transport)
+	}
+	// The shared helper SafeFetch uses to release an owned pool is a no-op for
+	// a non-transport, so the trusted fake is never closed.
+	closeOwnedTransport(got.Transport)
+}
+
+// DNS rebinding and mixed resolutions are refused through the SAME seam the
+// factory builds with: no address is ever dialed when any is non-public.
+func TestPublicTransportSeamBlocksMixedAndRebound(t *testing.T) {
+	d := &fakeDialer{conn: nil, err: errors.New("must not dial")}
+	// Mixed public+private resolution: refuse, never connect.
+	_, err := pinnedDialContext(d, fixedLookup("93.184.216.34", "10.0.0.1"))(context.Background(), "tcp", "mixed.example.com:80")
+	if !errors.Is(err, ErrPrivateAddress) {
+		t.Fatalf("mixed resolution err = %v, want ErrPrivateAddress", err)
+	}
+	if len(d.calls) != 0 {
+		t.Fatalf("dialed despite mixed resolution: %v", d.calls)
+	}
+	// Rebound to a private address only: same refusal, no connect.
+	_, err = pinnedDialContext(d, fixedLookup("192.168.1.10"))(context.Background(), "tcp", "rebind.example.com:443")
+	if !errors.Is(err, ErrPrivateAddress) || len(d.calls) != 0 {
+		t.Fatalf("rebound err=%v calls=%v", err, d.calls)
+	}
+}
+
 // ValidatePublicURL lowercases the scheme, so SafeFetch must use the cleaned
 // URL for the actual request or an uppercase scheme fails as "unsupported".
 func TestSafeFetchUppercaseSchemeSucceeds(t *testing.T) {
