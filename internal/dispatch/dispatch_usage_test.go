@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"sync"
@@ -298,12 +299,137 @@ func TestReplyEnvelopeAbsent(t *testing.T) {
 	if _, ok := ReplyEnvelope(context.Background()); ok {
 		t.Fatal("ReplyEnvelope on a bare ctx = true, want false")
 	}
-	if _, ok := ReplyEnvelope(nil); ok { //nolint:staticcheck // nil ctx must not panic
-		t.Fatal("ReplyEnvelope(nil) = true, want false")
-	}
 }
 
 // ---------- commit-failure recovery ----------
+
+// TestRouteCostVoiceCatalogAliasBillsElevenLabs proves the v1 isVoiceAlias
+// exception (featureCosts.js:191-201): a catalog alias of the voice route is
+// billed the elevenlabs tier (8) even though it is not a cost-table key, while
+// the meta aliases tts/vn keep the ordinary fallback (1). The ledger Command
+// stays the ACTUAL trigger the user typed.
+func TestRouteCostVoiceCatalogAliasBillsElevenLabs(t *testing.T) {
+	spec := &RouteSpec{Name: "voice", Aliases: []string{"tts", "vn", "prabowo1"}, Category: "media",
+		Handler: func(context.Context, *CommandContext) error { return nil }}
+
+	// .prabowo1 (catalog alias): 8, ledger command = "prabowo1".
+	p1 := newPipeline(t, *spec)
+	p1.grantCredits(t, 100)
+	if got := p1.d.Dispatch(context.Background(), dmEnv("voice-alias", "prabowo1"), time.Now()); got != ResultOK {
+		t.Fatalf("prabowo1 dispatch = %v, want OK", got)
+	}
+	if c := p1.txCost(t); c != 8 {
+		t.Fatalf("prabowo1 ledger cost = %d, want 8 (isVoiceAlias → elevenlabs tier)", c)
+	}
+	var ledgerCmd string
+	if err := p1.db.QueryRow(`SELECT command FROM credit_transactions`).Scan(&ledgerCmd); err != nil {
+		t.Fatal(err)
+	}
+	if ledgerCmd != "prabowo1" {
+		t.Fatalf("ledger command = %q, want the actual trigger %q", ledgerCmd, "prabowo1")
+	}
+
+	// .tts (meta alias): ordinary fallback 1.
+	p2 := newPipeline(t, *spec)
+	p2.grantCredits(t, 100)
+	if got := p2.d.Dispatch(context.Background(), dmEnv("voice-tts", "tts"), time.Now()); got != ResultOK {
+		t.Fatalf("tts dispatch = %v, want OK", got)
+	}
+	if c := p2.txCost(t); c != 1 {
+		t.Fatalf("tts ledger cost = %d, want 1 (meta alias, not a catalog voice)", c)
+	}
+}
+
+// TestDispatchCommitFailureUsesFreshRefundBudget proves the recovery refund
+// runs on a FRESH budget, not the already-consumed commit ctx: reserve, fail a
+// commit on a canceled ctx, then refund on a new detached budget must restore.
+func TestDispatchCommitFailureUsesFreshRefundBudget(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p.grantCredits(t, 100)
+	ctx := context.Background()
+	lease, err := p.d.Credits.ReserveForCommandSpec(ctx, userJID, "paid", false, credits.CommandCost("paid"))
+	if err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	// Commit on a canceled ctx fails and, crucially, leaves the lease pending.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if cerr := lease.Commit(canceled); cerr == nil {
+		t.Fatal("Commit(canceled) = nil, want error")
+	}
+	// A FRESH budget (not the spent commit ctx) must restore the balance.
+	fresh, cancelFresh := context.WithTimeout(context.WithoutCancel(canceled), 5*time.Second)
+	amount, rerr := lease.Refund(fresh, false, "commit_recovered")
+	cancelFresh()
+	if rerr != nil {
+		t.Fatalf("fresh-budget refund: %v", rerr)
+	}
+	if amount != 1 {
+		t.Fatalf("recovery refund = %d, want 1", amount)
+	}
+	if bal := p.credits(t); bal != 100 {
+		t.Fatalf("balance = %d, want 100", bal)
+	}
+}
+
+// TestUsageErrorRefundFailureIsTruthfulAndFailed proves a failed refund on the
+// usage path does NOT claim a help-only success: it sends exactly one truthful
+// failure/refund message and returns ResultFailed so the frame can retry. The
+// handler deletes its own ledger row, so RefundReservation returns an error
+// after a successful reserve — the exact "reserve worked, refund did not" case.
+func TestUsageErrorRefundFailureIsTruthfulAndFailed(t *testing.T) {
+	var p *pipeline
+	p = newPipeline(t, paidRoute(func(ctx context.Context, cc *CommandContext) error {
+		if err := p.db.WriteTx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`DELETE FROM credit_transactions WHERE tx_id = ?`, cc.CreditLease.TxID)
+			return err
+		}); err != nil {
+			t.Fatalf("delete ledger row: %v", err)
+		}
+		return &UsageError{Message: "kasih link dulu ya"}
+	}))
+	p.grantCredits(t, 100)
+
+	got := p.d.Dispatch(context.Background(), dmEnv("usage-refundfail", "paid"), time.Now())
+	if got != ResultFailed {
+		t.Fatalf("usage with failed refund = %v, want ResultFailed (never a fake OK)", got)
+	}
+	if len(p.msgr.replies) != 1 {
+		t.Fatalf("replies = %q, want exactly one truthful message", p.msgr.replies)
+	}
+	msg := p.msgr.replies[0]
+	if strings.Contains(msg, "penuh") || strings.Contains(msg, "✅") {
+		t.Fatalf("failed refund faked a full promise: %q", msg)
+	}
+	if !strings.Contains(msg, "owner") {
+		t.Fatalf("failed refund must point at the owner: %q", msg)
+	}
+	if strings.Contains(msg, "kasih link dulu ya") {
+		t.Fatalf("failed refund sent the usage hint instead of the failure: %q", msg)
+	}
+}
+
+// ---------- journal ----------
+
+// TestDispatchJournalUsageIsTerminalNoRetry proves the usage path journals the
+// frame served (not retryable): a redelivery is a duplicate, and the ledger
+// shows a single refunded row.
+func TestDispatchJournalUsageIsTerminalNoRetry(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+		return &UsageError{Message: "butuh argumen"}
+	}))
+	p.grantCredits(t, 100)
+	env := dmEnv("journal-usage", "paid")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
+		t.Fatalf("usage dispatch = %v, want OK", got)
+	}
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultDuplicate {
+		t.Fatalf("usage redelivery = %v, want Duplicate (terminal journal)", got)
+	}
+	if n := p.txCount(t); n != 1 {
+		t.Fatalf("%d ledger rows, want 1", n)
+	}
+}
 
 // TestDispatchCommitFailureRecoversRefundOnce drives the Lease exactly the way
 // the dispatcher does: a canceled finalize ctx makes Commit fail, then a

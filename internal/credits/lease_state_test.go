@@ -183,6 +183,46 @@ func TestLeaseRepeatedCompletedIsNoop(t *testing.T) {
 	}
 }
 
+// TestReserveForCommandSpecBillsPassedSpecKeepsTrigger proves the trust seam:
+// the ledger Command is the ACTUAL trigger, while the charged cost comes from
+// the caller-supplied CostSpec (the voice route's elevenlabs tier), and
+// ReserveForCommand still equals CommandCost(cmd) for normal callers.
+func TestReserveForCommandSpecBillsPassedSpecKeepsTrigger(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	svc := NewService(db)
+	jid := "628111111210"
+	if _, err := db.GetOrCreateProfile(ctx, CanonicalUserJID(jid), "T"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddCredits(ctx, CanonicalUserJID(jid), 100); err != nil {
+		t.Fatal(err)
+	}
+	// Voice-catalog alias: trigger "prabowo1", billed the elevenlabs spec (8).
+	lease, err := svc.ReserveForCommandSpec(ctx, jid, "prabowo1", false, CommandCost("elevenlabs"))
+	if err != nil {
+		t.Fatalf("reserve spec: %v", err)
+	}
+	if lease.Cost != 8 || lease.Command != "prabowo1" {
+		t.Fatalf("lease = {cost:%d, cmd:%q}, want {8, prabowo1}", lease.Cost, lease.Command)
+	}
+	tx, err := db.GetTransaction(ctx, lease.TxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.Command != "prabowo1" || tx.Cost != 8 {
+		t.Fatalf("ledger row = {cmd:%q, cost:%d}, want {prabowo1, 8}", tx.Command, tx.Cost)
+	}
+	// ReserveForCommand (the wrapper) still matches the static table.
+	l2, err := svc.ReserveForCommand(ctx, jid, "rhin", false)
+	if err != nil {
+		t.Fatalf("reserve wrapper: %v", err)
+	}
+	if l2.Cost != CommandCost("rhin").Cost {
+		t.Fatalf("wrapper cost = %d, want CommandCost(rhin)=%d", l2.Cost, CommandCost("rhin").Cost)
+	}
+}
+
 // TestLeaseConcurrentCommitRefund proves the mutex serializes racing
 // finalizations: exactly one completes, the other is a no-op or
 // ErrLeaseFinalized, and the ledger reflects a single outcome.

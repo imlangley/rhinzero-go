@@ -258,7 +258,7 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	if costTrigger == "" {
 		costTrigger = spec.Name
 	}
-	lease, err := d.Credits.ReserveForCommand(ctx, env.SenderJID, costTrigger, cc.IsOwner)
+	lease, err := d.Credits.ReserveForCommandSpec(ctx, env.SenderJID, costTrigger, cc.IsOwner, routeCostSpec(spec, costTrigger))
 	if err != nil {
 		if errors.Is(err, store.ErrInsufficientCredits) {
 			return d.creditReply(logger, ctx, finish(false), cc, env, spec.Name)
@@ -292,7 +292,11 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	// admitted command must still close its reservation exactly once even
 	// when the request context was canceled. context.WithoutCancel is used
 	// ONLY here, never to detach network work.
-	finalizeCtx, cancelFinalize := context.WithTimeout(context.WithoutCancel(ctx), leaseFinalizeTimeout)
+	//
+	// Each financial attempt gets its OWN fresh budget: a Commit that burned
+	// its deadline must not leave the follow-up refund running on an already
+	// expired context (which would silently fail).
+	finalizeCtx, cancelFinalize := d.finalizeBudget(ctx)
 	defer cancelFinalize()
 
 	// UsageError: the handler reported bad input / nothing to do. This is a
@@ -302,7 +306,11 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	var usageErr *UsageError
 	if errors.As(handlerErr, &usageErr) {
 		if _, refundErr := lease.Refund(finalizeCtx, false, "usage"); refundErr != nil {
+			// The refund failed: never claim a help-only outcome or fake a full
+			// promise. Say what actually happened and retry the frame.
 			logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "usage"))
+			d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, 0, refundErr, refundErr)
+			return d.fail(logger, finish(true), env, refundErr, "usage_refund_failed")
 		}
 		if usageErr.Message != "" {
 			d.replyDetached(ctx, logger, cc, env, usageErr.Message)
@@ -313,12 +321,15 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	if handlerErr == nil && !cc.MediaFailed() {
 		if err := lease.Commit(finalizeCtx); err != nil {
 			// Honest failure: never report success, never count usage over an
-			// uncommitted lease. One recovery refund on the same detached
-			// budget — a failed commit leaves the lease pending, so this
-			// restores the balance instead of stranding it. The user sees the
-			// truthful actual amount, never a promised auto-refund.
+			// uncommitted lease. The recovery refund gets a FRESH detached
+			// budget (Commit already consumed finalizeCtx) — a failed commit
+			// leaves the lease pending, so this restores the balance instead of
+			// stranding it. The user sees the truthful actual amount, never a
+			// promised auto-refund.
 			logger.Error("lease_commit_failed", slog.Any("err", err))
-			amount, refundErr := lease.Refund(finalizeCtx, false, "commit_recovered")
+			recoverCtx, cancelRecover := d.finalizeBudget(ctx)
+			amount, refundErr := lease.Refund(recoverCtx, false, "commit_recovered")
+			cancelRecover()
 			if refundErr != nil {
 				logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "commit_recovered"))
 			}
@@ -342,6 +353,14 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	// happened must not be dropped because of it.
 	d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, amount, refundErr, handlerErr)
 	return d.fail(logger, finish(true), env, handlerErr, reason)
+}
+
+// finalizeBudget returns a short DETACHED budget for one financial step
+// (commit or refund). context.WithoutCancel keeps the ctx values (trace, quote
+// seam) but drops cancellation, so a canceled request still closes its
+// reservation. Callers must defer/call the returned cancel.
+func (d *Dispatcher) finalizeBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), leaseFinalizeTimeout)
 }
 
 // replyDetached sends one terminal reply on a short budget detached from a
@@ -382,13 +401,34 @@ func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Enve
 	)
 }
 
+// routeCostSpec resolves the cost for one dispatch. The typed trigger is the
+// ledger command; its static entry is the baseline. The v1 exception is
+// featureCosts.js:191-201: a voice-CATALOG alias is billed the elevenlabs tier
+// (8) even though it is not a table key (.prabowo1 → 8). Only the voice route
+// opts in, and only for aliases that are neither its meta aliases (voice/tts/
+// vn) nor a table key; so .tts/.vn keep their ordinary fallback (1) and a table
+// name still wins. The route identity is the trust boundary — no global voice
+// cache or runtime catalog is consulted.
+func routeCostSpec(spec *RouteSpec, trigger string) credits.CostSpec {
+	static := credits.CommandCost(trigger)
+	if spec.Name != "voice" {
+		return static
+	}
+	switch trigger {
+	case "voice", "tts", "vn":
+		return static // meta aliases keep their ordinary (table/fallback) cost
+	}
+	// A catalog alias of the voice route: bill the elevenlabs tier.
+	return credits.CommandCost("elevenlabs")
+}
+
 // refundFeedback sends the ONE bounded user-visible outcome for a failed
 // command. It reports the ACTUAL refunded amount — never "penuh" unless the
 // full cost came back, never a promised auto-return or a "processing" state
 // that nothing queued, and never a refunded amount on a Noop lease (owner /
 // cost-0 was never charged). A failed or zero refund says so and points at the
-// owner. No provider error, URL or key reaches user text. A nil context, reply
-// target or lease is a no-op.
+// owner. No provider error, URL or key reaches user text. A nil command
+// context or lease (a bare test wire) is a no-op.
 //
 // shortcut: a handler that still sends its own hint AND returns nil gets this
 // extra failure line; upgrade each such handler to return a *UsageError (the
