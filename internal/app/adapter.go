@@ -63,31 +63,27 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 // quoteFor resolves the outbound quote for one call from the dispatch envelope
 // installed on ctx (see resolveQuote for the pairing rules). No global cache.
 func (w *waAdapter) quoteFor(ctx context.Context, chatJID, quotedID, quotedSender string) *wapkg.ReplyKey {
-	env, ok := dispatch.ReplyEnvelope(ctx)
-	return resolveQuote(env, ok, chatJID, quotedID, quotedSender)
+	env, _ := dispatch.ReplyEnvelope(ctx)
+	return resolveQuote(env, chatJID, quotedID, quotedSender)
 }
 
-// resolveQuote resolves the outbound quote for one call. It prefers the explicit
-// quoted target (quotedID) — that names a specific message the caller replied
-// to — pairing it ONLY with the original quoted leaf and its own participant.
-// When the caller passes the invoking command's own id (the common bare-caller
-// pattern), the pair (id, sender) is taken from the same inbound envelope, never
-// mismatched across envelopes.
+// resolveQuote resolves the outbound quote for one call. It pairs an explicit
+// quoted target (quotedID) ONLY with the original quoted leaf and its own
+// participant. When the caller passes the invoking command's own id (the common
+// bare-caller pattern), the pair (id, sender) is taken from the same inbound
+// envelope, never mismatched across envelopes.
 //
 // Trust boundary: the id must belong to the resolved envelope. A caller-supplied
 // quotedID that is neither the envelope's MessageID nor its Quoted.StanzaID is
 // ignored for leaf pairing (the id alone is still quoted, matching v1's
-// key-only behaviour), so a wrong-chat or stale id can never drag another
-// message's leaf in. The input proto is never mutated; the leaf rides the
-// outbound ContextInfo by reference (WhatsApp serializes a copy).
-func resolveQuote(env ingest.Envelope, haveEnv bool, chatJID, quotedID, quotedSender string) *wapkg.ReplyKey {
+// key-only behaviour), so a wrong-chat, stale or bare-caller id can never drag
+// another message's leaf in. The input proto is never mutated; the leaf rides
+// the outbound ContextInfo by reference (WhatsApp serializes a copy).
+func resolveQuote(env ingest.Envelope, chatJID, quotedID, quotedSender string) *wapkg.ReplyKey {
 	if quotedID == "" {
 		return nil
 	}
 	key := &wapkg.ReplyKey{RemoteJID: chatJID, ID: quotedID, Participant: quotedSender}
-	if !haveEnv {
-		return key
-	}
 	if target, ok := matchEnvelopeTarget(env, chatJID, quotedID); ok {
 		if target.sender != "" {
 			key.Participant = target.sender

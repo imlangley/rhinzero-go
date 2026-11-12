@@ -485,7 +485,7 @@ func TestResolveQuoteCommandLeaf(t *testing.T) {
 	const chat = "120363021212121212@g.us"
 	leaf := &waE2E.Message{Conversation: proto.String("hello bot")}
 	env := ingest.Envelope{MessageID: "CMD1", ChatJID: chat, SenderJID: "628111@s.whatsapp.net", Raw: leaf}
-	q := resolveQuote(env, true, chat, "CMD1", "ignored-fallback")
+	q := resolveQuote(env, chat, "CMD1", "ignored-fallback")
 	if q == nil || q.ID != "CMD1" || q.Quoted != leaf || q.Participant != "628111@s.whatsapp.net" {
 		t.Fatalf("resolveQuote(command) = %+v, want CMD1/leaf/real sender", q)
 	}
@@ -504,7 +504,7 @@ func TestResolveQuoteQuotedTarget(t *testing.T) {
 			StanzaID: "OLD9", Participant: "628999@s.whatsapp.net", RawQuoted: quotedLeaf,
 		},
 	}
-	q := resolveQuote(env, true, chat, "OLD9", "")
+	q := resolveQuote(env, chat, "OLD9", "")
 	if q == nil || q.ID != "OLD9" || q.Quoted != quotedLeaf || q.Participant != "628999@s.whatsapp.net" {
 		t.Fatalf("resolveQuote(quoted) = %+v, want OLD9/quoted leaf/own participant", q)
 	}
@@ -523,7 +523,7 @@ func TestResolveQuoteNeverMismatches(t *testing.T) {
 	}
 
 	// Unknown id: key-only, no leaf.
-	q := resolveQuote(env, true, chat, "OTHER", "628777@s.whatsapp.net")
+	q := resolveQuote(env, chat, "OTHER", "628777@s.whatsapp.net")
 	if q == nil || q.ID != "OTHER" || q.Quoted != nil {
 		t.Fatalf("unknown id = %+v, want key-only with no leaf", q)
 	}
@@ -532,19 +532,19 @@ func TestResolveQuoteNeverMismatches(t *testing.T) {
 	}
 
 	// Right id, wrong chat: no leaf pairing (chat must match).
-	wrongChat := resolveQuote(env, true, "999999@g.us", "CMD3", "")
+	wrongChat := resolveQuote(env, "999999@g.us", "CMD3", "")
 	if wrongChat == nil || wrongChat.Quoted != nil {
 		t.Fatalf("wrong-chat id = %+v, want no leaf pairing", wrongChat)
 	}
 
 	// Bare caller (no envelope): id quoted, no leaf.
-	bare := resolveQuote(ingest.Envelope{}, false, chat, "CMD3", "628111@s.whatsapp.net")
+	bare := resolveQuote(ingest.Envelope{}, chat, "CMD3", "628111@s.whatsapp.net")
 	if bare == nil || bare.Quoted != nil || bare.ID != "CMD3" {
 		t.Fatalf("bare caller = %+v, want key-only", bare)
 	}
 
 	// Empty id: no quote at all (bare send).
-	if resolveQuote(env, true, chat, "", "x") != nil {
+	if resolveQuote(env, chat, "", "x") != nil {
 		t.Fatal("empty id must yield no quote")
 	}
 }
