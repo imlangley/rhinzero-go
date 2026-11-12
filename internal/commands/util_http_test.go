@@ -136,18 +136,44 @@ func TestUploadClientRefusesCrossHost307(t *testing.T) {
 	c := uploadClient()
 	origin, _ := url.Parse("https://c.termai.cc/api/upload?key=SECRET")
 	target, _ := url.Parse("https://evil.example.com/api/upload?key=SECRET")
+	prev, _ := http.NewRequest(http.MethodPost, origin.String(), nil)
 	next, _ := http.NewRequest(http.MethodPost, target.String(), nil)
 	next.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
-	prev, _ := http.NewRequest(http.MethodPost, origin.String(), nil)
 	if err := c.CheckRedirect(next, []*http.Request{prev}); err == nil {
 		t.Fatal("cross-host 307 must be refused")
 	}
 
-	// Same host: the guard re-validates and allows it (public literal).
+	// Same host: the guard re-validates the hop and allows it (public literal).
 	same, _ := url.Parse("https://93.184.216.34/upload?key=SECRET")
-	next2, _ := http.NewRequest(http.MethodPost, same.String(), nil)
-	next2.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
-	if err := c.CheckRedirect(next2, []*http.Request{prev}); err != nil {
+	prevSame, _ := http.NewRequest(http.MethodPost, same.String(), nil)
+	nextSame, _ := http.NewRequest(http.MethodPost, same.String(), nil)
+	nextSame.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
+	if err := c.CheckRedirect(nextSame, []*http.Request{prevSame}); err != nil {
 		t.Fatalf("same-host 307 err = %v, want nil", err)
+	}
+}
+
+// ── dial-time IP pin (same policy as tools.SafeFetch) ──────────────────────
+
+// TestPinnedDialContextBlocksPrivate: the POST client must refuse a rebind to a
+// private address at dial time, using the shared tools.BlockedIP predicate.
+func TestPinnedDialContextBlocksPrivate(t *testing.T) {
+	dial := pinnedDialContext(nil) // nil dialer: must reject before any connect
+	for _, addr := range []string{"127.0.0.1:80", "169.254.169.254:80", "10.0.0.5:443", "[::1]:80"} {
+		if _, err := dial(context.Background(), "tcp", addr); err == nil {
+			t.Errorf("dial(%q) = nil err, want blocked", addr)
+		}
+	}
+}
+
+// ── context propagation ─────────────────────────────────────────────────────
+
+// TestHTTPGetBoundedHonorsCanceledContext: a canceled ctx short-circuits before
+// any request is built (no network).
+func TestHTTPGetBoundedHonorsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := httpGetBounded(ctx, "http://93.184.216.34/x", 1<<20, nil); err == nil {
+		t.Fatal("canceled ctx must fail fast")
 	}
 }

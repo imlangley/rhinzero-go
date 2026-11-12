@@ -1,9 +1,11 @@
 // util_http.go — the default fetch seams for the utility commands. GETs go
 // through the installed SSRF-safe fetcher (ai/tools.SafeFetch: public-URL
-// validation, per-hop redirect re-validation, bounded body). POSTs are
-// bounded, TLS-verified, and re-validate every redirect target because the
-// upload API keys ride the query string and must never reach an arbitrary
-// host. Tests replace these funcs on utilDeps and stay fully offline.
+// validation, per-hop redirect re-validation, dial-time public-IP pin, bounded
+// body). POSTs use their own small client because they are multipart uploads
+// with the provider key in the query string; it upholds the SAME policy —
+// URL validation up front, per-hop redirect re-validation, and a dial-time
+// pin to a validated public IP — so the key can never reach a private or
+// rebound host. Tests replace these funcs on utilDeps and stay fully offline.
 package commands
 
 import (
@@ -12,18 +14,20 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 )
 
 // httpTimeout caps every provider call (v1 fetchGuards defaults). It bounds the
-// DNS lookup too: ValidatePublicURL is called under this deadline so a
-// non-resolving provider host cannot hang the handler.
+// DNS lookup too: ValidatePublicURL resolves the provider host, so it must run
+// under this deadline so a non-resolving or slow host cannot hang the handler.
 const httpTimeout = 30 * time.Second
 
 // maxUploadResponse bounds the provider's JSON/text reply, rejecting a body
@@ -35,9 +39,10 @@ const maxUploadResponse = 1 << 20
 const maxUploadBody = 16 << 20
 
 // httpGetBounded GETs url with a content-type filter + size bound. The URL and
-// every redirect hop are SSRF-validated and the body is capped exactly (a body
-// over maxBytes is an error, never a silent truncation) — v1
-// fetchPublicBoundedBuffer + fetchPublicImageBuffer.
+// every redirect hop are SSRF-validated, the connection is pinned to a
+// validated public IP, and the body is capped exactly (a body over maxBytes is
+// an error, never a silent truncation) — v1 fetchPublicBoundedBuffer +
+// fetchPublicImageBuffer.
 func httpGetBounded(ctx context.Context, rawURL string, maxBytes int64, acceptRe *regexp.Regexp) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
 	defer cancel()
@@ -56,10 +61,9 @@ func httpGetBounded(ctx context.Context, rawURL string, maxBytes int64, acceptRe
 }
 
 // httpPostForm POSTs the multipart form and returns the body (v1
-// fetchWithTimeout uploaders). The provider URL is validated up front and the
-// redirect policy re-validates each hop, so a provider redirect can never
-// carry the key to a private or unexpected host. The response is bounded and
-// an over-size body is rejected, not truncated.
+// fetchWithTimeout uploaders). The provider URL is validated under the call
+// deadline, the body is capped before assembly, the client pins DNS at dial
+// time and re-validates every redirect, and the response is bounded.
 func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, error) {
 	// DNS deadline: ValidatePublicURL resolves the provider host, so it must
 	// run under a deadline — a non-resolving or slow host cannot hang here.
@@ -124,28 +128,95 @@ func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, e
 	return out, nil
 }
 
-// uploadClient is the POST client: TLS-verified by default, redirects bounded
-// and re-validated against the SSRF guard on every hop. A fresh client per
-// call keeps the policy local (never mutates a shared DefaultClient).
-//
-// A 307/308 preserves the method and body on the redirect, so the multipart
-// blob (and any query-string key) would be replayed to the new host. The key
-// must never reach a host other than the one the operator configured, so a
-// cross-host 307/308 is refused outright; same-host redirects still
-// re-validate through the SSRF guard.
+var (
+	uploadClientOnce sync.Once
+	uploadHTTPClient *http.Client
+)
+
+// uploadClient is the shared POST client: a small fixed provider set, so one
+// client with connection reuse is appropriate (unlike SafeFetch's per-call
+// clone for arbitrary URLs). Its transport pins DNS at dial time and its
+// redirect policy re-validates every hop.
 func uploadClient() *http.Client {
-	return &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= tools.MaxRedirectHops {
-				return fmt.Errorf("redirect chain exceeded %d hops", tools.MaxRedirectHops)
+	uploadClientOnce.Do(func() {
+		uploadHTTPClient = &http.Client{
+			Transport:     uploadTransport(),
+			CheckRedirect: uploadRedirectPolicy,
+		}
+	})
+	return uploadHTTPClient
+}
+
+// uploadRedirectPolicy bounds redirects, refuses a cross-host 307/308 (which
+// would replay the multipart body and the query-string key to another host),
+// and re-validates every hop through the shared SSRF guard.
+func uploadRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= tools.MaxRedirectHops {
+		return fmt.Errorf("redirect chain exceeded %d hops", tools.MaxRedirectHops)
+	}
+	if prev := via[len(via)-1]; is307or308(prev, req) && !sameHost(prev.URL, req.URL) {
+		return fmt.Errorf("refusing cross-host %s redirect: upload key must not leave %s",
+			req.Method, prev.URL.Host)
+	}
+	_, err := tools.ValidatePublicURL(req.Context(), req.URL.String(), nil)
+	return err
+}
+
+// uploadTransport returns a transport whose dial is pinned to a validated
+// public IP (the same policy tools.SafeFetch applies to GETs; tools' own
+// transport wiring is unexported, but the BlockedIP predicate is shared so no
+// weaker address check is cloned). An env proxy is dropped and any custom TLS
+// dial is cleared so net/http performs its own SNI-verified handshake over the
+// pinned socket.
+func uploadTransport() http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	c := base.Clone() // clone before wrapping: never mutate the shared transport
+	c.Proxy = nil
+	c.DialTLS = nil
+	c.DialTLSContext = nil
+	c.DialContext = pinnedDialContext(&net.Dialer{Timeout: httpTimeout})
+	return c
+}
+
+// pinnedDialContext resolves the target host at connect time, refuses it if ANY
+// address is non-public, and dials the validated IP rather than the hostname —
+// closing the DNS-rebinding gap between URL validation and the TCP connect.
+func pinnedDialContext(d *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if tools.BlockedIP(ip) {
+				return nil, fmt.Errorf("tools: %q blocked: %w", host, tools.ErrPrivateAddress)
 			}
-			if prev := via[len(via)-1]; is307or308(prev, req) && !sameHost(prev.URL, req.URL) {
-				return fmt.Errorf("refusing cross-host %s redirect: upload key must not leave %s",
-					req.Method, prev.URL.Host)
+			return d.DialContext(ctx, network, addr)
+		}
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(addrs) == 0 {
+			return nil, fmt.Errorf("tools: %q: no addresses: %w", host, tools.ErrPrivateAddress)
+		}
+		for _, a := range addrs {
+			if tools.BlockedIP(a.IP) {
+				return nil, fmt.Errorf("tools: %q resolves to blocked address %q: %w", host, a.IP, tools.ErrPrivateAddress)
 			}
-			_, err := tools.ValidatePublicURL(req.Context(), req.URL.String(), nil)
-			return err
-		},
+		}
+		var lastErr error
+		for _, a := range addrs {
+			conn, derr := d.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
+			if derr == nil {
+				return conn, nil
+			}
+			lastErr = derr
+		}
+		return nil, lastErr
 	}
 }
 
