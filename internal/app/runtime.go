@@ -51,18 +51,18 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	}
 
 	// Credits: owner matcher (env numbers + config.json owner list) + service.
-	// ONE shared matcher is reused by both the dispatcher guard and the auto-AI
-	// owner bypass; the closure reloads it from the LIVE snapshot so a config
-	// reload (owner list edits) takes effect without a restart. LID vs phone
-	// namespace handling lives in credits.OwnerMatcher (parent-owned).
-	var fileOwners []string
+	// ONE shared matcher backs ONE live owner check used by BOTH the dispatcher
+	// guard and the auto-AI owner bypass: it Reloads from the LIVE snapshot on
+	// every check, so a config reload (owner list edits) takes effect without a
+	// restart and the two call sites cannot drift. There is no boot capture of
+	// the owner list. LID vs phone namespace handling lives in
+	// credits.OwnerMatcher (parent-owned).
 	var tiers map[string]int
 	botName := "Rhinzero"
 	botNickname := "rhin"
 	ownerName := "Owner"
 	if a.ConfigMgr != nil {
 		snap := a.ConfigMgr.Snapshot()
-		fileOwners = snap.Owner
 		tiers = snap.Cfg.AffinityTiers
 		if snap.BotName != "" {
 			botName = snap.BotName
@@ -74,7 +74,9 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 			ownerName = snap.OwnerName
 		}
 	}
-	ownerMatcher := credits.NewOwnerMatcher(a.Env.BotOwnerNumbers, fileOwners)
+	// Seeded empty on purpose: every check Reloads from the live snapshot first,
+	// so a boot-time owner capture would be dead state.
+	ownerMatcher := credits.NewOwnerMatcher(nil, nil)
 	// ONE owner check, reused by the dispatcher guard and the auto-AI owner
 	// bypass. It reloads the shared matcher from the LIVE snapshot so a config
 	// reload (owner list edits) takes effect without a restart; LID vs phone

@@ -610,3 +610,64 @@ func TestDispatcherOwnerFollowsLiveAddAndRemove(t *testing.T) {
 		t.Fatal("dispatcher owner guard still grants a removed owner")
 	}
 }
+
+// TestDispatcherOwnerPNLIDSafeUnderLiveReload proves the shared live ownerCheck
+// keeps the PN vs LID namespaces separate: a phone owner matches by number, a
+// configured LID matches only by its @lid identity, an OPAQUE LID never matches
+// an owner phone by its digits (the parent's jid security fix), and the same
+// per-check reload never lets one namespace leak into the other.
+func TestDispatcherOwnerPNLIDSafeUnderLiveReload(t *testing.T) {
+	a, _ := e2eApp(t)
+
+	const phoneOwner = "628111222333"    // configured as a phone number
+	const opaqueLID = phoneOwner         // same DIGITS, but presented as a LID
+	const realLID = "99988877766655@lid" // configured as an explicit LID
+
+	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
+		fc.Owner = []string{phoneOwner, realLID}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The phone owner matches by its number form (with or without device suffix).
+	if !a.Dispatcher.Owner(phoneOwner+"@s.whatsapp.net", "") {
+		t.Fatal("configured phone owner must match by number")
+	}
+	if !a.ownerCheck(phoneOwner+"@s.whatsapp.net", "") {
+		t.Fatal("auto-AI owner check must match the configured phone owner")
+	}
+
+	// An OPAQUE LID must NOT match the phone owner by shared digits.
+	if a.Dispatcher.Owner("", opaqueLID+"@lid") {
+		t.Fatal("an opaque LID must never match a phone owner by digits")
+	}
+	if a.ownerCheck("", opaqueLID+"@lid") {
+		t.Fatal("auto-AI owner check must not match an opaque LID to a phone owner")
+	}
+
+	// The explicit LID matches through the @lid namespace (the value's server
+	// selects the namespace, so either argument slot carrying @lid matches).
+	if !a.Dispatcher.Owner("", realLID) {
+		t.Fatal("configured LID owner must match its @lid identity")
+	}
+	// The SAME digits presented as a PHONE form must NOT match the LID owner:
+	// the namespaces never cross.
+	if a.Dispatcher.Owner("99988877766655@s.whatsapp.net", "") {
+		t.Fatal("a LID owner must not match through the phone namespace")
+	}
+
+	// Removing the LID revokes it without disturbing the phone owner.
+	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
+		fc.Owner = []string{phoneOwner}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if a.Dispatcher.Owner("", realLID) {
+		t.Fatal("removed LID owner is still granted")
+	}
+	if !a.Dispatcher.Owner(phoneOwner+"@s.whatsapp.net", "") {
+		t.Fatal("removing the LID must not revoke the phone owner")
+	}
+}
