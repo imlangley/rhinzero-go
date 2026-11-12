@@ -461,3 +461,15 @@ func TestHTTPGetBoundedHonorsCanceledContext(t *testing.T) {
 		t.Fatal("canceled ctx must fail fast")
 	}
 }
+
+// TestHTTPPostFormHonorsCanceledContext: the multipart POST path must likewise
+// fail fast on a canceled/timed-out caller ctx (timer cancel), before building
+// or sending any request.
+func TestHTTPPostFormHonorsCanceledContext(t *testing.T) {
+	form := &formBody{Fields: []formField{{Name: "file", FileName: "f.bin", Data: []byte("x")}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := httpPostForm(ctx, "http://93.184.216.34/upload", form); err == nil {
+		t.Fatal("canceled ctx must fail fast before upload")
+	}
+}
