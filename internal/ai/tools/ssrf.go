@@ -255,6 +255,38 @@ func closeOwnedTransport(rt http.RoundTripper) {
 	}
 }
 
+// publicRedirectPolicy re-validates each redirect hop against the same
+// public-IP guard as the initial URL and caps the chain, so a redirect to a
+// private host is refused before the next request is issued.
+func publicRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) > MaxRedirectHops {
+		return fmt.Errorf("tools: redirect chain exceeded %d hops", MaxRedirectHops)
+	}
+	_, err := ValidatePublicURL(req.Context(), req.URL.String(), nil)
+	return err
+}
+
+// NewPublicHTTPClient returns a copy of base (http.DefaultClient when nil)
+// pinned for untrusted fetches: the transport resolves at dial time, refuses
+// any non-public address, and dials the validated IP, and the redirect policy
+// re-checks every hop. The caller's client is never mutated; TLS/SNI
+// verification, root CAs, and other settings survive a transport clone with
+// the environment proxy and any custom TLS dial removed. With no base
+// transport the default transport is cloned and pinned, so arbitrary GET/POST
+// URLs never fall back to an unpinned dial. The returned client owns the
+// transport clone: reuse it, then call CloseIdleConnections. A base client
+// carrying a non-*http.Transport (a trusted offline fake) shares that transport
+// unchanged, and this package neither mutates nor closes it.
+func NewPublicHTTPClient(base *http.Client) *http.Client {
+	if base == nil {
+		base = http.DefaultClient
+	}
+	c := *base // copy: never mutate the shared client
+	c.Transport = securedTransport(base, defaultLookup)
+	c.CheckRedirect = publicRedirectPolicy
+	return &c
+}
+
 // SafeFetch validates the URL (and every redirect hop) then performs a GET
 // bounded to maxBytes. It pins the connection to the validated public IP, so
 // a hostname cannot rebind to a LAN address between validation and connect.
@@ -277,20 +309,11 @@ func SafeFetch(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	if client == nil {
 		client = http.DefaultClient
 	}
-	redirectErr := func(r *http.Request, via []*http.Request) error {
-		if len(via) > MaxRedirectHops {
-			return fmt.Errorf("tools: redirect chain exceeded %d hops", MaxRedirectHops)
-		}
-		_, err := ValidatePublicURL(r.Context(), r.URL.String(), nil)
-		return err
-	}
-	// Clone so the shared client never gets a caller's redirect policy.
-	c := *client
-	c.CheckRedirect = redirectErr
-	transport := securedTransport(client, defaultLookup)
-	c.Transport = transport
+	// Reuse the shared factory so SafeFetch and NewPublicHTTPClient agree on
+	// the dial-time IP pin and the per-hop redirect guard.
+	c := NewPublicHTTPClient(client)
 	// Close only the cloned transport's idle pool, never the shared client's.
-	defer closeOwnedTransport(transport)
+	defer closeOwnedTransport(c.Transport)
 
 	// Reuse the cleaned URL (scheme-lowercased, validated) so an uppercase
 	// scheme actually works rather than being re-parsed from rawURL.
