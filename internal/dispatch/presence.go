@@ -49,10 +49,10 @@ type typingSession struct {
 }
 
 // startTypingSession sends the first composing ping and starts the renewal
-// goroutine. A nil presence, an empty chat id or a nil context yields a nil
-// session whose Stop is a no-op, so callers never branch on chatstate support.
+// goroutine. A nil presence or an empty chat id yields a nil session whose
+// Stop is a no-op, so callers never branch on chatstate support.
 func startTypingSession(ctx context.Context, presence ChatPresence, chatJID string, interval, cap, timeout time.Duration) *typingSession {
-	if presence == nil || chatJID == "" || ctx == nil {
+	if presence == nil || chatJID == "" {
 		return nil
 	}
 	if interval <= 0 {
@@ -104,7 +104,7 @@ func (s *typingSession) renew() {
 // Stop cancels and JOINS the renewal goroutine, then sends exactly one paused.
 // The paused send is detached from cleanupParent's cancellation so a canceled
 // request still clears the indicator. Safe to call more than once and on a nil
-// session.
+// session in-process (the caller may hold a session that was never started).
 func (s *typingSession) Stop(cleanupParent context.Context) {
 	if s == nil {
 		return
@@ -112,9 +112,6 @@ func (s *typingSession) Stop(cleanupParent context.Context) {
 	s.stopOnce.Do(func() {
 		s.cancel()
 		<-s.done
-		if cleanupParent == nil {
-			cleanupParent = context.Background()
-		}
 		s.sendWithin(context.WithoutCancel(cleanupParent), false, typingCleanupTimeout)
 	})
 }
@@ -127,7 +124,7 @@ func (s *typingSession) send(ctx context.Context, composing bool) {
 // sendWithin emits one chatstate with an explicit timeout derived from ctx.
 // Errors are ignored: presence is cosmetic and never fatal (v1 parity).
 func (s *typingSession) sendWithin(ctx context.Context, composing bool, timeout time.Duration) {
-	if s.presence == nil || ctx == nil {
+	if s.presence == nil {
 		return
 	}
 	if timeout <= 0 {
