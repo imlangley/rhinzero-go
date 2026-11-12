@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -314,12 +315,43 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 
 	// Live: schedule on the right fixed lane. Same-chat AI work stays FIFO on
 	// the AI lane; control commands stay responsive while media blocks the
-	// ordinary lane; busy runs on control without a credit reservation.
+	// ordinary lane; busy runs on control without a credit reservation. Each
+	// job records the honest terminal dedupe status even if it panics outside
+	// the dispatcher (see scheduleJob).
 	l := classifyLane(a.Router, env, autoAI)
-	sched.submit(l, env.ChatJID,
-		func(lctx context.Context) { a.dispatchAdmitted(lctx, dispatcher, env) },
-		func(lctx context.Context) { a.replyBusy(dispatcher, env) })
+	job, busy := a.scheduleJob(dispatcher, deduper, env)
+	sched.submit(l, env.ChatJID, job, busy)
 	return dispatch.ResultOK
+}
+
+// scheduleJob wraps the admitted pipeline so a panic OUTSIDE the dispatcher's
+// own recovery still records the terminal failed-retry-once dedupe status (an
+// in-flight entry must never strand) before the panic reaches the scheduler's
+// logger. Panic values propagate; only the journaling is guaranteed here.
+func (a *App) scheduleJob(dispatcher *dispatch.Dispatcher, deduper *ingest.Deduper, env ingest.Envelope) (job func(context.Context), busy func(context.Context)) {
+	job = func(ctx context.Context) {
+		defer a.recoverAdmitted(env, deduper)
+		a.dispatchAdmitted(ctx, dispatcher, env)
+	}
+	busy = func(ctx context.Context) { a.replyBusy(ctx, deduper, dispatcher, env) }
+	return job, busy
+}
+
+// recoverAdmitted handles a panic raised by an admitted job OUTSIDE the
+// dispatcher's own handler recovery: it journals the terminal failed-retry-once
+// status (so the frame is never a stranded in-flight lock) and logs the crash
+// with message context and a stack, then swallows it. The scheduler's runJob
+// recovery remains the backstop for jobs without an envelope (busy callbacks),
+// so a panic is logged exactly once.
+func (a *App) recoverAdmitted(env ingest.Envelope, deduper *ingest.Deduper) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	a.journal(deduper, env, dispatch.ResultFailed)
+	a.Logger.Error("scheduler_job_panic",
+		"msg_id", env.MessageID, "cmd", env.Command,
+		"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
 }
 
 // dispatchAdmitted runs the guard + credit pipeline for an already-admitted
@@ -344,19 +376,32 @@ func (a *App) journal(deduper *ingest.Deduper, env ingest.Envelope, result dispa
 }
 
 // replyBusy sends the "AI is busy" notice on the control lane (already running
-// there) WITHOUT a credit reservation: the frame was admitted but not served,
-// so the user gets an explicit busy message instead of silence. Errors are
-// logged, never fatal.
-func (a *App) replyBusy(dispatcher *dispatch.Dispatcher, env ingest.Envelope) {
+// there) WITHOUT a credit reservation: the frame was admitted but not served, so
+// the user gets an explicit busy message instead of silence. The send inherits
+// the parent (scheduler) context so a cancelled shutdown prevents the send, and
+// it journals the terminal dedupe status honestly: served on success, a failed
+// retry on error, and never a false success when the reply is unavailable.
+func (a *App) replyBusy(ctx context.Context, deduper *ingest.Deduper, dispatcher *dispatch.Dispatcher, env ingest.Envelope) {
 	if dispatcher.Reply == nil {
+		// No reply surface: the frame could not be served — journal the
+		// failure, never success.
+		a.journal(deduper, env, dispatch.ResultFailed)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := ctx.Err(); err != nil {
+		// Cancelled before the send: do not send, do not claim success.
+		a.journal(deduper, env, dispatch.ResultFailed)
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := dispatcher.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+	if err := dispatcher.Reply.ReplyText(sctx, env.ChatJID, env.MessageID, env.SenderJID,
 		"lagi rame banget nih, coba lagi sebentar ya 🙏"); err != nil {
 		a.Logger.Warn("ai_busy_reply_failed", "err", err)
+		a.journal(deduper, env, dispatch.ResultFailed)
+		return
 	}
+	a.journal(deduper, env, dispatch.ResultOK)
 }
 
 // classifyLane maps an admitted frame to its fixed lane. The AI lane covers the

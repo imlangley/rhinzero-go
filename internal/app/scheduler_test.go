@@ -7,6 +7,8 @@ package app
 
 import (
 	"context"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +20,7 @@ import (
 // running while the ordinary (media) lane is blocked on a slow job — the core
 // reason the lanes exist.
 func TestSchedulerControlRunsWhileOrdinaryBlocked(t *testing.T) {
-	s := newScheduler(context.Background())
+	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
 
 	ordinaryStarted := make(chan struct{})
@@ -41,7 +43,7 @@ func TestSchedulerControlRunsWhileOrdinaryBlocked(t *testing.T) {
 
 // TestSchedulerSameChatAIFIFO proves AI jobs for one chat run in enqueue order.
 func TestSchedulerSameChatAIFIFO(t *testing.T) {
-	s := newScheduler(context.Background())
+	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
 
 	var mu sync.Mutex
@@ -86,7 +88,7 @@ func TestSchedulerSameChatAIFIFO(t *testing.T) {
 // TestSchedulerSecondChatProgressesWhileFirstBusy proves a second chat's AI job
 // runs while the first chat is blocked: per-chat FIFO must not serialize chats.
 func TestSchedulerSecondChatProgressesWhileFirstBusy(t *testing.T) {
-	s := newScheduler(context.Background())
+	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
 
 	aStarted := make(chan struct{})
@@ -116,7 +118,7 @@ func TestSchedulerSecondChatProgressesWhileFirstBusy(t *testing.T) {
 // lane (no AI job enqueued). The busy callback here stands in for the
 // no-reservation notice.
 func TestSchedulerSaturatedAIReportsBusyNoReserve(t *testing.T) {
-	s := newScheduler(context.Background())
+	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
 
 	// Occupy the AI lane to its total cap with chatA jobs, blocking execution
@@ -139,7 +141,7 @@ func TestSchedulerSaturatedAIReportsBusyNoReserve(t *testing.T) {
 // TestSchedulerSubmitAfterCloseIsDropped proves no admission after close and no
 // queued work runs: submit is a no-op once the scheduler is stopped.
 func TestSchedulerSubmitAfterCloseIsDropped(t *testing.T) {
-	s := newScheduler(context.Background())
+	s := newScheduler(context.Background(), nil)
 	if err := s.close(context.Background()); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -160,7 +162,7 @@ func TestSchedulerSubmitAfterCloseIsDropped(t *testing.T) {
 // TestSchedulerDoubleCloseSharesOutcome proves a second close after a healthy
 // join reports success (the completion channel is shared, one join).
 func TestSchedulerDoubleCloseSharesOutcome(t *testing.T) {
-	s := newScheduler(context.Background())
+	s := newScheduler(context.Background(), nil)
 	if err := s.close(context.Background()); err != nil {
 		t.Fatalf("first close: %v", err)
 	}
@@ -172,7 +174,7 @@ func TestSchedulerDoubleCloseSharesOutcome(t *testing.T) {
 // TestSchedulerPanicDoesNotStrandChat proves a panicking AI job still clears the
 // chat's busy mark and lets the next same-chat job run (panic-safe completion).
 func TestSchedulerPanicDoesNotStrandChat(t *testing.T) {
-	s := newScheduler(context.Background())
+	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
 
 	next := make(chan struct{})
@@ -193,7 +195,7 @@ func TestSchedulerPanicDoesNotStrandChat(t *testing.T) {
 // the same chat) cannot overtake earlier same-chat AI work: FIFO ordering is the
 // barrier, so the reset job runs only after the turn before it.
 func TestSchedulerResetWaitsQueuedChatWork(t *testing.T) {
-	s := newScheduler(context.Background())
+	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
 
 	releaseTurn := make(chan struct{})
@@ -227,4 +229,78 @@ func TestSchedulerResetWaitsQueuedChatWork(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("reset never ran after the earlier same-chat work drained")
 	}
+}
+
+// TestSchedulerQueuedJobsNeverRunAfterCancel proves the gate: with a worker
+// blocked, other jobs queued behind and then the context cancelled, releasing
+// the running worker must NOT start any queued job.
+func TestSchedulerQueuedJobsNeverRunAfterCancel(t *testing.T) {
+	s := newScheduler(context.Background(), nil)
+
+	running := make(chan struct{})
+	release := make(chan struct{})
+	s.submitControl(func(context.Context) {
+		close(running)
+		<-release // hold the single control worker
+	})
+	<-running
+
+	var ranMu sync.Mutex
+	ran := 0
+	for i := 0; i < 5; i++ {
+		s.submitControl(func(context.Context) {
+			ranMu.Lock()
+			ran++
+			ranMu.Unlock()
+		})
+	}
+	// Cancel WITHOUT waiting (cancel is what the gate checks), then let the
+	// running worker finish and only then join.
+	s.cancel()
+	close(release)
+	if err := s.close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	ranMu.Lock()
+	defer ranMu.Unlock()
+	if ran != 0 {
+		t.Fatalf("%d queued jobs ran after cancel; want 0", ran)
+	}
+}
+
+// TestSchedulerPanicIsLoggedAndLaneSurvives proves a panicking job is recovered
+// (logged) and the lane worker keeps serving later work.
+func TestSchedulerPanicIsLoggedAndLaneSurvives(t *testing.T) {
+	var buf lockedBuffer
+	s := newScheduler(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)))
+	defer s.close(context.Background())
+
+	s.submitControl(func(context.Context) { panic("kaboom") })
+	next := make(chan struct{})
+	s.submitControl(func(context.Context) { close(next) })
+	select {
+	case <-next:
+	case <-time.After(2 * time.Second):
+		t.Fatal("lane worker did not survive a panicking job")
+	}
+	if !strings.Contains(buf.String(), "scheduler_job_panic") {
+		t.Fatalf("panic was not logged; log = %q", buf.String())
+	}
+}
+
+// lockedBuffer is a goroutine-safe slog sink.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

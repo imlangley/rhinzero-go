@@ -7,6 +7,9 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"sync"
 )
 
@@ -31,6 +34,7 @@ const (
 type scheduler struct {
 	ctx    context.Context
 	cancel context.CancelFunc
+	logger *slog.Logger
 
 	control  chan func(context.Context)
 	ordinary chan func(context.Context)
@@ -41,6 +45,7 @@ type scheduler struct {
 	aiQ      map[string][]func(context.Context)
 	aiBusy   map[string]bool
 	aiQueued int
+	dropped  int // queued jobs abandoned because the scheduler was cancelled
 	// aiWake is the single completion/wake channel, buffered to the worker count
 	// so every idle worker can be woken by its own token (a size-1 channel could
 	// leave a second worker asleep while another chat waited). Workers drain all
@@ -54,11 +59,16 @@ type scheduler struct {
 
 // newScheduler starts the fixed worker pools. parent bounds every worker's
 // lifetime; cancelling it (or close) stops admissions and joins all workers.
-func newScheduler(parent context.Context) *scheduler {
+// logger is used for recovered-panic evidence and the dropped-job accounting.
+func newScheduler(parent context.Context, logger *slog.Logger) *scheduler {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	ctx, cancel := context.WithCancel(parent)
 	s := &scheduler{
 		ctx:      ctx,
 		cancel:   cancel,
+		logger:   logger,
 		control:  make(chan func(context.Context), schedControlCap),
 		ordinary: make(chan func(context.Context), schedOrdinaryCap),
 		aiQ:      make(map[string][]func(context.Context)),
@@ -77,21 +87,50 @@ func newScheduler(parent context.Context) *scheduler {
 }
 
 // runJob runs one job, recovering a panic so a bad frame can never kill a lane
-// worker or strand the queue. Recovered panics are swallowed here; the frame's
-// own guards already log, and the worker must survive to serve the next frame.
-func runJob(ctx context.Context, job func(context.Context)) {
-	defer func() { _ = recover() }()
-	job(ctx)
+// worker or strand the queue. A recovered panic is logged WITH its stack so the
+// crash is never silent; the job wrapper (see App.scheduleJob) has already
+// journaled the frame before re-panicking, so the terminal dedupe status is
+// recorded without this function knowing the envelope.
+func (s *scheduler) runJob(job func(context.Context)) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("scheduler_job_panic",
+				"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+		}
+	}()
+	job(s.ctx)
 }
 
-// runLane drains a single-worker bounded lane until the context ends.
+// cancelled reports whether the scheduler has stopped (cancel or close).
+func (s *scheduler) cancelled() bool { return s.ctx.Err() != nil }
+
+// countDrop records a queued job abandoned at cancellation and logs it. The
+// dedupe journal is in-memory and cancellation only happens on shutdown, so
+// dropping is safe; the log keeps the drop honest instead of an unexplained
+// in-flight frame.
+func (s *scheduler) countDrop() {
+	s.mu.Lock()
+	s.dropped++
+	n := s.dropped
+	s.mu.Unlock()
+	s.logger.Warn("scheduler_job_dropped", "reason", "cancelled", "dropped_total", n)
+}
+
+// runLane drains a single-worker bounded lane until the context ends. A queued
+// job is re-checked against cancellation immediately BEFORE it would run: once
+// cancelled, no waiting job ever starts (a job already running finishes
+// cooperatively on the cancelled context).
 func (s *scheduler) runLane(ch chan func(context.Context)) {
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case job := <-ch:
-			runJob(s.ctx, job)
+			if s.cancelled() {
+				s.countDrop()
+				return
+			}
+			s.runJob(job)
 		}
 	}
 }
@@ -111,11 +150,18 @@ func (s *scheduler) runAI() {
 			if !ok {
 				break
 			}
+			if s.cancelled() {
+				// Do not start queued work after cancel; clear the busy mark so
+				// the chat is not left "running" forever.
+				s.doneAI(chat)
+				s.countDrop()
+				return
+			}
 			// runJob + doneAI in a closure so a panic still clears busy and
 			// signals completion (a stranded busy chat would block its FIFO).
 			func() {
 				defer s.doneAI(chat)
-				runJob(s.ctx, job)
+				s.runJob(job)
 			}()
 		}
 	}
