@@ -9,6 +9,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -152,8 +153,29 @@ func TestCaptureRejectsInvalidAndOversize(t *testing.T) {
 	if err := s.Capture(ctx, chatA, big); err == nil {
 		t.Error("oversize sticker accepted")
 	}
-	if err := s.Capture(ctx, chatA, []byte{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'}); err != nil {
-		t.Errorf("minimal RIFF/WEBP rejected: %v", err)
+	// A 12-byte RIFF/WEBP magic-only buffer is not a decodable image: it must be
+	// rejected before persistence, never stored as a "sticker".
+	if err := s.Capture(ctx, chatA, []byte{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'}); err == nil {
+		t.Error("truncated RIFF/WEBP magic accepted")
+	}
+	// A real container whose declared RIFF length lies about its size is rejected.
+	lied := append([]byte{}, fixtureSticker(t, "fixtures-vp8.webp")...)
+	lied[4] ^= 0xFF
+	if err := s.Capture(ctx, chatA, lied); err == nil {
+		t.Error("container with a lying RIFF length accepted")
+	}
+	// A real still sticker, a real animated sticker, and the real EXIF-injected
+	// pipeline output are all accepted and survive a read-back unchanged.
+	for _, name := range []string{"fixtures-vp8.webp", "fixtures-animated.webp", "fixtures-v1-output.webp"} {
+		raw := fixtureSticker(t, name)
+		if err := s.Capture(ctx, chatA, raw); err != nil {
+			t.Errorf("valid %s rejected: %v", name, err)
+			continue
+		}
+		got, err := s.readBlob(scopeKey(chatA), sha256Hex(raw))
+		if err != nil || !bytes.Equal(got, raw) {
+			t.Errorf("%s read-back = (%d bytes, %v), want original", name, len(got), err)
+		}
 	}
 }
 
@@ -365,6 +387,11 @@ func TestPackRefsRejectsBadNumber(t *testing.T) {
 	if _, err := s.packRefs(ctx, chatA, 2); !errors.Is(err, ErrPackNotFound) {
 		t.Errorf("pack 2 err = %v, want ErrPackNotFound", err)
 	}
+	// A pack number large enough that (n-1)*StickersPerPack would overflow must
+	// be rejected by the pack-count bound before any multiplication, not panic.
+	if _, err := s.packRefs(ctx, chatA, math.MaxInt); !errors.Is(err, ErrPackNotFound) {
+		t.Errorf("max-int pack err = %v, want ErrPackNotFound", err)
+	}
 }
 
 // ── bundle ─────────────────────────────────────────────────────────────────
@@ -457,10 +484,12 @@ func TestBundleDeterministicBytes(t *testing.T) {
 	}
 }
 
-// TestSixtyPackBundleStreamsUnderRAM builds a full 60-sticker pack and asserts
-// the archive is valid while peak allocation stays well under a 150 MiB ceiling,
-// proving the builder streams one blob at a time rather than holding the set.
-func TestSixtyPackBundleStreamsUnderRAM(t *testing.T) {
+// TestSixtyPackBundleAllocIsBounded builds a full 60-sticker pack and asserts
+// the archive is valid while the CUMULATIVE allocation during the build stays
+// under a ceiling. runtime.MemStats.TotalAlloc is a running total of every
+// allocation, not a peak, so this bounds total churn (a builder that copied the
+// whole set several times would blow past it) and does NOT measure peak RSS.
+func TestSixtyPackBundleAllocIsBounded(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 	base := time.Now().Add(-time.Hour)
@@ -494,7 +523,7 @@ func TestSixtyPackBundleStreamsUnderRAM(t *testing.T) {
 	}
 	const ceiling = 150 << 20
 	if grew := after.TotalAlloc - before.TotalAlloc; grew > ceiling {
-		t.Fatalf("bundle build allocated %d bytes, want < %d (not streaming?)", grew, ceiling)
+		t.Fatalf("bundle build allocated %d bytes cumulatively, want < %d (not streaming?)", grew, ceiling)
 	}
 }
 
@@ -517,7 +546,9 @@ func TestCaptureRespectsContextCancel(t *testing.T) {
 }
 
 // TestConcurrentCaptureAndList exercises the mutation lock against concurrent
-// readers, then a Close, under the race detector.
+// readers, then closes after every goroutine has joined. Close is deliberately
+// NOT raced with in-flight operations (see Store.Close): os.Root guards
+// operations against each other, not a close against an open handle.
 func TestConcurrentCaptureAndList(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()

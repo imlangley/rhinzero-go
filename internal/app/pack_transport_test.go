@@ -150,7 +150,7 @@ func TestPackTransportSkipsUnreadableSticker(t *testing.T) {
 	bundle := buildBundle(t, st, 1)
 	defer bundle.Remove()
 	// Delete one blob behind the bundle's back; the transport must skip it and
-	// still deliver the rest.
+	// still deliver the rest, but report the partial send truthfully.
 	scopeDir, err := singleScopeDir(st.dir)
 	if err != nil {
 		t.Fatalf("find scope: %v", err)
@@ -174,11 +174,75 @@ func TestPackTransportSkipsUnreadableSticker(t *testing.T) {
 	}
 	media := &recordingMedia{failAfter: -1}
 	tr := NewPackTransport(media, nil)
-	if err := tr.SendStickerPack(context.Background(), packChat, bundle); err != nil {
-		t.Fatalf("send pack with one missing blob: %v", err)
+	err = tr.SendStickerPack(context.Background(), packChat, bundle)
+	if err == nil {
+		t.Fatal("skip returned nil; a partial send must be reported")
+	}
+	var partial *PartialSendError
+	if !errors.As(err, &partial) {
+		t.Fatalf("err = %v, want *PartialSendError", err)
+	}
+	if partial.Sent != 2 || partial.Total != 3 {
+		t.Fatalf("partial = sent %d / total %d, want 2 / 3", partial.Sent, partial.Total)
 	}
 	if len(media.stickers) != 2 {
-		t.Fatalf("sent %d stickers, want 2 (one skipped)", len(media.stickers))
+		t.Fatalf("delivered %d stickers, want 2", len(media.stickers))
+	}
+}
+
+// TestPackTransportAllUnreadableReportsZero also proves a bundle whose every
+// blob is gone still returns the real 0/total partial, never a false success.
+func TestPackTransportAllUnreadableReportsZero(t *testing.T) {
+	st := newPackStore(t)
+	seedStore(t, st, 2)
+	bundle := buildBundle(t, st, 1)
+	defer bundle.Remove()
+	scopeDir, err := singleScopeDir(st.dir)
+	if err != nil {
+		t.Fatalf("find scope: %v", err)
+	}
+	entries, err := os.ReadDir(scopeDir)
+	if err != nil {
+		t.Fatalf("read scope: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".webp") {
+			if err := os.Remove(filepath.Join(scopeDir, e.Name())); err != nil {
+				t.Fatalf("remove blob: %v", err)
+			}
+		}
+	}
+	media := &recordingMedia{failAfter: -1}
+	err = NewPackTransport(media, nil).SendStickerPack(context.Background(), packChat, bundle)
+	if err == nil {
+		t.Fatal("all-unreadable returned nil")
+	}
+	var partial *PartialSendError
+	if !errors.As(err, &partial) {
+		t.Fatalf("err = %v, want *PartialSendError", err)
+	}
+	if partial.Sent != 0 || partial.Total != 2 {
+		t.Fatalf("partial = sent %d / total %d, want 0 / 2", partial.Sent, partial.Total)
+	}
+	if len(media.stickers) != 0 {
+		t.Fatalf("delivered %d stickers, want 0", len(media.stickers))
+	}
+}
+
+// TestPackTransportRejectsCrossChatBundle proves a bundle built for one chat
+// cannot be delivered to a different chat through a stale/shared reference.
+func TestPackTransportRejectsCrossChatBundle(t *testing.T) {
+	st := newPackStore(t)
+	seedStore(t, st, 2)
+	bundle := buildBundle(t, st, 1)
+	defer bundle.Remove()
+	media := &recordingMedia{failAfter: -1}
+	tr := NewPackTransport(media, nil)
+	if err := tr.SendStickerPack(context.Background(), "628999999999@s.whatsapp.net", bundle); err == nil {
+		t.Fatal("cross-chat delivery accepted")
+	}
+	if len(media.stickers) != 0 {
+		t.Fatalf("cross-chat sent %d stickers, want 0", len(media.stickers))
 	}
 }
 

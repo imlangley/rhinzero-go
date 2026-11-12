@@ -246,16 +246,37 @@ func (c *bundleCapture) SendStickerPack(_ context.Context, _ string, b *pack.Bun
 	return nil
 }
 
-func TestPackSendMissingNumberShowsList(t *testing.T) {
+// TestPackSendMissingNumberIsUsage proves `.pack send` without a number is a
+// usage outcome carrying the list as its single hint: no own reply+nil (which
+// would burn the cost), no transport call, no reactions.
+func TestPackSendMissingNumberIsUsage(t *testing.T) {
 	tr := &fakePackTransport{}
 	h := newPackHarness(t, tr)
 	h.seed(t, 1)
-	h.invokeOK(t, "send")
+	msg := usageMessage(h.invoke(t, "send"))
+	if !strings.Contains(msg, ".pack send 1") {
+		t.Errorf("missing-number usage = %q, want the list hint", msg)
+	}
 	if len(tr.sent) != 0 {
 		t.Errorf("transport called without a number: %v", tr.sent)
 	}
-	if !strings.Contains(h.lastReply(t), ".pack send 1") {
-		t.Errorf("expected list, got %q", h.lastReply(t))
+	if len(h.msgr.replies) != 0 {
+		t.Errorf("missing-number path sent its own reply: %v", h.msgr.replies)
+	}
+}
+
+// TestPackSendNonNumericIsUsage proves a non-numeric pack number is a usage
+// outcome carrying the list, not an own-reply+nil.
+func TestPackSendNonNumericIsUsage(t *testing.T) {
+	tr := &fakePackTransport{}
+	h := newPackHarness(t, tr)
+	h.seed(t, 1)
+	msg := usageMessage(h.invoke(t, "send", "abc"))
+	if !strings.Contains(msg, ".pack send 1") {
+		t.Errorf("non-numeric usage = %q, want the list hint", msg)
+	}
+	if len(tr.sent) != 0 {
+		t.Errorf("transport called for non-numeric number: %v", tr.sent)
 	}
 }
 

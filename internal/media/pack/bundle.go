@@ -105,6 +105,10 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 	var cover []byte
 	coverAnimated := false
 	for i := range bundle.Stickers {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return nil, err
+		}
 		ref := &bundle.Stickers[i]
 		raw, err := s.readBlob(scope, ref.Hash)
 		if err != nil {
