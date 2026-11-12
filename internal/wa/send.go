@@ -107,6 +107,15 @@ type ReplyKey struct {
 	RemoteJID   string
 	ID          string
 	Participant string // group sender JID for group replies
+	// FromMe marks the referenced message as one WE sent. It targets the
+	// reaction key (v1 cht.react carries the original key's fromMe); a reply's
+	// ContextInfo does not carry it. Default false = a foreign message.
+	FromMe bool
+	// Quoted is the original quoted leaf the reply bubbles under (v1
+	// contextInfo.quotedMessage). Nil keeps v1's empty quote bubble; a caller
+	// that knows the real leaf (resolved from the inbound envelope) sets it so
+	// the reply quotes the actual message, not a fabricated one.
+	Quoted *waE2E.Message
 }
 
 // replyContextInfo builds the quote envelope (v1 messageBuilders.js
@@ -117,22 +126,37 @@ func replyContextInfo(reply ReplyKey) *waE2E.ContextInfo {
 	if participant == "" {
 		participant = reply.RemoteJID // v1: quoted.key?.participant || quoted.key?.remoteJid
 	}
+	quoted := reply.Quoted
+	if quoted == nil {
+		quoted = &waE2E.Message{Conversation: proto.String("")}
+	}
 	return &waE2E.ContextInfo{
 		StanzaID:      proto.String(reply.ID),
 		Participant:   proto.String(participant),
-		QuotedMessage: &waE2E.Message{Conversation: proto.String("")},
+		QuotedMessage: quoted,
 	}
 }
 
+// QuoteContextInfo exposes the reply contextInfo builder to callers that merge
+// a resolved quote with other context fields (e.g. mention lists). The shape
+// stays owned here.
+func QuoteContextInfo(reply ReplyKey) *waE2E.ContextInfo { return replyContextInfo(reply) }
+
 // SendReply sends text quoting another message.
 func (s *Sender) SendReply(ctx context.Context, to types.JID, text string, reply ReplyKey) (SendResult, error) {
-	msg := &waE2E.Message{
+	return s.SendProto(ctx, to, ReplyProto(text, reply), nil)
+}
+
+// ReplyProto builds the extended-text reply proto for a resolved quote. Exposed
+// so a caller that must funnel through a different send seam (the adapter's
+// injectable sendProto) reuses the same quote shape instead of rebuilding it.
+func ReplyProto(text string, reply ReplyKey) *waE2E.Message {
+	return &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text:        proto.String(text),
 			ContextInfo: replyContextInfo(reply),
 		},
 	}
-	return s.SendProto(ctx, to, msg, nil)
 }
 
 // SendChatState shows or clears the typing indicator in a chat (v1
@@ -149,20 +173,29 @@ func (s *Sender) SendChatState(ctx context.Context, to types.JID, composing bool
 	return client.SendChatPresence(ctx, to, state, types.ChatPresenceMediaText)
 }
 
-// SendReaction sends an emoji reaction ("" removes it).
+// SendReaction sends an emoji reaction ("" removes it). The key mirrors the
+// reacted-to message's real identity: fromMe reflects whether WE sent it (v1
+// cht.react carries the original key's fromMe, never a hardcoded false), and
+// participant is the original sender for a foreign group message.
 func (s *Sender) SendReaction(ctx context.Context, to types.JID, text string, reply ReplyKey) (SendResult, error) {
-	key := &waCommon.MessageKey{RemoteJID: proto.String(reply.RemoteJID), FromMe: proto.Bool(false), ID: proto.String(reply.ID)}
+	return s.SendProto(ctx, to, ReactionProto(text, reply), nil)
+}
+
+// ReactionProto builds the reaction message for one target key. Exposed so a
+// caller funnelling through the adapter's injectable sendProto reuses the same
+// key shape as SendReaction instead of rebuilding it.
+func ReactionProto(emoji string, reply ReplyKey) *waE2E.Message {
+	key := &waCommon.MessageKey{RemoteJID: proto.String(reply.RemoteJID), FromMe: proto.Bool(reply.FromMe), ID: proto.String(reply.ID)}
 	if reply.Participant != "" {
 		key.Participant = proto.String(reply.Participant)
 	}
-	msg := &waE2E.Message{
+	return &waE2E.Message{
 		ReactionMessage: &waE2E.ReactionMessage{
 			Key:               key,
-			Text:              proto.String(text),
+			Text:              proto.String(emoji),
 			SenderTimestampMS: proto.Int64(nowMillis()),
 		},
 	}
-	return s.SendProto(ctx, to, msg, nil)
 }
 
 // MediaKind selects the waE2E media message type.
@@ -183,6 +216,15 @@ type MediaSpec struct {
 	MimeType string
 	Caption  string // image/video/document only
 	FileName string // document only
+	// Quote, when set, bubbles the media under the quoted message (v1
+	// buildMediaProto contextInfo). Nil sends an unquoted media message.
+	Quote *ReplyKey
+	// PTT marks an audio message as a push-to-talk voice note (v1
+	// audioMessage.PTT). The caller is responsible for the OGG/Opus payload.
+	PTT bool
+	// GifPlayback marks an MP4 video as WhatsApp's GIF-playback clip (v1
+	// videoMessage.gifPlayback). Only meaningful for a real MP4 payload.
+	GifPlayback bool
 }
 
 // SendMedia uploads the media to WhatsApp servers and sends the typed message.
@@ -208,11 +250,22 @@ func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (S
 	if err != nil {
 		return SendResult{}, fmt.Errorf("wa: upload %s: %w", spec.Kind, err)
 	}
+	return s.SendProto(ctx, to, buildMediaMessage(spec, resp), nil)
+}
+
+// buildMediaMessage projects one uploaded media spec onto the typed waE2E leaf:
+// the upload's URL/keys, the caller's MIME/caption/file name, and the optional
+// quote, PTT and gif-playback flags (v1 buildMediaProto). Pure — no network — so
+// the field contract is unit-testable in isolation.
+func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Message {
 	length := resp.FileLength
-	var msg *waE2E.Message
+	var quote *waE2E.ContextInfo
+	if spec.Quote != nil {
+		quote = replyContextInfo(*spec.Quote)
+	}
 	switch spec.Kind {
 	case MediaKindImage:
-		msg = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
 			URL:           proto.String(resp.URL),
 			DirectPath:    proto.String(resp.DirectPath),
 			MediaKey:      resp.MediaKey,
@@ -221,9 +274,10 @@ func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (S
 			FileLength:    proto.Uint64(length),
 			Mimetype:      proto.String(spec.MimeType),
 			Caption:       proto.String(spec.Caption),
+			ContextInfo:   quote,
 		}}
 	case MediaKindVideo:
-		msg = &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
 			URL:           proto.String(resp.URL),
 			DirectPath:    proto.String(resp.DirectPath),
 			MediaKey:      resp.MediaKey,
@@ -232,9 +286,11 @@ func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (S
 			FileLength:    proto.Uint64(length),
 			Mimetype:      proto.String(spec.MimeType),
 			Caption:       proto.String(spec.Caption),
+			GifPlayback:   proto.Bool(spec.GifPlayback),
+			ContextInfo:   quote,
 		}}
 	case MediaKindSticker:
-		msg = &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
+		return &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
 			URL:           proto.String(resp.URL),
 			DirectPath:    proto.String(resp.DirectPath),
 			MediaKey:      resp.MediaKey,
@@ -242,9 +298,10 @@ func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (S
 			FileSHA256:    resp.FileSHA256,
 			FileLength:    proto.Uint64(length),
 			Mimetype:      proto.String(spec.MimeType),
+			ContextInfo:   quote,
 		}}
 	case MediaKindAudio:
-		msg = &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
+		return &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
 			URL:           proto.String(resp.URL),
 			DirectPath:    proto.String(resp.DirectPath),
 			MediaKey:      resp.MediaKey,
@@ -252,9 +309,11 @@ func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (S
 			FileSHA256:    resp.FileSHA256,
 			FileLength:    proto.Uint64(length),
 			Mimetype:      proto.String(spec.MimeType),
+			PTT:           proto.Bool(spec.PTT),
+			ContextInfo:   quote,
 		}}
 	case MediaKindDocument:
-		msg = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+		return &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
 			URL:           proto.String(resp.URL),
 			DirectPath:    proto.String(resp.DirectPath),
 			MediaKey:      resp.MediaKey,
@@ -265,9 +324,10 @@ func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (S
 			Title:         proto.String(spec.FileName),
 			FileName:      proto.String(spec.FileName),
 			Caption:       proto.String(spec.Caption),
+			ContextInfo:   quote,
 		}}
 	}
-	return s.SendProto(ctx, to, msg, nil)
+	return nil
 }
 
 // SendProto is the single funnel: hooks run, AdditionalNodes ride along, then
