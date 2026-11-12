@@ -70,6 +70,11 @@ func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, e
 	// run under a deadline — a non-resolving or slow host cannot hang here.
 	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
 	defer cancel()
+	// Fail fast on an already-canceled/deadline ctx (mirrors tools.SafeFetch):
+	// no request is built once the caller's timer is done.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, err := tools.ValidatePublicURL(ctx, rawURL, nil); err != nil {
 		return nil, err
 	}
