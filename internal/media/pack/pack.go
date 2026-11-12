@@ -1,39 +1,49 @@
-// Package pack persists the bot's generated sticker cache and builds WhatsApp
-// sticker-pack bundles from it (v1 toolkit/media/stickerPool.js +
-// stickerPackStore.js).
+// Package pack persists bot-produced stickers in a per-chat scoped cache and
+// builds WhatsApp sticker-pack bundles from it (v1 toolkit/media/stickerPool.js
+// + stickerPackStore.js, with that code's shared-global-pool privacy flaw
+// fixed).
 //
-// It is a *generated-content* cache: only stickers the bot itself produced
-// through the maker commands are ever captured here, so a pack never
-// republishes a user's raw private photo. The .pack command is additionally
-// owner-only (see internal/commands/pack_cmds.go).
+// Privacy contract — the whole reason this package exists:
+//   - Stickers are stored PER CHAT. The scope directory name is
+//     sha256(canonical chat id), so the chat id never touches disk and no PII
+//     appears in any file name or path.
+//   - A pack built for chat C can only ever contain stickers captured in chat
+//     C. There is no global pool and no path by which one chat's produced
+//     stickers can be replayed into another. (v1 shared every produced sticker
+//     across all users in one pool — that leak is not ported.)
+//   - Only stickers the bot itself produced are captured. Capture is a
+//     deliberate call on the maker send paths, never an automatic sweep of a
+//     user's raw photos.
 //
-// Persistence is a content-addressed blob directory plus one small bounded
-// JSON index under a single os.Root, so no path can escape the cache root. The
-// JSON index is a rebuildable media-cache index, not user business state: it
-// deliberately does NOT live in the SQLite business DB and needs no migration.
-// The active set is capped at ActiveEntryCap; beyond the cap the oldest entries
-// and their blobs are evicted — this is the pack's own cache, never v1 data.
+// Persistence is content-addressed with no metadata store: each scope directory
+// holds <sha256(webp)>.webp files, ordered by file mtime (tie-broken by content
+// hash). Everything lives under one os.Root, so a name that would escape the
+// cache root (traversal, absolute path, symlink) is rejected by the kernel-level
+// root handle before any file is touched.
 package pack
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
-	// ActiveEntryCap bounds the persisted sticker cache (v1 stickerPool
-	// ACTIVE_ENTRY_CAP). Evicted entries' blobs are removed with them.
+	// ActiveEntryCap bounds each chat scope's sticker count. Beyond the cap the
+	// oldest stickers (by mtime) and their files are evicted — this is the
+	// pack's own cache, never v1 data.
 	ActiveEntryCap = 500
 	// StickersPerPack is v1 STICKERS_PER_PACK: packs are consecutive slices of
-	// the ordered active cache, never duplicated.
+	// the ordered scope, never duplicated.
 	StickersPerPack = 60
 	// PackName and Publisher are the WhatsApp pack identity, matching the
 	// 『 R 』 watermark stamped into every generated sticker's EXIF.
@@ -47,28 +57,18 @@ const (
 	CoverSide = 252
 
 	defaultEmoji = "🦏"
-	indexName    = "index.json"
-	blobsDir     = "blobs"
+	blobSuffix   = ".webp"
+	// animProbeBytes is enough to see the RIFF/WEBP header plus a VP8X chunk and
+	// the fourcc of the animation chunk that follows it, without reading a whole
+	// sticker just to count animated entries.
+	animProbeBytes = 64
 )
 
-// indexEntry is one captured sticker in the media-cache index. The array order
-// *is* the capture order: packs slice consecutively from it and eviction drops
-// from the front, so no timestamp is needed.
-type indexEntry struct {
-	Hash     string `json:"hash"`
-	Emoji    string `json:"emoji"`
-	Animated bool   `json:"animated"`
-}
-
-type indexFile struct {
-	Entries []indexEntry `json:"entries"`
-}
-
-// Store is the content-addressed sticker cache rooted at one directory.
+// Store is the per-chat content-addressed sticker cache rooted at one directory.
 type Store struct {
 	dir  string
 	root *os.Root
-	mu   sync.Mutex // serializes index mutations
+	mu   sync.Mutex // serializes cache mutations
 }
 
 // Open opens (creating if needed) the pack cache at dir.
@@ -83,22 +83,29 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pack: open root %s: %w", dir, err)
 	}
-	if err := root.MkdirAll(blobsDir, 0o700); err != nil {
-		_ = root.Close()
-		return nil, fmt.Errorf("pack: create blobs dir: %w", err)
-	}
 	return &Store{dir: dir, root: root}, nil
 }
 
 // Close releases the underlying root handle.
 func (s *Store) Close() error { return s.root.Close() }
 
-// Capture stores one sticker the bot generated and just sent. It is content
-// addressed: the same bytes are stored once, keeping their original position
-// (re-capture is a no-op). Only bot-produced stickers belong here.
-func (s *Store) Capture(ctx context.Context, webp []byte, emoji string) error {
+// scopeKey hashes a canonical chat id into the per-chat scope directory name.
+// The chat id never reaches disk: only this hex digest does, so scopes carry no
+// PII.
+func scopeKey(chatID string) string {
+	sum := sha256.Sum256([]byte(chatID))
+	return hex.EncodeToString(sum[:])
+}
+
+// Capture stores one sticker the bot produced in chat chatID. Storage is
+// content addressed: identical bytes are stored once, so a re-capture in the
+// same chat is a no-op that keeps the sticker's original position.
+func (s *Store) Capture(ctx context.Context, chatID string, webp []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if strings.TrimSpace(chatID) == "" {
+		return errors.New("pack: empty chat id")
 	}
 	if len(webp) == 0 {
 		return errors.New("pack: empty sticker")
@@ -109,42 +116,25 @@ func (s *Store) Capture(ctx context.Context, webp []byte, emoji string) error {
 	if !isWebP(webp) {
 		return errors.New("pack: not a WebP container")
 	}
-	emoji = strings.TrimSpace(emoji)
-	if emoji == "" {
-		emoji = defaultEmoji
-	}
+	scope := scopeKey(chatID)
 	hash := sha256Hex(webp)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entries, err := s.readIndexLocked()
-	if err != nil {
+	if err := s.root.MkdirAll(scope, 0o700); err != nil {
+		return fmt.Errorf("pack: create scope: %w", err)
+	}
+	name := blobName(scope, hash)
+	if _, err := s.root.Stat(name); err == nil {
+		return nil // already captured in this chat
+	}
+	if err := s.writeFileAtomic(name, webp); err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if e.Hash == hash {
-			return nil // already present; keep original position
-		}
-	}
-	if err := s.writeBlob(hash, webp); err != nil {
-		return err
-	}
-	entries = append(entries, indexEntry{
-		Hash:     hash,
-		Emoji:    emoji,
-		Animated: isAnimatedWebP(webp),
-	})
-	kept, evicted := capEntries(entries)
-	if err := s.writeIndexLocked(kept); err != nil {
-		return err
-	}
-	for _, h := range evicted {
-		_ = s.root.Remove(blobName(h))
-	}
-	return nil
+	return s.enforceCap(scope)
 }
 
-// PackInfo describes one pack slice of the ordered cache.
+// PackInfo describes one pack slice of a chat's ordered cache.
 type PackInfo struct {
 	Number    int
 	Name      string
@@ -153,15 +143,13 @@ type PackInfo struct {
 	Animated  int
 }
 
-// List returns the packs as consecutive StickersPerPack slices of the ordered
-// active cache.
-func (s *Store) List(ctx context.Context) ([]PackInfo, error) {
+// List returns chat chatID's packs as consecutive StickersPerPack slices of the
+// ordered cache.
+func (s *Store) List(ctx context.Context, chatID string) ([]PackInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	entries, err := s.readIndexLocked()
-	s.mu.Unlock()
+	entries, err := s.listScope(scopeKey(chatID), true)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +163,7 @@ func (s *Store) List(ctx context.Context) ([]PackInfo, error) {
 			Total:     len(chunk),
 		}
 		for _, e := range chunk {
-			if e.Animated {
+			if e.animated {
 				p.Animated++
 			}
 		}
@@ -193,9 +181,9 @@ type Stats struct {
 	Publisher       string
 }
 
-// Stats aggregates the cache.
-func (s *Store) Stats(ctx context.Context) (Stats, error) {
-	packs, err := s.List(ctx)
+// Stats aggregates chat chatID's cache.
+func (s *Store) Stats(ctx context.Context, chatID string) (Stats, error) {
+	packs, err := s.List(ctx, chatID)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -207,47 +195,154 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	return st, nil
 }
 
-// ── persistence ────────────────────────────────────────────────────────────
+// StickerRef is one ordered sticker in a pack, without its bytes loaded. Its
+// Animated flag is filled by BuildBundle, which already reads the bytes.
+type StickerRef struct {
+	Hash     string
+	FileName string
+	Emojis   []string
+	Animated bool
+}
 
-func (s *Store) readIndexLocked() ([]indexEntry, error) {
-	data, err := s.root.ReadFile(indexName)
+// packRefs returns chat chatID's ordered sticker references for pack
+// packNumber as a consecutive StickersPerPack slice. It returns ErrPackEmpty
+// when the scope is empty and ErrPackNotFound when the number is past the end.
+func (s *Store) packRefs(ctx context.Context, chatID string, packNumber int) ([]StickerRef, error) {
+	if packNumber < 1 {
+		return nil, ErrPackNotFound
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := s.listScope(scopeKey(chatID), false)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, ErrPackEmpty
+	}
+	start := (packNumber - 1) * StickersPerPack
+	if start >= len(entries) {
+		return nil, ErrPackNotFound
+	}
+	chunk := entries[start:min(start+StickersPerPack, len(entries))]
+	refs := make([]StickerRef, 0, len(chunk))
+	for _, e := range chunk {
+		refs = append(refs, StickerRef{
+			Hash:     e.hash,
+			FileName: e.hash + blobSuffix,
+			Emojis:   []string{defaultEmoji},
+		})
+	}
+	return refs, nil
+}
+
+// ── filesystem ─────────────────────────────────────────────────────────────
+
+// scopeEntry is one sticker file in a scope: its content hash, mtime (the
+// ordering key), and — when probed — whether the bytes carry an animation chunk.
+type scopeEntry struct {
+	hash     string
+	modTime  time.Time
+	animated bool
+}
+
+// listScope lists one scope's stickers ordered by (mtime, hash). A missing scope
+// is an empty scope, not an error. Names and mtimes need no blob I/O;
+// probeAnim additionally reads a bounded prefix per file to count animated
+// entries.
+func (s *Store) listScope(scope string, probeAnim bool) ([]scopeEntry, error) {
+	f, err := s.root.Open(scope)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("pack: read index: %w", err)
+		return nil, fmt.Errorf("pack: open scope: %w", err)
 	}
-	var f indexFile
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("pack: parse index: %w", err)
-	}
-	return f.Entries, nil
-}
-
-func (s *Store) writeIndexLocked(entries []indexEntry) error {
-	data, err := json.Marshal(indexFile{Entries: entries})
+	defer f.Close()
+	dirents, err := f.ReadDir(-1)
 	if err != nil {
-		return fmt.Errorf("pack: marshal index: %w", err)
+		return nil, fmt.Errorf("pack: read scope: %w", err)
 	}
-	return s.writeFileAtomic(indexName, data)
+	entries := make([]scopeEntry, 0, len(dirents))
+	for _, de := range dirents {
+		if de.IsDir() {
+			continue
+		}
+		hash, ok := hashFromBlobName(de.Name())
+		if !ok {
+			continue // temp files and strays are ignored
+		}
+		info, err := de.Info()
+		if err != nil {
+			continue // vanished mid-listing; the next call reconciles
+		}
+		e := scopeEntry{hash: hash, modTime: info.ModTime()}
+		if probeAnim {
+			if prefix, err := s.readPrefix(scope, hash, animProbeBytes); err == nil {
+				e.animated = animatedFromPrefix(prefix)
+			}
+		}
+		entries = append(entries, e)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].modTime.Equal(entries[j].modTime) {
+			return entries[i].modTime.Before(entries[j].modTime)
+		}
+		return entries[i].hash < entries[j].hash
+	})
+	return entries, nil
 }
 
-func (s *Store) writeBlob(hash string, data []byte) error {
-	return s.writeFileAtomic(blobName(hash), data)
+// enforceCap evicts the oldest stickers above ActiveEntryCap. Caller holds s.mu.
+func (s *Store) enforceCap(scope string) error {
+	entries, err := s.listScope(scope, false)
+	if err != nil {
+		return err
+	}
+	if len(entries) <= ActiveEntryCap {
+		return nil
+	}
+	for _, e := range entries[:len(entries)-ActiveEntryCap] {
+		_ = s.root.Remove(blobName(scope, e.hash))
+	}
+	return nil
 }
 
-func (s *Store) readBlob(hash string) ([]byte, error) {
+// readBlob reads one cached sticker's bytes. The size is checked from the stat
+// before the read, so a file that lies about its length cannot force a large
+// allocation.
+func (s *Store) readBlob(scope, hash string) ([]byte, error) {
 	if !isHash(hash) {
 		return nil, errors.New("pack: bad blob hash")
 	}
-	info, err := s.root.Stat(blobName(hash))
+	name := blobName(scope, hash)
+	info, err := s.root.Stat(name)
 	if err != nil {
 		return nil, err
 	}
 	if info.Size() > MaxStickerBytes {
 		return nil, errors.New("pack: blob exceeds sticker limit")
 	}
-	return s.root.ReadFile(blobName(hash))
+	return s.root.ReadFile(name)
+}
+
+// readPrefix reads at most n leading bytes of a blob (animation probe).
+func (s *Store) readPrefix(scope, hash string, n int) ([]byte, error) {
+	if !isHash(hash) {
+		return nil, errors.New("pack: bad blob hash")
+	}
+	f, err := s.root.Open(blobName(scope, hash))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	m, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf[:m], nil
 }
 
 // writeFileAtomic writes via a sibling temp file then renames within the root.
@@ -268,21 +363,6 @@ func (s *Store) writeFileAtomic(name string, data []byte) error {
 		return fmt.Errorf("pack: rename temp: %w", err)
 	}
 	return nil
-}
-
-// capEntries drops the oldest entries above ActiveEntryCap, returning the kept
-// slice and the evicted hashes (whose blobs the caller removes). "Oldest" is
-// array position — the index is append-ordered.
-func capEntries(entries []indexEntry) ([]indexEntry, []string) {
-	if len(entries) <= ActiveEntryCap {
-		return entries, nil
-	}
-	kept := append([]indexEntry(nil), entries[len(entries)-ActiveEntryCap:]...)
-	evicted := make([]string, 0, len(entries)-ActiveEntryCap)
-	for _, e := range entries[:len(entries)-ActiveEntryCap] {
-		evicted = append(evicted, e.Hash)
-	}
-	return kept, evicted
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
@@ -309,63 +389,14 @@ func isWebP(b []byte) bool {
 	return len(b) >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP"
 }
 
-func blobName(hash string) string { return blobsDir + "/" + hash + ".webp" }
+func blobName(scope, hash string) string { return scope + "/" + hash + blobSuffix }
 
-// StickerRef is one ordered sticker in a pack, without its bytes loaded.
-type StickerRef struct {
-	Hash     string
-	FileName string
-	Emojis   []string
-	Animated bool
-}
-
-// packRefs returns the ordered sticker references of pack packNumber as a
-// consecutive StickersPerPack slice of the cache. It returns ErrPackEmpty when
-// the cache is empty and ErrPackNotFound when the number is past the end.
-func (s *Store) packRefs(ctx context.Context, packNumber int) ([]StickerRef, error) {
-	if packNumber < 1 {
-		return nil, ErrPackNotFound
+// hashFromBlobName extracts the content hash from a "<hash>.webp" name, or
+// reports false for anything else (temp files, foreign entries).
+func hashFromBlobName(name string) (string, bool) {
+	hash, ok := strings.CutSuffix(name, blobSuffix)
+	if !ok || !isHash(hash) {
+		return "", false
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	entries, err := s.readIndexLocked()
-	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if len(entries) == 0 {
-		return nil, ErrPackEmpty
-	}
-	start := (packNumber - 1) * StickersPerPack
-	if start >= len(entries) {
-		return nil, ErrPackNotFound
-	}
-	chunk := entries[start:min(start+StickersPerPack, len(entries))]
-	refs := make([]StickerRef, 0, len(chunk))
-	for _, e := range chunk {
-		refs = append(refs, StickerRef{
-			Hash:     e.Hash,
-			FileName: e.Hash + ".webp",
-			Emojis:   []string{emojiOr(e.Emoji)},
-			Animated: e.Animated,
-		})
-	}
-	return refs, nil
-}
-
-func emojiOr(e string) string {
-	if e == "" {
-		return defaultEmoji
-	}
-	return e
-}
-
-// stickerBytes reads one cached sticker's bytes (bounded to MaxStickerBytes).
-func (s *Store) stickerBytes(ctx context.Context, hash string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return s.readBlob(hash)
+	return hash, true
 }

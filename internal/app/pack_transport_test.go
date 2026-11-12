@@ -1,6 +1,7 @@
 // pack_transport_test.go — the live `.pack send` fallback: sequential sticker
-// sends from the cache, one unreadable sticker skipped, cancellation honored.
-// No WhatsApp socket: the media surface is a fake.
+// sends from the chat's scope, one unreadable sticker skipped, cancellation
+// honored, and partial sends reported with actual counts. No WhatsApp socket:
+// the media surface is a fake.
 package app
 
 import (
@@ -11,6 +12,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -18,19 +20,24 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 )
 
-// recordingMedia is a commands.MediaMessenger that records sticker sends.
+const packChat = "628111111111@s.whatsapp.net"
+
+// recordingMedia is a commands.MediaMessenger that records sticker sends. It
+// can be told to fail after a given number of successful sends, or on the first.
 type recordingMedia struct {
-	mu       sync.Mutex
-	stickers [][]byte
-	err      error
+	mu        sync.Mutex
+	stickers  [][]byte
+	failAfter int // fail once len(stickers) reaches this; -1 means never
+	sent      int
 }
 
 func (m *recordingMedia) SendSticker(_ context.Context, _, _ string, webp []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.err != nil {
-		return m.err
+	if m.failAfter >= 0 && m.sent >= m.failAfter {
+		return errors.New("socket down")
 	}
+	m.sent++
 	m.stickers = append(m.stickers, append([]byte(nil), webp...))
 	return nil
 }
@@ -76,30 +83,35 @@ func seedStore(t *testing.T, st *packStoreTracker, n int) {
 		if err := nativewebp.Encode(&buf, img, nil); err != nil {
 			t.Fatalf("encode %d: %v", i, err)
 		}
-		if err := st.Capture(context.Background(), buf.Bytes(), "🦏"); err != nil {
+		if err := st.Capture(context.Background(), packChat, buf.Bytes()); err != nil {
 			t.Fatalf("capture %d: %v", i, err)
 		}
 	}
 }
 
+func buildBundle(t *testing.T, st *packStoreTracker, n int) *pack.Bundle {
+	t.Helper()
+	b, err := st.BuildBundle(context.Background(), packChat, n)
+	if err != nil {
+		t.Fatalf("build bundle %d: %v", n, err)
+	}
+	return b
+}
+
 func TestPackTransportSendsSequentialStickers(t *testing.T) {
 	st := newPackStore(t)
 	seedStore(t, st, 3)
-	media := &recordingMedia{}
+	media := &recordingMedia{failAfter: -1}
 	tr := NewPackTransport(media, nil)
 
-	bundle, err := st.BuildBundle(context.Background(), 1)
-	if err != nil {
-		t.Fatalf("build bundle: %v", err)
-	}
+	bundle := buildBundle(t, st, 1)
 	defer bundle.Remove()
-	if err := tr.SendStickerPack(context.Background(), "628111@s.whatsapp.net", bundle); err != nil {
+	if err := tr.SendStickerPack(context.Background(), packChat, bundle); err != nil {
 		t.Fatalf("send pack: %v", err)
 	}
 	if len(media.stickers) != 3 {
 		t.Fatalf("sent %d stickers, want 3", len(media.stickers))
 	}
-	// Bytes are the cached WebPs verbatim.
 	for i, got := range media.stickers {
 		if len(got) < 12 || string(got[8:12]) != "WEBP" {
 			t.Errorf("sticker %d is not a WebP: %x", i, got[:min(12, len(got))])
@@ -107,30 +119,27 @@ func TestPackTransportSendsSequentialStickers(t *testing.T) {
 	}
 }
 
-func TestPackTransportMissingStoreOrMedia(t *testing.T) {
+func TestPackTransportMissingMedia(t *testing.T) {
 	st := newPackStore(t)
 	seedStore(t, st, 1)
-	bundle, err := st.BuildBundle(context.Background(), 1)
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
+	bundle := buildBundle(t, st, 1)
 	defer bundle.Remove()
 
-	if err := NewPackTransport(nil, nil).SendStickerPack(context.Background(), "x", bundle); err == nil {
+	if err := NewPackTransport(nil, nil).SendStickerPack(context.Background(), packChat, bundle); err == nil {
 		t.Error("nil media accepted")
 	}
-	if err := NewPackTransport(&recordingMedia{}, nil).SendStickerPack(context.Background(), "x", nil); !errors.Is(err, pack.ErrPackEmpty) {
+	if err := NewPackTransport(&recordingMedia{failAfter: -1}, nil).SendStickerPack(context.Background(), packChat, nil); !errors.Is(err, pack.ErrPackEmpty) {
 		t.Errorf("nil bundle err = %v, want ErrPackEmpty", err)
 	}
 }
 
 func TestPackTransportEmptyAndOutOfRange(t *testing.T) {
 	st := newPackStore(t)
-	if _, err := st.BuildBundle(context.Background(), 1); !errors.Is(err, pack.ErrPackEmpty) {
+	if _, err := st.BuildBundle(context.Background(), packChat, 1); !errors.Is(err, pack.ErrPackEmpty) {
 		t.Errorf("empty pack err = %v, want ErrPackEmpty", err)
 	}
 	seedStore(t, st, 1)
-	if _, err := st.BuildBundle(context.Background(), 2); !errors.Is(err, pack.ErrPackNotFound) {
+	if _, err := st.BuildBundle(context.Background(), packChat, 2); !errors.Is(err, pack.ErrPackNotFound) {
 		t.Errorf("pack 2 err = %v, want ErrPackNotFound", err)
 	}
 }
@@ -138,19 +147,34 @@ func TestPackTransportEmptyAndOutOfRange(t *testing.T) {
 func TestPackTransportSkipsUnreadableSticker(t *testing.T) {
 	st := newPackStore(t)
 	seedStore(t, st, 3)
-	bundle, err := st.BuildBundle(context.Background(), 1)
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
+	bundle := buildBundle(t, st, 1)
 	defer bundle.Remove()
-	// Delete one blob behind the index's back; the transport must skip it and
+	// Delete one blob behind the bundle's back; the transport must skip it and
 	// still deliver the rest.
-	if err := removeBlob(st, bundle.Stickers[1].Hash); err != nil {
-		t.Fatalf("remove blob: %v", err)
+	scopeDir, err := singleScopeDir(st.dir)
+	if err != nil {
+		t.Fatalf("find scope: %v", err)
 	}
-	media := &recordingMedia{}
+	entries, err := os.ReadDir(scopeDir)
+	if err != nil {
+		t.Fatalf("read scope: %v", err)
+	}
+	removed := false
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".webp") {
+			if err := os.Remove(filepath.Join(scopeDir, e.Name())); err != nil {
+				t.Fatalf("remove blob: %v", err)
+			}
+			removed = true
+			break
+		}
+	}
+	if !removed {
+		t.Fatal("no blob to remove")
+	}
+	media := &recordingMedia{failAfter: -1}
 	tr := NewPackTransport(media, nil)
-	if err := tr.SendStickerPack(context.Background(), "x", bundle); err != nil {
+	if err := tr.SendStickerPack(context.Background(), packChat, bundle); err != nil {
 		t.Fatalf("send pack with one missing blob: %v", err)
 	}
 	if len(media.stickers) != 2 {
@@ -158,48 +182,99 @@ func TestPackTransportSkipsUnreadableSticker(t *testing.T) {
 	}
 }
 
-func TestPackTransportSendFailureSurfaces(t *testing.T) {
+// TestPackTransportPartialFailureReportsActualCounts proves a mid-pack send
+// failure reports how many actually went out, so the caller never claims a full
+// pack was delivered.
+func TestPackTransportPartialFailureReportsActualCounts(t *testing.T) {
 	st := newPackStore(t)
-	seedStore(t, st, 2)
-	bundle, err := st.BuildBundle(context.Background(), 1)
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
+	seedStore(t, st, 4)
+	bundle := buildBundle(t, st, 1)
 	defer bundle.Remove()
-	media := &recordingMedia{err: errors.New("socket down")}
+
+	media := &recordingMedia{failAfter: 2} // 2 succeed, the 3rd fails
 	tr := NewPackTransport(media, nil)
-	if err := tr.SendStickerPack(context.Background(), "x", bundle); err == nil {
-		t.Fatal("send failure swallowed")
+	err := tr.SendStickerPack(context.Background(), packChat, bundle)
+	if err == nil {
+		t.Fatal("partial failure returned nil")
+	}
+	var partial *PartialSendError
+	if !errors.As(err, &partial) {
+		t.Fatalf("err = %v, want *PartialSendError", err)
+	}
+	if partial.Sent != 2 || partial.Total != 4 {
+		t.Fatalf("partial = sent %d / total %d, want 2 / 4", partial.Sent, partial.Total)
+	}
+	if len(media.stickers) != 2 {
+		t.Fatalf("delivered %d stickers, want 2", len(media.stickers))
 	}
 }
 
 func TestPackTransportHonorsCancellation(t *testing.T) {
 	st := newPackStore(t)
 	seedStore(t, st, 2)
-	bundle, err := st.BuildBundle(context.Background(), 1)
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
+	bundle := buildBundle(t, st, 1)
 	defer bundle.Remove()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	tr := NewPackTransport(&recordingMedia{}, nil)
-	if err := tr.SendStickerPack(ctx, "x", bundle); !errors.Is(err, context.Canceled) {
+	tr := NewPackTransport(&recordingMedia{failAfter: -1}, nil)
+	if err := tr.SendStickerPack(ctx, packChat, bundle); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled send err = %v, want context.Canceled", err)
 	}
 }
 
 func TestCaptureStickerNilStoreIsNoop(t *testing.T) {
-	if err := CaptureSticker(context.Background(), nil, []byte("RIFFxxxxWEBP"), "🦏"); err != nil {
+	if err := CaptureSticker(context.Background(), nil, packChat, []byte("RIFFxxxxWEBP")); err != nil {
 		t.Errorf("nil store capture err = %v", err)
 	}
-	if err := CaptureSticker(context.Background(), nil, nil, "🦏"); err != nil {
+	if err := CaptureSticker(context.Background(), nil, packChat, nil); err != nil {
 		t.Errorf("nil bytes capture err = %v", err)
 	}
 }
 
-// removeBlob deletes a cached blob by hash; the transport test only needs the
-// file gone, and the cache dir is a plain temp dir.
-func removeBlob(st *packStoreTracker, hash string) error {
-	return os.Remove(filepath.Join(st.dir, "blobs", hash+".webp"))
+// TestCaptureStickerScopesByChat proves the capture hook writes into the chat's
+// own scope, never a shared pool.
+func TestCaptureStickerScopesByChat(t *testing.T) {
+	st := newPackStore(t)
+	if err := CaptureSticker(context.Background(), st.Store, packChat, mustWebP(t, 1)); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	stats, err := st.Stats(context.Background(), packChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Total != 1 {
+		t.Fatalf("own scope total = %d, want 1", stats.Total)
+	}
+	other, err := st.Stats(context.Background(), "628999999999@s.whatsapp.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Total != 0 {
+		t.Fatalf("other chat saw %d stickers, want 0 (no cross-chat leak)", other.Total)
+	}
+}
+
+func mustWebP(t *testing.T, i int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	img.SetNRGBA(0, 0, color.NRGBA{R: uint8(i), G: uint8(i * 3), B: uint8(i * 7), A: 255})
+	var buf bytes.Buffer
+	if err := nativewebp.Encode(&buf, img, nil); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// singleScopeDir returns the one per-chat scope directory under the cache root.
+func singleScopeDir(root string) (string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			return filepath.Join(root, e.Name()), nil
+		}
+	}
+	return "", errors.New("no scope directory found")
 }
