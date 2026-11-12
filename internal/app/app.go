@@ -69,6 +69,8 @@ type App struct {
 	Deduper      *ingest.Deduper
 	YTQueue      *download.Queue
 	GalleryQueue *download.Queue
+	// sched is the fixed-lane inbound scheduler (nil in tests that never Boot).
+	sched *scheduler
 
 	opts Options
 
@@ -371,6 +373,9 @@ func (a *App) Boot(ctx context.Context) error {
 	if err := a.wireRuntime(ctx, deduper, ytQueue, galQueue); err != nil {
 		return bootFailed(err)
 	}
+	// 6.51) Inbound scheduler: fixed bounded lanes for admitted frames. It
+	// inherits the Boot ctx so a cancelled boot context stops its workers.
+	a.sched = newScheduler(ctx)
 
 	// 6.55) Cookie cache (v1 galleryDl.js#syncProviderCookieFiles): the
 	// downloader hot path reads provider cookie files; this sync regenerates
@@ -456,6 +461,20 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.record("janitor_stopped")
 	a.mu.Unlock()
 
+	// 2.4) Stop the inbound scheduler: cancels admissions and in-flight jobs,
+	// then joins every lane worker BEFORE the DB closes. On a join timeout the
+	// store stays open (return early) rather than closing underneath live work.
+	// No step is recorded — an internal teardown, like the download queues.
+	if a.sched != nil {
+		if err := a.sched.close(ctx); err != nil {
+			a.mu.Lock()
+			a.record("scheduler_timeout")
+			a.mu.Unlock()
+			a.Logger.Error("scheduler_timeout", "err", err)
+			return err
+		}
+	}
+
 	// 2.5) Disconnect WA FIRST (cancel in-flight work, join service workers)
 	// so no worker is still touching the store when it closes. Queues close
 	// after, then the store.
@@ -528,6 +547,7 @@ func (a *App) shutdownQuiet() {
 	a.shuttingDown = true
 	jan, svc, db, srv := a.Janitor, a.WA, a.Store, a.HTTPServer
 	yt, gal := a.YTQueue, a.GalleryQueue
+	sched := a.sched
 	a.mu.Unlock()
 	if was {
 		return
@@ -535,8 +555,11 @@ func (a *App) shutdownQuiet() {
 	if jan != nil {
 		jan.Stop()
 	}
-	// Service workers join BEFORE the store closes (cancel → socket → join),
-	// so a boot failure can never leave a pump running over a closed DB.
+	// Scheduler + service workers join BEFORE the store closes, so a boot
+	// failure can never leave a lane or pump running over a closed DB.
+	if sched != nil {
+		_ = sched.close(context.Background())
+	}
 	if svc != nil {
 		svc.Disconnect()
 	}

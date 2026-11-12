@@ -157,17 +157,17 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 		return a.ConfigMgr.Snapshot().Cfg.AutoTyping
 	}
 	svc.Sender().AddHook(ephemeralSendHook(a))
-	svc.RegisterHandler(func(anyEvt any) {
+	svc.RegisterHandler(func(ctx context.Context, anyEvt any) {
 		switch evt := anyEvt.(type) {
 		case *events.Message:
 			a.autoRead(svc, evt)
-			_ = a.HandleInboundMessage(context.Background(), evt)
+			_ = a.HandleInboundMessage(ctx, evt)
 		case *events.GroupInfo:
 			// Archive hygiene: when the bot leaves/is kicked, drop the group's
 			// record (v1 chatArchive.js). Best-effort, never blocks the loop.
-			adapter.forgetOnBotLeave(context.Background(), evt)
+			adapter.forgetOnBotLeave(ctx, evt)
 			// Welcome/goodbye notices (v1 stubTypeMsg.js).
-			welc.handle(context.Background(), evt)
+			welc.handle(ctx, evt)
 		}
 	})
 }
