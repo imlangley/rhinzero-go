@@ -49,7 +49,9 @@ func httpGetBounded(ctx context.Context, rawURL string, maxBytes int64, acceptRe
 	defer cancel()
 	data, _, err := tools.SafeFetch(ctx, nil, rawURL, int(maxBytes))
 	if err != nil {
-		return nil, err
+		// SafeFetch already strips *url.Error from transport failures (no
+		// query/key leak); unwrap defensively so this seam never forwards one.
+		return nil, sanitizeFetchError(err)
 	}
 	// SafeFetch owns status/size/redirect policy; the content-type filter is
 	// this seam's own (v1 assertContentType).
@@ -112,7 +114,10 @@ func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, e
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, body)
 	if err != nil {
-		return nil, fmt.Errorf("request: %w", err)
+		// NewRequest wraps parse failures in *url.Error, which echoes the raw
+		// URL (query/key); report a generic cause with no URL. Context is
+		// already checked above, so no context error can occur here.
+		return nil, errors.New("upload: invalid request URL")
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
@@ -153,16 +158,20 @@ func uploadClient() *http.Client {
 	return uploadHTTPClient
 }
 
-// uploadRedirectPolicy bounds redirects, refuses a cross-host 307/308 (which
-// would replay the multipart body and the query-string key to another host),
-// and re-validates every hop through the shared SSRF guard.
+// uploadRedirectPolicy bounds redirects and refuses ANY change of origin
+// (scheme or host) on the keyed upload. The provider key rides the query
+// string and the multipart body carries the media; a redirect to a different
+// origin — even a public one, and even a 301/302 that drops the body — could
+// replay the key or route data off the operator's host. Same-origin hops are
+// still re-validated through the shared SSRF guard.
 func uploadRedirectPolicy(req *http.Request, via []*http.Request) error {
 	if len(via) >= tools.MaxRedirectHops {
 		return fmt.Errorf("redirect chain exceeded %d hops", tools.MaxRedirectHops)
 	}
-	if prev := via[len(via)-1]; is307or308(prev, req) && !sameHost(prev.URL, req.URL) {
-		return fmt.Errorf("refusing cross-host %s redirect: upload key must not leave %s",
-			req.Method, prev.URL.Host)
+	prev := via[len(via)-1]
+	if !sameOrigin(prev.URL, req.URL) {
+		// No URL/host echo: the target could carry the key in its query.
+		return errors.New("upload redirect refused: origin changed (key must not leave the provider host)")
 	}
 	_, err := tools.ValidatePublicURL(req.Context(), req.URL.String(), nil)
 	return err
@@ -226,29 +235,24 @@ func pinnedDialContext(d *net.Dialer) func(context.Context, string, string) (net
 	}
 }
 
-// is307or308 reports whether req follows a 307/308 (method+body preserved) hop.
-func is307or308(prev, req *http.Request) bool {
-	// net/http fills req.Response for a redirect hop with the origin response.
-	if req.Response == nil {
-		return prev.Method == http.MethodPost && req.Method == http.MethodPost
-	}
-	return req.Response.StatusCode == http.StatusTemporaryRedirect ||
-		req.Response.StatusCode == http.StatusPermanentRedirect
+// sameOrigin compares scheme and host (hostname:port) case-insensitively. A
+// redirect that changes either is a different origin and must not receive the
+// keyed upload.
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
-// sameHost compares host (hostname:port) case-insensitively.
-func sameHost(a, b *url.URL) bool {
-	return strings.EqualFold(a.Host, b.Host)
-}
-
-// sanitizeFetchError strips net/http's *url.Error so its echoed URL — which
-// carries the provider query key — never reaches a log or an error string.
-// The wrapped cause is preserved so errors.Is still matches context and
+// sanitizeFetchError unwraps net/http's *url.Error so its echoed URL — which
+// carries the provider query key — never reaches a log or an error string. It
+// loops because a transport failure can nest several *url.Error values; the
+// innermost cause is preserved so errors.Is still matches context and
 // ErrPrivateAddress (tools.SafeFetch does the same for GETs).
 func sanitizeFetchError(err error) error {
-	var uerr *url.Error
-	if errors.As(err, &uerr) && uerr.Err != nil {
-		return uerr.Err
+	for {
+		var uerr *url.Error
+		if !errors.As(err, &uerr) || uerr.Err == nil {
+			return err
+		}
+		err = uerr.Err
 	}
-	return err
 }

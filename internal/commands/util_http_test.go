@@ -183,6 +183,49 @@ func TestHTTPPostFormBodyCap(t *testing.T) {
 	}
 }
 
+// roundTripperFunc adapts a func to http.RoundTripper (test-only).
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestUploadPostNeverFollowsForeignRedirect drives a real POST through the
+// upload redirect policy over a fake RoundTripper (no dial, no DNS): the
+// provider answers 302 to another public origin. The keyed request must be
+// refused before the transport is asked to reach the foreign host, and the
+// error must not echo the URL/key.
+func TestUploadPostNeverFollowsForeignRedirect(t *testing.T) {
+	var hosts []string
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		hosts = append(hosts, r.URL.Host)
+		if r.URL.Host == "c.termai.cc" {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{"https://evil.example.com/api/upload?key=SECRET"}},
+				Body:       http.NoBody,
+				Request:    r,
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+	})
+	c := &http.Client{Transport: rt, CheckRedirect: uploadRedirectPolicy}
+	req, _ := http.NewRequest(http.MethodPost, "https://c.termai.cc/api/upload?key=SECRET", strings.NewReader("payload"))
+	// Mirror the production composition: httpPostForm wraps the Do error in
+	// sanitizeFetchError before returning it.
+	_, doErr := c.Do(req)
+	if doErr == nil {
+		t.Fatal("foreign-origin redirect must fail")
+	}
+	err := sanitizeFetchError(doErr)
+	if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "key=") {
+		t.Fatalf("error leaked the key: %q", err.Error())
+	}
+	for _, h := range hosts {
+		if h == "evil.example.com" {
+			t.Fatalf("keyed request reached the foreign host; hosts=%v", hosts)
+		}
+	}
+}
+
 // TestSanitizeFetchErrorHidesKey: a *url.Error echoes the full URL (query key);
 // the sanitizer must return the cause only, keeping errors.Is(sentinel).
 func TestSanitizeFetchErrorHidesKey(t *testing.T) {
@@ -414,26 +457,37 @@ func TestViewOnceSendsOnlyToInvokingChat(t *testing.T) {
 	}
 }
 
-// TestUploadClientRefusesCrossHost307: a 307 to another host would replay the
-// multipart body (and any query key) — refuse it; same host re-validates.
-func TestUploadClientRefusesCrossHost307(t *testing.T) {
+// TestUploadRedirectPolicySameOrigin checks the keyed-POST redirect policy:
+// any origin change (scheme or host) is refused; a same-origin hop is allowed
+// and re-validated through the SSRF guard (public literal, no live DNS).
+func TestUploadRedirectPolicySameOrigin(t *testing.T) {
 	c := uploadClient()
-	origin, _ := url.Parse("https://c.termai.cc/api/upload?key=SECRET")
-	target, _ := url.Parse("https://evil.example.com/api/upload?key=SECRET")
-	prev, _ := http.NewRequest(http.MethodPost, origin.String(), nil)
-	next, _ := http.NewRequest(http.MethodPost, target.String(), nil)
-	next.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
-	if err := c.CheckRedirect(next, []*http.Request{prev}); err == nil {
-		t.Fatal("cross-host 307 must be refused")
+	hop := func(fromRaw, toRaw string) error {
+		from, _ := url.Parse(fromRaw)
+		to, _ := url.Parse(toRaw)
+		prev, _ := http.NewRequest(http.MethodPost, from.String(), nil)
+		next, _ := http.NewRequest(http.MethodPost, to.String(), nil)
+		next.Response = &http.Response{StatusCode: http.StatusFound} // 302: body dropped, URL (key) kept
+		return c.CheckRedirect(next, []*http.Request{prev})
 	}
 
-	// Same host: the guard re-validates the hop and allows it (public literal).
-	same, _ := url.Parse("https://93.184.216.34/upload?key=SECRET")
-	prevSame, _ := http.NewRequest(http.MethodPost, same.String(), nil)
-	nextSame, _ := http.NewRequest(http.MethodPost, same.String(), nil)
-	nextSame.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
-	if err := c.CheckRedirect(nextSame, []*http.Request{prevSame}); err != nil {
-		t.Fatalf("same-host 307 err = %v, want nil", err)
+	refused := []struct{ name, from, to string }{
+		{"cross-host", "https://c.termai.cc/u?key=SECRET", "https://evil.example.com/u?key=SECRET"},
+		{"scheme-downgrade", "https://c.termai.cc/u?key=SECRET", "http://c.termai.cc/u?key=SECRET"},
+		{"cross-port", "https://c.termai.cc/u?key=SECRET", "https://c.termai.cc:8443/u?key=SECRET"},
+	}
+	for _, tc := range refused {
+		if err := hop(tc.from, tc.to); err == nil {
+			t.Errorf("%s: redirect allowed, want refused", tc.name)
+		} else if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "key=") {
+			t.Errorf("%s: refusal leaked the key: %q", tc.name, err.Error())
+		}
+	}
+
+	// Same origin (public literal IP): allowed by this policy; the SSRF guard
+	// re-validates the literal without touching DNS.
+	if err := hop("http://93.184.216.34/u?key=SECRET", "http://93.184.216.34/v?key=SECRET"); err != nil {
+		t.Fatalf("same-origin redirect err = %v, want nil", err)
 	}
 }
 
