@@ -12,12 +12,30 @@ func jid(user string) types.JID {
 	return types.NewJID(user, types.DefaultUserServer)
 }
 
-// TestNoticeForGateOff proves a disabled welcome sends nothing (v1
-// Data.preferences[groupId].welcome gate, stubTypeMsg.js:63).
+// TestNoticeForGateOff proves a disabled welcome gates its notice via the pure
+// gate helper (v1 Data.preferences[groupId].welcome, stubTypeMsg.js:63).
 func TestNoticeForGateOff(t *testing.T) {
-	_, ok := noticeFor(store.GroupSettings{WelcomeEnabled: false}, false, []types.JID{jid("628111")}, "Grup", "desc")
-	if ok {
+	if shouldSendNotice(store.GroupSettings{WelcomeEnabled: false}, store.GroupFeatures{}, false) {
 		t.Fatal("disabled welcome must not produce a notice")
+	}
+	// Leave with no explicit leave key falls back to welcome.
+	if shouldSendNotice(store.GroupSettings{WelcomeEnabled: false}, store.GroupFeatures{}, true) {
+		t.Fatal("leave must inherit a disabled welcome when leave is unset")
+	}
+}
+
+// TestLeaveGateIndependent proves the leave notice uses its own flag, not the
+// welcome scalar (v1 stubTypeMsg.js:148).
+func TestLeaveGateIndependent(t *testing.T) {
+	on, off := true, false
+	if !shouldSendNotice(store.GroupSettings{WelcomeEnabled: false}, store.GroupFeatures{Leave: &on}, true) {
+		t.Fatal("explicit leave on must send even when welcome is off")
+	}
+	if shouldSendNotice(store.GroupSettings{WelcomeEnabled: true}, store.GroupFeatures{Leave: &off}, true) {
+		t.Fatal("explicit leave off must suppress the leave notice")
+	}
+	if !shouldSendNotice(store.GroupSettings{WelcomeEnabled: true}, store.GroupFeatures{}, true) {
+		t.Fatal("unset leave must inherit an enabled welcome")
 	}
 }
 
