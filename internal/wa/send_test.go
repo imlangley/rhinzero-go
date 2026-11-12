@@ -89,3 +89,28 @@ func TestBuildMediaMessageFields(t *testing.T) {
 		t.Fatal("unknown media kind must produce no message")
 	}
 }
+
+// TestReactionProtoIdentity proves the reaction key mirrors the target's real
+// identity: fromMe reflects whether WE sent it (never a hardcoded false), and a
+// foreign group target keeps its original sender as participant.
+func TestReactionProtoIdentity(t *testing.T) {
+	// Our own message: fromMe true, no participant.
+	own := ReactionProto("👍", ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "M1", FromMe: true})
+	k := own.GetReactionMessage().GetKey()
+	if !k.GetFromMe() || k.GetID() != "M1" {
+		t.Fatalf("own-target key = %+v, want fromMe true M1", k)
+	}
+	if k.GetParticipant() != "" {
+		t.Fatalf("own-target participant = %q, want empty", k.GetParticipant())
+	}
+
+	// A foreign group message: fromMe false, participant = its sender.
+	foreign := ReactionProto("❌", ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "M2", Participant: "628222@s.whatsapp.net"})
+	fk := foreign.GetReactionMessage().GetKey()
+	if fk.GetFromMe() || fk.GetParticipant() != "628222@s.whatsapp.net" {
+		t.Fatalf("foreign-target key = %+v, want fromMe false + sender", fk)
+	}
+	if foreign.GetReactionMessage().GetText() != "❌" {
+		t.Fatalf("emoji = %q, want ❌", foreign.GetReactionMessage().GetText())
+	}
+}

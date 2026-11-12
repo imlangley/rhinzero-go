@@ -659,6 +659,135 @@ type richHTMLSender interface {
 	SendRichHTML(ctx context.Context, chatJID string, msg *waE2E.Message) error
 }
 
+// TestMediaMimeTruthful proves the outbound image/video MIME helpers are
+// family-constrained: magic bytes win inside their family, a foreign family's
+// sniff is ignored, and the fallback stays the type WhatsApp actually renders.
+func TestMediaMimeTruthful(t *testing.T) {
+	cases := []struct {
+		name string
+		got  string
+		want string
+	}{
+		// imageMime: magic bytes win; a video sniff is ignored; fallback jpeg.
+		{"image png magic", imageMime(pngPayload), "image/png"},
+		{"image ignores video sniff", imageMime(webmPayload), "image/jpeg"},
+		{"image fallback", imageMime([]byte("not-an-image")), "image/jpeg"},
+		// videoMime: ftyp box wins; webm sniff wins; image sniff ignored.
+		{"video mp4 ftyp", videoMime(append([]byte{0, 0, 0, 0x20}, []byte("ftypisom")...)), "video/mp4"},
+		{"video webm sniff", videoMime(webmPayload), "video/webm"},
+		{"video ignores image sniff", videoMime(pngPayload), "video/mp4"},
+		{"video fallback", videoMime([]byte("junk")), "video/mp4"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Fatalf("got %q, want %q", tc.got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReactResolvesTargetIdentity proves React mirrors the reacted-to message's
+// real identity through the ctx seam: reacting to a foreign group message keys
+// its sender, and reacting to our own command keys fromMe=true with no sender.
+func TestReactResolvesTargetIdentity(t *testing.T) {
+	const chat = "120363021212121212@g.us"
+
+	t.Run("foreign quoted target", func(t *testing.T) {
+		env := ingest.Envelope{
+			MessageID: "CMD1", ChatJID: chat, SenderJID: "628111@s.whatsapp.net",
+			Quoted: &ingest.QuotedMessage{StanzaID: "OLD1", Participant: "628999@s.whatsapp.net"},
+		}
+		var got *waE2E.Message
+		w := &waAdapter{sendProto: func(_ context.Context, _ types.JID, m *waE2E.Message, _ *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
+			got = m
+			return wapkg.SendResult{}, nil
+		}}
+		if err := w.React(ctxWithEnv(t, env), chat, "OLD1", "👍"); err != nil {
+			t.Fatal(err)
+		}
+		k := got.GetReactionMessage().GetKey()
+		if k.GetFromMe() || k.GetParticipant() != "628999@s.whatsapp.net" || k.GetID() != "OLD1" {
+			t.Fatalf("foreign target key = %+v, want fromMe=false sender=628999 OLD1", k)
+		}
+	})
+
+	t.Run("own command target", func(t *testing.T) {
+		env := ingest.Envelope{MessageID: "CMD2", ChatJID: chat, SenderJID: "628111@s.whatsapp.net", IsFromMe: true}
+		var got *waE2E.Message
+		w := &waAdapter{sendProto: func(_ context.Context, _ types.JID, m *waE2E.Message, _ *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
+			got = m
+			return wapkg.SendResult{}, nil
+		}}
+		if err := w.React(ctxWithEnv(t, env), chat, "CMD2", "❌"); err != nil {
+			t.Fatal(err)
+		}
+		k := got.GetReactionMessage().GetKey()
+		if !k.GetFromMe() || k.GetParticipant() != "" {
+			t.Fatalf("own target key = %+v, want fromMe=true no participant", k)
+		}
+	})
+
+	t.Run("unresolvable target falls back to id-only", func(t *testing.T) {
+		var got *waE2E.Message
+		w := &waAdapter{sendProto: func(_ context.Context, _ types.JID, m *waE2E.Message, _ *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
+			got = m
+			return wapkg.SendResult{}, nil
+		}}
+		if err := w.React(context.Background(), chat, "TGT", "👍"); err != nil {
+			t.Fatal(err)
+		}
+		k := got.GetReactionMessage().GetKey()
+		if k.GetFromMe() || k.GetParticipant() != "" || k.GetID() != "TGT" {
+			t.Fatalf("fallback key = %+v, want fromMe=false id-only", k)
+		}
+	})
+}
+
+// ctxWithEnv returns a context carrying env exactly as the dispatcher installs
+// it (dispatch.withReplyEnvelope is unexported), by capturing the handler ctx
+// from one real zero-cost dispatch of a no-op route.
+func ctxWithEnv(t *testing.T, env ingest.Envelope) context.Context {
+	t.Helper()
+	db := openTestAppDB(t)
+	var captured context.Context
+	reg := dispatch.NewRegistry()
+	if err := reg.Register(dispatch.RouteSpec{
+		Name: "menu", Handler: func(hctx context.Context, cc *dispatch.CommandContext) error {
+			captured = hctx
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	d := &dispatch.Dispatcher{
+		Router:  reg.Freeze(),
+		Credits: credits.NewService(db),
+		DB:      db,
+		Deduper: ingest.NewDeduper(0, 0, 0),
+		Reply:   noopReply{},
+		Config:  func() bool { return true },
+		Logger:  slog.New(slog.DiscardHandler),
+	}
+	env.Command = "menu"
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	if captured == nil {
+		t.Fatal("handler ctx not captured")
+	}
+	return captured
+}
+
+// noopReply satisfies dispatch.ReplyMessenger for the capture dispatch; menu is
+// zero-cost and always passes, so no reply fires.
+type noopReply struct{}
+
+func (noopReply) ReplyText(context.Context, string, string, string, string) error { return nil }
+func (noopReply) React(context.Context, string, string, string) error             { return nil }
+func (noopReply) RevokeMessage(context.Context, string, string, string) error     { return nil }
+func (noopReply) Send(context.Context, string, *waE2E.Message) error              { return nil }
+
 // TestQuoteSeamEndToEnd drives the REAL dispatcher so the ctx quote seam
 // (dispatch.withReplyEnvelope is unexported) is proven installed and consumed:
 // a zero-cost route whose handler calls the adapter's ReplyText must bubble the
