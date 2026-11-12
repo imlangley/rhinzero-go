@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -39,7 +40,11 @@ var ErrInsufficientCredits = errors.New("store: insufficient credits")
 // reservation). Double-commit and double-refund are idempotent no-ops instead.
 var ErrReservationFinalized = errors.New("store: reservation already finalized")
 
-// planLimits — v1 CREDIT_PLANS.creditLimit.
+// planLimits — v1 CREDIT_PLANS.creditLimit. The "owner" plan is deliberately
+// absent: unlimited owner treatment comes only from the verified-owner bypass
+// in credits.Service (which owns isOwner). A persisted plan='owner' row from a
+// migrated or tampered profile must never grant free credit at this layer —
+// it is deliberately treated as free.
 var planLimits = map[string]int64{
 	"free": 40,
 	"lite": 250,
@@ -48,14 +53,40 @@ var planLimits = map[string]int64{
 	"vip":  5000,
 }
 
-func planLimit(plan string) int64 {
-	if plan == "owner" {
-		return math.MaxInt64 / 4 // unlimited; never clamped
-	}
+// effectivePlanLimit maps any stored plan onto its deductible daily limit.
+func effectivePlanLimit(plan string) int64 {
 	if v, ok := planLimits[plan]; ok {
 		return v
 	}
 	return planLimits["free"]
+}
+
+// affinityCreditBonus — v1 AFFINITY_CREDIT_BONUS parity, keyed by the stored
+// canonical affinity_override. Unknown tiers add 0 (affinityCreditBonus.js,
+// creditCore.js:14). shortcut: only the stored override is consulted; runtime
+// XP-derived tiering stays in credits.Service, which the parent re-wires after
+// the financial handoff.
+var affinityCreditBonus = map[string]int64{
+	"stranger":     0,
+	"acquaintance": 2,
+	"homie":        5,
+	"confidant":    10,
+	"inseparable":  20,
+	"soulbound":    0,
+}
+
+// effectiveDailyAllowance reads the tier bonus for the stored canonical
+// override and adds it to the plan limit. The sum cannot overflow: both
+// addends are from fixed small tables.
+func effectiveDailyAllowance(plan, affinityOverride string) int64 {
+	base := effectivePlanLimit(plan)
+	bonus := int64(0)
+	if key := strings.ToLower(strings.TrimSpace(affinityOverride)); key != "" {
+		if v, ok := affinityCreditBonus[key]; ok {
+			bonus = v
+		}
+	}
+	return base + bonus
 }
 
 var wibZone = time.FixedZone("WIB", 7*60*60)
@@ -114,11 +145,21 @@ type ReserveRequest struct {
 	NowMS    int64  // 0 = time.Now().UnixMilli() (overridable in tests)
 }
 
+// ErrInvalidCost is returned when a reservation cost is not positive.
+var ErrInvalidCost = errors.New("store: cost must be positive")
+
 // ReserveCredits atomically: sweeps the user's expired reservations, resets the
 // daily window if the WIB window key rolled over, checks
 // daily_credits + credits >= cost, deducts daily first then permanent credits,
 // and inserts a reserved credit_transactions row expiring in 30 minutes.
+//
+// A persisted plan='owner' row is NOT a bypass here — verified owners take the
+// credits.Service Noop path and never reach the store. Treating the stored
+// plan as free stops a migrated/tampered owner row from minting free credit.
 func (db *DB) ReserveCredits(ctx context.Context, req ReserveRequest) (Reservation, error) {
+	if req.Cost <= 0 {
+		return Reservation{}, ErrInvalidCost
+	}
 	now := req.NowMS
 	if now == 0 {
 		now = nowMillis()
@@ -130,6 +171,7 @@ func (db *DB) ReserveCredits(ctx context.Context, req ReserveRequest) (Reservati
 		return Reservation{}, err
 	}
 
+	var dailyUsed, balanceUsed int64
 	err = db.WriteTx(ctx, func(tx *sql.Tx) error {
 		// Auto-create the profile (v1 getOrCreateUser semantics).
 		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, push_name, created_at, updated_at)
@@ -143,34 +185,36 @@ func (db *DB) ReserveCredits(ctx context.Context, req ReserveRequest) (Reservati
 			return err
 		}
 
-		var plan string
 		var credits, daily int64
-		if err := tx.QueryRow(`SELECT plan, credits, daily_credits FROM user_profiles WHERE jid = ?`,
-			req.JID).Scan(&plan, &credits, &daily); err != nil {
+		if err := tx.QueryRow(`SELECT credits, daily_credits FROM user_profiles WHERE jid = ?`,
+			req.JID).Scan(&credits, &daily); err != nil {
 			return fmt.Errorf("store: load profile for reserve: %w", err)
 		}
 
-		if plan != "owner" && credits+daily < req.Cost {
+		// A negative stored bucket is corrupt state: fail closed before any
+		// arithmetic that could wrap.
+		if daily < 0 || credits < 0 {
+			return ErrInsufficientCredits
+		}
+		// Overflow-safe combined check: compare against the cost without ever
+		// summing the two buckets into one signed int.
+		if daily < req.Cost && credits < req.Cost-daily {
 			return ErrInsufficientCredits
 		}
 
-		dailyUsed := int64(0)
-		balanceUsed := req.Cost
-		if plan != "owner" {
-			dailyUsed = min(daily, req.Cost)
-			balanceUsed = req.Cost - dailyUsed
-			// SQL-level guard: refuse to drive either bucket negative even if
-			// the Go check above ever races a bug.
-			res, err := tx.Exec(`UPDATE user_profiles
-				SET credits = credits - ?, daily_credits = daily_credits - ?, updated_at = ?
-				WHERE jid = ? AND credits + daily_credits >= ?`,
-				balanceUsed, dailyUsed, now, req.JID, req.Cost)
-			if err != nil {
-				return fmt.Errorf("store: deduct credits: %w", err)
-			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				return ErrInsufficientCredits
-			}
+		dailyUsed = min(daily, req.Cost)
+		balanceUsed = req.Cost - dailyUsed
+		// SQL-level guard: refuse to drive either bucket negative even if
+		// the Go check above ever races a bug.
+		res, err := tx.Exec(`UPDATE user_profiles
+			SET credits = credits - ?, daily_credits = daily_credits - ?, updated_at = ?
+			WHERE jid = ? AND credits >= ? AND daily_credits >= ?`,
+			balanceUsed, dailyUsed, now, req.JID, balanceUsed, dailyUsed)
+		if err != nil {
+			return fmt.Errorf("store: deduct credits: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrInsufficientCredits
 		}
 
 		if _, err := tx.Exec(`INSERT INTO credit_transactions
@@ -184,22 +228,26 @@ func (db *DB) ReserveCredits(ctx context.Context, req ReserveRequest) (Reservati
 	if err != nil {
 		return Reservation{}, err
 	}
-	return Reservation{TxID: txID, DailyUsed: 0, BalanceUsed: 0, ExpiresAt: expiresAt}, nil
+	return Reservation{TxID: txID, DailyUsed: dailyUsed, BalanceUsed: balanceUsed, ExpiresAt: expiresAt}, nil
 }
 
 // resetDailyWindow rolls the 12h WIB window forward when the stored key is
-// stale, resetting daily_credits to the plan limit (v1 resetWindowIfNeeded).
+// stale, resetting daily_credits to the effective plan limit (v1
+// resetWindowIfNeeded + AFFINITY_CREDIT_BONUS). The stored canonical
+// affinity_override supplies the bonus.
 func resetDailyWindow(tx *sql.Tx, jid string, w creditWindow, now int64) error {
-	var plan, windowKey string
-	if err := tx.QueryRow(`SELECT plan, daily_window_key FROM user_profiles WHERE jid = ?`,
-		jid).Scan(&plan, &windowKey); err != nil {
+	var plan, windowKey, override string
+	var nullOverride sql.NullString
+	if err := tx.QueryRow(`SELECT plan, daily_window_key, affinity_override FROM user_profiles WHERE jid = ?`,
+		jid).Scan(&plan, &windowKey, &nullOverride); err != nil {
 		return fmt.Errorf("store: load window key: %w", err)
 	}
 	if windowKey == w.Key {
 		return nil
 	}
+	override = nullOverride.String
 	if _, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, daily_window_key = ?, updated_at = ?
-		WHERE jid = ?`, planLimit(plan), w.Key, now, jid); err != nil {
+		WHERE jid = ?`, effectiveDailyAllowance(plan, override), w.Key, now, jid); err != nil {
 		return fmt.Errorf("store: reset daily window: %w", err)
 	}
 	return nil

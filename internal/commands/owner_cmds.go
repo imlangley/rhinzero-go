@@ -139,11 +139,11 @@ func quotedPhoneTarget(env ingest.Envelope) string {
 	return ""
 }
 
-// phoneArgTarget finds a phone number typed in the args. The 10-digit floor
-// plus the 62/0 prefix rule is what keeps a credit amount ("100") from ever
-// being read as a phone number.
+// phoneArgTarget finds a phone number typed in the args (space- or '|'-joined
+// with the value). The 10-digit floor plus the 62/0 prefix rule is what keeps
+// a credit amount ("100") from ever being read as a phone number.
 func phoneArgTarget(args []string) string {
-	for _, arg := range args {
+	for _, arg := range expandPipeArgs(args) {
 		if jid := phoneJID(arg); jid != "" {
 			return jid
 		}
@@ -153,6 +153,10 @@ func phoneArgTarget(args []string) string {
 
 // phoneJID normalizes one raw value to a canonical phone JID, or "" when it is
 // not a phone address. @lid, @g.us and other servers are rejected outright.
+// Formatting (spaces, dashes, a single leading '+') is accepted, but the
+// remaining characters must be digits or the recognized separators: a value
+// with stray letters/symbols is rejected rather than having them stripped into
+// a different number.
 func phoneJID(raw string) string {
 	value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
 	if value == "" {
@@ -167,7 +171,7 @@ func phoneJID(raw string) string {
 	if colon := strings.Index(value, ":"); colon >= 0 {
 		value = value[:colon] // strip the companion device suffix
 	}
-	digits := digitsOnly(value)
+	digits := phoneDigits(value)
 	if digits == "" {
 		return ""
 	}
@@ -178,6 +182,31 @@ func phoneJID(raw string) string {
 		return ""
 	}
 	return digits + "@s.whatsapp.net"
+}
+
+// phoneDigits extracts the phone digits of a raw token, allowing only a single
+// leading '+', digits, and space/dash/dot separators. Any other character
+// makes the token not-a-phone (returns ""), so nothing is silently reshaped.
+func phoneDigits(value string) string {
+	if value == "" {
+		return ""
+	}
+	if value[0] == '+' {
+		value = value[1:]
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for _, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == ' ' || r == '-' || r == '.' || r == '\t':
+			// recognized formatting separator
+		default:
+			return ""
+		}
+	}
+	return b.String()
 }
 
 // digitsOnly strips every non-digit rune (device suffix included).
@@ -208,6 +237,22 @@ func looksOpaqueLID(env ingest.Envelope) bool {
 
 // ── arg helpers ────────────────────────────────────────────────────────────
 
+// expandPipeArgs splits each token on the v1 '|' delimiter (owner.js ban form
+// "user|1d") and drops empties, so a pipe-joined target+value behaves exactly
+// like two space-separated tokens. '|' is not a valid value character for any
+// owner command, so this never reshapes a legitimate argument.
+func expandPipeArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		for _, part := range strings.Split(arg, "|") {
+			if p := strings.TrimSpace(part); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
 // argsWithoutTarget drops the tokens that spell the resolved target (mention
 // token, phone forms, bare user part) so the remaining args are the command's
 // real values — the v1 parseArgsWithoutTarget contract.
@@ -217,8 +262,9 @@ func argsWithoutTarget(env ingest.Envelope, targetJID string) []string {
 	if strings.HasPrefix(user, "62") {
 		zeroForm = "0" + user[2:]
 	}
-	out := make([]string, 0, len(env.Args))
-	for _, arg := range env.Args {
+	args := expandPipeArgs(env.Args)
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
 		if strings.HasPrefix(arg, "@") {
 			continue // mention token
 		}
@@ -544,6 +590,7 @@ func (d *Deps) resetCreditCmd() dispatch.HandlerFunc {
 
 func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		maxPage := maxListOffset/listPageSize + 1
 		page := 1
 		if len(cc.Envelope.Args) > 0 {
 			n, err := strconv.Atoi(cc.Envelope.Args[0])
@@ -552,10 +599,12 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 			}
 			page = n
 		}
-		offset := (page - 1) * listPageSize
-		if offset > maxListOffset {
-			return replyText(ctx, cc, fmt.Sprintf("halaman kegedean 🙏 maksimal halaman %d.", maxListOffset/listPageSize+1))
+		// Bounded BEFORE the multiply: a huge page must never wrap (page-1)*size
+		// into a small offset and silently read page 1 again.
+		if page > maxPage {
+			return replyText(ctx, cc, fmt.Sprintf("halaman kegedean 🙏 maksimal halaman %d.", maxPage))
 		}
+		offset := (page - 1) * listPageSize
 		total, err := d.DB.CountProfiles(ctx)
 		if err != nil {
 			return fmt.Errorf("listuser count: %w", err)
@@ -610,29 +659,69 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 		if !ok || dur <= 0 {
 			return replyText(ctx, cc, ownerTargetUsage(cmd))
 		}
-		now := time.Now()
-		until := now.Add(dur)
-		if err := d.DB.SetBanned(ctx, target.JID, until.UnixMilli()); err != nil {
+		// v1 owner.js:1501 extends from an active ban's deadline
+		// (max(activeUntil, now) + duration); the store does the read+write in
+		// one transaction so a concurrent extension is never lost.
+		untilMS, err := d.DB.ExtendBan(ctx, target.JID, dur, 0)
+		if err != nil {
 			return fmt.Errorf("banned: %w", err)
 		}
+		// Ban ENFORCEMENT is not wired yet: do not claim the user is blocked.
 		return replyText(ctx, cc, fmt.Sprintf(
-			"✅ %s dibanned %s\nsampai: %s WIB\n\ncatatan: ban belum ngeblokir command/chat otomatis; runtime-nya nyusul.",
-			displayNumber(target.JID), formatDuration(dur), until.In(ownerWIBZone).Format("2006-01-02 15:04")))
+			"✅ %s dibanned %s\njadwal sampai: %s WIB\n\ncatatan: ban-nya kecatat, tapi belum ngeblokir command/chat — penegakannya nyusul.",
+			displayNumber(target.JID), formatDuration(dur),
+			time.UnixMilli(untilMS).In(ownerWIBZone).Format("2006-01-02 15:04")))
 	}
 }
 
-// parseBanDuration reads the duration tokens ("30m", "12h", "7d", "1d2h")
-// left after the target is stripped. It never guesses: an unparsable token
-// fails the command.
+// parseBanDuration parses one or more "<n><unit>" segments left after the
+// target is stripped, matching v1 parseTimeString's shape: segments may be
+// space- or concatenation-separated ("1d 2h", "1d2h", "30m"). Any character
+// outside digits/units fails the command, and both each segment's product and
+// the running sum are overflow-checked, so a hostile duration can never wrap
+// into a tiny or negative ban.
 func parseBanDuration(args []string) (time.Duration, bool) {
-	var total time.Duration
+	total := time.Duration(0)
 	found := false
-	for _, arg := range args {
-		d, ok := singleDuration(strings.ToLower(arg))
+	joined := strings.ToLower(strings.Join(args, " "))
+	i := 0
+	for i < len(joined) {
+		for i < len(joined) && (joined[i] == ' ' || joined[i] == '\t') {
+			i++
+		}
+		if i >= len(joined) {
+			break
+		}
+		start := i
+		for i < len(joined) && joined[i] >= '0' && joined[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return 0, false // a non-digit where a number is required
+		}
+		val, err := strconv.ParseInt(joined[start:i], 10, 64)
+		if err != nil || val <= 0 {
+			return 0, false
+		}
+		for i < len(joined) && (joined[i] == ' ' || joined[i] == '\t') {
+			i++
+		}
+		if i >= len(joined) {
+			return 0, false // number with no unit
+		}
+		unitDur, ok := durationUnit(joined[i])
 		if !ok {
 			return 0, false
 		}
-		total += d
+		i++
+		if val > int64((1<<63-1)/unitDur) {
+			return 0, false // segment product would overflow
+		}
+		seg := time.Duration(val) * unitDur
+		if total > time.Duration(1<<63-1)-seg {
+			return 0, false // running sum would overflow
+		}
+		total += seg
 		found = true
 	}
 	if !found || total <= 0 {
@@ -641,38 +730,20 @@ func parseBanDuration(args []string) (time.Duration, bool) {
 	return total, true
 }
 
-// singleDuration parses one "<n><unit>" segment (s/m/h/d/w).
-func singleDuration(token string) (time.Duration, bool) {
-	if token == "" {
-		return 0, false
-	}
-	unit := token[len(token)-1]
-	numPart := token[:len(token)-1]
-	if numPart == "" || !isDigits(numPart) {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(numPart, 10, 64)
-	if err != nil || n <= 0 {
-		return 0, false
-	}
-	var unitDur time.Duration
-	switch unit {
+// durationUnit maps one unit letter to its duration (v1 parseTimeString unit
+// subset: s/m/h/d/w).
+func durationUnit(u byte) (time.Duration, bool) {
+	switch u {
 	case 's':
-		unitDur = time.Second
+		return time.Second, true
 	case 'm':
-		unitDur = time.Minute
+		return time.Minute, true
 	case 'h':
-		unitDur = time.Hour
+		return time.Hour, true
 	case 'd':
-		unitDur = 24 * time.Hour
+		return 24 * time.Hour, true
 	case 'w':
-		unitDur = 7 * 24 * time.Hour
-	default:
-		return 0, false
+		return 7 * 24 * time.Hour, true
 	}
-	// Guard against n * unit overflowing time.Duration.
-	if n > int64((1<<63-1)/unitDur) {
-		return 0, false
-	}
-	return time.Duration(n) * unitDur, true
+	return 0, false
 }
