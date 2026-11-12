@@ -157,6 +157,39 @@ func craftPNGHeader(t *testing.T, w, h int) []byte {
 	return raw
 }
 
+// TestNormalizeStillImageProducesJPEG proves a validated still (including one
+// decoded from a GIF) is re-encoded to a WhatsApp-renderable JPEG, never
+// forwarded as a raw moving container.
+func TestNormalizeStillImageProducesJPEG(t *testing.T) {
+	img, _, err := ValidateImageStickerInput(gifBytes(t), MaxImageBytes)
+	if err != nil {
+		t.Fatalf("validate gif: %v", err)
+	}
+	out, err := NormalizeStillImage(img)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(out) < 3 || !bytes.Equal(out[:3], []byte("\xff\xd8\xff")) {
+		t.Fatalf("normalized bytes are not a JPEG")
+	}
+	if len(out) > MaxImageBytes {
+		t.Fatalf("normalized output exceeds cap: %d", len(out))
+	}
+}
+
+// TestMaxImageDimensionFitsPipeline proves the bomb bound matches the rest of
+// the media pipeline (4096) and is inside the process's memory budget.
+func TestMaxImageDimensionFitsPipeline(t *testing.T) {
+	if maxImageDimension != 4096 {
+		t.Fatalf("maxImageDimension = %d, want 4096 (pipeline-compatible)", maxImageDimension)
+	}
+	// A 4096x4096 RGBA frame is ~64 MiB, inside the 150 MB budget.
+	pixels := int64(maxImageDimension) * int64(maxImageDimension) * 4
+	if pixels > 96<<20 {
+		t.Fatalf("max frame %d bytes too large for the memory budget", pixels)
+	}
+}
+
 func putUint32(b []byte, v uint32) {
 	b[0] = byte(v >> 24)
 	b[1] = byte(v >> 16)

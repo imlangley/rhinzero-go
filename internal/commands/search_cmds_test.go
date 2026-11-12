@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
 	"path/filepath"
 	"strings"
@@ -40,6 +41,8 @@ type fakeSearchClient struct {
 	animeErr     error
 	pinterestErr error
 	waifuErr     error
+	providerErr  error
+	googleErr    error
 
 	calls        []string
 	lastNSFW     map[string]bool // provider name → allowNSFW received
@@ -76,6 +79,9 @@ func (f *fakeSearchClient) Pinterest(context.Context, string) ([]string, error) 
 
 func (f *fakeSearchClient) PinterestVideos(context.Context, string) ([]search.Pin, error) {
 	f.note("PinterestVideos")
+	if f.providerErr != nil {
+		return nil, f.providerErr
+	}
 	return f.pins, nil
 }
 
@@ -86,17 +92,26 @@ func (f *fakeSearchClient) PinterestVideoDownload(context.Context, string) (stri
 
 func (f *fakeSearchClient) GoogleImages(context.Context, string) ([]string, error) {
 	f.note("GoogleImages")
+	if f.googleErr != nil {
+		return nil, f.googleErr
+	}
 	return f.google, nil
 }
 
 func (f *fakeSearchClient) Safebooru(_ context.Context, args search.Args) ([]search.Result, error) {
 	f.note("Safebooru")
+	if f.providerErr != nil {
+		return nil, f.providerErr
+	}
 	return f.results, nil
 }
 
 func (f *fakeSearchClient) Danbooru(_ context.Context, args search.Args, allowNSFW bool) ([]search.Result, error) {
 	f.note("Danbooru")
 	f.recordNSFW("Danbooru", allowNSFW)
+	if f.providerErr != nil {
+		return nil, f.providerErr
+	}
 	return f.results, nil
 }
 
@@ -111,11 +126,17 @@ func (f *fakeSearchClient) WaifuIm(_ context.Context, args search.Args, allowNSF
 
 func (f *fakeSearchClient) Neko(_ context.Context, args search.Args) ([]search.Result, error) {
 	f.note("Neko")
+	if f.providerErr != nil {
+		return nil, f.providerErr
+	}
 	return f.results, nil
 }
 
 func (f *fakeSearchClient) Openverse(_ context.Context, args search.Args) ([]search.Result, error) {
 	f.note("Openverse")
+	if f.providerErr != nil {
+		return nil, f.providerErr
+	}
 	return f.results, nil
 }
 
@@ -766,5 +787,143 @@ func TestLedgerProviderFailureRefundsAndFails(t *testing.T) {
 	after, _ := h.db.GetOrCreateProfile(context.Background(), userJID, "SearchUser")
 	if after.Credits != before.Credits {
 		t.Fatalf("credits changed %d → %d (failure must refund)", before.Credits, after.Credits)
+	}
+}
+
+// ── partial delivery is a failure, never a fabricated success ──────────────
+
+// nthFailMedia fails SendImage on the Nth call so a partial batch is
+// observable. All non-send methods come from the embedded fakeMedia.
+type nthFailMedia struct {
+	*fakeMedia
+	failAt int
+	calls  int
+}
+
+func (m *nthFailMedia) SendImage(ctx context.Context, chatJID, quotedID, caption string, img []byte) error {
+	m.calls++
+	if m.calls == m.failAt {
+		return errors.New("send medio gagal")
+	}
+	return m.fakeMedia.SendImage(ctx, chatJID, quotedID, caption, img)
+}
+
+// TestSendResultsPartialFailureIsErrorWithCounts proves a send error after some
+// images already arrived is reported as a real failure (not success) with the
+// actual sent/total counts, and is NOT typed as a usage error.
+func TestSendResultsPartialFailureIsErrorWithCounts(t *testing.T) {
+	results := []search.Result{
+		{URL: "https://cdn/1.jpg", Source: "https://src/1"},
+		{URL: "https://cdn/2.jpg", Source: "https://src/2"},
+		{URL: "https://cdn/3.jpg", Source: "https://src/3"},
+	}
+	client := &fakeSearchClient{results: results, imageBytes: tinySearchPNG(t)}
+	media := &nthFailMedia{fakeMedia: &fakeMedia{}, failAt: 2}
+	reg, _ := newSearchHarness(t, client, media)
+	err, cc := runSearch(t, reg, media, "safebooru", "miku")
+	if err == nil {
+		t.Fatal("partial delivery reported full success")
+	}
+	if !cc.MediaFailed() {
+		t.Error("partial delivery did not mark media failed")
+	}
+	if !strings.Contains(err.Error(), "1/3") {
+		t.Errorf("error lacks actual counts 1/3: %v", err)
+	}
+	if len(media.images) != 1 {
+		t.Errorf("images delivered = %d, want 1 (the one that arrived)", len(media.images))
+	}
+	var ue *dispatch.UsageError
+	if errors.As(err, &ue) {
+		t.Error("partial delivery wrongly typed as UsageError")
+	}
+}
+
+// TestSendResultsAllSuccessIsNil keeps the all-success case a clean nil.
+func TestSendResultsAllSuccessIsNil(t *testing.T) {
+	results := []search.Result{
+		{URL: "https://cdn/1.jpg", Source: "https://src/1"},
+		{URL: "https://cdn/2.jpg", Source: "https://src/2"},
+	}
+	client := &fakeSearchClient{results: results, imageBytes: tinySearchPNG(t)}
+	media := &fakeMedia{}
+	reg, _ := newSearchHarness(t, client, media)
+	err, cc := runSearch(t, reg, media, "safebooru", "miku")
+	if err != nil {
+		t.Fatalf("all-success returned err = %v", err)
+	}
+	if cc.MediaFailed() {
+		t.Error("all-success marked media failed")
+	}
+	if len(media.images) != 2 {
+		t.Fatalf("images sent = %d, want 2", len(media.images))
+	}
+}
+
+// ── provider-not-configured is typed no-work for every family ──────────────
+
+func TestProviderUnavailableAllFamiliesTypedUsage(t *testing.T) {
+	families := []struct {
+		cmd   string
+		args  string
+		build func(err error) *fakeSearchClient
+	}{
+		{"safebooru", "miku", func(err error) *fakeSearchClient { return &fakeSearchClient{providerErr: err} }},
+		{"openverse", "sunset", func(err error) *fakeSearchClient { return &fakeSearchClient{providerErr: err} }},
+		{"danbooru", "miku", func(err error) *fakeSearchClient { return &fakeSearchClient{providerErr: err} }},
+		{"neko", "", func(err error) *fakeSearchClient { return &fakeSearchClient{providerErr: err} }},
+		{"pin", "anime", func(err error) *fakeSearchClient { return &fakeSearchClient{pinterestErr: err} }},
+		{"pinstik", "anime", func(err error) *fakeSearchClient { return &fakeSearchClient{pinterestErr: err} }},
+		{"gis", "cat", func(err error) *fakeSearchClient { return &fakeSearchClient{googleErr: err} }},
+		{"pinvid", "anime", func(err error) *fakeSearchClient { return &fakeSearchClient{providerErr: err} }},
+		{"waifu", "waifu", func(err error) *fakeSearchClient { return &fakeSearchClient{waifuErr: err} }},
+	}
+	for _, tc := range families {
+		client := tc.build(search.ErrProviderUnavailable)
+		media := &fakeMedia{}
+		reg, _ := newSearchHarness(t, client, media)
+		err, cc := runSearch(t, reg, media, tc.cmd, tc.args)
+		if err == nil {
+			t.Errorf("%s: expected typed usage, got nil", tc.cmd)
+			continue
+		}
+		var ue *dispatch.UsageError
+		if !errors.As(err, &ue) {
+			t.Errorf("%s: err = %v, want *dispatch.UsageError", tc.cmd, err)
+		}
+		if cc.MediaFailed() {
+			t.Errorf("%s: unavailable provider marked media failed (would double-hint)", tc.cmd)
+		}
+	}
+}
+
+// ── animated GIF still is normalized to a renderable JPEG ──────────────────
+
+func tinySearchGIF(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewPaletted(image.Rect(0, 0, 4, 4), color.Palette{color.Black, color.White})
+	var buf bytes.Buffer
+	if err := gif.Encode(&buf, img, nil); err != nil {
+		t.Fatalf("gif: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestSendImageNormalizesGIFToJPEG(t *testing.T) {
+	client := &fakeSearchClient{
+		results:    []search.Result{{URL: "https://cdn/x.gif", Source: "https://src"}},
+		imageBytes: tinySearchGIF(t),
+	}
+	media := &fakeMedia{}
+	reg, _ := newSearchHarness(t, client, media)
+	if err, _ := runSearch(t, reg, media, "safebooru", "miku"); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if len(media.images) != 1 {
+		t.Fatalf("images = %d", len(media.images))
+	}
+	sent := media.images[0]
+	if len(sent) < 3 || !bytes.Equal(sent[:3], []byte("\xff\xd8\xff")) {
+		t.Fatalf("sent bytes are not a JPEG still (raw container forwarded?)")
 	}
 }

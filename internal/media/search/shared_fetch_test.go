@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,24 +95,101 @@ func TestDefaultGETBlocksPrivateLiteral(t *testing.T) {
 	}
 }
 
-// ── pixiv fixed-host redirect: cross-host refused, allowlisted followed ─────
+// ── POST: rejects redirects (no body replay) and non-positive caps ──────────
 
-func TestPixivRedirectPolicyRejectsForeignHost(t *testing.T) {
+func TestDefaultPOSTRefusesRedirectToReplayBody(t *testing.T) {
+	var calls []string
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.String())
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": []string{"http://10.0.0.1/steal"}},
+			Body:       http.NoBody,
+			Request:    r,
+		}, nil
+	})
+
+	// A public LITERAL IP passes ValidatePublicURL without DNS; the fake
+	// transport keeps the test offline. The redirect policy must stop before a
+	// second request replays the user body.
+	c := NewClient(ClientOptions{PublicHTTPClient: &http.Client{Transport: rt}})
+	_, err := c.post(context.Background(), "http://93.184.216.34/x", "application/octet-stream", []byte("secret-body"), 1<<10)
+	if err == nil {
+		t.Fatal("POST redirect was followed")
+	}
+	if len(calls) != 1 {
+		t.Fatalf("POST body replayed: transport calls = %v", calls)
+	}
+	for _, u := range calls {
+		if strings.Contains(u, "10.0.0.1") {
+			t.Fatal("user body was replayed to the redirect target")
+		}
+	}
+}
+
+func TestDefaultPOSTRejectsNonPositiveCap(t *testing.T) {
+	// postGuarded must reject an unbounded cap before any DNS/request work.
+	_, err := postGuarded(context.Background(), nil, Request{
+		URL: "https://example.com/x", Method: http.MethodPost, Body: []byte("y"), MaxBytes: 0,
+	})
+	if err == nil || !strings.Contains(err.Error(), "maxBytes") {
+		t.Fatalf("non-positive maxBytes accepted: %v", err)
+	}
+}
+
+// ── pixiv fixed-host redirect: foreign origin refused, same origin followed ──
+
+func TestPixivRedirectPolicyRejectsForeignOrigin(t *testing.T) {
 	c := NewClient(ClientOptions{})
+	origin := "app-api.pixiv.net"
+	policy := c.pixivRedirectPolicy(origin)
+
 	req, _ := http.NewRequest(http.MethodGet, "https://evil.example/steal", nil)
-	if err := c.pixivRedirectPolicy(req, []*http.Request{{}}); err == nil {
-		t.Fatal("cross-host pixiv redirect accepted")
+	if err := policy(req, []*http.Request{{}}); err == nil {
+		t.Fatal("cross-origin pixiv redirect accepted")
+	}
+
+	// A different allowlisted host is still a different ORIGIN: refuse it so a
+	// bearer/refresh token can never move between pixiv hosts.
+	cross, _ := http.NewRequest(http.MethodGet, "https://i.pximg.net/img/x.jpg", nil)
+	if err := policy(cross, []*http.Request{{}}); err == nil {
+		t.Fatal("allowlisted cross-origin redirect accepted")
 	}
 
 	ok, _ := http.NewRequest(http.MethodGet, "https://app-api.pixiv.net/v1/search/illust", nil)
-	if err := c.pixivRedirectPolicy(ok, []*http.Request{{}}); err != nil {
-		t.Fatalf("allowlisted pixiv redirect refused: %v", err)
+	if err := policy(ok, []*http.Request{{}}); err != nil {
+		t.Fatalf("same-origin pixiv redirect refused: %v", err)
 	}
 
 	// Chain cap.
 	via := make([]*http.Request, aitools.MaxRedirectHops)
-	if err := c.pixivRedirectPolicy(ok, via); err == nil {
+	if err := policy(ok, via); err == nil {
 		t.Fatal("pixiv redirect chain cap not enforced")
+	}
+}
+
+// TestPixivURLGuardRejectsDowngradeUserinfoPort proves the per-hop URL guard,
+// not just the hostname allowlist.
+func TestPixivURLGuardRejectsDowngradeUserinfoPort(t *testing.T) {
+	c := NewClient(ClientOptions{})
+	cases := []string{
+		"http://app-api.pixiv.net/v1/search/illust",       // scheme downgrade
+		"https://user:pw@app-api.pixiv.net/v1/search",     // userinfo
+		"https://app-api.pixiv.net:8443/v1/search/illust", // non-default port
+		"https://evil.example/x",                          // not allowlisted
+	}
+	for _, raw := range cases {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		if err := c.validatePixivURL(u); err == nil {
+			t.Errorf("%q accepted, want reject", raw)
+		}
+	}
+	good, _ := url.Parse("https://app-api.pixiv.net/v1/search/illust")
+	if err := c.validatePixivURL(good); err != nil {
+		t.Errorf("valid URL rejected: %v", err)
 	}
 }
 

@@ -141,17 +141,26 @@ func searchUsage(description string, usage ...string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// usage returns the typed no-work rejection. The handler returns it directly
-// and sends NO reply: the dispatcher refunds in FULL once and sends Message.
-func usage(message string) error { return &dispatch.UsageError{Message: message} }
-
 // unavailable is the "wiring not ready" no-work path (nil client or media).
 func unavailable(reason string) error {
 	text := "fitur pencarian gambar belum siap 🙏"
 	if reason != "" {
 		text += " (" + reason + ")"
 	}
-	return usage(text)
+	return &dispatch.UsageError{Message: text}
+}
+
+// failProvider classifies a provider error the same way for every family. A
+// missing provider configuration (ErrProviderUnavailable) is a typed no-work
+// outcome: full refund, one hint, NO MarkMediaFailed. Any other error is a real
+// failure the dispatcher refunds with the media ratio. reason, when non-empty,
+// is appended to the wiring hint (e.g. which env var is missing).
+func failProvider(cc *dispatch.CommandContext, label, reason string, err error) error {
+	if errors.Is(err, search.ErrProviderUnavailable) {
+		return unavailable(reason)
+	}
+	cc.MarkMediaFailed()
+	return fmt.Errorf("%s: %w", label, err)
 }
 
 // ready reports whether the provider client and media messenger are wired.
@@ -179,6 +188,10 @@ func resultCaption(fallbackTitle string, result search.Result, index int) string
 
 // sendImage downloads one result image through the guarded client and sends
 // it. Pixiv CDN URLs need the Referer header, so they go through PixivImage.
+//
+// The validated bytes are normalized to a JPEG still before send: an animated
+// GIF/WebP forwarded raw would be labelled a still image WhatsApp cannot prove
+// it renders. If normalization fails, the already-validated original is sent.
 func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext, caption string, result search.Result) error {
 	var (
 		data []byte
@@ -192,8 +205,12 @@ func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext
 	if err != nil {
 		return err
 	}
-	if _, _, err := search.ValidateImageStickerInput(data, search.MaxImageBytes); err != nil {
+	img, _, err := search.ValidateImageStickerInput(data, search.MaxImageBytes)
+	if err != nil {
 		return err
+	}
+	if still, nerr := search.NormalizeStillImage(img); nerr == nil {
+		data = still
 	}
 	return sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, data)
 }
@@ -202,20 +219,23 @@ func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext
 // and reports how many actually went out. It caps the slice at search.MaxAmount
 // as defense in depth: a provider that ignores the requested amount can never
 // make the bot emit an unbounded batch.
+//
+// A send error after some images already arrived is NOT success: it returns the
+// real error (so the dispatcher refunds/owns the failure line) WITH the actual
+// sent/total counts, never a fabricated nil. Ambiguous-failure sends are never
+// retried, so a message can never be duplicated.
 func (sc *searchCmds) sendResults(ctx context.Context, cc *dispatch.CommandContext, title string, results []search.Result) (int, error) {
 	if len(results) > search.MaxAmount {
 		results = results[:search.MaxAmount]
 	}
+	total := len(results)
 	sent := 0
 	for idx, result := range results {
 		if err := ctx.Err(); err != nil {
-			return sent, err
+			return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
 		}
 		if err := sc.sendImage(ctx, cc, resultCaption(title, result, idx+1), result); err != nil {
-			if sent == 0 {
-				return 0, err
-			}
-			return sent, nil // partial delivery: keep what already arrived
+			return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
 		}
 		sent++
 	}
@@ -232,17 +252,16 @@ func (sc *searchCmds) imageResults(
 	}
 	args := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
 	if args.Text == "" {
-		return usage(usageText)
+		return &dispatch.UsageError{Message: usageText}
 	}
 	results, err := fetch(ctx, args.Args())
 	if err != nil {
-		cc.MarkMediaFailed()
-		return fmt.Errorf("%s: %w", title, err)
+		return failProvider(cc, title, "", err)
 	}
 	if len(results) == 0 {
 		// A real, succeeded query with zero hits is an honest no-work outcome;
 		// the frame is refunded and the single hint explains it.
-		return usage(fmt.Sprintf("ga nemu gambar yang cocok di %s.", title))
+		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
 	}
 	sent, err := sc.sendResults(ctx, cc, title, results)
 	if err != nil {
@@ -268,24 +287,25 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		}
 		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
 		if q.Text == "" {
-			return usage(usageText)
+			return &dispatch.UsageError{Message: usageText}
 		}
 		urls, err := sc.client.Pinterest(ctx, q.Text)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("pinterest: %w", err)
+			return failProvider(cc, "pinterest", "", err)
 		}
 		// v1 paginates the already-fetched list client-side
 		// (sendPinterestCarousel: data.slice(offset, offset+amount)).
 		offset := (q.Page - 1) * q.Amount
 		if offset >= len(urls) {
-			return usage("Hasil berikutnya udah habis.")
+			return &dispatch.UsageError{Message: "Hasil berikutnya udah habis."}
 		}
 		end := min(offset+q.Amount, len(urls))
+		total := end - offset
 		sent := 0
 		for idx, rawURL := range urls[offset:end] {
 			if err := ctx.Err(); err != nil {
-				return err
+				cc.MarkMediaFailed()
+				return fmt.Errorf("pinterest: kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
 			}
 			result := search.Result{
 				URL:    rawURL,
@@ -293,17 +313,13 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 				Title:  fmt.Sprintf("Pinterest #%d", offset+idx+1),
 			}
 			if err := sc.sendImage(ctx, cc, resultCaption("Pinterest", result, offset+idx+1), result); err != nil {
-				if sent == 0 {
-					cc.MarkMediaFailed()
-					return fmt.Errorf("pinterest: %w", err)
-				}
-				break
+				// A partial batch is NOT success: surface the real error with
+				// the actual count so the dispatcher refunds and the user is
+				// told what arrived. Never retried (no duplicate sends).
+				cc.MarkMediaFailed()
+				return fmt.Errorf("pinterest: kirim %d/%d gambar gagal: %w", sent, total, err)
 			}
 			sent++
-		}
-		if sent == 0 {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("pinterest: tidak ada gambar yang berhasil dikirim")
 		}
 		return nil
 	}
@@ -328,15 +344,14 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 		}
 		query := strings.TrimSpace(cc.Envelope.RawArgs)
 		if query == "" {
-			return usage(usageText)
+			return &dispatch.UsageError{Message: usageText}
 		}
 		urls, err := sc.client.Pinterest(ctx, query)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("pinstik: %w", err)
+			return failProvider(cc, "pinstik", "", err)
 		}
 		if len(urls) == 0 {
-			return usage("Tidak ditemukan!")
+			return &dispatch.UsageError{Message: "Tidak ditemukan!"}
 		}
 		pool := urls
 		if len(pool) > search.MaxPinterestPicks {
@@ -358,6 +373,7 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("pinstik: %w", err)
 		}
 		if err := sc.deps.Media.SendSticker(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, webp); err != nil {
+			cc.MarkMediaFailed()
 			return fmt.Errorf("pinstik send: %w", err)
 		}
 		return nil
@@ -378,15 +394,14 @@ func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 		}
 		query := strings.TrimSpace(cc.Envelope.RawArgs)
 		if query == "" {
-			return usage(usageText)
+			return &dispatch.UsageError{Message: usageText}
 		}
 		urls, err := sc.client.GoogleImages(ctx, query)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("gis: %w", err)
+			return failProvider(cc, "gis", "", err)
 		}
 		if len(urls) == 0 {
-			return usage("Tidak ditemukan!")
+			return &dispatch.UsageError{Message: "Tidak ditemukan!"}
 		}
 		rawURL := urls[rand.Intn(len(urls))] //nolint:gosec // cosmetic pick, not security
 		result := search.GoogleImageResult(rawURL, query)
@@ -413,23 +428,24 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 		}
 		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
 		if q.Text == "" {
-			return usage(usageText)
+			return &dispatch.UsageError{Message: usageText}
 		}
 		pins, err := sc.client.PinterestVideos(ctx, q.Text)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("pinvid: %w", err)
+			return failProvider(cc, "pinvid", "", err)
 		}
 		if len(pins) == 0 {
-			return usage("Video tidak ditemukan!")
+			return &dispatch.UsageError{Message: "Video tidak ditemukan!"}
 		}
 		if len(pins) > q.Amount {
 			pins = pins[:q.Amount]
 		}
+		total := len(pins)
 		sent := 0
 		for _, pin := range pins {
 			if err := ctx.Err(); err != nil {
-				return err
+				cc.MarkMediaFailed()
+				return fmt.Errorf("pinvid: kirim %d/%d video lalu dibatalkan: %w", sent, total, err)
 			}
 			videoURL, err := sc.client.PinterestVideoDownload(ctx, pin.Link)
 			if err != nil || videoURL == "" {
@@ -449,10 +465,10 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 			}
 			caption := title + "\nSource: " + pin.Link
 			if err := sc.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, data); err != nil {
-				if sent == 0 {
-					return fmt.Errorf("pinvid send: %w", err)
-				}
-				break
+				// Partial delivery is a failure, not a success: keep what
+				// arrived, report the real count, never retry.
+				cc.MarkMediaFailed()
+				return fmt.Errorf("pinvid: kirim %d/%d video gagal: %w", sent, total, err)
 			}
 			sent++
 		}
@@ -483,7 +499,7 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 		hasMedia := env.Media.Kind != ingest.MediaNone ||
 			(env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 		if !hasMedia {
-			return usage(usageText)
+			return &dispatch.UsageError{Message: usageText}
 		}
 		data, _, err := sc.deps.DownloadMedia(ctx, env)
 		if err != nil {
@@ -496,11 +512,10 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 		}
 		matches, err := sc.client.TraceMoe(ctx, data)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("animesearch: %w", err)
+			return failProvider(cc, "animesearch", "", err)
 		}
 		if len(matches) == 0 {
-			return usage("❌ Tidak ditemukan informasi anime untuk gambar yang diberikan.")
+			return &dispatch.UsageError{Message: "❌ Tidak ditemukan informasi anime untuk gambar yang diberikan."}
 		}
 		best := matches[0]
 		caption := search.AnimeCaption(best)
@@ -509,7 +524,10 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 		// so answer with the caption rather than failing the whole command.
 		preview, err := sc.client.Image(ctx, best.Image)
 		if err == nil {
-			if _, _, verr := search.ValidateImageStickerInput(preview, search.MaxImageBytes); verr == nil {
+			if img, _, verr := search.ValidateImageStickerInput(preview, search.MaxImageBytes); verr == nil {
+				if still, nerr := search.NormalizeStillImage(img); nerr == nil {
+					preview = still
+				}
 				if sendErr := sc.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, caption, preview); sendErr == nil {
 					return nil
 				}
@@ -549,7 +567,7 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		}
 		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
 		if q.Text == "" {
-			return usage(usageText)
+			return &dispatch.UsageError{Message: usageText}
 		}
 		// SAFE by default. R-18 is an explicit opt-in: `--nsfw` AND
 		// owner/admin AND `--confirm`. `--confirm` alone is not an NSFW
@@ -557,20 +575,19 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		allowNSFW := false
 		if q.NSFW {
 			if !cc.IsOwner && !cc.IsGroupAdmin {
-				return usage("🔞 Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup.")
+				return &dispatch.UsageError{Message: "🔞 Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup."}
 			}
 			if !q.Confirm {
-				return usage("🔞 Danbooru bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut.")
+				return &dispatch.UsageError{Message: "🔞 Danbooru bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
 		results, err := sc.client.Danbooru(ctx, q.Args(), allowNSFW)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("danbooru: %w", err)
+			return failProvider(cc, "danbooru", "", err)
 		}
 		if len(results) == 0 {
-			return usage("ga nemu gambar yang cocok di Danbooru.")
+			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok di Danbooru."}
 		}
 		sent, err := sc.sendResults(ctx, cc, "Danbooru", results)
 		if err != nil {
@@ -598,17 +615,16 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 		allowNSFW := false
 		if q.NSFW {
 			if !q.Confirm {
-				return usage("⚠️ Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut.")
+				return &dispatch.UsageError{Message: "⚠️ Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
 		results, err := sc.client.WaifuIm(ctx, q.Args(), allowNSFW)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("waifu: %w", err)
+			return failProvider(cc, "waifu", "", err)
 		}
 		if len(results) == 0 {
-			return usage("ga nemu gambar yang cocok di Waifu.im.")
+			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok di Waifu.im."}
 		}
 		sent, err := sc.sendResults(ctx, cc, "Waifu.im", results)
 		if err != nil {
@@ -635,11 +651,10 @@ func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
 		results, err := sc.client.Neko(ctx, q.Args())
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("neko: %w", err)
+			return failProvider(cc, "neko", "", err)
 		}
 		if len(results) == 0 {
-			return usage("ga nemu neko yang cocok.")
+			return &dispatch.UsageError{Message: "ga nemu neko yang cocok."}
 		}
 		sent, err := sc.sendResults(ctx, cc, "NekosAPI", results)
 		if err != nil {
@@ -691,30 +706,26 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 		}
 		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
 		if q.Text == "" {
-			return usage(usageText)
+			return &dispatch.UsageError{Message: usageText}
 		}
 		if nsfw {
 			// v1 search.js:1314-1332: group use is owner/admin only, and the
 			// R-18 warning must be confirmed.
 			if cc.Envelope.IsGroup && !cc.IsOwner && !cc.IsGroupAdmin {
-				return usage("🔞 Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja.")
+				return &dispatch.UsageError{Message: "🔞 Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
 			}
 			if !q.Confirm {
-				return usage("🔞 Pixiv NSFW bisa menampilkan konten R-18. Tambahin `--confirm` kalau mau lanjut.")
+				return &dispatch.UsageError{Message: "🔞 Pixiv NSFW bisa menampilkan konten R-18. Tambahin `--confirm` kalau mau lanjut."}
 			}
 		}
 		results, err := sc.client.Pixiv(ctx, q.Args(), mode)
 		if err != nil {
 			// A missing refresh token is a configuration no-work outcome, not
 			// a command failure: refund and say so without burning credit.
-			if errors.Is(err, search.ErrProviderUnavailable) {
-				return unavailable("PIXIV_REFRESH_TOKEN belum di-set")
-			}
-			cc.MarkMediaFailed()
-			return fmt.Errorf("pixiv: %w", err)
+			return failProvider(cc, "pixiv", "PIXIV_REFRESH_TOKEN belum di-set", err)
 		}
 		if len(results) == 0 {
-			return usage(emptyText)
+			return &dispatch.UsageError{Message: emptyText}
 		}
 		sent, err := sc.sendResults(ctx, cc, title, results)
 		if err != nil {

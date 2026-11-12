@@ -8,7 +8,7 @@ import (
 	// Image decoders register their formats; a webp sniff + jpeg/png/gif are
 	// all WhatsApp accepts for a sticker pipeline input.
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
@@ -90,4 +90,25 @@ func ValidateImageStickerInput(data []byte, maxBytes int) (image.Image, string, 
 		return nil, "", fmt.Errorf("%w: %v", ErrUnsupportedMedia, err)
 	}
 	return img, mime, nil
+}
+
+// NormalizeStillImage re-encodes one validated decoded still image into a
+// WhatsApp-renderable still (JPEG). It exists because the source may be an
+// animated GIF/WebP: forwarding those raw bytes as a SendImage labels a moving
+// container WhatsApp may not render as a still. Re-encoding a single frame to
+// JPEG is the conservative, supported output — never a fake codec.
+//
+// The decoded frame is already dimension-bounded by ValidateImageStickerInput,
+// so this cannot allocate an oversized buffer; the byte cap is re-checked after
+// encode as defense in depth. On encode failure the caller falls back to the
+// original validated bytes.
+func NormalizeStillImage(img image.Image) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnsupportedMedia, err)
+	}
+	if buf.Len() == 0 || buf.Len() > MaxImageBytes {
+		return nil, fmt.Errorf("%w: normalisasi gambar melebihi %d byte", ErrUnsupportedMedia, MaxImageBytes)
+	}
+	return buf.Bytes(), nil
 }
