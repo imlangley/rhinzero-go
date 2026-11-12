@@ -391,3 +391,79 @@ func TestMediaSizeCapTable(t *testing.T) {
 		}
 	}
 }
+
+// ── SendDocument (.ytmp3 document path) ─────────────────────────────────────
+
+// documentMessenger mirrors commands.DocumentMessenger's signature. That
+// interface is defined in the downloader lane (internal/commands), which this
+// lane does not own, so the seam is asserted structurally here: once merged,
+// waAdapter satisfies the real interface with no change.
+type documentMessenger interface {
+	SendDocument(ctx context.Context, chatJID, quotedID, fileName, mime string, data []byte) error
+}
+
+// TestSendDocumentSeam pins the adapter's SendDocument signature so it cannot
+// silently drift from the commands.DocumentMessenger contract `.ytmp3` uses.
+func TestSendDocumentSeam(t *testing.T) {
+	var _ documentMessenger = (*waAdapter)(nil)
+}
+
+// TestSendDocumentValidation proves bad input is rejected before any upload:
+// empty payload, oversize body, and a blank file name never reach the sender.
+func TestSendDocumentValidation(t *testing.T) {
+	const chat = "120363021212121212@g.us"
+	cases := []struct {
+		name     string
+		fileName string
+		data     []byte
+		wantSub  string
+	}{
+		{"empty payload", "a.mp3", nil, "empty payload"},
+		{"oversize", "a.mp3", make([]byte, (32<<20)+1), "exceeds"},
+		{"blank name", "   ", []byte("ID3\x04\x00\x00"), "empty file name"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &waAdapter{}
+			err := w.SendDocument(context.Background(), chat, "", tc.fileName, "audio/mpeg", tc.data)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantSub)
+			}
+		})
+	}
+}
+
+// TestSendDocumentRoutesToSender proves a valid document passes validation and
+// reaches the shared Sender funnel: a zero-value Sender has no client, so
+// SendMedia returns ErrNotConnected (not a panic, not a validation error).
+func TestSendDocumentRoutesToSender(t *testing.T) {
+	w := &waAdapter{sender: &wapkg.Sender{}}
+	err := w.SendDocument(context.Background(), "120363021212121212@g.us", "", "song.mp3", "audio/mpeg", []byte("ID3\x04\x00\x00\x00\x00"))
+	if !errors.Is(err, whatsmeow.ErrNotConnected) {
+		t.Fatalf("err = %v, want ErrNotConnected (reached the sender funnel)", err)
+	}
+}
+
+// TestResolveDocumentMime proves a positive magic-byte match corrects a wrong
+// declaration (PNG bytes labelled audio/mpeg), while an inconclusive sniff
+// (MP3 with an ID3 tag, which Go still recognizes) keeps the declared MIME.
+func TestResolveDocumentMime(t *testing.T) {
+	cases := []struct {
+		name     string
+		declared string
+		data     []byte
+		want     string
+	}{
+		{"magic wins over declaration", "audio/mpeg", pngPayload, "image/png"},
+		{"declared kept when sniff matches", "audio/mpeg", []byte("ID3\x04\x00\x00\x00\x00\x00\x00"), "audio/mpeg"},
+		{"declared kept when sniff inconclusive", "audio/amr", []byte("#!AMR\n....."), "audio/amr"},
+		{"empty declaration sniffs generic", "", []byte("\x00\x01\x02unrecognized-payload"), "application/octet-stream"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveDocumentMime(tc.declared, tc.data); got != tc.want {
+				t.Fatalf("resolveDocumentMime(%q, ...) = %q, want %q", tc.declared, got, tc.want)
+			}
+		})
+	}
+}

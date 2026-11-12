@@ -186,6 +186,46 @@ func (w *waAdapter) SendAudio(ctx context.Context, chatJID, quotedID string, aud
 	return err
 }
 
+// SendDocument sends one file as a WhatsApp document (v1 sendContent dlAudioDoc
+// path, e.g. `.ytmp3`), labelled with the caller's file name and MIME. It routes
+// through the same Sender.SendMedia funnel as the sibling media wrappers so the
+// upload and the SendProto hooks (ephemeral stamp) still apply, and re-checks
+// the document byte cap before the upload allocates. Quoting (quotedID) is
+// wired by the parent, like SendImage/SendVideo/SendAudio.
+func (w *waAdapter) SendDocument(ctx context.Context, chatJID, quotedID, fileName, mime string, data []byte) error {
+	if len(data) == 0 {
+		return errors.New("wa adapter: send document: empty payload")
+	}
+	if int64(len(data)) > mediaDocumentCap {
+		return fmt.Errorf("wa adapter: send document: %d bytes exceeds the %d byte cap", len(data), mediaDocumentCap)
+	}
+	name := strings.TrimSpace(fileName)
+	if name == "" {
+		return errors.New("wa adapter: send document: empty file name")
+	}
+	_, err := w.sender.SendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+		Kind:     wapkg.MediaKindDocument,
+		Data:     data,
+		MimeType: resolveDocumentMime(mime, data),
+		FileName: name,
+	})
+	return err
+}
+
+// resolveDocumentMime labels an outbound document: a positive magic-byte match
+// wins so a mislabeled payload is corrected, otherwise the caller's declared
+// MIME is kept (`.ytmp3` labels its MP3 export "audio/mpeg"), and an unspecified
+// MIME falls back to a generic sniff.
+func resolveDocumentMime(declared string, data []byte) string {
+	if m := magicMIME(data); m != "" {
+		return m
+	}
+	if declared != "" {
+		return declared
+	}
+	return http.DetectContentType(data)
+}
+
 func parseJID(s string) types.JID {
 	jid, _ := types.ParseJID(s)
 	return jid
