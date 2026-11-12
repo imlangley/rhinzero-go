@@ -84,6 +84,21 @@ func (w *welcomer) buildNotice(ctx context.Context, groupJID types.JID, particip
 		}
 		return welcomeNotice{}, false
 	}
+	// Leave uses its OWN gate from the features document (v1 stubTypeMsg.js:148
+	// falls back to welcome only when the leave key is absent); welcome keeps
+	// the legacy scalar the `.on welcome` sync writes.
+	var feats store.GroupFeatures
+	if isLeave {
+		f, ferr := w.db.GetGroupFeatures(ctx, groupJID.String())
+		if ferr != nil {
+			w.logger.Warn("group_notice_features_failed", "jid", groupJID.String(), "err", ferr.Error())
+			return welcomeNotice{}, false
+		}
+		feats = f
+	}
+	if !shouldSendNotice(gs, feats, isLeave) {
+		return welcomeNotice{}, false
+	}
 	var subject, desc string
 	if gi, err := w.client.GetGroupInfo(ctx, groupJID); err == nil && gi != nil {
 		subject, desc = gi.Name, gi.Topic
@@ -91,11 +106,20 @@ func (w *welcomer) buildNotice(ctx context.Context, groupJID types.JID, particip
 	return noticeFor(gs, isLeave, participants, subject, desc)
 }
 
-// noticeFor is the pure gate + render: nil second return means "send nothing".
-func noticeFor(gs store.GroupSettings, isLeave bool, participants []types.JID, subject, desc string) (welcomeNotice, bool) {
-	if !gs.WelcomeEnabled {
-		return welcomeNotice{}, false
+// shouldSendNotice is the pure enable gate: a welcome uses the legacy scalar
+// (kept in sync by `.on welcome`); a leave uses the features leave value, which
+// falls back to that same welcome truth when the key was never set
+// (v1 stubTypeMsg.js:148).
+func shouldSendNotice(gs store.GroupSettings, feats store.GroupFeatures, isLeave bool) bool {
+	if isLeave {
+		return feats.LeaveNoticeEnabled(gs.WelcomeEnabled)
 	}
+	return gs.WelcomeEnabled
+}
+
+// noticeFor is the pure render of a join/leave notice; the enable gate is
+// decided by shouldSendNotice. A nil second return means "send nothing".
+func noticeFor(gs store.GroupSettings, isLeave bool, participants []types.JID, subject, desc string) (welcomeNotice, bool) {
 	members, mentions := memberText(participants)
 	if len(mentions) == 0 {
 		return welcomeNotice{}, false
