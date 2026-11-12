@@ -6,15 +6,21 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/png"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 // ── registration / alias contract (v1 source) ──────────────────────────────
@@ -116,6 +122,50 @@ func TestBoundedUploadNameCaps(t *testing.T) {
 	}
 }
 
+// TestUploadFilenamesMatchV1: catbox/tmpfiles send "<unix-ms>.<ext>"; the
+// Termai CDN sends "file.<ext>" (v1 uploaders).
+func TestUploadFilenamesMatchV1(t *testing.T) {
+	check := func(provider, wantPrefix string, exact bool) {
+		u, _, msgr := newTestUtilDeps(t)
+		var seen string
+		u.ud.fetchPostForm = func(_ context.Context, _ string, f *formBody) ([]byte, error) {
+			for _, fld := range f.Fields {
+				if fld.FileName != "" {
+					seen = fld.FileName
+				}
+			}
+			switch provider {
+			case "catbox":
+				return []byte("https://catbox.moe/x.png"), nil
+			case "tmpfiles":
+				return []byte(`{"data":{"url":"https://tmpfiles.org/1/x.png"}}`), nil
+			default:
+				return []byte(`{"path":"https://c.termai.cc/f/x.png"}`), nil
+			}
+		}
+		if provider == "termaicdn" {
+			u.deps.Env = &config.Env{TermauCDNKey: "k"}
+		}
+		env := ingest.Envelope{ChatJID: "c", Command: provider, Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
+		cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
+		if err := u.uploadCmd(provider)(context.Background(), cc); err != nil {
+			t.Fatalf("%s: %v", provider, err)
+		}
+		if exact {
+			if seen != wantPrefix {
+				t.Errorf("%s filename = %q, want %q", provider, seen, wantPrefix)
+			}
+			return
+		}
+		if !strings.HasSuffix(seen, wantPrefix) {
+			t.Errorf("%s filename = %q, want suffix %q", provider, seen, wantPrefix)
+		}
+	}
+	check("termaicdn", "file.png", true)
+	check("catbox", ".png", false)
+	check("tmpfiles", ".png", false)
+}
+
 // ── multipart body cap + cross-host 307/308 refusal ─────────────────────────
 
 // TestHTTPPostFormBodyCap: a body over maxUploadBody is refused before any
@@ -143,6 +193,151 @@ func TestSanitizeFetchErrorHidesKey(t *testing.T) {
 	if !errors.Is(got, tools.ErrPrivateAddress) {
 		t.Fatalf("errors.Is lost the cause: %v", got)
 	}
+}
+
+// ── v1 provider-contract proofs (handler level, offline seams) ─────────────
+
+// TestEmojiMixUsesTopLevelResultURLAsSticker: v1 maker.js:881/886 requests
+// png_transparent and reads results[].url, then renders a STICKER (never
+// SendVideo). A media_formats-only body must be treated as "emoji ga support".
+func TestEmojiMixReadsResultURLNotMediaFormats(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	u.deps.Env = &config.Env{TenorAPIKey: "k"}
+	var gotURL string
+	u.ud.fetchGet = func(_ context.Context, url string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		switch {
+		case strings.Contains(url, "tenor.googleapis.com"):
+			if !strings.Contains(url, "media_filter=png_transparent") {
+				t.Errorf("tenor request missing png_transparent: %q", url)
+			}
+			return []byte(`{"results":[{"url":"https://media.tenor.com/x.png"}]}`), nil
+		default:
+			gotURL = url
+			return tinyPNG(t), nil
+		}
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "emojimix", RawArgs: "a+b"}, Reply: msgr}
+	if err := u.emojiMixCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("emojimix: %v", err)
+	}
+	if gotURL != "https://media.tenor.com/x.png" {
+		t.Fatalf("fetched %q, want the results[].url", gotURL)
+	}
+	if len(media.stickers) != 1 {
+		t.Fatalf("stickers=%d videos=%d, want 1 sticker / 0 video", len(media.stickers), len(media.videos))
+	}
+	if len(media.videos) != 0 {
+		t.Fatal("emojimix must not send video (v1 renders a sticker)")
+	}
+}
+
+// TestEmojiMixMediaFormatsOnlyIsUnsupported: the old media_formats shape must
+// not be accepted as a result (v1 has no such field).
+func TestEmojiMixMediaFormatsOnlyIsUnsupported(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	u.deps.Env = &config.Env{TenorAPIKey: "k"}
+	u.ud.fetchGet = func(_ context.Context, url string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		return []byte(`{"results":[{"media_formats":{"png_transparent":{"url":"https://x/y.png"}}}]}`), nil
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "emojimix", RawArgs: "a+b"}, Reply: msgr}
+	err := u.emojiMixCmd()(context.Background(), cc)
+	if !isUsageErr(err, "emoji ga support") {
+		t.Fatalf("media_formats-only body err = %v, want usage 'emoji ga support'", err)
+	}
+}
+
+// TestGttsSendsVoiceNoteFalse: v1 tts.js:138 sends a normal audio file
+// (mimetype audio/mpeg), not a PTT/voice note.
+func TestGttsSendsNormalAudioNotPtt(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return []byte("ID3\x03\x00\x00\x00\x00mp3payload"), nil
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|halo"}, Reply: msgr}
+	if err := u.ttsCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("gtts: %v", err)
+	}
+	if len(media.audios) != 1 || media.ptts != 0 {
+		t.Fatalf("audios=%d ptts=%d, want 1 audio / 0 ptt", len(media.audios), media.ptts)
+	}
+}
+
+// TestTermaiCDNUsesOwnKeyWithoutXTerm: v1 getTermaiCdnKey reads only
+// TERMAI_CDN_KEY; uploading must not require XTERM_API_KEY.
+func TestTermaiCDNUsesOwnKeyWithoutXTerm(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	u.deps.Env = &config.Env{TermauCDNKey: "cdn-key"} // XTermAPIKey deliberately empty
+	var gotKey string
+	u.ud.fetchPostForm = func(_ context.Context, url string, _ *formBody) ([]byte, error) {
+		if i := strings.Index(url, "key="); i >= 0 {
+			gotKey = url[i+len("key="):]
+		}
+		return []byte(`{"path":"https://c.termai.cc/f/x.png"}`), nil
+	}
+	env := ingest.Envelope{ChatJID: "c", Command: "tourl", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
+	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
+	if err := u.uploadCmd("termaicdn")(context.Background(), cc); err != nil {
+		t.Fatalf("termaicdn: %v", err)
+	}
+	if gotKey != "cdn-key" {
+		t.Fatalf("cdn key = %q, want cdn-key (XTerm must not gate it)", gotKey)
+	}
+	if got := msgr.replies[len(msgr.replies)-1]; got != "https://c.termai.cc/f/x.png" {
+		t.Fatalf("reply = %q", got)
+	}
+}
+
+// TestLyricsParsesStatusDataEnvelope: v1 search.js:813 + services/lyrics.js
+// read the {status, data:{...}} envelope; root-level fields must NOT render.
+func TestLyricsParsesStatusDataEnvelope(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	u.deps.Env = &config.Env{XTermAPIKey: "k"}
+	u.ud.fetchGet = func(_ context.Context, url string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if !strings.Contains(url, "/api/search/lyrics?query=") {
+			t.Fatalf("lyrics url = %q", url)
+		}
+		return []byte(`{"status":true,"data":{"track_name":"Lagu","artist_name":"Artis","track_length":125,"lyrics":"la la"}}`), nil
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "Lagu Artis"}, Reply: msgr}
+	if err := u.lyricsCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("lyrics: %v", err)
+	}
+	out := msgr.replies[len(msgr.replies)-1]
+	if !strings.Contains(out, "Lagu") || !strings.Contains(out, "2:05") || !strings.Contains(out, "la la") {
+		t.Fatalf("lyrics output = %q", out)
+	}
+}
+
+// TestLyricsFlatBodyRejected: a flat body (old wrong shape) must not render.
+func TestLyricsFlatBodyRejected(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	u.deps.Env = &config.Env{XTermAPIKey: "k"}
+	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return []byte(`{"status":true,"track_name":"Lagu","lyrics":"la la"}`), nil
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "x"}, Reply: msgr}
+	err := u.lyricsCmd()(context.Background(), cc)
+	if !isUsageErr(err, "ga nemu liriknya") {
+		t.Fatalf("flat lyrics body err = %v, want usage not-found", err)
+	}
+}
+
+// isUsageErr reports whether err is a *dispatch.UsageError whose Message
+// contains want.
+func isUsageErr(err error, want string) bool {
+	var ue *dispatch.UsageError
+	return errors.As(err, &ue) && strings.Contains(ue.Message, want)
+}
+
+// tinyPNG encodes a real 8x8 PNG so DecodeBounded/ConvertToSticker accept it.
+func tinyPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
 }
 
 // TestUploadClientRefusesCrossHost307: a 307 to another host would replay the

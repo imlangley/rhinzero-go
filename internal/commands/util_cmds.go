@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
@@ -184,14 +185,16 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 	if partMime == "" {
 		partMime = mimeType
 	}
-	nameHint := map[string]string{"catbox": "file", "tmpfiles": "file", "termaicdn": "file"}[provider]
-	name := boundedUploadName(nameHint, ext)
+	// v1 filenames: catbox/tmpFiles use "<unix-ms>.<ext>" (new Date()*1), the
+	// Termai CDN uses "file.<ext>". No caller text is ever part of the name.
+	stampedName := boundedUploadName(fmt.Sprintf("%d", time.Now().UnixMilli()), ext)
+	filetName := boundedUploadName("file", ext)
 	switch provider {
 	case "catbox":
 		// v1: POST https://catbox.moe/user/api.php, fields fileToUpload +
 		// reqtype=fileupload; response is the plain URL.
 		form := &formBody{Fields: []formField{
-			{Name: "fileToUpload", FileName: name, MimeType: partMime, Data: data},
+			{Name: "fileToUpload", FileName: stampedName, MimeType: partMime, Data: data},
 			{Name: "reqtype", FileName: "", MimeType: "", Data: []byte("fileupload")},
 		}}
 		out, err := u.ud.fetchPostForm(ctx, "https://catbox.moe/user/api.php", form)
@@ -207,7 +210,7 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 		// v1: POST https://tmpfiles.org/api/v1/upload, field file; the
 		// response JSON data.url gets s.org/ → s.org/dl/.
 		form := &formBody{Fields: []formField{
-			{Name: "file", FileName: name, MimeType: partMime, Data: data},
+			{Name: "file", FileName: stampedName, MimeType: partMime, Data: data},
 		}}
 		out, err := u.ud.fetchPostForm(ctx, "https://tmpfiles.org/api/v1/upload", form)
 		if err != nil {
@@ -226,18 +229,17 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 		}
 		return strings.Replace(payload.Data.URL, "s.org/", "s.org/dl/", 1), nil
 	default: // termaicdn
-		// v1: POST https://c.termai.cc/api/upload?key=<key>, field file;
+		// v1 toolkit/uploaders/cdnTermai.js: POST
+		// https://c.termai.cc/api/upload?key=<key>, field file named
+		// "file.<ext>"; the key comes ONLY from TERMAI_CDN_KEY
+		// (getTermaiCdnKey throws missing_termai_cdn_key otherwise); the
 		// response JSON has a path field (the URL).
-		_, key, ok := u.xterm()
-		if !ok {
+		cdnKey := u.termaiCDNKey()
+		if cdnKey == "" {
 			return "", fmt.Errorf("TERMAI_CDN_KEY belum dikonfigurasi")
 		}
-		cdnKey := key
-		if u.deps.Env != nil && u.deps.Env.TermauCDNKey != "" {
-			cdnKey = u.deps.Env.TermauCDNKey
-		}
 		form := &formBody{Fields: []formField{
-			{Name: "file", FileName: name, MimeType: partMime, Data: data},
+			{Name: "file", FileName: filetName, MimeType: partMime, Data: data},
 		}}
 		out, err := u.ud.fetchPostForm(ctx, "https://c.termai.cc/api/upload?key="+url.QueryEscape(cdnKey), form)
 		if err != nil {
@@ -254,6 +256,17 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 		}
 		return payload.Path, nil
 	}
+}
+
+// termaiCDNKey resolves the Termai CDN upload key on its own (v1
+// getTermaiCdnKey reads only TERMAI_CDN_KEY from the environment). It is a
+// separate credential from the XTerm API key and must not be gated on XTerm
+// being configured.
+func (u *utilRegistry) termaiCDNKey() string {
+	if u.deps.Env == nil {
+		return ""
+	}
+	return strings.TrimSpace(u.deps.Env.TermauCDNKey)
 }
 
 // uploadExt maps sniffed bytes to an extension + MIME. Only the formats the
@@ -329,9 +342,7 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 		}
 		var payload struct {
 			Results []struct {
-				MediaFormats map[string]struct {
-					URL string `json:"url"`
-				} `json:"media_formats"`
+				URL string `json:"url"`
 			} `json:"results"`
 		}
 		if err := json.Unmarshal(out, &payload); err != nil {
@@ -341,7 +352,9 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 		if len(payload.Results) < 1 {
 			return &dispatch.UsageError{Message: "emoji ga support"}
 		}
-		pngURL := payload.Results[0].MediaFormats["png_transparent"].URL
+		// v1 maker.js:886 reads the result's top-level `url` (the requested
+		// png_transparent media), not media_formats.
+		pngURL := payload.Results[0].URL
 		if pngURL == "" {
 			return &dispatch.UsageError{Message: "emoji ga support"}
 		}
