@@ -7,6 +7,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -349,7 +350,8 @@ func TestClassifyLaneRoutesByCategory(t *testing.T) {
 	}{
 		{"rhin", laneAI, "AI chat"},
 		{"aichat", laneAI, "AI alias"},
-		{"resetaichat", laneAI, "reset stays FIFO with the chat history"},
+		{"resetaichat", laneAI, "AI reset stays FIFO with the chat history"},
+		{"resetcredit", laneControl, "owner credit reset follows control order"},
 		{"menu", laneControl, "menu must stay responsive"},
 		{"profile", laneControl, "status/credit stays responsive"},
 		{"set", laneControl, "owner settings stays responsive"},
@@ -414,5 +416,104 @@ func TestResetRoutesToAILaneBarrierBehindQueuedTurn(t *testing.T) {
 	case <-resetRan:
 	case <-time.After(2 * time.Second):
 		t.Fatal(".resetaichat never ran after the same-chat turn drained")
+	}
+}
+
+// TestResetRoutesToControlLaneOrderedBehindQueuedControl proves the control-side
+// canonical order: a queued .menu (control lane) runs to completion before the
+// owner .resetcredit that follows it, so the reset never overtakes earlier
+// control work. (The control lane runs control jobs FIFO in one worker.)
+func TestResetRoutesToControlLaneOrderedBehindQueuedControl(t *testing.T) {
+	a := scheduledApp(t)
+	defer a.sched.close(context.Background())
+
+	chat := "6282223334444@s.whatsapp.net"
+	menu := ingest.Envelope{ChatJID: chat, Command: "menu"}
+	reset := ingest.Envelope{ChatJID: chat, Command: "resetcredit", SenderJID: "6281111111111@s.whatsapp.net"}
+	if classifyLane(a.Router, menu, false) != laneControl {
+		t.Fatal(".menu must route to the control lane")
+	}
+	if classifyLane(a.Router, reset, false) != laneControl {
+		t.Fatal(".resetcredit must route to the control lane")
+	}
+
+	releaseMenu := make(chan struct{})
+	menuRan := make(chan struct{})
+	resetRan := make(chan struct{})
+	a.sched.submit(classifyLane(a.Router, menu, false), chat,
+		func(context.Context) { close(menuRan); <-releaseMenu },
+		func(context.Context) {})
+	a.sched.submit(classifyLane(a.Router, reset, false), chat,
+		func(context.Context) { close(resetRan) },
+		func(context.Context) {})
+
+	select {
+	case <-menuRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the queued .menu never started")
+	}
+	select {
+	case <-resetRan:
+		t.Fatal(".resetcredit overtook the still-running same-chat control work")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseMenu)
+	select {
+	case <-resetRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal(".resetcredit never ran after the earlier control work drained")
+	}
+}
+
+// TestControlResetNotBlockedByAILane proves control and AI reset run on their
+// OWN canonical lanes, not one global pump: with the entire AI lane blocked, an
+// owner .resetcredit (control lane) still runs. A single-pump scheduler would
+// starve the control reset behind the blocked AI work.
+func TestControlResetNotBlockedByAILane(t *testing.T) {
+	a := scheduledApp(t)
+	defer a.sched.close(context.Background())
+
+	// The two reset commands resolve to distinct lanes.
+	if got := classifyLane(a.Router, ingest.Envelope{Command: "resetcredit"}, false); got != laneControl {
+		t.Fatalf(".resetcredit lane = %v, want laneControl", got)
+	}
+	if got := classifyLane(a.Router, ingest.Envelope{Command: "resetaichat"}, false); got != laneAI {
+		t.Fatalf(".resetaichat lane = %v, want laneAI", got)
+	}
+
+	// Block EVERY AI worker so the AI lane is fully stuck.
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAI := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseAI()
+	started := make(chan struct{}, schedAIWorkers)
+	for i := 0; i < schedAIWorkers; i++ {
+		chat := fmt.Sprintf("ai-blocked-%d@s.whatsapp.net", i)
+		if !a.sched.tryAI(chat, func(context.Context) {
+			started <- struct{}{}
+			<-release
+		}) {
+			t.Fatalf("tryAI(%s) rejected", chat)
+		}
+	}
+	for i := 0; i < schedAIWorkers; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("an AI worker never started; cannot saturate the AI lane")
+		}
+	}
+
+	// The control reset must run through the real classifier + lane submit while
+	// both AI workers are held.
+	resetRan := make(chan struct{})
+	chat := "6282223334444@s.whatsapp.net"
+	a.sched.submit(classifyLane(a.Router, ingest.Envelope{ChatJID: chat, Command: "resetcredit"}, false), chat,
+		func(context.Context) { close(resetRan) },
+		func(context.Context) {})
+	select {
+	case <-resetRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("control reset starved behind a blocked AI lane (single pump)")
 	}
 }
