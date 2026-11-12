@@ -13,6 +13,13 @@
 - **Data:** migrasi awal 130 profil / 876 transaksi / 228 pesan dan digest sumber==target adalah bukti saat cutover; bukan bukti saldo/history terkini tetap sama setelah aktivitas produksi. v1 tetap utuh sebagai anchor; rollback tidak boleh menghapus DB v2 atau menimpa data v1 tanpa keputusan pemulihan terpisah.
 - **Rilis belum disetujui.** Compilation, test mock, send ACK, dan `/readyz` tidak membuktikan client merender menu/quote/media atau semua perilaku v1 sudah terport.
 
+### Recovery setelah laptop mati — 2026-11-12
+
+- Parent memeriksa seluruh child session: **idle**; `main` tetap `13a0135`, clean, tanpa merge conflict. Dirty/staged files dan HEAD setiap recovery worktree masih ada, tidak di-reset/dihapus.
+- **10 sesi asal dilanjutkan:** runtime `1bd2d90`, transport `557fc08`, owner/AI `167d2b3`, group `61ff49d`, utility `e9d8137`, maker/download `41901a0`, converter/search `13a0135`, pack `a342e87`. Hash ini adalah keadaan tersimpan, **bukan klaim final atau lulus verifikasi**. Banyak lane terhenti pada tes/commit terakhir; instruksi meminta menyelesaikan langkah itu, bukan memulai implementasi ulang.
+- Handoff final finance/document/HTTP/UX/personal/games/voice dan inventory tidak dijalankan ulang. Dokumen `26dbb2c` tetap pending review/integrasi parent; dependency/runtime/device checks belum dilakukan.
+- Batas file di tabel tetap eksklusif. Parent hanya mencatat recovery dan menangani artefak frozen; tidak mengedit source live writer. Edit `util_group_test.go` dari group lane di luar scope tetap dipreservasi dan diminta **tidak ikut commit**. Setiap lane menjalankan check terarah, menyerahkan hash/files/evidence, lalu freeze; full suite/race/release milik parent setelah rekonsiliasi.
+
 ### Lane dan ownership
 
 | Lane | Scope write | Status pada checkpoint | Validation owner |
