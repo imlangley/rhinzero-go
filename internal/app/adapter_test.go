@@ -13,24 +13,28 @@ import (
 // pngPayload is a minimal valid PNG header (http.DetectContentType → image/png).
 var pngPayload = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0}
 
+// webmPayload is a minimal WebM header (http.DetectContentType → video/webm).
+var webmPayload = []byte{0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0}
+
 // okDownload is the injected DownloadAny seam: records the message it got and
-// returns pngPayload.
-func okDownload(got **waE2E.Message) func(context.Context, *waE2E.Message) ([]byte, error) {
+// returns payload.
+func okDownload(payload []byte, got **waE2E.Message) func(context.Context, *waE2E.Message) ([]byte, error) {
 	return func(_ context.Context, m *waE2E.Message) ([]byte, error) {
 		*got = m
-		return pngPayload, nil
+		return payload, nil
 	}
 }
 
 // TestDownloadMediaSelection proves the adapter downloads the quoted raw when
-// the quote carries media, prefers the declared MIME, and errors (never
-// empty+nil, so the command layer refunds) when no media is present.
+// the quote carries media, resolves the MIME from magic bytes (declared MIME is
+// a fallback only), and errors (never empty+nil, so the command layer refunds)
+// when no media is present.
 func TestDownloadMediaSelection(t *testing.T) {
 	quoted := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
 	attached := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}}
 	env := ingest.Envelope{
 		MessageID: "m1",
-		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4"},
+		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/webm"},
 		Raw:       attached,
 		Quoted: &ingest.QuotedMessage{
 			Media:     ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/jpeg"},
@@ -39,9 +43,10 @@ func TestDownloadMediaSelection(t *testing.T) {
 	}
 	w := &waAdapter{}
 
-	// 1) Quoted media wins over attached; declared quoted MIME returned.
+	// 1) Quoted media wins over attached; the sniffed PNG type overrides the
+	// declared image/jpeg (magic bytes are authoritative — safe contract).
 	var got *waE2E.Message
-	w.download = okDownload(&got)
+	w.download = okDownload(pngPayload, &got)
 	data, mime, err := w.downloadMedia(context.Background(), env)
 	if err != nil {
 		t.Fatalf("quoted download: %v", err)
@@ -52,13 +57,15 @@ func TestDownloadMediaSelection(t *testing.T) {
 	if len(data) == 0 {
 		t.Fatal("expected non-empty payload")
 	}
-	if mime != "image/jpeg" {
-		t.Fatalf("mime = %q, want declared image/jpeg", mime)
+	if mime != "image/png" {
+		t.Fatalf("mime = %q, want sniffed image/png over the declared image/jpeg", mime)
 	}
 
-	// 2) Quote without media falls back to the attached message + its MIME.
+	// 2) Quote without media falls back to the attached message; its declared
+	// MIME is kept when it agrees with the sniffed bytes.
 	env.Quoted = &ingest.QuotedMessage{Text: "just text"}
 	got = nil
+	w.download = okDownload(webmPayload, &got)
 	data, mime, err = w.downloadMedia(context.Background(), env)
 	if err != nil {
 		t.Fatalf("attached download: %v", err)
@@ -66,13 +73,14 @@ func TestDownloadMediaSelection(t *testing.T) {
 	if got != attached {
 		t.Fatalf("downloaded %v, want the attached raw message", got)
 	}
-	if mime != "video/mp4" {
-		t.Fatalf("mime = %q, want declared video/mp4", mime)
+	if mime != "video/webm" {
+		t.Fatalf("mime = %q, want video/webm", mime)
 	}
 
 	// 3) No declared MIME anywhere: sniff from the bytes.
 	env.Quoted = nil
 	env.Media.MimeType = ""
+	w.download = okDownload(pngPayload, &got)
 	_, mime, err = w.downloadMedia(context.Background(), env)
 	if err != nil {
 		t.Fatalf("sniff download: %v", err)
@@ -94,7 +102,7 @@ func TestDownloadMediaSelection(t *testing.T) {
 
 	// 5) Download failure: error propagates — refund again.
 	env.Raw = attached
-	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4"}
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/webm"}
 	w.download = func(context.Context, *waE2E.Message) ([]byte, error) {
 		return nil, context.DeadlineExceeded
 	}
