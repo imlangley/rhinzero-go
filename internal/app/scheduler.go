@@ -157,20 +157,23 @@ ai:
 	s.logger.Warn("scheduler_jobs_dropped", "reason", "cancelled", "dropped_total", s.dropped)
 }
 
-// runLane drains a single-worker bounded lane until the context ends. On
-// cancellation a job already dequeued here is counted as dropped (never run)
-// and the worker exits; the completion goroutine counts whatever is still
-// queued in the channel after every worker stops.
+// runLane drains a single-worker bounded lane until the context ends. It never
+// STARTS a job on a cancelled scheduler: ctx is checked both before popping the
+// channel and immediately before execution, so a select that returns a job while
+// ctx.Done() is also ready cannot lead to post-cancel work (the dequeued job is
+// counted dropped instead). A job already running finishes cooperatively on the
+// cancelled s.ctx; the completion goroutine counts whatever stays queued.
 func (s *scheduler) runLane(ch chan func(context.Context)) {
 	for {
+		if s.cancelled() {
+			return // do not even pop once cancelled
+		}
 		select {
 		case <-s.ctx.Done():
 			return
 		case job := <-ch:
-			if s.cancelled() {
-				s.mu.Lock()
-				s.dropped++
-				s.mu.Unlock()
+			if s.cancelled() { // ctx may have fired between the check and the pop
+				s.noteDrop()
 				return
 			}
 			s.runJob(job)
@@ -180,7 +183,9 @@ func (s *scheduler) runLane(ch chan func(context.Context)) {
 
 // runAI runs every ready chat one job at a time. On each wake it drains all
 // ready chats (a chat already running is skipped), so no worker is left idle
-// while another chat waits, then goes back to waiting.
+// while another chat waits, then goes back to waiting. Like runLane it checks
+// ctx BEFORE taking work and BEFORE running it, so a cancelled scheduler never
+// invokes a queued callback; the completion drain releases the remaining map.
 func (s *scheduler) runAI() {
 	for {
 		select {
@@ -189,18 +194,18 @@ func (s *scheduler) runAI() {
 		case <-s.aiWake:
 		}
 		for {
+			if s.cancelled() {
+				return // do not pop the queue once cancelled
+			}
 			chat, job, ok := s.takeAI()
 			if !ok {
 				break
 			}
-			if s.cancelled() {
-				// Do not start queued work after cancel; clear the busy mark so
-				// the chat is not left "running" forever, count this dequeued
-				// job as dropped, and let the completion drain take the rest.
+			if s.cancelled() { // ctx may have fired between the gate and the pop
+				// Clear the busy mark so the chat is not left "running", count
+				// this popped job as dropped, and let the drain take the rest.
 				s.doneAI(chat)
-				s.mu.Lock()
-				s.dropped++
-				s.mu.Unlock()
+				s.noteDrop()
 				return
 			}
 			// runJob + doneAI in a closure so a panic still clears busy and
@@ -211,6 +216,14 @@ func (s *scheduler) runAI() {
 			}()
 		}
 	}
+}
+
+// noteDrop increments the abandoned-job counter under s.mu (the same lock
+// drainQueues and the submits use), so the drop total stays race-free.
+func (s *scheduler) noteDrop() {
+	s.mu.Lock()
+	s.dropped++
+	s.mu.Unlock()
 }
 
 // takeAI pops the next job from some ready chat and marks it busy.
