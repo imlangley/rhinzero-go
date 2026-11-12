@@ -5,6 +5,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,6 +17,18 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
+
+// Outcome contract for this family (see dispatch.UsageError):
+//   - "the input was wrong / nothing to do" — no text, no usable media, a
+//     missing adapter, an unconfigured provider, or an informational catalog
+//     list — returns a *dispatch.UsageError. The dispatcher refunds the lease in
+//     FULL exactly once, sends exactly ONE message, and skips the usage counter;
+//     the handler must NOT reply on this path.
+//   - an ACTUAL failure with a live provider (download error, provider error,
+//     unusable provider output, send error) returns a normal error and marks the
+//     media failed so the partial refund ratio applies. Returned once.
+//
+// The error values are constructed inline at each site; there is no wrapper.
 
 // registerAICommands registers the AI command family.
 func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
@@ -39,9 +52,9 @@ func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "aipreset", Aliases: dynamicPresetAliases(),
 			Category: "ai", Description: "AI preset style (naruto/ghibli/disney…)",
 			Handler: deps.aiPreset()},
-		// .aiedit — color/style edit list or apply + image. Aliases that
-		// collide with presets (ghibli lives in both catalogs; the preset
-		// wins) are dropped here so the registry's collision check passes.
+		// .aiedit — color/style edit list or apply + image. dynamicEditAliases
+		// drops any name a preset already claims so registration never
+		// collides; ghibli is edit-only now, so it registers here.
 		{Name: "aiedit", Aliases: dynamicEditAliases(),
 			Category: "ai", Description: "AI edit gaya/warna (ironman/chibi…)",
 			Handler: deps.aiEdit()},
@@ -86,25 +99,28 @@ func dynamicEditAliases() []string {
 func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.AI == nil {
-			_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "fitur AI lagi offline nih, coba lagi nanti ya 🙏")
-			return nil // AI offline is not a handler error — don't burn credit
+			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya 🙏"}
 		}
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
 		// Image input: either quoted image or attached image → vision turn.
 		hasImage := imagePresent(env)
-		images := d.collectImages(ctx, env, hasImage)
-		if hasImage && len(images) == 0 {
-			// Image present but download failed; the error return refunds.
+		images, mediaErr := d.collectImages(ctx, env, hasImage)
+		if mediaErr != nil {
+			// A UsageError (unusable input) refunds in full; any other error is
+			// an actual download failure and refunds the media ratio.
+			var usageErr *dispatch.UsageError
+			if errors.As(mediaErr, &usageErr) {
+				return mediaErr
+			}
 			cc.MarkMediaFailed()
-			return nil
+			return mediaErr
 		}
-		// Nothing to answer: no text and no usable image. Return the usage hint
-		// WITHOUT calling the provider (an empty user turn produces the "empty
-		// room" hallucination this whole lane exists to prevent).
+		// Nothing to answer: no text and no usable image. Return a usage error
+		// so the lease is refunded in full; an empty user turn would otherwise
+		// produce the "empty room" hallucination.
 		if text == "" && len(images) == 0 {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa ya 🙌")
+			return &dispatch.UsageError{Message: "mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa ya 🙌"}
 		}
 
 		req := pel.TurnRequest{
@@ -205,7 +221,7 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 		tc.Quoted = &pel.QuotedContext{
 			SenderName: tag,
 			SenderTag:  tag,
-			IsBot:      tag != "" && tag == jidUserPart(d.BotJID),
+			IsBot:      tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(d.BotJID),
 			Text:       env.Quoted.Text,
 			MediaType:  mediaTypeLabel(env.Quoted.Media.Kind),
 		}
@@ -245,20 +261,30 @@ func mediaTypeLabel(k ingest.MediaKind) string {
 }
 
 // collectImages gathers up to one image from the envelope (quoted image takes
-// priority, matching v1 behavior). Nil result means the media could not be
-// resolved (no downloader, download error, corrupt or oversized image).
-func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope, hasMedia bool) []ai.MediaPart {
-	if !hasMedia || d.DownloadMedia == nil {
-		return nil
+// priority, matching v1 behavior). Outcomes:
+//   - parts, nil        → a usable image
+//   - nil, nil          → no media was attached (caller decides what to do)
+//   - nil, *UsageError  → media attached but UNUSABLE (no adapter, empty or
+//     undecodable/oversized bytes): "nothing to do", full refund
+//   - nil, other error  → an ACTUAL download failure (normal error, once)
+func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope, hasMedia bool) ([]ai.MediaPart, error) {
+	if !hasMedia {
+		return nil, nil
+	}
+	if d.DownloadMedia == nil {
+		return nil, &dispatch.UsageError{Message: "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
 	data, mime, err := d.DownloadMedia(ctx, env)
-	if err != nil || len(data) == 0 {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("ai media download: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya 🙏"}
 	}
 	if mime, err = vision.ValidateImage(data, mime); err != nil {
-		return nil // corrupt / oversized; fall through to text-only turn
+		return nil, &dispatch.UsageError{Message: "gambar ga didukung 🤔 pakai JPEG/PNG/WebP ukuran < 8MB ya."}
 	}
-	return []ai.MediaPart{{MimeType: mime, Data: data}}
+	return []ai.MediaPart{{MimeType: mime, Data: data}}, nil
 }
 
 // ── .resetaichat (clearsesichat) ─────────────────────────────────────────────
@@ -279,6 +305,9 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 
 func (d *Deps) txt2img() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if strings.TrimSpace(cc.Envelope.RawArgs) == "" {
+			return &dispatch.UsageError{Message: "buat gambar dari teks, kasih prompt-nya. contoh: `.txt2img kucing oren lucu`"}
+		}
 		return d.imageEditWithPrompt(ctx, cc, "", cc.Envelope.RawArgs)
 	}
 }
@@ -289,8 +318,8 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if env.Media.Kind == ingest.MediaNone && (env.Quoted == nil || env.Quoted.Media.Kind == ingest.MediaNone) {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "📎 reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`")
+			// Missing required input: not a media failure, just a usage miss.
+			return &dispatch.UsageError{Message: "📎 reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`"}
 		}
 		prompt := env.RawArgs
 		if prompt == "" {
@@ -300,52 +329,61 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 	}
 }
 
-// imageEditWithPrompt runs vision.RunImageEdit and sends the result. Failure
-// paths call MarkMediaFailed so the dispatcher refunds the media refund ratio.
+// imageEditWithPrompt runs vision.RunImageEdit and sends the result.
+//
+// Outcome contract: a missing adapter, a missing/unfetchable input image, or a
+// provider that returns nothing usable is "the input was wrong / nothing to do"
+// and returns *dispatch.UsageError (full refund, one message, no handler
+// reply). Only an ACTUAL failure with a live provider (provider error, unusable
+// output, send error) is a real error / MarkMediaFailed so the refund ratio
+// applies.
 func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandContext, presetOrEdit, freeText string) error {
 	env := cc.Envelope
 	if d.ImageEditP == nil {
-		cc.MarkMediaFailed()
-		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "image editor lagi ga aktif 🙏 coba lagi nanti.")
-		return nil
+		return &dispatch.UsageError{Message: "image editor lagi ga aktif 🙏 coba lagi nanti."}
+	}
+	if d.Media == nil {
+		return &dispatch.UsageError{Message: "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
 	var image []byte
 	if env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone) {
-		// All media commands share the Deps.Media interface; without a live
-		// adapter (tests) there is nothing to fetch so we flag a media miss.
-		if d.Media == nil || d.DownloadMedia == nil {
-			cc.MarkMediaFailed()
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap.")
-			return nil
+		if d.DownloadMedia == nil {
+			return &dispatch.UsageError{Message: "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 		}
 		data, mime, err := d.DownloadMedia(ctx, env)
-		if err != nil || len(data) == 0 {
+		if err != nil {
+			// A real download failure with a live adapter is a REAL failure
+			// (media refund ratio), never a usage error.
 			cc.MarkMediaFailed()
-			return nil // dispatcher already sends the generic media-failed reply
+			return fmt.Errorf("imageedit download: %w", err)
+		}
+		if len(data) == 0 {
+			// Bytes came back but there is nothing usable: input was wrong.
+			return &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya 🙏"}
 		}
 		mime, err = vision.ValidateImage(data, mime)
 		if err != nil {
-			cc.MarkMediaFailed()
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "gambar ga didukung 🤔 pakai JPEG/PNG/WebP ukuran < 8MB ya.")
-			return nil
+			return &dispatch.UsageError{Message: "gambar ga didukung 🤔 pakai JPEG/PNG/WebP ukuran < 8MB ya."}
 		}
 		image = data
-		_ = mime // RunImageEdit re-validates against the same budget
+		_ = mime
 	}
 	resp, err := vision.RunImageEdit(ctx, d.ImageEditP, presetOrEdit, freeText, image)
 	if err != nil {
+		// Provider error with a live adapter is a REAL failure.
 		cc.MarkMediaFailed()
 		return fmt.Errorf("imageedit: %w", err)
 	}
 	if len(resp.Data) == 0 {
 		cc.MarkMediaFailed()
-		return nil
+		return fmt.Errorf("imageedit: provider returned no image data")
 	}
 	caption := strings.TrimSpace(freeText)
 	if caption == "" && presetOrEdit != "" {
 		caption = presetOrEdit
 	}
 	if err := d.Media.SendImage(ctx, env.ChatJID, env.MessageID, caption, resp.Data); err != nil {
+		cc.MarkMediaFailed()
 		return fmt.Errorf("imageedit send: %w", err)
 	}
 	return nil
@@ -365,9 +403,10 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 			prompt = strings.TrimSpace(env.RawArgs)
 		} else {
 			args := env.Args
-			// .aipreset or .aipreset list → show preset catalog.
+			// .aipreset / .aipreset list is an informational catalogue: refund
+			// the lease in full (no paid catalogue) and send the list once.
 			if len(args) == 0 || strings.EqualFold(args[0], "list") {
-				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.PresetList())
+				return &dispatch.UsageError{Message: vision.PresetList()}
 			}
 			presetArg = strings.ToLower(args[0])
 			// preset + optional prompt text.
@@ -376,7 +415,7 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 			}
 		}
 		if _, ok := vision.FindPreset(presetArg); !ok {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "preset ga ditemukan 🤔 ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`")
+			return &dispatch.UsageError{Message: "preset ga ditemukan 🤔 ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`"}
 		}
 		return d.imageEditWithPrompt(ctx, cc, presetArg, prompt)
 	}
@@ -395,9 +434,9 @@ func (d *Deps) aiEdit() dispatch.HandlerFunc {
 			prompt = strings.TrimSpace(env.RawArgs)
 		} else {
 			args := env.Args
-			// .aiedit or .aiedit list → show edit catalog.
+			// .aiedit / .aiedit list is informational: full refund via usage.
 			if len(args) == 0 || strings.EqualFold(args[0], "list") {
-				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.EditList())
+				return &dispatch.UsageError{Message: vision.EditList()}
 			}
 			editArg = strings.ToLower(args[0])
 			// edit + optional prompt text.
@@ -406,7 +445,7 @@ func (d *Deps) aiEdit() dispatch.HandlerFunc {
 			}
 		}
 		if _, ok := vision.FindEdit(editArg); !ok {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "edit ga ditemukan 🤔 ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`")
+			return &dispatch.UsageError{Message: "edit ga ditemukan 🤔 ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`"}
 		}
 		return d.imageEditWithPrompt(ctx, cc, editArg, prompt)
 	}
