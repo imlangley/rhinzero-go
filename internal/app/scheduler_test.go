@@ -383,6 +383,57 @@ func TestSchedulerCancelDropsEveryQueuedJob(t *testing.T) {
 	}
 }
 
+// TestSchedulerNoPostCancelInvocation pins the ctx-order hazard directly: with a
+// queued job already waiting in each lane, cancelling while a worker is about to
+// select must never invoke the queued callback. The worker checks ctx BEFORE
+// popping and BEFORE running, so a select that returns the job while ctx.Done()
+// is also ready still cannot execute it. Deterministic: cancel happens before
+// the blocked workers are released, and join proves the final state.
+func TestSchedulerNoPostCancelInvocation(t *testing.T) {
+	var ran atomic.Int32
+	queued := func(context.Context) { ran.Add(1) }
+
+	// (a) single control worker blocked; one control job queued behind it.
+	sControl := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
+	releaseC := make(chan struct{})
+	startedC := make(chan struct{})
+	sControl.submitControl(func(context.Context) { close(startedC); <-releaseC })
+	<-startedC
+	sControl.submitControl(queued) // queued, not yet started
+	sControl.cancel()
+	close(releaseC)
+	if err := sControl.close(context.Background()); err != nil {
+		t.Fatalf("control join: %v", err)
+	}
+
+	// (b) both AI workers blocked; queued AI jobs behind them on two chats.
+	sAI := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
+	releaseAI := make(chan struct{})
+	startedAI := make(chan struct{}, 2)
+	block := func(context.Context) { startedAI <- struct{}{}; <-releaseAI }
+	if !sAI.tryAI("no-post-a", block) || !sAI.tryAI("no-post-b", block) {
+		t.Fatal("AI block jobs rejected")
+	}
+	for i := 0; i < 2; i++ {
+		<-startedAI
+	}
+	if !sAI.tryAI("no-post-a", queued) {
+		t.Fatal("queued AI job rejected")
+	}
+	if !sAI.tryAI("no-post-b", queued) {
+		t.Fatal("queued AI job rejected")
+	}
+	sAI.cancel()
+	close(releaseAI)
+	if err := sAI.close(context.Background()); err != nil {
+		t.Fatalf("AI join: %v", err)
+	}
+
+	if got := ran.Load(); got != 0 {
+		t.Fatalf("%d queued jobs invoked after cancel; want 0 (ctx must gate before execution)", got)
+	}
+}
+
 // TestSchedulerConcurrentSubmitCancelDoesNotStrand proves a submit racing cancel
 // never strands a closure or blocks the join: every accepted callback is either
 // run before cancel or counted as dropped, and the join completes.
