@@ -1,6 +1,6 @@
-// group_features_runtime_test.go — the pure ingest→groups bridge: media class
-// mapping, bot-mention matching, and admin/owner bypass happening BEFORE any
-// content check.
+// group_features_runtime_test.go — the pure ingest->groups bridge: media class
+// mapping, bot-mention matching (namespace-safe), and admin/owner bypass
+// happening BEFORE any content check.
 package app
 
 import (
@@ -32,15 +32,50 @@ func TestMediaClassOf(t *testing.T) {
 	}
 }
 
-func TestMentionsBotCanonicalUser(t *testing.T) {
-	env := ingest.Envelope{MentionedJIDs: []string{"628111111111@lid", "628222222222@s.whatsapp.net"}}
-	if !mentionsBot(env, "628111111111@s.whatsapp.net") {
-		t.Fatal("lid mention of the bot must match its phone JID")
+// TestMentionsBotNamespaceSafe proves mention matching is namespace-preserving:
+// a phone JID and a LID with the same digits are different identities and must
+// never be treated as the same bot (LIDs are opaque; only a verified mapping
+// could relate them, which this bridge is never given).
+func TestMentionsBotNamespaceSafe(t *testing.T) {
+	const botPN = "628111111111@s.whatsapp.net"
+	const botLID = "30168034869324@lid"
+
+	// Same phone JID matches; a device suffix does not change identity.
+	if !mentionsBot(ingest.Envelope{MentionedJIDs: []string{botPN}}, botPN) {
+		t.Fatal("same phone JID must match")
 	}
-	if mentionsBot(env, "628999999999@s.whatsapp.net") {
-		t.Fatal("unrelated JID must not match")
+	if !mentionsBot(ingest.Envelope{MentionedJIDs: []string{"628111111111:14@s.whatsapp.net"}}, botPN) {
+		t.Fatal("device-suffixed phone JID must still match its canonical form")
 	}
-	if mentionsBot(env, "") {
+	// Same LID matches the LID bot.
+	if !mentionsBot(ingest.Envelope{MentionedJIDs: []string{botLID}}, botLID) {
+		t.Fatal("same LID must match")
+	}
+
+	// The spoof: identical digits across namespaces must NOT match, both ways.
+	if mentionsBot(ingest.Envelope{MentionedJIDs: []string{"628111111111@lid"}}, botPN) {
+		t.Fatal("a LID with the phone's digits must not match the phone bot")
+	}
+	if mentionsBot(ingest.Envelope{MentionedJIDs: []string{botPN}}, botLID) {
+		t.Fatal("a phone JID must not match a LID bot")
+	}
+
+	// Different identity in the same namespace does not match.
+	if mentionsBot(ingest.Envelope{MentionedJIDs: []string{"628999999999@s.whatsapp.net"}}, botPN) {
+		t.Fatal("an unrelated phone JID must not match")
+	}
+	if mentionsBot(ingest.Envelope{MentionedJIDs: []string{"30168034869999@lid"}}, botLID) {
+		t.Fatal("an unrelated LID must not match")
+	}
+
+	// Malformed / empty / non-personal mentions never match.
+	for _, bad := range []string{"", "628111111111", "not-a-jid", "123456789@g.us", "123@broadcast", "@s.whatsapp.net"} {
+		if mentionsBot(ingest.Envelope{MentionedJIDs: []string{bad}}, botPN) {
+			t.Fatalf("malformed/non-personal mention %q must not match", bad)
+		}
+	}
+	// An empty bot JID can never be matched.
+	if mentionsBot(ingest.Envelope{MentionedJIDs: []string{botPN}}, "") {
 		t.Fatal("empty bot JID must not match")
 	}
 }
@@ -65,16 +100,20 @@ func TestEvaluateGroupFeaturesAdminBypass(t *testing.T) {
 // antitagall and that a command is exempt (v1 excludes commands).
 func TestEvaluateGroupFeaturesAntitagall(t *testing.T) {
 	feats := store.GroupFeatures{Antitagall: true}
-	env := ingest.Envelope{
-		RawText:       "oi @bot",
-		MentionedJIDs: []string{"628999999999@s.whatsapp.net"},
-	}
-	if v := EvaluateGroupFeatures(feats, env, false, false, "628999999999@s.whatsapp.net"); v.Reason != "antitagall" {
+	const bot = "628999999999@s.whatsapp.net"
+	env := ingest.Envelope{RawText: "oi @bot", MentionedJIDs: []string{bot}}
+	if v := EvaluateGroupFeatures(feats, env, false, false, bot); v.Reason != "antitagall" {
 		t.Fatalf("antitagall not fired: %+v", v)
 	}
 	env.Command = "menu" // a command must not count
-	if v := EvaluateGroupFeatures(feats, env, false, false, "628999999999@s.whatsapp.net"); v.Action != groups.ActionNone {
+	if v := EvaluateGroupFeatures(feats, env, false, false, bot); v.Action != groups.ActionNone {
 		t.Fatalf("command should be exempt from antitagall: %+v", v)
+	}
+	// A LID mention of the same digits must not fire antitagall for a PN bot.
+	env.Command = ""
+	env.MentionedJIDs = []string{"628999999999@lid"}
+	if v := EvaluateGroupFeatures(feats, env, false, false, bot); v.Action != groups.ActionNone {
+		t.Fatalf("LID mention must not fire antitagall for a PN bot: %+v", v)
 	}
 }
 
