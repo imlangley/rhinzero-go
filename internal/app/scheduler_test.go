@@ -41,6 +41,41 @@ func TestSchedulerControlRunsWhileOrdinaryBlocked(t *testing.T) {
 	close(release)
 }
 
+// TestSchedulerOrdinaryLaneWorkerCountIsOne proves the ordinary (media) lane runs
+// exactly ONE job at a time: a second ordinary job cannot start until the first
+// returns. That is the memory bound the parent requires — a large media/transcode
+// allocation is never duplicated by worker concurrency.
+func TestSchedulerOrdinaryLaneWorkerCountIsOne(t *testing.T) {
+	s := newScheduler(context.Background(), nil)
+	defer s.close(context.Background())
+
+	started := make(chan int, 2)
+	release := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		i := i
+		s.submitOrdinary(func(context.Context) {
+			started <- i
+			<-release
+		})
+	}
+	select {
+	case <-started: // the single worker picked up the first job
+	case <-time.After(2 * time.Second):
+		t.Fatal("ordinary worker never started")
+	}
+	select {
+	case n := <-started:
+		t.Fatalf("ordinary lane ran job %d concurrently: worker count > 1", n)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-started: // queued job runs only after the worker frees
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued ordinary job never ran after the worker freed")
+	}
+}
+
 // TestSchedulerSameChatAIFIFO proves AI jobs for one chat run in enqueue order.
 func TestSchedulerSameChatAIFIFO(t *testing.T) {
 	s := newScheduler(context.Background(), nil)
