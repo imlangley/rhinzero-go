@@ -447,24 +447,31 @@ func TestConvertStillBoundsEncoderOutput(t *testing.T) {
 	}
 }
 
-// TestValidateSourceBounds pins the duration/pixel/playlist preflight.
+// TestValidateSourceBounds pins the fail-closed duration/pixel/type/playlist
+// preflight: anything the probe could not prove is refused.
 func TestValidateSourceBounds(t *testing.T) {
 	cases := []struct {
 		name string
 		info sourceMetadata
+		kind sourceKind
 		ok   bool
 	}{
-		{"short clip", sourceMetadata{DurationSec: 12, Width: 640, Height: 360, FormatName: "mov,mp4,m4a,3gp,3g2,mj2"}, true},
-		{"over duration", sourceMetadata{DurationSec: MaxConvertSeconds + 1, Width: 640, Height: 480}, false},
-		{"over width", sourceMetadata{DurationSec: 5, Width: maxConvertDimension + 1, Height: 10}, false},
-		{"over height", sourceMetadata{DurationSec: 5, Width: 10, Height: maxConvertDimension + 1}, false},
-		{"hls playlist", sourceMetadata{DurationSec: 5, FormatName: "hls"}, false},
-		{"concat playlist", sourceMetadata{DurationSec: 5, FormatName: "concat"}, false},
-		{"unknown duration ok", sourceMetadata{FormatName: ""}, true},
+		{"short video", sourceMetadata{DurationSec: 12, HasDuration: true, HasVideo: true, Width: 640, Height: 360, FormatName: "mov,mp4,m4a,3gp,3g2,mj2"}, sourceVideo, true},
+		{"still video no duration", sourceMetadata{HasVideo: true, Width: 640, Height: 360, FormatName: "png_pipe"}, sourceVideo, true},
+		{"over duration", sourceMetadata{DurationSec: MaxConvertSeconds + 1, HasDuration: true, HasVideo: true, Width: 640, Height: 480}, sourceVideo, false},
+		{"over width", sourceMetadata{DurationSec: 5, HasDuration: true, HasVideo: true, Width: maxConvertVideoDimension + 1, Height: 10}, sourceVideo, false},
+		{"over height", sourceMetadata{DurationSec: 5, HasDuration: true, HasVideo: true, Width: 10, Height: maxConvertVideoDimension + 1}, sourceVideo, false},
+		{"video with no video stream", sourceMetadata{DurationSec: 5, HasDuration: true, HasAudio: true}, sourceVideo, false},
+		{"video with no dimensions", sourceMetadata{DurationSec: 5, HasDuration: true, HasVideo: true}, sourceVideo, false},
+		{"audio ok", sourceMetadata{DurationSec: 5, HasDuration: true, HasVideo: true, HasAudio: true, Width: 64, Height: 48}, sourceAudio, true},
+		{"audio with no audio stream", sourceMetadata{DurationSec: 5, HasDuration: true, HasVideo: true, Width: 64, Height: 48}, sourceAudio, false},
+		{"no duration proven", sourceMetadata{HasVideo: true, Width: 64, Height: 48, FormatName: "matroska,webm"}, sourceVideo, false},
+		{"hls playlist", sourceMetadata{DurationSec: 5, HasDuration: true, HasVideo: true, Width: 64, Height: 48, FormatName: "hls"}, sourceVideo, false},
+		{"concat playlist", sourceMetadata{DurationSec: 5, HasDuration: true, HasVideo: true, Width: 64, Height: 48, FormatName: "concat"}, sourceVideo, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateSource(tc.info)
+			err := validateSource(tc.info, tc.kind)
 			if tc.ok && err != nil {
 				t.Fatalf("validateSource(%+v) = %v, want ok", tc.info, err)
 			}
@@ -475,16 +482,70 @@ func TestValidateSourceBounds(t *testing.T) {
 	}
 }
 
-// TestParseProbe reads the key=value lines ffprobe prints and keeps the widest
-// stream, so a multi-stream container cannot dodge the pixel cap.
-func TestParseProbe(t *testing.T) {
-	out := []byte("width=320\nheight=240\nduration=2.000000\nwidth=1920\nheight=1080\nformat_name=mov,mp4\n")
-	got := parseProbe(out)
-	if got.DurationSec != 2 || got.Width != 1920 || got.Height != 1080 || got.FormatName != "mov,mp4" {
-		t.Fatalf("parseProbe = %+v, want the widest stream and 2s duration", got)
+// TestParseProbeJSON parses the ffprobe JSON, keeping the widest stream and the
+// longest duration, and treating "N/A" as absent (not zero-success).
+func TestParseProbeJSON(t *testing.T) {
+	out := []byte(`{"streams":[
+		{"codec_type":"video","width":320,"height":240,"duration":"2.000000"},
+		{"codec_type":"video","width":1920,"height":1080},
+		{"codec_type":"audio","duration":"3.000000"}],
+		"format":{"duration":"2.500000","format_name":"mov,mp4,m4a"}}`)
+	got, err := parseProbe(out)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if (sourceMetadata{}) != parseProbe([]byte("duration=N/A\nwidth=N/A\n")) {
-		t.Fatal("non-numeric values must not corrupt the metadata")
+	if !got.HasDuration || got.DurationSec != 3 || got.Width != 1920 || got.Height != 1080 ||
+		!got.HasVideo || !got.HasAudio || got.FormatName != "mov,mp4,m4a" {
+		t.Fatalf("parseProbe = %+v, want widest stream and longest duration", got)
+	}
+
+	na, err := parseProbe([]byte(`{"streams":[{"codec_type":"video","width":32,"height":24,"duration":"N/A"}],"format":{"duration":"N/A","format_name":"png_pipe"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if na.HasDuration {
+		t.Fatal("N/A duration must not be treated as a proven duration")
+	}
+	if !na.HasVideo || na.Width != 32 || na.FormatName != "png_pipe" {
+		t.Fatalf("parseProbe = %+v, want the still-image view", na)
+	}
+
+	if _, err := parseProbe([]byte("not json")); err == nil {
+		t.Fatal("expected an error for malformed probe output")
+	}
+}
+
+// TestParseProbeSecondsKinds pins the duration parser's reject cases.
+func TestParseProbeSecondsKinds(t *testing.T) {
+	for _, ok := range []string{"1", "2.5", "0.001"} {
+		if _, got := parseProbeSeconds(ok); !got {
+			t.Errorf("parseProbeSeconds(%q) = not ok, want ok", ok)
+		}
+	}
+	for _, bad := range []string{"", "N/A", "0", "-1", "abc"} {
+		if _, got := parseProbeSeconds(bad); got {
+			t.Errorf("parseProbeSeconds(%q) = ok, want rejected", bad)
+		}
+	}
+}
+
+// TestReadBoundedFile proves the read is size-checked and refuses a file that
+// grows past the cap between stat and read.
+func TestReadBoundedFile(t *testing.T) {
+	dir := t.TempDir()
+	small := filepath.Join(dir, "small.bin")
+	if err := os.WriteFile(small, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readBoundedFile(small, 16)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("readBoundedFile = %q, %v, want %q", got, err, "hello")
+	}
+	if _, err := readBoundedFile(small, 4); err == nil {
+		t.Fatal("expected an error for a file over the cap")
+	}
+	if _, err := readBoundedFile(filepath.Join(dir, "missing.bin"), 16); err == nil {
+		t.Fatal("expected an error for a missing file")
 	}
 }
 

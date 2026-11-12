@@ -12,12 +12,20 @@
 // targets are not guaranteed to carry an animated-WebP decoder. Frames are
 // decoded one at a time and spilled to PNG files, so peak memory stays at a
 // single frame regardless of clip length.
+//
+// Supported animated-WebP subset: whole-canvas frames only (offset 0,0 and the
+// frame size equal to the VP8X canvas) with blend=0/dispose=0. Any partial
+// frame, or the alpha-blend/dispose flags that need the previous canvas, is
+// rejected with an error rather than rendered standalone (which would show a
+// transparent gap). That matches WhatsApp stickers and ffmpeg's libwebp output;
+// a container outside the subset fails honestly instead of half-converting.
 package ffmpeg
 
 import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -25,6 +33,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,6 +72,10 @@ const (
 	// stays well inside the 150 MB process budget instead of the ~128 MB a
 	// 4096 px still would need for decode+flatten.
 	maxConvertDimension = 2048
+	// maxConvertVideoDimension is the per-side cap for a native video frame.
+	// ffmpeg decodes it in its own process (one frame at a time), so it may be
+	// larger than the in-process still budget while still bounded.
+	maxConvertVideoDimension = 4096
 	// maxConvertStderrBytes bounds the retained ffmpeg diagnostics.
 	maxConvertStderrBytes = 8 << 10
 	// maxAnimatedWebPFrames bounds the frame demux loop (600 frames at the
@@ -191,7 +204,7 @@ func flattenOnWhite(img image.Image) image.Image {
 // first; anything else goes straight to ffmpeg.
 func convertVideo(ctx context.Context, src []byte) ([]byte, error) {
 	if !isAnimatedWebP(src) {
-		if err := checkSourceBounds(ctx, src); err != nil {
+		if err := checkSourceBounds(ctx, src, sourceVideo); err != nil {
 			return nil, err
 		}
 		return transcode(ctx, src, nil, videoOutputArgs())
@@ -217,7 +230,7 @@ func convertVideo(ctx context.Context, src []byte) ([]byte, error) {
 
 // convertAudio extracts the first audio stream as MP3 or OGG/Opus.
 func convertAudio(ctx context.Context, src []byte, target Format) ([]byte, error) {
-	if err := checkSourceBounds(ctx, src); err != nil {
+	if err := checkSourceBounds(ctx, src, sourceAudio); err != nil {
 		return nil, err
 	}
 	var outArgs []string
@@ -265,19 +278,29 @@ func videoOutputArgs() []string {
 // must not claim success for a source it could not measure.
 var errProbeUnavailable = errors.New("ffmpeg: ffprobe is unavailable; cannot verify source bounds")
 
+// sourceKind selects which stream the preflight must be able to measure.
+type sourceKind int
+
+const (
+	sourceVideo sourceKind = iota // MP4: needs a video stream with known pixels
+	sourceAudio                   // MP3/Opus: needs an audio stream with a duration
+)
+
 // sourceMetadata is the bounded preflight view of one staged source.
 type sourceMetadata struct {
 	DurationSec float64
+	HasDuration bool
+	HasVideo    bool
+	HasAudio    bool
 	Width       int
 	Height      int
 	FormatName  string
 }
 
-// checkSourceBounds stages src and rejects a source whose declared duration or
-// pixel size exceeds the converter budgets, before any transcode. Playlist
-// containers are refused so a crafted source cannot steer ffmpeg at another
-// local file or URL.
-func checkSourceBounds(ctx context.Context, src []byte) error {
+// checkSourceBounds stages src and rejects a source the converter cannot prove
+// is bounded, before any transcode. Playlist containers are refused so a
+// crafted source cannot steer ffmpeg at another local file or URL.
+func checkSourceBounds(ctx context.Context, src []byte, kind sourceKind) error {
 	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-probe-")
 	if err != nil {
 		return fmt.Errorf("ffmpeg: probe temp dir: %w", err)
@@ -291,36 +314,51 @@ func checkSourceBounds(ctx context.Context, src []byte) error {
 	if err != nil {
 		return err
 	}
-	return validateSource(info)
+	return validateSource(info, kind)
 }
 
-// validateSource applies the converter's duration, pixel and playlist budgets.
-func validateSource(info sourceMetadata) error {
-	if info.DurationSec > float64(MaxConvertSeconds) {
-		return fmt.Errorf("ffmpeg: source is %.0fs, over the %ds converter cap", info.DurationSec, MaxConvertSeconds)
-	}
-	if info.Width > maxConvertDimension || info.Height > maxConvertDimension {
-		return fmt.Errorf("ffmpeg: source is %dx%d, over the %dpx converter cap", info.Width, info.Height, maxConvertDimension)
-	}
+// validateSource fails closed: it refuses a source whose required stream type,
+// pixel size or duration ffprobe could not prove, rather than handing an
+// unmeasured source to ffmpeg (where -t would silently truncate it). A
+// single-frame still is exempt from the duration proof because the image2
+// demuxer reports no duration by design and it cannot exceed the time cap.
+func validateSource(info sourceMetadata, kind sourceKind) error {
 	lower := strings.ToLower(info.FormatName)
 	for _, banned := range []string{"concat", "hls", "dash"} {
 		if strings.Contains(lower, banned) {
 			return fmt.Errorf("ffmpeg: source container %q (playlist) is not supported", info.FormatName)
 		}
 	}
+	if kind == sourceVideo && (!info.HasVideo || info.Width <= 0 || info.Height <= 0) {
+		return errors.New("ffmpeg: cannot prove the source video dimensions; refusing to transcode")
+	}
+	if kind == sourceAudio && !info.HasAudio {
+		return errors.New("ffmpeg: source has no audio stream to convert")
+	}
+	if !info.HasDuration && !isStillImageFormat(info.FormatName) {
+		return errors.New("ffmpeg: cannot prove the source duration; refusing to transcode")
+	}
+	if info.DurationSec > float64(MaxConvertSeconds) {
+		return fmt.Errorf("ffmpeg: source is %.0fs, over the %ds converter cap", info.DurationSec, MaxConvertSeconds)
+	}
+	// Only a video transcode decodes frames; audio extraction (-vn) ignores
+	// the video track, so its dimensions are irrelevant there.
+	if kind == sourceVideo && (info.Width > maxConvertVideoDimension || info.Height > maxConvertVideoDimension) {
+		return fmt.Errorf("ffmpeg: source is %dx%d, over the %dpx converter cap", info.Width, info.Height, maxConvertVideoDimension)
+	}
 	return nil
 }
 
-// probeMedia reads duration and frame size with ffprobe, bounded by the context
-// and an output cap, with network protocols disabled.
+// probeMedia reads stream type, duration and frame size with ffprobe, bounded
+// by the context and an output cap, with network protocols disabled.
 func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, maxProbeSeconds*time.Second)
 	defer cancel()
 	argv := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file,pipe",
-		"-show_entries", "stream=width,height,duration:format=duration,format_name",
-		"-of", "default=nw=1", path,
+		"-show_entries", "stream=codec_type,width,height,duration:format=duration,format_name",
+		"-of", "json", path,
 	}
 	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), argv...)
 	stdout := &cappedBuffer{limit: maxProbeOutputBytes}
@@ -336,35 +374,77 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 		}
 		return sourceMetadata{}, fmt.Errorf("ffmpeg: probe failed: %w%s", err, stderr.suffix())
 	}
-	return parseProbe(stdout.buf.Bytes()), nil
+	return parseProbe(stdout.buf.Bytes())
 }
 
-// parseProbe reads the key=value lines ffprobe prints for the requested entries.
-func parseProbe(out []byte) sourceMetadata {
-	var info sourceMetadata
-	for _, line := range strings.Split(string(out), "\n") {
-		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-		switch key {
-		case "duration":
-			if f, err := strconv.ParseFloat(val, 64); err == nil && f > info.DurationSec {
+// probeJSON mirrors the ffprobe JSON fields this package reads.
+type probeJSON struct {
+	Streams []struct {
+		CodecType string `json:"codec_type"`
+		Width     int    `json:"width"`
+		Height    int    `json:"height"`
+		Duration  string `json:"duration"`
+	} `json:"streams"`
+	Format struct {
+		Duration   string `json:"duration"`
+		FormatName string `json:"format_name"`
+	} `json:"format"`
+}
+
+// parseProbe aggregates the widest stream and the longest duration, so a
+// multi-stream container cannot dodge the pixel or time cap.
+func parseProbe(out []byte) (sourceMetadata, error) {
+	var raw probeJSON
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return sourceMetadata{}, fmt.Errorf("ffmpeg: parse probe output: %w", err)
+	}
+	info := sourceMetadata{FormatName: raw.Format.FormatName}
+	track := func(v string) {
+		if f, ok := parseProbeSeconds(v); ok {
+			info.HasDuration = true
+			if f > info.DurationSec {
 				info.DurationSec = f
 			}
-		case "width":
-			if n, err := strconv.Atoi(val); err == nil && n > info.Width {
-				info.Width = n
-			}
-		case "height":
-			if n, err := strconv.Atoi(val); err == nil && n > info.Height {
-				info.Height = n
-			}
-		case "format_name":
-			info.FormatName = val
 		}
 	}
-	return info
+	track(raw.Format.Duration)
+	for _, s := range raw.Streams {
+		switch s.CodecType {
+		case "video":
+			info.HasVideo = true
+			if s.Width > info.Width {
+				info.Width = s.Width
+			}
+			if s.Height > info.Height {
+				info.Height = s.Height
+			}
+		case "audio":
+			info.HasAudio = true
+		}
+		track(s.Duration)
+	}
+	return info, nil
+}
+
+// parseProbeSeconds parses an ffprobe duration, treating "N/A" as absent.
+func parseProbeSeconds(v string) (float64, bool) {
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f <= 0 {
+		return 0, false
+	}
+	return f, true
+}
+
+// isStillImageFormat reports whether ffprobe identified a single-frame image
+// (ffmpeg's image2 demuxer reports "<codec>_pipe", e.g. png_pipe/webp_pipe),
+// which carries no duration by design.
+func isStillImageFormat(name string) bool {
+	for _, part := range strings.Split(name, ",") {
+		if strings.HasSuffix(part, "_pipe") {
+			return true
+		}
+	}
+	return false
 }
 
 // ffprobeBinary resolves ffprobe from the environment or beside an explicit
@@ -437,16 +517,37 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 		}
 		return nil, fmt.Errorf("ffmpeg: conversion failed: %w%s", err, stderr.suffix())
 	}
-	info, err := os.Stat(outPath)
+	// Open+fstat+LimitReader max+1 closes the stat-then-read TOCTOU window and
+	// rejects an output that grows past the cap between the two syscalls.
+	out, err := readBoundedFile(outPath, MaxConvertOutputBytes)
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg: conversion produced no output: %w", err)
+		return nil, err
 	}
-	if info.Size() > MaxConvertOutputBytes {
-		return nil, fmt.Errorf("ffmpeg: output is %d bytes, over the %d byte cap", info.Size(), MaxConvertOutputBytes)
+	return out, nil
+}
+
+// readBoundedFile opens path, confirms its current size is within cap, then
+// reads at most cap+1 bytes; a file that grew between fstat and the read (or
+// already exceeds cap) is rejected instead of buffered.
+func readBoundedFile(path string, cap int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg: open output: %w", err)
 	}
-	out, err := os.ReadFile(outPath)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg: stat output: %w", err)
+	}
+	if info.Size() > cap {
+		return nil, fmt.Errorf("ffmpeg: output is %d bytes, over the %d byte cap", info.Size(), cap)
+	}
+	out, err := io.ReadAll(io.LimitReader(f, cap+1))
 	if err != nil {
 		return nil, fmt.Errorf("ffmpeg: read output: %w", err)
+	}
+	if int64(len(out)) > cap {
+		return nil, fmt.Errorf("ffmpeg: output exceeds the %d byte cap after read", cap)
 	}
 	return out, nil
 }
