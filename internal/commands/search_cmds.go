@@ -1,0 +1,730 @@
+// search_cmds.go — image-search command family (v1 helpers/Events/search.js):
+// .pin/.pinterest/.pinterestsearch, .pinstik family, .gis/.image/.gimage/
+// .googleimage/.gimg/.googleimg, .pinvid family, .animesearch, .safebooru/
+// .booru, .danbooru, .waifu/.waifuim, .neko/.nekos, .openimg/.openverse,
+// .pixiv/.pixiv_safe, .pixiv_nsfw.
+//
+// Output shape is deliberately minimal and text-first: each hit is sent as ONE
+// image/video message whose caption carries the title, rating/artist line and
+// the source URL. There is no carousel or layout spec here — the interactive
+// upgrade is a separate lane.
+//
+// Handler contract (mirrors the sibling tts_cmds.go family):
+//   - A no-work path (no query, provider not configured, media not ready,
+//     wrong media kind) returns *dispatch.UsageError. The dispatcher refunds
+//     the lease in FULL once, sends the single message, skips the usage
+//     counter, and journals the frame as served — the handler NEVER replies on
+//     this path, so the user sees exactly one hint.
+//   - A real failure (provider/transport/download/send error) returns a plain
+//     error and marks the media failed so the dispatcher refunds and owns the
+//     failure line.
+//
+// Trust boundary: provider results are untrusted. Every image/video byte comes
+// through internal/media/search's guarded client (SSRF-validated URL pinned at
+// dial time, bounded body, magic-byte sniff, dimension/decompression guard)
+// before it reaches the WhatsApp media messenger.
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"strings"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+)
+
+// SearchClient is the provider surface the search commands need. The concrete
+// implementation is *search.Client (internal/media/search); the interface lets
+// tests fake it without touching the network.
+type SearchClient interface {
+	Pinterest(ctx context.Context, text string) ([]string, error)
+	PinterestVideos(ctx context.Context, text string) ([]search.Pin, error)
+	PinterestVideoDownload(ctx context.Context, pinURL string) (string, error)
+	GoogleImages(ctx context.Context, text string) ([]string, error)
+	Safebooru(ctx context.Context, args search.Args) ([]search.Result, error)
+	Danbooru(ctx context.Context, args search.Args, allowNSFW bool) ([]search.Result, error)
+	WaifuIm(ctx context.Context, args search.Args, allowNSFW bool) ([]search.Result, error)
+	Neko(ctx context.Context, args search.Args) ([]search.Result, error)
+	Openverse(ctx context.Context, args search.Args) ([]search.Result, error)
+	Pixiv(ctx context.Context, args search.Args, mode search.PixivMode) ([]search.Result, error)
+	PixivImage(ctx context.Context, rawURL string) ([]byte, error)
+	TraceMoe(ctx context.Context, imageBytes []byte) ([]search.AnimeMatch, error)
+	Image(ctx context.Context, rawURL string) ([]byte, error)
+	Video(ctx context.Context, rawURL string) ([]byte, error)
+}
+
+// searchCmds binds the shared Deps (reply/media surfaces) to the search
+// provider client. Handlers are methods here so no new field is needed on the
+// shared Deps struct; the parent passes the client once at registration.
+type searchCmds struct {
+	deps   *Deps
+	client SearchClient
+}
+
+// RegisterSearchCommands registers the whole image-search family (v1
+// helpers/Events/search.js). The parent calls it once from RegisterAll with the
+// live provider client built from config/env:
+//
+//	sc := search.NewClient(search.ClientOptions{
+//	    XTermURL: cfg.API.Xterm.URL, XTermKey: <env XTERM_API_KEY or cfg key>,
+//	    PixivRefreshToken: env.PixivRefreshToken,
+//	})
+//	commands.RegisterSearchCommands(registry, deps, sc)
+//
+// A nil client is allowed: every route stays registered and answers the
+// "belum siap" usage hint instead of failing boot.
+func RegisterSearchCommands(reg *dispatch.Registry, deps *Deps, client SearchClient) error {
+	sc := &searchCmds{deps: deps, client: client}
+	specs := []dispatch.RouteSpec{
+		{Name: "pin", Aliases: []string{"pinterest", "pinterestsearch"},
+			Category: "search", Description: "Cari gambar Pinterest",
+			Handler: sc.pinterestCmd()},
+		{Name: "pinstik", Aliases: []string{"pinstick", "pinstiker", "pinsticker"},
+			Category: "search", Description: "Pinterest image jadi sticker",
+			Handler: sc.pinstikCmd()},
+		{Name: "gis", Aliases: []string{"image", "gimage", "googleimage", "gimg", "googleimg"},
+			Category: "search", Description: "Cari gambar di Google",
+			Handler: sc.googleImageCmd()},
+		{Name: "pinvid", Aliases: []string{"pinterestvid", "pinterestvideo"},
+			Category: "search", Description: "Cari video Pinterest",
+			Handler: sc.pinterestVideoCmd()},
+		{Name: "animesearch", Category: "search",
+			Description: "Cari anime dari gambar (trace.moe)",
+			Handler:     sc.animeSearchCmd()},
+		{Name: "safebooru", Aliases: []string{"booru"},
+			Category: "search", Description: "Cari fanart safe di Safebooru",
+			Handler: sc.safebooruCmd()},
+		{Name: "danbooru", Category: "search",
+			Description: "Cari gambar Danbooru (safe default)",
+			Handler:     sc.danbooruCmd()},
+		{Name: "waifu", Aliases: []string{"waifuim"},
+			Category: "search", Description: "Gambar waifu (waifu.im)",
+			Handler: sc.waifuCmd()},
+		{Name: "neko", Aliases: []string{"nekos"},
+			Category: "search", Description: "Gambar neko safe",
+			Handler: sc.nekoCmd()},
+		{Name: "openimg", Aliases: []string{"openverse"},
+			Category: "search", Description: "Gambar open-license (Openverse)",
+			Handler: sc.openverseCmd()},
+		{Name: "pixiv", Aliases: []string{"pixiv_safe"},
+			Category: "search", Description: "Artwork safe dari Pixiv",
+			Handler: sc.pixivCmd(search.PixivSafe)},
+		{Name: "pixiv_nsfw", Category: "search",
+			Description: "Artwork R-18 Pixiv (perlu --confirm)",
+			Handler:     sc.pixivCmd(search.PixivNSFW)},
+	}
+	for _, spec := range specs {
+		if err := reg.Register(spec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ── shared plumbing ─────────────────────────────────────────────────────────
+
+// searchUsage renders the v1-style usage block.
+func searchUsage(description string, usage ...string) string {
+	var b strings.Builder
+	b.WriteString(description)
+	b.WriteString("\n\ncara pake:\n")
+	for _, u := range usage {
+		b.WriteString("• ")
+		b.WriteString(u)
+		b.WriteString("\n")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// usage returns the typed no-work rejection. The handler returns it directly
+// and sends NO reply: the dispatcher refunds in FULL once and sends Message.
+func usage(message string) error { return &dispatch.UsageError{Message: message} }
+
+// unavailable is the "wiring not ready" no-work path (nil client or media).
+func unavailable(reason string) error {
+	text := "fitur pencarian gambar belum siap 🙏"
+	if reason != "" {
+		text += " (" + reason + ")"
+	}
+	return usage(text)
+}
+
+// ready reports whether the provider client and media messenger are wired.
+func (sc *searchCmds) ready() bool { return sc.client != nil && sc.deps != nil && sc.deps.Media != nil }
+
+// resultCaption is the caption contract: provider title, its body lines, then
+// the source URL. Nothing is invented; an empty provider field stays empty.
+func resultCaption(fallbackTitle string, result search.Result, index int) string {
+	head := result.Title
+	if head == "" {
+		head = fmt.Sprintf("%s #%d", fallbackTitle, index)
+	}
+	var b strings.Builder
+	b.WriteString(head)
+	if result.Body != "" {
+		b.WriteString("\n")
+		b.WriteString(result.Body)
+	}
+	if result.Source != "" {
+		b.WriteString("\nSource: ")
+		b.WriteString(result.Source)
+	}
+	return b.String()
+}
+
+// sendImage downloads one result image through the guarded client and sends
+// it. Pixiv CDN URLs need the Referer header, so they go through PixivImage.
+func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext, caption string, result search.Result) error {
+	var (
+		data []byte
+		err  error
+	)
+	if search.IsPixivImageURL(result.URL) {
+		data, err = sc.client.PixivImage(ctx, result.URL)
+	} else {
+		data, err = sc.client.Image(ctx, result.URL)
+	}
+	if err != nil {
+		return err
+	}
+	if _, _, err := search.ValidateImageStickerInput(data, search.MaxImageBytes); err != nil {
+		return err
+	}
+	return sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, data)
+}
+
+// sendResults sends at most the already-bounded result slice, sequentially,
+// and reports how many actually went out. It caps the slice at search.MaxAmount
+// as defense in depth: a provider that ignores the requested amount can never
+// make the bot emit an unbounded batch.
+func (sc *searchCmds) sendResults(ctx context.Context, cc *dispatch.CommandContext, title string, results []search.Result) (int, error) {
+	if len(results) > search.MaxAmount {
+		results = results[:search.MaxAmount]
+	}
+	sent := 0
+	for idx, result := range results {
+		if err := ctx.Err(); err != nil {
+			return sent, err
+		}
+		if err := sc.sendImage(ctx, cc, resultCaption(title, result, idx+1), result); err != nil {
+			if sent == 0 {
+				return 0, err
+			}
+			return sent, nil // partial delivery: keep what already arrived
+		}
+		sent++
+	}
+	return sent, nil
+}
+
+// imageResults is the shared body for the plain image providers.
+func (sc *searchCmds) imageResults(
+	ctx context.Context, cc *dispatch.CommandContext, title, usageText string,
+	fetch func(context.Context, search.Args) ([]search.Result, error),
+) error {
+	if !sc.ready() {
+		return unavailable("")
+	}
+	args := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+	if args.Text == "" {
+		return usage(usageText)
+	}
+	results, err := fetch(ctx, args.Args())
+	if err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("%s: %w", title, err)
+	}
+	if len(results) == 0 {
+		// A real, succeeded query with zero hits is an honest no-work outcome;
+		// the frame is refunded and the single hint explains it.
+		return usage(fmt.Sprintf("ga nemu gambar yang cocok di %s.", title))
+	}
+	sent, err := sc.sendResults(ctx, cc, title, results)
+	if err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("%s: %w", title, err)
+	}
+	if sent == 0 {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("%s: tidak ada gambar yang berhasil dikirim", title)
+	}
+	return nil
+}
+
+// ── .pin / .pinterest / .pinterestsearch ───────────────────────────────────
+
+func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
+	usageText := searchUsage("cari gambar pinterest",
+		".pinterest [kata kunci]",
+		".pin [kata kunci] --geser 10 --page 2")
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if !sc.ready() {
+			return unavailable("")
+		}
+		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		if q.Text == "" {
+			return usage(usageText)
+		}
+		urls, err := sc.client.Pinterest(ctx, q.Text)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinterest: %w", err)
+		}
+		// v1 paginates the already-fetched list client-side
+		// (sendPinterestCarousel: data.slice(offset, offset+amount)).
+		offset := (q.Page - 1) * q.Amount
+		if offset >= len(urls) {
+			return usage("Hasil berikutnya udah habis.")
+		}
+		end := min(offset+q.Amount, len(urls))
+		sent := 0
+		for idx, rawURL := range urls[offset:end] {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			result := search.Result{
+				URL:    rawURL,
+				Source: rawURL,
+				Title:  fmt.Sprintf("Pinterest #%d", offset+idx+1),
+			}
+			if err := sc.sendImage(ctx, cc, resultCaption("Pinterest", result, offset+idx+1), result); err != nil {
+				if sent == 0 {
+					cc.MarkMediaFailed()
+					return fmt.Errorf("pinterest: %w", err)
+				}
+				break
+			}
+			sent++
+		}
+		if sent == 0 {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinterest: tidak ada gambar yang berhasil dikirim")
+		}
+		return nil
+	}
+}
+
+// ── .pinstik family ────────────────────────────────────────────────────────
+
+// pinstikCmd ports v1 search.js:468-509: pick one image from the first 20
+// Pinterest results, convert it to a sticker, send it.
+//
+// Deviation from v1, deliberate: v1's pinstik path wrote its own metadata
+// (`packname: "rhinzu pack", author: "rhin"`). This port uses the shared
+// Deps.stickerMetadata() (『 R 』 pack + publisher) so every sticker the bot
+// emits carries one watermark.
+func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
+	usageText := searchUsage("ubah hasil pinterest jadi sticker",
+		".pinsticker [kata kunci]",
+		".pinstik [kata kunci]")
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if !sc.ready() {
+			return unavailable("")
+		}
+		query := strings.TrimSpace(cc.Envelope.RawArgs)
+		if query == "" {
+			return usage(usageText)
+		}
+		urls, err := sc.client.Pinterest(ctx, query)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinstik: %w", err)
+		}
+		if len(urls) == 0 {
+			return usage("Tidak ditemukan!")
+		}
+		pool := urls
+		if len(pool) > search.MaxPinterestPicks {
+			pool = pool[:search.MaxPinterestPicks]
+		}
+		rawURL := pool[rand.Intn(len(pool))] //nolint:gosec // cosmetic pick, not security
+		data, err := sc.client.Image(ctx, rawURL)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinstik: %w", err)
+		}
+		if _, _, err := search.ValidateImageStickerInput(data, search.MaxImageBytes); err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinstik: %w", err)
+		}
+		webp, _, err := ffmpeg.ConvertToSticker(ctx, data, false, sc.deps.stickerMetadata())
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinstik: %w", err)
+		}
+		if err := sc.deps.Media.SendSticker(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, webp); err != nil {
+			return fmt.Errorf("pinstik send: %w", err)
+		}
+		return nil
+	}
+}
+
+// ── .gis / .googleimage family ─────────────────────────────────────────────
+
+// googleImageCmd ports v1 search.js:511-582: one random image from the Google
+// image result list.
+func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
+	usageText := searchUsage("cari gambar di google",
+		".googleimage [kata kunci]",
+		".gimg [kata kunci]")
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if !sc.ready() {
+			return unavailable("")
+		}
+		query := strings.TrimSpace(cc.Envelope.RawArgs)
+		if query == "" {
+			return usage(usageText)
+		}
+		urls, err := sc.client.GoogleImages(ctx, query)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("gis: %w", err)
+		}
+		if len(urls) == 0 {
+			return usage("Tidak ditemukan!")
+		}
+		rawURL := urls[rand.Intn(len(urls))] //nolint:gosec // cosmetic pick, not security
+		result := search.GoogleImageResult(rawURL, query)
+		if err := sc.sendImage(ctx, cc, resultCaption("Google Image Search", result, 1), result); err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("gis: %w", err)
+		}
+		return nil
+	}
+}
+
+// ── .pinvid family ─────────────────────────────────────────────────────────
+
+// pinterestVideoCmd ports v1 search.js:584-723. v1 resolved the download URL
+// per pin and sent a carousel with --geser or a single video otherwise; this
+// text-first port sends the first `Amount` resolvable videos sequentially.
+func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
+	usageText := searchUsage("cari video pinterest",
+		".pinterestvideo [kata kunci]",
+		".pinvid [kata kunci] --geser 3")
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if !sc.ready() {
+			return unavailable("")
+		}
+		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		if q.Text == "" {
+			return usage(usageText)
+		}
+		pins, err := sc.client.PinterestVideos(ctx, q.Text)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinvid: %w", err)
+		}
+		if len(pins) == 0 {
+			return usage("Video tidak ditemukan!")
+		}
+		if len(pins) > q.Amount {
+			pins = pins[:q.Amount]
+		}
+		sent := 0
+		for _, pin := range pins {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			videoURL, err := sc.client.PinterestVideoDownload(ctx, pin.Link)
+			if err != nil || videoURL == "" {
+				continue
+			}
+			data, err := sc.client.Video(ctx, videoURL)
+			if err != nil {
+				continue
+			}
+			// Size + container guard BEFORE the bytes reach WhatsApp.
+			if _, err := search.ValidateVideoInput(data, search.MaxVideoBytes); err != nil {
+				continue
+			}
+			title := pin.Title
+			if title == "" {
+				title = "Pinterest video"
+			}
+			caption := title + "\nSource: " + pin.Link
+			if err := sc.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, data); err != nil {
+				if sent == 0 {
+					return fmt.Errorf("pinvid send: %w", err)
+				}
+				break
+			}
+			sent++
+		}
+		if sent == 0 {
+			// Pins existed but every download/guard failed: this is a real
+			// failure, not an empty result set.
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinvid: tidak ada video yang berhasil dikirim")
+		}
+		return nil
+	}
+}
+
+// ── .animesearch ───────────────────────────────────────────────────────────
+
+// animeSearchCmd ports v1 search.js:725-790 (trace.moe). v1 uploaded the probe
+// image to a CDN first; this port POSTs the bytes straight to trace.moe, so no
+// third-party CDN and no TERMAI_CDN_KEY is needed. The image is the
+// user-provided reply/attachment only — never an automatic chat photo.
+func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
+	usageText := searchUsage("cari anime dari gambar atau sticker",
+		".animesearch (reply gambar/sticker dengan caption .animesearch)")
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if sc.client == nil || sc.deps == nil || sc.deps.DownloadMedia == nil || sc.deps.Media == nil {
+			return unavailable("")
+		}
+		env := cc.Envelope
+		hasMedia := env.Media.Kind != ingest.MediaNone ||
+			(env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
+		if !hasMedia {
+			return usage(usageText)
+		}
+		data, _, err := sc.deps.DownloadMedia(ctx, env)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("animesearch download: %w", err)
+		}
+		if err := search.GuardBytes(data, search.MaxAnimeImageBytes); err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("animesearch: %w", err)
+		}
+		matches, err := sc.client.TraceMoe(ctx, data)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("animesearch: %w", err)
+		}
+		if len(matches) == 0 {
+			return usage("❌ Tidak ditemukan informasi anime untuk gambar yang diberikan.")
+		}
+		best := matches[0]
+		caption := search.AnimeCaption(best)
+		// The preview frame is a trace.moe-hosted JPEG: same guarded fetch as
+		// every other provider. A failed preview still leaves real text data,
+		// so answer with the caption rather than failing the whole command.
+		preview, err := sc.client.Image(ctx, best.Image)
+		if err == nil {
+			if _, _, verr := search.ValidateImageStickerInput(preview, search.MaxImageBytes); verr == nil {
+				if sendErr := sc.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, caption, preview); sendErr == nil {
+					return nil
+				}
+			}
+		}
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, caption)
+	}
+}
+
+// ── .safebooru / .booru ────────────────────────────────────────────────────
+
+func (sc *searchCmds) safebooruCmd() dispatch.HandlerFunc {
+	usageText := searchUsage("cari gambar anime/fanart safe dari Safebooru",
+		".safebooru hatsune miku",
+		".booru touhou --geser 10")
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		return sc.imageResults(ctx, cc, "Safebooru", usageText,
+			func(ctx context.Context, args search.Args) ([]search.Result, error) {
+				return sc.client.Safebooru(ctx, args)
+			})
+	}
+}
+
+// ── .danbooru ──────────────────────────────────────────────────────────────
+
+// danbooruCmd ports v1 search.js:945-1032 with the same safety posture: SAFE
+// by default, and R-18 output only after an explicit `--nsfw --confirm` from an
+// owner or group admin. v1 asked for the confirmation interactively; here the
+// flag IS the confirmation, so no pending-state is invented.
+func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
+	usageText := searchUsage("cari gambar anime/fanart dari Danbooru",
+		".danbooru hatsune miku",
+		".danbooru hatsune miku --nsfw --confirm (R-18, owner/admin)")
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if !sc.ready() {
+			return unavailable("")
+		}
+		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		if q.Text == "" {
+			return usage(usageText)
+		}
+		// SAFE by default. R-18 is an explicit opt-in: `--nsfw` AND
+		// owner/admin AND `--confirm`. `--confirm` alone is not an NSFW
+		// request, so a plain safe search never needs it.
+		allowNSFW := false
+		if q.NSFW {
+			if !cc.IsOwner && !cc.IsGroupAdmin {
+				return usage("🔞 Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup.")
+			}
+			if !q.Confirm {
+				return usage("🔞 Danbooru bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut.")
+			}
+			allowNSFW = true
+		}
+		results, err := sc.client.Danbooru(ctx, q.Args(), allowNSFW)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("danbooru: %w", err)
+		}
+		if len(results) == 0 {
+			return usage("ga nemu gambar yang cocok di Danbooru.")
+		}
+		sent, err := sc.sendResults(ctx, cc, "Danbooru", results)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("danbooru: %w", err)
+		}
+		if sent == 0 {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("danbooru: tidak ada gambar yang berhasil dikirim")
+		}
+		return nil
+	}
+}
+
+// ── .waifu / .waifuim ──────────────────────────────────────────────────────
+
+func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if !sc.ready() {
+			return unavailable("")
+		}
+		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		// v1 warns before NSFW and needs an explicit confirmation
+		// (search.js:1046-1060); --nsfw --confirm is that opt-in.
+		allowNSFW := false
+		if q.NSFW {
+			if !q.Confirm {
+				return usage("⚠️ Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut.")
+			}
+			allowNSFW = true
+		}
+		results, err := sc.client.WaifuIm(ctx, q.Args(), allowNSFW)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("waifu: %w", err)
+		}
+		if len(results) == 0 {
+			return usage("ga nemu gambar yang cocok di Waifu.im.")
+		}
+		sent, err := sc.sendResults(ctx, cc, "Waifu.im", results)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("waifu: %w", err)
+		}
+		if sent == 0 {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("waifu: tidak ada gambar yang berhasil dikirim")
+		}
+		return nil
+	}
+}
+
+// ── .neko / .nekos ─────────────────────────────────────────────────────────
+
+// nekoCmd has no query (v1 search.js:1103-1152 ignores args), so there is no
+// usage branch: the provider is always queried for random safe nekos.
+func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if !sc.ready() {
+			return unavailable("")
+		}
+		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		results, err := sc.client.Neko(ctx, q.Args())
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("neko: %w", err)
+		}
+		if len(results) == 0 {
+			return usage("ga nemu neko yang cocok.")
+		}
+		sent, err := sc.sendResults(ctx, cc, "NekosAPI", results)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("neko: %w", err)
+		}
+		if sent == 0 {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("neko: tidak ada gambar yang berhasil dikirim")
+		}
+		return nil
+	}
+}
+
+// ── .openimg / .openverse ──────────────────────────────────────────────────
+
+func (sc *searchCmds) openverseCmd() dispatch.HandlerFunc {
+	usageText := searchUsage("cari gambar open-license dari Openverse",
+		".openimg sunset beach",
+		".openverse mountain landscape --geser 10")
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		return sc.imageResults(ctx, cc, "Openverse", usageText,
+			func(ctx context.Context, args search.Args) ([]search.Result, error) {
+				return sc.client.Openverse(ctx, args)
+			})
+	}
+}
+
+// ── .pixiv / .pixiv_safe / .pixiv_nsfw ─────────────────────────────────────
+
+func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
+	nsfw := mode == search.PixivNSFW
+	description := "cari artwork safe dari Pixiv"
+	usageLines := []string{".pixiv_safe hatsune miku", ".pixiv hatsune miku --geser 10"}
+	title := "Pixiv Safe"
+	if nsfw {
+		description = "cari artwork NSFW dari Pixiv"
+		usageLines = []string{".pixiv_nsfw hatsune miku --confirm"}
+		title = "Pixiv NSFW"
+	}
+	usageText := searchUsage(description, usageLines...)
+	emptyText := "ga nemu artwork safe yang cocok di Pixiv."
+	if nsfw {
+		emptyText = "ga nemu artwork NSFW yang cocok di Pixiv."
+	}
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if !sc.ready() {
+			return unavailable("")
+		}
+		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		if q.Text == "" {
+			return usage(usageText)
+		}
+		if nsfw {
+			// v1 search.js:1314-1332: group use is owner/admin only, and the
+			// R-18 warning must be confirmed.
+			if cc.Envelope.IsGroup && !cc.IsOwner && !cc.IsGroupAdmin {
+				return usage("🔞 Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja.")
+			}
+			if !q.Confirm {
+				return usage("🔞 Pixiv NSFW bisa menampilkan konten R-18. Tambahin `--confirm` kalau mau lanjut.")
+			}
+		}
+		results, err := sc.client.Pixiv(ctx, q.Args(), mode)
+		if err != nil {
+			// A missing refresh token is a configuration no-work outcome, not
+			// a command failure: refund and say so without burning credit.
+			if errors.Is(err, search.ErrProviderUnavailable) {
+				return unavailable("PIXIV_REFRESH_TOKEN belum di-set")
+			}
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pixiv: %w", err)
+		}
+		if len(results) == 0 {
+			return usage(emptyText)
+		}
+		sent, err := sc.sendResults(ctx, cc, title, results)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pixiv: %w", err)
+		}
+		if sent == 0 {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pixiv: tidak ada gambar yang berhasil dikirim")
+		}
+		return nil
+	}
+}
