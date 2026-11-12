@@ -561,15 +561,58 @@ func ladderRows(custom map[string]int) []ladderRow {
 
 func (dp *Deps) del() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		q := cc.Envelope.Quoted
+		env := cc.Envelope
+		q := env.Quoted
+		// v1 others.js:943 isQuoted — a missing quoted target is a usage miss,
+		// not a silent success. The dispatcher owns the single reply + full
+		// refund (shared dispatch.UsageError), never an own hint + nil.
 		if q == nil || q.StanzaID == "" {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "reply pesan bot yang mau lu delete ya 🙏")
+			return &dispatch.UsageError{Message: "reply pesan bot yang mau lu delete ya 🙏"}
 		}
-		if err := cc.Reply.RevokeMessage(ctx, cc.Envelope.ChatJID, q.Participant, q.StanzaID); err != nil {
+		// Authorize BEFORE any revoke (v1 others.js:947-957). v1 lets the bot,
+		// an owner, or a group admin delete; its remaining "the quoted message
+		// is my own" branch re-reads the original requester's stored context,
+		// which this Go build does not persist. Without that trusted
+		// provenance a plain member is denied rather than handed blanket
+		// delete of every bot reply. Any capability/identity failure fails
+		// closed: no revoke, no fabricated admin.
+		if !cc.IsOwner && !cc.IsGroupAdmin {
+			admin, err := dp.liveGroupAdmin(ctx, env)
+			if err != nil {
+				return fmt.Errorf("delete: admin check: %w", err)
+			}
+			if !admin {
+				return &dispatch.UsageError{Message: "buat sekarang cuma owner/admin grup yang bisa pakai `.d` 🙏"}
+			}
+		}
+		if err := cc.Reply.RevokeMessage(ctx, env.ChatJID, q.Participant, q.StanzaID); err != nil {
 			return fmt.Errorf("revoke: %w", err)
 		}
 		return nil
 	}
+}
+
+// liveGroupAdmin resolves whether the caller is a group admin for a route the
+// dispatcher did not gate — cc.IsGroupAdmin is populated only for
+// AdminOnly/BotAdminRequired routes, so .d must resolve it live. It reuses the
+// adapter's namespace-preserving PN/LID matching by type-asserting the
+// existing GroupsTransport to a dispatch.GroupInspector. Outside a group, or
+// with no inspector wired, it fails closed (false, nil) so an unverifiable
+// admin claim is never granted, and it never derives identity from digit
+// similarity.
+func (dp *Deps) liveGroupAdmin(ctx context.Context, env ingest.Envelope) (bool, error) {
+	if !env.IsGroup || dp.GroupsTransport == nil {
+		return false, nil
+	}
+	insp, ok := dp.GroupsTransport.(dispatch.GroupInspector)
+	if !ok {
+		return false, nil // fail closed: admin capability not wired
+	}
+	userAdmin, _, err := insp.IsGroupAdmin(ctx, env.ChatJID, env.SenderJID)
+	if err != nil {
+		return false, fmt.Errorf("group admin lookup: %w", err)
+	}
+	return userAdmin, nil
 }
 
 func formatDuration(d time.Duration) string {
