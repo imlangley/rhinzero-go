@@ -51,19 +51,10 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	}
 
 	// Credits: owner matcher (env numbers + config.json owner list) + service.
-	// The matcher is rebuilt from the LIVE snapshot on each check so a config
-	// reload (owner list edits) takes effect without a restart.
-	a.mu.Lock()
-	a.ownerCheck = func(senderJID, senderLID string) bool {
-		envOwners := a.Env.BotOwnerNumbers
-		var fileOwners []string
-		if a.ConfigMgr != nil {
-			fileOwners = a.ConfigMgr.Snapshot().Owner
-		}
-		return credits.NewOwnerMatcher(envOwners, fileOwners).IsOwner(senderJID, senderLID)
-	}
-	a.mu.Unlock()
-
+	// ONE shared matcher is reused by both the dispatcher guard and the auto-AI
+	// owner bypass; the closure reloads it from the LIVE snapshot so a config
+	// reload (owner list edits) takes effect without a restart. LID vs phone
+	// namespace handling lives in credits.OwnerMatcher (parent-owned).
 	var fileOwners []string
 	var tiers map[string]int
 	botName := "Rhinzero"
@@ -84,6 +75,22 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		}
 	}
 	ownerMatcher := credits.NewOwnerMatcher(a.Env.BotOwnerNumbers, fileOwners)
+	// ONE owner check, reused by the dispatcher guard and the auto-AI owner
+	// bypass. It reloads the shared matcher from the LIVE snapshot so a config
+	// reload (owner list edits) takes effect without a restart; LID vs phone
+	// namespace handling lives in credits.OwnerMatcher (parent-owned).
+	ownerCheck := func(senderJID, senderLID string) bool {
+		var liveOwners []string
+		if a.ConfigMgr != nil {
+			liveOwners = a.ConfigMgr.Snapshot().Owner
+		}
+		ownerMatcher.Reload(a.Env.BotOwnerNumbers, liveOwners)
+		return ownerMatcher.IsOwner(senderJID, senderLID)
+	}
+	a.mu.Lock()
+	a.ownerCheck = ownerCheck
+	a.mu.Unlock()
+
 	creditSvc := credits.NewService(db)
 
 	// AI stack: persona composer, provider client, default tool catalog, engine.
@@ -135,7 +142,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		Credits: creditSvc,
 		DB:      db,
 		Deduper: deduper,
-		Owner:   ownerMatcher.IsOwner,
+		Owner:   ownerCheck,
 		// Live public flag: a config reload flips private mode without a boot
 		// capture (fail open when no config file exists).
 		Config: func() bool {
