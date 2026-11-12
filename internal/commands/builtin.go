@@ -563,26 +563,31 @@ func (dp *Deps) del() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		q := env.Quoted
-		// v1 others.js:943 isQuoted — a missing quoted target is a usage miss,
-		// not a silent success. The dispatcher owns the single reply + full
-		// refund (shared dispatch.UsageError), never an own hint + nil.
+		// v1 others.js:943 marks this route isQuoted, so a missing quoted
+		// target is a usage miss, not a silent success. The dispatcher owns
+		// the single reply and the full refund (shared dispatch.UsageError),
+		// never an own hint + nil.
 		if q == nil || q.StanzaID == "" {
 			return &dispatch.UsageError{Message: "reply pesan bot yang mau lu delete ya 🙏"}
 		}
-		// Authorize BEFORE any revoke (v1 others.js:947-957). v1 lets the bot,
-		// an owner, or a group admin delete; its remaining "the quoted message
-		// is my own" branch re-reads the original requester's stored context,
-		// which this Go build does not persist. Without that trusted
-		// provenance a plain member is denied rather than handed blanket
-		// delete of every bot reply. Any capability/identity failure fails
-		// closed: no revoke, no fabricated admin.
+		// Authorize BEFORE any revoke. v1 others.js:947 denies the caller
+		// unless the quoted message is the bot's own (cht.quoted.sender ===
+		// Exp.number) or the caller is an owner/group admin. v1's extra
+		// requester check (others.js:949-957) reads the quoted message's
+		// stored contextInfo.participant, provenance this build does not
+		// persist; a value taken from the caller's untrusted RawQuoted would
+		// be spoofable, so it is not honored. Any capability/identity failure
+		// fails closed — no revoke, no fabricated admin, no permissive
+		// default (cc.IsGroupAdmin is only set on AdminOnly routes; .d is not
+		// one, so admins are resolved live).
 		if !cc.IsOwner && !cc.IsGroupAdmin {
 			admin, err := dp.liveGroupAdmin(ctx, env)
 			if err != nil {
 				return fmt.Errorf("delete: admin check: %w", err)
 			}
-			if !admin {
-				return &dispatch.UsageError{Message: "buat sekarang cuma owner/admin grup yang bisa pakai `.d` 🙏"}
+			if !admin && !sameUserJID(q.Participant, dp.BotJID) {
+				// v1 infos.messages.isAdmin (toolkit/set/locale/id.js).
+				return &dispatch.UsageError{Message: "lu bukan admin grup woy"}
 			}
 		}
 		if err := cc.Reply.RevokeMessage(ctx, env.ChatJID, q.Participant, q.StanzaID); err != nil {
@@ -613,6 +618,16 @@ func (dp *Deps) liveGroupAdmin(ctx context.Context, env ingest.Envelope) (bool, 
 		return false, fmt.Errorf("group admin lookup: %w", err)
 	}
 	return userAdmin, nil
+}
+
+// sameUserJID reports whether two user JIDs denote the same person, using
+// credits.CanonicalUserJID — the same namespace-preserving normalization the
+// rest of the codebase keys identity on. A device suffix is stripped and a
+// phone JID collapses to "<digits>@s.whatsapp.net"; an @lid stays opaque, so
+// digits shared across namespaces never match.
+func sameUserJID(a, b string) bool {
+	ca := credits.CanonicalUserJID(a)
+	return ca != "" && ca == credits.CanonicalUserJID(b)
 }
 
 func formatDuration(d time.Duration) string {

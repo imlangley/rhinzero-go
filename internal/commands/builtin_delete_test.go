@@ -1,13 +1,17 @@
 // builtin_delete_test.go — focused authorization regression for the `.d`
 // revoke handler. Proves the handler fails closed before any revoke, delegates
 // admin identity to the namespace-preserving group inspector (never digit
-// derivation), reports no-input/not-authorized as one dispatcher reply with a
-// full rescind, and propagates real operation errors with %w.
+// derivation), matches the quoted sender to the bot through the shared
+// credits.CanonicalUserJID normalization, reports no-input/not-authorized as one
+// dispatcher reply with a full rescind, and propagates real operation errors
+// with %w.
 //
 // These are new, `.d`-scoped checks only. The older shared expectations in
 // commands_test.go (TestDelRevokesQuotedBotMessage / TestDelWithoutQuotePrompts)
-// assert the pre-guard behavior and are reported to the parent, not rewritten
-// here.
+// still assert the pre-guard behavior and remain RED: they call the handler
+// directly and expect a bare nil/revoke, which the fail-closed guard and the
+// shared dispatch.UsageError now change. They are reported to the parent, not
+// rewritten here.
 package commands
 
 import (
@@ -268,6 +272,86 @@ func TestBuiltinDeleteNotFoundInspectorFailsClosed(t *testing.T) {
 	}
 	if insp.calls != 0 {
 		t.Fatalf("unused inspector was called %d times", insp.calls)
+	}
+}
+
+// ── quoted-message ownership (v1 others.js:947) ────────────────────────────
+
+// TestBuiltinDeleteBotOwnQuoteAllowedNonAdmin: a non-admin may delete the
+// BOT's own quoted message (v1 cht.quoted.sender === Exp.number). The admin
+// lookup still runs and says "not admin", so the allowance must come from the
+// bot-ownership branch, not a permissive default.
+func TestBuiltinDeleteBotOwnQuoteAllowedNonAdmin(t *testing.T) {
+	deps, router, msgr, insp := newDeleteHarness(t)
+	insp.userAdmin = false
+	env := delEnv("d-botquote", delMember, true, quotedFrom(delBotJID, "orig-10"))
+	if got := runDel(t, deps, router, msgr, env, false); got != dispatch.ResultOK {
+		t.Fatalf("result = %v, want OK", got)
+	}
+	if len(msgr.revoked) != 1 {
+		t.Fatalf("revoked = %v, want 1 (bot's own quote)", msgr.revoked)
+	}
+	if msgr.revoked[0] != [3]string{delGroupJID, delBotJID, "orig-10"} {
+		t.Fatalf("revoke = %v, want [chat botid msgid]", msgr.revoked[0])
+	}
+	if insp.calls == 0 {
+		t.Fatal("non-owner path must consult the inspector before the bot check")
+	}
+}
+
+// TestBuiltinDeleteForeignQuoteDenied: a non-admin quoting a THIRD PARTY's
+// message must not revoke; v1 replies infos.messages.isAdmin. This is the
+// "wrong sender" case — no admin and not the bot's message ⇒ fail closed.
+func TestBuiltinDeleteForeignQuoteDenied(t *testing.T) {
+	deps, router, msgr, insp := newDeleteHarness(t)
+	insp.userAdmin = false
+	env := delEnv("d-foreign", delMember, true, quotedFrom("628777777777@s.whatsapp.net", "orig-11"))
+	if got := runDel(t, deps, router, msgr, env, false); got != dispatch.ResultOK {
+		t.Fatalf("result = %v, want OK (denied usage)", got)
+	}
+	if len(msgr.revoked) != 0 {
+		t.Fatalf("foreign quote must not delete, revoked = %v", msgr.revoked)
+	}
+	if len(msgr.replies) != 1 {
+		t.Fatalf("replies = %v, want one denial", msgr.replies)
+	}
+}
+
+// TestBuiltinDeleteBotQuoteLIDCollisionDenied: a quoted sender in the @lid
+// namespace whose digits equal the bot's phone number is NOT the bot. The
+// comparison must be namespace-preserving (credits.CanonicalUserJID), so no
+// revoke happens on digit similarity alone.
+func TestBuiltinDeleteBotQuoteLIDCollisionDenied(t *testing.T) {
+	deps, router, msgr, insp := newDeleteHarness(t)
+	insp.userAdmin = false
+	env := delEnv("d-botlid", delMember, true, quotedFrom("628000000000@lid", "orig-12"))
+	if got := runDel(t, deps, router, msgr, env, false); got != dispatch.ResultOK {
+		t.Fatalf("result = %v, want OK (denied usage)", got)
+	}
+	if len(msgr.revoked) != 0 {
+		t.Fatalf("lid/phone digit collision must not match the bot, revoked = %v", msgr.revoked)
+	}
+}
+
+// TestSameUserJIDNamespacePreserving pins the comparison rule directly: a
+// device suffix is ignored, phone JIDs canonicalize to one form, and an @lid
+// never collapses onto the phone JID that shares its digits.
+func TestSameUserJIDNamespacePreserving(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"device-suffix", "628123456789:14@s.whatsapp.net", "628123456789@s.whatsapp.net", true},
+		{"same-phone", "628123456789@s.whatsapp.net", "628123456789@s.whatsapp.net", true},
+		{"lid-vs-phone", "628123456789@lid", "628123456789@s.whatsapp.net", false},
+		{"different-people", "628123456789@s.whatsapp.net", "628999999999@s.whatsapp.net", false},
+		{"empty", "", "628123456789@s.whatsapp.net", false},
+	}
+	for _, tc := range cases {
+		if got := sameUserJID(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: sameUserJID(%q,%q) = %v, want %v", tc.name, tc.a, tc.b, got, tc.want)
+		}
 	}
 }
 
