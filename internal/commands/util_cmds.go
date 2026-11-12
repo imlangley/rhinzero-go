@@ -101,7 +101,8 @@ func (u *utilRegistry) xterm() (baseURL, key string, ok bool) {
 // ── .ss / .ssweb — webpage screenshot (v1 tools.js:516). ───────────────────
 
 func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
-	const usage = "rhin bakal ambil screenshot dari link yang kamu kirim\n\ncara pake:\n• .ssweb https://contoh.com\n• .ss https://contoh.com"
+	usage := usageText("rhin bakal ambil screenshot dari link yang kamu kirim",
+		[]string{".ssweb https://contoh.com"}, []string{".ss https://contoh.com"})
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		target := ""
@@ -138,9 +139,12 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 
 func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 	usages := map[string]string{
-		"termaicdn": "rhin bakal ubah media kamu jadi link\n\ncara pake:\n• .tourl (reply media)\n\nalternatif: .termaicdn",
-		"catbox":    "rhin bakal upload media kamu ke catbox\n\ncara pake:\n• .catbox (reply media)",
-		"tmpfiles":  "rhin bakal upload file kamu ke temporary link\n\ncara pake:\n• .tmpfiles (reply media)\n\nalternatif: .tmpfile",
+		"termaicdn": usageText("rhin bakal ubah media kamu jadi link",
+			[]string{".tourl (reply media)"}, []string{".termaicdn (reply media)"}),
+		"catbox": usageText("rhin bakal upload media kamu ke catbox",
+			[]string{".catbox (reply media)"}, nil),
+		"tmpfiles": usageText("rhin bakal upload file kamu ke temporary link",
+			[]string{".tmpfiles (reply media)"}, []string{".tmpfile (reply media)"}),
 	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
@@ -297,7 +301,7 @@ func boundedUploadName(hint, ext string) string {
 // ── .emojimix / .mix — tenor emoji kitchen (v1 maker.js:870). ───────────────
 
 func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
-	const usage = "gabungin dua emoji jadi sticker\n\ncara pake:\n• .emojimix emoji+emoji"
+	usage := usageText("gabungin dua emoji jadi sticker", []string{".emojimix emoji+emoji"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		parts := strings.SplitN(strings.TrimSpace(env.RawArgs), "+", 2)
@@ -371,7 +375,7 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 // voice note; .tts belongs to the separate voice family. ───────────────────
 
 func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
-	const usage = "teks jadi suara\n\ncara pake:\n• .gtts id|halo\n• .gtts en|hello"
+	usage := usageText("teks jadi suara", []string{".gtts id|halo", ".gtts en|hello"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		lang, text, _ := strings.Cut(strings.TrimSpace(env.RawArgs), "|")
@@ -427,7 +431,7 @@ func isAudioBytes(data []byte) bool {
 // ── .lyrics / .lirik — Termai lyrics search (v1 search.js:792). ─────────────
 
 func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
-	const usage = "cari lirik lagu\n\ncara pake:\n• .lirik [judul lagu]\n\nalternatif: .liriksearch, .lyrics"
+	usage := usageText("cari lirik lagu", []string{".lirik [judul lagu]"}, []string{".liriksearch", ".lyrics"})
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		query := strings.TrimSpace(env.RawArgs)
