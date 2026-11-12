@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -36,10 +37,13 @@ type waAdapter struct {
 	db     *store.DB
 	botJID string
 	logger *slog.Logger
-	// download and setAnnounce are the client-IQ seams; tests inject them to
-	// exercise selection/polarity logic without a live socket.
-	download    func(context.Context, *waE2E.Message) ([]byte, error)
-	setAnnounce func(context.Context, types.JID, bool) error
+	// download, setAnnounce, updateParticipants and sendProto are the client-IQ
+	// seams; tests inject them to exercise selection/polarity/error-handling
+	// without a live socket. Production binds the real client methods.
+	download           func(context.Context, *waE2E.Message) ([]byte, error)
+	setAnnounce        func(context.Context, types.JID, bool) error
+	updateParticipants func(context.Context, types.JID, []types.JID, whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
+	sendProto          func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wapkg.SendResult, error)
 }
 
 func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.Logger) *waAdapter {
@@ -47,7 +51,9 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &waAdapter{sender: svc.Sender(), client: c, db: db, botJID: botJID, logger: logger, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce}
+	sender := svc.Sender()
+	return &waAdapter{sender: sender, client: c, db: db, botJID: botJID, logger: logger, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce,
+		updateParticipants: c.UpdateGroupParticipants, sendProto: sender.SendProto}
 }
 
 // ── dispatch.ReplyMessenger ────────────────────────────────────────────────
@@ -68,11 +74,68 @@ func (w *waAdapter) React(ctx context.Context, chatJID, targetMsgID, emoji strin
 	return err
 }
 
+// RevokeMessage unsends msgID in chatJID. It builds the revoke stanza with
+// client.BuildRevoke — which sets key.FromMe from the real own-ID/LID — and
+// ships it through SendProto so the hook policy (ephemeral stamp) applies.
+//
+// senderJID is the original sender: empty means "our own message". A foreign
+// sender is accepted only when it is verifiably another account; an ambiguous
+// or malformed sender errors instead of risking a revoke of our own message
+// (BuildMessageKey compares only the user part, so a colliding user is unsafe).
 func (w *waAdapter) RevokeMessage(ctx context.Context, chatJID, senderJID, msgID string) error {
-	if _, err := w.client.RevokeMessage(ctx, parseJID(chatJID), types.MessageID(msgID)); err != nil {
+	if w.client == nil {
+		return errors.New("wa adapter: revoke: no whatsmeow client")
+	}
+	chat, err := types.ParseJID(chatJID)
+	if err != nil || chat.User == "" || chat.IsEmpty() {
+		return fmt.Errorf("wa adapter: revoke: invalid chat jid %q", chatJID)
+	}
+	if msgID == "" {
+		return errors.New("wa adapter: revoke: empty message id")
+	}
+	sender := types.EmptyJID
+	if senderJID != "" {
+		s, perr := types.ParseJID(senderJID)
+		if perr != nil || s.IsEmpty() || s.User == "" {
+			return fmt.Errorf("wa adapter: revoke: invalid sender jid %q", senderJID)
+		}
+		if sender, err = w.classifyRevokeSender(s); err != nil {
+			return err
+		}
+	}
+	msg := w.client.BuildRevoke(chat, sender, types.MessageID(msgID))
+	if _, err := w.sendProto(ctx, chat, msg, nil); err != nil {
 		return fmt.Errorf("wa adapter: revoke: %w", err)
 	}
 	return nil
+}
+
+// classifyRevokeSender maps a sender to the BuildRevoke sender argument: empty
+// for our own account (FromMe=true), the typed foreign JID otherwise. A foreign
+// sender whose user part equals our own phone/LID user is refused, because
+// BuildMessageKey would misread it as ours and revoke the wrong message.
+func (w *waAdapter) classifyRevokeSender(s types.JID) (types.JID, error) {
+	sNonAD := s.ToNonAD()
+	own, ownLID := w.ownJIDs()
+	if o := own.ToNonAD(); !o.IsEmpty() && sNonAD == o {
+		return types.EmptyJID, nil
+	}
+	if l := ownLID.ToNonAD(); !l.IsEmpty() && sNonAD == l {
+		return types.EmptyJID, nil
+	}
+	if (!own.IsEmpty() && s.User == own.User) || (!ownLID.IsEmpty() && s.User == ownLID.User) {
+		return types.EmptyJID, fmt.Errorf("wa adapter: revoke: sender %q is not verifiably another account", s.String())
+	}
+	return sNonAD, nil
+}
+
+// ownJIDs returns the bot's own phone + LID identities as reported by the live
+// client (empty when unpaired/headless).
+func (w *waAdapter) ownJIDs() (types.JID, types.JID) {
+	if w.client == nil || w.client.Store == nil {
+		return types.EmptyJID, types.EmptyJID
+	}
+	return w.client.Store.GetJID(), w.client.Store.GetLID()
 }
 
 func (w *waAdapter) SendChatState(ctx context.Context, chatJID string, composing bool) error {
@@ -166,11 +229,18 @@ func (w *waAdapter) GroupParticipants(ctx context.Context, groupJID string) ([]s
 	if err != nil {
 		return nil, fmt.Errorf("wa adapter: group info: %w", err)
 	}
-	out := make([]string, len(info.Participants))
-	for i, p := range info.Participants {
-		out[i] = p.JID.String()
+	return participantJIDs(info.Participants), nil
+}
+
+// participantJIDs maps group participants to their device-stripped send
+// addresses. p.JID is the primary send-address (LID or phone); ToNonAD removes
+// any device suffix so admin/mention matching against phone JIDs holds.
+func participantJIDs(ps []types.GroupParticipant) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = p.JID.ToNonAD().String()
 	}
-	return out, nil
+	return out
 }
 
 // ── dispatch.GroupInspector ────────────────────────────────────────────────
@@ -225,18 +295,45 @@ func (w *waAdapter) IsCommandBanned(ctx context.Context, groupJID, cmd string) (
 }
 
 // groupMemberMutation drives one membership/rank IQ; action selects the
-// whatsmeow operation.
+// whatsmeow operation. The returned []types.GroupParticipant is authoritative:
+// a top-level error, a missing target row, or a non-zero per-item Error all
+// mean the mutation did NOT apply, so the command must not report success.
 func (w *waAdapter) groupMemberMutation(ctx context.Context, groupJID, userJID string, action whatsmeow.ParticipantChange) error {
 	gjid, err := types.ParseJID(groupJID)
 	if err != nil {
-		return fmt.Errorf("wa adapter: parse group jid: %w", err)
+		return fmt.Errorf("wa adapter: parse group jid %q: %w", groupJID, err)
+	}
+	if gjid.User == "" || gjid.IsEmpty() {
+		return fmt.Errorf("wa adapter: parse group jid %q: empty", groupJID)
 	}
 	ujid, err := types.ParseJID(userJID)
 	if err != nil {
-		return fmt.Errorf("wa adapter: parse user jid: %w", err)
+		return fmt.Errorf("wa adapter: parse user jid %q: %w", userJID, err)
 	}
-	if _, err := w.client.UpdateGroupParticipants(ctx, gjid, []types.JID{ujid}, action); err != nil {
+	if ujid.User == "" || ujid.IsEmpty() {
+		return fmt.Errorf("wa adapter: parse user jid %q: empty", userJID)
+	}
+	want := ujid.ToNonAD()
+	results, err := w.updateParticipants(ctx, gjid, []types.JID{ujid}, action)
+	if err != nil {
 		return fmt.Errorf("wa adapter: %s participant: %w", action, err)
+	}
+	if len(results) == 0 {
+		return fmt.Errorf("wa adapter: %s participant: empty result for %s", action, want.String())
+	}
+	matched := false
+	for _, p := range results {
+		for _, id := range []types.JID{p.JID, p.PhoneNumber, p.LID} {
+			if !id.IsEmpty() && id.ToNonAD() == want {
+				matched = true
+			}
+		}
+		if p.Error != 0 {
+			return fmt.Errorf("wa adapter: %s participant %s failed (server error %d)", action, want.String(), p.Error)
+		}
+	}
+	if !matched {
+		return fmt.Errorf("wa adapter: %s participant: target %s missing from result", action, want.String())
 	}
 	return nil
 }
@@ -259,24 +356,86 @@ func (w *waAdapter) GroupDemote(ctx context.Context, groupJID, userJID string) e
 
 // ── commands.DownloadMediaFunc ─────────────────────────────────────────────
 
+// mediaFetchTimeout bounds one media download; the runtime env carries a
+// MediaFetchTimeout field but the adapter (constructed without Env) uses this
+// conservative fixed cap instead.
+const mediaFetchTimeout = 80 * time.Second
+
+// Media download caps by structural kind: images stay under the vision budget
+// (8 MiB), audio/video under 16 MiB, documents under 32 MiB. WA media can
+// exceed these and must be rejected before the bytes inflate memory.
+const (
+	mediaAudioVideoCap = 16 << 20
+	mediaDocumentCap   = 32 << 20
+)
+
+// mediaSizeCap returns the byte cap for one downloadable media kind. Kinds
+// that never reach the downloader fall back to the document cap so a future
+// kind stays bounded rather than unbounded.
+func mediaSizeCap(kind ingest.MediaKind) int64 {
+	switch kind {
+	case ingest.MediaImage, ingest.MediaSticker, ingest.MediaAnimatedSticker:
+		return vision.MaxImageBytes
+	case ingest.MediaVideo, ingest.MediaGif, ingest.MediaAudio, ingest.MediaVoiceNote:
+		return mediaAudioVideoCap
+	case ingest.MediaDocument:
+		return mediaDocumentCap
+	default:
+		// Contact/location carry no downloadable bytes, but a conservative cap
+		// keeps any future kind bounded rather than unbounded.
+		return mediaDocumentCap
+	}
+}
+
+// magicMIME returns the sniffed MIME when magic bytes positively identify a
+// concrete image/video/audio type; otherwise "" so the caller falls back to the
+// declared MIME. Go's sniffer cannot recognize most mp4/amr/mp3-sync/ogg
+// payloads, so an inconclusive result must not override a correct declaration.
+func magicMIME(data []byte) string {
+	sniffed := http.DetectContentType(data[:min(len(data), 512)])
+	for _, prefix := range []string{"image/", "video/", "audio/"} {
+		if strings.HasPrefix(sniffed, prefix) {
+			return sniffed
+		}
+	}
+	return ""
+}
+
 // downloadMedia resolves the command's media bytes: the quoted target when it
-// carries media, else the attached message. Errors (never empty+nil) so the
-// command layer refunds the user's credits.
+// carries media, else the attached message. The metadata FileLength is checked
+// against the kind's cap before the download (DownloadAny allocates the whole
+// body up front), the fetched size is checked again, and the fetch runs under
+// mediaFetchTimeout. Errors (never empty+nil) so the command layer refunds the
+// user's credits.
 func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
 	raw := env.Raw
+	declared := env.Media.MimeType
+	size := env.Media.Size
 	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
 		raw = env.Quoted.RawQuoted
+		declared = env.Quoted.Media.MimeType
+		size = env.Quoted.Media.Size
 	}
-	if raw == nil || ingest.DetectMediaKind(raw) == ingest.MediaNone {
+	kind := ingest.DetectMediaKind(raw)
+	if raw == nil || kind == ingest.MediaNone {
 		return nil, "", fmt.Errorf("wa adapter: no media in message %s", env.MessageID)
 	}
-	data, err := w.download(ctx, raw)
+	cap := mediaSizeCap(kind)
+	if size > uint64(cap) {
+		return nil, "", fmt.Errorf("wa adapter: media too large (%d bytes > %d cap)", size, cap)
+	}
+	dctx, cancel := context.WithTimeout(ctx, mediaFetchTimeout)
+	defer cancel()
+	data, err := w.download(dctx, raw)
 	if err != nil {
 		return nil, "", fmt.Errorf("wa adapter: download media: %w", err)
 	}
-	mime := env.Media.MimeType
-	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
-		mime = env.Quoted.Media.MimeType
+	if int64(len(data)) > cap {
+		return nil, "", fmt.Errorf("wa adapter: media too large (%d bytes > %d cap)", len(data), cap)
+	}
+	mime := magicMIME(data)
+	if mime == "" {
+		mime = declared
 	}
 	if mime == "" {
 		mime = http.DetectContentType(data)
@@ -293,9 +452,24 @@ func (w *waAdapter) forgetOnBotLeave(ctx context.Context, evt *events.GroupInfo)
 	if evt == nil || len(evt.Leave) == 0 {
 		return
 	}
-	me := parseJID(w.botJID).ToNonAD()
+	// Build the set of our own identities: the configured bot JID plus the live
+	// client's ID/LID. A leave event may carry either the phone or the LID form,
+	// so a single botJID comparison misses LID-addressed events.
+	mine := make(map[types.JID]struct{}, 3)
+	add := func(j types.JID) {
+		if n := j.ToNonAD(); !n.IsEmpty() {
+			mine[n] = struct{}{}
+		}
+	}
+	add(parseJID(w.botJID))
+	own, ownLID := w.ownJIDs()
+	add(own)
+	add(ownLID)
+	if len(mine) == 0 {
+		return
+	}
 	for _, jid := range evt.Leave {
-		if jid.ToNonAD() != me {
+		if _, ok := mine[jid.ToNonAD()]; !ok {
 			continue
 		}
 		// Best-effort (v1): a store failure never breaks the event path.
