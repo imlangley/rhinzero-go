@@ -21,6 +21,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // ── registration / alias contract (v1 source) ──────────────────────────────
@@ -338,6 +339,79 @@ func tinyPNG(t *testing.T) []byte {
 		t.Fatalf("encode png: %v", err)
 	}
 	return buf.Bytes()
+}
+
+// TestEmojiMixRejectsJSONImage: a provider returning JSON/HTML instead of an
+// image must be rejected (no JSON handed to the sticker encoder).
+func TestEmojiMixRejectsJSONImage(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	u.deps.Env = &config.Env{TenorAPIKey: "k"}
+	u.ud.fetchGet = func(_ context.Context, url string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(url, "tenor.googleapis.com") {
+			return []byte(`{"results":[{"url":"https://media.tenor.com/x.png"}]}`), nil
+		}
+		return []byte(`{"error":"not an image"}`), nil // the media URL lies
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "emojimix", RawArgs: "a+b"}, Reply: msgr}
+	if err := u.emojiMixCmd()(context.Background(), cc); err == nil {
+		t.Fatal("JSON body must not be accepted as an image")
+	}
+	if len(media.stickers) != 0 {
+		t.Fatalf("no sticker should be sent, got %d", len(media.stickers))
+	}
+}
+
+// TestGttsRejectsNonAudio: a provider error page (HTML/JSON) must never be
+// sent as audio.
+func TestGttsRejectsNonAudio(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return []byte("<html>rate limited</html>"), nil
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|halo"}, Reply: msgr}
+	if err := u.ttsCmd()(context.Background(), cc); err == nil {
+		t.Fatal("non-audio body must not be sent as audio")
+	}
+	if len(media.audios) != 0 {
+		t.Fatalf("no audio should be sent, got %d", len(media.audios))
+	}
+}
+
+// recMedia records the target chat of every media send (embedded fakeMedia
+// keeps the byte sinks) so a relay target can be asserted.
+type recMedia struct {
+	fakeMedia
+	lastChat string
+}
+
+func (r *recMedia) SendImage(_ context.Context, chatJID, _, _ string, img []byte) error {
+	r.lastChat = chatJID
+	r.images = append(r.images, img)
+	return nil
+}
+
+// TestViewOnceSendsOnlyToInvokingChat: v1 rvo relays into the invoking chat
+// only; a quote from another chat must not be replayed to that other chat.
+func TestViewOnceSendsOnlyToInvokingChat(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	rec := &recMedia{}
+	u.deps.Media = rec
+	inner := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: strPtr("image/png")}}
+	quoted := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}}
+	const invoking = "1111@g.us"
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{
+		ChatJID: invoking, MessageID: "m", Command: "rvo",
+		Quoted: &ingest.QuotedMessage{StanzaID: "q", Participant: "9999@s.whatsapp.net", Media: ingest.MediaInfo{Kind: ingest.MediaImage}, RawQuoted: quoted},
+	}, Reply: msgr}
+	if err := u.viewOnceCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("rvo: %v", err)
+	}
+	if len(rec.images) != 1 {
+		t.Fatalf("rvo images = %d, want 1", len(rec.images))
+	}
+	if rec.lastChat != invoking {
+		t.Fatalf("rvo sent to %q, want the invoking chat %q", rec.lastChat, invoking)
+	}
 }
 
 // TestUploadClientRefusesCrossHost307: a 307 to another host would replay the
