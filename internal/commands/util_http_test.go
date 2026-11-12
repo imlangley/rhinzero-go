@@ -7,11 +7,13 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 )
 
@@ -127,6 +129,19 @@ func TestHTTPPostFormBodyCap(t *testing.T) {
 	_, err := httpPostForm(context.Background(), "http://93.184.216.34/upload", big)
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversize body err = %v, want exceeds", err)
+	}
+}
+
+// TestSanitizeFetchErrorHidesKey: a *url.Error echoes the full URL (query key);
+// the sanitizer must return the cause only, keeping errors.Is(sentinel).
+func TestSanitizeFetchErrorHidesKey(t *testing.T) {
+	wrapped := &url.Error{Op: "Post", URL: "http://c.termai.cc/api/upload?key=SECRET", Err: tools.ErrPrivateAddress}
+	got := sanitizeFetchError(wrapped)
+	if strings.Contains(got.Error(), "SECRET") || strings.Contains(got.Error(), "?key=") {
+		t.Fatalf("sanitized error leaked the URL/key: %q", got.Error())
+	}
+	if !errors.Is(got, tools.ErrPrivateAddress) {
+		t.Fatalf("errors.Is lost the cause: %v", got)
 	}
 }
 
