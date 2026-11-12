@@ -25,8 +25,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
-	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
@@ -118,20 +116,6 @@ type DownloadMediaFunc func(ctx context.Context, env ingest.Envelope) (data []by
 // nodes through SendProto so WhatsApp renders the native-flow payload.
 type InteractiveSender interface {
 	SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error
-}
-
-// errInteractiveRejected reports whether an interactive send failed in a way
-// that DEFINITIVELY proves the server did not accept the message, so a text
-// fallback cannot double-deliver. whatsmeow returns ErrServerReturnedError
-// ("server returned error <code>", send.go:469) only when the server answered
-// the send stanza with a non-zero error attr — a real reject (e.g. 479).
-//
-// Everything else (context deadline, socket close, no ACK) is AMBIGUOUS: the
-// message may have been accepted and merely not rendered/acked yet. Sending the
-// text menu then would deliver twice, so the menu handler stays silent instead.
-// An ACK is not a render confirmation either way.
-func errInteractiveRejected(err error) bool {
-	return err != nil && errors.Is(err, whatsmeow.ErrServerReturnedError)
 }
 
 // GroupActionTransport is the WhatsApp group-mutation surface the admin
@@ -232,96 +216,7 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 	return nil
 }
 
-// ---------- .menu ----------
-
-func (dp *Deps) menu() dispatch.HandlerFunc {
-	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		botName := "Rhinzero"
-		if dp.Config != nil {
-			if name := dp.Config.Snapshot().BotName; name != "" {
-				botName = name
-			}
-		}
-		role := "User"
-		if cc.IsOwner {
-			role = "Owner"
-		}
-		header := fmt.Sprintf("✦ %s ✦\n👤 %s · %s · 📚 %d perintah", botName, cc.Envelope.PushName, role, dp.Router.Len())
-
-		filter := ""
-		if len(cc.Envelope.Args) > 0 {
-			filter = strings.ToLower(cc.Envelope.Args[0])
-		}
-		cats := dp.Router.Categories()
-		var matched []dispatch.CatalogEntry
-		for _, cat := range cats {
-			if filter == "" || filter == strings.ToLower(cat.Category) {
-				matched = append(matched, cat)
-			}
-		}
-		if len(matched) == 0 {
-			names := make([]string, 0, len(cats))
-			for _, c := range cats {
-				names = append(names, c.Category)
-			}
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("Kategori %q ga ada. Pilihan: %s", filter, strings.Join(names, ", ")))
-		}
-
-		// Interactive list when the adapter can render one (v1 .menu native
-		// single-select list; row ids are ".cmd" strings — ingest feeds them
-		// back through the normal command parse).
-		if filter == "" && dp.InteractiveSender != nil {
-			sections := make([]interactive.ListSection, 0, len(matched))
-			for _, cat := range matched {
-				rows := make([]interactive.ListRow, 0, len(cat.Commands))
-				for _, cmd := range cat.Commands {
-					rows = append(rows, interactive.ListRow{
-						Title:       "." + cmd.Name,
-						Description: cmd.Description,
-						RowID:       "." + cmd.Name,
-					})
-				}
-				sections = append(sections, interactive.ListSection{Title: strings.ToUpper(cat.Category), Rows: rows})
-			}
-			if msg, err := interactive.BuildNativeFlowMenu(header, "Pilih perintah:", "Rhin", sections); err == nil {
-				sendErr := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
-				if sendErr == nil {
-					return nil
-				}
-				// A definitive server reject (479 etc.) ⇒ text fallback so the
-				// user still gets the menu. An ambiguous failure (timeout, no
-				// ACK) ⇒ stay silent: the interactive may already be delivered,
-				// and a second text menu would double-send.
-				if !errInteractiveRejected(sendErr) {
-					slog.Warn("menu_interactive_send_ambiguous",
-						"chat", cc.Envelope.ChatJID, "err", sendErr.Error())
-					return nil
-				}
-				// definitive reject ⇒ text fallback below.
-			}
-			// build error ⇒ text fallback below (invalid catalog shapes are
-			// impossible with a frozen router, but never bet the menu on it).
-		}
-
-		var b strings.Builder
-		b.WriteString(header)
-		for _, cat := range matched {
-			fmt.Fprintf(&b, "\n\n╭─⬡〔 %s 〕─⬡\n", strings.ToUpper(cat.Category))
-			for _, cmd := range cat.Commands {
-				fmt.Fprintf(&b, "│ ◦ .%s", cmd.Name)
-				if len(cmd.Aliases) > 0 {
-					fmt.Fprintf(&b, " (%s)", strings.Join(cmd.Aliases, "/"))
-				}
-				if cmd.Description != "" {
-					fmt.Fprintf(&b, " — %s", cmd.Description)
-				}
-				b.WriteString("\n")
-			}
-			b.WriteString("╰────────────────⬡")
-		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
-	}
-}
+// menu is implemented in menu_cmds.go to keep its display helpers together.
 
 // ---------- .owner contacts (v1 others.js sendOwnerContacts) ----------
 
@@ -660,146 +555,7 @@ func ladderRows(custom map[string]int) []ladderRow {
 	return rows
 }
 
-// ---------- .set (owner-only runtime config shell) ----------
-
-func (dp *Deps) set() dispatch.HandlerFunc {
-	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		cfg := dp.Config.Snapshot()
-		args := cc.Envelope.Args
-		if len(args) == 0 {
-			c := &cfg.Cfg
-			text := fmt.Sprintf("⚙️ Setting:\npublic: %s\nautotyping: %s\nautoreadpc: %s\nautoreadgc: %s\nlinkpreview: %s\nephemeral: %s",
-				onOff(c.Public), onOff(c.AutoTyping), onOff(c.AutoReadPC), onOff(c.AutoReadGC), onOff(c.LinkPreview),
-				ephemeralLabel(c))
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
-		}
-		key := strings.ToLower(args[0])
-		val := ""
-		if len(args) > 1 {
-			val = strings.ToLower(strings.Join(args[1:], " "))
-		}
-		if key == "ephemeral" {
-			return dp.setEphemeral(ctx, cc, val)
-		}
-		apply := boolToggle(key)
-		if apply == nil {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "setting ga dikenal 🤔 pilihan: public, autotyping, autoreadpc, autoreadgc, linkpreview, ephemeral")
-		}
-		if val == "" {
-			current := apply(&dp.Config.Snapshot().Cfg)
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("%s sekarang: %s", key, onOff(*current)))
-		}
-		v, ok := parseOnOff(val)
-		if !ok {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("nilai %q ga valid, pakai on/off.", val))
-		}
-		if err := dp.Config.Update(func(fc *config.FileConfig) error {
-			*apply(&fc.Cfg) = v
-			return nil
-		}); err != nil {
-			return fmt.Errorf("set %s: %w", key, err)
-		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("✅ %s → %s", key, onOff(v)))
-	}
-}
-
-func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, val string) error {
-	switch val {
-	case "on":
-	case "off":
-	case "group-on", "group-off", "priv-on", "priv-off":
-	default:
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
-	}
-	scope, enabled, ok := ephemeral.ParseScope(val)
-	if !ok {
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "pemakaian: .set ephemeral on|off|group-on|group-off|priv-on|priv-off")
-	}
-	err := dp.Config.Update(func(fc *config.FileConfig) error {
-		c := &fc.Cfg
-		switch val {
-		case "on":
-			c.Ephemeral, c.EphemeralGroup, c.EphemeralPrivate = EphemeralOnSeconds, EphemeralOnSeconds, EphemeralOnSeconds
-		case "off":
-			c.Ephemeral, c.EphemeralGroup, c.EphemeralPrivate = 0, 0, 0
-		case "group-on":
-			c.EphemeralGroup = EphemeralOnSeconds
-		case "group-off":
-			c.EphemeralGroup = 0
-		case "priv-on":
-			c.EphemeralPrivate = EphemeralOnSeconds
-		case "priv-off":
-			c.EphemeralPrivate = 0
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("set ephemeral: %w", err)
-	}
-	if dp.EphemeralToggle != nil {
-		c := &dp.Config.Snapshot().Cfg
-		states := ephemeral.ScopeStates{
-			All: triState(c.Ephemeral), Group: triState(c.EphemeralGroup), Private: triState(c.EphemeralPrivate),
-		}
-		if err := dp.EphemeralToggle(ctx, states, scope, enabled); err != nil {
-			return fmt.Errorf("set ephemeral %s: %w", val, err)
-		}
-	}
-	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf("✅ ephemeral %s → %s", val, ephemeralLabel(&dp.Config.Snapshot().Cfg)))
-}
-
-// triState maps the config's seconds encoding (0 = off, >0 = on with that
-// duration) onto ScopeStates' 1/-1/0 contract so IsScopeEnabled resolves.
-func triState(seconds int) int {
-	if seconds > 0 {
-		return 1
-	}
-	return -1
-}
-
-// boolToggle returns a pointer into RuntimeCfg for a toggle key, or nil.
-func boolToggle(key string) func(*config.RuntimeCfg) *bool {
-	switch key {
-	case "public":
-		return func(c *config.RuntimeCfg) *bool { return &c.Public }
-	case "autotyping":
-		return func(c *config.RuntimeCfg) *bool { return &c.AutoTyping }
-	case "autoreadpc":
-		return func(c *config.RuntimeCfg) *bool { return &c.AutoReadPC }
-	case "autoreadgc":
-		return func(c *config.RuntimeCfg) *bool { return &c.AutoReadGC }
-	case "linkpreview":
-		return func(c *config.RuntimeCfg) *bool { return &c.LinkPreview }
-	default:
-		return nil
-	}
-}
-
-func parseOnOff(v string) (bool, bool) {
-	switch v {
-	case "on", "true", "1":
-		return true, true
-	case "off", "false", "0":
-		return false, true
-	default:
-		return false, false
-	}
-}
-
-func onOff(v bool) string {
-	if v {
-		return "On"
-	}
-	return "Off"
-}
-
-func ephemeralLabel(c *config.RuntimeCfg) string {
-	g, p := c.EphemeralGroup > 0, c.EphemeralPrivate > 0
-	if g == p {
-		return onOff(g)
-	}
-	return fmt.Sprintf("Grup %s · Privat %s", onOff(g), onOff(p))
-}
+// .set is implemented in settings_cmds.go; .d remains unchanged below.
 
 // ---------- .d / .del / .delete ----------
 

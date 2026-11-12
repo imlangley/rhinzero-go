@@ -33,9 +33,6 @@ func withReplyEnvelope(ctx context.Context, env ingest.Envelope) context.Context
 // one (a bare caller). It returns the immutable stored value — callers must not
 // mutate it.
 func ReplyEnvelope(ctx context.Context) (ingest.Envelope, bool) {
-	if ctx == nil {
-		return ingest.Envelope{}, false
-	}
 	env, ok := ctx.Value(replyEnvelopeKey{}).(ingest.Envelope)
 	return env, ok
 }
