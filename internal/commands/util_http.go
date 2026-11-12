@@ -2,10 +2,10 @@
 // through the installed SSRF-safe fetcher (ai/tools.SafeFetch: public-URL
 // validation, per-hop redirect re-validation, dial-time public-IP pin, bounded
 // body). POSTs use their own small client because they are multipart uploads
-// with the provider key in the query string; it upholds the SAME policy —
-// URL validation up front, per-hop redirect re-validation, and a dial-time
-// pin to a validated public IP — so the key can never reach a private or
-// rebound host. Tests replace these funcs on utilDeps and stay fully offline.
+// with the provider key in the query string; its transport comes from the same
+// shared factory (ai/tools.NewPublicHTTPClient), and its redirect policy is
+// stricter still — it refuses any origin change so the key cannot be replayed
+// to another host. Tests replace these funcs on utilDeps and stay offline.
 package commands
 
 import (
@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -145,15 +144,18 @@ var (
 )
 
 // uploadClient is the shared POST client: a small fixed provider set, so one
-// client with connection reuse is appropriate (unlike SafeFetch's per-call
-// clone for arbitrary URLs). Its transport pins DNS at dial time and its
-// redirect policy re-validates every hop.
+// long-lived client with connection reuse is appropriate (unlike SafeFetch's
+// per-call clone for arbitrary URLs). The transport comes from the shared
+// factory (tools.NewPublicHTTPClient), which clones on a dial-time public-IP
+// pin with no proxy or custom TLS dial; the redirect policy is then replaced
+// with this seam's stricter credential policy, which still re-validates each
+// hop's publicness. The factory's cloned idle pool lives as long as this
+// process-wide client.
 func uploadClient() *http.Client {
 	uploadClientOnce.Do(func() {
-		uploadHTTPClient = &http.Client{
-			Transport:     uploadTransport(),
-			CheckRedirect: uploadRedirectPolicy,
-		}
+		c := tools.NewPublicHTTPClient(nil)
+		c.CheckRedirect = uploadRedirectPolicy
+		uploadHTTPClient = c
 	})
 	return uploadHTTPClient
 }
@@ -175,64 +177,6 @@ func uploadRedirectPolicy(req *http.Request, via []*http.Request) error {
 	}
 	_, err := tools.ValidatePublicURL(req.Context(), req.URL.String(), nil)
 	return err
-}
-
-// uploadTransport returns a transport whose dial is pinned to a validated
-// public IP (the same policy tools.SafeFetch applies to GETs; tools' own
-// transport wiring is unexported, but the BlockedIP predicate is shared so no
-// weaker address check is cloned). An env proxy is dropped and any custom TLS
-// dial is cleared so net/http performs its own SNI-verified handshake over the
-// pinned socket.
-func uploadTransport() http.RoundTripper {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return http.DefaultTransport
-	}
-	c := base.Clone() // clone before wrapping: never mutate the shared transport
-	c.Proxy = nil
-	c.DialTLS = nil
-	c.DialTLSContext = nil
-	c.DialContext = pinnedDialContext(&net.Dialer{Timeout: httpTimeout})
-	return c
-}
-
-// pinnedDialContext resolves the target host at connect time, refuses it if ANY
-// address is non-public, and dials the validated IP rather than the hostname —
-// closing the DNS-rebinding gap between URL validation and the TCP connect.
-func pinnedDialContext(d *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		if ip := net.ParseIP(host); ip != nil {
-			if tools.BlockedIP(ip) {
-				return nil, fmt.Errorf("tools: %q blocked: %w", host, tools.ErrPrivateAddress)
-			}
-			return d.DialContext(ctx, network, addr)
-		}
-		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		if len(addrs) == 0 {
-			return nil, fmt.Errorf("tools: %q: no addresses: %w", host, tools.ErrPrivateAddress)
-		}
-		for _, a := range addrs {
-			if tools.BlockedIP(a.IP) {
-				return nil, fmt.Errorf("tools: %q resolves to blocked address %q: %w", host, a.IP, tools.ErrPrivateAddress)
-			}
-		}
-		var lastErr error
-		for _, a := range addrs {
-			conn, derr := d.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
-			if derr == nil {
-				return conn, nil
-			}
-			lastErr = derr
-		}
-		return nil, lastErr
-	}
 }
 
 // sameOrigin compares scheme and host (hostname:port) case-insensitively. A

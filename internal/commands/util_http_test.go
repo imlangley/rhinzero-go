@@ -491,12 +491,20 @@ func TestUploadRedirectPolicySameOrigin(t *testing.T) {
 	}
 }
 
-// ── dial-time IP pin (same policy as tools.SafeFetch) ──────────────────────
+// ── dial-time IP pin (delegated to tools.NewPublicHTTPClient) ──────────────
 
-// TestPinnedDialContextBlocksPrivate: the POST client must refuse a rebind to a
-// private address at dial time, using the shared tools.BlockedIP predicate.
-func TestPinnedDialContextBlocksPrivate(t *testing.T) {
-	dial := pinnedDialContext(nil) // nil dialer: must reject before any connect
+// TestUploadClientDialPinsPrivate: the upload client now gets its transport
+// from the shared factory, so its dial-time pin is the factory's. A literal
+// private address must be refused before any connect (no DNS consulted).
+func TestUploadClientDialPinsPrivate(t *testing.T) {
+	tr, ok := uploadClient().Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("upload transport = %T, want *http.Transport", uploadClient().Transport)
+	}
+	dial := tr.DialContext
+	if dial == nil {
+		t.Fatal("upload transport has no dial-time pin")
+	}
 	for _, addr := range []string{"127.0.0.1:80", "169.254.169.254:80", "10.0.0.5:443", "[::1]:80"} {
 		if _, err := dial(context.Background(), "tcp", addr); err == nil {
 			t.Errorf("dial(%q) = nil err, want blocked", addr)
