@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -79,9 +80,9 @@ func rhinHarness(t *testing.T) (*harness, *fakeAIProvider) {
 	return h, provider
 }
 
-// TestRhinEmptyTurnSkipsProvider: `.rhin` with no text and no image must reply
-// with the usage hint and never call the provider (empty user turn = the
-// "empty room" hallucination bug).
+// TestRhinEmptyTurnSkipsProvider: `.rhin` with no text and no image must return
+// a *dispatch.UsageError (dispatcher refunds in full, sends one message) and
+// never call the provider (empty user turn = the "empty room" hallucination).
 func TestRhinEmptyTurnSkipsProvider(t *testing.T) {
 	h, provider := rhinHarness(t)
 	route, ok := h.router.Lookup("rhin")
@@ -97,20 +98,26 @@ func TestRhinEmptyTurnSkipsProvider(t *testing.T) {
 		Timer:    observability.StartTiming("rhin", observability.ChatDM),
 		Reply:    h.msgr,
 	}
-	if err := route.Spec.Handler(context.Background(), cc); err != nil {
-		t.Fatal(err)
+	err := route.Spec.Handler(context.Background(), cc)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("empty turn returned %v, want *dispatch.UsageError", err)
+	}
+	if !strings.Contains(usage.Message, "mau ngobrol apa") {
+		t.Fatalf("usage message = %q", usage.Message)
+	}
+	// The handler must NOT reply itself — the dispatcher owns the one message.
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("handler self-replied on the usage path: %v", h.msgr.replies)
 	}
 	if provider.called != 0 {
 		t.Fatalf("provider called %d times on an empty turn, want 0", provider.called)
 	}
-	if len(h.msgr.replies) == 0 || !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "mau ngobrol apa") {
-		t.Fatalf("empty turn did not return the usage hint: %v", h.msgr.replies)
-	}
 	// The original live bug was an EMPTY user row in ai_messages; the guard
 	// must return before RunTurn so nothing is persisted.
-	rows, err := h.deps.DB.ListAIMessages(context.Background(), userJID, 0)
-	if err != nil {
-		t.Fatal(err)
+	rows, err2 := h.deps.DB.ListAIMessages(context.Background(), userJID, 0)
+	if err2 != nil {
+		t.Fatal(err2)
 	}
 	if len(rows) != 0 {
 		t.Fatalf("empty turn persisted %d ai_messages rows, want 0: %+v", len(rows), rows)
@@ -194,7 +201,9 @@ func TestRhinStoredProfileFields(t *testing.T) {
 }
 
 // TestPresetAliasResolvesCommandWord: `.naruto` (an alias) must resolve the
-// preset from env.Command, not from args[0] — the alias path has no args.
+// preset from env.Command, not from args[0] — the alias path has no args. With
+// no image-edit provider a valid preset resolves to the "editor offline" usage
+// error; the key assertion is that it is NOT "preset ga ditemukan".
 func TestPresetAliasResolvesCommandWord(t *testing.T) {
 	h, _ := rhinHarness(t) // fresh registry already has the AI family frozen
 	// The alias must be registered and route to the aipreset handler.
@@ -216,18 +225,20 @@ func TestPresetAliasResolvesCommandWord(t *testing.T) {
 		Timer:    observability.StartTiming("naruto", observability.ChatDM),
 		Reply:    h.msgr,
 	}
-	// No ImageEditP → the handler reaches imageEditWithPrompt and replies with
-	// the "editor offline" hint; crucially it must NOT say "preset ga
-	// ditemukan", which is what args[0]="" produced before the fix.
-	if err := route.Spec.Handler(context.Background(), cc); err != nil {
-		t.Fatal(err)
+	err := route.Spec.Handler(context.Background(), cc)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("alias (no provider) returned %v, want *dispatch.UsageError", err)
 	}
-	out := h.msgr.replies[len(h.msgr.replies)-1]
-	if strings.Contains(out, "preset ga ditemukan") {
-		t.Fatalf("alias resolved to no preset (args[0] bug): %q", out)
+	if strings.Contains(usage.Message, "preset ga ditemukan") {
+		t.Fatalf("alias resolved to no preset (args[0] bug): %q", usage.Message)
 	}
-	if !strings.Contains(out, "image editor") {
-		t.Fatalf("alias did not reach the preset path: %q", out)
+	if !strings.Contains(usage.Message, "image editor") {
+		t.Fatalf("alias did not reach the preset path: %q", usage.Message)
+	}
+	// Handler must not self-reply on the usage path.
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("handler self-replied: %v", h.msgr.replies)
 	}
 }
 
