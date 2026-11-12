@@ -110,7 +110,7 @@ func TestHookRegisteredOnOneHandleAppliesToAnother(t *testing.T) {
 // of blocking the whatsmeow stream callback forever.
 func TestFanOutDoesNotHangAfterCancel(t *testing.T) {
 	svc := newTestService(t, Options{})
-	svc.RegisterHandler(func(any) {})
+	svc.RegisterHandler(func(context.Context, any) {})
 
 	// Fill the bounded queue without a pump running, then cancel.
 	for i := 0; i < cap(svc.evtCh); i++ {
@@ -143,7 +143,7 @@ func TestPumpDrainsQueuedEventsInOrder(t *testing.T) {
 
 	var mu sync.Mutex
 	var order []int
-	svc.RegisterHandler(func(evt any) {
+	svc.RegisterHandler(func(_ context.Context, evt any) {
 		mu.Lock()
 		order = append(order, evt.(int))
 		mu.Unlock()
@@ -246,7 +246,7 @@ func TestDisconnectContextHonoursDeadline(t *testing.T) {
 
 	started := make(chan struct{})
 	release := make(chan struct{})
-	svc.RegisterHandler(func(any) {
+	svc.RegisterHandler(func(context.Context, any) {
 		close(started)
 		<-release // a hung handler: ignores cancellation on purpose
 	})

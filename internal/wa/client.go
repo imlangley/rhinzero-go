@@ -87,7 +87,7 @@ type Service struct {
 	sender *Sender
 
 	handlerMu sync.RWMutex
-	handlers  []func(any)
+	handlers  []func(context.Context, any)
 	evtCh     chan func() // serialized async handler pump (order-preserving)
 	// auxCh carries non-message transport work (call policy, presence, status
 	// story) OFF whatsmeow's synchronous stream callback. Fixed count, bounded,
@@ -426,8 +426,10 @@ func (s *Service) State() string {
 }
 
 // RegisterHandler subscribes fn to every whatsmeow event (ingest lane hooks
-// message/receipt/group events here).
-func (s *Service) RegisterHandler(fn func(any)) {
+// message/receipt/group events here). fn receives the service lifecycle context
+// so downstream work (dispatch, AI, downloads) is cancelled with the service
+// rather than running on a detached context. Register before Boot so seeds.
+func (s *Service) RegisterHandler(fn func(context.Context, any)) {
 	s.handlerMu.Lock()
 	defer s.handlerMu.Unlock()
 	s.handlers = append(s.handlers, fn)
@@ -673,7 +675,7 @@ func (s *Service) handleStatusStory(evt any) {
 // fanOut delivers evt to registered handlers on the async pump.
 func (s *Service) fanOut(evt any) {
 	s.handlerMu.RLock()
-	handlers := append([]func(any){}, s.handlers...)
+	handlers := append([]func(context.Context, any){}, s.handlers...)
 	s.handlerMu.RUnlock()
 	if len(handlers) == 0 || s.evtCh == nil {
 		return
@@ -690,9 +692,10 @@ func (s *Service) fanOut(evt any) {
 	default:
 	}
 	e := evt
+	ctx := s.rootCtx
 	job := func() {
 		for _, h := range handlers {
-			h(e)
+			h(ctx, e)
 		}
 	}
 	select {
