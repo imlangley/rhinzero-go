@@ -39,6 +39,13 @@ type ListSection struct {
 	Rows  []ListRow
 }
 
+// QuickReply is a command-backed native-flow action. ID is parsed by the
+// normal inbound command router, so callers must only use registered commands.
+type QuickReply struct {
+	Title string
+	ID    string
+}
+
 // BuildNativeFlowMenu builds a native-flow interactive message
 // (InteractiveMessage + NativeFlowMessage with a single_select button) —
 // the v1 `.menu` shape (others.js default menuOption). paramsJSON mirrors
@@ -92,6 +99,60 @@ func BuildNativeFlowMenu(header, body, footer string, sections []ListSection) (*
 					{Name: proto.String("single_select"), ButtonParamsJSON: proto.String(string(params))},
 				},
 				MessageVersion: proto.Int32(1),
+			},
+		},
+	}
+	if footer != "" {
+		im.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(footer)}
+	}
+	return &waE2E.Message{InteractiveMessage: im}, nil
+}
+
+// BuildNativeFlowMenuWithQuickReplies adds route-backed quick-reply actions to
+// the category list. Callers supply only commands present in their router.
+func BuildNativeFlowMenuWithQuickReplies(header, body, footer string, sections []ListSection, quickReplies []QuickReply) (*waE2E.Message, error) {
+	msg, err := BuildNativeFlowMenu(header, body, footer, sections)
+	if err != nil {
+		return nil, err
+	}
+	if len(quickReplies) == 0 {
+		return msg, nil
+	}
+	extra, err := BuildNativeFlowQuickReplies(header, body, footer, quickReplies)
+	if err != nil {
+		return nil, err
+	}
+	buttons := msg.GetInteractiveMessage().GetNativeFlowMessage().Buttons
+	buttons = append(buttons, extra.GetInteractiveMessage().GetNativeFlowMessage().Buttons...)
+	msg.GetInteractiveMessage().GetNativeFlowMessage().Buttons = buttons
+	return msg, nil
+}
+
+// BuildNativeFlowQuickReplies builds a native-flow message containing only
+// registered command actions; callers decide which routes are available.
+func BuildNativeFlowQuickReplies(header, body, footer string, buttons []QuickReply) (*waE2E.Message, error) {
+	if len(buttons) == 0 {
+		return nil, fmt.Errorf("interactive: at least one quick reply is required")
+	}
+	nativeButtons := make([]*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton, 0, len(buttons))
+	for _, button := range buttons {
+		if button.Title == "" || button.ID == "" {
+			return nil, fmt.Errorf("interactive: quick reply title and id are required")
+		}
+		params, err := json.Marshal(map[string]string{"display_text": button.Title, "id": button.ID})
+		if err != nil {
+			return nil, fmt.Errorf("interactive: marshal quick reply: %w", err)
+		}
+		nativeButtons = append(nativeButtons, &waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+			Name: proto.String("quick_reply"), ButtonParamsJSON: proto.String(string(params)),
+		})
+	}
+	im := &waE2E.InteractiveMessage{
+		Header: &waE2E.InteractiveMessage_Header{Title: proto.String(header)},
+		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(body)},
+		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+				Buttons: nativeButtons, MessageVersion: proto.Int32(1),
 			},
 		},
 	}
