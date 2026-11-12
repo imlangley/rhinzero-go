@@ -335,3 +335,34 @@ func TestScheduledPanicJournalsFailedAndLaneSurvives(t *testing.T) {
 		t.Fatal("lane did not survive the panicking job; same-chat FIFO stranded")
 	}
 }
+
+// TestClassifyLaneRoutesByCategory proves the lane routing: AI chat + its aliases
+// and the auto-AI route go to the AI lane (per-chat FIFO), the responsive
+// menu/status/owner families go to control, and heavy families go to ordinary.
+func TestClassifyLaneRoutesByCategory(t *testing.T) {
+	a, _ := e2eApp(t)
+	r := a.Router
+	cases := []struct {
+		cmd  string
+		want lane
+		why  string
+	}{
+		{"rhin", laneAI, "AI chat"},
+		{"aichat", laneAI, "AI alias"},
+		{"resetaichat", laneAI, "reset stays FIFO with the chat history"},
+		{"menu", laneControl, "menu must stay responsive"},
+		{"profile", laneControl, "status/credit stays responsive"},
+		{"set", laneControl, "owner settings stays responsive"},
+		{"dl", laneOrdinary, "heavy download goes ordinary"},
+	}
+	for _, c := range cases {
+		got := classifyLane(r, ingest.Envelope{Command: c.cmd}, false)
+		if got != c.want {
+			t.Errorf("classifyLane(%s) = %v, want %v (%s)", c.cmd, got, c.want, c.why)
+		}
+	}
+	// The auto-AI route is AI regardless of command lookup.
+	if got := classifyLane(r, ingest.Envelope{Command: "rhin"}, true); got != laneAI {
+		t.Errorf("auto-AI route lane = %v, want laneAI", got)
+	}
+}
