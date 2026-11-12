@@ -15,6 +15,7 @@
 package app
 
 import (
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -42,20 +43,46 @@ func mediaClassOf(kind ingest.MediaKind) groups.MediaClass {
 	}
 }
 
-// mentionsBot reports whether the envelope mentions the bot, comparing the
-// canonical user part so an @lid/@s.whatsapp.net spelling of the same number
-// still matches.
+// mentionsBot reports whether the envelope mentions the bot's own JID.
+//
+// Matching is namespace-preserving: an identity resolves to a canonical
+// user@server key only when it is a real 1:1 JID (phone @s.whatsapp.net or
+// @lid), with the device suffix stripped via credits.SplitJIDParts. A LID and
+// a phone JID never match on equal digits alone — LIDs are opaque and this
+// bridge is only ever handed the bot's own JID, so it cannot prove a PN<->LID
+// equivalence; treating equal digits as equal would let an unrelated @lid spoof
+// the bot. Empty/malformed inputs, a missing server, and non-personal servers
+// (g.us/broadcast/newsletter/…) never match.
 func mentionsBot(env ingest.Envelope, botJID string) bool {
-	botUser := jidUserPart(botJID)
-	if botUser == "" {
+	bot, ok := personalJIDKey(botJID)
+	if !ok {
 		return false
 	}
 	for _, m := range env.MentionedJIDs {
-		if jidUserPart(m) == botUser {
+		if key, ok := personalJIDKey(m); ok && key == bot {
 			return true
 		}
 	}
 	return false
+}
+
+// personalJIDKey returns a namespace-preserving canonical key for a 1:1 JID
+// (device stripped; phone JIDs reduced to digits). ok=false for empty,
+// malformed, server-less, or non-personal identities, which must never be
+// treated as a personal mention.
+func personalJIDKey(jid string) (string, bool) {
+	p := credits.SplitJIDParts(jid)
+	switch p.Server {
+	case "s.whatsapp.net":
+		if digits := credits.NormalizePhoneDigits(p.User); digits != "" {
+			return digits + "@s.whatsapp.net", true
+		}
+	case "lid":
+		if p.User != "" {
+			return p.User + "@lid", true
+		}
+	}
+	return "", false
 }
 
 // EvaluateGroupFeatures runs the per-message feature decision for one group
@@ -72,15 +99,4 @@ func EvaluateGroupFeatures(features store.GroupFeatures, env ingest.Envelope, se
 		SenderIsOwner: senderIsOwner,
 		MentionsBot:   mentionsBot(env, botJID),
 	})
-}
-
-// jidUserPart returns the user portion of a JID ("6281@s.whatsapp.net" →
-// "6281"), or the trimmed input when it carries no "@".
-func jidUserPart(jid string) string {
-	for i := 0; i < len(jid); i++ {
-		if jid[i] == '@' {
-			return jid[:i]
-		}
-	}
-	return jid
 }
