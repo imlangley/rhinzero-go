@@ -1,6 +1,21 @@
 // pack_cmds.go — the `.pack` sticker-pack command family (v1
-// helpers/Events/pack.js): `.pack`/`.pack list` show the packs, `.pack info`
-// prints the pool stats, `.pack send <n>` delivers one pack.
+// helpers/Events/pack.js): `.pack`/`.pack list` show the chat's packs, `.pack
+// info` prints the chat's pool stats, `.pack send <n>` delivers one pack.
+//
+// Privacy: packs are scoped to the invoking chat (pack.Store keys stickers by
+// the hashed canonical chat id), so a pack only ever contains stickers this bot
+// produced in THIS chat — no global pool, no cross-chat replay. That scoping is
+// the privacy mechanism, so the command stays available to chat members as in
+// v1 (an owner-only gate would be redundant once the pool is per-chat).
+//
+// Outcome contract (matches the corrected dispatcher): the handler never sends
+// its own hint and then returns nil.
+//   - "nothing to do / bad input" (missing/invalid pack number, empty cache,
+//     missing transport) returns *dispatch.UsageError so the dispatcher refunds
+//     in FULL and sends exactly one hint.
+//   - a real failure (build IO error, transport send error) is a plain error
+//     with MarkMediaFailed, so the dispatcher refunds per the media ratio and
+//     owns the single failure line.
 //
 // Unlike v1's native select-list picker, this ships the minimal truthful text
 // list — the interactive picker is a later UI task, and a fake list button that
@@ -18,10 +33,17 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 )
 
-// PackTransport delivers one built pack to a chat. The command layer builds
-// the pack.Bundle (ZIP + cover/tray + ordered sticker list) and hands it over;
-// the live implementation (internal/app) sends the stickers as sequential
-// sticker messages because the pinned whatsmeow cannot assemble a native
+// Sentinel usage hints. The command returns them wrapped in *dispatch.UsageError
+// so the dispatcher owns the single send + full refund.
+const (
+	packEmptyHint = "pack masih kosong — bikin sticker dulu pake .s / .smeme / .pinstik"
+	packNotReady  = "pack belum aktif 🙏"
+)
+
+// PackTransport delivers one built pack to a chat. The command layer builds the
+// pack.Bundle (ZIP + cover/tray + ordered sticker list) and hands it over; the
+// live implementation (internal/app) sends the stickers as sequential sticker
+// messages because the pinned whatsmeow cannot assemble a native
 // StickerPackMessage (see internal/app/pack_transport.go). A native-capable
 // transport can be wired later without touching the command layer. The
 // transport never owns the bundle: the caller removes it after the call.
@@ -30,8 +52,8 @@ type PackTransport interface {
 }
 
 // PackDeps are the pack command family's collaborators. Store is nil when
-// persistence could not be opened at boot (the commands then degrade to a
-// hint); Transport is nil in the headless/test harness.
+// persistence could not be opened at boot (commands then report not-ready);
+// Transport is nil in the headless/test harness.
 type PackDeps struct {
 	Store     *pack.Store
 	Transport PackTransport
@@ -42,10 +64,6 @@ type PackDeps struct {
 // not call this itself — the parent wires it after the pack store is opened, so
 // the command layer never reaches for process-global state.
 func RegisterPackCommands(reg *dispatch.Registry, pd *PackDeps) error {
-	return registerPackCommands(reg, pd)
-}
-
-func registerPackCommands(reg *dispatch.Registry, pd *PackDeps) error {
 	return reg.Register(dispatch.RouteSpec{
 		Name: "pack",
 		Aliases: []string{
@@ -54,12 +72,7 @@ func registerPackCommands(reg *dispatch.Registry, pd *PackDeps) error {
 		},
 		Category:    "maker",
 		Description: "Daftar & kirim sticker pack",
-		// Owner-only: the cache is a single archive of stickers generated from
-		// every user's maker requests, so exposing .pack to everyone would let
-		// any member publish other users' photo-derived stickers into a chat.
-		// (v1 left this open on a shared global pool — that leak is not ported.)
-		OwnerOnly: true,
-		Handler:   packCmd(pd),
+		Handler:     packCmd(pd),
 	})
 }
 
@@ -67,8 +80,7 @@ func packCmd(pd *PackDeps) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if pd == nil || pd.Store == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"pack belum aktif 🙏")
+			return &dispatch.UsageError{Message: packNotReady}
 		}
 		sub := ""
 		if len(env.Args) > 0 {
@@ -85,18 +97,16 @@ func packCmd(pd *PackDeps) dispatch.HandlerFunc {
 	}
 }
 
-// packInfo prints the pool aggregate (v1 pack.js getPackStats shape).
+// packInfo prints the chat's pool aggregate (v1 pack.js getPackStats shape).
 func packInfo(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) error {
-	env := cc.Envelope
-	stats, err := pd.Store.Stats(ctx)
+	stats, err := pd.Store.Stats(ctx, cc.Envelope.ChatJID)
 	if err != nil {
 		return fmt.Errorf("pack info: %w", err)
 	}
 	if stats.Total == 0 {
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			"pack masih kosong — bikin sticker dulu pake .s / .smeme / .pinstik")
+		return &dispatch.UsageError{Message: packEmptyHint}
 	}
-	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf(
+	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf(
 		"📦 *%s* by %s\n%d sticker • %d animated • %d pack\nMaksimal %d sticker per pack, dibagi berurutan tanpa duplikat.",
 		pack.PackName, stats.Publisher, stats.Total, stats.Animated, stats.PackCount, stats.StickersPerPack))
 }
@@ -105,13 +115,12 @@ func packInfo(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 // `.pack send <number>` that delivers it.
 func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) error {
 	env := cc.Envelope
-	packs, err := pd.Store.List(ctx)
+	packs, err := pd.Store.List(ctx, env.ChatJID)
 	if err != nil {
 		return fmt.Errorf("pack list: %w", err)
 	}
 	if len(packs) == 0 {
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			"pack masih kosong — bikin sticker dulu pake .s / .smeme / .pinstik")
+		return &dispatch.UsageError{Message: packEmptyHint}
 	}
 	var b strings.Builder
 	b.WriteString("╭─⬡〔 ✦ Sticker Pack 〕─⬡\n")
@@ -123,13 +132,13 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b.String())
 }
 
-// packSend delivers one pack. A missing/invalid number shows the list (v1
-// shows the picker); a transport failure refunds via MarkMediaFailed.
+// packSend delivers one of the chat's packs. A missing/invalid number is a
+// usage outcome (the list is the hint); a build or transport failure is a real
+// failure with the media refund.
 func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) error {
 	env := cc.Envelope
 	if pd.Transport == nil {
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			"pengiriman pack belum siap 🙏")
+		return &dispatch.UsageError{Message: packNotReady}
 	}
 	packNumber := 0
 	if len(env.Args) >= 2 {
@@ -138,40 +147,21 @@ func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 	if packNumber < 1 {
 		return packList(ctx, cc, pd)
 	}
-	packs, err := pd.Store.List(ctx)
-	if err != nil {
-		return fmt.Errorf("pack send: %w", err)
-	}
-	found := false
-	for _, p := range packs {
-		if p.Number == packNumber {
-			found = true
-			break
-		}
-	}
-	if !found {
-		cc.MarkMediaFailed()
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("pack %d ga ada. pilih dari .pack send", packNumber))
-	}
 
-	_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, "⏳")
-	bundle, err := pd.Store.BuildBundle(ctx, packNumber)
+	bundle, err := pd.Store.BuildBundle(ctx, env.ChatJID, packNumber)
 	if err != nil {
-		cc.MarkMediaFailed()
-		_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, "❌")
 		if errors.Is(err, pack.ErrPackNotFound) || errors.Is(err, pack.ErrPackEmpty) {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				fmt.Sprintf("gagal nyusun pack %d", packNumber))
+			return &dispatch.UsageError{Message: fmt.Sprintf("pack %d ga ada. pilih dari .pack send", packNumber)}
 		}
+		cc.MarkMediaFailed()
 		return fmt.Errorf("pack send: %w", err)
 	}
 	defer bundle.Remove()
 
+	_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, "⏳")
 	if err := pd.Transport.SendStickerPack(ctx, env.ChatJID, bundle); err != nil {
 		cc.MarkMediaFailed()
-		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			"gagal ngirim pack, coba lagi nanti ya 🙏")
+		_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, "❌")
 		return fmt.Errorf("pack send: %w", err)
 	}
 	_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, "✅")

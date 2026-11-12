@@ -1,6 +1,7 @@
-// pack_cmds_test.go — the `.pack` family: info/list/send routing, refund on
-// failure, and the empty-store / missing-transport degradation. All offline:
-// a real content-addressed store plus a fake transport, no WhatsApp socket.
+// pack_cmds_test.go — the `.pack` family: info/list/send routing, the
+// usage-vs-failure contract, and the empty-cache / missing-transport outcomes.
+// All offline: a real per-chat content-addressed store plus a fake transport,
+// no WhatsApp socket.
 package commands
 
 import (
@@ -70,13 +71,12 @@ func newPackHarness(t *testing.T, transport PackTransport) *packHarness {
 	return &packHarness{router: reg.Freeze(), msgr: &packMessenger{}, store: st, dir: dir}
 }
 
-// seed captures n distinct valid stickers into the store.
+// seed captures n distinct valid stickers into the harness chat's scope.
 func (h *packHarness) seed(t *testing.T, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
 		side := 16 + i
 		img := image.NewNRGBA(image.Rect(0, 0, side, side))
-		img.SetNRGBA(0, 0, color.NRGBA{R: uint8(i), G: uint8(i * 3), B: uint8(i * 7), A: 255})
 		for y := 0; y < side; y++ {
 			for x := 0; x < side; x++ {
 				img.SetNRGBA(x, y, color.NRGBA{R: uint8(x ^ i), G: uint8(y ^ i), B: uint8(i), A: 255})
@@ -86,33 +86,47 @@ func (h *packHarness) seed(t *testing.T, n int) {
 		if err := nativewebp.Encode(&buf, img, nil); err != nil {
 			t.Fatalf("encode %d: %v", i, err)
 		}
-		if err := h.store.Capture(context.Background(), buf.Bytes(), "🦏"); err != nil {
+		if err := h.store.Capture(context.Background(), userJID, buf.Bytes()); err != nil {
 			t.Fatalf("capture %d: %v", i, err)
 		}
 	}
 }
 
-func (h *packHarness) reply(t *testing.T, args ...string) *dispatch.CommandContext {
+// invoke runs the pack route handler directly and returns its error.
+func (h *packHarness) invoke(t *testing.T, args ...string) error {
 	t.Helper()
-	env := ingest.Envelope{
-		MessageID: "pk1", ChatJID: userJID, SenderJID: ownerJID,
-		Timestamp: time.Now(), Kind: ingest.KindMessage,
-		Prefix: ".", Command: "pack", RawArgs: strings.Join(args, " "), Args: args,
-	}
 	route, ok := h.router.Lookup("pack")
 	if !ok {
 		t.Fatal("pack route not registered")
 	}
+	env := ingest.Envelope{
+		MessageID: "pk1", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: "pack", RawArgs: strings.Join(args, " "), Args: args,
+	}
 	cc := &dispatch.CommandContext{
 		Envelope: env,
 		Timer:    observability.StartTiming("pack", observability.ChatDM),
-		IsOwner:  true,
 		Reply:    h.msgr,
 	}
-	if err := route.Spec.Handler(context.Background(), cc); err != nil {
-		t.Fatalf("pack handler: %v", err)
+	return route.Spec.Handler(context.Background(), cc)
+}
+
+// invokeOK runs the handler expecting success (no error).
+func (h *packHarness) invokeOK(t *testing.T, args ...string) {
+	t.Helper()
+	if err := h.invoke(t, args...); err != nil {
+		t.Fatalf("pack %v: %v", args, err)
 	}
-	return cc
+}
+
+// usageMessage returns the UsageError message when err is one, else "".
+func usageMessage(err error) string {
+	var usage *dispatch.UsageError
+	if errors.As(err, &usage) {
+		return usage.Message
+	}
+	return ""
 }
 
 func (h *packHarness) lastReply(t *testing.T) string {
@@ -132,14 +146,39 @@ func TestPackAliasesRegistered(t *testing.T) {
 	}
 }
 
-func TestPackEmptyCacheTellsUserHowToMakeStickers(t *testing.T) {
+// TestPackEmptyCacheIsUsage proves the empty cache is a usage outcome (the
+// dispatcher refunds in full and sends this one hint), never a hint+nil mirror.
+func TestPackEmptyCacheIsUsage(t *testing.T) {
 	h := newPackHarness(t, &fakePackTransport{})
 	for _, args := range [][]string{{}, {"list"}, {"info"}} {
 		h.msgr.replies = nil
-		h.reply(t, args...)
-		if got := h.lastReply(t); !strings.Contains(got, "pack masih kosong") {
-			t.Errorf("args %v reply = %q, want empty hint", args, got)
+		msg := usageMessage(h.invoke(t, args...))
+		if !strings.Contains(msg, "pack masih kosong") {
+			t.Errorf("args %v usage = %q, want the empty hint", args, msg)
 		}
+		if len(h.msgr.replies) != 0 {
+			t.Errorf("args %v sent a reply itself: %v", args, h.msgr.replies)
+		}
+	}
+}
+
+// TestPackNilStoreIsUsage proves a missing store is a usage outcome with no
+// direct reply.
+func TestPackNilStoreIsUsage(t *testing.T) {
+	reg := dispatch.NewRegistry()
+	if err := RegisterPackCommands(reg, &PackDeps{}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	router := reg.Freeze()
+	route, _ := router.Lookup("pack")
+	msgr := &captureMessenger{}
+	env := ingest.Envelope{MessageID: "x", ChatJID: userJID, SenderJID: userJID, Command: "pack"}
+	err := route.Spec.Handler(context.Background(), &dispatch.CommandContext{Envelope: env, Reply: msgr})
+	if got := usageMessage(err); !strings.Contains(got, "belum aktif") {
+		t.Fatalf("nil-store usage = %q (err=%v)", got, err)
+	}
+	if len(msgr.replies) != 0 {
+		t.Errorf("nil-store sent a reply itself: %v", msgr.replies)
 	}
 }
 
@@ -148,7 +187,7 @@ func TestPackInfoAndListRender(t *testing.T) {
 	h.seed(t, 3)
 
 	h.msgr.replies = nil
-	h.reply(t, "info")
+	h.invokeOK(t, "info")
 	info := h.lastReply(t)
 	for _, want := range []string{pack.PackName, "3 sticker", "1 pack"} {
 		if !strings.Contains(info, want) {
@@ -157,7 +196,7 @@ func TestPackInfoAndListRender(t *testing.T) {
 	}
 
 	h.msgr.replies = nil
-	h.reply(t, "list")
+	h.invokeOK(t, "list")
 	list := h.lastReply(t)
 	if !strings.Contains(list, ".pack send 1") {
 		t.Errorf("list missing send row:\n%s", list)
@@ -168,7 +207,7 @@ func TestPackSendInvokesTransport(t *testing.T) {
 	tr := &fakePackTransport{}
 	h := newPackHarness(t, tr)
 	h.seed(t, 2)
-	h.reply(t, "send", "1")
+	h.invokeOK(t, "send", "1")
 	if len(tr.sent) != 1 || tr.sent[0] != 1 {
 		t.Fatalf("transport sent = %v, want [1]", tr.sent)
 	}
@@ -182,7 +221,7 @@ func TestPackSendBuildsBundleForTransport(t *testing.T) {
 	capture := &bundleCapture{onSend: func(b *pack.Bundle) { got = b }}
 	h := newPackHarness(t, capture)
 	h.seed(t, 2)
-	h.reply(t, "send", "1")
+	h.invokeOK(t, "send", "1")
 	if got == nil {
 		t.Fatal("transport never received a bundle")
 	}
@@ -211,7 +250,7 @@ func TestPackSendMissingNumberShowsList(t *testing.T) {
 	tr := &fakePackTransport{}
 	h := newPackHarness(t, tr)
 	h.seed(t, 1)
-	h.reply(t, "send")
+	h.invokeOK(t, "send")
 	if len(tr.sent) != 0 {
 		t.Errorf("transport called without a number: %v", tr.sent)
 	}
@@ -220,56 +259,49 @@ func TestPackSendMissingNumberShowsList(t *testing.T) {
 	}
 }
 
-func TestPackSendOutOfRangeRefundsAndReplies(t *testing.T) {
+// TestPackSendOutOfRangeIsUsage proves an out-of-range pack number is a usage
+// outcome, not a failed send: no transport call, no ⏳/❌ reaction, no refund
+// beyond the full usage refund.
+func TestPackSendOutOfRangeIsUsage(t *testing.T) {
 	tr := &fakePackTransport{}
 	h := newPackHarness(t, tr)
 	h.seed(t, 1)
-	cc := h.reply(t, "send", "9")
+	msg := usageMessage(h.invoke(t, "send", "9"))
+	if !strings.Contains(msg, "ga ada") {
+		t.Errorf("out-of-range usage = %q, want a not-found hint", msg)
+	}
 	if len(tr.sent) != 0 {
 		t.Errorf("transport called for out-of-range pack: %v", tr.sent)
 	}
-	if !cc.MediaFailed() {
-		t.Error("out-of-range pack did not mark media failed (no refund)")
-	}
-	if !strings.Contains(h.lastReply(t), "ga ada") {
-		t.Errorf("missing not-found reply: %q", h.lastReply(t))
+	if len(h.msgr.reactions) != 0 {
+		t.Errorf("usage path reacted: %v", h.msgr.reactions)
 	}
 }
 
-func TestPackSendTransportFailureRefunds(t *testing.T) {
+// TestPackSendTransportFailureIsRealError proves a transport failure is a plain
+// error with MarkMediaFailed (the media refund), not a usage outcome.
+func TestPackSendTransportFailureIsRealError(t *testing.T) {
 	tr := &fakePackTransport{err: errors.New("boom")}
 	h := newPackHarness(t, tr)
 	h.seed(t, 1)
+	route, _ := h.router.Lookup("pack")
 	env := ingest.Envelope{
-		MessageID: "pk1", ChatJID: userJID, SenderJID: ownerJID,
+		MessageID: "pk1", ChatJID: userJID, SenderJID: userJID,
 		Kind: ingest.KindMessage, Prefix: ".", Command: "pack", RawArgs: "send 1", Args: []string{"send", "1"},
 	}
-	route, _ := h.router.Lookup("pack")
-	cc := &dispatch.CommandContext{Envelope: env, IsOwner: true, Reply: h.msgr}
+	cc := &dispatch.CommandContext{Envelope: env, Reply: h.msgr}
 	err := route.Spec.Handler(context.Background(), cc)
 	if err == nil {
 		t.Fatal("transport failure returned nil error")
 	}
+	if usageMessage(err) != "" {
+		t.Errorf("transport failure reported as usage: %v", err)
+	}
 	if !cc.MediaFailed() {
 		t.Error("transport failure did not mark media failed")
 	}
-}
-
-func TestPackNilStoreDegrades(t *testing.T) {
-	reg := dispatch.NewRegistry()
-	if err := RegisterPackCommands(reg, &PackDeps{}); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	router := reg.Freeze()
-	route, _ := router.Lookup("pack")
-	msgr := &captureMessenger{}
-	env := ingest.Envelope{MessageID: "x", ChatJID: userJID, SenderJID: ownerJID, Command: "pack"}
-	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
-	if err := route.Spec.Handler(context.Background(), cc); err != nil {
-		t.Fatalf("nil-store handler: %v", err)
-	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "belum aktif") {
-		t.Errorf("nil-store reply = %v", msgr.replies)
+	if len(h.msgr.reactions) == 0 || h.msgr.reactions[len(h.msgr.reactions)-1] != "❌" {
+		t.Errorf("failure reaction missing: %v", h.msgr.reactions)
 	}
 }
 
@@ -281,35 +313,5 @@ func TestRegisterPackCommandsRejectsReRegister(t *testing.T) {
 	}
 	if err := RegisterPackCommands(reg, pd); err == nil {
 		t.Error("duplicate pack registration accepted")
-	}
-}
-
-// TestPackIsOwnerOnly drives the real dispatcher: a non-owner gets the
-// owner-only rejection and the cache is never read, while the owner passes the
-// guard. This is the privacy boundary that keeps a shared sticker archive from
-// being republished by any member.
-func TestPackIsOwnerOnly(t *testing.T) {
-	h := newPackHarness(t, &fakePackTransport{})
-	h.seed(t, 1)
-
-	dispatcher := &dispatch.Dispatcher{
-		Router:  h.router,
-		Reply:   h.msgr,
-		Deduper: ingest.NewDeduper(0, 0, 0),
-		Owner:   func(jid, _ string) bool { return jid == ownerJID },
-	}
-	env := ingest.Envelope{
-		MessageID: "guard1", ChatJID: userJID, SenderJID: userJID,
-		Timestamp: time.Now(), Kind: ingest.KindMessage,
-		Prefix: ".", Command: "pack", RawArgs: "list", Args: []string{"list"},
-	}
-	res := dispatcher.Dispatch(context.Background(), env, time.Now())
-	if res != dispatch.ResultGuardRejected {
-		t.Fatalf("non-owner dispatch = %v, want guard rejected", res)
-	}
-	for _, r := range h.msgr.replies {
-		if strings.Contains(r, ".pack send") {
-			t.Errorf("non-owner saw the pack listing: %q", r)
-		}
 	}
 }

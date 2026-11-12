@@ -17,17 +17,18 @@ import (
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 )
 
-// ErrPackEmpty reports an empty sticker cache.
+// ErrPackEmpty reports an empty chat scope.
 var ErrPackEmpty = errors.New("pack: no stickers captured yet")
 
-// ErrPackNotFound reports a pack number past the end of the cache.
+// ErrPackNotFound reports a pack number past the end of the scope.
 var ErrPackNotFound = errors.New("pack: pack number not found")
 
-// Bundle is one built pack: a real ZIP on disk plus the small cover/tray
-// images and the proto-visible sticker list. Sticker bytes are streamed into
-// the ZIP one at a time, so building a 60-sticker pack never holds the whole
-// set in memory.
+// Bundle is one built pack: a real ZIP on disk plus the small cover/tray images
+// and the proto-visible sticker list. Sticker bytes are streamed into the ZIP
+// one at a time, so building a 60-sticker pack never holds the whole set in
+// memory. A transport streams the same bytes back out via StickerBytes.
 type Bundle struct {
+	Scope         string // hashed chat scope this pack belongs to (no PII)
 	PackNumber    int
 	StickerPackID string
 	Name          string
@@ -61,12 +62,17 @@ func (b *Bundle) StickerBytes(ctx context.Context, hash string) ([]byte, error) 
 	if b == nil || b.store == nil {
 		return nil, errors.New("pack: bundle has no backing store")
 	}
-	return b.store.stickerBytes(ctx, hash)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return b.store.readBlob(b.Scope, hash)
 }
 
-// BuildBundle assembles pack packNumber from the ordered cache.
-func (s *Store) BuildBundle(ctx context.Context, packNumber int) (*Bundle, error) {
-	refs, err := s.packRefs(ctx, packNumber)
+// BuildBundle assembles chat chatID's pack packNumber from the ordered scope.
+// A pack can only ever contain stickers captured in chatID.
+func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) (*Bundle, error) {
+	scope := scopeKey(chatID)
+	refs, err := s.packRefs(ctx, chatID, packNumber)
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +92,7 @@ func (s *Store) BuildBundle(ctx context.Context, packNumber int) (*Bundle, error
 	zw := zip.NewWriter(counter)
 
 	bundle := &Bundle{
+		Scope:         scope,
 		PackNumber:    packNumber,
 		StickerPackID: "rhinzu-" + refs[0].Hash[:8] + "-" + fmt.Sprint(packNumber),
 		Name:          PackName,
@@ -97,8 +104,9 @@ func (s *Store) BuildBundle(ctx context.Context, packNumber int) (*Bundle, error
 
 	var cover []byte
 	coverAnimated := false
-	for i, ref := range refs {
-		raw, err := s.stickerBytes(ctx, ref.Hash)
+	for i := range bundle.Stickers {
+		ref := &bundle.Stickers[i]
+		raw, err := s.readBlob(scope, ref.Hash)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("pack: read sticker %s: %w", ref.Hash, err)
@@ -107,6 +115,7 @@ func (s *Store) BuildBundle(ctx context.Context, packNumber int) (*Bundle, error
 			cleanup()
 			return nil, err
 		}
+		ref.Animated = isAnimatedWebP(raw)
 		if ref.Animated {
 			bundle.AnimatedCount++
 		}
@@ -130,7 +139,7 @@ func (s *Store) BuildBundle(ctx context.Context, packNumber int) (*Bundle, error
 		cleanup()
 		return nil, err
 	}
-	bundle.TrayFileName = trayFileName(refs, refs[0].Hash)
+	bundle.TrayFileName = trayFileName(bundle.Stickers, refs[0].Hash)
 
 	if err := writeZipEntry(zw, bundle.TrayFileName, bundle.TrayIcon); err != nil {
 		cleanup()
@@ -152,7 +161,8 @@ func (s *Store) BuildBundle(ctx context.Context, packNumber int) (*Bundle, error
 // writeZipEntry adds one stored (uncompressed) entry. Header timestamps stay
 // zero so identical content yields identical archive bytes.
 func writeZipEntry(zw *zip.Writer, name string, data []byte) error {
-	w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+	hdr := &zip.FileHeader{Name: name, Method: zip.Store}
+	w, err := zw.CreateHeader(hdr)
 	if err != nil {
 		return fmt.Errorf("pack: zip header %s: %w", name, err)
 	}
