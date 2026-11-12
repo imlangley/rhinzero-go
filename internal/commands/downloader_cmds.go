@@ -183,12 +183,9 @@ func resolveDownloadURL(args []string, quotedText string) string {
 	return ""
 }
 
-// downloaderUnavailable refunds the caller with the offline hint.
-func downloaderUnavailable(ctx context.Context, cc *dispatch.CommandContext) error {
-	cc.MarkMediaFailed()
-	_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "downloader lagi offline 🙏 coba lagi nanti ya.")
-	return nil
-}
+// downloaderUnavailableMessage is the v1 offline hint shown when the queue or
+// media adapter is not wired (download tests / degraded boots).
+const downloaderUnavailableMessage = "downloader lagi offline 🙏 coba lagi nanti ya."
 
 // ytdlpCmd builds the shared yt-dlp queue handler. The output shape is chosen
 // per dispatch from the envelope's own command word, so aliases keep their v1
@@ -255,9 +252,13 @@ func usageForPlan(plan downloadPlan) string {
 // the media actually went out (v1 await semantics). The submitted context is
 // the handler's own, so a canceled dispatch cancels the queued/running job
 // instead of letting it send into a dead chat.
+//
+// No-input / no-adapter / queue-full are UsageError paths: the dispatcher
+// refunds in FULL once, sends the single hint, and skips the usage counter —
+// the handler never replies or marks media failed on those paths.
 func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *download.Queue, plan downloadPlan, usage string) error {
 	if q == nil || d.Media == nil {
-		return downloaderUnavailable(ctx, cc)
+		return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 	}
 	env := cc.Envelope
 	quoted := ""
@@ -266,8 +267,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	}
 	url := resolveDownloadURL(env.Args, quoted)
 	if url == "" {
-		cc.MarkMediaFailed()
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+		return &dispatch.UsageError{Message: usage}
 	}
 	_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, download.ReactPending)
 
@@ -278,17 +278,16 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	})
 	if err != nil {
 		_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, download.ReactError)
-		cc.MarkMediaFailed()
 		if errors.Is(err, download.ErrQueueFull) {
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "antrian download penuh 😵 coba lagi beberapa menit lagi ya.")
-			return nil
+			return &dispatch.UsageError{Message: "antrian download penuh 😵 coba lagi beberapa menit lagi ya."}
 		}
 		return fmt.Errorf("download: %w", err)
 	}
 	select {
 	case <-ctx.Done():
-		_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, download.ReactError)
-		cc.MarkMediaFailed()
+		// The submitted ctx IS the handler ctx, so the queue cancels the job
+		// and joins it (Close) — returning here cannot leave the job still
+		// sending media (no double-media after the handler returns).
 		return ctx.Err()
 	case err := <-done:
 		if err != nil {
