@@ -181,8 +181,10 @@ CREATE TABLE personal_checklist_items (
 		// Warnings are keyed (group, sender, type) with a bounded counter and a
 		// 24h reset stamp (v1 warn[jid][type].reset). Schedules carry the
 		// resolved next_run_at so a janitor pass claims due rows instead of
-		// holding a timer per schedule (v1 setTimeout). AFK is canonical per
-		// sender, matching v1's archiveMemories.setItem(sender,"afk",…).
+		// holding a timer per schedule (v1 setTimeout); status is constrained to
+		// the states the dispatcher actually uses and attempts/claimed_at/
+		// last_error give crash-stale recovery with bounded retries. AFK is
+		// canonical per sender, matching v1's archiveMemories.setItem(sender,"afk",…).
 		sql: `
 ALTER TABLE group_settings ADD COLUMN features_json TEXT NOT NULL DEFAULT '{}';
 
@@ -206,7 +208,11 @@ CREATE TABLE group_schedules (
 	days_json   TEXT NOT NULL DEFAULT '[]',
 	time_zone   TEXT NOT NULL DEFAULT 'Asia/Jakarta',
 	next_run_at INTEGER NOT NULL,
-	status      TEXT NOT NULL DEFAULT 'pending',
+	status      TEXT NOT NULL DEFAULT 'pending'
+		CHECK(status IN ('pending','sending','done','failed')),
+	attempts    INTEGER NOT NULL DEFAULT 0,
+	claimed_at  INTEGER NOT NULL DEFAULT 0,
+	last_error  TEXT NOT NULL DEFAULT '',
 	created_at  INTEGER NOT NULL,
 	updated_at  INTEGER NOT NULL
 );

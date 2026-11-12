@@ -30,6 +30,9 @@ const (
 	ActionNone   ModerationAction = ""
 	ActionDelete ModerationAction = "delete"
 	ActionKick   ModerationAction = "kick"
+	// ActionIgnore means "silently drop this frame" (v1 client.js:333 mute /
+	// onlyadmin early return). The caller stops dispatch without deleting.
+	ActionIgnore ModerationAction = "ignore"
 )
 
 // InviteLinkPattern matches WhatsApp group invite links

@@ -77,6 +77,14 @@ func registerGroupCommands(reg *dispatch.Registry, deps *Deps) error {
 			Category: "group", OwnerOnly: true,
 			Description: "Bot keluar dari grup",
 			Handler:     deps.leaveCmd()},
+		{Name: "schedule", Aliases: []string{"schedules"},
+			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
+			Description: "Jadwal pesan & buka/tutup grup (add/list/delete/info)",
+			Handler:     deps.scheduleCmd()},
+		{Name: "afk",
+			Category: "group", GroupOnly: true,
+			Description: "Tandai sedang AFK dengan alasan",
+			Handler:     deps.afkCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -247,53 +255,107 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 	}
 }
 
-// ── .on / .off — master fitur grup (v1 group.js .on/.off). ─────────────────
+// ── .on / .off — master fitur grup (v1 group.js:484-605). ───────────────────
+
+// featureListText renders the v1 available-actions hint (group.js:516).
+func featureListText(prefix, cmd string) string {
+	tokens := make([]string, 0, len(groups.FeatureActions))
+	for _, f := range groups.FeatureActions {
+		tokens = append(tokens, f.Name)
+	}
+	return "Opsi yang tersedia:\n\n- " + strings.Join(tokens, "\n- ") +
+		"\n\n> Contoh:\n> " + prefix + cmd + " welcome"
+}
 
 func (d *Deps) onOffCmd() dispatch.HandlerFunc {
-	const usage = "⚙️ `.on|.off <welcome|antilink|antibot|antitoxic>`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		pole := "on"
+		if strings.EqualFold(env.Command, "off") {
+			pole = "off"
+		}
 		if len(env.Args) == 0 {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: featureListText(env.Prefix, env.Command)}
 		}
-		// The typed word carries the polarity (v1: let isOn = cht.cmd == "on").
-		turnOn := !strings.EqualFold(env.Command, "off")
-		g, err := d.loadSettings(ctx, env.ChatJID)
+		turnOn := pole == "on"
+		token := strings.ToLower(env.Args[0])
+		// antilink is mode-driven (delete/kick/off), not a plain bool; its
+		// on/off rides the legacy antilink_mode scalar so old readers agree.
+		if token == "antilink" {
+			return d.setAntilinkFeature(ctx, cc, turnOn)
+		}
+		if _, ok := groups.KnownFeature(token); !ok {
+			return &dispatch.UsageError{Message: featureListText(env.Prefix, env.Command)}
+		}
+		// No ghost toggles: a feature whose consumer is not ported refuses the
+		// toggle instead of reporting a success nothing acts on.
+		if act, _ := groups.KnownFeature(token); !act.Wired {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+				"fitur *"+token+"* belum tersedia di versi ini 🙏")
+		}
+		cur, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 		if err != nil {
-			return err
+			return fmt.Errorf("on/off read: %w", err)
 		}
-		feature := strings.ToLower(env.Args[0])
-		welcome := feature == "welcome"
-		antilink := feature == "antilink"
-		antibot := feature == "antibot"
-		antitoxic := feature == "antitoxic"
-		if !welcome && !antilink && !antibot && !antitoxic {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+		already := groups.FeatureEnabled(cur, token)
+		if turnOn && already {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "*"+token+"* sudah aktif disini!")
 		}
-		switch {
-		case welcome:
-			g.WelcomeEnabled = turnOn
-		case antilink:
+		if !turnOn && !already {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "*"+token+"* sudah non-aktif disini!")
+		}
+		if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) {
+			groups.ApplyGroupFeature(f, token, turnOn)
+			// v1: `.on welcome` also enables leave (group.js:575-581).
 			if turnOn {
-				g.AntilinkMode = groups.AntilinkDelete
-			} else {
-				g.AntilinkMode = groups.AntilinkOff
+				if act, ok := groups.KnownFeature(token); ok && act.Pair != "" {
+					groups.ApplyGroupFeature(f, act.Pair, true)
+				}
 			}
-		case antibot:
-			g.AntibotEnabled = turnOn
-		case antitoxic:
-			g.AntitoxicEnabled = turnOn
+		}); err != nil {
+			return fmt.Errorf("on/off save: %w", err)
 		}
-		g.UpdatedAt = 0 // store stamps it
-		if err := d.saveSettings(ctx, g); err != nil {
-			return err
+		// The welcomer reads the legacy welcome_enabled scalar; keep it in
+		// lockstep so `.on welcome` actually enables the notice.
+		if token == "welcome" {
+			g, err := d.loadSettings(ctx, env.ChatJID)
+			if err != nil {
+				return err
+			}
+			g.WelcomeEnabled = turnOn
+			g.UpdatedAt = 0
+			if err := d.saveSettings(ctx, g); err != nil {
+				return err
+			}
 		}
-		state := "OFF"
+		// v1 wording: "Aktif: *welcome*" / "Nonaktif: *welcome*".
+		label := "Nonaktif"
 		if turnOn {
-			state = "ON"
+			label = "Aktif"
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf("✅ fitur *%s* sekarang *%s*", feature, state))
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+			fmt.Sprintf("%s: *%s*", label, token))
 	}
+}
+
+// setAntilinkFeature flips the antilink mode scalar from `.on/.off antilink`.
+func (d *Deps) setAntilinkFeature(ctx context.Context, cc *dispatch.CommandContext, turnOn bool) error {
+	env := cc.Envelope
+	g, err := d.loadSettings(ctx, env.ChatJID)
+	if err != nil {
+		return err
+	}
+	if turnOn {
+		g.AntilinkMode = groups.AntilinkDelete
+	} else {
+		g.AntilinkMode = groups.AntilinkOff
+	}
+	g.UpdatedAt = 0 // store stamps it
+	if err := d.saveSettings(ctx, g); err != nil {
+		return err
+	}
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+		fmt.Sprintf("%s: *antilink*", map[bool]string{true: "Aktif", false: "Nonaktif"}[turnOn]))
 }
 
 // ── .antilink — explicit on/off/kick mode. ─────────────────────────────────
@@ -525,6 +587,11 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 // ── .closetime / .opentime — schedule open/close by duration (v1 ───────────
 // group.js:1246 duration branch; the weekly-cron branch is not ported yet).
 
+// ── .closetime / .opentime — schedule once by duration (v1 group.js:1246
+// duration branch). Persisted as a one-shot group_schedule row so the shared
+// janitor fires it; no per-timer goroutine survives a restart. The weekly
+// 20:00 form lives in `.schedule` (v1 group.js:918).
+
 func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 	const usage = "⚠️ Format durasi salah. Contoh: 1 hari 2 jam 30 menit"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -535,25 +602,29 @@ func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 		raw := strings.TrimSpace(env.RawArgs)
 		ms, ok := parseDuration(raw)
 		if !ok {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: usage}
 		}
 		action := "close"
 		if strings.EqualFold(env.Command, "opentime") {
 			action = "open"
 		}
-		label := map[string]string{"close": "ditutup", "open": "dibuka"}[action]
-		if err := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("✅ Grup akan %s dalam %s", label, raw)); err != nil {
-			return err
+		nowMS := time.Now().UnixMilli()
+		id, err := store.NewGroupScheduleID()
+		if err != nil {
+			return fmt.Errorf("closetime id: %w", err)
 		}
-		chat := env.ChatJID
-		locked := action == "close"
-		// v1 used setTimeout; the schedule lives only as long as the process.
-		go func() {
-			time.Sleep(time.Duration(ms) * time.Millisecond)
-			_ = d.GroupsTransport.GroupSetOpen(context.Background(), chat, locked)
-		}()
-		return nil
+		hhmm := time.Now().Add(time.Duration(ms) * time.Millisecond).Format("15:04")
+		s := store.GroupSchedule{
+			ScheduleID: id, GroupJID: env.ChatJID, Action: action, Kind: "once",
+			TimeHHMM: hhmm, DaysJSON: "[]", TimeZone: store.DefaultGroupTimeZone,
+			NextRunAt: nowMS + ms, Status: "pending", CreatedAt: nowMS,
+		}
+		if err := d.DB.UpsertGroupSchedule(ctx, s); err != nil {
+			return fmt.Errorf("closetime save: %w", err)
+		}
+		label := map[string]string{"close": "ditutup", "open": "dibuka"}[action]
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+			fmt.Sprintf("✅ Grup akan %s dalam %s", label, raw))
 	}
 }
 
@@ -573,6 +644,187 @@ func (d *Deps) leaveCmd() dispatch.HandlerFunc {
 		}
 		return nil
 	}
+}
+
+// ── .schedule — persisted message/open-close schedules (v1 group.js:918). ───
+
+func scheduleUsage(prefix, cmd string) string {
+	return fmt.Sprintf("Format: .%s type msg|action|hh:mm,Time/Zone\n`Type`: add, delete, list, info\n\n"+
+		"# *MENAMBAH SCHEDULE*\n- format: .%s add msg|action|hh:mm,Time/Zone\n"+
+		"> _Contoh: .%s add Hai, grup ditutup ya|tutup|22:00,Asia/Jakarta_\n"+
+		"`action`: close,tutup,open,buka,none,silent,-", cmd, cmd, cmd)
+}
+
+func (d *Deps) scheduleCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		env := cc.Envelope
+		args := env.Args
+		if len(args) == 0 {
+			return &dispatch.UsageError{Message: scheduleUsage(env.Prefix, env.Command)}
+		}
+		kind := strings.ToLower(args[0])
+		q := strings.TrimSpace(env.RawArgs[len(args[0]):])
+		switch kind {
+		case "add":
+			return d.scheduleAdd(ctx, cc, q)
+		case "delete":
+			return d.scheduleDelete(ctx, cc, q)
+		case "list":
+			return d.scheduleList(ctx, cc)
+		case "info":
+			return d.scheduleInfo(ctx, cc)
+		default:
+			return &dispatch.UsageError{Message: scheduleUsage(env.Prefix, env.Command)}
+		}
+	}
+}
+
+// scheduleAdd parses "msg|action|hh:mm,Zone" (v1 group.js:1030) and persists a
+// weekly (day-anchored) or daily schedule with a resolved next_run_at.
+func (d *Deps) scheduleAdd(ctx context.Context, cc *dispatch.CommandContext, q string) error {
+	env := cc.Envelope
+	usage := scheduleUsage(env.Prefix, env.Command)
+	fields := strings.SplitN(q, "|", 3)
+	if len(fields) != 3 || !strings.Contains(fields[2], ",") {
+		return &dispatch.UsageError{Message: usage}
+	}
+	msg := strings.TrimSpace(fields[0])
+	action, ok := groups.ScheduleAction(fields[1])
+	if !ok {
+		return &dispatch.UsageError{Message: "Action tidak tersedia, silahkan baca lagi!\n\n" + usage}
+	}
+	timePart, zone := splitOnce(fields[2], ",")
+	zone = strings.TrimSpace(zone)
+	if zone == "" {
+		return &dispatch.UsageError{Message: "*Harap sertakan Zona waktunya!*\n\n" + usage}
+	}
+	if !groups.ValidTimeZone(zone) {
+		return &dispatch.UsageError{Message: "*Zona waktu tidak valid, harap baca kembali!* \n\n" + usage}
+	}
+	hh, mm, ok := groups.ParseHHMM(timePart)
+	if !ok {
+		return &dispatch.UsageError{Message: "*Time tidak valid!*\n\n" + usage}
+	}
+	// Duplicate time guard (v1 group.js:1052).
+	existing, err := d.DB.ListGroupSchedules(ctx, env.ChatJID)
+	if err != nil {
+		return fmt.Errorf("schedule list: %w", err)
+	}
+	for _, s := range existing {
+		if s.TimeHHMM == timePart {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+				"*Schedule dengan waktu "+timePart+" sudah ada, harap gunakan waktu lain!*")
+		}
+	}
+	loc := groups.LocationForTimeZone(zone)
+	now := time.Now()
+	next := groups.NextDailyRun(now, hh, mm, loc)
+	id, err := store.NewGroupScheduleID()
+	if err != nil {
+		return fmt.Errorf("schedule id: %w", err)
+	}
+	s := store.GroupSchedule{
+		ScheduleID: id, GroupJID: env.ChatJID, Message: msg, Action: action, Kind: "daily",
+		TimeHHMM: timePart, DaysJSON: "[]", TimeZone: zone,
+		NextRunAt: next.UnixMilli(), Status: "pending", CreatedAt: now.UnixMilli(),
+	}
+	if err := d.DB.UpsertGroupSchedule(ctx, s); err != nil {
+		return fmt.Errorf("schedule save: %w", err)
+	}
+	remH := int(next.Sub(now).Hours())
+	remM := int(next.Sub(now).Minutes()) % 60
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+		fmt.Sprintf("✅ success menambahkan schedule!  \n\n🕒 Waktu: %s, %s  \n⚡ Action: %s  \n💬 Pesan: %s  \n\n_⏳ %d jam %d menit lagi._",
+			timePart, zone, action, msg, remH, remM))
+}
+
+func (d *Deps) scheduleDelete(ctx context.Context, cc *dispatch.CommandContext, q string) error {
+	env := cc.Envelope
+	if _, _, ok := groups.ParseHHMM(q); !ok {
+		return &dispatch.UsageError{Message: "*Time tidak valid!*\n\n" + scheduleUsage(env.Prefix, env.Command)}
+	}
+	n, err := d.DB.DeleteGroupScheduleByTime(ctx, env.ChatJID, strings.TrimSpace(q))
+	if err != nil {
+		return fmt.Errorf("schedule delete: %w", err)
+	}
+	if n == 0 {
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "*Schedule dengan waktu tersebut tidak ditemukan!*")
+	}
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ success menghapus schedule!\n🕒 Waktu: "+strings.TrimSpace(q))
+}
+
+func (d *Deps) scheduleList(ctx context.Context, cc *dispatch.CommandContext) error {
+	env := cc.Envelope
+	rows, err := d.DB.ListGroupSchedules(ctx, env.ChatJID)
+	if err != nil {
+		return fmt.Errorf("schedule list: %w", err)
+	}
+	if len(rows) == 0 {
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "Tidak ada schedule yang aktif disini!")
+	}
+	var b strings.Builder
+	b.WriteString("*[ LIST SCHEDULE ]*\n")
+	now := time.Now()
+	for _, s := range rows {
+		loc := groups.LocationForTimeZone(s.TimeZone)
+		hh, mm, _ := groups.ParseHHMM(s.TimeHHMM)
+		next := groups.NextDailyRun(now, hh, mm, loc)
+		b.WriteString(fmt.Sprintf("\n# `%s, %s`\n- ⚡ Action: %s\n- 💬 Pesan: %s\n_⏳ %d jam %d menit lagi._\n",
+			s.TimeHHMM, s.TimeZone, s.Action, s.Message, int(next.Sub(now).Hours()), int(next.Sub(now).Minutes())%60))
+	}
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b.String())
+}
+
+func (d *Deps) scheduleInfo(ctx context.Context, cc *dispatch.CommandContext) error {
+	env := cc.Envelope
+	rows, err := d.DB.ListGroupSchedules(ctx, env.ChatJID)
+	if err != nil {
+		return fmt.Errorf("schedule info: %w", err)
+	}
+	now := time.Now()
+	var soon *store.GroupSchedule
+	for i := range rows {
+		if soon == nil || rows[i].NextRunAt < soon.NextRunAt {
+			soon = &rows[i]
+		}
+	}
+	if soon == nil {
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "Tidak ada schedule yang aktif disini!")
+	}
+	diff := time.UnixMilli(soon.NextRunAt).Sub(now)
+	verb := map[string]string{"open": "dibuka", "close": "ditutup", "none": "dijalankan"}[soon.Action]
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+		fmt.Sprintf("⏳ Grup akan %s dalam %d jam %d menit %d detik.", verb, int(diff.Hours()), int(diff.Minutes())%60, int(diff.Seconds())%60))
+}
+
+// ── .afk — away marker (v1 group.js:818). ──────────────────────────────────
+
+func (d *Deps) afkCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		env := cc.Envelope
+		reason := strings.TrimSpace(env.RawArgs)
+		if reason == "" {
+			reason = "Tidak diketahui"
+		}
+		if err := groups.ValidateAFKReason(reason, env.URLs, env.MentionedJIDs); err != nil {
+			return &dispatch.UsageError{Message: err.Error()}
+		}
+		nowMS := time.Now().UnixMilli()
+		if err := d.DB.SetAFK(ctx, env.SenderJID, reason, nowMS); err != nil {
+			return fmt.Errorf("afk save: %w", err)
+		}
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+			fmt.Sprintf("@%s Sekarang *AFK!*\n\n- Dengan alasan: %s\n- Waktu: %s",
+				jidUser(env.SenderJID), reason, time.UnixMilli(nowMS).Format("2006-01-02 15:04:05 MST")))
+	}
+}
+
+// splitOnce splits s on the first sep.
+func splitOnce(s, sep string) (string, string) {
+	if i := strings.Index(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):]
+	}
+	return s, ""
 }
 
 // jidUser returns the user part of a JID ("628xxx@s.whatsapp.net" → "628xxx").

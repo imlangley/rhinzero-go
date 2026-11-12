@@ -13,6 +13,40 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
+// supportedTimeZones is v1's schedule zone allow-list (group.js:861 prints
+// "Asia/Jakarta, Asia/Makassar, Asia/Jayapura"). Validation accepts exactly
+// these — a user-supplied IANA string is never trusted blindly.
+var supportedTimeZones = map[string]int{ // name → UTC offset seconds
+	"Asia/Jakarta":  7 * 3600,
+	"Asia/Makassar": 8 * 3600,
+	"Asia/Jayapura": 9 * 3600,
+}
+
+// ValidTimeZone reports whether z is one of v1's offered schedule zones.
+func ValidTimeZone(z string) bool {
+	_, ok := supportedTimeZones[strings.TrimSpace(z)]
+	return ok
+}
+
+// LocationForTimeZone resolves a supported zone to a *time.Location. It prefers
+// the real IANA database and falls back to a fixed offset so scheduling math
+// stays correct even on a host without tzdata (Windows CI). An unknown zone
+// falls back to Jakarta (v1 default).
+func LocationForTimeZone(z string) *time.Location {
+	z = strings.TrimSpace(z)
+	if !ValidTimeZone(z) {
+		z = store.DefaultGroupTimeZone
+	}
+	if loc, err := time.LoadLocation(z); err == nil {
+		return loc
+	}
+	offset := supportedTimeZones[z]
+	if offset == 0 {
+		offset = supportedTimeZones[store.DefaultGroupTimeZone]
+	}
+	return time.FixedZone(z, offset)
+}
+
 // FeatureAction is one toggleable feature from v1 group.js:495-515.
 type FeatureAction struct {
 	Name  string // canonical token used in `.on <name>`
@@ -22,29 +56,37 @@ type FeatureAction struct {
 	Pair string
 	// Group marks features enforced per-message by ShouldModerate.
 	Group bool
+	// Wired marks a feature this build actually consumes. A feature v1 knew
+	// but v2 has no consumer for yet is NOT Wired: the command refuses it
+	// instead of reporting a success that does nothing (no ghost toggles).
+	Wired bool
 }
 
-// FeatureActions is the v1 `.on/.off` action table in source order.
+// FeatureActions is the v1 `.on/.off` action table in source order. welcome
+// carries Pair "leave" (v1 `.on welcome` also enables leave, group.js:575-581).
+// Wired is false for the four v1 toggles whose consumers are not ported yet
+// (their runtime hooks live outside this lane); the command states that plainly
+// rather than storing a switch nothing reads.
 var FeatureActions = []FeatureAction{
-	{Name: "welcome", Label: "Pesan welcome"},
-	{Name: "leave", Label: "Pesan leave"},
-	{Name: "antilink", Label: "Anti link", Group: true},
-	{Name: "antitagall", Label: "Anti tag all"},
-	{Name: "mute", Label: "Mute group", Group: true},
-	{Name: "antibot", Label: "Anti bot", Group: true},
-	{Name: "antiimg", Label: "Blokir gambar", Group: true},
-	{Name: "antivid", Label: "Blokir video", Group: true},
-	{Name: "antivoice", Label: "Blokir voice note", Group: true},
-	{Name: "antidoct", Label: "Blokir dokumen", Group: true},
-	{Name: "antistk", Label: "Blokir sticker", Group: true},
-	{Name: "antistkpck", Label: "Blokir sticker pack", Group: true},
-	{Name: "antiaud", Label: "Blokir audio", Group: true},
-	{Name: "onlyadmin", Label: "Khusus admin", Group: true},
+	{Name: "welcome", Label: "Pesan welcome", Pair: "leave", Wired: true},
+	{Name: "leave", Label: "Pesan leave", Wired: true},
+	{Name: "antilink", Label: "Anti link", Group: true, Wired: true},
+	{Name: "antitagall", Label: "Anti tag all", Group: true, Wired: true},
+	{Name: "mute", Label: "Mute group", Group: true, Wired: true},
+	{Name: "antibot", Label: "Anti bot", Group: true, Wired: true},
+	{Name: "antiimg", Label: "Blokir gambar", Group: true, Wired: true},
+	{Name: "antivid", Label: "Blokir video", Group: true, Wired: true},
+	{Name: "antivoice", Label: "Blokir voice note", Group: true, Wired: true},
+	{Name: "antidoct", Label: "Blokir dokumen", Group: true, Wired: true},
+	{Name: "antistk", Label: "Blokir sticker", Group: true, Wired: true},
+	{Name: "antistkpck", Label: "Blokir sticker pack", Group: true, Wired: true},
+	{Name: "antiaud", Label: "Blokir audio", Group: true, Wired: true},
+	{Name: "onlyadmin", Label: "Khusus admin", Group: true, Wired: true},
 	{Name: "antidelete", Label: "Anti delete"},
-	{Name: "antitoxic", Label: "Anti toxic", Group: true},
+	{Name: "antitoxic", Label: "Anti toxic", Group: true, Wired: true},
 	{Name: "autosticker", Label: "Auto sticker"},
 	{Name: "autodownload", Label: "Auto download"},
-	{Name: "antitagsw", Label: "Anti tag status", Group: true},
+	{Name: "antitagsw", Label: "Anti tag status"},
 }
 
 // KnownFeature reports whether token is a valid `.on/.off` action.
@@ -66,7 +108,8 @@ func ApplyGroupFeature(f *store.GroupFeatures, token string, on bool) {
 	case "welcome":
 		f.Welcome = on
 	case "leave":
-		f.Leave = on
+		b := on
+		f.Leave = &b
 	case "mute":
 		f.Mute = on
 	case "onlyadmin":
@@ -110,7 +153,7 @@ func FeatureEnabled(f store.GroupFeatures, token string) bool {
 	case "welcome":
 		return f.Welcome
 	case "leave":
-		return f.Leave
+		return f.Leave != nil && *f.Leave
 	case "mute":
 		return f.Mute
 	case "onlyadmin":
@@ -212,8 +255,17 @@ func ShouldModerate(features store.GroupFeatures, msg IncomingMessage) Moderatio
 	if msg.SenderIsAdmin || msg.SenderIsOwner {
 		return ModerationVerdict{Action: ActionNone}
 	}
-	// antilink is driven by the explicit mode scalar; the boolean feature only
-	// gates whether the family is armed.
+	// onlyadmin: non-admins may not act at all (v1 client.js:333 early return,
+	// utils.js:589). Applies before any content check.
+	if features.OnlyAdmin {
+		return ModerationVerdict{Action: ActionIgnore, Reason: "onlyadmin"}
+	}
+	// mute: enabled for the whole group; the admin/owner bypass above keeps its
+	// operator usable (v1 utils.js:588 is.mute excludes owner/me).
+	if features.Mute {
+		return ModerationVerdict{Action: ActionIgnore, Reason: "mute"}
+	}
+	// antilink is driven by the explicit mode scalar; the boolean family gates.
 	if features.Antitoxic && containsToxic(msg.Text) {
 		return ModerationVerdict{Action: ActionDelete, Reason: "antitoxic"}
 	}
@@ -342,6 +394,28 @@ func ParseHHMM(s string) (int, int, bool) {
 		return 0, 0, false
 	}
 	return hh, mm, true
+}
+
+// ParseWeekday resolves a v1 day token (minggu..sabtu, english, or 0..6) to a
+// time.Weekday. Used by the schedule pass to anchor weekly rows.
+func ParseWeekday(token string) (time.Weekday, bool) {
+	switch strings.ToLower(strings.TrimSpace(token)) {
+	case "minggu", "sunday", "0":
+		return time.Sunday, true
+	case "senin", "monday", "1":
+		return time.Monday, true
+	case "selasa", "tuesday", "2":
+		return time.Tuesday, true
+	case "rabu", "wednesday", "3":
+		return time.Wednesday, true
+	case "kamis", "thursday", "4":
+		return time.Thursday, true
+	case "jumat", "friday", "5":
+		return time.Friday, true
+	case "sabtu", "saturday", "6":
+		return time.Saturday, true
+	}
+	return 0, false
 }
 
 func atoiBounded(s string, min, max int) (int, bool) {

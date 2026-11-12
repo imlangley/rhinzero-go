@@ -17,23 +17,40 @@ import (
 	"fmt"
 )
 
+// LeaveNoticeEnabled is the v1 leave-notice gate: an explicit leave value wins;
+// when unset it falls back to the SAME welcome truth that gates the welcome
+// notice (stubTypeMsg.js:148 `"leave" in chatDb ? chatDb.leave : welcome`).
+func (f GroupFeatures) LeaveNoticeEnabled(welcomeFallback bool) bool {
+	if f.Leave != nil {
+		return *f.Leave
+	}
+	return welcomeFallback
+}
+
+// IsLeaveSet reports whether `.leave` was ever explicitly toggled (distinguishes
+// a stored false from a missing key, for display).
+func (f GroupFeatures) IsLeaveSet() bool { return f.Leave != nil }
+
 // GroupFeatures is the typed view of one group's features_json document.
 // Only keys the live command surface actually consumes are typed; anything
 // else rides in extras and is written back untouched.
 type GroupFeatures struct {
 	// Messaging controls (v1 group.js .on/.off action list).
-	Welcome       bool `json:"welcome,omitempty"`
-	Leave         bool `json:"leave,omitempty"`
-	Mute          bool `json:"mute,omitempty"`
-	OnlyAdmin     bool `json:"onlyadmin,omitempty"`
-	Antitagall    bool `json:"antitagall,omitempty"`
-	Antitagsw     bool `json:"antitagsw,omitempty"`
-	Antibot       bool `json:"antibot,omitempty"`
-	Antitoxic     bool `json:"antitoxic,omitempty"`
-	Antidelete    bool `json:"antidelete,omitempty"`
-	AutoSticker   bool `json:"autosticker,omitempty"`
-	AutoDownload  bool `json:"autodownload,omitempty"`
-	AIInteractive bool `json:"ai_interactive,omitempty"`
+	Welcome bool `json:"welcome,omitempty"`
+	// Leave is a pointer so an explicit `.off leave` (false) is distinguishable
+	// from "never set" (nil): v1's leave gate falls back to welcome only when
+	// the leave key is absent (stubTypeMsg.js:148).
+	Leave         *bool `json:"leave,omitempty"`
+	Mute          bool  `json:"mute,omitempty"`
+	OnlyAdmin     bool  `json:"onlyadmin,omitempty"`
+	Antitagall    bool  `json:"antitagall,omitempty"`
+	Antitagsw     bool  `json:"antitagsw,omitempty"`
+	Antibot       bool  `json:"antibot,omitempty"`
+	Antitoxic     bool  `json:"antitoxic,omitempty"`
+	Antidelete    bool  `json:"antidelete,omitempty"`
+	AutoSticker   bool  `json:"autosticker,omitempty"`
+	AutoDownload  bool  `json:"autodownload,omitempty"`
+	AIInteractive bool  `json:"ai_interactive,omitempty"`
 
 	// Media-block family (v1 group.js .on/.off).
 	AntiIMG   bool `json:"antiimg,omitempty"`
@@ -228,6 +245,15 @@ func (db *DB) WarnUpsert(ctx context.Context, groupJID, senderJID, warnType stri
 
 // ── schedules (v1 group.js `.schedule`) ────────────────────────────────────
 
+// DefaultGroupTimeZone is the v1 default schedule zone.
+const DefaultGroupTimeZone = "Asia/Jakarta"
+
+// NewGroupScheduleID builds "sch_<8 hex>" (mirrors newPersonalID's shape so the
+// ID family stays consistent across the store).
+func NewGroupScheduleID() (string, error) {
+	return newPersonalID("sch")
+}
+
 // GroupSchedule is one persisted group schedule row.
 type GroupSchedule struct {
 	ScheduleID string
@@ -240,8 +266,40 @@ type GroupSchedule struct {
 	TimeZone   string
 	NextRunAt  int64
 	Status     string
+	Attempts   int
+	ClaimedAt  int64
+	LastError  string
 	CreatedAt  int64
 	UpdatedAt  int64
+}
+
+// GroupSchedule statuses (v1 had none — a schedule either existed or not; v2
+// needs a claim state so two janitor passes never fire one row).
+const (
+	GroupSchedulePending = "pending"
+	GroupScheduleSending = "sending"
+	GroupScheduleDone    = "done"
+	GroupScheduleFailed  = "failed"
+)
+
+// GroupSchedule retry bounds, mirroring the personal-reminder dispatcher so the
+// two at-least-once surfaces fail the same way.
+const (
+	MaxGroupScheduleAttempts     = 5
+	GroupScheduleRetryDelayMS    = 60_000
+	GroupScheduleStaleClaimAfter = 5 * 60_000 // claimed >5m ago with no advance = crash
+)
+
+const groupScheduleColumns = `schedule_id, group_jid, message, action, kind, time_hhmm,
+	days_json, time_zone, next_run_at, status, attempts, claimed_at, last_error,
+	created_at, updated_at`
+
+func scanGroupSchedule(row interface{ Scan(...any) error }) (GroupSchedule, error) {
+	var s GroupSchedule
+	err := row.Scan(&s.ScheduleID, &s.GroupJID, &s.Message, &s.Action, &s.Kind,
+		&s.TimeHHMM, &s.DaysJSON, &s.TimeZone, &s.NextRunAt, &s.Status,
+		&s.Attempts, &s.ClaimedAt, &s.LastError, &s.CreatedAt, &s.UpdatedAt)
+	return s, err
 }
 
 // UpsertGroupSchedule writes one schedule row.
@@ -249,15 +307,16 @@ func (db *DB) UpsertGroupSchedule(ctx context.Context, s GroupSchedule) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO group_schedules
 			(schedule_id, group_jid, message, action, kind, time_hhmm, days_json, time_zone,
-			 next_run_at, status, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 next_run_at, status, attempts, claimed_at, last_error, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(schedule_id) DO UPDATE SET
 				message = excluded.message, action = excluded.action, kind = excluded.kind,
 				time_hhmm = excluded.time_hhmm, days_json = excluded.days_json,
 				time_zone = excluded.time_zone, next_run_at = excluded.next_run_at,
 				status = excluded.status, updated_at = excluded.updated_at`,
 			s.ScheduleID, s.GroupJID, s.Message, s.Action, s.Kind, s.TimeHHMM, s.DaysJSON,
-			s.TimeZone, s.NextRunAt, s.Status, s.CreatedAt, nowMillis())
+			s.TimeZone, s.NextRunAt, s.Status, s.Attempts, s.ClaimedAt, s.LastError,
+			s.CreatedAt, nowMillis())
 		if err != nil {
 			return fmt.Errorf("store: upsert group schedule: %w", err)
 		}
@@ -266,13 +325,12 @@ func (db *DB) UpsertGroupSchedule(ctx context.Context, s GroupSchedule) error {
 }
 
 // DueGroupSchedules returns up to limit pending schedules whose next_run_at has
-// passed (the janitor's claim query).
+// passed (the janitor's candidate query; ClaimGroupSchedule does the real claim).
 func (db *DB) DueGroupSchedules(ctx context.Context, nowMS int64, limit int) ([]GroupSchedule, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := db.QueryContext(ctx, `SELECT schedule_id, group_jid, message, action, kind,
-		time_hhmm, days_json, time_zone, next_run_at, status, created_at, updated_at
+	rows, err := db.QueryContext(ctx, `SELECT `+groupScheduleColumns+`
 		FROM group_schedules WHERE status = 'pending' AND next_run_at <= ?
 		ORDER BY next_run_at LIMIT ?`, nowMS, limit)
 	if err != nil {
@@ -281,10 +339,8 @@ func (db *DB) DueGroupSchedules(ctx context.Context, nowMS int64, limit int) ([]
 	defer rows.Close()
 	var out []GroupSchedule
 	for rows.Next() {
-		var s GroupSchedule
-		if err := rows.Scan(&s.ScheduleID, &s.GroupJID, &s.Message, &s.Action, &s.Kind,
-			&s.TimeHHMM, &s.DaysJSON, &s.TimeZone, &s.NextRunAt, &s.Status,
-			&s.CreatedAt, &s.UpdatedAt); err != nil {
+		s, err := scanGroupSchedule(rows)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan group schedule: %w", err)
 		}
 		out = append(out, s)
@@ -292,16 +348,68 @@ func (db *DB) DueGroupSchedules(ctx context.Context, nowMS int64, limit int) ([]
 	return out, rows.Err()
 }
 
-// AdvanceGroupSchedule moves a fired schedule to its next run, or marks a
-// one-shot done. Called AFTER the action ran, outside the claim.
+// ClaimGroupSchedule atomically moves one pending row to 'sending' and returns
+// it. ok=false means another pass won the row (or it advanced first).
+func (db *DB) ClaimGroupSchedule(ctx context.Context, scheduleID string, nowMS int64) (GroupSchedule, bool, error) {
+	var out GroupSchedule
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE group_schedules
+			SET status = ?, claimed_at = ?, updated_at = ?
+			WHERE schedule_id = ? AND status = ?`,
+			GroupScheduleSending, nowMS, nowMS, scheduleID, GroupSchedulePending)
+		if err != nil {
+			return fmt.Errorf("store: claim group schedule: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: claim rows: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		row := tx.QueryRowContext(ctx, `SELECT `+groupScheduleColumns+` FROM group_schedules WHERE schedule_id = ?`, scheduleID)
+		out, err = scanGroupSchedule(row)
+		if err != nil {
+			return fmt.Errorf("store: reload claimed schedule: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return GroupSchedule{}, false, err
+	}
+	return out, out.ScheduleID != "", nil
+}
+
+// RecoverStaleGroupSchedules returns crash-abandoned 'sending' rows (claimed
+// before staleBefore) to 'pending' and reports how many were recovered (v1 had
+// no recovery — a crash mid-action lost the schedule silently).
+func (db *DB) RecoverStaleGroupSchedules(ctx context.Context, staleBefore, nowMS int64) (int64, error) {
+	var recovered int64
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE group_schedules
+			SET status = ?, claimed_at = 0, updated_at = ?
+			WHERE status = ? AND claimed_at > 0 AND claimed_at <= ?`,
+			GroupSchedulePending, nowMS, GroupScheduleSending, staleBefore)
+		if err != nil {
+			return fmt.Errorf("store: recover stale schedules: %w", err)
+		}
+		recovered, err = res.RowsAffected()
+		return err
+	})
+	return recovered, err
+}
+
+// AdvanceGroupSchedule moves a FIRED schedule to its next run (pending) or
+// marks a one-shot done, clearing the claim. Called only AFTER the action ran.
 func (db *DB) AdvanceGroupSchedule(ctx context.Context, id string, nextRunAt int64, done bool) error {
-	status := "pending"
+	status := GroupSchedulePending
 	if done {
-		status = "done"
+		status = GroupScheduleDone
 	}
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE group_schedules
-			SET next_run_at = ?, status = ?, updated_at = ? WHERE schedule_id = ?`,
+			SET next_run_at = ?, status = ?, claimed_at = 0, attempts = 0, last_error = '', updated_at = ?
+			WHERE schedule_id = ?`,
 			nextRunAt, status, nowMillis(), id)
 		if err != nil {
 			return fmt.Errorf("store: advance group schedule: %w", err)
@@ -310,10 +418,28 @@ func (db *DB) AdvanceGroupSchedule(ctx context.Context, id string, nextRunAt int
 	})
 }
 
+// ReleaseGroupScheduleFailure bumps the attempt counter and returns a failed
+// run to pending with a backdated retry; after MaxGroupScheduleAttempts the
+// schedule is marked failed (never silently dropped).
+func (db *DB) ReleaseGroupScheduleFailure(ctx context.Context, id, lastError string, nextAttemptAt, nowMS int64) error {
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE group_schedules
+			SET attempts = attempts + 1,
+				status = CASE WHEN attempts + 1 >= ? THEN ? ELSE ? END,
+				last_error = ?, next_run_at = ?, claimed_at = 0, updated_at = ?
+			WHERE schedule_id = ? AND status = ?`,
+			MaxGroupScheduleAttempts, GroupScheduleFailed, GroupSchedulePending,
+			lastError, nextAttemptAt, nowMS, id, GroupScheduleSending)
+		if err != nil {
+			return fmt.Errorf("store: release group schedule: %w", err)
+		}
+		return nil
+	})
+}
+
 // ListGroupSchedules returns every pending schedule for one group.
 func (db *DB) ListGroupSchedules(ctx context.Context, groupJID string) ([]GroupSchedule, error) {
-	rows, err := db.QueryContext(ctx, `SELECT schedule_id, group_jid, message, action, kind,
-		time_hhmm, days_json, time_zone, next_run_at, status, created_at, updated_at
+	rows, err := db.QueryContext(ctx, `SELECT `+groupScheduleColumns+`
 		FROM group_schedules WHERE group_jid = ? AND status = 'pending'
 		ORDER BY next_run_at`, groupJID)
 	if err != nil {
@@ -322,10 +448,8 @@ func (db *DB) ListGroupSchedules(ctx context.Context, groupJID string) ([]GroupS
 	defer rows.Close()
 	var out []GroupSchedule
 	for rows.Next() {
-		var s GroupSchedule
-		if err := rows.Scan(&s.ScheduleID, &s.GroupJID, &s.Message, &s.Action, &s.Kind,
-			&s.TimeHHMM, &s.DaysJSON, &s.TimeZone, &s.NextRunAt, &s.Status,
-			&s.CreatedAt, &s.UpdatedAt); err != nil {
+		s, err := scanGroupSchedule(rows)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan group schedule: %w", err)
 		}
 		out = append(out, s)
