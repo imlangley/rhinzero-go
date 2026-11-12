@@ -44,6 +44,14 @@ type fakeSearchClient struct {
 	providerErr  error
 	googleErr    error
 
+	// Per-call sequences for pinvid: when non-nil they are indexed by call
+	// order, otherwise the single value fields above are used.
+	videoURLs  []string
+	videoErrs  []error
+	videoSeq   [][]byte
+	dlCalls    int
+	videoCalls int
+
 	calls        []string
 	lastNSFW     map[string]bool // provider name → allowNSFW received
 	lastDarkText map[string]string
@@ -87,6 +95,17 @@ func (f *fakeSearchClient) PinterestVideos(context.Context, string) ([]search.Pi
 
 func (f *fakeSearchClient) PinterestVideoDownload(context.Context, string) (string, error) {
 	f.note("PinterestVideoDownload")
+	if f.videoURLs != nil {
+		i := f.dlCalls
+		f.dlCalls++
+		if i < len(f.videoErrs) && f.videoErrs[i] != nil {
+			return "", f.videoErrs[i]
+		}
+		if i < len(f.videoURLs) {
+			return f.videoURLs[i], nil
+		}
+		return "", nil
+	}
 	return f.videoURL, nil
 }
 
@@ -168,6 +187,14 @@ func (f *fakeSearchClient) Image(context.Context, string) ([]byte, error) {
 
 func (f *fakeSearchClient) Video(context.Context, string) ([]byte, error) {
 	f.note("Video")
+	if f.videoSeq != nil {
+		i := f.videoCalls
+		f.videoCalls++
+		if i < len(f.videoSeq) {
+			return f.videoSeq[i], nil
+		}
+		return nil, errors.New("no fixture video")
+	}
 	if f.videoErr != nil {
 		return nil, f.videoErr
 	}
@@ -537,6 +564,55 @@ func TestPinvidRejectsNonVideoBytes(t *testing.T) {
 	}
 	if len(media.videos) != 0 {
 		t.Error("non-video bytes were sent")
+	}
+}
+
+// TestPinvidPartialFailureIsErrorWithCounts proves a first video that sends and
+// a next pin that fails to download is a real failure, not a fabricated full
+// success: actual sent/total counts, MediaFailed, no retry.
+func TestPinvidPartialFailureIsErrorWithCounts(t *testing.T) {
+	client := &fakeSearchClient{
+		pins:      []search.Pin{{Link: "https://pin.it/1"}, {Link: "https://pin.it/2"}},
+		videoURLs: []string{"https://cdn.example/1.mp4", ""},
+		videoErrs: []error{nil, errors.New("resolve gagal")},
+		videoSeq:  [][]byte{mp4Bytes()},
+	}
+	media := &fakeMedia{}
+	reg, _ := newSearchHarness(t, client, media)
+	err, cc := runSearch(t, reg, media, "pinvid", "anime --geser 2")
+	if err == nil {
+		t.Fatal("partial pinvid reported full success")
+	}
+	if !cc.MediaFailed() {
+		t.Error("partial pinvid did not mark media failed")
+	}
+	if !strings.Contains(err.Error(), "1/2") {
+		t.Errorf("error lacks actual counts 1/2: %v", err)
+	}
+	if len(media.videos) != 1 {
+		t.Errorf("videos delivered = %d, want 1 (the one that arrived)", len(media.videos))
+	}
+}
+
+// TestPinvidValidationFailureAfterSendIsError proves a container-guard failure
+// on a later pin is a real failure once an earlier video already went out.
+func TestPinvidValidationFailureAfterSendIsError(t *testing.T) {
+	client := &fakeSearchClient{
+		pins:      []search.Pin{{Link: "https://pin.it/1"}, {Link: "https://pin.it/2"}},
+		videoURLs: []string{"https://cdn.example/1.mp4", "https://cdn.example/2.bin"},
+		videoSeq:  [][]byte{mp4Bytes(), []byte("not a video")},
+	}
+	media := &fakeMedia{}
+	reg, _ := newSearchHarness(t, client, media)
+	err, cc := runSearch(t, reg, media, "pinvid", "anime --geser 2")
+	if err == nil {
+		t.Fatal("later guard failure reported full success")
+	}
+	if !cc.MediaFailed() {
+		t.Error("later guard failure did not mark media failed")
+	}
+	if !strings.Contains(err.Error(), "1/2") {
+		t.Errorf("error lacks actual counts 1/2: %v", err)
 	}
 }
 

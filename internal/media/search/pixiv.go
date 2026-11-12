@@ -144,9 +144,14 @@ func (c *Client) Pixiv(ctx context.Context, args Args, mode PixivMode) ([]Result
 			}
 			body, err := c.pixivSearchIllust(ctx, params)
 			if err != nil {
+				// Cancellation/deadline is never a partial success: it must
+				// surface so the caller aborts (and refunds) truthfully.
+				if ctx.Err() != nil {
+					return nil, fmt.Errorf("search: pixiv search dibatalkan: %w", ctx.Err())
+				}
 				if len(results) > 0 {
-					// Partial results already satisfy the user; a later
-					// batch failing must not throw them away.
+					// A provider fault in a later batch: the partial results
+					// already satisfy the user, so keep them.
 					return results, nil
 				}
 				return nil, err
@@ -155,6 +160,9 @@ func (c *Client) Pixiv(ctx context.Context, args Args, mode PixivMode) ([]Result
 				Illusts []pixivIllust `json:"illusts"`
 			}
 			if err := json.Unmarshal(body, &payload); err != nil {
+				if ctx.Err() != nil {
+					return nil, fmt.Errorf("search: pixiv search dibatalkan: %w", ctx.Err())
+				}
 				if len(results) > 0 {
 					return results, nil
 				}

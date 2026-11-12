@@ -189,9 +189,10 @@ func resultCaption(fallbackTitle string, result search.Result, index int) string
 // sendImage downloads one result image through the guarded client and sends
 // it. Pixiv CDN URLs need the Referer header, so they go through PixivImage.
 //
-// The validated bytes are normalized to a JPEG still before send: an animated
-// GIF/WebP forwarded raw would be labelled a still image WhatsApp cannot prove
-// it renders. If normalization fails, the already-validated original is sent.
+// The validated bytes are ALWAYS re-encoded to a JPEG still before send: a raw
+// animated GIF/WebP forwarded as a still image is not proven to render in
+// WhatsApp. Normalization is mandatory, so a normalization failure is a real
+// error — the unsupported/raw container is never passed through.
 func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext, caption string, result search.Result) error {
 	var (
 		data []byte
@@ -209,10 +210,11 @@ func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext
 	if err != nil {
 		return err
 	}
-	if still, nerr := search.NormalizeStillImage(img); nerr == nil {
-		data = still
+	still, err := search.NormalizeStillImage(img)
+	if err != nil {
+		return err
 	}
-	return sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, data)
+	return sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, still)
 }
 
 // sendResults sends at most the already-bounded result slice, sequentially,
@@ -448,16 +450,25 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("pinvid: kirim %d/%d video lalu dibatalkan: %w", sent, total, err)
 			}
 			videoURL, err := sc.client.PinterestVideoDownload(ctx, pin.Link)
-			if err != nil || videoURL == "" {
-				continue
+			if err != nil {
+				// A pin we cannot resolve is a real failure, not something to
+				// silently skip: report where we stopped with the actual count.
+				cc.MarkMediaFailed()
+				return fmt.Errorf("pinvid: kirim %d/%d video gagal (resolusi): %w", sent, total, err)
+			}
+			if videoURL == "" {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("pinvid: kirim %d/%d video gagal: tidak ada URL video untuk %s", sent, total, pin.Link)
 			}
 			data, err := sc.client.Video(ctx, videoURL)
 			if err != nil {
-				continue
+				cc.MarkMediaFailed()
+				return fmt.Errorf("pinvid: kirim %d/%d video gagal (unduh): %w", sent, total, err)
 			}
 			// Size + container guard BEFORE the bytes reach WhatsApp.
 			if _, err := search.ValidateVideoInput(data, search.MaxVideoBytes); err != nil {
-				continue
+				cc.MarkMediaFailed()
+				return fmt.Errorf("pinvid: kirim %d/%d video gagal (format): %w", sent, total, err)
 			}
 			title := pin.Title
 			if title == "" {
@@ -471,12 +482,6 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("pinvid: kirim %d/%d video gagal: %w", sent, total, err)
 			}
 			sent++
-		}
-		if sent == 0 {
-			// Pins existed but every download/guard failed: this is a real
-			// failure, not an empty result set.
-			cc.MarkMediaFailed()
-			return fmt.Errorf("pinvid: tidak ada video yang berhasil dikirim")
 		}
 		return nil
 	}
@@ -526,10 +531,9 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 		if err == nil {
 			if img, _, verr := search.ValidateImageStickerInput(preview, search.MaxImageBytes); verr == nil {
 				if still, nerr := search.NormalizeStillImage(img); nerr == nil {
-					preview = still
-				}
-				if sendErr := sc.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, caption, preview); sendErr == nil {
-					return nil
+					if sendErr := sc.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, caption, still); sendErr == nil {
+						return nil
+					}
 				}
 			}
 		}

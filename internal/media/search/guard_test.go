@@ -177,6 +177,21 @@ func TestNormalizeStillImageProducesJPEG(t *testing.T) {
 	}
 }
 
+// TestNormalizeStillImageFailsClosed proves the normalizer returns an ERROR
+// (never raw bytes) when the decoded image cannot be encoded to a supported
+// still. image/jpeg refuses a dimension over 65535, so a synthetic 70000x1
+// image is the smallest honest encode failure.
+func TestNormalizeStillImageFailsClosed(t *testing.T) {
+	img := image.NewGray(image.Rect(0, 0, 70000, 1))
+	out, err := NormalizeStillImage(img)
+	if err == nil {
+		t.Fatalf("normalization of an unencodable image returned success: %d bytes", len(out))
+	}
+	if len(out) != 0 {
+		t.Fatalf("normalization returned raw bytes on failure: %d", len(out))
+	}
+}
+
 // TestMaxImageDimensionFitsPipeline proves the bomb bound matches the rest of
 // the media pipeline (4096) and is inside the process's memory budget.
 func TestMaxImageDimensionFitsPipeline(t *testing.T) {
