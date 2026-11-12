@@ -1,8 +1,8 @@
 // scheduler.go — fixed bounded lanes for admitted inbound frames, so a slow
 // media job or a long AI turn never blocks control commands, and AI work in one
 // chat stays FIFO while other chats keep progressing. No per-chat goroutines and
-// no generic lane framework: two single-worker channels plus one small fixed AI
-// worker pool backed by a chat→FIFO map and a single nudge channel.
+// no generic lane framework: two single-worker channels plus a small fixed AI
+// worker pool backed by a chat→FIFO map and one wake/completion signal.
 package app
 
 import (
@@ -41,10 +41,15 @@ type scheduler struct {
 	aiQ      map[string][]func(context.Context)
 	aiBusy   map[string]bool
 	aiQueued int
-	aiNudge  chan struct{}
+	// aiWake is the single completion/wake channel, buffered to the worker count
+	// so every idle worker can be woken by its own token (a size-1 channel could
+	// leave a second worker asleep while another chat waited). Workers drain all
+	// ready chats per wake, so a slow worker never strands a chat.
+	aiWake chan struct{}
 
-	wg     sync.WaitGroup
-	closed bool
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+	done      chan struct{} // closed after every worker has exited
 }
 
 // newScheduler starts the fixed worker pools. parent bounds every worker's
@@ -58,7 +63,8 @@ func newScheduler(parent context.Context) *scheduler {
 		ordinary: make(chan func(context.Context), schedOrdinaryCap),
 		aiQ:      make(map[string][]func(context.Context)),
 		aiBusy:   make(map[string]bool),
-		aiNudge:  make(chan struct{}, 1),
+		aiWake:   make(chan struct{}, schedAIWorkers),
+		done:     make(chan struct{}),
 	}
 	s.wg.Add(2 + schedAIWorkers)
 	go func() { defer s.wg.Done(); s.runLane(s.control) }()
@@ -66,7 +72,16 @@ func newScheduler(parent context.Context) *scheduler {
 	for i := 0; i < schedAIWorkers; i++ {
 		go func() { defer s.wg.Done(); s.runAI() }()
 	}
+	go func() { s.wg.Wait(); close(s.done) }()
 	return s
+}
+
+// runJob runs one job, recovering a panic so a bad frame can never kill a lane
+// worker or strand the queue. Recovered panics are swallowed here; the frame's
+// own guards already log, and the worker must survive to serve the next frame.
+func runJob(ctx context.Context, job func(context.Context)) {
+	defer func() { _ = recover() }()
+	job(ctx)
 }
 
 // runLane drains a single-worker bounded lane until the context ends.
@@ -76,26 +91,33 @@ func (s *scheduler) runLane(ch chan func(context.Context)) {
 		case <-s.ctx.Done():
 			return
 		case job := <-ch:
-			job(s.ctx)
+			runJob(s.ctx, job)
 		}
 	}
 }
 
-// runAI runs one job per nudge, choosing any chat with queued work that no
-// worker is currently running. One job per wake keeps both workers useful.
+// runAI runs every ready chat one job at a time. On each wake it drains all
+// ready chats (a chat already running is skipped), so no worker is left idle
+// while another chat waits, then goes back to waiting.
 func (s *scheduler) runAI() {
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-s.aiNudge:
+		case <-s.aiWake:
 		}
-		chat, job, ok := s.takeAI()
-		if !ok {
-			continue
+		for {
+			chat, job, ok := s.takeAI()
+			if !ok {
+				break
+			}
+			// runJob + doneAI in a closure so a panic still clears busy and
+			// signals completion (a stranded busy chat would block its FIFO).
+			func() {
+				defer s.doneAI(chat)
+				runJob(s.ctx, job)
+			}()
 		}
-		job(s.ctx)
-		s.doneAI(chat)
 	}
 }
 
@@ -140,16 +162,36 @@ func (s *scheduler) doneAI(chat string) {
 
 func (s *scheduler) nudge() {
 	select {
-	case s.aiNudge <- struct{}{}:
+	case s.aiWake <- struct{}{}:
 	default:
 	}
 }
 
-// tryAI enqueues on the AI lane, returning false when the lane is at its total
-// bound (the caller must then send a busy reply on the control lane instead of
-// dropping the frame silently).
+// stopped reports whether admissions must be refused (cancelled or closed).
+func (s *scheduler) stopped() bool {
+	if s.ctx.Err() != nil {
+		return true
+	}
+	select {
+	case <-s.ctx.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// tryAI enqueues on the AI lane, returning false when the lane is stopped or at
+// its total bound (the caller must then send a busy reply on the control lane
+// instead of dropping the frame silently).
 func (s *scheduler) tryAI(chat string, job func(context.Context)) bool {
+	if s.stopped() {
+		return false
+	}
 	s.mu.Lock()
+	if s.ctx.Err() != nil { // re-check under the lock: close may have raced in
+		s.mu.Unlock()
+		return false
+	}
 	if s.aiQueued >= schedAILimit {
 		s.mu.Unlock()
 		return false
@@ -162,7 +204,8 @@ func (s *scheduler) tryAI(chat string, job func(context.Context)) bool {
 }
 
 // submit runs job on the chosen lane. busy runs on the control lane (no credit
-// reservation) when the AI lane is saturated.
+// reservation) when the AI lane is saturated. A stopped scheduler accepts
+// nothing (the frame is dropped, never queued after cancellation).
 func (s *scheduler) submit(l lane, chat string, job, busy func(context.Context)) {
 	switch l {
 	case laneAI:
@@ -180,10 +223,8 @@ func (s *scheduler) submit(l lane, chat string, job, busy func(context.Context))
 // is shutting down; a saturated control lane backpressures the caller (honest,
 // never unbounded).
 func (s *scheduler) submitControl(job func(context.Context)) {
-	select {
-	case <-s.ctx.Done():
+	if job == nil || s.stopped() {
 		return
-	default:
 	}
 	select {
 	case s.control <- job:
@@ -194,10 +235,8 @@ func (s *scheduler) submitControl(job func(context.Context)) {
 // submitOrdinary enqueues on the ordinary (media) lane with the same
 // cancellation-aware backpressure.
 func (s *scheduler) submitOrdinary(job func(context.Context)) {
-	select {
-	case <-s.ctx.Done():
+	if job == nil || s.stopped() {
 		return
-	default:
 	}
 	select {
 	case s.ordinary <- job:
@@ -205,23 +244,13 @@ func (s *scheduler) submitOrdinary(job func(context.Context)) {
 	}
 }
 
-// close cancels every admission and in-flight job, then joins all workers. It
-// returns ctx.Err() if the workers do not stop in time, so the caller can keep
-// the store open rather than closing it underneath live work.
+// close cancels every admission and in-flight job, then joins all workers. All
+// callers share one completion channel, so a second close never reports success
+// while the first join is still timing out; it settles on the real outcome.
 func (s *scheduler) close(ctx context.Context) error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
-	s.closed = true
-	s.mu.Unlock()
-
-	s.cancel()
-	done := make(chan struct{})
-	go func() { s.wg.Wait(); close(done) }()
+	s.closeOnce.Do(func() { s.cancel() })
 	select {
-	case <-done:
+	case <-s.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

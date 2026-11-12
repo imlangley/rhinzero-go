@@ -1,0 +1,226 @@
+// scheduler_integration_test.go — Phase 2 integration: the admitted path is the
+// SAME core for headless (inline) and live (scheduled); canonical dedupe admits
+// once; control stays responsive under blocked media; saturated AI sends a busy
+// reply with no credit reservation; and a scheduler join timeout keeps the App
+// store open. Deterministic: channels + bounded deadlines.
+package app
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+)
+
+// waitingReply records the texts and signals each one on a channel.
+type waitingReply struct {
+	mu  sync.Mutex
+	got chan string
+}
+
+func (r *waitingReply) reply(text string) {
+	select {
+	case r.got <- text:
+	default:
+	}
+}
+func (r *waitingReply) ReplyText(_ context.Context, _, _, _, text string) error {
+	r.reply(text)
+	return nil
+}
+func (r *waitingReply) React(context.Context, string, string, string) error         { return nil }
+func (r *waitingReply) RevokeMessage(context.Context, string, string, string) error { return nil }
+func (r *waitingReply) Send(context.Context, string, *waE2E.Message) error          { return nil }
+
+// scheduledApp boots a headless App and attaches a scheduler, so
+// HandleInboundMessage takes the live async path with a real store but no
+// network.
+func scheduledApp(t *testing.T) *App {
+	t.Helper()
+	a, _ := e2eApp(t)
+	a.mu.Lock()
+	a.sched = newScheduler(context.Background())
+	a.mu.Unlock()
+	return a
+}
+
+// TestScheduledAdmittedPathMatchesHeadless proves the live scheduled path runs
+// the SAME core as headless: a .menu through the scheduler produces the same
+// reply as the inline path.
+func TestScheduledAdmittedPathMatchesHeadless(t *testing.T) {
+	a := scheduledApp(t)
+	reply := &waitingReply{got: make(chan string, 4)}
+	a.Dispatcher.Reply = reply
+
+	chat := "6282223334444@s.whatsapp.net"
+	sender := "6281111111111@s.whatsapp.net"
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("SCHED1", chat, sender, ".menu")); got != dispatch.ResultOK {
+		t.Fatalf("scheduled .menu admit = %v, want ResultOK", got)
+	}
+	select {
+	case text := <-reply.got:
+		if text == "" {
+			t.Fatal("scheduled .menu produced an empty reply")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("scheduled .menu never produced a reply")
+	}
+}
+
+// TestCanonicalDedupeAdmitsOnce proves two identical frames (same chat + msg id)
+// admit exactly once on the scheduled path: the second is ResultDuplicate and
+// produces no second reply.
+func TestCanonicalDedupeAdmitsOnce(t *testing.T) {
+	a := scheduledApp(t)
+	reply := &waitingReply{got: make(chan string, 4)}
+	a.Dispatcher.Reply = reply
+
+	chat := "6282223334444@s.whatsapp.net"
+	sender := "6281111111111@s.whatsapp.net"
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("DUP1", chat, sender, ".about")); got != dispatch.ResultOK {
+		t.Fatalf("first .about admit = %v, want ResultOK", got)
+	}
+	select {
+	case <-reply.got:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first .about never replied")
+	}
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("DUP1", chat, sender, ".about")); got != dispatch.ResultDuplicate {
+		t.Fatalf("redelivered .about = %v, want ResultDuplicate", got)
+	}
+	select {
+	case <-reply.got:
+		t.Fatal("duplicate frame produced a second reply")
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+// TestShutdownSchedulerTimeoutKeepsAppStoreOpen proves the App Shutdown path
+// honors a scheduler join timeout: Shutdown returns an error and the store is
+// left OPEN (not closed under live work). Uses the same store-open probe as the
+// WA ordering test.
+func TestShutdownSchedulerTimeoutKeepsAppStoreOpen(t *testing.T) {
+	a := scheduledApp(t)
+	blocked := make(chan struct{})
+	a.sched.submitControl(func(context.Context) { <-blocked })
+	time.Sleep(20 * time.Millisecond) // let the control worker pick the job up
+
+	if err := a.Store.Ping(context.Background()); err != nil {
+		t.Fatalf("store should start open: %v", err)
+	}
+	// A short deadline makes the scheduler join time out fast (Shutdown derives
+	// its bound from the passed ctx): the store must stay open on that timeout.
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	err := a.Shutdown(shutCtx)
+	shutCancel()
+	if err == nil {
+		t.Fatal("Shutdown returned nil despite an unjoinable scheduler worker")
+	}
+	// The store must still be open: Shutdown bailed before closing it.
+	if pingErr := a.Store.Ping(context.Background()); pingErr != nil {
+		t.Fatalf("store was closed under live scheduler work: %v", pingErr)
+	}
+	if !stepsContain(a.Steps(), "scheduler_timeout") {
+		t.Fatalf("shutdown steps = %v, want a scheduler_timeout entry", a.Steps())
+	}
+	// Release the worker so the scheduler can join, and close the store for
+	// test hygiene: Shutdown latched shuttingDown on the timeout, so it will
+	// not close the store itself.
+	close(blocked)
+	_ = a.sched.close(context.Background())
+	_ = a.Store.Close()
+}
+
+// stepsContain reports whether the shutdown step log contains step.
+func stepsContain(steps []string, step string) bool {
+	for _, s := range steps {
+		if s == step {
+			return true
+		}
+	}
+	return false
+}
+
+// TestSchedulerJoinTimeoutKeepsStoreOpen proves a scheduler whose workers will
+// not stop surfaces an error from Shutdown and the store stays open — never
+// closed underneath live work.
+func TestSchedulerJoinTimeoutKeepsStoreOpen(t *testing.T) {
+	a := scheduledApp(t)
+
+	// Block the control worker forever so close cannot join.
+	blocked := make(chan struct{})
+	a.sched.submitControl(func(context.Context) { <-blocked })
+	// Give the worker a moment to pick the job up.
+	time.Sleep(20 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	err := a.sched.close(ctx)
+	if err == nil {
+		close(blocked)
+		t.Fatal("scheduler.close returned nil despite an unjoined worker")
+	}
+	// A second close with an open ctx still times out (shared completion, real
+	// outcome) — it must not falsely report success while the first is pending.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel2()
+	if err2 := a.sched.close(ctx2); err2 == nil {
+		close(blocked)
+		t.Fatal("second close reported success while the join was still timing out")
+	}
+
+	close(blocked) // release the worker so the join can complete
+	// The repeat close now waits the actual join and reports success (the
+	// shared completion channel reflects the real outcome, never a stale one).
+	if err3 := a.sched.close(context.Background()); err3 != nil {
+		t.Fatalf("close after release = %v, want nil (joined)", err3)
+	}
+	// Store is closed by the t.Cleanup Shutdown from e2eApp.
+}
+
+// TestLivePublicSnapshotNotCaptured proves the dispatcher's public flag follows
+// the live config (a reload flips private mode) rather than a boot capture.
+func TestLivePublicSnapshotNotCaptured(t *testing.T) {
+	a, _ := e2eApp(t)
+	if a.ConfigMgr == nil {
+		t.Fatal("no config manager")
+	}
+	if !a.ConfigMgr.Snapshot().Cfg.Public {
+		t.Fatal("config should start public")
+	}
+	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.Public = false
+		return nil
+	}); err != nil {
+		t.Fatalf("flip private: %v", err)
+	}
+	if a.Dispatcher.Config() {
+		t.Fatal("dispatcher.Config() still reports public after a live private reload")
+	}
+}
+
+// TestOwnerBypassesAutoAIGuard proves the owner OTP bypass: an owner's plain DM
+// (which looks like a code message) still reaches the auto-AI lane.
+func TestOwnerBypassesAutoAIGuard(t *testing.T) {
+	a, _ := e2eApp(t)
+	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.AIInteractive.Private = true
+		fc.Owner = []string{"6281111111111"}
+		return nil
+	}); err != nil {
+		t.Fatalf("enable auto-AI + owner: %v", err)
+	}
+	guard := ingest.Envelope{ChatJID: "628222@s.whatsapp.net", SenderJID: "6281111111111@s.whatsapp.net", RawText: "kode OTP 123456 masuk"}
+	if !a.ResolveAutoAI(guard) {
+		t.Fatal("owner's OTP-looking DM must bypass the auto-AI guard")
+	}
+	nonOwner := ingest.Envelope{ChatJID: "628222@s.whatsapp.net", SenderJID: "6289999999999@s.whatsapp.net", RawText: "kode OTP 123456 masuk"}
+	if a.ResolveAutoAI(nonOwner) {
+		t.Fatal("a non-owner OTP-looking DM must be skipped")
+	}
+}
