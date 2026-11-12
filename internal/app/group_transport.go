@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
+	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
@@ -75,22 +76,23 @@ func (w *waAdapter) GroupMembers(ctx context.Context, groupJID string) ([]string
 }
 
 // SendMentions sends text with ContextInfo mentions (v1 sendMessage {text,
-// mentions}); quotedID quotes the invoking command when non-empty.
+// mentions}); quotedID quotes the invoking command when non-empty. The quote
+// (leaf + participant) is resolved from the dispatch envelope via quoteFor so a
+// mention reply bubbles under the real message, not a fabricated one.
 func (w *waAdapter) SendMentions(ctx context.Context, chatJID, quotedID, quotedSender, text string, mentions []string) error {
 	ci := &waE2E.ContextInfo{MentionedJID: mentions}
-	if quotedID != "" {
-		ci.StanzaID = proto.String(quotedID)
-		p := quotedSender
-		if p == "" {
-			p = chatJID
-		}
-		ci.Participant = proto.String(p)
+	if quote := w.quoteFor(ctx, chatJID, quotedID, quotedSender); quote != nil {
+		// Reuse the shared builder so the quote shape stays owned by wa.
+		qci := wapkg.QuoteContextInfo(*quote)
+		ci.StanzaID = qci.StanzaID
+		ci.Participant = qci.Participant
+		ci.QuotedMessage = qci.QuotedMessage
 	}
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 		Text:        proto.String(text),
 		ContextInfo: ci,
 	}}
-	_, err := w.sender.SendProto(ctx, parseJID(chatJID), msg, nil)
+	_, err := w.sendProto(ctx, parseJID(chatJID), msg, nil)
 	return err
 }
 

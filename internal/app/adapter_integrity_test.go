@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -20,6 +22,8 @@ import (
 	wastore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+	"time"
 )
 
 // fakeClientWithOwnIDs builds a hermetic whatsmeow client whose Store exposes
@@ -434,13 +438,18 @@ func TestSendDocumentValidation(t *testing.T) {
 }
 
 // TestSendDocumentRoutesToSender proves a valid document passes validation and
-// reaches the shared Sender funnel: a zero-value Sender has no client, so
-// SendMedia returns ErrNotConnected (not a panic, not a validation error).
+// reaches the shared media funnel with the resolved document fields.
 func TestSendDocumentRoutesToSender(t *testing.T) {
-	w := &waAdapter{sender: &wapkg.Sender{}}
-	err := w.SendDocument(context.Background(), "120363021212121212@g.us", "", "song.mp3", "audio/mpeg", []byte("ID3\x04\x00\x00\x00\x00"))
-	if !errors.Is(err, whatsmeow.ErrNotConnected) {
-		t.Fatalf("err = %v, want ErrNotConnected (reached the sender funnel)", err)
+	var got wapkg.MediaSpec
+	w := &waAdapter{sendMedia: func(_ context.Context, _ types.JID, s wapkg.MediaSpec) (wapkg.SendResult, error) {
+		got = s
+		return wapkg.SendResult{}, nil
+	}}
+	if err := w.SendDocument(context.Background(), "120363021212121212@g.us", "", "song.mp3", "audio/mpeg", []byte("ID3\x04\x00\x00\x00\x00")); err != nil {
+		t.Fatalf("SendDocument: %v", err)
+	}
+	if got.Kind != wapkg.MediaKindDocument || got.FileName != "song.mp3" || got.MimeType != "audio/mpeg" {
+		t.Fatalf("spec = %+v, want document song.mp3 audio/mpeg", got)
 	}
 }
 
@@ -465,5 +474,233 @@ func TestResolveDocumentMime(t *testing.T) {
 				t.Fatalf("resolveDocumentMime(%q, ...) = %q, want %q", tc.declared, got, tc.want)
 			}
 		})
+	}
+}
+
+// ── outbound quote resolution (the dispatch.ReplyEnvelope seam) ─────────────
+
+// TestResolveQuoteCommandLeaf proves quoting the command's own message pairs the
+// envelope's MessageID with its Raw leaf and its real SenderJID.
+func TestResolveQuoteCommandLeaf(t *testing.T) {
+	const chat = "120363021212121212@g.us"
+	leaf := &waE2E.Message{Conversation: proto.String("hello bot")}
+	env := ingest.Envelope{MessageID: "CMD1", ChatJID: chat, SenderJID: "628111@s.whatsapp.net", Raw: leaf}
+	q := resolveQuote(env, true, chat, "CMD1", "ignored-fallback")
+	if q == nil || q.ID != "CMD1" || q.Quoted != leaf || q.Participant != "628111@s.whatsapp.net" {
+		t.Fatalf("resolveQuote(command) = %+v, want CMD1/leaf/real sender", q)
+	}
+}
+
+// TestResolveQuoteQuotedTarget proves quoting the message the user replied to
+// pairs the Quoted.StanzaID with its own RawQuoted leaf and its own participant,
+// never the command's.
+func TestResolveQuoteQuotedTarget(t *testing.T) {
+	const chat = "120363021212121212@g.us"
+	quotedLeaf := &waE2E.Message{Conversation: proto.String("pesan lama")}
+	env := ingest.Envelope{
+		MessageID: "CMD2", ChatJID: chat, SenderJID: "628111@s.whatsapp.net",
+		Raw: &waE2E.Message{Conversation: proto.String("cmd")},
+		Quoted: &ingest.QuotedMessage{
+			StanzaID: "OLD9", Participant: "628999@s.whatsapp.net", RawQuoted: quotedLeaf,
+		},
+	}
+	q := resolveQuote(env, true, chat, "OLD9", "")
+	if q == nil || q.ID != "OLD9" || q.Quoted != quotedLeaf || q.Participant != "628999@s.whatsapp.net" {
+		t.Fatalf("resolveQuote(quoted) = %+v, want OLD9/quoted leaf/own participant", q)
+	}
+}
+
+// TestResolveQuoteNeverMismatches proves a caller id that belongs to neither the
+// envelope's MessageID nor its Quoted.StanzaID is quoted by id only (v1 key-only
+// fallback) and never drags in another message's leaf; a wrong chat id is
+// likewise leaf-safe; and a bare caller (no envelope) keeps only the id.
+func TestResolveQuoteNeverMismatches(t *testing.T) {
+	const chat = "120363021212121212@g.us"
+	env := ingest.Envelope{
+		MessageID: "CMD3", ChatJID: chat, SenderJID: "628111@s.whatsapp.net",
+		Raw:    &waE2E.Message{Conversation: proto.String("cmd")},
+		Quoted: &ingest.QuotedMessage{StanzaID: "OLD1", RawQuoted: &waE2E.Message{Conversation: proto.String("old")}},
+	}
+
+	// Unknown id: key-only, no leaf.
+	q := resolveQuote(env, true, chat, "OTHER", "628777@s.whatsapp.net")
+	if q == nil || q.ID != "OTHER" || q.Quoted != nil {
+		t.Fatalf("unknown id = %+v, want key-only with no leaf", q)
+	}
+	if q.Participant != "628777@s.whatsapp.net" {
+		t.Fatalf("participant = %q, want the caller fallback", q.Participant)
+	}
+
+	// Right id, wrong chat: no leaf pairing (chat must match).
+	wrongChat := resolveQuote(env, true, "999999@g.us", "CMD3", "")
+	if wrongChat == nil || wrongChat.Quoted != nil {
+		t.Fatalf("wrong-chat id = %+v, want no leaf pairing", wrongChat)
+	}
+
+	// Bare caller (no envelope): id quoted, no leaf.
+	bare := resolveQuote(ingest.Envelope{}, false, chat, "CMD3", "628111@s.whatsapp.net")
+	if bare == nil || bare.Quoted != nil || bare.ID != "CMD3" {
+		t.Fatalf("bare caller = %+v, want key-only", bare)
+	}
+
+	// Empty id: no quote at all (bare send).
+	if resolveQuote(env, true, chat, "", "x") != nil {
+		t.Fatal("empty id must yield no quote")
+	}
+}
+
+// ── media wrappers: quote/PTT/GIF fields reach the media funnel ─────────────
+
+// mediaCapture records the last spec handed to the injected media seam.
+type mediaCapture struct{ spec wapkg.MediaSpec }
+
+func (m *mediaCapture) fn(_ context.Context, _ types.JID, s wapkg.MediaSpec) (wapkg.SendResult, error) {
+	m.spec = s
+	return wapkg.SendResult{}, nil
+}
+
+// TestMediaWrappersThreadFields proves each wrapper lands the right Kind and the
+// quote/PTT/GIF flags the command consumers (converter .togif, tts/mp3 audio)
+// need, without a live socket.
+func TestMediaWrappersThreadFields(t *testing.T) {
+	const chat = "120363021212121212@g.us"
+	ctx := context.Background()
+
+	t.Run("audio ptt voice note", func(t *testing.T) {
+		m := &mediaCapture{}
+		w := &waAdapter{sendMedia: m.fn}
+		if err := w.SendAudio(ctx, chat, "CMD1", []byte("OggS"), true); err != nil {
+			t.Fatal(err)
+		}
+		if m.spec.Kind != wapkg.MediaKindAudio || !m.spec.PTT || m.spec.MimeType != "audio/ogg; codecs=opus" {
+			t.Fatalf("spec = %+v, want PTT ogg opus", m.spec)
+		}
+		if m.spec.Quote == nil || m.spec.Quote.ID != "CMD1" {
+			t.Fatalf("quote = %+v, want the command quote", m.spec.Quote)
+		}
+	})
+
+	t.Run("audio mime ordinary no ptt", func(t *testing.T) {
+		m := &mediaCapture{}
+		w := &waAdapter{sendMedia: m.fn}
+		if err := w.SendAudioMime(ctx, chat, "CMD1", "audio/mpeg", []byte("ID3")); err != nil {
+			t.Fatal(err)
+		}
+		if m.spec.PTT || m.spec.MimeType != "audio/mpeg" {
+			t.Fatalf("spec = %+v, want ordinary audio/mpeg, PTT off", m.spec)
+		}
+	})
+
+	t.Run("video gif mp4", func(t *testing.T) {
+		m := &mediaCapture{}
+		w := &waAdapter{sendMedia: m.fn}
+		mp4 := append([]byte{0, 0, 0, 0x20}, []byte("ftypisom")...)
+		mp4 = append(mp4, make([]byte, 8)...)
+		if err := w.SendVideoGif(ctx, chat, "CMD1", mp4); err != nil {
+			t.Fatal(err)
+		}
+		if m.spec.Kind != wapkg.MediaKindVideo || !m.spec.GifPlayback || m.spec.MimeType != "video/mp4" {
+			t.Fatalf("spec = %+v, want gif-playback mp4", m.spec)
+		}
+	})
+
+	t.Run("document", func(t *testing.T) {
+		m := &mediaCapture{}
+		w := &waAdapter{sendMedia: m.fn}
+		if err := w.SendDocument(ctx, chat, "CMD1", "a.mp3", "audio/mpeg", []byte("ID3\x04\x00\x00\x00\x00")); err != nil {
+			t.Fatal(err)
+		}
+		if m.spec.Kind != wapkg.MediaKindDocument || m.spec.FileName != "a.mp3" {
+			t.Fatalf("spec = %+v, want document", m.spec)
+		}
+	})
+}
+
+// TestSendVideoGifRejectsNonMP4 proves a non-MP4 payload cannot claim the GIF
+// playback flag, and an oversize body is refused before the upload.
+func TestSendVideoGifRejectsNonMP4(t *testing.T) {
+	w := &waAdapter{sendMedia: func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error) {
+		t.Fatal("sendMedia called for invalid gif input")
+		return wapkg.SendResult{}, nil
+	}}
+	if err := w.SendVideoGif(context.Background(), "120363021212121212@g.us", "", []byte("GIF89a-not-mp4")); err == nil || !strings.Contains(err.Error(), "not an MP4") {
+		t.Fatalf("err = %v, want non-MP4 rejection", err)
+	}
+	if err := w.SendVideoGif(context.Background(), "120363021212121212@g.us", "", make([]byte, (16<<20)+1)); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("err = %v, want oversize rejection", err)
+	}
+}
+
+// TestSendRichHTMLSeam proves the rich-HTML surface funnels a pre-built proto
+// through the shared send seam (game_cmds.go RichHTMLSender).
+func TestSendRichHTMLSeam(t *testing.T) {
+	var _ richHTMLSender = (*waAdapter)(nil)
+	var got *waE2E.Message
+	w := &waAdapter{sendProto: func(_ context.Context, _ types.JID, m *waE2E.Message, _ *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
+		got = m
+		return wapkg.SendResult{}, nil
+	}}
+	msg := &waE2E.Message{Conversation: proto.String("rich")}
+	if err := w.SendRichHTML(context.Background(), "120363021212121212@g.us", msg); err != nil {
+		t.Fatal(err)
+	}
+	if got != msg {
+		t.Fatal("rich-HTML proto not funneled through the send seam")
+	}
+	if err := w.SendRichHTML(context.Background(), "120363021212121212@g.us", nil); err == nil {
+		t.Fatal("nil rich-HTML proto must error, not send")
+	}
+}
+
+// richHTMLSender mirrors commands.RichHTMLSender's signature (that interface is
+// defined in the game lane this lane does not own), so the seam is asserted
+// structurally here.
+type richHTMLSender interface {
+	SendRichHTML(ctx context.Context, chatJID string, msg *waE2E.Message) error
+}
+
+// TestQuoteSeamEndToEnd drives the REAL dispatcher so the ctx quote seam
+// (dispatch.withReplyEnvelope is unexported) is proven installed and consumed:
+// a zero-cost route whose handler calls the adapter's ReplyText must bubble the
+// reply under the inbound command's own leaf + sender.
+func TestQuoteSeamEndToEnd(t *testing.T) {
+	db := openTestAppDB(t)
+	const chat = "120363021212121212@g.us"
+	leaf := &waE2E.Message{Conversation: proto.String("the command leaf")}
+
+	var got *waE2E.Message
+	w := &waAdapter{sendProto: func(_ context.Context, _ types.JID, m *waE2E.Message, _ *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
+		got = m
+		return wapkg.SendResult{}, nil
+	}}
+
+	reg := dispatch.NewRegistry()
+	if err := reg.Register(dispatch.RouteSpec{
+		Name: "menu", Handler: func(hctx context.Context, cc *dispatch.CommandContext) error {
+			return w.ReplyText(hctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "menu balasan")
+		},
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	d := &dispatch.Dispatcher{
+		Router:  reg.Freeze(),
+		Credits: credits.NewService(db),
+		DB:      db,
+		Deduper: ingest.NewDeduper(0, 0, 0),
+		Reply:   w,
+		Config:  func() bool { return true },
+		Logger:  slog.New(slog.DiscardHandler),
+	}
+
+	env := ingest.Envelope{
+		MessageID: "CMD-Z", ChatJID: chat, SenderJID: "628111@s.whatsapp.net",
+		Kind: ingest.KindMessage, Command: "menu", Raw: leaf,
+	}
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	ci := got.GetExtendedTextMessage().GetContextInfo()
+	if ci.GetStanzaID() != "CMD-Z" || ci.GetQuotedMessage().GetConversation() != "the command leaf" || ci.GetParticipant() != "628111@s.whatsapp.net" {
+		t.Fatalf("end-to-end quote = %+v, want the command leaf + sender", ci)
 	}
 }

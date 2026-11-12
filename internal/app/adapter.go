@@ -37,12 +37,14 @@ type waAdapter struct {
 	db     *store.DB
 	botJID string
 	logger *slog.Logger
-	// download, setAnnounce, updateParticipants and sendProto are the client-IQ
-	// seams; tests inject them to exercise selection/polarity/error-handling
-	// without a live socket. Production binds the real client methods.
+	// download, setAnnounce, updateParticipants, sendMedia and sendProto are the
+	// client seams; tests inject them to exercise selection/polarity/error
+	// handling and to capture the outbound shape without a live socket.
+	// Production binds the real client/sender methods.
 	download           func(context.Context, *waE2E.Message) ([]byte, error)
 	setAnnounce        func(context.Context, types.JID, bool) error
 	updateParticipants func(context.Context, types.JID, []types.JID, whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
+	sendMedia          func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error)
 	sendProto          func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wapkg.SendResult, error)
 }
 
@@ -53,15 +55,60 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 	}
 	sender := svc.Sender()
 	return &waAdapter{sender: sender, client: c, db: db, botJID: botJID, logger: logger, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce,
-		updateParticipants: c.UpdateGroupParticipants, sendProto: sender.SendProto}
+		updateParticipants: c.UpdateGroupParticipants, sendMedia: sender.SendMedia, sendProto: sender.SendProto}
 }
 
 // ── dispatch.ReplyMessenger ────────────────────────────────────────────────
 
+// quoteFor resolves the outbound quote for one call from the dispatch envelope
+// installed on ctx (see resolveQuote for the pairing rules). No global cache.
+func (w *waAdapter) quoteFor(ctx context.Context, chatJID, quotedID, quotedSender string) *wapkg.ReplyKey {
+	env, ok := dispatch.ReplyEnvelope(ctx)
+	return resolveQuote(env, ok, chatJID, quotedID, quotedSender)
+}
+
+// resolveQuote resolves the outbound quote for one call. It prefers the explicit
+// quoted target (quotedID) — that names a specific message the caller replied
+// to — pairing it ONLY with the original quoted leaf and its own participant.
+// When the caller passes the invoking command's own id (the common bare-caller
+// pattern), the pair (id, sender) is taken from the same inbound envelope, never
+// mismatched across envelopes.
+//
+// Trust boundary: the id must belong to the resolved envelope. A caller-supplied
+// quotedID that is neither the envelope's MessageID nor its Quoted.StanzaID is
+// ignored for leaf pairing (the id alone is still quoted, matching v1's
+// key-only behaviour), so a wrong-chat or stale id can never drag another
+// message's leaf in. The input proto is never mutated; the leaf rides the
+// outbound ContextInfo by reference (WhatsApp serializes a copy).
+func resolveQuote(env ingest.Envelope, haveEnv bool, chatJID, quotedID, quotedSender string) *wapkg.ReplyKey {
+	if quotedID == "" {
+		return nil
+	}
+	key := &wapkg.ReplyKey{RemoteJID: chatJID, ID: quotedID, Participant: quotedSender}
+	if !haveEnv {
+		return key
+	}
+	switch {
+	case env.MessageID != "" && quotedID == env.MessageID && env.ChatJID == chatJID:
+		// The command message itself: its leaf + its real sender.
+		key.Quoted = env.Raw
+		if env.SenderJID != "" {
+			key.Participant = env.SenderJID
+		}
+	case env.Quoted != nil && env.Quoted.StanzaID != "" && quotedID == env.Quoted.StanzaID && env.ChatJID == chatJID:
+		// The message the user replied to: its own leaf + its own participant.
+		key.Quoted = env.Quoted.RawQuoted
+		if env.Quoted.Participant != "" {
+			key.Participant = env.Quoted.Participant
+		}
+	}
+	return key
+}
+
 func (w *waAdapter) ReplyText(ctx context.Context, chatJID, quotedID, quotedSender, text string) error {
 	chat := parseJID(chatJID)
-	if quotedID != "" {
-		_, err := w.sender.SendReply(ctx, chat, text, wapkg.ReplyKey{RemoteJID: chatJID, ID: quotedID, Participant: quotedSender})
+	if quote := w.quoteFor(ctx, chatJID, quotedID, quotedSender); quote != nil {
+		_, err := w.sendProto(ctx, chat, wapkg.ReplyProto(text, *quote), nil)
 		return err
 	}
 	_, err := w.sender.SendText(ctx, chat, text)
@@ -142,7 +189,7 @@ func (w *waAdapter) ownJIDs() (types.JID, types.JID) {
 // required interactive nodes (v1 sendContent for ContactsArrayMessage etc.).
 func (w *waAdapter) Send(ctx context.Context, chatJID string, msg *waE2E.Message) error {
 	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
-	if _, err := w.sender.SendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
+	if _, err := w.sendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
 		return fmt.Errorf("wa adapter: send: %w", err)
 	}
 	return nil
@@ -167,41 +214,99 @@ func (w *waAdapter) abortReaction(ctx context.Context, cc *dispatch.CommandConte
 // ── commands.MediaMessenger ────────────────────────────────────────────────
 
 func (w *waAdapter) SendSticker(ctx context.Context, chatJID, quotedID string, webp []byte) error {
-	_, err := w.sender.SendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindSticker, Data: webp, MimeType: "image/webp",
+		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err
 }
 
 func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption string, img []byte) error {
-	_, err := w.sender.SendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindImage, Data: img, Caption: caption,
+		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err
 }
 
 func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption string, video []byte) error {
-	_, err := w.sender.SendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindVideo, Data: video, Caption: caption,
+		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err
 }
 
 func (w *waAdapter) SendAudio(ctx context.Context, chatJID, quotedID string, audio []byte, ptt bool) error {
-	spec := wapkg.MediaSpec{Kind: wapkg.MediaKindAudio, Data: audio}
+	spec := wapkg.MediaSpec{Kind: wapkg.MediaKindAudio, Data: audio, PTT: ptt, Quote: w.quoteFor(ctx, chatJID, quotedID, "")}
 	if ptt {
+		// A voice note is OGG/Opus only; labelling anything else as a PTT would
+		// make WhatsApp show a broken clip (v1 audioMessage mime gating).
 		spec.MimeType = "audio/ogg; codecs=opus"
 	}
-	_, err := w.sender.SendMedia(ctx, parseJID(chatJID), spec)
+	_, err := w.sendMedia(ctx, parseJID(chatJID), spec)
 	return err
+}
+
+// SendAudioMime sends ordinary (non-PTT) audio carrying an explicit MIME type
+// (v1 mp3/m4a sends label the container; MediaMessenger.SendAudio leaves it
+// empty). The MIME is honoured as declared — ordinary audio here is not a voice
+// note, so no OGG/Opus coercion applies.
+func (w *waAdapter) SendAudioMime(ctx context.Context, chatJID, quotedID, mimeType string, audio []byte) error {
+	if len(audio) == 0 {
+		return errors.New("wa adapter: send audio: empty payload")
+	}
+	if int64(len(audio)) > mediaAudioVideoCap {
+		return fmt.Errorf("wa adapter: send audio: %d bytes exceeds the %d byte cap", len(audio), mediaAudioVideoCap)
+	}
+	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+		Kind: wapkg.MediaKindAudio, Data: audio, MimeType: mimeType,
+		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
+	})
+	return err
+}
+
+// SendVideoGif sends an MP4 as a WhatsApp GIF-playback clip (v1
+// `{ video: { url }, gifPlayback: true }`, the `.togif` intent). The payload
+// must be a real MP4: the gifPlayback flag on a non-video container renders
+// nothing, so a byte cap plus a container sanity check is enforced before the
+// upload. Size is bounded by the shared video cap.
+func (w *waAdapter) SendVideoGif(ctx context.Context, chatJID, quotedID string, video []byte) error {
+	if len(video) == 0 {
+		return errors.New("wa adapter: send gif: empty payload")
+	}
+	if int64(len(video)) > mediaAudioVideoCap {
+		return fmt.Errorf("wa adapter: send gif: %d bytes exceeds the %d byte cap", len(video), mediaAudioVideoCap)
+	}
+	if !isMP4(video) {
+		return errors.New("wa adapter: send gif: payload is not an MP4 container")
+	}
+	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+		Kind: wapkg.MediaKindVideo, Data: video, MimeType: "video/mp4", GifPlayback: true,
+		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
+	})
+	return err
+}
+
+// SendRichHTML sends one pre-built rich-HTML bubble proto (v1 GenAI HTML
+// primitive). It rides the same SendProto funnel so hooks and the interactive
+// AdditionalNodes still apply, exactly like SendInteractive's sibling path.
+func (w *waAdapter) SendRichHTML(ctx context.Context, chatJID string, msg *waE2E.Message) error {
+	if msg == nil {
+		return errors.New("wa adapter: send rich html: nil message")
+	}
+	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
+	if _, err := w.sendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
+		return fmt.Errorf("wa adapter: send rich html: %w", err)
+	}
+	return nil
 }
 
 // SendDocument sends one file as a WhatsApp document (v1 sendContent dlAudioDoc
 // path, e.g. `.ytmp3`), labelled with the caller's file name and MIME. It routes
 // through the same Sender.SendMedia funnel as the sibling media wrappers so the
 // upload and the SendProto hooks (ephemeral stamp) still apply, and re-checks
-// the document byte cap before the upload allocates. Quoting (quotedID) is
-// wired by the parent, like SendImage/SendVideo/SendAudio.
+// the document byte cap before the upload allocates.
 func (w *waAdapter) SendDocument(ctx context.Context, chatJID, quotedID, fileName, mime string, data []byte) error {
 	if len(data) == 0 {
 		return errors.New("wa adapter: send document: empty payload")
@@ -213,13 +318,21 @@ func (w *waAdapter) SendDocument(ctx context.Context, chatJID, quotedID, fileNam
 	if name == "" {
 		return errors.New("wa adapter: send document: empty file name")
 	}
-	_, err := w.sender.SendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind:     wapkg.MediaKindDocument,
 		Data:     data,
 		MimeType: resolveDocumentMime(mime, data),
 		FileName: name,
+		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err
+}
+
+// isMP4 reports whether data starts with an ISO-BMFF (MP4) ftyp box, the
+// container WhatsApp renders as a gif-playback clip. Go's sniffer does not
+// identify MP4, so the box magic is checked directly.
+func isMP4(data []byte) bool {
+	return len(data) >= 12 && string(data[4:8]) == "ftyp"
 }
 
 // resolveDocumentMime labels an outbound document: a positive magic-byte match
@@ -670,7 +783,7 @@ func buildEphemeralToggle(svc *wapkg.Service, botJID string) ephemeral.ToggleFun
 // biz/bot nodes the payload needs (v1 carousel.js resolveInteractiveNodes).
 func (w *waAdapter) SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error {
 	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
-	if _, err := w.sender.SendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
+	if _, err := w.sendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
 		return fmt.Errorf("wa adapter: send interactive: %w", err)
 	}
 	return nil
