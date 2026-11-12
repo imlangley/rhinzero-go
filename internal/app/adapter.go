@@ -88,21 +88,39 @@ func resolveQuote(env ingest.Envelope, haveEnv bool, chatJID, quotedID, quotedSe
 	if !haveEnv {
 		return key
 	}
-	switch {
-	case env.MessageID != "" && quotedID == env.MessageID && env.ChatJID == chatJID:
-		// The command message itself: its leaf + its real sender.
-		key.Quoted = env.Raw
-		if env.SenderJID != "" {
-			key.Participant = env.SenderJID
+	if target, ok := matchEnvelopeTarget(env, chatJID, quotedID); ok {
+		if target.sender != "" {
+			key.Participant = target.sender
 		}
-	case env.Quoted != nil && env.Quoted.StanzaID != "" && quotedID == env.Quoted.StanzaID && env.ChatJID == chatJID:
-		// The message the user replied to: its own leaf + its own participant.
-		key.Quoted = env.Quoted.RawQuoted
-		if env.Quoted.Participant != "" {
-			key.Participant = env.Quoted.Participant
-		}
+		key.FromMe = target.fromMe
+		key.Quoted = target.leaf
 	}
 	return key
+}
+
+// envelopeTarget is the identity of the message one id names within an envelope.
+type envelopeTarget struct {
+	sender string // original sender JID ("" for own)
+	fromMe bool
+	leaf   *waE2E.Message
+}
+
+// matchEnvelopeTarget pairs quotedID with the envelope's own command message or
+// its quoted target, but ONLY when the chat matches — an id from another chat or
+// an unknown id yields ok=false so no wrong-message identity leaks. The command
+// leaf is our own (fromMe true); the quoted target keeps its own sender.
+func matchEnvelopeTarget(env ingest.Envelope, chatJID, quotedID string) (envelopeTarget, bool) {
+	if env.ChatJID != chatJID {
+		return envelopeTarget{}, false
+	}
+	switch {
+	case env.MessageID != "" && quotedID == env.MessageID:
+		return envelopeTarget{sender: env.SenderJID, fromMe: env.IsFromMe, leaf: env.Raw}, true
+	case env.Quoted != nil && env.Quoted.StanzaID != "" && quotedID == env.Quoted.StanzaID:
+		return envelopeTarget{sender: env.Quoted.Participant, fromMe: false, leaf: env.Quoted.RawQuoted}, true
+	default:
+		return envelopeTarget{}, false
+	}
 }
 
 func (w *waAdapter) ReplyText(ctx context.Context, chatJID, quotedID, quotedSender, text string) error {
@@ -115,9 +133,23 @@ func (w *waAdapter) ReplyText(ctx context.Context, chatJID, quotedID, quotedSend
 	return err
 }
 
+// React sets or clears (empty emoji) a reaction on targetMsgID. The reaction
+// key mirrors the target's real identity — its fromMe and, for a foreign group
+// message, its original sender — resolved from the dispatch envelope. An
+// unresolvable target falls back to the id-only key (v1 cht.react by id).
 func (w *waAdapter) React(ctx context.Context, chatJID, targetMsgID, emoji string) error {
-	// An empty emoji clears the existing reaction (v1 react parity).
-	_, err := w.sender.SendReaction(ctx, parseJID(chatJID), emoji, wapkg.ReplyKey{RemoteJID: chatJID, ID: targetMsgID})
+	key := wapkg.ReplyKey{RemoteJID: chatJID, ID: targetMsgID}
+	if env, ok := dispatch.ReplyEnvelope(ctx); ok {
+		if target, matched := matchEnvelopeTarget(env, chatJID, targetMsgID); matched {
+			key.FromMe = target.fromMe
+			// Participant identifies the author of a FOREIGN group message; it is
+			// never set for our own (fromMe) message.
+			if !target.fromMe {
+				key.Participant = target.sender
+			}
+		}
+	}
+	_, err := w.sendProto(ctx, parseJID(chatJID), wapkg.ReactionProto(emoji, key), nil)
 	return err
 }
 
@@ -224,7 +256,8 @@ func (w *waAdapter) SendSticker(ctx context.Context, chatJID, quotedID string, w
 func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption string, img []byte) error {
 	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindImage, Data: img, Caption: caption,
-		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
+		MimeType: imageMime(img),
+		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err
 }
@@ -232,7 +265,8 @@ func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption st
 func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption string, video []byte) error {
 	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindVideo, Data: video, Caption: caption,
-		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
+		MimeType: videoMime(video),
+		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err
 }
@@ -562,6 +596,30 @@ func magicMIME(data []byte) string {
 		}
 	}
 	return ""
+}
+
+// imageMime labels an outbound image truthfully: a positive image magic-byte
+// match (PNG/JPEG/WebP/GIF) wins, else the WA-preferred image/jpeg. A non-image
+// sniff is ignored so an image message never carries a contradictory family.
+func imageMime(data []byte) string {
+	if m := magicMIME(data); strings.HasPrefix(m, "image/") {
+		return m
+	}
+	return "image/jpeg"
+}
+
+// videoMime labels an outbound video truthfully: a real MP4 (ftyp box) is
+// video/mp4, an animated container Go sniffs as video keeps its type, and an
+// unrecognized payload falls back to video/mp4 (the container WhatsApp plays as
+// a video). A non-video sniff is ignored — the kind is chosen by the caller.
+func videoMime(data []byte) string {
+	if isMP4(data) {
+		return "video/mp4"
+	}
+	if m := magicMIME(data); strings.HasPrefix(m, "video/") {
+		return m
+	}
+	return "video/mp4"
 }
 
 // downloadMedia resolves the command's media bytes: the quoted target when it

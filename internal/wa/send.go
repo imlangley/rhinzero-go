@@ -107,6 +107,10 @@ type ReplyKey struct {
 	RemoteJID   string
 	ID          string
 	Participant string // group sender JID for group replies
+	// FromMe marks the referenced message as one WE sent. It targets the
+	// reaction key (v1 cht.react carries the original key's fromMe); a reply's
+	// ContextInfo does not carry it. Default false = a foreign message.
+	FromMe bool
 	// Quoted is the original quoted leaf the reply bubbles under (v1
 	// contextInfo.quotedMessage). Nil keeps v1's empty quote bubble; a caller
 	// that knows the real leaf (resolved from the inbound envelope) sets it so
@@ -169,20 +173,29 @@ func (s *Sender) SendChatState(ctx context.Context, to types.JID, composing bool
 	return client.SendChatPresence(ctx, to, state, types.ChatPresenceMediaText)
 }
 
-// SendReaction sends an emoji reaction ("" removes it).
+// SendReaction sends an emoji reaction ("" removes it). The key mirrors the
+// reacted-to message's real identity: fromMe reflects whether WE sent it (v1
+// cht.react carries the original key's fromMe, never a hardcoded false), and
+// participant is the original sender for a foreign group message.
 func (s *Sender) SendReaction(ctx context.Context, to types.JID, text string, reply ReplyKey) (SendResult, error) {
-	key := &waCommon.MessageKey{RemoteJID: proto.String(reply.RemoteJID), FromMe: proto.Bool(false), ID: proto.String(reply.ID)}
+	return s.SendProto(ctx, to, ReactionProto(text, reply), nil)
+}
+
+// ReactionProto builds the reaction message for one target key. Exposed so a
+// caller funnelling through the adapter's injectable sendProto reuses the same
+// key shape as SendReaction instead of rebuilding it.
+func ReactionProto(emoji string, reply ReplyKey) *waE2E.Message {
+	key := &waCommon.MessageKey{RemoteJID: proto.String(reply.RemoteJID), FromMe: proto.Bool(reply.FromMe), ID: proto.String(reply.ID)}
 	if reply.Participant != "" {
 		key.Participant = proto.String(reply.Participant)
 	}
-	msg := &waE2E.Message{
+	return &waE2E.Message{
 		ReactionMessage: &waE2E.ReactionMessage{
 			Key:               key,
-			Text:              proto.String(text),
+			Text:              proto.String(emoji),
 			SenderTimestampMS: proto.Int64(nowMillis()),
 		},
 	}
-	return s.SendProto(ctx, to, msg, nil)
 }
 
 // MediaKind selects the waE2E media message type.
