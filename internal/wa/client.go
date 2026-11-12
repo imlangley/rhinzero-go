@@ -87,7 +87,7 @@ type Service struct {
 	sender *Sender
 
 	handlerMu sync.RWMutex
-	handlers  []func(any)
+	handlers  []func(context.Context, any)
 	evtCh     chan func() // serialized async handler pump (order-preserving)
 	// auxCh carries non-message transport work (call policy, presence, status
 	// story) OFF whatsmeow's synchronous stream callback. Fixed count, bounded,
@@ -119,7 +119,9 @@ type Service struct {
 	bootStarted bool
 }
 
-// New builds a Service. Boot opens the connection.
+// New builds a Service. Boot opens the connection. rootCtx is a placeholder
+// cancelled on a failed/never-run Boot; Boot itself derives the real lifecycle
+// context from the caller's ctx so shutdown follows the App's cancels.
 func New(opts Options) (*Service, error) {
 	if opts.Store == nil {
 		return nil, errors.New("wa: Store is required")
@@ -246,8 +248,13 @@ func (s *Service) enqueueAux(f func()) bool {
 // On error every service worker is cancelled and joined before returning, so
 // the caller can close the store immediately afterwards.
 func (s *Service) Boot(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.Lock()
-	if s.client != nil {
+	if s.bootStarted {
+		// Single-flight: a concurrent or re-entrant Boot must not start a
+		// second supervisor (which would double-close startCh/done).
 		s.mu.Unlock()
 		return nil
 	}
@@ -256,17 +263,25 @@ func (s *Service) Boot(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New("wa: whatsmeow container not opened (store Options.WhatsmeowPath missing)")
 	}
+	s.bootStarted = true
+	// Derive the real lifecycle context from the caller's ctx so cancelling the
+	// App's boot/run context cancels every service worker. The New-time
+	// placeholder is released here.
+	oldCancel := s.cancel
+	rootCtx, cancel := context.WithCancel(ctx)
+	s.rootCtx = rootCtx
+	s.cancel = cancel
 	// Single completion owner: one supervisor goroutine, started before any
 	// callback can be accepted. Every worker is started by that supervisor, so
 	// no worker is ever Added after a join has begun.
-	s.bootStarted = true
 	go s.supervise()
 	s.mu.Unlock()
+	oldCancel() // release the New-time placeholder parent
 
 	booted := false
 	defer func() {
 		if !booted {
-			s.cancel()
+			cancel()
 			s.mu.Lock()
 			c := s.client
 			s.mu.Unlock()
@@ -411,8 +426,10 @@ func (s *Service) State() string {
 }
 
 // RegisterHandler subscribes fn to every whatsmeow event (ingest lane hooks
-// message/receipt/group events here).
-func (s *Service) RegisterHandler(fn func(any)) {
+// message/receipt/group events here). fn receives the service lifecycle context
+// so downstream work (dispatch, AI, downloads) is cancelled with the service
+// rather than running on a detached context. Register before Boot so seeds.
+func (s *Service) RegisterHandler(fn func(context.Context, any)) {
 	s.handlerMu.Lock()
 	defer s.handlerMu.Unlock()
 	s.handlers = append(s.handlers, fn)
@@ -658,7 +675,7 @@ func (s *Service) handleStatusStory(evt any) {
 // fanOut delivers evt to registered handlers on the async pump.
 func (s *Service) fanOut(evt any) {
 	s.handlerMu.RLock()
-	handlers := append([]func(any){}, s.handlers...)
+	handlers := append([]func(context.Context, any){}, s.handlers...)
 	s.handlerMu.RUnlock()
 	if len(handlers) == 0 || s.evtCh == nil {
 		return
@@ -675,9 +692,10 @@ func (s *Service) fanOut(evt any) {
 	default:
 	}
 	e := evt
+	ctx := s.rootCtx
 	job := func() {
 		for _, h := range handlers {
-			h(e)
+			h(ctx, e)
 		}
 	}
 	select {
