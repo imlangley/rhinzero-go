@@ -8,6 +8,8 @@ import (
 	"image/jpeg"
 	"image/png"
 	"testing"
+
+	"github.com/HugoSmits86/nativewebp"
 )
 
 func pngBytes(t *testing.T, w, h int) []byte {
@@ -108,6 +110,31 @@ func TestValidateVideoInput(t *testing.T) {
 	}
 	if _, err := ValidateVideoInput(mp4, 4); err == nil {
 		t.Error("oversize video accepted")
+	}
+}
+
+// Animated GIF and a real (nativewebp-encoded) WebP must pass the guard with
+// their true MIME: the caller routes both to SendImage, which uploads the
+// original bytes as MediaImage. A fake header with no real codec must be
+// rejected, so no garbage is forwarded as an image.
+func TestValidateImageAcceptsGifAndWebp(t *testing.T) {
+	gif := gifBytes(t)
+	if _, mime, err := ValidateImageStickerInput(gif, MaxImageBytes); err != nil || mime != "image/gif" {
+		t.Fatalf("gif: mime=%q err=%v", mime, err)
+	}
+
+	var wb bytes.Buffer
+	if err := nativewebp.Encode(&wb, image.NewNRGBA(image.Rect(0, 0, 8, 8)), &nativewebp.Options{}); err != nil {
+		t.Fatalf("nativewebp: %v", err)
+	}
+	if _, mime, err := ValidateImageStickerInput(wb.Bytes(), MaxImageBytes); err != nil || mime != "image/webp" {
+		t.Fatalf("webp: mime=%q err=%v", mime, err)
+	}
+
+	// Header says WEBP but the body is not a real WebP stream: rejected.
+	fake := append([]byte("RIFF\x10\x00\x00\x00WEBP"), []byte("not-a-real-vp8-")...)
+	if _, _, err := ValidateImageStickerInput(fake, MaxImageBytes); err == nil {
+		t.Error("fake webp accepted (no real codec)")
 	}
 }
 
