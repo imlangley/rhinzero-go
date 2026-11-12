@@ -535,3 +535,59 @@ func TestHTTPPostFormHonorsCanceledContext(t *testing.T) {
 		t.Fatal("canceled ctx must fail fast before upload")
 	}
 }
+
+// TestHTTPGetBoundedPropagatesContextCause: a canceled ctx must surface the
+// context cause (errors.Is), not a generic string. SafeFetch wraps ctx.Err()
+// with %w; this seam must not replace it.
+func TestHTTPGetBoundedPropagatesContextCause(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := httpGetBounded(ctx, "http://93.184.216.34/x", 1<<20, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want errors.Is context.Canceled", err)
+	}
+}
+
+// TestHTTPPostFormPropagatesContextCause: same contract on the POST seam.
+func TestHTTPPostFormPropagatesContextCause(t *testing.T) {
+	form := &formBody{Fields: []formField{{Name: "file", FileName: "f.bin", Data: []byte("x")}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := httpPostForm(ctx, "http://93.184.216.34/upload", form)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want errors.Is context.Canceled", err)
+	}
+}
+
+// TestLyricsCanceledContextNotMaskedAsNotFound: a canceled fetch is a real
+// cancellation, not a "no lyrics found" usage miss; the ctx cause must survive.
+func TestLyricsCanceledContextNotMaskedAsNotFound(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	u.deps.Env = &config.Env{XTermAPIKey: "k"}
+	u.ud.fetchGet = func(ctx context.Context, _ string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "x"}, Reply: msgr}
+	err := u.lyricsCmd()(ctx, cc)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want errors.Is context.Canceled (not a usage miss)", err)
+	}
+}
+
+// TestUploadProviderErrorWrapped: a provider fetch failure from the POST seam
+// is returned wrapped (%w) so the dispatcher keeps the cause, never a bare err.
+func TestUploadProviderErrorWrapped(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	boom := errors.New("dial refused")
+	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
+		return nil, boom
+	}
+	env := ingest.Envelope{ChatJID: "c", Command: "catbox", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
+	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
+	err := u.uploadCmd("catbox")(context.Background(), cc)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want errors.Is the provider cause", err)
+	}
+}

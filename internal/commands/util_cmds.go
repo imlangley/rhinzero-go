@@ -199,7 +199,7 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 		}}
 		out, err := u.ud.fetchPostForm(ctx, "https://catbox.moe/user/api.php", form)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("catbox request: %w", err)
 		}
 		link := strings.TrimSpace(string(out))
 		if link == "" || link == "failed" {
@@ -214,7 +214,7 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 		}}
 		out, err := u.ud.fetchPostForm(ctx, "https://tmpfiles.org/api/v1/upload", form)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("tmpfiles request: %w", err)
 		}
 		var payload struct {
 			Data struct {
@@ -243,7 +243,7 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 		}}
 		out, err := u.ud.fetchPostForm(ctx, "https://c.termai.cc/api/upload?key="+url.QueryEscape(cdnKey), form)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("termaicdn request: %w", err)
 		}
 		var payload struct {
 			Path string `json:"path"`
@@ -458,6 +458,11 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 		api := base + "/api/search/lyrics?query=" + url.QueryEscape(query) + "&key=" + url.QueryEscape(key)
 		out, err := u.ud.fetchGet(ctx, api, 1<<20, nil)
 		if err != nil {
+			// A cancellation/deadline is not "no lyrics found": propagate the
+			// ctx error (%w at the caller) instead of masking it as a miss.
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
 			return &dispatch.UsageError{Message: "ga nemu liriknya 😔 mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
 		}
 		// v1 fetchJsonWithTimeout + services/lyrics.js: the envelope is
