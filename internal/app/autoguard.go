@@ -2,12 +2,16 @@
 // Skips the auto-AI lane for messages that look like OTP/verification codes or
 // machine-generated traffic (transactional/support/shipping), so the bot never
 // feeds one-time codes into an AI prompt and never chats at automated senders.
-// Owner/group/command frames always pass (v1 shouldSkipPrivateAutoAi).
+// This file is the matcher only: the group/command bypass lives in
+// ResolveAutoAI (runtime.go). The v1 owner bypass is NOT applied here — wiring
+// it (a.ownerMatcher.IsOwner || cc.IsOwner) is a runtime.go change owned by the
+// parent/integration step.
 package app
 
 import (
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
 )
@@ -15,7 +19,6 @@ import (
 // v1 FALLBACK_GUARD_CONFIG: only the code-context check is active when the
 // operator config is absent.
 var fallbackAIGuard = config.AIGuardConfig{
-	Enabled: true,
 	CodeContextKeyword: []string{
 		"kode", "code", "otp", "pin", "token", "verifikasi", "verification",
 		"login", "masuk", "auth", "authentication", "keamanan", "security",
@@ -24,7 +27,10 @@ var fallbackAIGuard = config.AIGuardConfig{
 }
 
 // Machine-signal regexes (v1 privateAutoAiGuard.js lines 21-28): a category
-// with requires_machine_signal only matches machine-generated wording.
+// whose reason is a known machine category ALWAYS demands machine-generated
+// wording (v1 needsSignal = requires_machine_signal === true ||
+// reason in MACHINE_SIGNAL_BY_REASON); requires_machine_signal additionally
+// arms unknown reasons.
 var (
 	aiGuardSupportSignal = regexp.MustCompile(`(?i)\b(?:nomor\s+(?:tiket|case)|no\.?\s*(?:tiket|case)|tiket\s+(?:anda|kamu|nomor)|case\s+(?:id|number)|terima\s+kasih\s+telah\s+menghubungi|kami\s+(?:sedang|telah)|sedang\s+kami\s+proses|laporan\s+(?:anda|kamu)\s+(?:sedang|telah))\b`)
 	aiGuardStatusSignal  = regexp.MustCompile(`(?i)\b(?:anda|kamu|nomor\s+(?:tiket|pesanan|transaksi|referensi)|no\.?\s*(?:tiket|pesanan|transaksi|referensi)|id\s+(?:tiket|transaksi)|#\d+|rp\s?[\d.,]+|sebesar|telah|kami|dengan\s+ini\s+kami|status\s+(?:pesanan|transaksi|pengiriman))\b`)
@@ -36,17 +42,43 @@ var aiGuardSignalByReason = map[string]*regexp.Regexp{
 	"order_shipping":   aiGuardStatusSignal,
 }
 
-// v1 patterns translated to RE2 (no lookahead): a 4–8 digit code where a
-// trailing digit would have extended the match (greedy {4,8} + the \D|$ tail
-// in v1's lookahead) is equivalent to matching any 4–8 digit run — Go's leftmost
-// match plus a manual boundary check below.
-var aiGuardNumericCode = regexp.MustCompile(`(?:\d[\s-]?){4,8}`)
+// v1 caps (privateAutoAiGuard.js constants).
+const (
+	aiGuardMaxKeywords     = 40
+	aiGuardMaxGroups       = 8
+	aiGuardMaxCategories   = 12
+	aiGuardMaxKeywordRunes = 80
+)
 
-// aiGuardHasNumericCode: any 4+ digit run (v1's {4,8}+lookahead degenerates to
-// this for *detection* — a run longer than 8 still contains a code-shaped run
-// for our skip decision).
+// aiGuardHasNumericCode mirrors v1's
+// /(?:^|\D)(?:\d[\s-]?){4,8}(?=\D|$)/ exactly (RE2 has no lookaround):
+//   - a run starts at a digit preceded by text-start or a non-digit;
+//   - a "unit" is a digit plus an optional single space/dash separator;
+//   - 4..8 units must be followed by a non-digit or end-of-text.
+//
+// A 9+ CONTIGUOUS digit run (a phone number) therefore never matches, while a
+// spaced run can still match when a separator gives a valid 4..8 boundary.
 func aiGuardHasNumericCode(text string) bool {
-	return aiGuardNumericCode.MatchString(text)
+	digit := func(b byte) bool { return b >= '0' && b <= '9' }
+	sep := func(b byte) bool { return b == ' ' || b == '-' }
+	for start := 0; start < len(text); start++ {
+		if !digit(text[start]) || (start > 0 && digit(text[start-1])) {
+			continue // only the first digit of a run (v1 (?:^|\D))
+		}
+		pos, units := start, 0
+		for pos < len(text) && digit(text[pos]) && units < 8 {
+			units++
+			pos++
+			if units >= 4 && (pos >= len(text) || !digit(text[pos])) {
+				return true // valid 4..8 boundary (v1 lookahead)
+			}
+			// Optional single separator continues the run.
+			if pos+1 < len(text) && sep(text[pos]) && digit(text[pos+1]) {
+				pos++
+			}
+		}
+	}
+	return false
 }
 
 // aiGuardHasAlphaCode mirrors v1's ALPHANUMERIC_CODE_PATTERN (lookahead-based):
@@ -89,34 +121,45 @@ func normalizeAIGuardText(text string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// aiGuardKeywordCache mirrors v1's keywordCache (one compiled regex per
-// keyword; repeated matching is map-hit + MatchString). Caps mirror v1:
-// keyword ≤80 runes, ≤40 per group, ≤8 groups per category.
-var aiGuardKeywordCache = map[string]*regexp.Regexp{}
+// The cache is bounded across config reloads, not just within one snapshot.
+// Clearing a full cache keeps old keyword sets from accumulating indefinitely.
+const aiGuardKeywordCacheLimit = 512
+
+var (
+	aiGuardKeywordMu    sync.RWMutex
+	aiGuardKeywordCache = map[string]*regexp.Regexp{}
+)
 
 func aiGuardKeywordRegex(keyword string) *regexp.Regexp {
 	clean := normalizeAIGuardText(keyword)
-	runes := []rune(clean)
-	if len(runes) > 80 {
-		clean = string(runes[:80])
+	if runes := []rune(clean); len(runes) > aiGuardMaxKeywordRunes {
+		clean = string(runes[:aiGuardMaxKeywordRunes])
 	}
 	if clean == "" {
 		return nil
 	}
-	if re, ok := aiGuardKeywordCache[clean]; ok {
+	aiGuardKeywordMu.RLock()
+	re, ok := aiGuardKeywordCache[clean]
+	aiGuardKeywordMu.RUnlock()
+	if ok {
 		return re
 	}
-	// v1 re-escapes spaces into \s+ so multi-word keywords match across any
-	// whitespace run.
-	pattern := `(?:^|\b)` + strings.ReplaceAll(regexp.QuoteMeta(clean), `\ `, `\s+`) + `(?:\b|$)`
-	re := regexp.MustCompile(pattern)
+	// v1 compiles with the /i flag and re-escapes spaces into \s+ so
+	// multi-word keywords match across any whitespace run.
+	pattern := `(?i)(?:^|\b)` + strings.ReplaceAll(regexp.QuoteMeta(clean), `\ `, `\s+`) + `(?:\b|$)`
+	re = regexp.MustCompile(pattern)
+	aiGuardKeywordMu.Lock()
+	if len(aiGuardKeywordCache) >= aiGuardKeywordCacheLimit {
+		clear(aiGuardKeywordCache)
+	}
 	aiGuardKeywordCache[clean] = re
+	aiGuardKeywordMu.Unlock()
 	return re
 }
 
 func aiGuardHasAnyKeyword(text string, keywords []string) bool {
-	if len(keywords) > 40 {
-		keywords = keywords[:40]
+	if len(keywords) > aiGuardMaxKeywords {
+		keywords = keywords[:aiGuardMaxKeywords]
 	}
 	for _, kw := range keywords {
 		if re := aiGuardKeywordRegex(kw); re != nil && re.MatchString(text) {
@@ -126,10 +169,11 @@ func aiGuardHasAnyKeyword(text string, keywords []string) bool {
 	return false
 }
 
-// matches mirrors v1 matchesCategory: every keyword group must hit; a
-// machine-signal category additionally demands machine wording.
+// aiGuardCategoryMatches mirrors v1 matchesCategory: every keyword group must
+// hit, and the machine signal is demanded when requires_machine_signal is set
+// OR the reason is one of v1's known machine categories (v1 needsSignal).
 func aiGuardCategoryMatches(c config.AIGuardCategoryConfig, text string) bool {
-	if len(c.KeywordGroups) == 0 || len(c.KeywordGroups) > 8 {
+	if len(c.KeywordGroups) == 0 || len(c.KeywordGroups) > aiGuardMaxGroups {
 		return false
 	}
 	for _, group := range c.KeywordGroups {
@@ -137,8 +181,9 @@ func aiGuardCategoryMatches(c config.AIGuardCategoryConfig, text string) bool {
 			return false
 		}
 	}
-	if c.RequiresMachineSignal {
-		if re, ok := aiGuardSignalByReason[c.Reason]; ok && re != nil && !re.MatchString(text) {
+	signal, knownMachineReason := aiGuardSignalByReason[c.Reason]
+	if c.RequiresMachineSignal || knownMachineReason {
+		if signal != nil && !signal.MatchString(text) {
 			return false
 		}
 	}
@@ -147,14 +192,18 @@ func aiGuardCategoryMatches(c config.AIGuardCategoryConfig, text string) bool {
 
 // aiGuardMatchedReason is v1 getMatchedCategory ("" = no match).
 func aiGuardMatchedReason(g *config.AIGuardConfig, text string) string {
-	if g == nil || !g.Enabled {
+	if !g.GuardEnabled() {
 		return ""
 	}
 	if aiGuardHasAnyKeyword(text, g.CodeContextKeyword) &&
 		(aiGuardHasNumericCode(text) || aiGuardHasAlphaCode(text)) {
 		return "verification_code"
 	}
-	for _, cat := range g.Categories {
+	cats := g.Categories
+	if len(cats) > aiGuardMaxCategories {
+		cats = cats[:aiGuardMaxCategories]
+	}
+	for _, cat := range cats {
 		if aiGuardCategoryMatches(cat, text) {
 			return cat.Reason
 		}

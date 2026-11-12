@@ -19,6 +19,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/health"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa"
 )
 
 func main() {
@@ -70,14 +71,46 @@ func run(args []string) error {
 		return err
 	}
 
-	// Block until SIGINT/SIGTERM.
+	// Run until SIGINT/SIGTERM or a WhatsApp terminal condition. A terminal
+	// condition (logged_out / replaced / max_reconnect) means this process can
+	// never resume the session, so we shut down in order and return a nonzero
+	// error: systemd Restart=on-failure owns the relaunch. The whatsmeow
+	// callback never calls Shutdown itself (it would join its own goroutine).
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logger.Info("running", "addr", a.Addr, "mode", env.Mode)
-	<-sigCtx.Done()
-	logger.Info("shutdown_signal_received")
 
-	return a.Shutdown(context.Background())
+	var terminal string
+	select {
+	case <-sigCtx.Done():
+		logger.Info("shutdown_signal_received")
+	case terminal = <-a.TerminalNotify():
+		logger.Error("wa_terminal", "reason", terminal)
+	}
+
+	shutdownErr := a.Shutdown(context.Background())
+	if terminal != "" {
+		if shutdownErr != nil {
+			return fmt.Errorf("%w (shutdown: %v)", terminalError(terminal), shutdownErr)
+		}
+		return terminalError(terminal)
+	}
+	return shutdownErr
+}
+
+// terminalError maps a terminal reason onto the exit error. Non-nil for every
+// terminal reason: the process must exit nonzero so systemd restarts it.
+func terminalError(reason string) error {
+	switch reason {
+	case "logged_out":
+		return wa.ErrTerminalLoggedOut
+	case "replaced":
+		return wa.ErrTerminalReplaced
+	case "max_reconnect":
+		return wa.ErrTerminalMaxReconnect
+	default:
+		return fmt.Errorf("wa: terminal condition %q", reason)
+	}
 }
 
 // runCheck implements -check: config load, preflight, store open/close — exit
