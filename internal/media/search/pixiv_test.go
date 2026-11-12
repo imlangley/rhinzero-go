@@ -20,6 +20,21 @@ func srvHost(raw string) string {
 	return u.Hostname()
 }
 
+// roundTripperFunc adapts a func to http.RoundTripper. A non-*http.Transport
+// RoundTripper is the documented trusted-offline seam: the shared
+// ai/tools.NewPublicHTTPClient factory returns it unchanged (no dial-pin), so
+// an httptest server on loopback is reachable in tests without weakening the
+// production pin.
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// offlineClient wraps an httptest server's transport in the trusted seam so the
+// pixiv client talks to the loopback test server.
+func offlineClient(srv *httptest.Server) *http.Client {
+	return &http.Client{Transport: roundTripperFunc(srv.Client().Transport.RoundTrip)}
+}
+
 // ── pure normalization / filtering (v1 pixiv.js parity) ────────────────────
 
 func r18Illust() pixivIllust {
@@ -136,7 +151,7 @@ func TestPixivTokenFlowAndSearch(t *testing.T) {
 	})
 	c.pixivHosts = map[string]bool{host: true}
 	// httptest.Client trusts the server's self-signed cert.
-	c.HTTP = srv.Client()
+	c.httpClient = offlineClient(srv)
 
 	// Two searches: the token must be fetched ONCE and reused.
 	for i := 0; i < 2; i++ {
@@ -190,7 +205,7 @@ func TestPixiv401ForcesRefresh(t *testing.T) {
 		PixivAuthURL:      srv.URL + "/auth/token",
 	})
 	c.pixivHosts = map[string]bool{host: true}
-	c.HTTP = srv.Client()
+	c.httpClient = offlineClient(srv)
 
 	if _, err := c.Pixiv(context.Background(), Args{Text: "x", Amount: 5, Page: 1}, PixivSafe); err != nil {
 		t.Fatalf("Pixiv: %v", err)
@@ -226,7 +241,7 @@ func TestPixivConcurrentSearchSingleTokenRefresh(t *testing.T) {
 		PixivAuthURL:      srv.URL + "/auth/token",
 	})
 	c.pixivHosts = map[string]bool{host: true}
-	c.HTTP = srv.Client()
+	c.httpClient = offlineClient(srv)
 
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
