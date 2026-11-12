@@ -264,6 +264,56 @@ func TestPixivHostAllowlistRejectsForeignHost(t *testing.T) {
 	}
 }
 
+// TestPixivConcurrentRefreshAndErrorNoSecretLeak drives concurrent searches
+// where the provider half-fails: the shared token refresh must not race and no
+// configured secret (refresh token or access token) may reach the error text.
+func TestPixivConcurrentRefreshAndErrorNoSecretLeak(t *testing.T) {
+	var tokenCalls, searchCalls int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/token":
+			atomic.AddInt64(&tokenCalls, 1)
+			w.Write([]byte(`{"response":{"access_token":"tok-secret-abc","expires_in":3600}}`)) //nolint:errcheck
+		case "/v1/search/illust":
+			if atomic.AddInt64(&searchCalls, 1)%2 == 0 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Write([]byte(`{"illusts":[]}`)) //nolint:errcheck
+		}
+	}))
+	defer srv.Close()
+	host := srvHost(srv.URL)
+	c := NewClient(ClientOptions{
+		Fetch:             SafeFetch,
+		PixivRefreshToken: "refresh-secret-xyz",
+		PixivAPIBase:      srv.URL,
+		PixivAuthURL:      srv.URL + "/auth/token",
+	})
+	c.pixivHosts = map[string]bool{host: true}
+	c.httpClient = offlineClient(srv)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := c.Pixiv(context.Background(), Args{Text: "x", Amount: 1, Page: 1}, PixivSafe)
+			if err == nil {
+				return
+			}
+			msg := err.Error()
+			if strings.Contains(msg, "refresh-secret-xyz") || strings.Contains(msg, "tok-secret-abc") {
+				t.Errorf("secret leaked into error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if tokenCalls != 1 {
+		t.Fatalf("token refreshed %d times under concurrency, want 1", tokenCalls)
+	}
+}
+
 // ── trace.moe ──────────────────────────────────────────────────────────────
 
 func TestTraceMoeParsesEnvelopeAndPostsBody(t *testing.T) {

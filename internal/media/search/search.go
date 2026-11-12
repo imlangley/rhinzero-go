@@ -72,7 +72,11 @@ const (
 	// MaxVideoBytes keeps one downloaded video inside WhatsApp's media limit.
 	MaxVideoBytes = 16 << 20
 	// maxImageDimension rejects decompression bombs before pixel allocation.
-	maxImageDimension = 8192
+	// 4096 keeps the bound compatible with the rest of the media pipeline
+	// (maker_cmds.go DecodeBounded calls use the same 4096): a 4096x4096 RGBA
+	// frame is ~64 MiB, inside the process's 150 MB / GOMEMLIMIT 120 MiB
+	// budget, whereas the previous 8192 would have allowed a ~256 MiB frame.
+	maxImageDimension = 4096
 
 	// pixivSearchPageSize / pixivMaxBackfillBatches are v1 pixiv.js:10-11.
 	pixivSearchPageSize     = 30
@@ -144,19 +148,34 @@ func defaultFetch(opts ClientOptions) FetchFunc {
 // endpoint takes a raw body). It validates the URL (ai/tools.ValidatePublicURL,
 // which also rejects a URL with userinfo) and reuses the shared secured client
 // factory, so the POST inherits the same dial-time DNS pin and per-hop redirect
-// guard as GET. It adds NO SSRF policy of its own.
+// guard as GET. It adds NO SSRF policy of its own EXCEPT a stricter redirect
+// rule for body-carrying requests.
 //
 // The factory returns a fresh client that owns its transport clone; this call
 // closes that idle pool. Any caller settings on a shared base are never mutated
-// (the factory copies before wrapping).
+// (the factory copies before wrapping): the stricter redirect policy is set on
+// the factory COPY, never on the caller's client.
 func postGuarded(ctx context.Context, base *http.Client, req Request) ([]byte, error) {
+	if req.MaxBytes <= 0 {
+		return nil, fmt.Errorf("search: maxBytes must be positive, got %d", req.MaxBytes)
+	}
+	// Derive the deadline BEFORE any work, so DNS validation and the request
+	// share one budget instead of leaving resolution unbounded.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
 	u, err := aitools.ValidatePublicURL(ctx, req.URL, nil)
 	if err != nil {
 		return nil, err
 	}
 	client := aitools.NewPublicHTTPClient(base)
 	defer client.CloseIdleConnections()
-	client.Timeout = 30 * time.Second
+	// Refuse every redirect on the copy: a 307/308 would replay the user's
+	// reverse-search bytes to another origin. The 3xx surfaces as a non-2xx
+	// status below, so no second request is ever issued.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return fmt.Errorf("search: POST redirect ditolak")
+	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, req.Method, u.String(), bytes.NewReader(req.Body))
 	if err != nil {
@@ -168,7 +187,9 @@ func postGuarded(ctx context.Context, base *http.Client, req Request) ([]byte, e
 	httpReq.Header.Set("User-Agent", "rhinzero-bot/1.0")
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("search: fetch: %w", err)
+		// *url.Error echoes the request URL (query/key); strip it while
+		// keeping the wrapped cause so errors.Is still matches ctx/sentinels.
+		return nil, fmt.Errorf("search: fetch: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -183,6 +204,19 @@ func postGuarded(ctx context.Context, base *http.Client, req Request) ([]byte, e
 		return nil, fmt.Errorf("search: response exceeded %d bytes", req.MaxBytes)
 	}
 	return body, nil
+}
+
+// sanitizeURLError strips a *url.Error's URL (which carries the query string
+// and any key) while keeping the wrapped cause so errors.Is still matches
+// context.Canceled/DeadlineExceeded and the ai/tools sentinels.
+func sanitizeURLError(err error) error {
+	for {
+		var ue *url.Error
+		if !errors.As(err, &ue) {
+			return err
+		}
+		err = ue.Err
+	}
 }
 
 // ClientOptions is the copyable input for NewClient (Client itself carries a
@@ -385,6 +419,12 @@ func (c *Client) xterm(ctx context.Context, path string, params url.Values, out 
 
 // redact strips configured secrets out of an error message. Provider errors
 // are surfaced to users, so a key or refresh token must never survive.
+//
+// The immutable config secrets (XTermKey / PixivRefreshToken) are safe to read
+// without the mutex. The CACHED access token is deliberately NOT inspected:
+// accessToken holds tokenMu while calling pixivDo → redact, so locking here
+// would deadlock, and the token only ever rides an Authorization header that a
+// transport *url.Error* never echoes (the URL itself is sanitized before this).
 func (c *Client) redact(err error) error {
 	if err == nil {
 		return nil
@@ -396,7 +436,7 @@ func (c *Client) redact(err error) error {
 	}
 	msg := err.Error()
 	changed := false
-	for _, secret := range []string{c.XTermKey, c.PixivRefreshToken, c.token} {
+	for _, secret := range []string{c.XTermKey, c.PixivRefreshToken} {
 		if len(secret) >= 6 && strings.Contains(msg, secret) {
 			msg = strings.ReplaceAll(msg, secret, "[redacted]")
 			changed = true
@@ -412,22 +452,42 @@ func (c *Client) redact(err error) error {
 
 // pixivDo performs one request against an allowlisted pixiv host and reads at
 // most maxBytes+1. No user-controlled URL can reach it: callers pass either a
-// constant endpoint or an i.pximg.net image URL, and every redirect hop is
-// re-checked against the same fixed-host allowlist so auth headers/keys can
-// never be replayed to another host. The base client comes from the shared
-// secured factory (dial-time DNS pin); a shallow copy carries the host-locked
-// redirect policy so the parent's shared client is never mutated.
+// constant endpoint or an i.pximg.net image URL. Before the request each URL is
+// validated for https scheme, absence of userinfo, an allowed (default) port,
+// and membership in the fixed allowlist; every redirect hop is re-checked with
+// the SAME rules PLUS same-origin against the initial host, so a credential-
+// bearing request (Authorization bearer / refresh-token form / Referer) can
+// never be replayed to a different origin on the allowlist. The base client
+// comes from the shared secured factory (dial-time DNS pin); a shallow copy
+// carries the origin-locked redirect policy so the parent's shared client is
+// never mutated.
+//
+// Errors never carry the URL or the token: sanitizeURLError strips the
+// *url.Error URL (and redact removes any secret that slipped through).
 func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map[string]string, body io.Reader, maxBytes int) ([]byte, int, error) {
-	u, err := url.Parse(rawURL)
+	if maxBytes <= 0 {
+		return nil, 0, fmt.Errorf("search: maxBytes must be positive, got %d", maxBytes)
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return nil, 0, fmt.Errorf("search: pixiv url tidak valid")
+		return nil, 0, fmt.Errorf("%w: pixiv url tidak valid", ErrUnsupportedMedia)
 	}
-	if !c.pixivHostAllowed(u.Hostname()) {
-		return nil, 0, fmt.Errorf("%w: pixiv host %q tidak diizinkan", ErrUnsupportedMedia, u.Hostname())
+	if err := c.validatePixivURL(u); err != nil {
+		return nil, 0, err
 	}
+	// For a real (socket-opening) transport, also require the initial host to
+	// resolve to a public address. The trusted offline fake seam skips this so
+	// tests stay offline; same-origin redirects below reuse this validated
+	// origin, so no second DNS probe is needed.
+	if c.realTransport() {
+		if _, err := aitools.ValidatePublicURL(ctx, u.String(), nil); err != nil {
+			return nil, 0, err
+		}
+	}
+	origin := strings.ToLower(u.Host)
 	client := *c.httpClient
-	client.CheckRedirect = c.pixivRedirectPolicy
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+	client.CheckRedirect = c.pixivRedirectPolicy(origin)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, 0, fmt.Errorf("search: pixiv request: %w", err)
 	}
@@ -436,7 +496,7 @@ func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, c.redact(fmt.Errorf("search: pixiv transport: %w", err))
+		return nil, 0, c.redact(fmt.Errorf("search: pixiv transport: %w", sanitizeURLError(err)))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
@@ -449,17 +509,53 @@ func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map
 	return data, resp.StatusCode, nil
 }
 
-// pixivRedirectPolicy refuses any redirect that leaves the fixed pixiv host
-// allowlist (and any chain longer than MaxRedirectHops), so a signed auth POST
-// or a key-bearing request is never replayed to another host.
-func (c *Client) pixivRedirectPolicy(req *http.Request, via []*http.Request) error {
-	if len(via) >= aitools.MaxRedirectHops {
-		return fmt.Errorf("search: pixiv redirect chain exceeded %d hops", aitools.MaxRedirectHops)
+// validatePixivURL enforces the fixed-host guard on one URL: no userinfo, an
+// allowlisted hostname, and — in production — https on the default port. An
+// allowlist match alone is not enough: pixiv hosts share a DNS name, not an
+// origin, so scheme/userinfo/port must also hold.
+//
+// The pixivHosts map is the test-only seam (httptest loopback servers speak
+// http on a random port); production never sets it, so the strict https/443
+// rule always applies there.
+func (c *Client) validatePixivURL(u *url.URL) error {
+	if u.User != nil {
+		return fmt.Errorf("%w: pixiv url dengan kredensial ditolak", ErrUnsupportedMedia)
 	}
-	if !c.pixivHostAllowed(req.URL.Hostname()) {
-		return fmt.Errorf("%w: pixiv redirect ke host %q ditolak", ErrUnsupportedMedia, req.URL.Hostname())
+	if !c.pixivHostAllowed(u.Hostname()) {
+		return fmt.Errorf("%w: pixiv host %q tidak diizinkan", ErrUnsupportedMedia, u.Hostname())
+	}
+	if c.pixivHosts != nil {
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return fmt.Errorf("%w: pixiv scheme %q ditolak", ErrUnsupportedMedia, u.Scheme)
+		}
+		return nil
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("%w: pixiv scheme %q ditolak", ErrUnsupportedMedia, u.Scheme)
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return fmt.Errorf("%w: pixiv port %q ditolak", ErrUnsupportedMedia, p)
 	}
 	return nil
+}
+
+// pixivRedirectPolicy refuses any redirect that leaves the initial origin
+// (scheme+host+port), fails the URL guard, or exceeds MaxRedirectHops, so a
+// signed auth POST or a key-bearing request is never replayed to another host
+// — even one on the same allowlist.
+func (c *Client) pixivRedirectPolicy(origin string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= aitools.MaxRedirectHops {
+			return fmt.Errorf("search: pixiv redirect chain exceeded %d hops", aitools.MaxRedirectHops)
+		}
+		if err := c.validatePixivURL(req.URL); err != nil {
+			return err
+		}
+		if !strings.EqualFold(req.URL.Host, origin) {
+			return fmt.Errorf("%w: pixiv redirect ke origin %q ditolak", ErrUnsupportedMedia, req.URL.Host)
+		}
+		return nil
+	}
 }
 
 // pixivHostAllowed is the v1 trust set for pixiv traffic (pixiv.js:225-230,
@@ -470,6 +566,18 @@ func (c *Client) pixivHostAllowed(host string) bool {
 		return c.pixivHosts[strings.ToLower(host)]
 	}
 	return pixivHostAllowed(host)
+}
+
+// realTransport reports whether the pixiv client opens real sockets (the
+// shared factory or the stdlib transport). A trusted non-*http.Transport fake
+// (the offline test seam) is not a real dialer, so the DNS public-address
+// probe is skipped for it — the production guard is never weakened.
+func (c *Client) realTransport() bool {
+	if c.httpClient == nil || c.httpClient.Transport == nil {
+		return true
+	}
+	_, ok := c.httpClient.Transport.(*http.Transport)
+	return ok
 }
 
 func pixivHostAllowed(host string) bool {
