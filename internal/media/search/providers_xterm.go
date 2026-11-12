@@ -17,6 +17,12 @@ import (
 //	pinterestvideo.js:3-9  GET /api/search/pinterest-video?query=&key=  → {data: {pins: []}}
 //	pinterestvideo.js:11-20 GET /api/downloader/pinterest?url=&key=     → {data: {videos: {…: {url}}}}
 //	googleimage.js:3-10    GET /api/search/google-image?query=&key=     → {data: []}
+//
+// Adaptation (recorded, not exact v1): the XTerm query parameters are encoded
+// exactly ONCE by url.Values. v1 passed `encodeURIComponent(query)` into
+// URLSearchParams.set (googleimage.js:5), i.e. double-encoded, which garbles
+// non-ASCII/spaces for the provider. Single UTF-8 encoding is the intended
+// behavior for all four endpoints here.
 
 // pinterestSearchPayload is the v1 `{ data }` envelope; data is a bare array of
 // image URL strings.

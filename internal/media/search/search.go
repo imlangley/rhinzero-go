@@ -99,7 +99,7 @@ type Request struct {
 	URL      string
 	MaxBytes int
 	// Method defaults to GET. A non-GET method (trace.moe's image POST) needs
-	// Body/ContentType and is served by the guarded POST path in SafeFetch.
+	// Body/ContentType and is served by the parent-injected POST client.
 	Method      string
 	Body        []byte
 	ContentType string
@@ -109,38 +109,55 @@ type Request struct {
 // every redirect hop as public and MUST bound the body to MaxBytes.
 type FetchFunc func(ctx context.Context, req Request) ([]byte, error)
 
-// SafeFetch is the default FetchFunc. GET delegates to ai/tools.SafeFetch,
-// which validates the URL and every redirect hop (SSRF guard) and reads at
-// most maxBytes+1. A non-GET request is served by postGuarded, which reuses the
-// SAME ai/tools.ValidatePublicURL guard (no second SSRF implementation) and
-// refuses redirects outright.
+// SafeFetch is the default FetchFunc for a client with no injected fetcher and
+// no parent HTTP client. It implements NO SSRF policy of its own: GET delegates
+// to ai/tools.SafeFetch and POST to postGuarded, both using the shared
+// ai/tools SSRF plumbing (single URL + redirect guard, shared secured client
+// factory). No pinnedDial/BlockedIP policy is duplicated here.
 func SafeFetch(ctx context.Context, req Request) ([]byte, error) {
+	return fetchWith(ctx, nil, req)
+}
+
+// fetchWith routes one Request through the shared SSRF plumbing, using base
+// (the parent's PublicHTTPClient) when non-nil.
+func fetchWith(ctx context.Context, base *http.Client, req Request) ([]byte, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err() // never open a request after cancel
+	default:
+	}
 	if req.Method == "" || strings.EqualFold(req.Method, http.MethodGet) {
-		body, _, err := aitools.SafeFetch(ctx, nil, req.URL, req.MaxBytes)
+		body, _, err := aitools.SafeFetch(ctx, base, req.URL, req.MaxBytes)
 		return body, err
 	}
-	return postGuarded(ctx, req)
+	return postGuarded(ctx, base, req)
+}
+
+// defaultFetch binds the parent's PublicHTTPClient into a FetchFunc.
+func defaultFetch(opts ClientOptions) FetchFunc {
+	return func(ctx context.Context, req Request) ([]byte, error) {
+		return fetchWith(ctx, opts.PublicHTTPClient, req)
+	}
 }
 
 // postGuarded is the minimal POST path used by trace.moe (its image-search
-// endpoint takes a raw body). It reuses ai/tools.ValidatePublicURL — the
-// existing SSRF guard — for the URL, refuses redirects outright, and pins the
-// dial to a validated public IP (pinnedTransport) so a rebinding hostname
-// cannot reach a loopback/LAN address.
-func postGuarded(ctx context.Context, req Request) ([]byte, error) {
+// endpoint takes a raw body). It validates the URL (ai/tools.ValidatePublicURL,
+// which also rejects a URL with userinfo) and reuses the shared secured client
+// factory, so the POST inherits the same dial-time DNS pin and per-hop redirect
+// guard as GET. It adds NO SSRF policy of its own.
+//
+// The factory returns a fresh client that owns its transport clone; this call
+// closes that idle pool. Any caller settings on a shared base are never mutated
+// (the factory copies before wrapping).
+func postGuarded(ctx context.Context, base *http.Client, req Request) ([]byte, error) {
 	u, err := aitools.ValidatePublicURL(ctx, req.URL, nil)
 	if err != nil {
 		return nil, err
 	}
-	transport := pinnedTransport(30 * time.Second)
-	defer transport.CloseIdleConnections()
-	client := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := aitools.NewPublicHTTPClient(base)
+	defer client.CloseIdleConnections()
+	client.Timeout = 30 * time.Second
+
 	httpReq, err := http.NewRequestWithContext(ctx, req.Method, u.String(), bytes.NewReader(req.Body))
 	if err != nil {
 		return nil, fmt.Errorf("search: request: %w", err)
@@ -171,13 +188,18 @@ func postGuarded(ctx context.Context, req Request) ([]byte, error) {
 // ClientOptions is the copyable input for NewClient (Client itself carries a
 // mutex, so it is never passed by value).
 type ClientOptions struct {
-	Fetch             FetchFunc
+	Fetch FetchFunc
+	// PublicHTTPClient is the parent-owned SSRF-safe HTTP client (the future
+	// shared pinned client). Every outbound provider call routes through it:
+	// GET via ai/tools.SafeFetch and POST via postGuarded, plus pixiv's
+	// fixed-host header-bearing calls. nil uses the stdlib default (still
+	// guarded by ai/tools.ValidatePublicURL in the fetch wrappers).
+	PublicHTTPClient  *http.Client
 	XTermURL          string
 	XTermKey          string
 	PixivRefreshToken string
 	PixivAPIBase      string
 	PixivAuthURL      string
-	HTTP              *http.Client
 	Now               func() time.Time
 }
 
@@ -197,10 +219,15 @@ type Client struct {
 	// (pixiv.js:225-226) and are overridable for tests.
 	PixivAPIBase string
 	PixivAuthURL string
-	// HTTP serves pixiv only: token refresh is a signed POST and search/image
-	// reads need Authorization/Referer headers. Every pixiv URL is a fixed
-	// host allowlisted below, so no user-controlled URL reaches this client.
-	HTTP *http.Client
+	// httpClient serves pixiv only: token refresh is a signed POST and
+	// search/image reads need Authorization/Referer headers. Every pixiv URL is
+	// a fixed allowlisted host, so no user-controlled URL reaches it. It is the
+	// parent's PublicHTTPClient when supplied, otherwise a client derived from
+	// the shared secured factory (ownedHTTP then true).
+	httpClient *http.Client
+	// ownedHTTP is true when httpClient was created here (not the parent's
+	// shared client), so Close may release its idle pool.
+	ownedHTTP bool
 
 	// Now is the clock (tests). nil → time.Now.
 	Now func() time.Time
@@ -217,17 +244,17 @@ type Client struct {
 // NewClient fills the documented defaults.
 func NewClient(opts ClientOptions) *Client {
 	c := &Client{
-		Fetch:             opts.Fetch,
 		XTermURL:          opts.XTermURL,
 		XTermKey:          opts.XTermKey,
 		PixivRefreshToken: opts.PixivRefreshToken,
 		PixivAPIBase:      opts.PixivAPIBase,
 		PixivAuthURL:      opts.PixivAuthURL,
-		HTTP:              opts.HTTP,
+		httpClient:        opts.PublicHTTPClient,
 		Now:               opts.Now,
 	}
+	c.Fetch = opts.Fetch
 	if c.Fetch == nil {
-		c.Fetch = SafeFetch
+		c.Fetch = defaultFetch(opts)
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -238,14 +265,13 @@ func NewClient(opts ClientOptions) *Client {
 	if c.PixivAuthURL == "" {
 		c.PixivAuthURL = "https://oauth.secure.pixiv.net/auth/token"
 	}
-	if c.HTTP == nil {
-		c.HTTP = &http.Client{
-			Timeout:   20 * time.Second,
-			Transport: pinnedTransport(20 * time.Second),
-			// Pixiv JSON APIs never need a redirect; refusing them keeps a
-			// provider from steering this client at another host.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
+	if c.httpClient == nil {
+		// No parent client supplied: derive one from the shared secured
+		// factory so the fixed-host pixiv calls still get the dial-time DNS
+		// pin. The factory copies, so the default transport is never mutated.
+		c.httpClient = aitools.NewPublicHTTPClient(nil)
+		c.httpClient.Timeout = 20 * time.Second
+		c.ownedHTTP = true
 	}
 	return c
 }
@@ -255,6 +281,15 @@ func (c *Client) now() time.Time {
 		return time.Now()
 	}
 	return c.Now()
+}
+
+// Close releases the idle pool of a client this package created. It is a no-op
+// when the parent supplied (and owns) the shared PublicHTTPClient; a shared
+// trusted client is never closed here. Safe to call once at shutdown.
+func (c *Client) Close() {
+	if c != nil && c.ownedHTTP && c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
+	}
 }
 
 // get performs one bounded GET through the injected FetchFunc.
@@ -377,7 +412,11 @@ func (c *Client) redact(err error) error {
 
 // pixivDo performs one request against an allowlisted pixiv host and reads at
 // most maxBytes+1. No user-controlled URL can reach it: callers pass either a
-// constant endpoint or an i.pximg.net image URL.
+// constant endpoint or an i.pximg.net image URL, and every redirect hop is
+// re-checked against the same fixed-host allowlist so auth headers/keys can
+// never be replayed to another host. The base client comes from the shared
+// secured factory (dial-time DNS pin); a shallow copy carries the host-locked
+// redirect policy so the parent's shared client is never mutated.
 func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map[string]string, body io.Reader, maxBytes int) ([]byte, int, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -386,6 +425,8 @@ func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map
 	if !c.pixivHostAllowed(u.Hostname()) {
 		return nil, 0, fmt.Errorf("%w: pixiv host %q tidak diizinkan", ErrUnsupportedMedia, u.Hostname())
 	}
+	client := *c.httpClient
+	client.CheckRedirect = c.pixivRedirectPolicy
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return nil, 0, fmt.Errorf("search: pixiv request: %w", err)
@@ -393,7 +434,7 @@ func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.HTTP.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, c.redact(fmt.Errorf("search: pixiv transport: %w", err))
 	}
@@ -406,6 +447,19 @@ func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map
 		return nil, resp.StatusCode, fmt.Errorf("search: pixiv response exceeded %d bytes", maxBytes)
 	}
 	return data, resp.StatusCode, nil
+}
+
+// pixivRedirectPolicy refuses any redirect that leaves the fixed pixiv host
+// allowlist (and any chain longer than MaxRedirectHops), so a signed auth POST
+// or a key-bearing request is never replayed to another host.
+func (c *Client) pixivRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= aitools.MaxRedirectHops {
+		return fmt.Errorf("search: pixiv redirect chain exceeded %d hops", aitools.MaxRedirectHops)
+	}
+	if !c.pixivHostAllowed(req.URL.Hostname()) {
+		return fmt.Errorf("%w: pixiv redirect ke host %q ditolak", ErrUnsupportedMedia, req.URL.Hostname())
+	}
+	return nil
 }
 
 // pixivHostAllowed is the v1 trust set for pixiv traffic (pixiv.js:225-230,
