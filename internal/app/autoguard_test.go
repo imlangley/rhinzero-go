@@ -1,6 +1,7 @@
 package app
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
@@ -34,7 +35,6 @@ func TestAIMatchedReason(t *testing.T) {
 // machine signal is present (v1 requires_machine_signal semantics).
 func TestAIMatchedReasonMachineSignal(t *testing.T) {
 	g := &config.AIGuardConfig{
-		Enabled: true,
 		Categories: []config.AIGuardCategoryConfig{
 			{
 				Reason: "transactional",
@@ -56,7 +56,7 @@ func TestAIMatchedReasonMachineSignal(t *testing.T) {
 	}
 }
 
-// TestResolveAutoAIGuardBypasses: owner bypass is upstream of the guard by
+// TestResolveAutoAIGuardSkipsOTP: owner bypass is upstream of the guard by
 // design (v1 isOwner → skip:false); here verify guard integration only.
 func TestResolveAutoAIGuardSkipsOTP(t *testing.T) {
 	a := &App{}
@@ -67,4 +67,80 @@ func TestResolveAutoAIGuardSkipsOTP(t *testing.T) {
 	if reason := a.autoAIGuardReason("pagi bot, makan udah?"); reason != "" {
 		t.Errorf("normal chat guarded as %q", reason)
 	}
+}
+
+// TestAIGuardNumericBoundaries ports v1's NUMERIC_CODE_PATTERN edge behavior:
+// only a 4..8 digit run is a code; a 9+ contiguous run (phone number) is not.
+func TestAIGuardNumericBoundaries(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"kode 123", false},            // 3 digits
+		{"kode 1234", true},            // 4 digits (lower bound)
+		{"kode 12345678", true},        // 8 digits (upper bound)
+		{"kode 123456789", false},      // 9 contiguous digits — phone-like
+		{"kode 1234567890", false},     // 10 contiguous digits
+		{"kode 1234 5678", true},       // spaced run, valid boundary
+		{"kode 123-456", true},         // dashed run
+		{"nomor 6281234567890", false}, // phone in text, not a code
+		{"otp 12 34 56 78 90", true},   // spaced, separator after 4..8
+		{"kode 123456789 0", false},    // 9-run then orphan digit: no boundary
+		{"kode 12345678 9", true},      // 8-run followed by separator
+	}
+	for _, tc := range cases {
+		if got := aiGuardHasNumericCode(tc.text); got != tc.want {
+			t.Errorf("aiGuardHasNumericCode(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestAIGuardUppercaseAndNormalization: the keyword matcher is
+// case-insensitive (v1 /i) and collapses whitespace across multiword keywords.
+func TestAIGuardUppercaseAndNormalization(t *testing.T) {
+	g := &fallbackAIGuard
+	for _, text := range []string{
+		"KODE OTP 483920 JANGAN BAGIKAN",
+		"kode   otp   483920\n  jangan   bagikan",
+		"Code otp 4839 do not share",
+	} {
+		if got := aiGuardMatchedReason(g, normalizeAIGuardText(text)); got != "verification_code" {
+			t.Errorf("reason(%q) = %q, want verification_code", text, got)
+		}
+	}
+}
+
+// TestAIGuardCategoryReasonSignal: a known machine reason demands the machine
+// signal even without requires_machine_signal (v1 needsSignal ===
+// hasOwnProperty(MACHINE_SIGNAL_BY_REASON, reason)).
+func TestAIGuardCategoryReasonSignal(t *testing.T) {
+	g := &config.AIGuardConfig{Categories: []config.AIGuardCategoryConfig{{
+		Reason:        "order_shipping",
+		KeywordGroups: [][]string{{"paket"}, {"dikirim"}},
+		// RequiresMachineSignal deliberately false.
+	}}}
+	if got := aiGuardMatchedReason(g, normalizeAIGuardText("paket gw dikirim dari toko")); got != "" {
+		t.Errorf("human shipping recount guarded as %q, want no match", got)
+	}
+	if got := aiGuardMatchedReason(g, normalizeAIGuardText("paket anda telah dikirim")); got != "order_shipping" {
+		t.Errorf("machine shipping = %q, want order_shipping", got)
+	}
+}
+
+// TestAIGuardConcurrentMatches exercises the shared keyword cache under the
+// race detector — an unsynchronized map here panics or races.
+func TestAIGuardConcurrentMatches(t *testing.T) {
+	g := &fallbackAIGuard
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				_ = aiGuardMatchedReason(g, normalizeAIGuardText("kode otp 483920 jangan bagikan"))
+				_ = aiGuardMatchedReason(g, normalizeAIGuardText("halo apa kabar"))
+			}
+		}(i)
+	}
+	wg.Wait()
 }

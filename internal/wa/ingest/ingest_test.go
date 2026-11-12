@@ -519,6 +519,111 @@ func TestNormalizeLIDSenderGroupChatUnchanged(t *testing.T) {
 	}
 }
 
+// ---- altForParticipant: LID is opaque, resolution is stanza-pairing only ----
+
+// A crafted LID whose digit tail equals another user's phone must NOT resolve.
+// The old code sliced the last 12 digits out of the LID user half and compared
+// them to the phone JID — LIDs are opaque, so that derivation was bogus.
+func TestAltForParticipantRejectsCraftedLIDSuffix(t *testing.T) {
+	owner := userJID("628999999999")
+	info := types.MessageInfo{MessageSource: types.MessageSource{
+		Sender:    types.JID{User: "30168034869324", Server: types.HiddenUserServer},
+		SenderAlt: owner,
+	}}
+	// LID tail "28999999999" ≠ owner (628999999999) but is a plausible
+	// collision; it must not map to the sender's phone.
+	for _, crafted := range []string{
+		"301680348628999999999@lid", // suffix embeds another phone's tail
+		"3016803486 28999@s.lid",
+	} {
+		if got := altForParticipant(crafted, info); got != "" {
+			t.Errorf("crafted LID %q resolved to %q, want raw (no mapping)", crafted, got)
+		}
+	}
+}
+
+func TestAltForParticipantResolvesRealPair(t *testing.T) {
+	lid := types.JID{User: "30168034869324", Server: types.HiddenUserServer}
+	phone := userJID("628515911924")
+
+	// Quoted participant IS the stanza sender: Sender(LID)+SenderAlt(PN).
+	info := types.MessageInfo{MessageSource: types.MessageSource{Sender: lid, SenderAlt: phone}}
+	if got := altForParticipant(lid.String(), info); got != phone.String() {
+		t.Errorf("sender pair: got %q, want %q", got, phone.String())
+	}
+	// Device suffix on the participant (e.g. :12) still matches, device-stripped.
+	lidDevice := types.JID{User: lid.User, Server: lid.Server, Device: 12}
+	if got := altForParticipant(lidDevice.String(), info); got != phone.String() {
+		t.Errorf("device variant: got %q, want %q", got, phone.String())
+	}
+
+	// Bot's own frame: Chat is the peer LID, RecipientAlt its phone.
+	own := types.MessageInfo{MessageSource: types.MessageSource{
+		Chat: lid, RecipientAlt: phone, IsFromMe: true,
+	}}
+	if got := altForParticipant(lid.String(), own); got != phone.String() {
+		t.Errorf("own chat pair: got %q, want %q", got, phone.String())
+	}
+
+	// Phone-form participant needs no resolution.
+	if got := altForParticipant(phone.String(), info); got != "" {
+		t.Errorf("phone participant: got %q, want empty", got)
+	}
+	// Unknown member: no pairing in the stanza → raw.
+	other := types.JID{User: "99887766554433", Server: types.HiddenUserServer}
+	if got := altForParticipant(other.String(), info); got != "" {
+		t.Errorf("unknown member: got %q, want empty", got)
+	}
+	// SenderAlt without a phone side must not fabricate one.
+	altless := types.MessageInfo{MessageSource: types.MessageSource{Sender: lid}}
+	if got := altForParticipant(lid.String(), altless); got != "" {
+		t.Errorf("no phone side: got %q, want empty", got)
+	}
+}
+
+// Quoted LID participants that match the sender resolve end-to-end through
+// Normalize; unknown ones stay raw in Quoted.Participant.
+func TestNormalizeQuotedParticipantAlt(t *testing.T) {
+	lid := types.JID{User: "30168034869324", Server: types.HiddenUserServer}
+	phone := userJID("628515911924")
+	quoted := &waE2E.Message{Conversation: ptrStr("old text")}
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: ptrStr(".kick"),
+		ContextInfo: &waE2E.ContextInfo{
+			StanzaID:      ptrStr("Q1"),
+			Participant:   ptrStr(lid.String()),
+			QuotedMessage: quoted,
+		},
+	}}
+	evt := msgEvent(groupJID(), lid, false, msg)
+	evt.Info.SenderAlt = phone
+	env, decision, _ := Normalize(evt, defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d, want next", decision)
+	}
+	if env.QuotedParticipantAlt != phone.String() {
+		t.Errorf("QuotedParticipantAlt = %q, want %q", env.QuotedParticipantAlt, phone.String())
+	}
+
+	// Unknown group member quoting: alt stays empty, raw participant kept.
+	other := types.JID{User: "99887766554433", Server: types.HiddenUserServer}
+	msg2 := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: ptrStr(".kick"),
+		ContextInfo: &waE2E.ContextInfo{
+			StanzaID:      ptrStr("Q2"),
+			Participant:   ptrStr(other.String()),
+			QuotedMessage: quoted,
+		},
+	}}
+	env2, _, _ := Normalize(msgEvent(groupJID(), lid, false, msg2), defaultOpts)
+	if env2.QuotedParticipantAlt != "" {
+		t.Errorf("unknown member alt = %q, want empty", env2.QuotedParticipantAlt)
+	}
+	if env2.Quoted == nil || env2.Quoted.Participant != other.String() {
+		t.Errorf("raw participant lost: %+v", env2.Quoted)
+	}
+}
+
 // ---- dedupe.go -------------------------------------------------------------
 
 func TestDeduperJournal(t *testing.T) {

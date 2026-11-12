@@ -270,12 +270,16 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 		return ai.ChatResponse{}, &TransientError{Cause: fmt.Errorf("provider: %s: %w", model, err)}
 	}
 	defer httpResp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(httpResp.Body, maxResponseBytes))
+	b, err := io.ReadAll(io.LimitReader(httpResp.Body, maxResponseBytes+1))
 	if err != nil {
 		return ai.ChatResponse{}, &TransientError{Cause: fmt.Errorf("provider: read body: %w", err)}
 	}
+	if len(b) > maxResponseBytes {
+		return ai.ChatResponse{}, fmt.Errorf("provider: response exceeds %d bytes", maxResponseBytes)
+	}
 	if httpResp.StatusCode >= 400 {
-		serr := fmt.Errorf("provider: %s: HTTP %d: %s", model, httpResp.StatusCode, truncate(string(b), 200))
+		// Provider error bodies can contain keys and private request text.
+		serr := fmt.Errorf("provider: %s: HTTP %d", model, httpResp.StatusCode)
 		if isTransientStatus(httpResp.StatusCode) {
 			return ai.ChatResponse{}, &TransientError{Cause: serr, Status: httpResp.StatusCode}
 		}
@@ -317,13 +321,6 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 
 // maxResponseBytes bounds one completion body (v1 MAX_RESPONSE_BYTES 4 MiB).
 const maxResponseBytes = 4 << 20
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
-}
 
 // TransientError marks failures eligible for fallback-model failover.
 type TransientError struct {

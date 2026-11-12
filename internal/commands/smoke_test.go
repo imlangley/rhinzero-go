@@ -22,6 +22,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // fakeMedia is the full mockable outbound stack: text + every media verb.
@@ -34,7 +35,6 @@ type fakeMedia struct {
 	audios    [][]byte
 	ptts      int
 	sendErr   error
-	failNext  bool
 }
 
 func (f *fakeMedia) ReplyText(_ context.Context, _, _, _, text string) error {
@@ -46,6 +46,7 @@ func (f *fakeMedia) React(_ context.Context, _, _, emoji string) error {
 	return nil
 }
 func (f *fakeMedia) RevokeMessage(context.Context, string, string, string) error { return nil }
+func (f *fakeMedia) Send(context.Context, string, *waE2E.Message) error          { return f.sendErr }
 func (f *fakeMedia) SendSticker(_ context.Context, _, _ string, webp []byte) error {
 	f.stickers = append(f.stickers, webp)
 	return f.sendErr

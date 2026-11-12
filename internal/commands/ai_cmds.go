@@ -9,8 +9,10 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -88,14 +90,21 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			return nil // AI offline is not a handler error — don't burn credit
 		}
 		env := cc.Envelope
-		text := env.RawArgs
+		text := strings.TrimSpace(env.RawArgs)
 		// Image input: either quoted image or attached image → vision turn.
-		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
-		images := d.collectImages(ctx, env, hasMedia)
-		if hasMedia && len(images) == 0 {
-			// Media present but download failed; the error return refunds.
+		hasImage := imagePresent(env)
+		images := d.collectImages(ctx, env, hasImage)
+		if hasImage && len(images) == 0 {
+			// Image present but download failed; the error return refunds.
 			cc.MarkMediaFailed()
 			return nil
+		}
+		// Nothing to answer: no text and no usable image. Return the usage hint
+		// WITHOUT calling the provider (an empty user turn produces the "empty
+		// room" hallucination this whole lane exists to prevent).
+		if text == "" && len(images) == 0 {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+				"mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa ya 🙌")
 		}
 
 		req := pel.TurnRequest{
@@ -109,8 +118,9 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 				IsGroup:   env.IsGroup,
 				IsOwner:   cc.IsOwner,
 				IsAdmin:   cc.IsGroupAdmin,
-				HasMedia:  hasMedia,
+				HasMedia:  hasImage,
 			},
+			Turn: d.buildTurnContext(ctx, cc),
 		}
 		result, err := d.AI.RunTurn(ctx, req)
 		if err != nil {
@@ -120,6 +130,117 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			return nil
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, result.Text)
+	}
+}
+
+// imagePresent reports whether the frame carries an image-like attachment,
+// current or quoted. Voice notes, stickers and other non-vision media are
+// deliberately excluded: they must not count as "usable image" (an unsupported
+// attachment would otherwise create an empty user turn).
+func imagePresent(env ingest.Envelope) bool {
+	if env.Media.Kind == ingest.MediaImage {
+		return true
+	}
+	return env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaImage
+}
+
+// buildTurnContext assembles the per-turn prompt context from the live
+// envelope, the stored profile and credit status. Group turns never carry
+// plan/credit fields — the composer's BuildSelfProfileBlock drops them by
+// construction.
+//
+// Stored name / XP / AI-usage come from store.Profile (d.DB.GetProfile) because
+// credits.UserCreditStatus does not expose them; the profile row is the same
+// canonical-JID row the credits service reads, so there is no second source of
+// truth. A missing row is not an error — the block then carries only what
+// PeekStatus knows.
+func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext) pel.TurnContext {
+	env := cc.Envelope
+	tc := pel.TurnContext{}
+
+	var storedName string
+	var xp, aiUsage int
+	if d.DB != nil {
+		if p, err := d.DB.GetProfile(ctx, credits.CanonicalUserJID(env.SenderJID)); err == nil && p != nil {
+			storedName = p.PushName
+			xp = int(p.XP)
+			aiUsage = int(p.AIUsageCount)
+		}
+	}
+
+	if d.Credits != nil {
+		if st, err := d.Credits.PeekStatus(ctx, env.SenderJID, env.PushName, cc.IsOwner, d.Tiers); err == nil {
+			if env.IsGroup {
+				st = st.PublicGroupSummary()
+			}
+			tc.Profile = &composer.ProfileBlockInput{
+				Name:         storedName,
+				PushName:     env.PushName,
+				Plan:         st.PlanName,
+				Credits:      int(st.TopupBalance),
+				DailyCredits: int(st.PlanRemaining),
+				ResetLabel:   st.Window.NextResetLabel,
+				Affinity:     st.Affinity.TierLabel,
+				XP:           xp,
+				AIUsageCount: aiUsage,
+				IsGroup:      env.IsGroup,
+			}
+			tc.Affinity = &composer.AffinityBlockInput{
+				Tier:    string(st.Affinity.Tier),
+				Label:   st.Affinity.TierLabel,
+				XP:      xp,
+				IsOwner: cc.IsOwner,
+			}
+		}
+	}
+	if env.Quoted != nil && (env.Quoted.Text != "" || env.Quoted.Media.Kind != ingest.MediaNone) {
+		// Attribution: prefer the phone form (LIDs are opaque), and split the
+		// "@server" tail for the tag — v1 buildReplyContext uses
+		// quotedSender.split("@")[0] and marks the bot's own bubbles as YOU.
+		who := env.Quoted.Participant
+		if env.QuotedParticipantAlt != "" {
+			who = env.QuotedParticipantAlt
+		}
+		tag := jidUserPart(who)
+		tc.Quoted = &pel.QuotedContext{
+			SenderName: tag,
+			SenderTag:  tag,
+			IsBot:      tag != "" && tag == jidUserPart(d.BotJID),
+			Text:       env.Quoted.Text,
+			MediaType:  mediaTypeLabel(env.Quoted.Media.Kind),
+		}
+	}
+	return tc
+}
+
+// jidUserPart returns the user half of a JID ("62812@s.whatsapp.net" →
+// "62812"); a non-JID string is returned unchanged.
+func jidUserPart(jid string) string {
+	if i := strings.IndexByte(jid, '@'); i >= 0 {
+		return jid[:i]
+	}
+	return jid
+}
+
+// mediaTypeLabel maps a MediaKind onto the short label the reply block shows.
+func mediaTypeLabel(k ingest.MediaKind) string {
+	switch k {
+	case ingest.MediaImage:
+		return "image"
+	case ingest.MediaVideo:
+		return "video"
+	case ingest.MediaGif:
+		return "gif"
+	case ingest.MediaSticker, ingest.MediaAnimatedSticker:
+		return "sticker"
+	case ingest.MediaAudio:
+		return "audio"
+	case ingest.MediaVoiceNote:
+		return "voice"
+	case ingest.MediaDocument:
+		return "document"
+	default:
+		return "none"
 	}
 }
 
@@ -235,19 +356,27 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 func (d *Deps) aiPreset() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		args := env.Args
-		// .aipreset or .aipreset list → show preset catalog.
-		if len(args) == 0 || strings.EqualFold(args[0], "list") {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.PresetList())
+		presetArg, prompt := "", ""
+		if env.Command != "aipreset" {
+			// Alias invocation (.naruto): the command word IS the preset, and
+			// any trailing text is the free prompt. v1 ai.js:453-455 does the
+			// same (cht.cmd → aifilters key).
+			presetArg = env.Command
+			prompt = strings.TrimSpace(env.RawArgs)
+		} else {
+			args := env.Args
+			// .aipreset or .aipreset list → show preset catalog.
+			if len(args) == 0 || strings.EqualFold(args[0], "list") {
+				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.PresetList())
+			}
+			presetArg = strings.ToLower(args[0])
+			// preset + optional prompt text.
+			if len(args) > 1 {
+				prompt = strings.Join(args[1:], " ")
+			}
 		}
-		presetArg := strings.ToLower(args[0])
 		if _, ok := vision.FindPreset(presetArg); !ok {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "preset ga ditemukan 🤔 ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`")
-		}
-		// preset + optional prompt text.
-		prompt := ""
-		if len(args) > 1 {
-			prompt = strings.Join(args[1:], " ")
 		}
 		return d.imageEditWithPrompt(ctx, cc, presetArg, prompt)
 	}
@@ -258,19 +387,26 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 func (d *Deps) aiEdit() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		args := env.Args
-		// .aiedit or .aiedit list → show edit catalog.
-		if len(args) == 0 || strings.EqualFold(args[0], "list") {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.EditList())
+		editArg, prompt := "", ""
+		if env.Command != "aiedit" {
+			// Alias invocation (.ironman): the command word IS the edit, and
+			// any trailing text is the free prompt (v1 ai.js:524-525).
+			editArg = env.Command
+			prompt = strings.TrimSpace(env.RawArgs)
+		} else {
+			args := env.Args
+			// .aiedit or .aiedit list → show edit catalog.
+			if len(args) == 0 || strings.EqualFold(args[0], "list") {
+				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, vision.EditList())
+			}
+			editArg = strings.ToLower(args[0])
+			// edit + optional prompt text.
+			if len(args) > 1 {
+				prompt = strings.Join(args[1:], " ")
+			}
 		}
-		editArg := strings.ToLower(args[0])
 		if _, ok := vision.FindEdit(editArg); !ok {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "edit ga ditemukan 🤔 ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`")
-		}
-		// edit + optional prompt text (runs image-edit with the edit prompt).
-		prompt := ""
-		if len(args) > 1 {
-			prompt = strings.Join(args[1:], " ")
 		}
 		return d.imageEditWithPrompt(ctx, cc, editArg, prompt)
 	}

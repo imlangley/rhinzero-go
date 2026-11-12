@@ -1,0 +1,352 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/store"
+)
+
+// newPersonalDB opens a real temp-file store (the dispatcher needs the real
+// transaction semantics, not a fake).
+func newPersonalDB(t *testing.T) *store.DB {
+	t.Helper()
+	db, err := store.Open(context.Background(), store.Options{
+		AppDataPath: filepath.Join(t.TempDir(), "app-data.sqlite"),
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// captureSender records every send and can be told to fail.
+type captureSender struct {
+	mu    sync.Mutex
+	sends []captureSend
+	err   error
+}
+
+type captureSend struct {
+	ChatJID   string
+	MessageID string
+	Text      string
+}
+
+func (c *captureSender) send(_ context.Context, chatJID, messageID, text string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sends = append(c.sends, captureSend{ChatJID: chatJID, MessageID: messageID, Text: text})
+	return c.err
+}
+
+func (c *captureSender) snapshot() []captureSend {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]captureSend(nil), c.sends...)
+}
+
+const (
+	ownerA = "628111111111@s.whatsapp.net"
+	ownerB = "628222222222@s.whatsapp.net"
+)
+
+func seedReminder(t *testing.T, db *store.DB, owner, text string, dueAt, now int64) store.Reminder {
+	t.Helper()
+	r, err := db.CreateReminder(context.Background(), store.CreateReminderInput{
+		OwnerJID: owner, ChatJID: owner, SourceChatJID: owner, Text: text, DueAt: dueAt,
+	}, now)
+	if err != nil {
+		t.Fatalf("seed reminder: %v", err)
+	}
+	return r
+}
+
+// ── happy path ─────────────────────────────────────────────────────────────
+
+func TestDispatchSendsDueReminderToOwnerDM(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	r := seedReminder(t, db, ownerA, "minum obat", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+
+	sender := &captureSender{}
+	rep, err := DispatchDueReminders(context.Background(), db, sender.send, now)
+	if err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if rep.Checked != 1 || rep.Sent != 1 || rep.Failed != 0 {
+		t.Fatalf("report = %+v, want checked/sent 1", rep)
+	}
+	sends := sender.snapshot()
+	if len(sends) != 1 {
+		t.Fatalf("sends = %d, want 1", len(sends))
+	}
+	if sends[0].ChatJID != ownerA {
+		t.Fatalf("delivered to %q, want owner DM %q", sends[0].ChatJID, ownerA)
+	}
+	if sends[0].Text != ReminderMessagePrefix+"minum obat" {
+		t.Fatalf("text = %q", sends[0].Text)
+	}
+	if sends[0].MessageID == "" {
+		t.Fatal("empty stable message id")
+	}
+
+	// Row is now sent: not due, not pending.
+	due, err := db.DueReminders(context.Background(), now.UnixMilli(), 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 0 {
+		t.Fatalf("sent reminder still due: %+v", due)
+	}
+
+	// A second pass sends nothing (no duplicate on a healthy run).
+	rep, err = DispatchDueReminders(context.Background(), db, sender.send, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Sent != 0 || len(sender.snapshot()) != 1 {
+		t.Fatalf("second pass re-sent: report=%+v sends=%d", rep, len(sender.snapshot()))
+	}
+	_ = r
+}
+
+func TestDispatchSkipsFutureAndOtherOwners(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	seedReminder(t, db, ownerA, "future", now.UnixMilli()+60_000, now.UnixMilli()-10_000)
+	seedReminder(t, db, ownerB, "due-b", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+
+	sender := &captureSender{}
+	rep, err := DispatchDueReminders(context.Background(), db, sender.send, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Sent != 1 || rep.Checked != 1 {
+		t.Fatalf("report = %+v, want exactly the due row", rep)
+	}
+	sends := sender.snapshot()
+	if len(sends) != 1 || sends[0].ChatJID != ownerB {
+		t.Fatalf("wrong delivery: %+v", sends)
+	}
+}
+
+// ── failure and retry ──────────────────────────────────────────────────────
+
+func TestDispatchFailureRecordsAttemptAndBackoff(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	r := seedReminder(t, db, ownerA, "minum", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+
+	sender := &captureSender{err: errors.New("blocked")}
+	rep, err := DispatchDueReminders(context.Background(), db, sender.send, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Sent != 0 || rep.Failed != 1 {
+		t.Fatalf("report = %+v, want 1 failed", rep)
+	}
+
+	// Same instant: retry delay keeps it out of the next pass.
+	rep, err = DispatchDueReminders(context.Background(), db, sender.send, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Checked != 0 || len(sender.snapshot()) != 1 {
+		t.Fatalf("tight-loop resend: report=%+v sends=%d", rep, len(sender.snapshot()))
+	}
+
+	// After the backoff the reminder is retried (attempts=1 recorded).
+	rep, err = DispatchDueReminders(context.Background(), db, sender.send,
+		now.Add(time.Duration(store.ReminderRetryDelayMS+1)*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Failed != 1 {
+		t.Fatalf("expected retry after backoff, report=%+v", rep)
+	}
+	list, err := db.ListReminders(context.Background(), ownerA, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Attempts != 2 || list[0].LastError != "blocked" {
+		t.Fatalf("attempt bookkeeping wrong: %+v", list)
+	}
+	_ = r
+}
+
+func TestDispatchExhaustsAttemptsThenStops(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	seedReminder(t, db, ownerA, "minum", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+	sender := &captureSender{err: errors.New("blocked")}
+
+	step := time.Duration(store.ReminderRetryDelayMS+1) * time.Millisecond
+	at := now
+	for i := 0; i < store.MaxReminderSendAttempts; i++ {
+		if _, err := DispatchDueReminders(context.Background(), db, sender.send, at); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(step)
+	}
+	if got := len(sender.snapshot()); got != store.MaxReminderSendAttempts {
+		t.Fatalf("send attempts = %d, want %d", got, store.MaxReminderSendAttempts)
+	}
+	// The reminder is now failed: further passes never send it again.
+	rep, err := DispatchDueReminders(context.Background(), db, sender.send, at.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Checked != 0 {
+		t.Fatalf("failed reminder still checked: %+v", rep)
+	}
+	if got := len(sender.snapshot()); got != store.MaxReminderSendAttempts {
+		t.Fatalf("post-exhaustion send count = %d", got)
+	}
+}
+
+// ── crash recovery ─────────────────────────────────────────────────────────
+
+func TestDispatchRecoversStaleSendingRow(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(10_000_000)
+	r := seedReminder(t, db, ownerA, "minum", now.UnixMilli()-60_000, now.UnixMilli()-120_000)
+
+	// Simulate a crash after the claim: the row is stuck in 'sending' with an
+	// old claimed_at, as if the process died before MarkReminderSent.
+	claimed, ok, err := db.ClaimReminder(context.Background(), r.ReminderID, now.UnixMilli()-store.ReminderStaleClaimAfterMS-1)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if claimed.Status != store.ReminderSending {
+		t.Fatalf("status = %q, want sending", claimed.Status)
+	}
+
+	sender := &captureSender{}
+	rep, err := DispatchDueReminders(context.Background(), db, sender.send, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 1 || rep.Sent != 1 {
+		t.Fatalf("report = %+v, want 1 recovered + 1 sent", rep)
+	}
+	// The recovery resend reuses the same stable message id (documented
+	// at-least-once boundary: a transport honoring it dedupes the duplicate).
+	sends := sender.snapshot()
+	if len(sends) != 1 || sends[0].MessageID != "RMD"+r.ReminderID {
+		t.Fatalf("resend id not stable: %+v", sends)
+	}
+}
+
+func TestDispatchFreshSendingRowIsNotDoubleSent(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(10_000_000)
+	r := seedReminder(t, db, ownerA, "minum", now.UnixMilli()-60_000, now.UnixMilli()-120_000)
+	if _, ok, err := db.ClaimReminder(context.Background(), r.ReminderID, now.UnixMilli()-1_000); err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+
+	sender := &captureSender{}
+	rep, err := DispatchDueReminders(context.Background(), db, sender.send, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 0 || rep.Sent != 0 || len(sender.snapshot()) != 0 {
+		t.Fatalf("in-flight row double-sent: report=%+v sends=%d", rep, len(sender.snapshot()))
+	}
+}
+
+// ── bounds and concurrency ─────────────────────────────────────────────────
+
+func TestDispatchRespectsBatchLimit(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	for i := 0; i < store.ReminderBatchLimit+10; i++ {
+		seedReminder(t, db, ownerA, "r", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+	}
+	sender := &captureSender{}
+	rep, err := DispatchDueReminders(context.Background(), db, sender.send, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Checked != store.ReminderBatchLimit || rep.Sent != store.ReminderBatchLimit {
+		t.Fatalf("batch = %d/%d, want %d", rep.Checked, rep.Sent, store.ReminderBatchLimit)
+	}
+	if got := len(sender.snapshot()); got != store.ReminderBatchLimit {
+		t.Fatalf("sends = %d, want %d", got, store.ReminderBatchLimit)
+	}
+}
+
+func TestConcurrentDispatchPassesDoNotDoubleSend(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	for i := 0; i < 5; i++ {
+		seedReminder(t, db, ownerA, "r", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+	}
+
+	sender := &captureSender{}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := DispatchDueReminders(context.Background(), db, sender.send, now); err != nil {
+				t.Errorf("dispatch: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := len(sender.snapshot()); got != 5 {
+		t.Fatalf("sends = %d, want 5 (one per reminder, no duplicates)", got)
+	}
+}
+
+func TestDispatchHonoursContextCancellation(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	seedReminder(t, db, ownerA, "r", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	sender := &captureSender{}
+	if _, err := DispatchDueReminders(ctx, db, sender.send, now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	if len(sender.snapshot()) != 0 {
+		t.Fatal("sent after cancellation")
+	}
+}
+
+func TestDispatchNilStoreIsAnError(t *testing.T) {
+	if _, err := DispatchDueReminders(context.Background(), nil, nil, time.Now()); err == nil {
+		t.Fatal("nil store should error, not panic")
+	}
+}
+
+func TestDispatchNilSenderClaimsNothing(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	r := seedReminder(t, db, ownerA, "r", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+
+	// With no sender (WA offline), the row must stay pending, not get stranded
+	// in 'sending'.
+	rep, err := DispatchDueReminders(context.Background(), db, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Sent != 0 || rep.Checked != 1 {
+		t.Fatalf("report = %+v", rep)
+	}
+	list, err := db.ListReminders(context.Background(), ownerA, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Status != store.ReminderPending || list[0].ReminderID != r.ReminderID {
+		t.Fatalf("row not left pending: %+v", list)
+	}
+}

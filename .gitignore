@@ -38,6 +38,7 @@ coverage.html
 /spikes/
 
 # Agent / editor state
+.openchamber/
 .opencode*
 .claude/
 CLAUDE.md
