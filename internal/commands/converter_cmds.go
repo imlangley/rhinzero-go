@@ -249,6 +249,19 @@ func (d *Deps) webpRasterCmd() dispatch.HandlerFunc {
 func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 	const usage = "🎧 reply/attach video atau audio dengan caption `.tomp3` (`.tovn` untuk voice note)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		// .tovn rides the core SendAudio(pctt) verb. .tomp3 needs the explicit
+		// audio/mpeg label, so its capability is checked BEFORE the download and
+		// encode: a missing verb is a cheap full refund, never wasted CPU or a
+		// burned charge on audio the adapter cannot label.
+		voiceNote := cc.Envelope.Command == "tovn"
+		var mimeSender AudioMimeSender
+		if !voiceNote {
+			cap, okCap := d.Media.(AudioMimeSender)
+			if !okCap {
+				return &dispatch.UsageError{Message: "adapter belum bisa kirim MP3 berlabel, coba `.tovn` dulu 🙏"}
+			}
+			mimeSender = cap
+		}
 		data, quotedID, err := d.converterMedia(ctx, cc, usage,
 			ingest.MediaVideo, ingest.MediaGif, ingest.MediaAudio, ingest.MediaVoiceNote)
 		if err != nil {
@@ -256,7 +269,7 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 		}
 		// .tovn produces a real OGG/Opus stream sent as ptt (v1 mislabeled an
 		// mp3 as a voice note; WhatsApp expects Opus for ptt).
-		if cc.Envelope.Command == "tovn" {
+		if voiceNote {
 			out, cerr := ffmpeg.Convert(ctx, data, ffmpeg.FormatOpus)
 			if cerr != nil {
 				cc.MarkMediaFailed()
@@ -272,15 +285,7 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("tomp3: %w", cerr)
 		}
-		// Prefer the explicit-MIME verb; SendAudio leaves the MIME unset for
-		// non-voice audio, so the mp3 would reach WhatsApp unlabelled.
-		if sender, okCap := d.Media.(AudioMimeSender); okCap {
-			if serr := sender.SendAudioMime(ctx, cc.Envelope.ChatJID, quotedID, "audio/mpeg", out); serr != nil {
-				return fmt.Errorf("tomp3 send: %w", serr)
-			}
-			return nil
-		}
-		if serr := d.Media.SendAudio(ctx, cc.Envelope.ChatJID, quotedID, out, false); serr != nil {
+		if serr := mimeSender.SendAudioMime(ctx, cc.Envelope.ChatJID, quotedID, "audio/mpeg", out); serr != nil {
 			return fmt.Errorf("tomp3 send: %w", serr)
 		}
 		return nil
@@ -356,9 +361,18 @@ func (p *pdfBuilder) finish() []byte {
 	return p.buf.Bytes()
 }
 
-// pdfLineAdvance is v1's per-line step: it advanced the baseline by
-// lineHeight/2 (7pt) for every wrapped line. Kept for layout parity.
-const pdfLineAdvance = pdfLineHeight / 2
+// A drawn line plus whether it is the last line of its logical paragraph. v1
+// (helpers/Events/converter.js) stepped 14pt per wrapped line and an extra 7pt
+// after each paragraph; a 7pt line step made 12pt text overlap.
+type pdfLine struct {
+	text    string
+	paraEnd bool
+}
+
+const (
+	pdfLineAdvance      = pdfLineHeight     // 14pt per wrapped line
+	pdfParagraphAdvance = pdfLineHeight / 2 // 7pt between paragraphs
+)
 
 // buildTextPDF renders text to a valid PDF. Callers must first reject text with
 // unsupportedPDFRune; every rune reaching here is WinAnsi-representable.
@@ -367,8 +381,8 @@ func buildTextPDF(text string) []byte {
 
 	// Split the baselines into pages (v1 geometry: break before drawing when
 	// the next baseline would fall below the bottom margin).
-	var pages [][]string
-	var current []string
+	var pages [][]pdfLine
+	var current []pdfLine
 	y := pdfPageHeight - pdfMarginY
 	for _, line := range lines {
 		if y < pdfMarginY {
@@ -378,6 +392,9 @@ func buildTextPDF(text string) []byte {
 		}
 		current = append(current, line)
 		y -= pdfLineAdvance
+		if line.paraEnd {
+			y -= pdfParagraphAdvance
+		}
 	}
 	if len(current) > 0 {
 		pages = append(pages, current)
@@ -413,30 +430,42 @@ func buildTextPDF(text string) []byte {
 		p.buf.WriteString("endstream\nendobj\n")
 	}
 
-	p.addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	// /Encoding /WinAnsiEncoding is required for the CP1252 0x80..0x9F glyphs
+	// (é, em dash, curly quotes) to render; without it Helvetica falls back to
+	// StandardEncoding and those bytes draw the wrong glyph.
+	p.addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
 
 	return p.finish()
 }
 
 // renderPageContent builds one page's content stream as raw bytes, WinAnsi-
-// encoding each line so the Helvetica Type1 font can render it.
-func renderPageContent(lines []string) []byte {
+// encoding each line so the Helvetica Type1 font can render it. The baseline
+// steps pdfLineAdvance per line plus pdfParagraphAdvance after a paragraph end.
+func renderPageContent(lines []pdfLine) []byte {
 	var b bytes.Buffer
 	y := pdfPageHeight - pdfMarginY
 	for _, line := range lines {
 		fmt.Fprintf(&b, "BT /F1 %d Tf %d %d Td (%s) Tj ET\n",
-			pdfFontSize, pdfMarginX, y, escapePDFLiteral(encodeWinAnsi(line)))
+			pdfFontSize, pdfMarginX, y, escapePDFLiteral(encodeWinAnsi(line.text)))
 		y -= pdfLineAdvance
+		if line.paraEnd {
+			y -= pdfParagraphAdvance
+		}
 	}
 	return b.Bytes()
 }
 
-// wrapText splits on newlines and wraps each logical line to the column width.
-func wrapText(text string) []string {
-	var out []string
+// wrapText splits on newlines and wraps each logical line to the column width,
+// marking the last wrapped line of each source line as a paragraph end (v1's
+// extra 7pt gap).
+func wrapText(text string) []pdfLine {
+	var out []pdfLine
 	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		raw = strings.TrimRight(raw, "\r")
-		out = append(out, wrapPDFLine(raw)...)
+		wrapped := wrapPDFLine(raw)
+		for i, w := range wrapped {
+			out = append(out, pdfLine{text: w, paraEnd: i == len(wrapped)-1})
+		}
 	}
 	return out
 }

@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 )
@@ -52,21 +53,39 @@ const (
 	MaxConvertInputBytes = 16 << 20
 	// MaxConvertOutputBytes caps what a conversion may produce.
 	MaxConvertOutputBytes = 16 << 20
-	// MaxConvertSeconds caps output duration. The command layer rejects longer
-	// input up front so a legitimate max-length clip is never clipped here.
+	// MaxConvertSeconds caps output duration. checkSourceBounds rejects a
+	// source longer than this before any transcode, so -t never silently
+	// truncates a legitimate clip (see convertVideo/convertAudio).
 	MaxConvertSeconds = 600
 	// maxConvertDimension rejects a crafted header before any pixel buffer is
-	// allocated (v1 had no such guard).
-	maxConvertDimension = 4096
-	// maxAnimatedWebPFrames bounds the frame demux loop.
-	maxAnimatedWebPFrames = 600
+	// allocated (v1 had no such guard). 2048 keeps a decoded still plus the
+	// JPEG white canvas near 32 MB (2048*2048*4 twice), so a single conversion
+	// stays well inside the 150 MB process budget instead of the ~128 MB a
+	// 4096 px still would need for decode+flatten.
+	maxConvertDimension = 2048
 	// maxConvertStderrBytes bounds the retained ffmpeg diagnostics.
 	maxConvertStderrBytes = 8 << 10
+	// maxAnimatedWebPFrames bounds the frame demux loop (600 frames at the
+	// slowest 5 fps clamp is a 2-minute clip).
+	maxAnimatedWebPFrames = 600
+	// maxAnimatedTempBytes bounds the cumulative PNG bytes spilled for one
+	// animated-WebP clip before ffmpeg runs.
+	maxAnimatedTempBytes = 64 << 20
+	// maxProbeOutputBytes bounds one ffprobe stdout read.
+	maxProbeOutputBytes = 64 << 10
+	// maxProbeSeconds bounds the ffprobe wall time.
+	maxProbeSeconds = 15
+	// convertThreads caps encoder/decoder threads so one conversion cannot
+	// saturate a 150 MB host.
+	convertThreads = 4
 )
 
 // Convert transcodes src into target, enforcing the byte and pixel budgets in
 // this file. The returned bytes are signature-checked against target.
 func Convert(ctx context.Context, src []byte, target Format) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", err)
+	}
 	if len(src) == 0 {
 		return nil, errors.New("ffmpeg: empty conversion input")
 	}
@@ -79,7 +98,7 @@ func Convert(ctx context.Context, src []byte, target Format) ([]byte, error) {
 	)
 	switch target {
 	case FormatJPEG, FormatPNG:
-		out, err = convertStill(src, target)
+		out, err = convertStill(ctx, src, target)
 	case FormatMP4:
 		out, err = convertVideo(ctx, src)
 	case FormatMP3, FormatOpus:
@@ -99,31 +118,41 @@ func Convert(ctx context.Context, src []byte, target Format) ([]byte, error) {
 // ── still images (no external binary) ──────────────────────────────────────
 
 // convertStill re-encodes a still image. Animated WebP input uses its first
-// frame (v1 imageToRaster did the same for static targets).
-func convertStill(src []byte, target Format) ([]byte, error) {
-	img, err := decodeStill(src)
+// frame (v1 imageToRaster did the same for static targets). Encoding writes
+// through limitWriter, so a crafted/large image is stopped at the output cap
+// instead of buffering an unbounded result first.
+func convertStill(ctx context.Context, src []byte, target Format) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: still conversion canceled before decode: %w", err)
+	}
+	img, err := decodeStill(ctx, src)
 	if err != nil {
 		return nil, err
 	}
-	var buf bytes.Buffer
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: still conversion canceled before encode: %w", err)
+	}
+	w := &limitWriter{limit: MaxConvertOutputBytes}
+	var encErr error
 	if target == FormatJPEG {
 		// JPEG has no alpha channel: composite onto white so transparent
 		// pixels do not turn into the decoder's arbitrary backdrop.
-		if err := jpeg.Encode(&buf, flattenOnWhite(img), &jpeg.Options{Quality: 90}); err != nil {
-			return nil, fmt.Errorf("ffmpeg: jpeg encode: %w", err)
+		encErr = jpeg.Encode(w, flattenOnWhite(img), &jpeg.Options{Quality: 90})
+	} else {
+		encErr = png.Encode(w, img)
+	}
+	if encErr != nil {
+		if errors.Is(encErr, errOutputCap) {
+			return nil, fmt.Errorf("ffmpeg: encoded image exceeds the %d byte cap", MaxConvertOutputBytes)
 		}
-	} else if err := png.Encode(&buf, img); err != nil {
-		return nil, fmt.Errorf("ffmpeg: png encode: %w", err)
+		return nil, fmt.Errorf("ffmpeg: %s encode: %w", target, encErr)
 	}
-	if buf.Len() > MaxConvertOutputBytes {
-		return nil, fmt.Errorf("ffmpeg: encoded image is %d bytes, over the %d byte cap", buf.Len(), MaxConvertOutputBytes)
-	}
-	return buf.Bytes(), nil
+	return w.buf.Bytes(), nil
 }
 
 // decodeStill decodes one still frame, falling back to the first frame of an
 // animated WebP (which the stdlib decoder refuses).
-func decodeStill(src []byte) (image.Image, error) {
+func decodeStill(ctx context.Context, src []byte) (image.Image, error) {
 	img, _, err := mediaimage.DecodeBounded(bytes.NewReader(src), int64(len(src)), maxConvertDimension)
 	if err == nil {
 		return img, nil
@@ -132,7 +161,7 @@ func decodeStill(src []byte) (image.Image, error) {
 		return nil, fmt.Errorf("ffmpeg: decode image: %w", err)
 	}
 	var first image.Image
-	walkErr := walkAnimatedWebPFrames(src, func(index, _ int, frame image.Image) error {
+	walkErr := walkAnimatedWebPFrames(ctx, src, func(index, _ int, frame image.Image) error {
 		if index == 0 {
 			first = frame
 		}
@@ -162,6 +191,9 @@ func flattenOnWhite(img image.Image) image.Image {
 // first; anything else goes straight to ffmpeg.
 func convertVideo(ctx context.Context, src []byte) ([]byte, error) {
 	if !isAnimatedWebP(src) {
+		if err := checkSourceBounds(ctx, src); err != nil {
+			return nil, err
+		}
 		return transcode(ctx, src, nil, videoOutputArgs())
 	}
 	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-conv-")
@@ -170,7 +202,7 @@ func convertVideo(ctx context.Context, src []byte) ([]byte, error) {
 	}
 	defer os.RemoveAll(dir)
 
-	frames, avgDelayMS, err := writeAnimatedWebPFrames(src, dir)
+	frames, avgDelayMS, err := writeAnimatedWebPFrames(ctx, src, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +217,9 @@ func convertVideo(ctx context.Context, src []byte) ([]byte, error) {
 
 // convertAudio extracts the first audio stream as MP3 or OGG/Opus.
 func convertAudio(ctx context.Context, src []byte, target Format) ([]byte, error) {
+	if err := checkSourceBounds(ctx, src); err != nil {
+		return nil, err
+	}
 	var outArgs []string
 	switch target {
 	case FormatOpus:
@@ -201,6 +236,7 @@ func convertAudio(ctx context.Context, src []byte, target Format) ([]byte, error
 		outArgs = []string{"-vn", "-map", "0:a:0", "-c:a", "libmp3lame", "-f", "mp3", "-b:a", "128k", "-ar", "44100"}
 	}
 	outArgs = append(outArgs,
+		"-threads", strconv.Itoa(convertThreads),
 		"-t", strconv.Itoa(MaxConvertSeconds),
 		"-fs", strconv.Itoa(MaxConvertOutputBytes),
 	)
@@ -214,6 +250,7 @@ func videoOutputArgs() []string {
 	return []string{
 		"-map", "0:v:0", "-map", "0:a?",
 		"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+		"-threads", strconv.Itoa(convertThreads),
 		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
 		"-c:a", "aac", "-movflags", "+faststart",
 		"-t", strconv.Itoa(MaxConvertSeconds),
@@ -222,9 +259,139 @@ func videoOutputArgs() []string {
 	}
 }
 
+// ── source preflight (ffprobe) ─────────────────────────────────────────────
+
+// errProbeUnavailable is returned when ffprobe cannot be found; a conversion
+// must not claim success for a source it could not measure.
+var errProbeUnavailable = errors.New("ffmpeg: ffprobe is unavailable; cannot verify source bounds")
+
+// sourceMetadata is the bounded preflight view of one staged source.
+type sourceMetadata struct {
+	DurationSec float64
+	Width       int
+	Height      int
+	FormatName  string
+}
+
+// checkSourceBounds stages src and rejects a source whose declared duration or
+// pixel size exceeds the converter budgets, before any transcode. Playlist
+// containers are refused so a crafted source cannot steer ffmpeg at another
+// local file or URL.
+func checkSourceBounds(ctx context.Context, src []byte) error {
+	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-probe-")
+	if err != nil {
+		return fmt.Errorf("ffmpeg: probe temp dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "probe.bin")
+	if err := os.WriteFile(path, src, 0o600); err != nil {
+		return fmt.Errorf("ffmpeg: probe stage input: %w", err)
+	}
+	info, err := probeMedia(ctx, path)
+	if err != nil {
+		return err
+	}
+	return validateSource(info)
+}
+
+// validateSource applies the converter's duration, pixel and playlist budgets.
+func validateSource(info sourceMetadata) error {
+	if info.DurationSec > float64(MaxConvertSeconds) {
+		return fmt.Errorf("ffmpeg: source is %.0fs, over the %ds converter cap", info.DurationSec, MaxConvertSeconds)
+	}
+	if info.Width > maxConvertDimension || info.Height > maxConvertDimension {
+		return fmt.Errorf("ffmpeg: source is %dx%d, over the %dpx converter cap", info.Width, info.Height, maxConvertDimension)
+	}
+	lower := strings.ToLower(info.FormatName)
+	for _, banned := range []string{"concat", "hls", "dash"} {
+		if strings.Contains(lower, banned) {
+			return fmt.Errorf("ffmpeg: source container %q (playlist) is not supported", info.FormatName)
+		}
+	}
+	return nil
+}
+
+// probeMedia reads duration and frame size with ffprobe, bounded by the context
+// and an output cap, with network protocols disabled.
+func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, maxProbeSeconds*time.Second)
+	defer cancel()
+	argv := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-protocol_whitelist", "file,pipe",
+		"-show_entries", "stream=width,height,duration:format=duration,format_name",
+		"-of", "default=nw=1", path,
+	}
+	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), argv...)
+	stdout := &cappedBuffer{limit: maxProbeOutputBytes}
+	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		if probeCtx.Err() != nil {
+			return sourceMetadata{}, fmt.Errorf("ffmpeg: probe aborted: %w", probeCtx.Err())
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return sourceMetadata{}, errProbeUnavailable
+		}
+		return sourceMetadata{}, fmt.Errorf("ffmpeg: probe failed: %w%s", err, stderr.suffix())
+	}
+	return parseProbe(stdout.buf.Bytes()), nil
+}
+
+// parseProbe reads the key=value lines ffprobe prints for the requested entries.
+func parseProbe(out []byte) sourceMetadata {
+	var info sourceMetadata
+	for _, line := range strings.Split(string(out), "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "duration":
+			if f, err := strconv.ParseFloat(val, 64); err == nil && f > info.DurationSec {
+				info.DurationSec = f
+			}
+		case "width":
+			if n, err := strconv.Atoi(val); err == nil && n > info.Width {
+				info.Width = n
+			}
+		case "height":
+			if n, err := strconv.Atoi(val); err == nil && n > info.Height {
+				info.Height = n
+			}
+		case "format_name":
+			info.FormatName = val
+		}
+	}
+	return info
+}
+
+// ffprobeBinary resolves ffprobe from the environment or beside an explicit
+// FFMPEG_BINARY; it mirrors the test helper's FFPROBE_BINARY override.
+func ffprobeBinary() string {
+	if v := os.Getenv("FFPROBE_BINARY"); v != "" {
+		return v
+	}
+	if bin := os.Getenv("FFMPEG_BINARY"); bin != "" && filepath.Base(bin) != bin {
+		name := "ffprobe"
+		if strings.HasSuffix(strings.ToLower(bin), ".exe") {
+			name += ".exe"
+		}
+		candidate := filepath.Join(filepath.Dir(bin), name)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return "ffprobe"
+}
+
 // transcode stages src into a private temp dir and runs one ffmpeg pass.
 // inArgs are pre-input flags; outArgs already carry the explicit -f muxer.
 func transcode(ctx context.Context, src []byte, inArgs, outArgs []string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: conversion canceled before staging: %w", err)
+	}
 	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-conv-")
 	if err != nil {
 		return nil, fmt.Errorf("ffmpeg: temp dir: %w", err)
@@ -241,6 +408,9 @@ func transcode(ctx context.Context, src []byte, inArgs, outArgs []string) ([]byt
 // runConvert executes ffmpeg with discrete argv and returns the output bytes.
 // The context deadline, stderr cap and output cap are all enforced here.
 func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: conversion canceled before ffmpeg: %w", err)
+	}
 	r := NewRunner()
 	if r.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -248,7 +418,8 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 		defer cancel()
 	}
 	outPath := filepath.Join(dir, "output.bin")
-	argv := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error"}
+	argv := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error",
+		"-protocol_whitelist", "file,pipe", "-threads", strconv.Itoa(convertThreads)}
 	argv = append(argv, inArgs...)
 	argv = append(argv, "-i", inputArg)
 	argv = append(argv, outArgs...)
@@ -258,8 +429,11 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("ffmpeg: conversion timed out after %s", r.Timeout)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("ffmpeg: conversion timed out after %s: %w", r.Timeout, ctxErr)
+			}
+			return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", ctxErr)
 		}
 		return nil, fmt.Errorf("ffmpeg: conversion failed: %w%s", err, stderr.suffix())
 	}
@@ -283,17 +457,31 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 // first frame).
 var errStopWalk = errors.New("ffmpeg: stop frame walk")
 
+// riffEnd returns the RIFF-declared end offset when the container declares a
+// valid size that fits the buffer, else ok=false (truncated or malformed).
+func riffEnd(src []byte) (int, bool) {
+	if len(src) < 12 || string(src[0:4]) != "RIFF" || string(src[8:12]) != "WEBP" {
+		return 0, false
+	}
+	declared := 8 + int(binary.LittleEndian.Uint32(src[4:8]))
+	if declared < 12 || declared > len(src) {
+		return 0, false
+	}
+	return declared, true
+}
+
 // isAnimatedWebP reports whether src is a RIFF/WEBP container with animation
 // chunks. It reads container structure only — no pixel decoding.
 func isAnimatedWebP(src []byte) bool {
-	if len(src) < 12 || string(src[0:4]) != "RIFF" || string(src[8:12]) != "WEBP" {
+	end, ok := riffEnd(src)
+	if !ok {
 		return false
 	}
 	off := 12
-	for off+8 <= len(src) {
+	for off+8 <= end {
 		fourcc := string(src[off : off+4])
 		size := int(binary.LittleEndian.Uint32(src[off+4 : off+8]))
-		if size < 0 || off+8+size > len(src) {
+		if size < 0 || off+8+size > end {
 			return false
 		}
 		if fourcc == "ANIM" || fourcc == "ANMF" {
@@ -307,19 +495,29 @@ func isAnimatedWebP(src []byte) bool {
 // walkAnimatedWebPFrames decodes each ANMF frame one at a time and hands it to
 // fn with its index and display delay in milliseconds.
 //
-// shortcut: each frame is decoded standalone, so a frame that relies on the
-// animated-WebP blend/dispose flags to composite over the previous canvas may
-// render with transparent gaps. Frames written by WhatsApp stickers carry
-// their own full image, so this matches v1's node-webpmux demux in practice.
-func walkAnimatedWebPFrames(src []byte, fn func(index, delayMS int, frame image.Image) error) error {
+// Frames that sit on a partial canvas (offset or a size below the VP8X canvas)
+// are rejected: this demux only reconstructs whole-canvas frames, and rendering
+// an offset/blended frame standalone would silently drop content. It also
+// refuses the blend/dispose flags, which need the previous canvas to composite.
+// WhatsApp stickers (and ffmpeg's libwebp output) write whole-canvas frames, so
+// the supported fixture passes; anything else is an honest error, not a gap.
+func walkAnimatedWebPFrames(ctx context.Context, src []byte, fn func(index, delayMS int, frame image.Image) error) error {
+	end, ok := riffEnd(src)
+	if !ok {
+		return errors.New("ffmpeg: animated webp container is truncated")
+	}
+	canvasW, canvasH := webPCanvasSize(src)
 	off := 12
 	index := 0
-	for off+8 <= len(src) {
+	for off+8 <= end {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("ffmpeg: animation canceled at frame %d: %w", index, err)
+		}
 		fourcc := string(src[off : off+4])
 		size := int(binary.LittleEndian.Uint32(src[off+4 : off+8]))
 		start := off + 8
-		if size < 0 || start+size > len(src) {
-			return errors.New("ffmpeg: animated webp chunk exceeds the buffer")
+		if size < 0 || start+size > end {
+			return errors.New("ffmpeg: animated webp chunk exceeds the container")
 		}
 		if fourcc == "ANMF" {
 			if index >= maxAnimatedWebPFrames {
@@ -331,10 +529,18 @@ func walkAnimatedWebPFrames(src []byte, fn func(index, delayMS int, frame image.
 				return errors.New("ffmpeg: animated webp frame header is truncated")
 			}
 			payload := src[start : start+size]
-			delayMS := int(readUint24(payload[12:15]))
-			// ANMF payload[6:9] = width-1, payload[9:12] = height-1 (24-bit).
+			if flags := payload[15]; flags != 0 {
+				return fmt.Errorf("ffmpeg: animated webp frame %d uses blend/dispose flags this demux does not compose", index)
+			}
+			x := int(readUint24(payload[0:3])) * 2
+			y := int(readUint24(payload[3:6])) * 2
 			frameW := int(readUint24(payload[6:9])) + 1
 			frameH := int(readUint24(payload[9:12])) + 1
+			if x != 0 || y != 0 || frameW != canvasW || frameH != canvasH {
+				return fmt.Errorf("ffmpeg: animated webp frame %d is a %dx%d sub-frame at (%d,%d) of a %dx%d canvas; partial frames are not composed",
+					index, frameW, frameH, x, y, canvasW, canvasH)
+			}
+			delayMS := int(readUint24(payload[12:15]))
 			frame, err := decodeWebPFrame(payload[16:], frameW, frameH)
 			if err != nil {
 				return fmt.Errorf("ffmpeg: animated webp frame %d: %w", index, err)
@@ -347,6 +553,25 @@ func walkAnimatedWebPFrames(src []byte, fn func(index, delayMS int, frame image.
 		off = start + size + (size & 1)
 	}
 	return nil
+}
+
+// webPCanvasSize reads the VP8X canvas dimensions (24-bit width-1/height-1 +1).
+// It returns (0,0) when no VP8X is present.
+func webPCanvasSize(src []byte) (int, int) {
+	off := 12
+	for off+8 <= len(src) {
+		fourcc := string(src[off : off+4])
+		size := int(binary.LittleEndian.Uint32(src[off+4 : off+8]))
+		start := off + 8
+		if size < 0 || start+size > len(src) {
+			return 0, 0
+		}
+		if fourcc == "VP8X" && size >= 10 {
+			return int(readUint24(src[start+4:start+7])) + 1, int(readUint24(src[start+7:start+10])) + 1
+		}
+		off = start + size + (size & 1)
+	}
+	return 0, 0
 }
 
 // decodeWebPFrame rebuilds a standalone still WebP from one ANMF payload and
@@ -416,18 +641,24 @@ func frameChunks(payload []byte) ([]byte, bool, error) {
 
 // writeAnimatedWebPFrames spills every frame to dir as PNG and reports the
 // frame count plus the average display delay (0 when the container omits it).
-func writeAnimatedWebPFrames(src []byte, dir string) (int, int, error) {
+// The cumulative PNG bytes are bounded so a long clip cannot fill the temp dir.
+func writeAnimatedWebPFrames(ctx context.Context, src []byte, dir string) (int, int, error) {
 	count := 0
 	totalDelay := 0
-	err := walkAnimatedWebPFrames(src, func(index, delayMS int, frame image.Image) error {
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, frame); err != nil {
+	written := 0
+	err := walkAnimatedWebPFrames(ctx, src, func(index, delayMS int, frame image.Image) error {
+		w := &limitWriter{limit: maxAnimatedTempBytes - written}
+		if err := png.Encode(w, frame); err != nil {
+			if errors.Is(err, errOutputCap) {
+				return fmt.Errorf("ffmpeg: animated webp frames exceed the %d byte temp budget", maxAnimatedTempBytes)
+			}
 			return fmt.Errorf("ffmpeg: encode frame %d: %w", index, err)
 		}
 		name := filepath.Join(dir, fmt.Sprintf("f_%04d.png", index))
-		if err := os.WriteFile(name, buf.Bytes(), 0o600); err != nil {
+		if err := os.WriteFile(name, w.buf.Bytes(), 0o600); err != nil {
 			return fmt.Errorf("ffmpeg: write frame %d: %w", index, err)
 		}
+		written += w.buf.Len()
 		count++
 		totalDelay += delayMS
 		return nil
@@ -494,6 +725,24 @@ func verifySignature(target Format, out []byte) error {
 }
 
 // ── small helpers ──────────────────────────────────────────────────────────
+
+// errOutputCap marks that an encoder wrote past its allowed size.
+var errOutputCap = errors.New("ffmpeg: encoded output exceeds cap")
+
+// limitWriter buffers at most limit bytes and fails the encode once it would
+// grow past it, so a crafted image cannot allocate a whole output before the
+// cap is checked.
+type limitWriter struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (w *limitWriter) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > w.limit {
+		return 0, errOutputCap
+	}
+	return w.buf.Write(p)
+}
 
 // cappedBuffer keeps at most limit bytes and silently drops the rest, so a
 // chatty ffmpeg cannot balloon memory.

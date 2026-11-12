@@ -40,6 +40,15 @@ func requireFFmpeg(t *testing.T) *Runner {
 	return r
 }
 
+// requireFFprobe skips when ffprobe is genuinely unavailable, so a video/audio
+// test never fails on a host that only ships ffmpeg.
+func requireFFprobe(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath(ffprobeBin()); err != nil {
+		t.Skipf("SKIP (ffprobe binary %q not available): source-bounds probe NOT exercised", ffprobeBin())
+	}
+}
+
 // solidPNG builds a deterministic w×h PNG.
 func solidPNG(t *testing.T, w, h int) []byte {
 	t.Helper()
@@ -115,7 +124,7 @@ func TestWalkAnimatedWebPFrames(t *testing.T) {
 		delays  []int
 		lastBox image.Rectangle
 	)
-	if err := walkAnimatedWebPFrames(src, func(index, delayMS int, frame image.Image) error {
+	if err := walkAnimatedWebPFrames(context.Background(), src, func(index, delayMS int, frame image.Image) error {
 		if index != count {
 			t.Fatalf("frame index %d out of order (want %d)", index, count)
 		}
@@ -143,7 +152,7 @@ func TestWalkAnimatedWebPFrames(t *testing.T) {
 
 	// Early stop: the first-frame path must not decode the whole clip.
 	seen := 0
-	err := walkAnimatedWebPFrames(src, func(int, int, image.Image) error {
+	err := walkAnimatedWebPFrames(context.Background(), src, func(int, int, image.Image) error {
 		seen++
 		return errStopWalk
 	})
@@ -158,7 +167,7 @@ func TestWalkAnimatedWebPFrames(t *testing.T) {
 func TestWalkAnimatedWebPFramesRejectsTruncatedChunk(t *testing.T) {
 	src := readTestdata(t, "fixtures-animated.webp")
 	// Cut inside the first ANMF payload: the declared size no longer fits.
-	err := walkAnimatedWebPFrames(src[:80], func(int, int, image.Image) error { return nil })
+	err := walkAnimatedWebPFrames(context.Background(), src[:80], func(int, int, image.Image) error { return nil })
 	if err == nil {
 		t.Fatal("expected an error for a truncated animated webp")
 	}
@@ -289,6 +298,7 @@ func TestConvertAlphaAnimatedWebP(t *testing.T) {
 
 func TestConvertAnimatedWebPToMP4(t *testing.T) {
 	requireFFmpeg(t)
+	requireFFprobe(t)
 	out, err := Convert(context.Background(), readTestdata(t, "fixtures-animated.webp"), FormatMP4)
 	if err != nil {
 		t.Fatalf("animated webp → mp4: %v", err)
@@ -305,6 +315,7 @@ func TestConvertAnimatedWebPToMP4(t *testing.T) {
 
 func TestConvertStillToMP4(t *testing.T) {
 	requireFFmpeg(t)
+	requireFFprobe(t)
 	src := solidPNG(t, 64, 48)
 	out, err := Convert(context.Background(), src, FormatMP4)
 	if err != nil {
@@ -317,6 +328,7 @@ func TestConvertStillToMP4(t *testing.T) {
 
 func TestConvertVideoToMP3AndOpus(t *testing.T) {
 	r := requireFFmpeg(t)
+	requireFFprobe(t)
 	video := makeTestVideo(t, r)
 
 	mp3, err := Convert(context.Background(), video, FormatMP3)
@@ -348,6 +360,7 @@ func TestConvertVideoToMP3AndOpus(t *testing.T) {
 // drop the audio track (v1 sent the source through unchanged).
 func TestConvertVideoToMP4KeepsAudio(t *testing.T) {
 	r := requireFFmpeg(t)
+	requireFFprobe(t)
 	video := makeTestVideo(t, r)
 	out, err := Convert(context.Background(), video, FormatMP4)
 	if err != nil {
@@ -365,6 +378,7 @@ func TestConvertVideoToMP4KeepsAudio(t *testing.T) {
 // not fail on a silent source.
 func TestConvertVideoWithoutAudioSucceeds(t *testing.T) {
 	r := requireFFmpeg(t)
+	requireFFprobe(t)
 	silent := runFFmpegForTest(t, r,
 		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
 		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-f", "mp4")
@@ -384,12 +398,170 @@ func TestConvertVideoWithoutAudioSucceeds(t *testing.T) {
 // cannot be passed off as converted audio.
 func TestConvertAudioWithoutAudioStreamFailsLoudly(t *testing.T) {
 	r := requireFFmpeg(t)
+	requireFFprobe(t)
 	silent := runFFmpegForTest(t, r,
 		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
 		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-f", "mp4")
 	if _, err := Convert(context.Background(), silent, FormatMP3); err == nil {
 		t.Fatal("expected an error converting a video with no audio stream")
 	}
+}
+
+// TestConvertRejectsCanceledContext proves cancellation is reported via
+// context.Canceled before any work happens, and that a canceled context does
+// not silently succeed.
+func TestConvertRejectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Convert(ctx, solidPNG(t, 2, 2), FormatPNG); err == nil {
+		t.Fatal("expected an error for a canceled context")
+	} else if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled still conversion error = %v, want context.Canceled", err)
+	}
+}
+
+// TestConvertStillBoundsEncoderOutput proves the encoder stops at the output
+// cap while writing, instead of buffering an unbounded result first.
+func TestConvertStillBoundsEncoderOutput(t *testing.T) {
+	// A large-ish noise image whose PNG would exceed a tiny cap.
+	img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
+	seed := uint32(12345)
+	for y := 0; y < 256; y++ {
+		for x := 0; x < 256; x++ {
+			seed = seed*1664525 + 1013904223
+			img.Set(x, y, color.NRGBA{R: byte(seed >> 16), G: byte(seed >> 8), B: byte(seed), A: 255})
+		}
+	}
+	var src bytes.Buffer
+	if err := png.Encode(&src, img); err != nil {
+		t.Fatal(err)
+	}
+	w := &limitWriter{limit: 64}
+	if err := png.Encode(w, img); err == nil {
+		t.Fatal("expected errOutputCap when the encode exceeds the limit")
+	} else if !errors.Is(err, errOutputCap) {
+		t.Fatalf("limitWriter encode error = %v, want errOutputCap", err)
+	}
+	if w.buf.Len() > 64 {
+		t.Fatalf("limitWriter buffered %d bytes, want <= 64", w.buf.Len())
+	}
+}
+
+// TestValidateSourceBounds pins the duration/pixel/playlist preflight.
+func TestValidateSourceBounds(t *testing.T) {
+	cases := []struct {
+		name string
+		info sourceMetadata
+		ok   bool
+	}{
+		{"short clip", sourceMetadata{DurationSec: 12, Width: 640, Height: 360, FormatName: "mov,mp4,m4a,3gp,3g2,mj2"}, true},
+		{"over duration", sourceMetadata{DurationSec: MaxConvertSeconds + 1, Width: 640, Height: 480}, false},
+		{"over width", sourceMetadata{DurationSec: 5, Width: maxConvertDimension + 1, Height: 10}, false},
+		{"over height", sourceMetadata{DurationSec: 5, Width: 10, Height: maxConvertDimension + 1}, false},
+		{"hls playlist", sourceMetadata{DurationSec: 5, FormatName: "hls"}, false},
+		{"concat playlist", sourceMetadata{DurationSec: 5, FormatName: "concat"}, false},
+		{"unknown duration ok", sourceMetadata{FormatName: ""}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateSource(tc.info)
+			if tc.ok && err != nil {
+				t.Fatalf("validateSource(%+v) = %v, want ok", tc.info, err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatalf("validateSource(%+v) = nil, want an error", tc.info)
+			}
+		})
+	}
+}
+
+// TestParseProbe reads the key=value lines ffprobe prints and keeps the widest
+// stream, so a multi-stream container cannot dodge the pixel cap.
+func TestParseProbe(t *testing.T) {
+	out := []byte("width=320\nheight=240\nduration=2.000000\nwidth=1920\nheight=1080\nformat_name=mov,mp4\n")
+	got := parseProbe(out)
+	if got.DurationSec != 2 || got.Width != 1920 || got.Height != 1080 || got.FormatName != "mov,mp4" {
+		t.Fatalf("parseProbe = %+v, want the widest stream and 2s duration", got)
+	}
+	if (sourceMetadata{}) != parseProbe([]byte("duration=N/A\nwidth=N/A\n")) {
+		t.Fatal("non-numeric values must not corrupt the metadata")
+	}
+}
+
+// TestProbeUnavailableFailsTruthfully proves a video conversion fails loudly
+// (rather than claiming success on an unmeasured source) when ffprobe cannot
+// be found.
+func TestProbeUnavailableFailsTruthfully(t *testing.T) {
+	r := requireFFmpeg(t)
+	video := makeTestVideo(t, r)
+	t.Setenv("FFPROBE_BINARY", "definitely-not-a-real-ffprobe-binary")
+	_, err := Convert(context.Background(), video, FormatMP4)
+	if err == nil {
+		t.Fatal("expected an error (not misleading success) when ffprobe is unavailable")
+	}
+	if !errors.Is(err, errProbeUnavailable) {
+		t.Fatalf("err = %v, want errProbeUnavailable", err)
+	}
+}
+
+// TestConvertVideoOverDurationRejected proves a real over-long clip is refused
+// before the transcode (so -t never silently truncates it).
+func TestConvertVideoOverDurationRejected(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	long := runFFmpegForTest(t, r,
+		"-f", "lavfi", "-i", "color=c=black:s=64x48:r=1:d=601",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-f", "mp4")
+	if _, err := Convert(context.Background(), long, FormatMP4); err == nil {
+		t.Fatal("expected an error for a clip over the duration cap")
+	}
+}
+
+// TestConvertVideoRejectsOffsetAnimatedFrame proves a partial-canvas ANMF is
+// refused rather than rendered as a complete (gap-filled) frame. The fixture
+// is real libwebp output whose second frame only covers the right half.
+func TestConvertVideoRejectsOffsetAnimatedFrame(t *testing.T) {
+	requireFFmpeg(t)
+	src := readTestdata(t, "fixtures-animated.webp")
+	// Rewrite the second ANMF frame's width to a half-canvas sub-frame while
+	// keeping the container otherwise intact, to exercise the partial-frame
+	// guard with a real, decodable frame.
+	mutated := withPartialSecondFrame(t, src, 50, 100)
+	err := walkAnimatedWebPFrames(context.Background(), mutated, func(int, int, image.Image) error { return nil })
+	if err == nil {
+		t.Fatal("expected an error for a partial-canvas animated frame")
+	}
+	if !strings.Contains(err.Error(), "sub-frame") {
+		t.Fatalf("error = %v, want a sub-frame rejection", err)
+	}
+}
+
+// withPartialSecondFrame rewrites the 2nd ANMF width-1 field to (w-1) and pads
+// the frame payload, so the frame stays parseable but no longer matches the
+// VP8X canvas.
+func withPartialSecondFrame(t *testing.T, src []byte, frameW, canvasW int) []byte {
+	t.Helper()
+	out := append([]byte(nil), src...)
+	off := 12
+	seen := 0
+	for off+8 <= len(out) {
+		fourcc := string(out[off : off+4])
+		size := int(binary.LittleEndian.Uint32(out[off+4 : off+8]))
+		start := off + 8
+		if start+size > len(out) {
+			break
+		}
+		if fourcc == "ANMF" {
+			seen++
+			if seen == 2 {
+				writeUint24(out[start+6:start+9], frameW-1)
+				return out
+			}
+		}
+		off = start + size + (size & 1)
+	}
+	t.Fatal("fixture has no second ANMF frame to rewrite")
+	return nil
 }
 
 // --- helpers ---------------------------------------------------------------
