@@ -23,6 +23,7 @@
 package pack
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -35,12 +36,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 )
 
 const (
 	// ActiveEntryCap bounds each chat scope's sticker count. Beyond the cap the
 	// oldest stickers (by mtime) and their files are evicted — this is the
-	// pack's own cache, never v1 data.
+	// pack's own cache, never v1 data. This is a PER-CHAT entry cap: there is no
+	// global disk cap across chats, so total on-disk size grows with the number
+	// of chats that produce stickers.
 	ActiveEntryCap = 500
 	// StickersPerPack is v1 STICKERS_PER_PACK: packs are consecutive slices of
 	// the ordered scope, never duplicated.
@@ -86,7 +91,10 @@ func Open(dir string) (*Store, error) {
 	return &Store{dir: dir, root: root}, nil
 }
 
-// Close releases the underlying root handle.
+// Close releases the underlying root handle. It is NOT safe to call while a
+// Capture/List/BuildBundle is in flight: os.Root makes concurrent operations
+// safe against each other, but it does not guard a close racing an open handle.
+// Callers stop writers first, then Close.
 func (s *Store) Close() error { return s.root.Close() }
 
 // scopeKey hashes a canonical chat id into the per-chat scope directory name.
@@ -96,6 +104,11 @@ func scopeKey(chatID string) string {
 	sum := sha256.Sum256([]byte(chatID))
 	return hex.EncodeToString(sum[:])
 }
+
+// ScopeKey exposes scopeKey so a transport can reject a bundle whose Scope does
+// not belong to the chat it is asked to deliver to (cross-chat leak guard). The
+// caller supplies the canonical chat id; nothing here guesses a namespace.
+func ScopeKey(chatID string) string { return scopeKey(chatID) }
 
 // Capture stores one sticker the bot produced in chat chatID. Storage is
 // content addressed: identical bytes are stored once, so a re-capture in the
@@ -113,14 +126,18 @@ func (s *Store) Capture(ctx context.Context, chatID string, webp []byte) error {
 	if len(webp) > MaxStickerBytes {
 		return fmt.Errorf("pack: sticker %d bytes exceeds %d", len(webp), MaxStickerBytes)
 	}
-	if !isWebP(webp) {
-		return errors.New("pack: not a WebP container")
+	if err := validateSticker(webp); err != nil {
+		return err
 	}
 	scope := scopeKey(chatID)
 	hash := sha256Hex(webp)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Recheck after the lock: a canceled caller must not persist or evict.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := s.root.MkdirAll(scope, 0o700); err != nil {
 		return fmt.Errorf("pack: create scope: %w", err)
 	}
@@ -221,10 +238,14 @@ func (s *Store) packRefs(ctx context.Context, chatID string, packNumber int) ([]
 	if len(entries) == 0 {
 		return nil, ErrPackEmpty
 	}
-	start := (packNumber - 1) * StickersPerPack
-	if start >= len(entries) {
+	// Bound the pack number against the real pack count BEFORE multiplying:
+	// (packNumber-1)*StickersPerPack can overflow to a negative index for a
+	// user-supplied number that is merely very large.
+	packs := (len(entries) + StickersPerPack - 1) / StickersPerPack
+	if packNumber > packs {
 		return nil, ErrPackNotFound
 	}
+	start := (packNumber - 1) * StickersPerPack
 	chunk := entries[start:min(start+StickersPerPack, len(entries))]
 	refs := make([]StickerRef, 0, len(chunk))
 	for _, e := range chunk {
@@ -295,6 +316,9 @@ func (s *Store) listScope(scope string, probeAnim bool) ([]scopeEntry, error) {
 }
 
 // enforceCap evicts the oldest stickers above ActiveEntryCap. Caller holds s.mu.
+// Only content-addressed blob names are ever removed, so operator/unknown files
+// in a scope are preserved. A removal failure is returned, never swallowed: a
+// cache that cannot be bounded must not silently grow forever.
 func (s *Store) enforceCap(scope string) error {
 	entries, err := s.listScope(scope, false)
 	if err != nil {
@@ -304,27 +328,51 @@ func (s *Store) enforceCap(scope string) error {
 		return nil
 	}
 	for _, e := range entries[:len(entries)-ActiveEntryCap] {
-		_ = s.root.Remove(blobName(scope, e.hash))
+		if err := s.root.Remove(blobName(scope, e.hash)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("pack: evict %s: %w", e.hash, err)
+		}
 	}
 	return nil
 }
 
-// readBlob reads one cached sticker's bytes. The size is checked from the stat
-// before the read, so a file that lies about its length cannot force a large
-// allocation.
+// readBlob reads one cached sticker's bytes through an open handle, so a file
+// swapped in after the stat cannot slip past the bound: the handle is fstat'd,
+// non-regular/oversize/growing files are rejected, the read is capped at
+// MaxStickerBytes+1, and the bytes must hash to the requested name. The read is
+// never truncated to fit — a lying length is an error, not a silent short read.
 func (s *Store) readBlob(scope, hash string) ([]byte, error) {
 	if !isHash(hash) {
 		return nil, errors.New("pack: bad blob hash")
 	}
-	name := blobName(scope, hash)
-	info, err := s.root.Stat(name)
+	f, err := s.root.Open(blobName(scope, hash))
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("pack: blob is not a regular file")
 	}
 	if info.Size() > MaxStickerBytes {
 		return nil, errors.New("pack: blob exceeds sticker limit")
 	}
-	return s.root.ReadFile(name)
+	raw, err := io.ReadAll(io.LimitReader(f, MaxStickerBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxStickerBytes {
+		return nil, errors.New("pack: blob exceeds sticker limit")
+	}
+	if int64(len(raw)) != info.Size() {
+		return nil, errors.New("pack: blob changed size during read")
+	}
+	if sha256Hex(raw) != hash {
+		return nil, errors.New("pack: blob content does not match its name")
+	}
+	return raw, nil
 }
 
 // readPrefix reads at most n leading bytes of a blob (animation probe).
@@ -387,6 +435,26 @@ func isHash(s string) bool {
 
 func isWebP(b []byte) bool {
 	return len(b) >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP"
+}
+
+// validateSticker rejects a sticker that is not a real, fully-framed WebP before
+// it is persisted. The RIFF structure is walked first to bound the container; a
+// still sticker is then decoded under the byte and dimension limits (which also
+// proves its frame decodes), while an animated one — which x/image/webp cannot
+// decode — is accepted on the structural walk alone, since its ANMF frames
+// cannot be decoded by the installed helper.
+func validateSticker(webp []byte) error {
+	animated, err := validateWebPStruct(webp)
+	if err != nil {
+		return err
+	}
+	if animated {
+		return nil
+	}
+	if _, _, err := mediaimage.DecodeBounded(bytes.NewReader(webp), int64(len(webp)), MaxStickerDimension); err != nil {
+		return fmt.Errorf("pack: undecodable sticker: %w", err)
+	}
+	return nil
 }
 
 func blobName(scope, hash string) string { return scope + "/" + hash + blobSuffix }

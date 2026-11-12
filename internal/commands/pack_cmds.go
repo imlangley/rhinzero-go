@@ -122,6 +122,11 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 	if len(packs) == 0 {
 		return &dispatch.UsageError{Message: packEmptyHint}
 	}
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, renderPackList(packs))
+}
+
+// renderPackList builds the text picker body from the chat's packs.
+func renderPackList(packs []pack.PackInfo) string {
 	var b strings.Builder
 	b.WriteString("╭─⬡〔 ✦ Sticker Pack 〕─⬡\n")
 	for _, p := range packs {
@@ -129,11 +134,13 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 			p.Number, p.Name, p.Number, p.Total, p.Animated, p.Number)
 	}
 	b.WriteString("╰─⬡")
-	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b.String())
+	return b.String()
 }
 
 // packSend delivers one of the chat's packs. A missing/invalid number is a
-// usage outcome (the list is the hint); a build or transport failure is a real
+// usage outcome — the rendered list is the single hint and the dispatcher
+// refunds in full — never a self-reply followed by a nil return that would both
+// burn the cost and duplicate the reply. A build or transport failure is a real
 // failure with the media refund.
 func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) error {
 	env := cc.Envelope
@@ -145,7 +152,7 @@ func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 		packNumber = atoiOr(env.Args[1:], 0)
 	}
 	if packNumber < 1 {
-		return packList(ctx, cc, pd)
+		return packUsageList(ctx, cc, pd)
 	}
 
 	bundle, err := pd.Store.BuildBundle(ctx, env.ChatJID, packNumber)
@@ -166,4 +173,18 @@ func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 	}
 	_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, "✅")
 	return nil
+}
+
+// packUsageList turns "send with no/!valid number" into a single UsageError
+// whose message is the list (or the empty hint), so the dispatcher owns the one
+// send and the full refund. It never replies itself.
+func packUsageList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) error {
+	packs, err := pd.Store.List(ctx, cc.Envelope.ChatJID)
+	if err != nil {
+		return fmt.Errorf("pack list: %w", err)
+	}
+	if len(packs) == 0 {
+		return &dispatch.UsageError{Message: packEmptyHint}
+	}
+	return &dispatch.UsageError{Message: renderPackList(packs)}
 }

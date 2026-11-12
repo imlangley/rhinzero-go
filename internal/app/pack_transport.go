@@ -79,7 +79,14 @@ func (e *PartialSendError) Unwrap() error { return e.Err }
 // SendStickerPack sends the bundle's stickers as sequential sticker messages to
 // chatJID. This is the documented fallback, NOT a native pack send. An
 // unreadable sticker is skipped (v1 parity: one bad sticker never kills the
-// pack); a send failure stops immediately and reports the partial count.
+// pack), but the returned error is truthful: whenever sent < total — because a
+// sticker could not be read, a send failed partway, or the context was canceled
+// — it is a *PartialSendError carrying the real counts. nil means every sticker
+// went out.
+//
+// A bundle carries the hashed chat scope it was built for; if that scope does
+// not match chatJID this refuses to send, so a caller cannot leak chat A's pack
+// into chat B by passing a stale bundle.
 func (t *packTransport) SendStickerPack(ctx context.Context, chatJID string, b *pack.Bundle) error {
 	if t == nil {
 		return errors.New("pack transport: nil transport")
@@ -90,6 +97,9 @@ func (t *packTransport) SendStickerPack(ctx context.Context, chatJID string, b *
 	if b == nil || len(b.Stickers) == 0 {
 		return pack.ErrPackEmpty
 	}
+	if b.Scope != "" && b.Scope != pack.ScopeKey(chatJID) {
+		return errors.New("pack transport: bundle scope does not match chat")
+	}
 	total := len(b.Stickers)
 	sent := 0
 	for _, ref := range b.Stickers {
@@ -98,7 +108,8 @@ func (t *packTransport) SendStickerPack(ctx context.Context, chatJID string, b *
 		}
 		raw, err := b.StickerBytes(ctx, ref.Hash)
 		if err != nil {
-			// One unreadable sticker must not abort the whole pack.
+			// One unreadable sticker must not abort the whole pack, but it does
+			// mean fewer than `total` stickers go out — recorded below.
 			t.warn("pack_sticker_unreadable", "hash", ref.Hash, "err", err.Error())
 			continue
 		}
@@ -107,8 +118,8 @@ func (t *packTransport) SendStickerPack(ctx context.Context, chatJID string, b *
 		}
 		sent++
 	}
-	if sent == 0 {
-		return fmt.Errorf("pack transport: no sticker in pack %d could be read", b.PackNumber)
+	if sent < total {
+		return &PartialSendError{Sent: sent, Total: total, Err: errors.New("some stickers could not be read")}
 	}
 	return nil
 }
