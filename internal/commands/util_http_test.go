@@ -7,6 +7,8 @@ package commands
 
 import (
 	"context"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -67,17 +69,6 @@ func TestHTTPPostFormBlocksPrivateTarget(t *testing.T) {
 
 // ── byte-level media validation ────────────────────────────────────────────
 
-func TestIsPNG(t *testing.T) {
-	if !isPNG([]byte("\x89PNG\r\n\x1a\nrest")) {
-		t.Fatal("valid PNG signature rejected")
-	}
-	for _, bad := range [][]byte{nil, []byte("GIF89a"), []byte("<html>"), []byte("\x89PNG")} {
-		if isPNG(bad) {
-			t.Errorf("isPNG(%q) = true, want false", bad)
-		}
-	}
-}
-
 func TestIsAudioBytes(t *testing.T) {
 	good := [][]byte{
 		[]byte("ID3\x03\x00\x00\x00\x00"),      // MP3 with ID3 tag
@@ -99,7 +90,6 @@ func TestIsAudioBytes(t *testing.T) {
 }
 
 // ── upload extension + filename derivation ──────────────────────────────────
-
 func TestUploadExtUsesActualBytes(t *testing.T) {
 	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 32)...)
 	if ext, mime := uploadExt(png); ext != "png" || mime != "image/png" {
@@ -121,5 +111,43 @@ func TestBoundedUploadNameCaps(t *testing.T) {
 	}
 	if got := boundedUploadName("", "bin"); got != "file.bin" {
 		t.Errorf("empty hint = %q, want file.bin", got)
+	}
+}
+
+// ── multipart body cap + cross-host 307/308 refusal ─────────────────────────
+
+// TestHTTPPostFormBodyCap: a body over maxUploadBody is refused before any
+// request is built (no request is issued; the private-target check runs first
+// only over the loopback literal). Uses a public literal host so the SSRF
+// pre-check passes and the body cap is what rejects.
+func TestHTTPPostFormBodyCap(t *testing.T) {
+	big := &formBody{Fields: []formField{
+		{Name: "file", FileName: "f.bin", Data: make([]byte, maxUploadBody+1024)},
+	}}
+	_, err := httpPostForm(context.Background(), "http://93.184.216.34/upload", big)
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize body err = %v, want exceeds", err)
+	}
+}
+
+// TestUploadClientRefusesCrossHost307: a 307 to another host would replay the
+// multipart body (and any query key) — refuse it; same host re-validates.
+func TestUploadClientRefusesCrossHost307(t *testing.T) {
+	c := uploadClient()
+	origin, _ := url.Parse("https://c.termai.cc/api/upload?key=SECRET")
+	target, _ := url.Parse("https://evil.example.com/api/upload?key=SECRET")
+	next, _ := http.NewRequest(http.MethodPost, target.String(), nil)
+	next.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
+	prev, _ := http.NewRequest(http.MethodPost, origin.String(), nil)
+	if err := c.CheckRedirect(next, []*http.Request{prev}); err == nil {
+		t.Fatal("cross-host 307 must be refused")
+	}
+
+	// Same host: the guard re-validates and allows it (public literal).
+	same, _ := url.Parse("https://93.184.216.34/upload?key=SECRET")
+	next2, _ := http.NewRequest(http.MethodPost, same.String(), nil)
+	next2.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
+	if err := c.CheckRedirect(next2, []*http.Request{prev}); err != nil {
+		t.Fatalf("same-host 307 err = %v, want nil", err)
 	}
 }

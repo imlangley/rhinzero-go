@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -344,9 +346,13 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("emojimix download: %w", err)
 		}
-		if !isPNG(png) {
+		// Validate dimensions BEFORE decoding: DecodeBounded checks the header
+		// (max side 4096) without allocating pixels, so a crafted huge-dimension
+		// PNG can't OOM the encoder. This also rejects non-image bytes, making a
+		// separate signature check unnecessary.
+		if _, _, err := mediaimage.DecodeBounded(bytes.NewReader(png), int64(len(png)), 4096); err != nil {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("emojimix: provider did not return a PNG")
+			return fmt.Errorf("emojimix: invalid image: %w", err)
 		}
 		webp, _, err := ffmpeg.ConvertToSticker(ctx, png, false, u.deps.stickerMetadata())
 		if err != nil {
@@ -358,13 +364,6 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 		}
 		return nil
 	}
-}
-
-// isPNG reports whether data carries the PNG signature (8-byte magic). Cheap
-// byte-level validation so a provider returning HTML/JSON is never handed to
-// the sticker encoder as if it were an image.
-func isPNG(data []byte) bool {
-	return len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n"
 }
 
 // ── .gtts — Google translate TTS (v1 services/tts/gtts.js, helpers/Events/
