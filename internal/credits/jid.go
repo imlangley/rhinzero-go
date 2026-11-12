@@ -73,10 +73,9 @@ func CanonicalUserJID(jid string) string {
 }
 
 // OwnerMatcher answers "is this sender an owner?" in O(1) against the set of
-// owner numbers built from Env.BotOwnerNumbers + FileConfig.Owner (v1
-// ownerIdentity.js parity: digits-only comparison, so device suffixes and
-// formatting can never spoof or defeat a match). Reload swaps the set for a
-// fresh config snapshot atomically.
+// identities from Env.BotOwnerNumbers + FileConfig.Owner. Phone formatting and
+// device suffixes are normalized; explicitly configured LIDs remain opaque.
+// Reload swaps the identity set for a fresh config snapshot atomically.
 type OwnerMatcher struct {
 	set atomic.Pointer[map[string]struct{}]
 }
@@ -94,31 +93,42 @@ func (m *OwnerMatcher) Reload(envNumbers, fileOwners []string) {
 	set := make(map[string]struct{}, len(envNumbers)+len(fileOwners))
 	for _, src := range [][]string{envNumbers, fileOwners} {
 		for _, v := range src {
-			if d := NormalizePhoneDigits(v); d != "" {
-				set[d] = struct{}{}
+			if key := ownerIdentityKey(v); key != "" {
+				set[key] = struct{}{}
 			}
 		}
 	}
 	m.set.Store(&set)
 }
 
-// IsOwner reports whether senderJID or senderLID matches a configured owner
-// number. Device suffixes (":12") and formatting ("+62-812...") are stripped
-// before lookup, so neither can trick it. An empty set matches nothing.
+// IsOwner compares phone forms or explicitly configured LIDs in separate
+// namespaces. An opaque LID can never match an owner phone number by its digits.
 func (m *OwnerMatcher) IsOwner(senderJID, senderLID string) bool {
 	set := m.set.Load()
-	if set == nil || len(*set) == 0 {
+	if set == nil {
 		return false
 	}
-	if d := NormalizePhoneDigits(senderJID); d != "" {
-		if _, ok := (*set)[d]; ok {
-			return true
-		}
-	}
-	if d := NormalizePhoneDigits(senderLID); d != "" {
-		if _, ok := (*set)[d]; ok {
-			return true
+	for _, value := range []string{senderJID, senderLID} {
+		if key := ownerIdentityKey(value); key != "" {
+			if _, ok := (*set)[key]; ok {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func ownerIdentityKey(value string) string {
+	parts := SplitJIDParts(value)
+	switch parts.Server {
+	case "lid":
+		if parts.User != "" {
+			return parts.User + "@lid"
+		}
+	case "", "s.whatsapp.net":
+		if digits := NormalizePhoneDigits(value); digits != "" {
+			return digits + "@s.whatsapp.net"
+		}
+	}
+	return ""
 }

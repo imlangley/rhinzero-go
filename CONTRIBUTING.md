@@ -5,7 +5,7 @@ Thanks for contributing! This repo is a greenfield Go v2 rewrite of Node.js rhin
 ## Toolchain
 
 - **Go 1.27.4** — set `GOTOOLCHAIN=auto` so `go.mod`'s `go 1.27.4` directive picks the right toolchain automatically.
-- Pure-Go build: `CGO_ENABLED=0` everywhere (SQLite via `modernc.org/sqlite`).
+- Production builds use `CGO_ENABLED=0` (SQLite via `modernc.org/sqlite`). Race checks use `CGO_ENABLED=1` on a host with a C compiler; they do not change the production build.
 
 ## Development gates
 
@@ -19,7 +19,17 @@ make lint         # golangci-lint run
 make build-linux  # CGO_ENABLED=0 linux/amd64 static binary
 ```
 
-CI enforces the same gates.
+CI enforces the same gates. Run focused package checks while a change is in progress; run the full gates after parallel work is reconciled.
+
+## Go conventions and parallel ownership
+
+- Follow the surrounding package's names and interfaces; use `gofmt` and keep changes small.
+- Pass `context.Context` first and propagate cancellation to network calls, jobs, and subprocesses. Join owned workers before closing their resources.
+- Wrap operational errors with `%w` and classify with `errors.Is`/`errors.As`. Do not expose upstream response bodies, keys, or private request text in user replies.
+- Validate input at trust boundaries and bound response bytes, decoded dimensions, queues, and process output. Never treat a truncated response as valid input.
+- Reuse the existing implementation before adding helpers or dependencies. Do not keep unused scaffolding or speculative configuration.
+- Each parallel lane declares its worktree, exact write paths, and validation owner. No other lane, including the coordinator, edits those paths until handoff.
+- A handoff names the commit and changed files, gives focused check evidence, and states remaining limitations. Integrate serially after reading the diff; preserve unpublished work outside the agreed scope.
 
 ## Workflow — one PR per blueprint step
 

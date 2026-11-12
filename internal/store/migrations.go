@@ -105,6 +105,63 @@ CREATE TABLE rate_limits (
 );
 `,
 	},
+	{
+		version: 2,
+		name:    "normalized personal reminders and checklists",
+		// v1 kept both features as JSON documents in the app-data collection
+		// facade (services/personal/{reminders,checklists}.js): items lived
+		// inside the checklist blob and the dispatcher rewrote the whole
+		// document to bump one counter. Normalizing splits the owner, the
+		// scheduling fields and the items into indexed rows so cap checks,
+		// due-claims and per-item updates are single statements.
+		//
+		// claimed_at/next_attempt_at carry the dispatcher's at-least-once
+		// state: claimed_at>0 while status='sending' marks an in-flight send
+		// (stale ones are recovered after ReminderStaleClaimAfter), and
+		// next_attempt_at spaces retries so a failing target is not hammered
+		// on every janitor tick.
+		sql: `
+CREATE TABLE personal_reminders (
+	reminder_id     TEXT PRIMARY KEY,
+	owner_jid       TEXT NOT NULL,
+	chat_jid        TEXT NOT NULL,
+	source_chat_jid TEXT NOT NULL DEFAULT '',
+	text            TEXT NOT NULL,
+	due_at          INTEGER NOT NULL,
+	time_zone       TEXT NOT NULL DEFAULT 'Asia/Jakarta',
+	status          TEXT NOT NULL CHECK(status IN ('pending','sending','sent','failed','cancelled','done')),
+	attempts        INTEGER NOT NULL DEFAULT 0,
+	last_error      TEXT NOT NULL DEFAULT '',
+	claimed_at      INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at INTEGER NOT NULL DEFAULT 0,
+	created_at      INTEGER NOT NULL,
+	updated_at      INTEGER NOT NULL,
+	sent_at         INTEGER
+);
+CREATE INDEX idx_personal_reminders_owner ON personal_reminders(owner_jid, status, due_at);
+CREATE INDEX idx_personal_reminders_due ON personal_reminders(status, due_at);
+CREATE INDEX idx_personal_reminders_stale ON personal_reminders(status, claimed_at);
+
+CREATE TABLE personal_checklists (
+	checklist_id TEXT PRIMARY KEY,
+	owner_jid    TEXT NOT NULL,
+	title        TEXT NOT NULL,
+	status       TEXT NOT NULL CHECK(status IN ('active','done','archived')),
+	created_at   INTEGER NOT NULL,
+	updated_at   INTEGER NOT NULL
+);
+CREATE INDEX idx_personal_checklists_owner ON personal_checklists(owner_jid, status, updated_at);
+
+CREATE TABLE personal_checklist_items (
+	checklist_id TEXT NOT NULL REFERENCES personal_checklists(checklist_id) ON DELETE CASCADE,
+	position     INTEGER NOT NULL,
+	text         TEXT NOT NULL,
+	done         INTEGER NOT NULL DEFAULT 0,
+	done_at      INTEGER,
+	PRIMARY KEY (checklist_id, position)
+);
+`,
+	},
 }
 
 // migrate applies pending migrations in order, each in its own transaction.
