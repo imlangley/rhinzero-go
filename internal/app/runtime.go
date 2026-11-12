@@ -50,23 +50,44 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	}
 
 	// Credits: owner matcher (env numbers + config.json owner list) + service.
+	// The matcher is rebuilt from the LIVE snapshot on each check so a config
+	// reload (owner list edits) takes effect without a restart.
+	a.mu.Lock()
+	a.ownerCheck = func(senderJID, senderLID string) bool {
+		envOwners := a.Env.BotOwnerNumbers
+		var fileOwners []string
+		if a.ConfigMgr != nil {
+			fileOwners = a.ConfigMgr.Snapshot().Owner
+		}
+		return credits.NewOwnerMatcher(envOwners, fileOwners).IsOwner(senderJID, senderLID)
+	}
+	a.mu.Unlock()
+
 	var fileOwners []string
-	botName := "Rhinzero"
 	var tiers map[string]int
-	publicMode := true // fail open when no config file exists (dev bootstrap)
+	botName := "Rhinzero"
+	botNickname := "rhin"
+	ownerName := "Owner"
 	if a.ConfigMgr != nil {
 		snap := a.ConfigMgr.Snapshot()
 		fileOwners = snap.Owner
 		tiers = snap.Cfg.AffinityTiers
-		publicMode = snap.Cfg.Public
 		if snap.BotName != "" {
 			botName = snap.BotName
 		}
+		if snap.BotNickname != "" {
+			botNickname = snap.BotNickname
+		}
+		if snap.OwnerName != "" {
+			ownerName = snap.OwnerName
+		}
 	}
-	ownerMatcher := credits.NewOwnerMatcher([]string{a.Env.WAPhoneNumber}, fileOwners)
+	ownerMatcher := credits.NewOwnerMatcher(a.Env.BotOwnerNumbers, fileOwners)
 	creditSvc := credits.NewService(db)
 
 	// AI stack: persona composer, provider client, default tool catalog, engine.
+	// BotFullName/BotNickname/OwnerName are the actual operator values, not the
+	// composer defaults.
 	cache, perr := composer.NewPersonaCache("persona")
 	if perr != nil {
 		a.Logger.Warn("persona_cache_unavailable", "err", perr.Error())
@@ -82,6 +103,8 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		Prompt: composer.ComposeInput{
 			Cache:       cache,
 			BotFullName: botName,
+			BotNickname: botNickname,
+			OwnerName:   ownerName,
 		},
 	}
 
@@ -112,7 +135,14 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		DB:      db,
 		Deduper: deduper,
 		Owner:   ownerMatcher.IsOwner,
-		Config:  func() bool { return publicMode },
+		// Live public flag: a config reload flips private mode without a boot
+		// capture (fail open when no config file exists).
+		Config: func() bool {
+			if a.ConfigMgr == nil {
+				return true
+			}
+			return a.ConfigMgr.Snapshot().Cfg.Public
+		},
 		// Reply/Groups/AbortReaction arrive with the live WhatsApp adapter in
 		// attachWhatsAppRuntime; the dispatcher's nil-guards keep a reaction
 		// frame safe in the headless (SkipWhatsApp) window before that.
@@ -189,31 +219,28 @@ func (a *App) autoRead(svc *wa.Service, evt *events.Message) {
 }
 
 // HandleInboundMessage runs one raw WhatsApp event through the full pipeline:
-// dedupe → normalize → group moderation pre-check → dispatcher. It is the
-// function wa.Service.RegisterHandler subscribes to.
+// normalize → canonical dedupe admission → lane scheduling → guard + credit
+// pipeline. It is the function wa.Service.RegisterHandler subscribes to.
+//
+// Heads-up for tests: when a scheduler is attached (live Boot), the frame runs
+// asynchronously on a lane and ResultOK means "admitted"; without a scheduler
+// (headless) it runs inline and returns the real dispatch result.
 func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dispatch.Result {
 	a.mu.Lock()
 	dispatcher := a.Dispatcher
 	deduper := a.Deduper
+	sched := a.sched
 	a.mu.Unlock()
 	if dispatcher == nil || evt == nil {
 		return dispatch.ResultFailed
-	}
-
-	// Dedupe first (v1 hoisted dedupe ahead of everything else).
-	if deduper != nil {
-		switch deduper.Acquire("", evt.Info.ID, time.Now()) {
-		case ingest.AcquireDuplicate:
-			return dispatch.ResultDuplicate
-		case ingest.AcquireRetry, ingest.AcquireProcess:
-			// proceed (retry is re-journaled below)
-		}
 	}
 
 	var prefixes []string
 	if a.ConfigMgr != nil {
 		prefixes = a.ConfigMgr.Snapshot().Cfg.Prefixes
 	}
+	// Normalize EXACTLY ONCE. ChatJID is canonical here, so the dedupe key is
+	// never Acquire("", id).
 	env, decision, reason := ingest.Normalize(evt, ingest.NormalizeOptions{
 		Prefixes:            prefixes,
 		AllowFromMeCommands: true, // owner self-commands (.d) keep working
@@ -242,10 +269,12 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 
 	// Prefix-less frames (no command): drop unless the private auto-AI lane
 	// is on (v1 cfg.cfg.ai_interactive.private routes plain DMs to the AI).
+	autoAI := false
 	if env.Command == "" {
 		if !a.ResolveAutoAI(env) {
 			return dispatch.ResultOK
 		}
+		autoAI = true
 		// Auto-AI: route the plain DM through the .rhin handler, carrying
 		// the message text — resolveCommand never set RawArgs on a
 		// prefix-less frame, so without this the AI turn would be empty.
@@ -253,23 +282,106 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		env.RawArgs = strings.TrimSpace(env.RawText)
 	}
 
+	// Canonical admission FIRST (after normalize + the auto-AI route rewrite):
+	// Acquire with the real chat + message id, once. A duplicate is dropped; a
+	// retry proceeds (the dispatcher re-journals). Moderation below runs only on
+	// admitted frames, so a moderated redelivery is a true duplicate rather than
+	// a re-enforcement.
+	if deduper != nil {
+		switch deduper.Acquire(env.ChatJID, env.MessageID, time.Now()) {
+		case ingest.AcquireDuplicate:
+			return dispatch.ResultDuplicate
+		case ingest.AcquireRetry, ingest.AcquireProcess:
+			// proceed
+		}
+	}
+
 	// Group moderation pre-check (antilink/antibot/antitoxic red lane). The
 	// dispatcher's group-ban guard re-checks bancmd on the command path.
 	if env.IsGroup {
 		if result, handled := a.moderateGroup(ctx, env); handled {
+			// Moderation already decided: journal the outcome so a redelivery
+			// is a true duplicate, never a re-run.
+			a.journal(deduper, env, result)
 			return result
 		}
 	}
 
-	result := dispatcher.Dispatch(ctx, env, time.Now())
-	if deduper != nil && env.MessageID != "" {
-		outcome := ingest.OutcomeSucceeded
-		if result == dispatch.ResultFailed {
-			outcome = ingest.OutcomeFailedRetryOnce
-		}
-		deduper.Mark(env.ChatJID, env.MessageID, outcome, time.Now())
+	if sched == nil {
+		// Headless/no-scheduler: run the full admitted pipeline inline.
+		return a.dispatchAdmitted(ctx, dispatcher, env)
 	}
-	return result
+
+	// Live: schedule on the right fixed lane. Same-chat AI work stays FIFO on
+	// the AI lane; control commands stay responsive while media blocks the
+	// ordinary lane; busy runs on control without a credit reservation.
+	l := classifyLane(a.Router, env, autoAI)
+	sched.submit(l, env.ChatJID,
+		func(lctx context.Context) { a.dispatchAdmitted(lctx, dispatcher, env) },
+		func(lctx context.Context) { a.replyBusy(dispatcher, env) })
+	return dispatch.ResultOK
+}
+
+// dispatchAdmitted runs the guard + credit pipeline for an already-admitted
+// frame (dedupe journal entry is in-flight). The dispatcher journals the
+// terminal outcome itself on every path, so no extra journal is written here.
+func (a *App) dispatchAdmitted(ctx context.Context, dispatcher *dispatch.Dispatcher, env ingest.Envelope) dispatch.Result {
+	return dispatcher.DispatchAdmitted(ctx, env, time.Now())
+}
+
+// journal records the terminal dedupe outcome for a frame the dispatcher never
+// saw (a moderation decision), so a redelivery is a true duplicate rather than
+// a re-run.
+func (a *App) journal(deduper *ingest.Deduper, env ingest.Envelope, result dispatch.Result) {
+	if deduper == nil || env.MessageID == "" {
+		return
+	}
+	outcome := ingest.OutcomeSucceeded
+	if result == dispatch.ResultFailed {
+		outcome = ingest.OutcomeFailedRetryOnce
+	}
+	deduper.Mark(env.ChatJID, env.MessageID, outcome, time.Now())
+}
+
+// replyBusy sends the "AI is busy" notice on the control lane (already running
+// there) WITHOUT a credit reservation: the frame was admitted but not served,
+// so the user gets an explicit busy message instead of silence. Errors are
+// logged, never fatal.
+func (a *App) replyBusy(dispatcher *dispatch.Dispatcher, env ingest.Envelope) {
+	if dispatcher.Reply == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := dispatcher.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+		"lagi rame banget nih, coba lagi sebentar ya 🙏"); err != nil {
+		a.Logger.Warn("ai_busy_reply_failed", "err", err)
+	}
+}
+
+// classifyLane maps an admitted frame to its fixed lane. The AI lane covers the
+// .rhin chat command and its aliases (and the auto-AI route); control covers
+// cheap menu/status commands that must stay responsive under media load;
+// everything else is ordinary.
+func classifyLane(router *dispatch.Router, env ingest.Envelope, autoAI bool) lane {
+	if autoAI {
+		return laneAI
+	}
+	if router == nil {
+		return laneOrdinary
+	}
+	route, ok := router.Lookup(env.Command)
+	if !ok {
+		return laneControl // unknown commands are a cheap lookup + reply
+	}
+	switch route.Category() {
+	case "ai":
+		return laneAI
+	case "umum":
+		return laneControl
+	default:
+		return laneOrdinary
+	}
 }
 
 // moderateGroup runs the red-lane moderation checks for a group frame.
@@ -336,6 +448,14 @@ func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
 	}
 	if !a.ConfigMgr.Snapshot().Cfg.AIInteractive.Private {
 		return false
+	}
+	// Owners bypass the OTP/machine guard (v1 privateAutoAiGuard owner bypass):
+	// an owner's plain DM always reaches the AI.
+	a.mu.Lock()
+	owner := a.ownerCheck
+	a.mu.Unlock()
+	if owner != nil && owner(env.SenderJID, env.SenderLID) {
+		return true
 	}
 	if a.autoAIGuardReason(env.RawText) != "" {
 		return false

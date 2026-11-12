@@ -71,6 +71,10 @@ type App struct {
 	GalleryQueue *download.Queue
 	// sched is the fixed-lane inbound scheduler (nil in tests that never Boot).
 	sched *scheduler
+	// ownerCheck answers "is this sender an owner?" from the live config
+	// (Env.BotOwnerNumbers + current FileConfig.Owner); used by the auto-AI
+	// owner bypass. Set at wire time.
+	ownerCheck func(senderJID, senderLID string) bool
 
 	opts Options
 
@@ -373,9 +377,14 @@ func (a *App) Boot(ctx context.Context) error {
 	if err := a.wireRuntime(ctx, deduper, ytQueue, galQueue); err != nil {
 		return bootFailed(err)
 	}
-	// 6.51) Inbound scheduler: fixed bounded lanes for admitted frames. It
-	// inherits the Boot ctx so a cancelled boot context stops its workers.
-	a.sched = newScheduler(ctx)
+	// 6.51) Inbound scheduler: fixed bounded lanes for admitted frames, so the
+	// live whatsmeow stream callback never blocks on a media/AI turn. Live only:
+	// headless runs HandleInboundMessage inline (no stream to decouple from), so
+	// it still exercises the same normalize→admit→dispatch core, synchronously.
+	// It inherits the Boot ctx so a cancelled boot context stops its workers.
+	if waSvc != nil {
+		a.sched = newScheduler(ctx)
+	}
 
 	// 6.55) Cookie cache (v1 galleryDl.js#syncProviderCookieFiles): the
 	// downloader hot path reads provider cookie files; this sync regenerates
