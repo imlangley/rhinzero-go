@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -261,6 +262,57 @@ func TestPixivHostAllowlistRejectsForeignHost(t *testing.T) {
 	c := NewClient(ClientOptions{Fetch: SafeFetch})
 	if _, _, err := c.pixivDo(context.Background(), http.MethodGet, "https://evil.example/auth", nil, nil, 1024); err == nil {
 		t.Fatal("foreign host accepted by pixiv client")
+	}
+}
+
+// TestPixivBackfillCancellationIsNotPartialSuccess proves a context
+// cancellation during a later backfill batch surfaces ctx.Err() instead of
+// returning the already-collected partial results as success.
+func TestPixivBackfillCancellationIsNotPartialSuccess(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var calls int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/token":
+			w.Write([]byte(`{"response":{"access_token":"tok","expires_in":3600}}`)) //nolint:errcheck
+		case "/v1/search/illust":
+			// A FULL page keeps the backfill going to a second batch.
+			illusts := make([]string, pixivSearchPageSize)
+			for i := range illusts {
+				illusts[i] = `{"id":` + itoa(100+i) + `,"type":"illust","x_restrict":0,"image_urls":{"large":"https://i.pximg.net/img/` + itoa(100+i) + `_p0.jpg"},"user":{"name":"A"},"tags":[{"name":"t"}]}`
+			}
+			w.Write([]byte(`{"illusts":[` + strings.Join(illusts, ",") + `]}`)) //nolint:errcheck
+		}
+	}))
+	defer srv.Close()
+
+	// call #1 = auth token, call #2 = first batch (30 results, keeps going),
+	// call #3 = second batch: cancel the request ctx and fail with it.
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if atomic.AddInt64(&calls, 1) == 3 {
+			cancel()
+			return nil, &url.Error{Op: r.Method, URL: r.URL.String(), Err: ctx.Err()}
+		}
+		return srv.Client().Transport.RoundTrip(r)
+	})
+	host := srvHost(srv.URL)
+	c := NewClient(ClientOptions{
+		Fetch:             SafeFetch,
+		PixivRefreshToken: "rt",
+		PixivAPIBase:      srv.URL,
+		PixivAuthURL:      srv.URL + "/auth/token",
+	})
+	c.pixivHosts = map[string]bool{host: true}
+	c.httpClient = &http.Client{Transport: rt}
+
+	results, err := c.Pixiv(ctx, Args{Text: "x", Amount: 2 * pixivSearchPageSize, Page: 1}, PixivSafe)
+	if err == nil {
+		t.Fatalf("canceled backfill returned success with %d partial results", len(results))
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
 
