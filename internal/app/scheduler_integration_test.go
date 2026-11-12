@@ -44,7 +44,7 @@ func scheduledApp(t *testing.T) *App {
 	t.Helper()
 	a, _ := e2eApp(t)
 	a.mu.Lock()
-	a.sched = newScheduler(context.Background())
+	a.sched = newScheduler(context.Background(), a.Logger)
 	a.mu.Unlock()
 	return a
 }
@@ -222,5 +222,116 @@ func TestOwnerBypassesAutoAIGuard(t *testing.T) {
 	nonOwner := ingest.Envelope{ChatJID: "628222@s.whatsapp.net", SenderJID: "6289999999999@s.whatsapp.net", RawText: "kode OTP 123456 masuk"}
 	if a.ResolveAutoAI(nonOwner) {
 		t.Fatal("a non-owner OTP-looking DM must be skipped")
+	}
+}
+
+// TestBusyReplyCancelledParentSkipsSendAndJournals proves the busy path is
+// ctx-first: a cancelled parent prevents the send, and the admitted frame gets
+// an honest terminal dedupe status (never a false success).
+func TestBusyReplyCancelledParentSkipsSendAndJournals(t *testing.T) {
+	a := scheduledApp(t)
+	reply := &waitingReply{got: make(chan string, 1)}
+	a.Dispatcher.Reply = reply
+
+	env := ingest.Envelope{ChatJID: "6282223334444@s.whatsapp.net", SenderJID: "6281111111111@s.whatsapp.net", MessageID: "BUSY-CANCEL"}
+	// Admit the frame so its journal entry exists (as the scheduler would).
+	if r := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); r == ingest.AcquireDuplicate {
+		t.Fatal("setup: frame should be fresh")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancelled parent
+	a.replyBusy(ctx, a.Deduper, a.Dispatcher, env)
+
+	select {
+	case <-reply.got:
+		t.Fatal("cancelled busy path still sent a reply")
+	case <-time.After(100 * time.Millisecond):
+	}
+	// Terminal status must be failed-retry-once, not success: a redelivery is
+	// allowed once (AcquireRetry), never a permanent in-flight lock.
+	if got := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); got != ingest.AcquireRetry {
+		t.Fatalf("dedupe after cancelled busy = %v, want AcquireRetry (failed)", got)
+	}
+}
+
+// TestBusyReplySuccessJournalsServedOnce proves a successful busy reply marks
+// the frame served: a redelivery is a duplicate, never a re-run.
+func TestBusyReplySuccessJournalsServedOnce(t *testing.T) {
+	a := scheduledApp(t)
+	reply := &waitingReply{got: make(chan string, 1)}
+	a.Dispatcher.Reply = reply
+
+	env := ingest.Envelope{ChatJID: "6282223334444@s.whatsapp.net", SenderJID: "6281111111111@s.whatsapp.net", MessageID: "BUSY-OK"}
+	if r := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); r == ingest.AcquireDuplicate {
+		t.Fatal("setup: frame should be fresh")
+	}
+	a.replyBusy(context.Background(), a.Deduper, a.Dispatcher, env)
+
+	select {
+	case <-reply.got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("busy reply was not sent")
+	}
+	if got := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); got != ingest.AcquireDuplicate {
+		t.Fatalf("dedupe after served busy = %v, want AcquireDuplicate", got)
+	}
+}
+
+// TestBusyReplyNilSurfaceJournalsFailure proves a missing reply surface does not
+// claim success: the frame is journaled failed, not served.
+func TestBusyReplyNilSurfaceJournalsFailure(t *testing.T) {
+	a := scheduledApp(t)
+	a.Dispatcher.Reply = nil
+
+	env := ingest.Envelope{ChatJID: "6282223334444@s.whatsapp.net", SenderJID: "6281111111111@s.whatsapp.net", MessageID: "BUSY-NIL"}
+	if r := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); r == ingest.AcquireDuplicate {
+		t.Fatal("setup: frame should be fresh")
+	}
+	a.replyBusy(context.Background(), a.Deduper, a.Dispatcher, env)
+	if got := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); got != ingest.AcquireRetry {
+		t.Fatalf("dedupe after nil-surface busy = %v, want AcquireRetry (failed)", got)
+	}
+}
+
+// TestScheduledPanicJournalsFailedAndLaneSurvives proves a panic OUTSIDE the
+// dispatcher still records a terminal failed-retry-once dedupe status (no
+// stranded in-flight) and that a real scheduler lane keeps serving later frames.
+func TestScheduledPanicJournalsFailedAndLaneSurvives(t *testing.T) {
+	a := scheduledApp(t)
+	env := ingest.Envelope{ChatJID: "6282223334444@s.whatsapp.net", SenderJID: "6281111111111@s.whatsapp.net", MessageID: "PANIC1", Command: "menu"}
+	if r := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); r == ingest.AcquireDuplicate {
+		t.Fatal("setup: frame should be fresh")
+	}
+
+	// Drive the wrapper's recovery directly (a panic outside the dispatcher).
+	func() {
+		defer func() { _ = recover() }()
+		defer a.recoverAdmitted(env, a.Deduper)
+		panic("outside-dispatcher")
+	}()
+
+	// The journal must be terminal-failed, so a redelivery is allowed once
+	// (AcquireRetry), never a permanent in-flight lock.
+	if got := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); got != ingest.AcquireRetry {
+		t.Fatalf("dedupe after panic = %v, want AcquireRetry (failed)", got)
+	}
+
+	// A real scheduler lane survives a panicking job and keeps serving the
+	// next same-chat job (the panic must clear the chat's busy mark).
+	next := make(chan struct{})
+	if !a.sched.tryAI("panic-chat", func(context.Context) {
+		defer a.recoverAdmitted(env, a.Deduper)
+		panic("lane-panic")
+	}) {
+		t.Fatal("tryAI(panic) rejected")
+	}
+	if !a.sched.tryAI("panic-chat", func(context.Context) { close(next) }) {
+		t.Fatal("tryAI(next) rejected")
+	}
+	select {
+	case <-next:
+	case <-time.After(3 * time.Second):
+		t.Fatal("lane did not survive the panicking job; same-chat FIFO stranded")
 	}
 }

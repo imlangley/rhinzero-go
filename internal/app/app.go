@@ -383,7 +383,7 @@ func (a *App) Boot(ctx context.Context) error {
 	// it still exercises the same normalize→admit→dispatch core, synchronously.
 	// It inherits the Boot ctx so a cancelled boot context stops its workers.
 	if waSvc != nil {
-		a.sched = newScheduler(ctx)
+		a.sched = newScheduler(ctx, a.Logger)
 	}
 
 	// 6.55) Cookie cache (v1 galleryDl.js#syncProviderCookieFiles): the
