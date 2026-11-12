@@ -366,3 +366,53 @@ func TestClassifyLaneRoutesByCategory(t *testing.T) {
 		t.Errorf("auto-AI route lane = %v, want laneAI", got)
 	}
 }
+
+// TestResetRoutesToAILaneBarrierBehindQueuedTurn proves the reset-ordering
+// requirement through the REAL routing: a .resetaichat classifies to the AI lane
+// (the same per-chat FIFO as .rhin), so a queued same-chat AI turn runs first and
+// the reset can never overtake it. Both markers are submitted via classifyLane
+// + sched.submit, exactly as the live path does.
+func TestResetRoutesToAILaneBarrierBehindQueuedTurn(t *testing.T) {
+	a, _ := e2eApp(t)
+	a.mu.Lock()
+	a.sched = newScheduler(context.Background(), a.Logger)
+	a.mu.Unlock()
+	defer a.sched.close(context.Background())
+
+	chat := "6282223334444@s.whatsapp.net"
+	turn := ingest.Envelope{ChatJID: chat, Command: "rhin"}
+	reset := ingest.Envelope{ChatJID: chat, Command: "resetaichat"}
+	if classifyLane(a.Router, turn, false) != laneAI {
+		t.Fatal(".rhin must route to the AI lane")
+	}
+	if classifyLane(a.Router, reset, false) != laneAI {
+		t.Fatal(".resetaichat must route to the AI lane (ordered barrier)")
+	}
+
+	releaseTurn := make(chan struct{})
+	turnRan := make(chan struct{})
+	resetRan := make(chan struct{})
+	a.sched.submit(classifyLane(a.Router, turn, false), chat,
+		func(context.Context) { close(turnRan); <-releaseTurn },
+		func(context.Context) {})
+	a.sched.submit(classifyLane(a.Router, reset, false), chat,
+		func(context.Context) { close(resetRan) },
+		func(context.Context) {})
+
+	select {
+	case <-turnRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the queued .rhin turn never started")
+	}
+	select {
+	case <-resetRan:
+		t.Fatal(".resetaichat overtook the still-running same-chat turn")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseTurn)
+	select {
+	case <-resetRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal(".resetaichat never ran after the same-chat turn drained")
+	}
+}
