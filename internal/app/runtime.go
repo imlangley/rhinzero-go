@@ -405,9 +405,11 @@ func (a *App) replyBusy(ctx context.Context, deduper *ingest.Deduper, dispatcher
 }
 
 // classifyLane maps an admitted frame to its fixed lane. The AI lane covers the
-// .rhin chat command and its aliases (and the auto-AI route); control covers
-// cheap menu/status commands that must stay responsive under media load;
-// everything else is ordinary.
+// .rhin chat command and its aliases (and the auto-AI route) so same-chat turn
+// history — including an ordered .resetaichat barrier — stays FIFO. Control
+// covers cheap, must-stay-responsive commands (menu/about/status and the owner
+// set/credit/profile family); everything else (media, download, group, maker)
+// is ordinary so heavy work never blocks control.
 func classifyLane(router *dispatch.Router, env ingest.Envelope, autoAI bool) lane {
 	if autoAI {
 		return laneAI
@@ -422,7 +424,7 @@ func classifyLane(router *dispatch.Router, env ingest.Envelope, autoAI bool) lan
 	switch route.Category() {
 	case "ai":
 		return laneAI
-	case "umum":
+	case "umum", "owner":
 		return laneControl
 	default:
 		return laneOrdinary
