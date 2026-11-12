@@ -60,30 +60,6 @@ type VoiceOptions struct {
 	Fetch tts.FetchFunc
 }
 
-// UsageError reports "the input was wrong / there was nothing to do here" — a
-// help-shaped outcome, not a command failure. The handler returns it instead of
-// replying, so the dispatcher can refund the lease in FULL exactly once and
-// send exactly one usage message; the handler never replies on this path.
-//
-// Shape-compatible with dispatch.UsageError{Message string}.
-//
-// shortcut: mirrored locally only because internal/dispatch is not writable in
-// this lane. When dispatch.UsageError lands, the parent swaps every
-// &UsageError{Message: …} for &dispatch.UsageError{Message: …} (one-line change
-// per site) and deletes this type.
-type UsageError struct {
-	// Message is the single user-facing hint (empty means say nothing).
-	Message string
-}
-
-// Error implements error.
-func (e *UsageError) Error() string {
-	if e == nil || e.Message == "" {
-		return "commands: usage"
-	}
-	return "commands: usage: " + e.Message
-}
-
 // ResolveVoices returns the operator-supplied catalog from configExtras, or
 // DefaultVoices when none is supplied — the parent never has to read live
 // config/.env just to get a usable catalog.
@@ -99,10 +75,9 @@ func ResolveVoices(configured []string) []string {
 // (v1 staticData.voices), so the meta commands always have something to list.
 //
 // Cost: the corrected dispatcher bills the ACTUAL trigger the user typed
-// (v1 getCommandCreditCost(cht.cmd)). v1 featureCosts lists only "voice" and
-// "elevenlabs" (8, media); a dynamic voice alias (e.g. .prabowo) and .tts/.vn
-// are not in that table, so they bill the v1 default (1). No per-alias cost is
-// invented here.
+// (v1 getCommandCreditCost(cht.cmd)). The static table lists voice/elevenlabs
+// at 8; v1's isVoiceAlias branch also charges catalog aliases 8. The meta
+// aliases tts/vn use the ordinary fallback 1 unless explicitly in the catalog.
 func RegisterVoiceCommands(reg *dispatch.Registry, deps *Deps, opts VoiceOptions) error {
 	voices := ResolveVoices(opts.Voices)
 	v := &voiceCommands{deps: deps, voices: voices, env: opts.Env, fetch: opts.Fetch}
@@ -194,20 +169,20 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 	env := cc.Envelope
 	clean := tts.CleanText(text)
 	if clean == "" {
-		return &UsageError{Message: "teksnya kosong setelah dibersihin 🙏 coba tulis lagi tanpa wkwk."}
+		return &dispatch.UsageError{Message: "teksnya kosong setelah dibersihin 🙏 coba tulis lagi tanpa wkwk."}
 	}
 	if v.deps == nil || v.deps.Media == nil {
-		return &UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif 🤖"}
+		return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif 🤖"}
 	}
 	client := v.client()
 	if !client.Configured() {
-		return &UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏"}
+		return &dispatch.UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏"}
 	}
 	audio, err := client.ElevenLabs(ctx, voice, clean, tts.DefaultSpeed)
 	if err != nil {
 		if errors.Is(err, tts.ErrUsage) {
 			// Config-shaped, not a transient failure: no charge, one hint.
-			return &UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏"}
+			return &dispatch.UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏"}
 		}
 		// Provider limit / malformed body / timeout: a real failure. The
 		// dispatcher owns the single failure line and the refund.
@@ -234,28 +209,28 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 		switch cmd {
 		case "voice", "tts", "vn":
 			if args == "" || strings.EqualFold(args, "list") {
-				return &UsageError{Message: v.catalog()}
+				return &dispatch.UsageError{Message: v.catalog()}
 			}
 			fields := strings.Fields(args)
 			voice := tts.ResolveVoice(fields[0], v.voices)
 			if voice == "" {
-				return &UsageError{Message: "voice ga ada, ketik `.voice list`"}
+				return &dispatch.UsageError{Message: "voice ga ada, ketik `.voice list`"}
 			}
 			text := strings.TrimSpace(strings.TrimPrefix(args, fields[0]))
 			if text == "" {
 				// v1 delegates `voice <name>` with no text to the elevenlabs
 				// handler, whose empty-text branch shows the catalog.
-				return &UsageError{Message: v.catalog()}
+				return &dispatch.UsageError{Message: v.catalog()}
 			}
 			return v.synthesizeAndSend(ctx, cc, voice, text)
 		default:
 			// Alias invocation: the command word itself is the voice name.
 			voice := tts.ResolveVoice(cmd, v.voices)
 			if voice == "" {
-				return &UsageError{Message: "voice ga ada, ketik `.voice list`"}
+				return &dispatch.UsageError{Message: "voice ga ada, ketik `.voice list`"}
 			}
 			if args == "" {
-				return &UsageError{Message: "Harap sertakan teks untuk diucapkan!"}
+				return &dispatch.UsageError{Message: "Harap sertakan teks untuk diucapkan!"}
 			}
 			return v.synthesizeAndSend(ctx, cc, voice, args)
 		}
@@ -271,7 +246,7 @@ func (v *voiceCommands) elevenLabsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		voice, text := tts.ParseVoiceText(cc.Envelope.RawArgs, v.voices)
 		if voice == "" || text == "" {
-			return &UsageError{Message: v.catalog()}
+			return &dispatch.UsageError{Message: v.catalog()}
 		}
 		return v.synthesizeAndSend(ctx, cc, voice, text)
 	}

@@ -170,7 +170,7 @@ var commandCosts = map[string]CostSpec{
 	"stiker":            {Cost: 0, Category: "status", ExemptReadOnly: true},
 	"setiker":           {Cost: 0, Category: "status", ExemptReadOnly: true},
 	"s":                 {Cost: 0, Category: "status", ExemptReadOnly: true},
-	"swm":               {Cost: 0, Category: "status", ExemptReadOnly: true},
+	"swm":               {Cost: 1, Category: "media"},
 	"smeme":             {Cost: 1, Category: "media"},
 	"qc":                {Cost: 1, Category: "media"},
 	"quoted":            {Cost: 1, Category: "media"},
@@ -232,12 +232,12 @@ var commandCosts = map[string]CostSpec{
 	"keluar":            {Cost: 1, Category: "utility"},
 }
 
-// CommandCost looks up the cost for a command in O(1). Empty / unknown
-// commands default to cost 1 (v1 parity: the fallback return value).
+// CommandCost looks up static trigger costs in O(1). Empty commands are free;
+// unknown triggers cost 1. Catalog voice aliases are resolved by the dispatcher.
 func CommandCost(cmd string) CostSpec {
 	key := strings.ToLower(strings.TrimSpace(cmd))
 	if key == "" {
-		return CostSpec{Cost: 1, Category: "ai"}
+		return CostSpec{Cost: 0, Category: "status", ExemptReadOnly: true}
 	}
 	if _, ok := zeroCostCommands[key]; ok {
 		return CostSpec{Cost: 0, Category: "status", ExemptReadOnly: true}

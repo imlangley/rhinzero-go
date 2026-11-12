@@ -121,11 +121,10 @@ func normalizeAIGuardText(text string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// aiGuardKeywordCache mirrors v1's keywordCache (one compiled regex per
-// keyword; repeated matching is map-hit + MatchString). Dispatch is concurrent
-// (pump FIFO fan-out), so the map is mutex-guarded — an unsynchronized global
-// map here is a data race. Keys are capped, so the map cannot grow unbounded
-// beyond the distinct configured keywords.
+// The cache is bounded across config reloads, not just within one snapshot.
+// Clearing a full cache keeps old keyword sets from accumulating indefinitely.
+const aiGuardKeywordCacheLimit = 512
+
 var (
 	aiGuardKeywordMu    sync.RWMutex
 	aiGuardKeywordCache = map[string]*regexp.Regexp{}
@@ -150,6 +149,9 @@ func aiGuardKeywordRegex(keyword string) *regexp.Regexp {
 	pattern := `(?i)(?:^|\b)` + strings.ReplaceAll(regexp.QuoteMeta(clean), `\ `, `\s+`) + `(?:\b|$)`
 	re = regexp.MustCompile(pattern)
 	aiGuardKeywordMu.Lock()
+	if len(aiGuardKeywordCache) >= aiGuardKeywordCacheLimit {
+		clear(aiGuardKeywordCache)
+	}
 	aiGuardKeywordCache[clean] = re
 	aiGuardKeywordMu.Unlock()
 	return re
