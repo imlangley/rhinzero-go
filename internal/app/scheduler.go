@@ -3,6 +3,8 @@
 // chat stays FIFO while other chats keep progressing. No per-chat goroutines and
 // no generic lane framework: two single-worker channels plus a small fixed AI
 // worker pool backed by a chat→FIFO map and one wake/completion signal.
+// Concurrency is FOUR lane workers (1 control + 1 ordinary + 2 AI) plus ONE
+// completion goroutine that only closes done after the workers join.
 package app
 
 import (
@@ -17,7 +19,7 @@ import (
 type lane uint8
 
 const (
-	laneOrdinary lane = iota // default: concurrency 1, so expensive media copies never pile up
+	laneOrdinary lane = iota // default: single worker, so expensive media copies never overlap
 	laneControl              // cheap dispatch (.menu/.about), must stay responsive under load
 	laneAI                   // .rhin chat history; small fixed pool, per-chat FIFO
 )
@@ -41,11 +43,15 @@ type scheduler struct {
 
 	// AI state: a chat appears at most once in flight; queued jobs per chat run
 	// in FIFO order. aiBusy marks the chat a worker is currently running.
+	// The mutex also guards the FINAL cancellation drain: once ctx is cancelled a
+	// worker owns the drain under the lock, so no late submit can win the race
+	// and leave a closure stranded in a channel/map after join.
 	mu       sync.Mutex
 	aiQ      map[string][]func(context.Context)
 	aiBusy   map[string]bool
 	aiQueued int
 	dropped  int // queued jobs abandoned because the scheduler was cancelled
+	drained  bool
 	// aiWake is the single completion/wake channel, buffered to the worker count
 	// so every idle worker can be woken by its own token (a size-1 channel could
 	// leave a second worker asleep while another chat waited). Workers drain all
@@ -82,15 +88,22 @@ func newScheduler(parent context.Context, logger *slog.Logger) *scheduler {
 	for i := 0; i < schedAIWorkers; i++ {
 		go func() { defer s.wg.Done(); s.runAI() }()
 	}
-	go func() { s.wg.Wait(); close(s.done) }()
+	// ONE completion goroutine: it waits for all four lane workers, then drains
+	// and counts every callback still queued (no worker can receive them now),
+	// and only then closes done.
+	go func() {
+		s.wg.Wait()
+		s.drainQueues()
+		close(s.done)
+	}()
 	return s
 }
 
 // runJob runs one job, recovering a panic so a bad frame can never kill a lane
 // worker or strand the queue. A recovered panic is logged WITH its stack so the
-// crash is never silent; the job wrapper (see App.scheduleJob) has already
-// journaled the frame before re-panicking, so the terminal dedupe status is
-// recorded without this function knowing the envelope.
+// crash is never silent. This is the envelope-less backstop: an admitted frame's
+// own wrapper (App.scheduleJob → recoverAdmitted) already journals the failed
+// status and swallows the panic before it reaches here.
 func (s *scheduler) runJob(job func(context.Context)) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -104,22 +117,50 @@ func (s *scheduler) runJob(job func(context.Context)) {
 // cancelled reports whether the scheduler has stopped (cancel or close).
 func (s *scheduler) cancelled() bool { return s.ctx.Err() != nil }
 
-// countDrop records a queued job abandoned at cancellation and logs it. The
-// dedupe journal is in-memory and cancellation only happens on shutdown, so
-// dropping is safe; the log keeps the drop honest instead of an unexplained
-// in-flight frame.
-func (s *scheduler) countDrop() {
+// drainQueues abandons EVERY queued but un-run callback and releases the lanes'
+// retained channels/maps, so a cancelled scheduler joins with no closure left
+// behind. It is called exactly ONCE by the completion goroutine after all lane
+// workers have stopped, so no worker can still be receiving from these channels;
+// submits self-synchronize on s.mu so a late submit exits rather than enqueueing
+// into a drained channel. No queued callback is ever executed. A dropped job's
+// dedupe entry is in-memory and only dropped on shutdown, so no journal update is
+// needed; one aggregate log keeps the drop count honest.
+func (s *scheduler) drainQueues() {
 	s.mu.Lock()
-	s.dropped++
-	n := s.dropped
-	s.mu.Unlock()
-	s.logger.Warn("scheduler_job_dropped", "reason", "cancelled", "dropped_total", n)
+	defer s.mu.Unlock()
+	if s.drained {
+		return
+	}
+	s.drained = true
+	for {
+		select {
+		case <-s.control:
+			s.dropped++
+		default:
+			goto ordinary
+		}
+	}
+ordinary:
+	for {
+		select {
+		case <-s.ordinary:
+			s.dropped++
+		default:
+			goto ai
+		}
+	}
+ai:
+	s.dropped += s.aiQueued
+	s.aiQ = make(map[string][]func(context.Context))
+	s.aiBusy = make(map[string]bool)
+	s.aiQueued = 0
+	s.logger.Warn("scheduler_jobs_dropped", "reason", "cancelled", "dropped_total", s.dropped)
 }
 
-// runLane drains a single-worker bounded lane until the context ends. A queued
-// job is re-checked against cancellation immediately BEFORE it would run: once
-// cancelled, no waiting job ever starts (a job already running finishes
-// cooperatively on the cancelled context).
+// runLane drains a single-worker bounded lane until the context ends. On
+// cancellation a job already dequeued here is counted as dropped (never run)
+// and the worker exits; the completion goroutine counts whatever is still
+// queued in the channel after every worker stops.
 func (s *scheduler) runLane(ch chan func(context.Context)) {
 	for {
 		select {
@@ -127,7 +168,9 @@ func (s *scheduler) runLane(ch chan func(context.Context)) {
 			return
 		case job := <-ch:
 			if s.cancelled() {
-				s.countDrop()
+				s.mu.Lock()
+				s.dropped++
+				s.mu.Unlock()
 				return
 			}
 			s.runJob(job)
@@ -152,9 +195,12 @@ func (s *scheduler) runAI() {
 			}
 			if s.cancelled() {
 				// Do not start queued work after cancel; clear the busy mark so
-				// the chat is not left "running" forever.
+				// the chat is not left "running" forever, count this dequeued
+				// job as dropped, and let the completion drain take the rest.
 				s.doneAI(chat)
-				s.countDrop()
+				s.mu.Lock()
+				s.dropped++
+				s.mu.Unlock()
 				return
 			}
 			// runJob + doneAI in a closure so a panic still clears busy and
@@ -213,28 +259,14 @@ func (s *scheduler) nudge() {
 	}
 }
 
-// stopped reports whether admissions must be refused (cancelled or closed).
-func (s *scheduler) stopped() bool {
-	if s.ctx.Err() != nil {
-		return true
-	}
-	select {
-	case <-s.ctx.Done():
-		return true
-	default:
-		return false
-	}
-}
-
 // tryAI enqueues on the AI lane, returning false when the lane is stopped or at
 // its total bound (the caller must then send a busy reply on the control lane
-// instead of dropping the frame silently).
+// instead of dropping the frame silently). The drained/ctx check and the insert
+// share s.mu with drainQueues, so a late submit cannot enqueue into a drained
+// map.
 func (s *scheduler) tryAI(chat string, job func(context.Context)) bool {
-	if s.stopped() {
-		return false
-	}
 	s.mu.Lock()
-	if s.ctx.Err() != nil { // re-check under the lock: close may have raced in
+	if s.drained || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		return false
 	}
@@ -268,31 +300,47 @@ func (s *scheduler) submit(l lane, chat string, job, busy func(context.Context))
 // submitControl enqueues on the control lane, dropping the frame if the process
 // is shutting down; a saturated control lane backpressures the caller (honest,
 // never unbounded).
-func (s *scheduler) submitControl(job func(context.Context)) {
-	if job == nil || s.stopped() {
-		return
-	}
-	select {
-	case s.control <- job:
-	case <-s.ctx.Done():
-	}
-}
+func (s *scheduler) submitControl(job func(context.Context)) { s.enqueue(s.control, job) }
 
 // submitOrdinary enqueues on the ordinary (media) lane with the same
 // cancellation-aware backpressure.
-func (s *scheduler) submitOrdinary(job func(context.Context)) {
-	if job == nil || s.stopped() {
+func (s *scheduler) submitOrdinary(job func(context.Context)) { s.enqueue(s.ordinary, job) }
+
+// enqueue adds job to a lane, refusing once the scheduler is cancelled or has
+// already drained. The ctx/drained check and the send share s.mu with
+// drainQueues, so a submit that loses the race exits instead of enqueuing into a
+// channel the drain is clearing (no closure stranded after join).
+func (s *scheduler) enqueue(ch chan func(context.Context), job func(context.Context)) {
+	if job == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.drained || s.ctx.Err() != nil {
+		s.mu.Unlock()
 		return
 	}
 	select {
-	case s.ordinary <- job:
+	case ch <- job:
+		s.mu.Unlock()
+		return
+	default:
+	}
+	s.mu.Unlock()
+	// Lane is saturated: apply backpressure without holding s.mu (a lane worker
+	// never needs s.mu to consume, so this cannot deadlock). A cancel here still
+	// ends the wait; the residual window is a full lane racing cancel, far past
+	// the bound any live path reaches.
+	select {
+	case ch <- job:
 	case <-s.ctx.Done():
 	}
 }
 
-// close cancels every admission and in-flight job, then joins all workers. All
-// callers share one completion channel, so a second close never reports success
-// while the first join is still timing out; it settles on the real outcome.
+// close cancels every admission and in-flight job, then joins all workers. The
+// completion channel is shared, so a second close never reports success while
+// the first join is still timing out; it settles on the real outcome. After a
+// timeout the workers are still running: a later close waits for the real
+// completion (it re-reads the same done channel), never a false success.
 func (s *scheduler) close(ctx context.Context) error {
 	s.closeOnce.Do(func() { s.cancel() })
 	select {

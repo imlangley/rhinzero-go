@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -43,8 +44,8 @@ func TestSchedulerControlRunsWhileOrdinaryBlocked(t *testing.T) {
 
 // TestSchedulerOrdinaryLaneWorkerCountIsOne proves the ordinary (media) lane runs
 // exactly ONE job at a time: a second ordinary job cannot start until the first
-// returns. That is the memory bound the parent requires — a large media/transcode
-// allocation is never duplicated by worker concurrency.
+// returns. That serializes media work within that single worker; it is NOT a
+// whole-process peak-RAM guarantee (the AI lane keeps its own 2 workers).
 func TestSchedulerOrdinaryLaneWorkerCountIsOne(t *testing.T) {
 	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
@@ -320,6 +321,109 @@ func TestSchedulerPanicIsLoggedAndLaneSurvives(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "scheduler_job_panic") {
 		t.Fatalf("panic was not logged; log = %q", buf.String())
+	}
+}
+
+// TestSchedulerCancelDropsEveryQueuedJob proves the cancellation accounting:
+// with all four lane workers blocked, nine queued jobs (3 control + 2 ordinary +
+// 4 AI) are ALL counted as dropped and released on join, and NONE runs. This is
+// the regression for countDrop only counting the one job a worker happened to
+// select after ctxDone.
+func TestSchedulerCancelDropsEveryQueuedJob(t *testing.T) {
+	s := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	block := func(context.Context) { started <- struct{}{}; <-release }
+	s.submitControl(block)
+	s.submitOrdinary(block)
+	if !s.tryAI("recovery-a", block) || !s.tryAI("recovery-b", block) {
+		t.Fatal("initial AI jobs rejected")
+	}
+	for i := 0; i < 4; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			s.cancel()
+			close(release)
+			t.Fatal("all four workers must be occupied before queueing")
+		}
+	}
+
+	var ran atomic.Int32
+	queued := func(context.Context) { ran.Add(1) }
+	for i := 0; i < 3; i++ {
+		s.submitControl(queued)
+	}
+	for i := 0; i < 2; i++ {
+		s.submitOrdinary(queued)
+	}
+	for i := 0; i < 4; i++ {
+		if !s.tryAI("recovery-a", queued) {
+			t.Fatal("queued AI job rejected before cancellation")
+		}
+	}
+
+	s.cancel()
+	close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.close(ctx); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if got := ran.Load(); got != 0 {
+		t.Errorf("%d queued jobs executed after cancel", got)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dropped != 9 {
+		t.Errorf("drop count=%d, want all nine queued jobs", s.dropped)
+	}
+	if left := len(s.control) + len(s.ordinary) + s.aiQueued; left != 0 {
+		t.Errorf("joined scheduler still retains %d queued jobs", left)
+	}
+}
+
+// TestSchedulerConcurrentSubmitCancelDoesNotStrand proves a submit racing cancel
+// never strands a closure or blocks the join: every accepted callback is either
+// run before cancel or counted as dropped, and the join completes.
+func TestSchedulerConcurrentSubmitCancelDoesNotStrand(t *testing.T) {
+	s := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
+	var submitted atomic.Int32
+	var ran atomic.Int32
+	job := func(context.Context) { ran.Add(1) }
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				s.submitControl(job)
+				s.submitOrdinary(job)
+				s.tryAI("race", job)
+				submitted.Add(3)
+			}
+		}()
+	}
+	// Cancel while the submitters are still hammering the lanes.
+	time.Sleep(2 * time.Millisecond)
+	s.cancel()
+	wg.Wait()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.close(ctx); err != nil {
+		t.Fatalf("join after racing submit/cancel: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if left := len(s.control) + len(s.ordinary) + s.aiQueued; left != 0 {
+		t.Fatalf("join left %d callbacks stranded after racing cancel", left)
+	}
+	// Every callback that ran was accepted; nothing is unaccounted for. (A job
+	// may be rejected after cancel, so ran+dropped need not equal submitted.)
+	if ran.Load() > submitted.Load() {
+		t.Fatalf("ran=%d exceeds submitted=%d", ran.Load(), submitted.Load())
 	}
 }
 

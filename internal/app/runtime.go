@@ -340,16 +340,25 @@ func (a *App) scheduleJob(dispatcher *dispatch.Dispatcher, deduper *ingest.Dedup
 		defer a.recoverAdmitted(env, deduper)
 		a.dispatchAdmitted(ctx, dispatcher, env)
 	}
-	busy = func(ctx context.Context) { a.replyBusy(ctx, deduper, dispatcher, env) }
+	// busy carries the SAME envelope and deduper, so its panic recovery must be
+	// just as honest: a panicking ReplyMessenger must journal the failed-retry
+	// status (never leave the admitted frame locked as in-flight), log once, and
+	// never reserve or count AI usage. Without this defer the panic reaches only
+	// the scheduler's envelope-less runJob recovery, which cannot journal.
+	busy = func(ctx context.Context) {
+		defer a.recoverAdmitted(env, deduper)
+		a.replyBusy(ctx, deduper, dispatcher, env)
+	}
 	return job, busy
 }
 
 // recoverAdmitted handles a panic raised by an admitted job OUTSIDE the
 // dispatcher's own handler recovery: it journals the terminal failed-retry-once
 // status (so the frame is never a stranded in-flight lock) and logs the crash
-// with message context and a stack, then swallows it. The scheduler's runJob
-// recovery remains the backstop for jobs without an envelope (busy callbacks),
-// so a panic is logged exactly once.
+// with message context and a stack, then swallows it. Both the admitted job and
+// the busy fallback in scheduleJob carry the envelope and use this. The
+// scheduler's runJob recovery remains the envelope-less backstop for jobs that
+// have no frame (so a panic is logged/contained exactly once).
 func (a *App) recoverAdmitted(env ingest.Envelope, deduper *ingest.Deduper) {
 	r := recover()
 	if r == nil {

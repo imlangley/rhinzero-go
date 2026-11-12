@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -515,5 +516,97 @@ func TestControlResetNotBlockedByAILane(t *testing.T) {
 	case <-resetRan:
 	case <-time.After(2 * time.Second):
 		t.Fatal("control reset starved behind a blocked AI lane (single pump)")
+	}
+}
+
+// panicReplyMessenger panics on ReplyText, standing in for a ReplyMessenger
+// whose transport blows up on the busy path.
+type panicReplyMessenger struct{}
+
+func (panicReplyMessenger) ReplyText(context.Context, string, string, string, string) error {
+	panic("busy-reply-panic")
+}
+func (panicReplyMessenger) React(context.Context, string, string, string) error { return nil }
+func (panicReplyMessenger) RevokeMessage(context.Context, string, string, string) error {
+	return nil
+}
+func (panicReplyMessenger) Send(context.Context, string, *waE2E.Message) error { return nil }
+
+// TestBusyPanicJournalsAndSurvivesLane proves the busy closure carries the same
+// panic recovery as the admitted job: a panicking ReplyMessenger must (a) be
+// logged/stayed contained so the control lane survives, and (b) journal the
+// failed-retry status so the admitted frame is NOT left locked in-flight. This
+// is the regression for a busy panic leaving AcquireDuplicate (locked) instead
+// of AcquireRetry.
+func TestBusyPanicJournalsAndSurvivesLane(t *testing.T) {
+	a := &App{Logger: slog.New(slog.DiscardHandler)}
+	deduper := ingest.NewDeduper(0, 0, 0)
+	env := ingest.Envelope{
+		ChatJID: "6284440007771@s.whatsapp.net", SenderJID: "6284440007771@s.whatsapp.net",
+		MessageID: "BUSY-PANIC", Command: "rhin",
+	}
+	if got := deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); got != ingest.AcquireProcess {
+		t.Fatalf("fresh admission = %v", got)
+	}
+	s := newScheduler(context.Background(), a.Logger)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := s.close(ctx); err != nil {
+			t.Errorf("join: %v", err)
+		}
+	})
+
+	_, busy := a.scheduleJob(&dispatch.Dispatcher{Reply: panicReplyMessenger{}}, deduper, env)
+	s.submitControl(busy)
+	next := make(chan struct{})
+	s.submitControl(func(context.Context) { close(next) })
+	select {
+	case <-next:
+	case <-time.After(2 * time.Second):
+		t.Fatal("control lane did not survive the busy reply panic")
+	}
+	// The admitted frame must be journaled as failed-retry (AcquireRetry on the
+	// next delivery), never left locked as in-flight (AcquireDuplicate).
+	if got := deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); got != ingest.AcquireRetry {
+		t.Fatalf("busy panic left admitted frame locked: Acquire=%v, want AcquireRetry", got)
+	}
+}
+
+// TestDispatcherOwnerFollowsLiveAddAndRemove proves the single shared ownerCheck
+// (commit e9a41f1) reloads the LIVE config for BOTH the dispatcher guard and the
+// auto-AI bypass: adding an owner grants both, and REMOVING that owner revokes
+// both. Keeps the parent's owner-add regression and adds the removal.
+func TestDispatcherOwnerFollowsLiveAddAndRemove(t *testing.T) {
+	a, _ := e2eApp(t)
+	const addedOwner = "6284440007771@s.whatsapp.net"
+	if a.Dispatcher.Owner(addedOwner, "") {
+		t.Fatal("test owner must not be configured at boot")
+	}
+	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
+		fc.Owner = []string{addedOwner}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !a.ownerCheck(addedOwner, "") {
+		t.Fatal("auto-AI owner check did not reload after adding the owner")
+	}
+	if !a.Dispatcher.Owner(addedOwner, "") {
+		t.Fatal("dispatcher owner guard still uses the boot snapshot after adding the owner")
+	}
+
+	// Removing the owner revokes it for both paths (live snapshot, no restart).
+	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
+		fc.Owner = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if a.ownerCheck(addedOwner, "") {
+		t.Fatal("auto-AI owner check still grants a removed owner")
+	}
+	if a.Dispatcher.Owner(addedOwner, "") {
+		t.Fatal("dispatcher owner guard still grants a removed owner")
 	}
 }
