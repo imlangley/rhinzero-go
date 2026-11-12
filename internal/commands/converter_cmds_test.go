@@ -144,6 +144,13 @@ func converterVideoBytes(t *testing.T) []byte {
 	if !r.Available() {
 		t.Skipf("SKIP (ffmpeg unavailable): real video conversion NOT exercised")
 	}
+	probe := os.Getenv("FFPROBE_BINARY")
+	if probe == "" {
+		probe = "ffprobe"
+	}
+	if _, err := exec.LookPath(probe); err != nil {
+		t.Skipf("SKIP (ffprobe unavailable): real video source probe NOT exercised")
+	}
 	dir := t.TempDir()
 	out := filepath.Join(dir, "fixture.mp4")
 	argv := []string{
@@ -337,6 +344,37 @@ func TestConverterMissingAdapterIsUsage(t *testing.T) {
 	}
 }
 
+// TestConverterTomp3CapabilityBeforeDownload proves .tomp3 checks the explicit
+// MIME verb BEFORE fetching or encoding, so a miss is one full-refund hint and
+// never wastes a download or reaches an unlabelled SendAudio fallback.
+func TestConverterTomp3CapabilityBeforeDownload(t *testing.T) {
+	media := &plainMediaFake{}
+	deps := &Deps{Media: media, DownloadMedia: func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		t.Fatal("downloader must not run when SendAudioMime is missing")
+		return nil, "", nil
+	}}
+	reg := dispatch.NewRegistry()
+	if err := registerConverterCommands(reg, deps); err != nil {
+		t.Fatal(err)
+	}
+	route, _ := reg.Freeze().Lookup("tomp3")
+	cc := &dispatch.CommandContext{
+		Envelope: converterEnvelope("tomp3", ingest.MediaVideo, nil, ""),
+		Reply:    &media.baseMediaFake,
+	}
+	err := route.Spec.Handler(context.Background(), cc)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("error = %v, want *dispatch.UsageError", err)
+	}
+	if cc.MediaFailed() {
+		t.Fatal("capability miss must not mark media-failed")
+	}
+	if len(media.audios) != 0 || len(media.reply) != 0 {
+		t.Fatal("capability miss must not send audio or reply itself")
+	}
+}
+
 // TestConverterCapabilityMissIsUsage proves that when the adapter lacks a
 // required optional verb, the command returns a UsageError rather than
 // mislabelling the file (e.g. sending a PDF as an image).
@@ -344,7 +382,7 @@ func TestConverterCapabilityMissIsUsage(t *testing.T) {
 	cases := []struct {
 		cmd  string
 		kind ingest.MediaKind
-	}{{"togif", ingest.MediaSticker}, {"textdoc", ingest.MediaNone}}
+	}{{"togif", ingest.MediaSticker}, {"textdoc", ingest.MediaNone}, {"tomp3", ingest.MediaVideo}}
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {
 			media := &plainMediaFake{}
@@ -682,6 +720,72 @@ func TestBuildTextPDFHardSplit(t *testing.T) {
 	if drawn := bytes.Count(pdf, []byte("(x")); drawn < 3 {
 		t.Fatalf("over-long word produced %d drawing runs, want it hard-split", drawn)
 	}
+}
+
+// TestBuildTextPDFDeclaresWinAnsi proves the font object tells the viewer to
+// map the CP1252 high bytes as WinAnsi, so é and the em dash render as those
+// glyphs instead of StandardEncoding substitutes.
+func TestBuildTextPDFDeclaresWinAnsi(t *testing.T) {
+	pdf := buildTextPDF("café — naïve")
+	if !bytes.Contains(pdf, []byte("/Encoding /WinAnsiEncoding")) {
+		t.Fatalf("font object lacks /Encoding /WinAnsiEncoding: %s", excerpt(pdf))
+	}
+	// Both representable glyphs land in the content stream.
+	if !bytes.Contains(pdf, []byte{0xE9}) {
+		t.Fatal("é missing from the content stream")
+	}
+	if !bytes.Contains(pdf, []byte{0x97}) {
+		t.Fatal("em dash missing from the content stream")
+	}
+}
+
+// TestBuildTextPDFLineAdvance proves readable 14pt line steps and the 7pt
+// paragraph gap (v1's converter.js), and that no baseline falls off the page.
+func TestBuildTextPDFLineAdvance(t *testing.T) {
+	// Two logical lines: each is a paragraph, so the step is 14+7=21.
+	ys := pdfBaselines(buildTextPDF("satu\ndua"))
+	if len(ys) != 2 {
+		t.Fatalf("drew %d lines, want 2", len(ys))
+	}
+	if step := ys[0] - ys[1]; step != pdfLineAdvance+pdfParagraphAdvance {
+		t.Fatalf("paragraph step = %d, want %d", step, pdfLineAdvance+pdfParagraphAdvance)
+	}
+	if ys[0] != pdfPageHeight-pdfMarginY {
+		t.Fatalf("first baseline = %d, want %d", ys[0], pdfPageHeight-pdfMarginY)
+	}
+
+	// One line wrapped across two drawn lines steps only 14pt.
+	ys = pdfBaselines(buildTextPDF(strings.Repeat("kata ", 40)))
+	if len(ys) < 2 || ys[0]-ys[1] != pdfLineAdvance {
+		t.Fatalf("wrapped-line step = %v, want %d", ys, pdfLineAdvance)
+	}
+
+	// Page break: every baseline stays inside the printable band.
+	var b strings.Builder
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&b, "baris %d\n", i)
+	}
+	for _, y := range pdfBaselines(buildTextPDF(b.String())) {
+		if y < pdfMarginY || y > pdfPageHeight-pdfMarginY {
+			t.Fatalf("baseline %d outside the printable band [%d,%d]", y, pdfMarginY, pdfPageHeight-pdfMarginY)
+		}
+	}
+}
+
+// pdfBaselines extracts the y coordinate of every "x y Td" drawing run.
+func pdfBaselines(pdf []byte) []int {
+	var ys []int
+	for _, line := range bytes.Split(pdf, []byte("\n")) {
+		fields := strings.Fields(string(line))
+		for i, f := range fields {
+			if f == "Td" && i >= 2 {
+				if y, err := strconv.Atoi(fields[i-1]); err == nil {
+					ys = append(ys, y)
+				}
+			}
+		}
+	}
+	return ys
 }
 
 // assertValidPDF checks the structural invariants of a PDF produced here and
