@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
@@ -30,6 +31,11 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
+
+// leaseFinalizeTimeout bounds the detached financial commit/refund of an
+// already-admitted command. It is a separate short budget, not the request
+// lifetime: a canceled request must still close its reservation.
+const leaseFinalizeTimeout = 5 * time.Second
 
 // Result is the dispatch outcome (observability + tests).
 type Result uint8
@@ -76,12 +82,47 @@ type Dispatcher struct {
 	Logger                 *slog.Logger
 }
 
-// Dispatch runs the full guard + credit pipeline for env.
+// Dispatch runs the full guard + credit pipeline for env, acquiring the
+// dedupe journal ONCE. This is the direct-call entry: a caller that has NOT
+// already admitted the frame must use it.
 func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time.Time) Result {
-	logger := d.Logger
-	if logger == nil {
-		logger = slog.Default()
+	// Dedupe FIRST: one message id can never run twice end-to-end.
+	if d.Deduper != nil {
+		switch d.Deduper.Acquire(env.ChatJID, env.MessageID, now) {
+		case ingest.AcquireDuplicate:
+			return ResultDuplicate
+		case ingest.AcquireRetry:
+			if logger := d.logger(); logger != nil {
+				logger.Info("dispatch_retry", slog.String("msg_id", env.MessageID))
+			}
+		}
 	}
+	return d.dispatchAdmitted(ctx, env, now)
+}
+
+// DispatchAdmitted runs the guard + credit pipeline for an envelope the
+// scheduler has ALREADY admitted (its dedupe journal entry exists and is
+// in-flight). It does not Acquire again, so the canonical admission is not
+// double-counted or self-blocked as a duplicate; it only journals the terminal
+// outcome once. Unknown routes are journaled as served so a frame can never be
+// stuck in-flight forever.
+func (d *Dispatcher) DispatchAdmitted(ctx context.Context, env ingest.Envelope, now time.Time) Result {
+	return d.dispatchAdmitted(ctx, env, now)
+}
+
+// logger returns the dispatcher logger or the process default.
+func (d *Dispatcher) logger() *slog.Logger {
+	if d.Logger != nil {
+		return d.Logger
+	}
+	return slog.Default()
+}
+
+// dispatchAdmitted is the shared pipeline: no dedupe acquisition, one journal
+// write at the end.
+func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, now time.Time) Result {
+	logger := d.logger()
+	dispatchStarted := time.Now()
 	chatKind := observability.ChatDM
 	if env.IsGroup {
 		chatKind = observability.ChatGroup
@@ -93,38 +134,41 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 		ChatKind:   chatKind,
 		SenderHash: observability.HashSender(env.SenderJID),
 	})
+	// Outbound quote seam: the transport reads the original normalized
+	// envelope off the handler ctx to quote the inbound command leaf.
+	ctx = withReplyEnvelope(ctx, env)
 	timer.Mark(observability.StageIngest)
 
-	// finish journals the outcome and closes the timing span. Guard
-	// rejections journal Succeeded (the frame was served — a redelivery is a
-	// true duplicate); handler failures journal FailedRetryOnce.
+	// finish journals the outcome, closes the timing span, and emits the
+	// single command_latency line (v1 dispatcher.js:388 parity).
 	finish := func(failed bool) func(Result) Result {
 		return func(result Result) Result {
 			outcome := ingest.OutcomeSucceeded
 			if failed {
 				outcome = ingest.OutcomeFailedRetryOnce
 			}
-			d.Deduper.Mark(env.ChatJID, env.MessageID, outcome, now)
+			if d.Deduper != nil {
+				d.Deduper.Mark(env.ChatJID, env.MessageID, outcome, now)
+			}
 			timer.Mark(observability.StageSend)
+			logCommandLatency(ctx, logger, env, chatKind, timer, result, dispatchStarted)
 			return result
 		}
 	}
 
-	// Dedupe FIRST: one message id can never run twice end-to-end.
-	switch d.Deduper.Acquire(env.ChatJID, env.MessageID, now) {
-	case ingest.AcquireDuplicate:
-		return ResultDuplicate
-	case ingest.AcquireRetry:
-		logger.Info("dispatch_retry", slog.String("msg_id", env.MessageID))
-	}
-
 	route, ok := d.Router.Lookup(env.Command)
 	if !ok {
-		// Unknown commands consume nothing: not journaled (a corrected
-		// redelivery stays dispatchable), and reactions get explicit abort
-		// feedback rather than silence.
+		// Unknown commands consume nothing. Journal it as served (the frame
+		// was handled by a decision, never left in-flight) so a redelivery is
+		// a true duplicate rather than a permanent in-flight lock.
 		if env.Kind == ingest.KindReaction && d.AbortReaction != nil {
 			d.AbortReaction(ctx, nil, "unknown_command")
+		}
+		// v1 logs unknown lookups too (outcome NOTFOUND) — no timer exists
+		// yet, so latency is measured inline.
+		logCommandLatency(ctx, logger, env, chatKind, nil, ResultUnknownCommand, dispatchStarted)
+		if d.Deduper != nil {
+			d.Deduper.Mark(env.ChatJID, env.MessageID, ingest.OutcomeSucceeded, now)
 		}
 		return ResultUnknownCommand
 	}
@@ -203,9 +247,18 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 		}
 	}
 
-	// Credit reserve.
+	// Credit reserve. Cost is looked up by the ACTUAL trigger the user typed
+	// (v1 getCommandCreditCost(cht.cmd)): aliases sharing one handler can
+	// carry different table costs (.brat 1 vs .brathd 2). An empty trigger
+	// falls back to the canonical route name, preserving the old behavior;
+	// the Router already proved the trigger resolves, so no free string
+	// reaches the cost table.
 	timer.Mark(observability.StageReserve)
-	lease, err := d.Credits.ReserveForCommand(ctx, env.SenderJID, spec.Name, cc.IsOwner)
+	costTrigger := strings.ToLower(strings.TrimSpace(env.Command))
+	if costTrigger == "" {
+		costTrigger = spec.Name
+	}
+	lease, err := d.Credits.ReserveForCommandSpec(ctx, env.SenderJID, costTrigger, cc.IsOwner, routeCostSpec(spec, costTrigger))
 	if err != nil {
 		if errors.Is(err, store.ErrInsufficientCredits) {
 			return d.creditReply(logger, ctx, finish(false), cc, env, spec.Name)
@@ -217,11 +270,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 	// Handler with panic recovery: a panicking command is a failed command
 	// with a full refund, never a crashed process and never a burned credit.
 	timer.Mark(observability.StageHandler)
-	// v1 dispatcher.js:350-372: composing before the handler, paused after
-	// (cfg.autotyping). Fire-and-forget, never fatal.
+	// v1 runtimeHelpers.js withThinkingPresence: composing before the work,
+	// renewed while it runs, one paused after (cfg.autotyping gate). The
+	// session joins its ticker goroutine before the final paused.
 	if d.Presence != nil && d.AutoTyping != nil && d.AutoTyping() {
-		_ = d.Presence.SendChatState(ctx, env.ChatJID, true)
-		defer func() { _ = d.Presence.SendChatState(ctx, env.ChatJID, false) }()
+		session := startTypingSession(ctx, d.Presence, env.ChatJID, typingRenewInterval, typingRenewCap, typingSendTimeout)
+		defer session.Stop(ctx)
 	}
 	handlerErr := func() (herr error) {
 		defer func() {
@@ -234,25 +288,177 @@ func (d *Dispatcher) Dispatch(ctx context.Context, env ingest.Envelope, now time
 		return spec.Handler(ctx, cc)
 	}()
 
-	if handlerErr == nil && !cc.MediaFailed() {
-		if err := lease.Commit(ctx); err != nil {
-			logger.Warn("lease_commit_failed", slog.Any("err", err))
+	// Financial finalization runs on a short DETACHED budget: an already
+	// admitted command must still close its reservation exactly once even
+	// when the request context was canceled. context.WithoutCancel is used
+	// ONLY here, never to detach network work.
+	//
+	// Each financial attempt gets its OWN fresh budget: a Commit that burned
+	// its deadline must not leave the follow-up refund running on an already
+	// expired context (which would silently fail).
+	finalizeCtx, cancelFinalize := d.finalizeBudget(ctx)
+	defer cancelFinalize()
+
+	// UsageError: the handler reported bad input / nothing to do. This is a
+	// help outcome, not a failure: refund in FULL once, send exactly ONE usage
+	// message, skip the command counter, skip the generic failure reply, and
+	// journal the frame as served so a redelivery is a true duplicate.
+	var usageErr *UsageError
+	if errors.As(handlerErr, &usageErr) {
+		if _, refundErr := lease.Refund(finalizeCtx, false, "usage"); refundErr != nil {
+			// The refund failed: never claim a help-only outcome or fake a full
+			// promise. Say what actually happened and retry the frame.
+			logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "usage"))
+			d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, 0, refundErr, refundErr)
+			return d.fail(logger, finish(true), env, refundErr, "usage_refund_failed")
 		}
-		d.recordUsage(ctx, env.SenderJID, logger)
+		if usageErr.Message != "" {
+			d.replyDetached(ctx, logger, cc, env, usageErr.Message)
+		}
 		return finish(false)(ResultOK)
 	}
+
+	if handlerErr == nil && !cc.MediaFailed() {
+		if err := lease.Commit(finalizeCtx); err != nil {
+			// Honest failure: never report success, never count usage over an
+			// uncommitted lease. The recovery refund gets a FRESH detached
+			// budget (Commit already consumed finalizeCtx) — a failed commit
+			// leaves the lease pending, so this restores the balance instead of
+			// stranding it. The user sees the truthful actual amount, never a
+			// promised auto-refund.
+			logger.Error("lease_commit_failed", slog.Any("err", err))
+			recoverCtx, cancelRecover := d.finalizeBudget(ctx)
+			amount, refundErr := lease.Refund(recoverCtx, false, "commit_recovered")
+			cancelRecover()
+			if refundErr != nil {
+				logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "commit_recovered"))
+			}
+			d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, amount, refundErr, err)
+			return d.fail(logger, finish(true), env, err, "lease_commit_failed")
+		}
+		d.recordUsage(finalizeCtx, env.SenderJID, logger)
+		return finish(false)(ResultOK)
+	}
+
 	reason := "command_failed"
 	if cc.MediaFailed() {
 		reason = "media_failed"
 	}
-	if _, err := lease.Refund(ctx, cc.MediaFailed(), reason); err != nil {
-		logger.Warn("lease_refund_failed", slog.Any("err", err))
+	amount, refundErr := lease.Refund(finalizeCtx, cc.MediaFailed(), reason)
+	if refundErr != nil {
+		logger.Warn("lease_refund_failed", slog.Any("err", refundErr))
 	}
-	if handlerErr == nil {
-		// Media failure without a Go error: still user-visible feedback.
-		d.reply(ctx, logger, cc, env, "yah, proses medianya gagal 😢 credit lu udah direfund penuh kok.")
-	}
+	// refundFeedback detaches its own short send budget: the request ctx is
+	// often already canceled here, and the one message that says what actually
+	// happened must not be dropped because of it.
+	d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, amount, refundErr, handlerErr)
 	return d.fail(logger, finish(true), env, handlerErr, reason)
+}
+
+// finalizeBudget returns a short DETACHED budget for one financial step
+// (commit or refund). context.WithoutCancel keeps the ctx values (trace, quote
+// seam) but drops cancellation, so a canceled request still closes its
+// reservation. Callers must defer/call the returned cancel.
+func (d *Dispatcher) finalizeBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), leaseFinalizeTimeout)
+}
+
+// replyDetached sends one terminal reply on a short budget detached from a
+// possibly-canceled handler ctx. context.WithoutCancel preserves the ctx's
+// values (the outbound quote seam and trace metadata survive), so replies still
+// travel on the handler ctx's identity; only the deadline is detached so a
+// cancellation cannot silence the one message that closes the outcome.
+// Network work must never use this.
+func (d *Dispatcher) replyDetached(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, msg string) {
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), typingCleanupTimeout)
+	defer cancel()
+	d.reply(sendCtx, logger, cc, env, msg)
+}
+
+func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Envelope, chatKind string, timer *observability.CommandTimer, result Result, started time.Time) {
+	outcome := "ok"
+	switch result {
+	case ResultUnknownCommand:
+		outcome = "unknown"
+	case ResultGuardRejected, ResultInsufficientCredits:
+		outcome = "rejected"
+	case ResultFailed:
+		outcome = "failed"
+	}
+	var elapsed int64
+	if timer != nil {
+		elapsed = timer.Snapshot()[observability.StageTotal] / 1000
+	} else {
+		elapsed = time.Since(started).Milliseconds()
+	}
+	logger.InfoContext(ctx, "command_latency",
+		slog.String("cmd", env.Command),
+		slog.String("chatKind", chatKind),
+		slog.String("msg_id", env.MessageID),
+		slog.String("sender_hash", observability.HashSender(env.SenderJID)),
+		slog.String("outcome", outcome),
+		slog.Int64("elapsed_ms", elapsed),
+	)
+}
+
+// routeCostSpec resolves the cost for one dispatch. The typed trigger is the
+// ledger command; its static entry is the baseline. The v1 exception is
+// featureCosts.js:191-201: a voice-CATALOG alias is billed the elevenlabs tier
+// (8) even though it is not a table key (.prabowo1 → 8). Only the voice route
+// opts in, and only for aliases that are neither its meta aliases (voice/tts/
+// vn) nor a table key; so .tts/.vn keep their ordinary fallback (1) and a table
+// name still wins. The route identity is the trust boundary — no global voice
+// cache or runtime catalog is consulted.
+func routeCostSpec(spec *RouteSpec, trigger string) credits.CostSpec {
+	static := credits.CommandCost(trigger)
+	if spec.Name != "voice" {
+		return static
+	}
+	switch trigger {
+	case "voice", "tts", "vn":
+		return static // meta aliases keep their ordinary (table/fallback) cost
+	}
+	// A catalog alias of the voice route: bill the elevenlabs tier.
+	return credits.CommandCost("elevenlabs")
+}
+
+// refundFeedback sends the ONE bounded user-visible outcome for a failed
+// command. It reports the ACTUAL refunded amount — never "penuh" unless the
+// full cost came back, never a promised auto-return or a "processing" state
+// that nothing queued, and never a refunded amount on a Noop lease (owner /
+// cost-0 was never charged). A failed or zero refund says so and points at the
+// owner. No provider error, URL or key reaches user text. A nil command
+// context or lease (a bare test wire) is a no-op.
+//
+// shortcut: a handler that still sends its own hint AND returns nil gets this
+// extra failure line; upgrade each such handler to return a *UsageError (the
+// seam now exists), after which the dispatcher sends the single usage message
+// and this line never doubles. Never drop the financial outcome instead.
+func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, specName string, lease *credits.Lease, amount int64, refundErr, handlerErr error) {
+	if cc == nil || cc.Reply == nil || lease == nil {
+		return
+	}
+	prefix := "yah, proses medianya gagal 😢"
+	if handlerErr != nil {
+		prefix = fmt.Sprintf("aduh, command *%s* gagal diproses 😢", specName)
+	}
+	msg := prefix
+	if !lease.Noop { // owners / cost-0 commands have no amount to report
+		switch {
+		case refundErr != nil || amount <= 0:
+			// Nothing proved a retry is queued or that the refund will succeed,
+			// so promise neither: state the actual amount received.
+			msg += fmt.Sprintf(" refund belum berhasil, hubungi owner ya 🙏 (diterima %d dari %d).", amount, lease.Cost)
+		case amount < int64(lease.Cost):
+			msg += fmt.Sprintf(" credit lu cuma direfund %d dari %d, hubungi owner kalau ada kendala ya.", amount, lease.Cost)
+		default:
+			msg += fmt.Sprintf(" credit lu udah direfund penuh (%d dari %d) ✅", amount, lease.Cost)
+		}
+	}
+	// Detach from a possibly-canceled request ctx with a short bounded budget:
+	// this is the final financial feedback for an already-admitted command, so
+	// a cancellation must not silence it.
+	d.replyDetached(ctx, logger, cc, env, msg)
 }
 
 // rateLimitFor resolves the effective per-minute limit for a route.

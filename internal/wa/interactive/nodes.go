@@ -4,6 +4,12 @@
 // stanza internally for some message types, but carouselMessage only payloads
 // need the BIZ_INTERACTIVE_NODE attached manually via
 // SendRequestExtra.AdditionalNodes. The bot node is added for private chats.
+//
+// getButtonTypeFromMessage in whatsmeow's send.go recurses through the
+// viewOnce/ephemeral wrappers but has NO interactiveMessage case, so a wrapped
+// interactive yields neither library biz node nor a correct outer check here.
+// All classification therefore runs on the unwrapped leaf, exactly like v1
+// unwrapProto (connection/carousel.js:32-45).
 package interactive
 
 import (
@@ -12,6 +18,8 @@ import (
 	"go.mau.fi/whatsmeow/types"
 
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 // BIZ_INTERACTIVE_NODE carries the WhatsApp-native interactive namespace
@@ -37,21 +45,37 @@ var BOT_NODE = binary.Node{
 }
 
 // zapoAttachesBizNode reports whether whatsmeow natively attaches a biz node
-// for this message kind. listMessage gets it automatically.
+// for this message kind. listMessage and buttonsMessage get it automatically;
+// an interactive native_flow does NOT (send.go getButtonTypeFromMessage has no
+// interactive case). Classification unwraps first (v1 unwrapProto).
 func zapoAttachesBizNode(msg *waE2E.Message) bool {
-	if msg == nil {
+	inner := unwrapLeaf(msg)
+	if inner == nil {
 		return false
 	}
-	return msg.ListMessage != nil
+	return inner.ListMessage != nil || inner.ButtonsMessage != nil
 }
 
 // needsBizNode reports whether this message kind needs the biz node injected.
 func needsBizNode(msg *waE2E.Message) bool {
-	if msg == nil {
+	inner := unwrapLeaf(msg)
+	if inner == nil {
 		return false
 	}
-	return msg.InteractiveMessage != nil || msg.ListMessage != nil ||
-		msg.ButtonsMessage != nil
+	return inner.InteractiveMessage != nil || inner.ListMessage != nil ||
+		inner.ButtonsMessage != nil
+}
+
+// unwrapLeaf peels WhatsApp wrapper frames (ephemeral/view-once/document-with-
+// caption/edited/device-sent) to the innermost payload, so node classification
+// never misses an interactive hidden one level down (v1 unwrapProto). A nil
+// message unwraps to nil.
+func unwrapLeaf(msg *waE2E.Message) *waE2E.Message {
+	if msg == nil {
+		return nil
+	}
+	inner, _ := ingest.UnwrapMessage(msg)
+	return inner
 }
 
 // isPrivateChat reports whether jid is a 1:1 DM (not a group/broadcast).

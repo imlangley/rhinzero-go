@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
@@ -56,6 +57,26 @@ func registerGroupCommands(reg *dispatch.Registry, deps *Deps) error {
 			Category: "group", GroupOnly: true, AdminOnly: true,
 			Description: "Template welcome/leave (type+text)",
 			Handler:     deps.setWelcomeCmd()},
+		{Name: "tagall", Aliases: []string{"tag", "hidetag", "h"},
+			Category: "group", GroupOnly: true, AdminOnly: true,
+			Description: "Tag semua member (hidetag: tanpa list nama)",
+			Handler:     deps.tagAllCmd()},
+		{Name: "listgc", Aliases: []string{"listgroup"},
+			Category: "group", OwnerOnly: true,
+			Description: "Daftar grup yang bot ikuti",
+			Handler:     deps.listGroupsCmd()},
+		{Name: "infogc", Aliases: []string{"infogroup"},
+			Category: "group", GroupOnly: true,
+			Description: "Info grup (member, admin, pengaturan)",
+			Handler:     deps.infoGroupCmd()},
+		{Name: "closetime", Aliases: []string{"opentime"},
+			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
+			Description: "Jadwal tutup/buka grup (durasi)",
+			Handler:     deps.scheduledOpenCloseCmd()},
+		{Name: "leave", Aliases: []string{"keluar"},
+			Category: "group", OwnerOnly: true,
+			Description: "Bot keluar dari grup",
+			Handler:     deps.leaveCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -399,4 +420,268 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ template tersimpan, preview:\n"+text)
 	}
+}
+
+// ── .tagall / .hidetag — mention every member (v1 group.js:452). ───────────
+
+func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
+	const usage = "📣 `.tagall <teks>` / `.hidetag <teks>`"
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		env := cc.Envelope
+		if d.GroupLister == nil {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+		}
+		members, err := d.GroupLister.GroupMembers(ctx, env.ChatJID)
+		if err != nil {
+			return fmt.Errorf("tagall members: %w", err)
+		}
+		if len(members) == 0 {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "ga ada member yang bisa di-tag 🤔")
+		}
+		q := strings.TrimSpace(env.RawArgs)
+		// v1: "h" is a shorthand for hidetag, never tagall.
+		hidetag := strings.EqualFold(env.Command, "hidetag") || strings.EqualFold(env.Command, "h")
+		text := q
+		if !hidetag {
+			label := q
+			if label == "" {
+				label = "TAG ALL"
+			}
+			text = "`" + label + "`\n"
+			for i, m := range members {
+				text += fmt.Sprintf("\n%d. @%s", i+1, jidUser(m))
+			}
+		}
+		if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, members); err != nil {
+			return fmt.Errorf("tagall send: %w", err)
+		}
+		return nil
+	}
+}
+
+// ── .listgc / .listgroup — owner group list (v1 owner.js:2128). ─────────────
+
+func (d *Deps) listGroupsCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		env := cc.Envelope
+		if d.GroupLister == nil {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+		}
+		groups, err := d.GroupLister.ListGroups(ctx)
+		if err != nil {
+			return fmt.Errorf("listgc: %w", err)
+		}
+		g := "*LIST GROUP*\n"
+		for i, gc := range groups {
+			name := gc.Subject
+			if name == "" {
+				name = gc.JID
+			}
+			g += fmt.Sprintf("\n%d. %s\n   %s", i+1, name, gc.JID)
+		}
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, g)
+	}
+}
+
+// ── .infogc / .infogroup — group metadata (v1 group.js:353). ────────────────
+
+func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		env := cc.Envelope
+		if d.GroupLister == nil {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+		}
+		target := env.ChatJID
+		if len(env.Args) > 0 {
+			target = strings.TrimSpace(env.Args[0])
+		}
+		rec, err := d.GroupLister.GroupInfo(ctx, target, env.SenderJID)
+		if err != nil {
+			return fmt.Errorf("infogc: %w", err)
+		}
+		text := fmt.Sprintf(`📌 *%s*
+
+🆔 *ID Grup:* %s
+📝 *Topik:* %s
+👥 *Jumlah Member:* %d
+👑 *Pembuat Grup:* %s
+📅 *Dibuat pada:* %s
+
+*isBotAdmin*: %s
+
+⚙️ *Pengaturan Grup:*
+- Announce (Hanya Admin Bisa Chat): %s
+- Restrict (Hanya Admin Bisa Edit): %s
+
+*List Admin*:
+%s`,
+			subjectOr(rec.Subject, "Tanpa Subjek"), rec.JID, topicOr(rec.Topic), rec.Size,
+			jidUserOr(rec.Owner, "Tak diketahui"), rec.Created.Format("2006-01-02 15:04:05"),
+			boolMark(rec.IsBotAdmin), yesNo(rec.Announce), yesNo(rec.Locked), adminList(rec.Admins))
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
+	}
+}
+
+// ── .closetime / .opentime — schedule open/close by duration (v1 ───────────
+// group.js:1246 duration branch; the weekly-cron branch is not ported yet).
+
+func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
+	const usage = "⚠️ Format durasi salah. Contoh: 1 hari 2 jam 30 menit"
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		env := cc.Envelope
+		if d.GroupsTransport == nil {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+		}
+		raw := strings.TrimSpace(env.RawArgs)
+		ms, ok := parseDuration(raw)
+		if !ok {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+		}
+		action := "close"
+		if strings.EqualFold(env.Command, "opentime") {
+			action = "open"
+		}
+		label := map[string]string{"close": "ditutup", "open": "dibuka"}[action]
+		if err := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+			fmt.Sprintf("✅ Grup akan %s dalam %s", label, raw)); err != nil {
+			return err
+		}
+		chat := env.ChatJID
+		locked := action == "close"
+		// v1 used setTimeout; the schedule lives only as long as the process.
+		go func() {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+			_ = d.GroupsTransport.GroupSetOpen(context.Background(), chat, locked)
+		}()
+		return nil
+	}
+}
+
+// ── .leave — bot leaves the group (v1 owner.js:2035, OwnerOnly). ───────────
+
+func (d *Deps) leaveCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		env := cc.Envelope
+		if d.GroupLister == nil {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+		}
+		if !env.IsGroup {
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "command ini cuma buat di dalam grup 🙏")
+		}
+		if err := d.GroupLister.LeaveGroup(ctx, env.ChatJID); err != nil {
+			return fmt.Errorf("leave group: %w", err)
+		}
+		return nil
+	}
+}
+
+// jidUser returns the user part of a JID ("628xxx@s.whatsapp.net" → "628xxx").
+func jidUser(jid string) string {
+	if i := strings.IndexByte(jid, '@'); i >= 0 {
+		return jid[:i]
+	}
+	return jid
+}
+
+func jidUserOr(jid, fallback string) string {
+	if jid == "" {
+		return fallback
+	}
+	return jidUser(jid)
+}
+
+func subjectOr(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}
+
+func topicOr(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}
+
+func boolMark(b bool) string {
+	if b {
+		return "👑"
+	}
+	return "❌"
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "✅ Ya"
+	}
+	return "❌ Tidak"
+}
+
+func adminList(admins []string) string {
+	if len(admins) == 0 {
+		return "- (belum ada data)"
+	}
+	var b strings.Builder
+	for i, a := range admins {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("- " + jidUser(a))
+	}
+	return b.String()
+}
+
+// parseDuration parses v1 parseTimeString input ("1 hari 2 jam 30 menit",
+// "10m", "1h") into milliseconds. Only the units v1 recognized are accepted;
+// an unrecognized/empty string returns ok=false. (v1 func.js:675.)
+func parseDuration(s string) (int64, bool) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return 0, false
+	}
+	units := map[string]int64{
+		"s": 1000, "second": 1000, "seconds": 1000, "detik": 1000,
+		"m": 60000, "minute": 60000, "minutes": 60000, "menit": 60000,
+		"h": 3600000, "hour": 3600000, "hours": 3600000, "jam": 3600000,
+		"d": 86400000, "day": 86400000, "days": 86400000, "hari": 86400000,
+		"w": 604800000, "week": 604800000, "weeks": 604800000, "minggu": 604800000,
+		"mo": 2592000000, "month": 2592000000, "bulan": 2592000000,
+		"y": 31536000000, "year": 31536000000, "tahun": 31536000000,
+	}
+	var total int64
+	found := false
+	for i := 0; i < len(s); {
+		// skip non-digit separators
+		for i < len(s) && (s[i] < '0' || s[i] > '9') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		n := int64(0)
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			n = n*10 + int64(s[i]-'0')
+			i++
+		}
+		for i < len(s) && s[i] == ' ' {
+			i++
+		}
+		j := i
+		for j < len(s) && s[j] >= 'a' && s[j] <= 'z' {
+			j++
+		}
+		unit := s[i:j]
+		i = j
+		mult, ok := units[unit]
+		if !ok {
+			return 0, false
+		}
+		total += n * mult
+		found = true
+	}
+	if !found {
+		return 0, false
+	}
+	return total, true
 }

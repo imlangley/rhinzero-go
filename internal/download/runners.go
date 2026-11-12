@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ExecRunner abstracts process execution so the runner arg builders are
@@ -24,20 +26,14 @@ type ExecOptions struct {
 	Dir       string
 	Timeout   int64 // milliseconds, 0 = no timeout
 	ProxyURL  string
-	ProxyEnv  bool // also export http_proxy/https_proxy for the child
-	OutputCap int  // max bytes of stdout/stderr to keep (default 128 KiB)
+	OutputCap int // max bytes of stdout/stderr to keep (default 128 KiB)
+	// Env appends extra "KEY=value" entries to the inherited environment.
+	Env []string
 }
 
-// RunnerError classifies a failed download subprocess (v1 error taxonomy,
-// mapped onto the resolver chain kinds v2 callers already know).
-type RunnerError struct {
-	Kind    string // "timeout" | "rate_limited" | "file_too_large" | "unsupported_url" | "dependency_missing" | "failed"
-	Message string
-}
-
-func (e *RunnerError) Error() string { return e.Message }
-
-// Sentinel kinds for errors.Is-style classification.
+// Sentinel kinds for errors.Is-style classification. Every runner failure is
+// wrapped around one of these, so callers classify with errors.Is and never
+// depend on a concrete error type.
 var (
 	ErrTimeout           = errors.New("download: subprocess timeout")
 	ErrRateLimited       = errors.New("download: rate limited")
@@ -97,6 +93,11 @@ type YTDLPOptions struct {
 	ProxyURL   string
 	MaxHeight  int    // video height cap (default 720)
 	AudioFmt   string // audio only: m4a (default) | mp3 | opus
+	// MaxFileMB caps the download (--max-filesize). Callers that must read the
+	// file into RAM pass the same (tighter) byte cap they enforce there, so
+	// yt-dlp rejects an oversized file instead of writing it to disk first.
+	// <= 0 falls back to ytdlpMaxFileMB (v1 YTDLP_MAX_MB=150).
+	MaxFileMB int
 }
 
 // GalleryDLOptions tunes one gallery-dl invocation.
@@ -108,12 +109,6 @@ type GalleryDLOptions struct {
 	MaxFileMB  int
 }
 
-// ytdlpTempRoot is the confined temp dir prefix v1 uses for downloads.
-const ytdlpTempPrefix = "rhin-ytdlp-"
-
-// galleryDLTempPrefix is the confined temp dir prefix v1 uses for galleries.
-const galleryDLTempPrefix = "rhin-gallery-dl-"
-
 // BuildYTDLPArgs builds the discrete CLI args for one yt-dlp download.
 // tempDir must be a confined per-job temp directory (the output template
 // inside it is the only writable target). Audio vs video vs platform flags
@@ -122,6 +117,10 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 	maxHeight := opts.MaxHeight
 	if maxHeight <= 0 {
 		maxHeight = 720
+	}
+	maxFileMB := opts.MaxFileMB
+	if maxFileMB <= 0 {
+		maxFileMB = ytdlpMaxFileMB
 	}
 	audioFmt := opts.AudioFmt
 	if audioFmt == "" {
@@ -138,14 +137,14 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		"--socket-timeout", "20",
 		"--retries", "2",
 		"--fragment-retries", "2",
-		"--max-filesize", fmt.Sprintf("%dM", ytdlpMaxFileMB),
+		"--max-filesize", fmt.Sprintf("%dM", maxFileMB),
 		"--match-filter", fmt.Sprintf("!is_live & duration <= %d", ytdlpMaxDurationSec),
 		"--paths", tempDir,
 		"-o", ytdlpOutputTemplate,
 		"--print", "after_move:" + ytdlpFilePrefix + "%(filepath)s",
 	}
 
-	if cookiePath := resolveCookieFile(opts); cookiePath != "" {
+	if cookiePath := resolveCookieFile(input, opts, true); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
 	if opts.ProxyURL != "" {
@@ -207,7 +206,7 @@ func BuildGalleryDLArgs(input, tempDir string, opts GalleryDLOptions) []string {
 		"--write-metadata",
 		"--print", "after:" + galleryDLFilePrefix + "%(path)s",
 	}
-	if cookiePath := resolveCookieFile(opts.toCookieOpts()); cookiePath != "" {
+	if cookiePath := resolveCookieFile(input, opts.toCookieOpts(), false); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
 	if opts.ProxyURL != "" {
@@ -222,26 +221,105 @@ func (o GalleryDLOptions) toCookieOpts() YTDLPOptions {
 }
 
 // resolveCookieFile picks the cookie file for one invocation: an explicit
-// path wins, otherwise the first existing file in the provider's .cookies dir.
-func resolveCookieFile(opts YTDLPOptions) string {
+// path wins, otherwise the provider file for the download URL, then the merged
+// exports (v1 cookieRegistry#cookieCandidatesFor: provider-specific first,
+// generic last — never a blanket first-instagram file for an unrelated host).
+// Only file existence is consulted; cookie contents are never read.
+//
+// respectIPBound mirrors v1's per-resolver opt-out: yt-dlp drops cookies for
+// IP-bound hosts, gallery-dl keeps them as a last resort (different transport).
+func resolveCookieFile(input string, opts YTDLPOptions, respectIPBound bool) string {
 	if opts.CookieFile != "" {
 		return opts.CookieFile
 	}
 	if opts.CookiesDir == "" {
 		return ""
 	}
-	// Provider-specific first (v1 cookieRegistry), then the merged exports.
-	candidates := []string{
-		"instagram-cookies.txt", "reddit-cookies.txt", "x-cookies.txt",
-		"cookies-active.txt", "cookies.txt",
+	// The runner launches yt-dlp with Dir = tempDir, so a relative --cookies
+	// path would resolve under the temp dir instead of the bot root. Anchor it.
+	dir, err := filepath.Abs(opts.CookiesDir)
+	if err != nil {
+		dir = opts.CookiesDir
 	}
-	for _, name := range candidates {
-		p := filepath.Join(opts.CookiesDir, name)
+	for _, name := range cookieCandidatesFor(input, respectIPBound) {
+		p := filepath.Join(dir, name)
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p
 		}
 	}
 	return ""
+}
+
+// cookieCandidatesFor lists the cookie file names to try for a URL, ordered
+// provider-specific first then the merged exports (v1 PROVIDER_COOKIE_FILES +
+// GENERIC_COOKIE_FILES). With respectIPBound set, IP-bound hosts (YouTube,
+// Facebook) get NO candidates: replaying a session bound to the exporter's IP
+// makes extraction fail on content that downloads fine cookie-less (v1
+// IP_BOUND_HOSTS / respectIpBound).
+func cookieCandidatesFor(input string, respectIPBound bool) []string {
+	if respectIPBound && isIPBoundCookieHost(input) {
+		return nil
+	}
+	var names []string
+	if provider := providerCookieFileFor(input); provider != "" {
+		names = append(names, provider)
+	}
+	return append(names, "cookies-active.txt", "cookies.txt")
+}
+
+// providerCookieFileFor maps a host to its provider cookie file name, or ""
+// when the host has none (v1 providerCookieFileFor).
+func providerCookieFileFor(input string) string {
+	host := hostnameOf(input)
+	for _, entry := range []struct {
+		file   string
+		suffix []string
+	}{
+		{"tiktok-cookies.txt", []string{"tiktok.com", "douyin.com"}},
+		{"instagram-cookies.txt", []string{"instagram.com"}},
+		{"reddit-cookies.txt", []string{"reddit.com", "redd.it"}},
+		{"x-cookies.txt", []string{"x.com", "twitter.com"}},
+		{"pinterest-cookies.txt", []string{"pinterest.com", "pin.it"}},
+		{"vimeo-cookies.txt", []string{"vimeo.com"}},
+		{"facebook-cookies.txt", []string{"facebook.com", "fb.watch", "fb.com"}},
+	} {
+		if hostMatches(host, entry.suffix) {
+			return entry.file
+		}
+	}
+	return ""
+}
+
+// isIPBoundCookieHost reports whether a URL's host is in the IP-bound set
+// (v1 IP_BOUND_HOSTS). A bare non-URL input falls back to a substring check,
+// matching v1's hostnameOf-empty branch.
+func isIPBoundCookieHost(input string) bool {
+	host := hostnameOf(input)
+	if host != "" {
+		return hostMatches(host, []string{"youtube.com", "youtu.be", "music.youtube.com", "facebook.com", "fb.watch", "fb.com"})
+	}
+	lower := strings.ToLower(input)
+	return strings.Contains(lower, "youtube.com") || strings.Contains(lower, "youtu.be")
+}
+
+// hostnameOf extracts the lowercased host from a URL, or "" when input is not
+// a parseable URL (v1 hostnameOf).
+func hostnameOf(input string) string {
+	u, err := url.Parse(strings.TrimSpace(input))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// hostMatches reports whether host equals, or is a subdomain of, any suffix.
+func hostMatches(host string, suffixes []string) bool {
+	for _, s := range suffixes {
+		if host == s || strings.HasSuffix(host, "."+s) {
+			return true
+		}
+	}
+	return false
 }
 
 // Run executes one yt-dlp download. input must already be SSRF-validated by
@@ -347,36 +425,77 @@ func classifyGalleryDLError(err error) error {
 	}
 }
 
-// SystemExec is the production ExecRunner: a plain os/exec subprocess with
-// timeout, optional proxy env, and bounded output.
+// SystemExec is the production ExecRunner: a plain os/exec subprocess with a
+// real deadline, optional proxy env, and bounded output.
 type SystemExec struct{}
 
-// Run executes opts via os/exec.
+// cappedWriter keeps at most limit bytes and discards the rest, so a runaway or
+// noisy subprocess can never grow the parent's memory. The write always reports
+// the full length so the exec copy loop keeps draining the pipe — a child that
+// wrote past the cap keeps running instead of blocking on a full pipe.
+type cappedWriter struct {
+	buf   bytes.Buffer
+	limit int
+	trunc bool
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if remaining := w.limit - w.buf.Len(); remaining > 0 {
+		if len(p) <= remaining {
+			w.buf.Write(p)
+		} else {
+			w.buf.Write(p[:remaining])
+			w.trunc = true
+		}
+	} else if len(p) > 0 {
+		w.trunc = true
+	}
+	return len(p), nil
+}
+
+func (w *cappedWriter) String() string { return w.buf.String() }
+
+// Run executes opts via os/exec. opts.Timeout (ms) bounds the run in addition
+// to ctx; when it elapses the child is killed and the returned error wraps the
+// context error so callers classify it as a timeout.
 func (SystemExec) Run(ctx context.Context, opts ExecOptions) (string, string, error) {
 	if opts.Binary == "" {
 		return "", "", errors.New("download: binary is required")
 	}
-	cmd := exec.CommandContext(ctx, opts.Binary, opts.Args...)
+	runCtx := ctx
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(opts.Timeout)*time.Millisecond)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(runCtx, opts.Binary, opts.Args...)
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir
 	}
-	cap := int64(opts.OutputCap)
-	if cap <= 0 {
-		cap = 128 * 1024
+	limit := opts.OutputCap
+	if limit <= 0 {
+		limit = 128 * 1024
 	}
-	var stdout, stderr bytes.Buffer
-	stdout.Grow(int(cap))
-	stderr.Grow(int(cap))
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if opts.ProxyURL != "" {
+	stdout := &cappedWriter{limit: limit}
+	stderr := &cappedWriter{limit: limit}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if opts.ProxyURL != "" || len(opts.Env) > 0 {
 		env := os.Environ()
-		env = append(env, "HTTP_PROXY="+opts.ProxyURL, "HTTPS_PROXY="+opts.ProxyURL,
-			"http_proxy="+opts.ProxyURL, "https_proxy="+opts.ProxyURL)
+		if opts.ProxyURL != "" {
+			env = append(env, "HTTP_PROXY="+opts.ProxyURL, "HTTPS_PROXY="+opts.ProxyURL,
+				"http_proxy="+opts.ProxyURL, "https_proxy="+opts.ProxyURL)
+		}
+		env = append(env, opts.Env...)
 		cmd.Env = env
 	}
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), stderr.String(), err
+	err := cmd.Run()
+	if err != nil {
+		// exec.CommandContext reports the kill as an ExitError; surface the
+		// context cause too so error classification sees the real reason.
+		if ctxErr := runCtx.Err(); ctxErr != nil {
+			err = errors.Join(err, ctxErr)
+		}
 	}
-	return stdout.String(), stderr.String(), nil
+	return stdout.String(), stderr.String(), err
 }

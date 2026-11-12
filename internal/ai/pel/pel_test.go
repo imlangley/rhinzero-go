@@ -105,6 +105,46 @@ func TestShortGreetingToolFreeAndRecordsTurn(t *testing.T) {
 	}
 }
 
+// TestPELSynthesisCarriesVisionInputs: an image turn that goes through the
+// tool loop must still hand the picture to the final synthesis call — dropping
+// it would make the model answer about an image it can no longer see.
+func TestPELSynthesisCarriesVisionInputs(t *testing.T) {
+	db := testDB(t)
+	step := 0
+	var synthImages int
+	p := providerFunc(func(_ context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+		step++
+		switch step {
+		case 1:
+			return ai.ChatResponse{ToolCalls: []ai.ToolCall{{ID: "s1", Name: "web_search", Arguments: json.RawMessage(`{"query":"x"}`)}}, FinishReason: "tool_calls"}, nil
+		case 2:
+			return ai.ChatResponse{Text: "no more tools"}, nil
+		default:
+			for _, m := range req.Messages {
+				if m.Role == ai.RoleUser {
+					synthImages += len(m.ImageInputs)
+				}
+			}
+			return ai.ChatResponse{Text: "final"}, nil
+		}
+	})
+	catalog := tools.NewCatalog(nil, tools.CatalogOptions{
+		SearchBackend: func(context.Context, string) (string, error) { return "result text", nil },
+	})
+	engine := testEngine(t, p, catalog, db)
+	_, err := engine.RunTurn(context.Background(), TurnRequest{
+		ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net",
+		Images:      []ai.MediaPart{{MimeType: "image/jpeg", Data: []byte("imagedata")}},
+		ToolContext: ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net", HasMedia: true},
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if synthImages != 1 {
+		t.Fatalf("synthesis saw %d vision inputs, want 1", synthImages)
+	}
+}
+
 func TestPELSearchFetchSynthesisAndFormatting(t *testing.T) {
 	db := testDB(t)
 	searches := 0
