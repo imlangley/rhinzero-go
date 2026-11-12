@@ -11,6 +11,7 @@ package commands
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -112,6 +113,12 @@ func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, e
 
 	resp, err := uploadClient().Do(req)
 	if err != nil {
+		// *url.Error echoes the full URL (query/key); strip it but keep the
+		// cause so errors.Is still matches ctx and ErrPrivateAddress.
+		var uerr *url.Error
+		if errors.As(err, &uerr) && uerr.Err != nil {
+			err = uerr.Err
+		}
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
 	defer resp.Body.Close()
