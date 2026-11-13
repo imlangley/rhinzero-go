@@ -616,12 +616,6 @@ func BenchmarkNormalize(b *testing.B) {
 	}
 }
 
-// Asserts the blueprint performance budget: normalization must stay under 5µs.
-func TestNormalizeUnderBudget(t *testing.T) {
-	res := testing.Benchmark(BenchmarkNormalize)
-	nsPerOp := float64(res.T.Nanoseconds()) / float64(res.N)
-	t.Logf("BenchmarkNormalize: %d ns/op, %d allocs/op", int(nsPerOp), int(res.AllocsPerOp()))
-	if nsPerOp > 5_000 {
-		t.Errorf("normalize budget exceeded: %.0f ns/op (limit 5000)", nsPerOp)
-	}
-}
+// BenchmarkNormalize stays here so -race still compiles it; the 5µs budget
+// assertion lives in performance_test.go (//go:build !race) because race
+// instrumentation inflates it ~12x.
