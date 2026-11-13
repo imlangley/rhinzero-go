@@ -36,12 +36,6 @@ func (f *fakeExec) Run(ctx context.Context, opts ExecOptions) (string, string, e
 	return f.stdout, f.stderr, f.err
 }
 
-func (f *fakeExec) callCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.calls)
-}
-
 func (f *fakeExec) lastCall() ExecOptions {
 	f.mu.Lock()
 	defer f.mu.Unlock()

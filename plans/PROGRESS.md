@@ -4,6 +4,91 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## Incremental release candidate — 2026-11-13 (not released)
+
+- **Final local candidate reconciliation:** lint writer is terminal/frozen.
+  Parent inspected its 21-file diff and verified 20 file fingerprints plus the
+  sole unused-helper deletion. A subsequent fingerprint check confirms the 18
+  unchanged files; only adapter.go/test have the reviewed parent revoke fix.
+  Deprecated DownloadAny is replaced with the same typed-leaf precedence.
+  Revoke retains the old own-bot-only boundary: malformed/unknown/foreign
+  senders and same digits across PN/LID namespaces are refused, never mapped to
+  own-self. Shared Sender is still used; foreign moderation deletion is not
+  newly authorized by an API replacement.
+  - Regression `TestRevokeMessageRequiresOwnSender` genuinely FAILed before the
+    fix for foreign/unknown/wrong-namespace senders, then PASSed. Initial hook
+    expectations were corrected because the disconnected check precedes hooks;
+    the shared sender implementation was not changed to satisfy the test.
+  - Parent ran focused app tests/vet, then `go build ./...`, `go vet ./...`,
+    `go test -count=1 -shuffle=on ./...` and `golangci-lint run`: all PASS,
+    lint `0 issues`. The formatter's deleted-file input was corrected; all 117
+    remaining tracked Go files and `git diff --check` PASS. No code changed
+    after these gates. Local race remains unrun; final-head CI and independent
+    review must be refreshed after the pending cleanup commit/push.
+- **Operational recovery, separate from this code candidate:** the downloader
+  failure was temp-directory creation on a read-only filesystem. A backed-up
+  service temp override is active; namespace create/read/cleanup and the real
+  service PATH's yt-dlp/gallery-dl/ffmpeg version probes PASS. Go was observed
+  ready/WA-connected with zero automatic restarts; Node inactive. The old binary
+  `d69299aa6876`, DB/session, env/config/cookies and pairing were preserved.
+  The failed first override attempt was rolled back; the successful second
+  attempt has a stopped-state-verified backup. Host/key details stay in private
+  ops notes. Actual TikTok download/send and device rendering remain unverified.
+- **Release boundary:** cleanup is still uncommitted at head `0e94f01` here.
+  No provider, broadcast, operator, group/runtime, native-status or shared dirty
+  main work is included. Next: commit/push this bounded scope, final-head review
+  and CI, merge only this PR, rebuild exact merged SHA, backed-up binary-only
+  update preserving the temp override and all operator state.
+
+- Latest gate state for pushed head `0e94f01`: CI `43365015433` completed;
+  Linux full race/budget/vet/cross-build and Windows jobs PASS; lint FAIL with
+  34 baseline findings, so the overall run FAILS. Independent review of the
+  exact eight-file diff plus two context files found no patch-specific blocker,
+  not release approval or approval of unfinished lint work.
+- Exact-source Linux artifact: static ELF/commit stamp verified, SHA-256
+  `E81D472CF24DCABDF6077F26067599A430C91041B22824E611A12D2F9B2BA165`.
+  Child-only environment rebuild is byte-identical and leaves parent env
+  unchanged; original false restoration record is preserved with companion
+  evidence. No bot execution, install, merge, deploy or production-data action.
+- Lint writer remains active/exclusive; no terminal artifact acceptance yet.
+  Full candidate gates and the separate lint commit wait for its handoff.
+  Historical pending statements below describe earlier checkpoints only.
+
+- User approved incremental delivery: one complete batch through commit, PR,
+  independent review, merge and a backed-up in-place Go update. Unrelated parity
+  work need not finish first; production DB/session must remain intact.
+- This candidate starts from remote `main` at
+  `0a61ca49dccde7fdbaceaedebaae03cfaebd37c2`, not the shared dirty local `main`
+  or historical recovery branches. Those contain unpublished work and remain
+  outside this release.
+- First slice committed and pushed as `18ab4dfec49f0fa5ed453f214c3cb79cf402d41d`:
+  CLI `-check` owns its scratch SQLite databases in a unique child of TempRoot
+  and preserves preexisting CWD/auth files. Parent build/vet/full shuffled tests
+  PASS on an exported exact-commit Windows snapshot. Actual CLI fixture probe
+  PASS: seven sentinels preserved, scratch cleaned, strict/invalid-TempRoot
+  refusal exercised, no WhatsApp Boot or pairing.
+- Separate prerequisites: baseline lint cleanup; portable ffmpeg test fixtures;
+  synchronized ephemeral sweep jitter; and the unchanged 5-us normalize budget
+  measured without race instrumentation. Keep these changes reviewable apart
+  from the scratch-database fix. No schema, provider or persona changes.
+- Prerequisites committed separately: `2d4a73f` serializes ephemeral RNG draws;
+  `0e94f01` makes argv fixtures portable and keeps the 5-us budget in a required
+  uninstrumented CI step. Parent focused tests/vet/format checks PASS;
+  normalization measured 1254 ns/op locally. Linux race proof remains pending.
+- Draft PR #6: <https://github.com/imlangley/rhinzero-go/pull/6>. Its initial
+  `18ab4df` CI run passed Windows but failed baseline lint and Linux/race. Do not
+  reuse that old run as evidence for the newly pushed commits. Full lint on the
+  exact CLI-only commit has 34 baseline findings; its writer has not handed off.
+- After remaining writer handoff: inspect exact artifacts, run build/vet/shuffled tests,
+  lint, formatting/diff checks, then validate the Linux artifact and CI race
+  results. Local Windows has no C compiler or WSL distribution: race is unrun,
+  not PASS. A green focused test alone does not authorize rollout.
+- Independent review was blocked by a provider rate-limit error, not approved;
+  it has been resumed on the three-commit diff. No merge or deploy yet. Remote
+  main also contains previously undeployed anti-call/story behavior; evaluate
+  that deployment delta before any binary swap. Historical production checks
+  below are not fresh health, data or device evidence.
+
 ## Checkpoint recovery — 2026-11-12
 
 ### Batas bukti dan produksi
