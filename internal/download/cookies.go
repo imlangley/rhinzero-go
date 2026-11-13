@@ -33,11 +33,6 @@ var syncedCookieProviders = []struct {
 // newest-first by mtime.
 var mergedCookieSources = []string{"cookies-active.txt", "cookies.txt"}
 
-// loginCookieNames detects a login session row by cookie NAME. Login sessions
-// must never be downgraded to guest rows: yt-dlp rewrites these files
-// (refreshing the session) and strips any custom header we add.
-const loginCookieNames = "\tsessionid\t\tsessionid_ss\t\tauth_token\t\treddit_session\t\tc_user\t\tsid_tt\t\tds_user_id\t"
-
 // cookieSnapshot caches one sync generation: the max merged-source mtime the
 // provider files were built from. A nil snapshot means "never synced".
 type cookieSnapshot struct {

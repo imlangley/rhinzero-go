@@ -135,15 +135,16 @@ type ScopeStates struct {
 // otherwise the env fallback; otherwise OFF. Default OFF.
 func (s ScopeStates) scopeEnabled(scope Scope) bool {
 	v := s.All
-	if scope == ScopeGroup {
+	switch scope {
+	case ScopeGroup:
 		v = s.Group
-	} else if scope == ScopePrivate {
+	case ScopePrivate:
 		v = s.Private
 	}
-	switch {
-	case v == 1:
+	switch v {
+	case 1:
 		return true
-	case v == -1:
+	case -1:
 		return false
 	}
 	// Scope unset: an explicit master switch covers it.

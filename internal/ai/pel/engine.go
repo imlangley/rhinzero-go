@@ -128,7 +128,8 @@ func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Me
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose direct prompt: %w", err)
 	}
-	msgs := append(system, history...)
+	msgs := system
+	msgs = append(msgs, history...)
 	resp, err := e.Provider.Complete(ctx, ai.ChatRequest{
 		Tier:      tier,
 		Messages:  msgs,
@@ -169,7 +170,8 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose planning prompt: %w", err)
 	}
-	messages := append(system, history...)
+	messages := system
+	messages = append(messages, history...)
 	available := e.Tools.AvailableTools(req.ToolContext)
 	var runs []composer.ToolRun
 	var evidenceParts []string
@@ -284,9 +286,8 @@ func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.M
 	if len(req.Images) > 0 && userText == "" {
 		userText = "[User sent image]"
 	}
-	msgs := append(system,
-		ai.Message{Role: ai.RoleUser, Text: userText},
-	)
+	msgs := system
+	msgs = append(msgs, ai.Message{Role: ai.RoleUser, Text: userText})
 	resp, err := e.Provider.Complete(ctx, ai.ChatRequest{
 		Tier:      ai.TierMain,
 		Messages:  msgs,
@@ -390,7 +391,6 @@ func addUsage(a, b ai.TokenUsage) ai.TokenUsage {
 }
 
 var (
-	boldRe         = regexp.MustCompile(`\*\*(\S(?:.*?\S)?)\*\*`)
 	toolJSONRe     = regexp.MustCompile(`(?is)\{\s*"tool_calls"\s*:\s*\[[\s\S]*?\]\s*\}`)
 	functionJSONRe = regexp.MustCompile(`(?is)\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{[^{}]*\}\s*\}`)
 	toolCallTagRe  = regexp.MustCompile(`(?is)<tool_call\b[^>]*>[\s\S]*?</tool_call\s*>`)

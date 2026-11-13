@@ -108,12 +108,6 @@ type GalleryDLOptions struct {
 	MaxFileMB  int
 }
 
-// ytdlpTempRoot is the confined temp dir prefix v1 uses for downloads.
-const ytdlpTempPrefix = "rhin-ytdlp-"
-
-// galleryDLTempPrefix is the confined temp dir prefix v1 uses for galleries.
-const galleryDLTempPrefix = "rhin-gallery-dl-"
-
 // BuildYTDLPArgs builds the discrete CLI args for one yt-dlp download.
 // tempDir must be a confined per-job temp directory (the output template
 // inside it is the only writable target). Audio vs video vs platform flags

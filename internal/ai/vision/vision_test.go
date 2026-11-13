@@ -111,9 +111,3 @@ func TestCatalogLists(t *testing.T) {
 		t.Error("list renderers missing entries")
 	}
 }
-
-type providerFunc func(context.Context, ai.ChatRequest) (ai.ChatResponse, error)
-
-func (f providerFunc) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
-	return f(ctx, req)
-}

@@ -173,7 +173,11 @@ func (a *App) autoRead(svc *wa.Service, evt *events.Message) {
 		return
 	}
 	cfg := a.ConfigMgr.Snapshot().Cfg
-	if !(evt.Info.IsGroup && cfg.AutoReadGC) && !(!evt.Info.IsGroup && cfg.AutoReadPC) {
+	autoRead := evt.Info.IsGroup && cfg.AutoReadGC
+	if !autoRead {
+		autoRead = !evt.Info.IsGroup && cfg.AutoReadPC
+	}
+	if !autoRead {
 		return
 	}
 	if evt.Info.ID == "" {
@@ -290,12 +294,11 @@ func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope) (dispatch.
 				a.Logger.Warn("moderation_missing_adapter")
 			}
 		case groups.ActionKick:
-			transport, ok := wiring.cmdDeps.GroupsTransport.(commands.GroupActionTransport)
-			if !ok {
+			if wiring.cmdDeps.GroupsTransport == nil {
 				a.Logger.Warn("moderation_missing_adapter")
 				return dispatch.ResultOK, true
 			}
-			if err := transport.GroupKick(ctx, env.ChatJID, env.SenderJID); err != nil {
+			if err := wiring.cmdDeps.GroupsTransport.GroupKick(ctx, env.ChatJID, env.SenderJID); err != nil {
 				a.Logger.Warn("moderation_kick_failed", "err", err.Error())
 			}
 		}
