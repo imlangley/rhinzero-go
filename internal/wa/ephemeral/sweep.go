@@ -145,6 +145,9 @@ func SweepGroups(ctx context.Context, tr Transport, groupJIDs []string, targetSe
 	var consecutive int
 	var abortMu sync.Mutex
 	var aborted bool
+	// opts.Random is shared by every worker and math/rand.Rand is not
+	// concurrency-safe; guard only the draw, never sleep or transport.
+	var rngMu sync.Mutex
 
 	apply := func(ctx context.Context, jid string) error {
 		// Quirk (e): resolve the group first. A metadata query is read-only;
@@ -200,7 +203,9 @@ func SweepGroups(ctx context.Context, tr Transport, groupJIDs []string, targetSe
 				}
 
 				if delayMax > 0 {
+					rngMu.Lock()
 					gap := delayMin + time.Duration(rng.Int63n(int64(delayMax-delayMin+1)))
+					rngMu.Unlock()
 					if err := sleep(ctx, gap); err != nil {
 						return
 					}
