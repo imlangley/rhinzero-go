@@ -38,7 +38,7 @@ type waAdapter struct {
 	logger *slog.Logger
 	// download and setAnnounce are the client-IQ seams; tests inject them to
 	// exercise selection/polarity logic without a live socket.
-	download    func(context.Context, *waE2E.Message) ([]byte, error)
+	download    func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
 	setAnnounce func(context.Context, types.JID, bool) error
 }
 
@@ -47,7 +47,7 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &waAdapter{sender: svc.Sender(), client: c, db: db, botJID: botJID, logger: logger, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce}
+	return &waAdapter{sender: svc.Sender(), client: c, db: db, botJID: botJID, logger: logger, download: c.Download, setAnnounce: c.SetGroupAnnounce}
 }
 
 // ── dispatch.ReplyMessenger ────────────────────────────────────────────────
@@ -69,10 +69,50 @@ func (w *waAdapter) React(ctx context.Context, chatJID, targetMsgID, emoji strin
 }
 
 func (w *waAdapter) RevokeMessage(ctx context.Context, chatJID, senderJID, msgID string) error {
-	if _, err := w.client.RevokeMessage(ctx, parseJID(chatJID), types.MessageID(msgID)); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	chat, err := types.ParseJID(chatJID)
+	if err != nil || strings.Count(chatJID, "@") != 1 || chat.User == "" || strings.TrimSpace(msgID) == "" {
+		return errors.New("wa adapter: revoke: invalid target")
+	}
+	switch chat.Server {
+	case types.DefaultUserServer, types.HiddenUserServer, types.GroupServer:
+	default:
+		return errors.New("wa adapter: revoke: unsupported chat")
+	}
+	sender, err := revokeSender(senderJID)
+	if err != nil {
+		return err
+	}
+	if w.client == nil || w.client.Store == nil || w.sender == nil {
+		return errors.New("wa adapter: revoke: own identity unavailable")
+	}
+	sender = sender.ToNonAD()
+	own, ownLID := w.client.Store.GetJID().ToNonAD(), w.client.Store.GetLID().ToNonAD()
+	// The old API revoked only our messages; foreign-message deletion needs separate authorization.
+	if (own.IsEmpty() || sender != own) && (ownLID.IsEmpty() || sender != ownLID) {
+		return errors.New("wa adapter: revoke: target sender is not this bot")
+	}
+	revoke := w.client.BuildRevoke(chat.ToNonAD(), types.EmptyJID, types.MessageID(msgID))
+	if _, err := w.sender.SendProto(ctx, chat, revoke, nil); err != nil {
 		return fmt.Errorf("wa adapter: revoke: %w", err)
 	}
 	return nil
+}
+
+// revokeSender validates provenance without converting unknown input to own-self.
+func revokeSender(raw string) (types.JID, error) {
+	jid, err := types.ParseJID(raw)
+	if err != nil || strings.Count(raw, "@") != 1 || jid.User == "" || strings.TrimSpace(raw) != raw {
+		return types.EmptyJID, errors.New("wa adapter: revoke: invalid sender")
+	}
+	switch jid.Server {
+	case types.DefaultUserServer, types.HiddenUserServer:
+		return jid, nil
+	default:
+		return types.EmptyJID, errors.New("wa adapter: revoke: unsupported sender namespace")
+	}
 }
 
 func (w *waAdapter) SendChatState(ctx context.Context, chatJID string, composing bool) error {
@@ -270,7 +310,11 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	if raw == nil || ingest.DetectMediaKind(raw) == ingest.MediaNone {
 		return nil, "", fmt.Errorf("wa adapter: no media in message %s", env.MessageID)
 	}
-	data, err := w.download(ctx, raw)
+	leaf := selectDownloadable(raw)
+	if leaf == nil {
+		return nil, "", fmt.Errorf("wa adapter: download media: %w", whatsmeow.ErrNothingDownloadableFound)
+	}
+	data, err := w.download(ctx, leaf)
 	if err != nil {
 		return nil, "", fmt.Errorf("wa adapter: download media: %w", err)
 	}
@@ -282,6 +326,31 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 		mime = http.DetectContentType(data)
 	}
 	return data, mime, nil
+}
+
+// selectDownloadable picks the typed leaf to download. It unwraps wrapper
+// frames and follows the same precedence the deprecated DownloadAny used
+// (image, video, audio, document, sticker), returning nil for anything else
+// (PTV included — DownloadAny never handled it).
+func selectDownloadable(msg *waE2E.Message) whatsmeow.DownloadableMessage {
+	inner, _ := ingest.UnwrapMessage(msg)
+	if inner == nil {
+		return nil
+	}
+	switch {
+	case inner.GetImageMessage() != nil:
+		return inner.GetImageMessage()
+	case inner.GetVideoMessage() != nil:
+		return inner.GetVideoMessage()
+	case inner.GetAudioMessage() != nil:
+		return inner.GetAudioMessage()
+	case inner.GetDocumentMessage() != nil:
+		return inner.GetDocumentMessage()
+	case inner.GetStickerMessage() != nil:
+		return inner.GetStickerMessage()
+	default:
+		return nil
+	}
 }
 
 // ── Group archive hygiene (v1 connection/chatArchive.js) ──────────────────
@@ -404,7 +473,7 @@ func (t ephemeralTransport) QueryGroupMetadata(ctx context.Context, groupJID str
 			}
 		}
 	}
-	return ephemeral.GroupMeta{JID: groupJID, Ephemeral: info.GroupEphemeral.DisappearingTimer, IsBotAdmin: isAdmin}, nil
+	return ephemeral.GroupMeta{JID: groupJID, Ephemeral: info.DisappearingTimer, IsBotAdmin: isAdmin}, nil
 }
 
 // buildEphemeralToggle returns the Deps.EphemeralToggle closure: account

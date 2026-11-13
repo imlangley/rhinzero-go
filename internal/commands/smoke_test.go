@@ -34,7 +34,6 @@ type fakeMedia struct {
 	audios    [][]byte
 	ptts      int
 	sendErr   error
-	failNext  bool
 }
 
 func (f *fakeMedia) ReplyText(_ context.Context, _, _, _, text string) error {

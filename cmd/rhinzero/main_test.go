@@ -12,15 +12,7 @@ func TestRunVersionFlag(t *testing.T) {
 }
 
 func TestRunCheckCleanDir(t *testing.T) {
-	dir := t.TempDir()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	defer os.Chdir(wd)
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(t.TempDir())
 
 	// No config, no env: -check must still exit 0 (missing config is a warn).
 	if err := run([]string{"-check"}); err != nil {
@@ -29,15 +21,7 @@ func TestRunCheckCleanDir(t *testing.T) {
 }
 
 func TestRunCheckWithValidConfig(t *testing.T) {
-	dir := t.TempDir()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	defer os.Chdir(wd)
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(t.TempDir())
 
 	valid := `{"owner":["628123456789"],"botname":"TestBot","cfg":{}}`
 	if err := os.WriteFile("config.json", []byte(valid), 0o600); err != nil {
@@ -49,15 +33,7 @@ func TestRunCheckWithValidConfig(t *testing.T) {
 }
 
 func TestRunCheckFailsOnCorruptConfig(t *testing.T) {
-	dir := t.TempDir()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	defer os.Chdir(wd)
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(t.TempDir())
 
 	if err := os.WriteFile("config.json", []byte(`{"owner": [broken`), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)

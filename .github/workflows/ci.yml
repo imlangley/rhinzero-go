@@ -33,6 +33,8 @@ jobs:
           fi
       - name: go vet
         run: go vet ./...
+      - name: Normalize performance budget (uninstrumented)
+        run: go test -count=1 ./internal/wa/ingest -run '^TestNormalizeUnderBudget$'
       - name: go test -race
         env:
           CGO_ENABLED: "1"

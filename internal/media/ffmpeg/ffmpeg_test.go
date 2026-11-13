@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -73,14 +74,31 @@ func TestAnimatedLadderStepsDown(t *testing.T) {
 
 // --- CLI arg construction ---------------------------------------------------
 
+// fakeArgvEcho writes an executable that echoes its argv to stderr and exits 1,
+// so run() folds the full argv into the returned error. A .bat only execs on
+// Windows; Unix needs a #!/bin/sh script, hence the split.
+func fakeArgvEcho(t *testing.T, dir string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		fake := filepath.Join(dir, "fake-ffmpeg.bat")
+		script := "@echo off\r\necho ARGS: %* 1>&2\r\nexit /b 1\r\n"
+		if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+			t.Fatalf("cannot write fake ffmpeg: %v", err)
+		}
+		return fake
+	}
+	fake := filepath.Join(dir, "fake-ffmpeg.sh")
+	script := "#!/bin/sh\necho \"ARGS: $*\" 1>&2\nexit 1\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatalf("cannot write fake ffmpeg: %v", err)
+	}
+	return fake
+}
+
 func TestEncodeImageArgsConstruction(t *testing.T) {
 	// Fake binary: echoes argv to stderr (which run() folds into the error).
 	dir := t.TempDir()
-	fake := filepath.Join(dir, "fake-ffmpeg.bat")
-	script := "@echo off\r\necho ARGS: %* 1>&2\r\nexit /b 1\r\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
-		t.Skipf("cannot write fake ffmpeg: %v", err)
-	}
+	fake := fakeArgvEcho(t, dir)
 	r := NewRunner()
 	r.Bin = fake
 	r.TempRoot = dir
@@ -98,11 +116,7 @@ func TestEncodeImageArgsConstruction(t *testing.T) {
 
 func TestEncodeVideoArgsConstruction(t *testing.T) {
 	dir := t.TempDir()
-	fake := filepath.Join(dir, "fake-ffmpeg.bat")
-	script := "@echo off\r\necho ARGS: %* 1>&2\r\nexit /b 1\r\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
-		t.Skipf("cannot write fake ffmpeg: %v", err)
-	}
+	fake := fakeArgvEcho(t, dir)
 	r := NewRunner()
 	r.Bin = fake
 	r.TempRoot = dir

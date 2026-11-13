@@ -272,7 +272,7 @@ func LoadFileWithRecovery(path string) (*FileConfig, RecoveryEvent, error) {
 	empty := readErr != nil || len(bytes.TrimSpace(raw)) == 0
 
 	if empty {
-		var lastErr error = ErrConfigMissing
+		lastErr := ErrConfigMissing
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			lastErr = fmt.Errorf("config: read %s: %w", path, readErr)
 		}
