@@ -488,9 +488,12 @@ func TestSweepGroupsSuccess(t *testing.T) {
 	jids := []string{"g0@g.us", "g1@g.us", "g2@g.us"}
 	ctx := context.Background()
 	rng := rand.New(rand.NewSource(99))
+	var mu sync.Mutex
 	var gaps []time.Duration
 	sleep := func(ctx context.Context, d time.Duration) error {
+		mu.Lock()
 		gaps = append(gaps, d)
+		mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -513,6 +516,40 @@ func TestSweepGroupsSuccess(t *testing.T) {
 	}
 	if len(result.Failed) != 0 {
 		t.Errorf("Failed = %v, want 0", result.Failed)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gaps) != len(jids) {
+		t.Fatalf("gaps recorded = %d, want %d", len(gaps), len(jids))
+	}
+	for _, g := range gaps {
+		if g < 1*time.Millisecond || g > 2*time.Millisecond {
+			t.Errorf("jitter gap = %v, want 1–2ms", g)
+		}
+	}
+}
+
+// Regression: workers share opts.Random, so concurrent draws must not race on
+// the *rand.Rand internals (the CI race detector flagged sweep.go:203).
+func TestSweepGroupsConcurrentSeededRandom(t *testing.T) {
+	tr := &fakeTransport{}
+	jids := make([]string, SweepWorkerN*3)
+	for i := range jids {
+		jids[i] = fmt.Sprintf("g%d@g.us", i)
+	}
+	rng := rand.New(rand.NewSource(123))
+	result := SweepGroups(context.Background(), tr, jids, OnSeconds, SweepOptions{
+		Concurrency: SweepWorkerN,
+		DelayMin:    SweepDelayMinMS * time.Millisecond,
+		DelayMax:    SweepDelayMaxMS * time.Millisecond,
+		Random:      rng,
+		Sleep:       func(context.Context, time.Duration) error { return nil },
+	})
+	if result.Aborted {
+		t.Fatal("must not abort on success")
+	}
+	if len(result.Applied) != len(jids) {
+		t.Errorf("Applied = %d, want %d", len(result.Applied), len(jids))
 	}
 }
 

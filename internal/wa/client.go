@@ -417,7 +417,7 @@ func (s *Service) handleStatusStory(evt any) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if _, err := s.client.SendMessage(ctx, msg.Info.Chat, s.client.BuildReaction(
-			msg.Info.Chat, msg.Info.MessageSource.Sender, msg.Info.ID, emoji)); err != nil {
+			msg.Info.Chat, msg.Info.Sender, msg.Info.ID, emoji)); err != nil {
 			s.opts.Logger.Warn("status_react_failed", "err", err)
 		}
 		return

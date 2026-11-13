@@ -56,7 +56,7 @@ func Compose(in ComposeInput) ([]ai.Message, error) {
 		system += "\n\n" + defaultMode(cache) + "\n\n" + turnBlocks(in)
 	case ai.PathDirectOffline:
 		system = composeFullPersona(cache, bot, nick, owner)
-		system += "\n\n" + offlineMode(cache, in, owner)
+		system += "\n\n" + offlineMode(cache, in)
 	case ai.PathToolPlanning:
 		system = toolsIdentityBlock(cache, bot, nick, owner)
 		system += "\n\n" + BuildWebToolInstruction()
@@ -134,7 +134,7 @@ func defaultMode(c *PersonaCache) string {
 	return c.Section(fileModeDefault)
 }
 
-func offlineMode(c *PersonaCache, in ComposeInput, owner string) string {
+func offlineMode(c *PersonaCache, in ComposeInput) string {
 	reason := in.OfflineReason
 	if reason == "" {
 		reason = "tidak ada alasan"
@@ -143,7 +143,7 @@ func offlineMode(c *PersonaCache, in ComposeInput, owner string) string {
 	if since == "" {
 		since = "tidak diketahui"
 	}
-	_, _, owner = in.names()
+	_, _, owner := in.names()
 	return c.Mode(fileModeOffline, map[string]string{
 		"ownerName":     owner,
 		"offlineReason": reason,

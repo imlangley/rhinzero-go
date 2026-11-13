@@ -80,12 +80,11 @@ func buildRouter(specs ...RouteSpec) *Router {
 
 // pipeline is a fully wired Dispatcher against a real temp store.DB.
 type pipeline struct {
-	d       *Dispatcher
-	db      *store.DB
-	msgr    *fakeMessenger
-	groups  *fakeGroups
-	aborts  int
-	handler func(context.Context, *CommandContext) error
+	d      *Dispatcher
+	db     *store.DB
+	msgr   *fakeMessenger
+	groups *fakeGroups
+	aborts int
 }
 
 func newPipeline(t *testing.T, specs ...RouteSpec) *pipeline {

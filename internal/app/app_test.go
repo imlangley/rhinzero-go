@@ -216,7 +216,7 @@ func TestBootIdempotent(t *testing.T) {
 	if err := a.Boot(context.Background()); err != nil {
 		t.Fatalf("second Boot: %v", err)
 	}
-	defer a.Shutdown(context.Background())
+	t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
 	if a.HTTPServer == nil || a.Store == nil || a.Janitor == nil {
 		t.Fatal("boot did not wire all subsystems")
 	}
