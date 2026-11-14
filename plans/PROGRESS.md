@@ -4,6 +4,32 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## M2.5 Rhinzero message theme — 2026-11-15 (not deployed)
+
+- Use the public v1 `toolkit/ui/messageText.js` frame consistently for six core
+  surfaces: menu text/interactive metadata, about, profile, pricing, affinity and
+  settings hub. One shared renderer supplies bold `✦` titles, `▸` rows and the
+  short hexagon footer; preserve meaningful Unicode rather than stripping user
+  content. Runtime BotName supplies menu branding, with Rhinzero as the default.
+- Native-flow construction/nodes, command IDs and quoting stay unchanged. No
+  schema, authorization, pricing, charging or config-write behavior changes.
+  About keeps the full build commit; client-side wrapping is not claimed fixed.
+  Raw AI/media/provider results and other command-family one-liners are outside
+  this core pass. No new assets, dependencies, theme options or invented creator.
+- Actual about and menu-primary-header regressions ran RED before their fixes.
+  Golden and integration tests cover all six frames, exact setting values,
+  37 routes/six categories, runnable IDs, prices/credit figures/order, default
+  branding, Unicode and quote arguments. Existing group balance privacy and
+  config persistence/toggle tests remain intact.
+- Parent final gate passed build/vet/shuffled tests (28 packages, 550 pass events,
+  no failures/skips), lint 0 issues, formatting (122 Go files), diff-check and
+  CGO0 Linux ELF inspection. All 125 code/dependency/workflow fingerprints stayed
+  unchanged. Evidence: `rhinzero-theme-gate-20261114T173810442Z`; the capture name
+  records the tool clock, not a claim that the harness date is still November 14.
+  Independent static review found no patch-specific behavior-preservation blocker.
+  Published-head CI/race and themed-message device QA remain required. Any
+  deployment is binary-only with current data/session/config preserved.
+
 ## M2.5 native-flow menu wire correction — 2026-11-14 (not deployed)
 
 - Reported outcome: `.menu` had no visible reply. The activated source sends a
