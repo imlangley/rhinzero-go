@@ -4,6 +4,26 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## M5.2 deterministic cookie-cache fixture — 2026-11-14 (not released)
+
+- The cookie-cache refresh regression wrote new contents after setting a future
+  mtime. That write replaced the intended timestamp and could land in the same
+  millisecond as the previous source, causing a false refresh failure in Linux
+  CI. A repeated local run also reproduced the assertion failure on the baseline.
+- Set the fixture mtime after writing the replacement contents. Preserve the
+  same refreshed-body/no-second-sync assertions; no sleep, skip, assertion
+  relaxation or production cache change. Only synthetic temp-cookie files are
+  used. Parent full gate passed: build/vet, shuffled tests (28 package passes,
+  509 test/subtest pass events, no failures/skips), lint 0 issues, formatting
+  and diff-check. The same focused test passed 100 repetitions after failing
+  on the baseline. Linux/amd64 CGO0 ELF inspection passed with child-only env;
+  source hashes and parent env did not drift. Evidence identifier:
+  `cookie-fixture-gate-20261114T051611424Z`. Independent source review found no
+  patch-specific issue; exact-head CI/race remains required before landing.
+- This is a test-only M5.2 prerequisite for isolated recovery PRs. It does not
+  activate Go or change live cookies, stores, config or WhatsApp pairing. The
+  separate Node-delta reconciliation/stopped-store backup gate still applies.
+
 ## Incremental release candidate — 2026-11-13 (not released)
 
 - **Final local candidate reconciliation:** lint writer is terminal/frozen.
