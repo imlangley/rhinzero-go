@@ -18,12 +18,34 @@
   lint (0 issues), formatting (118 Go files) and diff-check: PASS. Linux/amd64
   CGO0 ELF inspection passed; child-only build env and source manifest unchanged.
   Evidence: `owner-pr-final-gate-20261114T042436795Z` in approved local temp.
-  Independent source review found no patch-specific issue. Exact-head CI/race
-  and publication are still pending; no device or production proof is claimed.
+  Independent source review found no patch-specific issue. PR #7 was published
+  at `c03dab8`; initial Linux CI failed an unrelated cookie fixture assertion
+  (not a reported race). Test-only prerequisite PR #8 is included below; owner
+  source is unchanged. Updated exact-head CI/race remains required.
 - Upstream PN/LID mappings still need verified provenance. This slice does not
   establish complete runtime access parity or authorize production changes.
   Node remains selected until the separate Node-delta/Go-ledger reconciliation
   and stopped-store backup gate succeeds. Preserve both stores and pairing.
+
+## M5.2 deterministic cookie-cache fixture — 2026-11-14 (not released)
+
+- The cookie-cache refresh regression wrote new contents after setting a future
+  mtime. That write replaced the intended timestamp and could land in the same
+  millisecond as the previous source, causing a false refresh failure in Linux
+  CI. A repeated local run also reproduced the assertion failure on the baseline.
+- Set the fixture mtime after writing the replacement contents. Preserve the
+  same refreshed-body/no-second-sync assertions; no sleep, skip, assertion
+  relaxation or production cache change. Only synthetic temp-cookie files are
+  used. Parent full gate passed: build/vet, shuffled tests (28 package passes,
+  509 test/subtest pass events, no failures/skips), lint 0 issues, formatting
+  and diff-check. The same focused test passed 100 repetitions after failing
+  on the baseline. Linux/amd64 CGO0 ELF inspection passed with child-only env;
+  source hashes and parent env did not drift. Evidence identifier:
+  `cookie-fixture-gate-20261114T051611424Z`. Independent source review found no
+  patch-specific issue; exact-head CI/race remains required before landing.
+- This is a test-only M5.2 prerequisite for isolated recovery PRs. It does not
+  activate Go or change live cookies, stores, config or WhatsApp pairing. The
+  separate Node-delta reconciliation/stopped-store backup gate still applies.
 
 ## Incremental release candidate — 2026-11-13 (not released)
 
