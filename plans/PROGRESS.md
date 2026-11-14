@@ -19,8 +19,13 @@
   financial-feedback work is a separate prerequisite, not claimed by this
   slice. Provider/transport are fakes; no device, production or local race proof.
   This branch includes independent cookie fixture #8 and readiness cache #9
-  prerequisites. Its final combined-source gate and exact-head CI are separate
-  from focused AI evidence and remain required.
+  prerequisites. Parent combined-source gate at `7cdf8de` passed build/vet,
+  full shuffled tests (28 packages, 521 pass events, no failures/skips), lint
+  0 issues, formatting (119 Go files), diff-check and Linux/amd64 CGO0 ELF
+  inspection. Source hashes and parent build environment were unchanged.
+  Evidence: `ai-pr-final-gate-20261114T060555627Z`. Independent source review
+  found no patch-specific blocker. Exact published-head CI/race remains required;
+  this final progress update changes documentation only, not gate-tested code.
 - No schema/config/session migration or production activation. Preserve both
   stores and pairing; Go activation still requires tested Node-delta/Go-ledger
   reconciliation on copies and backups of both stopped stores plus sidecars.
