@@ -61,7 +61,7 @@ func TestOwnerMatcher(t *testing.T) {
 	if m.IsOwner("notanowner:14@s.whatsapp.net", "") {
 		t.Error("non-owner matched unexpectedly")
 	}
-	// LID matching: a non-owner JID whose LID is an owner number IS an owner.
+	// A bare legacy alternate is a configured phone value, not an opaque @lid.
 	if !m.IsOwner("notanowner", "628123456789") {
 		t.Error("owner LID did not match")
 	}
