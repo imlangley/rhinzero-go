@@ -99,8 +99,7 @@ func BuildListMessage(title, description, buttonText, footer string, sections []
 			Title:              proto.String(title),
 			HasMediaAttachment: proto.Bool(false),
 		},
-		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(description)},
-		Footer: &waE2E.InteractiveMessage_Footer{Text: proto.String(footer)},
+		Body: &waE2E.InteractiveMessage_Body{Text: proto.String(description)},
 		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
 			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
 				Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{{
@@ -110,6 +109,9 @@ func BuildListMessage(title, description, buttonText, footer string, sections []
 				MessageParamsJSON: proto.String(string(messageParams)),
 			},
 		},
+	}
+	if footer != "" {
+		interactiveMsg.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(footer)}
 	}
 	return &waE2E.Message{
 		ViewOnceMessage: &waE2E.FutureProofMessage{
