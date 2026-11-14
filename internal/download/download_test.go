@@ -212,9 +212,9 @@ func TestCookieCacheSingleWriteAcrossManyRequests(t *testing.T) {
 	}
 
 	// Touch the merged source: next call re-syncs once, then goes quiet again.
-	touchMTime(t, filepath.Join(dir, "cookies-active.txt"), 2*time.Second)
 	merged2 := strings.Replace(merged, "guest-row", "refreshed-row", 1)
 	writeFile(t, filepath.Join(dir, "cookies-active.txt"), merged2)
+	touchMTime(t, filepath.Join(dir, "cookies-active.txt"), 2*time.Second)
 	ran, err := cc.SyncIfNeeded()
 	if err != nil || !ran {
 		t.Fatalf("mtime change must re-sync: ran=%v err=%v", ran, err)
