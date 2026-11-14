@@ -5,11 +5,7 @@
 // passes through here. No emoji stripping: caller content is rendered as-is.
 package commands
 
-import (
-	"strings"
-
-	"github.com/imlangley/rhinzero-go/internal/config"
-)
+import "strings"
 
 // botNameOf reads the runtime BotName, falling back to the v1 brand default.
 func botNameOf(dp *Deps) string {
@@ -17,14 +13,6 @@ func botNameOf(dp *Deps) string {
 		if snap := dp.Config.Snapshot(); snap != nil && snap.BotName != "" {
 			return snap.BotName
 		}
-	}
-	return "Rhinzero"
-}
-
-// botNameFromCfg is botNameOf for call sites that already hold a snapshot.
-func botNameFromCfg(cfg *config.FileConfig) string {
-	if cfg != nil && cfg.BotName != "" {
-		return cfg.BotName
 	}
 	return "Rhinzero"
 }

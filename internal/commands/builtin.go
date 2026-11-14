@@ -181,7 +181,9 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 		if cc.IsOwner {
 			role = "Owner"
 		}
-		header := fmt.Sprintf("✦ %s ✦\n👤 %s · %s · 📚 %d perintah", botName, cc.Envelope.PushName, role, dp.Router.Len())
+		header := cyberBox(botName,
+			fmt.Sprintf("👤 %s · %s", cc.Envelope.PushName, role),
+			fmt.Sprintf("📚 %d perintah", dp.Router.Len()))
 
 		filter := ""
 		if len(cc.Envelope.Args) > 0 {
@@ -225,24 +227,23 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			// impossible with a frozen router, but never bet the menu on it).
 		}
 
-		var b strings.Builder
-		b.WriteString(header)
+		var boxes []string
 		for _, cat := range matched {
-			title := strings.ToUpper(cat.Category)
-			fmt.Fprintf(&b, "\n\n╭─⬡〔 ✦ *%s* 〕─⬡\n", title)
+			rows := make([]string, 0, len(cat.Commands))
 			for _, cmd := range cat.Commands {
-				fmt.Fprintf(&b, "│ ▸ .%s", cmd.Name)
+				row := "." + cmd.Name
 				if len(cmd.Aliases) > 0 {
-					fmt.Fprintf(&b, " (%s)", strings.Join(cmd.Aliases, "/"))
+					row += " (" + strings.Join(cmd.Aliases, "/") + ")"
 				}
 				if cmd.Description != "" {
-					fmt.Fprintf(&b, " — %s", cmd.Description)
+					row += " — " + cmd.Description
 				}
-				b.WriteString("\n")
+				rows = append(rows, row)
 			}
-			b.WriteString("╰─⬡")
+			boxes = append(boxes, cyberBox(strings.ToUpper(cat.Category), rows...))
 		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
+			header+"\n\n"+strings.Join(boxes, "\n\n"))
 	}
 }
 
@@ -348,32 +349,28 @@ func (dp *Deps) xpOf(ctx context.Context, senderJID string) int64 {
 
 func (dp *Deps) pricing() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		type planRow struct {
-			price int
-			line  string
-		}
-		planRows := make([]planRow, 0, len(credits.Plans))
+		plans := make([]credits.Plan, 0, len(credits.Plans))
 		for _, p := range credits.Plans {
 			if p.Key == "owner" {
 				continue
 			}
-			planRows = append(planRows, planRow{p.Price, fmt.Sprintf("%s — Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)})
+			plans = append(plans, p)
 		}
-		sort.Slice(planRows, func(i, j int) bool { return planRows[i].price < planRows[j].price })
-		plans := make([]string, 0, len(planRows))
-		for _, r := range planRows {
-			plans = append(plans, r.line)
+		sort.Slice(plans, func(i, j int) bool { return plans[i].Price < plans[j].Price })
+		planLines := make([]string, 0, len(plans))
+		for _, p := range plans {
+			planLines = append(planLines, fmt.Sprintf("%s — Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit))
 		}
-		pkgRows := make([]planRow, 0, len(credits.TopupPackages))
+		pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
 		for _, p := range credits.TopupPackages {
-			pkgRows = append(pkgRows, planRow{p.Price, fmt.Sprintf("%s — Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)})
+			pkgs = append(pkgs, p)
 		}
-		sort.Slice(pkgRows, func(i, j int) bool { return pkgRows[i].price < pkgRows[j].price })
-		pkgs := make([]string, 0, len(pkgRows))
-		for _, r := range pkgRows {
-			pkgs = append(pkgs, r.line)
+		sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
+		pkgLines := make([]string, 0, len(pkgs))
+		for _, p := range pkgs {
+			pkgLines = append(pkgLines, fmt.Sprintf("%s — Rp%d / %d credit permanen", p.Name, p.Price, p.Credit))
 		}
-		text := cyberBox("PRICING", plans...) + "\n" + cyberBox("TOPUP", pkgs...) + "\ntopup credit ga ikut reset 🙌"
+		text := cyberBox("PRICING", planLines...) + "\n" + cyberBox("TOPUP", pkgLines...) + "\ntopup credit ga ikut reset 🙌"
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 	}
 }
@@ -385,17 +382,16 @@ func (dp *Deps) affinity() dispatch.HandlerFunc {
 			return fmt.Errorf("affinity: %w", err)
 		}
 		var b strings.Builder
-		b.WriteString("╭─⬡〔 ✦ *AFFINITY* 〕─⬡\n")
-		fmt.Fprintf(&b, "│ ▸ Kamu: %s · XP %d\n", affinityLabel(st), dp.xpOf(ctx, cc.Envelope.SenderJID))
-		if st.Affinity.NextTier != "" {
-			fmt.Fprintf(&b, "│ ▸ Next: %s (%d XP lagi)\n", st.Affinity.NextTier, st.Affinity.XPToNext)
-		}
-		b.WriteString("╰─⬡\n")
-		b.WriteString("Ladder:\n")
+		ladder := "Ladder:"
 		for _, t := range ladderRows(dp.Tiers) {
-			fmt.Fprintf(&b, "◦ %s — %d XP\n", t.label, t.threshold)
+			ladder += fmt.Sprintf("\n◦ %s — %d XP", t.label, t.threshold)
 		}
-		b.WriteString("👑 Soulbound — khusus owner, ga bisa dicapai pake XP.")
+		ladder += "\n👑 Soulbound — khusus owner, ga bisa dicapai pake XP."
+		kamu := fmt.Sprintf("Kamu: %s · XP %d", affinityLabel(st), dp.xpOf(ctx, cc.Envelope.SenderJID))
+		if st.Affinity.NextTier != "" {
+			kamu += fmt.Sprintf("\nNext: %s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext)
+		}
+		b.WriteString(cyberBox("AFFINITY", kamu, ladder))
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
 	}
 }
