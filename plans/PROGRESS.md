@@ -4,6 +4,24 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## M1.4 readiness cache refresh — 2026-11-14 (not released)
+
+- Concurrent cold `/health?details=1` requests could all miss the cache before
+  any computation published its result. Linux CI and repeated local execution
+  reproduced multiple readiness probes despite the single-refresh contract.
+- Keep the existing mutex across cache lookup, computation and publication.
+  Reuse cached detail snapshots within the TTL; forced `/readyz` recomputation
+  and independent `/livez` handling remain unchanged. No new worker/dependency.
+  Existing concurrency assertions are preserved rather than skipped or relaxed.
+- This M1.4 slice is stacked on the test-only cookie fixture prerequisite #8.
+  The unchanged concurrency test failed before the fix and passed 100 repeats
+  afterward. Parent build/vet/full shuffled tests (28 packages, 509 pass events,
+  no failures/skips), lint 0 issues, format/diff and Linux CGO0 ELF checks passed.
+  Evidence: `health-cache-gate-20261114T054757689Z`. Source and parent build env
+  did not drift; independent source review found no patch-specific blocker.
+  Exact-head CI/race remains required. A slow readiness callback still delays
+  readiness requests, not liveness. No production data or pairing changes.
+
 ## M5.2 deterministic cookie-cache fixture — 2026-11-14 (not released)
 
 - The cookie-cache refresh regression wrote new contents after setting a future
