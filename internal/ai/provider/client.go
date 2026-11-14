@@ -102,6 +102,7 @@ type wireFunction struct {
 type wireRequest struct {
 	Model       string        `json:"model"`
 	Messages    []wireMessage `json:"messages"`
+	Stream      bool          `json:"stream"`
 	MaxTokens   int           `json:"max_tokens,omitempty"`
 	Temperature *float64      `json:"temperature,omitempty"`
 	Tools       []wireTool    `json:"tools,omitempty"`
