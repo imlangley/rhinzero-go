@@ -4,6 +4,27 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## M2.4 owner identity recovery slice — 2026-11-14 (not released)
+
+- This isolated slice starts from remote main `dcd306a`, not the shared dirty
+  integration checkout. Owner phone identities and explicitly configured LIDs
+  now use separate keys; digit collisions, group JIDs and unknown namespaces
+  cannot grant owner privilege. Phone formatting, device suffixes and atomic
+  owner-list reload remain supported. There is no data/config/schema migration.
+- A synthetic regression reproduced incorrect matches and rejected opaque LIDs
+  on the baseline before the fix. Source is identical to the verified recovery
+  candidate's owner matcher; other candidate work is not included. Parent ran
+  build/vet/full shuffled tests (28 packages, 521 pass events, no failures/skips),
+  lint (0 issues), formatting (118 Go files) and diff-check: PASS. Linux/amd64
+  CGO0 ELF inspection passed; child-only build env and source manifest unchanged.
+  Evidence: `owner-pr-final-gate-20261114T042436795Z` in approved local temp.
+  Independent source review found no patch-specific issue. Exact-head CI/race
+  and publication are still pending; no device or production proof is claimed.
+- Upstream PN/LID mappings still need verified provenance. This slice does not
+  establish complete runtime access parity or authorize production changes.
+  Node remains selected until the separate Node-delta/Go-ledger reconciliation
+  and stopped-store backup gate succeeds. Preserve both stores and pairing.
+
 ## Incremental release candidate — 2026-11-13 (not released)
 
 - **Final local candidate reconciliation:** lint writer is terminal/frozen.
