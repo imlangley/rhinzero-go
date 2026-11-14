@@ -21,11 +21,31 @@
   Independent source review found no patch-specific issue. PR #7 was published
   at `c03dab8`; initial Linux CI failed an unrelated cookie fixture assertion
   (not a reported race). Test-only prerequisite PR #8 is included below; owner
-  source is unchanged. Updated exact-head CI/race remains required.
+  source is unchanged. Head `c9f6dea` CI passed Linux/race, lint and Windows.
+  Health prerequisite #9 below closes a separately reproduced cold-cache gap;
+  the next combined head must still pass CI before landing.
 - Upstream PN/LID mappings still need verified provenance. This slice does not
   establish complete runtime access parity or authorize production changes.
   Node remains selected until the separate Node-delta/Go-ledger reconciliation
   and stopped-store backup gate succeeds. Preserve both stores and pairing.
+
+## M1.4 readiness cache refresh — 2026-11-14 (not released)
+
+- Concurrent cold `/health?details=1` requests could all miss the cache before
+  any computation published its result. Linux CI and repeated local execution
+  reproduced multiple readiness probes despite the single-refresh contract.
+- Keep the existing mutex across cache lookup, computation and publication.
+  Reuse cached detail snapshots within the TTL; forced `/readyz` recomputation
+  and independent `/livez` handling remain unchanged. No new worker/dependency.
+  Existing concurrency assertions are preserved rather than skipped or relaxed.
+- This M1.4 slice is stacked on the test-only cookie fixture prerequisite #8.
+  The unchanged concurrency test failed before the fix and passed 100 repeats
+  afterward. Parent build/vet/full shuffled tests (28 packages, 509 pass events,
+  no failures/skips), lint 0 issues, format/diff and Linux CGO0 ELF checks passed.
+  Evidence: `health-cache-gate-20261114T054757689Z`. Source and parent build env
+  did not drift; independent source review found no patch-specific blocker.
+  Exact-head CI/race remains required. A slow readiness callback still delays
+  readiness requests, not liveness. No production data or pairing changes.
 
 ## M5.2 deterministic cookie-cache fixture — 2026-11-14 (not released)
 
