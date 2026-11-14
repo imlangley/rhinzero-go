@@ -5,6 +5,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -117,7 +118,10 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			return fmt.Errorf("rhin: %w", err)
 		}
 		if result.Text == "" {
-			return nil
+			// Defensive: an empty success would be a silent blackhole (no reply,
+			// no refund). Treat it as a provider failure so the dispatcher
+			// refunds and the frame can retry. Never echo the provider body.
+			return errors.New("rhin: AI returned an empty completion")
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, result.Text)
 	}

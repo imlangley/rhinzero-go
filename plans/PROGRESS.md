@@ -4,6 +4,25 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## M3.2 empty AI completion recovery slice — 2026-11-14 (not released)
+
+- Sanitized-empty provider output is now a real generation failure on direct,
+  offline, planner-only and final-synthesis paths, before assistant persistence
+  or completed-turn XP/usage. The user's real message remains retained; the
+  rhin handler propagates errors instead of returning an empty nil-success.
+- This slice extracts only three production hunks from the verified recovery
+  candidate. Baseline prompt/context/config and store signatures stay unchanged.
+  New synthetic tests reproduced the baseline failure before the fix, then
+  passed focused checks. Real dispatcher/store tests cover full refund, zero
+  counters, an actual canonical retry and third-delivery duplicate.
+- The baseline dispatcher still sends no feedback for real handler errors;
+  financial-feedback work is a separate prerequisite, not claimed by this
+  slice. Provider/transport are fakes; no device, production or local race proof.
+  Exact-head CI also requires the independent M5.2 cookie fixture correction.
+- No schema/config/session migration or production activation. Preserve both
+  stores and pairing; Go activation still requires tested Node-delta/Go-ledger
+  reconciliation on copies and backups of both stopped stores plus sidecars.
+
 ## Incremental release candidate — 2026-11-13 (not released)
 
 - **Final local candidate reconciliation:** lint writer is terminal/frozen.
