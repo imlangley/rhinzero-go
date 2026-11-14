@@ -405,9 +405,14 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 		t.Fatalf("decode menu buttonParamsJSON: %v", err)
 	}
 	total := 0
+	seen := make(map[string]bool)
 	for _, sec := range bp.Sections {
 		for _, row := range sec.Rows {
 			total++
+			if !strings.HasPrefix(row.ID, ".") || row.Title != row.ID || seen[row.ID] {
+				t.Fatalf("menu row must be a unique runnable command: %+v", row)
+			}
+			seen[row.ID] = true
 			name := strings.TrimPrefix(row.ID, ".")
 			if _, ok := h.router.Lookup(name); !ok {
 				t.Fatalf("row id %q maps to no registered command", row.ID)

@@ -178,6 +178,33 @@ func TestAdditionalNodesNativeFlow(t *testing.T) {
 	if extra.AdditionalNodes == nil || len(*extra.AdditionalNodes) != 2 {
 		t.Fatalf("SendRequestExtraOf DM nodes = %+v, want biz+bot", extra.AdditionalNodes)
 	}
+	if forwarded := InteractiveAdditionalNodes(dm, msg, nodes); len(forwarded) != 2 ||
+		forwarded[0].Tag != "biz" || forwarded[1].Tag != "bot" {
+		t.Fatalf("forwarded native-flow nodes = %v, want no duplicate biz/bot", tags(forwarded))
+	}
+}
+
+func TestListDefaultsAndCallerPreserved(t *testing.T) {
+	sections := []ListSection{{Title: "S", Rows: []ListRow{{Title: "R"}}}}
+	msg, err := BuildListMessage("Menu", "Pilih", "", "", sections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	if im.GetFooter() != nil {
+		t.Fatal("empty optional footer must remain omitted")
+	}
+	var params nativeListButtonParams
+	if err := json.Unmarshal([]byte(im.GetNativeFlowMessage().GetButtons()[0].GetButtonParamsJSON()), &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.Title != "Menu" || len(params.Sections) != 1 || len(params.Sections[0].Rows) != 1 ||
+		params.Sections[0].Rows[0].RowID != "row_0_0" {
+		t.Fatalf("list defaults = %+v", params)
+	}
+	if sections[0].Rows[0].RowID != "" {
+		t.Fatal("builder mutated caller row ID")
+	}
 }
 
 // TestAdditionalNodesLegacyList keeps the manual legacy ListMessage path
