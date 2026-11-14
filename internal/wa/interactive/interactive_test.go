@@ -1,6 +1,7 @@
 package interactive
 
 import (
+	"encoding/json"
 	"testing"
 
 	"go.mau.fi/whatsmeow/binary"
@@ -10,89 +11,233 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// TestMarshalList asserts ListMessage_SINGLE_SELECT serialization.
-func TestMarshalList(t *testing.T) {
-	msg, err := BuildListMessage("Menu", "Choose one", "Open", "Footer", []ListSection{{
-		Title: "Section",
+// TestBuildListNativeFlow pins the v1 native-select wire shape: a view-once
+// wrapper around an interactiveMessage whose oneof is a nativeFlowMessage with
+// one single_select button carrying the sections as buttonParamsJSON and the
+// bottom_sheet as messageParamsJSON.
+func TestBuildListNativeFlow(t *testing.T) {
+	desc := `Pilih "satu" & <dua> — hati-hati`
+	msg, err := BuildListMessage("Rhinzero", "Pilih perintah:", "Menu", "Footer teks", []ListSection{{
+		Title: "UMUM",
 		Rows: []ListRow{
-			{Title: "First", Description: "First row", RowID: "first"},
-			{Title: "Second", Description: "Second row", RowID: "second"},
+			{Title: ".menu", Description: desc, RowID: ".menu"},
+			{Title: ".about", RowID: ".about"}, // no description: omitted
 		},
+	}, {
+		Title: "OWNER",
+		Rows:  []ListRow{{Title: ".set", Description: "Setelan", RowID: ".set"}},
 	}})
 	if err != nil {
 		t.Fatalf("BuildListMessage: %v", err)
 	}
-	if _, err := proto.Marshal(msg); err != nil {
-		t.Fatalf("proto.Marshal(list): %v", err)
+
+	if msg.GetListMessage() != nil {
+		t.Fatal("expected no legacy ListMessage envelope")
 	}
-	list := msg.GetListMessage()
-	if list == nil {
-		t.Fatal("expected ListMessage")
+	if msg.GetViewOnceMessage().GetMessage() == nil {
+		t.Fatalf("missing viewOnceMessage.message wrapper: %+v", msg)
 	}
-	if list.GetListType() != waE2E.ListMessage_SINGLE_SELECT {
-		t.Fatalf("listType = %v, want SINGLE_SELECT", list.GetListType())
+	im := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	if im == nil {
+		t.Fatal("view-once leaf is not an interactiveMessage")
 	}
-	if got := len(list.GetSections()); got != 1 {
-		t.Fatalf("sections = %d, want 1", got)
+
+	h := im.GetHeader()
+	if h.GetTitle() != "Rhinzero" {
+		t.Fatalf("header title = %q, want Rhinzero", h.GetTitle())
 	}
-	if got := len(list.GetSections()[0].GetRows()); got != 2 {
-		t.Fatalf("rows = %d, want 2", got)
+	if h.HasMediaAttachment == nil || h.GetHasMediaAttachment() {
+		t.Fatalf("header hasMediaAttachment must be explicitly false, got %v", h.HasMediaAttachment)
+	}
+	if got := im.GetBody().GetText(); got != "Pilih perintah:" {
+		t.Fatalf("body text = %q", got)
+	}
+	if got := im.GetFooter().GetText(); got != "Footer teks" {
+		t.Fatalf("footer text = %q, want caller text", got)
+	}
+
+	nf := im.GetNativeFlowMessage()
+	if nf == nil {
+		t.Fatal("interactiveMessage has no nativeFlowMessage")
+	}
+	if len(nf.GetButtons()) != 1 {
+		t.Fatalf("buttons = %d, want 1", len(nf.GetButtons()))
+	}
+	btn := nf.GetButtons()[0]
+	if btn.GetName() != "single_select" {
+		t.Fatalf("button name = %q, want single_select", btn.GetName())
+	}
+
+	var bp struct {
+		Title    string `json:"title"`
+		Sections []struct {
+			Title string `json:"title"`
+			Rows  []struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				ID          string `json:"id"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(btn.GetButtonParamsJSON()), &bp); err != nil {
+		t.Fatalf("decode buttonParamsJSON: %v", err)
+	}
+	if bp.Title != "Menu" {
+		t.Fatalf("buttonParamsJSON title = %q, want Menu", bp.Title)
+	}
+	if len(bp.Sections) != 2 {
+		t.Fatalf("buttonParamsJSON sections = %d, want 2", len(bp.Sections))
+	}
+	if bp.Sections[0].Title != "UMUM" || bp.Sections[1].Title != "OWNER" {
+		t.Fatalf("section titles = %q/%q", bp.Sections[0].Title, bp.Sections[1].Title)
+	}
+	r0 := bp.Sections[0].Rows
+	if len(r0) != 2 {
+		t.Fatalf("UMUM rows = %d, want 2", len(r0))
+	}
+	if r0[0].ID != ".menu" || r0[0].Title != ".menu" {
+		t.Fatalf("row0 id/title = %q/%q", r0[0].ID, r0[0].Title)
+	}
+	if r0[0].Description != desc {
+		t.Fatalf("row0 description = %q, want exact %q (escape roundtrip)", r0[0].Description, desc)
+	}
+	if r0[1].ID != ".about" || r0[1].Description != "" {
+		t.Fatalf("row1 = %+v, want id .about and empty description", r0[1])
+	}
+	if got := bp.Sections[1].Rows[0]; got.ID != ".set" || got.Description != "Setelan" {
+		t.Fatalf("OWNER row = %+v", got)
+	}
+
+	var mp struct {
+		BottomSheet struct {
+			InThreadButtonsLimit int    `json:"in_thread_buttons_limit"`
+			DividerIndices       []int  `json:"divider_indices"`
+			ListTitle            string `json:"list_title"`
+			ButtonTitle          string `json:"button_title"`
+		} `json:"bottom_sheet"`
+	}
+	if err := json.Unmarshal([]byte(nf.GetMessageParamsJSON()), &mp); err != nil {
+		t.Fatalf("decode messageParamsJSON: %v", err)
+	}
+	if mp.BottomSheet.InThreadButtonsLimit != 2 {
+		t.Fatalf("in_thread_buttons_limit = %d, want 2", mp.BottomSheet.InThreadButtonsLimit)
+	}
+	if got := mp.BottomSheet.DividerIndices; len(got) != 4 || got[0] != 1 || got[1] != 2 || got[2] != 3 || got[3] != 999 {
+		t.Fatalf("divider_indices = %v, want [1 2 3 999]", got)
+	}
+	if mp.BottomSheet.ListTitle != "Menu" || mp.BottomSheet.ButtonTitle != "Menu" {
+		t.Fatalf("bottom_sheet titles = %q/%q", mp.BottomSheet.ListTitle, mp.BottomSheet.ButtonTitle)
+	}
+
+	// The whole envelope must survive a protobuf marshal/unmarshal roundtrip.
+	raw, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatalf("proto.Marshal: %v", err)
+	}
+	var got waE2E.Message
+	if err := proto.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("proto.Unmarshal: %v", err)
+	}
+	gotBtn := got.GetViewOnceMessage().GetMessage().GetInteractiveMessage().GetNativeFlowMessage().GetButtons()
+	if len(gotBtn) != 1 || gotBtn[0].GetName() != "single_select" {
+		t.Fatalf("roundtrip lost native-flow button: %+v", gotBtn)
 	}
 }
 
-// TestAdditionalNodesList asserts the exact extra nodes of a list send: no
-// duplicate biz node (whatsmeow attaches its own for listMessage), the bot
-// node only in private chats.
-func TestAdditionalNodesList(t *testing.T) {
-	msg, err := BuildListMessage("Menu", "", "Open", "", []ListSection{{
+// TestAdditionalNodesNativeFlow: whatsmeow does not attach a <biz> node for
+// interactiveMessage (checked at send.go's getButtonTypeFromMessage), so the
+// builder carries it explicitly. A DM gets biz+bot; a group gets biz only.
+func TestAdditionalNodesNativeFlow(t *testing.T) {
+	msg, err := BuildListMessage("Menu", "Pilih", "Menu", "", []ListSection{{
 		Title: "S", Rows: []ListRow{{Title: "R", RowID: "r"}},
 	}})
 	if err != nil {
 		t.Fatalf("BuildListMessage: %v", err)
 	}
-	jid := types.NewJID("6281234567890", types.DefaultUserServer)
-	extra := SendRequestExtraOf(jid, msg)
-	nodes := *extra.AdditionalNodes
-	// whatsmeow handles the biz node for listMessage; only the bot node rides along.
-	if len(nodes) != 1 {
-		t.Fatalf("expected 1 node (bot), got %d", len(nodes))
+	dm := types.NewJID("6281234567890", types.DefaultUserServer)
+	nodes := InteractiveAdditionalNodes(dm, msg, nil)
+	if len(nodes) != 2 {
+		t.Fatalf("DM nodes = %d (%+v), want biz+bot", len(nodes), tags(nodes))
 	}
-	if nodes[0].Tag != "bot" {
-		t.Fatalf("nodes[0].Tag = %q, want bot", nodes[0].Tag)
+	if nodes[0].Tag != "biz" || nodes[1].Tag != "bot" {
+		t.Fatalf("DM node order = %v, want biz then bot", tags(nodes))
 	}
-	if nodes[0].Attrs["biz_bot"] != "1" {
-		t.Fatalf("bot attrs = %v, want biz_bot=1", nodes[0].Attrs)
+	content, ok := nodes[0].Content.([]binary.Node)
+	if !ok || len(content) != 1 || content[0].Tag != "interactive" ||
+		content[0].Attrs["type"] != "native_flow" {
+		t.Fatalf("biz node shape = %+v", nodes[0])
 	}
 
-	// In a group the bot node is dropped too: no extra nodes at all.
-	gj := types.NewJID("123456789", types.GroupServer)
-	gextra := SendRequestExtraOf(gj, msg)
-	if gextra.AdditionalNodes != nil && len(*gextra.AdditionalNodes) != 0 {
-		t.Fatalf("group list send should carry no extra nodes, got %+v", *gextra.AdditionalNodes)
+	grp := types.NewJID("123456789", types.GroupServer)
+	gnodes := InteractiveAdditionalNodes(grp, msg, nil)
+	if len(gnodes) != 1 || gnodes[0].Tag != "biz" {
+		t.Fatalf("group nodes = %v, want biz only", tags(gnodes))
+	}
+
+	extra := SendRequestExtraOf(dm, msg)
+	if extra.AdditionalNodes == nil || len(*extra.AdditionalNodes) != 2 {
+		t.Fatalf("SendRequestExtraOf DM nodes = %+v, want biz+bot", extra.AdditionalNodes)
+	}
+	if forwarded := InteractiveAdditionalNodes(dm, msg, nodes); len(forwarded) != 2 ||
+		forwarded[0].Tag != "biz" || forwarded[1].Tag != "bot" {
+		t.Fatalf("forwarded native-flow nodes = %v, want no duplicate biz/bot", tags(forwarded))
 	}
 }
 
-// TestCallerBizDroppedWhenLibraryHandles asserts caller biz nodes are
-// de-duplicated when whatsmeow attaches its own.
-func TestCallerBizDroppedWhenLibraryHandles(t *testing.T) {
-	msg, err := BuildListMessage("Menu", "", "Open", "", []ListSection{{
-		Title: "S", Rows: []ListRow{{Title: "R", RowID: "r"}},
-	}})
+func TestListDefaultsAndCallerPreserved(t *testing.T) {
+	sections := []ListSection{{Title: "S", Rows: []ListRow{{Title: "R"}}}}
+	msg, err := BuildListMessage("Menu", "Pilih", "", "", sections)
 	if err != nil {
-		t.Fatalf("BuildListMessage: %v", err)
+		t.Fatal(err)
 	}
-	jid := types.NewJID("6281234567890", types.DefaultUserServer)
+	im := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	if im.GetFooter() != nil {
+		t.Fatal("empty optional footer must remain omitted")
+	}
+	var params nativeListButtonParams
+	if err := json.Unmarshal([]byte(im.GetNativeFlowMessage().GetButtons()[0].GetButtonParamsJSON()), &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.Title != "Menu" || len(params.Sections) != 1 || len(params.Sections[0].Rows) != 1 ||
+		params.Sections[0].Rows[0].RowID != "row_0_0" {
+		t.Fatalf("list defaults = %+v", params)
+	}
+	if sections[0].Rows[0].RowID != "" {
+		t.Fatal("builder mutated caller row ID")
+	}
+}
+
+// TestAdditionalNodesLegacyList keeps the manual legacy ListMessage path
+// correct: whatsmeow attaches the biz node itself for listMessage, so only the
+// DM bot node rides along and a group gets none.
+func TestAdditionalNodesLegacyList(t *testing.T) {
+	msg := legacyListMessage()
+	dm := types.NewJID("6281234567890", types.DefaultUserServer)
+	nodes := InteractiveAdditionalNodes(dm, msg, nil)
+	if len(nodes) != 1 || nodes[0].Tag != "bot" || nodes[0].Attrs["biz_bot"] != "1" {
+		t.Fatalf("DM legacy list nodes = %v, want a single bot node", tags(nodes))
+	}
+
+	grp := types.NewJID("123456789", types.GroupServer)
+	if gnodes := InteractiveAdditionalNodes(grp, msg, nil); len(gnodes) != 0 {
+		t.Fatalf("group legacy list nodes = %v, want none", tags(gnodes))
+	}
+}
+
+// TestCallerBizDroppedLegacyList preserves the caller-supplied biz de-dup: a
+// legacy listMessage already gets whatsmeow's biz node, so the caller's is
+// dropped and only the DM bot node remains.
+func TestCallerBizDroppedLegacyList(t *testing.T) {
+	msg := legacyListMessage()
+	dm := types.NewJID("6281234567890", types.DefaultUserServer)
 	caller := []binary.Node{BIZ_INTERACTIVE_NODE}
-	nodes := InteractiveAdditionalNodes(jid, msg, caller)
-	if len(nodes) != 1 {
-		t.Fatalf("expected 1 node after dedup, got %d", len(nodes))
-	}
-	if nodes[0].Tag != "bot" {
-		t.Fatalf("nodes[0].Tag = %q, want bot", nodes[0].Tag)
+	nodes := InteractiveAdditionalNodes(dm, msg, caller)
+	if len(nodes) != 1 || nodes[0].Tag != "bot" {
+		t.Fatalf("nodes after legacy dedup = %v, want bot only", tags(nodes))
 	}
 }
 
-// TestEmptyListErrors asserts the empty-input guard.
+// TestEmptyListErrors asserts the empty-input guards survive the wire change.
 func TestEmptyListErrors(t *testing.T) {
 	if _, err := BuildListMessage("", "", "", "", nil); err == nil {
 		t.Fatal("expected error for empty sections")
@@ -104,8 +249,22 @@ func TestEmptyListErrors(t *testing.T) {
 	}
 }
 
-// compile-time import check
-var (
-	_ = binary.Node{}
-	_ = waE2E.ListMessage_SINGLE_SELECT
-)
+// legacyListMessage is the pre-native-flow wire shape, built by hand so the
+// node-dedup tests keep covering the legacy caller contract.
+func legacyListMessage() *waE2E.Message {
+	return &waE2E.Message{ListMessage: &waE2E.ListMessage{
+		ListType: waE2E.ListMessage_SINGLE_SELECT.Enum(),
+		Sections: []*waE2E.ListMessage_Section{{
+			Title: proto.String("S"),
+			Rows:  []*waE2E.ListMessage_Row{{RowID: proto.String("r"), Title: proto.String("R")}},
+		}},
+	}}
+}
+
+func tags(nodes []binary.Node) []string {
+	out := make([]string, len(nodes))
+	for i, n := range nodes {
+		out[i] = n.Tag
+	}
+	return out
+}

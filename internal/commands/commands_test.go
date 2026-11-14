@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -363,9 +365,12 @@ func TestSetEphemeralFiresToggle(t *testing.T) {
 	}
 }
 
-// TestMenuSendsInteractiveList proves .menu with an InteractiveSender sends
-// the pre-built list message through it (v1 native single-select list), and
-// falls back to text when the sender is absent.
+// TestMenuSendsInteractiveList proves .menu with an InteractiveSender sends a
+// native-flow single_select list (viewOnceMessage → interactiveMessage →
+// nativeFlowMessage), that every decoded row id maps to a registered command,
+// that the row count equals the command count, and that a native-flow selection
+// round-trips back through ingest as the selected action id. It also keeps the
+// text fallback paths.
 func TestMenuSendsInteractiveList(t *testing.T) {
 	h := newHarness(t)
 	var sent *waE2E.Message
@@ -377,21 +382,66 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	if sent == nil {
 		t.Fatal("menu with InteractiveSender did not send the interactive message")
 	}
-	lm := sent.GetListMessage()
-	if lm == nil || len(lm.GetSections()) == 0 {
-		t.Fatalf("sent interactive message carries no list sections: %+v", sent)
+	im := sent.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	if im == nil {
+		t.Fatalf("sent message is not a native-flow interactive message: %+v", sent)
 	}
-	rowCounts := 0
-	for _, sec := range lm.GetSections() {
-		rowCounts += len(sec.GetRows())
+	buttons := im.GetNativeFlowMessage().GetButtons()
+	if len(buttons) != 1 || buttons[0].GetName() != "single_select" {
+		t.Fatalf("native-flow buttons = %+v, want one single_select", buttons)
 	}
-	if rowCounts == 0 {
-		t.Fatal("interactive list has zero rows")
+
+	var bp struct {
+		Title    string `json:"title"`
+		Sections []struct {
+			Title string `json:"title"`
+			Rows  []struct {
+				Title string `json:"title"`
+				ID    string `json:"id"`
+			} `json:"rows"`
+		} `json:"sections"`
 	}
-	// First row id must be a runnable command (ingest feeds it back as
-	// "<cmd>" → the row itself cycles the menu/router contract).
-	if got := lm.GetSections()[0].GetRows()[0].GetRowID(); !strings.HasPrefix(got, ".") {
-		t.Fatalf("first row id = %q, want a .command string", got)
+	if err := json.Unmarshal([]byte(buttons[0].GetButtonParamsJSON()), &bp); err != nil {
+		t.Fatalf("decode menu buttonParamsJSON: %v", err)
+	}
+	total := 0
+	seen := make(map[string]bool)
+	for _, sec := range bp.Sections {
+		for _, row := range sec.Rows {
+			total++
+			if !strings.HasPrefix(row.ID, ".") || row.Title != row.ID || seen[row.ID] {
+				t.Fatalf("menu row must be a unique runnable command: %+v", row)
+			}
+			seen[row.ID] = true
+			name := strings.TrimPrefix(row.ID, ".")
+			if _, ok := h.router.Lookup(name); !ok {
+				t.Fatalf("row id %q maps to no registered command", row.ID)
+			}
+		}
+	}
+	if total == 0 {
+		t.Fatal("menu native-flow list has zero rows")
+	}
+	if total != h.router.Len() {
+		t.Fatalf("menu rows = %d, want one per registered command (%d)", total, h.router.Len())
+	}
+
+	// Native-flow selection round-trip: the tapped row id feeds back through
+	// ingest as the action id (existing "id"/"selected_row_id" support).
+	firstID := bp.Sections[0].Rows[0].ID
+	params, err := json.Marshal(map[string]string{"id": firstID})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	resp := &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+		InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
+			NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+				ParamsJSON: proto.String(string(params)),
+			},
+		},
+	}}
+	if _, got := ingest.ExtractText(resp); got != firstID {
+		t.Fatalf("native-flow selection id = %q, want %q", got, firstID)
 	}
 
 	// Category filter bypasses the interactive path (focused text view).
