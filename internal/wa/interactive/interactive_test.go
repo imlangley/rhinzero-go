@@ -110,8 +110,8 @@ func TestBuildListNativeFlow(t *testing.T) {
 
 	var mp struct {
 		BottomSheet struct {
-			InThreadButtonsLimit int   `json:"in_thread_buttons_limit"`
-			DividerIndices       []int `json:"divider_indices"`
+			InThreadButtonsLimit int    `json:"in_thread_buttons_limit"`
+			DividerIndices       []int  `json:"divider_indices"`
 			ListTitle            string `json:"list_title"`
 			ButtonTitle          string `json:"button_title"`
 		} `json:"bottom_sheet"`
