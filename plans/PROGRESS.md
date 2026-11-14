@@ -4,6 +4,28 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## M3.1 explicit non-streaming provider request — 2026-11-14 (not deployed)
+
+- The activated recovery release `645a33f` accepts JSON completions, but its wire
+  request omitted `stream`. The gateway answered with SSE (`data:`), producing
+  JSON decode failures on `.rhin`. Node v1 explicitly sends `stream:false`.
+- Add one non-omitempty boolean to the existing request struct. Its zero value
+  makes every shared completion call explicitly non-streaming; no streaming
+  parser, new config, credential change or provider routing change is added.
+- Regression fake gateway emits SSE unless the raw request contains exactly
+  `stream:false`. It failed on the unchanged baseline with invalid character
+  `d`, then the full provider package passed after the one-field correction.
+  Parent full gate passed build/vet/shuffled tests (28 packages, 534 pass events,
+  no failures/skips), lint 0 issues, formatting (120 Go files), diff-check and
+  Linux CGO0 ELF inspection; all 123 fingerprints stayed unchanged. Independent
+  review found no patch-specific blocker. Gate:
+  `provider-nonstream-gate-20261114T084503983Z`. Published-head CI and live
+  provider/device QA remain required; this final update changes prose only.
+- Existing Go data was reconciled before activation: both stopped stores backed
+  up, 49 committed transactions and 86 retained messages appended without
+  deleting old Go rows; the operator accepted 20 messages already evicted by
+  Node retention. This provider hotfix must not re-import or restore that data.
+
 ## Recovery landing — 2026-11-14 (not deployed)
 
 - The operator explicitly approved self-merge of the reviewed recovery PRs.
