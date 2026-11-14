@@ -4,6 +4,45 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## Recovery landing — 2026-11-14 (not deployed)
+
+- The operator explicitly approved self-merge of the reviewed recovery PRs.
+  Prerequisite #9 (cookie fixture + health cache) landed at `974a1f6`; owner #7
+  landed at `0c70612`. Existing commits and all branches/worktrees are retained.
+- This AI branch incorporates merged main without changing the already reviewed
+  AI or owner hunks. Only progress prose conflicted; both historical entries below
+  are preserved. Parent combined-source gate and published-head CI must pass
+  before #10 lands. No production data, session or service operation occurred.
+- Deployment remains conditional on backups of both stopped stores with
+  WAL/SHM and tested latest Node delta reconciliation against the preserved Go
+  ledger. Do not overwrite histories, import a full snapshot or pair again.
+
+## M3.2 empty AI completion recovery slice — 2026-11-14 (not released)
+
+- Sanitized-empty provider output is now a real generation failure on direct,
+  offline, planner-only and final-synthesis paths, before assistant persistence
+  or completed-turn XP/usage. The user's real message remains retained; the
+  rhin handler propagates errors instead of returning an empty nil-success.
+- This slice extracts only three production hunks from the verified recovery
+  candidate. Baseline prompt/context/config and store signatures stay unchanged.
+  New synthetic tests reproduced the baseline failure before the fix, then
+  passed focused checks. Real dispatcher/store tests cover full refund, zero
+  counters, an actual canonical retry and third-delivery duplicate.
+- The baseline dispatcher still sends no feedback for real handler errors;
+  financial-feedback work is a separate prerequisite, not claimed by this
+  slice. Provider/transport are fakes; no device, production or local race proof.
+  This branch includes independent cookie fixture #8 and readiness cache #9
+  prerequisites. Parent combined-source gate at `7cdf8de` passed build/vet,
+  full shuffled tests (28 packages, 521 pass events, no failures/skips), lint
+  0 issues, formatting (119 Go files), diff-check and Linux/amd64 CGO0 ELF
+  inspection. Source hashes and parent build environment were unchanged.
+  Evidence: `ai-pr-final-gate-20261114T060555627Z`. Independent source review
+  found no patch-specific blocker. Exact published-head CI/race remains required;
+  this final progress update changes documentation only, not gate-tested code.
+- No schema/config/session migration or production activation. Preserve both
+  stores and pairing; Go activation still requires tested Node-delta/Go-ledger
+  reconciliation on copies and backups of both stopped stores plus sidecars.
+
 ## M2.4 owner identity recovery slice — 2026-11-14 (not released)
 
 - This isolated slice starts from remote main `dcd306a`, not the shared dirty
