@@ -44,6 +44,33 @@ func completionBody(model, text string, toolCalls ...map[string]any) string {
 	return string(b)
 }
 
+func TestCompletionExplicitlyDisablesStreaming(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if string(payload["stream"]) != "false" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"halo\"}}]}\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(completionBody("main-model", "halo")))
+	}))
+	defer srv.Close()
+
+	resp, err := New(testEnv(srv.URL)).Complete(context.Background(), ai.ChatRequest{Tier: ai.TierMain})
+	if err != nil {
+		t.Fatalf("explicit non-streaming completion: %v", err)
+	}
+	if resp.Text != "halo" {
+		t.Fatalf("completion text = %q, want halo", resp.Text)
+	}
+}
+
 func TestTierRouting(t *testing.T) {
 	var gotModel atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
