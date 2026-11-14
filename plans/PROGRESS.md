@@ -4,6 +4,32 @@
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.
 
+## M2.5 native-flow menu wire correction — 2026-11-14 (not deployed)
+
+- Reported outcome: `.menu` had no visible reply. The activated source sends a
+  bare legacy ListMessage, while Node v1 `helpers/initialize.js:337–379` uses a
+  view-once InteractiveMessage with a native-flow `single_select` button. The
+  pinned transport automatically adds legacy list biz metadata, not native-flow
+  metadata. This proves a wire-shape gap; its render effect still needs a device.
+- Reuse the existing builder signature and catalog. Emit the v1 primary native
+  envelope and JSON sections/row IDs/bottom-sheet; classify its wrapped leaf
+  with the existing bounded unwrap helper before selecting additional nodes.
+  Private chats carry biz+bot, groups biz only; legacy caller-node dedup remains.
+  Empty optional footer stays omitted, no copyright is invented. Category text
+  and absent-sender fallback remain unchanged; no new provider or dependency.
+- Tests executed RED on the baseline (legacy envelope/missing native biz), then
+  GREEN; an additional optional-footer reproducer also ran RED→GREEN. Tests pin
+  JSON escaping, row IDs and counts, native selection extraction, serialization,
+  node dedup and caller/default preservation. Parent full gate passed build/vet/
+  shuffled tests (28 packages, 536 pass events, no failures/skips), lint 0 issues,
+  formatting (120 Go files), diff-check and CGO0 Linux ELF inspection. All 123
+  code/dependency/workflow fingerprints remained unchanged during the gate.
+  Evidence: `menu-nativeflow-gate-20261114T141142302Z`.
+  Focused interactive-package coverage is 90.6%; this is not repo-wide coverage.
+- Exact published-head CI/race and device render remain pending. No schema,
+  ledger/history/config/session migration is part of this fix; deploy the binary
+  only after release gates and retain current operator state and backups.
+
 ## M3.1 explicit non-streaming provider request — 2026-11-14 (not deployed)
 
 - The activated recovery release `645a33f` accepts JSON completions, but its wire

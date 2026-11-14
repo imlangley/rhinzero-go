@@ -1,12 +1,14 @@
 // nodes.go — v1 carousel.js resolveInteractiveNodes parity.
 //
-// whatsmeow's native-flow and list sends handle the <biz> interactive/node
-// stanza internally for some message types, but carouselMessage only payloads
-// need the BIZ_INTERACTIVE_NODE attached manually via
-// SendRequestExtra.AdditionalNodes. The bot node is added for private chats.
+// whatsmeow attaches the <biz> interactive/node stanza itself only for legacy
+// listMessage/buttons. Native-flow interactiveMessage (wrapped in a view-once
+// frame, and carousel-only payloads) need BIZ_INTERACTIVE_NODE attached
+// manually via SendRequestExtra.AdditionalNodes. The bot node is added for
+// private chats.
 package interactive
 
 import (
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
@@ -64,7 +66,8 @@ func isPrivateChat(jid types.JID) bool {
 // along with interactive sends (v1 resolveInteractiveNodes).
 //
 //   - <biz interactive[native_flow,v=1] native_flow[v=9,name=mixed]>: needed for
-//     carousel-only interactive messages; whatsmeow attaches it for list/buttons.
+//     native-flow interactiveMessage and carousel-only payloads; whatsmeow
+//     attaches it itself only for legacy list/buttons.
 //   - <bot biz_bot=1>: needed in private 1:1 chats (not groups) for the phone
 //     to render interactive content.
 //
@@ -72,10 +75,12 @@ func isPrivateChat(jid types.JID) bool {
 //
 //	SendProto(ctx, to, msg, &whatsmeow.SendRequestExtra{AdditionalNodes: nodes})
 func InteractiveAdditionalNodes(jid types.JID, msg *waE2E.Message, callerNodes []binary.Node) []binary.Node {
+	// Classify the wrapped leaf; whatsmeow adds no biz node for native-flow.
+	leaf, _ := ingest.UnwrapMessage(msg)
 	callerFiltered := make([]binary.Node, 0, len(callerNodes))
 	for _, n := range callerNodes {
 		// Drop caller-supplied biz nodes when whatsmeow already handles it.
-		if n.Tag == "biz" && zapoAttachesBizNode(msg) {
+		if n.Tag == "biz" && zapoAttachesBizNode(leaf) {
 			continue
 		}
 		callerFiltered = append(callerFiltered, n)
@@ -85,12 +90,12 @@ func InteractiveAdditionalNodes(jid types.JID, msg *waE2E.Message, callerNodes [
 
 	// If the caller didn't supply a biz node and whatsmeow won't attach one,
 	// inject our own.
-	if needsBizNode(msg) && !zapoAttachesBizNode(msg) && !hasNodeOfTag(result, "biz") {
+	if needsBizNode(leaf) && !zapoAttachesBizNode(leaf) && !hasNodeOfTag(result, "biz") {
 		result = append(result, BIZ_INTERACTIVE_NODE)
 	}
 
 	// bot node for interactive in private chats (1:1 DMs).
-	if needsBizNode(msg) && isPrivateChat(jid) && !hasNodeOfTag(result, "bot") {
+	if needsBizNode(leaf) && isPrivateChat(jid) && !hasNodeOfTag(result, "bot") {
 		result = append(result, BOT_NODE)
 	}
 
