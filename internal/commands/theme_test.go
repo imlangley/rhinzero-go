@@ -113,6 +113,36 @@ func TestSetHubKeepsAllSixKeysAndValues(t *testing.T) {
 	}
 }
 
+// TestMenuPrimaryHeaderUsesCanonicalFrame pins the menu's own header — both
+// the text fallback and the interactive list header title — on the canonical
+// ✦ frame with runtime BotName, role and command count (already-known facts
+// only). RED until the menu header routes through cyberBox.
+func TestMenuPrimaryHeaderUsesCanonicalFrame(t *testing.T) {
+	h := newHarness(t)
+
+	textMenu := h.reply(t, "theme-mh1", userJID, "menu")
+	if !strings.HasPrefix(textMenu, "╭─⬡〔 ✦ *TestBot* 〕─⬡\n") {
+		t.Fatalf("menu text header not on canonical frame:\n%s", textMenu)
+	}
+	if !strings.Contains(textMenu, "👤 ") || !strings.Contains(textMenu, "📚 7 perintah") {
+		t.Fatalf("menu header lost name/role/count facts:\n%s", textMenu)
+	}
+
+	var sent *waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = msg
+		return nil
+	})
+	h.run(t, "theme-mh2", userJID, "menu")
+	if sent == nil {
+		t.Fatal("menu did not send interactive list")
+	}
+	title := sent.GetViewOnceMessage().GetMessage().GetInteractiveMessage().GetHeader().GetTitle()
+	if !strings.HasPrefix(title, "╭─⬡〔 ✦ *TestBot* 〕─⬡\n") {
+		t.Fatalf("interactive menu header not themed:\n%q", title)
+	}
+}
+
 // Menu interactive metadata: plain runtime-BotName footer, same single_select
 // payload, one row per registered route, same categories count.
 func TestMenuInteractiveFooterAndRows(t *testing.T) {
