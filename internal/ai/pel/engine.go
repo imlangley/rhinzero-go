@@ -140,7 +140,10 @@ func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Me
 	}
 	text := SanitizeFinalReply(resp.Text)
 	if text == "" {
-		text = "jawabannya kepotong/ngaco. coba ulang sekali ya."
+		// Whitespace or tool-syntax-only output is an ACTUAL completion failure,
+		// not an answer: never substitute a canned apology and never persist or
+		// account it. The user row was already retained for recovery.
+		return TurnResult{}, fmt.Errorf("pel: direct completion was empty")
 	}
 	if err := e.persistCompletion(ctx, req, text); err != nil {
 		return TurnResult{}, err
@@ -247,9 +250,6 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	var final string
 	if toolsInvoked == 0 {
 		final = SanitizeFinalReply(lastText)
-		if final == "" {
-			final = "jawabannya kepotong/ngaco. coba ulang sekali ya."
-		}
 	} else {
 		final, err = e.synthesize(ctx, req, history, evidenceParts, ev, totals)
 		if err != nil {
@@ -258,6 +258,13 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		// Synthesis usage is included in the result, not double-recorded.
 		// (Usage/cost accounting is outside this task; RecordAITurn is the
 		// sole XP/count writer below.)
+	}
+	if final == "" {
+		// An empty final answer (whitespace or tool syntax that sanitizes to
+		// nothing) is an ACTUAL provider completion failure on every path: never
+		// persist a canned apology and never account the turn. The user row was
+		// already retained for recovery.
+		return TurnResult{}, fmt.Errorf("pel: final completion was empty")
 	}
 	if err := e.persistCompletion(ctx, req, final); err != nil {
 		return TurnResult{}, err
