@@ -2,9 +2,19 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/buildinfo"
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -99,13 +109,22 @@ func TestAllCoreSurfacesUseCanonicalFrame(t *testing.T) {
 	}
 }
 
-// The six setting keys and their on/off values must stay exactly as before.
+// The six setting keys and their on/off values must stay exactly as before,
+// with real configured values (not just key presence).
 func TestSetHubKeepsAllSixKeysAndValues(t *testing.T) {
 	h := newHarness(t)
+	if err := h.cfg.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.Public = true
+		fc.Cfg.AutoReadGC = true
+		fc.Cfg.EphemeralGroup = 86400
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	out := h.reply(t, "set-keys", ownerJID, "set")
 	for _, want := range []string{
-		"public: ", "autotyping: ", "autoreadpc: ", "autoreadgc: ",
-		"linkpreview: ", "ephemeral: ",
+		"public: On", "autotyping: Off", "autoreadpc: Off", "autoreadgc: On",
+		"linkpreview: Off", "ephemeral: Grup On · Privat Off",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("set hub missing %q:\n%s", want, out)
@@ -164,7 +183,167 @@ func TestMenuInteractiveFooterAndRows(t *testing.T) {
 	if len(buttons) != 1 || buttons[0].GetName() != "single_select" {
 		t.Fatalf("native-flow buttons changed: %+v", buttons)
 	}
-	if got := len(im.GetNativeFlowMessage().GetButtons()[0].GetButtonParamsJSON()); got == 0 {
+	if len(buttons[0].GetButtonParamsJSON()) == 0 {
 		t.Fatal("menu buttonParamsJSON empty")
+	}
+}
+
+// TestMenuInteractiveFooterFallback proves the footer falls back to the v1
+// brand default when no runtime config carries a BotName.
+func TestMenuInteractiveFooterFallback(t *testing.T) {
+	h := newHarness(t)
+	h.deps.Config = nil
+	var sent *waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = msg
+		return nil
+	})
+	h.run(t, "menu-foot-2", userJID, "menu")
+	if sent == nil {
+		t.Fatal("menu did not send interactive list")
+	}
+	foot := sent.GetViewOnceMessage().GetMessage().GetInteractiveMessage().GetFooter().GetText()
+	if foot != "Rhinzero" {
+		t.Fatalf("menu footer fallback = %q, want Rhinzero", foot)
+	}
+}
+
+// TestMenuInteractiveFullInventory pins the full registered inventory on the
+// native-flow list: 37 routes across exactly 6 categories, one row per route,
+// unique runnable ids — using the same RegisterAll wiring as boot (smoke
+// harness pattern), not the builtin-only test harness.
+func TestMenuInteractiveFullInventory(t *testing.T) {
+	sh := newSmokeHarness(t)
+	var sent *waE2E.Message
+	sh.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = msg
+		return nil
+	})
+	env := ingest.Envelope{
+		MessageID: "menu-inv-1", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: "menu",
+	}
+	route, ok := sh.router.Lookup("menu")
+	if !ok {
+		t.Fatal("menu not registered in RegisterAll fixture")
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: env, Timer: observability.StartTiming("menu", observability.ChatDM),
+		Reply: sh.media,
+	}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	if sent == nil {
+		t.Fatal("RegisterAll menu did not send interactive list")
+	}
+	im := sent.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	var bp struct {
+		Sections []struct {
+			Title string `json:"title"`
+			Rows  []struct {
+				Title string `json:"title"`
+				ID    string `json:"id"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(im.GetNativeFlowMessage().GetButtons()[0].GetButtonParamsJSON()), &bp); err != nil {
+		t.Fatalf("decode menu params: %v", err)
+	}
+	if len(bp.Sections) != 6 {
+		t.Fatalf("menu sections = %d, want 6 categories", len(bp.Sections))
+	}
+	seen := make(map[string]bool)
+	total := 0
+	for _, sec := range bp.Sections {
+		for _, row := range sec.Rows {
+			total++
+			if !strings.HasPrefix(row.ID, ".") || seen[row.ID] {
+				t.Fatalf("menu row not unique runnable command: %+v", row)
+			}
+			seen[row.ID] = true
+			if _, ok := sh.router.Lookup(strings.TrimPrefix(row.ID, ".")); !ok {
+				t.Fatalf("row id %q maps to no registered command", row.ID)
+			}
+		}
+	}
+	if total != 37 {
+		t.Fatalf("menu rows = %d, want the full 37 registered routes", total)
+	}
+}
+
+// Financial content preservation: every plan/topup keeps its exact price and
+// credit figures in ascending price order, owner plan never sold.
+func TestPricingPreservesExactFiguresAndOrder(t *testing.T) {
+	h := newHarness(t)
+	out := h.reply(t, "price-facts", userJID, "pricing")
+	last := -1
+	plans := make([]credits.Plan, 0, len(credits.Plans))
+	for _, p := range credits.Plans {
+		plans = append(plans, p)
+	}
+	sort.Slice(plans, func(i, j int) bool { return plans[i].Price < plans[j].Price })
+	for _, p := range plans {
+		if p.Key == "owner" {
+			continue
+		}
+		line := fmt.Sprintf("%s — Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)
+		idx := strings.Index(out, line)
+		if idx < 0 {
+			t.Fatalf("pricing lost exact plan line %q:\n%s", line, out)
+		}
+		if idx < last {
+			t.Fatalf("pricing plan order broken at %q:\n%s", line, out)
+		}
+		last = idx
+	}
+	last = -1
+	pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
+	for _, p := range credits.TopupPackages {
+		pkgs = append(pkgs, p)
+	}
+	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
+	for _, p := range pkgs {
+		line := fmt.Sprintf("%s — Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)
+		idx := strings.Index(out, line)
+		if idx < 0 {
+			t.Fatalf("pricing lost exact topup line %q:\n%s", line, out)
+		}
+		if idx < last {
+			t.Fatalf("pricing topup order broken at %q:\n%s", line, out)
+		}
+		last = idx
+	}
+}
+
+// About must carry the exact buildinfo facts (version/go/commit verbatim —
+// release builds inject the full SHA; the card renders it unchanged).
+func TestAboutPreservesBuildInfoFacts(t *testing.T) {
+	h := newHarness(t)
+	version, commit, goVer := buildinfo.Summary()
+	out := h.reply(t, "about-facts", userJID, "about")
+	for _, want := range []string{
+		"│ ▸ Versi: " + version + " · Go " + goVer,
+		"│ ▸ Commit: " + commit,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("about lost buildinfo fact %q:\n%s", want, out)
+		}
+	}
+}
+
+// Bot-owned replies keep their quote context: the reply quotes back the exact
+// triggering chat/message/sender.
+func TestRepliesKeepQuoteContext(t *testing.T) {
+	h := newHarness(t)
+	h.reply(t, "quote-1", userJID, "about")
+	last := len(h.msgr.replies) - 1
+	if last < 0 {
+		t.Fatal("about produced no reply")
+	}
+	meta := h.msgr.replyMeta[last]
+	if meta[0] != userJID || meta[1] != "quote-1" || meta[2] != userJID {
+		t.Fatalf("about reply context = %v, want chat/msgID/sender preserved", meta)
 	}
 }
