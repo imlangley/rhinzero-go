@@ -231,17 +231,14 @@ func (h *Handler) readyz() *ReadinessSnapshot {
 // readinessSnapshot computes (force) or returns the TTL-cached readiness body.
 func (h *Handler) readinessSnapshot(force bool) *ReadinessSnapshot {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !force && h.cached != nil && time.Since(h.cachedAt) < h.ttl {
-		snap := h.cached
-		h.mu.Unlock()
-		return snap
+		return h.cached
 	}
-	h.mu.Unlock()
 
+	// Serialize a cold refresh so concurrent detail requests share one snapshot.
 	snap := h.computeReadiness()
-	h.mu.Lock()
 	h.cached, h.cachedAt = snap, time.Now()
-	h.mu.Unlock()
 	return snap
 }
 

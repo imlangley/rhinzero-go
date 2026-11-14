@@ -18,10 +18,50 @@
 - The baseline dispatcher still sends no feedback for real handler errors;
   financial-feedback work is a separate prerequisite, not claimed by this
   slice. Provider/transport are fakes; no device, production or local race proof.
-  Exact-head CI also requires the independent M5.2 cookie fixture correction.
+  This branch includes independent cookie fixture #8 and readiness cache #9
+  prerequisites. Its final combined-source gate and exact-head CI are separate
+  from focused AI evidence and remain required.
 - No schema/config/session migration or production activation. Preserve both
   stores and pairing; Go activation still requires tested Node-delta/Go-ledger
   reconciliation on copies and backups of both stopped stores plus sidecars.
+
+## M1.4 readiness cache refresh — 2026-11-14 (not released)
+
+- Concurrent cold `/health?details=1` requests could all miss the cache before
+  any computation published its result. Linux CI and repeated local execution
+  reproduced multiple readiness probes despite the single-refresh contract.
+- Keep the existing mutex across cache lookup, computation and publication.
+  Reuse cached detail snapshots within the TTL; forced `/readyz` recomputation
+  and independent `/livez` handling remain unchanged. No new worker/dependency.
+  Existing concurrency assertions are preserved rather than skipped or relaxed.
+- This M1.4 slice is stacked on the test-only cookie fixture prerequisite #8.
+  The unchanged concurrency test failed before the fix and passed 100 repeats
+  afterward. Parent build/vet/full shuffled tests (28 packages, 509 pass events,
+  no failures/skips), lint 0 issues, format/diff and Linux CGO0 ELF checks passed.
+  Evidence: `health-cache-gate-20261114T054757689Z`. Source and parent build env
+  did not drift; independent source review found no patch-specific blocker.
+  Exact-head CI/race remains required. A slow readiness callback still delays
+  readiness requests, not liveness. No production data or pairing changes.
+
+## M5.2 deterministic cookie-cache fixture — 2026-11-14 (not released)
+
+- The cookie-cache refresh regression wrote new contents after setting a future
+  mtime. That write replaced the intended timestamp and could land in the same
+  millisecond as the previous source, causing a false refresh failure in Linux
+  CI. A repeated local run also reproduced the assertion failure on the baseline.
+- Set the fixture mtime after writing the replacement contents. Preserve the
+  same refreshed-body/no-second-sync assertions; no sleep, skip, assertion
+  relaxation or production cache change. Only synthetic temp-cookie files are
+  used. Parent full gate passed: build/vet, shuffled tests (28 package passes,
+  509 test/subtest pass events, no failures/skips), lint 0 issues, formatting
+  and diff-check. The same focused test passed 100 repetitions after failing
+  on the baseline. Linux/amd64 CGO0 ELF inspection passed with child-only env;
+  source hashes and parent env did not drift. Evidence identifier:
+  `cookie-fixture-gate-20261114T051611424Z`. Independent source review found no
+  patch-specific issue; exact-head CI/race remains required before landing.
+- This is a test-only M5.2 prerequisite for isolated recovery PRs. It does not
+  activate Go or change live cookies, stores, config or WhatsApp pairing. The
+  separate Node-delta reconciliation/stopped-store backup gate still applies.
 
 ## Incremental release candidate — 2026-11-13 (not released)
 
