@@ -75,9 +75,7 @@ func isPrivateChat(jid types.JID) bool {
 //
 //	SendProto(ctx, to, msg, &whatsmeow.SendRequestExtra{AdditionalNodes: nodes})
 func InteractiveAdditionalNodes(jid types.JID, msg *waE2E.Message, callerNodes []binary.Node) []binary.Node {
-	// Native-flow lists ride inside a view-once wrapper and whatsmeow's biz
-	// detection (send.go getButtonTypeFromMessage) does not recurse there, so
-	// classify on the unwrapped leaf.
+	// Classify the wrapped leaf; whatsmeow adds no biz node for native-flow.
 	leaf, _ := ingest.UnwrapMessage(msg)
 	callerFiltered := make([]binary.Node, 0, len(callerNodes))
 	for _, n := range callerNodes {
