@@ -27,12 +27,14 @@ const (
 )
 
 type captureMessenger struct {
-	replies []string
-	revoked [][3]string // chat, sender, msgID
+	replies   []string
+	replyMeta [][3]string // chat, msgID, sender per ReplyText call
+	revoked   [][3]string // chat, sender, msgID
 }
 
-func (f *captureMessenger) ReplyText(_ context.Context, _, _, _, text string) error {
+func (f *captureMessenger) ReplyText(_ context.Context, chat, msgID, sender, text string) error {
 	f.replies = append(f.replies, text)
+	f.replyMeta = append(f.replyMeta, [3]string{chat, msgID, sender})
 	return nil
 }
 

@@ -176,17 +176,14 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 
 func (dp *Deps) menu() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		botName := "Rhinzero"
-		if dp.Config != nil {
-			if name := dp.Config.Snapshot().BotName; name != "" {
-				botName = name
-			}
-		}
+		botName := botNameOf(dp)
 		role := "User"
 		if cc.IsOwner {
 			role = "Owner"
 		}
-		header := fmt.Sprintf("✦ %s ✦\n👤 %s · %s · 📚 %d perintah", botName, cc.Envelope.PushName, role, dp.Router.Len())
+		header := cyberBox(botName,
+			fmt.Sprintf("👤 %s · %s", cc.Envelope.PushName, role),
+			fmt.Sprintf("📚 %d perintah", dp.Router.Len()))
 
 		filter := ""
 		if len(cc.Envelope.Args) > 0 {
@@ -223,30 +220,30 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 				}
 				sections = append(sections, interactive.ListSection{Title: strings.ToUpper(cat.Category), Rows: rows})
 			}
-			if msg, err := interactive.BuildListMessage(header, "Pilih perintah:", "Menu", "", sections); err == nil {
+			if msg, err := interactive.BuildListMessage(header, "Pilih perintah:", "Menu", botName, sections); err == nil {
 				return dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
 			}
 			// build error ⇒ text fallback below (invalid catalog shapes are
 			// impossible with a frozen router, but never bet the menu on it).
 		}
 
-		var b strings.Builder
-		b.WriteString(header)
+		var boxes []string
 		for _, cat := range matched {
-			fmt.Fprintf(&b, "\n\n╭─⬡〔 %s 〕─⬡\n", strings.ToUpper(cat.Category))
+			rows := make([]string, 0, len(cat.Commands))
 			for _, cmd := range cat.Commands {
-				fmt.Fprintf(&b, "│ ◦ .%s", cmd.Name)
+				row := "." + cmd.Name
 				if len(cmd.Aliases) > 0 {
-					fmt.Fprintf(&b, " (%s)", strings.Join(cmd.Aliases, "/"))
+					row += " (" + strings.Join(cmd.Aliases, "/") + ")"
 				}
 				if cmd.Description != "" {
-					fmt.Fprintf(&b, " — %s", cmd.Description)
+					row += " — " + cmd.Description
 				}
-				b.WriteString("\n")
+				rows = append(rows, row)
 			}
-			b.WriteString("╰────────────────⬡")
+			boxes = append(boxes, cyberBox(strings.ToUpper(cat.Category), rows...))
 		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
+			header+"\n\n"+strings.Join(boxes, "\n\n"))
 	}
 }
 
@@ -263,14 +260,13 @@ func (dp *Deps) about() dispatch.HandlerFunc {
 		if snap := cc.Timer.Snapshot(); snap != nil {
 			latency = fmt.Sprintf("%.1f ms", float64(snap["total"])/1000)
 		}
-		botName := "Rhinzero"
-		if dp.Config != nil {
-			if name := dp.Config.Snapshot().BotName; name != "" {
-				botName = name
-			}
-		}
-		text := fmt.Sprintf("ℹ️ *%s*\nVersi: %s\nCommit: %s\nGo: %s\nUptime: %s\nLatensi dispatch: %s",
-			botName, version, commit, goVer, uptime, latency)
+		botName := botNameOf(dp)
+		text := cyberBox("ABOUT BOT",
+			fmt.Sprintf("Bot: *%s*", botName),
+			fmt.Sprintf("Versi: %s · Go %s", version, goVer),
+			fmt.Sprintf("Commit: %s", commit),
+			fmt.Sprintf("Uptime: %s", uptime),
+			fmt.Sprintf("Latensi dispatch: %s", latency))
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 	}
 }
@@ -298,43 +294,33 @@ func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64) string {
 	if st.JID != "" {
 		name = strings.SplitN(st.JID, "@", 2)[0]
 	}
-	var b strings.Builder
-	b.WriteString("╭─⬡〔 ✦ STATUS 〕─⬡\n")
-	fmt.Fprintf(&b, "│ Nomor: %s\n", name)
-	fmt.Fprintf(&b, "│ Status: %s\n", map[bool]string{true: "Owner", false: "User"}[isOwner])
+	lines := []string{
+		"Nomor: " + name,
+		"Status: " + map[bool]string{true: "Owner", false: "User"}[isOwner],
+	}
 	if st.Plan != "" || st.Unlimited {
-		fmt.Fprintf(&b, "│ Plan: %s\n", st.PlanName)
+		lines = append(lines, "Plan: "+st.PlanName)
 		switch {
 		case st.Unlimited:
-			b.WriteString("│ Credit: ∞\n")
+			lines = append(lines, "Credit: ∞")
 		default:
-			b.WriteString(creditLine(st))
-			fmt.Fprintf(&b, "│ Topup: %d\n", st.TopupBalance)
-			fmt.Fprintf(&b, "│ Total sisa: %d\n", st.TotalRemaining)
+			line := fmt.Sprintf("Credit: %d/%d", st.PlanRemaining, st.PlanLimit)
+			if st.AffinityBonus > 0 {
+				line += fmt.Sprintf(" (%d+%d bonus)", st.BasePlanLimit, st.AffinityBonus)
+			}
+			lines = append(lines, line,
+				fmt.Sprintf("Topup: %d", st.TopupBalance),
+				fmt.Sprintf("Total sisa: %d", st.TotalRemaining))
 		}
 	}
-	fmt.Fprintf(&b, "│ Affinity: %s\n", affinityLabel(st))
-	fmt.Fprintf(&b, "│ XP: %d\n", xp)
+	lines = append(lines, "Affinity: "+affinityLabel(st), fmt.Sprintf("XP: %d", xp))
 	if st.Affinity.NextTier != "" {
-		fmt.Fprintf(&b, "│ Next: %s (%d XP lagi)\n", st.Affinity.NextTier, st.Affinity.XPToNext)
+		lines = append(lines, fmt.Sprintf("Next: %s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext))
 	} else {
-		b.WriteString("│ Next: udah mentok\n")
+		lines = append(lines, "Next: udah mentok")
 	}
-	fmt.Fprintf(&b, "│ Reset: %s\n", st.Window.NextResetLabel)
-	b.WriteString("╰────────────────⬡")
-	return b.String()
-}
-
-// creditLine is v1 creditLineFor: used/limit with the affinity bonus spelled
-// out when one applies.
-func creditLine(st credits.UserCreditStatus) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "│ Credit: %d/%d", st.PlanRemaining, st.PlanLimit)
-	if st.AffinityBonus > 0 {
-		fmt.Fprintf(&b, " (%d+%d bonus)", st.BasePlanLimit, st.AffinityBonus)
-	}
-	b.WriteString("\n")
-	return b.String()
+	lines = append(lines, "Reset: "+st.Window.NextResetLabel)
+	return cyberBox("STATUS", lines...)
 }
 
 func affinityLabel(st credits.UserCreditStatus) string {
@@ -363,8 +349,6 @@ func (dp *Deps) xpOf(ctx context.Context, senderJID string) int64 {
 
 func (dp *Deps) pricing() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		var b strings.Builder
-		b.WriteString("╭─⬡〔 ✦ PRICING 〕─⬡\n")
 		plans := make([]credits.Plan, 0, len(credits.Plans))
 		for _, p := range credits.Plans {
 			if p.Key == "owner" {
@@ -373,20 +357,21 @@ func (dp *Deps) pricing() dispatch.HandlerFunc {
 			plans = append(plans, p)
 		}
 		sort.Slice(plans, func(i, j int) bool { return plans[i].Price < plans[j].Price })
+		planLines := make([]string, 0, len(plans))
 		for _, p := range plans {
-			fmt.Fprintf(&b, "│ ◦ %s — Rp%d / %d credit harian\n", p.Name, p.Price, p.CreditLimit)
+			planLines = append(planLines, fmt.Sprintf("%s — Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit))
 		}
-		b.WriteString("╰────────────────⬡\n╭─⬡〔 ✦ TOPUP 〕─⬡\n")
 		pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
 		for _, p := range credits.TopupPackages {
 			pkgs = append(pkgs, p)
 		}
 		sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
+		pkgLines := make([]string, 0, len(pkgs))
 		for _, p := range pkgs {
-			fmt.Fprintf(&b, "│ ◦ %s — Rp%d / %d credit permanen\n", p.Name, p.Price, p.Credit)
+			pkgLines = append(pkgLines, fmt.Sprintf("%s — Rp%d / %d credit permanen", p.Name, p.Price, p.Credit))
 		}
-		b.WriteString("╰────────────────⬡\ntopup credit ga ikut reset 🙌")
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
+		text := cyberBox("PRICING", planLines...) + "\n" + cyberBox("TOPUP", pkgLines...) + "\ntopup credit ga ikut reset 🙌"
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 	}
 }
 
@@ -397,17 +382,16 @@ func (dp *Deps) affinity() dispatch.HandlerFunc {
 			return fmt.Errorf("affinity: %w", err)
 		}
 		var b strings.Builder
-		b.WriteString("╭─⬡〔 ✦ AFFINITY 〕─⬡\n")
-		fmt.Fprintf(&b, "│ Kamu: %s · XP %d\n", affinityLabel(st), dp.xpOf(ctx, cc.Envelope.SenderJID))
-		if st.Affinity.NextTier != "" {
-			fmt.Fprintf(&b, "│ Next: %s (%d XP lagi)\n", st.Affinity.NextTier, st.Affinity.XPToNext)
-		}
-		b.WriteString("╰────────────────⬡\n")
-		b.WriteString("Ladder:\n")
+		ladder := "Ladder:"
 		for _, t := range ladderRows(dp.Tiers) {
-			fmt.Fprintf(&b, "◦ %s — %d XP\n", t.label, t.threshold)
+			ladder += fmt.Sprintf("\n◦ %s — %d XP", t.label, t.threshold)
 		}
-		b.WriteString("👑 Soulbound — khusus owner, ga bisa dicapai pake XP.")
+		ladder += "\n👑 Soulbound — khusus owner, ga bisa dicapai pake XP."
+		kamu := fmt.Sprintf("Kamu: %s · XP %d", affinityLabel(st), dp.xpOf(ctx, cc.Envelope.SenderJID))
+		if st.Affinity.NextTier != "" {
+			kamu += fmt.Sprintf("\nNext: %s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext)
+		}
+		b.WriteString(cyberBox("AFFINITY", kamu, ladder))
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, b.String())
 	}
 }
@@ -447,9 +431,13 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 		args := cc.Envelope.Args
 		if len(args) == 0 {
 			c := &cfg.Cfg
-			text := fmt.Sprintf("⚙️ Setting:\npublic: %s\nautotyping: %s\nautoreadpc: %s\nautoreadgc: %s\nlinkpreview: %s\nephemeral: %s",
-				onOff(c.Public), onOff(c.AutoTyping), onOff(c.AutoReadPC), onOff(c.AutoReadGC), onOff(c.LinkPreview),
-				ephemeralLabel(c))
+			text := cyberBox("PENGATURAN",
+				fmt.Sprintf("public: %s", onOff(c.Public)),
+				fmt.Sprintf("autotyping: %s", onOff(c.AutoTyping)),
+				fmt.Sprintf("autoreadpc: %s", onOff(c.AutoReadPC)),
+				fmt.Sprintf("autoreadgc: %s", onOff(c.AutoReadGC)),
+				fmt.Sprintf("linkpreview: %s", onOff(c.LinkPreview)),
+				fmt.Sprintf("ephemeral: %s", ephemeralLabel(c)))
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 		}
 		key := strings.ToLower(args[0])
