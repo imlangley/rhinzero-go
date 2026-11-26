@@ -259,6 +259,14 @@ CREATE TABLE group_afk_tags (
 		// no existing row or config key is rewritten.
 		sql: AudioListSchemaSQL,
 	},
+	{
+		version: 7,
+		name:    "global badword list",
+		// v1 kept the owner's global Data.badwords as one process-global JSON
+		// array (owner.js `.badword`). Additive DDL owned by badword_repo.go;
+		// no existing row or config key is rewritten.
+		sql: BadwordSchemaSQL,
+	},
 }
 
 // migrate applies pending migrations in order, each in its own transaction.

@@ -238,7 +238,7 @@ func registerOperatorExtra(reg *dispatch.Registry, oe *operatorExtra) error {
 // call that bypassed the dispatcher guard cannot reach the transport.
 func requireOwner(cc *dispatch.CommandContext) error {
 	if cc == nil || !cc.IsOwner {
-		return &dispatch.UsageError{Message: "command ini khusus owner bot 🚫"}
+		return &dispatch.UsageError{Message: "command ini khusus owner bot"}
 	}
 	return nil
 }
@@ -278,7 +278,7 @@ func (oe *operatorExtra) setProfilePhotoCmd() dispatch.HandlerFunc {
 		}
 		setter := ownProfilePhotoSetter(oe, cc)
 		if setter == nil {
-			return &dispatch.UsageError{Message: "adapter WA belum siap — set foto profil butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter WA belum siap - set foto profil butuh koneksi WA aktif"}
 		}
 		if cc.Reply == nil {
 			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
@@ -296,7 +296,7 @@ func (oe *operatorExtra) setProfilePhotoCmd() dispatch.HandlerFunc {
 		// Effect is recorded only after the host accepted the setter request.
 		cc.MarkEffect()
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			"✅ foto profil berhasil diubah")
+			" foto profil berhasil diubah")
 	}
 }
 
@@ -405,25 +405,27 @@ func boundKeyString(s, key string) string {
 // the feature names; the whole card collapses to at most maxKeyCheckerFeatures
 // feature rows with each field bounded.
 func renderKeyChecker(d keyCheckerData, key string) string {
-	status := "\u2705 Aktif"
-	expiry := "\u274C Belum Kedaluwarsa"
+	status := "Aktif"
+	expiry := "Belum kedaluwarsa"
 	if d.IsExpired {
-		status = "\u26D4 Kedaluwarsa"
-		expiry = "\u2705 Sudah Kedaluwarsa"
+		status = "Kedaluwarsa"
+		expiry = "Sudah kedaluwarsa"
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "\u2705 **Status API Key**: %s\n", status)
-	fmt.Fprintf(&b, "\U0001F512 **Batas Harian**: %d hit\n", d.Limit)
-	fmt.Fprintf(&b, "\U0001F4CA **Penggunaan Saat Ini**: %d hit\n", d.Usage)
-	fmt.Fprintf(&b, "\U0001F4C8 **Total Hit**: %d hit\n", d.TotalHit)
-	fmt.Fprintf(&b, "\U0001F7E2 **Sisa Hit**: %d hit\n\n", d.Remaining)
-	fmt.Fprintf(&b, "\u23F3 **Reset Limit**:\n   - **Waktu Reset**: %s\n", boundKeyString(d.Reset, key))
-	fmt.Fprintf(&b, "   - **Interval Reset**: %d hari %d jam %d menit %d detik\n",
-		d.ResetEvery.Format.Days, d.ResetEvery.Format.Hours,
-		d.ResetEvery.Format.Minutes, d.ResetEvery.Format.Seconds)
-	fmt.Fprintf(&b, "\U0001F4C5 **Masa Berlaku**:\n   - **Berakhir Pada**: %s\n", boundKeyString(d.Expired, key))
-	fmt.Fprintf(&b, "   - **Status Kedaluwarsa**: %s\n\n", expiry)
-	b.WriteString("\u2728 **Fitur yang Tersedia**:\n")
+	summary := uiCard("API KEY",
+		uiFact("Status API Key", status),
+		uiFact("Batas Harian", fmt.Sprintf("%d hit", d.Limit)),
+		uiFact("Penggunaan", fmt.Sprintf("%d hit", d.Usage)),
+		uiFact("Total Hit", fmt.Sprintf("%d hit", d.TotalHit)),
+		uiFact("Sisa Hit", fmt.Sprintf("%d hit", d.Remaining)),
+	)
+	reset := uiCard("RESET",
+		uiFact("Waktu Reset", boundKeyString(d.Reset, key)),
+		uiFact("Interval Reset", fmt.Sprintf("%d hari %d jam %d menit %d detik",
+			d.ResetEvery.Format.Days, d.ResetEvery.Format.Hours,
+			d.ResetEvery.Format.Minutes, d.ResetEvery.Format.Seconds)),
+		uiFact("Berakhir Pada", boundKeyString(d.Expired, key)),
+		uiFact("Status Kedaluwarsa", expiry),
+	)
 	names := make([]string, 0, len(d.Features))
 	for name := range d.Features {
 		names = append(names, name)
@@ -432,13 +434,18 @@ func renderKeyChecker(d keyCheckerData, key string) string {
 	if len(names) > maxKeyCheckerFeatures {
 		names = names[:maxKeyCheckerFeatures]
 	}
-	for _, name := range names {
-		f := d.Features[name]
-		fmt.Fprintf(&b, "\U0001F539 **%s**:\n   - Maksimal: %d penggunaan/hari\n   - Hit Today: %d kali\n   - Total Hit: %d\n\n",
-			boundKeyString(name, key), f.Max, f.Use, f.Hit)
+	cards := []string{summary, reset}
+	if len(names) > 0 {
+		rows := make([]string, 0, len(names))
+		for _, name := range names {
+			f := d.Features[name]
+			rows = append(rows, uiItem(fmt.Sprintf("%s: maks %d/hari, dipakai %d, total %d",
+				boundKeyString(name, key), f.Max, f.Use, f.Hit)))
+		}
+		cards = append(cards, uiCard("FITUR", rows...))
 	}
-	b.WriteString("\U0001F4CC **Catatan**: Gunakan API secara bijak dan sesuai dengan batas penggunaan.")
-	return b.String()
+	cards = append(cards, uiNote("Gunakan API secara bijak dan sesuai batas penggunaan."))
+	return uiJoin(cards...)
 }
 
 // operatorGetKeyed GETs a credential-bearing URL with the shared SSRF-pinned
@@ -812,17 +819,19 @@ func (oe *operatorExtra) statsCmd() dispatch.HandlerFunc {
 			uptime = formatDuration(time.Since(oe.deps.StartedAt))
 		}
 		var b strings.Builder
-		b.WriteString("\U0001F4CA *Statistik Bot*\n\n")
-		fmt.Fprintf(&b, "\U0001F5A5\uFE0F Go: %s\n", runtime.Version())
-		fmt.Fprintf(&b, "\U0001F9EE CPU: %d core\n", runtime.NumCPU())
-		fmt.Fprintf(&b, "\U0001F9F5 Goroutine: %d\n", runtime.NumGoroutine())
-		fmt.Fprintf(&b, "\u23F1\uFE0F Uptime: %s\n\n", uptime)
-		b.WriteString("\U0001F4BE *Memori Proses*\n")
-		fmt.Fprintf(&b, "   Heap Alloc: %s\n", formatStatBytes(m.HeapAlloc))
-		fmt.Fprintf(&b, "   Heap Sys: %s\n", formatStatBytes(m.HeapSys))
-		fmt.Fprintf(&b, "   Stack Inuse: %s\n", formatStatBytes(m.StackInuse))
-		fmt.Fprintf(&b, "   Sys: %s\n", formatStatBytes(m.Sys))
-		fmt.Fprintf(&b, "   GC: %d kali\n", m.NumGC)
+		cards := []string{uiCard("STATISTIK BOT",
+			uiFact("Go", runtime.Version()),
+			uiFact("CPU", fmt.Sprintf("%d core", runtime.NumCPU())),
+			uiFact("Goroutine", fmt.Sprintf("%d", runtime.NumGoroutine())),
+			uiFact("Uptime", uptime),
+		), uiCard("MEMORI PROSES",
+			uiFact("Heap Alloc", formatStatBytes(m.HeapAlloc)),
+			uiFact("Heap Sys", formatStatBytes(m.HeapSys)),
+			uiFact("Stack Inuse", formatStatBytes(m.StackInuse)),
+			uiFact("Sys", formatStatBytes(m.Sys)),
+			uiFact("GC", fmt.Sprintf("%d kali", m.NumGC)),
+		)}
+		b.WriteString(uiJoin(cards...))
 		return replyText(ctx, cc, b.String())
 	}
 }
@@ -901,7 +910,7 @@ func (oe *operatorExtra) onlineCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("online: %w", err)
 		}
-		return replyText(ctx, cc, "Telah kembali online \u2705")
+		return replyText(ctx, cc, "Telah kembali online.")
 	}
 }
 
@@ -1125,12 +1134,12 @@ func (oe *operatorExtra) joinCmd() dispatch.HandlerFunc {
 		}
 		joiner := groupJoinerOf(oe.deps)
 		if joiner == nil {
-			return &dispatch.UsageError{Message: "adapter join grup belum siap, butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter join grup belum siap, butuh koneksi WA aktif"}
 		}
 		if _, err := joiner.JoinGroupByInvite(ctx, code); err != nil {
 			return fmt.Errorf("masuk: %w", err)
 		}
-		return replyText(ctx, cc, "invite grup diterima \u2705")
+		return replyText(ctx, cc, "invite grup diterima.")
 	}
 }
 
@@ -1316,7 +1325,7 @@ func (oe *operatorExtra) newsletterInfoCmd() dispatch.HandlerFunc {
 		}
 		transport, ok := newsletterTransport(oe.deps, cc)
 		if !ok {
-			return &dispatch.UsageError{Message: "adapter newsletter belum siap, butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter newsletter belum siap, butuh koneksi WA aktif."}
 		}
 		info, err := transport.NewsletterInfoByInvite(ctx, parts[1])
 		if err != nil {
@@ -1329,25 +1338,26 @@ func (oe *operatorExtra) newsletterInfoCmd() dispatch.HandlerFunc {
 func renderNewsletterInfo(info NewsletterInfo) string {
 	status := "Tidak terverifikasi"
 	if info.Verified {
-		status = "\u2705 Terverifikasi"
+		status = "Terverifikasi"
 	}
 	created := "-"
 	if !info.CreatedAt.IsZero() {
 		created = info.CreatedAt.In(time.FixedZone("WIB", 7*60*60)).Format("02/01/2006 15:04")
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "\U0001F194 ID: %s\n", orDash(boundRunes(info.JID, 128)))
-	fmt.Fprintf(&b, "\U0001F4DD Nama: %s\n", orDash(boundRunes(info.Name, 256)))
-	fmt.Fprintf(&b, "\U0001F516 Status: %s\n", status)
-	fmt.Fprintf(&b, "\U0001F465 Pengikut: %d\n\n", info.Subscribers)
-	fmt.Fprintf(&b, "\U0001F517 Invite Code: %s\n", orDash(boundRunes(info.InviteCode, 128)))
-	fmt.Fprintf(&b, "#\uFE0F\u20E3 Handle: %s\n", orDash(boundRunes(info.Handle, 128)))
-	fmt.Fprintf(&b, "\U0001F4AC Reaction Setting: %s\n", orDash(boundRunes(info.ReactionCodes, 64)))
-	fmt.Fprintf(&b, "\u23F1 Dibuat Pada: %s\n\n", created)
-	fmt.Fprintf(&b, "\U0001F4C4 Deskripsi:\n%s", orDash(boundRunes(info.Description, waTextCapRunes)))
+	card := uiCard("KANAL",
+		uiFact("ID", orDash(boundRunes(info.JID, 128))),
+		uiFact("Nama", orDash(boundRunes(info.Name, 256))),
+		uiFact("Status", status),
+		uiFact("Pengikut", fmt.Sprintf("%d", info.Subscribers)),
+		uiFact("Invite Code", orDash(boundRunes(info.InviteCode, 128))),
+		uiFact("Handle", orDash(boundRunes(info.Handle, 128))),
+		uiFact("Reaction Setting", orDash(boundRunes(info.ReactionCodes, 64))),
+		uiFact("Dibuat Pada", created),
+	)
+	text := uiJoin(card, "Deskripsi:\n"+orDash(boundRunes(info.Description, waTextCapRunes)))
 	// The description alone may already be waTextCapRunes, so the assembled
 	// card is clamped once more to the same ceiling.
-	return boundRunes(b.String(), waTextCapRunes)
+	return boundRunes(text, waTextCapRunes)
 }
 
 // ── .rch ───────────────────────────────────────────────────────────────────
@@ -1358,7 +1368,7 @@ const newsletterDefaultEmoji = "\U0001F602"
 
 func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
 	usage := usageText("rhin bakal bantu react ke pesan channel",
-		[]string{".rch https://whatsapp.com/channel/xxxx/12345 🔥"}, nil)
+		[]string{".rch https://whatsapp.com/channel/xxxx/12345 "}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if len(env.URLs) == 0 || strings.TrimSpace(env.RawArgs) == "" {
@@ -1380,7 +1390,7 @@ func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
 		}
 		transport, ok := newsletterTransport(oe.deps, cc)
 		if !ok {
-			return &dispatch.UsageError{Message: "adapter newsletter belum siap, butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter newsletter belum siap, butuh koneksi WA aktif."}
 		}
 		info, err := transport.NewsletterInfoByInvite(ctx, parts[1])
 		if err != nil {
@@ -1396,7 +1406,7 @@ func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
 		if err := transport.NewsletterReact(ctx, info.JID, serverID, emoji); err != nil {
 			return fmt.Errorf("rch: %w", err)
 		}
-		return replyText(ctx, cc, "\u2705 react "+emoji+" sukses")
+		return replyText(ctx, cc, "react"+emoji+" sukses")
 	}
 }
 

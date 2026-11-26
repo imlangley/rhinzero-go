@@ -2,6 +2,7 @@ package interactive
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"go.mau.fi/whatsmeow/binary"
@@ -15,17 +16,21 @@ import (
 // wrapper around an interactiveMessage whose oneof is a nativeFlowMessage with
 // one single_select button carrying the sections as buttonParamsJSON and the
 // bottom_sheet as messageParamsJSON.
+//
+// v2 mandates no description key on a selectable row (ADDENDUM 1/3): the row
+// struct has no such field and none may appear in the serialized JSON. Titles
+// stay the only label, and escaping must still round-trip exactly.
 func TestBuildListNativeFlow(t *testing.T) {
-	desc := `Pilih "satu" & <dua> — hati-hati`
+	title := `Pilih "satu" & <dua> - hati-hati`
 	msg, err := BuildListMessage("Rhinzero", "Pilih perintah:", "Menu", "Footer teks", []ListSection{{
 		Title: "UMUM",
 		Rows: []ListRow{
-			{Title: ".menu", Description: desc, RowID: ".menu"},
-			{Title: ".about", RowID: ".about"}, // no description: omitted
+			{Title: title, RowID: ".menu"},
+			{Title: ".about", RowID: ".about"},
 		},
 	}, {
 		Title: "OWNER",
-		Rows:  []ListRow{{Title: ".set", Description: "Setelan", RowID: ".set"}},
+		Rows:  []ListRow{{Title: ".set", RowID: ".set"}},
 	}})
 	if err != nil {
 		t.Fatalf("BuildListMessage: %v", err)
@@ -73,14 +78,16 @@ func TestBuildListNativeFlow(t *testing.T) {
 		Sections []struct {
 			Title string `json:"title"`
 			Rows  []struct {
-				Title       string `json:"title"`
-				Description string `json:"description"`
-				ID          string `json:"id"`
+				Title string `json:"title"`
+				ID    string `json:"id"`
 			} `json:"rows"`
 		} `json:"sections"`
 	}
 	if err := json.Unmarshal([]byte(btn.GetButtonParamsJSON()), &bp); err != nil {
 		t.Fatalf("decode buttonParamsJSON: %v", err)
+	}
+	if strings.Contains(btn.GetButtonParamsJSON(), `"description"`) {
+		t.Fatalf("selectable row serialized a description: %s", btn.GetButtonParamsJSON())
 	}
 	if bp.Title != "Menu" {
 		t.Fatalf("buttonParamsJSON title = %q, want Menu", bp.Title)
@@ -95,16 +102,13 @@ func TestBuildListNativeFlow(t *testing.T) {
 	if len(r0) != 2 {
 		t.Fatalf("UMUM rows = %d, want 2", len(r0))
 	}
-	if r0[0].ID != ".menu" || r0[0].Title != ".menu" {
-		t.Fatalf("row0 id/title = %q/%q", r0[0].ID, r0[0].Title)
+	if r0[0].ID != ".menu" || r0[0].Title != title {
+		t.Fatalf("row0 id/title = %q/%q, want exact title %q (escape roundtrip)", r0[0].ID, r0[0].Title, title)
 	}
-	if r0[0].Description != desc {
-		t.Fatalf("row0 description = %q, want exact %q (escape roundtrip)", r0[0].Description, desc)
+	if r0[1].ID != ".about" || r0[1].Title != ".about" {
+		t.Fatalf("row1 = %+v, want id/title .about", r0[1])
 	}
-	if r0[1].ID != ".about" || r0[1].Description != "" {
-		t.Fatalf("row1 = %+v, want id .about and empty description", r0[1])
-	}
-	if got := bp.Sections[1].Rows[0]; got.ID != ".set" || got.Description != "Setelan" {
+	if got := bp.Sections[1].Rows[0]; got.ID != ".set" || got.Title != ".set" {
 		t.Fatalf("OWNER row = %+v", got)
 	}
 
@@ -181,6 +185,103 @@ func TestAdditionalNodesNativeFlow(t *testing.T) {
 	if forwarded := InteractiveAdditionalNodes(dm, msg, nodes); len(forwarded) != 2 ||
 		forwarded[0].Tag != "biz" || forwarded[1].Tag != "bot" {
 		t.Fatalf("forwarded native-flow nodes = %v, want no duplicate biz/bot", tags(forwarded))
+	}
+}
+
+// TestListRowsCarryNoDescription parses every selectable row as a map and
+// asserts the only keys are title and id: no "desc" and no "description", not
+// even empty. The sheet heading stays separate from the button label.
+func TestListRowsCarryNoDescription(t *testing.T) {
+	msg, err := BuildListMessageWithActions("Bot", "Pilih kategori.", "Menu", "Bot", []ListSection{{
+		Title:          "Menu",
+		HighlightLabel: "2 KATEGORI",
+		Rows: []ListRow{
+			{Title: "AI & gambar · 12", RowID: ".menu ai"},
+			{Title: "Unduhan · 4", RowID: ".menu download"},
+		},
+	}}, []QuickReply{{Title: "Kontak owner", ID: ".owner"}}, nil, "Pilih kategori")
+	if err != nil {
+		t.Fatalf("BuildListMessageWithActions: %v", err)
+	}
+	var owner *waE2E.InteractiveMessage_NativeFlowMessage
+	leaf := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	if leaf != nil {
+		owner = leaf.GetNativeFlowMessage()
+	}
+	if owner == nil {
+		t.Fatal("wrapped message has no native flow")
+	}
+	var found bool
+	for _, btn := range owner.GetButtons() {
+		if btn.GetName() != "single_select" {
+			continue
+		}
+		var params map[string]any
+		if err := json.Unmarshal([]byte(btn.GetButtonParamsJSON()), &params); err != nil {
+			t.Fatalf("decode button params: %v", err)
+		}
+		sections, _ := params["sections"].([]any)
+		if len(sections) == 0 {
+			continue
+		}
+		found = true
+		if params["title"] != "Pilih kategori" {
+			t.Fatalf("sheet title = %v, want Pilih kategori", params["title"])
+		}
+		for _, section := range sections {
+			sec, _ := section.(map[string]any)
+			if sec["title"] != "Menu" {
+				t.Fatalf("section title = %v, want Menu", sec["title"])
+			}
+			if hl, ok := sec["highlight_label"]; ok {
+				s, _ := hl.(string)
+				if s == "" || s != strings.ToUpper(s) {
+					t.Fatalf("highlight_label = %q, want short ASCII uppercase", s)
+				}
+				for _, r := range s {
+					if r > 0x7F {
+						t.Fatalf("highlight_label %q is not ASCII", s)
+					}
+				}
+			}
+			rows, _ := sec["rows"].([]any)
+			for _, row := range rows {
+				m, _ := row.(map[string]any)
+				for key := range m {
+					if key != "title" && key != "id" {
+						t.Fatalf("row carries unexpected key %q: %v", key, m)
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no single_select section payload found")
+	}
+	raw := owner.GetButtons()[len(owner.GetButtons())-1].GetButtonParamsJSON()
+	if strings.Contains(raw, `"desc"`) || strings.Contains(raw, `"description"`) {
+		t.Fatalf("selectable payload mentions a description: %s", raw)
+	}
+}
+
+func TestListHighlightLabelOmittedWhenEmpty(t *testing.T) {
+	msg, err := BuildListMessage("Bot", "body", "Menu", "", []ListSection{{
+		Title: "S",
+		Rows:  []ListRow{{Title: "R", RowID: "id"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	for _, btn := range leaf.GetNativeFlowMessage().GetButtons() {
+		if btn.GetName() != "single_select" {
+			continue
+		}
+		for _, needle := range []string{`"highlight_label"`, `"desc"`, `"description"`} {
+			if strings.Contains(btn.GetButtonParamsJSON(), needle) {
+				t.Fatalf("empty optional field leaked: %s in %s", needle, btn.GetButtonParamsJSON())
+			}
+		}
 	}
 }
 
@@ -275,7 +376,7 @@ func TestBuildNativeFlowMenu(t *testing.T) {
 		{
 			Title: "UMUM",
 			Rows: []ListRow{
-				{Title: ".menu", Description: "Daftar perintah", RowID: ".menu"},
+				{Title: ".menu", RowID: ".menu"},
 				{Title: ".about", RowID: ".about"},
 			},
 		},

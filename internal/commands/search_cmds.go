@@ -134,7 +134,7 @@ func searchUsage(description string, usage ...string) string {
 	b.WriteString(description)
 	b.WriteString("\n\ncara pake:\n")
 	for _, u := range usage {
-		b.WriteString("• ")
+		b.WriteString(" ")
 		b.WriteString(u)
 		b.WriteString("\n")
 	}
@@ -143,7 +143,7 @@ func searchUsage(description string, usage ...string) string {
 
 // unavailable is the "wiring not ready" no-work path (nil client or media).
 func unavailable(reason string) error {
-	text := "fitur pencarian gambar belum siap 🙏"
+	text := "fitur pencarian gambar belum siap "
 	if reason != "" {
 		text += " (" + reason + ")"
 	}
@@ -520,7 +520,7 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 			return failProvider(cc, "animesearch", "", err)
 		}
 		if len(matches) == 0 {
-			return &dispatch.UsageError{Message: "❌ Tidak ditemukan informasi anime untuk gambar yang diberikan."}
+			return &dispatch.UsageError{Message: " Tidak ditemukan informasi anime untuk gambar yang diberikan."}
 		}
 		best := matches[0]
 		caption := search.AnimeCaption(best)
@@ -579,10 +579,10 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		allowNSFW := false
 		if q.NSFW {
 			if !cc.IsOwner && !cc.IsGroupAdmin {
-				return &dispatch.UsageError{Message: "🔞 Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup."}
+				return &dispatch.UsageError{Message: " Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup."}
 			}
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: "🔞 Danbooru bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: " Danbooru bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
@@ -619,7 +619,7 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 		allowNSFW := false
 		if q.NSFW {
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: "⚠️ Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: " Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
@@ -716,10 +716,10 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			// v1 search.js:1314-1332: group use is owner/admin only, and the
 			// R-18 warning must be confirmed.
 			if cc.Envelope.IsGroup && !cc.IsOwner && !cc.IsGroupAdmin {
-				return &dispatch.UsageError{Message: "🔞 Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
+				return &dispatch.UsageError{Message: " Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
 			}
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: "🔞 Pixiv NSFW bisa menampilkan konten R-18. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: " Pixiv NSFW bisa menampilkan konten R-18. Tambahin `--confirm` kalau mau lanjut."}
 			}
 		}
 		results, err := sc.client.Pixiv(ctx, q.Args(), mode)

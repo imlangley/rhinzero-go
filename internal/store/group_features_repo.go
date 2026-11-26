@@ -69,6 +69,13 @@ type GroupFeatures struct {
 	// Per-group antilink/antitoxic lists from v1 group.js:622-643 / 700-719.
 	Links    []string `json:"links,omitempty"`
 	Badwords []string `json:"badwords,omitempty"`
+	// Blacklist is v1's per-group member blacklist (group.js:266-306
+	// `.blacklist/.unblacklist`; enforced by utils.js:690 + interactive.js:996):
+	// member JIDs whose every message the bot deletes in this group. It rides
+	// the SAME features_json list the migrator already imports, so migrated v1
+	// data takes effect on the first message. Distinct from the global
+	// Data.badwords (badword_repo.go).
+	Blacklist []string `json:"blacklist,omitempty"`
 	// AIInteractive is a pointer so "never toggled" (nil) is distinguishable
 	// from an explicit `.off ai_interactive` (false): v1 seeds the per-group
 	// value from the global group flag only when the chat key is absent
@@ -95,7 +102,7 @@ var groupFeaturesKnownKeys = map[string]struct{}{
 	"autosticker": {}, "autodownload": {}, "ai_interactive": {},
 	"antiimg": {}, "antivid": {}, "antivoice": {}, "antidoct": {},
 	"antistk": {}, "antistkpck": {}, "antiaud": {},
-	"links": {}, "badwords": {},
+	"links": {}, "badwords": {}, "blacklist": {},
 }
 
 // UnmarshalJSON decodes the typed keys and stashes the rest in extras so a

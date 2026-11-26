@@ -297,7 +297,11 @@ func boundRunes(s string, max int) string {
 		return s
 	}
 	r := []rune(s)
-	return string(r[:max-1]) + "…"
+	const marker = "..."
+	if max <= len([]rune(marker)) {
+		return string(r[:max]) // no room for a marker: hard cut inside the cap
+	}
+	return string(r[:max-len([]rune(marker))]) + marker
 }
 
 // renderInviteInfo renders the public group fields of an invite preview. Every

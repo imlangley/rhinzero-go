@@ -110,7 +110,7 @@ func (d *documentCommands) resolveDocBytes(ctx context.Context, env ingest.Envel
 func classifyExtractErr(err error) error {
 	switch {
 	case errors.Is(err, document.ErrEncrypted):
-		return &dispatch.UsageError{Message: "PDF-nya kekunci password. unlock dulu abis itu kirim lagi 🔒"}
+		return &dispatch.UsageError{Message: "PDF-nya kekunci password. unlock dulu abis itu kirim lagi"}
 	case errors.Is(err, document.ErrNoText):
 		return &dispatch.UsageError{Message: "PDF ini ga punya teks yang kebaca. kemungkinan scan/gambar, bukan PDF teks."}
 	case errors.Is(err, document.ErrNotPDF):
@@ -160,7 +160,7 @@ func (d *documentCommands) sendText(ctx context.Context, cc *dispatch.CommandCon
 	}
 	doc, ok := d.deps.Media.(DocumentMessenger)
 	if !ok {
-		return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen (butuh SendDocument) 🙏"}
+		return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen (butuh SendDocument) "}
 	}
 	fileName := document.SanitizeMeta(baseName, "pdf") + ".txt"
 	if err := doc.SendDocument(ctx, env.ChatJID, env.MessageID, fileName, "text/plain", []byte(text)); err != nil {
@@ -210,7 +210,7 @@ func (d *documentCommands) pdfText() dispatch.HandlerFunc {
 		if derr != nil {
 			// Adapter absent is a usage hint; a real download error is not.
 			if d.deps == nil || d.deps.DownloadMedia == nil {
-				return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif 🤖"}
+				return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 			}
 			return derr
 		}
@@ -240,12 +240,12 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "reply PDF lalu tanya isi dokumennya\n\ncara pake:\n- .docask 23-30|ringkas isi dokumen ini (reply PDF)\n- .askpdf hal 23-30 apa poin pentingnya? (reply PDF)"}
 		}
 		if d.deps == nil || d.deps.AI == nil || d.deps.AI.Provider == nil {
-			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya 🙏"}
+			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya"}
 		}
 		data, derr := d.resolveDocBytes(ctx, env)
 		if derr != nil {
 			if d.deps == nil || d.deps.DownloadMedia == nil {
-				return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif 🤖"}
+				return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 			}
 			return derr
 		}
@@ -272,7 +272,7 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		}
 		answer := strings.TrimSpace(resp.Text)
 		if answer == "" {
-			return &dispatch.UsageError{Message: "ga dapet jawaban dari AI, coba lagi 🙏"}
+			return &dispatch.UsageError{Message: "ga dapet jawaban dari AI, coba lagi"}
 		}
 		return d.sendText(ctx, cc, answer, name)
 	}

@@ -441,7 +441,7 @@ func (d *Deps) setPlanCmd() dispatch.HandlerFunc {
 		if plan == "owner" {
 			// The owner plan is the unlimited sentinel, not a sellable tier:
 			// assigning it would hand out unlimited credit for free.
-			return replyText(ctx, cc, "plan owner ga bisa di-set lewat command ini 🚫\npilihan: "+planKeyList())
+			return replyText(ctx, cc, "plan owner ga bisa di-set lewat command ini \npilihan: "+planKeyList())
 		}
 		info, ok := credits.Plans[plan]
 		if !ok {
@@ -450,7 +450,7 @@ func (d *Deps) setPlanCmd() dispatch.HandlerFunc {
 		if err := d.DB.SetPlan(ctx, target.JID, plan); err != nil {
 			return fmt.Errorf("setplan: %w", err)
 		}
-		return replyText(ctx, cc, fmt.Sprintf("✅ plan *%s* → %s\ncredit: %d/12 jam\nharga: %s",
+		return replyText(ctx, cc, fmt.Sprintf(" plan *%s* -> %s\ncredit: %d/12 jam\nharga: %s",
 			displayNumber(target.JID), info.Name, info.CreditLimit, planPriceLabel(info)))
 	}
 }
@@ -477,7 +477,7 @@ func (d *Deps) addCreditCmd() dispatch.HandlerFunc {
 			return replyText(ctx, cc, ownerTargetUsage(cmd))
 		}
 		if amount > maxTopupAmount {
-			return replyText(ctx, cc, fmt.Sprintf("jumlah kegedean 🙏 maksimal %d credit per sekali tambah.", maxTopupAmount))
+			return replyText(ctx, cc, fmt.Sprintf("jumlah kegedean, maksimal %d credit per sekali tambah.", maxTopupAmount))
 		}
 		balance, err := d.DB.AddTopupCredit(ctx, target.JID, amount, "manual_topup")
 		if err != nil {
@@ -486,7 +486,7 @@ func (d *Deps) addCreditCmd() dispatch.HandlerFunc {
 			}
 			return fmt.Errorf("addcredit: %w", err)
 		}
-		return replyText(ctx, cc, fmt.Sprintf("✅ +%d credit permanen buat %s\ntotal topup sekarang: %d",
+		return replyText(ctx, cc, fmt.Sprintf(" +%d credit permanen buat %s\ntotal topup sekarang: %d",
 			amount, displayNumber(target.JID), balance))
 	}
 }
@@ -511,13 +511,13 @@ func (d *Deps) setAffinityCmd(isOwnerJID OwnerVerifier) dispatch.HandlerFunc {
 			// match on.
 			if isOwnerJID == nil || !isOwnerJID(target.JID, "") {
 				return replyText(ctx, cc,
-					"soulbound khusus owner terverifikasi 🚫\ntarget ini bukan owner, jadi ga bisa dikasih lewat override.")
+					"soulbound khusus owner terverifikasi \ntarget ini bukan owner, jadi ga bisa dikasih lewat override.")
 			}
 		}
 		if err := d.DB.SetAffinityOverride(ctx, target.JID, tier); err != nil {
 			return fmt.Errorf("setaffinity: %w", err)
 		}
-		return replyText(ctx, cc, fmt.Sprintf("✅ affinity %s → %s", displayNumber(target.JID), tierLabel(tier)))
+		return replyText(ctx, cc, fmt.Sprintf(" affinity %s -> %s", displayNumber(target.JID), tierLabel(tier)))
 	}
 }
 
@@ -537,7 +537,7 @@ func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
 	const perTierLimit = 25
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		var b strings.Builder
-		b.WriteString("✦ AFFINITY LIST\n")
+		b.WriteString(" AFFINITY LIST\n")
 		total := 0
 		for _, t := range affinityTiers {
 			users, err := d.DB.ListProfilesByAffinity(ctx, t.Key, perTierLimit)
@@ -553,7 +553,7 @@ func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
 				fmt.Fprintf(&b, "- %s\n", displayNumber(u.JID))
 			}
 			if len(users) == perTierLimit {
-				fmt.Fprintf(&b, "  … maksimal %d per tier\n", perTierLimit)
+				fmt.Fprintf(&b, "  ... maksimal %d per tier\n", perTierLimit)
 			}
 		}
 		if total == 0 {
@@ -583,7 +583,7 @@ func (d *Deps) resetCreditCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("resetcredit rate limits: %w", err)
 		}
 		return replyText(ctx, cc, fmt.Sprintf(
-			"✅ jatah harian & rate limit %s direset\nrate limit dibersihin: %d window\nsaldo topup permanen ga disentuh.",
+			" jatah harian & rate limit %s direset\nrate limit dibersihin: %d window\nsaldo topup permanen ga disentuh.",
 			displayNumber(target.JID), cleared))
 	}
 }
@@ -636,7 +636,7 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 		// Bounded BEFORE the multiply: a huge page must never wrap (page-1)*size
 		// into a small offset and silently read page 1 again.
 		if page > maxPage {
-			return replyText(ctx, cc, fmt.Sprintf("halaman kegedean 🙏 maksimal halaman %d.", maxPage))
+			return replyText(ctx, cc, fmt.Sprintf("halaman kegedean, maksimal halaman %d.", maxPage))
 		}
 		offset := (page - 1) * listPageSize
 		total, err := d.DB.CountProfiles(ctx)
@@ -651,7 +651,7 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 			return replyText(ctx, cc, fmt.Sprintf("halaman %d kosong. total user tercatat: %d", page, total))
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "✦ LIST USER · halaman %d · total %d\n", page, total)
+		fmt.Fprintf(&b, " LIST USER · halaman %d · total %d\n", page, total)
 		for i, u := range users {
 			ban := ""
 			if u.Banned {
@@ -699,7 +699,7 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 	}
 	now := time.Now().UnixMilli()
 	var b strings.Builder
-	fmt.Fprintf(&b, "✦ LIST USER %s\n\n", strings.ToUpper(mode))
+	fmt.Fprintf(&b, " LIST USER %s\n\n", strings.ToUpper(mode))
 	count := 0
 	for page := 1; page <= maxListOffset/listPageSize+1; page++ {
 		users, err := d.DB.ListProfilesPage(ctx, listPageSize, (page-1)*listPageSize)
@@ -721,7 +721,7 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 				if elapsed < 0 {
 					elapsed = 0
 				}
-				detail = fmt.Sprintf("   • Lama afk: %s\n   • Alasan: %s\n\n",
+				detail = fmt.Sprintf("    Lama afk: %s\n    Alasan: %s\n\n",
 					formatDuration(time.Duration(elapsed)*time.Millisecond), entry.Reason)
 			case "banned":
 				if !u.Banned {
@@ -732,11 +732,11 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 					continue
 				}
 				if ok {
-					detail = fmt.Sprintf("   • Banned sampai: %s\n   • Sisa waktu: %s\n\n",
+					detail = fmt.Sprintf("    Banned sampai: %s\n    Sisa waktu: %s\n\n",
 						time.UnixMilli(until).In(ownerWIBZone).Format("2006-01-02 15:04 WIB"),
 						formatDuration(time.Duration(until-now)*time.Millisecond))
 				} else {
-					detail = "   • Banned sampai: -\n\n"
+					detail = "    Banned sampai: -\n\n"
 				}
 			}
 			count++
@@ -772,7 +772,7 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 				}
 				return fmt.Errorf("unbanned: %w", err)
 			}
-			return replyText(ctx, cc, fmt.Sprintf("✅ ban %s dicabut.", displayNumber(target.JID)))
+			return replyText(ctx, cc, fmt.Sprintf(" ban %s dicabut.", displayNumber(target.JID)))
 		}
 
 		dur, ok := parseBanDuration(argsWithoutTarget(cc.Envelope, target.JID))
@@ -787,7 +787,7 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 			return fmt.Errorf("banned: %w", err)
 		}
 		return replyText(ctx, cc, fmt.Sprintf(
-			"✅ %s dibanned %s\njadwal sampai: %s WIB",
+			" %s dibanned %s\njadwal sampai: %s WIB",
 			displayNumber(target.JID), formatDuration(dur),
 			time.UnixMilli(untilMS).In(ownerWIBZone).Format("2006-01-02 15:04")))
 	}

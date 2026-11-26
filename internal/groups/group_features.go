@@ -17,7 +17,7 @@ import (
 // supportedTimeZones is v1's schedule zone allow-list (group.js:861 prints
 // "Asia/Jakarta, Asia/Makassar, Asia/Jayapura"). Validation accepts exactly
 // these — a user-supplied IANA string is never trusted blindly.
-var supportedTimeZones = map[string]int{ // name → UTC offset seconds
+var supportedTimeZones = map[string]int{ // name -> UTC offset seconds
 	"Asia/Jakarta":  7 * 3600,
 	"Asia/Makassar": 8 * 3600,
 	"Asia/Jayapura": 9 * 3600,
@@ -502,7 +502,7 @@ func DecideWarn(v store.WarnVerdict, max int, warn, kick string) WarnDecision {
 	if v.Kick {
 		return WarnDecision{Kick: true, Text: kick, Max: max}
 	}
-	text := fmt.Sprintf("*Peringatan ke %d⚠️*\n\n%s\n\n_Jika sudah di beri peringatan %d kali maka akan otomatis dikeluarkan!_",
+	text := fmt.Sprintf("*Peringatan ke %d*\n\n%s\n\n_Jika sudah di beri peringatan %d kali maka akan otomatis dikeluarkan!_",
 		v.Count, warn, max)
 	return WarnDecision{Warn: true, Text: text, Max: max}
 }
@@ -555,7 +555,7 @@ func warnTexts(warnType string) (warn, kick string) {
 // WarnNoticeText renders the standard warn bubble (v1 utils.js:814-815).
 func WarnNoticeText(warnType string, count int) string {
 	warn, _ := warnTexts(warnType)
-	return fmt.Sprintf("*Peringatan ke %d⚠️*\n\n%s\n\n_Jika sudah di beri peringatan %d kali maka akan otomatis dikeluarkan!_",
+	return fmt.Sprintf("*Peringatan ke %d*\n\n%s\n\n_Jika sudah di beri peringatan %d kali maka akan otomatis dikeluarkan!_",
 		count, warn, WarnCeiling(warnType))
 }
 

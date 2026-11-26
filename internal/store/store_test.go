@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -48,6 +49,42 @@ func TestOpenTwiceMigrationIdempotent(t *testing.T) {
 	}
 	if err := db2.Ping(ctx); err != nil {
 		t.Fatalf("ping: %v", err)
+	}
+}
+
+func TestMigrationSevenAppliesOnceToExistingVersionSixDB(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DROP TABLE global_badwords`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM schema_migrations WHERE version = 7`)
+		return err
+	}); err != nil {
+		t.Fatalf("reset migration-7 fixture: %v", err)
+	}
+
+	for run := 1; run <= 2; run++ {
+		if err := migrate(ctx, db); err != nil {
+			t.Fatalf("migration run %d: %v", run, err)
+		}
+		var rows int
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM schema_migrations WHERE version = 7`).Scan(&rows); err != nil {
+			t.Fatalf("read migration-7 ledger: %v", err)
+		}
+		if rows != 1 {
+			t.Fatalf("migration-7 ledger rows after run %d = %d, want 1", run, rows)
+		}
+		var table int
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'global_badwords'`).Scan(&table); err != nil {
+			t.Fatalf("read migration-7 table: %v", err)
+		}
+		if table != 1 {
+			t.Fatalf("global_badwords tables after run %d = %d, want 1", run, table)
+		}
 	}
 }
 

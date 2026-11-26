@@ -94,6 +94,15 @@ type Env struct {
 	YTDLPCookies         string // YTDLP_COOKIES
 	GalleryDLCookies     string // GALLERY_DL_COOKIES
 
+	// Tool auto-update (v1 yt-dlp / gallery-dl binary refresh).
+	YTDLPAutoUpdate                   bool   // YTDLP_AUTO_UPDATE (default true; only the exact value "false" disables)
+	YTDLPAutoUpdateHours              int    // YTDLP_AUTO_UPDATE_HOURS (default 24)
+	YTDLPAutoUpdateInitialSeconds     int    // YTDLP_AUTO_UPDATE_INITIAL_SECONDS (default 120)
+	GalleryDLAutoUpdate               bool   // GALLERY_DL_AUTO_UPDATE (default true; only the exact value "false" disables)
+	GalleryDLAutoUpdateHours          int    // GALLERY_DL_AUTO_UPDATE_HOURS (default 24)
+	GalleryDLAutoUpdateInitialSeconds int    // GALLERY_DL_AUTO_UPDATE_INITIAL_SECONDS (default 180)
+	ToolBinDir                        string // RHIN_TOOL_BIN_DIR (default /opt/rhinzero-go/.bin)
+
 	// Keys
 	XTermAPIKey       string // XTERM_API_KEY / TERMAI_API_KEY
 	XTermAPIURL       string // XTERM_API_URL / TERMAI_API_URL
@@ -154,6 +163,15 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 			}
 		}
 		return def
+	}
+	// autoOn mirrors v1's tool-update guard: a tool keeps auto-updating unless
+	// its variable is exactly "false" (any other value, including whitespace or
+	// "FALSE", leaves it enabled).
+	autoOn := func(name string) bool {
+		if v, ok := lookup(name); ok {
+			return v != "false"
+		}
+		return true
 	}
 	// giClamped clamps a numeric env value into [min,max]; blank/garbage -> def.
 	giClamped := func(name string, def, min, max int) int {
@@ -248,6 +266,14 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		DownloaderProxy:      g("DOWNLOADER_PROXY"),
 		YTDLPCookies:         strings.TrimSpace(g("YTDLP_COOKIES")),
 		GalleryDLCookies:     strings.TrimSpace(g("GALLERY_DL_COOKIES")),
+
+		YTDLPAutoUpdate:                   autoOn("YTDLP_AUTO_UPDATE"),
+		YTDLPAutoUpdateHours:              gi("YTDLP_AUTO_UPDATE_HOURS", 24),
+		YTDLPAutoUpdateInitialSeconds:     gi("YTDLP_AUTO_UPDATE_INITIAL_SECONDS", 120),
+		GalleryDLAutoUpdate:               autoOn("GALLERY_DL_AUTO_UPDATE"),
+		GalleryDLAutoUpdateHours:          gi("GALLERY_DL_AUTO_UPDATE_HOURS", 24),
+		GalleryDLAutoUpdateInitialSeconds: gi("GALLERY_DL_AUTO_UPDATE_INITIAL_SECONDS", 180),
+		ToolBinDir:                        firstNonEmpty(strings.TrimSpace(g("RHIN_TOOL_BIN_DIR")), "/opt/rhinzero-go/.bin"),
 
 		XTermAPIKey:       firstNonEmpty(g("XTERM_API_KEY"), g("TERMAI_API_KEY")),
 		XTermAPIURL:       strings.TrimSpace(firstNonEmpty(g("XTERM_API_URL"), g("TERMAI_API_URL"))),

@@ -509,7 +509,7 @@ func TestRenderInviteInfoBoundsHugeFields(t *testing.T) {
 	if !strings.Contains(out, "chat.whatsapp.com/Code1") {
 		t.Fatalf("link line lost after bounding:\n%.200s", out)
 	}
-	if !strings.Contains(out, "…") {
+	if !strings.Contains(out, "...") {
 		t.Fatal("expected a truncation marker")
 	}
 }

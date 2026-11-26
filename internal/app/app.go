@@ -27,6 +27,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/toolsupdate"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -75,6 +76,8 @@ type App struct {
 	followUp stickerFollowUp
 	// sched is the fixed-lane inbound scheduler (nil in tests that never Boot).
 	sched *scheduler
+	// toolUpdater refreshes yt-dlp/gallery-dl on a schedule (nil when off).
+	toolUpdater *toolsupdate.Updater
 	// ownerCheck answers "is this sender an owner?" from the live config
 	// (Env.BotOwnerNumbers + current FileConfig.Owner); used by the auto-AI
 	// owner bypass. Set at wire time.
@@ -310,7 +313,7 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 		}
 		// Bootstrapping with defaults is allowed; the missing file is
 		// reported in preflight below.
-	default: // ErrConfigInvalidPreserved or read failure — fail fast
+	default: // ErrConfigInvalidPreserved or read failure - fail fast
 		return fmt.Errorf("app: config: %w", err)
 	}
 	if cfg != nil {
@@ -326,7 +329,7 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	}
 	cfgMap := map[string]string{}
 	if cfg != nil {
-		cfgMap["owner"] = strings.Join(cfg.Owner, ",")
+		cfgMap["owner"] = strings.Join(cfg.Owner, ", ")
 		cfgMap["botname"] = cfg.BotName
 		cfgMap["cfg"] = cfg.Locale // non-empty marker; detailed keys live in cfg
 	}
@@ -485,6 +488,16 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	a.booted = true
 	a.mu.Unlock()
 
+	// 8) Downloader auto-update: periodic yt-dlp/gallery-dl refresh, started
+	// after readiness so its first network check never delays boot (each
+	// schedule already defers that first check by its Initial delay).
+	if upd := newToolUpdater(a.Env, a.Logger); upd != nil {
+		a.mu.Lock()
+		a.toolUpdater = upd
+		a.mu.Unlock()
+		upd.Start(ctx)
+	}
+
 	a.Logger.Info("boot_complete", "elapsed_ms", time.Since(start).Milliseconds(), "addr", a.Addr)
 	return nil
 }
@@ -522,6 +535,16 @@ func (a *App) shutdown(ctx context.Context) error {
 	if jan != nil {
 		if err := jan.StopContext(ctx); err != nil {
 			return fmt.Errorf("app: stop janitor: %w", err)
+		}
+	}
+	// 2.1) Stop downloader auto-update: cancel its timers and wait for any
+	// in-flight check so no .new staging file outlives shutdown.
+	a.mu.Lock()
+	upd := a.toolUpdater
+	a.mu.Unlock()
+	if upd != nil {
+		if err := upd.StopContext(ctx); err != nil {
+			return fmt.Errorf("app: stop tool updater: %w", err)
 		}
 	}
 	a.mu.Lock()
@@ -611,7 +634,7 @@ func (a *App) shutdown(ctx context.Context) error {
 	a.record("http_stopped")
 	a.mu.Unlock()
 
-	a.Logger.Info("shutdown_complete", "steps", strings.Join(a.Steps(), ","))
+	a.Logger.Info("shutdown_complete", "steps", strings.Join(a.Steps(), ", "))
 	a.shutdownComplete = true
 	a.shutdownErr = storeErr
 	return storeErr

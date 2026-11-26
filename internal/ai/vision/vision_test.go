@@ -294,7 +294,7 @@ func TestCatalogListsOnlyExecutableEntries(t *testing.T) {
 	}
 }
 
-// listedName extracts the command word from a `▸ \`name\“ list line.
+// listedName extracts the command word from a `- \`name\“ list line.
 func listedName(line string) (string, bool) {
 	i := strings.Index(line, "`")
 	j := strings.LastIndex(line, "`")

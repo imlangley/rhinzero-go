@@ -28,9 +28,9 @@ func TestDownloadCaptionFieldsClampAndControlStrip(t *testing.T) {
 	}
 	caption := buildDownloadCaption(meta, download.PlatformTikTok, 0, "video.mp4")
 	for _, want := range []string{
-		"╭─⬡〔 ✦ *TIKTOK* 〕─⬡", "│ ▸ file: Judul bersih", "│ ▸ uploader: @akun",
-		"│ ▸ views: 1.5K", "│ ▸ likes: 2.0M", "│ ▸ duration: 1:01:01",
-		"│ ▸ uploaded: 2026-11-25", "│ ▸ format: mp4", "│ ▸ size: 2.0 KB", "╰─⬡",
+		"╭─ *TIKTOK*", "│ file: Judul bersih", "│ uploader: @akun",
+		"│ views: 1.5K", "│ likes: 2.0M", "│ duration: 1:01:01",
+		"│ uploaded: 2026-11-25", "│ format: mp4", "│ size: 2.0 KB", "\n╰─",
 	} {
 		if !strings.Contains(caption, want) {
 			t.Errorf("caption missing %q: %s", want, caption)
@@ -42,7 +42,7 @@ func TestDownloadCaptionFieldsClampAndControlStrip(t *testing.T) {
 		}
 	}
 	long := buildDownloadCaption(download.MediaMetadata{Title: strings.Repeat("x", 5000), ViewCount: 1}, download.PlatformYouTube, 1024, "file.mp4")
-	if len([]rune(long)) > maxDownloadCaptionRunes || !strings.HasSuffix(long, "╰─⬡") {
+	if len([]rune(long)) > maxDownloadCaptionRunes || !strings.HasSuffix(long, "╰─") {
 		t.Fatalf("clamped caption len=%d suffix=%q", len([]rune(long)), long[len(long)-8:])
 	}
 	fallback := buildDownloadCaption(download.MediaMetadata{}, download.PlatformPinterest, 1234, "pin.jpg")

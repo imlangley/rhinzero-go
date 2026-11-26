@@ -123,7 +123,7 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "link-nya ga valid atau ga aman buat di-screenshot"}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
 		}
 		// v1: https://image.thum.io/get/width/1900/crop/1000/fullpage/<url>
 		screenshotURL := "https://image.thum.io/get/width/1900/crop/1000/fullpage/" + target
@@ -132,7 +132,7 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("ssweb: %w", err)
 		}
-		if err := u.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "Result ✅", data); err != nil {
+		if err := u.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "Result ", data); err != nil {
 			return fmt.Errorf("ssweb send: %w", err)
 		}
 		return nil
@@ -335,7 +335,7 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "emojimix belum dikonfigurasi"}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
 		}
 		// v1 maker.js:881 requests png_transparent (a still PNG) and renders a
 		// sticker from it — NOT a GIF video.
@@ -500,7 +500,7 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
 		}
 		// v1 services/tts/gtts.js: chunk at MAX_CHARS=200 and fetch each part
 		// with total/idx/textlen so long text is never silently truncated.
@@ -633,7 +633,7 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 			if cerr := ctx.Err(); cerr != nil {
 				return cerr
 			}
-			return &dispatch.UsageError{Message: "ga nemu liriknya 😔 mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
+			return &dispatch.UsageError{Message: "ga nemu liriknya. mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
 		}
 		// v1 fetchJsonWithTimeout + services/lyrics.js: the envelope is
 		// {status, data}, and the handler rejects anything without status:true
@@ -651,27 +651,20 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(out, &data); err != nil || !data.Status || data.Data == nil {
-			return &dispatch.UsageError{Message: "ga nemu liriknya 😔 mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
+			return &dispatch.UsageError{Message: "ga nemu liriknya. mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
 		}
 		t := *data.Data
 		m, s := t.TrackLength/60, t.TrackLength%60
 		var b strings.Builder
-		b.WriteString("*!-======[ Lyrics 🎶 ]======-!*\n")
-		fmt.Fprintf(&b, "\n🎵 *Judul:* %s", orDash(t.TrackName))
-		if t.ArtistName != "" {
-			fmt.Fprintf(&b, "\n👨‍🎤 *Penyanyi:* %s", t.ArtistName)
-		}
-		if t.AlbumName != "" {
-			fmt.Fprintf(&b, "\n💽 *Album:* %s", t.AlbumName)
-		}
-		if t.FirstReleaseDate != "" {
-			fmt.Fprintf(&b, "\n📅 *Rilis:* %s", t.FirstReleaseDate)
-		}
-		fmt.Fprintf(&b, "\n⏱️ *Durasi:* %d:%02d", m, s)
-		if t.TrackShareURL != "" {
-			fmt.Fprintf(&b, "\n🔗 *URL:* %s", t.TrackShareURL)
-		}
-		fmt.Fprintf(&b, "\n\n📝 *Lyrics:*\n%s", truncate(t.Lyrics, 6000))
+		card := uiCard("LIRIK",
+			uiFact("Judul", orDash(t.TrackName)),
+			uiFact("Penyanyi", t.ArtistName),
+			uiFact("Album", t.AlbumName),
+			uiFact("Rilis", t.FirstReleaseDate),
+			uiFact("Durasi", fmt.Sprintf("%d:%02d", m, s)),
+			uiFact("URL", t.TrackShareURL),
+		)
+		b.WriteString(uiJoin(card, truncate(t.Lyrics, 6000)))
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b.String())
 	}
 }

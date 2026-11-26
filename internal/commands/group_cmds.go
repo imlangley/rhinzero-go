@@ -43,7 +43,7 @@ func registerGroupCommands(reg *dispatch.Registry, deps *Deps) error {
 			Handler:     deps.promoteCmd()},
 		{Name: "on", Aliases: []string{"off"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "Aktif/aktif-kan fitur grup (welcome/antilink/…)",
+			Description: "Aktif/aktif-kan fitur grup (welcome/antilink/...)",
 			Handler:     deps.onOffCmd()},
 		{Name: "antilink",
 			Category: "group", GroupOnly: true, AdminOnly: true,
@@ -126,7 +126,7 @@ func (d *Deps) saveSettings(ctx context.Context, g store.GroupSettings) error {
 // ── .group (resetlink, open, close, linkgc) ─────────────────────────────────
 
 func (d *Deps) groupCmd() dispatch.HandlerFunc {
-	const usage = "👥 `.group <resetlink|open|close|linkgc>`"
+	const usage = " `.group <resetlink|open|close|linkgc>`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		sub := "linkgc"
@@ -138,7 +138,7 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			return d.setGroupProfilePhotoCmd()(ctx, cc)
 		}
 		if d.GroupsTransport == nil {
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — sub-command grup butuh koneksi WA aktif 🤖")
+			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap - sub-command grup butuh koneksi WA aktif")
 			return nil
 		}
 		switch sub {
@@ -147,23 +147,23 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			if err != nil {
 				return fmt.Errorf("group resetlink: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "🔗 Link baru: "+link)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " Link baru: "+link)
 		case "open":
 			if err := d.GroupsTransport.GroupSetOpen(ctx, env.ChatJID, false); err != nil {
 				return fmt.Errorf("group open: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "🔓 grup dibuka")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " grup dibuka")
 		case "close":
 			if err := d.GroupsTransport.GroupSetOpen(ctx, env.ChatJID, true); err != nil {
 				return fmt.Errorf("group close: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "🔒 grup ditutup")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " grup ditutup")
 		case "linkgc", "link":
 			link, err := d.GroupsTransport.GroupInviteLink(ctx, env.ChatJID, false)
 			if err != nil {
 				return fmt.Errorf("group linkgc: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "🔗 "+link)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " "+link)
 		default:
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
 		}
@@ -194,7 +194,7 @@ func (d *Deps) setGroupProfilePhotoCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		setter := groupProfilePhotoSetterOf(d)
 		if setter == nil {
-			return &dispatch.UsageError{Message: "adapter grup belum siap — set foto profil butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter grup belum siap - set foto profil butuh koneksi WA aktif"}
 		}
 		if cc == nil || cc.Reply == nil {
 			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
@@ -212,7 +212,7 @@ func (d *Deps) setGroupProfilePhotoCmd() dispatch.HandlerFunc {
 		// Effect is recorded only after the host accepted the setter request.
 		cc.MarkEffect()
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			"✅ foto profil grup berhasil diubah")
+			" foto profil grup berhasil diubah")
 	}
 }
 
@@ -298,7 +298,7 @@ func isDigits(s string) bool {
 }
 
 func (d *Deps) kickCmd() dispatch.HandlerFunc {
-	const usage = "🦶 `.kick @user` / `.add @user` atau reply pesannya"
+	const usage = " `.kick @user` / `.add @user` atau reply pesannya"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		target := targetMemberJID(cc)
@@ -306,7 +306,7 @@ func (d *Deps) kickCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if d.GroupsTransport == nil {
-			return &dispatch.UsageError{Message: "adapter grup belum siap — .kick butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter grup belum siap - .kick butuh koneksi WA aktif"}
 		}
 		add := strings.EqualFold(env.Command, "add")
 		var err error
@@ -320,16 +320,16 @@ func (d *Deps) kickCmd() dispatch.HandlerFunc {
 		}
 		cc.MarkEffect()
 		if add {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ udah ditambahin ke grup")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " udah ditambahin ke grup")
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ udah dikeluarin dari grup")
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " udah dikeluarin dari grup")
 	}
 }
 
 // ── .promote (demote) ──────────────────────────────────────────────────────
 
 func (d *Deps) promoteCmd() dispatch.HandlerFunc {
-	const usage = "🛡️ `.promote @user` / `.demote @user` atau reply pesannya"
+	const usage = " `.promote @user` / `.demote @user` atau reply pesannya"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		target := targetMemberJID(cc)
@@ -337,7 +337,7 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if d.GroupsTransport == nil {
-			return &dispatch.UsageError{Message: "adapter grup belum siap — .promote butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter grup belum siap - .promote butuh koneksi WA aktif"}
 		}
 		// The typed word carries the verb: .demote arrives as Command=="demote"
 		// with Args[0] = the target JID.
@@ -353,9 +353,9 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 		}
 		cc.MarkEffect()
 		if demote {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ demote sukses")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " demote sukses")
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ promote sukses")
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " promote sukses")
 	}
 }
 
@@ -395,7 +395,7 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 		// toggle instead of reporting a success nothing acts on.
 		if act, _ := groups.KnownFeature(token); !act.Wired {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"fitur *"+token+"* belum tersedia di versi ini 🙏")
+				"fitur *"+token+"* belum tersedia di versi ini ")
 		}
 		cur, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 		if err != nil {
@@ -481,7 +481,7 @@ func (d *Deps) setAntilinkFeature(ctx context.Context, cc *dispatch.CommandConte
 
 const defaultAntilinkLink = "chat.whatsapp.com"
 
-const antilinkUsage = "🔗 `.antilink <on|off|kick|add <link>|del <link>|list>`\n" +
+const antilinkUsage = " `.antilink <on|off|kick|add <link>|del <link>|list>`\n" +
 	"Contoh: `.antilink on`, `.antilink add chat.whatsapp.com`, `.antilink list`"
 
 // ── .antilink — v1 group.js:607-652 management + local kick mode. ──────────
@@ -529,7 +529,7 @@ func (d *Deps) antilinkCmd() dispatch.HandlerFunc {
 				}
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				fmt.Sprintf("✅ antilink mode: *%s*", mode))
+				fmt.Sprintf(" antilink mode: *%s*", mode))
 		case "add", "del", "delete":
 			if len(values) == 0 {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
@@ -550,7 +550,7 @@ func (d *Deps) antilinkCmd() dispatch.HandlerFunc {
 				verb = "dihapus"
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"✅ link "+verb+": "+strings.Join(items, ", "))
+				" link "+verb+": "+strings.Join(items, ", "))
 		case "list":
 			f, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 			if err != nil {
@@ -614,7 +614,7 @@ func (d *Deps) antibotCmd() dispatch.HandlerFunc {
 	}
 }
 
-const antitoxicUsage = "🤬 `.antitoxic <on|off|add <kata>|del <kata>|list>`\n" +
+const antitoxicUsage = " `.antitoxic <on|off|add <kata>|del <kata>|list>`\n" +
 	"Contoh: `.antitoxic on`, `.antitoxic add kata`, `.antitoxic list`"
 
 const (
@@ -798,7 +798,7 @@ func (d *Deps) antitoxicCmd() dispatch.HandlerFunc {
 				verb = "dihapus"
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"✅ kata "+verb+": "+strings.Join(items, ", "))
+				" kata "+verb+": "+strings.Join(items, ", "))
 		case "list":
 			f, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 			if err != nil {
@@ -819,7 +819,7 @@ func (d *Deps) antitoxicCmd() dispatch.HandlerFunc {
 // the typed command name is refused (758-759); unban reports both buckets
 // (798-811). The typed command is already lowercased by ingest.
 func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
-	const usage = "🚫 `.bancmd <cmd...>` / `.bancmd --list` / `.unbancmd <cmd...>`"
+	const usage = " `.bancmd <cmd...>` / `.bancmd --list` / `.unbancmd <cmd...>`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		words := commandWords(env.RawArgs)
@@ -872,7 +872,7 @@ func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
 			}
 			if len(added) == 0 && len(skipped) == 0 {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-					"command *"+strings.Join(already, ", ")+"* udah diblokir di grup ini 🙂")
+					"command *"+strings.Join(already, ", ")+"* udah diblokir di grup ini ")
 			}
 			if len(added) > 0 {
 				g.BannedCmdsJSON = groups.SetBannedCmds(next)
@@ -950,7 +950,7 @@ const (
 )
 
 func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
-	const usage = "👋 `.setwelcome <type> [teks]` / `.setleave <type> [teks]`\nType v1: text, image, linkpreview, order, product\nRendering tersedia: text, image, linkpreview, order, product (perlu foto; order/product perlu owner PN dan linkpreview perlu metadata newsletter)\nTag: <members>, <subject>, <desc>"
+	const usage = " `.setwelcome <type> [teks]` / `.setleave <type> [teks]`\nType v1: text, image, linkpreview, order, product\nRendering tersedia: text, image, linkpreview, order, product (perlu foto; order/product perlu owner PN dan linkpreview perlu metadata newsletter)\nTag: <members>, <subject>, <desc>"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		raw := strings.TrimSpace(env.RawArgs)
@@ -963,7 +963,7 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 		switch typeToken {
 		case welcomeTypeText, welcomeTypeImage, welcomeTypeLinkPreview, welcomeTypeOrder, welcomeTypeProduct:
 		default:
-			return &dispatch.UsageError{Message: "❌ Type tidak tersedia\n\n" + usage}
+			return &dispatch.UsageError{Message: " Type tidak tersedia\n\n" + usage}
 		}
 		text := strings.TrimSpace(raw[len(fields[0]):])
 		var badTags []string
@@ -975,7 +975,7 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 			}
 		}
 		if len(badTags) > 0 {
-			return &dispatch.UsageError{Message: "⚠️ Tag *" + strings.Join(badTags, ", ") + "* tidak valid!\n\nList tag yang tersedia:\n- subject\n- members\n- desc"}
+			return &dispatch.UsageError{Message: "Tag *" + strings.Join(badTags, ", ") + "* tidak valid!\n\nList tag yang tersedia:\n- subject\n- members\n- desc"}
 		}
 		g, err := d.loadSettings(ctx, env.ChatJID)
 		if err != nil {
@@ -1015,20 +1015,20 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 			}
 			if text == "" {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-					"✅ berhasil mengatur "+label+"\n- Type: text")
+					" berhasil mengatur "+label+"\n- Type: text")
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ template tersimpan, preview:\n"+text)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " template tersimpan, preview:\n"+text)
 		}
-		reply := "⚠️ Tipe *" + typeToken + "* tersimpan, tapi rendering belum tersedia; notice tidak dikirim."
+		reply := " Tipe *" + typeToken + "* tersimpan, tapi rendering belum tersedia; notice tidak dikirim."
 		switch typeToken {
 		case welcomeTypeImage, welcomeTypeOrder, welcomeTypeProduct:
-			reply = "✅ Tipe *" + typeToken + "* tersimpan. Renderer tersedia; pengiriman perlu fitur notice aktif dan foto"
+			reply = " Tipe *" + typeToken + "* tersimpan. Renderer tersedia; pengiriman perlu fitur notice aktif dan foto"
 			if typeToken == welcomeTypeOrder || typeToken == welcomeTypeProduct {
 				reply += ", serta owner PN terkonfigurasi"
 			}
 			reply += "."
 		case welcomeTypeLinkPreview:
-			reply = "✅ Tipe *linkpreview* tersimpan. Renderer tersedia; pengiriman perlu fitur notice aktif, metadata newsletter, dan thumbnail WA."
+			reply = " Tipe *linkpreview* tersimpan. Renderer tersedia; pengiriman perlu fitur notice aktif, metadata newsletter, dan thumbnail WA."
 		}
 		if text != "" {
 			reply += "\nPreview: " + text
@@ -1043,10 +1043,10 @@ func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.GroupLister == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap - butuh koneksi WA aktif")
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "pengaturan grup belum tersedia 🙏"}
+			return &dispatch.UsageError{Message: "pengaturan grup belum tersedia"}
 		}
 		features, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 		if err != nil {
@@ -1060,7 +1060,7 @@ func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("tagall members: %w", err)
 		}
 		if len(members) == 0 {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "ga ada member yang bisa di-tag 🤔")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "ga ada member yang bisa di-tag")
 		}
 		q := strings.TrimSpace(env.RawArgs)
 		// v1: "h" is a shorthand for hidetag, never tagall.
@@ -1090,7 +1090,7 @@ func (d *Deps) listGroupsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.GroupLister == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap - butuh koneksi WA aktif")
 		}
 		groups, err := d.GroupLister.ListGroups(ctx)
 		if err != nil {
@@ -1114,7 +1114,7 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.GroupLister == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap - butuh koneksi WA aktif")
 		}
 		target := env.ChatJID
 		if len(env.Args) > 0 {
@@ -1124,25 +1124,22 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("infogc: %w", err)
 		}
-		text := fmt.Sprintf(`📌 *%s*
-
-🆔 *ID Grup:* %s
-📝 *Topik:* %s
-👥 *Jumlah Member:* %d
-👑 *Pembuat Grup:* %s
-📅 *Dibuat pada:* %s
-
-*isBotAdmin*: %s
-
-⚙️ *Pengaturan Grup:*
-- Announce (Hanya Admin Bisa Chat): %s
-- Restrict (Hanya Admin Bisa Edit): %s
-
-*List Admin*:
-%s`,
-			subjectOr(rec.Subject, "Tanpa Subjek"), rec.JID, topicOr(rec.Topic), rec.Size,
-			jidUserOr(rec.Owner, "Tak diketahui"), rec.Created.Format("2006-01-02 15:04:05"),
-			boolMark(rec.IsBotAdmin), yesNo(rec.Announce), yesNo(rec.Locked), adminList(rec.Admins))
+		text := uiJoin(
+			uiCard("INFO GRUP",
+				uiFact("Nama", subjectOr(rec.Subject, "Tanpa Subjek")),
+				uiFact("ID Grup", rec.JID),
+				uiFact("Topik", topicOr(rec.Topic)),
+				uiFact("Jumlah Member", fmt.Sprintf("%d", rec.Size)),
+				uiFact("Pembuat Grup", jidUserOr(rec.Owner, "Tak diketahui")),
+				uiFact("Dibuat pada", rec.Created.Format("2006-01-02 15:04:05")),
+				uiFact("isBotAdmin", boolMark(rec.IsBotAdmin)),
+			),
+			uiCard("PENGATURAN GRUP",
+				uiItem("Announce (Hanya Admin Bisa Chat): "+yesNo(rec.Announce)),
+				uiItem("Restrict (Hanya Admin Bisa Edit): "+yesNo(rec.Locked)),
+			),
+			uiCard("LIST ADMIN", strings.Split(adminList(rec.Admins), "\n")...),
+		)
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
 	}
 }
@@ -1150,11 +1147,11 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 // ── .closetime / .opentime — one-shot and weekly group schedules (v1 group.js:1246).
 
 func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
-	const usage = "⚠️ Format durasi salah. Contoh: 1 hari 2 jam 30 menit"
+	const usage = " Format durasi salah. Contoh: 1 hari 2 jam 30 menit"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.GroupsTransport == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap - butuh koneksi WA aktif")
 		}
 		raw := strings.TrimSpace(env.RawArgs)
 		action := "close"
@@ -1167,7 +1164,7 @@ func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 			if hh, mm, valid := groups.ParseHHMM(parts[0]); valid {
 				days, ok := scheduledWeekdays(parts[1:], time.Now())
 				if !ok {
-					return &dispatch.UsageError{Message: "⚠️ Nama hari tidak valid. Gunakan senin-minggu, all, atau rentang senin-jumat."}
+					return &dispatch.UsageError{Message: " Nama hari tidak valid. Gunakan senin-minggu, all, atau rentang senin-jumat."}
 				}
 				zone := store.DefaultGroupTimeZone
 				loc := groups.LocationForTimeZone(zone)
@@ -1185,7 +1182,7 @@ func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 					return fmt.Errorf("group weekly schedule save: %w", err)
 				}
 				cc.MarkEffect()
-				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf("✅ Jadwal %s grup disimpan untuk: %s pukul %s", map[string]string{"open": "buka", "close": "tutup"}[action], strings.Join(days, ", "), parts[0]))
+				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf("Jadwal %s grup disimpan untuk: %s pukul %s", map[string]string{"open": "buka", "close": "tutup"}[action], strings.Join(days, ", "), parts[0]))
 			}
 		}
 		ms, ok := parseDuration(raw)
@@ -1208,7 +1205,7 @@ func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 		cc.MarkEffect()
 		label := map[string]string{"close": "ditutup", "open": "dibuka"}[action]
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("✅ Grup akan %s dalam %s", label, raw))
+			fmt.Sprintf(" Grup akan %s dalam %s", label, raw))
 	}
 }
 
@@ -1257,10 +1254,10 @@ func (d *Deps) leaveCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.GroupLister == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap — butuh koneksi WA aktif 🤖")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap - butuh koneksi WA aktif")
 		}
 		if !env.IsGroup {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "command ini cuma buat di dalam grup 🙏")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "command ini cuma buat di dalam grup")
 		}
 		if err := d.GroupLister.LeaveGroup(ctx, env.ChatJID); err != nil {
 			return fmt.Errorf("leave group: %w", err)
@@ -1359,7 +1356,7 @@ func (d *Deps) scheduleAdd(ctx context.Context, cc *dispatch.CommandContext, q s
 	remH := int(next.Sub(now).Hours())
 	remM := int(next.Sub(now).Minutes()) % 60
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-		fmt.Sprintf("✅ jadwal ditambah!\n\n🕒 Waktu: %s, %s\n⚡ Action: %s\n💬 Pesan: %s\n\n_⏳ %d jam %d menit lagi._",
+		fmt.Sprintf(" jadwal ditambah!\n\n Waktu: %s, %s\n Action: %s\n Pesan: %s\n\n_ %d jam %d menit lagi._",
 			timePart, zone, action, msg, remH, remM))
 }
 
@@ -1381,13 +1378,13 @@ func (d *Deps) scheduleDelete(ctx context.Context, cc *dispatch.CommandContext, 
 		}
 		days, ok := scheduledWeekdays(dayFields, time.Now())
 		if !ok {
-			return &dispatch.UsageError{Message: "⚠️ Nama hari tidak valid."}
+			return &dispatch.UsageError{Message: " Nama hari tidak valid."}
 		}
 		n, err := d.DB.DeleteWeeklyGroupSchedules(ctx, env.ChatJID, days, action)
 		if err != nil {
 			return fmt.Errorf("weekly schedule delete: %w", err)
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf("✅ %d jadwal berhasil dihapus.", n))
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf(" %d jadwal berhasil dihapus.", n))
 	}
 	if _, _, ok := groups.ParseHHMM(q); !ok {
 		return &dispatch.UsageError{Message: "*Time tidak valid!*\n\n" + scheduleUsage(env.Prefix, env.Command)}
@@ -1399,7 +1396,7 @@ func (d *Deps) scheduleDelete(ctx context.Context, cc *dispatch.CommandContext, 
 	if n == 0 {
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "*Schedule dengan waktu tersebut tidak ditemukan!*")
 	}
-	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "✅ jadwal dihapus!\n🕒 Waktu: "+strings.TrimSpace(q))
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " jadwal dihapus!\n Waktu: "+strings.TrimSpace(q))
 }
 
 func (d *Deps) scheduleList(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1422,7 +1419,7 @@ func (d *Deps) scheduleList(ctx context.Context, cc *dispatch.CommandContext) er
 		daily++
 		next := nextGroupScheduleRun(s, now)
 		hours, minutes := scheduleCountdownHM(now, next)
-		fmt.Fprintf(&b, "\n# `%s, %s`\n- ⚡ Action: %s\n- 💬 Pesan: %s\n_⏳ %d jam %d menit lagi._\n", s.TimeHHMM, s.TimeZone, s.Action, s.Message, hours, minutes)
+		fmt.Fprintf(&b, "\n- `%s, %s`\n  Action: %s\n  Pesan: %s\n  _%d jam %d menit lagi._\n", s.TimeHHMM, s.TimeZone, s.Action, s.Message, hours, minutes)
 	}
 	if daily == 0 {
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "Tidak ada schedule yang aktif disini!")
@@ -1447,7 +1444,7 @@ func (d *Deps) scheduleInfo(ctx context.Context, cc *dispatch.CommandContext) er
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "Tidak ada schedule yang aktif disini!")
 	}
 	var b strings.Builder
-	b.WriteString("📅 Jadwal Mingguan:\n")
+	b.WriteString(" Jadwal Mingguan:\n")
 	var soon time.Time
 	var soonAction string
 	for _, day := range []string{"minggu", "senin", "selasa", "rabu", "kamis", "jumat", "sabtu"} {
@@ -1470,19 +1467,19 @@ func (d *Deps) scheduleInfo(ctx context.Context, cc *dispatch.CommandContext) er
 		if len(opens)+len(closes) > 0 {
 			fmt.Fprintf(&b, "- %s:\n", strings.ToUpper(day[:1])+day[1:])
 			if len(opens) > 0 {
-				fmt.Fprintf(&b, "  🟢 Open: %s\n", strings.Join(opens, ", "))
+				fmt.Fprintf(&b, "   Open: %s\n", strings.Join(opens, ", "))
 			}
 			if len(closes) > 0 {
-				fmt.Fprintf(&b, "  🔴 Close: %s\n", strings.Join(closes, ", "))
+				fmt.Fprintf(&b, "   Close: %s\n", strings.Join(closes, ", "))
 			}
 		}
 	}
-	b.WriteString("\n📌 Jadwal Sekali Eksekusi:\n")
+	b.WriteString("\n Jadwal Sekali Eksekusi:\n")
 	for i := range groupRows {
 		if groupRows[i].Kind == "once" {
 			verb := map[string]string{"open": "Open", "close": "Close", "none": "Run"}[groupRows[i].Action]
 			h, m, sec := scheduleCountdownHMS(now, time.UnixMilli(groupRows[i].NextRunAt))
-			fmt.Fprintf(&b, "- 🕒 %s dalam %d jam %d menit %d detik\n", verb, h, m, sec)
+			fmt.Fprintf(&b, "- %s dalam %d jam %d menit %d detik\n", verb, h, m, sec)
 			next := time.UnixMilli(groupRows[i].NextRunAt)
 			if soon.IsZero() || next.Before(soon) {
 				soon, soonAction = next, groupRows[i].Action
@@ -1495,7 +1492,7 @@ func (d *Deps) scheduleInfo(ctx context.Context, cc *dispatch.CommandContext) er
 	if !soon.IsZero() {
 		verb := map[string]string{"open": "dibuka", "close": "ditutup", "none": "dijalankan"}[soonAction]
 		h, m, sec := scheduleCountdownHMS(now, soon)
-		fmt.Fprintf(&b, "\n⏳ Grup akan %s dalam %d jam %d menit %d detik.", verb, h, m, sec)
+		fmt.Fprintf(&b, "\n Grup akan %s dalam %d jam %d menit %d detik.", verb, h, m, sec)
 	}
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b.String())
 }
@@ -1601,16 +1598,16 @@ func topicOr(s string) string {
 
 func boolMark(b bool) string {
 	if b {
-		return "👑"
+		return "ya"
 	}
-	return "❌"
+	return "tidak"
 }
 
 func yesNo(b bool) string {
 	if b {
-		return "✅ Ya"
+		return " Ya"
 	}
-	return "❌ Tidak"
+	return " Tidak"
 }
 
 func adminList(admins []string) string {

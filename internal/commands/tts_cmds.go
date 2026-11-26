@@ -147,7 +147,7 @@ func (v *voiceCommands) catalog() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "*Voice Models* _(%d available)_\n\n", len(v.voices))
 	for _, name := range v.voices {
-		fmt.Fprintf(&b, "▸ `%s`\n", strings.ToLower(name))
+		fmt.Fprintf(&b, "- `%s`\n", strings.ToLower(name))
 	}
 	b.WriteString("\n_ketik_ `.voice [nama] halo` _atau langsung_ `.prabowo halo`")
 	return b.String()
@@ -161,20 +161,20 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 	env := cc.Envelope
 	clean := tts.CleanText(text)
 	if clean == "" {
-		return &dispatch.UsageError{Message: "teksnya kosong setelah dibersihin 🙏 coba tulis lagi tanpa wkwk."}
+		return &dispatch.UsageError{Message: "teksnya kosong setelah dibersihin, coba tulis lagi tanpa wkwk."}
 	}
 	if v.deps == nil || v.deps.Media == nil {
-		return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif 🤖"}
+		return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 	}
 	client := v.client()
 	if !client.Configured() {
-		return &dispatch.UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏"}
+		return &dispatch.UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) "}
 	}
 	audio, err := client.ElevenLabs(ctx, voice, clean, tts.DefaultSpeed)
 	if err != nil {
 		if errors.Is(err, tts.ErrUsage) {
 			// Config-shaped, not a transient failure: no charge, one hint.
-			return &dispatch.UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) 🙏"}
+			return &dispatch.UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) "}
 		}
 		// Provider limit / malformed body / timeout: a real failure. The
 		// dispatcher owns the single failure line and the refund.
