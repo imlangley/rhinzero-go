@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -27,20 +28,28 @@ var ErrToolNotAllowed = errors.New("tools: tool not allowed for this context")
 // DefaultResultBudget is the per-tool output cap (v1 AI_TOOL_RESULT_CHAR_BUDGET).
 const DefaultResultBudget = 12000
 
+// CatalogOptions configures the catalog.
+type CatalogOptions struct {
+	DB            *store.DB     // for get_user_stats and owner-scoped checklists
+	HTTPClient    *http.Client  // for web tools; nil → http.DefaultClient
+	SearchBackend SearchBackend // nil → default Rhin gateway /search
+	ResultBudget  int           // chars per result; 0 = DefaultResultBudget
+	// APIBaseURL + APIKey are the Rhin gateway credentials the default
+	// web_search/web_fetch use (v1 webTools.js /search, /web/fetch, Bearer key).
+	// Empty APIBaseURL means not configured: the tools report it, no network.
+	APIBaseURL string
+	APIKey     string
+}
+
 // Catalog holds the full tool inventory and implements ai.Registry.
 // Thread-safe for concurrent PEL loop turns when each turn has its own
 // TurnState (state is never shared across turns).
 type Catalog struct {
 	tools map[string]ai.Tool
 	opts  CatalogOptions
-}
-
-// CatalogOptions configures the catalog.
-type CatalogOptions struct {
-	DB            *store.DB     // for get_user_stats
-	HTTPClient    *http.Client  // for web tools; nil → http.DefaultClient
-	SearchBackend SearchBackend // nil → default DuckDuckGo HTML via SafeFetch
-	ResultBudget  int           // chars per result; 0 = DefaultResultBudget
+	// lookupIP is a package-private DNS seam for offline SSRF tests. Runtime
+	// config cannot set it; provider endpoints are fixed constants below.
+	lookupIP func(context.Context, string) ([]net.IP, error)
 }
 
 // SearchBackend fetches web search results given a plain-text query.

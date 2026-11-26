@@ -19,6 +19,8 @@ const (
 	// OutcomeFailedRetryOnce: the dispatch failed; the next redelivery gets
 	// exactly one retry (see AcquireRetry).
 	OutcomeFailedRetryOnce
+	// OutcomeFailedNoRetry: some effect completed; retrying the handler could duplicate it.
+	OutcomeFailedNoRetry
 )
 
 // AcquireResult tells the caller what to do with a frame.
@@ -107,7 +109,7 @@ func (d *Deduper) Acquire(chat, id string, now time.Time) AcquireResult {
 		return AcquireProcess
 	}
 	switch e.outcome {
-	case OutcomeInFlight, OutcomeSucceeded:
+	case OutcomeInFlight, OutcomeSucceeded, OutcomeFailedNoRetry:
 		return AcquireDuplicate
 	case OutcomeFailedRetryOnce:
 		if e.retries >= 1 {
@@ -144,7 +146,7 @@ func (d *Deduper) Mark(chat, id string, outcome Outcome, now time.Time) {
 	if e.outcome != OutcomeInFlight {
 		return // already terminal (succeeded or locked out)
 	}
-	if outcome == OutcomeSucceeded || outcome == OutcomeFailedRetryOnce {
+	if outcome == OutcomeSucceeded || outcome == OutcomeFailedRetryOnce || outcome == OutcomeFailedNoRetry {
 		e.outcome = outcome
 		e.seen = now
 	}

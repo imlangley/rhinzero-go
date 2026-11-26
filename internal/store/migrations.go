@@ -105,6 +105,160 @@ CREATE TABLE rate_limits (
 );
 `,
 	},
+	{
+		version: 2,
+		name:    "normalized personal reminders and checklists",
+		// v1 kept both features as JSON documents in the app-data collection
+		// facade (services/personal/{reminders,checklists}.js): items lived
+		// inside the checklist blob and the dispatcher rewrote the whole
+		// document to bump one counter. Normalizing splits the owner, the
+		// scheduling fields and the items into indexed rows so cap checks,
+		// due-claims and per-item updates are single statements.
+		//
+		// claimed_at/next_attempt_at carry the dispatcher's at-least-once
+		// state: claimed_at>0 while status='sending' marks an in-flight send
+		// (stale ones are recovered after ReminderStaleClaimAfter), and
+		// next_attempt_at spaces retries so a failing target is not hammered
+		// on every janitor tick.
+		sql: `
+CREATE TABLE personal_reminders (
+	reminder_id     TEXT PRIMARY KEY,
+	owner_jid       TEXT NOT NULL,
+	chat_jid        TEXT NOT NULL,
+	source_chat_jid TEXT NOT NULL DEFAULT '',
+	text            TEXT NOT NULL,
+	due_at          INTEGER NOT NULL,
+	time_zone       TEXT NOT NULL DEFAULT 'Asia/Jakarta',
+	status          TEXT NOT NULL CHECK(status IN ('pending','sending','sent','failed','cancelled','done')),
+	attempts        INTEGER NOT NULL DEFAULT 0,
+	last_error      TEXT NOT NULL DEFAULT '',
+	claimed_at      INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at INTEGER NOT NULL DEFAULT 0,
+	created_at      INTEGER NOT NULL,
+	updated_at      INTEGER NOT NULL,
+	sent_at         INTEGER
+);
+CREATE INDEX idx_personal_reminders_owner ON personal_reminders(owner_jid, status, due_at);
+CREATE INDEX idx_personal_reminders_due ON personal_reminders(status, due_at);
+CREATE INDEX idx_personal_reminders_stale ON personal_reminders(status, claimed_at);
+
+CREATE TABLE personal_checklists (
+	checklist_id TEXT PRIMARY KEY,
+	owner_jid    TEXT NOT NULL,
+	title        TEXT NOT NULL,
+	status       TEXT NOT NULL CHECK(status IN ('active','done','archived')),
+	created_at   INTEGER NOT NULL,
+	updated_at   INTEGER NOT NULL
+);
+CREATE INDEX idx_personal_checklists_owner ON personal_checklists(owner_jid, status, updated_at);
+
+CREATE TABLE personal_checklist_items (
+	checklist_id TEXT NOT NULL REFERENCES personal_checklists(checklist_id) ON DELETE CASCADE,
+	position     INTEGER NOT NULL,
+	text         TEXT NOT NULL,
+	done         INTEGER NOT NULL DEFAULT 0,
+	done_at      INTEGER,
+	PRIMARY KEY (checklist_id, position)
+);
+`,
+	},
+	{
+		version: 3,
+		name:    "group feature preferences, warnings, schedules and AFK",
+		// v1 kept every per-group control in one JSON document
+		// (helpers/Events/group.js Data.preferences[<gid>]): welcome/leave,
+		// mute, onlyadmin, the media-block family, antilink links, antitoxic,
+		// and the bot's own feature toggles. It also stashed warning counters
+		// (utils.js warnGc), the open/close schedules (group.js `.schedule`)
+		// and AFK state (group.js `.afk`) in the same/bespoke stores.
+		//
+		// v2 adds ONE features_json column rather than ~20 boolean columns:
+		// feature readers decode a typed struct and PRESERVE unknown keys, so a
+		// key this build does not know survives a round-trip. The scalars that
+		// older callers already read (welcome_enabled/antilink_mode/…) stay
+		// untouched for backward compatibility.
+		//
+		// Warnings are keyed (group, sender, type) with a bounded counter and a
+		// 24h reset stamp (v1 warn[jid][type].reset). Schedules carry the
+		// resolved next_run_at so a janitor pass claims due rows instead of
+		// holding a timer per schedule (v1 setTimeout); status is constrained to
+		// the states the dispatcher actually uses and attempts/claimed_at/
+		// last_error give crash-stale recovery with bounded retries. AFK is
+		// canonical per sender, matching v1's archiveMemories.setItem(sender,"afk",…).
+		sql: `
+ALTER TABLE group_settings ADD COLUMN features_json TEXT NOT NULL DEFAULT '{}';
+
+CREATE TABLE group_warnings (
+	group_jid  TEXT NOT NULL,
+	sender_jid TEXT NOT NULL,
+	warn_type  TEXT NOT NULL,
+	count      INTEGER NOT NULL DEFAULT 0,
+	reset_at   INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (group_jid, sender_jid, warn_type)
+);
+
+CREATE TABLE group_schedules (
+	schedule_id TEXT PRIMARY KEY,
+	group_jid   TEXT NOT NULL,
+	message     TEXT NOT NULL DEFAULT '',
+	action      TEXT NOT NULL CHECK(action IN ('open','close','none')),
+	kind        TEXT NOT NULL CHECK(kind IN ('daily','weekly','once')),
+	time_hhmm   TEXT NOT NULL,
+	days_json   TEXT NOT NULL DEFAULT '[]',
+	time_zone   TEXT NOT NULL DEFAULT 'Asia/Jakarta',
+	next_run_at INTEGER NOT NULL,
+	status      TEXT NOT NULL DEFAULT 'pending'
+		CHECK(status IN ('pending','sending','done','failed')),
+	attempts    INTEGER NOT NULL DEFAULT 0,
+	claimed_at  INTEGER NOT NULL DEFAULT 0,
+	last_error  TEXT NOT NULL DEFAULT '',
+	created_at  INTEGER NOT NULL,
+	updated_at  INTEGER NOT NULL
+);
+CREATE INDEX idx_group_schedules_due ON group_schedules(status, next_run_at);
+
+CREATE TABLE group_afk (
+	sender_jid TEXT PRIMARY KEY,
+	reason     TEXT NOT NULL DEFAULT '',
+	since_at   INTEGER NOT NULL
+);
+`,
+	},
+	{
+		version: 4,
+		name:    "AFK tag counters",
+		// v1 kept per-tagger counters inside the AFK target's memory entry
+		// (interactive.js:947-951: tagAfk.taggedBy[sender]++). Those lived in an
+		// unbounded in-memory map; v2 persists one bounded row per
+		// (target, tagger) pair so the ban-at-10 rule survives a restart and can
+		// never grow without a matching AFK target.
+		sql: `
+CREATE TABLE group_afk_tags (
+	target_jid TEXT NOT NULL,
+	tagger_jid TEXT NOT NULL,
+	count      INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (target_jid, tagger_jid)
+);
+`,
+	},
+	{
+		version: 5,
+		name:    "per-chat custom responses and media commands",
+		// Additive DDL owned by the custom lane (store/custom_repo.go); this
+		// file only carries the migration entry. Additive on the existing
+		// ledger, so an already-migrated operator DB picks up exactly version 5.
+		sql: CustomSchemaSQL,
+	},
+	{
+		version: 6,
+		name:    "global welcome/leave audio lists",
+		// v1 kept these as one global Data.audio JSON document (audio.json,
+		// toolkit/set/global.js:262). Additive DDL owned by audio_list_repo.go;
+		// no existing row or config key is rewritten.
+		sql: AudioListSchemaSQL,
+	},
 }
 
 // migrate applies pending migrations in order, each in its own transaction.

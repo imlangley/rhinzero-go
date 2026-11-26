@@ -5,10 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
 // ExecRunner abstracts process execution so the runner arg builders are
@@ -24,20 +29,14 @@ type ExecOptions struct {
 	Dir       string
 	Timeout   int64 // milliseconds, 0 = no timeout
 	ProxyURL  string
-	ProxyEnv  bool // also export http_proxy/https_proxy for the child
-	OutputCap int  // max bytes of stdout/stderr to keep (default 128 KiB)
+	OutputCap int // max bytes of stdout/stderr to keep (default 128 KiB)
+	// Env appends extra "KEY=value" entries to the inherited environment.
+	Env []string
 }
 
-// RunnerError classifies a failed download subprocess (v1 error taxonomy,
-// mapped onto the resolver chain kinds v2 callers already know).
-type RunnerError struct {
-	Kind    string // "timeout" | "rate_limited" | "file_too_large" | "unsupported_url" | "dependency_missing" | "failed"
-	Message string
-}
-
-func (e *RunnerError) Error() string { return e.Message }
-
-// Sentinel kinds for errors.Is-style classification.
+// Sentinel kinds for errors.Is-style classification. Every runner failure is
+// wrapped around one of these, so callers classify with errors.Is and never
+// depend on a concrete error type.
 var (
 	ErrTimeout           = errors.New("download: subprocess timeout")
 	ErrRateLimited       = errors.New("download: rate limited")
@@ -45,6 +44,18 @@ var (
 	ErrUnsupportedURL    = errors.New("download: unsupported url")
 	ErrDependencyMissing = errors.New("download: dependency missing")
 	ErrSubprocessFailed  = errors.New("download: subprocess failed")
+	ErrOutputTruncated   = errors.New("download: subprocess output truncated")
+	// Typed failure causes used by resolver fallback. Private/deleted/invalid
+	// are permanent; no-video/static/access-challenge are transient hints.
+	ErrNoMedia         = errors.New("download: no media found")
+	ErrAccessChallenge = errors.New("download: access challenge")
+	// ErrUnavailable means provider says private/deleted/no longer available;
+	// v1 PRIVATE_OR_REMOVED is permanent for both retry and cross-resolver/API
+	// fallback (types.js:110-120). It is never a transport condition.
+	ErrUnavailable = errors.New("download: media private or unavailable")
+	// A send after either sentinel would duplicate acknowledged media.
+	ErrAlbumPartial = errors.New("download: album partially sent")
+	ErrMediaPartial = errors.New("download: media partially sent")
 )
 
 // YTDLPBinary names the yt-dlp executable this runner drives.
@@ -71,9 +82,6 @@ const galleryDLMaxItems = 10
 // galleryDLMaxFileMB is the default --filesize-max (v1 GALLERY_DL_MAX_MB default 150).
 const galleryDLMaxFileMB = 150
 
-// galleryDLFilePrefix is the print-after-move marker v1 uses to locate output.
-const galleryDLFilePrefix = "__RHIN_GALLERY_DL_FILE__:"
-
 // galleryDLOutputTemplate is the safe filename template (v1 safeOutputTemplate).
 const galleryDLOutputTemplate = "{category}_{id}_{num}.{extension}"
 
@@ -97,10 +105,16 @@ type YTDLPOptions struct {
 	ProxyURL   string
 	MaxHeight  int    // video height cap (default 720)
 	AudioFmt   string // audio only: m4a (default) | mp3 | opus
+	// MaxFileMB caps the download (--max-filesize). Callers that must read the
+	// file into RAM pass the same (tighter) byte cap they enforce there, so
+	// yt-dlp rejects an oversized file instead of writing it to disk first.
+	// <= 0 falls back to ytdlpMaxFileMB (v1 YTDLP_MAX_MB=150).
+	MaxFileMB int
 }
 
 // GalleryDLOptions tunes one gallery-dl invocation.
 type GalleryDLOptions struct {
+	Binary     string
 	CookiesDir string
 	CookieFile string
 	ProxyURL   string
@@ -117,6 +131,10 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 	if maxHeight <= 0 {
 		maxHeight = 720
 	}
+	maxFileMB := opts.MaxFileMB
+	if maxFileMB <= 0 {
+		maxFileMB = ytdlpMaxFileMB
+	}
 	audioFmt := opts.AudioFmt
 	if audioFmt == "" {
 		audioFmt = "m4a"
@@ -132,14 +150,15 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		"--socket-timeout", "20",
 		"--retries", "2",
 		"--fragment-retries", "2",
-		"--max-filesize", fmt.Sprintf("%dM", ytdlpMaxFileMB),
+		"--max-filesize", fmt.Sprintf("%dM", maxFileMB),
 		"--match-filter", fmt.Sprintf("!is_live & duration <= %d", ytdlpMaxDurationSec),
 		"--paths", tempDir,
 		"-o", ytdlpOutputTemplate,
+		"--write-info-json",
 		"--print", "after_move:" + ytdlpFilePrefix + "%(filepath)s",
 	}
 
-	if cookiePath := resolveCookieFile(opts); cookiePath != "" {
+	if cookiePath := resolveCookieFile(input, opts, true); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
 	if opts.ProxyURL != "" {
@@ -160,7 +179,7 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 	case isYouTube:
 		args = append(args,
 			"-f", fmt.Sprintf(
-				"b[ext=mp4][height<=%d]/bv*[ext=mp4][height<=%d]+ba[ext=m4a]/best[height<=%d]/best",
+				"b[vcodec^=avc1][ext=mp4][height<=%d]/bv*[vcodec^=avc1][ext=mp4][height<=%d]+ba[ext=m4a]/best[height<=%d]/best",
 				maxHeight, maxHeight, maxHeight),
 			"--merge-output-format", "mp4",
 			"--fixup", "never",
@@ -189,7 +208,6 @@ func BuildGalleryDLArgs(input, tempDir string, opts GalleryDLOptions) []string {
 	}
 	args := []string{
 		"--ignore-config",
-		"--no-part",
 		"--no-mtime",
 		"--sleep", "0",
 		"--sleep-request", "0",
@@ -199,9 +217,8 @@ func BuildGalleryDLArgs(input, tempDir string, opts GalleryDLOptions) []string {
 		"--directory", tempDir,
 		"--filename", galleryDLOutputTemplate,
 		"--write-metadata",
-		"--print", "after:" + galleryDLFilePrefix + "%(path)s",
 	}
-	if cookiePath := resolveCookieFile(opts.toCookieOpts()); cookiePath != "" {
+	if cookiePath := resolveCookieFile(input, opts.toCookieOpts(), false); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
 	if opts.ProxyURL != "" {
@@ -216,26 +233,116 @@ func (o GalleryDLOptions) toCookieOpts() YTDLPOptions {
 }
 
 // resolveCookieFile picks the cookie file for one invocation: an explicit
-// path wins, otherwise the first existing file in the provider's .cookies dir.
-func resolveCookieFile(opts YTDLPOptions) string {
+// path wins, otherwise the provider file for the download URL, then the merged
+// exports (v1 cookieRegistry#cookieCandidatesFor: provider-specific first,
+// generic last — never a blanket first-instagram file for an unrelated host).
+// Only file existence is consulted; cookie contents are never read.
+//
+// respectIPBound mirrors v1's per-resolver opt-out: yt-dlp drops cookies for
+// IP-bound hosts, gallery-dl keeps them as a last resort (different transport).
+func resolveCookieFile(input string, opts YTDLPOptions, respectIPBound bool) string {
+	var candidates []string
+	// v1 filters every candidate by existsSync: a configured-but-missing jar
+	// falls through instead of making --cookies point at a nonexistent path.
 	if opts.CookieFile != "" {
-		return opts.CookieFile
+		p, err := filepath.Abs(opts.CookieFile)
+		if err != nil {
+			p = opts.CookieFile
+		}
+		candidates = append(candidates, p)
 	}
-	if opts.CookiesDir == "" {
-		return ""
+	if opts.CookiesDir != "" {
+		// The runner launches yt-dlp with Dir = tempDir, so a relative --cookies
+		// path would resolve under the temp dir instead of the bot root. Anchor it.
+		dir, err := filepath.Abs(opts.CookiesDir)
+		if err != nil {
+			dir = opts.CookiesDir
+		}
+		for _, name := range cookieCandidatesFor(input, respectIPBound) {
+			candidates = append(candidates, filepath.Join(dir, name))
+		}
 	}
-	// Provider-specific first (v1 cookieRegistry), then the merged exports.
-	candidates := []string{
-		"instagram-cookies.txt", "reddit-cookies.txt", "x-cookies.txt",
-		"cookies-active.txt", "cookies.txt",
-	}
-	for _, name := range candidates {
-		p := filepath.Join(opts.CookiesDir, name)
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p
 		}
 	}
 	return ""
+}
+
+// cookieCandidatesFor lists the cookie file names to try for a URL, ordered
+// provider-specific first then the merged exports (v1 PROVIDER_COOKIE_FILES +
+// GENERIC_COOKIE_FILES). With respectIPBound set, IP-bound hosts (YouTube,
+// Facebook) get NO candidates: replaying a session bound to the exporter's IP
+// makes extraction fail on content that downloads fine cookie-less (v1
+// IP_BOUND_HOSTS / respectIpBound).
+func cookieCandidatesFor(input string, respectIPBound bool) []string {
+	if respectIPBound && isIPBoundCookieHost(input) {
+		return nil
+	}
+	var names []string
+	if provider := providerCookieFileFor(input); provider != "" {
+		names = append(names, provider)
+	}
+	return append(names, "cookies-active.txt", "cookies.txt")
+}
+
+// providerCookieFileFor maps a host to its provider cookie file name, or ""
+// when the host has none (v1 providerCookieFileFor).
+func providerCookieFileFor(input string) string {
+	host := hostnameOf(input)
+	for _, entry := range []struct {
+		file   string
+		suffix []string
+	}{
+		{"tiktok-cookies.txt", []string{"tiktok.com", "douyin.com"}},
+		{"instagram-cookies.txt", []string{"instagram.com"}},
+		{"reddit-cookies.txt", []string{"reddit.com", "redd.it"}},
+		{"x-cookies.txt", []string{"x.com", "twitter.com"}},
+		{"pinterest-cookies.txt", []string{"pinterest.com", "pin.it"}},
+		{"vimeo-cookies.txt", []string{"vimeo.com"}},
+		{"facebook-cookies.txt", []string{"facebook.com", "fb.watch", "fb.com"}},
+	} {
+		if hostMatches(host, entry.suffix) {
+			return entry.file
+		}
+	}
+	return ""
+}
+
+// isIPBoundCookieHost reports whether a URL's host is in the IP-bound set
+// (v1 IP_BOUND_HOSTS). A bare non-URL input falls back to a substring check,
+// matching v1's hostnameOf-empty branch.
+func isIPBoundCookieHost(input string) bool {
+	host := hostnameOf(input)
+	if host != "" {
+		return hostMatches(host, []string{"youtube.com", "youtu.be", "music.youtube.com", "facebook.com", "fb.watch", "fb.com"})
+	}
+	lower := strings.ToLower(input)
+	return strings.Contains(lower, "youtube.com") || strings.Contains(lower, "youtu.be")
+}
+
+// hostnameOf extracts the lowercased host from a URL, or "" when input is not
+// a parseable URL (v1 hostnameOf).
+func hostnameOf(input string) string {
+	u, err := url.Parse(strings.TrimSpace(input))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// hostMatches reports whether host equals, or is a subdomain of, any suffix.
+func hostMatches(host string, suffixes []string) bool {
+	for _, s := range suffixes {
+		if host == s || strings.HasSuffix(host, "."+s) {
+			return true
+		}
+	}
+	return false
 }
 
 // Run executes one yt-dlp download. input must already be SSRF-validated by
@@ -261,22 +368,111 @@ func (YTDLPRunner) Run(ctx context.Context, exec ExecRunner, input, tempDir stri
 
 // Run executes one gallery-dl download.
 func (GalleryDLRunner) Run(ctx context.Context, exec ExecRunner, input, tempDir string, opts GalleryDLOptions) (string, error) {
+	paths, err := (GalleryDLRunner{}).RunAll(ctx, exec, input, tempDir, opts)
+	if err != nil {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// RunAll reads finished files, not stdout: gallery-dl --print disables actual
+// downloading. Keep .part files enabled so interrupted bytes cannot look done.
+func (GalleryDLRunner) RunAll(ctx context.Context, runner ExecRunner, input, tempDir string, opts GalleryDLOptions) ([]string, error) {
 	args := BuildGalleryDLArgs(input, tempDir, opts)
-	out, _, err := exec.Run(ctx, ExecOptions{
-		Binary:   GalleryDLBinary,
+	bin := opts.Binary
+	if bin == "" {
+		bin = GalleryDLBinary
+	}
+	_, _, runErr := runner.Run(ctx, ExecOptions{
+		Binary:   bin,
 		Args:     args,
 		Dir:      tempDir,
 		Timeout:  galleryDLTimeoutMs,
 		ProxyURL: opts.ProxyURL,
 	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var paths []string
+	err := filepath.WalkDir(tempDir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path != tempDir && strings.HasPrefix(entry.Name(), ".") {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".webm", ".mov":
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if info.Size() > 0 {
+				paths = append(paths, path)
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return "", classifyGalleryDLError(err)
+		return nil, fmt.Errorf("download: collect gallery files: %w", err)
 	}
-	p := extractPrintedFile(out, galleryDLFilePrefix, tempDir)
-	if p == "" {
-		return "", fmt.Errorf("%w: gallery-dl finished but no output file found", ErrSubprocessFailed)
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		partial := errors.As(runErr, &exitErr) && exitErr.ExitCode() == 4
+		if !partial || len(paths) == 0 || errors.Is(runErr, ErrOutputTruncated) || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+			return nil, classifyGalleryDLError(runErr)
+		}
+		// Return the finished files AND the error: callers may deliver useful
+		// partial media, but must not claim a complete download or charge success.
+		runErr = classifyGalleryDLError(runErr)
 	}
-	return p, nil
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("%w: gallery-dl finished but no output file found", ErrSubprocessFailed)
+	}
+	// Stable media order even for galleries containing item 2 and item 10.
+	sort.SliceStable(paths, func(i, j int) bool { return naturalPathLess(paths[i], paths[j]) })
+	limit := opts.MaxItems
+	if limit <= 0 {
+		limit = galleryDLMaxItems
+	}
+	if len(paths) > limit {
+		paths = paths[:limit]
+	}
+	return paths, runErr
+}
+
+func naturalPathLess(a, b string) bool {
+	for a != "" && b != "" {
+		if a[0] >= '0' && a[0] <= '9' && b[0] >= '0' && b[0] <= '9' {
+			i, j := 0, 0
+			for i < len(a) && a[i] >= '0' && a[i] <= '9' {
+				i++
+			}
+			for j < len(b) && b[j] >= '0' && b[j] <= '9' {
+				j++
+			}
+			x, y := strings.TrimLeft(a[:i], "0"), strings.TrimLeft(b[:j], "0")
+			if len(x) != len(y) {
+				return len(x) < len(y)
+			}
+			if x != y {
+				return x < y
+			}
+			a, b = a[i:], b[j:]
+			continue
+		}
+		if a[0] != b[0] {
+			return a[0] < b[0]
+		}
+		a, b = a[1:], b[1:]
+	}
+	return a == "" && b != ""
 }
 
 // extractPrintedFile finds the last printed output path inside tempDir.
@@ -300,77 +496,175 @@ func extractPrintedFile(stdout, prefix, tempDir string) string {
 
 // classifyYTDLPError maps a failed yt-dlp run onto the shared error kinds.
 func classifyYTDLPError(err error) error {
+	for _, kind := range []error{ErrUnsupportedURL, ErrRateLimited, ErrFileTooLarge, ErrDependencyMissing, ErrUnavailable, ErrNoMedia, ErrAccessChallenge} {
+		if errors.Is(err, kind) {
+			return fmt.Errorf("download: yt-dlp: %w", err)
+		}
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrOutputTruncated) {
+		return fmt.Errorf("%w: %w", ErrSubprocessFailed, err)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %v", ErrTimeout, err)
+		return fmt.Errorf("%w: %w", ErrTimeout, err)
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(msg, "timeout"):
-		return fmt.Errorf("%w: %v", ErrTimeout, err)
+		return fmt.Errorf("%w: %w", ErrTimeout, err)
 	case strings.Contains(msg, "max-filesize") || strings.Contains(msg, "file too large") ||
 		strings.Contains(msg, "file terlalu besar") || strings.Contains(msg, "larger than max"):
-		return fmt.Errorf("%w: %v", ErrFileTooLarge, err)
+		return fmt.Errorf("%w: %w", ErrFileTooLarge, err)
 	case strings.Contains(msg, "unsupported url"):
-		return fmt.Errorf("%w: %v", ErrUnsupportedURL, err)
+		return fmt.Errorf("%w: %w", ErrUnsupportedURL, err)
+	case strings.Contains(msg, "private") || strings.Contains(msg, "deleted") ||
+		strings.Contains(msg, "no longer available"):
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	case strings.Contains(msg, "no video") || strings.Contains(msg, "no media") ||
+		strings.Contains(msg, "static") || strings.Contains(msg, "photo post"):
+		return fmt.Errorf("%w: %w", ErrNoMedia, err)
+	case strings.Contains(msg, "challenge") || strings.Contains(msg, "rehydration") ||
+		strings.Contains(msg, "captcha") || strings.Contains(msg, "403 forbidden"):
+		return fmt.Errorf("%w: %w", ErrAccessChallenge, err)
 	case strings.Contains(msg, "enoent") || strings.Contains(msg, "executable file not found"):
-		return fmt.Errorf("%w: %v", ErrDependencyMissing, err)
+		return fmt.Errorf("%w: %w", ErrDependencyMissing, err)
 	default:
-		return fmt.Errorf("%w: %v", ErrSubprocessFailed, err)
+		return fmt.Errorf("%w: %w", ErrSubprocessFailed, err)
 	}
 }
 
 // classifyGalleryDLError maps a failed gallery-dl run onto the shared kinds.
 func classifyGalleryDLError(err error) error {
+	for _, kind := range []error{ErrUnsupportedURL, ErrRateLimited, ErrFileTooLarge, ErrDependencyMissing, ErrUnavailable, ErrNoMedia, ErrAccessChallenge} {
+		if errors.Is(err, kind) {
+			return fmt.Errorf("download: gallery-dl: %w", err)
+		}
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrOutputTruncated) {
+		return fmt.Errorf("%w: %w", ErrSubprocessFailed, err)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %v", ErrTimeout, err)
+		return fmt.Errorf("%w: %w", ErrTimeout, err)
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(msg, "timeout"):
-		return fmt.Errorf("%w: %v", ErrTimeout, err)
+		return fmt.Errorf("%w: %w", ErrTimeout, err)
 	case strings.Contains(msg, "429 too many requests") || strings.Contains(msg, "rate limit"):
-		return fmt.Errorf("%w: %v", ErrRateLimited, err)
+		return fmt.Errorf("%w: %w", ErrRateLimited, err)
 	case strings.Contains(msg, "filesize-max") || strings.Contains(msg, "file too large"):
-		return fmt.Errorf("%w: %v", ErrFileTooLarge, err)
+		return fmt.Errorf("%w: %w", ErrFileTooLarge, err)
 	case strings.Contains(msg, "unsupported url"):
-		return fmt.Errorf("%w: %v", ErrUnsupportedURL, err)
+		return fmt.Errorf("%w: %w", ErrUnsupportedURL, err)
+	case strings.Contains(msg, "private") || strings.Contains(msg, "deleted") ||
+		strings.Contains(msg, "no longer available"):
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	case strings.Contains(msg, "no video") || strings.Contains(msg, "no media") ||
+		strings.Contains(msg, "static") || strings.Contains(msg, "photo post"):
+		return fmt.Errorf("%w: %w", ErrNoMedia, err)
+	case strings.Contains(msg, "challenge") || strings.Contains(msg, "rehydration") ||
+		strings.Contains(msg, "captcha") || strings.Contains(msg, "403 forbidden"):
+		return fmt.Errorf("%w: %w", ErrAccessChallenge, err)
 	case strings.Contains(msg, "enoent") || strings.Contains(msg, "executable file not found"):
-		return fmt.Errorf("%w: %v", ErrDependencyMissing, err)
+		return fmt.Errorf("%w: %w", ErrDependencyMissing, err)
 	default:
-		return fmt.Errorf("%w: %v", ErrSubprocessFailed, err)
+		return fmt.Errorf("%w: %w", ErrSubprocessFailed, err)
 	}
 }
 
-// SystemExec is the production ExecRunner: a plain os/exec subprocess with
-// timeout, optional proxy env, and bounded output.
+// SystemExec is the production ExecRunner: a plain os/exec subprocess with a
+// real deadline, optional proxy env, and bounded output.
 type SystemExec struct{}
 
-// Run executes opts via os/exec.
+// cappedWriter keeps at most limit bytes and discards the rest, so a runaway or
+// noisy subprocess can never grow the parent's memory. The write always reports
+// the full length so the exec copy loop keeps draining the pipe — a child that
+// wrote past the cap keeps running instead of blocking on a full pipe.
+type cappedWriter struct {
+	buf   bytes.Buffer
+	limit int
+	trunc bool
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if remaining := w.limit - w.buf.Len(); remaining > 0 {
+		if len(p) <= remaining {
+			w.buf.Write(p)
+		} else {
+			w.buf.Write(p[:remaining])
+			w.trunc = true
+		}
+	} else if len(p) > 0 {
+		w.trunc = true
+	}
+	return len(p), nil
+}
+
+func (w *cappedWriter) String() string { return w.buf.String() }
+
+// Run executes opts via os/exec. opts.Timeout (ms) bounds the run in addition
+// to ctx; when it elapses the child is killed and the returned error wraps the
+// context error so callers classify it as a timeout.
 func (SystemExec) Run(ctx context.Context, opts ExecOptions) (string, string, error) {
 	if opts.Binary == "" {
 		return "", "", errors.New("download: binary is required")
 	}
-	cmd := exec.CommandContext(ctx, opts.Binary, opts.Args...)
+	runCtx := ctx
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(opts.Timeout)*time.Millisecond)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(runCtx, opts.Binary, opts.Args...)
+	proctree.Configure(cmd, proctree.DefaultGrace)
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir
 	}
-	cap := int64(opts.OutputCap)
-	if cap <= 0 {
-		cap = 128 * 1024
+	limit := opts.OutputCap
+	if limit <= 0 {
+		limit = 128 * 1024
 	}
-	var stdout, stderr bytes.Buffer
-	stdout.Grow(int(cap))
-	stderr.Grow(int(cap))
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if opts.ProxyURL != "" {
+	stdout := &cappedWriter{limit: limit}
+	stderr := &cappedWriter{limit: limit}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if opts.ProxyURL != "" || len(opts.Env) > 0 {
 		env := os.Environ()
-		env = append(env, "HTTP_PROXY="+opts.ProxyURL, "HTTPS_PROXY="+opts.ProxyURL,
-			"http_proxy="+opts.ProxyURL, "https_proxy="+opts.ProxyURL)
+		if opts.ProxyURL != "" {
+			env = append(env, "HTTP_PROXY="+opts.ProxyURL, "HTTPS_PROXY="+opts.ProxyURL,
+				"http_proxy="+opts.ProxyURL, "https_proxy="+opts.ProxyURL)
+		}
+		env = append(env, opts.Env...)
 		cmd.Env = env
 	}
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), stderr.String(), err
+	err := cmd.Run()
+	if stdout.trunc || stderr.trunc {
+		err = errors.Join(err, ErrOutputTruncated)
 	}
-	return stdout.String(), stderr.String(), nil
+	if err != nil {
+		// Classify diagnostic text without returning it: stderr may include
+		// private URLs or cookies. Preserve the process cause for errors.As.
+		diagnostic := strings.ToLower(stderr.String())
+		switch {
+		case strings.Contains(diagnostic, "unsupported url"):
+			err = errors.Join(err, ErrUnsupportedURL)
+		case strings.Contains(diagnostic, "429") || strings.Contains(diagnostic, "rate limit"):
+			err = errors.Join(err, ErrRateLimited)
+		case strings.Contains(diagnostic, "max-filesize") || strings.Contains(diagnostic, "filesize-max"):
+			err = errors.Join(err, ErrFileTooLarge)
+		case strings.Contains(diagnostic, "private") || strings.Contains(diagnostic, "deleted") || strings.Contains(diagnostic, "no longer available"):
+			err = errors.Join(err, ErrUnavailable)
+		case strings.Contains(diagnostic, "no video") || strings.Contains(diagnostic, "no media") || strings.Contains(diagnostic, "static"):
+			err = errors.Join(err, ErrNoMedia)
+		case strings.Contains(diagnostic, "challenge") || strings.Contains(diagnostic, "rehydration") || strings.Contains(diagnostic, "captcha") || strings.Contains(diagnostic, "403 forbidden"):
+			err = errors.Join(err, ErrAccessChallenge)
+		}
+	}
+	if err != nil {
+		// exec.CommandContext reports the kill as an ExitError; surface the
+		// context cause too so error classification sees the real reason.
+		if ctxErr := runCtx.Err(); ctxErr != nil {
+			err = errors.Join(err, ctxErr)
+		}
+	}
+	return stdout.String(), stderr.String(), err
 }

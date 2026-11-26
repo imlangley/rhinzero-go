@@ -172,6 +172,79 @@ func TestSaveFileAtomicRoundTripPreservesExtras(t *testing.T) {
 	}
 }
 
+func TestPublicAccessModesRoundTripAndValidation(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"onlypc", "onlygc", "onlyjoingc"} {
+		cfg, err := ParseFileConfig([]byte(`{"cfg":{"public":"` + mode + `","future":{"keep":true}}}`))
+		if err != nil {
+			t.Fatalf("parse %s: %v", mode, err)
+		}
+		if !cfg.Cfg.Public || cfg.Cfg.PublicMode != mode || cfg.Cfg.PublicAccessMode() != mode {
+			t.Fatalf("%s decode = public:%v mode:%q effective:%q", mode, cfg.Cfg.Public, cfg.Cfg.PublicMode, cfg.Cfg.PublicAccessMode())
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := SaveFileAtomic(path, cfg); err != nil {
+			t.Fatal(err)
+		}
+		loaded, _, err := LoadFileWithRecovery(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Cfg.PublicMode != mode || !loaded.Cfg.Public {
+			t.Fatalf("%s lost on save: %+v", mode, loaded.Cfg)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var disk struct {
+			Cfg struct {
+				Public string          `json:"public"`
+				Future map[string]bool `json:"future"`
+			} `json:"cfg"`
+		}
+		if err := json.Unmarshal(raw, &disk); err != nil {
+			t.Fatal(err)
+		}
+		if disk.Cfg.Public != mode || !disk.Cfg.Future["keep"] {
+			t.Fatalf("wire form = %s, want string mode with extra preserved", raw)
+		}
+	}
+
+	boolCases := []struct {
+		raw  string
+		want string
+	}{
+		{`{"cfg":{"public":true}}`, "on"},
+		{`{"cfg":{"public":false}}`, "off"},
+	}
+	for _, tc := range boolCases {
+		cfg, err := ParseFileConfig([]byte(tc.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Cfg.PublicAccessMode(); got != tc.want {
+			t.Fatalf("%s effective mode = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	var cfg RuntimeCfg
+	for _, value := range []string{"on", "true", "off", "false", "onlypc", "onlygc", "onlyjoingc"} {
+		if err := cfg.SetPublicAccessMode(value); err != nil {
+			t.Fatalf("SetPublicAccessMode(%q): %v", value, err)
+		}
+	}
+	if cfg.PublicAccessMode() != "onlyjoingc" || !cfg.Public {
+		t.Fatalf("named mode lost bool truthiness: %+v", cfg)
+	}
+	if err := cfg.SetPublicAccessMode("onlyadmins"); err == nil {
+		t.Fatal("unknown public mode must fail validation")
+	}
+	if _, err := ParseFileConfig([]byte(`{"cfg":{"public":"onlyadmins"}}`)); err == nil {
+		t.Fatal("unknown public mode in config must fail closed")
+	}
+}
+
 func TestSaveFileAtomicNilConfig(t *testing.T) {
 	t.Parallel()
 	if err := SaveFileAtomic(filepath.Join(t.TempDir(), "config.json"), nil); !errors.Is(err, ErrConfigNil) {

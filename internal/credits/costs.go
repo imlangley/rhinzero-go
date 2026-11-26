@@ -1,5 +1,5 @@
 // costs.go — O(1) static map CommandCost (v1 featureCosts.js parity).
-// Every entry matches the exact costs and ZERO_COST_COMMANDS from the JS source.
+// Source costs retained except approved HD/voice alias price corrections.
 package credits
 
 import "strings"
@@ -64,8 +64,11 @@ var commandCosts = map[string]CostSpec{
 	"whatmusic":         {Cost: 5, Category: "ai"},
 	"elevenlabs":        {Cost: 8, Category: "media"},
 	"voice":             {Cost: 8, Category: "media"},
+	"tts":               {Cost: 8, Category: "media"},
+	"vn":                {Cost: 8, Category: "media"},
 	"gtts":              {Cost: 2, Category: "utility"},
 	"remini":            {Cost: 8, Category: "media"},
+	"hd":                {Cost: 8, Category: "media"},
 	"enhance":           {Cost: 8, Category: "media"},
 	"upscale":           {Cost: 8, Category: "media"},
 	"vhd":               {Cost: 20, Category: "media"},
@@ -74,7 +77,11 @@ var commandCosts = map[string]CostSpec{
 	"enhancevideo":      {Cost: 20, Category: "media"},
 	"removebg":          {Cost: 8, Category: "media"},
 	"objectdetection":   {Cost: 5, Category: "media"},
-	"ss":                {Cost: 5, Category: "download"},
+	"ss":                {Cost: 1, Category: "media"},
+	"soundsticker":      {Cost: 1, Category: "media"},
+	"sndsticker":        {Cost: 1, Category: "media"},
+	"sndstik":           {Cost: 1, Category: "media"},
+	"stikersuara":       {Cost: 1, Category: "media"},
 	"ssweb":             {Cost: 5, Category: "download"},
 	"tt":                {Cost: 2, Category: "download"},
 	"tiktok":            {Cost: 2, Category: "download"},
@@ -170,7 +177,7 @@ var commandCosts = map[string]CostSpec{
 	"stiker":            {Cost: 0, Category: "status", ExemptReadOnly: true},
 	"setiker":           {Cost: 0, Category: "status", ExemptReadOnly: true},
 	"s":                 {Cost: 0, Category: "status", ExemptReadOnly: true},
-	"swm":               {Cost: 0, Category: "status", ExemptReadOnly: true},
+	"swm":               {Cost: 1, Category: "media"},
 	"smeme":             {Cost: 1, Category: "media"},
 	"qc":                {Cost: 1, Category: "media"},
 	"quoted":            {Cost: 1, Category: "media"},
@@ -216,14 +223,28 @@ var commandCosts = map[string]CostSpec{
 	"paketsticker":      {Cost: 1, Category: "media"},
 	"stickermeme":       {Cost: 1, Category: "media"},
 	"stikermeme":        {Cost: 1, Category: "media"},
+	"mix":               {Cost: 1, Category: "media"},
+	"rvo":               {Cost: 1, Category: "utility"},
+	"rvome":             {Cost: 1, Category: "utility"},
+	"getviewonce":       {Cost: 1, Category: "utility"},
+	"tagall":            {Cost: 1, Category: "utility"},
+	"tag":               {Cost: 1, Category: "utility"},
+	"hidetag":           {Cost: 1, Category: "utility"},
+	"h":                 {Cost: 1, Category: "utility"},
+	"listgc":            {Cost: 1, Category: "utility"},
+	"listgroup":         {Cost: 1, Category: "utility"},
+	"closetime":         {Cost: 1, Category: "utility"},
+	"opentime":          {Cost: 1, Category: "utility"},
+	"leave":             {Cost: 1, Category: "utility"},
+	"keluar":            {Cost: 1, Category: "utility"},
 }
 
-// CommandCost looks up the cost for a command in O(1). Empty / unknown
-// commands default to cost 1 (v1 parity: the fallback return value).
+// CommandCost looks up static trigger costs in O(1). Empty commands are free;
+// unknown triggers cost 1. Catalog voice aliases are resolved by the dispatcher.
 func CommandCost(cmd string) CostSpec {
 	key := strings.ToLower(strings.TrimSpace(cmd))
 	if key == "" {
-		return CostSpec{Cost: 1, Category: "ai"}
+		return CostSpec{Cost: 0, Category: "status", ExemptReadOnly: true}
 	}
 	if _, ok := zeroCostCommands[key]; ok {
 		return CostSpec{Cost: 0, Category: "status", ExemptReadOnly: true}

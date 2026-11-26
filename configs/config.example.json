@@ -5,8 +5,11 @@
   "botnickname": "",
   "ownername": "",
   "locale": "id",
+  "tts_voices": [],
   "cfg": {
     "public": true,
+    "offline": null,
+    "gcurl": [],
     "ai_interactive": {
       "group": true,
       "private": true,

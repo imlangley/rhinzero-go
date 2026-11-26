@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // ---------- fakes ----------
@@ -22,6 +24,7 @@ type fakeMessenger struct {
 	replies []string
 	reacts  [][3]string // chat, target, emoji
 	revoked [][3]string // chat, sender, msgID
+	sends   []*waE2E.Message
 }
 
 func (f *fakeMessenger) ReplyText(_ context.Context, _, _, _, text string) error {
@@ -36,6 +39,11 @@ func (f *fakeMessenger) React(_ context.Context, chat, target, emoji string) err
 
 func (f *fakeMessenger) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
+	return nil
+}
+
+func (f *fakeMessenger) Send(_ context.Context, _ string, msg *waE2E.Message) error {
+	f.sends = append(f.sends, msg)
 	return nil
 }
 
@@ -240,7 +248,10 @@ func BenchmarkLookup(b *testing.B) {
 // ---------- credit lifecycle ----------
 
 func TestDispatchOwnerBypassesCost(t *testing.T) {
-	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p := newPipeline(t, paidRoute(func(_ context.Context, cc *CommandContext) error {
+		cc.MarkEffect() // Simulate a completed owner operation; this test isolates billing.
+		return nil
+	}))
 	env := dmEnv("msg-owner", "paid")
 	env.SenderJID = ownerJID
 	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
@@ -269,7 +280,10 @@ func TestDispatchInsufficientCredits(t *testing.T) {
 }
 
 func TestDispatchSuccessCommits(t *testing.T) {
-	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p := newPipeline(t, paidRoute(func(ctx context.Context, cc *CommandContext) error {
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "done")
+	}))
+	p.drainDaily(t)
 	p.grantCredits(t, 100)
 	env := dmEnv("msg-ok", "paid")
 	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
@@ -278,8 +292,20 @@ func TestDispatchSuccessCommits(t *testing.T) {
 	if n := p.txCount(t); n != 1 {
 		t.Fatalf("%d reservation rows, want 1", n)
 	}
-	if status := p.txStatus(t); status != "committed" {
-		t.Fatalf("tx status = %s, want committed", status)
+	if status, refunded := p.txStatusAndRefunded(t); status != "committed" || refunded != 0 {
+		t.Fatalf("ledger = {%s, refunded:%d}, want {committed, 0}", status, refunded)
+	}
+	if p.credits(t) != 99 || p.commandCount(t) != 1 {
+		t.Fatalf("balance/count = %d/%d, want 99/1", p.credits(t), p.commandCount(t))
+	}
+	if len(p.msgr.replies) != 1 || p.msgr.replies[0] != "done" {
+		t.Fatalf("replies = %q, want one delivered result", p.msgr.replies)
+	}
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultDuplicate {
+		t.Fatalf("redelivery = %v, want Duplicate", got)
+	}
+	if p.txCount(t) != 1 || p.commandCount(t) != 1 || len(p.msgr.replies) != 1 {
+		t.Fatal("redelivery charged, counted or sent again")
 	}
 }
 
@@ -380,7 +406,10 @@ func TestDispatchGuardRejectionDoesNotRetry(t *testing.T) {
 }
 
 func TestDispatchPrivateMode(t *testing.T) {
-	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
+	p := newPipeline(t, paidRoute(func(_ context.Context, cc *CommandContext) error {
+		cc.MarkEffect() // Simulate a completed operation after the mode guard admits it.
+		return nil
+	}))
 	p.d.Config = func() bool { return false }
 
 	env := dmEnv("msg-priv", "paid")
@@ -415,7 +444,10 @@ func TestDispatchGroupBan(t *testing.T) {
 func TestDispatchRateLimited(t *testing.T) {
 	p := newPipeline(t, RouteSpec{
 		Name: "spammy", RateLimitPerMin: 1,
-		Handler: func(context.Context, *CommandContext) error { return nil },
+		Handler: func(_ context.Context, cc *CommandContext) error {
+			cc.MarkEffect() // Simulate completed work; only the second frame is rate-limited.
+			return nil
+		},
 	})
 	now := time.Now()
 	if got := p.d.Dispatch(context.Background(), dmEnv("msg-rl-1", "spammy"), now); got != ResultOK {
@@ -433,6 +465,7 @@ func TestDispatchTimerStages(t *testing.T) {
 	p := newPipeline(t, RouteSpec{
 		Name: "timing", Handler: func(ctx context.Context, got *CommandContext) error {
 			cc = got
+			cc.MarkEffect() // Simulate completed work so timing covers the success path.
 			return nil
 		},
 	})
@@ -489,7 +522,11 @@ func TestDispatchAdminGuardPassesForGroupAdmin(t *testing.T) {
 	p := newPipeline(t, RouteSpec{
 		Name: "kick", Category: "group", GroupOnly: true,
 		AdminOnly: true, BotAdminRequired: true,
-		Handler: func(context.Context, *CommandContext) error { ran++; return nil },
+		Handler: func(_ context.Context, cc *CommandContext) error {
+			ran++
+			cc.MarkEffect() // Simulate a completed group mutation after admin admission.
+			return nil
+		},
 	})
 	ag := &adminGroups{fakeGroups{banned: map[string]bool{}}}
 	p.d.Groups = ag
@@ -530,7 +567,10 @@ func (f *fakePresence) SendChatState(_ context.Context, _ string, composing bool
 }
 
 func TestDispatchTypingPresenceComposingThenPaused(t *testing.T) {
-	p := newPipeline(t, RouteSpec{Name: "ok", Category: "misc", Handler: func(context.Context, *CommandContext) error { return nil }})
+	p := newPipeline(t, RouteSpec{Name: "ok", Category: "misc", Handler: func(_ context.Context, cc *CommandContext) error {
+		cc.MarkEffect() // Simulate completed work; presence/latency are the contract under test.
+		return nil
+	}})
 	fp := &fakePresence{}
 	p.d.Presence = fp
 	p.d.AutoTyping = func() bool { return true }
@@ -543,7 +583,10 @@ func TestDispatchTypingPresenceComposingThenPaused(t *testing.T) {
 }
 
 func TestDispatchTypingPresenceDisabledSendsNothing(t *testing.T) {
-	p := newPipeline(t, RouteSpec{Name: "ok", Category: "misc", Handler: func(context.Context, *CommandContext) error { return nil }})
+	p := newPipeline(t, RouteSpec{Name: "ok", Category: "misc", Handler: func(_ context.Context, cc *CommandContext) error {
+		cc.MarkEffect() // Simulate completed work; presence/latency are the contract under test.
+		return nil
+	}})
 	fp := &fakePresence{}
 	p.d.Presence = fp
 	p.d.AutoTyping = func() bool { return false }
@@ -552,5 +595,75 @@ func TestDispatchTypingPresenceDisabledSendsNothing(t *testing.T) {
 	}
 	if len(fp.calls) != 0 {
 		t.Fatalf("presence calls = %d, want 0 when autotyping off", len(fp.calls))
+	}
+}
+
+// ---------- command_latency (v1 dispatcher.js:388 parity) ----------
+
+func countLatencyLogs(t *testing.T, buf *bytes.Buffer) (count int, outcome string) {
+	t.Helper()
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		if !strings.Contains(line, "command_latency") {
+			continue
+		}
+		count++
+		for _, field := range strings.Fields(line) {
+			if val, ok := strings.CutPrefix(field, "outcome="); ok {
+				outcome = val
+			}
+		}
+	}
+	return count, outcome
+}
+
+func TestDispatchCommandLatencyLoggedOnceOnSuccess(t *testing.T) {
+	var buf bytes.Buffer
+	p := newPipeline(t, RouteSpec{Name: "ok", Category: "misc", Handler: func(_ context.Context, cc *CommandContext) error {
+		cc.MarkEffect() // Simulate completed work; presence/latency are the contract under test.
+		return nil
+	}})
+	p.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-lat-ok", "ok"), time.Now()); got != ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	count, outcome := countLatencyLogs(t, &buf)
+	if count != 1 {
+		t.Fatalf("command_latency logged %d times, want exactly 1:\n%s", count, buf.String())
+	}
+	if outcome != "ok" {
+		t.Fatalf("outcome = %q, want ok", outcome)
+	}
+	if !strings.Contains(buf.String(), "msg_id=msg-lat-ok") || !strings.Contains(buf.String(), "cmd=ok") {
+		t.Fatalf("latency line missing ids/cmd:\n%s", buf.String())
+	}
+}
+
+func TestDispatchCommandLatencyLoggedOnceOnHandlerError(t *testing.T) {
+	var buf bytes.Buffer
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return errors.New("boom") }))
+	p.grantCredits(t, 100)
+	p.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-lat-fail", "paid"), time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed", got)
+	}
+	count, outcome := countLatencyLogs(t, &buf)
+	if count != 1 {
+		t.Fatalf("command_latency logged %d times, want exactly 1:\n%s", count, buf.String())
+	}
+	if outcome != "failed" {
+		t.Fatalf("outcome = %q, want failed", outcome)
+	}
+}
+
+func TestDispatchUnknownCommandLogsLatency(t *testing.T) {
+	var buf bytes.Buffer
+	p := newPipeline(t)
+	p.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-lat-unknown", "nosuch"), time.Now()); got != ResultUnknownCommand {
+		t.Fatalf("dispatch = %v, want ResultUnknownCommand", got)
+	}
+	count, outcome := countLatencyLogs(t, &buf)
+	if count != 1 || outcome != "unknown" {
+		t.Fatalf("command_latency count=%d outcome=%q, want 1/unknown:\n%s", count, outcome, buf.String())
 	}
 }

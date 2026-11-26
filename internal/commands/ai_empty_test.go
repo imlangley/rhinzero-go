@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,9 +159,9 @@ func assertEmptyDispatchState(t *testing.T, db *store.DB, chat string, before in
 }
 
 // TestRhinEmptyCompletionHandlerIsOrdinaryError proves the .rhin handler turns
-// an empty provider completion into an ordinary non-UsageError and does not
-// self-reply or persist an assistant row. h.run aborts on error, so the handler
-// is invoked directly.
+// an empty provider completion into an ordinary non-UsageError, sends exactly
+// v1's retry hint (rhinService.js:482-499), and never persists an assistant row.
+// h.run aborts on error, so the handler is invoked directly.
 func TestRhinEmptyCompletionHandlerIsOrdinaryError(t *testing.T) {
 	h := newHarness(t)
 	h.deps.AI = emptyAIEngine(t, h, emptyProviderFunc(func(context.Context, ai.ChatRequest) (ai.ChatResponse, error) {
@@ -183,8 +184,8 @@ func TestRhinEmptyCompletionHandlerIsOrdinaryError(t *testing.T) {
 	if err := route.Spec.Handler(context.Background(), cc); err == nil {
 		t.Fatal("empty completion returned nil error (silent success)")
 	}
-	if len(h.msgr.replies) != 0 {
-		t.Fatalf("handler self-replied on failure: %v", h.msgr.replies)
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "coba ulang") {
+		t.Fatalf("handler reply = %v, want exactly the v1 retry hint", h.msgr.replies)
 	}
 	assertUserOnlyHistory(t, h.db, chat, 1)
 	assertNoAIAccounting(t, h.db, chat)
@@ -194,8 +195,8 @@ func TestRhinEmptyCompletionHandlerIsOrdinaryError(t *testing.T) {
 // for the text-only direct and tool-backed synthesis paths. An empty completion
 // is a provider failure: ResultFailed after a full refund, exactly one
 // cost-1/refunded/refunded-1 ledger row, no XP/AIUsage/Command counters, and
-// user-only history. The canonical retry really invokes the provider again and
-// the third delivery is a terminal duplicate.
+// user-only history. The handler sends v1's single retry hint, so a redelivery
+// of the same frame is a terminal duplicate (no second call, no second row).
 //
 // NOTE: the baseline dispatcher sends NO terminal reply for a real handler
 // error (only media failures get feedback), so no reply is asserted here. The
@@ -265,23 +266,25 @@ func TestRhinEmptyCompletionDispatcherRefundsAndRetries(t *testing.T) {
 				t.Fatalf("provider calls = %d, want %d", calls, tc.wantPerAttempt)
 			}
 
-			// The canonical retry really invokes the provider once more.
-			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultFailed {
-				t.Fatalf("retry dispatch = %v, want Failed", got)
+			// v1 answers an empty completion with a retry hint, so the frame is
+			// already answered: a redelivery is a terminal duplicate, not a
+			// second provider call and a second ledger row.
+			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
+				t.Fatalf("retry dispatch = %v, want Duplicate (frame already answered)", got)
 			}
-			assertEmptyDispatchState(t, h.db, chat, before, 2, 2)
-			if calls != tc.wantPerAttempt*2 {
-				t.Fatalf("provider calls after retry = %d, want %d", calls, tc.wantPerAttempt*2)
+			assertEmptyDispatchState(t, h.db, chat, before, 1, 1)
+			if calls != tc.wantPerAttempt {
+				t.Fatalf("provider calls after retry = %d, want %d", calls, tc.wantPerAttempt)
 			}
 
 			// The third delivery is a terminal duplicate: no call, no new row.
 			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
 				t.Fatalf("third delivery = %v, want Duplicate", got)
 			}
-			if calls != tc.wantPerAttempt*2 {
-				t.Fatalf("provider calls after duplicate = %d, want %d", calls, tc.wantPerAttempt*2)
+			if calls != tc.wantPerAttempt {
+				t.Fatalf("provider calls after duplicate = %d, want %d", calls, tc.wantPerAttempt)
 			}
-			assertRefundedLedger(t, h.db, 2)
+			assertRefundedLedger(t, h.db, 1)
 		})
 	}
 }

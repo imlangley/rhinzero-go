@@ -54,14 +54,49 @@ type Env struct {
 	PELMaxFetch      int           // PEL_MAX_FETCH (default 6)
 	ToolResultBudget int           // AI_TOOL_RESULT_CHAR_BUDGET (default 12000)
 
+	// v1 chatClient.js:394-397. Only "low"|"medium"|"high" reach a reasoning
+	// model as reasoning_effort; anything else is dropped to none.
+	ThinkingEffort string // THINKING_EFFORT
+
+	// Image generation/editing options (v1 rhinImageEdit.js:29-60). Each enum is
+	// validated against the source's allowed set and falls back to its source
+	// default; these are the ONLY fields the /images/generations body consumes.
+	ImageEditSize        string // IMAGE_EDIT_SIZE (default "auto")
+	ImageEditQuality     string // IMAGE_EDIT_QUALITY (default "low")
+	ImageEditBackground  string // IMAGE_EDIT_BACKGROUND (default "auto")
+	ImageEditDetail      string // IMAGE_EDIT_DETAIL (default "low")
+	ImageEditCodec       string // IMAGE_EDIT_CODEC (default "png")
+	ImageEditResponseFmt string // IMAGE_EDIT_RESPONSE_FORMAT (default "json")
+	ImageEditCompression int    // IMAGE_EDIT_COMPRESSION (default 80, clamped 0-100)
+	ImageEditMaxOutputMB int    // IMAGE_EDIT_MAX_OUTPUT_MB (default 15, clamped <=16)
+
+	// Storage (Cloudflare R2; v1 toolkit/storage/r2.js). Uploads stay off until
+	// R2_ENABLED is true and every credential below is present; R2_BACKUP_ENABLED
+	// is intentionally NOT modeled (no automatic live-data backup consumer).
+	R2Enabled         bool   // R2_ENABLED
+	R2AccountID       string // R2_ACCOUNT_ID
+	R2AccessKeyID     string // R2_ACCESS_KEY_ID
+	R2SecretAccessKey string // R2_SECRET_ACCESS_KEY
+	R2Bucket          string // R2_BUCKET (default "rhinzero")
+	R2PublicBaseURL   string // R2_PUBLIC_BASE_URL (no default: public URL only when set)
+	R2SignedURLTTL    int    // R2_SIGNED_URL_TTL_SECONDS (default 3600)
+	R2MaxUploadMB     int    // R2_MAX_UPLOAD_MB (default 16, hard cap 32 for bot RAM)
+	R2PublicStickers  bool   // R2_PUBLIC_STICKERS (opt-in public sticker visibility)
+
 	// Downloaders
-	YTDLPConcurrency int    // YTDLP_CONCURRENCY (default 2)
-	YTDLPMaxQueue    int    // YTDLP_MAX_QUEUE (default 50)
-	GalleryDLBinary  string // GALLERY_DL_BINARY
-	DownloaderProxy  string // DOWNLOADER_PROXY
+	YTDLPConcurrency     int    // YTDLP_CONCURRENCY (default 2)
+	YTDLPMaxQueue        int    // YTDLP_MAX_QUEUE (default 50)
+	YTDLPPriority        bool   // YTDLP_PRIVATE_PRIORITY (only "1" enables)
+	GalleryDLConcurrency int    // GALLERY_DL_CONCURRENCY (default 3)
+	GalleryDLMaxQueue    int    // GALLERY_DL_MAX_QUEUE (default 50)
+	GalleryDLBinary      string // GALLERY_DL_BINARY
+	DownloaderProxy      string // DOWNLOADER_PROXY
+	YTDLPCookies         string // YTDLP_COOKIES
+	GalleryDLCookies     string // GALLERY_DL_COOKIES
 
 	// Keys
-	XTermAPIKey       string // XTERM_API_KEY
+	XTermAPIKey       string // XTERM_API_KEY / TERMAI_API_KEY
+	XTermAPIURL       string // XTERM_API_URL / TERMAI_API_URL
 	TermauCDNKey      string // TERMAI_CDN_KEY
 	TenorAPIKey       string // TENOR_API_KEY
 	PixivRefreshToken string // PIXIV_REFRESH_TOKEN
@@ -90,8 +125,7 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 			}
 		}
 		return def
-	}
-	// giFallback reads two env names in priority order (canonical then legacy alias).
+	} // giFallback reads two env names in priority order (canonical then legacy alias).
 	giFallback := func(primary, legacy string, def int) int {
 		if primary != "" {
 			if n, err := strconv.Atoi(strings.TrimSpace(primary)); err == nil && n > 0 {
@@ -117,6 +151,21 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		if v, ok := lookup(name); ok {
 			if b, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
 				return b
+			}
+		}
+		return def
+	}
+	// giClamped clamps a numeric env value into [min,max]; blank/garbage -> def.
+	giClamped := func(name string, def, min, max int) int {
+		if v, ok := lookup(name); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				if n < min {
+					return min
+				}
+				if n > max {
+					return max
+				}
+				return n
 			}
 		}
 		return def
@@ -168,12 +217,40 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		PELMaxFetch:      gi("PEL_MAX_FETCH", 6),
 		ToolResultBudget: gi("AI_TOOL_RESULT_CHAR_BUDGET", 12000),
 
+		ThinkingEffort: normalizeThinkingEffort(g("THINKING_EFFORT")),
+
+		ImageEditSize:        imageEnum(g("IMAGE_EDIT_SIZE"), imageEditSizes, "auto"),
+		ImageEditQuality:     imageEnum(g("IMAGE_EDIT_QUALITY"), imageEditQualities, "low"),
+		ImageEditBackground:  imageEnum(g("IMAGE_EDIT_BACKGROUND"), imageEditBackgrounds, "auto"),
+		ImageEditDetail:      imageEnum(g("IMAGE_EDIT_DETAIL"), imageEditDetails, "low"),
+		ImageEditCodec:       imageEnum(g("IMAGE_EDIT_CODEC"), imageEditCodecs, "png"),
+		ImageEditResponseFmt: imageEnum(g("IMAGE_EDIT_RESPONSE_FORMAT"), imageEditResponseFmts, "json"),
+		ImageEditCompression: giClamped("IMAGE_EDIT_COMPRESSION", 80, 0, 100),
+		ImageEditMaxOutputMB: giClamped("IMAGE_EDIT_MAX_OUTPUT_MB", 15, 1, maxImageOutputMB),
+
+		R2Enabled:         gb("R2_ENABLED", false),
+		R2AccountID:       strings.TrimSpace(g("R2_ACCOUNT_ID")),
+		R2AccessKeyID:     strings.TrimSpace(g("R2_ACCESS_KEY_ID")),
+		R2SecretAccessKey: strings.TrimSpace(g("R2_SECRET_ACCESS_KEY")),
+		R2Bucket:          firstNonEmpty(strings.TrimSpace(g("R2_BUCKET")), "rhinzero"),
+		R2PublicBaseURL:   strings.TrimSuffix(strings.TrimSpace(g("R2_PUBLIC_BASE_URL")), "/"),
+		R2SignedURLTTL:    gi("R2_SIGNED_URL_TTL_SECONDS", 3600),
+		R2MaxUploadMB:     giClamped("R2_MAX_UPLOAD_MB", 16, 1, maxR2UploadMB),
+		R2PublicStickers:  gb("R2_PUBLIC_STICKERS", false),
+
 		YTDLPConcurrency: gi("YTDLP_CONCURRENCY", 2),
 		YTDLPMaxQueue:    gi("YTDLP_MAX_QUEUE", 50),
-		GalleryDLBinary:  g("GALLERY_DL_BINARY"),
-		DownloaderProxy:  g("DOWNLOADER_PROXY"),
+		// v1 uses === "1"; ParseBool in gb would also accept "true".
+		YTDLPPriority:        strings.TrimSpace(g("YTDLP_PRIVATE_PRIORITY")) == "1",
+		GalleryDLConcurrency: gi("GALLERY_DL_CONCURRENCY", 3),
+		GalleryDLMaxQueue:    gi("GALLERY_DL_MAX_QUEUE", 50),
+		GalleryDLBinary:      g("GALLERY_DL_BINARY"),
+		DownloaderProxy:      g("DOWNLOADER_PROXY"),
+		YTDLPCookies:         strings.TrimSpace(g("YTDLP_COOKIES")),
+		GalleryDLCookies:     strings.TrimSpace(g("GALLERY_DL_COOKIES")),
 
-		XTermAPIKey:       g("XTERM_API_KEY"),
+		XTermAPIKey:       firstNonEmpty(g("XTERM_API_KEY"), g("TERMAI_API_KEY")),
+		XTermAPIURL:       strings.TrimSpace(firstNonEmpty(g("XTERM_API_URL"), g("TERMAI_API_URL"))),
 		TermauCDNKey:      g("TERMAI_CDN_KEY"),
 		TenorAPIKey:       g("TENOR_API_KEY"),
 		PixivRefreshToken: g("PIXIV_REFRESH_TOKEN"),
@@ -181,6 +258,48 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		LogLevel:                firstNonEmpty(strings.ToLower(strings.TrimSpace(g("LOG_LEVEL"))), "info"),
 		PanelRedaction:          firstNonEmpty(strings.ToLower(strings.TrimSpace(g("PANEL_REDACTION"))), "off"),
 		HealthReadinessCacheTTL: gd("HEALTH_READINESS_CACHE_MS", 30*time.Second),
+	}
+}
+
+// Image-edit option enum sets are copied verbatim from v1 rhinImageEdit.js:29-58.
+var (
+	imageEditSizes        = []string{"auto", "1024x1024", "1024x1536", "1536x1024", "1024x1792", "1792x1024"}
+	imageEditQualities    = []string{"auto", "low", "medium", "high", "standard", "hd"}
+	imageEditBackgrounds  = []string{"auto", "transparent", "opaque"}
+	imageEditDetails      = []string{"auto", "low", "high", "original"}
+	imageEditCodecs       = []string{"png", "jpeg", "webp"}
+	imageEditResponseFmts = []string{"json", "b64_json", "binary"}
+)
+
+const (
+	// maxImageOutputMB bounds IMAGE_EDIT_MAX_OUTPUT_MB (v1 default 15; this bot
+	// caps at 16 MiB so one decoded result fits the bot's RAM budget).
+	maxImageOutputMB = 16
+	// maxR2UploadMB hard-caps R2_MAX_UPLOAD_MB regardless of operator input, so a
+	// configured value can never force a multi-hundred-MiB in-memory buffer.
+	maxR2UploadMB = 32
+)
+
+// imageEnum trims/lowercases and keeps only a source-listed value, else the
+// source default (v1's `allowed()` helper, rhinImageEdit.js:24-27).
+func imageEnum(raw string, allowed []string, fallback string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	for _, a := range allowed {
+		if v == a {
+			return v
+		}
+	}
+	return fallback
+}
+
+// normalizeThinkingEffort keeps only the v1-accepted values (chatClient.js:396);
+// anything else is treated as unset so no bogus reasoning_effort is sent.
+func normalizeThinkingEffort(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "low", "medium", "high":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
 	}
 }
 

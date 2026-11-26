@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
 // Runner executes ffmpeg commands with bounded time, temp-file isolation, and
@@ -71,6 +73,7 @@ func (r *Runner) run(ctx context.Context, input io.Reader, args ...string) ([]by
 	argv = append(argv, outPath)
 
 	cmd := exec.CommandContext(ctx, r.Bin, argv...)
+	proctree.Configure(cmd, proctree.DefaultGrace)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -125,7 +128,7 @@ func (r *Runner) EncodeVideoToWebP(ctx context.Context, src []byte, t Tier, dura
 		"-q:v", fmt.Sprintf("%d", t.Quality),
 		"-threads", "0",
 		"-an",
-		"-vsync", "0",
+		"-fps_mode", "passthrough",
 		"-f", "webp",
 	}
 	return r.run(ctx, bytes.NewReader(src), args...)
@@ -140,6 +143,7 @@ func (r *Runner) Available() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "-version")
+	proctree.Configure(cmd, proctree.DefaultGrace)
 	out, err := cmd.Output()
 	return err == nil && len(out) > 0 && strings.Contains(string(out), "ffmpeg")
 }
