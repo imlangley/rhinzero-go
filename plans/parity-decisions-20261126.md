@@ -56,7 +56,7 @@ Belum terverifikasi: semua device/live provider. Full gate dijalankan parent set
 - Queue caps + priority lane — SELESAI 2026-11-26: gallery 3/50 dari env (`GALLERY_DL_CONCURRENCY`, `GALLERY_DL_MAX_QUEUE`; sebelumnya 2/20), yt 2/50, `SubmitPriority` untuk yt-dlp saja saat `YTDLP_PRIVATE_PRIORITY=1` dan chat pribadi, teks antre penuh versi v1.
 - `/api/search/youtube` (search interaktif) — tidak dibutuhkan: command butuh URL, bukan query bebas.
 - Panel admin owner + monitoring — belum ada (server cuma health endpoints).
-- `cmd`, `badwords` global, `links` global, `fquoted`, `response` — sengaja tidak diimport migrasi (tidak ada target Go); dilaporkan di report migrasi.
+- `cmd`, `links` global, `fquoted`, `response` — sengaja tidak diimport migrasi (tidak ada target Go); dilaporkan di report migrasi. `badwords` global diimport sejak lane moderasi (2026-11-26).
 - Race check, device render, live provider (Termai/Langley/Google TTS/AniList/Kitsu/yt-dlp/gallery-dl) — semuanya belum diverifikasi live.
 
 ## Persiapan rilis (2026-11-26, BERJALAN)
@@ -66,10 +66,22 @@ Belum terverifikasi: semua device/live provider. Full gate dijalankan parent set
 - Target runtime: **Linux only** (operator, 2026-11-26). Jalur Unix `internal/proctree` = jalur produksi dan harus dibuktikan di Linux; jalur Windows (`taskkill`) hanya dev/tes lokal.
 - Review proctree/queue selesai: oracle ACCEPT WITH FIXES → koreksi diterapkan (batas `taskkill`, guard pid, tes cucu Unix, de-flake tes); ditolak: ubah kontrak `CloseContext`, probe SIGKILL. Bukti Linux hanya lewat CI Ubuntu (operator: tidak memasang WSL).
 - Dokumen yang di-push (keputusan operator 2026-11-26: jangan banyak dokumen di GitHub): `plans/PROGRESS.md`, `plans/STACK.md`, file ini, `plans/v1-reading/{README.md,coverage.md,porting-contracts.md,inventory.py,test_inventory.py}`, `deploy/**` (runbook + script + tes). Catatan kerja lain (37 file: notes per lane, records JSON, `inventory.tsv`, audit stack, detail porting, port notes pack) hanya ada di mesin operator dan di-ignore lewat `.gitignore`.
+- Wajib port sebelum rilis (operator 2026-11-26): `.blacklist`/`.unblacklist`, `.badword` global, auto-update yt-dlp + gallery-dl, `.setthumb` (gambar dan video, deteksi otomatis; media untuk `.menu` dan `.allmenu`). Latar `.badword`: daftar kata terlarang owner untuk command berteks bebas (search/downloader), bukan filter chat; sumber `helpers/eventHub/dispatcher.js:168-183`.
+- Fase 1B scratch selesai: 21 file / 51 hunk terselesaikan, keputusan merge untuk empty completion, revoke dan tema `.menu`, fix GitHub #6-#13 terbukti bertahan di jalur hidup; gate scratch hijau sebelum pekerjaan UI (build, vet, `gofmt -s`, lint 0, full suite `-shuffle=on`, build Linux ELF).
+- Koreksi antre untuk fase 2: (1) empty completion harus lewat `dispatch.UsageError` (satu pesan, refund penuh), bukan reply handler + error yang memicu pesan refund kedua; (2) C11 ditambah 2 file deploy yang termodifikasi (`deploy/CUTOVER_RUNBOOK.md`, `deploy/provision-deps.sh`); (3) snapshot scratch di-refresh dari main setelah semua patch lane (UI, moderasi, auto-update) masuk.
 - Hygiene sebelum commit (sudah dikerjakan parent): `__pycache__/` masuk `.gitignore`; `.ignore` (artefak oh-my-opencode-slim) tidak di-stage; 8 path absolut `C:\Users\...` di 7 file notes diganti path relatif; scan pola secret/token/JID/IP pada semua file berubah: tidak ada kredensial asli terdeteksi (fixture test saja). `deploy/adapt_v1.py` + `stage_cookies.py` bersih menurut pola; belum dibaca baris per baris.
-- Gate tree gabungan dan CI belum dijalankan; status dirilis setelah Phase 2.
+- Gate tree gabungan: lolos lokal 2026-11-27 (lihat bagian Rilis di bawah); CI Linux dibuktikan lewat PR.
 
 ## UI/UX WhatsApp (mandat operator 2026-11-26)
+
+### Status lane sebelum integrasi
+
+- Aturan delegasi operator: tidak mengirim pesan tambahan ke agent aktif kecuali revisi penting; recovery hanya setelah task berhenti/error. Maksimal 3 lane aktif.
+- Auto-update: patch baseline `9ec5b21` tersedia (14 file, 81760 byte setelah koreksi). Parent menjalankan sendiri build/vet seluruh snapshot, tes toolsupdate+config (`-shuffle=on`), tes app (74s), lint terarah 0 issues, Linux cross-build + vet. Koreksi: `api.github.com` allowlist; pre-smoke + checksum + fsync lalu rename-over atomic di Linux dengan backup hardlink/copy; fail-closed checksum; env adapter + no-downgrade provision. Oracle review P1 rotasi dan env dimasukkan, lalu fixer membenahi. Bukan rilis: deployment script belum dijalankan untuk instalasi sungguhan dan tidak ada live HTTP.
+- Parent membaca API release publik: yt-dlp `2026.11.23` memiliki `yt-dlp_linux` dan `SHA2-256SUMS`; gallery-dl `v1.32.21` memiliki `gallery-dl.bin` dan `SHA256SUMS`. Checksum gallery diambil dan nama/file-format GNU diverifikasi. Ini verifikasi metadata rilis, bukan eksekusi binary atau tes downloader live.
+- Moderasi: patch baseline `3a906fa` tersedia (75315 byte). Parent menjalankan sendiri store/dispatch/migrate/commands tests dan vet: lolos; revisi blacklist mencakup `HandleInboundMessage`, duplicate branch dihapus, public gate urutannya dipertahankan sesuai v1, migrasi badword strict/lenient + union-cap diuji. Parent menjalankan ulang tes blacklist app 8.5s + focused command tests 0.1s. Masih perlu review patch final dan full gate gabungan; idempotent concurrent add dapat melaporkan perubahan yang terjadi paralel (ditandai residual oleh fixer).
+- UI/menu: oracle menemukan P1 perubahan `commandWords` merusak separator koma; designer memperbaiki fungsi dan menambah `TestCommandWordsSplitsOnCommas` (a,b / a, b / a ,b). Parent menjalankan tes fokus + lint commands: 0 issues. Revisi UI lain: CTA harus URL absolut valid; setiap chunk menu berbingkai; `.menu all` pakai media yang sama dengan `.allmenu`. Handoff terminal patch/check masih ditunggu untuk memastikan semua perbaikan tersebut ada di patch akhir, bukan hanya di worktree. Semua koreksi itu sudah ada di kandidat terintegrasi.
+- Ketiga lane (auto-update, moderasi, UI) sudah diintegrasikan ke tree gabungan dan lolos gate lokal; lihat bagian Rilis di bawah.
 
 - Semua teks buatan bot wajib seragam dan lebih baik dari v1 (v1 = referensi, bukan untuk disalin).
 - List interactive: row hanya `title` + `id` (tanpa `description`/`desc`), section memakai `highlight_label`; audit field lengkap mengikuti v1 (`single_select`, `quick_reply`, `cta_url`).
@@ -95,3 +107,21 @@ Implemented-not-wired: replay sound-sticker (S); import `response` (S): fitur ad
 Lima koleksi yang dilewati migrasi: `cmd` (target ada, butuh chat key), `badwords` (fitur global tidak ada), `links` (hanya default global; per-grup sudah ikut `preferences`), `fquoted` (tidak ada konsep), `response` (belum disambung).
 
 Dicek parent: `.game` tanpa renderer dulu mengembalikan nil sehingga lease di-commit. Diperbaiki 2026-11-26 menjadi `dispatch.UsageError` (refund penuh + satu teks bantuan); tes `TestGameWithoutRendererIsUsageOutcome`. Di produksi renderer selalu dipasang (`internal/app/runtime.go:281`), jadi jalur ini hanya terjadi tanpa wiring.
+
+## Rilis: satu PR terintegrasi (2026-11-27)
+
+- Keputusan operator 2026-11-27: seluruh batch masuk lewat **satu PR** ke `main`. Ini deviasi dari CONTRIBUTING ("satu PR per step").
+- Branch `feat/parity-integration-20261126`, dibangun dari GitHub `main` `1330cc4`:
+  - `a26a21e` snapshot pekerjaan lokal yang belum di-push (tree identik dengan snapshot scratch). Dibandingkan dengan worktree `main` saat itu, hanya beda di file game dan dua dokumen `plans/` (diperbarui di commit berikutnya), plus `.ignore` yang sengaja tidak ikut.
+  - `e8b6655` merge GitHub `main` (PR #6–#13) ke snapshot itu. Cek per-path terhadap merge-base `0a61ca4`: 46 path berubah di sisi GitHub dan 343 di sisi lokal; path yang tidak identik dengan salah satu sisi hanyalah file yang memang disesuaikan saat resolusi (19 file konflik, test kedua suite, kartu menu dan pengaturan, dokumen).
+  - `33c9773` fix(games): `.game` tanpa renderer kini `dispatch.UsageError`.
+  - `b8f989d` feat(parity): moderasi (`.blacklist`/`.unblacklist`, `.badword` global, migrasi 7, import `badwords` v1), auto-update yt-dlp/gallery-dl, tema UI WhatsApp, `.setthumb`/`.setvideo`, `.allmenu`/`.menuall`, dan `go mod tidy`.
+  - Commit docs: pembaharuan dua dokumen `plans/` ini.
+- Review: oracle ACCEPT, 0 temuan P0–P2, untuk updater (checksum, smoke test, rename atomik, backup), guard badword dan urutannya, blacklist setelah public gate, tema UI, dan fix game. Tidak direview dalam: converter, document, downloader, provider AI, dan sebagian besar deploy script.
+- Koreksi yang masuk saat integrasi: `commandWords` memisahkan koma lagi (`TestCommandWordsSplitsOnCommas`); CTA menu hanya untuk URL absolut http(s) valid; setiap chunk `.allmenu` berbingkai sendiri; `.menu all` memakai media dan teks yang sama dengan `.allmenu`; jawaban kosong AI menjadi usage outcome (satu pesan "hm? coba ulang / sebut lebih jelas yang mau dicari.", tanpa baris gagal kedua); emoji dihapus dari caption `.animesearch` dan bullet `.aipreset`/`.aiedit`; `TestMigrationSevenAppliesOnceToExistingVersionSixDB`.
+- Gate lokal (Windows, tree `b8f989d`): `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...` (38 paket ok, 0 FAIL), `golangci-lint run` (0 issues), `gofmt -l .` kosong, `go mod tidy -diff` bersih, `git diff --check` bersih, cross-build `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` menghasilkan ELF 64-bit. Race tidak dijalankan lokal (butuh compiler C); CI Ubuntu menjalankan `go test -race`.
+- Inventaris gap (bagian di atas): butir 2 (auto-update), 3 (`.badword` global), 4 (`.blacklist`/`.unblacklist`) dan `.setthumb`/`.setvideo` sudah ada di batch ini. Butir lain di daftar itu tidak dikerjakan di batch ini.
+- Belum diverifikasi: CI Linux, render di device WhatsApp (list, tombol, CTA, `highlight_label`, media menu), provider live, pemasangan nyata yt-dlp/gallery-dl. Varian `.menu` `location`, `interactive-product`, `interactive-order`, `rich` belum terport karena butuh data asli operator.
+- Risiko diketahui: balasan "berubah" pada `.blacklist add` bisa keliru saat dua admin menambah bersamaan (tulisannya tetap benar); entri blacklist nomor PN dari v1 tidak cocok dengan pengirim LID tanpa mapping terpercaya; video menu lebih dari 60 detik lolos bila pesan tidak membawa durasi; `theme.go` (cyberBox, PR #13) sudah tidak punya pemanggil hidup tetapi masih diuji.
+- Merge harus memakai merge commit, bukan squash atau rebase, agar histori lokal (156 commit sebelum snapshot) tercatat di `main`.
+- Produksi tidak disentuh. Deploy butuh instruksi operasional baru: backup, rekonsiliasi delta Node ke Go di salinan terpisah, switch, cek device.
