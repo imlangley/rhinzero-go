@@ -67,16 +67,13 @@ func (dp *Deps) gameCmd() dispatch.HandlerFunc {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 				fmt.Sprintf("game tidak dikenal: %q. ketik `.game` untuk daftar.", shown))
 		}
-		sender := dp.GameRenderer
-		if sender == nil {
-			// No rich-HTML adapter wired: the honest answer is the catalog
-			// help, never a claim that a game was sent.
-			// integration note: this path currently returns nil (counted as
-			// success). v1 charged Cost 1 for .game; when the dispatcher
-			// grows a usage-refund path, this degradation should reuse it
-			// instead of committing the lease - do not fake a success here.
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, gameHelp())
+		if dp.GameRenderer == nil {
+			// No rich-HTML adapter wired: nothing was delivered, so this is the
+			// shared usage outcome (full refund, one help message). Returning nil
+			// here would commit the lease for a game that was never sent.
+			return &dispatch.UsageError{Message: gameHelp()}
 		}
+		sender := dp.GameRenderer
 		html, err := games.HTML(entry)
 		if err != nil {
 			return fmt.Errorf("game %s: %w", entry.Name, err)

@@ -62,7 +62,7 @@ func newGameHarness(t *testing.T) *gameHarness {
 	return h
 }
 
-func (h *gameHarness) run(t *testing.T, msgID, sender, cmd string, args ...string) {
+func (h *gameHarness) run(t *testing.T, msgID, sender, cmd string, args ...string) *dispatch.UsageError {
 	t.Helper()
 	env := ingest.Envelope{
 		MessageID: msgID, ChatJID: userJID, SenderJID: sender,
@@ -79,9 +79,20 @@ func (h *gameHarness) run(t *testing.T, msgID, sender, cmd string, args ...strin
 		IsOwner:  strings.HasPrefix(sender, "628999"),
 		Reply:    h.msgr,
 	}
-	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+	err := route.Spec.Handler(context.Background(), cc)
+	// Mirror the dispatcher: a usage outcome refunds in full and sends one hint.
+	if usage, ok := err.(*dispatch.UsageError); ok {
+		if usage.Message != "" {
+			if rerr := h.msgr.ReplyText(context.Background(), env.ChatJID, env.MessageID, env.SenderJID, usage.Message); rerr != nil {
+				t.Fatalf("usage reply %s: %v", cmd, rerr)
+			}
+		}
+		return usage
+	}
+	if err != nil {
 		t.Fatalf("handler %s: %v", cmd, err)
 	}
+	return nil
 }
 
 type captureRichSender struct {
@@ -101,7 +112,7 @@ func (c *captureRichSender) SendRichHTML(_ context.Context, chatJID string, msg 
 
 func (h *gameHarness) reply(t *testing.T, msgID, sender, cmd string, args ...string) string {
 	t.Helper()
-	h.run(t, msgID, sender, cmd, args...)
+	_ = h.run(t, msgID, sender, cmd, args...)
 	if len(h.msgr.replies) == 0 {
 		t.Fatalf("command %q produced no reply", cmd)
 	}
@@ -149,11 +160,14 @@ func TestGameUnknownNameTruncatedTo30(t *testing.T) {
 	}
 }
 
-func TestGameWithoutRendererDegradesToHelp(t *testing.T) {
+func TestGameWithoutRendererIsUsageOutcome(t *testing.T) {
 	h := newGameHarness(t)
-	got := h.reply(t, "g4", userJID, "game", "tetris")
-	if !strings.HasPrefix(got, "*game*") {
-		t.Fatalf("game without renderer must answer with help, got %q", got)
+	usage := h.run(t, "g4", userJID, "game", "tetris")
+	if usage == nil {
+		t.Fatal("game without renderer must be a usage outcome (refund), not a success")
+	}
+	if len(h.msgr.replies) != 1 || !strings.HasPrefix(h.msgr.replies[0], "*game*") {
+		t.Fatalf("usage hint count=%d, want exactly one help text", len(h.msgr.replies))
 	}
 }
 
@@ -161,7 +175,9 @@ func TestGameSendsRichHTMLWithTitle(t *testing.T) {
 	h := newGameHarness(t)
 	sender := &captureRichSender{}
 	h.deps.GameRenderer = sender
-	h.run(t, "g5", userJID, "game", "ttt")
+	if usage := h.run(t, "g5", userJID, "game", "ttt"); usage != nil {
+		t.Fatalf("wired game returned a usage outcome: %v", usage)
+	}
 	if len(sender.sent) != 1 {
 		t.Fatalf("expected exactly one rich-HTML send, got %d", len(sender.sent))
 	}
@@ -192,7 +208,9 @@ func TestGameAliasLookupEachGame(t *testing.T) {
 	} {
 		sender := &captureRichSender{}
 		h.deps.GameRenderer = sender
-		h.run(t, "alias-"+alias, userJID, "game", alias)
+		if usage := h.run(t, "alias-"+alias, userJID, "game", alias); usage != nil {
+			t.Fatalf("wired game alias %s returned a usage outcome: %v", alias, usage)
+		}
 		if len(sender.sent) != 1 {
 			t.Fatalf("alias %s did not send", alias)
 		}
