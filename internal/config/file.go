@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -43,13 +44,23 @@ type FileConfig struct {
 	Locale      string     `json:"locale"`
 	Cfg         RuntimeCfg `json:"cfg"`
 	API         APICfg     `json:"api"`
+	// TTSVoices is the operator's TTS voice catalog (root tts_voices). Optional
+	// and typed so a save preserves it instead of leaving it in extras; empty
+	// means the built-in v1 default list applies.
+	TTSVoices []string `json:"tts_voices,omitempty"`
 
 	extras map[string]json.RawMessage // root keys outside the known set
 }
 
 // RuntimeCfg is the "cfg" object: runtime behaviour flags and AI tuning.
 type RuntimeCfg struct {
-	Public           bool           `json:"public"`
+	Public bool `json:"public"`
+	// PublicMode carries the v1 string form of cfg.public ("onlypc" |
+	// "onlygc" | "onlyjoingc") decoded from the SAME wire key. Empty means the
+	// plain bool form. A mode string is truthy in v1, so Public stays true for
+	// every bool caller while the mode gate reads PublicMode. See
+	// PublicAccessMode / SetPublicAccessMode.
+	PublicMode       string         `json:"-"`
 	AIInteractive    AIInteractive  `json:"ai_interactive"`
 	AutoTyping       bool           `json:"autotyping"`
 	AutoReadSW       bool           `json:"autoreadsw"`
@@ -74,8 +85,19 @@ type RuntimeCfg struct {
 	// PrivateAutoAIGuard is v1's cfg.private_auto_ai_guard (verbatim shape).
 	// Nil → the code-context fallback applies (see app/autoguard.go).
 	PrivateAutoAIGuard *AIGuardConfig `json:"private_auto_ai_guard,omitempty"`
+	// Offline carries the persisted v1 DM offline-assistant settings.
+	Offline *OfflineCfg `json:"offline,omitempty"`
+	// GCURLs is the operator-managed group-invite list (v1 cfg.gcurl).
+	GCURLs []string `json:"gcurl,omitempty"`
 
 	extras map[string]json.RawMessage // keys inside "cfg" outside the known set
+}
+
+// OfflineCfg mirrors owner.js cfg.offline; Time is Unix milliseconds.
+type OfflineCfg struct {
+	Reason string `json:"reason"`
+	Time   int64  `json:"time"`
+	Max    int    `json:"max"`
 }
 
 type AIInteractive struct {
@@ -86,10 +108,17 @@ type AIInteractive struct {
 
 // AIGuardConfig is v1 helpers/interactive/privateAutoAiGuard.js's
 // cfg.private_auto_ai_guard shape (verified against the live v1 config).
+// Enabled is a pointer: v1 defaults the guard to ON and only an explicit
+// `enabled:false` disables it, so an absent key must not read as false.
 type AIGuardConfig struct {
-	Enabled            bool                    `json:"enabled"`
+	Enabled            *bool                   `json:"enabled,omitempty"`
 	CodeContextKeyword []string                `json:"code_context_keywords"`
 	Categories         []AIGuardCategoryConfig `json:"categories"`
+}
+
+// GuardEnabled reports the effective enabled state (nil = v1 default true).
+func (c *AIGuardConfig) GuardEnabled() bool {
+	return c == nil || c.Enabled == nil || *c.Enabled
 }
 
 // AIGuardCategoryConfig is one guard category: every keyword group must match;
@@ -158,6 +187,7 @@ type APICfg struct {
 var rootKnownKeys = map[string]bool{
 	"owner": true, "botname": true, "botfullname": true, "botnickname": true,
 	"ownername": true, "locale": true, "cfg": true, "api": true,
+	"tts_voices": true,
 }
 
 var cfgKnownKeys = map[string]bool{
@@ -166,6 +196,10 @@ var cfgKnownKeys = map[string]bool{
 	"prefixes": true, "similarCmd": true, "ai_voice": true, "ai_config": true,
 	"ephemeral": true, "ephemeralGroup": true, "ephemeralPrivate": true,
 	"affinity_tiers": true, "first": true, "menu": true,
+	// Typed in this struct (see the field comments above) — explicit so the
+	// extras map only carries keys the struct does not model.
+	"call": true, "reactsw": true, "private_auto_ai_guard": true,
+	"offline": true, "gcurl": true,
 }
 
 // UnmarshalJSON decodes known fields and records unknown root keys as extras.
@@ -190,8 +224,76 @@ func (f FileConfig) MarshalJSON() ([]byte, error) {
 	return mergeExtras(alias(f), f.extras)
 }
 
+// publicAccessModes are the v1 string values cfg.public may hold besides the
+// plain booleans (helpers/Events/owner.js:101,125-130; helpers/client.js:223-237).
+var publicAccessModes = map[string]bool{
+	"onlypc": true, "onlygc": true, "onlyjoingc": true,
+}
+
+// PublicAccessMode reports the effective cfg.public value: the v1 string mode,
+// or "on"/"off" for the plain bool form.
+func (c *RuntimeCfg) PublicAccessMode() string {
+	if c.PublicMode != "" {
+		return c.PublicMode
+	}
+	if c.Public {
+		return "on"
+	}
+	return "off"
+}
+
+// SetPublicAccessMode validates and writes one v1 cfg.public value. "on"/"off"
+// (and the Go bool spellings) clear any named mode; a named mode sets Public
+// true because a v1 non-empty string is truthy.
+func (c *RuntimeCfg) SetPublicAccessMode(mode string) error {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	switch mode {
+	case "on", "true", "1":
+		c.Public, c.PublicMode = true, ""
+		return nil
+	case "off", "false", "0":
+		c.Public, c.PublicMode = false, ""
+		return nil
+	}
+	if !publicAccessModes[mode] {
+		return fmt.Errorf("mode akses ga dikenal: %q (on, off, onlypc, onlygc, onlyjoingc)", mode)
+	}
+	c.Public, c.PublicMode = true, mode
+	return nil
+}
+
 func (c *RuntimeCfg) UnmarshalJSON(data []byte) error {
 	type alias RuntimeCfg
+	// publicRaw captures the wire value before the alias decode: its bool field
+	// rejects a JSON string, which is a real v1 cfg.public form.
+	var publicRaw struct {
+		Public json.RawMessage `json:"public"`
+	}
+	if err := json.Unmarshal(data, &publicRaw); err != nil {
+		return err
+	}
+	if len(publicRaw.Public) > 0 {
+		var mode string
+		if err := json.Unmarshal(publicRaw.Public, &mode); err == nil && mode != "" {
+			mode = strings.ToLower(strings.TrimSpace(mode))
+			if !publicAccessModes[mode] {
+				return fmt.Errorf("config: unknown public mode %q", mode)
+			}
+			var a alias
+			// Decode the bool-compatible view of the same object; the string is
+			// restored on MarshalJSON from PublicMode.
+			if err := json.Unmarshal(patchPublicWire(data, json.RawMessage("true")), &a); err != nil {
+				return err
+			}
+			extras, err := extractExtras(data, cfgKnownKeys)
+			if err != nil {
+				return err
+			}
+			*c = RuntimeCfg(a)
+			c.Public, c.PublicMode, c.extras = true, mode, extras
+			return nil
+		}
+	}
 	var a alias
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
@@ -205,9 +307,53 @@ func (c *RuntimeCfg) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// patchPublicWire replaces the value of the top-level "public" key in a cfg
+// object. Input and replacement are raw JSON bytes.
+func patchPublicWire(data []byte, replacement json.RawMessage) []byte {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return data
+	}
+	all["public"] = replacement
+	out, err := json.Marshal(all)
+	if err != nil {
+		return data
+	}
+	return out
+}
+
 func (c RuntimeCfg) MarshalJSON() ([]byte, error) {
 	type alias RuntimeCfg
-	return mergeExtras(alias(c), c.extras)
+	knownRaw, err := json.Marshal(alias(c))
+	if err != nil {
+		return nil, err
+	}
+	if c.PublicMode != "" {
+		modeRaw, err := json.Marshal(c.PublicMode)
+		if err != nil {
+			return nil, err
+		}
+		knownRaw = patchPublicWire(knownRaw, modeRaw)
+	}
+	return mergeIntoRawObject(knownRaw, c.extras)
+}
+
+// mergeIntoRawObject adds preserved extras into an already-encoded JSON object.
+// mergeExtras marshals Go values, which would base64-encode raw extras here.
+func mergeIntoRawObject(knownRaw []byte, extras map[string]json.RawMessage) ([]byte, error) {
+	if len(extras) == 0 {
+		return knownRaw, nil
+	}
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal(knownRaw, &out); err != nil {
+		return nil, err
+	}
+	for k, v := range extras {
+		if _, exists := out[k]; !exists {
+			out[k] = v
+		}
+	}
+	return json.Marshal(out)
 }
 
 func extractExtras(data []byte, known map[string]bool) (map[string]json.RawMessage, error) {
@@ -246,9 +392,12 @@ func mergeExtras(alias any, extras map[string]json.RawMessage) ([]byte, error) {
 
 // ParseFileConfig decodes config JSON bytes into a FileConfig.
 func ParseFileConfig(data []byte) (*FileConfig, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || data[0] != '{' {
+		return nil, errors.New("config: expected a JSON object")
+	}
 	var cfg FileConfig
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&cfg); err != nil {
+	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("config: parse %w", err)
 	}
 	return &cfg, nil

@@ -1,5 +1,18 @@
 # Cutover Runbook — v1 (Node/PM2) → v2 (Go/systemd)
 
+> **Existing-Go update, 2026-11-13:** The initial cutover below is historical.
+> Node Rhinzero v1 is the sibling `rhinzero` codebase and its VPS installation
+> `/opt/rhinzero`, which the operator identifies as the latest source of env,
+> config, API keys, cookies and other inputs. `/opt/rhinzero-go` is the already-
+> running **old Go release** to update in place. Do not repeat initial pairing,
+> replace the Go WA session, or import Node balances over current Go activity.
+> Stage adapted Node inputs separately, back up the current Go binary/config/
+> env/cookies/SQLite+WAL, validate the staged config with Go, then perform one
+> stopped-service swap. Preserve both installations and all data. SQL conflicts
+> require reconciliation rather than a blind rerun of the initial import.
+> Never print secret values or ship live inputs in a Git/build artifact.
+> Use [`UPDATE_RUNBOOK.md`](UPDATE_RUNBOOK.md) for this existing-Go update.
+
 Implements Blueprint §8 M8 (`plans/rhinzero-go-v2-blueprint.md`). One WhatsApp
 number = one active process, so this is a **hard cutover inside a single
 maintenance window**. Authorizer: imlangley only.

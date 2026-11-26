@@ -109,6 +109,30 @@ func TestStartStopIdempotent(t *testing.T) {
 	}
 }
 
+func TestStopContextWaitsRealCompletionAfterTimeout(t *testing.T) {
+	j := New(Options{MemLogInterval: time.Millisecond})
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	j.memLog.snapshot = func() (int, int) {
+		once.Do(func() { close(started) })
+		<-release
+		return 0, 0
+	}
+	j.Start(context.Background())
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := j.StopContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		close(release)
+		t.Fatalf("stop blocked worker = %v", err)
+	}
+	j.Start(context.Background()) // must not start a second loop while joining
+	close(release)
+	if err := j.StopContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMemoryTickGatedByDelta(t *testing.T) {
 	var buf bytes.Buffer
 	log := testLogger(&buf)

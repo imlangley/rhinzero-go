@@ -1,0 +1,1577 @@
+// media_tools_cmds_test.go — offline proofs for the remaining v1 media/tool
+// family (.remini/.enhance/.vhd/.removebg/.objectdetection/.img2prompt/
+// .whatmusic/.transcribe/.iqc/.ngl/.bratv/.pinkgreen).
+//
+// Everything runs against fake seams: the bounded GET (fetchGet), the keyed POST
+// (postDo) and the ffmpeg filter (applyFilter). No socket, no ffmpeg binary and
+// no provider key is ever real, and every case asserts the exact v1 trigger
+// table plus the UsageError/failure outcome split.
+package commands
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+)
+
+// ── harness ────────────────────────────────────────────────────────────────
+
+type mediaToolsHarness struct {
+	m     *mediaToolsRegistry
+	media *fakeMedia
+	msgr  *captureMessenger
+	// gets counts every bounded GET the family issued, so a no-work case can
+	// prove zero network.
+	gets int
+	// downloads counts every DownloadMedia call, so validation-before-work is
+	// proven by zero downloads rather than by reading the handler.
+	downloads int
+	// postBodies records every raw POST body (audio bytes must arrive intact).
+	postBodies [][]byte
+}
+
+// harnessDownload returns kind-appropriate bytes so a vhd/audio route gets a
+// valid container and does not trip its own magic validation.
+func (h *mediaToolsHarness) harnessDownload(_ context.Context, env ingest.Envelope) ([]byte, string, error) {
+	h.downloads++
+	kind := env.Media.Kind
+	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
+		kind = env.Quoted.Media.Kind
+	}
+	switch kind {
+	case ingest.MediaAudio, ingest.MediaVoiceNote:
+		return []byte("ID3audio-bytes"), "audio/mpeg", nil
+	case ingest.MediaVideo, ingest.MediaGif:
+		return toolVideo(), "video/mp4", nil
+	default:
+		return toolPNG(), "image/png", nil
+	}
+}
+
+// toolVideo builds a minimal ISO-BMFF header the vhd validator accepts.
+func toolVideo() []byte {
+	b := []byte("\x00\x00\x00\x18ftypmp42")
+	return append(b, make([]byte, 32)...)
+}
+
+// toolJPEG builds a real decodable JPEG fixture (pinkgreen output is fully
+// decoded, not just magic-checked).
+func toolJPEG() []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+// newMediaToolsHarness wires the registry with a configured XTerm key + CDN key
+// and fake GET/POST/filter seams.
+func newMediaToolsHarness(t *testing.T) *mediaToolsHarness {
+	t.Helper()
+	media := &fakeMedia{}
+	h := &mediaToolsHarness{m: nil, media: media, msgr: &captureMessenger{}}
+	deps := &Deps{
+		Media:         media,
+		DownloadMedia: h.harnessDownload,
+		Env: &config.Env{
+			XTermAPIKey: "test-xterm-key",
+			// A public literal IP: the POST seam's SSRF pre-check resolves no
+			// DNS for a literal, so the offline fake never touches the network.
+			XTermAPIURL:  "http://93.184.216.34",
+			TermauCDNKey: "test-cdn-key",
+		},
+	}
+	m := newMediaToolsRegistry(deps)
+	// Poll loop: one check with no delay (production is 3s × 40).
+	m.pollDelay = 0
+	m.enhanceMaxChecks = 3
+	h.m = m
+
+	m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		h.gets++
+		return h.routeGet(rawURL)
+	}
+	m.u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
+		return []byte(`{"path":"https://cdn.termai.cc/f/upload.png"}`), nil
+	}
+	m.postDo = func(req *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(req.Body)
+		h.postBodies = append(h.postBodies, body)
+		switch {
+		case strings.Contains(req.URL.Path, "video-enhancer"):
+			return jsonResponse(200, `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`), nil
+		case strings.Contains(req.URL.Path, "transcribe"):
+			return jsonResponse(200, `{"text":"halo dunia"}`), nil
+		default:
+			return jsonResponse(200, `{"data":{"artists":"Nadin","title":"Hati"}}`), nil
+		}
+	}
+	return h
+}
+
+// routeGet is the default fake for every provider URL: a valid PNG for image
+// downloads, a small JSON envelope otherwise (each test overrides what it needs).
+func (h *mediaToolsHarness) routeGet(rawURL string) ([]byte, error) {
+	switch {
+	case strings.Contains(rawURL, "video-enhancer"):
+		return []byte(`{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`), nil
+	case strings.Contains(rawURL, "/api/tools/remini"):
+		return []byte(`{"data":{"url":"https://cdn.termai.cc/r.png","run_Time":"1.2s"}}`), nil
+	case strings.Contains(rawURL, "/api/tools/enhance/createTask"):
+		return []byte(`{"status":true,"id":"task-1"}`), nil
+	case strings.Contains(rawURL, "/api/tools/enhance/taskStatus"):
+		return []byte(`{"status":true,"task_status":"done","output":"https://cdn.termai.cc/e.png","progress":100}`), nil
+	case strings.Contains(rawURL, "/api/tools/image-removebg"):
+		return []byte(`{"data":{"url":"https://cdn.termai.cc/nobg.png"}}`), nil
+	case strings.Contains(rawURL, "/api/tools/object-detection"):
+		return []byte(`{"status":"ok","url":"https://cdn.termai.cc/obj.png","DetectedObjects":[{"Label":"cat","Score":0.91,"Bounds":{"X":1,"Y":2,"Width":3,"Height":4}}]}`), nil
+	case strings.Contains(rawURL, "/api/img2txt/instant-describe"):
+		return []byte(`{"prompt":"a small red square"}`), nil
+	case strings.Contains(rawURL, "/api/maker/iqc"), strings.Contains(rawURL, "/api/maker/ngl"),
+		strings.Contains(rawURL, "/api/maker/brat-animate"):
+		return toolPNG(), nil
+	default:
+		// A provider result URL: an image (remini/removebg/enhance/everything
+		// but .vhd is image, so the video case is asserted via .mp4).
+		if strings.HasSuffix(rawURL, ".mp4") {
+			return toolVideo(), nil
+		}
+		return toolPNG(), nil
+	}
+}
+
+// toolPNG builds an 8x8 PNG fixture without needing a *testing.T (the provider
+// fake has no t). DecodeBounded/ConvertToSticker accept it.
+func toolPNG() []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+// captionMedia records the caption of every SendImage so the .objectdetection
+// caption shape can be asserted.
+type captionMedia struct {
+	fakeMedia
+	lastCaption string
+}
+
+func (c *captionMedia) SendImage(_ context.Context, _, _, caption string, img []byte) error {
+	c.lastCaption = caption
+	c.images = append(c.images, img)
+	return c.sendErr
+}
+
+// errMessenger is a ReplyMessenger whose ReplyText fails, so the reply-failure
+// contract can be asserted without touching the shared captureMessenger.
+type errMessenger struct{ err error }
+
+func (m *errMessenger) ReplyText(context.Context, string, string, string, string) error {
+	return m.err
+}
+func (m *errMessenger) React(context.Context, string, string, string) error         { return nil }
+func (m *errMessenger) RevokeMessage(context.Context, string, string, string) error { return nil }
+func (m *errMessenger) Send(context.Context, string, *waE2E.Message) error          { return nil }
+
+// jsonResponse builds a minimal *http.Response for the POST fake.
+func jsonResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+// cc builds one command context for cmd with the given media kind.
+func (h *mediaToolsHarness) cc(cmd string, kind ingest.MediaKind, rawArgs string) *dispatch.CommandContext {
+	return &dispatch.CommandContext{
+		Envelope: ingest.Envelope{
+			ChatJID: "c", MessageID: "m", SenderJID: "628@s.whatsapp.net",
+			Command: cmd, RawArgs: rawArgs, Args: strings.Fields(rawArgs),
+			Media: ingest.MediaInfo{Kind: kind, MimeType: "image/png"},
+		},
+		Reply: h.msgr,
+	}
+}
+
+// ── registration / exact v1 alias table ────────────────────────────────────
+
+func TestMediaToolsAliasesMatchV1(t *testing.T) {
+	reg := dispatch.NewRegistry()
+	if err := RegisterMediaToolsCommands(reg, &Deps{}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	router := reg.Freeze()
+	want := map[string]string{
+		// tools.js:218 / :359 / :446 / :760 / :794 / :327 / :554 / :582
+		"remini": "remini", "hd": "remini",
+		"enhance": "enhance", "upscale": "enhance",
+		"vhd": "vhd", "videoenhance": "vhd", "videohd": "vhd", "enhancevideo": "vhd",
+		"removebg": "removebg", "rbg": "removebg", "rmbg": "removebg",
+		"objectdetection": "objectdetection",
+		"img2prompt":      "img2prompt", "tomprompt": "img2prompt", "imgtoprompt": "img2prompt",
+		"imagetoprompt": "img2prompt", "image2prompt": "img2prompt",
+		"whatmusic": "whatmusic", "musixsearch": "whatmusic", "searchmusic": "whatmusic",
+		"searchsong": "whatmusic", "musicrecognition": "whatmusic",
+		"transcribe": "transcribe", "audio2text": "transcribe", "audio2txt": "transcribe",
+		// maker.js:746 / :788 / :821 / :903
+		"iqc": "iqc", "iqc-wa": "iqc",
+		"ngl": "ngl", "fake-ngl": "ngl",
+		"bratv": "bratv", "bratvid": "bratv", "bratvidhd": "bratv", "bartvideo": "bratv",
+		"bratvideogenerator": "bratv", "bratvideo": "bratv", "bartv": "bratv",
+		"bartvideogenerator": "bratv",
+		"pinkgreen":          "pinkgreen",
+	}
+	for alias, canonical := range want {
+		route, ok := router.Lookup(alias)
+		if !ok {
+			t.Errorf("%q not registered", alias)
+			continue
+		}
+		if route.Name() != canonical {
+			t.Errorf("%q → %q, want %q", alias, route.Name(), canonical)
+		}
+	}
+	if got, wantCount := len(router.Routes()), 12; got != wantCount {
+		t.Errorf("registered %d canonical commands, want %d", got, wantCount)
+	}
+	// Names the family must never claim (owned elsewhere / absent in v1).
+	for _, banned := range []string{"s", "brat", "brathd", "sticker", "tts"} {
+		if _, ok := router.Lookup(banned); ok {
+			t.Errorf("%q must not be claimed by the media-tools family", banned)
+		}
+	}
+}
+
+// TestMediaToolsRegistrationNoCollision proves the parent's single extra
+// RegisterMediaToolsCommands call cannot collide with any existing family.
+func TestMediaToolsRegistrationNoCollision(t *testing.T) {
+	reg := dispatch.NewRegistry()
+	deps := &Deps{Media: &fakeMedia{}}
+	for _, register := range []func(*dispatch.Registry, *Deps) error{
+		Register, registerAICommands, registerMakerCommands,
+		registerDownloaderCommands, registerUtilCommands, registerGroupCommands,
+		registerGameCommands, RegisterPersonalCommands, registerConverterCommands,
+		RegisterDocumentCommands, RegisterMediaToolsCommands,
+	} {
+		if err := register(reg, deps); err != nil {
+			t.Fatalf("registration: %v", err)
+		}
+	}
+	router := reg.Freeze()
+	if _, ok := router.Lookup("bratvidhd"); !ok {
+		t.Fatal("bratvidhd missing after full registration")
+	}
+	if route, ok := router.Lookup("hd"); !ok || route.Name() != "remini" {
+		t.Fatal(".hd must resolve to remini")
+	}
+}
+
+// ── no-work → UsageError, zero network, no media failure ───────────────────
+
+func TestMediaToolsNoWorkIsUsageWithNoNetwork(t *testing.T) {
+	cases := []struct {
+		name string
+		cmd  string
+		kind ingest.MediaKind
+		args string
+		run  func(h *mediaToolsHarness) dispatch.HandlerFunc
+		want string
+	}{
+		{"remini-no-media", "remini", ingest.MediaNone, "", (*mediaToolsHarness).remini, "remini"},
+		{"enhance-no-media", "enhance", ingest.MediaNone, "", (*mediaToolsHarness).enhance, "enhance"},
+		{"vhd-no-media", "vhd", ingest.MediaNone, "", (*mediaToolsHarness).videoEnhance, "vhd"},
+		{"removebg-no-media", "removebg", ingest.MediaNone, "", (*mediaToolsHarness).removeBg, "removebg"},
+		{"objectdetection-no-media", "objectdetection", ingest.MediaNone, "", (*mediaToolsHarness).objectDetection, "objectdetection"},
+		{"img2prompt-no-media", "img2prompt", ingest.MediaNone, "", (*mediaToolsHarness).img2Prompt, "img2prompt"},
+		{"whatmusic-no-media", "whatmusic", ingest.MediaNone, "", (*mediaToolsHarness).whatMusic, "whatmusic"},
+		{"transcribe-no-media", "transcribe", ingest.MediaNone, "", (*mediaToolsHarness).transcribe, "transcribe"},
+		{"pinkgreen-no-media", "pinkgreen", ingest.MediaNone, "", (*mediaToolsHarness).pinkGreen, "pinkgreen"},
+		{"iqc-no-text", "iqc", ingest.MediaNone, "", (*mediaToolsHarness).iqc, "iqc"},
+		{"ngl-no-text", "ngl", ingest.MediaNone, "", (*mediaToolsHarness).ngl, "ngl"},
+		{"bratv-no-text", "bratv", ingest.MediaNone, "", (*mediaToolsHarness).bratv, "bratv"},
+		// Wrong media kind: an audio sent to an image tool is a usage miss.
+		{"remini-wrong-kind", "remini", ingest.MediaAudio, "", (*mediaToolsHarness).remini, "remini"},
+		{"whatmusic-wrong-kind", "whatmusic", ingest.MediaImage, "", (*mediaToolsHarness).whatMusic, "whatmusic"},
+		{"vhd-wrong-kind", "vhd", ingest.MediaImage, "", (*mediaToolsHarness).videoEnhance, "vhd"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			cc := h.cc(tc.cmd, tc.kind, tc.args)
+			err := tc.run(h)(context.Background(), cc)
+			hint := requireUsage(t, err)
+			if !strings.Contains(strings.ToLower(hint.Message), strings.ToLower(tc.want)) {
+				t.Errorf("hint %q does not mention %q", hint.Message, tc.want)
+			}
+			if len(h.msgr.replies) != 0 {
+				t.Errorf("handler replied on a usage path: %v", h.msgr.replies)
+			}
+			if cc.MediaFailed() {
+				t.Error("usage outcome must not mark the media failed")
+			}
+			if h.gets != 0 || len(h.postBodies) != 0 {
+				t.Errorf("usage path touched the network: gets=%d posts=%d", h.gets, len(h.postBodies))
+			}
+			if n := len(h.media.images) + len(h.media.videos) + len(h.media.audios) + len(h.media.stickers); n != 0 {
+				t.Errorf("usage path sent %d media", n)
+			}
+		})
+	}
+}
+
+// TestMediaToolsUnconfiguredKeyIsUsage proves a missing XTERM_API_KEY is a
+// single usage hint with no provider call — never a ghost success.
+// ── per-command provider contracts ─────────────────────────────────────────
+
+func (h *mediaToolsHarness) remini() dispatch.HandlerFunc  { return h.m.reminiCmd() }
+func (h *mediaToolsHarness) enhance() dispatch.HandlerFunc { return h.m.enhanceCmd() }
+func (h *mediaToolsHarness) videoEnhance() dispatch.HandlerFunc {
+	return h.m.videoEnhanceCmd()
+}
+func (h *mediaToolsHarness) removeBg() dispatch.HandlerFunc {
+	return h.m.removeBgCmd()
+}
+func (h *mediaToolsHarness) objectDetection() dispatch.HandlerFunc {
+	return h.m.objectDetectionCmd()
+}
+func (h *mediaToolsHarness) img2Prompt() dispatch.HandlerFunc { return h.m.img2PromptCmd() }
+func (h *mediaToolsHarness) whatMusic() dispatch.HandlerFunc  { return h.m.whatMusicCmd() }
+func (h *mediaToolsHarness) transcribe() dispatch.HandlerFunc { return h.m.transcribeCmd() }
+func (h *mediaToolsHarness) iqc() dispatch.HandlerFunc        { return h.m.iqcCmd() }
+func (h *mediaToolsHarness) ngl() dispatch.HandlerFunc        { return h.m.nglCmd() }
+func (h *mediaToolsHarness) bratv() dispatch.HandlerFunc      { return h.m.bratvCmd() }
+func (h *mediaToolsHarness) pinkGreen() dispatch.HandlerFunc  { return h.m.pinkGreenCmd() }
+
+// TestReminiSendsProviderImage: v1 tools.js:239-251 reads `data.url` and sends
+// it as an image with the `run_Time` caption.
+func TestReminiSendsProviderImage(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	var seen []string
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		seen = append(seen, rawURL)
+		return h.routeGet(rawURL)
+	}
+	cc := h.cc("remini", ingest.MediaImage, "")
+	if err := h.m.reminiCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("remini: %v", err)
+	}
+	if len(h.media.images) != 1 {
+		t.Fatalf("images sent = %d, want 1", len(h.media.images))
+	}
+	joined := strings.Join(seen, "\n")
+	if !strings.Contains(joined, "/api/tools/remini?") || !strings.Contains(joined, "key=test-xterm-key") {
+		t.Fatalf("remini endpoint/key missing: %s", joined)
+	}
+	if !strings.Contains(joined, "url=https%3A%2F%2Fcdn.termai.cc%2Ff%2Fupload.png") {
+		t.Fatalf("remini must pass the CDN url: %s", joined)
+	}
+	if len(h.msgr.replies) != 0 {
+		t.Errorf("remini should caption the image, not reply text: %v", h.msgr.replies)
+	}
+}
+
+// TestReminiMalformedBodyFails proves a non-JSON / URL-less provider body is a
+// real failure (media failed, %w cause) and nothing is sent.
+func TestReminiMalformedBodyFails(t *testing.T) {
+	for name, body := range map[string]string{
+		"not-json":  `<html>rate limited</html>`,
+		"no-url":    `{"data":{}}`,
+		"nil-data":  `{"data":null}`,
+		"empty-obj": `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+				if strings.Contains(rawURL, "/api/tools/remini") {
+					return []byte(body), nil
+				}
+				return h.routeGet(rawURL)
+			}
+			cc := h.cc("remini", ingest.MediaImage, "")
+			err := h.m.reminiCmd()(context.Background(), cc)
+			requireNotUsage(t, err)
+			if !cc.MediaFailed() {
+				t.Error("a provider parse failure must mark the media failed")
+			}
+			if len(h.media.images) != 0 {
+				t.Errorf("no image may be sent on a malformed body, got %d", len(h.media.images))
+			}
+		})
+	}
+}
+
+// TestReminiProviderImageMustBeImage: a provider `url` that returns JSON must
+// never be sent as an image (magic-byte + decode validation).
+func TestReminiProviderImageMustBeImage(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		switch {
+		case strings.Contains(rawURL, "/api/tools/remini"):
+			return []byte(`{"data":{"url":"https://cdn.termai.cc/lies.json"}}`), nil
+		default:
+			return []byte(`{"error":"not an image"}`), nil
+		}
+	}
+	cc := h.cc("remini", ingest.MediaImage, "")
+	err := h.m.reminiCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	if len(h.media.images) != 0 {
+		t.Fatalf("JSON must not be sent as an image, got %d", len(h.media.images))
+	}
+}
+
+// TestReminiSendFailurePreserved: a media-send failure is returned wrapped so
+// the dispatcher sees the real cause (never swallowed as success).
+func TestReminiSendFailurePreserved(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	boom := errors.New("socket closed")
+	h.media.sendErr = boom
+	cc := h.cc("remini", ingest.MediaImage, "")
+	err := h.m.reminiCmd()(context.Background(), cc)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want errors.Is the send cause", err)
+	}
+}
+
+// TestReminiFetchErrorHidesKey: the seam error is sanitized before it reaches
+// the handler's wrapped error (no URL/query/key echo).
+func TestReminiFetchErrorHidesKey(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "/api/tools/remini") {
+			return nil, &url.Error{Op: "Get", URL: rawURL, Err: errors.New("dial refused")}
+		}
+		return h.routeGet(rawURL)
+	}
+	cc := h.cc("remini", ingest.MediaImage, "")
+	err := h.m.reminiCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	for _, secret := range []string{"test-xterm-key", "key="} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("error leaked %q: %v", secret, err)
+		}
+	}
+	if !strings.Contains(err.Error(), "dial refused") {
+		t.Fatalf("error dropped the cause: %v", err)
+	}
+}
+
+// ── .enhance mode parser (exact v1 list) ───────────────────────────────────
+
+func TestParseEnhanceModeExactV1List(t *testing.T) {
+	valid := []string{"phox2", "phox4", "anix2", "anix4", "stdx2", "stdx4", "cf", "text"}
+	for _, mode := range valid {
+		got, err := parseEnhanceMode(mode)
+		if err != nil || got != mode {
+			t.Errorf("parseEnhanceMode(%q) = (%q,%v)", mode, got, err)
+		}
+	}
+	// Case/space normalization, and the v1 default.
+	if got, err := parseEnhanceMode("  PHOX4 "); err != nil || got != "phox4" {
+		t.Errorf("normalized mode = (%q,%v)", got, err)
+	}
+	if got, err := parseEnhanceMode(""); err != nil || got != "stdx4" {
+		t.Errorf("default mode = (%q,%v)", got, err)
+	}
+	if got, err := parseEnhanceMode("list"); err != nil || got != "list" {
+		t.Errorf("list mode = (%q,%v)", got, err)
+	}
+	// Anything else is a usage error carrying the mode list.
+	hint := requireUsage(t, second(parseEnhanceMode("phox8")))
+	if !strings.Contains(hint.Message, "Type tidak ada") || !strings.Contains(hint.Message, "phox2") {
+		t.Errorf("bad-mode hint = %q", hint.Message)
+	}
+}
+
+// second returns the error from a (value, error) pair.
+func second(_ string, err error) error { return err }
+
+func TestEnhanceListReturnsUsageWithoutMediaOrProvider(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("enhance", ingest.MediaNone, "list")
+	usage := requireUsage(t, h.m.enhanceCmd()(context.Background(), cc))
+	if !strings.Contains(usage.Message, "Standard: stdx2, stdx4") || len(h.msgr.replies) != 0 {
+		t.Fatalf("enhance list usage = %q, handler replies=%v", usage.Message, h.msgr.replies)
+	}
+	if h.gets != 0 {
+		t.Errorf("list must not call the provider, got %d gets", h.gets)
+	}
+}
+
+// TestEnhancePollSuccessAndModePassthrough proves the createTask → taskStatus
+// loop sends the provider output and forwards the exact mode.
+func TestEnhancePollSuccessAndModePassthrough(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	var mode string
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "/api/tools/enhance/createTask") {
+			u, _ := url.Parse(rawURL)
+			mode = u.Query().Get("type")
+		}
+		return h.routeGet(rawURL)
+	}
+	cc := h.cc("enhance", ingest.MediaImage, "anix2")
+	if err := h.m.enhanceCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("enhance: %v", err)
+	}
+	if mode != "anix2" {
+		t.Fatalf("createTask type = %q, want anix2", mode)
+	}
+	if len(h.media.images) != 1 {
+		t.Fatalf("images = %d, want 1", len(h.media.images))
+	}
+}
+
+// TestEnhancePollFailedAndExhausted proves both terminal poll outcomes are real
+// failures (media failed, no send), never a fabricated image.
+func TestEnhancePollFailedAndExhausted(t *testing.T) {
+	t.Run("task-failed", func(t *testing.T) {
+		h := newMediaToolsHarness(t)
+		h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+			if strings.Contains(rawURL, "/taskStatus") {
+				return []byte(`{"status":true,"task_status":"failed"}`), nil
+			}
+			return h.routeGet(rawURL)
+		}
+		cc := h.cc("enhance", ingest.MediaImage, "")
+		err := h.m.enhanceCmd()(context.Background(), cc)
+		requireNotUsage(t, err)
+		if !cc.MediaFailed() || len(h.media.images) != 0 {
+			t.Fatalf("failed=%v images=%d", cc.MediaFailed(), len(h.media.images))
+		}
+	})
+	t.Run("still-processing", func(t *testing.T) {
+		h := newMediaToolsHarness(t)
+		h.m.enhanceMaxChecks = 2
+		checks := 0
+		h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+			if strings.Contains(rawURL, "/taskStatus") {
+				checks++
+				return []byte(`{"status":true,"task_status":"processing","progress":10}`), nil
+			}
+			return h.routeGet(rawURL)
+		}
+		cc := h.cc("enhance", ingest.MediaImage, "")
+		err := h.m.enhanceCmd()(context.Background(), cc)
+		requireNotUsage(t, err)
+		if checks != 2 {
+			t.Fatalf("status checks = %d, want the bounded 2", checks)
+		}
+		if !cc.MediaFailed() {
+			t.Error("exhausted poll must mark the media failed")
+		}
+	})
+	t.Run("status-false", func(t *testing.T) {
+		h := newMediaToolsHarness(t)
+		h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+			if strings.Contains(rawURL, "/taskStatus") {
+				return []byte(`{"status":false,"task_status":"failed"}`), nil
+			}
+			return h.routeGet(rawURL)
+		}
+		cc := h.cc("enhance", ingest.MediaImage, "")
+		requireNotUsage(t, h.m.enhanceCmd()(context.Background(), cc))
+	})
+}
+
+// TestEnhancePollCancelStopsImmediately: a canceled ctx ends the poll on the
+// next check and preserves context.Canceled (no detached sleep, no retry).
+func TestEnhancePollCancelStopsImmediately(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.pollDelay = time.Hour // would hang if the cancel were not honored
+	h.m.enhanceMaxChecks = 40
+	ctx, cancel := context.WithCancel(context.Background())
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "/taskStatus") {
+			cancel()
+			return []byte(`{"status":true,"task_status":"processing"}`), nil
+		}
+		return h.routeGet(rawURL)
+	}
+	cc := h.cc("enhance", ingest.MediaImage, "")
+	err := h.m.enhanceCmd()(ctx, cc)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+// ── .vhd stream ────────────────────────────────────────────────────────────
+
+func TestVideoEnhanceSuccess(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("vhd", ingest.MediaVideo, "")
+	if err := h.m.videoEnhanceCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("vhd: %v", err)
+	}
+	if len(h.media.videos) != 1 {
+		t.Fatalf("videos = %d, want 1", len(h.media.videos))
+	}
+	if len(h.postBodies) != 1 {
+		t.Fatalf("posts = %d, want exactly one stream POST", len(h.postBodies))
+	}
+}
+
+// TestVideoEnhanceTruncatedStreamFails: an EOF before any terminal event is a
+// real failure, never an empty/fabricated video send.
+func TestVideoEnhanceTruncatedStreamFails(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.postDo = func(*http.Request) (*http.Response, error) {
+		return jsonResponse(200, `{"status":"processing","progress":30}`), nil
+	}
+	cc := h.cc("vhd", ingest.MediaVideo, "")
+	err := h.m.videoEnhanceCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	if !strings.Contains(err.Error(), "without result") {
+		t.Fatalf("err = %v, want the honest no-result cause", err)
+	}
+	if !cc.MediaFailed() || len(h.media.videos) != 0 {
+		t.Fatalf("failed=%v videos=%d", cc.MediaFailed(), len(h.media.videos))
+	}
+}
+
+// TestVideoEnhanceStreamLimiter: a body over the stream byte cap fails instead
+// of being silently truncated.
+func TestVideoEnhanceStreamLimiter(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.postDo = func(*http.Request) (*http.Response, error) {
+		// One line per 32 bytes, well past the 8 MiB stream cap.
+		return jsonResponse(200, strings.Repeat(`{"status":"processing","progress":1}`+"\n", 400000)), nil
+	}
+	cc := h.cc("vhd", ingest.MediaVideo, "")
+	err := h.m.videoEnhanceCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	if !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("err = %v, want the byte-limit cause", err)
+	}
+}
+
+// TestVideoEnhanceProviderSendFailure: a failed keyed POST preserves its cause.
+func TestVideoEnhanceProviderSendFailure(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	boom := errors.New("connection reset")
+	h.m.postDo = func(*http.Request) (*http.Response, error) { return nil, boom }
+	cc := h.cc("vhd", ingest.MediaVideo, "")
+	err := h.m.videoEnhanceCmd()(context.Background(), cc)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want errors.Is the transport cause", err)
+	}
+}
+
+// TestVideoEnhanceRejectsTinyAndHugeInput mirrors v1's two size guards, now
+// enforced by the shared boundary before any provider call.
+func TestVideoEnhanceRejectsTinyAndHugeInput(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return []byte("tiny"), "video/mp4", nil
+	}
+	cc := h.cc("vhd", ingest.MediaVideo, "")
+	hint := requireUsage(t, h.m.videoEnhanceCmd()(context.Background(), cc))
+	if !strings.Contains(strings.ToLower(hint.Message), "vhd") {
+		t.Fatalf("tiny hint = %q", hint.Message)
+	}
+	if h.gets != 0 || len(h.postBodies) != 0 {
+		t.Error("a non-video input must fail before any provider call")
+	}
+
+	h2 := newMediaToolsHarness(t)
+	h2.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return make([]byte, maxMediaToolVideoBytes+1), "video/mp4", nil
+	}
+	cc2 := h2.cc("vhd", ingest.MediaVideo, "")
+	hint2 := requireUsage(t, h2.m.videoEnhanceCmd()(context.Background(), cc2))
+	if !strings.Contains(strings.ToLower(hint2.Message), "vhd") {
+		t.Fatalf("huge hint = %q", hint2.Message)
+	}
+	if h2.gets != 0 || len(h2.postBodies) != 0 {
+		t.Error("size guards must run before any provider call")
+	}
+}
+
+// ── .removebg / .objectdetection / .img2prompt ─────────────────────────────
+
+func TestRemoveBgSendsImage(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("removebg", ingest.MediaImage, "")
+	if err := h.m.removeBgCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("removebg: %v", err)
+	}
+	if len(h.media.images) != 1 {
+		t.Fatalf("images = %d", len(h.media.images))
+	}
+}
+
+func TestObjectDetectionCaptionMatchesV1(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	captioner := &captionMedia{}
+	h.m.deps.Media = captioner
+	cc := h.cc("objectdetection", ingest.MediaImage, "")
+	if err := h.m.objectDetectionCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("objectdetection: %v", err)
+	}
+	if len(captioner.images) != 1 {
+		t.Fatalf("images = %d", len(captioner.images))
+	}
+	// The caption is the v1 tools.js:824-836 block, minus the provider URL
+	// (which can carry the key).
+	got := captioner.lastCaption
+	for _, want := range []string{"Status: ok", "Image: (hasil deteksi)", "Object 1:", "Label  : cat", "Score  : 91.00%", "X     : 1", "Height: 4"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("caption missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "cdn.termai.cc") {
+		t.Errorf("caption must not echo the provider URL:\n%s", got)
+	}
+}
+
+func TestObjectDetectionMissingURLFails(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "/object-detection") {
+			return []byte(`{"status":"ok","DetectedObjects":[]}`), nil
+		}
+		return h.routeGet(rawURL)
+	}
+	cc := h.cc("objectdetection", ingest.MediaImage, "")
+	err := h.m.objectDetectionCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	if !cc.MediaFailed() {
+		t.Error("a URL-less detection body must fail")
+	}
+}
+
+func TestImg2PromptRepliesText(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("img2prompt", ingest.MediaImage, "")
+	if err := h.m.img2PromptCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("img2prompt: %v", err)
+	}
+	if len(h.msgr.replies) != 1 || h.msgr.replies[0] != "a small red square" {
+		t.Fatalf("reply = %v", h.msgr.replies)
+	}
+	if len(h.media.images) != 0 {
+		t.Error("img2prompt must reply text, not send an image")
+	}
+}
+
+func TestImg2PromptEmptyPromptFails(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "instant-describe") {
+			return []byte(`{"prompt":"  "}`), nil
+		}
+		return h.routeGet(rawURL)
+	}
+	cc := h.cc("img2prompt", ingest.MediaImage, "")
+	requireNotUsage(t, h.m.img2PromptCmd()(context.Background(), cc))
+}
+
+// ── .whatmusic / .transcribe ───────────────────────────────────────────────
+
+func TestWhatMusicPostsRawAudioAndReplies(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return []byte("ID3audio-bytes"), "audio/mpeg", nil
+	}
+	cc := h.cc("whatmusic", ingest.MediaAudio, "")
+	if err := h.m.whatMusicCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("whatmusic: %v", err)
+	}
+	if len(h.postBodies) != 1 || string(h.postBodies[0]) != "ID3audio-bytes" {
+		t.Fatalf("posted body = %q, want the raw audio", h.postBodies)
+	}
+	if len(h.msgr.replies) != 1 || h.msgr.replies[0] != "Nadin, Hati" {
+		t.Fatalf("reply = %v", h.msgr.replies)
+	}
+}
+
+func TestWhatMusicDataWithoutFieldsIsGatau(t *testing.T) {
+	if got, err := parseWhatMusic([]byte(`{"data":{}}`)); err != nil || got != "Gatau deh" {
+		t.Fatalf("empty data = (%q,%v)", got, err)
+	}
+	if got, err := parseWhatMusic([]byte(`{"data":{"artists":"A","title":"B"}}`)); err != nil || got != "A, B" {
+		t.Fatalf("both fields = (%q,%v)", got, err)
+	}
+	if _, err := parseWhatMusic([]byte(`<html>`)); err == nil {
+		t.Fatal("non-JSON body must be an error")
+	}
+}
+
+func TestTranscribeAcceptsEveryV1Shape(t *testing.T) {
+	cases := map[string]string{
+		`"halo dunia"`:               "halo dunia",
+		`{"text":"halo"}`:            "halo",
+		`{"result":"hasil"}`:         "hasil",
+		`{"transcript":"catatan"}`:   "catatan",
+		`{"data":{"text":"nested"}}`: "nested",
+		`{"data":"bare-string"}`:     "bare-string",
+	}
+	for body, want := range cases {
+		got, err := parseTranscribe([]byte(body))
+		if err != nil || got != want {
+			t.Errorf("parseTranscribe(%s) = (%q,%v), want %q", body, got, err, want)
+		}
+	}
+	for _, body := range []string{`{}`, `{"data":{}}`, `""`, `null`} {
+		if _, err := parseTranscribe([]byte(body)); err == nil {
+			t.Errorf("parseTranscribe(%s) must fail (no transcript)", body)
+		}
+	}
+}
+
+func TestTranscribeNonJSONFails(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.postDo = func(*http.Request) (*http.Response, error) {
+		return jsonResponse(200, `<html>rate limited</html>`), nil
+	}
+	cc := h.cc("transcribe", ingest.MediaAudio, "")
+	err := h.m.transcribeCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	if !cc.MediaFailed() || len(h.msgr.replies) != 0 {
+		t.Fatalf("failed=%v replies=%v", cc.MediaFailed(), h.msgr.replies)
+	}
+}
+
+// TestTranscribeDeepNestingFailsClosed: a hostile body nested past the bound is
+// a safe failure, never unbounded recursion or a truncated "success".
+func TestTranscribeDeepNestingFailsClosed(t *testing.T) {
+	body := strings.Repeat(`{"data":`, 64) + `{"text":"deep"}` + strings.Repeat(`}`, 64)
+	if _, err := parseTranscribe([]byte(body)); err == nil {
+		t.Fatal("over-nested body must fail, not resolve")
+	}
+	// One data unwrap still works (v1 shape).
+	if got, err := parseTranscribe([]byte(`{"data":{"result":"ok"}}`)); err != nil || got != "ok" {
+		t.Fatalf("single unwrap = (%q,%v)", got, err)
+	}
+}
+
+// ── boundary ordering: validation before ANY work ──────────────────────────
+
+// boundary cases prove the key/Media/Reply/ctx checks happen before the media
+// download and before any HTTP, so an unconfigured or un-wired host never
+// downloads or charges for work it cannot do.
+func TestMediaToolsValidatesBeforeDownload(t *testing.T) {
+	type bcase struct {
+		name    string
+		cmd     string
+		kind    ingest.MediaKind
+		args    string
+		run     func(h *mediaToolsHarness) dispatch.HandlerFunc
+		breakFn func(h *mediaToolsHarness)
+		ctx     func() context.Context
+	}
+	cases := []bcase{
+		{"no-media-adapter", "remini", ingest.MediaImage, "", (*mediaToolsHarness).remini, func(h *mediaToolsHarness) {
+			h.m.deps.Media = nil
+		}, context.Background},
+		{"canceled", "remini", ingest.MediaImage, "", (*mediaToolsHarness).remini, nil, func() context.Context {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			if tc.breakFn != nil {
+				tc.breakFn(h)
+			}
+			cc := h.cc(tc.cmd, tc.kind, tc.args)
+			err := tc.run(h)(tc.ctx(), cc)
+			// A pre-canceled context is a real (non-usage) failure; an unwired
+			// host is a single shared usage miss. Either way: no work, no send.
+			if err == nil {
+				t.Fatal("a validation failure must not report success")
+			}
+			if !errors.Is(err, context.Canceled) {
+				_ = requireUsage(t, err)
+			}
+			if h.downloads != 0 {
+				t.Fatalf("downloads = %d, want 0 (validation must precede DownloadMedia)", h.downloads)
+			}
+			if h.gets != 0 || len(h.postBodies) != 0 {
+				t.Fatalf("network touched: gets=%d posts=%d", h.gets, len(h.postBodies))
+			}
+			if cc.MediaFailed() {
+				t.Error("validation failure must not mark the media failed")
+			}
+			if n := len(h.media.images) + len(h.media.videos) + len(h.media.stickers) + len(h.media.audios); n != 0 {
+				t.Errorf("sent %d media on a validation failure", n)
+			}
+		})
+	}
+}
+
+// TestMediaToolsCanceledAfterDownloadIsHonored: a ctx canceled while the fake
+// download was in flight must stop before any provider call.
+func TestMediaToolsCanceledAfterDownloadIsHonored(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		h.downloads++
+		cancel() // cancel mid-download
+		return toolPNG(), "image/png", nil
+	}
+	cc := h.cc("remini", ingest.MediaImage, "")
+	err := h.m.reminiCmd()(ctx, cc)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if h.gets != 0 || len(h.postBodies) != 0 {
+		t.Fatalf("provider called after cancel: gets=%d posts=%d", h.gets, len(h.postBodies))
+	}
+}
+
+// TestMediaToolsUsesQuotedKind: the selected kind must be the SAME quoted-first
+// source the live adapter's downloadMedia uses. An attached audio with a quoted
+// image must route as an IMAGE (quoted wins), never download-as-audio/then-
+// treat-as-image.
+func TestMediaToolsUsesQuotedKind(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	var seenKind ingest.MediaKind
+	h.m.deps.DownloadMedia = func(_ context.Context, env ingest.Envelope) ([]byte, string, error) {
+		h.downloads++
+		seenKind = env.Media.Kind
+		if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
+			seenKind = env.Quoted.Media.Kind
+		}
+		return toolPNG(), "image/png", nil
+	}
+	cc := h.cc("remini", ingest.MediaAudio, "")
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaImage}}
+	if err := h.m.reminiCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("remini: %v", err)
+	}
+	if seenKind != ingest.MediaImage {
+		t.Fatalf("resolved kind = %v, want the quoted image", seenKind)
+	}
+	if len(h.media.images) != 1 {
+		t.Fatalf("images = %d, want 1", len(h.media.images))
+	}
+}
+
+// TestMediaToolsWrongKindRefusedBeforeDownload: an audio sent to an image tool
+// is a usage miss with zero downloads.
+func TestMediaToolsWrongKindRefusedBeforeDownload(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("remini", ingest.MediaAudio, "")
+	_ = requireUsage(t, h.m.reminiCmd()(context.Background(), cc))
+	if h.downloads != 0 {
+		t.Fatalf("downloads = %d, want 0", h.downloads)
+	}
+}
+
+// TestMediaToolsCorruptInputRefusedBeforeProvider: bytes that fail the kind
+// validation (wrong magic / truncated) never reach a provider or a send.
+func TestMediaToolsCorruptInputRefusedBeforeProvider(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		h.downloads++
+		return []byte("not-an-image"), "image/png", nil
+	}
+	cc := h.cc("remini", ingest.MediaImage, "")
+	_ = requireUsage(t, h.m.reminiCmd()(context.Background(), cc))
+	if h.gets != 0 || len(h.postBodies) != 0 {
+		t.Fatalf("provider called on corrupt input: gets=%d", h.gets)
+	}
+	if cc.MediaFailed() {
+		t.Error("corrupt input is a usage miss, not a media failure")
+	}
+}
+
+func TestMediaToolsOversizedInputRefused(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		h.downloads++
+		return make([]byte, maxMediaToolImageBytes+1), "image/png", nil
+	}
+	cc := h.cc("remini", ingest.MediaImage, "")
+	_ = requireUsage(t, h.m.reminiCmd()(context.Background(), cc))
+	if h.gets != 0 {
+		t.Fatal("oversized input must not reach the provider")
+	}
+}
+
+// ── send-failure contract after provider work ──────────────────────────────
+
+// TestMediaToolsSendFailureMarksMediaFailed: a real outbound failure after
+// provider work must BOTH preserve the cause and set the media-failure flag the
+// dispatcher reads for its refund ratio.
+func TestMediaToolsSendFailureMarksMediaFailed(t *testing.T) {
+	boom := errors.New("socket closed")
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		kind ingest.MediaKind
+		args string
+		run  func(h *mediaToolsHarness) dispatch.HandlerFunc
+	}{
+		{"remini", "remini", ingest.MediaImage, "", (*mediaToolsHarness).remini},
+		{"enhance", "enhance", ingest.MediaImage, "", (*mediaToolsHarness).enhance},
+		{"vhd", "vhd", ingest.MediaVideo, "", (*mediaToolsHarness).videoEnhance},
+		{"removebg", "removebg", ingest.MediaImage, "", (*mediaToolsHarness).removeBg},
+		{"objectdetection", "objectdetection", ingest.MediaImage, "", (*mediaToolsHarness).objectDetection},
+		{"iqc", "iqc", ingest.MediaNone, "halo", (*mediaToolsHarness).iqc},
+		{"ngl", "ngl", ingest.MediaNone, "halo", (*mediaToolsHarness).ngl},
+		{"bratv", "bratv", ingest.MediaNone, "halo", (*mediaToolsHarness).bratv},
+		{"pinkgreen", "pinkgreen", ingest.MediaImage, "", (*mediaToolsHarness).pinkGreen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			h.media.sendErr = boom
+			h.m.applyFilter = func(context.Context, []byte, string) ([]byte, error) { return toolJPEG(), nil }
+			cc := h.cc(tc.cmd, tc.kind, tc.args)
+			err := tc.run(h)(context.Background(), cc)
+			if err == nil {
+				t.Fatal("a send failure must not be swallowed as success")
+			}
+			if !errors.Is(err, boom) {
+				t.Fatalf("err = %v, want errors.Is(boom)", err)
+			}
+			if !cc.MediaFailed() {
+				t.Error("a post-provider send failure must mark the media failed")
+			}
+		})
+	}
+}
+
+// TestMediaToolsReplyFailureMarksMediaFailed: the text-reply sibling of the
+// above (img2prompt/whatmusic/transcribe).
+func TestMediaToolsReplyFailureMarksMediaFailed(t *testing.T) {
+	boom := errors.New("reply channel down")
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		kind ingest.MediaKind
+		run  func(h *mediaToolsHarness) dispatch.HandlerFunc
+	}{
+		{"img2prompt", "img2prompt", ingest.MediaImage, (*mediaToolsHarness).img2Prompt},
+		{"whatmusic", "whatmusic", ingest.MediaAudio, (*mediaToolsHarness).whatMusic},
+		{"transcribe", "transcribe", ingest.MediaAudio, (*mediaToolsHarness).transcribe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			cc := h.cc(tc.cmd, tc.kind, "")
+			cc.Reply = &errMessenger{err: boom}
+			err := tc.run(h)(context.Background(), cc)
+			if !errors.Is(err, boom) {
+				t.Fatalf("err = %v, want errors.Is(boom)", err)
+			}
+			if !cc.MediaFailed() {
+				t.Error("a post-provider reply failure must mark the media failed")
+			}
+		})
+	}
+}
+
+// ── secret hygiene ─────────────────────────────────────────────────────────
+
+// TestMediaToolsRedactsKeyInRenderedText: a provider reply that echoes the
+// configured key (raw or url-escaped) must be redacted before it reaches the
+// user.
+func TestMediaToolsRedactsKeyInRenderedText(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	key := "test-xterm-key"
+	leaky := "desc mentions " + key + " and " + url.QueryEscape(key)
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "instant-describe") {
+			return []byte(`{"prompt":"` + leaky + `"}`), nil
+		}
+		return h.routeGet(rawURL)
+	}
+	cc := h.cc("img2prompt", ingest.MediaImage, "")
+	if err := h.m.img2PromptCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("img2prompt: %v", err)
+	}
+	got := strings.Join(h.msgr.replies, "\n")
+	if strings.Contains(got, key) || strings.Contains(got, url.QueryEscape(key)) {
+		t.Fatalf("rendered reply leaked the key: %q", got)
+	}
+}
+
+// TestMediaToolsRedactsKeyInObjectDetectionCaption: same for the detection
+// caption, including a key hidden inside a provider label.
+func TestMediaToolsRedactsKeyInObjectDetectionCaption(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	captioner := &captionMedia{}
+	h.m.deps.Media = captioner
+	key := "test-xterm-key"
+	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "/object-detection") {
+			return []byte(`{"status":"ok","url":"https://cdn.termai.cc/obj.png","DetectedObjects":[{"Label":"cat ` + key + `","Score":0.9,"Bounds":{}}]}`), nil
+		}
+		return h.routeGet(rawURL)
+	}
+	cc := h.cc("objectdetection", ingest.MediaImage, "")
+	if err := h.m.objectDetectionCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("objectdetection: %v", err)
+	}
+	if strings.Contains(captioner.lastCaption, key) {
+		t.Fatalf("caption leaked the key: %q", captioner.lastCaption)
+	}
+}
+
+// TestParseObjectDetectionBoundsCountAndLabels: an over-long object list is
+// capped (and says so) instead of inflating the message.
+func TestParseObjectDetectionBoundsCountAndLabels(t *testing.T) {
+	objs := make([]string, maxDetectionObjects+5)
+	for i := range objs {
+		objs[i] = `{"Label":"cat","Score":0.5,"Bounds":{}}`
+	}
+	body := `{"status":"ok","url":"https://x/y.png","DetectedObjects":[` + strings.Join(objs, ",") + `]}`
+	det, err := parseObjectDetection([]byte(body))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(det.Objects) != maxDetectionObjects || !det.Truncated {
+		t.Fatalf("objects = %d truncated = %v", len(det.Objects), det.Truncated)
+	}
+	long := strings.Repeat("x", maxDetectionLabel+50)
+	det2, err := parseObjectDetection([]byte(`{"status":"ok","url":"https://x/y.png","DetectedObjects":[{"Label":"` + long + `","Score":0.5,"Bounds":{}}]}`))
+	if err != nil {
+		t.Fatalf("parse long label: %v", err)
+	}
+	if len(det2.Objects[0].Label) > maxDetectionLabel {
+		t.Fatalf("label not bounded: %d chars", len(det2.Objects[0].Label))
+	}
+}
+
+// ── maker text/flag caps ───────────────────────────────────────────────────
+
+// TestMediaToolsMakerTextCap: over-long text is REFUSED (usage) before any
+// provider call, never silently truncated.
+func TestMediaToolsMakerTextCap(t *testing.T) {
+	long := strings.Repeat("a", maxMediaToolText+1)
+	cases := []struct {
+		name string
+		cmd  string
+		run  func(h *mediaToolsHarness) dispatch.HandlerFunc
+	}{
+		{"iqc", "iqc", (*mediaToolsHarness).iqc},
+		{"ngl", "ngl", (*mediaToolsHarness).ngl},
+		{"bratv", "bratv", (*mediaToolsHarness).bratv},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			cc := h.cc(tc.cmd, ingest.MediaNone, long)
+			_ = requireUsage(t, tc.run(h)(context.Background(), cc))
+			if h.gets != 0 {
+				t.Fatalf("%s touched the network with over-long text", tc.cmd)
+			}
+		})
+	}
+}
+
+// TestParseIQCRejectsBadTimestamp: an explicit non-HH:MM timestamp is a usage
+// miss.
+func TestParseIQCRejectsBadTimestamp(t *testing.T) {
+	if _, _, err := parseIQCArgs("halo --timestamp=25-99", "iqc"); err == nil {
+		t.Fatal("bad timestamp must be a usage error")
+	} else {
+		_ = requireUsage(t, err)
+	}
+}
+
+// TestParseBratvFlagCap: an over-long emoji flag is a usage miss.
+func TestParseBratvFlagCap(t *testing.T) {
+	raw := "halo --emoji=" + strings.Repeat("e", 65)
+	if _, _, _, err := parseBratvArgs(raw, "bratv"); err == nil {
+		t.Fatal("over-long emoji must be a usage error")
+	} else {
+		_ = requireUsage(t, err)
+	}
+}
+
+// ── .iqc / .ngl / .bratv argument contracts ────────────────────────────────
+
+func TestParseIQCArgs(t *testing.T) {
+	text, ts, err := parseIQCArgs("halo dunia --timestamp=19:00", "iqc")
+	if err != nil || text != "halo dunia" || ts != "19:00" {
+		t.Fatalf("iqc args = (%q,%q,%v)", text, ts, err)
+	}
+	// No timestamp: the WIB clock in HH:MM.
+	text, ts, err = parseIQCArgs("halo", "iqc")
+	if err != nil || text != "halo" {
+		t.Fatalf("default iqc = (%q,%q,%v)", text, ts, err)
+	}
+	if !regexp.MustCompile(`^\d{2}:\d{2}$`).MatchString(ts) {
+		t.Fatalf("default timestamp = %q, want HH:MM", ts)
+	}
+	// Empty text is a usage miss.
+	if _, _, err := parseIQCArgs("--timestamp=10:00", "iqc"); err == nil {
+		t.Fatal("empty iqc text must be a usage error")
+	} else {
+		_ = requireUsage(t, err)
+	}
+}
+
+func TestIQCEmojiTypeFromTypedCommand(t *testing.T) {
+	for _, tc := range []struct{ cmd, want string }{
+		{"iqc", "ios"},
+		{"iqc-wa", "whatsapp"},
+	} {
+		h := newMediaToolsHarness(t)
+		var seen string
+		h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+			if strings.Contains(rawURL, "/api/maker/iqc") {
+				u, _ := url.Parse(rawURL)
+				seen = u.Query().Get("emojiType")
+			}
+			return h.routeGet(rawURL)
+		}
+		cc := h.cc(tc.cmd, ingest.MediaNone, "halo")
+		if err := h.m.iqcCmd()(context.Background(), cc); err != nil {
+			t.Fatalf("%s: %v", tc.cmd, err)
+		}
+		if seen != tc.want {
+			t.Errorf("%s emojiType = %q, want %q", tc.cmd, seen, tc.want)
+		}
+	}
+}
+
+func TestParseNGLArgs(t *testing.T) {
+	text, emoji, bg, err := parseNGLArgs("halo --emoji=whatsapp --backgroundColor=dark")
+	if err != nil || text != "halo" || emoji != "whatsapp" || bg != "dark" {
+		t.Fatalf("ngl args = (%q,%q,%q,%v)", text, emoji, bg, err)
+	}
+	_, emoji, bg, err = parseNGLArgs("halo")
+	if err != nil || emoji != "ios" || bg != "light" {
+		t.Fatalf("ngl defaults = (%q,%q,%v)", emoji, bg, err)
+	}
+	if _, _, _, err := parseNGLArgs("--emoji=ios"); err == nil {
+		t.Fatal("empty ngl text must be a usage error")
+	}
+}
+
+func TestParseBratvArgsHDFromTypedCommand(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"bratv", false}, {"bratvid", false}, {"bratvidhd", true},
+		{"bartvideo", false}, {"bratvideo", false}, {"bartv", false},
+	} {
+		text, emoji, hd, err := parseBratvArgs("halo --emoji=whatsapp", tc.cmd)
+		if err != nil || text != "halo" || emoji != "whatsapp" {
+			t.Fatalf("%s args = (%q,%q,%v)", tc.cmd, text, emoji, err)
+		}
+		if hd != tc.want {
+			t.Errorf("%s hd = %v, want %v", tc.cmd, hd, tc.want)
+		}
+	}
+	if _, _, _, err := parseBratvArgs("--emoji=ios", "bratv"); err == nil {
+		t.Fatal("empty bratv text must be a usage error")
+	}
+}
+
+func TestBratvSendsStickerWithDefaultMetadata(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("bratvidhd", ingest.MediaNone, "halo dunia")
+	if err := h.m.bratvCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("bratv: %v", err)
+	}
+	if len(h.media.stickers) != 1 {
+		t.Fatalf("stickers = %d, want 1", len(h.media.stickers))
+	}
+	if len(h.media.images) != 0 || len(h.media.videos) != 0 {
+		t.Error("bratv must send a sticker, not an image/video")
+	}
+}
+
+// ── .pinkgreen ─────────────────────────────────────────────────────────────
+
+func TestPinkGreenUsesExactVFAndSendsJPEG(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	var seenVF string
+	h.m.applyFilter = func(_ context.Context, src []byte, vf string) ([]byte, error) {
+		seenVF = vf
+		return toolJPEG(), nil
+	}
+	cc := h.cc("pinkgreen", ingest.MediaImage, "")
+	if err := h.m.pinkGreenCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("pinkgreen: %v", err)
+	}
+	want := "format=gray,lutrgb=r='255*pow(val/255,0.6)':g='100+(5*pow(val/255,0.6))':b='180*pow(val/255,0.6)'"
+	if seenVF != want {
+		t.Fatalf("vf = %q, want the v1 chain", seenVF)
+	}
+	if len(h.media.images) != 1 {
+		t.Fatalf("images = %d, want 1", len(h.media.images))
+	}
+	// .pinkgreen needs no API key at all.
+	if h.gets != 0 || len(h.postBodies) != 0 {
+		t.Errorf("pinkgreen must not touch the network: gets=%d", h.gets)
+	}
+}
+
+func TestPinkGreenRejectsNonJPEGOutput(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.applyFilter = func(context.Context, []byte, string) ([]byte, error) {
+		return []byte("not-a-jpeg"), nil
+	}
+	cc := h.cc("pinkgreen", ingest.MediaImage, "")
+	err := h.m.pinkGreenCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	if !cc.MediaFailed() || len(h.media.images) != 0 {
+		t.Fatalf("failed=%v images=%d", cc.MediaFailed(), len(h.media.images))
+	}
+}
+
+func TestPinkGreenFilterFailureIsWrapped(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	boom := errors.New("ffmpeg exited 1")
+	h.m.applyFilter = func(context.Context, []byte, string) ([]byte, error) { return nil, boom }
+	cc := h.cc("pinkgreen", ingest.MediaImage, "")
+	err := h.m.pinkGreenCmd()(context.Background(), cc)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want errors.Is the ffmpeg cause", err)
+	}
+}
+
+// ── typed-trigger cost parity (v1 featureCosts.js:191-197) ─────────────────
+
+// Source trigger prices remain, except the approved HD/remini alias correction.
+func TestMediaToolsTypedTriggerCosts(t *testing.T) {
+	// (typed trigger, v1 effective cost). Table membership is the source truth;
+	// anything not listed is the documented fallback of 1.
+	cases := map[string]int64{
+		"remini": 8, "hd": 8,
+		"enhance": 8, "upscale": 8,
+		"vhd": 20, "videoenhance": 20, "videohd": 20, "enhancevideo": 20,
+		"removebg": 8, "rbg": 1, "rmbg": 1,
+		"objectdetection": 5,
+		"img2prompt":      1, "tomprompt": 1, "imgtoprompt": 1, "imagetoprompt": 1, "image2prompt": 1,
+		"whatmusic": 5, "musixsearch": 1, "searchmusic": 1, "searchsong": 1, "musicrecognition": 1,
+		"transcribe": 5, "audio2text": 5, "audio2txt": 5,
+		"iqc": 1, "iqc-wa": 1, "ngl": 1, "fake-ngl": 1,
+		"bratv": 1, "bratvid": 1, "bratvidhd": 1, "bartvideo": 1,
+		"bratvideogenerator": 1, "bratvideo": 1, "bartv": 1, "bartvideogenerator": 1,
+		"pinkgreen": 1,
+	}
+	for trigger, want := range cases {
+		if got := credits.CommandCost(trigger).Cost; int64(got) != want {
+			t.Errorf("CommandCost(%q) = %d, want %d (v1 typed-trigger rule)", trigger, got, want)
+		}
+	}
+}
+
+// HD and remini must record the same approved price on a successful image send.
+func TestMediaToolsHDAliasUsesReminiPrice(t *testing.T) {
+	run := func(t *testing.T, trigger string) int64 {
+		t.Helper()
+		dir := t.TempDir()
+		db, err := store.Open(context.Background(), store.Options{AppDataPath: filepath.Join(dir, "cost.sqlite")})
+		if err != nil {
+			t.Fatalf("store: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		cfgPath := filepath.Join(dir, "config.json")
+		if err := config.SaveFileAtomic(cfgPath, &config.FileConfig{BotName: "Cost"}); err != nil {
+			t.Fatalf("config: %v", err)
+		}
+		loaded, _, err := config.LoadFileWithRecovery(cfgPath)
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		media := &fakeMedia{}
+		deps := &Deps{
+			Credits: credits.NewService(db), DB: db,
+			Config: config.NewManager(cfgPath, loaded),
+			Media:  media,
+			// A successful provider round-trip so the lease COMMITS (a usage
+			// refund would leave the reserved cost unobservable).
+			DownloadMedia: fakeDownloader,
+			Env: &config.Env{
+				XTermAPIKey: "k", XTermAPIURL: "http://93.184.216.34", TermauCDNKey: "c",
+			},
+		}
+		m := newMediaToolsRegistry(deps)
+		m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+			if strings.Contains(rawURL, "/api/tools/remini") {
+				return []byte(`{"data":{"url":"https://cdn.termai.cc/r.png","run_Time":"1s"}}`), nil
+			}
+			return toolPNG(), nil
+		}
+		m.u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
+			return []byte(`{"path":"https://cdn.termai.cc/f/u.png"}`), nil
+		}
+		reg := dispatch.NewRegistry()
+		if err := registerMediaToolsSpecs(reg, m); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		router := reg.Freeze()
+		if _, err := db.GetOrCreateProfile(context.Background(), userJID, "Cost"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.AddCredits(context.Background(), userJID, 100); err != nil {
+			t.Fatal(err)
+		}
+		d := &dispatch.Dispatcher{
+			Router: router, Credits: deps.Credits, DB: db,
+			Deduper:       ingest.NewDeduper(0, 0, 0),
+			Reply:         &countingMessenger{},
+			Owner:         func(string, string) bool { return false },
+			AbortReaction: func(context.Context, *dispatch.CommandContext, string) {},
+		}
+		env := ingest.Envelope{
+			MessageID: "cost-" + trigger, ChatJID: userJID, SenderJID: userJID,
+			Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: ".",
+			Command: trigger, Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"},
+		}
+		if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+			t.Fatalf(".%s dispatch = %v, want OK", trigger, got)
+		}
+		var cost int64
+		if err := db.QueryRow(`SELECT cost FROM credit_transactions`).Scan(&cost); err != nil {
+			t.Fatalf(".%s ledger cost: %v", trigger, err)
+		}
+		return cost
+	}
+
+	if got := run(t, "remini"); got != 8 {
+		t.Errorf(".remini ledger cost = %d, want 8", got)
+	}
+	if got := run(t, "hd"); got != 8 {
+		t.Errorf(".hd ledger cost = %d, want 8 (same enhancement as remini)", got)
+	}
+}
+
+// ── provider-body parsers ──────────────────────────────────────────────────
+
+func TestParseReminiEnvelope(t *testing.T) {
+	u, rt, err := parseRemini([]byte(`{"data":{"url":"https://x/y.png","run_Time":"2.5s"}}`))
+	if err != nil || u != "https://x/y.png" || rt != "2.5s" {
+		t.Fatalf("parseRemini = (%q,%q,%v)", u, rt, err)
+	}
+}
+
+func TestParseEnhanceCreateAndStatus(t *testing.T) {
+	task, err := parseEnhanceCreate([]byte(`{"status":true,"id":"abc"}`))
+	if err != nil || task.ID != "abc" {
+		t.Fatalf("create = (%+v,%v)", task, err)
+	}
+	// A rejected create must NOT surface the raw CHT (it can echo the key).
+	secret := "key-ea4ff-leak in cht"
+	_, err = parseEnhanceCreate([]byte(`{"status":false,"cht":"` + secret + `"}`))
+	if err == nil {
+		t.Fatal("status:false must fail")
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "ea4ff") {
+		t.Fatalf("create error leaked the provider CHT: %v", err)
+	}
+	if _, err := parseEnhanceCreate([]byte(`{"status":true}`)); err == nil {
+		t.Fatal("missing id must fail")
+	}
+	st, err := parseEnhanceStatus([]byte(`{"status":true,"task_status":"DONE","output":"https://x/o.png","progress":100}`))
+	if err != nil || st.TaskStatus != "done" || st.Output != "https://x/o.png" {
+		t.Fatalf("status = (%+v,%v)", st, err)
+	}
+}
+
+func TestParseDataURLEnvelope(t *testing.T) {
+	u, err := parseDataURLEnvelope([]byte(`{"data":{"url":"https://x/n.png"}}`))
+	if err != nil || u != "https://x/n.png" {
+		t.Fatalf("= (%q,%v)", u, err)
+	}
+	if _, err := parseDataURLEnvelope([]byte(`{"data":null}`)); err == nil {
+		t.Fatal("nil data must fail")
+	}
+}
+
+// ── outcome consistency through the REAL dispatcher ────────────────────────
+
+// TestMediaToolsNoWorkFullRefundThroughDispatcher proves the UsageError contract
+// on the ledger: one hint, full refund, zero provider work.
+func TestMediaToolsNoWorkFullRefundThroughDispatcher(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: filepath.Join(dir, "mt.sqlite")})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := config.SaveFileAtomic(cfgPath, &config.FileConfig{BotName: "MT"}); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+	loaded, _, err := config.LoadFileWithRecovery(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	deps := &Deps{
+		Credits:       credits.NewService(db),
+		DB:            db,
+		Config:        config.NewManager(cfgPath, loaded),
+		Media:         &fakeMedia{},
+		DownloadMedia: fakeDownloader,
+	}
+	reg := dispatch.NewRegistry()
+	if err := RegisterMediaToolsCommands(reg, deps); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	router := reg.Freeze()
+	deps.Router = router
+	msgr := &countingMessenger{}
+	d := &dispatch.Dispatcher{
+		Router: router, Credits: deps.Credits, DB: db,
+		Deduper:       ingest.NewDeduper(0, 0, 0),
+		Reply:         msgr,
+		Owner:         func(string, string) bool { return false },
+		AbortReaction: func(context.Context, *dispatch.CommandContext, string) {},
+	}
+	if _, err := db.GetOrCreateProfile(context.Background(), userJID, "U"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddCredits(context.Background(), userJID, 100); err != nil {
+		t.Fatal(err)
+	}
+	before, err := db.GetProfile(context.Background(), credits.CanonicalUserJID(userJID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := ingest.Envelope{
+		MessageID: "mt-nowork", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: "remini", Media: ingest.MediaInfo{Kind: ingest.MediaNone},
+	}
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK (usage is a served outcome)", got)
+	}
+	after, err := db.GetProfile(context.Background(), credits.CanonicalUserJID(userJID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Credits != before.Credits {
+		t.Fatalf("credits %d -> %d, want a full refund", before.Credits, after.Credits)
+	}
+	if msgr.replies.Load() != 1 {
+		t.Fatalf("replies = %d, want exactly 1 usage hint", msgr.replies.Load())
+	}
+	if after.CommandCount != 0 {
+		t.Fatalf("command counter = %d, want 0 (usage must not count)", after.CommandCount)
+	}
+}

@@ -7,8 +7,8 @@
 //     daily-first and inserts a 30m reserved ledger row.
 //   - Commit finalizes (no balance change); Refund restores buckets
 //     (media-failure / command-error parity, refundRatio from CostSpec).
-//   - sync.Once makes double Commit / double Refund in-process no-ops even
-//     though the store is already SQL-idempotent (cross-process safety too).
+//   - a mutex guards Commit/Refund state, permits one refund after commit,
+//     and leaves failed writes retryable; SQL also guards cross-process repeats.
 package credits
 
 import (
@@ -31,7 +31,9 @@ func NewService(db *store.DB) *Service { return &Service{db: db} }
 // UserCreditStatus is the complete status for .profile/.credit/.limit and the
 // DM self-profile block. PublicGroupSummary is the redacted group variant.
 type UserCreditStatus struct {
-	JID string
+	JID          string
+	Name         string
+	AIUsageCount int64
 
 	Plan           string
 	PlanName       string
@@ -80,6 +82,8 @@ func (s *Service) PeekStatus(ctx context.Context, jid, pushName string, isOwner 
 func (s *Service) statusFromProfile(p *store.Profile, isOwner bool, customTiers map[string]int) UserCreditStatus {
 	status := UserCreditStatus{
 		JID:          p.JID,
+		Name:         p.PushName,
+		AIUsageCount: p.AIUsageCount,
 		PeriodUsed:   p.DailyCredits, // daily_credits stores the remaining allowance
 		TopupBalance: p.Credits,
 		Window:       WIBWindow(time.Now()),
@@ -113,6 +117,17 @@ func (s *Service) statusFromProfile(p *store.Profile, isOwner bool, customTiers 
 	return status
 }
 
+// leaseState is the in-process finalization state of one Lease. The store's
+// SQL is already idempotent across processes; this only guards the local
+// decision so a FAILED attempt never consumes the guard.
+type leaseState uint8
+
+const (
+	leasePending leaseState = iota // reserved, not yet finalized in-process
+	leaseCommitted
+	leaseRefunded
+)
+
 // Lease is one command's reserved credit.
 type Lease struct {
 	TxID      string // empty on the Noop path
@@ -122,23 +137,32 @@ type Lease struct {
 	Noop      bool // zero-cost or owner: Commit/Refund are no-ops
 	Committed bool
 
-	once sync.Once
-	db   *store.DB
+	mu    sync.Mutex
+	state leaseState
+	db    *store.DB
 
 	refundRatio float64
 }
 
-// ErrLeaseFinalized is returned when Commit or Refund races with the other
-// on the same Lease (in-process guard; the store's own SQL idempotency covers
-// cross-process cases).
+// ErrLeaseFinalized is returned when Commit is attempted after a successful
+// Refund on the same Lease; the store also guards cross-process finalization.
 var ErrLeaseFinalized = errors.New("credits: lease already finalized")
 
 // ReserveForCommand resolves the cost for cmd and reserves credits unless the
 // caller is an owner or the command is free. A denied reservation returns
-// ErrInsufficientCredits (from the store).
+// ErrInsufficientCredits (from the store). The static CommandCost table is the
+// only source for this convenience wrapper.
 func (s *Service) ReserveForCommand(ctx context.Context, jid, cmd string, isOwner bool) (*Lease, error) {
+	return s.ReserveForCommandSpec(ctx, jid, cmd, isOwner, CommandCost(cmd))
+}
+
+// ReserveForCommandSpec reserves using a caller-supplied CostSpec. The
+// dispatcher uses it to bill the ACTUAL trigger while honouring the resolved
+// route's canonical identity (a catalog alias of the voice route bills the
+// elevenlabs tier, v1 featureCosts.js isVoiceAlias). cmd stays the ledger
+// Command, so the row keeps the exact trigger the user typed.
+func (s *Service) ReserveForCommandSpec(ctx context.Context, jid, cmd string, isOwner bool, spec CostSpec) (*Lease, error) {
 	canonical := CanonicalUserJID(jid)
-	spec := CommandCost(cmd)
 	if isOwner || spec.Cost <= 0 {
 		// Zero DB write contention: owners and free commands never touch the
 		// ledger (v1 owner bypass, cost-0 commands).
@@ -159,37 +183,63 @@ func (s *Service) ReserveForCommand(ctx context.Context, jid, cmd string, isOwne
 	}, nil
 }
 
-// Commit finalizes the reservation (idempotent; no balance change).
+// Commit finalizes the reservation (no balance change).
+//
+// Semantics:
+//   - pending → attempt the store commit; success moves the lease to
+//     committed, and a repeated Commit afterwards is a documented no-op.
+//   - failure leaves the lease pending, so the caller may retry the commit OR
+//     recover with one Refund on a detached budget. A failed attempt must
+//     never consume the finalization guard.
+//   - a lease already REFUNDED cannot be committed (ErrLeaseFinalized).
 func (l *Lease) Commit(ctx context.Context) error {
 	if l.Noop {
 		return nil
 	}
-	var err error
-	l.once.Do(func() {
-		err = l.db.CommitReservation(ctx, l.TxID, 0)
-		l.Committed = err == nil
-	})
-	return err
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch l.state {
+	case leaseCommitted:
+		return nil // documented idempotent double-commit
+	case leaseRefunded:
+		return ErrLeaseFinalized
+	}
+	if err := l.db.CommitReservation(ctx, l.TxID, 0); err != nil {
+		return err // stay pending: retry or recover with Refund
+	}
+	l.state = leaseCommitted
+	l.Committed = true
+	return nil
 }
 
-// Refund restores credits (idempotent). Errors refund in full (v1 parity);
-// a media failure refunds the command's CostSpec.DefaultRefundRatio partial
-// ratio when the spec carries one. reason is recorded on the ledger row.
+// Refund restores credits. Errors refund in full (v1 parity); a media failure
+// refunds the command's CostSpec.DefaultRefundRatio partial ratio when the
+// spec carries one. reason is recorded on the ledger row.
+//
+// Pending or committed leases may refund once. Success moves the lease to
+// refunded; repeated Refund calls return (0, nil) and Commit then rejects it.
+// A failed attempt preserves the prior state so the caller can retry.
 func (l *Lease) Refund(ctx context.Context, mediaFailed bool, reason string) (int64, error) {
 	if l.Noop {
 		return 0, nil
 	}
-	var amount int64
-	var err error
-	l.once.Do(func() {
-		ratio := 1.0
-		if mediaFailed && l.refundRatio > 0 {
-			ratio = l.refundRatio
-		}
-		if reason == "" {
-			reason = "refund"
-		}
-		amount, err = l.db.RefundReservation(ctx, l.TxID, ratio, reason, 0)
-	})
-	return amount, err
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.state == leaseRefunded {
+		return 0, nil // documented idempotent double-refund
+	}
+	ratio := 1.0
+	if mediaFailed && l.refundRatio > 0 {
+		ratio = l.refundRatio
+	}
+	if reason == "" {
+		reason = "refund"
+	}
+	amount, err := l.db.RefundReservation(ctx, l.TxID, ratio, reason, 0)
+	if err != nil {
+		return 0, err // preserve pending/committed state: retryable
+	}
+	l.state = leaseRefunded
+	l.Committed = false
+	return amount, nil
 }

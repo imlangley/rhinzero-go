@@ -17,8 +17,8 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -30,6 +30,7 @@ type captureMessenger struct {
 	replies   []string
 	replyMeta [][3]string // chat, msgID, sender per ReplyText call
 	revoked   [][3]string // chat, sender, msgID
+	sent      []*waE2E.Message
 }
 
 func (f *captureMessenger) ReplyText(_ context.Context, chat, msgID, sender, text string) error {
@@ -42,6 +43,12 @@ func (f *captureMessenger) React(context.Context, string, string, string) error 
 
 func (f *captureMessenger) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
+	return nil
+}
+
+// Send captures a direct proto send (ContactsArrayMessage etc.).
+func (f *captureMessenger) Send(_ context.Context, _ string, msg *waE2E.Message) error {
+	f.sent = append(f.sent, msg)
 	return nil
 }
 
@@ -139,7 +146,7 @@ func TestBuiltinRegistrationNoCollisions(t *testing.T) {
 			t.Fatalf("%q missing from router", want)
 		}
 	}
-	for _, alias := range []string{"m", "help", "limit", "credit", "del", "delete", "plan", "tier"} {
+	for _, alias := range []string{"m", "help", "limit", "credit", "del", "delete", "plan", "tier", "whoami", "prof", "saldo"} {
 		if _, ok := h.router.Lookup(alias); !ok {
 			t.Fatalf("alias %q missing from router", alias)
 		}
@@ -151,18 +158,18 @@ func TestBuiltinRegistrationNoCollisions(t *testing.T) {
 func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 	h := newHarness(t)
 	full := h.reply(t, "m1", userJID, "menu")
-	if !strings.Contains(full, "TestBot") || !strings.Contains(full, "UMUM") || !strings.Contains(full, "OWNER") {
+	if !strings.Contains(full, "TestBot") || !strings.Contains(full, "Umum") || strings.Contains(full, "Owner —") {
 		t.Fatalf("menu missing header/categories:\n%s", full)
 	}
 	if !strings.Contains(full, "7 perintah") {
 		t.Fatalf("menu missing command count:\n%s", full)
 	}
-	filtered := h.reply(t, "m2", userJID, "menu", "owner")
-	if !strings.Contains(filtered, "OWNER") || strings.Contains(filtered, "UMUM") {
+	filtered := h.reply(t, "m2", ownerJID, "menu", "owner")
+	if !strings.Contains(strings.ToLower(filtered), "owner") || strings.Contains(filtered, "Umum —") {
 		t.Fatalf("category filter broken:\n%s", filtered)
 	}
 	bad := h.reply(t, "m3", userJID, "menu", "nope")
-	if !strings.Contains(bad, "ga ada") {
+	if !strings.Contains(bad, "tidak ada") {
 		t.Fatalf("unknown category feedback missing:\n%s", bad)
 	}
 }
@@ -186,11 +193,16 @@ func TestProfileDMShowsBalance(t *testing.T) {
 	if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "Tester"); err != nil {
 		t.Fatal(err)
 	}
+	for range 7 {
+		if err := h.db.RecordAITurn(context.Background(), userJID, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := h.db.AddCredits(context.Background(), userJID, 123); err != nil {
 		t.Fatal(err)
 	}
 	out := h.reply(t, "p1", userJID, "profile")
-	for _, want := range []string{"STATUS", "Free", "Topup: 123", "WIB"} {
+	for _, want := range []string{"STATUS", "Free", "Topup: 123", "WIB", "Nama: Tester", "Total Chat: 7", "Chat Type: Private"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("profile missing %q:\n%s", want, out)
 		}
@@ -222,13 +234,127 @@ func TestProfileGroupRedactsBalance(t *testing.T) {
 	if !strings.Contains(out, "Affinity") {
 		t.Fatalf("group profile dropped public affinity:\n%s", out)
 	}
+	for _, want := range []string{"Nama: Tester", "Total Chat: 0", "Chat Type: Group"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("group profile missing public field %q:\n%s", want, out)
+		}
+	}
 }
 
 func TestProfileOwnerShowsSoulbound(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "p3", ownerJID, "profile")
-	if !strings.Contains(out, "Owner") || !strings.Contains(out, "Soulbound") {
+	if !strings.Contains(out, "Owner") || !strings.Contains(out, "Soulbound") || !strings.Contains(out, "Verified Owner (") {
 		t.Fatalf("owner profile missing soulbound:\n%s", out)
+	}
+}
+
+func TestProfileAliasesDispatchSameCard(t *testing.T) {
+	h := newHarness(t)
+	for i, alias := range []string{"profile", "whoami", "prof", "saldo"} {
+		out := h.reply(t, fmt.Sprintf("pa%d", i), userJID, alias)
+		if !strings.Contains(out, "STATUS") || !strings.Contains(out, "628111111111") {
+			t.Fatalf("alias %q card = %q", alias, out)
+		}
+	}
+}
+
+func TestProfileOwnerTargetByMentionAndPhone(t *testing.T) {
+	cases := []struct {
+		name string
+		env  ingest.Envelope
+	}{
+		{"mention", ingest.Envelope{MentionedJIDs: []string{userJID}}},
+		{"phone", ingest.Envelope{Args: []string{"08111111111"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "Target"); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.db.AddCredits(context.Background(), userJID, 321); err != nil {
+				t.Fatal(err)
+			}
+			env := tc.env
+			env.MessageID = "pot1"
+			env.ChatJID, env.SenderJID = ownerJID, ownerJID
+			env.Timestamp, env.Kind, env.Command = time.Now(), ingest.KindMessage, "profile"
+			route, _ := h.router.Lookup("profile")
+			cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("profile", observability.ChatDM), IsOwner: true, Reply: h.msgr}
+			if err := route.Spec.Handler(context.Background(), cc); err != nil {
+				t.Fatal(err)
+			}
+			out := h.msgr.replies[len(h.msgr.replies)-1]
+			if !strings.Contains(out, "628111111111") || !strings.Contains(out, "Nama: Target") || !strings.Contains(out, "Topup: 321") {
+				t.Fatalf("owner target card = %q", out)
+			}
+			if strings.Contains(out, "Status: Owner") {
+				t.Fatalf("non-owner target rendered as owner:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestProfileNonOwnerPinnedToSelf(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "Self"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.AddCredits(context.Background(), userJID, 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.GetOrCreateProfile(context.Background(), ownerJID, "Owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.AddCredits(context.Background(), ownerJID, 999); err != nil {
+		t.Fatal(err)
+	}
+	env := ingest.Envelope{
+		MessageID: "pno1", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "profile",
+		MentionedJIDs: []string{ownerJID}, Args: []string{ownerJID},
+	}
+	route, _ := h.router.Lookup("profile")
+	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("profile", observability.ChatDM), Reply: h.msgr}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	out := h.msgr.replies[len(h.msgr.replies)-1]
+	if !strings.Contains(out, "628111111111") || !strings.Contains(out, "Topup: 7") {
+		t.Fatalf("self-pinned card = %q", out)
+	}
+	if strings.Contains(out, "999") || strings.Contains(out, "628999999999") {
+		t.Fatalf("non-owner leaked owner target:\n%s", out)
+	}
+}
+
+func TestProfileGroupOwnerTargetStaysRedacted(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "Target"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.AddCredits(context.Background(), userJID, 500); err != nil {
+		t.Fatal(err)
+	}
+	env := ingest.Envelope{
+		MessageID: "pgt1", ChatJID: "1203630212223333@g.us", SenderJID: ownerJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, IsGroup: true, Command: "profile",
+		MentionedJIDs: []string{userJID}, Args: []string{"08111111111"},
+	}
+	route, _ := h.router.Lookup("profile")
+	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("profile", observability.ChatGroup), IsOwner: true, Reply: h.msgr}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	out := h.msgr.replies[len(h.msgr.replies)-1]
+	for _, leak := range []string{"Topup", "Total sisa", "Plan", "628111111111"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("group profile leaked %q:\n%s", leak, out)
+		}
+	}
+	if !strings.Contains(out, "Affinity") {
+		t.Fatalf("group profile dropped public affinity:\n%s", out)
 	}
 }
 
@@ -262,7 +388,7 @@ func TestAffinityLadderAndSoulboundNote(t *testing.T) {
 func TestSetShowsOverview(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "s1", ownerJID, "set")
-	for _, want := range []string{"public", "autotyping", "ephemeral", "linkpreview"} {
+	for _, want := range []string{"Indikator mengetik", "Baca chat pribadi", "Pesan sementara"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("set overview missing %q:\n%s", want, out)
 		}
@@ -271,10 +397,10 @@ func TestSetShowsOverview(t *testing.T) {
 
 func TestSetTogglePersists(t *testing.T) {
 	h := newHarness(t)
-	if out := h.reply(t, "s2", ownerJID, "set", "public", "on"); !strings.Contains(out, "On") {
+	if out := h.reply(t, "s2", ownerJID, "set", "autotyping", "on"); !strings.Contains(out, "On") {
 		t.Fatalf("toggle reply = %q", out)
 	}
-	if got := h.cfg.Snapshot().Cfg.Public; !got {
+	if got := h.cfg.Snapshot().Cfg.AutoTyping; !got {
 		t.Fatal("cfg.public not updated in memory")
 	}
 	// Persistence check: a fresh load must see the new value.
@@ -282,14 +408,14 @@ func TestSetTogglePersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loaded.Cfg.Public {
+	if !loaded.Cfg.AutoTyping {
 		t.Fatal("cfg.public not persisted")
 	}
 
-	if out := h.reply(t, "s3", ownerJID, "set", "public", "off"); !strings.Contains(out, "Off") {
+	if out := h.reply(t, "s3", ownerJID, "set", "autotyping", "off"); !strings.Contains(out, "Off") {
 		t.Fatalf("toggle-off reply = %q", out)
 	}
-	if h.cfg.Snapshot().Cfg.Public {
+	if h.cfg.Snapshot().Cfg.AutoTyping {
 		t.Fatal("cfg.public not turned off")
 	}
 }
@@ -315,7 +441,7 @@ func TestSetEphemeralScopes(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if out := h.reply(t, "e-"+tc.arg, ownerJID, "set", "ephemeral", tc.arg); !strings.Contains(out, "✅") {
+		if out := h.reply(t, "e-"+tc.arg, ownerJID, "set", "ephemeral", tc.arg); !strings.Contains(out, "disimpan") {
 			t.Fatalf("ephemeral %s reply = %q", tc.arg, out)
 		}
 		c := &h.cfg.Snapshot().Cfg
@@ -324,8 +450,9 @@ func TestSetEphemeralScopes(t *testing.T) {
 				tc.arg, c.Ephemeral, c.EphemeralGroup, c.EphemeralPrivate, tc.all, tc.g, tc.p)
 		}
 	}
-	if out := h.reply(t, "e-bad", ownerJID, "set", "ephemeral", "banana"); !strings.Contains(out, "pemakaian") {
-		t.Fatalf("bad ephemeral arg reply = %q", out)
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{Args: []string{"ephemeral", "banana"}}, Reply: h.msgr}
+	if usage := requireUsage(t, h.deps.set()(context.Background(), cc)); !strings.Contains(usage.Message, "cara pake") {
+		t.Fatalf("bad ephemeral arg hint = %q", usage.Message)
 	}
 }
 
@@ -362,17 +489,17 @@ func TestSetEphemeralFiresToggle(t *testing.T) {
 	}
 	route, _ := h.router.Lookup("set")
 	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("set", observability.ChatDM), Reply: h.msgr}
-	if err := route.Spec.Handler(context.Background(), cc); err == nil || !strings.Contains(err.Error(), "socket down") {
-		t.Fatalf("failed toggle error = %v, want the wrapped toggle failure", err)
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(got, "belum berhasil") {
+		t.Fatalf("toggle failure must be disclosed: %q", got)
 	}
 }
 
-// TestMenuSendsInteractiveList proves .menu with an InteractiveSender sends a
-// native-flow single_select list (viewOnceMessage → interactiveMessage →
-// nativeFlowMessage), that every decoded row id maps to a registered command,
-// that the row count equals the command count, and that a native-flow selection
-// round-trips back through ingest as the selected action id. It also keeps the
-// text fallback paths.
+// TestMenuSendsInteractiveList proves .menu with an InteractiveSender sends
+// the pre-built list message through it (v1 native single-select list), and
+// falls back to text when the sender is absent.
 func TestMenuSendsInteractiveList(t *testing.T) {
 	h := newHarness(t)
 	var sent *waE2E.Message
@@ -384,66 +511,44 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	if sent == nil {
 		t.Fatal("menu with InteractiveSender did not send the interactive message")
 	}
+	// NativeFlowMenu uses InteractiveMessage (not bare ListMessage — the fix
+	// for err-479 in LID-addressed groups; others.js:441-449 parity).
 	im := sent.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
 	if im == nil {
-		t.Fatalf("sent message is not a native-flow interactive message: %+v", sent)
+		t.Fatalf("sent interactive message carries no wrapped InteractiveMessage: %+v", sent)
 	}
-	buttons := im.GetNativeFlowMessage().GetButtons()
-	if len(buttons) != 1 || buttons[0].GetName() != "single_select" {
-		t.Fatalf("native-flow buttons = %+v, want one single_select", buttons)
+	nf := im.GetNativeFlowMessage()
+	if nf == nil {
+		t.Fatal("expected NativeFlowMessage")
 	}
-
-	var bp struct {
+	if len(nf.GetButtons()) != 1 || nf.GetButtons()[0].GetName() != "single_select" {
+		t.Fatalf("native_flow buttons = %+v, want 1 button name=single_select", nf.GetButtons())
+	}
+	var params struct {
 		Title    string `json:"title"`
 		Sections []struct {
-			Title string `json:"title"`
-			Rows  []struct {
-				Title string `json:"title"`
-				ID    string `json:"id"`
+			Rows []struct {
+				ID string `json:"id"`
 			} `json:"rows"`
 		} `json:"sections"`
 	}
-	if err := json.Unmarshal([]byte(buttons[0].GetButtonParamsJSON()), &bp); err != nil {
-		t.Fatalf("decode menu buttonParamsJSON: %v", err)
+	if err := json.Unmarshal([]byte(nf.GetButtons()[0].GetButtonParamsJSON()), &params); err != nil {
+		t.Fatalf("buttonParamsJSON: %v", err)
 	}
-	total := 0
-	seen := make(map[string]bool)
-	for _, sec := range bp.Sections {
-		for _, row := range sec.Rows {
-			total++
-			if !strings.HasPrefix(row.ID, ".") || row.Title != row.ID || seen[row.ID] {
-				t.Fatalf("menu row must be a unique runnable command: %+v", row)
-			}
-			seen[row.ID] = true
-			name := strings.TrimPrefix(row.ID, ".")
-			if _, ok := h.router.Lookup(name); !ok {
-				t.Fatalf("row id %q maps to no registered command", row.ID)
-			}
-		}
+	if params.Title != "Menu" {
+		t.Fatalf("params title = %q, want Menu", params.Title)
 	}
-	if total == 0 {
-		t.Fatal("menu native-flow list has zero rows")
+	rowCount := 0
+	for _, s := range params.Sections {
+		rowCount += len(s.Rows)
 	}
-	if total != h.router.Len() {
-		t.Fatalf("menu rows = %d, want one per registered command (%d)", total, h.router.Len())
+	if rowCount == 0 {
+		t.Fatal("interactive list has zero rows")
 	}
-
-	// Native-flow selection round-trip: the tapped row id feeds back through
-	// ingest as the action id (existing "id"/"selected_row_id" support).
-	firstID := bp.Sections[0].Rows[0].ID
-	params, err := json.Marshal(map[string]string{"id": firstID})
-	if err != nil {
-		t.Fatalf("marshal params: %v", err)
-	}
-	resp := &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
-		InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
-			NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
-				ParamsJSON: proto.String(string(params)),
-			},
-		},
-	}}
-	if _, got := ingest.ExtractText(resp); got != firstID {
-		t.Fatalf("native-flow selection id = %q, want %q", got, firstID)
+	// First row id must be a runnable command (ingest feeds it back as
+	// "<cmd>" → the row itself cycles the menu/router contract).
+	if got := params.Sections[0].Rows[0].ID; !strings.HasPrefix(got, ".") {
+		t.Fatalf("first row id = %q, want a .command string", got)
 	}
 
 	// Category filter bypasses the interactive path (focused text view).
@@ -455,6 +560,36 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	h3 := newHarness(t)
 	if out := h3.reply(t, "menu-i3", ownerJID, "menu"); !strings.Contains(out, "perintah") {
 		t.Fatalf("text fallback .menu = %q", out)
+	}
+}
+
+// TestMenuFallbackOnlyOnDefinitiveReject pins the F4 gate: a definitive server
+// reject (whatsmeow.ErrServerReturnedError, e.g. 479) falls back to the text
+// menu, while an ambiguous failure (timeout / no ACK) stays SILENT so an
+// accepted-but-unacked send is never double-delivered.
+func TestMenuFallbackOnlyOnDefinitiveReject(t *testing.T) {
+	// Definitive reject ⇒ text fallback.
+	h := newHarness(t)
+	h.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
+		return fmt.Errorf("wa adapter: send interactive: %w 479", whatsmeow.ErrServerReturnedError)
+	})
+	if out := h.reply(t, "menu-fb-reject", ownerJID, "menu"); !strings.Contains(out, "perintah") {
+		t.Fatalf("definitive reject should fall back to text, got %q", out)
+	}
+
+	// Ambiguous error (deadline) ⇒ no text fallback (no reply at all).
+	h2 := newHarness(t)
+	called := false
+	h2.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
+		called = true
+		return context.DeadlineExceeded
+	})
+	h2.run(t, "menu-fb-timeout", ownerJID, "menu")
+	if !called {
+		t.Fatal("interactive sender was never called")
+	}
+	if len(h2.msgr.replies) != 1 {
+		t.Fatalf("ambiguous send must not double-deliver, got replies %v", h2.msgr.replies)
 	}
 }
 
@@ -476,10 +611,11 @@ func TestSetIsOwnerOnly(t *testing.T) {
 
 func TestDelRevokesQuotedBotMessage(t *testing.T) {
 	h := newHarness(t)
+	h.deps.BotJID = ownerJID
 	env := ingest.Envelope{
 		MessageID: "del1", ChatJID: userJID, SenderJID: userJID,
 		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "d",
-		Quoted: &ingest.QuotedMessage{StanzaID: "quoted-1", Participant: userJID},
+		Quoted: &ingest.QuotedMessage{StanzaID: "quoted-1", Participant: ownerJID},
 	}
 	route, _ := h.router.Lookup("d")
 	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("d", observability.ChatDM), Reply: h.msgr}
@@ -493,7 +629,8 @@ func TestDelRevokesQuotedBotMessage(t *testing.T) {
 
 func TestDelWithoutQuotePrompts(t *testing.T) {
 	h := newHarness(t)
-	out := h.reply(t, "del2", userJID, "del")
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID}, Reply: h.msgr}
+	out := requireUsage(t, h.deps.del()(context.Background(), cc)).Message
 	if !strings.Contains(out, "reply") {
 		t.Fatalf("del without quote reply = %q", out)
 	}

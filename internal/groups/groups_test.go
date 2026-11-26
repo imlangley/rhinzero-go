@@ -99,8 +99,14 @@ func TestAntibotVerdict(t *testing.T) {
 
 func TestAntitoxicVerdict(t *testing.T) {
 	on := store.GroupSettings{AntitoxicEnabled: true}
-	if v := AntitoxicVerdict(on, "dasar TOLOL kamu"); v.Action != ActionDelete || v.Matched != "tolol" {
-		t.Errorf("toxic word must fire delete (case-insensitive): %+v", v)
+	// Common local terms fire case-insensitively as substrings.
+	for _, text := range []string{"dasar TOLOL kamu", "AnJing", "KONTOL", "ngentot", "BEGO"} {
+		if v := AntitoxicVerdict(on, text); v.Action != ActionDelete {
+			t.Errorf("local profanity %q must fire delete: %+v", text, v)
+		}
+	}
+	if v := AntitoxicVerdict(on, "dasar TOLOL kamu"); v.Matched != "tolol" {
+		t.Errorf("matched = %q, want %q", v.Matched, "tolol")
 	}
 	if v := AntitoxicVerdict(on, "kamu baik sekali"); v.Action != ActionNone {
 		t.Errorf("clean text must not fire: %+v", v)

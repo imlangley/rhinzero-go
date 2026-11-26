@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -196,7 +197,16 @@ func TestDuplicateToolCallBlocked(t *testing.T) {
 }
 
 func TestAnimeCapTwoPerTurn(t *testing.T) {
-	c := newTestCatalog(t, nil, CatalogOptions{SearchBackend: nil})
+	// Drive ExecuteCall with a stubbed network layer: the two successes go
+	// through; the third is capped.
+	var hits int
+	c := newAnimeTestCatalog(t, roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		if r.URL.Host != "graphql.anilist.co" {
+			t.Fatalf("AniList host = %q", r.URL.Host)
+		}
+		return &http.Response{StatusCode: 200, Body: respBody(`{"data":{"anime":{"media":[{"title":{"romaji":"One Piece","english":"One Piece"},"seasonYear":1999,"averageScore":87,"format":"TV","siteUrl":"https://anilist.co/anime/21"}]},"manga":{"media":[]}}}`), Header: make(http.Header)}, nil
+	}))
 	tool, ok := c.Get("anime_search")
 	if !ok {
 		t.Fatal("anime_search missing")
@@ -204,14 +214,6 @@ func TestAnimeCapTwoPerTurn(t *testing.T) {
 	if tool.Spec().MaxSuccessPerTurn != 2 {
 		t.Fatalf("MaxSuccessPerTurn = %d, want 2", tool.Spec().MaxSuccessPerTurn)
 	}
-
-	// Drive ExecuteCall with a stubbed network layer: the two successes go
-	// through; the third is capped.
-	var hits int
-	c.opts.HTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		hits++
-		return &http.Response{StatusCode: 200, Body: respBody(`{"data":[{"title":"One Piece","type":"TV","year":1999,"score":8.7}]}`), Header: make(http.Header)}, nil
-	})}
 
 	state := NewTurnState()
 	ctx := context.Background()
@@ -228,6 +230,200 @@ func TestAnimeCapTwoPerTurn(t *testing.T) {
 	}
 	if hits != 2 {
 		t.Fatalf("network hits = %d, want 2", hits)
+	}
+}
+
+func TestAnimeFallsBackToKitsu(t *testing.T) {
+	c := newAnimeTestCatalog(t, roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			return &http.Response{StatusCode: 503, Body: respBody(`{"errors":[{"message":"rate limited"}]}`), Header: make(http.Header)}, nil
+		}
+		if r.URL.Host != "kitsu.io" {
+			t.Fatalf("Kitsu host = %q", r.URL.Host)
+		}
+		if r.URL.Path == "/api/edge/anime" {
+			return &http.Response{StatusCode: 200, Body: respBody(`{"data":[{"id":"1","attributes":{"canonicalTitle":"Naruto: Shippuuden","slug":"naruto-shippuuden","startDate":"2007-02-15","episodeCount":500,"averageRating":"85.2"}}]}`), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: respBody(`{"data":[]}`), Header: make(http.Header)}, nil
+	}))
+	tool, _ := c.Get("anime_search")
+	res, err := tool.Execute(context.Background(), ai.ToolContext{}, json.RawMessage(`{"query":"naruto"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Content, "Naruto: Shippuuden") || !strings.Contains(res.Content, "500 eps") {
+		t.Fatalf("fallback result=%+v err=%v", res, err)
+	}
+}
+
+// newAnimeTestCatalog injects only a RoundTripper and a DNS seam. Provider
+// hostnames stay the production constants; no runtime option can change them.
+func newAnimeTestCatalog(t *testing.T, rt http.RoundTripper) *Catalog {
+	t.Helper()
+	c := newTestCatalog(t, nil, CatalogOptions{HTTPClient: &http.Client{Transport: rt}})
+	c.lookupIP = fixedLookup("93.184.216.34")
+	return c
+}
+
+func TestAniListQueryAndPrimaryParse(t *testing.T) {
+	var body []byte
+	c := newAnimeTestCatalog(t, roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "graphql.anilist.co" || r.Method != http.MethodPost {
+			t.Fatalf("AniList request = %s %s%s", r.Method, r.URL.Host, r.URL.Path)
+		}
+		if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > 16*time.Second {
+			t.Fatalf("AniList request has no <=15s deadline: %v %v", deadline, ok)
+		}
+		body, _ = io.ReadAll(r.Body)
+		return &http.Response{StatusCode: 200, Body: respBody(`{"data":{"anime":{"media":[
+			{"title":{"romaji":"Naruto"},"format":"TV","seasonYear":2002,"averageScore":87,"siteUrl":"https://anilist.co/anime/20"},
+			{"title":{"english":"One Piece"},"format":"TV","startDate":{"year":1999},"averageScore":null,"siteUrl":"https://anilist.co/anime/21"}
+		]},"manga":{"media":[
+			{"title":{"romaji":"Naruto manga"},"format":"MANGA","startDate":{"year":1997},"averageScore":85,"siteUrl":"https://anilist.co/manga/20"}
+		]}}}`), Header: make(http.Header)}, nil
+	}))
+	results, err := searchAniList(context.Background(), c, "naruto")
+	if err != nil {
+		t.Fatalf("searchAniList: %v", err)
+	}
+	var sent struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	if err := json.Unmarshal(body, &sent); err != nil {
+		t.Fatalf("request body: %v", err)
+	}
+	for _, want := range []string{"Page(perPage:3)", "isAdult:false", "sort:SEARCH_MATCH"} {
+		if !strings.Contains(sent.Query, want) {
+			t.Fatalf("GraphQL query missing %q: %s", want, sent.Query)
+		}
+	}
+	if sent.Variables["search"] != "naruto" {
+		t.Fatalf("variables=%v", sent.Variables)
+	}
+	if len(results) != 3 || results[0].score != "8.7" || results[1].score != "" || results[1].year != "1999" || results[2].score != "8.5" {
+		t.Fatalf("results=%+v", results)
+	}
+}
+
+func TestAniListGraphQLErrorBoundAndDoesNotFallBack(t *testing.T) {
+	hits := 0
+	long := strings.Repeat("q", catalogErrorBytes+100)
+	c := newAnimeTestCatalog(t, roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		payload := fmt.Sprintf(`{"errors":[{"message":"%s"}]}`, long)
+		return &http.Response{StatusCode: 200, Body: respBody(payload), Header: make(http.Header)}, nil
+	}))
+	_, err := searchAniList(context.Background(), c, "x")
+	if !errors.Is(err, errAniListGraphQL) {
+		t.Fatalf("err=%v, want errAniListGraphQL", err)
+	}
+	if len(err.Error()) > catalogErrorBytes+100 {
+		t.Fatalf("error detail not bounded: %d chars", len(err.Error()))
+	}
+	tool, _ := c.Get("anime_search")
+	hits = 0
+	res, _ := tool.Execute(context.Background(), ai.ToolContext{}, json.RawMessage(`{"query":"x"}`))
+	if !res.IsError || !strings.Contains(res.Content, "anilist GraphQL error") {
+		t.Fatalf("tool result=%+v, want reported GraphQL error", res)
+	}
+	if hits != 1 {
+		t.Fatalf("provider hits=%d, want 1 (no silent Kitsu fallback)", hits)
+	}
+}
+
+func TestAniListNon2xxUsesBoundedErrorDetail(t *testing.T) {
+	c := newAnimeTestCatalog(t, roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 503, Body: respBody(`{"errors":[{"message":"upstream rate limited"}]}`), Header: make(http.Header)}, nil
+	}))
+	_, err := searchAniList(context.Background(), c, "x")
+	if err == nil || !strings.Contains(err.Error(), "anilist HTTP 503") || !strings.Contains(err.Error(), "upstream rate limited") {
+		t.Fatalf("err=%v, want bounded 503 detail", err)
+	}
+	if strings.Contains(err.Error(), "graphql.anilist.co") {
+		t.Fatalf("error echoed endpoint: %v", err)
+	}
+}
+
+func TestKitsuCollectsBothTypesWithSlugURLsAndScores(t *testing.T) {
+	paths := map[string]int{}
+	c := newAnimeTestCatalog(t, roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		paths[r.URL.Path]++
+		if r.URL.Host != "kitsu.io" {
+			t.Fatalf("Kitsu host = %q", r.URL.Host)
+		}
+		if r.URL.Path == "/api/edge/anime" {
+			return &http.Response{StatusCode: 200, Body: respBody(`{"data":[
+				{"id":"9","attributes":{"canonicalTitle":"Naruto","slug":"naruto","startDate":"2002-10-03","averageRating":"85.27","episodeCount":220}},
+				{"id":"123","attributes":{"canonicalTitle":"Bleach","slug":"bad slug!","startDate":"2004","averageRating":""}},
+				{"id":"4","attributes":{"canonicalTitle":"","slug":"no-title"}}
+			]}`), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: respBody(`{"data":[
+			{"id":"7","attributes":{"canonicalTitle":"Naruto manga","slug":"naruto-manga","averageRating":"88.8","chapterCount":700}}
+		]}`), Header: make(http.Header)}, nil
+	}))
+	results, err := searchKitsu(context.Background(), c, "naruto")
+	if err != nil {
+		t.Fatalf("searchKitsu: %v", err)
+	}
+	if paths["/api/edge/anime"] != 1 || paths["/api/edge/manga"] != 1 {
+		t.Fatalf("paths=%v, want both types requested once", paths)
+	}
+	if len(results) != 3 || len(results) > catalogMaxResults {
+		t.Fatalf("results=%+v", results)
+	}
+	if results[0].url != "https://kitsu.io/anime/naruto" || results[0].score != "8.5" {
+		t.Fatalf("anime result=%+v", results[0])
+	}
+	if results[1].url != "https://kitsu.io/anime/123" || results[1].score != "" {
+		t.Fatalf("numeric-id fallback=%+v", results[1])
+	}
+	if results[2].url != "https://kitsu.io/manga/naruto-manga" || results[2].score != "8.9" {
+		t.Fatalf("manga result=%+v", results[2])
+	}
+}
+
+func TestCatalogResponseCapsAndCanceledContext(t *testing.T) {
+	capped := newAnimeTestCatalog(t, roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: respBody(strings.Repeat("x", catalogResponseBytes+1)), Header: make(http.Header)}, nil
+	}))
+	if _, err := searchKitsu(context.Background(), capped, "x"); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("oversize response err=%v, want exceeded", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	offline := newAnimeTestCatalog(t, roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("no request may be issued after cancellation")
+		return nil, nil
+	}))
+	if _, err := searchAniList(ctx, offline, "x"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("AniList canceled err=%v", err)
+	}
+	if _, err := searchKitsu(ctx, offline, "x"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Kitsu canceled err=%v", err)
+	}
+}
+
+func TestAnimeProvidersRejectPrivateDNSAndRedirect(t *testing.T) {
+	private := newAnimeTestCatalog(t, roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("private DNS must be refused before any request")
+		return nil, nil
+	}))
+	private.lookupIP = fixedLookup("192.168.1.9")
+	if _, err := searchAniList(context.Background(), private, "x"); !errors.Is(err, ErrPrivateAddress) {
+		t.Fatalf("private DNS err=%v", err)
+	}
+
+	hits := 0
+	redirect := newAnimeTestCatalog(t, roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{"http://127.0.0.1/steal"}}, Body: http.NoBody, Request: r}, nil
+	}))
+	_, err := searchAniList(context.Background(), redirect, "x")
+	if !errors.Is(err, ErrPrivateAddress) {
+		t.Fatalf("private redirect err=%v, want ErrPrivateAddress", err)
+	}
+	if hits != 1 {
+		t.Fatalf("redirect hits=%d, want 1 (second hop not issued)", hits)
 	}
 }
 

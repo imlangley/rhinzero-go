@@ -5,6 +5,7 @@ package pel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -18,14 +19,23 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
+// ErrEmptyCompletion marks a provider completion that carries no answer. The
+// turn is not persisted or accounted; callers must surface it to the user.
+var ErrEmptyCompletion = errors.New("pel: empty completion")
+
 // Engine runs direct replies or bounded PEL tool rounds.
 type Engine struct {
 	Provider ai.Provider
 	Tools    *tools.Catalog
 	DB       *store.DB
 	Config   config.Env
-	Prompt   composer.ComposeInput
-	Now      func() time.Time
+	// ConfigMgr, when set, supplies the live operator names (bot full name /
+	// nickname / owner name) on every turn, so a `.set`/reload takes effect on
+	// the next turn without a restart (v1 promptBuilder.js:353-355 reads the
+	// config per turn). Nil keeps the Prompt fields as captured at wiring.
+	ConfigMgr *config.Manager
+	Prompt    composer.ComposeInput
+	Now       func() time.Time
 }
 
 // TurnRequest is one user turn. ChatJID and SenderJID are canonical,
@@ -38,7 +48,43 @@ type TurnRequest struct {
 	Images      []ai.MediaPart
 	ToolContext ai.ToolContext
 	Offline     bool
-	ForcePEL    bool // default false follows Env.PELEnabled; tests/callers may force
+	// OfflineReason/OfflineSince fill the offline persona placeholders when
+	// Offline is true (v1 promptData.offlineReason/offlineSince).
+	OfflineReason string
+	OfflineSince  string
+	ForcePEL      bool // default false follows Env.PELEnabled; tests/callers may force
+
+	// Turn carries per-turn prompt context (speaker profile, affinity, quoted
+	// attribution). The engine overlays it on a COPY of Engine.Prompt for every
+	// path — the shared base prompt is never mutated, so concurrent turns
+	// cannot bleed one user's context into another's.
+	Turn TurnContext
+}
+
+// TurnContext is the immutable per-turn prompt overlay built by the caller
+// (commands/ai_cmds.go) from the live envelope, sender profile and affinity.
+// Group turns must leave Profile.Plan/Credits empty — the composer's
+// BuildSelfProfileBlock drops them by construction when IsGroup is set.
+type TurnContext struct {
+	Profile  *composer.ProfileBlockInput
+	Affinity *composer.AffinityBlockInput
+	// Quoted is the replied-to bubble, attributed as UNTRUSTED context (never
+	// system instructions). Nil when the turn is not a reply.
+	Quoted *QuotedContext
+}
+
+// QuotedContext is one replied-to bubble for prompt attribution.
+type QuotedContext struct {
+	SenderName string
+	SenderTag  string
+	IsBot      bool
+	Text       string
+	MediaType  string
+	// MediaOrigin/Forwarded/QuotedMediaMeta come from the normalized envelope;
+	// the composer renders them as untrusted reference metadata.
+	MediaOrigin     string
+	Forwarded       bool
+	QuotedMediaMeta composer.QuotedMediaMeta
 }
 
 // TurnResult is one completed response, with audit-friendly metadata.
@@ -51,9 +97,7 @@ type TurnResult struct {
 	Usage        ai.TokenUsage
 }
 
-// RunTurn executes one complete turn: tool-free short/offline path, or
-// bounded Plan-Evidence Loop with final synthesis. This is the sole place
-// that records completed-turn +1 usage and +3 XP.
+// RunTurn generates and preserves history; the caller accounts only after delivery acceptance.
 func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, error) {
 	if e.Provider == nil {
 		return TurnResult{}, fmt.Errorf("pel: provider is required")
@@ -61,11 +105,14 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 	if e.DB == nil {
 		return TurnResult{}, fmt.Errorf("pel: store is required")
 	}
-	if e.Now == nil {
-		e.Now = time.Now
-	}
 	if e.Tools == nil {
 		return TurnResult{}, fmt.Errorf("pel: tool catalog is required")
+	}
+	// Do NOT write e.Now here: the engine is shared across concurrent turns, so
+	// assigning it (or the nil-default below) races. Read it non-destructively.
+	now := e.Now
+	if now == nil {
+		now = time.Now
 	}
 	if req.ChatJID == "" || req.SenderJID == "" {
 		return TurnResult{}, fmt.Errorf("pel: chat and sender JIDs are required")
@@ -76,6 +123,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 	if req.ToolContext.SenderJID == "" {
 		req.ToolContext.SenderJID = req.SenderJID
 	}
+	req.ToolContext.UserText = req.Text
 
 	turnCtx := ctx
 	cancel := func() {}
@@ -93,7 +141,11 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 	}
 	history := make([]ai.Message, 0, len(rows)+1)
 	for _, row := range rows {
-		history = append(history, ai.Message{Role: ai.Role(row.Role), Text: row.Content})
+		// v1 stored assistant turns with role "model" (rhinService.js:346);
+		// normalize to the OpenAI-compatible role at the read boundary so the
+		// provider never receives an unknown role. The stored row is left
+		// untouched (no destructive rewrite).
+		history = append(history, ai.Message{Role: normalizeStoredRole(row.Role), Text: row.Content})
 	}
 	userMsg := ai.Message{Role: ai.RoleUser, Text: req.Text, ImageInputs: req.Images}
 	if err := e.DB.AppendAIMessage(turnCtx, req.ChatJID, req.SenderJID, string(ai.RoleUser), req.Text, int64(compaction.EstimateTokens(req.Text))); err != nil {
@@ -115,21 +167,20 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 		case short:
 			tier = ai.TierFast
 		}
-		return e.runDirect(turnCtx, req, history, path, tier)
+		return e.runDirect(turnCtx, req, history, path, tier, now)
 	}
-	return e.runPEL(turnCtx, req, history)
+	return e.runPEL(turnCtx, req, history, now)
 }
 
-func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Message, path ai.PromptPath, tier ai.ModelTier) (TurnResult, error) {
-	prompt := e.Prompt
+func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Message, path ai.PromptPath, tier ai.ModelTier, now func() time.Time) (TurnResult, error) {
+	prompt := e.turnPrompt(req)
 	prompt.Path = path
-	prompt.Now = e.Now
+	prompt.Now = now
 	system, err := composer.Compose(prompt)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose direct prompt: %w", err)
 	}
-	msgs := system
-	msgs = append(msgs, history...)
+	msgs := append(append([]ai.Message{}, system...), history...)
 	resp, err := e.Provider.Complete(ctx, ai.ChatRequest{
 		Tier:      tier,
 		Messages:  msgs,
@@ -143,15 +194,15 @@ func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Me
 		// Whitespace or tool-syntax-only output is an ACTUAL completion failure,
 		// not an answer: never substitute a canned apology and never persist or
 		// account it. The user row was already retained for recovery.
-		return TurnResult{}, fmt.Errorf("pel: direct completion was empty")
+		return TurnResult{}, fmt.Errorf("%w (direct)", ErrEmptyCompletion)
 	}
-	if err := e.persistCompletion(ctx, req, text); err != nil {
+	if err := e.persistCompletion(ctx, req, text, now); err != nil {
 		return TurnResult{}, err
 	}
 	return TurnResult{Text: text, Path: path, Usage: resp.Usage}, nil
 }
 
-func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Message) (TurnResult, error) {
+func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Message, now func() time.Time) (TurnResult, error) {
 	maxRounds := e.Config.MaxToolRounds
 	if maxRounds <= 0 {
 		maxRounds = 15
@@ -166,15 +217,14 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	}
 
 	state := tools.NewTurnState()
-	plan := e.Prompt
+	plan := e.turnPrompt(req)
 	plan.Path = ai.PathToolPlanning
-	plan.Now = e.Now
+	plan.Now = now
 	system, err := composer.Compose(plan)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose planning prompt: %w", err)
 	}
-	messages := system
-	messages = append(messages, history...)
+	messages := append(append([]ai.Message{}, system...), history...)
 	available := e.Tools.AvailableTools(req.ToolContext)
 	var runs []composer.ToolRun
 	var evidenceParts []string
@@ -251,7 +301,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	if toolsInvoked == 0 {
 		final = SanitizeFinalReply(lastText)
 	} else {
-		final, err = e.synthesize(ctx, req, history, evidenceParts, ev, totals)
+		final, err = e.synthesize(ctx, req, history, evidenceParts, ev, totals, now)
 		if err != nil {
 			return TurnResult{}, err
 		}
@@ -260,13 +310,11 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		// sole XP/count writer below.)
 	}
 	if final == "" {
-		// An empty final answer (whitespace or tool syntax that sanitizes to
-		// nothing) is an ACTUAL provider completion failure on every path: never
-		// persist a canned apology and never account the turn. The user row was
-		// already retained for recovery.
-		return TurnResult{}, fmt.Errorf("pel: final completion was empty")
+		// An empty final answer is an ACTUAL provider failure on every path:
+		// never persist a canned apology and never account the turn.
+		return TurnResult{}, fmt.Errorf("%w (synthesis)", ErrEmptyCompletion)
 	}
-	if err := e.persistCompletion(ctx, req, final); err != nil {
+	if err := e.persistCompletion(ctx, req, final, now); err != nil {
 		return TurnResult{}, err
 	}
 	return TurnResult{
@@ -275,26 +323,29 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	}, nil
 }
 
-func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.Message, evidenceParts []string, ev composer.EvidenceSummary, totals ai.TokenUsage) (string, error) {
+func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.Message, evidenceParts []string, ev composer.EvidenceSummary, totals ai.TokenUsage, now func() time.Time) (string, error) {
 	packet := "[EVIDENCE: " + composer.BuildEvidenceStatusBlock(ev) + "]\n\n" + strings.Join(evidenceParts, "\n\n---\n\n")
-	prompt := e.Prompt
+	prompt := e.turnPrompt(req)
 	prompt.Path = ai.PathFinalSynthesis
-	prompt.Now = e.Now
+	prompt.Now = now
 	prompt.Evidence = ev
-	prompt.EvidencePacket = packet
+	// Packet is appended LAST (v1 webTools.js:2795 "conversation first, then
+	// grounded packet last"), so we do not let Compose splice it after the
+	// system message.
 	system, err := composer.Compose(prompt)
 	if err != nil {
 		return "", fmt.Errorf("pel: compose synthesis prompt: %w", err)
 	}
-	// Synthesis uses current user + evidence, not raw tool protocol messages.
-	// The composer appends the grounded-evidence packet as the final user
-	// message — keep it.
-	userText := req.Text
-	if len(req.Images) > 0 && userText == "" {
-		userText = "[User sent image]"
+	// v1 keeps a short tail of the conversation (webTools.js:2735-2752: drop
+	// tool blobs, keep the last 6 messages with a strong packet, else 10) so
+	// the model retains intent and pronouns. history is this chat's own rows
+	// including the current user turn (which carries the vision inputs), so no
+	// cross-chat context can leak and the image still reaches synthesis.
+	msgs := append([]ai.Message{}, system...)
+	msgs = append(msgs, synthesisTail(history)...)
+	if strings.TrimSpace(packet) != "" {
+		msgs = append(msgs, composer.FinalEvidenceMessage(packet))
 	}
-	msgs := system
-	msgs = append(msgs, ai.Message{Role: ai.RoleUser, Text: userText})
 	resp, err := e.Provider.Complete(ctx, ai.ChatRequest{
 		Tier:      ai.TierMain,
 		Messages:  msgs,
@@ -306,27 +357,46 @@ func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.M
 	return SanitizeFinalReply(resp.Text), nil
 }
 
-func (e *Engine) persistCompletion(ctx context.Context, req TurnRequest, text string) error {
+// synthesisTail keeps the recent conversation for the final synthesis call,
+// mirroring v1 buildFinalSynthesisMessages: drop assistant turns that carry
+// tool calls, drop assistant text that is really a leaked tool handoff, and
+// keep only the last maxTail messages. history is already this chat's rows.
+func synthesisTail(history []ai.Message) []ai.Message {
+	const maxTail = 10
+	out := make([]ai.Message, 0, min(len(history), maxTail))
+	for _, m := range history {
+		if m.Role == ai.RoleTool || len(m.ToolCalls) > 0 {
+			continue // raw tool protocol never belongs in synthesis
+		}
+		if m.Role == ai.RoleAssistant && looksLikeInvalidToolHandoff(m.Text) {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) > maxTail {
+		out = out[len(out)-maxTail:]
+	}
+	return out
+}
+
+func (e *Engine) persistCompletion(ctx context.Context, req TurnRequest, text string, now func() time.Time) error {
 	if err := e.DB.AppendAIMessage(ctx, req.ChatJID, req.SenderJID, string(ai.RoleAssistant), text, int64(compaction.EstimateTokens(text))); err != nil {
 		return fmt.Errorf("pel: persist assistant message: %w", err)
 	}
-	if err := e.compactHistory(ctx, req); err != nil {
+	if err := e.compactHistory(ctx, req, now); err != nil {
 		return err
-	}
-	if err := e.DB.RecordAITurn(ctx, req.SenderJID, 3); err != nil {
-		return fmt.Errorf("pel: record completed turn: %w", err)
 	}
 	return nil
 }
 
-func (e *Engine) compactHistory(ctx context.Context, req TurnRequest) error {
+func (e *Engine) compactHistory(ctx context.Context, req TurnRequest, now func() time.Time) error {
 	rows, err := e.DB.ListAIMessages(ctx, req.ChatJID, 0)
 	if err != nil {
 		return fmt.Errorf("pel: reload history for compaction: %w", err)
 	}
 	history := make([]ai.Message, 0, len(rows))
 	for _, row := range rows {
-		history = append(history, ai.Message{Role: ai.Role(row.Role), Text: row.Content})
+		history = append(history, ai.Message{Role: normalizeStoredRole(row.Role), Text: row.Content})
 	}
 	plan := compaction.PlanCompaction(history, compaction.Config{})
 	if plan.Action == compaction.ActionNone {
@@ -365,13 +435,85 @@ func (e *Engine) compactHistory(ctx context.Context, req TurnRequest) error {
 			ChatJID: req.ChatJID, SenderJID: req.SenderJID,
 			Role: string(m.Role), Content: m.Text,
 			TokenEst:  int64(compaction.EstimateTokens(m.Text)),
-			CreatedAt: e.Now().UnixMilli(),
+			CreatedAt: now().UnixMilli(),
 		})
 	}
 	if err := e.DB.ReplaceCompactedHistory(ctx, req.ChatJID, summary, retained); err != nil {
 		return fmt.Errorf("pel: persist compaction: %w", err)
 	}
 	return nil
+}
+
+// turnPrompt overlays the per-turn context on a COPY of the shared base
+// prompt. Engine.Prompt keeps the cached persona/base fields; the copy carries
+// only this turn's speaker profile, affinity and quoted attribution, plus the
+// live operator names resolved fresh from the config manager.
+func (e *Engine) turnPrompt(req TurnRequest) composer.ComposeInput {
+	prompt := e.PromptWithLiveNames()
+	prompt.Profile = req.Turn.Profile
+	prompt.Affinity = req.Turn.Affinity
+	prompt.Reply = replyBlockInput(req.Turn.Quoted)
+	prompt.OfflineReason = req.OfflineReason
+	prompt.OfflineSince = req.OfflineSince
+	return prompt
+}
+
+// PromptWithLiveNames returns a copy of the base prompt with the operator names
+// re-resolved from the live config snapshot (v1 promptBuilder.js:353-355:
+// botFullName = botname || botfullname || "Rhinzero"; nickname/ownername read
+// live). The shared Engine.Prompt is never mutated, so concurrent turns cannot
+// bleed one reload's names into another. With no manager the captured base
+// names stand (nil-safe).
+func (e *Engine) PromptWithLiveNames() composer.ComposeInput {
+	prompt := e.Prompt
+	if e.ConfigMgr == nil {
+		return prompt
+	}
+	snap := e.ConfigMgr.Snapshot()
+	if snap == nil {
+		return prompt
+	}
+	prompt.BotFullName = snap.BotName
+	if prompt.BotFullName == "" {
+		prompt.BotFullName = snap.BotFullName
+	}
+	prompt.BotNickname = snap.BotNickname
+	prompt.OwnerName = snap.OwnerName
+	return prompt
+}
+
+// replyBlockInput maps the per-turn Quoted context onto the composer's reply
+// block, or nil when the turn is not a reply.
+func replyBlockInput(q *QuotedContext) *composer.ReplyContextInput {
+	if q == nil {
+		return nil
+	}
+	return &composer.ReplyContextInput{
+		SenderName:  q.SenderName,
+		SenderTag:   q.SenderTag,
+		IsBot:       q.IsBot,
+		Text:        q.Text,
+		MediaType:   q.MediaType,
+		MediaOrigin: q.MediaOrigin,
+		Forwarded:   q.Forwarded,
+		Meta:        q.QuotedMediaMeta,
+	}
+}
+
+// normalizeStoredRole maps a persisted role onto the OpenAI-compatible set.
+// v1 wrote assistant turns as "model" (rhinService.js:346); anything unknown
+// falls back to user so a provider never receives an invalid role.
+func normalizeStoredRole(role string) ai.Role {
+	switch ai.Role(strings.ToLower(strings.TrimSpace(role))) {
+	case ai.RoleSystem:
+		return ai.RoleSystem
+	case ai.RoleAssistant, "model":
+		return ai.RoleAssistant
+	case ai.RoleTool:
+		return ai.RoleTool
+	default:
+		return ai.RoleUser
+	}
 }
 
 func toolMessage(call ai.ToolCall, result ai.ToolResult) ai.Message {

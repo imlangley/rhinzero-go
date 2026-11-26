@@ -1,0 +1,814 @@
+package commands
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+)
+
+// ── focused seams ───────────────────────────────────────────────────────────
+
+func withExtraFetch(t *testing.T, fn func(ctx context.Context, rawURL string, maxBytes int64, acceptRe *regexp.Regexp) ([]byte, error)) {
+	t.Helper()
+	prev := extraFetchGet
+	extraFetchGet = fn
+	t.Cleanup(func() { extraFetchGet = prev })
+}
+
+func withExtraLookPath(t *testing.T, fn func(string) (string, error)) {
+	t.Helper()
+	prev := extraLookPath
+	extraLookPath = fn
+	t.Cleanup(func() { extraLookPath = prev })
+}
+
+// reactTracked extends captureMessenger with ordered reaction capture; the
+// CommandContext's Reply surface is what emits the lifecycle reacts. capture-
+// Messenger.React already exists (no-op), so it is overridden to record.
+type reactTracked struct {
+	*captureMessenger
+	reacts []string
+}
+
+func (m *reactTracked) React(_ context.Context, _, _, emoji string) error {
+	m.reacts = append(m.reacts, emoji)
+	return nil
+}
+
+func (m *reactTracked) lastReact() string {
+	if len(m.reacts) == 0 {
+		return ""
+	}
+	return m.reacts[len(m.reacts)-1]
+}
+
+func extraCommandContext(cmd, raw string, args ...string) (*dispatch.CommandContext, *reactTracked) {
+	msgr := &reactTracked{captureMessenger: &captureMessenger{}}
+	env := ingest.Envelope{
+		MessageID: "x-" + cmd, ChatJID: userJID, SenderJID: ownerJID,
+		Prefix: ".", Command: cmd, RawArgs: raw, Args: args,
+	}
+	return &dispatch.CommandContext{Envelope: env, Reply: msgr}, msgr
+}
+
+// docReactMedia adds the optional document surface to the process-wide
+// fakeMedia so no new media type is introduced.
+type docReactMedia struct {
+	*fakeMedia
+	mu     sync.Mutex
+	docs   []sentDoc
+	docErr error
+}
+
+func (m *docReactMedia) SendDocument(_ context.Context, _, _, fileName, mime string, data []byte) error {
+	m.mu.Lock()
+	m.docs = append(m.docs, sentDoc{fileName: fileName, mime: mime, data: data})
+	err := m.docErr
+	m.mu.Unlock()
+	return err
+}
+
+func (m *docReactMedia) lastDoc() (sentDoc, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.docs) == 0 {
+		return sentDoc{}, false
+	}
+	return m.docs[len(m.docs)-1], true
+}
+
+func extraDeps(t *testing.T, media MediaMessenger) *Deps {
+	t.Helper()
+	deps, _, _ := newGroupTestDeps(t)
+	deps.Media = media
+	deps.Env = &config.Env{XTermAPIKey: "xterm-key"}
+	return deps
+}
+
+func wantUsageError(t *testing.T, err error, contains string) {
+	t.Helper()
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("err = %v, want *dispatch.UsageError", err)
+	}
+	if contains != "" && !strings.Contains(strings.ToLower(usage.Message), contains) {
+		t.Fatalf("usage message %q missing %q", usage.Message, contains)
+	}
+}
+
+func countingFetch(t *testing.T, fn func(rawURL string, n int) ([]byte, error)) *int {
+	t.Helper()
+	n := 0
+	withExtraFetch(t, func(ctx context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n++
+		return fn(rawURL, n)
+	})
+	return &n
+}
+
+// ── fixtures ────────────────────────────────────────────────────────────────
+
+func mediaFireFixture(link, title string) []byte {
+	return []byte(`<div class="dl-btn-label" title="` + title + `"></div>` +
+		`<a id="downloadButton" data-scrambled-url="` +
+		base64.StdEncoding.EncodeToString([]byte(link)) + `">Download (12.3 MB)</a>`)
+}
+
+func validZip(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	f, err := w.Create("repo-main/readme.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// rateLimitedJSON is the shape a provider limiter serves as a 200 body; it must
+// never be forwarded as audio.
+var rateLimitedJSON = []byte(`{"rate":"limited"}`)
+
+// ── registration ────────────────────────────────────────────────────────────
+
+func TestExtraDownloadRegistrationCoexistsWithRegisterAll(t *testing.T) {
+	reg := dispatch.NewRegistry()
+	if err := RegisterAll(reg, &Deps{}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	if err := RegisterExtraDownloadCommands(reg, &Deps{}); err == nil {
+		t.Fatal("RegisterAll already owns these routes; duplicates must fail")
+	}
+	router := reg.Freeze()
+	for _, name := range []string{
+		"mediafire", "mediafiredl",
+		"spotify", "spotdl", "spodl", "spdl",
+		"gitclone",
+		"ytdl", "youtubedl", "youtubedownloader",
+		"ytdlpstatus", "ytdlpcek",
+	} {
+		if _, ok := router.Lookup(name); !ok {
+			t.Errorf("%q missing after extra registration", name)
+		}
+	}
+}
+
+// ── cost resolution (v1 featureCosts.js:191-201) ────────────────────────────
+
+func TestExtraDownloadTriggerCosts(t *testing.T) {
+	cases := map[string]int{
+		"spotify": 4, "spotdl": 4, "spodl": 4, "spdl": 1,
+		"mediafire": 4, "mediafiredl": 4,
+		"gitclone": 5,
+		"ytdl":     5, "youtubedl": 5, "youtubedownloader": 5,
+		"ytdlpstatus": 0, "ytdlpcek": 0,
+	}
+	for trigger, want := range cases {
+		if got := credits.CommandCost(trigger); got.Cost != want {
+			t.Errorf("CommandCost(%q).Cost = %d, want %d", trigger, got.Cost, want)
+		}
+	}
+}
+
+// ── .mediafire ──────────────────────────────────────────────────────────────
+
+func TestMediaFireScrapeFetchesAndSendsDocument(t *testing.T) {
+	media := &docReactMedia{fakeMedia: &fakeMedia{}}
+	deps := extraDeps(t, media)
+	link := "https://download2392.mediafire.com/abc/file.zip"
+	page := mediaFireFixture(link, "paket.zip")
+
+	n := countingFetch(t, func(rawURL string, _ int) ([]byte, error) {
+		if strings.Contains(rawURL, "mediafire.com/file") {
+			return page, nil
+		}
+		return []byte("PK\x03\x04fixture"), nil
+	})
+
+	cc, msgr := extraCommandContext("mediafire", "", "https://www.mediafire.com/file/abc/x")
+	if err := newExtraDownloader(deps).mediaFireCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("mediafire: %v", err)
+	}
+	if *n != 2 {
+		t.Fatalf("fetch calls = %d, want 2", *n)
+	}
+	if got := msgr.lastReact(); got != download.ReactSuccess {
+		t.Fatalf("final reaction = %q, want %q", got, download.ReactSuccess)
+	}
+	if !contains(msgr.reacts, download.ReactPending) {
+		t.Fatalf("pending reaction missing: %v", msgr.reacts)
+	}
+	doc, ok := media.lastDoc()
+	if !ok || doc.fileName != "paket.zip" || doc.mime != "application/zip" {
+		t.Fatalf("doc = %+v ok=%v", doc, ok)
+	}
+}
+
+func TestMediaFireRejectsUnsafeAndOversized(t *testing.T) {
+	media := &docReactMedia{fakeMedia: &fakeMedia{}}
+	deps := extraDeps(t, media)
+	handler := newExtraDownloader(deps).mediaFireCmd()
+
+	cc, _ := extraCommandContext("mediafire", "", "http://169.254.169.254/latest")
+	wantUsageError(t, handler(context.Background(), cc), "mediafire")
+
+	link := "https://download.mediafire.com/big"
+	page := []byte(`<a id="downloadButton" data-scrambled-url="` +
+		base64.StdEncoding.EncodeToString([]byte(link)) + `">Download (900 MB)</a>`)
+	countingFetch(t, func(string, int) ([]byte, error) { return page, nil })
+	cc2, msgr2 := extraCommandContext("mediafire", "", "https://www.mediafire.com/file/abc/x")
+	err := handler(context.Background(), cc2)
+	if !errors.Is(err, download.ErrFileTooLarge) {
+		t.Fatalf("err = %v, want ErrFileTooLarge", err)
+	}
+	if got := msgr2.lastReact(); got != download.ReactError {
+		t.Fatalf("oversized reaction = %q, want %q", got, download.ReactError)
+	}
+}
+
+// A SendDocument failure must surface as a failure and emit ❌, never ✅.
+func TestMediaFireDocumentFailureEmitsErrorNotSuccess(t *testing.T) {
+	media := &docReactMedia{fakeMedia: &fakeMedia{}, docErr: errors.New("send down")}
+	deps := extraDeps(t, media)
+	link := "https://download.mediafire.com/ok/file.zip"
+	countingFetch(t, func(string, int) ([]byte, error) { return mediaFireFixture(link, "f.zip"), nil })
+
+	cc, msgr := extraCommandContext("mediafire", "", "https://www.mediafire.com/file/abc/x")
+	err := newExtraDownloader(deps).mediaFireCmd()(context.Background(), cc)
+	if err == nil {
+		t.Fatal("send failure must return an error")
+	}
+	if got := msgr.lastReact(); got != download.ReactError {
+		t.Fatalf("reaction = %q, want error", got)
+	}
+	if contains(msgr.reacts, download.ReactSuccess) {
+		t.Fatalf("success reaction leaked on failure: %v", msgr.reacts)
+	}
+	if !cc.MediaFailed() {
+		t.Fatal("media failure not marked for refund")
+	}
+}
+
+// ── .spotify ────────────────────────────────────────────────────────────────
+
+func spotifyJSON(track map[string]any) []byte {
+	out, _ := json.Marshal(map[string]any{"data": track})
+	return out
+}
+
+func TestSpotifyFetchesInfoAndAudio(t *testing.T) {
+	media := &fakeMedia{}
+	deps := extraDeps(t, media)
+	track := map[string]any{
+		"downloadUrl": "https://cdn.example/audio.mp3", "trackName": "Lagu",
+		"artists": []string{"A", "B"}, "albumName": "Album",
+		"albumImageUrl": "https://cdn.example/a.jpg", "albumReleaseDate": "2024-01-01",
+		"trackDuration": 125.0, "trackPopularity": 77, "trackUrl": "https://open.spotify.com/track/x",
+	}
+	countingFetch(t, func(rawURL string, _ int) ([]byte, error) {
+		if strings.Contains(rawURL, "api/downloader/spotify") {
+			if !strings.Contains(rawURL, "key=xterm-key") {
+				return nil, errors.New("provider key missing")
+			}
+			return spotifyJSON(track), nil
+		}
+		return []byte("ID3audio-body"), nil
+	})
+
+	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	if err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("spotify: %v", err)
+	}
+	if len(media.audios) != 1 || string(media.audios[0]) != "ID3audio-body" {
+		t.Fatalf("audio not sent: %v", media.audios)
+	}
+	if got := msgr.lastReact(); got != download.ReactSuccess {
+		t.Fatalf("final reaction = %q, want %q", got, download.ReactSuccess)
+	}
+	info := msgr.replies[len(msgr.replies)-1]
+	// v1 date-fix formula for 125s is 2:05 (not 3:05).
+	for _, want := range []string{"SPOTIFY", "Lagu", "A, B", "2:05", "77"} {
+		if !strings.Contains(info, want) {
+			t.Fatalf("info card missing %q:\n%s", want, info)
+		}
+	}
+}
+
+// The regression that matters: a 200 JSON/HTML body must not be sent as audio,
+// and not even the info card may go out.
+func TestSpotifyRejectsNonAudioBody(t *testing.T) {
+	media := &fakeMedia{}
+	deps := extraDeps(t, media)
+	countingFetch(t, func(rawURL string, _ int) ([]byte, error) {
+		if strings.Contains(rawURL, "api/downloader/spotify") {
+			return spotifyJSON(map[string]any{"downloadUrl": "https://cdn.example/a.mp3", "trackName": "x"}), nil
+		}
+		return rateLimitedJSON, nil // limiter payload served as the "audio"
+	})
+
+	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
+	if err == nil {
+		t.Fatal("non-audio body must fail")
+	}
+	if len(media.audios) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("non-audio surfaced sends: audio=%d replies=%d", len(media.audios), len(msgr.replies))
+	}
+	if got := msgr.lastReact(); got != download.ReactError {
+		t.Fatalf("reaction = %q, want error", got)
+	}
+}
+
+// The bounded seam must reject a body over the cap even if the underlying fake
+// ignores the cap (the fallback guard in extraFetchBounded).
+func TestSpotifyRejectsOverCapInfoBody(t *testing.T) {
+	media := &fakeMedia{}
+	deps := extraDeps(t, media)
+	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return make([]byte, maxSpotifyInfoBytes+1), nil
+	})
+	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
+	if !errors.Is(err, download.ErrFileTooLarge) {
+		t.Fatalf("err = %v, want ErrFileTooLarge", err)
+	}
+}
+
+func TestSpotifyRejectsBadProviderShapes(t *testing.T) {
+	deps := extraDeps(t, &fakeMedia{})
+	handler := newExtraDownloader(deps).spotifyCmd()
+	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+
+	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return []byte("{not json"), nil
+	})
+	if err := handler(context.Background(), cc); err == nil {
+		t.Fatal("malformed provider JSON must fail")
+	}
+
+	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return spotifyJSON(map[string]any{"trackName": "x"}), nil
+	})
+	if err := handler(context.Background(), cc); err == nil {
+		t.Fatal("missing downloadUrl must fail")
+	}
+
+	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return spotifyJSON(map[string]any{"downloadUrl": "https://user:pass@cdn.example/a.mp3"}), nil
+	})
+	if err := handler(context.Background(), cc); !errors.Is(err, download.ErrURLRejected) {
+		t.Fatalf("err = %v, want ErrURLRejected", err)
+	}
+}
+
+func TestSpotifyCanceledContextStopsBeforeFetch(t *testing.T) {
+	deps := extraDeps(t, &fakeMedia{})
+	n := countingFetch(t, func(string, int) ([]byte, error) { return nil, nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	err := newExtraDownloader(deps).spotifyCmd()(ctx, cc)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if *n != 0 {
+		t.Fatalf("fetch called %d times on canceled ctx, want 0", *n)
+	}
+}
+
+// TestSpotifyUnreachableProviderIsRealFailure proves the public default key
+// (v1 config.json api.xterm.key) means a bare install is configured; an
+// unreachable provider is a REAL failure (media ratio), never a fake
+// no-work usage outcome. Uses a dead local port so the test stays hermetic.
+func TestSpotifyUnreachableProviderIsRealFailure(t *testing.T) {
+	deps, _, _ := newGroupTestDeps(t)
+	deps.Media = &fakeMedia{}
+	deps.Env = &config.Env{XTermAPIURL: "http://127.0.0.1:1", XTermAPIKey: "fixture"}
+	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
+	if err == nil {
+		t.Fatal("want provider failure, got nil")
+	}
+	var ue *dispatch.UsageError
+	if errors.As(err, &ue) {
+		t.Fatalf("provider failure must be a real error, got UsageError: %v", ue)
+	}
+}
+
+// ── .gitclone ───────────────────────────────────────────────────────────────
+
+func TestGitCloneResolvesBranchAndSendsZip(t *testing.T) {
+	media := &docReactMedia{fakeMedia: &fakeMedia{}}
+	deps := extraDeps(t, media)
+	archive := validZip(t)
+	countingFetch(t, func(rawURL string, _ int) ([]byte, error) {
+		switch rawURL {
+		case "https://api.github.com/repos/expressjs/express":
+			return []byte(`{"default_branch":"master"}`), nil
+		case "https://codeload.github.com/expressjs/express/zip/refs/heads/master":
+			return archive, nil
+		}
+		return nil, errors.New("unexpected fetch: " + rawURL)
+	})
+
+	cc, _ := extraCommandContext("gitclone", "", "https://github.com/expressjs/express.git")
+	if err := newExtraDownloader(deps).gitCloneCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("gitclone: %v", err)
+	}
+	doc, ok := media.lastDoc()
+	if !ok || doc.fileName != "express.zip" || doc.mime != "application/zip" {
+		t.Fatalf("doc = %+v", doc)
+	}
+	if _, err := zip.NewReader(bytes.NewReader(doc.data), int64(len(doc.data))); err != nil {
+		t.Fatalf("sent bytes are not a zip: %v", err)
+	}
+}
+
+func TestGitCloneRejectsNonGitHubAndUnsafeURLs(t *testing.T) {
+	deps := extraDeps(t, &docReactMedia{fakeMedia: &fakeMedia{}})
+	handler := newExtraDownloader(deps).gitCloneCmd()
+	for _, in := range []string{
+		"https://gitlab.com/o/r",
+		"https://github.com/o/r?token=secret",
+		"https://user:pass@github.com/o/r",
+		"https://github.com:8443/o/r",
+		"https://github.com/onlyowner",
+		"https://github.com/../../etc",
+		"https://github.com/o/r/tree/main", // extra path must be rejected, not truncated
+	} {
+		cc, _ := extraCommandContext("gitclone", "", in)
+		wantUsageError(t, handler(context.Background(), cc), "gitclone")
+	}
+}
+
+// A 4-byte "PK\x03\x04" header followed by garbage is not a valid archive; only
+// archive/zip's central-directory parse accepts it. The bytes are never
+// extracted, only validated, then sent.
+func TestGitCloneArchivesBoundedNotExtracted(t *testing.T) {
+	media := &docReactMedia{fakeMedia: &fakeMedia{}}
+	deps := extraDeps(t, media)
+
+	// truncated header + garbage must fail
+	countingFetch(t, func(rawURL string, _ int) ([]byte, error) {
+		if strings.Contains(rawURL, "api.github.com") {
+			return []byte(`{"default_branch":"main"}`), nil
+		}
+		return append([]byte("PK\x03\x04"), []byte("garbage-not-a-zip")...), nil
+	})
+	cc, _ := extraCommandContext("gitclone", "", "https://github.com/o/r")
+	if err := newExtraDownloader(deps).gitCloneCmd()(context.Background(), cc); err == nil {
+		t.Fatal("truncated PK header must fail")
+	}
+	if _, ok := media.lastDoc(); ok {
+		t.Fatal("invalid archive must not be sent")
+	}
+}
+
+func TestGitCloneBranchWithSlashEncodedInArchiveURL(t *testing.T) {
+	media := &docReactMedia{fakeMedia: &fakeMedia{}}
+	deps := extraDeps(t, media)
+	archive := validZip(t)
+	var archiveURL string
+	countingFetch(t, func(rawURL string, _ int) ([]byte, error) {
+		if strings.Contains(rawURL, "api.github.com") {
+			return []byte(`{"default_branch":"feat/new-ui"}`), nil
+		}
+		archiveURL = rawURL
+		return archive, nil
+	})
+	cc, _ := extraCommandContext("gitclone", "", "https://github.com/o/r")
+	if err := newExtraDownloader(deps).gitCloneCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("gitclone slash branch: %v", err)
+	}
+	if archiveURL != "https://codeload.github.com/o/r/zip/refs/heads/feat%2Fnew-ui" {
+		t.Fatalf("archive url = %q", archiveURL)
+	}
+}
+
+// ── .ytdl picker ────────────────────────────────────────────────────────────
+
+func TestYTDLPickerMappings(t *testing.T) {
+	cases := map[string]string{"mp3": "ytmp3", "m4a": "ytm4a", "audio": "ytm4a", "song": "ytm4a", "vn": "playvn", "mp4": "ytmp4", "video": "ytmp4"}
+	for token, wantCmd := range cases {
+		plan, ok := planForYTDLMode(token)
+		if !ok || plan.kind != planForCommand(wantCmd).kind {
+			t.Errorf("planForYTDLMode(%q) = %v/%v, want %v", token, plan.kind, ok, planForCommand(wantCmd).kind)
+		}
+	}
+	if _, ok := planForYTDLMode("nonsense"); ok {
+		t.Error("unknown token must not resolve")
+	}
+}
+
+// Only exact YouTube hosts without credentials/port are accepted or echoed; an
+// unsafe URL must not be reflected into the usage text.
+func TestYTDLPickerRejectsUnsafeURLsWithoutEcho(t *testing.T) {
+	deps := extraDeps(t, &fakeMedia{})
+	handler := newExtraDownloader(deps).ytdlPickerCmd()
+	for _, in := range []string{
+		"https://www.youtube.com.evil.example/watch?v=1",
+		"http://user:secret@youtube.com/watch?v=1",
+		"https://youtube.com:8443/watch?v=1",
+		"https://vimeo.com/123",
+	} {
+		cc, _ := extraCommandContext("ytdl", "", in)
+		var usage *dispatch.UsageError
+		err := handler(context.Background(), cc)
+		if !errors.As(err, &usage) {
+			t.Fatalf("%s: err = %v, want UsageError", in, err)
+		}
+		if strings.Contains(usage.Message, "secret") || strings.Contains(usage.Message, "evil.example") || strings.Contains(usage.Message, "vimeo") {
+			t.Fatalf("%s leaked into usage: %s", in, usage.Message)
+		}
+	}
+}
+
+// A bare valid YouTube URL shows the picker once (UsageError) carrying the
+// canonical URL; an unknown format token re-shows the choices (no leak).
+func TestYTDLPickerBareURLShowsChoices(t *testing.T) {
+	deps := extraDeps(t, &fakeMedia{})
+	cc, _ := extraCommandContext("ytdl", "", "https://youtu.be/abc")
+	err := newExtraDownloader(deps).ytdlPickerCmd()(context.Background(), cc)
+	wantUsageError(t, err, "https://youtu.be/abc")
+	var usage *dispatch.UsageError
+	_ = errors.As(err, &usage)
+	if !strings.Contains(usage.Message, "mp3") || !strings.Contains(usage.Message, "mp4") {
+		t.Fatalf("picker text missing choices:\n%s", usage.Message)
+	}
+
+	cc2, _ := extraCommandContext("ytdl", "", "https://youtu.be/abc", "nonsense")
+	err2 := newExtraDownloader(deps).ytdlPickerCmd()(context.Background(), cc2)
+	wantUsageError(t, err2, "https://youtu.be/abc")
+}
+
+func TestYTDLPickerRoutesTypedFormatThroughQueue(t *testing.T) {
+	fake := withFakeExec(t)
+	media := &fakeMedia{}
+	deps := extraDeps(t, media)
+	q := download.NewQueue("extra-ytdl", 1, 4)
+	t.Cleanup(q.Close)
+	deps.Queue = q
+
+	cc, _ := extraCommandContext("ytdl", "", "https://youtu.be/abc", "mp4")
+	if err := newExtraDownloader(deps).ytdlPickerCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("ytdl typed: %v", err)
+	}
+	if len(media.videos) != 1 {
+		t.Fatalf("videos sent = %d, want exactly 1", len(media.videos))
+	}
+	if args := fake.lastArgs(); !hasArg(args, "--max-filesize") {
+		t.Fatalf("yt-dlp not invoked: %v", args)
+	}
+}
+
+// ── .ytdlpstatus (owner) ────────────────────────────────────────────────────
+
+func TestYTDLPStatusReportsLocalState(t *testing.T) {
+	withStatusExec(t, "2024.08.06\n")
+	withExtraLookPath(t, func(name string) (string, error) {
+		if name == download.YTDLPBinary {
+			return `C:\tools\yt-dlp.exe`, nil
+		}
+		return "", errors.New("missing")
+	})
+	deps := extraDeps(t, &fakeMedia{})
+	q := download.NewQueue("extra-status", 1, 4)
+	t.Cleanup(q.Close)
+	deps.Queue = q
+
+	cc, msgr := extraCommandContext("ytdlpstatus", "version", "version")
+	if err := newExtraDownloader(deps).ytdlpStatusCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("ytdlpstatus: %v", err)
+	}
+	out := msgr.replies[len(msgr.replies)-1]
+	// ffmpeg LookPath fails in this stub, so it must honestly say "missing",
+	// never a false "system".
+	if !strings.Contains(out, "ffmpeg: missing") {
+		t.Fatalf("ffmpeg not reported missing:\n%s", out)
+	}
+	if !strings.Contains(out, "version: 2024.08.06") {
+		t.Fatalf("version not reported:\n%s", out)
+	}
+	if !strings.Contains(out, "binary: C:\\tools\\yt-dlp.exe") || !strings.Contains(out, "queue:") {
+		t.Fatalf("status card incomplete:\n%s", out)
+	}
+}
+
+func TestYTDLPStatusMissingBinaryIsUsage(t *testing.T) {
+	withExtraLookPath(t, func(string) (string, error) { return "", errors.New("not found") })
+	deps := extraDeps(t, &fakeMedia{})
+	cc, _ := extraCommandContext("ytdlpstatus", "")
+	wantUsageError(t, newExtraDownloader(deps).ytdlpStatusCmd()(context.Background(), cc), "yt-dlp")
+}
+
+// failExec is a local ExecRunner that fails every invocation, used to prove a
+// failed version probe is not faked into a "ready" card.
+type failExec struct{ err error }
+
+func (f failExec) Run(context.Context, download.ExecOptions) (string, string, error) {
+	return "", "", f.err
+}
+
+func withFailExec(t *testing.T, err error) {
+	t.Helper()
+	prev := downloadExec
+	downloadExec = func() download.ExecRunner { return failExec{err: err} }
+	t.Cleanup(func() { downloadExec = prev })
+}
+
+// statusExec returns a fixed stdout without touching the filesystem, so the
+// version probe is exercised without the file-writing download fake.
+type statusExec struct{ out string }
+
+func (s statusExec) Run(context.Context, download.ExecOptions) (string, string, error) {
+	return s.out, "", nil
+}
+
+func withStatusExec(t *testing.T, out string) {
+	t.Helper()
+	prev := downloadExec
+	downloadExec = func() download.ExecRunner { return statusExec{out: out} }
+	t.Cleanup(func() { downloadExec = prev })
+}
+
+// recordingExec captures the ExecOptions of the version probe and writes
+// nothing, so the test can assert the probe has no filesystem side effects.
+type recordingExec struct{ opts *download.ExecOptions }
+
+func (r recordingExec) Run(_ context.Context, opts download.ExecOptions) (string, string, error) {
+	*r.opts = opts
+	return "2024.08.06\n", "", nil
+}
+
+// TestYTDLPStatusVersionProbeWritesNoFiles is the regression for the stray
+// internal/commands/media.mp4 artifact: the --version probe must never run
+// through a file-producing exec fake (the download fake writes
+// filepath.Join(opts.Dir, "media"+ext), which with an empty Dir lands in CWD).
+// This asserts the probe passes no Dir and creates nothing in the test's CWD.
+func TestYTDLPStatusVersionProbeWritesNoFiles(t *testing.T) {
+	var opts download.ExecOptions
+	prev := downloadExec
+	downloadExec = func() download.ExecRunner { return recordingExec{opts: &opts} }
+	t.Cleanup(func() { downloadExec = prev })
+
+	withExtraLookPath(t, func(name string) (string, error) {
+		if name == download.YTDLPBinary {
+			return "/usr/bin/yt-dlp", nil
+		}
+		return "/usr/bin/ffmpeg", nil
+	})
+	deps := extraDeps(t, &fakeMedia{})
+
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	before := dirEntries(t, wd)
+
+	cc, _ := extraCommandContext("ytdlpstatus", "version", "version")
+	if err := newExtraDownloader(deps).ytdlpStatusCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("ytdlpstatus: %v", err)
+	}
+
+	if opts.Dir != "" {
+		t.Errorf("version probe passed Dir=%q, want empty (a fake may then write to CWD)", opts.Dir)
+	}
+	if len(opts.Args) != 1 || opts.Args[0] != "--version" {
+		t.Errorf("version probe args = %v, want [--version]", opts.Args)
+	}
+	if opts.Timeout <= 0 || opts.OutputCap <= 0 {
+		t.Errorf("version probe must be bounded: timeout=%d cap=%d", opts.Timeout, opts.OutputCap)
+	}
+	for name := range dirEntries(t, wd) {
+		if _, existed := before[name]; !existed {
+			t.Errorf("status probe created %q in the working directory", name)
+		}
+	}
+}
+
+func dirEntries(t *testing.T, dir string) map[string]struct{} {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir %s: %v", dir, err)
+	}
+	out := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		out[e.Name()] = struct{}{}
+	}
+	return out
+}
+
+// A failed version probe is a real failure, never a fake "ready"/version.
+func TestYTDLPStatusVersionFailureIsNotFakeReady(t *testing.T) {
+	withFailExec(t, errors.New("exec down"))
+	withExtraLookPath(t, func(name string) (string, error) {
+		if name == download.YTDLPBinary {
+			return "/usr/bin/yt-dlp", nil
+		}
+		return "/usr/bin/ffmpeg", nil
+	})
+	deps := extraDeps(t, &fakeMedia{})
+	cc, msgr := extraCommandContext("ytdlpstatus", "version", "version")
+	err := newExtraDownloader(deps).ytdlpStatusCmd()(context.Background(), cc)
+	if err == nil {
+		t.Fatal("version failure must return an error")
+	}
+	if len(msgr.replies) != 0 {
+		t.Fatalf("ready card leaked on version failure: %v", msgr.replies)
+	}
+}
+
+func TestYTDLPStatusCanceledContextNoLookPath(t *testing.T) {
+	calls := 0
+	withExtraLookPath(t, func(string) (string, error) { calls++; return "/x", nil })
+	deps := extraDeps(t, &fakeMedia{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cc, _ := extraCommandContext("ytdlpstatus", "")
+	if err := newExtraDownloader(deps).ytdlpStatusCmd()(ctx, cc); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if calls != 0 {
+		t.Fatalf("LookPath called %d times on canceled ctx, want 0", calls)
+	}
+}
+
+// ── owner-only guard routing (real Dispatcher) ───────────────────────────────
+
+// TestYTDLPStatusOwnerOnlyGuardBlocksNonOwner proves the OwnerOnly guard (not
+// just the direct handler) refuses a non-owner before any LookPath/subprocess:
+// the dispatcher must reject, and the handler must never run.
+func TestYTDLPStatusOwnerOnlyGuardBlocksNonOwner(t *testing.T) {
+	lookPathCalls := 0
+	withExtraLookPath(t, func(string) (string, error) { lookPathCalls++; return "/x", nil })
+
+	reg := dispatch.NewRegistry()
+	if err := RegisterExtraDownloadCommands(reg, extraDeps(t, &fakeMedia{})); err != nil {
+		t.Fatal(err)
+	}
+	router := reg.Freeze()
+	msgr := &captureMessenger{}
+	d := &dispatch.Dispatcher{
+		Router: router, Reply: msgr,
+		Owner:         func(string, string) bool { return false }, // caller is NOT owner
+		AbortReaction: func(context.Context, *dispatch.CommandContext, string) {},
+	}
+	env := ingest.Envelope{
+		MessageID: "guard-not-owner", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: "ytdlpstatus",
+	}
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultGuardRejected {
+		t.Fatalf("dispatch = %v, want GuardRejected", got)
+	}
+	if lookPathCalls != 0 {
+		t.Fatalf("LookPath ran %d times for a non-owner, want 0", lookPathCalls)
+	}
+}
+
+// ── shared helpers ──────────────────────────────────────────────────────────
+
+func TestDocumentMimeMapping(t *testing.T) {
+	cases := map[string]string{
+		"zip": "application/zip", "mp3": "audio/mpeg", "unknown": "application/octet-stream", "PDF": "application/pdf",
+	}
+	for in, want := range cases {
+		if got := documentMime(in); got != want {
+			t.Errorf("documentMime(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func contains(xs []string, want string) bool {
+	for _, x := range xs {
+		if x == want {
+			return true
+		}
+	}
+	return false
+}
