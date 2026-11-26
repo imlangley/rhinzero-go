@@ -93,6 +93,7 @@ type docSource struct {
 	prefs       []prefSource
 	schedules   []scheduleSource
 	audio       []audioSource
+	badwords    []string
 	lids        []lidSource
 	users       []userSource
 	setcmds     []setCmdSource
@@ -309,6 +310,9 @@ func (d *docSource) buildPlans(opts Options, groupJIDs map[string]bool, report *
 	if err := d.planAudio(corrupt, report); err != nil {
 		return err
 	}
+	if err := d.planBadwords(corrupt, report); err != nil {
+		return err
+	}
 	if err := d.planLIDs(opts, corrupt, report); err != nil {
 		return err
 	}
@@ -319,7 +323,6 @@ func (d *docSource) buildPlans(opts Options, groupJIDs map[string]bool, report *
 		return err
 	}
 	report.SkippedCmd = report.SourceCmdDocs
-	report.SkippedBadwords = report.SourceBadwords
 	report.SkippedLinksGlobal = report.SourceLinksGlobal
 	report.SkippedFquoted = report.SourceFquoted
 	report.SkippedResponse = report.SourceResponse
@@ -682,6 +685,50 @@ func (d *docSource) planAudio(corrupt func(string) error, report *Report) error 
 	return nil
 }
 
+// planBadwords imports v1's GLOBAL Data.badwords (owner content, not personal
+// data) into the new global_badwords list by default. A non-string entry is a
+// corrupt document (aborts in strict mode); a word outside the store's
+// rune bounds is skipped; duplicates are collapsed; the list is capped. Every
+// planned word is counted as TargetBadwords; every dropped word as
+// SkippedBadwords, so the report replaces the old skip-only line.
+func (d *docSource) planBadwords(corrupt func(string) error, report *Report) error {
+	seen := map[string]bool{}
+	for _, raw := range d.collection("badwords").array {
+		value, ok := decodeString(raw)
+		if !ok {
+			if err := corrupt("invalid badword entry"); err != nil {
+				return err
+			}
+			continue
+		}
+		// A word shorter than the floor is v1's dropped input, not corruption;
+		// an overlong word is a corrupt document (abort strict / skip lenient).
+		trimmed := strings.TrimSpace(value)
+		n := len([]rune(trimmed))
+		if n < store.MinBadwordRunes {
+			report.SkippedBadwords++
+			continue
+		}
+		if n > store.MaxBadwordRunes {
+			if err := corrupt("overlong badword entry"); err != nil {
+				return err
+			}
+			continue
+		}
+		word := trimmed
+		if seen[word] {
+			continue
+		}
+		if len(d.badwords) >= store.MaxBadwords {
+			report.SkippedCap++
+			continue
+		}
+		seen[word] = true
+		d.badwords = append(d.badwords, word)
+	}
+	return nil
+}
+
 func (d *docSource) planLIDs(opts Options, corrupt func(string) error, report *Report) error {
 	if !opts.ImportLIDs {
 		report.SkippedLIDs = report.SourceLids
@@ -784,6 +831,9 @@ func importDocs(ctx context.Context, tx *sql.Tx, d *docSource, opts Options, rep
 		return err
 	}
 	if err := importAudio(ctx, tx, d, report, &expected, now.UnixMilli()); err != nil {
+		return err
+	}
+	if err := importBadwords(ctx, tx, d, report, &expected, now.UnixMilli()); err != nil {
 		return err
 	}
 	if err := importLIDs(ctx, tx, d, opts, report, &expected); err != nil {
@@ -944,6 +994,39 @@ func importAudio(ctx context.Context, tx *sql.Tx, d *docSource, report *Report, 
 		}
 		report.TargetAudioURLs++
 		*expected = append(*expected, digestEntry{"audio", a.list + "\x00" + a.url, len(a.url), []byte(a.url)})
+	}
+	return nil
+}
+
+// importBadwords writes the planned global badword list (owner content, not
+// personal data) and counts each word in the report + digest. Idempotent: an
+// already-present word is not re-inserted but still counts once per run so a
+// rerun report matches the first.
+func importBadwords(ctx context.Context, tx *sql.Tx, d *docSource, report *Report, expected *[]digestEntry, nowMS int64) error {
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM global_badwords`).Scan(&count); err != nil {
+		return fmt.Errorf("count badwords: %w", err)
+	}
+	for _, w := range d.badwords {
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM global_badwords WHERE word=?`, w).Scan(&exists)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("lookup badword: %w", err)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			// Union cap: existing target rows count against the bound, so an
+			// import can never push the list past MaxBadwords.
+			if count >= store.MaxBadwords {
+				report.SkippedCap++
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO global_badwords (word, created_at) VALUES (?, ?)`, w, nowMS); err != nil {
+				return fmt.Errorf("insert badword: %w", err)
+			}
+			count++
+		}
+		report.TargetBadwords++
+		*expected = append(*expected, digestEntry{"badwords", w, len(w), []byte(w)})
 	}
 	return nil
 }
@@ -1110,6 +1193,15 @@ func verifyDocEntries(ctx context.Context, tx *sql.Tx, d *docSource, opts Option
 			}
 			if !payloadMatches(entry, []byte(value)) {
 				return fmt.Errorf("%w: audio payload mismatch", ErrDocMigrationIntegrityMismatch)
+			}
+			payloadLen = len(value)
+		case "badwords":
+			var value string
+			if err := tx.QueryRowContext(ctx, `SELECT word FROM global_badwords WHERE word=?`, entry.key).Scan(&value); err != nil {
+				return fmt.Errorf("%w: verify badword", ErrDocMigrationIntegrityMismatch)
+			}
+			if !payloadMatches(entry, []byte(value)) {
+				return fmt.Errorf("%w: badword payload mismatch", ErrDocMigrationIntegrityMismatch)
 			}
 			payloadLen = len(value)
 		case "lids":

@@ -126,7 +126,7 @@ func TestMigrateDocDefaults(t *testing.T) {
 	if report.SkippedPrivatePref != 1 || report.SkippedTextConflict != 1 || report.SkippedPrefNoGroup != 1 {
 		t.Fatalf("skip counts wrong: %+v", report)
 	}
-	if report.SourceCmdDocs != 1 || report.SkippedCmd != 1 || report.SkippedBadwords != 1 || report.SkippedLinksGlobal != 1 ||
+	if report.SourceCmdDocs != 1 || report.SkippedCmd != 1 || report.TargetBadwords != 1 || report.SkippedBadwords != 0 || report.SkippedLinksGlobal != 1 ||
 		report.SkippedFquoted != 1 || report.SkippedResponse != 1 || report.TargetCustomResponses != 0 {
 		t.Fatalf("always-skip counters wrong: %+v", report)
 	}
@@ -334,18 +334,19 @@ func TestMigrateDocDryRun(t *testing.T) {
 	if !report.DryRun || report.TargetPrefFeatures == 0 || report.TargetAudioURLs == 0 {
 		t.Fatalf("dry-run report missing counts: %+v", report)
 	}
-	var profiles, schedules, audio int64
+	var profiles, schedules, audio, badwords int64
 	for query, dst := range map[string]*int64{
 		`SELECT COUNT(*) FROM user_profiles`:   &profiles,
 		`SELECT COUNT(*) FROM group_schedules`: &schedules,
 		`SELECT COUNT(*) FROM welcome_audio`:   &audio,
+		`SELECT COUNT(*) FROM global_badwords`: &badwords,
 	} {
 		if err := target.QueryRow(query).Scan(dst); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if profiles != 0 || schedules != 0 || audio != 0 {
-		t.Fatalf("dry-run wrote to target: profiles=%d schedules=%d audio=%d", profiles, schedules, audio)
+	if profiles != 0 || schedules != 0 || audio != 0 || badwords != 0 {
+		t.Fatalf("dry-run wrote to target: profiles=%d schedules=%d audio=%d badwords=%d", profiles, schedules, audio, badwords)
 	}
 }
 
@@ -499,6 +500,69 @@ func TestMigrateDocOpenCloseStrictVsLenient(t *testing.T) {
 	}
 	if report.SkippedCorruptDoc != 1 || report.TargetPrefSchedules != 0 || report.TargetPrefFeatures != 1 {
 		t.Fatalf("lenient nested opentime counts wrong: %+v", report)
+	}
+}
+
+func TestMigrateDocBadwordsStrictLenient(t *testing.T) {
+	dir := t.TempDir()
+	long := strings.Repeat("x", store.MaxBadwordRunes+1)
+	writeDocFixture(t, dir, "badwords", fmt.Sprintf(`["ok",123,%q]`, long))
+	source := buildV1(t, map[string][][2]string{
+		"user_profiles": {{"p1", `{"jid":"628100000009@s.whatsapp.net"}`}},
+	})
+
+	strict := openDocTarget(t)
+	if _, err := Migrate(context.Background(), source, strict, Options{V1DataDir: dir}); !errors.Is(err, ErrCorruptV1Document) {
+		t.Fatalf("strict overlong/non-string: want ErrCorruptV1Document, got %v", err)
+	}
+
+	lenient := false
+	target := openDocTarget(t)
+	report, err := Migrate(context.Background(), source, target, Options{V1DataDir: dir, Strict: &lenient})
+	if err != nil {
+		t.Fatalf("lenient: %v", err)
+	}
+	if report.TargetBadwords != 1 || report.SkippedCorruptDoc < 1 {
+		t.Fatalf("lenient counters wrong: %+v", report)
+	}
+}
+
+func TestMigrateDocBadwordsUnionCap(t *testing.T) {
+	dir := t.TempDir()
+	writeDocFixture(t, dir, "badwords", `["newone","newtwo"]`)
+	source := buildV1(t, map[string][][2]string{
+		"user_profiles": {{"p1", `{"jid":"628100000009@s.whatsapp.net"}`}},
+	})
+	target := openDocTarget(t)
+	ctx := context.Background()
+
+	// Pre-fill one under the cap: the import must union, not overwrite.
+	if err := target.WriteTx(ctx, func(tx *sql.Tx) error {
+		for i := 0; i < store.MaxBadwords-1; i++ {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO global_badwords (word, created_at) VALUES (?, 0)`, fmt.Sprintf("old%04d", i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := Migrate(ctx, source, target, Options{V1DataDir: dir})
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if report.TargetBadwords != 1 || report.SkippedCap != 1 {
+		t.Fatalf("union-cap counters wrong: %+v", report)
+	}
+	var n int
+	if err := target.QueryRow(`SELECT COUNT(*) FROM global_badwords`).Scan(&n); err != nil || n != store.MaxBadwords {
+		t.Fatalf("cap total=%d err=%v, want %d", n, err, store.MaxBadwords)
+	}
+	var old string
+	if err := target.QueryRow(`SELECT word FROM global_badwords WHERE word=?`, "old0000").Scan(&old); err != nil {
+		t.Fatalf("pre-existing row lost: %v", err)
 	}
 }
 

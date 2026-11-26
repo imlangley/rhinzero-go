@@ -41,7 +41,7 @@ import (
 // generic failure when the gateway base URL is missing (v1 had a default).
 func aiConfigError(err error) error {
 	if errors.Is(err, provider.ErrAPINotConfigured) {
-		return &dispatch.UsageError{Message: "API belom di set — isi RHIN_API_BASE_URL dan RHIN_API_KEY dulu ya 🙏"}
+		return &dispatch.UsageError{Message: "API belom di set - isi RHIN_API_BASE_URL dan RHIN_API_KEY dulu ya"}
 	}
 	return err
 }
@@ -66,13 +66,13 @@ func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
 			Handler: deps.imageEdit()},
 		// .aipreset — style preset list or apply + image
 		{Name: "aipreset", Aliases: dynamicPresetAliases(),
-			Category: "ai", Description: "AI preset style (naruto/ghibli/disney…)",
+			Category: "ai", Description: "AI preset style (naruto/ghibli/disney...)",
 			Handler: deps.aiPreset()},
 		// .aiedit — color/style edit list or apply + image. dynamicEditAliases
 		// drops any name a preset already claims so registration never
 		// collides; ghibli is edit-only now, so it registers here.
 		{Name: "aiedit", Aliases: dynamicEditAliases(),
-			Category: "ai", AllowReaction: true, Description: "AI edit gaya/warna (ironman/chibi…)",
+			Category: "ai", AllowReaction: true, Description: "AI edit gaya/warna (ironman/chibi...)",
 			Handler: deps.aiEdit()},
 	}
 	for _, s := range specs {
@@ -116,7 +116,7 @@ func dynamicEditAliases() []string {
 // splitCasualChat. Only casual prose is split; formatted answers stay one reply.
 var (
 	aiURLPattern       = regexp.MustCompile(`https?://`)
-	aiBulletPattern    = regexp.MustCompile(`(?m)^[-*•]\s`)
+	aiBulletPattern    = regexp.MustCompile(`(?m)^[-*]\s`)
 	aiNumberPattern    = regexp.MustCompile(`(?m)^\d+\.\s`)
 	aiBoldPattern      = regexp.MustCompile(`\*\*[^*]+\*\*`)
 	aiQuotePattern     = regexp.MustCompile(`(?m)^>\s`)
@@ -233,7 +233,7 @@ func aiReplyParts(text string, partResponse bool) []string {
 func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.AI == nil {
-			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya 🙏"}
+			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya"}
 		}
 		if cc.Reply == nil {
 			return errors.New("rhin: reply transport unavailable")
@@ -276,7 +276,7 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		// so the lease is refunded in full; an empty user turn would otherwise
 		// produce the "empty room" hallucination.
 		if text == "" && len(images) == 0 {
-			return &dispatch.UsageError{Message: "mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa ya 🙌"}
+			return &dispatch.UsageError{Message: "mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa."}
 		}
 
 		req := pel.TurnRequest{
@@ -298,10 +298,11 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		if err != nil {
 			if errors.Is(err, pel.ErrEmptyCompletion) {
 				// v1 rhinService.js:482-499 answers an empty/garbage completion with
-				// this line; the turn itself is never persisted or accounted.
-				if replyErr := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "hm? coba ulang / sebut lebih jelas yang mau dicari."); replyErr != nil {
-					return replyErr
-				}
+				// this line. Nothing was delivered and the turn is never persisted
+				// or accounted, so this is the shared usage outcome (one message,
+				// full refund). Replying here AND returning an error would put the
+				// dispatcher's failure line on top of the hint.
+				return &dispatch.UsageError{Message: "hm? coba ulang / sebut lebih jelas yang mau dicari."}
 			}
 			return aiConfigError(fmt.Errorf("rhin: %w", err))
 		}
@@ -505,7 +506,7 @@ func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope, hasMedia 
 		return nil, nil
 	}
 	if d.DownloadMedia == nil {
-		return nil, &dispatch.UsageError{Message: "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return nil, &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
 	// v1 helpers/interactive/aiInput.js:268-273. With an attached image the
 	// quote must not hijack the download; a non-image current leaf keeps the
@@ -520,10 +521,10 @@ func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope, hasMedia 
 		return nil, fmt.Errorf("ai media download: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya 🙏"}
+		return nil, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya"}
 	}
 	if mime, err = vision.ValidateImage(data, mime); err != nil {
-		return nil, &dispatch.UsageError{Message: "gambar ga didukung 🤔 pakai JPEG/PNG/WebP ukuran < 8MB ya."}
+		return nil, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran < 8MB ya."}
 	}
 	return []ai.MediaPart{{MimeType: mime, Data: data}}, nil
 }
@@ -538,7 +539,7 @@ func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (
 		return "", nil
 	}
 	if d.DownloadMedia == nil {
-		return "", &dispatch.UsageError{Message: "📎 butuh audio dari reply, tapi adapter media belum siap."}
+		return "", &dispatch.UsageError{Message: " butuh audio dari reply, tapi adapter media belum siap."}
 	}
 	// Download the quoted leaf itself. The shared adapter is quote-first, but
 	// clearing the current leaf makes the target explicit and avoids any live
@@ -594,7 +595,7 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 		if err := d.DB.ResetAIChat(ctx, cc.Envelope.ChatJID); err != nil {
 			return fmt.Errorf("resetaichat: %w", err)
 		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "✅ sesi AI chat di-reset. obrolan fresh mulai sekarang! 💬")
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, " sesi AI chat di-reset. obrolan fresh mulai sekarang!")
 	}
 }
 
@@ -616,7 +617,7 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 		env := cc.Envelope
 		if env.Media.Kind == ingest.MediaNone && (env.Quoted == nil || env.Quoted.Media.Kind == ingest.MediaNone) {
 			// Missing required input: not a media failure, just a usage miss.
-			return &dispatch.UsageError{Message: "📎 reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`"}
+			return &dispatch.UsageError{Message: " reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`"}
 		}
 		prompt := env.RawArgs
 		if prompt == "" {
@@ -637,15 +638,15 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandContext, presetOrEdit, freeText string) error {
 	env := cc.Envelope
 	if d.ImageEditP == nil {
-		return &dispatch.UsageError{Message: "image editor lagi ga aktif 🙏 coba lagi nanti."}
+		return &dispatch.UsageError{Message: "image editor lagi ga aktif, coba lagi nanti."}
 	}
 	if d.Media == nil {
-		return &dispatch.UsageError{Message: "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
 	var image []byte
 	if env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone) {
 		if d.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+			return &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 		}
 		data, mime, err := d.DownloadMedia(ctx, env)
 		if err != nil {
@@ -656,11 +657,11 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		}
 		if len(data) == 0 {
 			// Bytes came back but there is nothing usable: input was wrong.
-			return &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya 🙏"}
+			return &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya"}
 		}
 		mime, err = vision.ValidateImage(data, mime)
 		if err != nil {
-			return &dispatch.UsageError{Message: "gambar ga didukung 🤔 pakai JPEG/PNG/WebP ukuran < 8MB ya."}
+			return &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran < 8MB ya."}
 		}
 		image = data
 		_ = mime
@@ -715,7 +716,7 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 			}
 		}
 		if _, ok := vision.FindPreset(presetArg); !ok {
-			return &dispatch.UsageError{Message: "preset ga ditemukan 🤔 ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`"}
+			return &dispatch.UsageError{Message: "preset ga ditemukan, ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`"}
 		}
 		return d.imageEditWithPrompt(ctx, cc, presetArg, prompt)
 	}
@@ -745,7 +746,7 @@ func (d *Deps) aiEdit() dispatch.HandlerFunc {
 			}
 		}
 		if _, ok := vision.FindEdit(editArg); !ok {
-			return &dispatch.UsageError{Message: "edit ga ditemukan 🤔 ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`"}
+			return &dispatch.UsageError{Message: "edit ga ditemukan, ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`"}
 		}
 		return d.imageEditWithPrompt(ctx, cc, editArg, prompt)
 	}

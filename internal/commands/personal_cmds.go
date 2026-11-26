@@ -103,7 +103,7 @@ func replyPersonalPrivate(ctx context.Context, cc *dispatch.CommandContext, deta
 		return replyPersonal(ctx, cc, detail)
 	}
 	if err := cc.Reply.ReplyText(ctx, personalOwner(cc), "", "", detail); err != nil {
-		return replyPersonal(ctx, cc, "🔒 data personal ga gua tampilin di grup. chat gua di DM, nanti detailnya gua kirim ke situ.")
+		return replyPersonal(ctx, cc, " data personal ga gua tampilin di grup. chat gua di DM, nanti detailnya gua kirim ke situ.")
 	}
 	return replyPersonal(ctx, cc, groupAck)
 }
@@ -125,7 +125,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("remind list: %w", err)
 			}
 			return replyPersonalPrivate(ctx, cc, formatReminderList(rems),
-				"🔒 list-nya udah gua kirim ke DM lu ya.")
+				" list-nya udah gua kirim ke DM lu ya.")
 		case "done", "selesai":
 			id := personalArg(args, 1)
 			if !store.ValidReminderID(id) {
@@ -137,7 +137,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 				}
 				return replyPersonal(ctx, cc, "reminder ga ketemu.")
 			}
-			return replyPersonal(ctx, cc, "✅ reminder "+id+" selesai")
+			return replyPersonal(ctx, cc, " reminder"+id+" selesai")
 		case "delete", "del", "hapus", "cancel", "batal":
 			id := personalArg(args, 1)
 			if !store.ValidReminderID(id) {
@@ -149,7 +149,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 				}
 				return replyPersonal(ctx, cc, "reminder ga ketemu atau udah kekirim.")
 			}
-			return replyPersonal(ctx, cc, "✅ reminder "+id+" dibatalin")
+			return replyPersonal(ctx, cc, " reminder"+id+" dibatalin")
 		default:
 			return replyPersonal(ctx, cc, remindHelp(cc.Envelope.Prefix))
 		}
@@ -195,8 +195,8 @@ func (d *Deps) remindAdd(ctx context.Context, cc *dispatch.CommandContext, args 
 		return fmt.Errorf("remind add: %w", err)
 	}
 	return replyPersonalPrivate(ctx, cc,
-		"✅ reminder diset.\nid: "+rem.ReminderID+"\nwaktu: "+formatPersonalTime(rem.DueAt),
-		"✅ reminder lu udah gua set. detail-nya udah gua kirim ke DM lu.")
+		" reminder diset.\nid: "+rem.ReminderID+"\nwaktu: "+formatPersonalTime(rem.DueAt),
+		" reminder lu udah gua set. detail-nya udah gua kirim ke DM lu.")
 }
 
 // personalLen is JavaScript's String#length: UTF-16 code units, so an emoji
@@ -257,10 +257,10 @@ func remindHelp(prefix string) string {
 	}
 	return strings.Join([]string{
 		"*personal reminder*",
-		fmt.Sprintf("• %sremind add 10 menit|minum obat", prefix),
-		fmt.Sprintf("• %sremind list", prefix),
-		fmt.Sprintf("• %sremind done <id>", prefix),
-		fmt.Sprintf("• %sremind delete <id>", prefix),
+		fmt.Sprintf(" %sremind add 10 menit|minum obat", prefix),
+		fmt.Sprintf(" %sremind list", prefix),
+		fmt.Sprintf(" %sremind done <id>", prefix),
+		fmt.Sprintf(" %sremind delete <id>", prefix),
 	}, "\n")
 }
 
@@ -281,7 +281,7 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("checklist list: %w", err)
 			}
 			return replyPersonalPrivate(ctx, cc, formatChecklistList(lists),
-				"🔒 list-nya udah gua kirim ke DM lu ya.")
+				" list-nya udah gua kirim ke DM lu ya.")
 		case "done", "selesai", "cek":
 			id := personalArg(args, 1)
 			sel := personalArg(args, 2)
@@ -297,7 +297,7 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 				}
 				return replyPersonal(ctx, cc, "checklist ga ketemu.")
 			}
-			return replyPersonal(ctx, cc, "oke, checklist "+id+" gua arsipin.")
+			return replyPersonal(ctx, cc, "oke, checklist"+id+" gua arsipin.")
 		default:
 			return replyPersonal(ctx, cc, checklistHelp(cc.Envelope.Prefix))
 		}
@@ -335,13 +335,13 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 	var reply strings.Builder
 	fmt.Fprintf(&reply, "checklist jadi.\nid: %s\nitem: %d\n\n*%s*", list.ChecklistID, len(list.Items), list.Title)
 	for _, item := range list.Items[:min(len(list.Items), 30)] {
-		fmt.Fprintf(&reply, "\n⬜ %d. %s", item.Position, item.Text)
+		fmt.Fprintf(&reply, "\n[ ] %d. %s", item.Position, item.Text)
 	}
 	if len(list.Items) > 30 {
-		fmt.Fprintf(&reply, "\n… dan %d item lagi", len(list.Items)-30)
+		fmt.Fprintf(&reply, "\n... dan %d item lagi", len(list.Items)-30)
 	}
 	return replyPersonalPrivate(ctx, cc, reply.String(),
-		"✅ checklist lu udah jadi. detail-nya gua kirim ke DM lu ya.")
+		"checklist lu udah jadi. detail-nya gua kirim ke DM lu ya.")
 }
 
 func (d *Deps) checklistDone(ctx context.Context, cc *dispatch.CommandContext, id, selector string) error {
@@ -400,7 +400,7 @@ func formatChecklistList(lists []store.Checklist) string {
 	if len(lists) == 0 {
 		return "belum ada checklist aktif."
 	}
-	const box = "\u2b1c" // v1 unchecked marker (OK marker is U+2705)
+	const box = "[ ]" // unchecked marker; checked items render as "[x]"
 	var b strings.Builder
 	for i, c := range lists {
 		if i > 0 {
@@ -410,7 +410,7 @@ func formatChecklistList(lists []store.Checklist) string {
 		for j, it := range c.Items {
 			mark := box
 			if it.Done {
-				mark = "✅"
+				mark = "[x]"
 			}
 			fmt.Fprintf(&b, "%s %d. %s\n", mark, j+1, it.Text)
 		}
@@ -424,10 +424,10 @@ func checklistHelp(prefix string) string {
 	}
 	return strings.Join([]string{
 		"*personal checklist*",
-		fmt.Sprintf("• %schecklist add Belanja|beras, telur, susu", prefix),
-		fmt.Sprintf("• %schecklist list", prefix),
-		fmt.Sprintf("• %schecklist done <checklistId> <nomor>", prefix),
-		fmt.Sprintf("• %schecklist delete <checklistId>", prefix),
+		fmt.Sprintf(" %schecklist add Belanja|beras, telur, susu", prefix),
+		fmt.Sprintf(" %schecklist list", prefix),
+		fmt.Sprintf(" %schecklist done <checklistId> <nomor>", prefix),
+		fmt.Sprintf(" %schecklist delete <checklistId>", prefix),
 	}, "\n")
 }
 

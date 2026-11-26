@@ -129,7 +129,7 @@ func extraFetchBounded(ctx context.Context, rawURL string, cap int64, acceptRe *
 
 // ── .mediafire ──────────────────────────────────────────────────────────────
 
-const mediaFireUsage = "🔗 `.mediafire <url>` — kasih link MediaFire yang mau diunduh ya"
+const mediaFireUsage = " `.mediafire <url>` - kasih link MediaFire yang mau diunduh ya"
 
 func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -146,7 +146,7 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 		}
 		doc, ok := e.deps.Media.(DocumentMessenger)
 		if !ok {
-			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen 🙏"}
+			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen"}
 		}
 		if !urlHostIs(raw, "mediafire.com") || extraURLValid(raw) != nil {
 			return &dispatch.UsageError{Message: "link MediaFire-nya ga valid atau ga aman"}
@@ -196,7 +196,7 @@ func extraFail(ctx context.Context, cc *dispatch.CommandContext, err error) erro
 
 // ── .spotify ────────────────────────────────────────────────────────────────
 
-const spotifyUsage = "🔗 `.spotify <url>` — kasih link lagu Spotify yang mau diunduh ya"
+const spotifyUsage = " `.spotify <url>` - kasih link lagu Spotify yang mau diunduh ya"
 
 // spotifyTrack mirrors the v1 provider payload (downloader.js:852): `data`
 // carries downloadUrl, trackName, artists (array or string), albumName,
@@ -226,7 +226,7 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		}
 		base, key, ok := (&utilRegistry{deps: e.deps}).xterm()
 		if !ok {
-			return &dispatch.UsageError{Message: "spotify belum dikonfigurasi (butuh XTERM_API_KEY) 🙏"}
+			return &dispatch.UsageError{Message: "spotify belum dikonfigurasi (butuh XTERM_API_KEY) "}
 		}
 		if e.deps.Media == nil {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
@@ -287,7 +287,7 @@ func formatSpotifyTrack(t *spotifyTrack) string {
 	}
 	minutes := (duration % 3600) / 60
 	seconds := duration % 60
-	return fmt.Sprintf("🎧 *SPOTIFY*\n• track: %s\n• artists: %s\n• album: %s\n• released: %s\n• duration: %d:%02d\n• popularity: %s\n• url: %s",
+	return fmt.Sprintf(" *SPOTIFY*\n track: %s\n artists: %s\n album: %s\n released: %s\n duration: %d:%02d\n popularity: %s\n url: %s",
 		dash(t.TrackName), spotifyArtists(t.Artists), dash(t.AlbumName), dash(t.AlbumReleaseDate),
 		minutes, seconds, dash(spotifyScalar(t.TrackPopularity)), dash(t.TrackURL))
 }
@@ -328,7 +328,7 @@ func dash(s string) string {
 
 // ── .gitclone ───────────────────────────────────────────────────────────────
 
-const gitCloneUsage = "🔗 `.gitclone https://github.com/owner/repo` — kasih link repo GitHub ya"
+const gitCloneUsage = " `.gitclone https://github.com/owner/repo` - kasih link repo GitHub ya"
 
 func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -349,7 +349,7 @@ func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 		}
 		doc, ok := e.deps.Media.(DocumentMessenger)
 		if !ok {
-			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen 🙏"}
+			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen"}
 		}
 		extraReact(ctx, cc, download.ReactPending)
 
@@ -441,7 +441,7 @@ func validZipArchive(data []byte) bool {
 
 // ── .ytdl picker ────────────────────────────────────────────────────────────
 
-const ytdlUsage = "🔗 `.ytdl <url> [mp3|m4a|mp4|vn]` — kasih link YouTube + format ya"
+const ytdlUsage = " `.ytdl <url> [mp3|m4a|mp4|vn]` - kasih link YouTube + format ya"
 
 // ytdlPickerCmd is the text-first port of v1's interactive picker: the bare
 // URL replies with explicit follow-up commands (UsageError: no work yet, so the
@@ -527,11 +527,11 @@ func planForYTDLMode(mode string) (downloadPlan, bool) {
 }
 
 func ytdlPickerText(raw string) string {
-	return "🎬 *YouTube Download*\nURL: " + raw + "\n\nPilih format:\n" +
-		"• `.ytdl " + raw + " mp3` — audio MP3 (dokumen)\n" +
-		"• `.ytdl " + raw + " m4a` — audio M4A\n" +
-		"• `.ytdl " + raw + " mp4` — video MP4\n" +
-		"• `.ytdl " + raw + " vn` — voice note"
+	return " *YouTube Download*\nURL: " + raw + "\n\nPilih format:\n" +
+		" `.ytdl " + raw + " mp3` - audio MP3 (dokumen)\n" +
+		" `.ytdl " + raw + " m4a` - audio M4A\n" +
+		" `.ytdl " + raw + " mp4` - video MP4\n" +
+		" `.ytdl " + raw + " vn` - voice note"
 }
 
 // ── .ytdlpstatus (owner) ────────────────────────────────────────────────────
@@ -549,7 +549,7 @@ func (e *extraDownloader) ytdlpStatusCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		binary, lookErr := extraLookPath(download.YTDLPBinary)
 		if lookErr != nil || binary == "" {
-			return &dispatch.UsageError{Message: "yt-dlp belum terpasang di host ini 🙏"}
+			return &dispatch.UsageError{Message: "yt-dlp belum terpasang di host ini"}
 		}
 		version := ""
 		if len(env.Args) > 0 && strings.EqualFold(strings.TrimSpace(env.Args[0]), "version") {

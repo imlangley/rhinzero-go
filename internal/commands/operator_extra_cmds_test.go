@@ -501,7 +501,7 @@ func TestStatsDeterministicMemoryNonEmpty(t *testing.T) {
 	h := newExtraHarness(t)
 	h.deps.StartedAt = time.Now().Add(-90 * time.Minute)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "stats"})
-	for _, want := range []string{"Statistik Bot", "Go:", "Heap Alloc", "Uptime", "1h"} {
+	for _, want := range []string{"STATISTIK BOT", "Go:", "Heap Alloc", "Uptime", "1h"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stats missing %q: %q", want, out)
 		}

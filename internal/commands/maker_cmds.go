@@ -281,7 +281,7 @@ func soundWaveform(pcm []byte) []byte {
 // ── .burik (burikan, blur) ─────────────────────────────────────────────────
 
 func (d *Deps) burikCmd() dispatch.HandlerFunc {
-	const usage = "📎 reply/attach gambar dengan caption `.burik [level 1-10]`"
+	const usage = " reply/attach gambar dengan caption `.burik [level 1-10]`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		level, levelErr := burikLevel(cc.Envelope.Args)
 		if levelErr != nil {
@@ -334,7 +334,7 @@ func burikLevel(args []string) (int, error) {
 // ── .smeme (stickermeme, stikermeme) ───────────────────────────────────────
 
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
-	const usage = "📎 reply/attach gambar dengan caption `.smeme teks atas | teks bawah`"
+	const usage = " reply/attach gambar dengan caption `.smeme teks atas | teks bawah`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		// v1 renderMemeSticker throws "Sertakan teks meme" on empty text;
 		// validate it BEFORE the media fetch so a missing caption is a pure
@@ -376,7 +376,7 @@ func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 // ── .qc (quoted) ────────────────────────────────────────────────────────────
 
 func (d *Deps) qcCmd() dispatch.HandlerFunc {
-	const usage = "💬 `.qc <teks>` buat jadiin teks bubble chat WA"
+	const usage = " `.qc <teks>` buat jadiin teks bubble chat WA"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
@@ -384,7 +384,7 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if d.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif 🎨"}
+			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 		}
 		img := renderChatBubble(text, env.PushName)
 		var buf bytes.Buffer
@@ -407,7 +407,7 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 // ── .brat (brathd, bart, bratgenerator) ────────────────────────────────────
 
 func (d *Deps) bratCmd() dispatch.HandlerFunc {
-	const usage = "🖋️ `.brat <teks>` buat gambar brat-style"
+	const usage = " `.brat <teks>` buat gambar brat-style"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
@@ -415,7 +415,7 @@ func (d *Deps) bratCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if d.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif 🎨"}
+			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 		}
 		img := renderBratImage(text)
 		var buf bytes.Buffer
@@ -433,7 +433,7 @@ func (d *Deps) bratCmd() dispatch.HandlerFunc {
 // ── .triggered (triggered-image, triggered-video) ──────────────────────────
 
 func (d *Deps) triggeredCmd() dispatch.HandlerFunc {
-	const usage = "📎 reply/attach gambar dengan caption `.triggered`"
+	const usage = " reply/attach gambar dengan caption `.triggered`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {

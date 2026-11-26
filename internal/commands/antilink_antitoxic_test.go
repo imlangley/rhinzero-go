@@ -46,6 +46,28 @@ func assertNoMutation(t *testing.T, h *giHarness, rawBefore string, settingsBefo
 	}
 }
 
+// TestCommandWordsSplitsOnCommas pins the v1 split semantics for .antilink add,
+// .antitoxic add and .bancmd: every comma is a separator with or without a
+// following space.
+func TestCommandWordsSplitsOnCommas(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"a,b", []string{"a", "b"}},
+		{"a, b", []string{"a", "b"}},
+		{"a ,b", []string{"a", "b"}},
+		{"a,b,", []string{"a", "b"}},
+		{"chat.whatsapp.com/abc,chat.whatsapp.com/def", []string{"chat.whatsapp.com/abc", "chat.whatsapp.com/def"}},
+	}
+	for _, tc := range cases {
+		got := commandWords(tc.in)
+		if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Fatalf("commandWords(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestAntilinkManagementNoMutationSyntaxAndPersistence(t *testing.T) {
 	h := newGIHarness(t)
 	rawBefore, settingsBefore := rawFeatures(t, h), gapSettings(t, h)

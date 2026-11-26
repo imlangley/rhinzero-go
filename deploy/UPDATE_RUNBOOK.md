@@ -118,8 +118,15 @@ This is **not** the initial Node-to-Go cutover in `CUTOVER_RUNBOOK.md`.
 
 ## Scope of automation
 
-No auto-update timer, new daemon or generic deploy framework is needed. Commands
-must be inspectable and file-scoped. Dependency provisioning uses verified
-packages/checksums; do not rerun the historical placeholder checksum installer to
-replace working downloader binaries. Do not call a deployment complete while a
-code gate failed or while the service has not been checked after the swap.
+- The Go service refreshes the managed yt-dlp/gallery-dl binaries on a schedule
+  (`YTDLP_AUTO_UPDATE*` / `GALLERY_DL_AUTO_UPDATE*`, `RHIN_TOOL_BIN_DIR`): the
+  first check runs after the configured delay, then every interval. Each
+  download must match a published SHA-256 and is smoke-tested before an atomic
+  promotion that keeps the current binary usable throughout.
+- `deploy/provision-deps.sh` is initial provisioning/repair only. Re-running it
+  refuses to overwrite an existing tool unless `RHIN_PROVISION_FORCE=1`, so it
+  can never silently downgrade a newer auto-updated binary. Do not rerun a
+  placeholder checksum installer in place of working downloader binaries.
+- No new daemon or generic deploy framework is needed. Commands must be
+  inspectable and file-scoped. Do not call a deployment complete while a code
+  gate failed or while the service has not been checked after the swap.

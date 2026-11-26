@@ -239,8 +239,14 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 		deps.StartedAt = time.Now()
 	}
 	specs := []dispatch.RouteSpec{
-		{Name: "menu", Aliases: []string{"m", "commands", "allmenu", "help", "guide", "panduan", "cara"}, Category: "umum", AllowReaction: true,
+		{Name: "menu", Aliases: []string{"m", "commands", "help", "guide", "panduan", "cara"}, Category: "umum", AllowReaction: true,
 			Description: "Daftar semua perintah", Handler: deps.menu()},
+		{Name: "allmenu", Category: "umum", AllowReaction: true,
+			Description: "Daftar semua perintah (teks)", Handler: deps.menuAll()},
+		{Name: "menuall", Category: "umum", AllowReaction: true,
+			Description: "Daftar semua perintah (teks)", Handler: deps.menuAll()},
+		{Name: "setthumb", Aliases: []string{"setvideo"}, Category: "owner", OwnerOnly: true,
+			Description: "Atur media menu (owner)", Handler: deps.setMenuMedia()},
 		{Name: "owner", Aliases: []string{"ownercontact", "kontakowner", "contactowner", "ownercontacts"}, Category: "umum",
 			Description: "Kontak owner bot", Handler: deps.ownerContacts()},
 		{Name: "about", Aliases: []string{"info", "ping", "runtime"}, Category: "umum",
@@ -426,18 +432,14 @@ func (dp *Deps) about() dispatch.HandlerFunc {
 		if snap := cc.Timer.Snapshot(); snap != nil {
 			latency = fmt.Sprintf("%.1f ms", float64(snap["total"])/1000)
 		}
-		botName := "Rhinzero"
-		if dp.Config != nil {
-			if name := dp.Config.Snapshot().BotName; name != "" {
-				botName = name
-			}
-		}
-		text := cyberBox("ABOUT BOT",
-			fmt.Sprintf("Bot: *%s*", botName),
-			fmt.Sprintf("Versi: %s · Go %s", version, goVer),
-			fmt.Sprintf("Commit: %s", commit),
-			fmt.Sprintf("Uptime: %s", uptime),
-			fmt.Sprintf("Latensi dispatch: %s", latency))
+		botName := dp.botDisplayName()
+		text := uiCard(botName,
+			uiFact("Versi", version),
+			uiFact("Commit", commit),
+			uiFact("Go", goVer),
+			uiFact("Uptime", uptime),
+			uiFact("Latensi dispatch", latency),
+		)
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 	}
 }
@@ -484,9 +486,6 @@ func (dp *Deps) profile() dispatch.HandlerFunc {
 	}
 }
 
-// renderProfile renders the STATUS card through the shared cyberBox frame
-// (v1 toolkit/ui/messageText.js); the group card is the redacted summary
-// already applied by the caller.
 func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64, displayName string, isGroup bool, ownerName string) string {
 	phone := "Unknown"
 	if st.JID != "" {
@@ -495,42 +494,53 @@ func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64, displayN
 	if displayName == "" {
 		displayName = phone
 	}
-	lines := []string{
-		"Nama: " + displayName,
-		"Nomor: " + phone,
-		"Status: " + map[bool]string{true: "Owner", false: "User"}[isOwner],
+	rows := []string{
+		uiFact("Nama", displayName),
+		uiFact("Nomor", phone),
+		uiFact("Status", map[bool]string{true: "Owner", false: "User"}[isOwner]),
 	}
 	if st.Plan != "" || st.Unlimited {
-		lines = append(lines, "Plan: "+st.PlanName)
-		switch {
-		case st.Unlimited:
-			lines = append(lines, "Credit: ∞")
-		default:
-			line := fmt.Sprintf("Credit: %d/%d", st.PlanRemaining, st.PlanLimit)
-			if st.AffinityBonus > 0 {
-				line += fmt.Sprintf(" (%d+%d bonus)", st.BasePlanLimit, st.AffinityBonus)
-			}
-			lines = append(lines, line,
-				fmt.Sprintf("Topup: %d", st.TopupBalance),
-				fmt.Sprintf("Total sisa: %d", st.TotalRemaining))
+		rows = append(rows, uiFact("Plan", st.PlanName))
+		if st.Unlimited {
+			rows = append(rows, uiFact("Credit", "unlimited"))
+		} else {
+			rows = append(rows,
+				uiFact("Credit", creditLine(st)),
+				uiFact("Topup", fmt.Sprintf("%d", st.TopupBalance)),
+				uiFact("Total sisa", fmt.Sprintf("%d", st.TotalRemaining)),
+			)
 		}
 	}
-	lines = append(lines, "Affinity: "+affinityLabel(st), fmt.Sprintf("XP: %d", xp), fmt.Sprintf("Total Chat: %d", st.AIUsageCount))
+	rows = append(rows,
+		uiFact("Affinity", affinityLabel(st)),
+		uiFact("XP", fmt.Sprintf("%d", xp)),
+		uiFact("Total Chat", fmt.Sprintf("%d", st.AIUsageCount)),
+	)
 	if isGroup {
-		lines = append(lines, "Chat Type: Group")
+		rows = append(rows, uiFact("Chat Type", "Group"))
 	} else {
-		lines = append(lines, "Chat Type: Private")
+		rows = append(rows, uiFact("Chat Type", "Private"))
 	}
 	if isOwner {
-		lines = append(lines, fmt.Sprintf("Verified Owner (%s)", ownerName))
+		rows = append(rows, fmt.Sprintf("Verified Owner (%s)", ownerName))
 	}
 	if st.Affinity.NextTier != "" {
-		lines = append(lines, fmt.Sprintf("Next: %s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext))
+		rows = append(rows, uiFact("Next", fmt.Sprintf("%s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext)))
 	} else {
-		lines = append(lines, "Next: udah mentok")
+		rows = append(rows, uiFact("Next", "udah mentok"))
 	}
-	lines = append(lines, "Reset: "+st.Window.NextResetLabel)
-	return cyberBox("STATUS", lines...)
+	rows = append(rows, uiFact("Reset", st.Window.NextResetLabel))
+	return uiCard("STATUS", rows...)
+}
+
+// creditLine is v1 creditLineFor: used/limit with the affinity bonus spelled
+// out when one applies. Returns only the value now; renderProfile owns the row.
+func creditLine(st credits.UserCreditStatus) string {
+	line := fmt.Sprintf("%d/%d", st.PlanRemaining, st.PlanLimit)
+	if st.AffinityBonus > 0 {
+		line += fmt.Sprintf(" (%d+%d bonus)", st.BasePlanLimit, st.AffinityBonus)
+	}
+	return line
 }
 
 func affinityLabel(st credits.UserCreditStatus) string {
@@ -567,21 +577,24 @@ func (dp *Deps) pricing() dispatch.HandlerFunc {
 			plans = append(plans, p)
 		}
 		sort.Slice(plans, func(i, j int) bool { return plans[i].Price < plans[j].Price })
-		planLines := make([]string, 0, len(plans))
+		planRows := make([]string, 0, len(plans))
 		for _, p := range plans {
-			planLines = append(planLines, fmt.Sprintf("%s — Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit))
+			planRows = append(planRows, uiItem(fmt.Sprintf("%s - Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)))
 		}
 		pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
 		for _, p := range credits.TopupPackages {
 			pkgs = append(pkgs, p)
 		}
 		sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
-		pkgLines := make([]string, 0, len(pkgs))
+		topupRows := make([]string, 0, len(pkgs))
 		for _, p := range pkgs {
-			pkgLines = append(pkgLines, fmt.Sprintf("%s — Rp%d / %d credit permanen", p.Name, p.Price, p.Credit))
+			topupRows = append(topupRows, uiItem(fmt.Sprintf("%s - Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)))
 		}
-		text := cyberBox("PRICING", planLines...) + "\n" + cyberBox("TOPUP", pkgLines...) + "\ntopup credit ga ikut reset 🙌"
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, uiJoin(
+			uiCard("PAKET", planRows...),
+			uiCard("TOPUP", topupRows...),
+			uiNote("Topup credit ga ikut reset."),
+		))
 	}
 }
 
@@ -591,16 +604,22 @@ func (dp *Deps) affinity() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("affinity: %w", err)
 		}
-		lines := []string{fmt.Sprintf("Kamu: %s · XP %d", affinityLabel(st), dp.xpOf(ctx, cc.Envelope.SenderJID))}
+		rows := []string{
+			uiFact("Kamu", affinityLabel(st)),
+			uiFact("XP", fmt.Sprintf("%d", dp.xpOf(ctx, cc.Envelope.SenderJID))),
+		}
 		if st.Affinity.NextTier != "" {
-			lines = append(lines, fmt.Sprintf("Next: %s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext))
+			rows = append(rows, uiFact("Next", fmt.Sprintf("%s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext)))
 		}
+		ladder := make([]string, 0)
 		for _, t := range ladderRows(dp.Tiers) {
-			lines = append(lines, fmt.Sprintf("%s — %d XP", t.label, t.threshold))
+			ladder = append(ladder, uiItem(fmt.Sprintf("%s - %d XP", t.label, t.threshold)))
 		}
-		lines = append(lines, "Soulbound — khusus owner, ga bisa dicapai pake XP.")
-		text := cyberBox("AFFINITY", lines...)
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, uiJoin(
+			uiCard("AFFINITY", rows...),
+			uiCard("TANGGA", ladder...),
+			uiNote("Soulbound khusus owner, ga bisa dicapai pake XP."),
+		))
 	}
 }
 
@@ -644,7 +663,7 @@ func (dp *Deps) del() dispatch.HandlerFunc {
 		// the single reply and the full refund (shared dispatch.UsageError),
 		// never an own hint + nil.
 		if q == nil || q.StanzaID == "" {
-			return &dispatch.UsageError{Message: "reply pesan bot yang mau lu delete ya 🙏"}
+			return &dispatch.UsageError{Message: "reply pesan bot yang mau lu delete ya"}
 		}
 		// Authorize BEFORE any revoke. v1 others.js:947 denies the caller
 		// unless the quoted message is the bot's own (cht.quoted.sender ===

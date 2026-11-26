@@ -58,3 +58,45 @@ func TestDownloaderQueueEnvironment(t *testing.T) {
 		t.Fatal(`YTDLP_PRIVATE_PRIORITY=" 1 " must enable the lane`)
 	}
 }
+
+func TestToolAutoUpdateEnvironment(t *testing.T) {
+	def := LoadEnv(lookupFrom(nil))
+	if !def.YTDLPAutoUpdate || !def.GalleryDLAutoUpdate {
+		t.Fatal("auto-update must default on")
+	}
+	if def.YTDLPAutoUpdateHours != 24 || def.GalleryDLAutoUpdateHours != 24 {
+		t.Fatalf("hours default ignored: %+v", def)
+	}
+	if def.YTDLPAutoUpdateInitialSeconds != 120 || def.GalleryDLAutoUpdateInitialSeconds != 180 {
+		t.Fatalf("initial delay default ignored: %+v", def)
+	}
+	if def.ToolBinDir != "/opt/rhinzero-go/.bin" {
+		t.Fatalf("managed bin dir default: %q", def.ToolBinDir)
+	}
+	// Only the exact value "false" disables; other values (including whitespace
+	// or different case) leave it enabled, matching the raw v1 comparison.
+	for _, raw := range []string{"0", "true", "no", "off", "", " false ", "FALSE", "False"} {
+		e := LoadEnv(lookupFrom(map[string]string{"YTDLP_AUTO_UPDATE": raw, "GALLERY_DL_AUTO_UPDATE": raw}))
+		if !e.YTDLPAutoUpdate || !e.GalleryDLAutoUpdate {
+			t.Errorf("%q must not disable auto-update", raw)
+		}
+	}
+	off := LoadEnv(lookupFrom(map[string]string{
+		"YTDLP_AUTO_UPDATE": "false", "GALLERY_DL_AUTO_UPDATE": "false",
+		"YTDLP_AUTO_UPDATE_HOURS": "6", "GALLERY_DL_AUTO_UPDATE_HOURS": "12",
+		"YTDLP_AUTO_UPDATE_INITIAL_SECONDS": "30", "GALLERY_DL_AUTO_UPDATE_INITIAL_SECONDS": "45",
+		"RHIN_TOOL_BIN_DIR": " /srv/bin ",
+	}))
+	if off.YTDLPAutoUpdate || off.GalleryDLAutoUpdate {
+		t.Fatal(`exact "false" must disable auto-update`)
+	}
+	if off.YTDLPAutoUpdateHours != 6 || off.GalleryDLAutoUpdateHours != 12 {
+		t.Fatalf("hours override ignored: %+v", off)
+	}
+	if off.YTDLPAutoUpdateInitialSeconds != 30 || off.GalleryDLAutoUpdateInitialSeconds != 45 {
+		t.Fatalf("initial override ignored: %+v", off)
+	}
+	if off.ToolBinDir != "/srv/bin" {
+		t.Fatalf("managed bin dir override ignored: %q", off.ToolBinDir)
+	}
+}

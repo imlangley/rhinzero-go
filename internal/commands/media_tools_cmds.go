@@ -417,7 +417,7 @@ func (m *mediaToolsRegistry) openPost(ctx context.Context, rawURL string, body [
 
 // ── .remini / .hd (tools.js:218) ────────────────────────────────────────────
 
-const reminiUsage = "📎 reply/attach gambar dengan caption `.remini` biar gua naikin kualitasnya"
+const reminiUsage = " reply/attach gambar dengan caption `.remini` biar gua naikin kualitasnya"
 
 func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -478,7 +478,7 @@ func parseRemini(body []byte) (imageURL, runTime string, err error) {
 
 // ── .enhance / .upscale (tools.js:359) ─────────────────────────────────────
 
-const enhanceUsage = "📎 reply/attach gambar dengan caption `.enhance [mode]` (default stdx4)"
+const enhanceUsage = " reply/attach gambar dengan caption `.enhance [mode]` (default stdx4)"
 
 func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -648,7 +648,7 @@ func (m *mediaToolsRegistry) pollEnhanceTask(ctx context.Context, task enhanceTa
 
 // ── .vhd / .videoenhance / .videohd / .enhancevideo (tools.js:446) ─────────
 
-const videoEnhanceUsage = "📎 reply/kirim video dengan caption `.vhd` (maks ~32MB, video pendek lebih aman)"
+const videoEnhanceUsage = " reply/kirim video dengan caption `.vhd` (maks ~32MB, video pendek lebih aman)"
 
 func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -702,7 +702,7 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 
 // ── .removebg / .rbg / .rmbg (tools.js:760) ────────────────────────────────
 
-const removeBgUsage = "📎 reply/attach gambar dengan caption `.removebg` biar background-nya gua hapus"
+const removeBgUsage = " reply/attach gambar dengan caption `.removebg` biar background-nya gua hapus"
 
 func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -758,7 +758,7 @@ func parseDataURLEnvelope(body []byte) (string, error) {
 
 // ── .objectdetection (tools.js:794) ────────────────────────────────────────
 
-const objectDetectionUsage = "📎 reply/attach gambar dengan caption `.objectdetection` biar gua deteksi objeknya"
+const objectDetectionUsage = " reply/attach gambar dengan caption `.objectdetection` biar gua deteksi objeknya"
 
 func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -890,7 +890,7 @@ func (d detectionResult) Caption() string {
 
 // ── .img2prompt family (tools.js:327) ──────────────────────────────────────
 
-const img2PromptUsage = "📎 reply/attach gambar dengan caption `.img2prompt` biar gua bikin deskripsinya"
+const img2PromptUsage = " reply/attach gambar dengan caption `.img2prompt` biar gua bikin deskripsinya"
 
 func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -946,7 +946,7 @@ func parseImg2Prompt(body []byte) (string, error) {
 
 // ── .whatmusic family (tools.js:554 + services/media/musixsearch.js) ───────
 
-const whatMusicUsage = "📎 reply/attach audio dengan caption `.whatmusic` biar gua tebak lagunya"
+const whatMusicUsage = " reply/attach audio dengan caption `.whatmusic` biar gua tebak lagunya"
 
 func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1011,7 +1011,7 @@ func parseWhatMusic(body []byte) (string, error) {
 
 // ── .transcribe family (tools.js:582 + services/media/transcribe.js) ───────
 
-const transcribeUsage = "📎 reply/attach audio dengan caption `.transcribe` biar gua ubah jadi teks"
+const transcribeUsage = " reply/attach audio dengan caption `.transcribe` biar gua ubah jadi teks"
 
 func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1094,7 +1094,7 @@ func parseTranscribeDepth(body []byte, depth int) (string, error) {
 
 // ── .iqc / .iqc-wa (maker.js:746) ──────────────────────────────────────────
 
-const iqcUsage = "🖋️ `.iqc <teks>` atau `.iqc <teks> --timestamp=19:00`"
+const iqcUsage = " `.iqc <teks>` atau `.iqc <teks> --timestamp=19:00`"
 
 func (m *mediaToolsRegistry) iqcCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1106,7 +1106,7 @@ func (m *mediaToolsRegistry) iqcCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1147,7 +1147,7 @@ func parseIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 		return "", "", &dispatch.UsageError{Message: iqcUsage}
 	}
 	if len(text) > maxMediaToolText {
-		return "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(maxMediaToolText) + " karakter"}
+		return "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
 	}
 	if idx := strings.Index(raw, "--timestamp="); idx >= 0 {
 		after := raw[idx+len("--timestamp="):]
@@ -1167,7 +1167,7 @@ func wibZone() *time.Location { return time.FixedZone("WIB", 7*60*60) }
 
 // ── .ngl / .fake-ngl (maker.js:788) ────────────────────────────────────────
 
-const nglUsage = "🖋️ `.ngl <teks>` atau `.ngl <teks> --backgroundColor=dark --emoji=whatsapp`"
+const nglUsage = " `.ngl <teks>` atau `.ngl <teks> --backgroundColor=dark --emoji=whatsapp`"
 
 func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1177,7 +1177,7 @@ func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1213,7 +1213,7 @@ func parseNGLArgs(raw string) (text, emoji, background string, err error) {
 		return "", "", "", &dispatch.UsageError{Message: nglUsage}
 	}
 	if len(text) > maxMediaToolText {
-		return "", "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(maxMediaToolText) + " karakter"}
+		return "", "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
 	}
 	emoji = flagValue(raw, "--emoji=", "ios")
 	background = flagValue(raw, "--backgroundColor=", "light")
@@ -1238,7 +1238,7 @@ func flagValue(raw, prefix, def string) string {
 
 // ── .bratv family (maker.js:821) ───────────────────────────────────────────
 
-const bratvUsage = "🖋️ `.bratvid <teks>` atau `.bratvid <teks> --emoji=whatsapp`"
+const bratvUsage = " `.bratvid <teks>` atau `.bratvid <teks> --emoji=whatsapp`"
 
 func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1248,7 +1248,7 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1289,7 +1289,7 @@ func parseBratvArgs(raw, cmd string) (text, emoji string, hd bool, err error) {
 		return "", "", false, &dispatch.UsageError{Message: bratvUsage}
 	}
 	if len(text) > maxMediaToolText {
-		return "", "", false, &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(maxMediaToolText) + " karakter"}
+		return "", "", false, &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
 	}
 	emoji = flagValue(raw, "--emoji=", "ios")
 	if len(emoji) > 64 {
@@ -1308,7 +1308,7 @@ func stickerInputIsAnimated(data []byte) bool {
 
 // ── .pinkgreen (maker.js:903) ──────────────────────────────────────────────
 
-const pinkGreenUsage = "📎 reply/attach gambar dengan caption `.pinkgreen`"
+const pinkGreenUsage = " reply/attach gambar dengan caption `.pinkgreen`"
 
 func (m *mediaToolsRegistry) pinkGreenCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {

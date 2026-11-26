@@ -618,6 +618,45 @@ func TestMediaWrappersThreadFields(t *testing.T) {
 	})
 }
 
+// TestSendMenuMediaBoundAndSniff proves the menu-only 32 MiB bound (above the
+// generic 16 MiB cap), the MP4 sniff and that invalid input never reaches the
+// send seam.
+func TestSendMenuMediaBoundAndSniff(t *testing.T) {
+	ctx := context.Background()
+	chat := "120363021212121212@g.us"
+	var calls int
+	w := &waAdapter{sendMedia: func(_ context.Context, _ types.JID, s wapkg.MediaSpec) (wapkg.SendResult, error) {
+		calls++
+		if s.Kind != wapkg.MediaKindVideo || s.MimeType != "video/mp4" {
+			t.Fatalf("spec = %+v, want mp4 video", s)
+		}
+		return wapkg.SendResult{}, nil
+	}}
+
+	// 20 MiB is over the generic cap but inside the menu bound.
+	big := make([]byte, 20<<20)
+	copy(big[4:8], "ftyp")
+	if err := w.SendMenuMedia(ctx, chat, "menu", "video", big); err != nil {
+		t.Fatalf("20 MiB menu video refused: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("send calls = %d, want 1", calls)
+	}
+
+	if err := w.SendMenuMedia(ctx, chat, "menu", "video", []byte("not-mp4")); err == nil {
+		t.Fatal("non-MP4 menu video accepted")
+	}
+	if err := w.SendMenuMedia(ctx, chat, "menu", "video", make([]byte, (menuMediaCap)+1)); err == nil {
+		t.Fatal("oversize menu video accepted")
+	}
+	if err := w.SendMenuMedia(ctx, chat, "menu", "image", nil); err == nil {
+		t.Fatal("empty menu media accepted")
+	}
+	if calls != 1 {
+		t.Fatalf("invalid input reached the send seam (calls=%d)", calls)
+	}
+}
+
 // TestSendVideoGifRejectsNonMP4 proves a non-MP4 payload cannot claim the GIF
 // playback flag, and an oversize body is refused before the upload.
 func TestSendVideoGifRejectsNonMP4(t *testing.T) {

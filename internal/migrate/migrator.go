@@ -76,6 +76,7 @@ type Report struct {
 	TargetLidsMapped        int64  `json:"target_lids_mapped"`
 	TargetUsersLegacyMerged int64  `json:"target_users_legacy_merged"`
 	TargetAudioURLs         int64  `json:"target_audio_urls"`
+	TargetBadwords          int64  `json:"target_badwords"`
 	TargetCustomMediaCmds   int64  `json:"target_custom_media_cmds"`
 	TargetCustomResponses   int64  `json:"target_custom_responses"`
 	SkippedCorruptDoc       int64  `json:"skipped_corrupt_doc"`

@@ -205,6 +205,13 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		searchClient.Close()
 		return fmt.Errorf("app: register pack commands: %w", err)
 	}
+	// v1 blacklist + global badword (and the badword route opt-in), registered
+	// from this boot path before Freeze — never from the command files another
+	// lane restyles.
+	if err := commands.RegisterModerationCommands(registry, cmdDeps, ownerCheck); err != nil {
+		searchClient.Close()
+		return fmt.Errorf("app: register moderation commands: %w", err)
+	}
 	// The v1 offline DM responder reuses the rhin route (history, credits,
 	// typing and AI lane) with a context marker selecting the offline path.
 	// Rebuild the frozen table once at boot; the public catalog is unchanged.
@@ -366,7 +373,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		}
 	}
 	// Normalize EXACTLY ONCE. ChatJID is canonical here, so the dedupe key is
-	// never Acquire("", id).
+	// never Acquire( "", id).
 	env, decision, reason := ingest.Normalize(evt, ingest.NormalizeOptions{
 		Prefixes:            prefixes,
 		KnownCommand:        knownCommand,
@@ -505,6 +512,16 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// frame, command or not. Each journals its terminal outcome so a redelivery
 	// is a true duplicate, never a re-run (no double AFK counter).
 	if env.IsGroup {
+		// Blacklist runs BEFORE the group-ingress gates (user ban, group-command
+		// ban) for ADMITTED group messages, so a banned command cannot let a
+		// blacklisted frame through. The global public-mode gate still runs
+		// FIRST (v1 client.js:219-230: public before interactive), so an explicit
+		// public-off policy keeps precedence and never triggers a destructive
+		// moderation action.
+		if result, handled := a.enforceBlacklist(ctx, env); handled {
+			a.journal(deduper, env, result)
+			return result
+		}
 		// Sender-level ingress guards run BEFORE any group effect (moderation,
 		// AFK counting, antidelete capture, auto-content routing): a private-mode
 		// or banned sender must not delete/kick, bump an AFK counter or spend
@@ -873,7 +890,7 @@ func (a *App) admitOfflineDM(env ingest.Envelope) offlineAdmission {
 // persona with reason/time and no tool/web-search path.
 func (a *App) offlineTurn(ctx context.Context, cc *dispatch.CommandContext, deps *commands.Deps) error {
 	if deps == nil || deps.AI == nil || deps.DB == nil {
-		return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya 🙏"}
+		return &dispatch.UsageError{Message: "fitur AI lagi offline, coba lagi nanti."}
 	}
 	if cc.Reply == nil {
 		return errors.New("offline: reply transport unavailable")
@@ -901,10 +918,10 @@ func (a *App) offlineTurn(ctx context.Context, cc *dispatch.CommandContext, deps
 			transcriber = wiring.transcribeAudio
 		}
 		if transcriber == nil {
-			return &dispatch.UsageError{Message: "fitur transkrip audio belum siap nih 🙏"}
+			return &dispatch.UsageError{Message: "fitur transkrip audio belum siap."}
 		}
 		if deps.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
+			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif."}
 		}
 		data, _, err := deps.DownloadMedia(ctx, env)
 		if err != nil {
@@ -932,7 +949,7 @@ func (a *App) offlineTurn(ctx context.Context, cc *dispatch.CommandContext, deps
 		return mediaErr
 	}
 	if text == "" && len(images) == 0 {
-		return &dispatch.UsageError{Message: "mau ngobrol apa? kirim pesan atau gambar ya 🙌"}
+		return &dispatch.UsageError{Message: "mau ngobrol apa? kirim pesan atau gambar."}
 	}
 	since := ""
 	if off.Time > 0 {
@@ -978,17 +995,17 @@ func (a *App) offlineImages(ctx context.Context, deps *commands.Deps, env ingest
 		return nil, nil
 	}
 	if deps.DownloadMedia == nil {
-		return nil, &dispatch.UsageError{Message: "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return nil, &dispatch.UsageError{Message: "butuh gambar dari pesan atau reply, tapi adapter media belum siap."}
 	}
 	data, mime, err := deps.DownloadMedia(ctx, env)
 	if err != nil {
 		return nil, fmt.Errorf("offline media download: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya 🙏"}
+		return nil, &dispatch.UsageError{Message: "gambarnya kosong atau tidak terbaca, kirim ulang."}
 	}
 	if mime, err = vision.ValidateImage(data, mime); err != nil {
-		return nil, &dispatch.UsageError{Message: "gambar ga didukung 🤔 pakai JPEG/PNG/WebP ukuran < 8MB ya."}
+		return nil, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran maks 8MB."}
 	}
 	return []ai.MediaPart{{MimeType: mime, Data: data}}, nil
 }
@@ -1105,7 +1122,7 @@ func (a *App) replyBusy(ctx context.Context, deduper *ingest.Deduper, dispatcher
 	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := dispatcher.Reply.ReplyText(sctx, env.ChatJID, env.MessageID, env.SenderJID,
-		"lagi rame banget nih, coba lagi sebentar ya 🙏"); err != nil {
+		"lagi ramai, coba lagi sebentar."); err != nil {
 		a.Logger.Warn("ai_busy_reply_failed", "err", err)
 		a.journal(deduper, env, dispatch.ResultFailed)
 		return
@@ -1204,6 +1221,56 @@ func (a *App) blockGroupIngress(env ingest.Envelope, reason string) (effects boo
 	a.Logger.Info("group_ingress_drop",
 		"reason", reason, "chat", env.ChatJID, "msg_id", env.MessageID)
 	return false, dispatch.ResultOK, true
+}
+
+// enforceBlacklist deletes a blacklisted member's group frame and reports
+// handled=true so NOTHING else runs (no command, no feature). It runs before the
+// group-ingress gates (user ban, command ban) so they cannot skip it, but AFTER
+// the global public-mode gate (v1 client.js:219-230: public before interactive),
+// which retains precedence. Deletion needs the bot to hold admin; a missing
+// inspector, a metadata error, or a failed delete is an honest FAILED
+// (retry-once), never a fake success.
+func (a *App) enforceBlacklist(ctx context.Context, env ingest.Envelope) (dispatch.Result, bool) {
+	a.mu.Lock()
+	wiring := a.pending
+	a.mu.Unlock()
+	if wiring == nil || wiring.cmdDeps == nil || wiring.cmdDeps.DB == nil || env.IsFromMe || !env.IsGroup {
+		return dispatch.ResultOK, false
+	}
+	features, err := wiring.cmdDeps.DB.GetGroupFeatures(ctx, env.ChatJID)
+	if err != nil {
+		a.Logger.Warn("moderation_features_load_failed", "err", err)
+		return dispatch.ResultFailed, true
+	}
+	if !blacklistContains(features.Blacklist, env.SenderJID) {
+		return dispatch.ResultOK, false
+	}
+	a.Logger.Warn("moderation_hit",
+		"chat", env.ChatJID, "action", "delete", "reason", "blacklist", "msg_id", env.MessageID)
+	insp := wiring.dispatcher.Groups
+	if insp == nil {
+		a.Logger.Warn("moderation_missing_adapter")
+		return dispatch.ResultFailed, true
+	}
+	_, botAdmin, err := insp.IsGroupAdmin(ctx, env.ChatJID, env.SenderJID)
+	if err != nil {
+		a.Logger.Warn("moderation_admin_check_failed", "err", err)
+		return dispatch.ResultFailed, true
+	}
+	if !botAdmin {
+		a.Logger.Warn("moderation_blacklist_bot_not_admin", "chat", env.ChatJID, "msg_id", env.MessageID)
+		return dispatch.ResultFailed, true
+	}
+	runner, ok := wiring.cmdDeps.Media.(dispatch.ReplyMessenger)
+	if !ok {
+		a.Logger.Warn("moderation_missing_adapter")
+		return dispatch.ResultFailed, true
+	}
+	if err := runner.RevokeMessage(ctx, env.ChatJID, env.SenderJID, env.MessageID); err != nil {
+		a.Logger.Warn("moderation_delete_failed", "err", err.Error())
+		return dispatch.ResultFailed, true
+	}
+	return dispatch.ResultOK, true
 }
 
 // moderateGroup runs the group feature-moderation checks for an admitted group
@@ -1569,6 +1636,23 @@ func groupFeaturesArmed(f store.GroupFeatures, antilinkMode string) bool {
 	if f.Antibot || f.Antitoxic || f.AntiIMG || f.AntiVID || f.AntiVoice ||
 		f.AntiDoc || f.AntiStk || f.AntiStkPk || f.AntiAud || f.Antitagsw || f.Antidelete {
 		return true
+	}
+	return false
+}
+
+// blacklistContains reports whether sender matches any stored blacklist entry.
+// Identity uses the app's namespace-preserving comparison (sameJID): the device
+// suffix is stripped and the server is part of the key, so a LID never matches
+// a phone JID by shared digits. A migrated v1 entry that is a phone JID while
+// the group is LID-addressed therefore does not match — a known limit.
+func blacklistContains(list []string, sender string) bool {
+	if sender == "" {
+		return false
+	}
+	for _, e := range list {
+		if sameJID(e, sender) {
+			return true
+		}
 	}
 	return false
 }

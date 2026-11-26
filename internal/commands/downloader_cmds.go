@@ -64,7 +64,7 @@ const (
 // is a video even though both share the same yt-dlp family.
 type downloadPlan struct {
 	kind     dlKind
-	audioFmt string // yt-dlp --audio-format for audio kinds ("" for video)
+	audioFmt string // yt-dlp --audio-format for audio kinds ( "" for video)
 	maxBytes int64  // hard cap on the bytes this job may read into RAM
 	mime     string // mime the send path should label the document with
 }
@@ -235,7 +235,7 @@ func resolveDownloadURL(args []string, quotedText string) string {
 
 // downloaderUnavailableMessage is the v1 offline hint shown when the queue or
 // media adapter is not wired (download tests / degraded boots).
-const downloaderUnavailableMessage = "downloader lagi offline 🙏 coba lagi nanti ya."
+const downloaderUnavailableMessage = "downloader lagi offline, coba lagi nanti ya."
 
 // ytdlpCmd builds the shared yt-dlp queue handler. The output shape is chosen
 // per dispatch from the envelope's own command word, so aliases keep their v1
@@ -286,13 +286,13 @@ func (d *Deps) galleryDLCmd() dispatch.HandlerFunc {
 func usageForPlan(plan downloadPlan) string {
 	switch plan.kind {
 	case dlAudioVN:
-		return "🔗 `.playvn <url>` — kasih link yang mau dijadikan voice note ya"
+		return " `.playvn <url>` - kasih link yang mau dijadikan voice note ya"
 	case dlAudioDoc, dlAudio:
-		return "🔗 `.ytmp3 <url>` / `.play <url>` — kasih link yang mau diunduh ya"
+		return " `.ytmp3 <url>` / `.play <url>` - kasih link yang mau diunduh ya"
 	case dlImage:
-		return "🔗 `.pindl <url>` — kasih link Pinterest yang mau diunduh ya"
+		return " `.pindl <url>` - kasih link Pinterest yang mau diunduh ya"
 	default:
-		return "🔗 `.yt <url>` — kasih link yang mau diunduh ya"
+		return " `.yt <url>` - kasih link yang mau diunduh ya"
 	}
 }
 
@@ -313,7 +313,7 @@ func DownloadQueueFullMessage(q *download.Queue, err error) string {
 		}
 		return fmt.Sprintf("Download lagi penuh (%d/%d). Coba lagi beberapa menit.", full.Queued, full.Max)
 	}
-	return "antrian download penuh 😵 coba lagi beberapa menit lagi ya."
+	return "antrian download penuh, coba lagi beberapa menit lagi ya."
 }
 
 // runDownload is the shared queue front-end: validate URL → ⏳ → queue job

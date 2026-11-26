@@ -38,8 +38,8 @@ import (
 // Sentinel usage hints. The command returns them wrapped in *dispatch.UsageError
 // so the dispatcher owns the single send + full refund.
 const (
-	packEmptyHint = "pack masih kosong — bikin sticker dulu pake .s / .smeme / .pinstik"
-	packNotReady  = "pack belum aktif 🙏"
+	packEmptyHint = "pack masih kosong - bikin sticker dulu pake .s / .smeme / .pinstik"
+	packNotReady  = "pack belum aktif "
 )
 
 // PackTransport delivers one built pack to a chat. The command layer builds the
@@ -138,7 +138,7 @@ func packMetaCmd(pd *PackDeps) dispatch.HandlerFunc {
 				return fmt.Errorf("pack meta: %w", err)
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf(
-				"📦 pack: *%s* by %s\n.packmeta name <teks> • .packmeta publisher <teks> • .packmeta reset",
+				"pack: *%s* by %s\n.packmeta name <teks>  .packmeta publisher <teks>  .packmeta reset",
 				meta.Name, meta.Publisher))
 		}
 	}
@@ -172,7 +172,7 @@ func packMetaApply(ctx context.Context, cc *dispatch.CommandContext, pd *PackDep
 		return fmt.Errorf("pack meta set: %w", err)
 	}
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-		fmt.Sprintf("✅ pack %s = *%s*", field, val))
+		fmt.Sprintf(" pack %s = *%s*", field, val))
 }
 
 // packInfo prints the chat's pool aggregate (v1 pack.js getPackStats shape).
@@ -185,7 +185,7 @@ func packInfo(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 		return &dispatch.UsageError{Message: packEmptyHint}
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf(
-		"📦 *%s* by %s\n%d sticker • %d animated • %d pack\nMaksimal %d sticker per pack, dibagi berurutan tanpa duplikat.",
+		"*%s* by %s\n%d sticker, %d animated, %d pack\nMaksimal %d sticker per pack, dibagi berurutan tanpa duplikat.",
 		stats.Name, stats.Publisher, stats.Total, stats.Animated, stats.PackCount, stats.StickersPerPack))
 }
 
@@ -206,12 +206,12 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 // renderPackList builds the text picker body from the chat's packs.
 func renderPackList(packs []pack.PackInfo) string {
 	var b strings.Builder
-	b.WriteString("╭─⬡〔 ✦ Sticker Pack 〕─⬡\n")
+	b.WriteString("╭─ *Sticker Pack*\n")
 	for _, p := range packs {
-		fmt.Fprintf(&b, "│ %d. %s %d — %d sticker (%d animated) → .pack send %d\n",
+		fmt.Fprintf(&b, "│ %d. %s %d - %d sticker (%d animated) -> .pack send %d\n",
 			p.Number, p.Name, p.Number, p.Total, p.Animated, p.Number)
 	}
-	b.WriteString("╰─⬡")
+	b.WriteString("╰─")
 	return b.String()
 }
 

@@ -219,8 +219,8 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 		args := cc.Envelope.Args
 		if len(args) < 3 {
 			return replyText(ctx, cc, fmt.Sprintf(
-				"▪︎ *Untuk menghapus list audio:*\n - _.deldata audio %s <url>_\n\n"+
-					" ▪︎ *Untuk menghapus semua list audio dalam data %s*:\n - _.deldata audio %s all_\n\n"+
+				"- *Untuk menghapus list audio:*\n - _.deldata audio %s <url>_\n\n"+
+					"- *Untuk menghapus semua list audio dalam data %s*:\n - _.deldata audio %s all_\n\n"+
 					"`LIST AUDIO YANG TERSEDIA`:\n%s", list, list, list, audioListBullets(current)))
 		}
 		target := strings.TrimSpace(strings.Join(args[2:], " "))

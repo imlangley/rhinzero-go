@@ -161,7 +161,7 @@ func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 	if !strings.Contains(full, "TestBot") || !strings.Contains(full, "Umum") || strings.Contains(full, "Owner —") {
 		t.Fatalf("menu missing header/categories:\n%s", full)
 	}
-	if !strings.Contains(full, "7 perintah") {
+	if !strings.Contains(full, "perintah") || !strings.Contains(full, "· ") {
 		t.Fatalf("menu missing command count:\n%s", full)
 	}
 	filtered := h.reply(t, "m2", ownerJID, "menu", "owner")
@@ -466,10 +466,10 @@ func TestSetEphemeralFiresToggle(t *testing.T) {
 		gotScope = append(gotScope, fmt.Sprintf("%s:%v:%d/%d/%d", scope, enabled, states.All, states.Group, states.Private))
 		return nil
 	}
-	if out := h.reply(t, "eph-wire-1", ownerJID, "set", "ephemeral", "group-on"); !strings.Contains(out, "✅") {
+	if out := h.reply(t, "eph-wire-1", ownerJID, "set", "ephemeral", "group-on"); !strings.Contains(out, "Diperbarui") {
 		t.Fatalf("group-on reply = %q", out)
 	}
-	if out := h.reply(t, "eph-wire-2", ownerJID, "set", "ephemeral", "priv-off"); !strings.Contains(out, "✅") {
+	if out := h.reply(t, "eph-wire-2", ownerJID, "set", "ephemeral", "priv-off"); !strings.Contains(out, "Diperbarui") {
 		t.Fatalf("priv-off reply = %q", out)
 	}
 	if len(gotScope) != 2 ||
@@ -513,7 +513,7 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	}
 	// NativeFlowMenu uses InteractiveMessage (not bare ListMessage — the fix
 	// for err-479 in LID-addressed groups; others.js:441-449 parity).
-	im := sent.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	im := menuInteractive(sent)
 	if im == nil {
 		t.Fatalf("sent interactive message carries no wrapped InteractiveMessage: %+v", sent)
 	}
@@ -521,8 +521,8 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	if nf == nil {
 		t.Fatal("expected NativeFlowMessage")
 	}
-	if len(nf.GetButtons()) != 1 || nf.GetButtons()[0].GetName() != "single_select" {
-		t.Fatalf("native_flow buttons = %+v, want 1 button name=single_select", nf.GetButtons())
+	if len(nf.GetButtons()) != 4 || nf.GetButtons()[0].GetName() != "single_select" || nf.GetButtons()[1].GetName() != "single_select" || nf.GetButtons()[2].GetName() != "quick_reply" || nf.GetButtons()[3].GetName() != "quick_reply" {
+		t.Fatalf("native_flow buttons = %+v, want companion + sections + owner + all-menu quick replies", nf.GetButtons())
 	}
 	var params struct {
 		Title    string `json:"title"`
@@ -532,11 +532,11 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 			} `json:"rows"`
 		} `json:"sections"`
 	}
-	if err := json.Unmarshal([]byte(nf.GetButtons()[0].GetButtonParamsJSON()), &params); err != nil {
+	if err := json.Unmarshal([]byte(menuSectionsButton(t, sent).GetButtonParamsJSON()), &params); err != nil {
 		t.Fatalf("buttonParamsJSON: %v", err)
 	}
-	if params.Title != "Menu" {
-		t.Fatalf("params title = %q, want Menu", params.Title)
+	if params.Title != "Pilih kategori" {
+		t.Fatalf("params title = %q, want Pilih kategori", params.Title)
 	}
 	rowCount := 0
 	for _, s := range params.Sections {

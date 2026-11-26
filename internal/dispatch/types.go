@@ -121,8 +121,13 @@ type RouteSpec struct {
 	GroupOnly        bool
 	PrivateOnly      bool
 	AllowReaction    bool
-	RateLimitPerMin  int // 0 = unlimited
-	Handler          HandlerFunc
+	// BadwordGuard opts this route into the owner's global badword filter (v1
+	// dispatcher.js:168-183 `badword: true`): when the argument text contains a
+	// listed word the command never reserves credit or runs. Set via
+	// Registry.MarkBadword before Freeze, never by editing the route's file.
+	BadwordGuard    bool
+	RateLimitPerMin int // 0 = unlimited
+	Handler         HandlerFunc
 }
 
 // CommandContext is passed to every handler invocation.

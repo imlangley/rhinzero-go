@@ -39,30 +39,30 @@ func buildDownloadCaption(meta download.MediaMetadata, platform download.Platfor
 		name = "-"
 	}
 
-	lines := []string{"╭─⬡〔 ✦ *" + strings.ToUpper(string(meta.Platform)) + "* 〕─⬡"}
-	lines = append(lines, "│ ▸ file: "+name)
+	lines := []string{"╭─ *" + strings.ToUpper(string(meta.Platform)) + "*"}
+	lines = append(lines, "│ file: "+name)
 	if uploader != "" {
-		lines = append(lines, "│ ▸ uploader: "+uploader)
+		lines = append(lines, "│ uploader: "+uploader)
 	}
 	if meta.ViewCount > 0 {
-		lines = append(lines, "│ ▸ views: "+captionCount(meta.ViewCount))
+		lines = append(lines, "│ views: "+captionCount(meta.ViewCount))
 	}
 	if meta.LikeCount > 0 {
-		lines = append(lines, "│ ▸ likes: "+captionCount(meta.LikeCount))
+		lines = append(lines, "│ likes: "+captionCount(meta.LikeCount))
 	}
 	if meta.Duration > 0 {
-		lines = append(lines, "│ ▸ duration: "+captionDuration(meta.Duration))
+		lines = append(lines, "│ duration: "+captionDuration(meta.Duration))
 	}
 	if meta.UploadDate != "" {
-		lines = append(lines, "│ ▸ uploaded: "+captionDate(meta.UploadDate))
+		lines = append(lines, "│ uploaded: "+captionDate(meta.UploadDate))
 	}
 	if format := captionField(meta.Format); format != "" {
-		lines = append(lines, "│ ▸ format: "+format)
+		lines = append(lines, "│ format: "+format)
 	}
 	if size > 0 {
-		lines = append(lines, "│ ▸ size: "+captionBytes(size))
+		lines = append(lines, "│ size: "+captionBytes(size))
 	}
-	lines = append(lines, "╰─⬡")
+	lines = append(lines, "╰─")
 	return clampDownloadCaption(strings.Join(lines, "\n"))
 }
 
@@ -148,5 +148,5 @@ func clampDownloadCaption(s string) string {
 	if len(runes) <= maxDownloadCaptionRunes {
 		return string(runes)
 	}
-	return string(runes[:maxDownloadCaptionRunes-5]) + "…\n╰─⬡"
+	return string(runes[:maxDownloadCaptionRunes-5]) + "...\n╰─"
 }

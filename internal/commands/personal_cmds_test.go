@@ -441,7 +441,7 @@ func TestChecklistAddAndList(t *testing.T) {
 
 	h.run(t, "checklist", "list", false)
 	listOut := h.msgr.last().Text
-	for _, want := range []string{"Belanja", "chk_", "1. beras", "2. telur", "3. susu", "\u2b1c"} {
+	for _, want := range []string{"Belanja", "chk_", "1. beras", "2. telur", "3. susu", "[ ]"} {
 		if !strings.Contains(listOut, want) {
 			t.Fatalf("list missing %q:\n%s", want, listOut)
 		}
@@ -474,11 +474,11 @@ func TestChecklistAddReplyPreviewBoundaries(t *testing.T) {
 					t.Fatalf("stored item %d = %+v", i+1, item)
 				}
 				if i < 30 {
-					want += fmt.Sprintf("\n⬜ %d. %s", i+1, items[i])
+					want += fmt.Sprintf("\n[ ] %d. %s", i+1, items[i])
 				}
 			}
 			if count > 30 {
-				want += fmt.Sprintf("\n… dan %d item lagi", count-30)
+				want += fmt.Sprintf("\n... dan %d item lagi", count-30)
 			}
 			if got := h.msgr.last(); got.ChatJID != userJID || got.Text != want || len(h.msgr.sent) != 1 {
 				t.Fatalf("creation reply = %+v, want %q in owner DM", got, want)
@@ -493,10 +493,10 @@ func TestChecklistAddGroupDMsPreview(t *testing.T) {
 	if len(h.msgr.sent) != 2 {
 		t.Fatalf("creation sent %d replies, want DM + group ack", len(h.msgr.sent))
 	}
-	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "*Belanja*\n⬜ 1. beras") {
+	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "*Belanja*\n[ ] 1. beras") {
 		t.Fatalf("creation preview not DM'd: %+v", detail)
 	}
-	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "✅ checklist lu udah jadi. detail-nya gua kirim ke DM lu ya." {
+	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "checklist lu udah jadi. detail-nya gua kirim ke DM lu ya." {
 		t.Fatalf("group ack = %+v", ack)
 	}
 }

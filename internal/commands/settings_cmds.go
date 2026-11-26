@@ -162,35 +162,40 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 			return fmt.Errorf("set %s: %w", key, err)
 		}
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			fmt.Sprintf("✅ %s sekarang %s.", option.label, option.get(&dp.Config.Snapshot().Cfg)))
+			uiCard("PENGATURAN", uiItem(uiFact(option.label, option.get(&dp.Config.Snapshot().Cfg)))))
 	}
 }
 
 func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	lines := make([]string, 0, len(liveSettingOptions)+2)
+	rows := make([]string, 0, len(liveSettingOptions)+1)
 	for _, option := range liveSettingOptions {
-		lines = append(lines, fmt.Sprintf("%s: %s", option.label, option.get(cfg)))
+		rows = append(rows, uiFact(option.label, option.get(cfg)))
 	}
-	lines = append(lines, fmt.Sprintf("Pesan sementara: %s", ephemeralLabel(cfg)), "", "Pilih pengaturan untuk melihat aksi.")
-	text := cyberBox("PENGATURAN", lines...)
+	rows = append(rows, uiFact("Pesan sementara", ephemeralLabel(cfg)))
+	text := uiJoin(
+		uiCard("PENGATURAN", rows...),
+		uiNote("Pilih pengaturan untuk melihat aksi."),
+	)
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
 		return err
 	}
 	if dp.InteractiveSender == nil {
 		return nil
 	}
-	sections := []interactive.ListSection{{Title: "Pengaturan aktif", Rows: make([]interactive.ListRow, 0, len(liveSettingOptions)+1)}}
+	// Native list rows carry title+id only; the current value rides in the
+	// title so no description field is serialized.
+	sections := []interactive.ListSection{{Title: "Pengaturan aktif", HighlightLabel: "AKTIF", Rows: make([]interactive.ListRow, 0, len(liveSettingOptions)+1)}}
 	for _, option := range liveSettingOptions {
 		sections[0].Rows = append(sections[0].Rows, interactive.ListRow{
-			Title: option.label, Description: option.get(cfg), RowID: prefix + "set " + option.key,
+			Title: fmt.Sprintf("%s · %s", option.label, option.get(cfg)), RowID: prefix + "set " + option.key,
 		})
 	}
 	sections[0].Rows = append(sections[0].Rows, interactive.ListRow{
-		Title: "Pesan sementara", Description: ephemeralLabel(cfg), RowID: prefix + "set ephemeral",
+		Title: fmt.Sprintf("Pesan sementara · %s", ephemeralLabel(cfg)), RowID: prefix + "set ephemeral",
 	})
-	msg, err := interactive.BuildNativeFlowMenu("Pengaturan bot", "Pilih pengaturan:", "Rhin", sections)
+	msg, err := interactive.BuildListMessage("Pengaturan bot", uiNote("Pilih pengaturan di bawah."), "Menu", dp.botDisplayName(), sections)
 	if err != nil {
 		return nil
 	}
@@ -203,17 +208,21 @@ func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) err
 func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandContext, option settingOption) error {
 	current := option.get(&dp.Config.Snapshot().Cfg)
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	text := fmt.Sprintf("%s sekarang %s.\nPilih aksi yang tersedia.", option.label, current)
+	example := ""
 	switch option.key {
 	case "call":
-		text += fmt.Sprintf("\nContoh: %sset call block.", prefix)
+		example = fmt.Sprintf("Contoh: %sset call block.", prefix)
 	case "reactsw":
-		text += fmt.Sprintf("\nContoh: %sset reactsw on ❤️ 👍 atau %sset reactsw off.", prefix, prefix)
+		example = fmt.Sprintf("Contoh: %sset reactsw on <emoji1> <emoji2> atau %sset reactsw off.", prefix, prefix)
 	case "public":
-		text += fmt.Sprintf("\nContoh: %sset public on, %sset public onlygc, atau %sset public onlyjoingc.", prefix, prefix, prefix)
+		example = fmt.Sprintf("Contoh: %sset public on, %sset public onlygc, atau %sset public onlyjoingc.", prefix, prefix, prefix)
 	default:
-		text += fmt.Sprintf("\nContoh: %sset %s on atau %sset %s off.", prefix, option.key, prefix, option.key)
+		example = fmt.Sprintf("Contoh: %sset %s on atau %sset %s off.", prefix, option.key, prefix, option.key)
 	}
+	text := uiJoin(
+		uiCard("PENGATURAN", uiItem(uiFact(option.label, current))),
+		uiNote(example),
+	)
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
 		return err
 	}
@@ -244,7 +253,7 @@ func settingUsage(prefix string, option *settingOption) string {
 	case "call":
 		return usageText("atur respons panggilan masuk", []string{prefix + "set call off", prefix + "set call reject", prefix + "set call block-reject"}, nil)
 	case "reactsw":
-		return usageText("atur reaksi otomatis ke status", []string{prefix + "set reactsw on ❤️ 👍", prefix + "set reactsw off"}, nil)
+		return usageText("atur reaksi otomatis ke status", []string{prefix + "set reactsw on <emoji1> <emoji2>", prefix + "set reactsw off"}, nil)
 	case "public":
 		return usageText("atur mode akses bot", []string{prefix + "set public on", prefix + "set public off", prefix + "set public onlypc", prefix + "set public onlygc", prefix + "set public onlyjoingc"}, nil)
 	default:
@@ -293,7 +302,9 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 	cfg := &dp.Config.Snapshot().Cfg
 	if dp.EphemeralToggle == nil {
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			fmt.Sprintf("Konfigurasi ephemeral disimpan (%s), tetapi koneksi WA belum siap menerapkannya.", ephemeralLabel(cfg)))
+			uiCard("PESAN SEMENTARA",
+				uiItem(uiFact("Tersimpan", ephemeralLabel(cfg))),
+				uiItem("Konfigurasi disimpan, tetapi koneksi WA belum siap menerapkannya.")))
 	}
 	states := ephemeral.ScopeStates{All: triState(cfg.Ephemeral), Group: triState(cfg.EphemeralGroup), Private: triState(cfg.EphemeralPrivate)}
 	if err := dp.EphemeralToggle(ctx, states, scope, enabled); err != nil {
@@ -301,14 +312,20 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 			"Konfigurasi ephemeral sudah disimpan, tetapi WhatsApp belum berhasil diperbarui. Coba lagi atau hubungi owner.")
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-		fmt.Sprintf("✅ Pesan sementara diperbarui: %s.", ephemeralLabel(cfg)))
+		uiCard("PESAN SEMENTARA", uiItem(fmt.Sprintf("Diperbarui: %s", ephemeralLabel(cfg)))))
 }
 
 func (dp *Deps) sendEphemeralHub(ctx context.Context, cc *dispatch.CommandContext) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	text := fmt.Sprintf("Pesan sementara: %s\nGrup: %s · Privat: %s\n\nON menerapkan timer 24 jam. OFF mematikannya.",
-		ephemeralLabel(cfg), onOff(cfg.EphemeralGroup > 0), onOff(cfg.EphemeralPrivate > 0))
+	text := uiJoin(
+		uiCard("PESAN SEMENTARA",
+			uiFact("Status", ephemeralLabel(cfg)),
+			uiFact("Grup", onOff(cfg.EphemeralGroup > 0)),
+			uiFact("Privat", onOff(cfg.EphemeralPrivate > 0)),
+		),
+		uiNote("ON memasang timer 24 jam, OFF mematikannya."),
+	)
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
 		return err
 	}
@@ -316,11 +333,11 @@ func (dp *Deps) sendEphemeralHub(ctx context.Context, cc *dispatch.CommandContex
 		return nil
 	}
 	sections := []interactive.ListSection{
-		{Title: "Grup", Rows: []interactive.ListRow{{Title: "Nyalakan grup", RowID: prefix + "set ephemeral group-on"}, {Title: "Matikan grup", RowID: prefix + "set ephemeral group-off"}}},
-		{Title: "Privat", Rows: []interactive.ListRow{{Title: "Nyalakan privat", RowID: prefix + "set ephemeral priv-on"}, {Title: "Matikan privat", RowID: prefix + "set ephemeral priv-off"}}},
+		{Title: "Grup", HighlightLabel: "GRUP", Rows: []interactive.ListRow{{Title: "Nyalakan grup", RowID: prefix + "set ephemeral group-on"}, {Title: "Matikan grup", RowID: prefix + "set ephemeral group-off"}}},
+		{Title: "Privat", HighlightLabel: "PRIBADI", Rows: []interactive.ListRow{{Title: "Nyalakan privat", RowID: prefix + "set ephemeral priv-on"}, {Title: "Matikan privat", RowID: prefix + "set ephemeral priv-off"}}},
 		{Title: "Semua chat", Rows: []interactive.ListRow{{Title: "Nyalakan semua", RowID: prefix + "set ephemeral on"}, {Title: "Matikan semua", RowID: prefix + "set ephemeral off"}}},
 	}
-	msg, err := interactive.BuildNativeFlowMenu("Pesan sementara", "Pilih cakupan:", "Rhin", sections)
+	msg, err := interactive.BuildListMessage("Pesan sementara", uiNote("Pilih cakupan yang mau diubah."), "Menu", dp.botDisplayName(), sections)
 	if err != nil {
 		return nil
 	}

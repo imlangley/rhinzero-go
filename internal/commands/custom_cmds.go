@@ -77,7 +77,7 @@ func RegisterCustomCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "setcmd", Category: "owner", OwnerOnly: true,
 			Description: "Peta media ke command (owner, reply media)", Handler: c.setCmdCmd()},
 		{Name: "delcmd", Category: "owner", OwnerOnly: true,
-			Description: "Hapus peta media→command (owner, reply media)", Handler: c.delCmdCmd()},
+			Description: "Hapus peta media->command (owner, reply media)", Handler: c.delCmdCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {

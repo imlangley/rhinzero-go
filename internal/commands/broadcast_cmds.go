@@ -3,7 +3,7 @@
 // Source anchors:
 //
 //	services/broadcast/broadcastCommand.js:33-259 — ev.on
-//	  {cmd:["broadcast","bc"], isOwner:true} flow: startSession → mode →
+//	  {cmd:["broadcast", "bc"], isOwner:true} flow: startSession → mode →
 //	  target → preview/confirm; `--dry-run`; >50 extra confirmation; hourly
 //	  rate gate; progress every 5; final report; `batal` at every step.
 //	services/broadcast/broadcastService.js:5-18,54-68,135-141,168-238,
@@ -111,17 +111,17 @@ const (
 // User-facing hints. Single-line (or box) messages only: the dispatcher sends
 // exactly one for a UsageError, so a hint must stand on its own.
 const (
-	broadcastUsageHint       = "`.broadcast <teks>` — kirim pengumuman ke grup.\nAlur: draft → mode → target → preview → confirm. Tambah `--dry-run` buat preview doang."
-	broadcastNotReady        = "broadcast belum aktif 🙏"
-	broadcastNoAdapter       = "adapter grup belum siap — butuh koneksi WA aktif 🤖"
+	broadcastUsageHint       = "`.broadcast <teks>` - kirim pengumuman ke grup.\nAlur: draft -> mode -> target -> preview -> confirm. Tambah `--dry-run` buat preview doang."
+	broadcastNotReady        = "broadcast belum aktif "
+	broadcastNoAdapter       = "adapter grup belum siap - butuh koneksi WA aktif "
 	broadcastEmptyDraft      = "Draft broadcast kosong."
-	broadcastReplayBlocked   = "konten view-once/ephemeral ga boleh di-broadcast ulang 🙏"
+	broadcastReplayBlocked   = "konten view-once/ephemeral ga boleh di-broadcast ulang "
 	broadcastSWGCUnavailable = "mode *SW grup* belum tersedia di adapter ini (butuh sender status grup)."
 	broadcastMediaUnavail    = "media buat broadcast ga bisa diunduh."
 	broadcastBusyHint        = "terlalu banyak sesi broadcast aktif, coba lagi nanti."
 	broadcastCancelledHint   = "Broadcast dibatalin."
-	broadcastOwnerOnlyHint   = "command ini khusus owner bot 🚫"
-	broadcastDMOnlyHint      = "broadcast cuma bisa dipakai di chat pribadi (DM), bukan di grup 🙏"
+	broadcastOwnerOnlyHint   = "command ini khusus owner bot "
+	broadcastDMOnlyHint      = "broadcast cuma bisa dipakai di chat pribadi (DM), bukan di grup "
 )
 
 // ErrBroadcastRetryable marks a transport failure that provably happened
@@ -1287,7 +1287,7 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 		}
 		return broadcastReply(ctx, cc, broadcastBox("Konfirmasi Ekstra", []string{
 			fmt.Sprintf("│ Target: %d group", len(sess.targets)),
-			"┊ Ini banyak, pakai *.broadcast confirm y* sekali lagi.",
+			" Ini banyak, pakai *.broadcast confirm y* sekali lagi.",
 		}))
 	}
 
@@ -1411,7 +1411,7 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 			failCount++
 			causes = append(causes, err)
 			if len(failures) < broadcastMaxFailures {
-				failures = append(failures, fmt.Sprintf("┊ - %s: %s", broadcastTargetLabel(target), broadcastFailureLabel(err)))
+				failures = append(failures, fmt.Sprintf(" - %s: %s", broadcastTargetLabel(target), broadcastFailureLabel(err)))
 			}
 		} else {
 			okCount++
@@ -1636,42 +1636,42 @@ func joinBroadcastCaption(caption, footer string) string {
 // ── rendering (v1 broadcastInteractive.js bodies) ──────────────────────────
 
 func broadcastBox(title string, lines []string) string {
-	return "╭─⬡〔 ✦ " + title + " 〕─⬡\n" + strings.Join(lines, "\n") + "\n╰─⬡"
+	return "╭─ *" + title + "*\n" + strings.Join(lines, "\n") + "\n╰─"
 }
 
 func (st *broadcastState) modePrompt(deps *Deps) string {
 	lines := []string{
 		"│ Draft siap.",
-		"┊",
-		"┊ Pilih tipe kirim:",
-		"┊ 1. chat grup",
+		"",
+		" Pilih tipe kirim:",
+		" 1. chat grup",
 	}
 	if _, ok := groupStatusSender(deps); ok {
-		lines = append(lines, "┊ 2. SW grup")
+		lines = append(lines, " 2. SW grup")
 	} else {
-		lines = append(lines, "┊ 2. SW grup (belum tersedia)")
+		lines = append(lines, " 2. SW grup (belum tersedia)")
 	}
-	lines = append(lines, "┊", "┊ Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
+	lines = append(lines, "", " Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
 	return broadcastBox("Broadcast", lines)
 }
 
 func renderBroadcastTargetPrompt(mode broadcastMode, targets []broadcastTarget, truncated bool) string {
 	lines := []string{
 		"│ Mode: " + broadcastModeLabel(mode),
-		"┊",
-		"┊ Pilih target:",
+		"",
+		" Pilih target:",
 	}
 	for i, target := range targets {
 		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf("┊ … dan %d grup lainnya", len(targets)-i))
+			lines = append(lines, fmt.Sprintf(" ... dan %d grup lainnya", len(targets)-i))
 			break
 		}
-		lines = append(lines, fmt.Sprintf("┊ %d. %s", i+1, broadcastTargetLabel(target)))
+		lines = append(lines, fmt.Sprintf("│ %d. %s", i+1, broadcastTargetLabel(target)))
 	}
 	if truncated {
-		lines = append(lines, fmt.Sprintf("┊ (dibatasi %d grup)", broadcastMaxTargets))
+		lines = append(lines, fmt.Sprintf(" (dibatasi %d grup)", broadcastMaxTargets))
 	}
-	lines = append(lines, "┊", "┊ Pakai *.broadcast target <nomor/range>* atau *.broadcast target semua*")
+	lines = append(lines, "", " Pakai *.broadcast target <nomor/range>* atau *.broadcast target semua*")
 	return broadcastBox("Target Broadcast", lines)
 }
 
@@ -1681,63 +1681,63 @@ func renderBroadcastMultiPick(selected []int, targets []broadcastTarget) string 
 	}
 	for i, target := range targets {
 		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf("┊ … dan %d grup lainnya", len(targets)-i))
+			lines = append(lines, fmt.Sprintf(" ... dan %d grup lainnya", len(targets)-i))
 			break
 		}
-		lines = append(lines, fmt.Sprintf("┊ %d. %s", i+1, broadcastTargetLabel(target)))
+		lines = append(lines, fmt.Sprintf("│ %d. %s", i+1, broadcastTargetLabel(target)))
 	}
-	lines = append(lines, "┊", "┊ Pakai *.broadcast target <nomor/range>*, *.broadcast target selesai*, atau *.broadcast target reset*")
+	lines = append(lines, "", " Pakai *.broadcast target <nomor/range>*, *.broadcast target selesai*, atau *.broadcast target reset*")
 	return broadcastBox("Target Broadcast", lines)
 }
 
 func renderBroadcastPreview(sess broadcastSession) string {
 	lines := []string{
 		"│ Mode: " + broadcastModeLabel(sess.mode),
-		"┊ Dry-run: " + map[bool]string{true: "ya", false: "tidak"}[sess.dryRun],
-		"┊ Isi: " + broadcastDraftLabel(sess.draft),
-		"┊ Footer: > _*Broadcast from*_ " + broadcastOwnerLabel(sess),
-		"┊",
-		fmt.Sprintf("┊ Target (%d):", len(sess.targets)),
+		" Dry-run: " + map[bool]string{true: "ya", false: "tidak"}[sess.dryRun],
+		" Isi: " + broadcastDraftLabel(sess.draft),
+		" Footer: > _*Broadcast from*_ " + broadcastOwnerLabel(sess),
+		"│",
+		fmt.Sprintf("│ Target (%d):", len(sess.targets)),
 	}
 	for i, target := range sess.targets {
 		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf("┊ … dan %d grup lainnya", len(sess.targets)-i))
+			lines = append(lines, fmt.Sprintf("│ ... dan %d grup lainnya", len(sess.targets)-i))
 			break
 		}
-		lines = append(lines, fmt.Sprintf("┊ %d. %s", i+1, broadcastTargetLabel(target)))
+		lines = append(lines, fmt.Sprintf("│ %d. %s", i+1, broadcastTargetLabel(target)))
 	}
-	return "╭─⬡〔 ✦ Preview Broadcast 〕─⬡\n" + strings.Join(lines, "\n") +
-		"\n╰─⬡\n\nBalas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."
+	return "╭─ *Preview Broadcast*\n" + strings.Join(lines, "\n") +
+		"\n╰─\n\nBalas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."
 }
 
 func renderBroadcastDryRun(sess broadcastSession) string {
 	return broadcastBox("Dry-Run Broadcast", []string{
 		"│ Ga ada pesan yang dikirim.",
-		"┊ Mode: " + broadcastModeLabel(sess.mode),
-		fmt.Sprintf("┊ Target: %d", len(sess.targets)),
+		" Mode: " + broadcastModeLabel(sess.mode),
+		fmt.Sprintf(" Target: %d", len(sess.targets)),
 	})
 }
 
 func renderBroadcastRateLimit(used, remaining, requested int) string {
 	return broadcastBox("Rate Limit Broadcast", []string{
 		"│ Batas kirim per jam tercapai.",
-		fmt.Sprintf("┊ Dipakai: %d/%d", used, broadcastRateCap),
-		fmt.Sprintf("┊ Sisa: %d", remaining),
-		fmt.Sprintf("┊ Diminta: %d", requested),
-		"┊ Coba lagi nanti (window 1 jam).",
+		fmt.Sprintf(" Dipakai: %d/%d", used, broadcastRateCap),
+		fmt.Sprintf(" Sisa: %d", remaining),
+		fmt.Sprintf(" Diminta: %d", requested),
+		" Coba lagi nanti (window 1 jam).",
 	})
 }
 
 func renderBroadcastReport(okCount, failCount, skipCount int, failures []string) string {
 	lines := []string{
 		fmt.Sprintf("│ berhasil: %d", okCount),
-		fmt.Sprintf("┊ gagal: %d", failCount),
+		fmt.Sprintf(" gagal: %d", failCount),
 	}
 	if skipCount > 0 {
-		lines = append(lines, fmt.Sprintf("┊ tidak terkirim: %d", skipCount))
+		lines = append(lines, fmt.Sprintf(" tidak terkirim: %d", skipCount))
 	}
 	if len(failures) > 0 {
-		lines = append(lines, "┊", "┊ gagal:")
+		lines = append(lines, "", " gagal:")
 		lines = append(lines, failures...)
 	}
 	return broadcastBox("Broadcast Selesai", lines)
@@ -1874,7 +1874,7 @@ func truncateBroadcastText(value string, limit int) string {
 	count := 0
 	for i := range value {
 		if count == limit {
-			return value[:i] + "…"
+			return value[:i] + "..."
 		}
 		count++
 	}

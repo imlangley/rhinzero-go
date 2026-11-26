@@ -254,6 +254,39 @@ class TestEnvStaging(unittest.TestCase):
         self.assertNotIn("custom.txt", json.dumps(self.report))
         self.assertNotIn("gallery.txt", json.dumps(self.report))
 
+    def test_auto_update_env_carried(self):
+        v1_env = V1_ENV + "\n".join([
+            "YTDLP_AUTO_UPDATE=false",
+            "YTDLP_AUTO_UPDATE_HOURS=6",
+            "YTDLP_AUTO_UPDATE_INITIAL_SECONDS=30",
+            "GALLERY_DL_AUTO_UPDATE=false",
+            "GALLERY_DL_AUTO_UPDATE_HOURS=12",
+            "GALLERY_DL_AUTO_UPDATE_INITIAL_SECONDS=45",
+            "RHIN_TOOL_BIN_DIR=/srv/tools",
+            "",
+        ])
+        # A v2 value for a key v1 also supplies must NOT overwrite v1's pin.
+        v2_env = V2_ENV + "GALLERY_DL_AUTO_UPDATE_HOURS=48\n"
+        v1, v2 = _make_roots(
+            os.path.join(self.tmp.name, "auto"), v1_env=v1_env, v2_env=v2_env)
+        out = os.path.join(self.tmp.name, "autostage")
+        rc, report = _run(["--v1-root", v1, "--v2-root", v2, "--output", out])
+        self.assertEqual(rc, 0)
+        with open(os.path.join(out, ".env"), encoding="utf-8") as fh:
+            env = adapt_v1.parse_dotenv(fh.read())
+        self.assertEqual(env["YTDLP_AUTO_UPDATE"], "false")
+        self.assertEqual(env["YTDLP_AUTO_UPDATE_HOURS"], "6")
+        self.assertEqual(env["YTDLP_AUTO_UPDATE_INITIAL_SECONDS"], "30")
+        self.assertEqual(env["GALLERY_DL_AUTO_UPDATE"], "false")
+        self.assertEqual(env["GALLERY_DL_AUTO_UPDATE_HOURS"], "12")
+        self.assertEqual(env["GALLERY_DL_AUTO_UPDATE_INITIAL_SECONDS"], "45")
+        self.assertEqual(env["RHIN_TOOL_BIN_DIR"], "/srv/tools")
+        for key in ("YTDLP_AUTO_UPDATE", "GALLERY_DL_AUTO_UPDATE",
+                    "RHIN_TOOL_BIN_DIR"):
+            self.assertIn(key, report["env"]["output_keys"])
+        # Values are passed through opaquely and never logged.
+        self.assertNotIn("/srv/tools", json.dumps(report))
+
     def test_v2_session_identity_and_paths_preserved(self):
         env = self._env()
         self.assertEqual(env["WA_SESSION_ID"], "v2-stable-session")
@@ -277,8 +310,7 @@ class TestEnvStaging(unittest.TestCase):
         self.assertEqual(adapt_v1.parse_dotenv(
             'K="a\\tb"')["K"], "a\tb")
 
-    def test_owner_not_leaked(self):
-        # The owner number lives only in the source fixtures, never the report.
+    def test_owner_not_leaked(self):        # The owner number lives only in the source fixtures, never the report.
         self.assertNotIn("628000000002", json.dumps(self.report))
         self.assertNotIn("stale@example.invalid", json.dumps(self.report))
 

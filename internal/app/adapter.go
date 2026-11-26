@@ -118,7 +118,7 @@ func resolveQuote(env ingest.Envelope, chatJID, quotedID, quotedSender string) *
 
 // envelopeTarget is the identity of the message one id names within an envelope.
 type envelopeTarget struct {
-	sender string // original sender JID ("" for own)
+	sender string // original sender JID ( "" for own)
 	fromMe bool
 	leaf   *waE2E.Message
 }
@@ -303,6 +303,31 @@ func (w *waAdapter) SendSoundSticker(ctx context.Context, chatJID, quotedID stri
 	return err
 }
 
+// SendMenuMedia sends the active menu media. Its 32 MiB bound is menu-only;
+// the generic image/video sends keep mediaAudioVideoCap.
+func (w *waAdapter) SendMenuMedia(ctx context.Context, chatJID, caption, kind string, data []byte) error {
+	if len(data) == 0 {
+		return errors.New("wa adapter: send menu media: empty payload")
+	}
+	if int64(len(data)) > menuMediaCap {
+		return fmt.Errorf("wa adapter: send menu media: %d bytes exceeds the %d byte cap", len(data), menuMediaCap)
+	}
+	spec := wapkg.MediaSpec{Data: data, Caption: caption, Quote: w.quoteFor(ctx, chatJID, "", "")}
+	if kind == "video" {
+		if !isMP4(data) {
+			return errors.New("wa adapter: send menu media: payload is not an MP4 container")
+		}
+		spec.Kind = wapkg.MediaKindVideo
+		spec.MimeType = "video/mp4"
+	} else {
+		spec.Kind = wapkg.MediaKindImage
+		spec.MimeType = imageMime(data)
+	}
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), spec)
+	return err
+}
+
+// SendImage sends one image message.
 func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption string, img []byte) error {
 	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindImage, Data: img, Caption: caption,
@@ -310,6 +335,35 @@ func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption st
 		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err
+}
+
+// PrepareMediaLeaf uploads and prepares ONE image or video leaf WITHOUT
+// sending it, so an interactive picker header can embed the same media instead
+// of a second message (v1 others.js menu header). The leaf is built by the
+// shared wa.Sender.PrepareMedia path, so URL/keys/SHA come from a real upload.
+func (w *waAdapter) PrepareMediaLeaf(ctx context.Context, kind string, data []byte) (*waE2E.Message, error) {
+	if len(data) == 0 {
+		return nil, errors.New("wa adapter: prepare media: empty payload")
+	}
+	if int64(len(data)) > menuMediaCap {
+		return nil, fmt.Errorf("wa adapter: prepare media: %d bytes exceeds the %d byte cap", len(data), menuMediaCap)
+	}
+	spec := wapkg.MediaSpec{Data: data}
+	switch kind {
+	case "video":
+		if !isMP4(data) {
+			return nil, errors.New("wa adapter: prepare media: payload is not an MP4 container")
+		}
+		spec.Kind = wapkg.MediaKindVideo
+		spec.MimeType = "video/mp4"
+	default:
+		spec.Kind = wapkg.MediaKindImage
+		spec.MimeType = imageMime(data)
+	}
+	if w.sender == nil {
+		return nil, errors.New("wa adapter: prepare media: sender unavailable")
+	}
+	return w.sender.PrepareMedia(ctx, spec)
 }
 
 func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption string, video []byte) error {
@@ -664,7 +718,10 @@ const mediaFetchTimeout = 80 * time.Second
 // exceed these and must be rejected before the bytes inflate memory.
 const (
 	mediaAudioVideoCap = 16 << 20
-	mediaDocumentCap   = 32 << 20
+	// menuMediaCap is the menu-only bound (operator spec: image <=8 MiB, video
+	// <=32 MiB). It stays out of mediaAudioVideoCap so no other send is widened.
+	menuMediaCap     = 32 << 20
+	mediaDocumentCap = 32 << 20
 )
 
 // mediaSizeCap returns the byte cap for one downloadable media kind. Kinds

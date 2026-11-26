@@ -161,7 +161,7 @@ func PresetList() string {
 			if _, ok := FindPreset(name); !ok {
 				continue // never advertise a name the catalog cannot serve
 			}
-			b.WriteString("▸ `" + name + "`\n")
+			b.WriteString("- `" + name + "`\n")
 		}
 		b.WriteString("\n")
 	}
@@ -189,12 +189,12 @@ func EditList() string {
 				continue
 			}
 			if shown < 5 {
-				b.WriteString("▸ `" + name + "`\n")
+				b.WriteString("- `" + name + "`\n")
 			}
 			shown++
 		}
 		if shown > 5 {
-			fmt.Fprintf(&b, "▸ _+%d lainnya_\n", shown-5)
+			fmt.Fprintf(&b, "- _+%d lainnya_\n", shown-5)
 		}
 		b.WriteString("\n")
 	}

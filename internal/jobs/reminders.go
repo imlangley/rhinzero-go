@@ -27,7 +27,7 @@ import (
 )
 
 // ReminderMessagePrefix is v1 formatReminderMessage's heading.
-const ReminderMessagePrefix = "⏰ reminder lu nih:\n\n"
+const ReminderMessagePrefix = "reminder lu nih:\n\n"
 
 // SendFunc delivers one validated reminder message to chatJID.
 //
