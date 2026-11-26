@@ -97,7 +97,7 @@ func TestPhoneJIDRejectsNonDigitNoise(t *testing.T) {
 }
 
 // TestBanCmdExtendsActiveDeadline proves the command stacks onto an active ban
-// (v1 owner.js:1501) and reports a schedule without claiming enforcement.
+// (v1 owner.js:1501) and reports the persisted deadline.
 func TestBanCmdExtendsActiveDeadline(t *testing.T) {
 	h := newOwnerHarness(t)
 	ctx := context.Background()
@@ -113,7 +113,7 @@ func TestBanCmdExtendsActiveDeadline(t *testing.T) {
 	env := ownerEnv("banned", "@6281234567890", "2h")
 	env.MentionedJIDs = []string{ownerTargetJID}
 	out := h.reply(env)
-	if !strings.Contains(out, "dibanned") || !strings.Contains(out, "belum ngeblokir") {
+	if !strings.Contains(out, "dibanned") || !strings.Contains(out, "jadwal sampai:") || strings.Contains(out, "belum ngeblokir") {
 		t.Fatalf("banned reply = %q", out)
 	}
 	p, err := h.db.GetProfile(ctx, ownerTargetJID)

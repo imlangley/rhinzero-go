@@ -13,11 +13,11 @@
 | `github.com/PuerkitoBio/goquery` | **v1.13.0** | 2026-08-27 (rilis); dipin 2026-11-11 | scraping (ganti `cheerio` v1) | <https://proxy.golang.org/github.com/PuerkitoBio/goquery/@latest> |
 | `github.com/skip2/go-qrcode` | **v0.0.0-20200617195104-da1b6568686e** | 2026-11-11 | QR pairing PNG; tak ada rilis tagged (pseudo-version); alternatif `rsc.io/qr` bila perlu | <https://proxy.golang.org/github.com/skip2/go-qrcode/@latest> |
 | `github.com/HugoSmits86/nativewebp` | **v1.3.0** | 2026-05-10 (rilis); dipin 2026-11-11 | encoder WebP pure-Go (bukan muxer — EXIF writer sendiri per ADR-0004/M0.3). **M0.3 verdict: PASS** — writer RIFF sendiri + nativewebp; byte-identical dgn node-webpmux (round-trip VP8/VP8L/animated ✅); **M0.4 verdict: PASS** — buttons/list/carousel constructible + marshal ✅ via whatsmeow pin. | <https://proxy.golang.org/github.com/HugoSmits86/nativewebp/@latest> |
-| `golangci-lint` (tool) | **v2.15.0** | 2026-10-16 (rilis); dipin 2026-11-11 | linter v2 config; dipin via `go tool` di M1.1a | <https://github.com/golangci/golangci-lint/releases/tag/v2.15.0> |
-| `goreleaser` (tool) | **v2.20.1** | 2026-11-11 (rilis saat ini) | release artifact multi-OS | <https://github.com/goreleaser/goreleaser/releases/tag/v2.20.1> |
-| `ffmpeg` (binary host) | pin saat M5.3 provisioning | — | arch-pinned + checksum; versi ditentukan saat provisioning | - |
-| `yt-dlp` (binary host) | pin saat M5.3 provisioning | — | idem | - |
-| `gallery-dl` (binary host) | pin saat M5.3 provisioning | — | idem | - |
+| `golangci-lint` (tool) | **v2.15.0** (terpasang global + lokal `.bin`) | 2026-10-16 (rilis); diverifikasi 2026-11-25 masih latest | linter v2 config; dipin di CI + `make lint` | <https://api.github.com/repos/golangci/golangci-lint/releases/latest> |
+| `goreleaser` (tool) | **v2.20.3** | 2026-11-20 (rilis); diverifikasi 2026-11-25 | release artifact multi-OS; pin CI ikut di-update | <https://api.github.com/repos/goreleaser/goreleaser/releases/latest> |
+| `ffmpeg` (binary host) | **9.1 stable** (bukan prerelease/master); lokal `.bin/ffmpeg.exe` + `.bin/ffprobe.exe` | 2026-11-20 (rilis hulu); dipin 2026-11-25 | gyan.dev release-essentials zip `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd`; build master 2026-10-01 global sengaja tidak ditimpa | <https://ffmpeg.org/releases/> · <https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256> |
+| `yt-dlp` (binary host) | **2026.11.23**; lokal `.bin/yt-dlp.exe` | 2026-11-23; dipin 2026-11-25 | `yt-dlp.exe` sha256 `622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c`; Linux `yt-dlp_linux` `249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d` | <https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23> · `SHA2-256SUMS` |
+| `gallery-dl` (binary host) | **v1.32.21**; lokal `.bin/gallery-dl.exe` | 2026-11-21; dipin 2026-11-25 | rilisan pindah ke Codeberg (GitHub release **0 asset**); `gallery-dl.exe` sha256 `310018a5d4581a217419e30e1a55fec4b15552687efe4d3411a0bb42a4add8ae`, `gallery-dl.bin` `a0adde5c659a621218ab3d5e41e7b8c5d1578827cc2765436aa2767488a8b180` | <https://codeberg.org/mikf/gallery-dl/releases/tag/v1.32.21> · `SHA256SUMS` |
 
 ## Breaking-change scan whatsmeow
 

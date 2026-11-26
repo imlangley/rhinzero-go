@@ -146,7 +146,9 @@ func requireUsage(t *testing.T, err error) *dispatch.UsageError {
 	return usage
 }
 
-func requireNotUsage(t *testing.T, err error) error {
+// requireNotUsage asserts err is a real (non-usage) failure. No return: the
+// caller only cares that the assertion held (t.Fatal fires on mismatch).
+func requireNotUsage(t *testing.T, err error) {
 	t.Helper()
 	if err == nil {
 		t.Fatal("want a non-nil error")
@@ -155,7 +157,6 @@ func requireNotUsage(t *testing.T, err error) error {
 	if errors.As(err, &usage) {
 		t.Fatalf("got a usage error %q, want a real failure", usage.Message)
 	}
-	return err
 }
 
 // ── 1. no-work → UsageError, zero provider calls, no self-reply ─────────────
@@ -177,7 +178,9 @@ func TestAIIntegrityNoWorkReturnsUsageNoProvider(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ih := newAIIntegrityHarness(t)
 			err := ih.invoke(t, tc.cmd, tc.args, tc.env)
-			requireUsage(t, err)
+			if usage := requireUsage(t, err); usage.Message == "" {
+				t.Error("usage error carries no message")
+			}
 			if ih.provider.called != 0 {
 				t.Errorf("provider called %d times, want 0", ih.provider.called)
 			}
@@ -218,19 +221,25 @@ func TestAIIntegrityCatalogListIsUsage(t *testing.T) {
 func TestAIIntegrityUnconfiguredProviderIsUsage(t *testing.T) {
 	ih := newAIIntegrityHarness(t)
 	ih.deps.AI = nil // .rhin with no engine
-	requireUsage(t, ih.invoke(t, "rhin", "halo", ingest.Envelope{}))
+	if usage := requireUsage(t, ih.invoke(t, "rhin", "halo", ingest.Envelope{})); usage.Message == "" {
+		t.Error("unconfigured .rhin usage error carries no message")
+	}
 
 	ih2 := newAIIntegrityHarness(t)
 	ih2.deps.ImageEditP = nil // .txt2img with no editor
-	requireUsage(t, ih2.invoke(t, "txt2img", "kucing oren", ingest.Envelope{}))
+	if usage := requireUsage(t, ih2.invoke(t, "txt2img", "kucing oren", ingest.Envelope{})); usage.Message == "" {
+		t.Error("unconfigured .txt2img usage error carries no message")
+	}
 }
 
 func TestAIIntegrityMissingMediaAdapterIsUsage(t *testing.T) {
 	ih := newAIIntegrityHarness(t)
 	ih.deps.Media = nil
-	requireUsage(t, ih.invoke(t, "imageedit", "bikin anime", ingest.Envelope{
+	if usage := requireUsage(t, ih.invoke(t, "imageedit", "bikin anime", ingest.Envelope{
 		Media: ingest.MediaInfo{Kind: ingest.MediaImage},
-	}))
+	})); usage.Message == "" {
+		t.Error("missing media adapter usage error carries no message")
+	}
 }
 
 // ── 3. invalid media → UsageError; real download failure → normal error ─────
@@ -457,6 +466,69 @@ type aiProviderFunc func(context.Context, ai.ChatRequest) (ai.ChatResponse, erro
 
 func (f aiProviderFunc) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
 	return f(ctx, req)
+}
+
+func TestRhinChecklistToolPersistsOnlyPersistentIntent(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		text      string
+		wantSaved bool
+	}{
+		{name: "persistent", text: "bikin checklist belanja ini buat dicentang nanti", wantSaved: true},
+		{name: "display only", text: "bikinin list bahannya biar gua lihat", wantSaved: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ih := newAIIntegrityHarness(t)
+			ih.deps.AI.Config.PELEnabled = true
+			step := 0
+			var toolResult string
+			ih.deps.AI.Provider = aiProviderFunc(func(_ context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+				step++
+				switch step {
+				case 1:
+					var offered bool
+					for _, spec := range req.Tools {
+						offered = offered || spec.Name == "checklist"
+					}
+					if !offered {
+						t.Fatal("planning request did not offer checklist tool")
+					}
+					return ai.ChatResponse{ToolCalls: []ai.ToolCall{{ID: "check-1", Name: "checklist", Arguments: []byte(`{"title":"Belanja","items":["beras","telur"]}`)}}, FinishReason: "tool_calls"}, nil
+				case 2:
+					for _, msg := range req.Messages {
+						if msg.Role == ai.RoleTool && msg.ToolCallID == "check-1" {
+							toolResult = msg.Text
+						}
+					}
+					return ai.ChatResponse{Text: "jawab", Model: "fake"}, nil
+				default:
+					return ai.ChatResponse{Text: "ini daftarnya", Model: "fake"}, nil
+				}
+			})
+			if err := ih.invoke(t, "rhin", tc.text, ingest.Envelope{}); err != nil {
+				t.Fatalf(".rhin: %v", err)
+			}
+			lists, err := ih.deps.DB.ListChecklists(context.Background(), userJID, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(lists) == 1; got != tc.wantSaved {
+				t.Fatalf("stored %d checklists, want saved=%v", len(lists), tc.wantSaved)
+			}
+			if tc.wantSaved && (lists[0].Title != "Belanja" || len(lists[0].Items) != 2) {
+				t.Fatalf("saved checklist = %+v", lists[0])
+			}
+			if tc.wantSaved {
+				foreign, err := ih.deps.DB.ListChecklists(context.Background(), "628222222222@s.whatsapp.net", 10)
+				if err != nil || len(foreign) != 0 {
+					t.Fatalf("checklist visible to other owner: %+v, %v", foreign, err)
+				}
+			}
+			if !tc.wantSaved && !strings.Contains(toolResult, "display-only") {
+				t.Fatalf("tool result did not require text response: %q", toolResult)
+			}
+		})
+	}
 }
 
 // ── 7. concurrent turn privacy ──────────────────────────────────────────────

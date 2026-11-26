@@ -84,7 +84,7 @@ const converterAdapterNotReady = "adapter media belum siap, butuh koneksi WA akt
 func registerConverterCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "toimage", Aliases: []string{"toimg"},
-			Category: "converter", Description: "Sticker jadi gambar (JPEG)",
+			Category: "converter", AllowReaction: true, Description: "Sticker jadi gambar (JPEG)",
 			Handler: deps.toImageCmd()},
 		{Name: "tomp4", Aliases: []string{"tovideo", "togif", "mp4"},
 			Category: "converter", Description: "Sticker/video jadi MP4 (togif = GIF-play)",

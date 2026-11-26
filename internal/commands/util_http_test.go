@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"net/http"
@@ -35,12 +36,12 @@ func TestUtilRouteAliasesMatchV1(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	router := reg.Freeze()
-	for _, want := range []string{"gtts", "emojimix", "tourl", "catbox", "tmpfile", "ssweb", "lyrics", "getviewonce", "upload", "cdn", "ss", "tmpfiles", "rvo", "rvome"} {
+	for _, want := range []string{"gtts", "emojimix", "tourl", "catbox", "tmpfile", "ssweb", "lyrics", "getviewonce", "upload", "cdn", "tmpfiles", "rvo", "rvome"} {
 		if _, ok := router.Lookup(want); !ok {
 			t.Errorf("alias/command %q not registered", want)
 		}
 	}
-	for _, banned := range []string{"tts", "mix"} {
+	for _, banned := range []string{"tts", "mix", "ss"} {
 		if _, ok := router.Lookup(banned); ok {
 			t.Errorf("%q must NOT be registered (v1: voice family / absent)", banned)
 		}
@@ -294,8 +295,8 @@ func TestEmojiMixMediaFormatsOnlyIsUnsupported(t *testing.T) {
 // (mimetype audio/mpeg), not a PTT/voice note.
 func TestGttsSendsNormalAudioNotPtt(t *testing.T) {
 	u, media, msgr := newTestUtilDeps(t)
-	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		return []byte("ID3\x03\x00\x00\x00\x00mp3payload"), nil
+	u.ud.fetchGetUA = func(context.Context, string, string, int64) ([]byte, error) {
+		return gttsMP3Fixture(), nil
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|halo"}, Reply: msgr}
 	if err := u.ttsCmd()(context.Background(), cc); err != nil {
@@ -408,7 +409,7 @@ func TestEmojiMixRejectsJSONImage(t *testing.T) {
 // sent as audio.
 func TestGttsRejectsNonAudio(t *testing.T) {
 	u, media, msgr := newTestUtilDeps(t)
-	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+	u.ud.fetchGetUA = func(context.Context, string, string, int64) ([]byte, error) {
 		return []byte("<html>rate limited</html>"), nil
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|halo"}, Reply: msgr}
@@ -417,6 +418,157 @@ func TestGttsRejectsNonAudio(t *testing.T) {
 	}
 	if len(media.audios) != 0 {
 		t.Fatalf("no audio should be sent, got %d", len(media.audios))
+	}
+}
+
+// TestGttsChunkBoundaryExcludesJoiningSpace pins v1 gtts.js:199: the check is
+// currentPart.length + part.length < 200, without the inserted space.
+func TestGttsMP3PayloadAcceptsFixture(t *testing.T) {
+	body := gttsMP3Fixture()
+	payload, family, ok := gttsMP3Payload(body)
+	if !ok || family != "mp3" || !bytes.Equal(payload, gttsMPEGFrame()) {
+		t.Fatalf("fixture=%x payload=%x family=%q ok=%v", body, payload, family, ok)
+	}
+}
+
+func TestGttsChunkBoundaryExcludesJoiningSpace(t *testing.T) {
+	joined := gttsChunks(strings.Repeat("a", 150)+" "+strings.Repeat("b", 49), gttsMaxChars)
+	if len(joined) != 1 || utf16Length(joined[0]) != 200 {
+		t.Fatalf("sum 199 joined chunks=%d lengths=%v, want 1 chunk of 200 units", len(joined), chunkLengths(joined))
+	}
+	split := gttsChunks(strings.Repeat("a", 150)+" "+strings.Repeat("b", 50), gttsMaxChars)
+	if len(split) != 2 || utf16Length(split[0]) != 150 || utf16Length(split[1]) != 50 {
+		t.Fatalf("sum 200 chunks=%d lengths=%v, want 150/50", len(split), chunkLengths(split))
+	}
+}
+
+// TestGttsHardSplitAstralEmoji keeps surrogate pairs intact and every hard
+// split piece strictly below 200 UTF-16 units.
+func TestGttsHardSplitAstralEmoji(t *testing.T) {
+	text := strings.Repeat("😀", 210)
+	chunks := gttsChunks(text, gttsMaxChars)
+	if len(chunks) < 3 {
+		t.Fatalf("chunks=%d, want >=3", len(chunks))
+	}
+	total := 0
+	for i, c := range chunks {
+		if utf16Length(c) >= gttsMaxChars {
+			t.Fatalf("chunk %d has %d units, want <200", i, utf16Length(c))
+		}
+		emoji := strings.Count(c, "😀")
+		if emoji*2 != utf16Length(c) {
+			t.Fatalf("chunk %d split a surrogate pair: emoji=%d units=%d", i, emoji, utf16Length(c))
+		}
+		total += emoji
+	}
+	if total != 210 {
+		t.Fatalf("emoji total=%d, want 210", total)
+	}
+}
+
+func chunkLengths(chunks []string) []int {
+	out := make([]int, len(chunks))
+	for i, c := range chunks {
+		out[i] = utf16Length(c)
+	}
+	return out
+}
+
+func TestGttsRotatesUserAgentPerChunk(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	var uas []string
+	u.ud.fetchGetUA = func(_ context.Context, _, ua string, _ int64) ([]byte, error) {
+		uas = append(uas, ua)
+		return gttsMP3Fixture(), nil
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|" + strings.Repeat("kata ", 50)}, Reply: msgr}
+	if err := u.ttsCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("gtts: %v", err)
+	}
+	if len(uas) != 2 || uas[0] == "" || uas[0] == uas[1] {
+		t.Fatalf("user agents=%q, want two distinct non-empty values", uas)
+	}
+}
+
+func TestGttsInputCapBeforeAnyRequest(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	hits := 0
+	u.ud.fetchGetUA = func(context.Context, string, string, int64) ([]byte, error) {
+		hits++
+		return gttsMP3Fixture(), nil
+	}
+	text := strings.Repeat("a", gttsMaxInputUnits+1)
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|" + text}, Reply: msgr}
+	if !isUsageErr(u.ttsCmd()(context.Background(), cc), "teks terlalu panjang") {
+		t.Fatal("over-cap text must be a UsageError")
+	}
+	if hits != 0 {
+		t.Fatalf("provider calls=%d, want 0", hits)
+	}
+}
+
+func TestGttsStripsValidID3TagFromLaterChunk(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	calls := 0
+	u.ud.fetchGetUA = func(context.Context, string, string, int64) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return gttsMPEGFrame(), nil
+		}
+		return gttsMP3Fixture(), nil
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|" + strings.Repeat("kata ", 50)}, Reply: msgr}
+	if err := u.ttsCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("gtts: %v", err)
+	}
+	if len(media.audios) != 1 {
+		t.Fatalf("audios=%d, want 1", len(media.audios))
+	}
+	if bytes.Contains(media.audios[0], []byte("ID3")) || len(media.audios[0]) != 2*len(gttsMPEGFrame()) {
+		t.Fatalf("audio=%q, want concatenated MP3 frames without ID3", media.audios[0])
+	}
+}
+
+func TestGttsRejectsInvalidID3AndMixedFamily(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		parts [][]byte
+	}{
+		{"invalid-id3-size", [][]byte{append([]byte("ID3\x03\x00\x00\x00\x00\x00\x64"), gttsMPEGFrame()...)}},
+		{"mixed-family", [][]byte{gttsMP3Fixture(), []byte("OggS\x00\x02\x00\x00")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, media, msgr := newTestUtilDeps(t)
+			call := 0
+			u.ud.fetchGetUA = func(context.Context, string, string, int64) ([]byte, error) {
+				body := tc.parts[0]
+				if call < len(tc.parts) {
+					body = tc.parts[call]
+				}
+				call++
+				return body, nil
+			}
+			cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|" + strings.Repeat("kata ", 50)}, Reply: msgr}
+			if err := u.ttsCmd()(context.Background(), cc); err == nil {
+				t.Fatal("invalid audio must fail")
+			}
+			if len(media.audios) != 0 {
+				t.Fatalf("no audio should be sent, got %d", len(media.audios))
+			}
+		})
+	}
+}
+
+func TestGttsCanceledContextNotMasked(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	u.ud.fetchGetUA = func(ctx context.Context, _ string, _ string, _ int64) ([]byte, error) {
+		return nil, fmt.Errorf("fetch: %w", ctx.Err())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|halo"}, Reply: msgr}
+	if err := u.ttsCmd()(ctx, cc); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v, want errors.Is context.Canceled", err)
 	}
 }
 

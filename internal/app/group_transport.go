@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -92,15 +93,23 @@ func (w *waAdapter) SendMentions(ctx context.Context, chatJID, quotedID, quotedS
 		Text:        proto.String(text),
 		ContextInfo: ci,
 	}}
-	_, err := w.sendProto(ctx, parseJID(chatJID), msg, nil)
+	_, err := w.sendProtoEffect(ctx, parseJID(chatJID), msg, nil)
 	return err
 }
 
 // LeaveGroup makes the bot exit one group (whatsmeow LeaveGroup; v1 .leave).
 func (w *waAdapter) LeaveGroup(ctx context.Context, groupJID string) error {
-	if err := w.client.LeaveGroup(ctx, parseJID(groupJID)); err != nil {
+	leave := w.leaveGroup
+	if leave == nil && w.client != nil {
+		leave = w.client.LeaveGroup
+	}
+	if leave == nil {
+		return fmt.Errorf("wa adapter: leave group: no whatsmeow client")
+	}
+	if err := leave(ctx, parseJID(groupJID)); err != nil {
 		return fmt.Errorf("wa adapter: leave group: %w", err)
 	}
+	dispatch.RecordEffect(ctx)
 	return nil
 }
 

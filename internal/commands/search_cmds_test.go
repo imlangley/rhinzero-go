@@ -52,9 +52,8 @@ type fakeSearchClient struct {
 	dlCalls    int
 	videoCalls int
 
-	calls        []string
-	lastNSFW     map[string]bool // provider name → allowNSFW received
-	lastDarkText map[string]string
+	calls    []string
+	lastNSFW map[string]bool // provider name → allowNSFW received
 }
 
 func (f *fakeSearchClient) note(name string) {
@@ -235,9 +234,9 @@ func newSearchHarness(t *testing.T, client SearchClient, media MediaMessenger) (
 }
 
 // runSearch runs one handler (looked up from a frozen registry) against a
-// directly constructed CommandContext, returning the handler error and the
-// CommandContext (for MediaFailed assertions).
-func runSearch(t *testing.T, reg *dispatch.Registry, reply dispatch.ReplyMessenger, cmd, rawArgs string, opts ...func(*ingest.Envelope, *dispatch.CommandContext)) (error, *dispatch.CommandContext) {
+// directly constructed CommandContext, returning the CommandContext (for
+// MediaFailed assertions) and the handler error.
+func runSearch(t *testing.T, reg *dispatch.Registry, reply dispatch.ReplyMessenger, cmd, rawArgs string, opts ...func(*ingest.Envelope, *dispatch.CommandContext)) (*dispatch.CommandContext, error) {
 	t.Helper()
 	router := reg.Freeze()
 	route, ok := router.Lookup(cmd)
@@ -256,8 +255,7 @@ func runSearch(t *testing.T, reg *dispatch.Registry, reply dispatch.ReplyMesseng
 	for _, opt := range opts {
 		opt(&cc.Envelope, cc)
 	}
-	env = cc.Envelope
-	return route.Spec.Handler(context.Background(), cc), cc
+	return cc, route.Spec.Handler(context.Background(), cc)
 }
 
 // wantUsage asserts the handler returned *dispatch.UsageError carrying want (a
@@ -328,7 +326,7 @@ func TestEmptyQueryTypedUsageNoProviderCall(t *testing.T) {
 		client := &fakeSearchClient{}
 		media := &fakeMedia{}
 		reg, _ := newSearchHarness(t, client, media)
-		err, cc := runSearch(t, reg, media, cmd, "")
+		cc, err := runSearch(t, reg, media, cmd, "")
 		wantUsage(t, media, err, "")
 		if len(client.calls) != 0 {
 			t.Errorf("%s: provider called for empty query: %v", cmd, client.calls)
@@ -344,7 +342,7 @@ func TestEmptyQueryTypedUsageNoProviderCall(t *testing.T) {
 func TestSearchUnavailableIsTypedUsage(t *testing.T) {
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, nil, media)
-	err, cc := runSearch(t, reg, media, "neko", "")
+	cc, err := runSearch(t, reg, media, "neko", "")
 	wantUsage(t, media, err, "belum siap")
 	if cc.MediaFailed() {
 		t.Error("missing client wrongly marked media failed")
@@ -355,7 +353,7 @@ func TestSearchUnavailableWhenMediaNil(t *testing.T) {
 	client := &fakeSearchClient{}
 	reg, _ := newSearchHarness(t, client, nil)
 	media := &fakeMedia{}
-	err, _ := runSearch(t, reg, media, "safebooru", "miku")
+	_, err := runSearch(t, reg, media, "safebooru", "miku")
 	wantUsage(t, media, err, "belum siap")
 	if client.called("Safebooru") {
 		t.Error("provider called with no media surface")
@@ -371,7 +369,7 @@ func TestDanbooruSafeDefaultPassesAllowFalse(t *testing.T) {
 	}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "danbooru", "hatsune miku")
+	cc, err := runSearch(t, reg, media, "danbooru", "hatsune miku")
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -392,7 +390,7 @@ func TestDanbooruNsfwRequiresOwnerAdminAndConfirm(t *testing.T) {
 	reg, _ := newSearchHarness(t, client, media)
 
 	// Plain user, --nsfw but no confirm: typed usage, provider not called.
-	err, _ := runSearch(t, reg, media, "danbooru", "miku --nsfw")
+	_, err := runSearch(t, reg, media, "danbooru", "miku --nsfw")
 	if client.called("Danbooru") {
 		t.Error("provider called for unconfirmed nsfw")
 	}
@@ -401,7 +399,7 @@ func TestDanbooruNsfwRequiresOwnerAdminAndConfirm(t *testing.T) {
 	// Non-owner, --nsfw --confirm: still refused (owner/admin only).
 	client.calls = nil
 	media.replies = nil
-	err, _ = runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
+	_, err = runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
 		e.IsGroup = true
 	})
 	if client.called("Danbooru") {
@@ -414,7 +412,7 @@ func TestDanbooruNsfwRequiresOwnerAdminAndConfirm(t *testing.T) {
 	media.replies = nil
 	client.results = []search.Result{{URL: "https://cdn/x.jpg", Source: "https://src"}}
 	client.imageBytes = tinySearchPNG(t)
-	if err, _ := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", func(_ *ingest.Envelope, cc *dispatch.CommandContext) {
+	if _, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", func(_ *ingest.Envelope, cc *dispatch.CommandContext) {
 		cc.IsOwner = true
 	}); err != nil {
 		t.Fatalf("err = %v", err)
@@ -435,7 +433,7 @@ func TestWaifuNsfwRequiresConfirm(t *testing.T) {
 	reg, _ := newSearchHarness(t, client, media)
 
 	// --nsfw without confirm: typed usage, provider not called.
-	err, _ := runSearch(t, reg, media, "waifu", "waifu --nsfw")
+	_, err := runSearch(t, reg, media, "waifu", "waifu --nsfw")
 	if client.called("WaifuIm") {
 		t.Error("waifu nsfw called without confirm")
 	}
@@ -446,7 +444,7 @@ func TestWaifuNsfwRequiresConfirm(t *testing.T) {
 	media.replies = nil
 	client.results = []search.Result{{URL: "https://cdn/x.jpg", Source: "https://src"}}
 	client.imageBytes = tinySearchPNG(t)
-	if err, _ := runSearch(t, reg, media, "waifu", "waifu --nsfw --confirm"); err != nil {
+	if _, err := runSearch(t, reg, media, "waifu", "waifu --nsfw --confirm"); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if !client.lastNSFW["WaifuIm"] {
@@ -462,7 +460,7 @@ func TestPixivNsfwGroupGate(t *testing.T) {
 	reg, _ := newSearchHarness(t, client, media)
 
 	// Group, non-admin, confirmed: refused (typed usage).
-	err, _ := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
+	_, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
 		e.IsGroup = true
 	})
 	if client.called("Pixiv:nsfw") {
@@ -472,7 +470,7 @@ func TestPixivNsfwGroupGate(t *testing.T) {
 
 	// No confirm: typed usage, not called.
 	media.replies = nil
-	err, _ = runSearch(t, reg, media, "pixiv_nsfw", "miku")
+	_, err = runSearch(t, reg, media, "pixiv_nsfw", "miku")
 	if client.called("Pixiv:nsfw") {
 		t.Error("pixiv nsfw called without confirm")
 	}
@@ -483,7 +481,7 @@ func TestPixivUnavailableIsTypedUsage(t *testing.T) {
 	client := &fakeSearchClient{pixivErr: search.ErrProviderUnavailable}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "pixiv", "hatsune miku")
+	cc, err := runSearch(t, reg, media, "pixiv", "hatsune miku")
 	wantUsage(t, media, err, "PIXIV_REFRESH_TOKEN")
 	if cc.MediaFailed() {
 		t.Error("unavailable provider wrongly marked media failed")
@@ -499,7 +497,7 @@ func TestPinstikConvertsToSticker(t *testing.T) {
 	}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "pinstik", "anime")
+	cc, err := runSearch(t, reg, media, "pinstik", "anime")
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -518,7 +516,7 @@ func TestPinstikEmptyResultsTypedUsage(t *testing.T) {
 	client := &fakeSearchClient{}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "pinstik", "anime")
+	cc, err := runSearch(t, reg, media, "pinstik", "anime")
 	wantUsage(t, media, err, "Tidak ditemukan")
 	if cc.MediaFailed() {
 		t.Error("empty pinstik wrongly marked media failed")
@@ -535,7 +533,7 @@ func TestPinvidSendsGuardedVideo(t *testing.T) {
 	}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "pinvid", "anime --geser 1")
+	cc, err := runSearch(t, reg, media, "pinvid", "anime --geser 1")
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -555,7 +553,7 @@ func TestPinvidRejectsNonVideoBytes(t *testing.T) {
 	}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "pinvid", "anime --geser 1")
+	cc, err := runSearch(t, reg, media, "pinvid", "anime --geser 1")
 	if err == nil {
 		t.Fatal("expected error for non-video body")
 	}
@@ -579,7 +577,7 @@ func TestPinvidPartialFailureIsErrorWithCounts(t *testing.T) {
 	}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "pinvid", "anime --geser 2")
+	cc, err := runSearch(t, reg, media, "pinvid", "anime --geser 2")
 	if err == nil {
 		t.Fatal("partial pinvid reported full success")
 	}
@@ -604,7 +602,7 @@ func TestPinvidValidationFailureAfterSendIsError(t *testing.T) {
 	}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "pinvid", "anime --geser 2")
+	cc, err := runSearch(t, reg, media, "pinvid", "anime --geser 2")
 	if err == nil {
 		t.Fatal("later guard failure reported full success")
 	}
@@ -622,7 +620,7 @@ func TestGoogleImageSendsOne(t *testing.T) {
 	client := &fakeSearchClient{google: []string{"https://cdn.example/g.jpg"}, imageBytes: tinySearchPNG(t)}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	if err, _ := runSearch(t, reg, media, "gis", "xun'er"); err != nil {
+	if _, err := runSearch(t, reg, media, "gis", "xun'er"); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if len(media.images) != 1 {
@@ -634,7 +632,7 @@ func TestGoogleImageEmptyIsTypedUsage(t *testing.T) {
 	client := &fakeSearchClient{}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, _ := runSearch(t, reg, media, "gis", "x")
+	_, err := runSearch(t, reg, media, "gis", "x")
 	wantUsage(t, media, err, "Tidak ditemukan")
 }
 
@@ -651,7 +649,7 @@ func TestAnimeSearchNeedsMedia(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	// No attached/quoted media → typed usage, trace.moe not called.
-	err, _ := runSearch(t, reg, media, "animesearch", "")
+	_, err := runSearch(t, reg, media, "animesearch", "")
 	wantUsage(t, media, err, "reply gambar")
 	if client.called("TraceMoe") {
 		t.Error("trace.moe called without media")
@@ -671,7 +669,7 @@ func TestAnimeSearchSendsMatch(t *testing.T) {
 	if err := RegisterSearchCommands(reg, deps, client); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	err, cc := runSearch(t, reg, media, "animesearch", "", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
+	cc, err := runSearch(t, reg, media, "animesearch", "", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
 		e.Media = ingest.MediaInfo{Kind: ingest.MediaImage}
 	})
 	if err != nil {
@@ -691,7 +689,7 @@ func TestProviderErrorMarksMediaFailed(t *testing.T) {
 	client := &fakeSearchClient{pinterestErr: errors.New("upstream 500")}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "pin", "anime")
+	cc, err := runSearch(t, reg, media, "pin", "anime")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -710,7 +708,7 @@ func TestEmptyResultsTypedUsage(t *testing.T) {
 	client := &fakeSearchClient{results: nil}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "safebooru", "xyzzy")
+	cc, err := runSearch(t, reg, media, "safebooru", "xyzzy")
 	wantUsage(t, media, err, "ga nemu")
 	if cc.MediaFailed() {
 		t.Error("empty results treated as failure")
@@ -727,7 +725,7 @@ func TestSearchSendsAtMostMaxAmount(t *testing.T) {
 	client := &fakeSearchClient{results: results, imageBytes: tinySearchPNG(t)}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	if err, _ := runSearch(t, reg, media, "safebooru", "miku --geser 10"); err != nil {
+	if _, err := runSearch(t, reg, media, "safebooru", "miku --geser 10"); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if len(media.images) != search.MaxAmount {
@@ -896,7 +894,7 @@ func TestSendResultsPartialFailureIsErrorWithCounts(t *testing.T) {
 	client := &fakeSearchClient{results: results, imageBytes: tinySearchPNG(t)}
 	media := &nthFailMedia{fakeMedia: &fakeMedia{}, failAt: 2}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "safebooru", "miku")
+	cc, err := runSearch(t, reg, media, "safebooru", "miku")
 	if err == nil {
 		t.Fatal("partial delivery reported full success")
 	}
@@ -924,7 +922,7 @@ func TestSendResultsAllSuccessIsNil(t *testing.T) {
 	client := &fakeSearchClient{results: results, imageBytes: tinySearchPNG(t)}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	err, cc := runSearch(t, reg, media, "safebooru", "miku")
+	cc, err := runSearch(t, reg, media, "safebooru", "miku")
 	if err != nil {
 		t.Fatalf("all-success returned err = %v", err)
 	}
@@ -958,7 +956,7 @@ func TestProviderUnavailableAllFamiliesTypedUsage(t *testing.T) {
 		client := tc.build(search.ErrProviderUnavailable)
 		media := &fakeMedia{}
 		reg, _ := newSearchHarness(t, client, media)
-		err, cc := runSearch(t, reg, media, tc.cmd, tc.args)
+		cc, err := runSearch(t, reg, media, tc.cmd, tc.args)
 		if err == nil {
 			t.Errorf("%s: expected typed usage, got nil", tc.cmd)
 			continue
@@ -992,7 +990,7 @@ func TestSendImageNormalizesGIFToJPEG(t *testing.T) {
 	}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
-	if err, _ := runSearch(t, reg, media, "safebooru", "miku"); err != nil {
+	if _, err := runSearch(t, reg, media, "safebooru", "miku"); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if len(media.images) != 1 {

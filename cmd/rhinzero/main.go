@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/imlangley/rhinzero-go/internal/app"
@@ -133,6 +134,9 @@ func runCheck(env config.Env, configPath string) error {
 	default:
 		return fmt.Errorf("check: config: %w", err)
 	}
+	if err := os.MkdirAll(tempRoot, 0o700); err != nil {
+		return fmt.Errorf("check: temp root: %w", err)
+	}
 
 	cfgMap := map[string]string{}
 	if cfg != nil {
@@ -154,13 +158,14 @@ func runCheck(env config.Env, configPath string) error {
 	}
 
 	// Store open/close proves migrations + WAL pragmas are healthy.
-	authDir := env.AuthDir
-	if authDir == "" {
-		authDir = ".auth"
+	checkDir, err := os.MkdirTemp(tempRoot, "rhinzero-check-*")
+	if err != nil {
+		return fmt.Errorf("check: temp store: %w", err)
 	}
+	defer func() { _ = os.RemoveAll(checkDir) }()
 	db, err := store.Open(context.Background(), store.Options{
-		AppDataPath:   "__check__app-data.sqlite",
-		WhatsmeowPath: "__check__whatsmeow.sqlite",
+		AppDataPath:   filepath.Join(checkDir, "app-data.sqlite"),
+		WhatsmeowPath: filepath.Join(checkDir, "whatsmeow.sqlite"),
 	})
 	if err != nil {
 		return fmt.Errorf("check: store: %w", err)
@@ -172,12 +177,6 @@ func runCheck(env config.Env, configPath string) error {
 	if err := db.Close(); err != nil {
 		return fmt.Errorf("check: store close: %w", err)
 	}
-	os.Remove("__check__app-data.sqlite")
-	os.Remove("__check__app-data.sqlite-wal")
-	os.Remove("__check__app-data.sqlite-shm")
-	os.Remove("__check__whatsmeow.sqlite")
-	os.Remove("__check__whatsmeow.sqlite-wal")
-	os.Remove("__check__whatsmeow.sqlite-shm")
 	fmt.Println("check: store OK")
 	fmt.Println("check: OK")
 	return nil

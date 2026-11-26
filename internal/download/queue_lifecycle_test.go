@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -169,6 +170,29 @@ func TestCloseJoinsInFlightWork(t *testing.T) {
 	}
 }
 
+func TestCloseContextTimeoutThenJoin(t *testing.T) {
+	q := NewQueue("test", 1, 1)
+	started, release := make(chan struct{}), make(chan struct{})
+	if err := q.Submit(context.Background(), "https://example.com/f", func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := q.CloseContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		close(release)
+		t.Fatalf("close blocked worker = %v", err)
+	}
+	close(release)
+	if err := q.CloseContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestCloseRacedWithSubmit spins many concurrent Submits against Close across
 // several fresh queues. It must never panic (send on a closed channel) and
 // every Submit must return a definite outcome; no job may run after Close.
@@ -179,6 +203,8 @@ func TestCloseRacedWithSubmit(t *testing.T) {
 			wg         sync.WaitGroup
 			mu         sync.Mutex
 			afterClose bool
+			accepted   atomic.Int64
+			completed  atomic.Int64
 		)
 		closed := make(chan struct{})
 
@@ -197,6 +223,7 @@ func TestCloseRacedWithSubmit(t *testing.T) {
 				defer wg.Done()
 				// Job body: if it ever runs, it must be before Close returned.
 				err := q.Submit(context.Background(), "https://example.com/f", func(context.Context) error {
+					completed.Add(1)
 					select {
 					case <-closed:
 						mu.Lock()
@@ -206,12 +233,17 @@ func TestCloseRacedWithSubmit(t *testing.T) {
 					}
 					return nil
 				})
-				if err != nil && !errors.Is(err, ErrQueueFull) && !errors.Is(err, context.Canceled) {
+				if err == nil {
+					accepted.Add(1)
+				} else if !errors.Is(err, ErrQueueFull) && !errors.Is(err, context.Canceled) {
 					t.Errorf("unexpected submit error: %v", err)
 				}
 			}()
 		}
 		wg.Wait()
+		if completed.Load() != accepted.Load() {
+			t.Fatalf("round %d: completed %d callbacks for %d accepted submits", round, completed.Load(), accepted.Load())
+		}
 		mu.Lock()
 		bad := afterClose
 		mu.Unlock()
@@ -261,5 +293,54 @@ func TestCloseUnblocksQueuedNotStarted(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close hung")
+	}
+}
+
+func TestCanceledQueuedJobInvokedOnceWithoutClosingQueue(t *testing.T) {
+	q := NewQueue("queued-cancel", 1, 1)
+	t.Cleanup(q.Close)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	if err := q.Submit(context.Background(), "https://example.com/blocker", func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocker never started")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls atomic.Int64
+	completed := make(chan error, 1)
+	if err := q.Submit(ctx, "https://example.com/queued", func(jobCtx context.Context) error {
+		calls.Add(1)
+		completed <- jobCtx.Err()
+		return jobCtx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	unblock()
+	select {
+	case err := <-completed:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("queued context = %v, want canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled queued callback was skipped")
+	}
+	if q.Closed() {
+		t.Fatal("request cancellation closed the shared queue")
+	}
+	q.Close()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("queued callback invoked %d times, want once", got)
 	}
 }

@@ -169,21 +169,40 @@ func TestUsageErrorCancellationStillRefundsOnce(t *testing.T) {
 
 // TestUsageErrorReplySendFailureStillRefunds proves a failing send API on the
 // usage message does not change the financial outcome: full refund once, no
-// counter bump, verdict OK.
+// counter bump, failed delivery verdict with one bounded redelivery retry.
 func TestUsageErrorReplySendFailureStillRefunds(t *testing.T) {
 	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
 		return &UsageError{Message: "kirim gagal?"}
 	}))
 	p.grantCredits(t, 100)
-	p.d.Reply = &errorMessenger{}
-	if got := p.d.Dispatch(context.Background(), dmEnv("usage-senderr", "paid"), time.Now()); got != ResultOK {
-		t.Fatalf("dispatch = %v, want OK despite send failure", got)
+	failing := &errorMessenger{}
+	p.d.Reply = failing
+	env := dmEnv("usage-senderr", "paid")
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed for undelivered usage", got)
 	}
 	if status, refunded := p.txStatusAndRefunded(t); status != "refunded" || refunded != 1 {
 		t.Fatalf("ledger = {%s, refunded:%d}, want {refunded, 1}", status, refunded)
 	}
 	if n := p.commandCount(t); n != 0 {
 		t.Fatalf("command counter = %d, want 0", n)
+	}
+	p.d.Reply = p.msgr
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
+		t.Fatalf("redelivery = %v, want delivered usage", got)
+	}
+	if failing.replyAttempts != 1 || len(p.msgr.replies) != 1 || p.msgr.replies[0] != "kirim gagal?" || p.credits(t) != 100 || p.commandCount(t) != 0 {
+		t.Fatal("redelivery did not deliver one hint without a net charge or usage count")
+	}
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultDuplicate {
+		t.Fatalf("third delivery = %v, want Duplicate", got)
+	}
+	var fullyRefunded int
+	if err := p.db.QueryRow(`SELECT COUNT(*) FROM credit_transactions WHERE status = 'refunded' AND refunded = 1`).Scan(&fullyRefunded); err != nil {
+		t.Fatal(err)
+	}
+	if p.txCount(t) != 2 || fullyRefunded != 2 || len(p.msgr.replies) != 1 {
+		t.Fatal("usage retry was not fully refunded once per attempt or duplicated its hint")
 	}
 }
 
@@ -195,8 +214,9 @@ func TestUsageErrorReplySendFailureStillRefunds(t *testing.T) {
 // duplicate.
 func TestDispatchAdmittedSkipsSecondAcquire(t *testing.T) {
 	ran := 0
-	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+	p := newPipeline(t, paidRoute(func(_ context.Context, cc *CommandContext) error {
 		ran++
+		cc.MarkEffect() // Simulate completed work on the scheduler-admitted frame.
 		return nil
 	}))
 	p.grantCredits(t, 100)
@@ -214,6 +234,15 @@ func TestDispatchAdmittedSkipsSecondAcquire(t *testing.T) {
 	}
 	if n := p.txCount(t); n != 1 {
 		t.Fatalf("%d ledger rows, want 1 (single reservation)", n)
+	}
+	if status, refunded := p.txStatusAndRefunded(t); status != "committed" || refunded != 0 || p.commandCount(t) != 1 {
+		t.Fatalf("admitted ledger/count = %s/%d/%d, want committed/0/1", status, refunded, p.commandCount(t))
+	}
+	if len(p.msgr.replies) != 0 {
+		t.Fatalf("simulated admitted mutation emitted feedback: %q", p.msgr.replies)
+	}
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultDuplicate {
+		t.Fatalf("admitted redelivery = %v, want Duplicate", got)
 	}
 }
 
@@ -243,9 +272,10 @@ func TestDispatchAdmittedUnknownJournalsServed(t *testing.T) {
 // SAME env are both processed (no self-duplicate gate) — the scheduler owns
 // serialization; DispatchAdmitted must not silently drop the second.
 func TestDispatchAdmittedConcurrentSingleHandler(t *testing.T) {
-	var ran atomic.Int32
-	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+	var ran, successes atomic.Int32
+	p := newPipeline(t, paidRoute(func(_ context.Context, cc *CommandContext) error {
 		ran.Add(1)
+		cc.MarkEffect() // Simulate independent completed work for each admitted frame.
 		return nil
 	}))
 	p.grantCredits(t, 100)
@@ -254,12 +284,21 @@ func TestDispatchAdmittedConcurrentSingleHandler(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			p.d.DispatchAdmitted(context.Background(), dmEnv(fmt.Sprintf("admit-conc-%d", i), "paid"), time.Now())
+			if p.d.DispatchAdmitted(context.Background(), dmEnv(fmt.Sprintf("admit-conc-%d", i), "paid"), time.Now()) == ResultOK {
+				successes.Add(1)
+			}
 		}(i)
 	}
 	wg.Wait()
 	if got := ran.Load(); got != 5 {
 		t.Fatalf("handler ran %d times, want 5 (admitted path has no dedupe gate)", got)
+	}
+	var committed int
+	if err := p.db.QueryRow(`SELECT COUNT(*) FROM credit_transactions WHERE status = 'committed' AND refunded = 0`).Scan(&committed); err != nil {
+		t.Fatal(err)
+	}
+	if successes.Load() != 5 || p.txCount(t) != 5 || committed != 5 || p.commandCount(t) != 5 || len(p.msgr.replies) != 0 {
+		t.Fatal("admitted frames did not independently succeed, commit and count once without failure feedback")
 	}
 }
 
@@ -273,6 +312,7 @@ func TestReplyEnvelopeCarriesOriginalCommandLeaf(t *testing.T) {
 	var gotOK bool
 	p := newPipeline(t, paidRoute(func(hctx context.Context, cc *CommandContext) error {
 		gotEnv, gotOK = ReplyEnvelope(hctx)
+		cc.MarkEffect() // Simulate completed work; this test only inspects the quote seam.
 		return nil
 	}))
 	p.grantCredits(t, 100)
@@ -305,15 +345,19 @@ func TestReplyEnvelopeAbsent(t *testing.T) {
 
 // TestRouteCostVoiceCatalogAliasBillsElevenLabs proves the v1 isVoiceAlias
 // exception (featureCosts.js:191-201): a catalog alias of the voice route is
-// billed the elevenlabs tier (8) even though it is not a cost-table key, while
-// the meta aliases tts/vn keep the ordinary fallback (1). The ledger Command
+// billed the elevenlabs tier (8) even though it is not a cost-table key, as are
+// the meta aliases tts/vn under the approved price correction. The ledger Command
 // stays the ACTUAL trigger the user typed.
 func TestRouteCostVoiceCatalogAliasBillsElevenLabs(t *testing.T) {
 	spec := &RouteSpec{Name: "voice", Aliases: []string{"tts", "vn", "prabowo1"}, Category: "media",
-		Handler: func(context.Context, *CommandContext) error { return nil }}
+		Handler: func(_ context.Context, cc *CommandContext) error {
+			cc.MarkEffect() // Simulate delivered synthesis; only alias billing is under test.
+			return nil
+		}}
 
 	// .prabowo1 (catalog alias): 8, ledger command = "prabowo1".
 	p1 := newPipeline(t, *spec)
+	p1.drainDaily(t)
 	p1.grantCredits(t, 100)
 	if got := p1.d.Dispatch(context.Background(), dmEnv("voice-alias", "prabowo1"), time.Now()); got != ResultOK {
 		t.Fatalf("prabowo1 dispatch = %v, want OK", got)
@@ -329,14 +373,24 @@ func TestRouteCostVoiceCatalogAliasBillsElevenLabs(t *testing.T) {
 		t.Fatalf("ledger command = %q, want the actual trigger %q", ledgerCmd, "prabowo1")
 	}
 
-	// .tts (meta alias): ordinary fallback 1.
+	// .tts (meta alias): one synthesis reservation at the same price.
 	p2 := newPipeline(t, *spec)
+	p2.drainDaily(t)
 	p2.grantCredits(t, 100)
 	if got := p2.d.Dispatch(context.Background(), dmEnv("voice-tts", "tts"), time.Now()); got != ResultOK {
 		t.Fatalf("tts dispatch = %v, want OK", got)
 	}
-	if c := p2.txCost(t); c != 1 {
-		t.Fatalf("tts ledger cost = %d, want 1 (meta alias, not a catalog voice)", c)
+	if c := p2.txCost(t); c != 8 {
+		t.Fatalf("tts ledger cost = %d, want 8 (one voice synthesis)", c)
+	}
+	for _, p := range []*pipeline{p1, p2} {
+		status, refunded := p.txStatusAndRefunded(t)
+		if p.txCount(t) != 1 || status != "committed" || refunded != 0 || p.credits(t) != 92 || p.commandCount(t) != 1 {
+			t.Fatal("simulated synthesis did not commit exactly one eight-credit reservation and count once")
+		}
+		if len(p.msgr.replies) != 0 {
+			t.Fatalf("billing-only simulated synthesis emitted feedback: %q", p.msgr.replies)
+		}
 	}
 }
 

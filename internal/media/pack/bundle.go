@@ -76,6 +76,10 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 	if err != nil {
 		return nil, err
 	}
+	meta, err := s.Meta(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	tmp, err := os.CreateTemp(s.dir, "pack-*.zip")
 	if err != nil {
@@ -95,8 +99,8 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 		Scope:         scope,
 		PackNumber:    packNumber,
 		StickerPackID: "rhinzu-" + refs[0].Hash[:8] + "-" + fmt.Sprint(packNumber),
-		Name:          PackName,
-		Publisher:     Publisher,
+		Name:          meta.Name,
+		Publisher:     meta.Publisher,
 		ZipPath:       tmpName,
 		Stickers:      refs,
 		store:         s,

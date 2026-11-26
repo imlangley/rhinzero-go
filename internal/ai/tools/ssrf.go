@@ -179,7 +179,7 @@ func pinnedDialContext(d dialContext, lookup func(context.Context, string) ([]ne
 		if err != nil {
 			// net/http always passes host:port, but fall back to a host-only
 			// dial so a custom caller cannot skip the literal-IP guard.
-			host, port = addr, ""
+			host = addr
 			if ip := net.ParseIP(host); ip != nil {
 				if BlockedIP(ip) {
 					return nil, fmt.Errorf("tools: %q blocked: %w", host, ErrPrivateAddress)
@@ -239,7 +239,7 @@ func securedTransport(client *http.Client, lookup func(context.Context, string) 
 	// A caller's custom TLS dial (DialTLS/DialTLSContext) would open the socket
 	// itself and bypass the public-IP pin; net/http then falls back to
 	// DialContext + its own TLS handshake, keeping TLSClientConfig and SNI.
-	c.DialTLS = nil
+	c.DialTLS = nil //nolint:staticcheck // SA1019: must clear the legacy field too; DialTLSContext alone is not enough when a caller sets only DialTLS
 	c.DialTLSContext = nil
 	d := &net.Dialer{Timeout: 30 * time.Second}
 	c.DialContext = pinnedDialContext(d, lookup)

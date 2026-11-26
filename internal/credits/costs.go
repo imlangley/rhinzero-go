@@ -1,5 +1,5 @@
 // costs.go — O(1) static map CommandCost (v1 featureCosts.js parity).
-// Every entry matches the exact costs and ZERO_COST_COMMANDS from the JS source.
+// Source costs retained except approved HD/voice alias price corrections.
 package credits
 
 import "strings"
@@ -64,8 +64,11 @@ var commandCosts = map[string]CostSpec{
 	"whatmusic":         {Cost: 5, Category: "ai"},
 	"elevenlabs":        {Cost: 8, Category: "media"},
 	"voice":             {Cost: 8, Category: "media"},
+	"tts":               {Cost: 8, Category: "media"},
+	"vn":                {Cost: 8, Category: "media"},
 	"gtts":              {Cost: 2, Category: "utility"},
 	"remini":            {Cost: 8, Category: "media"},
+	"hd":                {Cost: 8, Category: "media"},
 	"enhance":           {Cost: 8, Category: "media"},
 	"upscale":           {Cost: 8, Category: "media"},
 	"vhd":               {Cost: 20, Category: "media"},
@@ -74,7 +77,11 @@ var commandCosts = map[string]CostSpec{
 	"enhancevideo":      {Cost: 20, Category: "media"},
 	"removebg":          {Cost: 8, Category: "media"},
 	"objectdetection":   {Cost: 5, Category: "media"},
-	"ss":                {Cost: 5, Category: "download"},
+	"ss":                {Cost: 1, Category: "media"},
+	"soundsticker":      {Cost: 1, Category: "media"},
+	"sndsticker":        {Cost: 1, Category: "media"},
+	"sndstik":           {Cost: 1, Category: "media"},
+	"stikersuara":       {Cost: 1, Category: "media"},
 	"ssweb":             {Cost: 5, Category: "download"},
 	"tt":                {Cost: 2, Category: "download"},
 	"tiktok":            {Cost: 2, Category: "download"},

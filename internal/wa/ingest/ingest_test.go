@@ -9,6 +9,7 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 // ---- tiny pointer + assert helpers -----------------------------------------
@@ -92,6 +93,32 @@ func TestUnwrapMessageDepthCap(t *testing.T) {
 	loop.EphemeralMessage = &waE2E.FutureProofMessage{Message: loop}
 	if inner, _ := UnwrapMessage(loop); inner == nil {
 		t.Error("depth-capped unwrap returned nil")
+	}
+}
+
+// TestNormalizeGroupStatusMention proves a group status ("status mention") frame
+// unwraps to its leaf AND stays flagged, so the antitagsw feature can key on the
+// exact v1 `groupStatusMentionMessage` type (utils.js:641).
+func TestNormalizeGroupStatusMention(t *testing.T) {
+	leaf := &waE2E.Message{Conversation: ptrStr("cek status gua")}
+	wrapped := &waE2E.Message{
+		GroupStatusMentionMessage: &waE2E.FutureProofMessage{Message: leaf},
+	}
+	if _, kind := UnwrapMessage(wrapped); kind != WrapperGroupStatusMention {
+		t.Fatalf("wrapper kind = %q, want %q", kind, WrapperGroupStatusMention)
+	}
+	env, decision, reason := Normalize(msgEvent(groupJID(), userJID("628111"), false, wrapped), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %v (%s), want DecisionNext", decision, reason)
+	}
+	if !env.IsGroupStatusMention {
+		t.Fatal("status-mention frame must set IsGroupStatusMention")
+	}
+	// An ordinary group message must NOT be flagged.
+	plain, _, _ := Normalize(msgEvent(groupJID(), userJID("628111"), false,
+		&waE2E.Message{Conversation: ptrStr("halo")}), defaultOpts)
+	if plain.IsGroupStatusMention {
+		t.Fatal("an ordinary message must not set IsGroupStatusMention")
 	}
 }
 
@@ -334,6 +361,81 @@ func TestNormalizeViewOnceFlagAndExpiration(t *testing.T) {
 	if !env.IsViewOnce || env.EphemeralExpiration != 86400 || env.Media.Kind != MediaImage {
 		t.Errorf("IsViewOnce=%v expiration=%d media=%v, want view-once image with expiry",
 			env.IsViewOnce, env.EphemeralExpiration, env.Media.Kind)
+	}
+}
+
+// TestNormalizeWholeChainPrivacy proves the flags are read from EVERY wrapper
+// level, not just the innermost one. The real gap is a NON-private wrapper
+// nested INSIDE the private one (view-once -> device-sent -> leaf): the
+// innermost-wrapper read loses the flag, so a nested wrapper could conceal it.
+// A leaf ContextInfo.Expiration must also survive flattening.
+func TestNormalizeWholeChainPrivacy(t *testing.T) {
+	viewOnce := func(inner *waE2E.Message) *waE2E.Message {
+		return &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}}
+	}
+	ephemeral := func(inner *waE2E.Message) *waE2E.Message {
+		return &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: inner}}
+	}
+	deviceSent := func(inner *waE2E.Message) *waE2E.Message {
+		return &waE2E.Message{DeviceSentMessage: &waE2E.DeviceSentMessage{Message: inner}}
+	}
+	docWithCaption := func(inner *waE2E.Message) *waE2E.Message {
+		return &waE2E.Message{DocumentWithCaptionMessage: &waE2E.FutureProofMessage{Message: inner}}
+	}
+	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: ptrStr("image/jpeg")}}
+	chat, sender := userJID("628123456789"), userJID("628111111111")
+
+	// view-once OUTER, device/document INNER: the innermost wrapper is the
+	// non-private one, so only a whole-chain scan keeps the flag.
+	t.Run("view-once outer, device inner", func(t *testing.T) {
+		env, _, reason := Normalize(msgEvent(chat, sender, false, viewOnce(deviceSent(leaf))), defaultOpts)
+		if !env.IsViewOnce {
+			t.Fatalf("view-once->device must set IsViewOnce (reason=%s)", reason)
+		}
+	})
+	t.Run("view-once outer, document inner", func(t *testing.T) {
+		env, _, reason := Normalize(msgEvent(chat, sender, false, viewOnce(docWithCaption(leaf))), defaultOpts)
+		if !env.IsViewOnce {
+			t.Fatalf("view-once->document must set IsViewOnce (reason=%s)", reason)
+		}
+	})
+	t.Run("ephemeral expiration survives nesting", func(t *testing.T) {
+		// A real disappearing frame carries ContextInfo.Expiration on the leaf;
+		// nested under ephemeral + device wrappers it must still survive.
+		withExp := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:        ptrStr("halo"),
+			ContextInfo: &waE2E.ContextInfo{Expiration: ptrU32(86400)},
+		}}
+		env, _, reason := Normalize(msgEvent(chat, sender, false, ephemeral(deviceSent(withExp))), defaultOpts)
+		if env.EphemeralExpiration != 86400 {
+			t.Fatalf("nested ephemeral expiration = %d, want 86400 (reason=%s)", env.EphemeralExpiration, reason)
+		}
+	})
+	t.Run("private wrapper inner too", func(t *testing.T) {
+		env, _, reason := Normalize(msgEvent(chat, sender, false, deviceSent(viewOnce(leaf))), defaultOpts)
+		if !env.IsViewOnce {
+			t.Fatalf("device->view-once must set IsViewOnce (reason=%s)", reason)
+		}
+	})
+	t.Run("leaf ContextInfo.Expiration survives", func(t *testing.T) {
+		withExp := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:        ptrStr("halo"),
+			ContextInfo: &waE2E.ContextInfo{Expiration: ptrU32(604800)},
+		}}
+		env, _, reason := Normalize(msgEvent(chat, sender, false, docWithCaption(withExp)), defaultOpts)
+		if env.EphemeralExpiration != 604800 {
+			t.Fatalf("leaf ContextInfo.Expiration = %d, want 604800 (reason=%s)", env.EphemeralExpiration, reason)
+		}
+		if env.IsViewOnce {
+			t.Fatal("an expiration-only frame must not be flagged view-once")
+		}
+	})
+	// ChainPrivacyFlags is the authoritative direct surface.
+	if p := ChainPrivacyFlags(viewOnce(deviceSent(leaf))); !p.ViewOnce || p.Expiration != 0 {
+		t.Errorf("ChainPrivacyFlags view-once->device = %+v, want ViewOnce", p)
+	}
+	if p := ChainPrivacyFlags(deviceSent(ephemeral(leaf))); !p.Ephemeral {
+		t.Errorf("ChainPrivacyFlags ephemeral->device = %+v, want Ephemeral", p)
 	}
 }
 
@@ -728,5 +830,136 @@ func TestNormalizeUnderBudget(t *testing.T) {
 	t.Logf("BenchmarkNormalize: %d ns/op, %d allocs/op", int(nsPerOp), int(res.AllocsPerOp()))
 	if nsPerOp > 5_000 {
 		t.Errorf("normalize budget exceeded: %.0f ns/op (limit 5000)", nsPerOp)
+	}
+}
+
+// ---- revoke / antidelete (v1 utils.js:294,610-616) -------------------------
+
+// TestNormalizeRevoke proves a member protocol REVOKE frame is classified as
+// KindRevoke with the deleted message id, while the bot's own revoke is skipped.
+func TestNormalizeRevoke(t *testing.T) {
+	revoke := func(target string, fromMe bool) *waE2E.Message {
+		return &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_REVOKE.Enum(),
+			Key:  &waCommon.MessageKey{ID: proto.String(target), RemoteJID: proto.String("12025550123@g.us")},
+		}}
+	}
+	env, decision, reason := Normalize(msgEvent(groupJID(), userJID("628222"), false, revoke("ABC123", false)), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("revoke decision = %v (%s), want DecisionNext", decision, reason)
+	}
+	if env.Kind != KindRevoke || env.RevokeTargetID != "ABC123" {
+		t.Fatalf("revoke env = kind %v target %q", env.Kind, env.RevokeTargetID)
+	}
+	// The bot's own revoke is skipped (v1 !is.me).
+	if _, decision, _ := Normalize(msgEvent(groupJID(), userJID("628222"), true, revoke("ABC123", true)), defaultOpts); decision != DecisionSkip {
+		t.Fatalf("from-me revoke decision = %v, want DecisionSkip", decision)
+	}
+}
+
+// TestPreparePrivacyHelpers exercises HasPrivateWrapper / CloneAllowedLeaf: the
+// antidelete privacy gate (view-once ANY wrapper incl. a quote; ephemeral).
+func TestPreparePrivacyHelpers(t *testing.T) {
+	img := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
+	vo := &waE2E.Message{ViewOnceMessage: &waE2E.FutureProofMessage{Message: img}}
+	if !HasPrivateWrapper(vo) {
+		t.Fatal("view-once wrapper must be detected")
+	}
+	eph := &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{Conversation: proto.String("x")}}}
+	if !HasPrivateWrapper(eph) {
+		t.Fatal("ephemeral wrapper must be detected")
+	}
+	// A view-once QUOTE disqualifies the frame too.
+	quoted := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String("halo"),
+		ContextInfo: &waE2E.ContextInfo{QuotedMessage: vo},
+	}}
+	if !HasPrivateWrapper(quoted) {
+		t.Fatal("a view-once quote must be detected")
+	}
+	plain := &waE2E.Message{Conversation: proto.String("halo")}
+	if HasPrivateWrapper(plain) {
+		t.Fatal("a plain conversation must not be private-wrapped")
+	}
+	// CloneAllowedLeaf: allowed leaf cloned, quote stripped; unsupported -> nil.
+	withCtx := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String("halo"),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"a@s"}},
+	}}
+	got := CloneAllowedLeaf(withCtx)
+	if got == nil || got.GetExtendedTextMessage().GetContextInfo() != nil {
+		t.Fatalf("allowed leaf clone = %+v", got)
+	}
+	if withCtx.GetExtendedTextMessage().GetContextInfo() == nil {
+		t.Fatal("the original frame must not be mutated")
+	}
+	if CloneAllowedLeaf(&waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{}}) != nil {
+		t.Fatal("unsupported leaf must clone to nil")
+	}
+	if CloneAllowedLeaf(&waE2E.Message{StickerMessage: &waE2E.StickerMessage{}}) == nil {
+		t.Fatal("sticker leaf should be allowed")
+	}
+	if CloneAllowedLeaf(vo) == nil {
+		t.Fatal("CloneAllowedLeaf itself does not judge privacy; the caller gates view-once")
+	}
+}
+
+// ---- prefix contract: nil vs explicit-empty (v1 utils.js:10-17,240-264) ----
+
+// TestPrefixNilVsEmptyContract proves the no-prefix contract: a nil Prefixes
+// list defaults to ".", while an EXPLICIT empty list is no-prefix mode where
+// only a KnownCommand promotes the first token. An unknown plain word stays
+// prose (empty Command) so it cannot become a ghost command.
+func TestPrefixNilVsEmptyContract(t *testing.T) {
+	base := userJID("628123456789")
+
+	// nil => default "."
+	env, decision, _ := Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: ptrStr(".menu")}),
+		NormalizeOptions{})
+	if decision != DecisionNext || env.Command != "menu" || env.Prefix != "." {
+		t.Fatalf("nil prefixes: cmd=%q prefix=%q decision=%v, want menu/.", env.Command, env.Prefix, decision)
+	}
+
+	// explicit empty, no KnownCommand: nothing is a command.
+	env, decision, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: ptrStr("menu")}),
+		NormalizeOptions{Prefixes: []string{}})
+	if decision != DecisionNext || env.Command != "" || env.Prefix != "" {
+		t.Fatalf("empty prefixes bare word: cmd=%q, want empty prose", env.Command)
+	}
+
+	// explicit empty + KnownCommand: known first token becomes a command.
+	known := func(tok string) bool { return tok == "menu" || tok == "yt" }
+	env, _, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: ptrStr("MENU all")}),
+		NormalizeOptions{Prefixes: []string{}, KnownCommand: known})
+	if env.Command != "menu" || env.Prefix != "" || env.RawArgs != "all" {
+		t.Fatalf("known no-prefix: cmd=%q prefix=%q args=%q, want menu//all", env.Command, env.Prefix, env.RawArgs)
+	}
+	// The recognized token is lowercased and the rest is argv-trimmed.
+	if len(env.Args) != 1 || env.Args[0] != "all" {
+		t.Fatalf("no-prefix args = %v, want [all]", env.Args)
+	}
+
+	// explicit empty + unknown plain word: stays prose (AI lane), not a ghost.
+	env, _, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: ptrStr("halo apa kabar")}),
+		NormalizeOptions{Prefixes: []string{}, KnownCommand: known})
+	if env.Command != "" || env.Prefix != "" {
+		t.Fatalf("unknown bare word must stay prose, got cmd=%q", env.Command)
+	}
+}
+
+// TestPrefixFromMeNoPrefixRequiresKnown proves a from-me self-command only runs
+// in no-prefix mode when the token is known; an unknown bare word is skipped
+// (never a from_me ghost command).
+func TestPrefixFromMeNoPrefixRequiresKnown(t *testing.T) {
+	base := userJID("628123456789")
+	known := func(tok string) bool { return tok == "d" }
+	opts := NormalizeOptions{Prefixes: []string{}, KnownCommand: known, AllowFromMeCommands: true}
+
+	env, decision, _ := Normalize(msgEvent(base, base, true, &waE2E.Message{Conversation: ptrStr("d")}), opts)
+	if decision != DecisionNext || env.Command != "d" {
+		t.Fatalf("from-me known no-prefix: cmd=%q decision=%v, want d/next", env.Command, decision)
+	}
+	if _, decision, reason := Normalize(msgEvent(base, base, true, &waE2E.Message{Conversation: ptrStr("halo")}), opts); decision != DecisionSkip || reason != "from_me" {
+		t.Fatalf("from-me unknown no-prefix = (%v,%s), want skip/from_me", decision, reason)
 	}
 }

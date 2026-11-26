@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
@@ -208,18 +210,33 @@ func TestSetLiveControlsRoundTripAndNoLinkPreviewAdvertised(t *testing.T) {
 	if strings.Contains(strings.ToLower(h.msgr.replies[len(h.msgr.replies)-1]), "linkpreview") {
 		t.Fatal("inactive linkpreview advertised")
 	}
+	checkLinkPreview := func(want bool) {
+		t.Helper()
+		if got := h.cfg.Snapshot().Cfg.LinkPreview; got != want {
+			t.Fatalf("live linkpreview = %v, want %v", got, want)
+		}
+		loaded, _, err := config.LoadFileWithRecovery(filepath.Join(h.cfgDir, "config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := loaded.Cfg.LinkPreview; got != want {
+			t.Fatalf("persisted linkpreview = %v, want %v", got, want)
+		}
+	}
 	if err := invokeUX(t, h, uxEnvelope("set", "linkpreview", "on"), true); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "belum tersedia") {
-		t.Fatal("direct linkpreview request not truthful")
-	}
+	checkLinkPreview(true)
 	if err := invokeUX(t, h, uxEnvelope("set"), true); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(strings.ToLower(h.msgr.replies[len(h.msgr.replies)-1]), "linkpreview") {
 		t.Fatal("linkpreview advertised in hub")
 	}
+	if err := invokeUX(t, h, uxEnvelope("set", "linkpreview", "off"), true); err != nil {
+		t.Fatal(err)
+	}
+	checkLinkPreview(false)
 
 	h.deps.EphemeralToggle = func(context.Context, ephemeral.ScopeStates, ephemeral.Scope, bool) error {
 		return errors.New("offline")
@@ -240,5 +257,48 @@ func TestSetNilConfigIsExplicit(t *testing.T) {
 	}
 	if !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "belum dimuat") {
 		t.Fatal("missing nil-config explanation")
+	}
+}
+
+// TestSetPublicLivePersistAndTakesEffect proves `.set public` is a LIVE
+// setting: the owner command persists it to disk, publishes it on the Snapshot
+// the dispatcher reads per dispatch (no restart-required UsageError), and
+// off/on round-trips. Red before the live boolOption existed: the key returned
+// a UsageError refusing the change.
+func TestSetPublicLivePersistAndTakesEffect(t *testing.T) {
+	h := newHarness(t)
+	if h.cfg.Snapshot().Cfg.Public {
+		t.Fatal("seed config should start private")
+	}
+	if err := invokeUX(t, h, uxEnvelope("set", "public", "on"), true); err != nil {
+		t.Fatalf("set public on: %v", err)
+	}
+	if !h.cfg.Snapshot().Cfg.Public {
+		t.Fatal("cfg.public not updated in the live snapshot")
+	}
+	loaded, _, err := config.LoadFileWithRecovery(filepath.Join(h.cfgDir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.Cfg.Public {
+		t.Fatal("cfg.public not persisted to disk")
+	}
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "On") {
+		t.Fatalf("public-on reply = %q", out)
+	}
+
+	if err := invokeUX(t, h, uxEnvelope("set", "public", "off"), true); err != nil {
+		t.Fatalf("set public off: %v", err)
+	}
+	if h.cfg.Snapshot().Cfg.Public {
+		t.Fatal("cfg.public not turned off live")
+	}
+
+	// The hub advertises the live public control (owner can find it).
+	if err := invokeUX(t, h, uxEnvelope("set"), true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "Mode akses publik") {
+		t.Fatal("set hub omits the live public setting")
 	}
 }

@@ -89,7 +89,7 @@ func TestSecuredTransportClonesPinsAndPreserves(t *testing.T) {
 		TLSClientConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
 		DisableCompression: true,
 		DialTLSContext:     func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("custom") },
-		DialTLS:            func(string, string) (net.Conn, error) { return nil, errors.New("custom") },
+		DialTLS:            func(string, string) (net.Conn, error) { return nil, errors.New("custom") }, //nolint:staticcheck // SA1019: boundary test sets the legacy field to prove the transport clears both
 	}
 	client := &http.Client{Transport: base, Timeout: 5 * time.Second}
 
@@ -109,8 +109,8 @@ func TestSecuredTransportClonesPinsAndPreserves(t *testing.T) {
 	}
 	// A custom TLS dial would open the socket itself and bypass the IP pin; the
 	// clone must clear it and keep the TLS config/SNI verification instead.
-	if tr.DialTLS != nil || tr.DialTLSContext != nil {
-		t.Fatalf("custom TLS dial not cleared: DialTLS=%v DialTLSContext=%v", tr.DialTLS != nil, tr.DialTLSContext != nil)
+	if tr.DialTLS != nil || tr.DialTLSContext != nil { //nolint:staticcheck // SA1019: asserts the legacy DialTLS is cleared, not just DialTLSContext
+		t.Fatalf("custom TLS dial not cleared: DialTLS=%v DialTLSContext=%v", tr.DialTLS != nil, tr.DialTLSContext != nil) //nolint:staticcheck // SA1019: reads the legacy field as part of the cleared-fields contract
 	}
 	// User transport settings survive the clone (Clone deep-copies the TLS
 	// config, so compare the value, not the pointer).
@@ -118,9 +118,9 @@ func TestSecuredTransportClonesPinsAndPreserves(t *testing.T) {
 		t.Fatalf("clone dropped user settings")
 	}
 	// The caller's transport is never mutated.
-	if base.Proxy == nil || base.DialContext != nil || base.DialTLS == nil || base.DialTLSContext == nil {
+	if base.Proxy == nil || base.DialContext != nil || base.DialTLS == nil || base.DialTLSContext == nil { //nolint:staticcheck // SA1019: proves the caller's legacy DialTLS is left intact
 		t.Fatalf("caller transport mutated: proxy-nil=%v dialctx-set=%v dialtls-nil=%v dialtlsctx-nil=%v",
-			base.Proxy == nil, base.DialContext != nil, base.DialTLS == nil, base.DialTLSContext == nil)
+			base.Proxy == nil, base.DialContext != nil, base.DialTLS == nil, base.DialTLSContext == nil) //nolint:staticcheck // SA1019: reads the legacy field as part of the no-mutation contract
 	}
 	// Client timeouts are untouched.
 	if client.Timeout != 5*time.Second {
@@ -215,7 +215,7 @@ func TestSafeFetchRejectsBeforeFetch(t *testing.T) {
 	}
 
 	// nil ctx is tolerated (no request is made for a blocked URL).
-	if _, _, err := SafeFetch(nil, client, "http://127.0.0.1/", 1024); !errors.Is(err, ErrPrivateAddress) {
+	if _, _, err := SafeFetch(nil, client, "http://127.0.0.1/", 1024); !errors.Is(err, ErrPrivateAddress) { //nolint:staticcheck // SA1012: deliberate contract test that a nil ctx is tolerated on the blocked-URL path
 		t.Fatalf("nil ctx + LAN err = %v", err)
 	}
 }

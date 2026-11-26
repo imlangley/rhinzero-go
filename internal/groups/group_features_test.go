@@ -43,15 +43,31 @@ func TestShouldModerateAdminBypass(t *testing.T) {
 
 func TestShouldModerateMediaAndToxic(t *testing.T) {
 	f := store.GroupFeatures{Antitoxic: true}
-	if v := ShouldModerate(f, IncomingMessage{Text: "dasar tolol"}); v.Action != ActionDelete {
+	if v := ShouldModerate(f, IncomingMessage{Text: "dasar tolol", BotIsAdmin: true}); v.Action != ActionDelete {
 		t.Fatalf("toxic not deleted: %+v", v)
 	}
+	// The delete/kick family fails closed when the bot is not an admin.
+	if v := ShouldModerate(f, IncomingMessage{Text: "dasar tolol"}); v.Action != ActionNone {
+		t.Fatalf("non-bot-admin must not enforce: %+v", v)
+	}
 	f = store.GroupFeatures{AntiVoice: true}
-	if v := ShouldModerate(f, IncomingMessage{Media: MediaVoice}); v.Reason != "antivoice" {
+	if v := ShouldModerate(f, IncomingMessage{Media: MediaVoice, BotIsAdmin: true}); v.Reason != "antivoice" {
 		t.Fatalf("voice not blocked: %+v", v)
 	}
-	if v := ShouldModerate(f, IncomingMessage{Media: MediaImage}); v.Action != ActionNone {
+	if v := ShouldModerate(f, IncomingMessage{Media: MediaImage, BotIsAdmin: true}); v.Action != ActionNone {
 		t.Fatalf("image should pass when only antiimg off: %+v", v)
+	}
+}
+
+// TestShouldModeratePerGroupBadword proves group-owned literal words still fire
+// after the default vocabulary was reduced to v1's checked-in local baseline.
+func TestShouldModeratePerGroupBadword(t *testing.T) {
+	f := store.GroupFeatures{Antitoxic: true, Badwords: []string{"budot"}}
+	if v := ShouldModerate(f, IncomingMessage{Text: "dasar budot", BotIsAdmin: true}); v.Action != ActionDelete || v.Reason != "antitoxic" {
+		t.Fatalf("per-group badword must delete: %+v", v)
+	}
+	if v := ShouldModerate(f, IncomingMessage{Text: "halo semua", BotIsAdmin: true}); v.Action != ActionNone {
+		t.Fatalf("clean text must not fire: %+v", v)
 	}
 }
 
@@ -117,5 +133,77 @@ func TestNextWeeklyRun(t *testing.T) {
 	next := NextWeeklyRun(now, time.Monday, 9, 0, loc)
 	if next.Weekday() != time.Monday || next.Hour() != 9 || !next.After(now) {
 		t.Fatalf("weekly = %v", next)
+	}
+}
+
+// TestAutoDownloadCommand proves the v1 autodownload allow-list: only SUPPORTED
+// platforms map to a command; custom-only (spotify/mediafire/github) and
+// unknown hosts do not, and a lookalike domain never matches.
+func TestAutoDownloadCommand(t *testing.T) {
+	cases := map[string]string{
+		"https://youtu.be/dQw4w9WgXcQ":        "yt",
+		"https://www.youtube.com/watch?v=x":   "yt",
+		"https://music.youtube.com/watch?v=x": "yt",
+		"https://vt.tiktok.com/abc":           "tt", // real share subdomain of tiktok.com
+		"https://www.tiktok.com/@x/video/1":   "tt",
+		"https://twitter.com/x/status/1":      "x",
+		"https://x.com/x/status/1":            "x",
+		"https://redd.it/abc":                 "rd",
+		"https://pin.it/abc":                  "pinterestdl",
+		"https://artist.bandcamp.com/album/x": "bandcamp", // canonical name, NOT bc (owner broadcast alias)
+		"https://open.spotify.com/track/1":    "",         // custom-only
+		"https://www.mediafire.com/file/1":    "",         // custom-only
+		"https://github.com/a/b":              "",         // custom-only
+		"https://notyoutube.com/watch?v=x":    "",         // lookalike
+		"https://evil.com/youtube.com/watch":  "",         // host is evil.com
+		"not a url":                           "",
+		"":                                    "",
+	}
+	for in, want := range cases {
+		if got := AutoDownloadCommand(in); got != want {
+			t.Errorf("AutoDownloadCommand(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// A real TikTok subdomain still matches.
+	if got := AutoDownloadCommand("https://www.tiktok.com/@a/video/1"); got != "tt" {
+		t.Errorf("tiktok subdomain = %q, want tt", got)
+	}
+}
+
+// TestAutoStickerEligible proves only images/videos are autosticker-eligible.
+func TestAutoStickerEligible(t *testing.T) {
+	for _, m := range []MediaClass{MediaImage, MediaVideo} {
+		if !AutoStickerEligible(m) {
+			t.Errorf("%q should be autosticker-eligible", m)
+		}
+	}
+	for _, m := range []MediaClass{MediaNone, MediaSticker, MediaVoice, MediaDoc, MediaAudio, MediaStkPack} {
+		if AutoStickerEligible(m) {
+			t.Errorf("%q must not be autosticker-eligible", m)
+		}
+	}
+}
+
+// TestAntitagswVerdict proves the status-mention guard fires only for a group
+// status mention from a non-owner/non-admin member with the bot able to act.
+func TestAntitagswVerdict(t *testing.T) {
+	on := store.GroupFeatures{Antitagsw: true}
+	statusMsg := IncomingMessage{IsGroupStatusMention: true, BotIsAdmin: true}
+	if v := AntitagswVerdict(on, statusMsg); v.Action != ActionDelete || v.Reason != "antitagsw" {
+		t.Fatalf("antitagsw should delete: %+v", v)
+	}
+	// Off toggle, non-status frame, admin/owner/from-me, and non-bot-admin all
+	// fail closed.
+	if v := AntitagswVerdict(store.GroupFeatures{}, statusMsg); v.Action != ActionNone {
+		t.Fatalf("off toggle must not fire: %+v", v)
+	}
+	if v := AntitagswVerdict(on, IncomingMessage{BotIsAdmin: true}); v.Action != ActionNone {
+		t.Fatalf("non-status frame must not fire: %+v", v)
+	}
+	if v := AntitagswVerdict(on, IncomingMessage{IsGroupStatusMention: true, BotIsAdmin: true, SenderIsAdmin: true}); v.Action != ActionNone {
+		t.Fatalf("admin must bypass: %+v", v)
+	}
+	if v := AntitagswVerdict(on, IncomingMessage{IsGroupStatusMention: true}); v.Action != ActionNone {
+		t.Fatalf("non-bot-admin must not enforce: %+v", v)
 	}
 }

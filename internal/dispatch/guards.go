@@ -139,6 +139,7 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	ctx = withReplyEnvelope(ctx, env)
 	timer.Mark(observability.StageIngest)
 
+	var cc *CommandContext
 	// finish journals the outcome, closes the timing span, and emits the
 	// single command_latency line (v1 dispatcher.js:388 parity).
 	finish := func(failed bool) func(Result) Result {
@@ -146,6 +147,9 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 			outcome := ingest.OutcomeSucceeded
 			if failed {
 				outcome = ingest.OutcomeFailedRetryOnce
+				if cc != nil && cc.effectDone.Load() {
+					outcome = ingest.OutcomeFailedNoRetry
+				}
 			}
 			if d.Deduper != nil {
 				d.Deduper.Mark(env.ChatJID, env.MessageID, outcome, now)
@@ -173,20 +177,35 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 		return ResultUnknownCommand
 	}
 	spec := &route.Spec
-	cc := &CommandContext{Envelope: env, Timer: timer, Reply: d.Reply}
+	cc = &CommandContext{Envelope: env, Timer: timer, Reply: d.Reply}
+	if d.Reply != nil {
+		cc.Reply = trackedReply{ReplyMessenger: d.Reply, cc: cc}
+	}
 	if d.Owner != nil {
 		cc.IsOwner = d.Owner(env.SenderJID, env.SenderLID)
 	}
 
 	reject := func(reason, msg string) Result {
 		logger.Debug("dispatch_rejected", slog.String("reason", reason), slog.String("cmd", spec.Name))
-		d.reply(ctx, logger, cc, env, msg)
+		if err := d.reply(ctx, logger, cc, env, msg); err != nil {
+			return d.fail(logger, finish(true), env, err, "guard_reply_failed")
+		}
 		return finish(false)(ResultGuardRejected)
 	}
 
 	// Private mode: owners only (v1 cfg.public == false).
 	if d.Config != nil && !d.Config() && !cc.IsOwner {
 		return reject("private_mode", "bot lagi mode privat, hubungi owner buat akses ya 🙏")
+	}
+	if d.DB != nil && !cc.IsOwner {
+		banned, err := d.DB.UserBanned(ctx, credits.CanonicalUserJID(env.SenderJID), now.UnixMilli())
+		if err != nil {
+			logger.Warn("user_ban_check_failed", "err", err)
+			return finish(true)(ResultFailed)
+		}
+		if banned {
+			return finish(false)(ResultGuardRejected)
+		}
 	}
 
 	// Group command ban.
@@ -205,7 +224,7 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	if env.Kind == ingest.KindReaction && !spec.AllowReaction && env.ReactionTargetID != "" {
 		logger.Warn("reaction_command_aborted", slog.String("reason", "reaction_not_allowed"), slog.String("cmd", spec.Name))
 		if d.AbortReaction != nil {
-			d.AbortReaction(ctx, cc, "reaction_not_allowed")
+			d.AbortReaction(ProgressContext(ctx), cc, "reaction_not_allowed")
 		}
 		return finish(false)(ResultGuardRejected)
 	}
@@ -261,7 +280,8 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	lease, err := d.Credits.ReserveForCommandSpec(ctx, env.SenderJID, costTrigger, cc.IsOwner, routeCostSpec(spec, costTrigger))
 	if err != nil {
 		if errors.Is(err, store.ErrInsufficientCredits) {
-			return d.creditReply(logger, ctx, finish(false), cc, env, spec.Name)
+			result := d.creditReply(logger, ctx, cc, env, spec.Name)
+			return finish(result == ResultFailed)(result)
 		}
 		return d.fail(logger, finish(true), env, err, "credit_reserve_failed")
 	}
@@ -285,8 +305,9 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 					slog.String("cmd", spec.Name), slog.Any("panic", r), slog.String("stack", string(debug.Stack())))
 			}
 		}()
-		return spec.Handler(ctx, cc)
+		return spec.Handler(context.WithValue(ctx, commandContextKey{}, cc), cc)
 	}()
+	cc.Reply = d.Reply // Financial/usage feedback is not evidence of handler completion.
 
 	// Financial finalization runs on a short DETACHED budget: an already
 	// admitted command must still close its reservation exactly once even
@@ -313,11 +334,18 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 			return d.fail(logger, finish(true), env, refundErr, "usage_refund_failed")
 		}
 		if usageErr.Message != "" {
-			d.replyDetached(ctx, logger, cc, env, usageErr.Message)
+			if err := d.replyDetached(ctx, logger, cc, env, usageErr.Message); err != nil {
+				return d.fail(logger, finish(true), env, err, "usage_reply_failed")
+			}
 		}
 		return finish(false)(ResultOK)
 	}
 
+	if handlerErr == nil && !cc.MediaFailed() {
+		if !cc.effectDone.Load() {
+			handlerErr = errors.New("dispatch: handler completed without delivery or effect evidence")
+		}
+	}
 	if handlerErr == nil && !cc.MediaFailed() {
 		if err := lease.Commit(finalizeCtx); err != nil {
 			// Honest failure: never report success, never count usage over an
@@ -369,10 +397,10 @@ func (d *Dispatcher) finalizeBudget(ctx context.Context) (context.Context, conte
 // travel on the handler ctx's identity; only the deadline is detached so a
 // cancellation cannot silence the one message that closes the outcome.
 // Network work must never use this.
-func (d *Dispatcher) replyDetached(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, msg string) {
+func (d *Dispatcher) replyDetached(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, msg string) error {
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), typingCleanupTimeout)
 	defer cancel()
-	d.reply(sendCtx, logger, cc, env, msg)
+	return d.reply(sendCtx, logger, cc, env, msg)
 }
 
 func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Envelope, chatKind string, timer *observability.CommandTimer, result Result, started time.Time) {
@@ -401,25 +429,12 @@ func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Enve
 	)
 }
 
-// routeCostSpec resolves the cost for one dispatch. The typed trigger is the
-// ledger command; its static entry is the baseline. The v1 exception is
-// featureCosts.js:191-201: a voice-CATALOG alias is billed the elevenlabs tier
-// (8) even though it is not a table key (.prabowo1 → 8). Only the voice route
-// opts in, and only for aliases that are neither its meta aliases (voice/tts/
-// vn) nor a table key; so .tts/.vn keep their ordinary fallback (1) and a table
-// name still wins. The route identity is the trust boundary — no global voice
-// cache or runtime catalog is consulted.
+// Voice aliases share one synthesis price; other routes retain explicit trigger costs.
 func routeCostSpec(spec *RouteSpec, trigger string) credits.CostSpec {
-	static := credits.CommandCost(trigger)
-	if spec.Name != "voice" {
-		return static
+	if spec.Name == "voice" {
+		return credits.CommandCost("elevenlabs")
 	}
-	switch trigger {
-	case "voice", "tts", "vn":
-		return static // meta aliases keep their ordinary (table/fallback) cost
-	}
-	// A catalog alias of the voice route: bill the elevenlabs tier.
-	return credits.CommandCost("elevenlabs")
+	return credits.CommandCost(trigger)
 }
 
 // refundFeedback sends the ONE bounded user-visible outcome for a failed
@@ -442,6 +457,9 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	if handlerErr != nil {
 		prefix = fmt.Sprintf("aduh, command *%s* gagal diproses 😢", specName)
 	}
+	if cc.effectDone.Load() {
+		prefix = fmt.Sprintf("ada aksi atau kiriman *%s* yang sudah diterima, tetapi penyelesaiannya gagal. jangan ulang otomatis.", specName)
+	}
 	msg := prefix
 	if !lease.Noop { // owners / cost-0 commands have no amount to report
 		switch {
@@ -458,7 +476,7 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	// Detach from a possibly-canceled request ctx with a short bounded budget:
 	// this is the final financial feedback for an already-admitted command, so
 	// a cancellation must not silence it.
-	d.replyDetached(ctx, logger, cc, env, msg)
+	_ = d.replyDetached(ctx, logger, cc, env, msg) // The failed outcome and refund remain valid if feedback fails.
 }
 
 // rateLimitFor resolves the effective per-minute limit for a route.
@@ -490,12 +508,12 @@ func (d *Dispatcher) fail(logger *slog.Logger, fin func(Result) Result, env inge
 	return fin(ResultFailed)
 }
 
-// reply sends feedback; send errors are logged, never fatal — the guard
-// verdict stands regardless. Quoting follows the frame kind: reactions quote
+// reply returns delivery errors separately from the guard or financial verdict.
+// Quoting follows the frame kind: reactions quote
 // the reaction target, messages quote the command message.
-func (d *Dispatcher) reply(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, msg string) {
+func (d *Dispatcher) reply(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, msg string) error {
 	if cc == nil || cc.Reply == nil {
-		return
+		return errors.New("dispatch: reply transport unavailable")
 	}
 	quoted := env.MessageID
 	if env.Kind == ingest.KindReaction {
@@ -503,12 +521,14 @@ func (d *Dispatcher) reply(ctx context.Context, logger *slog.Logger, cc *Command
 	}
 	if err := cc.Reply.ReplyText(ctx, env.ChatJID, quoted, env.SenderJID, msg); err != nil {
 		logger.Warn("guard_reply_failed", slog.Any("err", err))
+		return err
 	}
+	return nil
 }
 
 // creditReply answers ErrInsufficientCredits with the live balance and the
 // WIB reset label (v1 message parity).
-func (d *Dispatcher) creditReply(logger *slog.Logger, ctx context.Context, fin func(Result) Result, cc *CommandContext, env ingest.Envelope, cmd string) Result {
+func (d *Dispatcher) creditReply(logger *slog.Logger, ctx context.Context, cc *CommandContext, env ingest.Envelope, cmd string) Result {
 	msg := fmt.Sprintf("credit lu kurang nih 😭\ncommand *%s* butuh credit.\nsisa lu 0 credit, reset nanti.", cmd)
 	if st, err := d.Credits.PeekStatus(ctx, env.SenderJID, env.PushName, cc.IsOwner, nil); err == nil {
 		msg = fmt.Sprintf("credit lu kurang nih 😭\ncommand *%s* butuh credit.\nsisa lu %d credit, reset %s.",
@@ -516,8 +536,10 @@ func (d *Dispatcher) creditReply(logger *slog.Logger, ctx context.Context, fin f
 	} else {
 		logger.Warn("credit_status_peek_failed", slog.Any("err", err))
 	}
-	d.reply(ctx, logger, cc, env, msg)
-	return fin(ResultInsufficientCredits)
+	if err := d.reply(ctx, logger, cc, env, msg); err != nil {
+		return ResultFailed
+	}
+	return ResultInsufficientCredits
 }
 
 // recordUsage bumps the per-user command counter; best-effort telemetry on

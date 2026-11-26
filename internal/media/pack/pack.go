@@ -26,7 +26,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,10 +52,11 @@ const (
 	// StickersPerPack is v1 STICKERS_PER_PACK: packs are consecutive slices of
 	// the ordered scope, never duplicated.
 	StickersPerPack = 60
-	// PackName and Publisher are the WhatsApp pack identity, matching the
-	// 『 R 』 watermark stamped into every generated sticker's EXIF.
-	PackName  = "『 R 』"
-	Publisher = "『 R 』"
+	// PackName and Publisher are the WhatsApp pack identity
+	// (v1 toolkit/media/stickerPackStore.js:11-12,316-317), separate from the
+	// 『 R 』 EXIF watermark the maker commands stamp (maker_cmds.go).
+	PackName  = "rhinzu pack"
+	Publisher = "rhin"
 	// MaxStickerBytes is WhatsApp's per-sticker WebP ceiling.
 	MaxStickerBytes = 1 << 20
 	// MaxStickerDimension bounds the cover decode.
@@ -61,8 +64,10 @@ const (
 	// CoverSide is the square pack cover/tray size.
 	CoverSide = 252
 
-	defaultEmoji = "🦏"
-	blobSuffix   = ".webp"
+	defaultEmoji  = "🦏"
+	blobSuffix    = ".webp"
+	soundSuffix   = ".sound"
+	MaxSoundBytes = 2 << 20
 	// animProbeBytes is enough to see the RIFF/WEBP header plus a VP8X chunk and
 	// the fourcc of the animation chunk that follows it, without reading a whole
 	// sticker just to count animated entries.
@@ -114,6 +119,36 @@ func ScopeKey(chatID string) string { return scopeKey(chatID) }
 // content addressed: identical bytes are stored once, so a re-capture in the
 // same chat is a no-op that keeps the sticker's original position.
 func (s *Store) Capture(ctx context.Context, chatID string, webp []byte) error {
+	return s.capture(ctx, chatID, webp, nil)
+}
+
+// SoundSticker is the bounded audio payload paired with a stored WebP.
+type SoundSticker struct {
+	Audio      []byte
+	DurationMS uint32
+	Waveform   []byte
+}
+
+// CaptureSound stores a bot-produced sound sticker after its send was accepted.
+func SoundKey(webp, audio []byte) string {
+	h := sha256.New()
+	var size [8]byte
+	binary.LittleEndian.PutUint32(size[:4], uint32(len(webp)))
+	binary.LittleEndian.PutUint32(size[4:], uint32(len(audio)))
+	_, _ = h.Write(size[:])
+	_, _ = h.Write(webp)
+	_, _ = h.Write(audio)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Store) CaptureSound(ctx context.Context, chatID string, webp []byte, audio []byte, durationMS uint32, waveform []byte) error {
+	if len(audio) == 0 || len(audio) > MaxSoundBytes || durationMS == 0 || durationMS > 10000 || len(waveform) != 64 {
+		return errors.New("pack: invalid sound sticker audio metadata")
+	}
+	return s.capture(ctx, chatID, webp, &SoundSticker{Audio: audio, DurationMS: durationMS, Waveform: waveform})
+}
+
+func (s *Store) capture(ctx context.Context, chatID string, webp []byte, sound *SoundSticker) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -142,13 +177,67 @@ func (s *Store) Capture(ctx context.Context, chatID string, webp []byte) error {
 		return fmt.Errorf("pack: create scope: %w", err)
 	}
 	name := blobName(scope, hash)
-	if _, err := s.root.Stat(name); err == nil {
-		return nil // already captured in this chat
-	}
-	if err := s.writeFileAtomic(name, webp); err != nil {
+	if _, err := s.root.Stat(name); errors.Is(err, fs.ErrNotExist) {
+		if err := s.writeFileAtomic(name, webp); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
-	return s.enforceCap(scope)
+	if sound != nil {
+		// Audio bytes are part of the key: distinct sound tracks never overwrite.
+		key := SoundKey(webp, sound.Audio)
+		var raw bytes.Buffer
+		_ = binary.Write(&raw, binary.LittleEndian, sound.DurationMS)
+		_ = binary.Write(&raw, binary.LittleEndian, uint32(len(webp)))
+		_ = binary.Write(&raw, binary.LittleEndian, uint32(len(sound.Audio)))
+		_, _ = raw.Write(sound.Waveform)
+		_, _ = raw.Write(webp)
+		_, _ = raw.Write(sound.Audio)
+		if err := s.writeFileAtomic(soundName(scope, key), raw.Bytes()); err != nil {
+			return err
+		}
+	}
+	if err := s.enforceCap(scope); err != nil {
+		return err
+	}
+	return s.enforceSoundCap(scope)
+}
+
+// SoundSticker reads a persisted sound sticker by its WebP+audio content key.
+func (s *Store) SoundSticker(ctx context.Context, chatID, key string) ([]byte, SoundSticker, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, SoundSticker{}, err
+	}
+	if !isHash(key) {
+		return nil, SoundSticker{}, errors.New("pack: bad sound sticker hash")
+	}
+	f, err := s.root.Open(soundName(scopeKey(chatID), key))
+	if err != nil {
+		return nil, SoundSticker{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, SoundSticker{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > MaxStickerBytes+MaxSoundBytes+76 {
+		return nil, SoundSticker{}, errors.New("pack: invalid sound sticker file size")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, MaxStickerBytes+MaxSoundBytes+77))
+	if err != nil {
+		return nil, SoundSticker{}, err
+	}
+	if int64(len(raw)) != info.Size() || len(raw) < 76 {
+		return nil, SoundSticker{}, errors.New("pack: corrupt sound sticker")
+	}
+	webpLen, audioLen := binary.LittleEndian.Uint32(raw[4:8]), binary.LittleEndian.Uint32(raw[8:12])
+	if webpLen == 0 || webpLen > MaxStickerBytes || audioLen == 0 || audioLen > MaxSoundBytes || uint64(76)+uint64(webpLen)+uint64(audioLen) != uint64(len(raw)) || SoundKey(raw[76:76+webpLen], raw[76+webpLen:]) != key {
+		return nil, SoundSticker{}, errors.New("pack: invalid sound sticker lengths")
+	}
+	webp := raw[76 : 76+webpLen]
+	sound := SoundSticker{DurationMS: binary.LittleEndian.Uint32(raw[:4]), Waveform: append([]byte(nil), raw[12:76]...), Audio: append([]byte(nil), raw[76+webpLen:]...)}
+	return append([]byte(nil), webp...), sound, nil
 }
 
 // PackInfo describes one pack slice of a chat's ordered cache.
@@ -166,6 +255,10 @@ func (s *Store) List(ctx context.Context, chatID string) ([]PackInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	meta, err := s.Meta(ctx)
+	if err != nil {
+		return nil, err
+	}
 	entries, err := s.listScope(scopeKey(chatID), true)
 	if err != nil {
 		return nil, err
@@ -175,8 +268,8 @@ func (s *Store) List(ctx context.Context, chatID string) ([]PackInfo, error) {
 		chunk := entries[i:min(i+StickersPerPack, len(entries))]
 		p := PackInfo{
 			Number:    i/StickersPerPack + 1,
-			Name:      PackName,
-			Publisher: Publisher,
+			Name:      meta.Name,
+			Publisher: meta.Publisher,
 			Total:     len(chunk),
 		}
 		for _, e := range chunk {
@@ -195,21 +288,152 @@ type Stats struct {
 	Animated        int
 	PackCount       int
 	StickersPerPack int
+	Name            string
 	Publisher       string
 }
 
 // Stats aggregates chat chatID's cache.
 func (s *Store) Stats(ctx context.Context, chatID string) (Stats, error) {
+	meta, err := s.Meta(ctx)
+	if err != nil {
+		return Stats{}, err
+	}
 	packs, err := s.List(ctx, chatID)
 	if err != nil {
 		return Stats{}, err
 	}
-	st := Stats{Publisher: Publisher, StickersPerPack: StickersPerPack, PackCount: len(packs)}
+	st := Stats{Name: meta.Name, Publisher: meta.Publisher, StickersPerPack: StickersPerPack, PackCount: len(packs)}
 	for _, p := range packs {
 		st.Total += p.Total
 		st.Animated += p.Animated
 	}
 	return st, nil
+}
+
+// ── global pack identity ────────────────────────────────────────────────────
+
+const packMetaFile = "pack.json"
+
+// MaxPackMetaLen bounds operator-set pack name/publisher text.
+const MaxPackMetaLen = 60
+
+// PackMeta is the operator-set pack identity. It is GLOBAL (one per bot
+// instance) and applies to every chat's packs; it is text only, so it leaks no
+// per-chat sticker data. Empty fields fall back to the PackName/Publisher
+// defaults. It is the storage seam a future admin panel will read/write.
+type PackMeta struct {
+	Name      string `json:"name,omitempty"`
+	Publisher string `json:"publisher,omitempty"`
+}
+
+// Meta returns the global pack identity, filling defaults for unset fields. A
+// corrupt meta file is an error, never a silent default.
+func (s *Store) Meta(ctx context.Context) (PackMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return PackMeta{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readMetaLocked()
+}
+
+func (s *Store) readMetaLocked() (PackMeta, error) {
+	m := PackMeta{Name: PackName, Publisher: Publisher}
+	f, err := s.root.Open(packMetaFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return m, nil
+	}
+	if err != nil {
+		return PackMeta{}, fmt.Errorf("pack: open meta: %w", err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return PackMeta{}, fmt.Errorf("pack: read meta: %w", err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return m, nil
+	}
+	var stored PackMeta
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return PackMeta{}, fmt.Errorf("pack: corrupt meta: %w", err)
+	}
+	if strings.TrimSpace(stored.Name) != "" {
+		m.Name = stored.Name
+	}
+	if strings.TrimSpace(stored.Publisher) != "" {
+		m.Publisher = stored.Publisher
+	}
+	return m, nil
+}
+
+// SetMeta writes the global pack identity. An empty Name/Publisher clears that
+// key so the default applies. Unknown JSON keys in an existing file are
+// preserved, and a corrupt existing file is rejected rather than overwritten.
+func (s *Store) SetMeta(ctx context.Context, m PackMeta) error {
+	m.Name = strings.TrimSpace(m.Name)
+	m.Publisher = strings.TrimSpace(m.Publisher)
+	if len(m.Name) > MaxPackMetaLen || len(m.Publisher) > MaxPackMetaLen {
+		return fmt.Errorf("pack: meta text exceeds %d characters", MaxPackMetaLen)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fields := map[string]json.RawMessage{}
+	switch f, err := s.root.Open(packMetaFile); {
+	case err == nil:
+		raw, rerr := io.ReadAll(io.LimitReader(f, 64<<10))
+		_ = f.Close()
+		if rerr != nil {
+			return fmt.Errorf("pack: read meta: %w", rerr)
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if uerr := json.Unmarshal(raw, &fields); uerr != nil {
+				return fmt.Errorf("pack: refusing to overwrite corrupt meta: %w", uerr)
+			}
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		// fresh file
+	default:
+		return fmt.Errorf("pack: open meta: %w", err)
+	}
+	setMetaField(fields, "name", m.Name)
+	setMetaField(fields, "publisher", m.Publisher)
+	data, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return fmt.Errorf("pack: encode meta: %w", err)
+	}
+	return s.writeFileAtomic(packMetaFile, data)
+}
+
+// ResetMeta removes the global pack identity so the defaults apply again.
+func (s *Store) ResetMeta(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.root.Remove(packMetaFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("pack: reset meta: %w", err)
+	}
+	return nil
+}
+
+func setMetaField(fields map[string]json.RawMessage, key, val string) {
+	if val == "" {
+		delete(fields, key)
+		return
+	}
+	enc, _ := json.Marshal(val)
+	fields[key] = enc
 }
 
 // StickerRef is one ordered sticker in a pack, without its bytes loaded. Its
@@ -319,6 +543,44 @@ func (s *Store) listScope(scope string, probeAnim bool) ([]scopeEntry, error) {
 // Only content-addressed blob names are ever removed, so operator/unknown files
 // in a scope are preserved. A removal failure is returned, never swallowed: a
 // cache that cannot be bounded must not silently grow forever.
+func soundName(scope, hash string) string { return scope + "/" + hash + soundSuffix }
+
+func (s *Store) enforceSoundCap(scope string) error {
+	f, err := s.root.Open(scope)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	type entry struct {
+		name string
+		mod  time.Time
+	}
+	var sounds []entry
+	for _, de := range entries {
+		if !de.IsDir() && strings.HasSuffix(de.Name(), soundSuffix) && isHash(strings.TrimSuffix(de.Name(), soundSuffix)) {
+			info, err := de.Info()
+			if err != nil {
+				return err
+			}
+			sounds = append(sounds, entry{de.Name(), info.ModTime()})
+		}
+	}
+	sort.Slice(sounds, func(i, j int) bool { return sounds[i].mod.Before(sounds[j].mod) })
+	for _, old := range sounds[:max(0, len(sounds)-ActiveEntryCap)] {
+		if err := s.root.Remove(scope + "/" + old.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) enforceCap(scope string) error {
 	entries, err := s.listScope(scope, false)
 	if err != nil {

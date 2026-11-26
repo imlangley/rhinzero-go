@@ -36,7 +36,13 @@ var liveSettingOptions = []settingOption{
 	boolOption("autoreadpc", "Baca chat pribadi", func(c *config.RuntimeCfg) *bool { return &c.AutoReadPC }),
 	boolOption("autoreadgc", "Baca chat grup", func(c *config.RuntimeCfg) *bool { return &c.AutoReadGC }),
 	boolOption("autoreadsw", "Baca status WhatsApp", func(c *config.RuntimeCfg) *bool { return &c.AutoReadSW }),
+	boolOption("linkpreview", "Preview tautan", func(c *config.RuntimeCfg) *bool { return &c.LinkPreview }),
 	boolOption("ai_private", "AI otomatis di chat pribadi", func(c *config.RuntimeCfg) *bool { return &c.AIInteractive.Private }),
+	{
+		key: "public", label: "Mode akses publik",
+		get: publicModeLabel,
+		set: func(c *config.RuntimeCfg, value string) error { return c.SetPublicAccessMode(value) },
+	},
 	{
 		key: "call", label: "Panggilan masuk",
 		get: func(c *config.RuntimeCfg) string { return callSettingLabel(c.Call) },
@@ -90,6 +96,22 @@ var liveSettingOptions = []settingOption{
 	},
 }
 
+// publicModeLabel mirrors v1's publicLabel (owner.js:124-130).
+func publicModeLabel(c *config.RuntimeCfg) string {
+	switch c.PublicAccessMode() {
+	case "on":
+		return "On"
+	case "onlypc":
+		return "Only Private Chat"
+	case "onlygc":
+		return "Only Group"
+	case "onlyjoingc":
+		return "Only Join Group"
+	default:
+		return "Off"
+	}
+}
+
 func callSettingLabel(c config.CallCfg) string {
 	switch {
 	case c.Block && c.Reject:
@@ -117,12 +139,6 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 		val := ""
 		if len(args) > 1 {
 			val = strings.ToLower(strings.Join(args[1:], " "))
-		}
-		if key == "public" {
-			return &dispatch.UsageError{Message: "Mode akses memakai nilai konfigurasi saat bot mulai; ubah public di konfigurasi lalu mulai ulang bot."}
-		}
-		if key == "linkpreview" {
-			return &dispatch.UsageError{Message: "Linkpreview tersimpan di konfigurasi, tetapi belum tersedia sebagai pengaturan aktif."}
 		}
 		if key == "ephemeral" {
 			return dp.setEphemeral(ctx, cc, val)
@@ -189,11 +205,14 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 	current := option.get(&dp.Config.Snapshot().Cfg)
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	text := fmt.Sprintf("%s sekarang %s.\nPilih aksi yang tersedia.", option.label, current)
-	if option.key == "call" {
+	switch option.key {
+	case "call":
 		text += fmt.Sprintf("\nContoh: %sset call block.", prefix)
-	} else if option.key == "reactsw" {
+	case "reactsw":
 		text += fmt.Sprintf("\nContoh: %sset reactsw on ❤️ 👍 atau %sset reactsw off.", prefix, prefix)
-	} else {
+	case "public":
+		text += fmt.Sprintf("\nContoh: %sset public on, %sset public onlygc, atau %sset public onlyjoingc.", prefix, prefix, prefix)
+	default:
 		text += fmt.Sprintf("\nContoh: %sset %s on atau %sset %s off.", prefix, option.key, prefix, option.key)
 	}
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
@@ -207,9 +226,9 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 		{Title: "Matikan", ID: prefix + "set " + option.key + " off"},
 		{Title: "Kembali", ID: prefix + "set"},
 	}
-	if option.key == "call" || option.key == "reactsw" {
-		// Compound setting values are text-driven; two buttons would imply
-		// that toggling alone is sufficient to choose the required policy.
+	if option.key == "call" || option.key == "reactsw" || option.key == "public" {
+		// Compound values are text-driven; on/off buttons would imply that
+		// toggling alone selects the access policy.
 		return nil
 	}
 	msg, err := interactive.BuildNativeFlowQuickReplies(option.label, text, "Rhin", buttons)
@@ -227,6 +246,8 @@ func settingUsage(prefix string, option *settingOption) string {
 		return usageText("atur respons panggilan masuk", []string{prefix + "set call off", prefix + "set call reject", prefix + "set call block-reject"}, nil)
 	case "reactsw":
 		return usageText("atur reaksi otomatis ke status", []string{prefix + "set reactsw on ❤️ 👍", prefix + "set reactsw off"}, nil)
+	case "public":
+		return usageText("atur mode akses bot", []string{prefix + "set public on", prefix + "set public off", prefix + "set public onlypc", prefix + "set public onlygc", prefix + "set public onlyjoingc"}, nil)
 	default:
 		return usageText("ubah "+strings.ToLower(option.label), []string{prefix + "set " + option.key + " on", prefix + "set " + option.key + " off"}, nil)
 	}
@@ -313,21 +334,6 @@ func menuPrefix(prefix string) string {
 		return "."
 	}
 	return prefix
-}
-
-func boolToggle(key string) func(*config.RuntimeCfg) *bool {
-	switch key {
-	case "public":
-		return func(c *config.RuntimeCfg) *bool { return &c.Public }
-	case "autotyping":
-		return func(c *config.RuntimeCfg) *bool { return &c.AutoTyping }
-	case "autoreadpc":
-		return func(c *config.RuntimeCfg) *bool { return &c.AutoReadPC }
-	case "autoreadgc":
-		return func(c *config.RuntimeCfg) *bool { return &c.AutoReadGC }
-	default:
-		return nil
-	}
 }
 
 func parseOnOff(value string) (bool, bool) {

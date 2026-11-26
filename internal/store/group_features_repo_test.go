@@ -20,25 +20,111 @@ func openTestDB(t *testing.T) *DB {
 	return db
 }
 
-// TestMigrationVersion3Applied proves migration 3 lands and the schema version
-// is exactly 3 with v1/v2 untouched.
-func TestMigrationVersion3Applied(t *testing.T) {
+// TestMigrationLedgerAppliesThroughLatest proves the additive ledger is
+// contiguous: opening a fresh DB applies every migration exactly once and the
+// recorded version set is exactly 1..latest. It derives "latest" from the
+// migration list (not a hardcoded number) so the custom lane's later migration
+// cannot silently break it, and it pins the version-3 group tables/columns and
+// the AFK-tag table so later edits cannot quietly drop that coverage.
+func TestMigrationLedgerAppliesThroughLatest(t *testing.T) {
 	db := openTestDB(t)
-	var v int
-	if err := db.QueryRowContext(context.Background(),
-		`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&v); err != nil {
+	ctx := context.Background()
+
+	latest := migrations[len(migrations)-1].version
+	var maxV int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&maxV); err != nil {
 		t.Fatalf("read version: %v", err)
 	}
-	if v != 3 {
-		t.Fatalf("schema version = %d, want 3", v)
+	if maxV != latest {
+		t.Fatalf("schema version = %d, want latest migration %d", maxV, latest)
 	}
-	for _, tbl := range []string{"group_warnings", "group_schedules", "group_afk"} {
+
+	// Contiguous ledger: every version from 1..latest is recorded exactly once.
+	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		t.Fatalf("read ledger: %v", err)
+	}
+	defer rows.Close()
+	var got []int
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			t.Fatalf("scan version: %v", err)
+		}
+		got = append(got, v)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate ledger: %v", err)
+	}
+	if len(got) != latest {
+		t.Fatalf("applied versions = %v, want 1..%d", got, latest)
+	}
+	for i, v := range got {
+		if v != i+1 {
+			t.Fatalf("applied versions = %v, want contiguous 1..%d", got, latest)
+		}
+	}
+
+	// Every migration's table must exist (no version silently skipped its DDL).
+	for _, tbl := range []string{
+		"user_profiles", "credit_transactions",
+		"group_warnings", "group_schedules", "group_afk", "group_afk_tags",
+	} {
 		var n int
-		if err := db.QueryRowContext(context.Background(),
+		if err := db.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM `+tbl).Scan(&n); err != nil {
 			t.Fatalf("table %s missing: %v", tbl, err)
 		}
 	}
+
+	// Version-3 group tables keep their declared columns (v3 coverage, pinned).
+	for _, tc := range []struct {
+		table string
+		cols  []string
+	}{
+		{"group_warnings", []string{"group_jid", "sender_jid", "warn_type", "count", "reset_at", "updated_at"}},
+		{"group_schedules", []string{"schedule_id", "group_jid", "message", "action", "kind", "time_hhmm", "days_json", "time_zone", "next_run_at", "status", "attempts", "claimed_at", "last_error", "created_at", "updated_at"}},
+		{"group_afk", []string{"sender_jid", "reason", "since_at"}},
+		// v3 also ALTERed the v1 group_settings table.
+		{"group_settings", []string{"group_jid", "welcome_enabled", "antilink_mode", "features_json", "updated_at"}},
+	} {
+		present := tableColumns(t, db, tc.table)
+		for _, col := range tc.cols {
+			if !present[col] {
+				t.Fatalf("table %s missing column %q (has %v)", tc.table, col, present)
+			}
+		}
+	}
+}
+
+// tableColumns returns the column-name set of a table via table_info.
+func tableColumns(t *testing.T, db *DB, table string) map[string]bool {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		t.Fatalf("table_info %s: %v", table, err)
+	}
+	defer rows.Close()
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			ctype   string
+			notnull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table_info %s: %v", table, err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate table_info %s: %v", table, err)
+	}
+	return cols
 }
 
 // TestGroupFeaturesFlipPersists proves a typed feature flip round-trips.
@@ -86,6 +172,35 @@ func TestGroupFeaturesUnknownKeySurvives(t *testing.T) {
 	for _, want := range []string{`"future_flag":"keepme"`, `"mute":true`, `"antitoxic":true`} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("features_json lost %s: %s", want, raw)
+		}
+	}
+}
+
+func TestGroupFeaturesCorruptDocumentIsPreserved(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	const gid = "120363111111111112@g.us"
+	for _, raw := range []string{`{"future_flag":`, `{"mute":"invalid","future_flag":"keep"}`, `[]`} {
+		if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO group_settings (group_jid, features_json, updated_at)
+				VALUES (?, ?, 0) ON CONFLICT(group_jid) DO UPDATE SET features_json = excluded.features_json`, gid, raw)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.GetGroupFeatures(ctx, gid); err == nil {
+			t.Fatalf("corrupt document read as valid: %s", raw)
+		}
+		called := false
+		if err := db.SetGroupFeature(ctx, gid, func(f *GroupFeatures) { called = true; f.Mute = true }); err == nil || called {
+			t.Fatalf("corrupt document accepted for mutation: err=%v called=%v", err, called)
+		}
+		var got string
+		if err := db.QueryRowContext(ctx, `SELECT features_json FROM group_settings WHERE group_jid = ?`, gid).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != raw {
+			t.Fatalf("corrupt document overwritten: %s", got)
 		}
 	}
 }
@@ -184,5 +299,30 @@ func TestAFKRoundTrip(t *testing.T) {
 	}
 	if _, was, _ := db.ClearAFK(ctx, uid, 7000); was {
 		t.Fatalf("second clear reported wasAFK")
+	}
+}
+
+// TestAFKTagCounter proves the bounded (target,tagger) counter increments and
+// resets (v1 interactive.js tagAfk.taggedBy).
+func TestAFKTagCounter(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	target := "628222222222@s.whatsapp.net"
+	tagger := "628111111111@s.whatsapp.net"
+	for want := 1; want <= 3; want++ {
+		got, err := db.IncrementAFKTag(ctx, target, tagger, int64(want)*1000)
+		if err != nil || got != want {
+			t.Fatalf("increment = %d err=%v, want %d", got, err, want)
+		}
+	}
+	// A different tagger has an independent counter.
+	if got, _ := db.IncrementAFKTag(ctx, target, "628333333333@s.whatsapp.net", 9000); got != 1 {
+		t.Fatalf("independent tagger = %d, want 1", got)
+	}
+	if err := db.ClearAFKTag(ctx, target, tagger); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if got, _ := db.IncrementAFKTag(ctx, target, tagger, 10000); got != 1 {
+		t.Fatalf("counter after clear = %d, want 1", got)
 	}
 }

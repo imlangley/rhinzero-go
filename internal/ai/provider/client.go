@@ -16,19 +16,35 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/xterm"
 )
 
 // DefaultTimeout bounds one completion when the request carries none
 // (v1 CHAT_COMPLETION_TIMEOUT_MS).
 const DefaultTimeout = 90 * time.Second
 
+// ErrAPINotConfigured means RHIN_API_BASE_URL was not set. It is a distinct
+// sentinel so handlers can answer "API belum di set" instead of a generic
+// failure; empty base silently produced unroutable requests before.
+var ErrAPINotConfigured = errors.New("provider: RHIN_API_BASE_URL belum diset")
+
 // Client is an OpenAI-compatible ai.Provider with automatic failover.
 type Client struct {
-	baseURL string
-	apiKey  string
-	models  map[ai.ModelTier]string
-	http    *http.Client
+	baseURL      string
+	apiKey       string
+	models       map[ai.ModelTier]string
+	http         *http.Client
+	fetchClient  *http.Client // SSRF-guarded client for result-URL fetches
+	thinkingEfrt string       // THINKING_EFFORT (v1 chatClient.js:395)
+	maxTokens    int          // AI_MAX_TOKENS (v1 chatClient.js:383 default 4096)
+	imageOpts    imageOptions // IMAGE_EDIT_* generation options
+	imageTimeout time.Duration
+	// xtermURL/xtermKey back the Termai img2img fallback (v1 rhinImageEdit.js
+	// getXtermApi: env first, then the public defaults).
+	xtermURL string
+	xtermKey string
 }
 
 // New builds a Client from env. RHIN_API_BASE_URL defaults to the v1
@@ -36,6 +52,7 @@ type Client struct {
 // TierFast fall back through FastModel then FallbackModel, matching v1
 // modelForRole resolution order).
 func New(env config.Env) *Client {
+	xtermURL, xtermKey := xterm.Resolve(env.XTermAPIURL, env.XTermAPIKey, "", "")
 	c := &Client{
 		baseURL: strings.TrimRight(env.APIBaseURL, "/"),
 		apiKey:  env.APIKey,
@@ -46,11 +63,45 @@ func New(env config.Env) *Client {
 			ai.TierVision:    firstNonEmpty(env.VisionModel, env.Model, env.FallbackModel),
 			ai.TierSearch:    firstNonEmpty(env.SearchModel, env.Model, env.FallbackModel),
 			ai.TierWebFetch:  firstNonEmpty(env.WebFetchModel, env.Model, env.FallbackModel),
-			ai.TierImageEdit: firstNonEmpty(env.ImageEditModel, env.Model, env.FallbackModel),
+			ai.TierImageEdit: firstNonEmpty(env.ImageEditModel, defaultImageEditModel),
 		},
-		http: &http.Client{},
+		http:         &http.Client{},
+		fetchClient:  aitools.NewPublicHTTPClient(nil),
+		thinkingEfrt: env.ThinkingEffort,
+		maxTokens:    env.MaxTokens,
+		imageOpts: stableOptions(imageOptionEnv{
+			size:        env.ImageEditSize,
+			quality:     env.ImageEditQuality,
+			background:  env.ImageEditBackground,
+			detail:      env.ImageEditDetail,
+			codec:       env.ImageEditCodec,
+			responseFmt: env.ImageEditResponseFmt,
+			compression: env.ImageEditCompression,
+			maxOutputMB: env.ImageEditMaxOutputMB,
+		}),
+		imageTimeout: defaultImageTimeout,
+		xtermURL:     xtermURL,
+		xtermKey:     xtermKey,
 	}
 	return c
+}
+
+// supportsReasoningEffort mirrors v1 chatClient.js:292: the regex is exactly
+// /o[1-9]|mini/i, so it also excludes Gemini models explicitly.
+func supportsReasoningEffort(model string) bool {
+	m := strings.ToLower(model)
+	if strings.Contains(m, "gemini") {
+		return false
+	}
+	if strings.Contains(m, "mini") {
+		return true
+	}
+	for i := 0; i+1 < len(m); i++ {
+		if m[i] == 'o' && m[i+1] >= '1' && m[i+1] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -88,11 +139,14 @@ type wireFunction struct {
 }
 
 type wireRequest struct {
-	Model       string        `json:"model"`
-	Messages    []wireMessage `json:"messages"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	Temperature *float64      `json:"temperature,omitempty"`
-	Tools       []wireTool    `json:"tools,omitempty"`
+	Model           string        `json:"model"`
+	Messages        []wireMessage `json:"messages"`
+	MaxTokens       int           `json:"max_tokens"`
+	Stream          bool          `json:"stream"`
+	Temperature     *float64      `json:"temperature,omitempty"`
+	Tools           []wireTool    `json:"tools,omitempty"`
+	ToolChoice      string        `json:"tool_choice,omitempty"`
+	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
 }
 
 type wireTool struct {
@@ -178,6 +232,9 @@ func toWireMessages(msgs []ai.Message) []wireMessage {
 // 429/5xx/timeout and the caller's context is still alive (v1
 // retryWithFallback behavior, condensed to one hop).
 func (c *Client) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+	if strings.TrimSpace(c.baseURL) == "" {
+		return ai.ChatResponse{}, ErrAPINotConfigured
+	}
 	model := req.Model
 	if model == "" {
 		model = c.models[req.Tier]
@@ -202,29 +259,34 @@ func (c *Client) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatRespo
 	return c.call(ctx, fb, req)
 }
 
-// EditImage implements ai.ImageEditProvider: images.edit-compatible JSON
-// round-trip on the image-edit model, prompt-only when no image attached.
+// EditImage implements ai.ImageEditProvider via the real v1 image endpoint:
+// POST {RHIN_BASE_URL}/images/generations with the IMAGE_EDIT_* generation
+// options (rhinImageEdit.js:164-212,315). Prompt-only when no image is attached.
+// On a transient Langley failure with a source image, it falls back to the
+// Termai img2img endpoint exactly like v1 (rhinImageEdit.js:341-365).
 func (c *Client) EditImage(ctx context.Context, req ai.ImageEditRequest) (ai.ImageEditResponse, error) {
+	if strings.TrimSpace(c.baseURL) == "" {
+		return ai.ImageEditResponse{}, ErrAPINotConfigured
+	}
 	model := c.models[ai.TierImageEdit]
 	if model == "" {
-		return ai.ImageEditResponse{}, errors.New("provider: IMAGE_EDIT_MODEL not configured")
+		model = defaultImageEditModel // v1:22 falls back to this exact model
 	}
 	prompt := req.Prompt
 	if req.Preset != "" {
 		prompt = req.Preset + "\n\n" + req.Prompt
 	}
-	resp, err := c.call(ctx, model, ai.ChatRequest{
-		Messages: []ai.Message{newImageEditMessage(prompt, req.Image)},
-		Timeout:  5 * time.Minute,
-	})
-	if err != nil {
+	resp, err := c.generateImage(ctx, model, prompt, req.Image)
+	if err == nil {
+		return resp, nil
+	}
+	hasImage := req.Image.URL != "" || len(req.Image.Data) > 0
+	if !hasImage || !imageEditTransient(err) {
+		// v1:350-354 answers fixed 4xx "Gagal memproses gambar" without fallback.
 		return ai.ImageEditResponse{}, err
 	}
-	data, mime, ok := decodeImagePayload(resp.Text)
-	if !ok {
-		return ai.ImageEditResponse{}, errors.New("provider: image-edit response carried no decoded image")
-	}
-	return ai.ImageEditResponse{Data: data, MimeType: mime}, nil
+	// v1:355-365: transient Langley failure falls back to Termai img2img.
+	return c.termaiEdit(ctx, req.Image, prompt)
 }
 
 // call does one HTTP round-trip (no failover inside).
@@ -243,45 +305,63 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 		}})
 	}
 	temp := req.Temperature
+	effort := c.reasoningEffort(model)
 
-	body, err := json.Marshal(wireRequest{
-		Model:       model,
-		Messages:    toWireMessages(req.Messages),
-		MaxTokens:   req.MaxTokens,
-		Temperature: &temp,
-		Tools:       tools,
-	})
+	// v1 chatClient.js:382-398 builds: model, max_tokens, stream:false, messages,
+	// tools+tool_choice only when tools exist, and reasoning_effort. Temperature is
+	// NOT part of that contract (o-series reasoning models reject it), so it is
+	// only forwarded when a caller explicitly set a non-zero value.
+	var tempPtr *float64
+	if req.Temperature != 0 {
+		tempPtr = &temp
+	}
+	toolChoice := ""
+	if len(tools) > 0 {
+		toolChoice = "auto" // v1 default toolChoice = "auto"
+	}
+	// v1 always sends max_tokens (chatClient.js:383, requestChatCompletion default
+	// 4096). Keep the caller's value when set, else fall back to the env default.
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = c.maxTokens
+	}
+
+	buildBody := func(includeEffort string) ([]byte, error) {
+		return json.Marshal(wireRequest{
+			Model:           model,
+			Messages:        toWireMessages(req.Messages),
+			MaxTokens:       maxTokens,
+			Stream:          false,
+			Temperature:     tempPtr,
+			Tools:           tools,
+			ToolChoice:      toolChoice,
+			ReasoningEffort: includeEffort,
+		})
+	}
+	body, err := buildBody(effort)
 	if err != nil {
 		return ai.ChatResponse{}, fmt.Errorf("provider: encode: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(body))
+	b, status, err := c.postChat(ctx, model, body)
 	if err != nil {
-		return ai.ChatResponse{}, fmt.Errorf("provider: request: %w", err)
+		return ai.ChatResponse{}, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	// v1 chatClient.js:461-467: when the endpoint rejects reasoning_effort on a
+	// model that looked reasoning-capable, retry once without the field.
+	if status == http.StatusBadRequest && effort != "" && bodyRejectsReasoning(b) {
+		if body, err = buildBody(""); err != nil {
+			return ai.ChatResponse{}, fmt.Errorf("provider: encode: %w", err)
+		}
+		if b, status, err = c.postChat(ctx, model, body); err != nil {
+			return ai.ChatResponse{}, err
+		}
 	}
-	httpReq.Header.Set("User-Agent", "rhinzero-go")
-
-	httpResp, err := c.http.Do(httpReq)
-	if err != nil {
-		return ai.ChatResponse{}, &TransientError{Cause: fmt.Errorf("provider: %s: %w", model, err)}
-	}
-	defer httpResp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(httpResp.Body, maxResponseBytes+1))
-	if err != nil {
-		return ai.ChatResponse{}, &TransientError{Cause: fmt.Errorf("provider: read body: %w", err)}
-	}
-	if len(b) > maxResponseBytes {
-		return ai.ChatResponse{}, fmt.Errorf("provider: response exceeds %d bytes", maxResponseBytes)
-	}
-	if httpResp.StatusCode >= 400 {
+	if status >= 400 {
 		// Provider error bodies can contain keys and private request text.
-		serr := fmt.Errorf("provider: %s: HTTP %d", model, httpResp.StatusCode)
-		if isTransientStatus(httpResp.StatusCode) {
-			return ai.ChatResponse{}, &TransientError{Cause: serr, Status: httpResp.StatusCode}
+		serr := fmt.Errorf("provider: %s: HTTP %d", model, status)
+		if isTransientStatus(status) {
+			return ai.ChatResponse{}, &TransientError{Cause: serr, Status: status}
 		}
 		return ai.ChatResponse{}, serr
 	}
@@ -319,8 +399,61 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 	return out, nil
 }
 
+// postChat performs one /chat/completions POST and returns the bounded body
+// plus status. Network failures become TransientError so failover can act.
+func (c *Client) postChat(ctx context.Context, model string, body []byte) ([]byte, int, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, fmt.Errorf("provider: request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	httpReq.Header.Set("User-Agent", "rhinzero-go")
+
+	httpResp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, 0, &TransientError{Cause: fmt.Errorf("provider: %s: %w", model, err)}
+	}
+	defer httpResp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(httpResp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, 0, &TransientError{Cause: fmt.Errorf("provider: read body: %w", err)}
+	}
+	if len(b) > maxResponseBytes {
+		return nil, 0, fmt.Errorf("provider: response exceeds %d bytes", maxResponseBytes)
+	}
+	return b, httpResp.StatusCode, nil
+}
+
+// bodyRejectsReasoning matches v1's heuristic for "this model does not support
+// reasoning_effort": a 400 whose body mentions support/reasoning/effort.
+func bodyRejectsReasoning(body []byte) bool {
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "support") ||
+		strings.Contains(lower, "reasoning") ||
+		strings.Contains(lower, "effort")
+}
+
 // maxResponseBytes bounds one completion body (v1 MAX_RESPONSE_BYTES 4 MiB).
 const maxResponseBytes = 4 << 20
+
+// reasoningEffort returns the value to send as reasoning_effort, or "" to omit
+// it entirely. It matches v1 chatClient.js:395-397: the configured effort must
+// be low/medium/high AND the model must accept reasoning_effort. When an
+// upstream rejects the field anyway, the retry drops it (see call()).
+func (c *Client) reasoningEffort(model string) string {
+	switch c.thinkingEfrt {
+	case "low", "medium", "high":
+	default:
+		return ""
+	}
+	if !supportsReasoningEffort(model) {
+		return ""
+	}
+	return c.thinkingEfrt
+}
 
 // TransientError marks failures eligible for fallback-model failover.
 type TransientError struct {

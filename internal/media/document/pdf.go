@@ -237,22 +237,25 @@ func BuildPageMarkedText(pages []Page, fallbackText string) (string, bool) {
 	var parts []string
 	used := 0
 	truncated := false
-	for i, p := range pages {
+	for _, p := range pages {
 		pageText := NormalizeText(p.Text)
 		if pageText == "" {
 			continue
 		}
 		block := fmt.Sprintf("[halaman %d]\n%s", p.Num, pageText)
-		if used+runeLen(block) > MaxTextChars && len(parts) > 0 {
+		separator := 0
+		if len(parts) > 0 {
+			separator = 2
+		}
+		if used+separator+runeLen(block) > MaxTextChars {
+			if len(parts) == 0 {
+				parts = append(parts, truncateRunes(block, MaxTextChars))
+			}
 			truncated = true
 			break
 		}
 		parts = append(parts, block)
-		used += runeLen(block)
-		if used >= MaxTextChars {
-			truncated = truncated || i < len(pages)-1
-			break
-		}
+		used += separator + runeLen(block)
 	}
 	return strings.Join(parts, "\n\n"), truncated
 }
@@ -316,7 +319,7 @@ func ValidateQuestion(question string) (string, error) {
 		return "", errors.New("pertanyaannya kosong. contoh: .docask ringkas isi dokumen ini")
 	}
 	if runeLen(raw) > MaxQuestionChars {
-		return "", errors.New("pertanyaannya kepanjangan.")
+		return "", errors.New("pertanyaannya kepanjangan")
 	}
 	clean := wsRunRe.ReplaceAllString(questionCtlRe.ReplaceAllString(crlfRe.ReplaceAllString(raw, "\n"), ""), " ")
 	clean = strings.TrimSpace(truncateRunes(clean, MaxQuestionChars))

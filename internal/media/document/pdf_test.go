@@ -135,6 +135,19 @@ func TestBuildPageMarkedText(t *testing.T) {
 	}
 }
 
+func TestBuildPageMarkedTextCapsFirstPageAndSeparators(t *testing.T) {
+	text, truncated := BuildPageMarkedText([]Page{{1, strings.Repeat("界", MaxTextChars+1)}}, "")
+	if !truncated || runeLen(text) > MaxTextChars || !strings.HasPrefix(text, "[halaman 1]\n") {
+		t.Fatalf("first page: chars=%d truncated=%v", runeLen(text), truncated)
+	}
+	text, truncated = BuildPageMarkedText([]Page{
+		{1, strings.Repeat("a", MaxTextChars-24)}, {2, "b"},
+	}, "")
+	if !truncated || runeLen(text) > MaxTextChars {
+		t.Fatalf("separators: chars=%d truncated=%v", runeLen(text), truncated)
+	}
+}
+
 func TestValidateQuestion(t *testing.T) {
 	if _, err := ValidateQuestion("   "); err == nil {
 		t.Error("empty must error")

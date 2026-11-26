@@ -85,18 +85,33 @@ func personalJIDKey(jid string) (string, bool) {
 	return "", false
 }
 
+// groupGate carries the caller-resolved permission facts one group frame needs.
+// Every value comes from real state (owner matcher, live group metadata, the
+// persisted antilink mode) — never parsed from message text.
+type groupGate struct {
+	SenderIsAdmin bool
+	SenderIsOwner bool
+	BotIsAdmin    bool
+	AntilinkMode  string
+}
+
 // EvaluateGroupFeatures runs the per-message feature decision for one group
-// envelope with caller-supplied admin/owner flags. It returns ActionNone when
+// envelope with caller-supplied permission flags. It returns ActionNone when
 // nothing fires; the caller enforces ActionDelete/ActionKick/ActionIgnore.
-func EvaluateGroupFeatures(features store.GroupFeatures, env ingest.Envelope, senderIsAdmin, senderIsOwner bool, botJID string) groups.ModerationVerdict {
+func EvaluateGroupFeatures(features store.GroupFeatures, env ingest.Envelope, gate groupGate) groups.ModerationVerdict {
 	return groups.ShouldModerate(features, groups.IncomingMessage{
-		Text:          env.RawText,
-		Media:         mediaClassOf(env.Media.Kind),
-		IsCommand:     env.Command != "",
-		SenderJID:     env.SenderJID,
-		BotJID:        botJID,
-		SenderIsAdmin: senderIsAdmin,
-		SenderIsOwner: senderIsOwner,
-		MentionsBot:   mentionsBot(env, botJID),
+		Text:                 env.RawText,
+		Media:                mediaClassOf(env.Media.Kind),
+		IsCommand:            env.Command != "",
+		IsFromMe:             env.IsFromMe,
+		SenderJID:            env.SenderJID,
+		SenderIsAdmin:        gate.SenderIsAdmin,
+		SenderIsOwner:        gate.SenderIsOwner,
+		BotIsAdmin:           gate.BotIsAdmin,
+		AntilinkMode:         gate.AntilinkMode,
+		URLs:                 env.URLs,
+		IsGroupStatusMention: env.IsGroupStatusMention,
+		MentionCount:         len(env.MentionedJIDs),
+		HasURL:               len(env.URLs) > 0,
 	})
 }

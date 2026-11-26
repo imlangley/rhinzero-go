@@ -21,6 +21,24 @@ import (
 // replyEnvelopeKey is the private context key; no other package can set it.
 type replyEnvelopeKey struct{}
 
+type commandContextKey struct{}
+type progressContextKey struct{}
+
+// RecordEffect prevents replay of an accepted send or completed mutation after a later failure.
+func RecordEffect(ctx context.Context) {
+	if progress, _ := ctx.Value(progressContextKey{}).(bool); progress {
+		return
+	}
+	if cc, ok := ctx.Value(commandContextKey{}).(*CommandContext); ok {
+		cc.MarkEffect()
+	}
+}
+
+// ProgressContext excludes a preamble from completion and replay evidence.
+func ProgressContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, progressContextKey{}, true)
+}
+
 // withReplyEnvelope installs env on ctx for the outbound quote seam. The value
 // is the original normalized envelope (env.Raw stays the inbound command leaf);
 // callers must pass it by value and never mutate the stored one.

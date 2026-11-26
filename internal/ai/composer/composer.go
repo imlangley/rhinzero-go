@@ -53,6 +53,24 @@ type ReplyContextInput struct {
 	IsBot      bool
 	Text       string
 	MediaType  string
+
+	// MediaOrigin is "quoted" when this turn's vision image came from the
+	// quoted bubble, "current" for an attached image, else "none".
+	MediaOrigin string
+	Forwarded   bool
+
+	// Meta carries quoted media metadata extracted from trusted protobuf
+	// fields. It never contains downloaded bytes.
+	Meta QuotedMediaMeta
+}
+
+// QuotedMediaMeta is the bounded, download-free metadata of the quoted leaf.
+type QuotedMediaMeta struct {
+	MimeType        string
+	SizeBytes       uint64
+	DurationSeconds uint32
+	Animated        bool
+	FileName        string
 }
 
 // Compose assembles the message list for one of the four prompt paths.
@@ -174,7 +192,6 @@ func offlineMode(c *PersonaCache, in ComposeInput, owner string) string {
 	if since == "" {
 		since = "tidak diketahui"
 	}
-	_, _, owner = in.names()
 	return c.Mode(fileModeOffline, map[string]string{
 		"ownerName":     owner,
 		"offlineReason": reason,

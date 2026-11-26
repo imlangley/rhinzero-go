@@ -24,6 +24,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/health"
 	"github.com/imlangley/rhinzero-go/internal/jobs"
+	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
@@ -69,6 +70,9 @@ type App struct {
 	Deduper      *ingest.Deduper
 	YTQueue      *download.Queue
 	GalleryQueue *download.Queue
+	packCache    *pack.Store
+	// followUp owns the global 12%/3-minute replay decision state.
+	followUp stickerFollowUp
 	// sched is the fixed-lane inbound scheduler (nil in tests that never Boot).
 	sched *scheduler
 	// ownerCheck answers "is this sender an owner?" from the live config
@@ -76,7 +80,10 @@ type App struct {
 	// owner bypass. Set at wire time.
 	ownerCheck func(senderJID, senderLID string) bool
 
-	opts Options
+	opts             Options
+	lifecycleGate    chan struct{}
+	shutdownComplete bool
+	shutdownErr      error
 
 	mu           sync.Mutex
 	booted       bool
@@ -109,7 +116,7 @@ func New(opts Options) *App {
 	if opts.ConfigPath == "" {
 		opts.ConfigPath = "config.json"
 	}
-	return &App{Env: opts.Env, Logger: opts.Logger, opts: opts, terminal: make(chan string, 1)}
+	return &App{Env: opts.Env, Logger: opts.Logger, opts: opts, terminal: make(chan string, 1), lifecycleGate: make(chan struct{}, 1)}
 }
 
 // TerminalNotify returns the channel the main run loop selects on alongside OS
@@ -130,13 +137,35 @@ func (a *App) notifyTerminal(reason string) {
 
 // Boot runs the v1 boot sequence. On error everything opened so far is torn
 // down before returning.
-func (a *App) Boot(ctx context.Context) error {
+func (a *App) Boot(ctx context.Context) (bootErr error) {
+	select {
+	case a.lifecycleGate <- struct{}{}:
+		defer func() { <-a.lifecycleGate }()
+	case <-ctx.Done():
+		return fmt.Errorf("app: boot waiting: %w", ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("app: boot canceled: %w", err)
+	}
 	a.mu.Lock()
+	if a.shuttingDown {
+		a.mu.Unlock()
+		return errors.New("app: cannot boot after shutdown")
+	}
 	if a.booted {
 		a.mu.Unlock()
 		return nil
 	}
 	a.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			a.shutdownQuiet()
+			panic(r)
+		}
+		if bootErr != nil {
+			a.shutdownQuiet()
+		}
+	}()
 	start := time.Now()
 
 	// 1) GOMEMLIMIT + TempRoot.
@@ -161,8 +190,8 @@ func (a *App) Boot(ctx context.Context) error {
 	// 1.5) Download queues + deduper — pure in-memory, cheap, and the health
 	// hook below reports their live saturation on /readyz.
 	deduper := ingest.NewDeduper(0, 0, 0)
-	ytQueue := download.NewQueue("yt-dlp", download.DefaultConcurrency, download.DefaultMaxQueue)
-	galQueue := download.NewQueue("gallery-dl", download.DefaultConcurrency, download.DefaultMaxQueue)
+	ytQueue := download.NewQueue("yt-dlp", a.Env.YTDLPConcurrency, a.Env.YTDLPMaxQueue)
+	galQueue := download.NewQueue("gallery-dl", a.Env.GalleryDLConcurrency, a.Env.GalleryDLMaxQueue)
 	a.mu.Lock()
 	a.Deduper, a.YTQueue, a.GalleryQueue = deduper, ytQueue, galQueue
 	a.mu.Unlock()
@@ -240,19 +269,9 @@ func (a *App) Boot(ctx context.Context) error {
 	}()
 	a.Logger.Info("http_health_listening", "addr", a.Addr)
 
-	defer func() {
-		if r := recover(); r != nil {
-			a.shutdownQuiet()
-			panic(r)
-		}
-	}()
-	bootFailed := func(err error) error {
-		a.shutdownQuiet()
-		return err
-	}
 	select {
 	case err := <-httpErr:
-		return bootFailed(fmt.Errorf("app: health server failed: %w", err))
+		return fmt.Errorf("app: health server failed: %w", err)
 	default:
 	}
 
@@ -264,9 +283,16 @@ func (a *App) Boot(ctx context.Context) error {
 		WhatsmeowPath: filepath.Join(authDir, "whatsmeow-"+sessionID+".sqlite"),
 	})
 	if err != nil {
-		return bootFailed(fmt.Errorf("app: open store: %w", err))
+		return fmt.Errorf("app: open store: %w", err)
 	}
+	a.mu.Lock()
 	a.Store = db
+	a.mu.Unlock()
+	packCache, err := OpenPackCache(filepath.Join(authDir, "sticker-pack"))
+	if err != nil {
+		return fmt.Errorf("app: open sticker cache: %w", err)
+	}
+	a.packCache = packCache
 
 	// 4) Config (recovery semantics; corrupt live config never clobbered).
 	cfgPath := a.opts.ConfigPath
@@ -285,7 +311,7 @@ func (a *App) Boot(ctx context.Context) error {
 		// Bootstrapping with defaults is allowed; the missing file is
 		// reported in preflight below.
 	default: // ErrConfigInvalidPreserved or read failure — fail fast
-		return bootFailed(fmt.Errorf("app: config: %w", err))
+		return fmt.Errorf("app: config: %w", err)
 	}
 	if cfg != nil {
 		a.ConfigMgr = config.NewManager(cfgPath, cfg)
@@ -326,7 +352,7 @@ func (a *App) Boot(ctx context.Context) error {
 	}
 	if a.Env.StrictPreflight {
 		if strictErr := report.StrictError(); strictErr != nil {
-			return bootFailed(fmt.Errorf("app: %w", strictErr))
+			return fmt.Errorf("app: %w", strictErr)
 		}
 	}
 
@@ -347,7 +373,7 @@ func (a *App) Boot(ctx context.Context) error {
 			},
 		})
 		if err != nil {
-			return bootFailed(fmt.Errorf("app: wa: %w", err))
+			return fmt.Errorf("app: wa: %w", err)
 		}
 		// Retain the service BEFORE Boot so a failing Boot still reaches
 		// shutdownQuiet, which cancels + joins its workers before the store
@@ -366,7 +392,7 @@ func (a *App) Boot(ctx context.Context) error {
 			return false, nil, cfg.AutoReadSW
 		})
 		if err := svc.Boot(ctx); err != nil {
-			return bootFailed(fmt.Errorf("app: wa boot: %w", err))
+			return fmt.Errorf("app: wa boot: %w", err)
 		}
 		waSvc = svc
 	}
@@ -375,7 +401,7 @@ func (a *App) Boot(ctx context.Context) error {
 	// dispatcher, ephemeral send hook, inbound handler subscription. Built
 	// even in SkipWhatsApp mode so the headless smoke tests dispatch for real.
 	if err := a.wireRuntime(ctx, deduper, ytQueue, galQueue); err != nil {
-		return bootFailed(err)
+		return err
 	}
 	// 6.51) Inbound scheduler: fixed bounded lanes for admitted frames, so the
 	// live whatsmeow stream callback never blocks on a media/AI turn. Live only:
@@ -412,6 +438,9 @@ func (a *App) Boot(ctx context.Context) error {
 		Store:  db,
 		Logger: a.Logger,
 	})
+	a.mu.Lock()
+	a.Janitor = jan
+	a.mu.Unlock()
 	jan.Register("ingest_dedupe_prune", func(jctx context.Context) { deduper.Prune(time.Now()) })
 	jan.Register("download_cookie_sync", func(jctx context.Context) {
 		if _, err := cookieCache.SyncIfNeeded(); err != nil {
@@ -419,6 +448,20 @@ func (a *App) Boot(ctx context.Context) error {
 		}
 	})
 	if waSvc != nil {
+		sendReminder := reminderDelivery(waSvc.Sender().SendProto)
+		jan.Register("personal_reminders", func(jctx context.Context) {
+			_, err := jobs.DispatchDueReminders(jctx, db, sendReminder, time.Now())
+			if err != nil {
+				a.Logger.Warn("reminder_dispatch_failed", "err", err)
+			}
+		})
+		deliverSchedule := groupScheduleDelivery(a.pending.cmdDeps.GroupsTransport, waSvc.Sender().SendText)
+		jan.Register("group_schedules", func(jctx context.Context) {
+			_, err := jobs.DispatchDueGroupSchedules(jctx, db, deliverSchedule, time.Now())
+			if err != nil {
+				a.Logger.Warn("group_schedule_dispatch_failed", "err", err)
+			}
+		})
 		jan.Register("groups_archive_prune", func(jctx context.Context) {
 			known, err := a.Store.ListKnownGroupJIDs(jctx)
 			if err != nil || len(known) == 0 {
@@ -435,8 +478,10 @@ func (a *App) Boot(ctx context.Context) error {
 		})
 	}
 	jan.Start(ctx)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("app: boot canceled: %w", err)
+	}
 	a.mu.Lock()
-	a.Janitor = jan
 	a.booted = true
 	a.mu.Unlock()
 
@@ -447,24 +492,37 @@ func (a *App) Boot(ctx context.Context) error {
 // Shutdown runs the ordered graceful shutdown with a 25s bound (v1
 // createGracefulShutdown order: flag → timers → WA socket → store → HTTP).
 func (a *App) Shutdown(ctx context.Context) error {
-	a.mu.Lock()
-	if a.shuttingDown {
-		a.mu.Unlock()
-		return nil
-	}
-	a.shuttingDown = true
-	a.record("flag")
-	a.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(ctx, ShutdownBound)
 	defer cancel()
+	select {
+	case a.lifecycleGate <- struct{}{}:
+		defer func() { <-a.lifecycleGate }()
+	case <-ctx.Done():
+		return fmt.Errorf("app: shutdown waiting: %w", ctx.Err())
+	}
+	return a.shutdown(ctx)
+}
+
+// shutdown runs with exclusive lifecycle ownership, including Boot rollback.
+func (a *App) shutdown(ctx context.Context) error {
+	if a.shutdownComplete {
+		return a.shutdownErr
+	}
+	a.mu.Lock()
+	if !a.shuttingDown {
+		a.shuttingDown = true
+		a.record("flag")
+	}
+	a.mu.Unlock()
 
 	// 2) Stop janitor & background timers (wait for goroutine exit).
 	a.mu.Lock()
 	jan := a.Janitor
 	a.mu.Unlock()
 	if jan != nil {
-		jan.Stop()
+		if err := jan.StopContext(ctx); err != nil {
+			return fmt.Errorf("app: stop janitor: %w", err)
+		}
 	}
 	a.mu.Lock()
 	a.record("janitor_stopped")
@@ -511,10 +569,14 @@ func (a *App) Shutdown(ctx context.Context) error {
 	yt, gal := a.YTQueue, a.GalleryQueue
 	a.mu.Unlock()
 	if yt != nil {
-		yt.Close()
+		if err := yt.CloseContext(ctx); err != nil {
+			return fmt.Errorf("app: close yt queue: %w", err)
+		}
 	}
 	if gal != nil {
-		gal.Close()
+		if err := gal.CloseContext(ctx); err != nil {
+			return fmt.Errorf("app: close gallery queue: %w", err)
+		}
 	}
 
 	// 4) Close store (PRAGMA optimize + WAL checkpoint/close inside Close).
@@ -524,6 +586,12 @@ func (a *App) Shutdown(ctx context.Context) error {
 	var storeErr error
 	if db != nil {
 		storeErr = db.Close()
+	}
+	if a.packCache != nil {
+		storeErr = errors.Join(storeErr, a.packCache.Close())
+	}
+	if a.pending != nil && a.pending.search != nil {
+		a.pending.search.Close()
 	}
 	a.mu.Lock()
 	a.record("store_closed")
@@ -536,6 +604,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 	if srv != nil {
 		if err := srv.Shutdown(ctx); err != nil {
 			a.Logger.Error("http_shutdown_failed", "err", err)
+			storeErr = errors.Join(storeErr, err, srv.Close())
 		}
 	}
 	a.mu.Lock()
@@ -543,47 +612,20 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.mu.Unlock()
 
 	a.Logger.Info("shutdown_complete", "steps", strings.Join(a.Steps(), ","))
+	a.shutdownComplete = true
+	a.shutdownErr = storeErr
 	return storeErr
 }
 
 // record appends one step to the shutdown order log. Caller holds a.mu.
 func (a *App) record(step string) { a.steps = append(a.steps, step) }
 
-// shutdownQuiet is the boot-failure teardown path: same order, no step log.
+// shutdownQuiet uses the same bounded teardown for Boot failures. Boot already
+// owns the lifecycle gate; a failed join keeps resources open for Shutdown retry.
 func (a *App) shutdownQuiet() {
-	a.mu.Lock()
-	was := a.shuttingDown
-	a.shuttingDown = true
-	jan, svc, db, srv := a.Janitor, a.WA, a.Store, a.HTTPServer
-	yt, gal := a.YTQueue, a.GalleryQueue
-	sched := a.sched
-	a.mu.Unlock()
-	if was {
-		return
-	}
-	if jan != nil {
-		jan.Stop()
-	}
-	// Scheduler + service workers join BEFORE the store closes, so a boot
-	// failure can never leave a lane or pump running over a closed DB.
-	if sched != nil {
-		_ = sched.close(context.Background())
-	}
-	if svc != nil {
-		svc.Disconnect()
-	}
-	if yt != nil {
-		yt.Close()
-	}
-	if gal != nil {
-		gal.Close()
-	}
-	if db != nil {
-		_ = db.Close()
-	}
-	if srv != nil {
-		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shCtx)
+	ctx, cancel := context.WithTimeout(context.Background(), ShutdownBound)
+	defer cancel()
+	if err := a.shutdown(ctx); err != nil {
+		a.Logger.Error("boot_cleanup_failed", "err", err)
 	}
 }

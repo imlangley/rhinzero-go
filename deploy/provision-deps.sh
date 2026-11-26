@@ -14,9 +14,12 @@ TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 # --- version pins: bump deliberately, never automatically -------------------
-FFMPEG_VERSION="6.1.1"
-YTDLP_VERSION="2025.01.15"
-GALLERY_DL_VERSION="1.27.1"
+# ffmpeg: latest upstream stable is 9.1 (2026-11-20), but the legacy
+# johnvansickle static-tarball listing returned HTTP 403 on 2026-11-25, so there
+# is no primary hash to pin for that fallback; the zero guard below keeps it
+# disabled. A system ffmpeg or a separately verified .bin install is required.
+YTDLP_VERSION="2026.11.23"
+GALLERY_DL_VERSION="1.32.21"
 
 case "$(uname -m)" in
   x86_64)  ARCH="amd64" ;;
@@ -26,11 +29,15 @@ esac
 
 # --- sha256 pins per arch (verify EVERY download) ---------------------------
 # ffmpeg: static builds from johnvansickle (amd64) / osmc-arch equivalents
-FFMPEG_SHA256_AMD64="e0c3667238e8e537f0f45f72b0a60b9823b85d736c3d9a5c2a0ec6b6c85e6e3e"
-FFMPEG_SHA256_ARM64="0000000000000000000000000000000000000000000000000000000000000000" # set before arm64 rollout
-YTDLP_SHA256_AMD64="0000000000000000000000000000000000000000000000000000000000000000"
+# ffmpeg: no primary-published sha256 available for the static tarball (403) —
+# zero guard intentionally disables that fallback; do not fabricate a hash.
+FFMPEG_SHA256_AMD64="0000000000000000000000000000000000000000000000000000000000000000"
+FFMPEG_SHA256_ARM64="0000000000000000000000000000000000000000000000000000000000000000"
+# yt-dlp SHA2-256SUMS @ 2026.11.23, entry yt-dlp_linux.
+YTDLP_SHA256_AMD64="249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d"
 YTDLP_SHA256_ARM64="0000000000000000000000000000000000000000000000000000000000000000"
-GALLERY_DL_SHA256_AMD64="0000000000000000000000000000000000000000000000000000000000000000"
+# gallery-dl SHA256SUMS @ v1.32.21 (Codeberg), entry gallery-dl.bin.
+GALLERY_DL_SHA256_AMD64="a0adde5c659a621218ab3d5e41e7b8c5d1578827cc2765436aa2767488a8b180"
 GALLERY_DL_SHA256_ARM64="0000000000000000000000000000000000000000000000000000000000000000"
 
 sha_for() { # <var-prefix> <arch>
@@ -71,7 +78,8 @@ if fetch "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt
 fi
 
 # --- gallery-dl (single pinned binary) --------------------------------------
-if fetch "https://github.com/mikf/gallery-dl/releases/download/v${GALLERY_DL_VERSION}/gallery-dl.bin" \
+# gallery-dl: GitHub releases carry 0 assets; binaries are published on Codeberg.
+if fetch "https://codeberg.org/mikf/gallery-dl/releases/download/v${GALLERY_DL_VERSION}/gallery-dl.bin" \
   "$TMP_DIR/gallery-dl" "$(sha_for GALLERY_DL "$ARCH")"; then
   install -m 0755 "$TMP_DIR/gallery-dl" "$BIN_DIR/gallery-dl.new"
 fi

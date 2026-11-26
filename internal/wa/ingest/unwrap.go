@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // maxUnwrapDepth guards against crafted self-referential wrapper loops; real
@@ -28,7 +29,126 @@ const (
 	WrapperDocumentWithCaption = "document_with_caption"
 	WrapperEdited              = "edited"
 	WrapperDeviceSent          = "device_sent"
+	// WrapperGroupStatusMention marks a group status ("status mention") frame
+	// (v1 `cht.type == "groupStatusMentionMessage"`, utils.js:641). It is the
+	// trigger for the antitagsw feature, so it must survive unwrapping as an
+	// explicit envelope flag rather than being flattened into ordinary text.
+	WrapperGroupStatusMention = "group_status_mention"
 )
+
+// unwrapStep peels exactly one wrapper level from msg, returning the inner
+// message and its wrapper kind ("" when msg is already a leaf). It is the single
+// wrapper table shared by UnwrapMessage and the whole-chain privacy scan, so a
+// new wrapper type is handled in exactly one place.
+func unwrapStep(msg *waE2E.Message) (*waE2E.Message, string) {
+	switch {
+	case msg.GetEphemeralMessage().GetMessage() != nil:
+		return msg.GetEphemeralMessage().GetMessage(), WrapperEphemeral
+	case msg.GetViewOnceMessage().GetMessage() != nil:
+		return msg.GetViewOnceMessage().GetMessage(), WrapperViewOnce
+	case msg.GetViewOnceMessageV2().GetMessage() != nil:
+		return msg.GetViewOnceMessageV2().GetMessage(), WrapperViewOnceV2
+	case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
+		return msg.GetViewOnceMessageV2Extension().GetMessage(), WrapperViewOnceV2Extension
+	case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
+		return msg.GetDocumentWithCaptionMessage().GetMessage(), WrapperDocumentWithCaption
+	case msg.GetEditedMessage().GetMessage() != nil:
+		return msg.GetEditedMessage().GetMessage(), WrapperEdited
+	case msg.GetDeviceSentMessage().GetMessage() != nil:
+		return msg.GetDeviceSentMessage().GetMessage(), WrapperDeviceSent
+	case msg.GetGroupStatusMentionMessage().GetMessage() != nil:
+		return msg.GetGroupStatusMentionMessage().GetMessage(), WrapperGroupStatusMention
+	default:
+		return nil, ""
+	}
+}
+
+// isViewOnceWrapper reports whether a wrapper kind is one of the view-once
+// variants.
+func isViewOnceWrapper(kind string) bool { return strings.HasPrefix(kind, "view_once") }
+
+// ChainPrivacy is the privacy provenance of an ENTIRE wrapper chain, not just
+// its innermost wrapper: a frame's view-once/ephemeral status must be read from
+// every level, so a device-sent or document-with-caption wrapper around a
+// view-once leaf cannot conceal the flag.
+type ChainPrivacy struct {
+	// ViewOnce is true when ANY level of the chain is a view-once wrapper.
+	ViewOnce bool
+	// Ephemeral is true when ANY level is an ephemeral (disappearing) wrapper.
+	Ephemeral bool
+	// Expiration is the disappearing-message timer in seconds: the first non-zero
+	// ContextInfo.Expiration found on any chain level, else the protocol
+	// EphemeralExpiration. 0 = not a disappearing frame.
+	Expiration uint32
+}
+
+// ChainPrivacyFlags walks the whole wrapper chain plus every level's ContextInfo
+// and returns the frame's view-once/ephemeral/expiration provenance. Depth-capped
+// like UnwrapMessage, so a crafted loop terminates. This is the authoritative
+// source for Envelope.IsViewOnce/EphemeralExpiration, so a nested document or
+// device wrapper cannot hide a private flag from antidelete, custom mapping,
+// broadcast replay or SWGC.
+func ChainPrivacyFlags(msg *waE2E.Message) ChainPrivacy {
+	var p ChainPrivacy
+	if msg == nil {
+		return p
+	}
+	protoExp := msg.GetProtocolMessage().GetEphemeralExpiration()
+	cur := msg
+	for depth := 0; depth <= maxUnwrapDepth; depth++ {
+		if ci := ctxInfoOfLeaf(cur); ci != nil && ci.GetExpiration() != 0 && p.Expiration == 0 {
+			p.Expiration = ci.GetExpiration()
+		}
+		next, kind := unwrapStep(cur)
+		if next == nil {
+			break
+		}
+		switch {
+		case isViewOnceWrapper(kind):
+			p.ViewOnce = true
+		case kind == WrapperEphemeral:
+			p.Ephemeral = true
+		}
+		cur = next
+	}
+	// A protocol EphemeralExpiration marks the frame ephemeral too (v1 reads it
+	// off the protocol frame); fold it in when no ContextInfo.Expiration won.
+	if protoExp != 0 {
+		p.Ephemeral = true
+		if p.Expiration == 0 {
+			p.Expiration = protoExp
+		}
+	}
+	// A view-once frame carries no disappearing timer even when a wrapper sets
+	// one; keep Expiration only for real ephemeral content.
+	if p.ViewOnce && !p.Ephemeral {
+		p.Expiration = 0
+	}
+	return p
+}
+
+// ctxInfoOfLeaf returns the ContextInfo of a single (already peeled) message
+// level, without unwrapping further.
+func ctxInfoOfLeaf(msg *waE2E.Message) *waE2E.ContextInfo {
+	switch {
+	case msg.GetExtendedTextMessage() != nil:
+		return msg.GetExtendedTextMessage().GetContextInfo()
+	case msg.GetImageMessage() != nil:
+		return msg.GetImageMessage().GetContextInfo()
+	case msg.GetVideoMessage() != nil:
+		return msg.GetVideoMessage().GetContextInfo()
+	case msg.GetPtvMessage() != nil:
+		return msg.GetPtvMessage().GetContextInfo()
+	case msg.GetDocumentMessage() != nil:
+		return msg.GetDocumentMessage().GetContextInfo()
+	case msg.GetAudioMessage() != nil:
+		return msg.GetAudioMessage().GetContextInfo()
+	case msg.GetStickerMessage() != nil:
+		return msg.GetStickerMessage().GetContextInfo()
+	default:
+		return nil
+	}
+}
 
 // UnwrapMessage recursively peels WhatsApp wrapper frames and returns the
 // innermost payload message plus the innermost wrapper kind ("" when the
@@ -40,30 +160,106 @@ func UnwrapMessage(msg *waE2E.Message) (inner *waE2E.Message, wrapperKind string
 	}
 	kind := ""
 	for depth := 0; depth < maxUnwrapDepth; depth++ {
-		var next *waE2E.Message
-		var nextKind string
-		switch {
-		case msg.GetEphemeralMessage().GetMessage() != nil:
-			next, nextKind = msg.GetEphemeralMessage().GetMessage(), WrapperEphemeral
-		case msg.GetViewOnceMessage().GetMessage() != nil:
-			next, nextKind = msg.GetViewOnceMessage().GetMessage(), WrapperViewOnce
-		case msg.GetViewOnceMessageV2().GetMessage() != nil:
-			next, nextKind = msg.GetViewOnceMessageV2().GetMessage(), WrapperViewOnceV2
-		case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
-			next, nextKind = msg.GetViewOnceMessageV2Extension().GetMessage(), WrapperViewOnceV2Extension
-		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
-			next, nextKind = msg.GetDocumentWithCaptionMessage().GetMessage(), WrapperDocumentWithCaption
-		case msg.GetEditedMessage().GetMessage() != nil:
-			next, nextKind = msg.GetEditedMessage().GetMessage(), WrapperEdited
-		case msg.GetDeviceSentMessage().GetMessage() != nil:
-			next, nextKind = msg.GetDeviceSentMessage().GetMessage(), WrapperDeviceSent
-		default:
+		next, nextKind := unwrapStep(msg)
+		if next == nil {
 			return msg, kind
 		}
 		msg, kind = next, nextKind
 	}
 	// Depth exhausted: hand back whatever we reached instead of looping.
 	return msg, kind
+}
+
+// HasPrivateWrapper reports whether msg contains a view-once or ephemeral
+// (disappearing) wrapper ANYWHERE in its tree — including the quoted message.
+// A privacy-sensitive consumer (antidelete) must refuse such content: v1's
+// antidelete blindly resurrects the leaf (interactive.js:1004-1052), which is a
+// privacy defect v2 deliberately does not port. The scan is depth-capped like
+// UnwrapMessage so a crafted loop terminates.
+func HasPrivateWrapper(msg *waE2E.Message) bool { return hasPrivateWrapper(msg, 0) }
+
+func hasPrivateWrapper(msg *waE2E.Message, depth int) bool {
+	if msg == nil || depth > maxUnwrapDepth {
+		return false
+	}
+	switch {
+	case msg.GetEphemeralMessage() != nil,
+		msg.GetViewOnceMessage() != nil,
+		msg.GetViewOnceMessageV2() != nil,
+		msg.GetViewOnceMessageV2Extension() != nil:
+		return true
+	}
+	// Descend through non-private wrappers to the payload.
+	var next *waE2E.Message
+	switch {
+	case msg.GetDeviceSentMessage().GetMessage() != nil:
+		next = msg.GetDeviceSentMessage().GetMessage()
+	case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
+		next = msg.GetDocumentWithCaptionMessage().GetMessage()
+	case msg.GetEditedMessage().GetMessage() != nil:
+		next = msg.GetEditedMessage().GetMessage()
+	case msg.GetLottieStickerMessage().GetMessage() != nil:
+		next = msg.GetLottieStickerMessage().GetMessage()
+	case msg.GetBotInvokeMessage().GetMessage() != nil:
+		next = msg.GetBotInvokeMessage().GetMessage()
+	case msg.GetGroupStatusMentionMessage().GetMessage() != nil:
+		next = msg.GetGroupStatusMentionMessage().GetMessage()
+	}
+	if next != nil && hasPrivateWrapper(next, depth+1) {
+		return true
+	}
+	// The quoted target is part of the retained frame: a view-once/ephemeral
+	// quote disqualifies it too.
+	if q := ctxInfoOf(msg).GetQuotedMessage(); q != nil && hasPrivateWrapper(q, depth+1) {
+		return true
+	}
+	return false
+}
+
+// CloneAllowedLeaf returns a deep clone of msg's actionable leaf (text / image /
+// video / audio / document / sticker) with any unrelated quoted context cleared,
+// or nil when the leaf is not an allowed content type. It is the only copy an
+// in-memory antidelete history should retain: view-once is refused by the
+// caller (HasPrivateWrapper), unsupported/protocol frames return nil, and the
+// clone is done with proto.Clone so the stored copy never aliases the live
+// inbound frame (the caller may otherwise mutate it).
+func CloneAllowedLeaf(msg *waE2E.Message) *waE2E.Message {
+	inner, _ := UnwrapMessage(msg)
+	if inner == nil {
+		return nil
+	}
+	var leaf *waE2E.Message
+	switch {
+	case inner.GetConversation() != "":
+		leaf = &waE2E.Message{Conversation: proto.String(inner.GetConversation())}
+	case inner.GetExtendedTextMessage() != nil:
+		m := proto.Clone(inner.GetExtendedTextMessage()).(*waE2E.ExtendedTextMessage)
+		m.ContextInfo = nil
+		leaf = &waE2E.Message{ExtendedTextMessage: m}
+	case inner.GetImageMessage() != nil:
+		m := proto.Clone(inner.GetImageMessage()).(*waE2E.ImageMessage)
+		m.ContextInfo = nil
+		leaf = &waE2E.Message{ImageMessage: m}
+	case inner.GetVideoMessage() != nil:
+		m := proto.Clone(inner.GetVideoMessage()).(*waE2E.VideoMessage)
+		m.ContextInfo = nil
+		leaf = &waE2E.Message{VideoMessage: m}
+	case inner.GetAudioMessage() != nil:
+		m := proto.Clone(inner.GetAudioMessage()).(*waE2E.AudioMessage)
+		m.ContextInfo = nil
+		leaf = &waE2E.Message{AudioMessage: m}
+	case inner.GetDocumentMessage() != nil:
+		m := proto.Clone(inner.GetDocumentMessage()).(*waE2E.DocumentMessage)
+		m.ContextInfo = nil
+		leaf = &waE2E.Message{DocumentMessage: m}
+	case inner.GetStickerMessage() != nil:
+		m := proto.Clone(inner.GetStickerMessage()).(*waE2E.StickerMessage)
+		m.ContextInfo = nil
+		leaf = &waE2E.Message{StickerMessage: m}
+	default:
+		return nil
+	}
+	return leaf
 }
 
 // MediaKind classifies a message's media payload for downstream handlers

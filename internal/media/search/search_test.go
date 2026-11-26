@@ -306,7 +306,7 @@ func TestGoogleImagesEmptyQueryCallsNoProvider(t *testing.T) {
 }
 
 func TestXTermUnconfiguredFailsTruthfully(t *testing.T) {
-	c := NewClient(ClientOptions{Fetch: (&routeFunc{}).fetch})
+	c := NewClient(ClientOptions{Fetch: (&routeFunc{}).fetch, XTermURL: "://bad"})
 	if _, err := c.Pinterest(context.Background(), "anime"); !errors.Is(err, ErrProviderUnavailable) {
 		t.Fatalf("want ErrProviderUnavailable, got %v", err)
 	}

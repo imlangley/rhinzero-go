@@ -755,6 +755,7 @@ func ctxWithEnv(t *testing.T, env ingest.Envelope) context.Context {
 	if err := reg.Register(dispatch.RouteSpec{
 		Name: "menu", Handler: func(hctx context.Context, cc *dispatch.CommandContext) error {
 			captured = hctx
+			cc.MarkEffect() // This fixture simulates completed work solely to capture the context.
 			return nil
 		},
 	}); err != nil {

@@ -62,6 +62,49 @@ func httpGetBounded(ctx context.Context, rawURL string, maxBytes int64, acceptRe
 	return data, nil
 }
 
+// httpGetUA GETs url with a caller-supplied User-Agent. It shares the same
+// SSRF policy as httpGetBounded (URL and every redirect hop validated, dial
+// pinned to a validated public IP, exact body cap) through the same
+// tools.NewPublicHTTPClient factory — no separate/unsafe client.
+func httpGetUA(ctx context.Context, rawURL, ua string, maxBytes int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleaned, err := tools.ValidatePublicURL(ctx, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	client := tools.NewPublicHTTPClient(nil)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		defer tr.CloseIdleConnections()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleaned.String(), nil)
+	if err != nil {
+		// NewRequest echoes the URL on parse failure; the URL is provider-owned
+		// but keep the error generic anyway.
+		return nil, errors.New("fetch: invalid request URL")
+	}
+	req.Header.Set("User-Agent", ua)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, sanitizeFetchError(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("response exceeded %d bytes", maxBytes)
+	}
+	return data, nil
+}
+
 // httpPostForm POSTs the multipart form and returns the body (v1
 // fetchWithTimeout uploaders). The provider URL is validated under the call
 // deadline, the body is capped before assembly, the client pins DNS at dial

@@ -8,14 +8,16 @@
 // columns inside one transaction — the caller is told a write failed instead
 // of being shown a fake success.
 //
-// Deliberately NOT ported (irreversible or guessing at unknown storage):
-// .getdata/.setdata/.deldata arbitrary store dumps, .clearsesi/.csesi session
+// Deliberately NOT ported here (irreversible or guessing at unknown storage):
+// .getdata/.deldata/.setdata non-audio surfaces, .clearsesi/.csesi session
 // wipes, .update self-exec, .backup, .offline/.online and .addowner/.delowner
-// (shared config, owned elsewhere).
+// (shared config, owned elsewhere). The owner audio subset lives in
+// audio_data_cmds.go.
 package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -588,8 +590,40 @@ func (d *Deps) resetCreditCmd() dispatch.HandlerFunc {
 
 // ── .listuser ──────────────────────────────────────────────────────────────
 
+// listUserMode reads the v1 substring mode (owner.js:2190-2197). "all" keeps
+// the Go paged listing. Premium is recognized only to report that no Go state
+// proves v1's time-boxed premium grant; it is never synthesized from a plan.
+func listUserMode(args []string) (string, bool) {
+	if len(args) == 0 {
+		return "all", true
+	}
+	raw := strings.ToLower(strings.Join(args, " "))
+	for _, mode := range []string{"afk", "premium", "banned"} {
+		if strings.Contains(raw, mode) {
+			return mode, true
+		}
+	}
+	for _, arg := range args {
+		if strings.EqualFold(strings.TrimSpace(arg), "all") {
+			return "all", true
+		}
+	}
+	return "", false
+}
+
 func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		args := cc.Envelope.Args
+		mode, known := listUserMode(args)
+		if len(args) > 0 && isDigits(args[0]) {
+			mode, known = "all", true // numeric first arg is always a page number
+		}
+		if !known {
+			return replyText(ctx, cc, "mode listuser ga dikenal.\npilihan: afk, premium, banned.\n\nnomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser"))
+		}
+		if mode != "all" {
+			return d.listUserByMode(ctx, cc, mode)
+		}
 		maxPage := maxListOffset/listPageSize + 1
 		page := 1
 		if len(cc.Envelope.Args) > 0 {
@@ -633,6 +667,92 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 	}
 }
 
+// profileBanDeadline reads one epoch-ms ban deadline from a profile's preserved
+// extra_json (v2 "bannedUntil", legacy numeric "banned"). Corrupt or missing
+// values are not treated as proof of an active ban.
+func profileBanDeadline(raw string) (int64, bool) {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &all); err != nil {
+		return 0, false
+	}
+	for _, key := range []string{"bannedUntil", "banned"} {
+		value, ok := all[key]
+		if !ok {
+			continue
+		}
+		var n int64
+		if err := json.Unmarshal(value, &n); err == nil {
+			return n, true
+		}
+		return 0, false
+	}
+	return 0, false
+}
+
+// listUserByMode applies the v1 mode filters over the same bounded profile
+// pages the paged listing uses. AFK comes from group_afk and banned from the
+// profile flag/deadline. Premium has no Go state or writer, so that branch is
+// stopped with evidence instead of inventing a dataset.
+func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, mode string) error {
+	if mode == "premium" {
+		return replyText(ctx, cc, ".listuser premium belum tersedia: state premium v1 tidak diport ke Go, jadi tidak ada dataset yang bisa dibuktikan.")
+	}
+	now := time.Now().UnixMilli()
+	var b strings.Builder
+	fmt.Fprintf(&b, "✦ LIST USER %s\n\n", strings.ToUpper(mode))
+	count := 0
+	for page := 1; page <= maxListOffset/listPageSize+1; page++ {
+		users, err := d.DB.ListProfilesPage(ctx, listPageSize, (page-1)*listPageSize)
+		if err != nil {
+			return fmt.Errorf("listuser %s: %w", mode, err)
+		}
+		for _, u := range users {
+			var detail string
+			switch mode {
+			case "afk":
+				entry, ok, err := d.DB.GetAFK(ctx, u.JID)
+				if err != nil {
+					return fmt.Errorf("listuser afk: %w", err)
+				}
+				if !ok {
+					continue
+				}
+				elapsed := now - entry.SinceAt
+				if elapsed < 0 {
+					elapsed = 0
+				}
+				detail = fmt.Sprintf("   • Lama afk: %s\n   • Alasan: %s\n\n",
+					formatDuration(time.Duration(elapsed)*time.Millisecond), entry.Reason)
+			case "banned":
+				if !u.Banned {
+					continue
+				}
+				until, ok := profileBanDeadline(u.ExtraJSON)
+				if ok && until <= now {
+					continue
+				}
+				if ok {
+					detail = fmt.Sprintf("   • Banned sampai: %s\n   • Sisa waktu: %s\n\n",
+						time.UnixMilli(until).In(ownerWIBZone).Format("2006-01-02 15:04 WIB"),
+						formatDuration(time.Duration(until-now)*time.Millisecond))
+				} else {
+					detail = "   • Banned sampai: -\n\n"
+				}
+			}
+			count++
+			fmt.Fprintf(&b, "%d. %s\n%s", count, displayNumber(u.JID), detail)
+		}
+		if len(users) < listPageSize {
+			break
+		}
+	}
+	if count == 0 {
+		return replyText(ctx, cc, fmt.Sprintf("belom ada user %s", mode))
+	}
+	fmt.Fprintf(&b, "Total `%d user`", count)
+	return replyText(ctx, cc, b.String())
+}
+
 // ── .banned / .unbanned ────────────────────────────────────────────────────
 
 func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
@@ -666,9 +786,8 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("banned: %w", err)
 		}
-		// Ban ENFORCEMENT is not wired yet: do not claim the user is blocked.
 		return replyText(ctx, cc, fmt.Sprintf(
-			"✅ %s dibanned %s\njadwal sampai: %s WIB\n\ncatatan: ban-nya kecatat, tapi belum ngeblokir command/chat — penegakannya nyusul.",
+			"✅ %s dibanned %s\njadwal sampai: %s WIB",
 			displayNumber(target.JID), formatDuration(dur),
 			time.UnixMilli(untilMS).In(ownerWIBZone).Format("2006-01-02 15:04")))
 	}

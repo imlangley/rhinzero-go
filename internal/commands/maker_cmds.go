@@ -8,29 +8,39 @@ package commands
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image/jpeg"
 	"image/png"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/sticker"
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "s", Aliases: []string{"sticker", "setiker", "stiker", "stc", "stkr"},
-			Category: "maker", Description: "Jadiin media jadi sticker",
+			Category: "maker", AllowReaction: true, Description: "Jadiin media jadi sticker",
 			Handler: deps.stickerCmd("")},
+		{Name: "soundsticker", Aliases: []string{"sndsticker", "sndstik", "stikersuara", "ss"},
+			Category: "maker", Description: "Sticker animasi bersuara dari video (maks 10 detik)",
+			Handler: deps.soundStickerCmd()},
 		{Name: "swm", Aliases: []string{"stickerwm", "setikerwm", "colongstiker", "colongstc", "colongsticker"},
 			Category: "maker", Description: "Sticker dengan pack|author kustom",
 			Handler: deps.stickerCmd("wm")},
 		{Name: "burik", Aliases: []string{"burikan", "blur"},
-			Category: "maker", Description: "Efek gambar burik/blur",
+			Category: "maker", AllowReaction: true, Description: "Efek gambar burik/blur",
 			Handler: deps.burikCmd()},
 		{Name: "smeme", Aliases: []string{"stickermeme", "stikermeme"},
 			Category: "maker", Description: "Sticker meme teks atas|bawah",
@@ -119,6 +129,153 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 		}
 		return nil
 	}
+}
+
+// SoundStickerMessenger is optional so existing media adapters/fakes stay valid.
+type SoundStickerMessenger interface {
+	SendSoundSticker(context.Context, string, string, []byte, []byte, uint32, []byte) error
+}
+
+func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
+	const usage = "reply/attach video yang ada audionya: `.ss` atau `.soundsticker` (maks 10 detik)"
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		kind := cc.Envelope.Media.Kind
+		if q := cc.Envelope.Quoted; q != nil && q.Media.Kind != ingest.MediaNone {
+			kind = q.Media.Kind
+		}
+		sender, ready := d.Media.(SoundStickerMessenger)
+		if kind != ingest.MediaVideo || !ready || d.DownloadMedia == nil {
+			return &dispatch.UsageError{Message: usage}
+		}
+		data, mime, quotedID, ok, err := d.requireMedia(ctx, cc, usage)
+		if !ok {
+			return err
+		}
+		if !strings.HasPrefix(mime, "video/") {
+			return &dispatch.UsageError{Message: usage}
+		}
+		webp, opus, durationMS, waveform, err := makeSoundSticker(ctx, data, d.stickerMetadata())
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("sound sticker: %w", err)
+		}
+		if err := sender.SendSoundSticker(ctx, cc.Envelope.ChatJID, quotedID, webp, opus, durationMS, waveform); err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("sound sticker send: %w", err)
+		}
+		return nil
+	}
+}
+
+func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) ([]byte, []byte, uint32, []byte, error) {
+	if len(video) == 0 || len(video) > ffmpeg.MaxConvertInputBytes {
+		return nil, nil, 0, nil, fmt.Errorf("video must contain 1..%d bytes", ffmpeg.MaxConvertInputBytes)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	// Copy the video stream before decoding: long sources are trimmed, not
+	// rejected, while the shared converter still verifies pixels/container.
+	trimmed, err := soundTranscode(ctx, video, []string{
+		"-map", "0:v:0", "-map", "0:a:0", "-t", "10", "-c:v", "copy", "-c:a", "aac", "-f", "mp4",
+	}, ffmpeg.MaxConvertOutputBytes)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	trimmed, err = ffmpeg.Convert(ctx, trimmed, ffmpeg.FormatMP4)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	opus, err := soundTranscode(ctx, trimmed, []string{
+		"-map", "0:a:0", "-vn", "-t", "10", "-c:a", "libopus", "-f", "ogg",
+		"-b:a", "48k", "-ac", "1", "-ar", "48000", "-map_metadata", "-1",
+		"-application", "voip", "-compression_level", "5", "-page_duration", "20000",
+	}, ffmpeg.MaxConvertOutputBytes)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	pcm, err := soundTranscode(ctx, opus, []string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, 10*16000*2)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	if len(pcm)%2 != 0 {
+		return nil, nil, 0, nil, fmt.Errorf("invalid PCM sample length")
+	}
+	// Decoded samples exclude Opus pre-skip/padding; container duration does not.
+	durationMS := uint32((len(pcm)/2*1000 + 15999) / 16000)
+	if durationMS == 0 || durationMS > 10000 {
+		return nil, nil, 0, nil, fmt.Errorf("audio duration %d ms is outside 1..10000", durationMS)
+	}
+	webp, _, err := ffmpeg.ConvertToSticker(ctx, trimmed, true, meta)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	return webp, opus, durationMS, soundWaveform(pcm), nil
+}
+
+// soundTranscode reuses the runner's binary/timeout and the shared bounded file
+// reader; whitelisted containers exclude playlists and local-file indirection.
+func soundTranscode(ctx context.Context, input []byte, outArgs []string, cap int64) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "rhinzero-sound-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	in, out := filepath.Join(dir, "input.bin"), filepath.Join(dir, "output.bin")
+	if err := os.WriteFile(in, input, 0600); err != nil {
+		return nil, err
+	}
+	diagnostics, err := os.Create(filepath.Join(dir, "stderr"))
+	if err != nil {
+		return nil, err
+	}
+	defer diagnostics.Close()
+	r := ffmpeg.NewRunner()
+	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
+	defer cancel()
+	args := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file,pipe",
+		"-format_whitelist", "mov,matroska,webm,avi,mpeg,mpegts,flv,ogg", "-threads", "4", "-i", in}
+	args = append(args, outArgs...)
+	args = append(args, "-threads", "4", "-fs", strconv.FormatInt(cap+1, 10), out)
+	cmd := exec.CommandContext(ctx, r.Bin, args...)
+	proctree.Configure(cmd, proctree.DefaultGrace)
+	cmd.Stderr = diagnostics
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("sound ffmpeg: %w", ctx.Err())
+		}
+		if _, seekErr := diagnostics.Seek(0, io.SeekStart); seekErr != nil {
+			return nil, fmt.Errorf("sound ffmpeg: %w", err)
+		}
+		detail, _ := io.ReadAll(io.LimitReader(diagnostics, 8192))
+		return nil, fmt.Errorf("sound ffmpeg: %w: %s", err, strings.TrimSpace(string(detail)))
+	}
+	return readMediaFile(out, cap)
+}
+
+// soundWaveform matches v1's mean absolute amplitude, normalized to 64 bars.
+func soundWaveform(pcm []byte) []byte {
+	bars := make([]byte, 64)
+	samples, block := len(pcm)/2, (len(pcm)/2+63)/64
+	var levels [64]float64
+	peak := 0.001
+	for bar := range bars {
+		start, end := bar*block, min((bar+1)*block, samples)
+		for i := start; i < end; i++ {
+			v := int32(int16(binary.LittleEndian.Uint16(pcm[2*i:])))
+			if v < 0 {
+				v = -v
+			}
+			levels[bar] += float64(v) / 32768
+		}
+		if end > start {
+			levels[bar] /= float64(end - start)
+		}
+		peak = max(peak, levels[bar])
+	}
+	for i := range bars {
+		bars[i] = byte(levels[i] / peak * 100)
+	}
+	return bars
 }
 
 // ── .burik (burikan, blur) ─────────────────────────────────────────────────

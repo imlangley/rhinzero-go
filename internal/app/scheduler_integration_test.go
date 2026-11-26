@@ -21,7 +21,6 @@ import (
 
 // waitingReply records the texts and signals each one on a channel.
 type waitingReply struct {
-	mu  sync.Mutex
 	got chan string
 }
 
@@ -109,8 +108,9 @@ func TestCanonicalDedupeAdmitsOnce(t *testing.T) {
 func TestShutdownSchedulerTimeoutKeepsAppStoreOpen(t *testing.T) {
 	a := scheduledApp(t)
 	blocked := make(chan struct{})
-	a.sched.submitControl(func(context.Context) { <-blocked })
-	time.Sleep(20 * time.Millisecond) // let the control worker pick the job up
+	started := make(chan struct{})
+	a.sched.submitControl(func(context.Context) { close(started); <-blocked })
+	<-started
 
 	if err := a.Store.Ping(context.Background()); err != nil {
 		t.Fatalf("store should start open: %v", err)
@@ -130,12 +130,17 @@ func TestShutdownSchedulerTimeoutKeepsAppStoreOpen(t *testing.T) {
 	if !stepsContain(a.Steps(), "scheduler_timeout") {
 		t.Fatalf("shutdown steps = %v, want a scheduler_timeout entry", a.Steps())
 	}
-	// Release the worker so the scheduler can join, and close the store for
-	// test hygiene: Shutdown latched shuttingDown on the timeout, so it will
-	// not close the store itself.
+	// A second shutdown must finish the real join and close all resources.
 	close(blocked)
-	_ = a.sched.close(context.Background())
-	_ = a.Store.Close()
+	if err := a.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown after worker release: %v", err)
+	}
+	if err := a.Store.Ping(context.Background()); err == nil {
+		t.Fatal("retry did not close the store")
+	}
+	if _, err := a.packCache.Stats(context.Background(), packChat); err == nil {
+		t.Fatal("retry did not close the sticker cache")
+	}
 }
 
 // stepsContain reports whether the shutdown step log contains step.
@@ -557,7 +562,7 @@ func TestBusyPanicJournalsAndSurvivesLane(t *testing.T) {
 		}
 	})
 
-	_, busy := a.scheduleJob(&dispatch.Dispatcher{Reply: panicReplyMessenger{}}, deduper, env)
+	_, busy := a.scheduleJob(&dispatch.Dispatcher{Reply: panicReplyMessenger{}}, deduper, env, false)
 	s.submitControl(busy)
 	next := make(chan struct{})
 	s.submitControl(func(context.Context) { close(next) })

@@ -7,15 +7,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
+	"unicode/utf16"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
+	"github.com/imlangley/rhinzero-go/internal/ai/provider"
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // Outcome contract for this family (see dispatch.UsageError):
@@ -28,14 +33,25 @@ import (
 //     unusable provider output, send error) returns a normal error and marks the
 //     media failed so the partial refund ratio applies. Returned once.
 //
-// The error values are constructed inline at each site; there is no wrapper.
+// The error values are constructed inline at each site. The only wrapper is
+// aiConfigError, which maps an unset RHIN_API_BASE_URL to a full-refund usage
+// outcome (a configuration problem, not a provider/media failure).
+
+// aiConfigError gives the user a clear "API belum di set" reply instead of a
+// generic failure when the gateway base URL is missing (v1 had a default).
+func aiConfigError(err error) error {
+	if errors.Is(err, provider.ErrAPINotConfigured) {
+		return &dispatch.UsageError{Message: "API belom di set — isi RHIN_API_BASE_URL dan RHIN_API_KEY dulu ya 🙏"}
+	}
+	return err
+}
 
 // registerAICommands registers the AI command family.
 func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		// .rhin — AI chat + optional vision turn
 		{Name: "rhin", Aliases: []string{"autoai", "aichat", "ai_interactive"},
-			Category: "ai", Description: "AI chat (PEL tool loop)",
+			Category: "ai", AllowReaction: true, Description: "AI chat (PEL tool loop)",
 			Handler: deps.rhinCommand()},
 		{Name: "resetaichat", Aliases: []string{"clearsesichat"},
 			Category: "ai", Description: "Reset sesi AI chat ini",
@@ -56,7 +72,7 @@ func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
 		// drops any name a preset already claims so registration never
 		// collides; ghibli is edit-only now, so it registers here.
 		{Name: "aiedit", Aliases: dynamicEditAliases(),
-			Category: "ai", Description: "AI edit gaya/warna (ironman/chibi…)",
+			Category: "ai", AllowReaction: true, Description: "AI edit gaya/warna (ironman/chibi…)",
 			Handler: deps.aiEdit()},
 	}
 	for _, s := range specs {
@@ -96,10 +112,131 @@ func dynamicEditAliases() []string {
 
 // ── .rhin (autoai, aichat, ai_interactive) ─────────────────────────────────
 
+// Port of v1 helpers/interactive/runtimeHelpers.js isFormattedContent and
+// splitCasualChat. Only casual prose is split; formatted answers stay one reply.
+var (
+	aiURLPattern       = regexp.MustCompile(`https?://`)
+	aiBulletPattern    = regexp.MustCompile(`(?m)^[-*•]\s`)
+	aiNumberPattern    = regexp.MustCompile(`(?m)^\d+\.\s`)
+	aiBoldPattern      = regexp.MustCompile(`\*\*[^*]+\*\*`)
+	aiQuotePattern     = regexp.MustCompile(`(?m)^>\s`)
+	aiEmphasisPattern  = regexp.MustCompile(`(^|[\s\p{Z}])[*_~][^*_~\n]{2,80}[*_~]`)
+	aiDelimiterPattern = regexp.MustCompile(`^[\s\p{Z}.!?,;:]`)
+	aiParagraphPattern = regexp.MustCompile(`\n\n+`)
+	aiSentencePattern  = regexp.MustCompile(`[.!?][\s\p{Z}]+`)
+)
+
+var aiSourceMarkers = [...]string{"🔍", "🌐", "📰", "📌", "来源", "Source", "sumber", "Sumber"}
+
+// v1 helpers/interactive/aiInput.js:295 caps the quoted transcript at 1500
+// characters before it enters the prompt.
+const quotedVoiceTranscriptLimit = 1500
+
+// aiTextLen counts UTF-16 code units, matching JavaScript string.length.
+func aiTextLen(s string) int { return len(utf16.Encode([]rune(s))) }
+
+func isFormattedAIReply(text string) bool {
+	if strings.Contains(text, "`") || aiURLPattern.MatchString(text) {
+		return true
+	}
+	if len(aiBulletPattern.FindAllStringIndex(text, -1)) >= 2 || len(aiNumberPattern.FindAllStringIndex(text, -1)) >= 2 {
+		return true
+	}
+	for _, marker := range aiSourceMarkers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	if len(aiBoldPattern.FindAllStringIndex(text, -1)) >= 2 || aiQuotePattern.MatchString(text) {
+		return true
+	}
+	// shortcut: RE2 has no lookahead; v1's trailing \s|[.!?,;:]|$ is checked
+	// after the match instead, so a candidate without that delimiter is skipped.
+	emphasis := 0
+	for _, loc := range aiEmphasisPattern.FindAllStringIndex(text, -1) {
+		if loc[1] == len(text) || aiDelimiterPattern.MatchString(text[loc[1]:]) {
+			emphasis++
+		}
+	}
+	if emphasis >= 2 || aiTextLen(text) > 300 || strings.Count(text, "\n") >= 4 {
+		return true
+	}
+	return false
+}
+
+func splitAISentences(text string) []string {
+	var out []string
+	last := 0
+	for _, loc := range aiSentencePattern.FindAllStringIndex(text, -1) {
+		out = append(out, text[last:loc[0]+1])
+		last = loc[1]
+	}
+	return append(out, text[last:])
+}
+
+func splitCasualAIReply(text string) []string {
+	raw := aiParagraphPattern.Split(text, -1)
+	parts := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if p = strings.TrimSpace(p); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) <= 1 {
+		if aiTextLen(text) <= 150 {
+			return []string{text}
+		}
+		var bubbles []string
+		current := ""
+		for _, sentence := range splitAISentences(text) {
+			if aiTextLen(current)+aiTextLen(sentence) < 100 {
+				if current != "" {
+					current += " "
+				}
+				current += sentence
+				continue
+			}
+			if current != "" {
+				bubbles = append(bubbles, strings.TrimSpace(current))
+			}
+			current = sentence
+		}
+		if current != "" {
+			bubbles = append(bubbles, strings.TrimSpace(current))
+		}
+		if len(bubbles) > 3 {
+			return []string{strings.Join(bubbles[:2], " "), strings.Join(bubbles[2:], " ")}
+		}
+		if len(bubbles) > 0 {
+			return bubbles
+		}
+		return []string{text}
+	}
+	if len(parts) > 3 {
+		half := (len(parts) + 1) / 2
+		return []string{strings.Join(parts[:half], " "), strings.Join(parts[half:], " ")}
+	}
+	return parts
+}
+
+func aiReplyParts(text string, partResponse bool) []string {
+	if !partResponse {
+		return []string{text}
+	}
+	value := strings.TrimSpace(text)
+	if isFormattedAIReply(value) {
+		return []string{value}
+	}
+	return splitCasualAIReply(value)
+}
+
 func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.AI == nil {
 			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya 🙏"}
+		}
+		if cc.Reply == nil {
+			return errors.New("rhin: reply transport unavailable")
 		}
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
@@ -115,6 +252,25 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			}
 			cc.MarkMediaFailed()
 			return mediaErr
+		}
+		// v1 helpers/interactive/aiInput.js:285-301 transcribes a replied-to
+		// voice note before the AI call. A failed transcript stops this turn so
+		// the dispatcher refunds once; v1 only logged and continued.
+		quotedTranscript, transcriptErr := d.transcribeQuotedVoice(ctx, env)
+		if transcriptErr != nil {
+			var usageErr *dispatch.UsageError
+			if errors.As(transcriptErr, &usageErr) {
+				return transcriptErr
+			}
+			cc.MarkMediaFailed()
+			return transcriptErr
+		}
+		if quotedTranscript != "" {
+			if text == "" {
+				text = quotedTranscript
+			} else {
+				text += "\n\n" + quotedTranscript
+			}
 		}
 		// Nothing to answer: no text and no usable image. Return a usage error
 		// so the lease is refunded in full; an empty user turn would otherwise
@@ -140,12 +296,31 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		}
 		result, err := d.AI.RunTurn(ctx, req)
 		if err != nil {
-			return fmt.Errorf("rhin: %w", err)
+			return aiConfigError(fmt.Errorf("rhin: %w", err))
 		}
-		if result.Text == "" {
-			return nil
+		if strings.TrimSpace(result.Text) == "" {
+			return errors.New("rhin: empty generated reply")
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, result.Text)
+		partResponse := false
+		if d.Config != nil {
+			if fc := d.Config.Snapshot(); fc != nil {
+				partResponse = fc.Cfg.AIInteractive.PartResponse
+			}
+		}
+		// v1 replyCasualBubbles sends sequentially and stops at the first failed
+		// bubble: no per-bubble retry and no sleep. An accepted bubble is already
+		// delivery evidence, so dispatch journals FailedNoRetry on a later failure
+		// instead of replaying accepted bubbles. A failure before any accepted
+		// part keeps the one retry granted by the deduper.
+		for _, part := range aiReplyParts(result.Text, partResponse) {
+			if err := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, part); err != nil {
+				return fmt.Errorf("rhin reply: %w", err)
+			}
+		}
+		cc.MarkEffect()
+		accountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return d.DB.RecordAITurn(accountCtx, env.SenderJID, 3)
 	}
 }
 
@@ -165,11 +340,10 @@ func imagePresent(env ingest.Envelope) bool {
 // plan/credit fields — the composer's BuildSelfProfileBlock drops them by
 // construction.
 //
-// Stored name / XP / AI-usage come from store.Profile (d.DB.GetProfile) because
-// credits.UserCreditStatus does not expose them; the profile row is the same
-// canonical-JID row the credits service reads, so there is no second source of
-// truth. A missing row is not an error — the block then carries only what
-// PeekStatus knows.
+// Stored name / XP / AI-usage come from store.Profile (d.DB.GetProfile). The
+// profile row is the same canonical-JID row the credits service reads; XP is
+// not part of UserCreditStatus. A missing row is not an error — the block then
+// carries only what PeekStatus knows.
 func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext) pel.TurnContext {
 	env := cc.Envelope
 	tc := pel.TurnContext{}
@@ -219,11 +393,20 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 		}
 		tag := jidUserPart(who)
 		tc.Quoted = &pel.QuotedContext{
-			SenderName: tag,
-			SenderTag:  tag,
-			IsBot:      tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(d.BotJID),
-			Text:       env.Quoted.Text,
-			MediaType:  mediaTypeLabel(env.Quoted.Media.Kind),
+			SenderName:  tag,
+			SenderTag:   tag,
+			IsBot:       tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(d.BotJID),
+			Text:        env.Quoted.Text,
+			MediaType:   mediaTypeLabel(env.Quoted.Media.Kind),
+			MediaOrigin: quotedImageOrigin(env),
+			Forwarded:   quotedForwarded(env.Quoted.RawQuoted),
+			QuotedMediaMeta: composer.QuotedMediaMeta{
+				MimeType:        env.Quoted.Media.MimeType,
+				SizeBytes:       env.Quoted.Media.Size,
+				DurationSeconds: env.Quoted.Media.Seconds,
+				Animated:        env.Quoted.Media.Kind == ingest.MediaAnimatedSticker,
+				FileName:        env.Quoted.Media.FileName,
+			},
 		}
 	}
 	return tc
@@ -260,8 +443,51 @@ func mediaTypeLabel(k ingest.MediaKind) string {
 	}
 }
 
-// collectImages gathers up to one image from the envelope (quoted image takes
-// priority, matching v1 behavior). Outcomes:
+// quotedImageOrigin reports which leaf .rhin actually uses as its vision
+// image: the attached image wins, the quoted image is the fallback. "none"
+// means no image is in play. This must mirror collectImages' selection so the
+// prompt metadata names the active bytes.
+func quotedImageOrigin(env ingest.Envelope) string {
+	if env.Media.Kind == ingest.MediaImage {
+		return "current"
+	}
+	if env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaImage {
+		return "quoted"
+	}
+	return "none"
+}
+
+// quotedForwarded reads forwarding markers from the trusted quoted leaf. The
+// ingest envelope keeps RawQuoted; no new ingest field or digit inference.
+func quotedForwarded(q *waE2E.Message) bool {
+	inner, _ := ingest.UnwrapMessage(q)
+	if inner == nil {
+		return false
+	}
+	var ci *waE2E.ContextInfo
+	switch {
+	case inner.GetExtendedTextMessage() != nil:
+		ci = inner.GetExtendedTextMessage().GetContextInfo()
+	case inner.GetImageMessage() != nil:
+		ci = inner.GetImageMessage().GetContextInfo()
+	case inner.GetVideoMessage() != nil:
+		ci = inner.GetVideoMessage().GetContextInfo()
+	case inner.GetPtvMessage() != nil:
+		ci = inner.GetPtvMessage().GetContextInfo()
+	case inner.GetDocumentMessage() != nil:
+		ci = inner.GetDocumentMessage().GetContextInfo()
+	case inner.GetAudioMessage() != nil:
+		ci = inner.GetAudioMessage().GetContextInfo()
+	case inner.GetStickerMessage() != nil:
+		ci = inner.GetStickerMessage().GetContextInfo()
+	}
+	return ci != nil && (ci.GetIsForwarded() || ci.GetForwardingScore() > 0)
+}
+
+// collectImages gathers up to one image from the envelope. v1's prepareAIInput
+// loads the current image first and falls back to the quoted one; the shared
+// adapter is quote-first for other commands, so .rhin trims the quote only for
+// this call rather than changing DownloadMedia globally. Outcomes:
 //   - parts, nil        → a usable image
 //   - nil, nil          → no media was attached (caller decides what to do)
 //   - nil, *UsageError  → media attached but UNUSABLE (no adapter, empty or
@@ -273,6 +499,14 @@ func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope, hasMedia 
 	}
 	if d.DownloadMedia == nil {
 		return nil, &dispatch.UsageError{Message: "📎 butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+	}
+	// v1 helpers/interactive/aiInput.js:268-273. With an attached image the
+	// quote must not hijack the download; a non-image current leaf keeps the
+	// adapter's quoted-first behavior and its quote fallback.
+	if env.Media.Kind == ingest.MediaImage {
+		current := env
+		current.Quoted = nil
+		env = current
 	}
 	data, mime, err := d.DownloadMedia(ctx, env)
 	if err != nil {
@@ -287,12 +521,68 @@ func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope, hasMedia 
 	return []ai.MediaPart{{MimeType: mime, Data: data}}, nil
 }
 
+// transcribeQuotedVoice downloads and transcribes a replied-to audio bubble
+// (v1 helpers/interactive/aiInput.js:285-301). It reuses the existing XTerm
+// offline-transcribe helper, including its 16 MiB, 2h, 30s and 4096-byte caps,
+// and adds v1's 1500-character transcript cap before the prompt.
+func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (string, error) {
+	q := env.Quoted
+	if q == nil || (q.Media.Kind != ingest.MediaAudio && q.Media.Kind != ingest.MediaVoiceNote) {
+		return "", nil
+	}
+	if d.DownloadMedia == nil {
+		return "", &dispatch.UsageError{Message: "📎 butuh audio dari reply, tapi adapter media belum siap."}
+	}
+	// Download the quoted leaf itself. The shared adapter is quote-first, but
+	// clearing the current leaf makes the target explicit and avoids any live
+	// adapter mistaking a current audio/image for the quote.
+	quotedOnly := env
+	quotedOnly.Raw = nil
+	quotedOnly.Media = ingest.MediaInfo{}
+	data, _, err := d.DownloadMedia(ctx, quotedOnly)
+	if err != nil {
+		return "", fmt.Errorf("ai quoted audio download: %w", err)
+	}
+	transcriptEnv := ingest.Envelope{Media: ingest.MediaInfo{Kind: q.Media.Kind, Seconds: q.Media.Seconds}}
+	text, err := transcribeOfflineAudio(ctx, newMediaToolsRegistry(d), transcriptEnv, data)
+	if err != nil {
+		return "", err
+	}
+	text = truncateAIChars(strings.TrimSpace(text), quotedVoiceTranscriptLimit)
+	if text == "" {
+		return "", &dispatch.UsageError{Message: offlineTranscribeFailure}
+	}
+	return "[QUOTED VOICE NOTE TRANSCRIPT]\n" + text + "\n[/QUOTED VOICE NOTE TRANSCRIPT]", nil
+}
+
+// truncateAIChars cuts at a rune boundary, counting UTF-16 units like v1's
+// String.slice(0, 1500).
+func truncateAIChars(s string, max int) string {
+	if aiTextLen(s) <= max {
+		return s
+	}
+	var b strings.Builder
+	units := 0
+	for _, r := range s {
+		w := 1
+		if r > 0xFFFF {
+			w = 2
+		}
+		if units+w > max {
+			break
+		}
+		b.WriteRune(r)
+		units += w
+	}
+	return b.String()
+}
+
 // ── .resetaichat (clearsesichat) ─────────────────────────────────────────────
 
 func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.DB == nil {
-			return nil // degrade: no-op
+			return &dispatch.UsageError{Message: "database belum siap, sesi AI tidak bisa di-reset."}
 		}
 		if err := d.DB.ResetAIChat(ctx, cc.Envelope.ChatJID); err != nil {
 			return fmt.Errorf("resetaichat: %w", err)
@@ -370,6 +660,9 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 	}
 	resp, err := vision.RunImageEdit(ctx, d.ImageEditP, presetOrEdit, freeText, image)
 	if err != nil {
+		if mapped := aiConfigError(err); mapped != err {
+			return mapped
+		}
 		// Provider error with a live adapter is a REAL failure.
 		cc.MarkMediaFailed()
 		return fmt.Errorf("imageedit: %w", err)

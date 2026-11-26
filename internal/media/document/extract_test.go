@@ -5,6 +5,7 @@ package document
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -141,8 +142,46 @@ func TestExtractCanceledContext(t *testing.T) {
 		info:    func() ([]byte, []byte, error) { return nil, nil, nil },
 	}
 	cancel()
-	if _, err := (&Extractor{Run: f.run}).Extract(ctx, []byte("%PDF-1.4"), nil); err == nil {
-		t.Fatal("canceled context must surface an error")
+	if _, err := (&Extractor{Run: f.run}).Extract(ctx, []byte("%PDF-1.4"), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled context must preserve its cause, got %v", err)
+	}
+}
+
+func TestSplitPagesRetainsBlankPageNumbers(t *testing.T) {
+	pages := splitPages([]byte("first\f\fthird\f"), 4)
+	if len(pages) != 2 || pages[0].Num != 4 || pages[1].Num != 6 {
+		t.Fatalf("blank page shifted attribution: %+v", pages)
+	}
+}
+
+func TestExtractDoesNotAcceptPartialOutputOnFailure(t *testing.T) {
+	cause := errors.New("process failed")
+	f := &fakeRun{
+		info: func() ([]byte, []byte, error) { return nil, nil, nil },
+		text: func() ([]byte, []byte, error) { return []byte("partial"), nil, cause },
+	}
+	if _, err := (&Extractor{Run: f.run}).Extract(context.Background(), []byte("%PDF-1.4"), nil); !errors.Is(err, cause) || errors.Is(err, ErrNoText) {
+		t.Fatalf("partial output reported as success: %v", err)
+	}
+}
+
+func TestRunRejectsTruncatedOutput(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := (&Extractor{}).run(context.Background(), bin, "-test.run=^TestPDFOutputHelper$", "--", "emit-pdf-text")
+	if err == nil || len(stdout) > maxStdout {
+		t.Fatalf("truncated subprocess output accepted: bytes=%d err=%v", len(stdout), err)
+	}
+}
+
+func TestPDFOutputHelper(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "emit-pdf-text" {
+		return
+	}
+	if _, err := os.Stdout.WriteString(strings.Repeat("x", maxStdout+1)); err != nil {
+		t.Fatal(err)
 	}
 }
 

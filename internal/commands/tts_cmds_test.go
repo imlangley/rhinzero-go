@@ -194,8 +194,8 @@ func TestVoiceStaticCostTable(t *testing.T) {
 	}{
 		{"voice", 8},
 		{"elevenlabs", 8},
-		{"tts", 1},     // alias of voice, not in v1 featureCosts
-		{"vn", 1},      // alias of voice, not in v1 featureCosts
+		{"tts", 8},     // approved voice alias price
+		{"vn", 8},      // approved voice alias price
 		{"prabowo", 1}, // static fallback; dispatch applies isVoiceAlias cost 8
 	} {
 		if spec := credits.CommandCost(tc.trigger); spec.Cost != tc.cost {
@@ -251,13 +251,26 @@ func TestElevenLabsMissingArgsIsUsage(t *testing.T) {
 	h.wantUsage(t, "elevenlabs", "nobody|halo", "Voice Models")
 }
 
-// TestVoiceMissingKeyIsUsageNoReply proves the no-key path is a usage outcome
-// (no charge, one hint owned by the dispatcher) and sends no audio.
-func TestVoiceMissingKeyIsUsageNoReply(t *testing.T) {
-	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
-	h.wantUsage(t, "prabowo", "halo dunia", "belum dikonfigurasi")
+// TestVoiceDefaultKeyStillConfigured proves the public default key (v1
+// config.json api.xterm.key) means a bare install is still configured; a
+// provider failure is a REAL error with no audio, not a no-work usage outcome.
+func TestVoiceDefaultKeyStillConfigured(t *testing.T) {
+	h := newVoiceHarness(t, VoiceOptions{
+		Voices: syntheticVoices,
+		Fetch: tts.FetchFunc(func(ctx context.Context, url string, _ int) ([]byte, error) {
+			return nil, tts.ErrProviderLimit
+		}),
+	})
+	err := h.run(t, "prabowo", "halo dunia")
+	var ue *dispatch.UsageError
+	if errors.As(err, &ue) {
+		t.Fatalf("no-key path is gone: default key is configured, want plain error, got %v", err)
+	}
+	if err == nil {
+		t.Fatal("provider failure must surface as an error")
+	}
 	if len(h.media.audios) != 0 {
-		t.Fatal("no audio may be sent without a provider key")
+		t.Fatal("no audio may be sent when the provider fails")
 	}
 }
 

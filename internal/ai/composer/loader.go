@@ -50,12 +50,10 @@ var (
 
 // personaFile is one cached persona section with its parsed derivatives.
 type personaFile struct {
-	content      string
-	modTime      time.Time
-	size         int64
-	core         string // AGENTS.md only
-	selfLore     string // SOUL.md only
-	voiceSamples string // SOUL.md only
+	content string
+	modTime time.Time
+	size    int64
+	core    string // AGENTS.md only
 }
 
 // PersonaCache loads persona markdown sections from a directory-confined

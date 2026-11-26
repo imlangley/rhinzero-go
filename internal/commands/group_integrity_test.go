@@ -136,17 +136,46 @@ func TestOnWelcomePairsLeave(t *testing.T) {
 	}
 }
 
-// TestOnGhostToggleRefused proves an unwired feature (v1 had it, v2 has no
-// consumer) refuses rather than reporting a success nothing acts on.
-func TestOnGhostToggleRefused(t *testing.T) {
+// TestOnRejectsUnknown proves an unknown feature token is refused, and that
+// every shipped feature is now wired (no ghost toggles can claim false success).
+func TestOnRejectsUnknown(t *testing.T) {
 	h := newGIHarness(t)
-	out := h.reply("on", "antidelete")
-	if !strings.Contains(out, "belum tersedia") {
-		t.Fatalf("ghost toggle reply = %q, want a not-available notice", out)
+	if _, err := h.call("on", "not-a-real-feature"); err == nil {
+		t.Fatal("unknown feature must be refused")
+	} else if _, ok := err.(*dispatch.UsageError); !ok {
+		t.Fatalf("unknown feature error = %T, want *dispatch.UsageError", err)
 	}
-	feats, _ := h.db.GetGroupFeatures(context.Background(), groupJID)
-	if feats.Antidelete {
-		t.Fatal("refused feature must not be stored")
+	for _, f := range groups.FeatureActions {
+		if !f.Wired {
+			t.Fatalf("feature %q is not wired; add a consumer or it is a ghost toggle", f.Name)
+		}
+	}
+}
+
+// TestOnWiredFeatureToggles proves the newly-wired features (autosticker,
+// autodownload, antitagsw, antidelete) persist a real switch — only valid now
+// that each has a runtime consumer, so `.on` no longer reports a ghost success.
+func TestOnWiredFeatureToggles(t *testing.T) {
+	for _, token := range []string{"autosticker", "autodownload", "antitagsw", "antidelete"} {
+		t.Run(token, func(t *testing.T) {
+			h := newGIHarness(t)
+			out := h.reply("on", token)
+			if strings.Contains(out, "belum tersedia") {
+				t.Fatalf(".on %s refused despite a consumer: %q", token, out)
+			}
+			feats, err := h.db.GetGroupFeatures(context.Background(), groupJID)
+			if err != nil {
+				t.Fatalf("get features: %v", err)
+			}
+			if !groups.FeatureEnabled(feats, token) {
+				t.Fatalf(".on %s did not persist: %+v", token, feats)
+			}
+			h.reply("off", token)
+			feats, _ = h.db.GetGroupFeatures(context.Background(), groupJID)
+			if groups.FeatureEnabled(feats, token) {
+				t.Fatalf(".off %s did not persist: %+v", token, feats)
+			}
+		})
 	}
 }
 
@@ -195,7 +224,7 @@ func TestScheduleAddListDeletePersists(t *testing.T) {
 	if out := h.reply("schedule", "list"); !strings.Contains(out, "22:00") {
 		t.Fatalf("list reply = %q", out)
 	}
-	if out := h.reply("schedule", "delete 22:00"); !strings.Contains(out, "success") {
+	if out := h.reply("schedule", "delete 22:00"); !strings.Contains(out, "jadwal dihapus") {
 		t.Fatalf("delete reply = %q", out)
 	}
 	if rows, _ := h.db.ListGroupSchedules(context.Background(), groupJID); len(rows) != 0 {
@@ -226,6 +255,74 @@ func TestScheduleDuplicateTimeRejected(t *testing.T) {
 	out := h.reply("schedule", "add B|tutup|22:00,Asia/Jakarta")
 	if !strings.Contains(out, "sudah ada") {
 		t.Fatalf("duplicate-time reply = %q", out)
+	}
+}
+
+func TestOpenCloseSchedulesWeeklyAndDefaultToday(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want int
+	}{{"22:30", 1}, {"22:30 senin-jumat", 5}, {"22:30 all", 7}} {
+		t.Run(tc.args, func(t *testing.T) {
+			h := newGIHarness(t)
+			if _, err := h.call("closetime", tc.args); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := h.db.ListGroupSchedules(context.Background(), groupJID)
+			if err != nil || len(rows) != tc.want {
+				t.Fatalf("rows=%d err=%v want %d", len(rows), err, tc.want)
+			}
+			for _, row := range rows {
+				if row.Kind != "weekly" || row.Action != "close" || row.TimeHHMM != "22:30" {
+					t.Fatalf("row=%+v", row)
+				}
+			}
+			if tc.args == "22:30 senin-jumat" {
+				if out := h.reply("schedule", "info"); !strings.Contains(out, "Senin") || !strings.Contains(out, "22:30") {
+					t.Fatalf("weekly schedule info = %q", out)
+				}
+				if out := h.reply("schedule", "list"); !strings.Contains(out, "Tidak ada schedule") {
+					t.Fatalf("message schedule list = %q", out)
+				}
+			}
+		})
+	}
+	if _, ok := scheduledWeekdays([]string{"funday"}, time.Now()); ok {
+		t.Fatal("invalid weekday accepted")
+	}
+}
+
+func TestWeeklyScheduleDeleteByDayAndAction(t *testing.T) {
+	h := newGIHarness(t)
+	if _, err := h.call("closetime", "22:30 senin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.call("opentime", "08:00 senin"); err != nil {
+		t.Fatal(err)
+	}
+	if out := h.reply("schedule", "delete senin close"); !strings.Contains(out, "1 jadwal") {
+		t.Fatalf("delete reply=%q", out)
+	}
+	rows, err := h.db.ListGroupSchedules(context.Background(), groupJID)
+	if err != nil || len(rows) != 1 || rows[0].Action != "open" {
+		t.Fatalf("remaining=%+v err=%v", rows, err)
+	}
+}
+
+func TestScheduleDeleteTimeKeepsWeeklyOpenClose(t *testing.T) {
+	h := newGIHarness(t)
+	if _, err := h.call("closetime", "22:00 senin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.call("schedule", "add Hai|tutup|22:00,Asia/Jakarta"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.call("schedule", "delete 22:00"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.db.ListGroupSchedules(context.Background(), groupJID)
+	if err != nil || len(rows) != 1 || rows[0].Kind != "weekly" {
+		t.Fatalf("remaining=%+v err=%v", rows, err)
 	}
 }
 
