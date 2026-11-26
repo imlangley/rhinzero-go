@@ -31,6 +31,16 @@ func (f GroupFeatures) LeaveNoticeEnabled(welcomeFallback bool) bool {
 // a stored false from a missing key, for display).
 func (f GroupFeatures) IsLeaveSet() bool { return f.Leave != nil }
 
+// AIInteractiveEnabled resolves the per-group auto-AI gate: an explicit toggle
+// wins; when never set (nil) it inherits the global group flag, matching v1
+// client.js:195 (`chatDb.ai_interactive ??= cfg.ai_interactive.group`).
+func (f GroupFeatures) AIInteractiveEnabled(globalGroup bool) bool {
+	if f.AIInteractive != nil {
+		return *f.AIInteractive
+	}
+	return globalGroup
+}
+
 // GroupFeatures is the typed view of one group's features_json document.
 // Only keys the live command surface actually consumes are typed; anything
 // else rides in extras and is written back untouched.
@@ -40,17 +50,30 @@ type GroupFeatures struct {
 	// Leave is a pointer so an explicit `.off leave` (false) is distinguishable
 	// from "never set" (nil): v1's leave gate falls back to welcome only when
 	// the leave key is absent (stubTypeMsg.js:148).
-	Leave         *bool `json:"leave,omitempty"`
-	Mute          bool  `json:"mute,omitempty"`
-	OnlyAdmin     bool  `json:"onlyadmin,omitempty"`
-	Antitagall    bool  `json:"antitagall,omitempty"`
-	Antitagsw     bool  `json:"antitagsw,omitempty"`
-	Antibot       bool  `json:"antibot,omitempty"`
-	Antitoxic     bool  `json:"antitoxic,omitempty"`
-	Antidelete    bool  `json:"antidelete,omitempty"`
-	AutoSticker   bool  `json:"autosticker,omitempty"`
-	AutoDownload  bool  `json:"autodownload,omitempty"`
-	AIInteractive bool  `json:"ai_interactive,omitempty"`
+	Leave *bool `json:"leave,omitempty"`
+	// WelcomeType/LeaveType are v1 chatDb.wtype/ltype (group.js:1380-1386,
+	// owner.js:968-1052). Empty means "never set"; the renderer applies v1's
+	// linkpreview default, never a text fallback.
+	WelcomeType  string `json:"wtype,omitempty"`
+	LeaveType    string `json:"ltype,omitempty"`
+	Mute         bool   `json:"mute,omitempty"`
+	OnlyAdmin    bool   `json:"onlyadmin,omitempty"`
+	Antitagall   bool   `json:"antitagall,omitempty"`
+	Antitagsw    bool   `json:"antitagsw,omitempty"`
+	Antibot      bool   `json:"antibot,omitempty"`
+	Antitoxic    bool   `json:"antitoxic,omitempty"`
+	Antidelete   bool   `json:"antidelete,omitempty"`
+	AutoSticker  bool   `json:"autosticker,omitempty"`
+	AutoDownload bool   `json:"autodownload,omitempty"`
+
+	// Per-group antilink/antitoxic lists from v1 group.js:622-643 / 700-719.
+	Links    []string `json:"links,omitempty"`
+	Badwords []string `json:"badwords,omitempty"`
+	// AIInteractive is a pointer so "never toggled" (nil) is distinguishable
+	// from an explicit `.off ai_interactive` (false): v1 seeds the per-group
+	// value from the global group flag only when the chat key is absent
+	// (client.js:195 `chatDb.ai_interactive ??= cfg.ai_interactive.group`).
+	AIInteractive *bool `json:"ai_interactive,omitempty"`
 
 	// Media-block family (v1 group.js .on/.off).
 	AntiIMG   bool `json:"antiimg,omitempty"`
@@ -67,11 +90,12 @@ type GroupFeatures struct {
 
 // groupFeaturesKnownKeys are the modeled keys; everything else is a passthrough.
 var groupFeaturesKnownKeys = map[string]struct{}{
-	"welcome": {}, "leave": {}, "mute": {}, "onlyadmin": {}, "antitagall": {},
+	"welcome": {}, "leave": {}, "wtype": {}, "ltype": {}, "mute": {}, "onlyadmin": {}, "antitagall": {},
 	"antitagsw": {}, "antibot": {}, "antitoxic": {}, "antidelete": {},
 	"autosticker": {}, "autodownload": {}, "ai_interactive": {},
 	"antiimg": {}, "antivid": {}, "antivoice": {}, "antidoct": {},
 	"antistk": {}, "antistkpck": {}, "antiaud": {},
+	"links": {}, "badwords": {},
 }
 
 // UnmarshalJSON decodes the typed keys and stashes the rest in extras so a
@@ -120,16 +144,17 @@ func (f GroupFeatures) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// decodeGroupFeatures parses a features_json blob; an empty or corrupt blob
-// yields the zero value (v1 tolerated a missing key) and never an error, so a
-// group is always usable.
-func decodeGroupFeatures(raw string) GroupFeatures {
+// decodeGroupFeatures accepts missing state, but rejects corruption so a
+// subsequent mutation cannot overwrite an operator's unreadable document.
+func decodeGroupFeatures(raw string) (GroupFeatures, error) {
 	var f GroupFeatures
 	if raw == "" {
-		return f
+		return f, nil
 	}
-	_ = json.Unmarshal([]byte(raw), &f)
-	return f
+	if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		return GroupFeatures{}, fmt.Errorf("store: decode group features: %w", err)
+	}
+	return f, nil
 }
 
 // GetGroupFeatures returns the decoded features for one group; a group with no
@@ -144,7 +169,7 @@ func (db *DB) GetGroupFeatures(ctx context.Context, groupJID string) (GroupFeatu
 	if err != nil {
 		return GroupFeatures{}, fmt.Errorf("store: get group features: %w", err)
 	}
-	return decodeGroupFeatures(raw), nil
+	return decodeGroupFeatures(raw)
 }
 
 // SetGroupFeature flips ONE modeled feature without overwriting the rest of the
@@ -162,7 +187,10 @@ func (db *DB) SetGroupFeature(ctx context.Context, groupJID string, apply func(*
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("store: read group features: %w", err)
 		}
-		f := decodeGroupFeatures(raw)
+		f, err := decodeGroupFeatures(raw)
+		if err != nil {
+			return err
+		}
 		apply(&f)
 		blob, err := json.Marshal(f)
 		if err != nil {
@@ -305,7 +333,24 @@ func scanGroupSchedule(row interface{ Scan(...any) error }) (GroupSchedule, erro
 // UpsertGroupSchedule writes one schedule row.
 func (db *DB) UpsertGroupSchedule(ctx context.Context, s GroupSchedule) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO group_schedules
+		return upsertGroupScheduleTx(ctx, tx, s)
+	})
+}
+
+// UpsertGroupSchedules inserts a set of weekday schedules atomically.
+func (db *DB) UpsertGroupSchedules(ctx context.Context, schedules []GroupSchedule) error {
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		for _, s := range schedules {
+			if err := upsertGroupScheduleTx(ctx, tx, s); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func upsertGroupScheduleTx(ctx context.Context, tx *sql.Tx, s GroupSchedule) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO group_schedules
 			(schedule_id, group_jid, message, action, kind, time_hhmm, days_json, time_zone,
 			 next_run_at, status, attempts, claimed_at, last_error, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -314,14 +359,13 @@ func (db *DB) UpsertGroupSchedule(ctx context.Context, s GroupSchedule) error {
 				time_hhmm = excluded.time_hhmm, days_json = excluded.days_json,
 				time_zone = excluded.time_zone, next_run_at = excluded.next_run_at,
 				status = excluded.status, updated_at = excluded.updated_at`,
-			s.ScheduleID, s.GroupJID, s.Message, s.Action, s.Kind, s.TimeHHMM, s.DaysJSON,
-			s.TimeZone, s.NextRunAt, s.Status, s.Attempts, s.ClaimedAt, s.LastError,
-			s.CreatedAt, nowMillis())
-		if err != nil {
-			return fmt.Errorf("store: upsert group schedule: %w", err)
-		}
-		return nil
-	})
+		s.ScheduleID, s.GroupJID, s.Message, s.Action, s.Kind, s.TimeHHMM, s.DaysJSON,
+		s.TimeZone, s.NextRunAt, s.Status, s.Attempts, s.ClaimedAt, s.LastError,
+		s.CreatedAt, nowMillis())
+	if err != nil {
+		return fmt.Errorf("store: upsert group schedule: %w", err)
+	}
+	return nil
 }
 
 // DueGroupSchedules returns up to limit pending schedules whose next_run_at has
@@ -463,7 +507,7 @@ func (db *DB) DeleteGroupScheduleByTime(ctx context.Context, groupJID, hhmm stri
 	var n int64
 	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`DELETE FROM group_schedules WHERE group_jid = ? AND time_hhmm = ?`, groupJID, hhmm)
+			`DELETE FROM group_schedules WHERE group_jid = ? AND time_hhmm = ? AND kind = 'daily'`, groupJID, hhmm)
 		if err != nil {
 			return fmt.Errorf("store: delete group schedule: %w", err)
 		}
@@ -471,6 +515,63 @@ func (db *DB) DeleteGroupScheduleByTime(ctx context.Context, groupJID, hhmm stri
 		return nil
 	})
 	return n, err
+}
+
+// DeleteWeeklyGroupSchedules removes weekly entries for selected weekdays and
+// an optional open/close action (empty action removes both), in one transaction.
+func (db *DB) DeleteWeeklyGroupSchedules(ctx context.Context, groupJID string, weekdays []string, action string) (int64, error) {
+	if len(weekdays) == 0 {
+		return 0, nil
+	}
+	daySet := make(map[string]bool, len(weekdays))
+	for _, d := range weekdays {
+		daySet[d] = true
+	}
+	var removed int64
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT schedule_id, days_json, action FROM group_schedules WHERE group_jid = ? AND kind = 'weekly'`, groupJID)
+		if err != nil {
+			return fmt.Errorf("store: list weekly schedules: %w", err)
+		}
+		var ids []string
+		for rows.Next() {
+			var id, rawDays, rowAction string
+			if err := rows.Scan(&id, &rawDays, &rowAction); err != nil {
+				rows.Close()
+				return err
+			}
+			var days []string
+			if json.Unmarshal([]byte(rawDays), &days) != nil {
+				continue
+			}
+			for _, day := range days {
+				if daySet[day] && (action == "" || action == rowAction) {
+					ids = append(ids, id)
+					break
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			res, err := tx.ExecContext(ctx, `DELETE FROM group_schedules WHERE schedule_id = ? AND group_jid = ? AND kind = 'weekly'`, id, groupJID)
+			if err != nil {
+				return fmt.Errorf("store: delete weekly schedule: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			removed += n
+		}
+		return nil
+	})
+	return removed, err
 }
 
 // ── AFK (v1 group.js `.afk`, canonical per sender) ─────────────────────────
@@ -531,4 +632,41 @@ func (db *DB) GetAFK(ctx context.Context, senderJID string) (AFKEntry, bool, err
 		return AFKEntry{}, false, fmt.Errorf("store: get afk: %w", err)
 	}
 	return e, true, nil
+}
+
+// IncrementAFKTag bumps the (target, tagger) counter and returns the new value.
+// v1 kept this in the AFK target's memory entry (interactive.js:949-951); a
+// bounded row per pair keeps the ban-at-10 rule across restarts.
+func (db *DB) IncrementAFKTag(ctx context.Context, targetJID, taggerJID string, nowMS int64) (int, error) {
+	var count int
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT count FROM group_afk_tags
+			WHERE target_jid = ? AND tagger_jid = ?`, targetJID, taggerJID).Scan(&count); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: read afk tag: %w", err)
+		}
+		count++
+		if _, err := tx.ExecContext(ctx, `INSERT INTO group_afk_tags (target_jid, tagger_jid, count, updated_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(target_jid, tagger_jid) DO UPDATE SET count = excluded.count, updated_at = excluded.updated_at`,
+			targetJID, taggerJID, count, nowMS); err != nil {
+			return fmt.Errorf("store: upsert afk tag: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// ClearAFKTag resets one (target, tagger) counter (v1 `delete taggedBy[sender]`
+// after the ban).
+func (db *DB) ClearAFKTag(ctx context.Context, targetJID, taggerJID string) error {
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM group_afk_tags WHERE target_jid = ? AND tagger_jid = ?`,
+			targetJID, taggerJID); err != nil {
+			return fmt.Errorf("store: clear afk tag: %w", err)
+		}
+		return nil
+	})
 }

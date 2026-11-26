@@ -479,6 +479,60 @@ func TestSchedulerConcurrentSubmitCancelDoesNotStrand(t *testing.T) {
 }
 
 // lockedBuffer is a goroutine-safe slog sink.
+func TestSchedulerCompletionJoinsPendingAdmission(t *testing.T) {
+	s := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
+	s.mu.Lock()
+	s.enqueueWG.Add(1) // an already-admitted backpressure sender owns this slot
+	s.mu.Unlock()
+	s.cancel()
+	s.wg.Wait()
+	select {
+	case <-s.done:
+		t.Fatal("scheduler completed before its admitted sender joined")
+	default:
+	}
+	// Model a select whose send won while cancellation was also ready. Final
+	// drain must happen AFTER this sender finishes, not merely after workers.
+	s.control <- func(context.Context) { t.Error("canceled callback ran") }
+	s.enqueueWG.Done()
+	if err := s.close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.control) != 0 || s.dropped != 1 {
+		t.Fatalf("late admission not drained: queued=%d dropped=%d", len(s.control), s.dropped)
+	}
+}
+
+func TestSchedulerFullLaneCancelDoesNotStrand(t *testing.T) {
+	for attempt := 0; attempt < 100; attempt++ {
+		s := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
+		started := make(chan struct{})
+		release := make(chan struct{})
+		s.submitControl(func(context.Context) { close(started); <-release })
+		<-started
+		for i := 0; i < schedControlCap; i++ {
+			s.submitControl(func(context.Context) { t.Error("queued callback ran after cancel") })
+		}
+		submitted := make(chan struct{})
+		go func() {
+			s.submitControl(func(context.Context) { t.Error("late callback ran after cancel") })
+			close(submitted)
+		}()
+		s.cancel()
+		close(release)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := s.close(ctx)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-submitted
+		if len(s.control) != 0 {
+			t.Fatalf("attempt %d: full-lane submit stranded a callback after join", attempt)
+		}
+	}
+}
+
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf strings.Builder

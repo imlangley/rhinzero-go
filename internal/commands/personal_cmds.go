@@ -310,7 +310,7 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 	body = strings.TrimSpace(body)
 	sep := strings.Index(body, "|")
 	if sep < 0 {
-		return replyPersonal(ctx, cc, "formatnya: "+cc.Envelope.Prefix+"checklist add Judul|item 1, item 2")
+		return &dispatch.UsageError{Message: "formatnya: " + cc.Envelope.Prefix + "checklist add Judul|item 1, item 2"}
 	}
 	title := strings.TrimSpace(body[:sep])
 	var items []string
@@ -320,7 +320,7 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 		}
 	}
 	if msg := validateChecklistInput(title, items); msg != "" {
-		return replyPersonal(ctx, cc, msg)
+		return &dispatch.UsageError{Message: msg}
 	}
 	list, err := d.DB.CreateChecklist(ctx, personalOwner(cc), title, items, time.Now().UnixMilli())
 	if err != nil {
@@ -332,8 +332,15 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 		}
 		return fmt.Errorf("checklist add: %w", err)
 	}
-	return replyPersonalPrivate(ctx, cc,
-		fmt.Sprintf("checklist jadi.\nid: %s\nitem: %d", list.ChecklistID, len(list.Items)),
+	var reply strings.Builder
+	fmt.Fprintf(&reply, "checklist jadi.\nid: %s\nitem: %d\n\n*%s*", list.ChecklistID, len(list.Items), list.Title)
+	for _, item := range list.Items[:min(len(list.Items), 30)] {
+		fmt.Fprintf(&reply, "\n⬜ %d. %s", item.Position, item.Text)
+	}
+	if len(list.Items) > 30 {
+		fmt.Fprintf(&reply, "\n… dan %d item lagi", len(list.Items)-30)
+	}
+	return replyPersonalPrivate(ctx, cc, reply.String(),
 		"✅ checklist lu udah jadi. detail-nya gua kirim ke DM lu ya.")
 }
 

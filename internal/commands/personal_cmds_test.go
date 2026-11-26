@@ -2,6 +2,8 @@ package commands
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -446,6 +448,94 @@ func TestChecklistAddAndList(t *testing.T) {
 	}
 }
 
+func TestChecklistAddReplyPreviewBoundaries(t *testing.T) {
+	for _, count := range []int{1, 30, 31, 50} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			h := newPersonalHarness(t)
+			items := make([]string, count)
+			for i := range items {
+				items[i] = fmt.Sprintf("barang %02d", i+1)
+			}
+			h.run(t, "checklist", "add  Belanja  | "+strings.Join(items, " , ")+" ", false)
+			lists, err := h.db.ListChecklists(context.Background(), userJID, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(lists) != 1 || len(lists[0].Items) != count {
+				t.Fatalf("stored checklist = %+v, want all %d items", lists, count)
+			}
+			list := lists[0]
+			if !store.ValidChecklistID(list.ChecklistID) || list.Title != "Belanja" {
+				t.Fatalf("stored id/title = %q/%q", list.ChecklistID, list.Title)
+			}
+			want := fmt.Sprintf("checklist jadi.\nid: %s\nitem: %d\n\n*Belanja*", list.ChecklistID, count)
+			for i, item := range list.Items {
+				if item.Text != items[i] || item.Position != i+1 || item.Done || item.DoneAt != 0 {
+					t.Fatalf("stored item %d = %+v", i+1, item)
+				}
+				if i < 30 {
+					want += fmt.Sprintf("\n⬜ %d. %s", i+1, items[i])
+				}
+			}
+			if count > 30 {
+				want += fmt.Sprintf("\n… dan %d item lagi", count-30)
+			}
+			if got := h.msgr.last(); got.ChatJID != userJID || got.Text != want || len(h.msgr.sent) != 1 {
+				t.Fatalf("creation reply = %+v, want %q in owner DM", got, want)
+			}
+		})
+	}
+}
+
+func TestChecklistAddGroupDMsPreview(t *testing.T) {
+	h := newPersonalHarness(t)
+	h.run(t, "checklist", "add Belanja|beras", true)
+	if len(h.msgr.sent) != 2 {
+		t.Fatalf("creation sent %d replies, want DM + group ack", len(h.msgr.sent))
+	}
+	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "*Belanja*\n⬜ 1. beras") {
+		t.Fatalf("creation preview not DM'd: %+v", detail)
+	}
+	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "✅ checklist lu udah jadi. detail-nya gua kirim ke DM lu ya." {
+		t.Fatalf("group ack = %+v", ack)
+	}
+}
+
+func TestChecklistAddReplyFailurePropagates(t *testing.T) {
+	h := newPersonalHarness(t)
+	sendErr := errors.New("reply failed")
+	cc := &dispatch.CommandContext{
+		Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID, RawArgs: "add Belanja|beras"},
+		Reply:    &errMessenger{err: sendErr},
+	}
+	if err := h.deps.checklistCmd()(context.Background(), cc); !errors.Is(err, sendErr) {
+		t.Fatalf("send error = %v, want %v", err, sendErr)
+	}
+	lists, err := h.db.ListChecklists(context.Background(), userJID, 10)
+	if err != nil || len(lists) != 1 || len(lists[0].Items) != 1 || lists[0].Items[0].Text != "beras" {
+		t.Fatalf("send failure lost stored checklist: %+v, %v", lists, err)
+	}
+}
+
+func TestChecklistAddDBFailureDoesNotReplySuccess(t *testing.T) {
+	h := newPersonalHarness(t)
+	if err := h.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID, RawArgs: "add Belanja|beras"},
+		Reply:    h.msgr,
+	}
+	err := h.deps.checklistCmd()(context.Background(), cc)
+	var usage *dispatch.UsageError
+	if err == nil || errors.As(err, &usage) || !strings.HasPrefix(err.Error(), "checklist add: ") {
+		t.Fatalf("DB failure error = %v, want wrapped operational error", err)
+	}
+	if len(h.msgr.sent) != 0 {
+		t.Fatalf("DB failure sent replies: %+v", h.msgr.sent)
+	}
+}
+
 func TestChecklistAddSplitsOnNewlines(t *testing.T) {
 	h := newPersonalHarness(t)
 	h.run(t, "checklist", "add Belanja|beras, telur\nsusu", false)
@@ -464,25 +554,29 @@ func TestChecklistAddValidation(t *testing.T) {
 		args string
 		want string
 	}{
-		{"add Belanja beras", "formatnya"},
+		{"add Belanja beras", "formatnya: .checklist add Judul|item 1, item 2"},
 		{"add |beras", "judul checklist kosong."},
 		{"add Belanja|", "item checklist kosong."},
-		{"add Belanja|" + strings.Repeat("x", 201), "kepanjangan"},
+		{"add Belanja| , \n , ", "item checklist kosong."},
+		{"add Belanja|" + strings.Repeat("x", 201), "ada item checklist yang kepanjangan."},
+		{"add Big|" + strings.Repeat("x,", 50) + "x", "maksimal 50 item per checklist."},
 	}
 	for _, tc := range cases {
-		h.run(t, "checklist", tc.args, false)
-		if got := h.msgr.last().Text; !strings.Contains(got, tc.want) {
-			t.Fatalf("args %q reply = %q, want %q", tc.args, got, tc.want)
+		cc := &dispatch.CommandContext{
+			Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID, Prefix: ".", RawArgs: tc.args},
+			Reply:    h.msgr,
+		}
+		err := h.deps.checklistCmd()(context.Background(), cc)
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || usage.Message != tc.want {
+			t.Fatalf("args %q error = %v, want usage %q", tc.args, err, tc.want)
 		}
 	}
-	// Item-count cap.
-	items := make([]string, 51)
-	for i := range items {
-		items[i] = "x"
+	if len(h.msgr.sent) != 0 {
+		t.Fatalf("invalid creation sent %d replies; dispatcher owns usage reply", len(h.msgr.sent))
 	}
-	h.run(t, "checklist", "add Big|"+strings.Join(items, ","), false)
-	if got := h.msgr.last().Text; !strings.Contains(got, "maksimal 50 item") {
-		t.Fatalf("item cap reply = %q", got)
+	if lists, err := h.db.ListChecklists(context.Background(), userJID, 10); err != nil || len(lists) != 0 {
+		t.Fatalf("invalid adds persisted rows: %v %v", lists, err)
 	}
 }
 

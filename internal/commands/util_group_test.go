@@ -6,6 +6,8 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/jobs"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -159,6 +162,22 @@ func TestTagAllDefaultLabel(t *testing.T) {
 	}
 }
 
+func TestTagAllBlockedByAntitagall(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	if err := deps.DB.SetGroupFeature(context.Background(), "1203@g.us", func(f *store.GroupFeatures) { f.Antitagall = true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := runHandler(t, deps, msgr, "tagall", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if lister.sentText != "" || len(lister.sentMentions) != 0 {
+		t.Fatalf("blocked tagall sent text=%q mentions=%v", lister.sentText, lister.sentMentions)
+	}
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[len(msgr.replies)-1], "tidak diizinkan") {
+		t.Fatalf("blocked tagall reply=%v", msgr.replies)
+	}
+}
+
 func TestHidetagSendsRawTextOnly(t *testing.T) {
 	deps, lister, msgr := newGroupTestDeps(t)
 	if err := runHandler(t, deps, msgr, "hidetag", "oi", true); err != nil {
@@ -211,17 +230,13 @@ func TestCloseTimeSchedulesAndConfirms(t *testing.T) {
 	if out := msgr.replies[len(msgr.replies)-1]; !strings.Contains(out, "Grup akan ditutup dalam 1s") {
 		t.Fatalf("closetime confirm = %q", out)
 	}
-	// The scheduled goroutine fires after 1s; poll briefly for the "close".
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		for _, c := range fg.calls {
-			if c == "close" {
-				return
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
+	// The persisted schedule is fired by the shared dispatcher, not a timer.
+	report, err := jobs.DispatchDueGroupSchedules(context.Background(), deps.DB, func(ctx context.Context, s store.GroupSchedule) error {
+		return fg.GroupSetOpen(ctx, s.GroupJID, s.Action == "close")
+	}, time.Now().Add(2*time.Second))
+	if err != nil || report.Fired != 1 || len(fg.calls) != 1 || fg.calls[0] != "close" {
+		t.Fatalf("scheduled close: report=%+v calls=%v err=%v", report, fg.calls, err)
 	}
-	t.Fatalf("scheduled close never fired: %v", fg.calls)
 }
 
 func TestLeaveCallsTransport(t *testing.T) {
@@ -254,10 +269,7 @@ func TestOpenCloseBadDurationUsage(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	msgr := &captureMessenger{}
 	deps := &Deps{DB: db, GroupsTransport: &fakeGroups{}}
-	if err := runHandler(t, deps, msgr, "closetime", "garbage", true); err != nil {
-		t.Fatalf("closetime: %v", err)
-	}
-	out := msgr.replies[len(msgr.replies)-1]
+	out := requireUsage(t, runHandler(t, deps, msgr, "closetime", "garbage", true)).Message
 	if !strings.Contains(out, "Format durasi salah") {
 		t.Fatalf("closetime bad-duration reply = %q", out)
 	}
@@ -284,13 +296,19 @@ func newTestUtilDeps(t *testing.T) (*utilRegistry, *fakeMedia, *captureMessenger
 	return &utilRegistry{deps: deps, ud: newUtilDeps()}, media, &captureMessenger{}
 }
 
+// gttsMPEGFrame is a minimal MP3 frame sync; gttsMP3Fixture wraps it in a
+// valid 10-byte ID3v2.3 tag with syncsafe size 4.
+func gttsMPEGFrame() []byte { return []byte{0xFF, 0xFB, 0x90, 0x00} }
+
+func gttsMP3Fixture() []byte {
+	tag := []byte("ID3\x03\x00\x00\x00\x00\x00\x00")
+	return append(tag, gttsMPEGFrame()...)
+}
+
 func TestSSWebRejectsMissingURL(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "ssweb"}, Reply: msgr}
-	if err := u.ssCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("ssweb: %v", err)
-	}
-	if !strings.Contains(msgr.replies[len(msgr.replies)-1], "cara pake") {
+	if hint := requireUsage(t, u.ssCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "cara pake") || len(msgr.replies) != 0 {
 		t.Fatalf("ssweb usage missing: %v", msgr.replies)
 	}
 }
@@ -371,10 +389,7 @@ func TestUploadFailureMarksMediaFailed(t *testing.T) {
 func TestEmojiMixUsageOnBadArg(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "emojimix", RawArgs: "noplus"}, Reply: msgr}
-	if err := u.emojiMixCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("emojimix: %v", err)
-	}
-	if !strings.Contains(msgr.replies[len(msgr.replies)-1], "cara pake") {
+	if hint := requireUsage(t, u.emojiMixCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "cara pake") || len(msgr.replies) != 0 {
 		t.Fatalf("emojimix usage missing: %v", msgr.replies)
 	}
 }
@@ -382,20 +397,17 @@ func TestEmojiMixUsageOnBadArg(t *testing.T) {
 func TestEmojiMixNotConfigured(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "emojimix", RawArgs: "😀+😎"}, Reply: msgr}
-	if err := u.emojiMixCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("emojimix: %v", err)
-	}
-	if !strings.Contains(msgr.replies[len(msgr.replies)-1], "belum dikonfigurasi") {
+	if hint := requireUsage(t, u.emojiMixCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "belum dikonfigurasi") || len(msgr.replies) != 0 {
 		t.Fatalf("emojimix should be unconfigured: %v", msgr.replies)
 	}
 }
 
-func TestTTSBuildsGoogleURLAndSendsPTT(t *testing.T) {
+func TestGttsBuildsGoogleURLAndSendsOrdinaryAudio(t *testing.T) {
 	u, media, msgr := newTestUtilDeps(t)
 	var seen string
-	u.ud.fetchGet = func(_ context.Context, url string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+	u.ud.fetchGetUA = func(_ context.Context, url, _ string, _ int64) ([]byte, error) {
 		seen = url
-		return []byte("OGGDATA"), nil
+		return gttsMP3Fixture(), nil
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "tts", RawArgs: "id|halo dunia"}, Reply: msgr}
 	if err := u.ttsCmd()(context.Background(), cc); err != nil {
@@ -404,18 +416,64 @@ func TestTTSBuildsGoogleURLAndSendsPTT(t *testing.T) {
 	if !strings.Contains(seen, "translate.google.com/translate_tts") || !strings.Contains(seen, "tl=id") {
 		t.Fatalf("tts url = %q", seen)
 	}
-	if media.ptts != 1 || len(media.audios) != 1 {
-		t.Fatalf("tts did not send a ptt: ptts=%d audios=%d", media.ptts, len(media.audios))
+	if media.ptts != 0 || len(media.audios) != 1 {
+		t.Fatalf("gtts must send ordinary audio: ptts=%d audios=%d", media.ptts, len(media.audios))
+	}
+}
+
+func TestGttsChunksLongTextAndIncludesV1Params(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	var urls []string
+	u.ud.fetchGetUA = func(_ context.Context, raw, _ string, _ int64) ([]byte, error) {
+		urls = append(urls, raw)
+		return gttsMP3Fixture(), nil
+	}
+	text := strings.Repeat("kata ", 50) // 249 chars; v1 tokenizes into 2 chunks.
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|" + text}, Reply: msgr}
+	if err := u.ttsCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("gtts: %v", err)
+	}
+	if len(urls) != 2 {
+		t.Fatalf("requests=%d, want 2; urls=%v", len(urls), urls)
+	}
+	for i, raw := range urls {
+		q, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := q.Query()
+		if v.Get("total") != "2" || v.Get("idx") != fmt.Sprint(i) || v.Get("client") != "tw-ob" || v.Get("textlen") == "" {
+			t.Fatalf("chunk %d params=%v", i, v)
+		}
+		if !strings.Contains(raw, "client=tw-ob&textlen=") {
+			t.Fatalf("chunk %d param order = %q", i, raw)
+		}
+	}
+	if len(media.audios) != 1 || media.ptts != 0 {
+		t.Fatalf("audios=%d ptts=%d", len(media.audios), media.ptts)
+	}
+}
+
+func TestGttsRejectsUnknownLanguageBeforeRequest(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	hits := 0
+	u.ud.fetchGetUA = func(context.Context, string, string, int64) ([]byte, error) {
+		hits++
+		return gttsMP3Fixture(), nil
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "xx|hello"}, Reply: msgr}
+	if _, ok := u.ttsCmd()(context.Background(), cc).(*dispatch.UsageError); !ok {
+		t.Fatal("want usage error for unsupported language")
+	}
+	if hits != 0 {
+		t.Fatalf("provider calls=%d, want 0", hits)
 	}
 }
 
 func TestTTSUsageOnMissingPipe(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "tts", RawArgs: "justtext"}, Reply: msgr}
-	if err := u.ttsCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("tts: %v", err)
-	}
-	if !strings.Contains(msgr.replies[len(msgr.replies)-1], "cara pake") {
+	if hint := requireUsage(t, u.ttsCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "cara pake") || len(msgr.replies) != 0 {
 		t.Fatalf("tts usage missing: %v", msgr.replies)
 	}
 }
@@ -428,7 +486,7 @@ func TestLyricsRendersTrack(t *testing.T) {
 		if !strings.Contains(url, "/api/search/lyrics?query=") {
 			t.Fatalf("lyrics url = %q", url)
 		}
-		return []byte(`{"status":true,"track_name":"Lagu","artist_name":"Artis","track_length":125,"lyrics":"la la"}`), nil
+		return []byte(`{"status":true,"data":{"track_name":"Lagu","artist_name":"Artis","track_length":125,"lyrics":"la la"}}`), nil
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "Lagu Artis"}, Reply: msgr}
 	if err := u.lyricsCmd()(context.Background(), cc); err != nil {
@@ -447,10 +505,7 @@ func TestLyricsNotFoundReply(t *testing.T) {
 		return nil, errors.New("404")
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "x"}, Reply: msgr}
-	if err := u.lyricsCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("lyrics: %v", err)
-	}
-	if !strings.Contains(msgr.replies[len(msgr.replies)-1], "ga nemu liriknya") {
+	if hint := requireUsage(t, u.lyricsCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "ga nemu liriknya") || len(msgr.replies) != 0 {
 		t.Fatalf("lyrics not-found reply = %v", msgr.replies)
 	}
 }
@@ -458,10 +513,7 @@ func TestLyricsNotFoundReply(t *testing.T) {
 func TestViewOnceWithoutQuotedMedia(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "rvo"}, Reply: msgr}
-	if err := u.viewOnceCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("rvo: %v", err)
-	}
-	if !strings.Contains(msgr.replies[len(msgr.replies)-1], "ga bisa ngintip") {
+	if hint := requireUsage(t, u.viewOnceCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "ga bisa ngintip") || len(msgr.replies) != 0 {
 		t.Fatalf("rvo reply = %v", msgr.replies)
 	}
 }
@@ -473,10 +525,7 @@ func TestViewOnceNonViewOnceQuoteRejected(t *testing.T) {
 		ChatJID: "c", Command: "rvo",
 		Quoted: &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaImage}, RawQuoted: plain},
 	}, Reply: msgr}
-	if err := u.viewOnceCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("rvo: %v", err)
-	}
-	if !strings.Contains(msgr.replies[len(msgr.replies)-1], "ga bisa ngintip") {
+	if hint := requireUsage(t, u.viewOnceCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "ga bisa ngintip") || len(msgr.replies) != 0 {
 		t.Fatalf("rvo non-viewonce reply = %v", msgr.replies)
 	}
 }

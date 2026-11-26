@@ -63,10 +63,14 @@ func TestDispatchCostUsesTypedTrigger(t *testing.T) {
 	}
 
 	route := RouteSpec{Name: "aipreset", Aliases: []string{"naruto"}, Category: "ai",
-		Handler: func(context.Context, *CommandContext) error { return nil }}
+		Handler: func(_ context.Context, cc *CommandContext) error {
+			cc.MarkEffect() // Simulate a delivered preset; this test isolates trigger pricing.
+			return nil
+		}}
 
 	// .aipreset (canonical): cost 20.
 	p1 := newPipeline(t, route)
+	p1.drainDaily(t)
 	p1.grantCredits(t, 100)
 	if got := p1.d.Dispatch(context.Background(), dmEnv("alias-aipreset", "aipreset"), time.Now()); got != ResultOK {
 		t.Fatalf("aipreset dispatch = %v, want OK", got)
@@ -78,12 +82,22 @@ func TestDispatchCostUsesTypedTrigger(t *testing.T) {
 	// .naruto (alias, same handler): cost 1 — the trigger's cost wins over the
 	// canonical name's.
 	p2 := newPipeline(t, route)
+	p2.drainDaily(t)
 	p2.grantCredits(t, 100)
 	if got := p2.d.Dispatch(context.Background(), dmEnv("alias-naruto", "naruto"), time.Now()); got != ResultOK {
 		t.Fatalf("naruto dispatch = %v, want OK", got)
 	}
 	if c := p2.txCost(t); c != 1 {
 		t.Fatalf("naruto ledger cost = %d, want 1 (alias trigger cost, not canonical 20)", c)
+	}
+	for _, p := range []*pipeline{p1, p2} {
+		status, refunded := p.txStatusAndRefunded(t)
+		if p.txCount(t) != 1 || status != "committed" || refunded != 0 || p.credits(t) != 100-p.txCost(t) || p.commandCount(t) != 1 {
+			t.Fatal("simulated preset did not commit exactly one correctly priced reservation and count once")
+		}
+		if len(p.msgr.replies) != 0 {
+			t.Fatalf("billing-only simulated delivery emitted feedback: %q", p.msgr.replies)
+		}
 	}
 }
 
@@ -399,18 +413,21 @@ func TestTypingSessionNilPresenceIsNoop(t *testing.T) {
 	s.Stop(context.Background()) // nil-receiver Stop must not panic
 }
 
-// ---------- send-API error is non-fatal ----------
+// ---------- failure-feedback delivery does not undo a refund ----------
 
-// errorMessenger always fails every outgoing send, standing in for a dead
-// socket. The guard verdict and the credit lifecycle must not depend on a
-// cosmetic reply succeeding.
-type errorMessenger struct{ replyAttempts int }
+// errorMessenger fails text/proto sends, standing in for a dead socket.
+// Failed feedback must not undo financial cleanup or become effect evidence.
+type errorMessenger struct {
+	replyAttempts int
+	sendAttempts  int
+}
 
 func (m *errorMessenger) ReplyText(context.Context, string, string, string, string) error {
 	m.replyAttempts++
 	return errors.New("socket: not connected")
 }
 func (m *errorMessenger) Send(context.Context, string, *waE2E.Message) error {
+	m.sendAttempts++
 	return errors.New("socket: not connected")
 }
 func (m *errorMessenger) React(context.Context, string, string, string) error { return nil }

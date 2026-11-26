@@ -9,6 +9,7 @@ package commands
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -47,22 +48,34 @@ func (f *fakeMedia) React(_ context.Context, _, _, emoji string) error {
 }
 func (f *fakeMedia) RevokeMessage(context.Context, string, string, string) error { return nil }
 func (f *fakeMedia) Send(context.Context, string, *waE2E.Message) error          { return f.sendErr }
-func (f *fakeMedia) SendSticker(_ context.Context, _, _ string, webp []byte) error {
+func (f *fakeMedia) SendSticker(ctx context.Context, _, _ string, webp []byte) error {
 	f.stickers = append(f.stickers, webp)
+	if f.sendErr == nil {
+		dispatch.RecordEffect(ctx)
+	}
 	return f.sendErr
 }
-func (f *fakeMedia) SendImage(_ context.Context, _, _, _ string, img []byte) error {
+func (f *fakeMedia) SendImage(ctx context.Context, _, _, _ string, img []byte) error {
 	f.images = append(f.images, img)
+	if f.sendErr == nil {
+		dispatch.RecordEffect(ctx)
+	}
 	return f.sendErr
 }
-func (f *fakeMedia) SendVideo(_ context.Context, _, _, _ string, video []byte) error {
+func (f *fakeMedia) SendVideo(ctx context.Context, _, _, _ string, video []byte) error {
 	f.videos = append(f.videos, video)
+	if f.sendErr == nil {
+		dispatch.RecordEffect(ctx)
+	}
 	return f.sendErr
 }
-func (f *fakeMedia) SendAudio(_ context.Context, _, _ string, audio []byte, ptt bool) error {
+func (f *fakeMedia) SendAudio(ctx context.Context, _, _ string, audio []byte, ptt bool) error {
 	f.audios = append(f.audios, audio)
 	if ptt {
 		f.ptts++
+	}
+	if f.sendErr == nil {
+		dispatch.RecordEffect(ctx)
 	}
 	return f.sendErr
 }
@@ -280,22 +293,22 @@ func TestSmokeCoreCommandFamilies(t *testing.T) {
 		{"d-no-quote-refunds", "d", "", dispatch.ResultOK},
 		{"rhin-offline-hint", "rhin", "halo", dispatch.ResultOK},
 		{"resetaichat", "resetaichat", "", dispatch.ResultOK},
-		{"txt2img-no-provider-refunds", "txt2img", "kucing oren", dispatch.ResultFailed},
-		{"imageedit-missing-media-refunds", "imageedit", "", dispatch.ResultFailed},
+		{"txt2img-no-provider-refunds", "txt2img", "kucing oren", dispatch.ResultOK},
+		{"imageedit-missing-media-refunds", "imageedit", "", dispatch.ResultOK},
 		{"aipreset-list", "aipreset", "", dispatch.ResultOK},
-		{"aipreset-apply", "aipreset", "naruto", dispatch.ResultFailed},
+		{"aipreset-apply", "aipreset", "naruto", dispatch.ResultOK},
 		{"aiedit-list", "aiedit", "", dispatch.ResultOK},
-		{"aiedit-apply", "aiedit", "ironman", dispatch.ResultFailed},
+		{"aiedit-apply", "aiedit", "ironman", dispatch.ResultOK},
 		{"s-missing-media-usage-only", "s", "", dispatch.ResultOK},
 		{"swm-missing-media-usage-only", "swm", "Pack|Author", dispatch.ResultOK},
 		{"burik-missing-media-usage-only", "burik", "", dispatch.ResultOK},
-		{"ytdlp-missing-url-refunds", "ytdlp", "", dispatch.ResultFailed},
-		{"ytdlp-bad-url-fails", "ytdlp", "not-a-url", dispatch.ResultFailed},
-		{"ytmp3-missing-url-refunds", "ytmp3", "", dispatch.ResultFailed},
-		{"tiktok-missing-url-refunds", "tiktok", "", dispatch.ResultFailed},
-		{"instagramdl-missing-url-refunds", "instagramdl", "", dispatch.ResultFailed},
-		{"facebookdl-missing-url-refunds", "facebookdl", "", dispatch.ResultFailed},
-		{"pinterestdl-missing-url-refunds", "pinterestdl", "", dispatch.ResultFailed},
+		{"ytdlp-missing-url-refunds", "ytdlp", "", dispatch.ResultOK},
+		{"ytdlp-offline-with-url-refunds", "ytdlp", "not-a-url", dispatch.ResultOK},
+		{"ytmp3-missing-url-refunds", "ytmp3", "", dispatch.ResultOK},
+		{"tiktok-missing-url-refunds", "tiktok", "", dispatch.ResultOK},
+		{"instagramdl-missing-url-refunds", "instagramdl", "", dispatch.ResultOK},
+		{"facebookdl-missing-url-refunds", "facebookdl", "", dispatch.ResultOK},
+		{"pinterestdl-missing-url-refunds", "pinterestdl", "", dispatch.ResultOK},
 		{"group-dm-rejected", "group", "linkgc", dispatch.ResultGuardRejected},
 		{"kick-dm-rejected", "kick", "", dispatch.ResultGuardRejected},
 		{"promote-dm-rejected", "promote", "", dispatch.ResultGuardRejected},
@@ -365,8 +378,8 @@ func TestSmokeGroupFamilyInGroup(t *testing.T) {
 		{"antitoxic-on", "antitoxic", "on"},
 		{"bancmd", "bancmd", "ytdlp"},
 		{"unbancmd", "unbancmd", "ytdlp"},
-		{"setwelcome", "setwelcome", "selamat datang @user"},
-		{"setleave", "setleave", "dadah @user"},
+		{"setwelcome", "setwelcome", "text selamat datang @user"},
+		{"setleave", "setleave", "text dadah @user"},
 		{"kick", "kick", "628111111111"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -442,19 +455,26 @@ func TestSmokeCreditSemantics(t *testing.T) {
 		t.Fatalf("fund owner: %v", err)
 	}
 	ownerBefore := creditsOf(ownerJID)
-	if got := run(ownerJID, "txt2img", "kucing"); got != dispatch.ResultFailed {
-		t.Fatalf("owner .txt2img = %v, want Failed", got)
+	if got := run(ownerJID, "txt2img", "kucing"); got != dispatch.ResultOK {
+		t.Fatalf("owner unconfigured .txt2img = %v, want usage outcome", got)
 	}
 	if after := creditsOf(ownerJID); after != ownerBefore {
 		t.Fatalf("owner credits moved %d -> %d on paid command (bypass broken)", ownerBefore, after)
 	}
 
-	// Paid command failing on media (.txt2img without a provider): full refund.
-	if got := run(userJID, "txt2img", "kucing"); got != dispatch.ResultFailed {
-		t.Fatalf(".txt2img = %v, want Failed", got)
+	// An unconfigured provider is a no-work usage outcome: full refund.
+	if got := run(userJID, "txt2img", "kucing"); got != dispatch.ResultOK {
+		t.Fatalf("unconfigured .txt2img = %v, want usage outcome", got)
 	}
 	if after := creditsOf(userJID); after != before {
 		t.Fatalf("after failed .txt2img credits = %d, want %d (refunded)", after, before)
+	}
+	h.deps.ImageEditP = &recordingEditor{err: errors.New("provider unavailable")}
+	if got := run(userJID, "txt2img", "provider failure"); got != dispatch.ResultFailed {
+		t.Fatalf("real provider failure = %v, want Failed", got)
+	}
+	if after := creditsOf(userJID); after != before {
+		t.Fatalf("provider failure changed balance %d -> %d", before, after)
 	}
 
 	// Success on a ZERO-cost command must not deduct anything either.
@@ -566,13 +586,13 @@ func TestSmokeAliasVerbsAssertBehavior(t *testing.T) {
 		}
 	})
 	t.Run("setleave-writes-leave", func(t *testing.T) {
-		v := run("setleave", "dadah @user")
+		v := run("setleave", "text dadah @user")
 		if v.rows.LeaveText != "dadah @user" {
 			t.Fatalf(".setleave wrote LeaveText=%q WelcomeText=%q, want leave template", v.rows.LeaveText, v.rows.WelcomeText)
 		}
 	})
 	t.Run("setwelcome-writes-welcome", func(t *testing.T) {
-		v := run("setwelcome", "halo @user")
+		v := run("setwelcome", "text halo @user")
 		if v.rows.WelcomeText != "halo @user" || !v.rows.WelcomeEnabled {
 			t.Fatalf(".setwelcome wrote WelcomeText=%q enabled=%v, want welcome template on", v.rows.WelcomeText, v.rows.WelcomeEnabled)
 		}

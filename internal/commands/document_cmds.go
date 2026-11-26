@@ -166,6 +166,7 @@ func (d *documentCommands) sendText(ctx context.Context, cc *dispatch.CommandCon
 	if err := doc.SendDocument(ctx, env.ChatJID, env.MessageID, fileName, "text/plain", []byte(text)); err != nil {
 		return fmt.Errorf("document: send text document: %w", err)
 	}
+	dispatch.RecordEffect(ctx)
 	return nil
 }
 
@@ -267,7 +268,7 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 			MaxTokens: d.deps.AI.Config.MaxTokens,
 		})
 		if perr != nil {
-			return fmt.Errorf("document: docask completion: %w", perr)
+			return aiConfigError(fmt.Errorf("document: docask completion: %w", perr))
 		}
 		answer := strings.TrimSpace(resp.Text)
 		if answer == "" {
@@ -278,10 +279,11 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 }
 
 // composeDocAsk builds the direct-path system prompt from a COPY of the
-// engine's base prompt (shared Engine.Prompt is never mutated) and appends the
-// document turn as the sole user message — no history sideload.
+// engine's base prompt (shared Engine.Prompt is never mutated) with live
+// operator names re-resolved from the config manager, and appends the document
+// turn as the sole user message — no history sideload.
 func (d *documentCommands) composeDocAsk(prompt string) ([]ai.Message, error) {
-	base := d.deps.AI.Prompt // value copy; shared prompt stays untouched
+	base := d.deps.AI.PromptWithLiveNames() // value copy; shared prompt stays untouched
 	base.Path = ai.PathDirectDefault
 	system, err := composer.Compose(base)
 	if err != nil {

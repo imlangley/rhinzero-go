@@ -352,10 +352,15 @@ func (db *DB) CommitReservation(ctx context.Context, txID string, nowMS int64) e
 }
 
 // RefundReservation restores credits for a reserved (or committed) transaction.
-// refundRatio clamps to [0,1]; the refund amount is ceil(cost*ratio), split
-// daily-first exactly like v1 refundCreditTransaction. Idempotent: refunding
-// an already refunded/expired tx is a no-op and never double-credits.
+// refundRatio clamps to [0,1]; NaN is rejected. The split follows v1's floor of
+// daily_used*ratio and capped permanent remainder of ceil(cost*ratio). Daily
+// credits restore only in the original WIB window; the result and ledger record
+// the actual restored total. Any refund is terminal, including a partial or zero
+// refund: repeated refunds (even with a higher ratio) and expired txs are no-ops.
 func (db *DB) RefundReservation(ctx context.Context, txID string, refundRatio float64, reason string, nowMS int64) (int64, error) {
+	if math.IsNaN(refundRatio) {
+		return 0, fmt.Errorf("store: refund ratio must not be NaN")
+	}
 	if nowMS == 0 {
 		nowMS = nowMillis()
 	}
@@ -363,10 +368,10 @@ func (db *DB) RefundReservation(ctx context.Context, txID string, refundRatio fl
 	var refundAmount int64
 	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		var jid, status string
-		var cost, dailyUsed, balanceUsed int64
-		err := tx.QueryRow(`SELECT jid, cost, daily_used, balance_used, status
+		var cost, dailyUsed, balanceUsed, createdAt int64
+		err := tx.QueryRow(`SELECT jid, cost, daily_used, balance_used, status, created_at
 			FROM credit_transactions WHERE tx_id = ?`, txID).
-			Scan(&jid, &cost, &dailyUsed, &balanceUsed, &status)
+			Scan(&jid, &cost, &dailyUsed, &balanceUsed, &status, &createdAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -377,12 +382,24 @@ func (db *DB) RefundReservation(ctx context.Context, txID string, refundRatio fl
 			return nil // idempotent: already restored once
 		}
 
-		refundAmount = int64(math.Ceil(float64(cost) * ratio))
+		refundAmount = cost
 		dailyRefund := dailyUsed
 		if ratio < 1 {
-			dailyRefund = min(dailyUsed, int64(float64(dailyUsed)*ratio))
+			// Clamp before converting: float64(MaxInt64) rounds up past int64.
+			if amount := math.Ceil(float64(cost) * ratio); amount < float64(cost) {
+				refundAmount = int64(amount)
+			}
+			if amount := float64(dailyUsed) * ratio; amount < float64(dailyUsed) {
+				dailyRefund = int64(amount)
+			}
 		}
 		creditRefund := min(balanceUsed, refundAmount-dailyRefund)
+		// Compute the permanent share before discarding stale daily credits;
+		// a window rollover must not turn daily allowance into top-up credit.
+		if wibWindow(createdAt).Key != wibWindow(nowMS).Key {
+			dailyRefund = 0
+		}
+		refundAmount = dailyRefund + creditRefund
 
 		res, err := tx.Exec(`UPDATE credit_transactions SET status = 'refunded',
 			refunded = ?, reason = ?, updated_at = ?

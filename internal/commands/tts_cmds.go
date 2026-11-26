@@ -7,10 +7,7 @@
 // and never claims `.tts` from it. The parent drops the `tts` alias from that
 // gtts route before RegisterAll so both families coexist.
 //
-// Wiring: RegisterVoiceCommands is the single entry point. The parent resolves
-// the voice catalog from configExtras at startup and passes it here, so no
-// voice list is invented in this package. This file does NOT register itself
-// into builtin/app; the parent threads it.
+// Wiring: RegisterAll passes the optional root tts_voices catalog at boot.
 //
 // Outcome contract (matches the corrected dispatcher): the handler never sends
 // its own hint.
@@ -34,13 +31,14 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/tts"
+	"github.com/imlangley/rhinzero-go/internal/xterm"
 )
 
 // ttsCategory groups the family in .menu (media).
 const ttsCategory = "media"
 
 // DefaultVoices is the v1 static voice catalog (toolkit/set/global.js:235-254),
-// used as the fallback when configExtras carries no voice list. It is a safe,
+// used as the fallback when tts_voices carries no voice list. It is a safe,
 // non-secret default; provider name casing is preserved (MasKhanID, Myka,
 // CelzoID) while dynamic aliases register lowercased.
 var DefaultVoices = []string{
@@ -50,8 +48,8 @@ var DefaultVoices = []string{
 }
 
 // VoiceOptions carries the operator-resolved voice catalog plus the env view
-// the relay needs. Voices comes from migrated configExtras; Env supplies the
-// XTERM_API_KEY that outranks config.json api.xterm.key (v1 xtermApi.js).
+// the relay needs. Voices comes from FileConfig.TTSVoices; Env supplies the
+// XTERM_API_KEY/URL that outrank config.json api.xterm (v1 xtermApi.js).
 type VoiceOptions struct {
 	Voices []string
 	Env    *config.Env
@@ -60,7 +58,7 @@ type VoiceOptions struct {
 	Fetch tts.FetchFunc
 }
 
-// ResolveVoices returns the operator-supplied catalog from configExtras, or
+// ResolveVoices returns the operator-supplied catalog, or
 // DefaultVoices when none is supplied — the parent never has to read live
 // config/.env just to get a usable catalog.
 func ResolveVoices(configured []string) []string {
@@ -74,16 +72,13 @@ func ResolveVoices(configured []string) []string {
 // catalog voice) and .elevenlabs. An empty catalog falls back to DefaultVoices
 // (v1 staticData.voices), so the meta commands always have something to list.
 //
-// Cost: the corrected dispatcher bills the ACTUAL trigger the user typed
-// (v1 getCommandCreditCost(cht.cmd)). The static table lists voice/elevenlabs
-// at 8; v1's isVoiceAlias branch also charges catalog aliases 8. The meta
-// aliases tts/vn use the ordinary fallback 1 unless explicitly in the catalog.
+// Cost: all voice aliases use one eight-credit synthesis reservation.
 func RegisterVoiceCommands(reg *dispatch.Registry, deps *Deps, opts VoiceOptions) error {
 	voices := ResolveVoices(opts.Voices)
 	v := &voiceCommands{deps: deps, voices: voices, env: opts.Env, fetch: opts.Fetch}
 	specs := []dispatch.RouteSpec{
 		{Name: "voice", Aliases: append([]string{"tts", "vn"}, dynamicVoiceAliases(voices)...),
-			Category: ttsCategory, Description: "Teks jadi suara (multi voice ElevenLabs)",
+			Category: ttsCategory, AllowReaction: true, Description: "Teks jadi suara (multi voice ElevenLabs)",
 			Handler: v.voiceCmd()},
 		{Name: "elevenlabs",
 			Category: ttsCategory, Description: "TTS ElevenLabs voice|text",
@@ -131,21 +126,18 @@ type voiceCommands struct {
 }
 
 // client builds the relay client. Priority matches v1 xtermApi.js: the env key
-// wins over config.json api.xterm.key; the base URL comes from
-// api.xterm.url with api.termai.cc as the source default.
+// and URL win independently over config.json api.xterm, then defaults.
 func (v *voiceCommands) client() *tts.Client {
-	base, key := tts.DefaultBaseURL, ""
+	var envURL, envKey, cfgURL, cfgKey string
 	if v.deps != nil && v.deps.Config != nil {
 		if snap := v.deps.Config.Snapshot(); snap != nil {
-			key = strings.TrimSpace(snap.API.Xterm.Key)
-			if u := strings.TrimSpace(snap.API.Xterm.URL); u != "" {
-				base = u
-			}
+			cfgURL, cfgKey = snap.API.Xterm.URL, snap.API.Xterm.Key
 		}
 	}
-	if v.env != nil && strings.TrimSpace(v.env.XTermAPIKey) != "" {
-		key = strings.TrimSpace(v.env.XTermAPIKey)
+	if v.env != nil {
+		envURL, envKey = v.env.XTermAPIURL, v.env.XTermAPIKey
 	}
+	base, key := xterm.Resolve(envURL, envKey, cfgURL, cfgKey)
 	return tts.NewClient(tts.Options{BaseURL: base, APIKey: key, Fetch: v.fetch})
 }
 

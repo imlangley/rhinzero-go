@@ -558,7 +558,7 @@ func TestConverterToMP3AndVN(t *testing.T) {
 		if len(media.audioMimes) != 1 || media.audioMimes[0] != "audio/mpeg" {
 			t.Fatalf(".tomp3 MIME = %v, want audio/mpeg", media.audioMimes)
 		}
-		if !bytes.HasPrefix(media.audios[0], []byte("ID3")) && !(len(media.audios[0]) >= 2 && media.audios[0][0] == 0xFF) {
+		if !bytes.HasPrefix(media.audios[0], []byte("ID3")) && (len(media.audios[0]) < 2 || media.audios[0][0] != 0xFF) {
 			t.Fatal(".tomp3 output is not an MP3")
 		}
 	})

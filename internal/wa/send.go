@@ -6,17 +6,27 @@
 package wa
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"log/slog"
+	"mime"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/binary"
+	wabinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"golang.org/x/image/webp"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -30,6 +40,10 @@ type SendHook func(to types.JID, msg *waE2E.Message) *waE2E.Message
 type Sender struct {
 	clientMu sync.RWMutex
 	client   *whatsmeow.Client
+	// upload is an offline test seam; production resolves the active client.
+	upload uploadFunc
+	// send is an offline test seam; production calls client.SendMessage.
+	send sendFunc
 
 	hookMu sync.RWMutex
 	hooks  []SendHook
@@ -225,32 +239,342 @@ type MediaSpec struct {
 	// GifPlayback marks an MP4 video as WhatsApp's GIF-playback clip (v1
 	// videoMessage.gifPlayback). Only meaningful for a real MP4 payload.
 	GifPlayback bool
+	// Sound attaches independently uploaded Opus to an animated sticker (field 26).
+	Sound *SoundStickerAudio
+	// width/height are resolved from the image payload before upload, so a
+	// mislabeled or absurdly large image cannot be sent as a valid message.
+	width, height uint32
+}
+
+// SoundStickerAudio carries the real encoded clip duration in milliseconds;
+// AudioMessage.seconds is integral, so its wire value rounds up once here.
+type SoundStickerAudio struct {
+	Data       []byte
+	DurationMS uint32
+	Waveform   []byte
+}
+
+// mediaAppInfo maps a MediaSpec kind onto the whatsmeow upload MediaType.
+func mediaAppInfo(kind MediaKind) (whatsmeow.MediaType, error) {
+	switch kind {
+	case MediaKindImage, MediaKindSticker:
+		return whatsmeow.MediaImage, nil
+	case MediaKindVideo:
+		return whatsmeow.MediaVideo, nil
+	case MediaKindAudio:
+		return whatsmeow.MediaAudio, nil
+	case MediaKindDocument:
+		return whatsmeow.MediaDocument, nil
+	default:
+		return "", fmt.Errorf("wa: unknown media kind %q", kind)
+	}
+}
+
+// uploadFunc is the upload seam of *whatsmeow.Client.Upload; injected so the
+// prepare+build contract is unit-testable entirely offline.
+type uploadFunc func(ctx context.Context, plaintext []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
+
+// sendFunc is the send seam of *whatsmeow.Client.SendMessage. Hooks and the
+// marshal check still run before it, so protocol tests see the exact proto.
+type sendFunc func(ctx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (SendResult, error)
+
+// Outbound payload guards. An empty or mislabeled payload would be uploaded,
+// marked as sent and charge credits while the device shows nothing usable.
+const (
+	maxImageDimension = 8192
+	maxImagePixels    = 32 << 20
+	oggOpusScanBytes  = 4096
+)
+
+// validateMedia resolves the MIME type from the actual bytes before upload.
+// Sticker/document keep their explicit semantics (their callers already build
+// the payload and name), image/video/audio must agree with their bytes.
+func validateMedia(spec MediaSpec) (MediaSpec, error) {
+	if len(spec.Data) == 0 {
+		return spec, fmt.Errorf("wa: empty %s payload", spec.Kind)
+	}
+	if spec.Sound != nil && spec.Kind != MediaKindSticker {
+		return spec, fmt.Errorf("wa: sound audio requires sticker kind")
+	}
+	switch spec.Kind {
+	case MediaKindImage, MediaKindVideo:
+		mimeType, err := mediaMime(spec.Kind, spec.Data, spec.MimeType)
+		if err != nil {
+			return spec, err
+		}
+		spec.MimeType = mimeType
+		if spec.Kind == MediaKindImage {
+			cfg, _, err := image.DecodeConfig(bytes.NewReader(spec.Data))
+			if err != nil {
+				return spec, fmt.Errorf("wa: image payload: %w", err)
+			}
+			if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension {
+				return spec, fmt.Errorf("wa: image dimensions %dx%d exceed %d", cfg.Width, cfg.Height, maxImageDimension)
+			}
+			if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+				return spec, fmt.Errorf("wa: image dimensions %dx%d exceed %d pixels", cfg.Width, cfg.Height, maxImagePixels)
+			}
+			spec.width, spec.height = uint32(cfg.Width), uint32(cfg.Height)
+		}
+	case MediaKindSticker:
+		if spec.Sound != nil {
+			mimeType, err := mediaMime(MediaKindImage, spec.Data, spec.MimeType)
+			if err != nil || mimeType != "image/webp" {
+				return spec, fmt.Errorf("wa: sound sticker requires WebP bytes")
+			}
+			if len(spec.Data) > 500*1024 {
+				return spec, fmt.Errorf("wa: sound sticker exceeds 500 KiB")
+			}
+			cfg, err := webp.DecodeConfig(bytes.NewReader(spec.Data))
+			if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 512 || cfg.Height > 512 {
+				return spec, fmt.Errorf("wa: sound sticker has invalid canvas")
+			}
+			if err := validateSoundWebP(spec.Data); err != nil {
+				return spec, err
+			}
+			if spec.Sound.DurationMS == 0 || spec.Sound.DurationMS > 10000 || len(spec.Sound.Waveform) != 64 {
+				return spec, fmt.Errorf("wa: sound sticker requires duration 1..10000 ms and 64 waveform bars")
+			}
+			if len(spec.Sound.Data) > 16<<20 {
+				return spec, fmt.Errorf("wa: sound sticker audio exceeds 16 MiB")
+			}
+			if _, err := audioMime(spec.Sound.Data, "audio/ogg; codecs=opus", true); err != nil {
+				return spec, err
+			}
+			spec.MimeType = mimeType
+			spec.width, spec.height = uint32(cfg.Width), uint32(cfg.Height)
+		}
+	case MediaKindAudio:
+		mimeType, err := audioMime(spec.Data, spec.MimeType, spec.PTT)
+		if err != nil {
+			return spec, err
+		}
+		spec.MimeType = mimeType
+	}
+	return spec, nil
+}
+
+// validateSoundWebP checks complete animation chunks, not a substring match.
+func validateSoundWebP(data []byte) error {
+	if len(data) < 12 || int64(binary.LittleEndian.Uint32(data[4:8]))+8 != int64(len(data)) {
+		return fmt.Errorf("wa: truncated sound sticker WebP")
+	}
+	animated, frames, duration := false, 0, uint64(0)
+	for off := 12; off < len(data); {
+		if len(data)-off < 8 {
+			return fmt.Errorf("wa: truncated WebP chunk")
+		}
+		n := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+		end := off + 8 + n + n%2
+		if end > len(data) {
+			return fmt.Errorf("wa: truncated WebP chunk payload")
+		}
+		switch string(data[off : off+4]) {
+		case "ANIM":
+			animated = n == 6
+		case "ANMF":
+			if n < 24 {
+				return fmt.Errorf("wa: empty WebP animation frame")
+			}
+			p := off + 8
+			duration += uint64(data[p+12]) | uint64(data[p+13])<<8 | uint64(data[p+14])<<16
+			frames++
+		}
+		off = end
+	}
+	if !animated || frames == 0 || duration == 0 || duration > 10000 {
+		return fmt.Errorf("wa: sound sticker requires animation of 1..10000 ms")
+	}
+	return nil
+}
+
+// mediaMime keeps a declared type only when it agrees with the sniffed bytes.
+func mediaMime(kind MediaKind, data []byte, declared string) (string, error) {
+	if len(data) == 0 {
+		return "", fmt.Errorf("wa: empty %s payload", kind)
+	}
+	declaredType := ""
+	if declared != "" {
+		mt, _, err := mime.ParseMediaType(declared)
+		if err != nil {
+			return "", fmt.Errorf("wa: invalid %s mime %q: %w", kind, declared, err)
+		}
+		declaredType = mt
+		if declaredType == "image/jpg" {
+			declaredType = "image/jpeg"
+		}
+	}
+	prefix := string(kind) + "/"
+	if declaredType != "" && !strings.HasPrefix(declaredType, prefix) {
+		return "", fmt.Errorf("wa: %s mime %q does not match kind", kind, declared)
+	}
+	sniffed := http.DetectContentType(data[:min(len(data), 512)])
+	if sniffed == "application/octet-stream" {
+		sniffed = ""
+	}
+	if sniffed == "" {
+		return "", fmt.Errorf("wa: %s payload has no recognized media signature", kind)
+	}
+	if declaredType != "" && sniffed != "" && declaredType != sniffed {
+		return "", fmt.Errorf("wa: %s mime %q does not match payload %q", kind, declaredType, sniffed)
+	}
+	if declaredType != "" {
+		return declaredType, nil
+	}
+	if !strings.HasPrefix(sniffed, prefix) {
+		return "", fmt.Errorf("wa: %s payload has no valid mime type (sniffed %q)", kind, sniffed)
+	}
+	return sniffed, nil
+}
+
+// audioMime requires PTT payloads to really be Ogg Opus, not relabelled audio.
+func audioMime(data []byte, declared string, ptt bool) (string, error) {
+	declaredType := ""
+	if declared != "" {
+		mt, _, err := mime.ParseMediaType(declared)
+		if err != nil {
+			return "", fmt.Errorf("wa: invalid audio mime %q: %w", declared, err)
+		}
+		declaredType = normalizeAudioMime(mt)
+		if !strings.HasPrefix(declaredType, "audio/") {
+			return "", fmt.Errorf("wa: audio mime %q does not match kind", declared)
+		}
+	}
+	sniffed := sniffAudioType(data)
+	if !strings.HasPrefix(sniffed, "audio/") {
+		if sniffed == "" {
+			return "", fmt.Errorf("wa: audio payload has no valid mime type")
+		}
+		return "", fmt.Errorf("wa: audio payload is %q, not audio", sniffed)
+	}
+	if declaredType != "" && declaredType != sniffed {
+		return "", fmt.Errorf("wa: audio mime %q does not match payload %q", declared, sniffed)
+	}
+	if ptt {
+		if !isOggOpus(data) {
+			return "", fmt.Errorf("wa: voice note payload is not Ogg Opus")
+		}
+		return "audio/ogg; codecs=opus", nil
+	}
+	if declared != "" {
+		return declared, nil
+	}
+	return sniffed, nil
+}
+
+func sniffAudioType(data []byte) string {
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		switch string(data[8:12]) {
+		case "M4A ", "M4B ", "M4P ", "F4A ":
+			return "audio/mp4"
+		default:
+			return "video/mp4"
+		}
+	}
+	switch m := http.DetectContentType(data[:min(len(data), 512)]); m {
+	case "application/ogg":
+		return "audio/ogg"
+	case "audio/mpeg", "audio/wave", "audio/aiff", "audio/midi", "video/mp4", "video/webm":
+		return m
+	}
+	if isMPEGAudioFrame(data) {
+		return "audio/mpeg"
+	}
+	return ""
+}
+
+func normalizeAudioMime(s string) string {
+	switch s {
+	case "application/ogg":
+		return "audio/ogg"
+	case "audio/wav", "audio/x-wav":
+		return "audio/wave"
+	case "audio/mp3", "audio/x-mp3":
+		return "audio/mpeg"
+	case "audio/m4a", "audio/x-m4a":
+		return "audio/mp4"
+	default:
+		return s
+	}
+}
+
+func isOggOpus(data []byte) bool {
+	if !bytes.HasPrefix(data, []byte("OggS\x00")) {
+		return false
+	}
+	return bytes.Contains(data[:min(len(data), oggOpusScanBytes)], []byte("OpusHead"))
+}
+
+func isMPEGAudioFrame(data []byte) bool {
+	if len(data) < 4 {
+		return false
+	}
+	h := uint32(data[0])<<24 | uint32(data[1])<<16 | uint32(data[2])<<8 | uint32(data[3])
+	if h&0xFFE00000 != 0xFFE00000 {
+		return false
+	}
+	layer := (h >> 17) & 3
+	bitrate := (h >> 12) & 0xF
+	sampleRate := (h >> 10) & 3
+	return layer != 0 && bitrate != 0 && bitrate != 0xF && sampleRate != 3
+}
+
+// prepareMedia uploads spec.Data through upload and projects the response onto
+// the typed waE2E leaf. Pure aside from the injected upload - no client, no
+// connection check, no send - so a test can drive the exact field contract.
+func prepareMedia(ctx context.Context, spec MediaSpec, upload uploadFunc) (*waE2E.Message, error) {
+	spec, err := validateMedia(spec)
+	if err != nil {
+		return nil, err
+	}
+	appInfo, err := mediaAppInfo(spec.Kind)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := upload(ctx, spec.Data, appInfo)
+	if err != nil {
+		return nil, fmt.Errorf("wa: upload %s: %w", spec.Kind, err)
+	}
+	msg := buildMediaMessage(spec, resp)
+	if spec.Sound != nil {
+		audio, err := prepareMedia(ctx, MediaSpec{Kind: MediaKindAudio, Data: spec.Sound.Data, MimeType: "audio/ogg; codecs=opus", PTT: true}, upload)
+		if err != nil {
+			return nil, err
+		}
+		am := audio.GetAudioMessage()
+		am.Seconds = proto.Uint32((spec.Sound.DurationMS + 999) / 1000)
+		am.Waveform = spec.Sound.Waveform
+		sm := msg.GetStickerMessage()
+		sm.IsAnimated = proto.Bool(true)
+		sm.Width, sm.Height = proto.Uint32(spec.width), proto.Uint32(spec.height)
+		sm.Audio = &waE2E.StickerMessage_AudioMessage{AudioMessage: am}
+	}
+	return msg, nil
+}
+
+// PrepareMedia resolves the live client and prepares the typed media message
+// (upload + build) WITHOUT sending it. Callers that must wrap the leaf before a
+// send - e.g. the group-status V2 envelope - share this instead of duplicating
+// the upload/build step. Returns whatsmeow.ErrNotConnected (a provably pre-send
+// failure) when no client is bound.
+func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Message, error) {
+	if s.upload != nil {
+		return prepareMedia(ctx, spec, s.upload)
+	}
+	client := s.activeClient()
+	if client == nil {
+		return nil, whatsmeow.ErrNotConnected
+	}
+	return prepareMedia(ctx, spec, client.Upload)
 }
 
 // SendMedia uploads the media to WhatsApp servers and sends the typed message.
 func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (SendResult, error) {
-	client := s.activeClient()
-	if client == nil {
-		return SendResult{}, whatsmeow.ErrNotConnected
-	}
-	var appInfo whatsmeow.MediaType
-	switch spec.Kind {
-	case MediaKindImage, MediaKindSticker:
-		appInfo = whatsmeow.MediaImage
-	case MediaKindVideo:
-		appInfo = whatsmeow.MediaVideo
-	case MediaKindAudio:
-		appInfo = whatsmeow.MediaAudio
-	case MediaKindDocument:
-		appInfo = whatsmeow.MediaDocument
-	default:
-		return SendResult{}, fmt.Errorf("wa: unknown media kind %q", spec.Kind)
-	}
-	resp, err := client.Upload(ctx, spec.Data, appInfo)
+	msg, err := s.PrepareMedia(ctx, spec)
 	if err != nil {
-		return SendResult{}, fmt.Errorf("wa: upload %s: %w", spec.Kind, err)
+		return SendResult{}, err
 	}
-	return s.SendProto(ctx, to, buildMediaMessage(spec, resp), nil)
+	return s.SendProto(ctx, to, msg, nil)
 }
 
 // buildMediaMessage projects one uploaded media spec onto the typed waE2E leaf:
@@ -274,6 +598,8 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 			FileLength:    proto.Uint64(length),
 			Mimetype:      proto.String(spec.MimeType),
 			Caption:       proto.String(spec.Caption),
+			Width:         proto.Uint32(spec.width),
+			Height:        proto.Uint32(spec.height),
 			ContextInfo:   quote,
 		}}
 	case MediaKindVideo:
@@ -351,6 +677,12 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 			}
 		}
 	}
+	if s.send != nil {
+		if _, err := proto.Marshal(msg); err != nil {
+			return SendResult{}, fmt.Errorf("wa: marshal message: %w", err)
+		}
+		return s.send(ctx, to, msg, extra)
+	}
 	client := s.activeClient()
 	if client == nil {
 		return SendResult{}, whatsmeow.ErrNotConnected
@@ -390,4 +722,4 @@ func (s *Sender) MarkRead(chat, sender types.JID, ids []types.MessageID) {
 
 // AdditionalNodesHelper re-exports the binary node type so call sites can build
 // SendRequestExtra without importing whatsmeow/binary themselves.
-type Node = binary.Node
+type Node = wabinary.Node

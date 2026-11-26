@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"go.mau.fi/whatsmeow/store/sqlstore"
 )
 
 func newTestDB(t *testing.T) *DB {
@@ -610,5 +608,4 @@ func TestWhatsmeowContainerSmoke(t *testing.T) {
 	if err := db.Ping(ctx); err != nil {
 		t.Fatalf("ping: %v", err)
 	}
-	var _ *sqlstore.Container = db.Whatsmeow()
 }

@@ -65,7 +65,7 @@ type rtFunc func(*http.Request) (*http.Response, error)
 
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestShortGreetingToolFreeAndRecordsTurn(t *testing.T) {
+func TestShortGreetingPreservesHistoryWithoutClaimingDelivery(t *testing.T) {
 	db := testDB(t)
 	calls := 0
 	p := providerFunc(func(_ context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
@@ -93,11 +93,11 @@ func TestShortGreetingToolFreeAndRecordsTurn(t *testing.T) {
 		t.Fatalf("unexpected result/calls: %+v calls=%d", result, calls)
 	}
 	pstats, err := db.GetProfile(context.Background(), "62811@s.whatsapp.net")
-	if err != nil {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetProfile: %v", err)
 	}
-	if pstats.AIUsageCount != 1 || pstats.XP != 3 {
-		t.Fatalf("turn stats: ai_usage_count=%d xp=%d, want 1/3", pstats.AIUsageCount, pstats.XP)
+	if pstats != nil && (pstats.AIUsageCount != 0 || pstats.XP != 0) {
+		t.Fatalf("generation claimed delivery: ai_usage_count=%d xp=%d", pstats.AIUsageCount, pstats.XP)
 	}
 	rows, err := db.ListAIMessages(context.Background(), "62811@s.whatsapp.net", 0)
 	if err != nil || len(rows) != 2 || rows[0].Role != "user" || rows[1].Role != "assistant" {
@@ -145,6 +145,73 @@ func TestPELSynthesisCarriesVisionInputs(t *testing.T) {
 	}
 }
 
+func TestPELChecklistIntentControlsPersistence(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		text      string
+		wantSaved bool
+	}{
+		{name: "persistent", text: "bikin checklist belanja ini buat dicentang nanti", wantSaved: true},
+		{name: "display only", text: "bikinin list bahannya biar gua lihat", wantSaved: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testDB(t)
+			step := 0
+			var toolResult string
+			p := providerFunc(func(_ context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+				step++
+				switch step {
+				case 1:
+					var offered bool
+					for _, spec := range req.Tools {
+						offered = offered || spec.Name == "checklist"
+					}
+					if !offered {
+						t.Fatal("planning request did not offer checklist tool")
+					}
+					return ai.ChatResponse{ToolCalls: []ai.ToolCall{{ID: "check-1", Name: "checklist", Arguments: json.RawMessage(`{"title":"Belanja","items":["beras","telur"]}`)}}, FinishReason: "tool_calls"}, nil
+				case 2:
+					for _, m := range req.Messages {
+						if m.Role == ai.RoleTool && m.ToolCallID == "check-1" {
+							toolResult = m.Text
+						}
+					}
+					return ai.ChatResponse{Text: "final"}, nil
+				default:
+					return ai.ChatResponse{Text: "saved"}, nil
+				}
+			})
+			engine := testEngine(t, p, tools.NewCatalog(nil, tools.CatalogOptions{DB: db}), db)
+			_, err := engine.RunTurn(context.Background(), TurnRequest{
+				ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net", Text: tc.text,
+				ToolContext: ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net", IsGroup: true},
+			})
+			if err != nil {
+				t.Fatalf("RunTurn: %v", err)
+			}
+			lists, err := db.ListChecklists(context.Background(), "62811@s.whatsapp.net", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(lists) == 1; got != tc.wantSaved {
+				t.Fatalf("stored %d checklists, want saved=%v", len(lists), tc.wantSaved)
+			}
+			if tc.wantSaved && (lists[0].Title != "Belanja" || len(lists[0].Items) != 2) {
+				t.Fatalf("saved checklist = %+v", lists[0])
+			}
+			if tc.wantSaved {
+				foreign, err := db.ListChecklists(context.Background(), "62812@s.whatsapp.net", 10)
+				if err != nil || len(foreign) != 0 {
+					t.Fatalf("checklist visible to other owner: %+v, %v", foreign, err)
+				}
+			}
+			if !tc.wantSaved && !strings.Contains(toolResult, "display-only") {
+				t.Fatalf("tool result did not direct plain-text response: %q", toolResult)
+			}
+		})
+	}
+}
+
 func TestPELSearchFetchSynthesisAndFormatting(t *testing.T) {
 	db := testDB(t)
 	searches := 0
@@ -154,6 +221,11 @@ func TestPELSearchFetchSynthesisAndFormatting(t *testing.T) {
 			searches++
 			return "Official page: current details at https://example.com/story", nil
 		},
+		// Gateway first: the gateway returns the same HTML (unreadable JSON),
+		// so web_fetch falls back to the direct guarded fetch below — the path
+		// this test exists to exercise.
+		APIBaseURL: "https://gateway.test",
+		APIKey:     "k",
 		HTTPClient: staticJSONClient(200, "<html><body>"+pageText+"</body><script>secret()</script></html>"),
 	})
 	step := 0
@@ -207,6 +279,37 @@ func TestPELSearchFetchSynthesisAndFormatting(t *testing.T) {
 	}
 	if got := composer.Level(result.Evidence.Runs); got != composer.EvidencePageRead {
 		t.Fatalf("evidence level = %v, want PAGE READ", got)
+	}
+}
+
+// TestEmptySynthesisStillReplies locks the no-silent-reply contract: after a
+// tool round, whitespace-only provider output must fall back to a visible line
+// instead of committing an empty turn (which ai_cmds turns into no reply).
+func TestEmptySynthesisStillReplies(t *testing.T) {
+	db := testDB(t)
+	step := 0
+	p := providerFunc(func(_ context.Context, _ ai.ChatRequest) (ai.ChatResponse, error) {
+		step++
+		if step == 1 {
+			return ai.ChatResponse{ToolCalls: []ai.ToolCall{{ID: "e1", Name: "web_search", Arguments: json.RawMessage(`{"query":"x"}`)}}, FinishReason: "tool_calls"}, nil
+		}
+		return ai.ChatResponse{Text: "  \n"}, nil
+	})
+	catalog := tools.NewCatalog(nil, tools.CatalogOptions{
+		SearchBackend: func(context.Context, string) (string, error) {
+			return "Official source: " + strings.Repeat("verified ", 12), nil
+		},
+	})
+	engine := testEngine(t, p, catalog, db)
+	result, err := engine.RunTurn(context.Background(), TurnRequest{
+		ChatJID: "62812@s.whatsapp.net", SenderJID: "62812@s.whatsapp.net", Text: "cari x",
+		ToolContext: ai.ToolContext{ChatJID: "62812@s.whatsapp.net", SenderJID: "62812@s.whatsapp.net"},
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if result.ToolsInvoked != 1 || result.Text != emptyReplyFallback {
+		t.Fatalf("tools=%d text=%q, want 1 tool and %q", result.ToolsInvoked, result.Text, emptyReplyFallback)
 	}
 }
 

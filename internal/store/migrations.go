@@ -225,6 +225,40 @@ CREATE TABLE group_afk (
 );
 `,
 	},
+	{
+		version: 4,
+		name:    "AFK tag counters",
+		// v1 kept per-tagger counters inside the AFK target's memory entry
+		// (interactive.js:947-951: tagAfk.taggedBy[sender]++). Those lived in an
+		// unbounded in-memory map; v2 persists one bounded row per
+		// (target, tagger) pair so the ban-at-10 rule survives a restart and can
+		// never grow without a matching AFK target.
+		sql: `
+CREATE TABLE group_afk_tags (
+	target_jid TEXT NOT NULL,
+	tagger_jid TEXT NOT NULL,
+	count      INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (target_jid, tagger_jid)
+);
+`,
+	},
+	{
+		version: 5,
+		name:    "per-chat custom responses and media commands",
+		// Additive DDL owned by the custom lane (store/custom_repo.go); this
+		// file only carries the migration entry. Additive on the existing
+		// ledger, so an already-migrated operator DB picks up exactly version 5.
+		sql: CustomSchemaSQL,
+	},
+	{
+		version: 6,
+		name:    "global welcome/leave audio lists",
+		// v1 kept these as one global Data.audio JSON document (audio.json,
+		// toolkit/set/global.js:262). Additive DDL owned by audio_list_repo.go;
+		// no existing row or config key is rewritten.
+		sql: AudioListSchemaSQL,
+	},
 }
 
 // migrate applies pending migrations in order, each in its own transaction.

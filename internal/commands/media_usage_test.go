@@ -80,20 +80,32 @@ type countingMedia struct {
 	sendErr  error
 }
 
-func (m *countingMedia) SendSticker(_ context.Context, _, _ string, _ []byte) error {
+func (m *countingMedia) SendSticker(ctx context.Context, _, _ string, _ []byte) error {
 	m.stickers.Add(1)
+	if m.sendErr == nil {
+		dispatch.RecordEffect(ctx)
+	}
 	return m.sendErr
 }
-func (m *countingMedia) SendImage(_ context.Context, _, _, _ string, _ []byte) error {
+func (m *countingMedia) SendImage(ctx context.Context, _, _, _ string, _ []byte) error {
 	m.images.Add(1)
+	if m.sendErr == nil {
+		dispatch.RecordEffect(ctx)
+	}
 	return m.sendErr
 }
-func (m *countingMedia) SendVideo(_ context.Context, _, _, _ string, _ []byte) error {
+func (m *countingMedia) SendVideo(ctx context.Context, _, _, _ string, _ []byte) error {
 	m.videos.Add(1)
+	if m.sendErr == nil {
+		dispatch.RecordEffect(ctx)
+	}
 	return m.sendErr
 }
-func (m *countingMedia) SendAudio(_ context.Context, _, _ string, _ []byte, _ bool) error {
+func (m *countingMedia) SendAudio(ctx context.Context, _, _ string, _ []byte, _ bool) error {
 	m.audios.Add(1)
+	if m.sendErr == nil {
+		dispatch.RecordEffect(ctx)
+	}
 	return m.sendErr
 }
 

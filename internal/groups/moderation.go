@@ -43,13 +43,12 @@ var InviteLinkPattern = regexp.MustCompile(`(?i)chat\.whatsapp\.com/(invite\+|jo
 // any link, not just WhatsApp invites.
 var URLPattern = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"']{4,}`)
 
-// ToxicWords is the default v1 antitoxic vocabulary. Per-group additions live
-// in the caller (v1 stored them alongside the toggle); this base list always
-// applies when antitoxic is on.
+// ToxicWords is a modest, explicit local Indonesian profanity list. Matching
+// is case-insensitive literal substring: no regex, no remote fetch. Per-group
+// additions live in store.GroupFeatures.Badwords, also matched literally.
 var ToxicWords = []string{
-	"anjing", "bangsat", "bajingan", "brengsek", "tolol", "goblok", "bego",
-	"kampret", "jablay", "pantek", "fuck", "bitch", "asshole", "bastard",
-	"dick", "cunt", "motherfucker", "kontol", "memek", "pepek", "ngentot",
+	"anjing", "bangsat", "bajingan", "brengsek", "tolol", "goblok",
+	"bego", "kampret", "kontol", "memek", "pepek", "ngentot",
 }
 
 // --- settings access -------------------------------------------------------
@@ -80,7 +79,16 @@ type ModerationVerdict struct {
 //	delete → fires on WhatsApp invite links OR external URLs
 //	kick   → same detection, kick action (requires the bot to be admin)
 func AntilinkVerdict(settings store.GroupSettings, msg string) ModerationVerdict {
-	mode := strings.ToLower(strings.TrimSpace(settings.AntilinkMode))
+	return antilinkVerdict(settings.AntilinkMode, msg, nil, nil)
+}
+
+// antilinkVerdict is the mode+text core shared by the settings-driven wrapper
+// and the group-feature decision (which carries the mode in the envelope).
+// A non-empty links slice follows v1 utils.js:600-607: only a URL containing
+// one of the group's configured fragments fires. An empty slice preserves the
+// older broad detector for groups that never configured a list.
+func antilinkVerdict(mode, msg string, links, urls []string) ModerationVerdict {
+	mode = strings.ToLower(strings.TrimSpace(mode))
 	switch mode {
 	case AntilinkDelete, AntilinkKick:
 	default:
@@ -88,10 +96,28 @@ func AntilinkVerdict(settings store.GroupSettings, msg string) ModerationVerdict
 	}
 
 	var matched, reason string
-	if InviteLinkPattern.MatchString(msg) {
+	switch {
+	case len(links) > 0:
+		candidates := urls
+		if len(candidates) == 0 {
+			candidates = []string{msg} // direct callers without ingest URLs
+		}
+		for _, candidate := range candidates {
+			lowerURL := strings.ToLower(candidate)
+			for _, link := range links {
+				if link = strings.ToLower(strings.TrimSpace(link)); link != "" && strings.Contains(lowerURL, link) {
+					matched, reason = link, "group link"
+					break
+				}
+			}
+			if reason != "" {
+				break
+			}
+		}
+	case InviteLinkPattern.MatchString(msg):
 		matched = InviteLinkPattern.FindString(msg)
 		reason = "WhatsApp invite link"
-	} else if URLPattern.MatchString(msg) {
+	case URLPattern.MatchString(msg):
 		matched = URLPattern.FindString(msg)
 		reason = "external link"
 	}

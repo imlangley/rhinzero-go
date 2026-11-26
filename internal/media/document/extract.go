@@ -84,6 +84,9 @@ func (e *Extractor) timeout() time.Duration {
 // nil pageRange is the default 1..25 window. It never fakes OCR: a PDF with no
 // extractable text returns ErrNoText.
 func (e *Extractor) Extract(ctx context.Context, data []byte, pageRange *PageRange) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, fmt.Errorf("document: extract canceled: %w", err)
+	}
 	if err := ValidatePDF(data); err != nil {
 		return Result{}, err
 	}
@@ -126,8 +129,21 @@ func (e *Extractor) Extract(ctx context.Context, data []byte, pageRange *PageRan
 
 	infoErrText, pageCount := e.info(runCtx, path)
 
-	stdout, stderr, _ := e.run(runCtx, e.pdfToText(),
+	stdout, stderr, runErr := e.run(runCtx, e.pdfToText(),
 		"-enc", "UTF-8", "-f", strconv.Itoa(r.Start), "-l", strconv.Itoa(r.End), path, "-")
+	if err := runCtx.Err(); err != nil {
+		return Result{}, fmt.Errorf("document: extract canceled: %w", err)
+	}
+	if len(stdout) > maxStdout {
+		return Result{}, errors.New("document: extraction output exceeds limit")
+	}
+	if runErr != nil {
+		err := fmt.Errorf("document: pdftotext: %w", runErr)
+		if len(bytes.TrimSpace(stderr)) > 0 {
+			err = errors.Join(err, classifyExtractErr(string(stderr)))
+		}
+		return Result{}, err
+	}
 	if len(bytes.TrimSpace(stdout)) == 0 {
 		// No text at all: classify honestly (password/scan/read failure).
 		return Result{}, classifyExtractErr(string(stderr) + "\n" + infoErrText)
@@ -181,6 +197,9 @@ func (e *Extractor) run(ctx context.Context, bin string, args ...string) ([]byte
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	err := cmd.Run()
+	if stdout.overflow {
+		err = errors.Join(err, errors.New("document: extraction output exceeds limit"))
+	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = errors.Join(err, ctxErr)
@@ -197,12 +216,11 @@ func splitPages(stdout []byte, startNum int) []Page {
 	raw := strings.Split(string(stdout), "\f")
 	pages := make([]Page, 0, len(raw))
 	num := startNum
-	for _, block := range raw {
+	for index, block := range raw {
 		if strings.TrimSpace(block) == "" {
 			continue
 		}
-		pages = append(pages, Page{Num: num, Text: block})
-		num++
+		pages = append(pages, Page{Num: num + index, Text: block})
 	}
 	return pages
 }
@@ -242,11 +260,15 @@ func bound(s string) string {
 // reporting the full write length, so a noisy child never blocks on a full
 // pipe and never grows the parent's memory.
 type cappedBuffer struct {
-	buf   bytes.Buffer
-	limit int
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
 }
 
 func (w *cappedBuffer) Write(p []byte) (int, error) {
+	if len(p) > w.limit-w.buf.Len() {
+		w.overflow = true
+	}
 	if remaining := w.limit - w.buf.Len(); remaining > 0 {
 		if len(p) <= remaining {
 			w.buf.Write(p)

@@ -85,46 +85,62 @@ func TestMentionsBotNamespaceSafe(t *testing.T) {
 func TestEvaluateGroupFeaturesAdminBypass(t *testing.T) {
 	feats := store.GroupFeatures{Antitoxic: true, AntiIMG: true}
 	env := ingest.Envelope{RawText: "dasar tolol", Media: ingest.MediaInfo{Kind: ingest.MediaImage}}
-	if v := EvaluateGroupFeatures(feats, env, true, false, ""); v.Action != groups.ActionNone {
+	if v := EvaluateGroupFeatures(feats, env, groupGate{BotIsAdmin: true, SenderIsAdmin: true}); v.Action != groups.ActionNone {
 		t.Fatalf("admin should bypass, got %+v", v)
 	}
-	if v := EvaluateGroupFeatures(feats, env, false, true, ""); v.Action != groups.ActionNone {
+	if v := EvaluateGroupFeatures(feats, env, groupGate{BotIsAdmin: true, SenderIsOwner: true}); v.Action != groups.ActionNone {
 		t.Fatalf("owner should bypass, got %+v", v)
 	}
-	if v := EvaluateGroupFeatures(feats, env, false, false, ""); v.Action != groups.ActionDelete {
+	if v := EvaluateGroupFeatures(feats, env, groupGate{BotIsAdmin: true}); v.Action != groups.ActionDelete {
 		t.Fatalf("non-admin toxic+image should delete, got %+v", v)
+	}
+	// Fail closed: without bot-admin metadata the delete family does not fire.
+	if v := EvaluateGroupFeatures(feats, env, groupGate{}); v.Action != groups.ActionNone {
+		t.Fatalf("non-bot-admin must not enforce, got %+v", v)
 	}
 }
 
-// TestEvaluateGroupFeaturesAntitagall proves the bot-mention mapping feeds
-// antitagall and that a command is exempt (v1 excludes commands).
+// TestEvaluateGroupFeaturesAntitagall proves the v1 antitagall mapping: it fires
+// on >=5 mentions with no URL (utils.js:590-595), NOT on a single bot mention,
+// and does not exempt commands.
 func TestEvaluateGroupFeaturesAntitagall(t *testing.T) {
 	feats := store.GroupFeatures{Antitagall: true}
-	const bot = "628999999999@s.whatsapp.net"
-	env := ingest.Envelope{RawText: "oi @bot", MentionedJIDs: []string{bot}}
-	if v := EvaluateGroupFeatures(feats, env, false, false, bot); v.Reason != "antitagall" {
+	five := []string{"a@s.whatsapp.net", "b@s.whatsapp.net", "c@s.whatsapp.net", "d@s.whatsapp.net", "e@s.whatsapp.net"}
+	env := ingest.Envelope{RawText: "@a @b @c @d @e", MentionedJIDs: five}
+	if v := EvaluateGroupFeatures(feats, env, groupGate{}); v.Reason != "antitagall" {
 		t.Fatalf("antitagall not fired: %+v", v)
 	}
-	env.Command = "menu" // a command must not count
-	if v := EvaluateGroupFeatures(feats, env, false, false, bot); v.Action != groups.ActionNone {
-		t.Fatalf("command should be exempt from antitagall: %+v", v)
+	// A single mention (even the bot) must NOT fire.
+	if v := EvaluateGroupFeatures(feats, ingest.Envelope{RawText: "oi @bot", MentionedJIDs: []string{"628999999999@s.whatsapp.net"}}, groupGate{}); v.Action != groups.ActionNone {
+		t.Fatalf("single mention must not fire antitagall: %+v", v)
 	}
-	// A LID mention of the same digits must not fire antitagall for a PN bot.
+	// A command is NOT exempt (v1 has no command carve-out).
+	env.Command = "menu"
+	if v := EvaluateGroupFeatures(feats, env, groupGate{}); v.Reason != "antitagall" {
+		t.Fatalf("a command must not be exempt from antitagall: %+v", v)
+	}
+	// A URL in the message suppresses antitagall (v1 `url.length < 1`).
 	env.Command = ""
-	env.MentionedJIDs = []string{"628999999999@lid"}
-	if v := EvaluateGroupFeatures(feats, env, false, false, bot); v.Action != groups.ActionNone {
-		t.Fatalf("LID mention must not fire antitagall for a PN bot: %+v", v)
+	env.URLs = []string{"https://x.com"}
+	if v := EvaluateGroupFeatures(feats, env, groupGate{}); v.Action != groups.ActionNone {
+		t.Fatalf("a URL must suppress antitagall: %+v", v)
 	}
 }
 
 // TestEvaluateGroupFeaturesOnlyAdminAndMute proves the two whole-group gates
-// map to ActionIgnore (drop, never delete).
+// map to ActionIgnore (drop, never delete), but a firing antitagall takes
+// precedence over mute (v1 client.js:332 `except`).
 func TestEvaluateGroupFeaturesOnlyAdminAndMute(t *testing.T) {
 	env := ingest.Envelope{RawText: "hai"}
-	if v := EvaluateGroupFeatures(store.GroupFeatures{OnlyAdmin: true}, env, false, false, ""); v.Action != groups.ActionIgnore {
+	if v := EvaluateGroupFeatures(store.GroupFeatures{OnlyAdmin: true}, env, groupGate{}); v.Action != groups.ActionIgnore {
 		t.Fatalf("onlyadmin non-admin = %+v, want ignore", v)
 	}
-	if v := EvaluateGroupFeatures(store.GroupFeatures{Mute: true}, env, false, false, ""); v.Action != groups.ActionIgnore {
+	if v := EvaluateGroupFeatures(store.GroupFeatures{Mute: true}, env, groupGate{}); v.Action != groups.ActionIgnore {
 		t.Fatalf("mute = %+v, want ignore", v)
+	}
+	five := []string{"a@s.whatsapp.net", "b@s.whatsapp.net", "c@s.whatsapp.net", "d@s.whatsapp.net", "e@s.whatsapp.net"}
+	both := store.GroupFeatures{Mute: true, Antitagall: true}
+	if v := EvaluateGroupFeatures(both, ingest.Envelope{RawText: "@a @b @c @d @e", MentionedJIDs: five}, groupGate{}); v.Reason != "antitagall" {
+		t.Fatalf("antitagall must beat mute: %+v", v)
 	}
 }

@@ -92,6 +92,66 @@ func newStore(t *testing.T) *Store {
 	return s
 }
 
+// ── global pack identity ───────────────────────────────────────────────────
+
+func TestStoreMetaDefaultsRoundTripAndReset(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+
+	m, err := s.Meta(ctx)
+	if err != nil || m.Name != PackName || m.Publisher != Publisher {
+		t.Fatalf("default meta = %+v err=%v", m, err)
+	}
+
+	if err := s.SetMeta(ctx, PackMeta{Name: "Pack Gue"}); err != nil {
+		t.Fatalf("set meta: %v", err)
+	}
+	if m, _ = s.Meta(ctx); m.Name != "Pack Gue" || m.Publisher != Publisher {
+		t.Fatalf("after set = %+v, want name override + default publisher", m)
+	}
+
+	if err := s.ResetMeta(ctx); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if m, _ = s.Meta(ctx); m.Name != PackName || m.Publisher != Publisher {
+		t.Fatalf("after reset = %+v", m)
+	}
+}
+
+func TestStoreMetaPreservesUnknownKeysAndRejectsCorrupt(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	path := filepath.Join(s.dir, packMetaFile)
+
+	// Splice an unknown key into the on-disk file directly.
+	if err := os.WriteFile(path, []byte(`{"name":"A","publisher":"B","future":"keep me"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMeta(ctx, PackMeta{Name: "C", Publisher: "B"}); err != nil {
+		t.Fatalf("set over unknown key: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "keep me") {
+		t.Fatalf("unknown key dropped: %s", raw)
+	}
+
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Meta(ctx); err == nil {
+		t.Fatal("corrupt meta read returned no error")
+	}
+	if err := s.SetMeta(ctx, PackMeta{Name: "X"}); err == nil {
+		t.Fatal("corrupt meta overwrite returned no error")
+	}
+	if err := s.SetMeta(ctx, PackMeta{Name: strings.Repeat("x", MaxPackMetaLen+1)}); err == nil {
+		t.Fatal("over-long meta accepted")
+	}
+}
+
 // captureAt captures a sticker then pins its file mtime so ordering tests are
 // deterministic regardless of filesystem timestamp resolution.
 func captureAt(t *testing.T, s *Store, chatID string, webp []byte, when time.Time) {
@@ -310,6 +370,43 @@ func TestActiveCapEvictsOldest(t *testing.T) {
 }
 
 // ── persistence / restart ──────────────────────────────────────────────────
+
+func TestSoundStickerPersistenceIdentityAndChatIsolation(t *testing.T) {
+	dir := t.TempDir()
+	webp, audioA, audioB := variantSticker(t, 91), []byte("opus-a"), []byte("opus-b")
+	keyA, keyB := SoundKey(webp, audioA), SoundKey(webp, audioB)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CaptureSound(context.Background(), chatA, webp, audioA, 1200, bytes.Repeat([]byte{1}, 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CaptureSound(context.Background(), chatA, webp, audioB, 2300, bytes.Repeat([]byte{2}, 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, tc := range []struct {
+		key   string
+		audio []byte
+		ms    uint32
+	}{{keyA, audioA, 1200}, {keyB, audioB, 2300}} {
+		gotWebP, got, err := s.SoundSticker(context.Background(), chatA, tc.key)
+		if err != nil || !bytes.Equal(gotWebP, webp) || !bytes.Equal(got.Audio, tc.audio) || got.DurationMS != tc.ms {
+			t.Fatalf("sound reload key=%s webp=%v sound=%+v err=%v", tc.key, bytes.Equal(gotWebP, webp), got, err)
+		}
+	}
+	if _, _, err := s.SoundSticker(context.Background(), chatB, keyA); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cross-chat sound read err=%v, want not-exist", err)
+	}
+}
 
 func TestPersistenceSurvivesRestart(t *testing.T) {
 	dir := t.TempDir()

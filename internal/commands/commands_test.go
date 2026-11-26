@@ -144,7 +144,7 @@ func TestBuiltinRegistrationNoCollisions(t *testing.T) {
 			t.Fatalf("%q missing from router", want)
 		}
 	}
-	for _, alias := range []string{"m", "help", "limit", "credit", "del", "delete", "plan", "tier"} {
+	for _, alias := range []string{"m", "help", "limit", "credit", "del", "delete", "plan", "tier", "whoami", "prof", "saldo"} {
 		if _, ok := h.router.Lookup(alias); !ok {
 			t.Fatalf("alias %q missing from router", alias)
 		}
@@ -156,21 +156,18 @@ func TestBuiltinRegistrationNoCollisions(t *testing.T) {
 func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 	h := newHarness(t)
 	full := h.reply(t, "m1", userJID, "menu")
-	if !strings.Contains(full, "TestBot") || !strings.Contains(full, "UMUM") || !strings.Contains(full, "OWNER") {
+	if !strings.Contains(full, "TestBot") || !strings.Contains(full, "Umum") || strings.Contains(full, "Owner —") {
 		t.Fatalf("menu missing header/categories:\n%s", full)
 	}
-	if !strings.Contains(full, "8 perintah") {
+	if !strings.Contains(full, "7 perintah") {
 		t.Fatalf("menu missing command count:\n%s", full)
 	}
-	if !strings.Contains(full, "ownercontact") {
-		t.Fatalf("menu missing new .owner aliases:\n%s", full)
-	}
-	filtered := h.reply(t, "m2", userJID, "menu", "owner")
-	if !strings.Contains(filtered, "OWNER") || strings.Contains(filtered, "UMUM") {
+	filtered := h.reply(t, "m2", ownerJID, "menu", "owner")
+	if !strings.Contains(strings.ToLower(filtered), "owner") || strings.Contains(filtered, "Umum —") {
 		t.Fatalf("category filter broken:\n%s", filtered)
 	}
 	bad := h.reply(t, "m3", userJID, "menu", "nope")
-	if !strings.Contains(bad, "ga ada") {
+	if !strings.Contains(bad, "tidak ada") {
 		t.Fatalf("unknown category feedback missing:\n%s", bad)
 	}
 }
@@ -194,11 +191,16 @@ func TestProfileDMShowsBalance(t *testing.T) {
 	if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "Tester"); err != nil {
 		t.Fatal(err)
 	}
+	for range 7 {
+		if err := h.db.RecordAITurn(context.Background(), userJID, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := h.db.AddCredits(context.Background(), userJID, 123); err != nil {
 		t.Fatal(err)
 	}
 	out := h.reply(t, "p1", userJID, "profile")
-	for _, want := range []string{"STATUS", "Free", "Topup: 123", "WIB"} {
+	for _, want := range []string{"STATUS", "Free", "Topup: 123", "WIB", "Nama: Tester", "Total Chat: 7", "Chat Type: Private"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("profile missing %q:\n%s", want, out)
 		}
@@ -230,13 +232,127 @@ func TestProfileGroupRedactsBalance(t *testing.T) {
 	if !strings.Contains(out, "Affinity") {
 		t.Fatalf("group profile dropped public affinity:\n%s", out)
 	}
+	for _, want := range []string{"Nama: Tester", "Total Chat: 0", "Chat Type: Group"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("group profile missing public field %q:\n%s", want, out)
+		}
+	}
 }
 
 func TestProfileOwnerShowsSoulbound(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "p3", ownerJID, "profile")
-	if !strings.Contains(out, "Owner") || !strings.Contains(out, "Soulbound") {
+	if !strings.Contains(out, "Owner") || !strings.Contains(out, "Soulbound") || !strings.Contains(out, "Verified Owner (") {
 		t.Fatalf("owner profile missing soulbound:\n%s", out)
+	}
+}
+
+func TestProfileAliasesDispatchSameCard(t *testing.T) {
+	h := newHarness(t)
+	for i, alias := range []string{"profile", "whoami", "prof", "saldo"} {
+		out := h.reply(t, fmt.Sprintf("pa%d", i), userJID, alias)
+		if !strings.Contains(out, "STATUS") || !strings.Contains(out, "628111111111") {
+			t.Fatalf("alias %q card = %q", alias, out)
+		}
+	}
+}
+
+func TestProfileOwnerTargetByMentionAndPhone(t *testing.T) {
+	cases := []struct {
+		name string
+		env  ingest.Envelope
+	}{
+		{"mention", ingest.Envelope{MentionedJIDs: []string{userJID}}},
+		{"phone", ingest.Envelope{Args: []string{"08111111111"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "Target"); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.db.AddCredits(context.Background(), userJID, 321); err != nil {
+				t.Fatal(err)
+			}
+			env := tc.env
+			env.MessageID = "pot1"
+			env.ChatJID, env.SenderJID = ownerJID, ownerJID
+			env.Timestamp, env.Kind, env.Command = time.Now(), ingest.KindMessage, "profile"
+			route, _ := h.router.Lookup("profile")
+			cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("profile", observability.ChatDM), IsOwner: true, Reply: h.msgr}
+			if err := route.Spec.Handler(context.Background(), cc); err != nil {
+				t.Fatal(err)
+			}
+			out := h.msgr.replies[len(h.msgr.replies)-1]
+			if !strings.Contains(out, "628111111111") || !strings.Contains(out, "Nama: Target") || !strings.Contains(out, "Topup: 321") {
+				t.Fatalf("owner target card = %q", out)
+			}
+			if strings.Contains(out, "Status: Owner") {
+				t.Fatalf("non-owner target rendered as owner:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestProfileNonOwnerPinnedToSelf(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "Self"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.AddCredits(context.Background(), userJID, 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.GetOrCreateProfile(context.Background(), ownerJID, "Owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.AddCredits(context.Background(), ownerJID, 999); err != nil {
+		t.Fatal(err)
+	}
+	env := ingest.Envelope{
+		MessageID: "pno1", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "profile",
+		MentionedJIDs: []string{ownerJID}, Args: []string{ownerJID},
+	}
+	route, _ := h.router.Lookup("profile")
+	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("profile", observability.ChatDM), Reply: h.msgr}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	out := h.msgr.replies[len(h.msgr.replies)-1]
+	if !strings.Contains(out, "628111111111") || !strings.Contains(out, "Topup: 7") {
+		t.Fatalf("self-pinned card = %q", out)
+	}
+	if strings.Contains(out, "999") || strings.Contains(out, "628999999999") {
+		t.Fatalf("non-owner leaked owner target:\n%s", out)
+	}
+}
+
+func TestProfileGroupOwnerTargetStaysRedacted(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "Target"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.AddCredits(context.Background(), userJID, 500); err != nil {
+		t.Fatal(err)
+	}
+	env := ingest.Envelope{
+		MessageID: "pgt1", ChatJID: "1203630212223333@g.us", SenderJID: ownerJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, IsGroup: true, Command: "profile",
+		MentionedJIDs: []string{userJID}, Args: []string{"08111111111"},
+	}
+	route, _ := h.router.Lookup("profile")
+	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("profile", observability.ChatGroup), IsOwner: true, Reply: h.msgr}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	out := h.msgr.replies[len(h.msgr.replies)-1]
+	for _, leak := range []string{"Topup", "Total sisa", "Plan", "628111111111"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("group profile leaked %q:\n%s", leak, out)
+		}
+	}
+	if !strings.Contains(out, "Affinity") {
+		t.Fatalf("group profile dropped public affinity:\n%s", out)
 	}
 }
 
@@ -270,7 +386,7 @@ func TestAffinityLadderAndSoulboundNote(t *testing.T) {
 func TestSetShowsOverview(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "s1", ownerJID, "set")
-	for _, want := range []string{"public", "autotyping", "ephemeral", "linkpreview"} {
+	for _, want := range []string{"Indikator mengetik", "Baca chat pribadi", "Pesan sementara"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("set overview missing %q:\n%s", want, out)
 		}
@@ -279,10 +395,10 @@ func TestSetShowsOverview(t *testing.T) {
 
 func TestSetTogglePersists(t *testing.T) {
 	h := newHarness(t)
-	if out := h.reply(t, "s2", ownerJID, "set", "public", "on"); !strings.Contains(out, "On") {
+	if out := h.reply(t, "s2", ownerJID, "set", "autotyping", "on"); !strings.Contains(out, "On") {
 		t.Fatalf("toggle reply = %q", out)
 	}
-	if got := h.cfg.Snapshot().Cfg.Public; !got {
+	if got := h.cfg.Snapshot().Cfg.AutoTyping; !got {
 		t.Fatal("cfg.public not updated in memory")
 	}
 	// Persistence check: a fresh load must see the new value.
@@ -290,14 +406,14 @@ func TestSetTogglePersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loaded.Cfg.Public {
+	if !loaded.Cfg.AutoTyping {
 		t.Fatal("cfg.public not persisted")
 	}
 
-	if out := h.reply(t, "s3", ownerJID, "set", "public", "off"); !strings.Contains(out, "Off") {
+	if out := h.reply(t, "s3", ownerJID, "set", "autotyping", "off"); !strings.Contains(out, "Off") {
 		t.Fatalf("toggle-off reply = %q", out)
 	}
-	if h.cfg.Snapshot().Cfg.Public {
+	if h.cfg.Snapshot().Cfg.AutoTyping {
 		t.Fatal("cfg.public not turned off")
 	}
 }
@@ -323,7 +439,7 @@ func TestSetEphemeralScopes(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if out := h.reply(t, "e-"+tc.arg, ownerJID, "set", "ephemeral", tc.arg); !strings.Contains(out, "✅") {
+		if out := h.reply(t, "e-"+tc.arg, ownerJID, "set", "ephemeral", tc.arg); !strings.Contains(out, "disimpan") {
 			t.Fatalf("ephemeral %s reply = %q", tc.arg, out)
 		}
 		c := &h.cfg.Snapshot().Cfg
@@ -332,8 +448,9 @@ func TestSetEphemeralScopes(t *testing.T) {
 				tc.arg, c.Ephemeral, c.EphemeralGroup, c.EphemeralPrivate, tc.all, tc.g, tc.p)
 		}
 	}
-	if out := h.reply(t, "e-bad", ownerJID, "set", "ephemeral", "banana"); !strings.Contains(out, "pemakaian") {
-		t.Fatalf("bad ephemeral arg reply = %q", out)
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{Args: []string{"ephemeral", "banana"}}, Reply: h.msgr}
+	if usage := requireUsage(t, h.deps.set()(context.Background(), cc)); !strings.Contains(usage.Message, "cara pake") {
+		t.Fatalf("bad ephemeral arg hint = %q", usage.Message)
 	}
 }
 
@@ -370,8 +487,11 @@ func TestSetEphemeralFiresToggle(t *testing.T) {
 	}
 	route, _ := h.router.Lookup("set")
 	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("set", observability.ChatDM), Reply: h.msgr}
-	if err := route.Spec.Handler(context.Background(), cc); err == nil || !strings.Contains(err.Error(), "socket down") {
-		t.Fatalf("failed toggle error = %v, want the wrapped toggle failure", err)
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(got, "belum berhasil") {
+		t.Fatalf("toggle failure must be disclosed: %q", got)
 	}
 }
 
@@ -399,7 +519,7 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	if nf == nil {
 		t.Fatal("expected NativeFlowMessage")
 	}
-	if len(nf.GetButtons()) != 1 || nf.GetButtons()[0].GetName() != "single_select" {
+	if len(nf.GetButtons()) != 2 || nf.GetButtons()[0].GetName() != "single_select" || nf.GetButtons()[1].GetName() != "quick_reply" {
 		t.Fatalf("native_flow buttons = %+v, want 1 button name=single_select", nf.GetButtons())
 	}
 	var params struct {
@@ -466,7 +586,7 @@ func TestMenuFallbackOnlyOnDefinitiveReject(t *testing.T) {
 	if !called {
 		t.Fatal("interactive sender was never called")
 	}
-	if len(h2.msgr.replies) != 0 {
+	if len(h2.msgr.replies) != 1 {
 		t.Fatalf("ambiguous send must not double-deliver, got replies %v", h2.msgr.replies)
 	}
 }
@@ -489,10 +609,11 @@ func TestSetIsOwnerOnly(t *testing.T) {
 
 func TestDelRevokesQuotedBotMessage(t *testing.T) {
 	h := newHarness(t)
+	h.deps.BotJID = ownerJID
 	env := ingest.Envelope{
 		MessageID: "del1", ChatJID: userJID, SenderJID: userJID,
 		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "d",
-		Quoted: &ingest.QuotedMessage{StanzaID: "quoted-1", Participant: userJID},
+		Quoted: &ingest.QuotedMessage{StanzaID: "quoted-1", Participant: ownerJID},
 	}
 	route, _ := h.router.Lookup("d")
 	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("d", observability.ChatDM), Reply: h.msgr}
@@ -506,7 +627,8 @@ func TestDelRevokesQuotedBotMessage(t *testing.T) {
 
 func TestDelWithoutQuotePrompts(t *testing.T) {
 	h := newHarness(t)
-	out := h.reply(t, "del2", userJID, "del")
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID}, Reply: h.msgr}
+	out := requireUsage(t, h.deps.del()(context.Background(), cc)).Message
 	if !strings.Contains(out, "reply") {
 		t.Fatalf("del without quote reply = %q", out)
 	}

@@ -7,6 +7,7 @@ package groups
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -82,11 +83,11 @@ var FeatureActions = []FeatureAction{
 	{Name: "antistkpck", Label: "Blokir sticker pack", Group: true, Wired: true},
 	{Name: "antiaud", Label: "Blokir audio", Group: true, Wired: true},
 	{Name: "onlyadmin", Label: "Khusus admin", Group: true, Wired: true},
-	{Name: "antidelete", Label: "Anti delete"},
+	{Name: "antidelete", Label: "Anti delete", Wired: true},
 	{Name: "antitoxic", Label: "Anti toxic", Group: true, Wired: true},
-	{Name: "autosticker", Label: "Auto sticker"},
-	{Name: "autodownload", Label: "Auto download"},
-	{Name: "antitagsw", Label: "Anti tag status"},
+	{Name: "autosticker", Label: "Auto sticker", Wired: true},
+	{Name: "autodownload", Label: "Auto download", Wired: true},
+	{Name: "antitagsw", Label: "Anti tag status", Group: true, Wired: true},
 }
 
 // KnownFeature reports whether token is a valid `.on/.off` action.
@@ -129,7 +130,8 @@ func ApplyGroupFeature(f *store.GroupFeatures, token string, on bool) {
 	case "autodownload":
 		f.AutoDownload = on
 	case "ai_interactive":
-		f.AIInteractive = on
+		b := on
+		f.AIInteractive = &b
 	case "antiimg":
 		f.AntiIMG = on
 	case "antivid":
@@ -173,7 +175,7 @@ func FeatureEnabled(f store.GroupFeatures, token string) bool {
 	case "autodownload":
 		return f.AutoDownload
 	case "ai_interactive":
-		return f.AIInteractive
+		return f.AIInteractive != nil && *f.AIInteractive
 	case "antiimg":
 		return f.AntiIMG
 	case "antivid":
@@ -215,11 +217,27 @@ type IncomingMessage struct {
 	Text          string
 	Media         MediaClass
 	IsCommand     bool
+	IsFromMe      bool // the bot's own frame; every v1 gate excludes is.me
 	SenderJID     string
-	BotJID        string
 	SenderIsAdmin bool
 	SenderIsOwner bool
-	MentionsBot   bool
+	// BotIsAdmin reports whether the bot itself holds group admin. v1 gates the
+	// delete/kick family (antilink/antibot/antitoxic/media) on it
+	// (utils.js:602-691); an unknown/false value fails closed.
+	BotIsAdmin bool
+	// AntilinkMode is the legacy scalar (off|delete|kick); when armed and the
+	// text carries a link the antilink verdict fires.
+	AntilinkMode string
+	// URLs are the ingest-extracted URLs v1 antilink matches group fragments
+	// against (utils.js:602-603). Empty is allowed for direct pure callers.
+	URLs []string
+	// IsGroupStatusMention marks a group status ("status mention") frame, the
+	// antitagsw trigger (v1 utils.js:636-641).
+	IsGroupStatusMention bool
+	// MentionCount / HasURL feed v1's antitagall test
+	// (utils.js:590-595: mention.length >= 5 && url.length < 1).
+	MentionCount int
+	HasURL       bool
 }
 
 // mediaBlockFeature maps a media class to its block token.
@@ -244,42 +262,117 @@ func mediaBlockFeature(m MediaClass) string {
 }
 
 // ShouldModerate applies the group's per-message features and returns the
-// enforcement verdict. Admins and the owner bypass every feature (v1 gated on
-// isAdmin/isOwner). It is pure: no DB, no network, no identity guessing.
+// enforcement verdict. It mirrors v1 helpers/utils.js:588-691 / client.js:332:
 //
-// antilink reuses AntilinkVerdict (delete/kick); the remaining features delete
-// the offending message. A mute/onlyadmin/anti-* feature only deletes — the
-// caller performs the delete/kick truthfully (never claims success unless the
-// transport call succeeds).
+//   - the owner, a group admin, and the bot's own frame (is.me) bypass every
+//     feature;
+//   - mute/onlyadmin DROP the frame silently (ActionIgnore), but only when none
+//     of antitagall/antibot/antilink fire — those three take precedence
+//     (client.js:332 `except`);
+//   - antitagall fires on >=5 mentions with no URL (utils.js:590-595), NOT on a
+//     single bot mention and NOT exempting commands;
+//   - antibot/antilink/antitoxic/media require the bot to be a group admin
+//     (utils.js:602-691 `is.botAdmin`); an unknown bot-admin flag fails closed.
+//
+// It is pure: no DB, no network, no identity guessing.
 func ShouldModerate(features store.GroupFeatures, msg IncomingMessage) ModerationVerdict {
-	if msg.SenderIsAdmin || msg.SenderIsOwner {
+	if msg.SenderIsAdmin || msg.SenderIsOwner || msg.IsFromMe {
 		return ModerationVerdict{Action: ActionNone}
 	}
-	// onlyadmin: non-admins may not act at all (v1 client.js:333 early return,
-	// utils.js:589). Applies before any content check.
-	if features.OnlyAdmin {
-		return ModerationVerdict{Action: ActionIgnore, Reason: "onlyadmin"}
+
+	// The delete/kick family needs the bot to be able to act; v1 requires
+	// is.botAdmin for antilink/antibot/antitoxic/media (not for antitagall).
+	canEnforce := msg.BotIsAdmin
+
+	antitagall := features.Antitagall && msg.MentionCount >= 5 && !msg.HasURL
+	antibot := canEnforce && features.Antibot && IsBotJID(msg.SenderJID)
+	antitagsw := AntitagswVerdict(features, msg).Action != ActionNone
+	// The antilink detector reads the message text directly (v1 `url` length),
+	// so it does not depend on a caller-populated URL list.
+	antilink := ModerationVerdict{}
+	if canEnforce {
+		antilink = antilinkVerdict(msg.AntilinkMode, msg.Text, features.Links, msg.URLs)
 	}
-	// mute: enabled for the whole group; the admin/owner bypass above keeps its
-	// operator usable (v1 utils.js:588 is.mute excludes owner/me).
-	if features.Mute {
-		return ModerationVerdict{Action: ActionIgnore, Reason: "mute"}
+
+	// mute/onlyadmin only silence the group when nothing higher-priority fires
+	// (v1 client.js:332-334 `except = antiTagall || antibot || antilink`).
+	contentFires := antitagall || antibot || antitagsw || antilink.Action != ActionNone
+	if (features.Mute || features.OnlyAdmin) && !contentFires {
+		reason := "mute"
+		if features.OnlyAdmin {
+			reason = "onlyadmin"
+		}
+		return ModerationVerdict{Action: ActionIgnore, Reason: reason}
 	}
-	// antilink is driven by the explicit mode scalar; the boolean family gates.
-	if features.Antitoxic && containsToxic(msg.Text) {
+
+	if antitagsw {
+		return ModerationVerdict{Action: ActionDelete, Reason: "antitagsw"}
+	}
+	if antilink.Action != ActionNone {
+		return ModerationVerdict{Action: antilink.Action, Reason: "antilink", Matched: antilink.Matched}
+	}
+	if antibot {
+		return ModerationVerdict{Action: ActionKick, Reason: "antibot", Matched: msg.SenderJID}
+	}
+	if canEnforce && features.Antitoxic && containsToxic(msg.Text, features.Badwords) {
 		return ModerationVerdict{Action: ActionDelete, Reason: "antitoxic"}
 	}
-	if token := mediaBlockFeature(msg.Media); token != "" && FeatureEnabled(features, token) {
+	if token := mediaBlockFeature(msg.Media); token != "" && canEnforce && FeatureEnabled(features, token) {
 		return ModerationVerdict{Action: ActionDelete, Reason: token}
 	}
-	if features.Antitagall && msg.MentionsBot && !msg.IsCommand {
+	if antitagall {
 		return ModerationVerdict{Action: ActionDelete, Reason: "antitagall"}
 	}
 	return ModerationVerdict{Action: ActionNone}
 }
 
-// containsToxic reports whether text hits the default toxic vocabulary.
-func containsToxic(text string) bool {
+// antilinkModeFires reports whether a stored antilink mode polices URLs
+// (delete|kick). The URL match itself is the caller's envelope flag.
+func antilinkModeFires(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case AntilinkDelete, AntilinkKick:
+		return true
+	}
+	return false
+}
+
+// AntilinkActive reports whether an antilink mode is armed (delete|kick); the
+// runtime uses it to decide whether a group needs metadata for one frame.
+func AntilinkActive(mode string) bool { return antilinkModeFires(mode) }
+
+// FormatDuration renders an elapsed duration the v1 way (Indonesian unit words;
+// locale id.js:507-508 afkBack).
+func FormatDuration(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	total := ms / 1000
+	h := total / 3600
+	m := (total % 3600) / 60
+	s := total % 60
+	var b strings.Builder
+	if h > 0 {
+		fmt.Fprintf(&b, "%d jam ", h)
+	}
+	if m > 0 {
+		fmt.Fprintf(&b, "%d mnt ", m)
+	}
+	if s > 0 || b.Len() == 0 {
+		fmt.Fprintf(&b, "%d dtk", s)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// FormatJakartaTime renders a millisecond stamp in v1's schedule zone for AFK
+// notices (v1 dateFormatter default Asia/Jakarta).
+func FormatJakartaTime(ms int64) string {
+	return time.UnixMilli(ms).In(LocationForTimeZone(store.DefaultGroupTimeZone)).Format("2006-01-02 15:04:05")
+}
+
+// containsToxic reports whether text hits the default toxic vocabulary plus a
+// group's own badwords (v1 utils.js:617-626 joins Data.toxicwords and badwords).
+// Only string patterns are modeled; v1's remote Regexp patterns are out of scope.
+func containsToxic(text string, extras []string) bool {
 	if text == "" {
 		return false
 	}
@@ -289,7 +382,109 @@ func containsToxic(text string) bool {
 			return true
 		}
 	}
+	for _, w := range extras {
+		if w = strings.ToLower(strings.TrimSpace(w)); w != "" && strings.Contains(lower, w) {
+			return true
+		}
+	}
 	return false
+}
+
+// ── autodownload / autosticker (v1 utils.js:617-635) ───────────────────────
+
+// autoDownloadHosts is v1's autodownload allow-list: only platforms whose
+// ROUTING_STATUS is "supported" (toolkit/downloaders/platforms.js), mapped to
+// the command v1 resolves them to (downloadFlow.js:48-87). custom-only
+// platforms (spotify/mediafire/github) and unsupported ones are deliberately
+// absent: this build has no resolver for them, so auto-routing one would be a
+// promise it cannot keep.
+var autoDownloadHosts = []struct {
+	host string
+	cmd  string
+}{
+	{"youtube.com", "yt"},
+	{"m.youtube.com", "yt"},
+	{"youtu.be", "yt"},
+	{"tiktok.com", "tt"},
+	{"douyin.com", "tt"},
+	{"facebook.com", "fb"},
+	{"fb.watch", "fb"},
+	{"fb.com", "fb"},
+	{"m.facebook.com", "fb"},
+	{"vimeo.com", "vm"},
+	{"dailymotion.com", "dm"},
+	{"dai.ly", "dm"},
+	{"twitch.tv", "tw"},
+	{"soundcloud.com", "sc"},
+	{"on.soundcloud.com", "sc"},
+	// v1's autodownload maps bandcamp to the `bandcamp` command name, NOT the
+	// `bc` shorthand (which this build registers as the owner-only *broadcast*
+	// alias — auto-routing a public link to it would be a privilege error).
+	{"bandcamp.com", "bandcamp"},
+	{"mixcloud.com", "mc"},
+	{"instagram.com", "ig"},
+	{"x.com", "x"},
+	{"twitter.com", "x"},
+	{"t.co", "x"},
+	{"reddit.com", "rd"},
+	{"redd.it", "rd"},
+	{"pinterest.com", "pinterestdl"},
+	{"pin.it", "pinterestdl"},
+}
+
+// AutoDownloadCommand resolves a URL to the v1 autodownload command, or "" when
+// the platform is not supported by this build. Host matching is exact-or-
+// subdomain on the normalized hostname (v1 hostMatches), so a lookalike domain
+// like "notyoutube.com" never matches.
+func AutoDownloadCommand(rawURL string) string {
+	host := normalizedURLHost(rawURL)
+	if host == "" {
+		return ""
+	}
+	for _, e := range autoDownloadHosts {
+		if host == e.host || strings.HasSuffix(host, "."+e.host) {
+			return e.cmd
+		}
+	}
+	return ""
+}
+
+// normalizedURLHost lowercases the URL's hostname and drops a leading "www."
+// (v1 normalizeHostname). Invalid/relative input yields "".
+func normalizedURLHost(rawURL string) string {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	return strings.TrimPrefix(host, "www.")
+}
+
+// AutoStickerEligible reports whether a frame is an image/video that v1's
+// autosticker routes through `.s` (utils.js:617-618: `(is.video || is.image) &&
+// !is.bot`). Stickers are excluded (already stickers), and the bot's own frame
+// is excluded by the caller.
+func AutoStickerEligible(media MediaClass) bool {
+	return media == MediaImage || media == MediaVideo
+}
+
+// ── antitagsw (v1 utils.js:636-641) ────────────────────────────────────────
+
+// AntitagswVerdict fires the status-mention guard: v1 deletes and warns (max 1)
+// when a group status mention arrives from a non-owner, non-admin member and the
+// bot can act.
+func AntitagswVerdict(features store.GroupFeatures, msg IncomingMessage) ModerationVerdict {
+	if !features.Antitagsw || !msg.IsGroupStatusMention {
+		return ModerationVerdict{Action: ActionNone}
+	}
+	if msg.IsFromMe || msg.SenderIsOwner || msg.SenderIsAdmin || !msg.BotIsAdmin {
+		return ModerationVerdict{Action: ActionNone}
+	}
+	return ModerationVerdict{Action: ActionDelete, Reason: "antitagsw"}
 }
 
 // ── warning decision (v1 utils.js warnGc) ──────────────────────────────────
@@ -320,6 +515,77 @@ const (
 	afkLengthMsg  = "Alasan tidak boleh lebih dari 100 karakter!"
 	afkMentionMsg = "Ngapain afk alasannya sambil ngetag gitu?!"
 )
+
+// AFKTagLimit is v1's ban-at-N tag ceiling (interactive.js:946 `maxTag = 10`).
+const AFKTagLimit = 10
+
+// WarnCeiling returns the v1 per-feature warning maximum (interactive.js warnGc
+// call sites): antibot 5; antitagsw 1; every other family 3.
+func WarnCeiling(warnType string) int {
+	switch warnType {
+	case "antibot":
+		return 5
+	case "antitagsw":
+		return 1
+	default:
+		return 3
+	}
+}
+
+// warnTexts renders the v1 warn/kick pair for one warn family (locale id.js:
+// 509-523).
+func warnTexts(warnType string) (warn, kick string) {
+	switch warnType {
+	case "antibot":
+		return "bot lain kedeteksi cuy. mute grupnya ato jadiin mode self.",
+			"ditendang gara-gara ga matiin bot, mampus"
+	case "antilink":
+		return "jangan ngirim link gaje di sini bro", "ditendang gara-gara nyebar link"
+	case "antitoxic":
+		return "mulut lu dijaga bro, jangan toxic", "ditendang gara-gara kelewat toxic"
+	case "antitagall":
+		return "jangan hidetag atau tagall sembarangan wooi", "ditendang gara-gara tagall gajelas"
+	case "antitagsw":
+		return "ga usah tag-tag status di grup ini bro", "ditendang gara-gara kepo ngetag status"
+	default: // media family (antiimg/antivid/antistk/antiaud/antivoice/antidoct)
+		return "dilarang kirim " + warnType + " di sini yak", "ditendang gara-gara ngirim " + warnType
+	}
+}
+
+// WarnNoticeText renders the standard warn bubble (v1 utils.js:814-815).
+func WarnNoticeText(warnType string, count int) string {
+	warn, _ := warnTexts(warnType)
+	return fmt.Sprintf("*Peringatan ke %d⚠️*\n\n%s\n\n_Jika sudah di beri peringatan %d kali maka akan otomatis dikeluarkan!_",
+		count, warn, WarnCeiling(warnType))
+}
+
+// WarnKickText returns the v1 kick line for one warn family.
+func WarnKickText(warnType string) string {
+	_, kick := warnTexts(warnType)
+	return kick
+}
+
+// AFKTaggedText renders v1 afkTagged (locale id.js:505-506).
+func AFKTaggedText(reason, since string, count, max int) string {
+	return fmt.Sprintf("ga usah tag dia, orangnya lagi afk: %s\ndari jam %s\n\nlu udah nge-tag %dx. maksimal %dx dapet ban.",
+		reason, since, count, max)
+}
+
+// AFKBackText renders v1 afkBack (locale id.js:507-508).
+func AFKBackText(user, duration string) string {
+	return fmt.Sprintf("@%s balik lagi abis afk selama %s", user, duration)
+}
+
+// AFKBanText renders v1 bannedTagAfk (locale id.js:503).
+func AFKBanText(max int) string {
+	return fmt.Sprintf("lu kena ban 1 hari gara-gara nge-tag %dx", max)
+}
+
+// AFKBanPMText renders v1 bannedTagAfkPm (locale id.js:504); dur is v1's human
+// duration string ("1 Hari").
+func AFKBanPMText(dur string, max int) string {
+	return fmt.Sprintf("lu kena ban %s gara-gara maksa nge-tag %dx", dur, max)
+}
 
 // ValidateAFKReason checks an AFK reason: no URLs, ≤100 chars, no mentions.
 // empty is allowed (defaults to "Tidak diketahui" by the caller).
@@ -416,6 +682,11 @@ func ParseWeekday(token string) (time.Weekday, bool) {
 		return time.Saturday, true
 	}
 	return 0, false
+}
+
+// WeekdayName returns the v1 Indonesian weekday token for a time.Weekday.
+func WeekdayName(day time.Weekday) string {
+	return [...]string{"minggu", "senin", "selasa", "rabu", "kamis", "jumat", "sabtu"}[day%7]
 }
 
 func atoiBounded(s string, min, max int) (int, bool) {

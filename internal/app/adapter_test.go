@@ -2,10 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
+	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -66,7 +70,7 @@ func TestDownloadMediaSelection(t *testing.T) {
 	env.Quoted = &ingest.QuotedMessage{Text: "just text"}
 	got = nil
 	w.download = okDownload(webmPayload, &got)
-	data, mime, err = w.downloadMedia(context.Background(), env)
+	_, mime, err = w.downloadMedia(context.Background(), env)
 	if err != nil {
 		t.Fatalf("attached download: %v", err)
 	}
@@ -109,6 +113,147 @@ func TestDownloadMediaSelection(t *testing.T) {
 	data, _, err = w.downloadMedia(context.Background(), env)
 	if err == nil || data != nil {
 		t.Fatalf("failed download = (%v, %v), want nil data + error", data, err)
+	}
+}
+
+// fakeDownloader records which concrete DownloadableMessage downloadLeaf
+// selected, proving the typed Download wiring (not DownloadAny) picks the leaf.
+type fakeDownloader struct {
+	got whatsmeow.DownloadableMessage
+}
+
+func (f *fakeDownloader) Download(_ context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
+	f.got = msg
+	return []byte("typed"), nil
+}
+
+func TestDownloadLeafSelectsTypedMessage(t *testing.T) {
+	img := &waE2E.ImageMessage{}
+	vid := &waE2E.VideoMessage{}
+	aud := &waE2E.AudioMessage{}
+	doc := &waE2E.DocumentMessage{}
+	stk := &waE2E.StickerMessage{}
+	cases := []struct {
+		name string
+		msg  *waE2E.Message
+		want whatsmeow.DownloadableMessage
+	}{
+		{"image", &waE2E.Message{ImageMessage: img}, img},
+		{"video", &waE2E.Message{VideoMessage: vid}, vid},
+		{"audio", &waE2E.Message{AudioMessage: aud}, aud},
+		{"document", &waE2E.Message{DocumentMessage: doc}, doc},
+		{"sticker", &waE2E.Message{StickerMessage: stk}, stk},
+	}
+	for _, tc := range cases {
+		f := &fakeDownloader{}
+		got, err := downloadLeaf(context.Background(), f, tc.msg)
+		if err != nil || string(got) != "typed" {
+			t.Fatalf("%s: downloadLeaf = (%q, %v)", tc.name, got, err)
+		}
+		if f.got != tc.want {
+			t.Fatalf("%s: selected %T, want %T", tc.name, f.got, tc.want)
+		}
+	}
+
+	// A wrapper frame resolves to its inner leaf (ingest unwrap), not the wrapper.
+	wrapped := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{
+		Message: &waE2E.Message{ImageMessage: img},
+	}}
+	f := &fakeDownloader{}
+	if _, err := downloadLeaf(context.Background(), f, wrapped); err != nil {
+		t.Fatalf("wrapped download: %v", err)
+	}
+	if f.got != whatsmeow.DownloadableMessage(img) {
+		t.Fatalf("wrapped leaf selected %T, want *waE2E.ImageMessage", f.got)
+	}
+
+	// No downloadable leaf keeps DownloadAny's "nothing downloadable" error.
+	if _, err := downloadLeaf(context.Background(), &fakeDownloader{}, &waE2E.Message{}); !errors.Is(err, whatsmeow.ErrNothingDownloadableFound) {
+		t.Fatalf("empty message err = %v, want ErrNothingDownloadableFound", err)
+	}
+	if _, err := downloadLeaf(context.Background(), &fakeDownloader{}, nil); !errors.Is(err, whatsmeow.ErrNothingDownloadableFound) {
+		t.Fatalf("nil message err = %v, want ErrNothingDownloadableFound", err)
+	}
+}
+
+// TestSendStickerCapturesSuccessfulSend proves the live capture hook records a
+// freshly generated sticker after a successful send, scoped to the same chat.
+func TestSendStickerCapturesSuccessfulSend(t *testing.T) {
+	st := newPackStore(t)
+	w := &waAdapter{
+		logger:    slog.New(slog.DiscardHandler),
+		packCache: st.Store,
+		sendMedia: func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error) {
+			return wapkg.SendResult{}, nil
+		},
+	}
+	if err := w.SendSticker(context.Background(), packChat, "quote-1", mustWebP(t, 1)); err != nil {
+		t.Fatalf("send sticker: %v", err)
+	}
+	stats, err := st.Stats(context.Background(), packChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Total != 1 {
+		t.Fatalf("same-chat capture total = %d, want 1", stats.Total)
+	}
+	other, err := st.Stats(context.Background(), "628999999999@s.whatsapp.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Total != 0 {
+		t.Fatalf("other chat saw %d stickers, want 0 (no cross-chat capture)", other.Total)
+	}
+}
+
+// TestSendStickerFailedSendNotCaptured proves a send error suppresses capture:
+// a sticker that never went out must not enter the pack.
+func TestSendStickerFailedSendNotCaptured(t *testing.T) {
+	st := newPackStore(t)
+	w := &waAdapter{
+		logger:    slog.New(slog.DiscardHandler),
+		packCache: st.Store,
+		sendMedia: func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error) {
+			return wapkg.SendResult{}, errors.New("socket down")
+		},
+	}
+	if err := w.SendSticker(context.Background(), packChat, "quote-1", mustWebP(t, 2)); err == nil {
+		t.Fatal("failed send returned nil")
+	}
+	stats, err := st.Stats(context.Background(), packChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Total != 0 {
+		t.Fatalf("failed send captured %d stickers, want 0", stats.Total)
+	}
+}
+
+// TestSendStickerReplayNotRecaptured proves a replay (empty quote id) skips the
+// capture hook even for distinct bytes, so `.pack send` replays never grow the
+// pack. A different sticker is used so this tests the empty-id guard, not the
+// content-address dedupe.
+func TestSendStickerReplayNotRecaptured(t *testing.T) {
+	st := newPackStore(t)
+	w := &waAdapter{
+		logger:    slog.New(slog.DiscardHandler),
+		packCache: st.Store,
+		sendMedia: func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error) {
+			return wapkg.SendResult{}, nil
+		},
+	}
+	if err := w.SendSticker(context.Background(), packChat, "quote-1", mustWebP(t, 3)); err != nil {
+		t.Fatalf("first send: %v", err)
+	}
+	if err := w.SendSticker(context.Background(), packChat, "", mustWebP(t, 4)); err != nil {
+		t.Fatalf("replay send: %v", err)
+	}
+	stats, err := st.Stats(context.Background(), packChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Total != 1 {
+		t.Fatalf("replay recaptured: total = %d, want 1", stats.Total)
 	}
 }
 

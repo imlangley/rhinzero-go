@@ -131,6 +131,7 @@ type ToolSpec struct {
 type ToolContext struct {
 	ChatJID   string
 	SenderJID string
+	UserText  string
 	IsGroup   bool
 	IsOwner   bool
 	IsAdmin   bool

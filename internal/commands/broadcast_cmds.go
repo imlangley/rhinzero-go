@@ -1,0 +1,2086 @@
+// broadcast_cmds.go — owner-only group broadcast (v1 services/broadcast/*).
+//
+// Source anchors:
+//
+//	services/broadcast/broadcastCommand.js:33-259 — ev.on
+//	  {cmd:["broadcast","bc"], isOwner:true} flow: startSession → mode →
+//	  target → preview/confirm; `--dry-run`; >50 extra confirmation; hourly
+//	  rate gate; progress every 5; final report; `batal` at every step.
+//	services/broadcast/broadcastService.js:5-18,54-68,135-141,168-238,
+//	  286-325,327-386 — 10 min session TTL, 80 sends/hour window, delay
+//	  1200–2500 ms, retry max 2 with 700 ms base, large-confirm limit 50,
+//	  option/target parsing, preview/report bodies, footer shape.
+//	services/broadcast/broadcastRuntime.js:202-267,282-315,317-416 — targets
+//	  are joined groups only (uniqueGroupJids + @g.us), sequential batch with a
+//	  per-target rate check, ACK-only success counting, retry on transient
+//	  errors only.
+//	services/broadcast/broadcastInteractive.js:43-116 — text bodies for usage,
+//	  mode, target list, dry-run, large confirm, rate limit, progress, start.
+//
+// Deliberate deviations, each with its reason:
+//
+//   - Text-first. v1 additionally renders a native select-list picker; this
+//     port uses the same explicit `.broadcast mode|target|confirm|batal`
+//     commands v1 already accepts as its own text fallback. No new visuals,
+//     carousel or interactive payload is invented here.
+//   - Targets come ONLY from Deps.GroupLister.ListGroups (groups the bot has
+//     joined) and only numeric @g.us ids. v1 unions store chats + preferences,
+//     which can surface a chat the bot no longer participates in; joined groups
+//     are the narrower, truthful set.
+//   - DM-ONLY, ENFORCED. The handler fails closed (UsageError, no reply) on any
+//     group or non-personal chat BEFORE it reads a draft, lists groups,
+//     downloads media or replies. Drafts are keyed by the canonical owner
+//     identity AND the ACTUAL chat JID, so a draft started in one chat can
+//     never be listed, resumed or cancelled from another, and a PN chat is
+//     never merged with a LID chat (no unverified PN/LID aliasing).
+//   - `bc` is v1's broadcast alias. This file keeps v1's broadcast ownership of
+//     the word; the parent reconciles any downloader alias at boot.
+//   - SW grup (group status) publishes through the shared GroupStatusSender
+//     capability. Text drafts may carry a source-confirmed quoted link preview;
+//     a missing/mismatched preview degrades to plain text, never a guessed card.
+//
+// Outcome contract (matches the dispatcher): no-work / bad input / dry-run
+// return *dispatch.UsageError so the dispatcher owns the single reply and
+// refunds in full — the handler never sends its own hint and returns nil.
+// Operational errors keep their cause via %w. Per-target failures are reported
+// in one truthful partial report; only an ACKed send is counted as success.
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
+)
+
+// v1 broadcastService.js:5-18 limits. Kept as constants (not configuration) so
+// the command layer cannot drift per boot.
+const (
+	broadcastSessionTTL      = 10 * time.Minute
+	broadcastDelayMin        = 1200 * time.Millisecond
+	broadcastDelayMax        = 2500 * time.Millisecond
+	broadcastRetryBase       = 700 * time.Millisecond
+	broadcastRetryMax        = 2
+	broadcastRateWindow      = time.Hour
+	broadcastRateCap         = 80
+	broadcastLargeConfirm    = 50
+	broadcastMaxSessions     = 64
+	broadcastMaxTargets      = 200
+	broadcastMaxDraftBytes   = 4096
+	broadcastMaxCaptionBytes = 1024
+	broadcastMaxLeafBytes    = 256 << 10
+	broadcastMaxDisplayed    = 50
+	broadcastMaxFailures     = 20
+
+	// SWGC media byte caps, matching the live adapter's structural limits
+	// (internal/app/adapter.go mediaSizeCap): image/sticker/audio 16 MiB,
+	// video 32 MiB, document 16 MiB. Enforced BEFORE the download and again
+	// AFTER the bytes arrive, so a synthetic envelope can never skip the
+	// pre-cap check the adapter would apply.
+	broadcastSWGCImageCap    = 16 << 20
+	broadcastSWGCAudioCap    = 16 << 20
+	broadcastSWGCAVideoCap   = 32 << 20
+	broadcastSWGCDocumentCap = 16 << 20
+
+	// broadcastMaxWrapperDepth mirrors ingest's own unwrap cap (8). The replay
+	// walk refuses anything deeper rather than approving a crafted loop.
+	broadcastMaxWrapperDepth = 8
+
+	// Source-preview caps mirror v1 connection/linkPreview.js:28-40,123-151.
+	// Only the whitelisted fields of a quoted extendedTextMessage are copied.
+	groupStatusPreviewTitleCap       = 200
+	groupStatusPreviewDescriptionCap = 500
+	groupStatusPreviewMetadataURLCap = 8192
+	groupStatusPreviewThumbBytes     = 64 << 10
+	groupStatusPreviewDirectPathCap  = 500
+)
+
+// User-facing hints. Single-line (or box) messages only: the dispatcher sends
+// exactly one for a UsageError, so a hint must stand on its own.
+const (
+	broadcastUsageHint       = "`.broadcast <teks>` — kirim pengumuman ke grup.\nAlur: draft → mode → target → preview → confirm. Tambah `--dry-run` buat preview doang."
+	broadcastNotReady        = "broadcast belum aktif 🙏"
+	broadcastNoAdapter       = "adapter grup belum siap — butuh koneksi WA aktif 🤖"
+	broadcastEmptyDraft      = "Draft broadcast kosong."
+	broadcastReplayBlocked   = "konten view-once/ephemeral ga boleh di-broadcast ulang 🙏"
+	broadcastSWGCUnavailable = "mode *SW grup* belum tersedia di adapter ini (butuh sender status grup)."
+	broadcastMediaUnavail    = "media buat broadcast ga bisa diunduh."
+	broadcastBusyHint        = "terlalu banyak sesi broadcast aktif, coba lagi nanti."
+	broadcastCancelledHint   = "Broadcast dibatalin."
+	broadcastOwnerOnlyHint   = "command ini khusus owner bot 🚫"
+	broadcastDMOnlyHint      = "broadcast cuma bisa dipakai di chat pribadi (DM), bukan di grup 🙏"
+)
+
+// ErrBroadcastRetryable marks a transport failure that provably happened
+// BEFORE anything was sent (e.g. the socket was already down when the send
+// began). It is the ONLY error the batch retries: a timeout or a canceled
+// context is ambiguous — the message may already have been delivered — so
+// retrying those could double-send. A transport must wrap this sentinel only
+// when it knows no stanza left the client.
+var ErrBroadcastRetryable = errors.New("broadcast: transient pre-send failure (safe to retry)")
+
+// GroupStatusThumbnailMetadata is one complete HQ/favicon descriptor from a
+// quoted source preview. v1 drops the WHOLE descriptor when any part is absent
+// (linkPreview.js:89-106); no URL is fetched here.
+type GroupStatusThumbnailMetadata struct {
+	ThumbnailDirectPath  string
+	MediaKey             []byte
+	ThumbnailSHA256      []byte
+	ThumbnailEncSHA256   []byte
+	MediaKeyTimestamp    int64
+	HasMediaKeyTimestamp bool
+	ThumbnailWidth       uint32
+	ThumbnailHeight      uint32
+}
+
+// GroupStatusPreview is the source-confirmed whitelist of a quoted
+// extendedTextMessage preview (v1 connection/linkPreview.js:123-151). No
+// contextInfo, quote body, view-once, color, font, payment or unknown field is
+// part of this contract. Byte slices are owned copies, never aliases of a quote.
+type GroupStatusPreview struct {
+	MatchedText     string
+	Title           string
+	Description     string
+	PreviewType     waE2E.ExtendedTextMessage_PreviewType
+	JPEGThumbnail   []byte
+	ThumbnailWidth  uint32
+	ThumbnailHeight uint32
+	VideoWidth      uint32
+	VideoHeight     uint32
+	VideoContentURL string
+
+	ThumbnailDirectPath  string
+	MediaKey             []byte
+	ThumbnailSHA256      []byte
+	ThumbnailEncSHA256   []byte
+	MediaKeyTimestamp    int64
+	HasMediaKeyTimestamp bool
+
+	VideoContentCaption     string
+	MetadataVideoContentURL string
+	LinkMediaDuration       uint32
+	HasLinkMediaDuration    bool
+	SocialMediaPostType     int32
+	HasSocialMediaPostType  bool
+	LinkInlineVideoMuted    bool
+
+	Favicon *GroupStatusThumbnailMetadata
+}
+
+// GroupStatusSpec is one group-status (story-to-group) publish request. It is
+// the SHARED contract for `.broadcast mode swgc` (v1
+// broadcastService.js:443-454) and `.upswgc`/`.swgroup`/`.swgc` (v1
+// group.js:1404-1450). Declared once, here: a second lane must reference this
+// type, never redeclare it.
+type GroupStatusSpec struct {
+	// MediaKind is empty for text, otherwise "image", "video", "audio" or "sticker".
+	MediaKind string
+	// Media is the downloaded payload; empty for text. The implementer uploads it.
+	Media []byte
+	// MimeType is the declared MIME of Media.
+	MimeType string
+	// Caption is the owner-typed (or source) caption, newlines preserved.
+	Caption string
+	// Preview is source-confirmed quoted preview metadata for a TEXT status.
+	// nil means plain text plus the transport's bounded fetch fallback.
+	Preview *GroupStatusPreview
+}
+
+// GroupStatusSender is the single optional transport capability group-status
+// publishing needs. Both the broadcast family and the group-native family
+// (`.upswgc`) type-assert this one interface — see groupStatusSender below.
+//
+// The command layer deliberately does NOT build the status proto itself: the
+// pinned whatsmeow exposes the fields (waE2E.Message.GroupStatusMessageV2 →
+// FutureProofMessage, field 103; MessageContextInfo.MessageSecret, field 3) but
+// no upload-and-wrap seam. An implementer must, per target:
+//
+//  1. prepare the inner leaf: an ExtendedTextMessage carrying Caption when
+//     MediaKind is empty (no upload, no link preview), else upload Media through
+//     the wa.Sender.SendMedia upload step and take the transport fields
+//     (URL, DirectPath, MediaKey, FileSHA256, FileEncSHA256, FileLength) into
+//     the matching media leaf, with Caption applied;
+//  2. wrap it exactly like v1:
+//     &waE2E.Message{GroupStatusMessageV2: &waE2E.FutureProofMessage{
+//     Message: &waE2E.Message{<inner leaf>, MessageContextInfo:
+//     &waE2E.MessageContextInfo{MessageSecret: <32 random bytes>}}}};
+//  3. send it to the GROUP JID through the SendProto funnel.
+//
+// The implementer MUST wrap a pre-send failure that provably happened before
+// any stanza left the client with ErrBroadcastRetryable, so the broadcast batch
+// can retry it safely. Anything ambiguous (timeout, canceled ctx, unknown) must
+// be returned unwrapped.
+//
+// When no transport implements this interface, `.broadcast mode swgc` and
+// `.upswgc` answer a usage hint instead of pretending the mode works. No fake
+// native support is advertised. A text status carries only a source-confirmed
+// quoted preview (or the transport's bounded fallback); no private quote
+// context is ever handed to the sender.
+type GroupStatusSender interface {
+	SendGroupStatus(ctx context.Context, groupJID string, spec GroupStatusSpec) error
+}
+
+// ── draft + session state ──────────────────────────────────────────────────
+
+type broadcastMode uint8
+
+const (
+	broadcastModeChat broadcastMode = iota
+	broadcastModeSWGC
+)
+
+type broadcastDraftKind uint8
+
+const (
+	broadcastDraftText broadcastDraftKind = iota
+	broadcastDraftMedia
+)
+
+type broadcastDraft struct {
+	kind      broadcastDraftKind
+	text      string // text draft body, newlines preserved
+	caption   string // media caption, newlines preserved
+	mediaKind string // "image", "video", "audio", "sticker", "document"
+	leaf      *waE2E.Message
+	mimeType  string
+	// media is the actual source MediaInfo (size + MIME), captured from the
+	// real leaf so SWGC keeps the adapter's pre-download size cap instead of a
+	// synthetic zero-size envelope.
+	media ingest.MediaInfo
+	// preview is built once from a safe quoted source for a TEXT draft. The
+	// batch reuses this one immutable value; the transport owns its copies.
+	preview *GroupStatusPreview
+}
+
+type broadcastTarget struct {
+	JID     string
+	Subject string
+}
+
+type broadcastStep uint8
+
+const (
+	broadcastStepMode broadcastStep = iota
+	broadcastStepTarget
+	broadcastStepConfirm
+)
+
+type broadcastSession struct {
+	ownerJID  string
+	ownerName string
+	step      broadcastStep
+	mode      broadcastMode
+	draft     broadcastDraft
+	groups    []broadcastTarget
+	selected  []int
+	targets   []broadcastTarget
+	dryRun    bool
+	largeOK   bool
+	mediaData []byte
+	mediaMime string
+	exp       time.Time
+}
+
+// broadcastState owns every mutable piece of broadcast state: pending drafts,
+// the hourly send window and the injectable clock/wait/jitter seams. One
+// instance per registration, so there is no process-global session map.
+type broadcastState struct {
+	mu       sync.Mutex
+	sessions map[string]*broadcastSession
+	rate     map[uint64]time.Time
+	nextID   uint64
+
+	now    func() time.Time
+	sleep  func(context.Context, time.Duration) error
+	jitter func(int64) int64
+}
+
+func newBroadcastState() *broadcastState {
+	return &broadcastState{
+		sessions: make(map[string]*broadcastSession),
+		rate:     make(map[uint64]time.Time),
+		now:      time.Now,
+		sleep:    broadcastSleep,
+		jitter: func(max int64) int64 {
+			if max <= 0 {
+				return 0
+			}
+			return rand.Int64N(max)
+		},
+	}
+}
+
+// RegisterBroadcastCommands registers the owner-only `.broadcast` route (alias
+// `bc`, v1 broadcastCommand.js:38-43). The parent calls it during boot wiring;
+// RegisterAll does not, so the command layer never reaches for global state.
+//
+// This is the terminal entry point and its signature is frozen. It registers
+// exactly ONE route and adds no other command. The returned error is non-nil
+// only for a nil registry/deps or a registry collision — never because the
+// adapter or a status sender is absent (those degrade to usage hints).
+func RegisterBroadcastCommands(reg *dispatch.Registry, deps *Deps) error {
+	_, err := NewBroadcastCommands(reg, deps)
+	return err
+}
+
+// BroadcastCommands is the per-instance handle for one registration. The route
+// handler and all mutable state (pending drafts, the hourly send window) live
+// behind this handle; nothing is process-global. A host that wants an explicit
+// teardown uses NewBroadcastCommands + Close; a host that does not can call
+// RegisterBroadcastCommands and let Go reclaim the state.
+type BroadcastCommands struct{ state *broadcastState }
+
+// NewBroadcastCommands performs the SAME single registration as
+// RegisterBroadcastCommands and returns the instance handle so a host can Close
+// it explicitly. It adds no extra route.
+func NewBroadcastCommands(reg *dispatch.Registry, deps *Deps) (*BroadcastCommands, error) {
+	if reg == nil {
+		return nil, errors.New("broadcast: nil registry")
+	}
+	if deps == nil {
+		return nil, errors.New("broadcast: nil deps")
+	}
+	st := newBroadcastState()
+	if err := reg.Register(dispatch.RouteSpec{
+		Name:        "broadcast",
+		Aliases:     []string{"bc"},
+		Category:    "owner",
+		Description: "Broadcast ke grup yang bot ikuti (owner)",
+		OwnerOnly:   true,
+		Handler:     st.handler(deps),
+	}); err != nil {
+		st.close()
+		return nil, err
+	}
+	return &BroadcastCommands{state: st}, nil
+}
+
+// Close releases this instance's in-memory state: every pending draft and the
+// hourly send window. It is nil-safe and idempotent, so a repeat shutdown is a
+// no-op rather than a double free.
+//
+// Close does NOT establish any join. The batch runs INLINE on the caller's
+// context (no goroutine per target, no detached network) and each wait uses one
+// timer stopped before the wait returns, so this instance owns no goroutine or
+// timer to wait for. But a host must still drain and join the scheduler worker
+// that is currently executing a broadcast (if any) BEFORE calling Close: a
+// still-running handler may read or write this state, and Close racing it would
+// be a data race, not a clean shutdown. Close is memory cleanup, not a lifecycle
+// join.
+func (b *BroadcastCommands) Close() {
+	if b == nil || b.state == nil {
+		return
+	}
+	b.state.close()
+}
+
+// handler is the whole command. It fails closed on a non-owner, on a
+// canceled context and on any group/non-personal chat BEFORE it reads a draft,
+// lists groups, downloads media or replies, so no side effect can happen on an
+// untrusted frame.
+func (st *broadcastState) handler(deps *Deps) dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if cc == nil {
+			return &dispatch.UsageError{Message: broadcastUsageHint}
+		}
+		if cc.Reply == nil {
+			return errors.New("broadcast: reply messenger not wired")
+		}
+		if !cc.IsOwner {
+			return &dispatch.UsageError{Message: broadcastOwnerOnlyHint}
+		}
+		// A canceled request must not touch state or the network. This is the
+		// FIRST effect-free check after identity.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("broadcast: %w", err)
+		}
+		// DM-only, fail-closed. The owner runs broadcast from a private chat; a
+		// group room must never see a draft, a target list or a reply. This
+		// runs before the draft lookup below.
+		if !isBroadcastPersonalChat(cc.Envelope) {
+			return &dispatch.UsageError{Message: broadcastDMOnlyHint}
+		}
+		if deps == nil {
+			return &dispatch.UsageError{Message: broadcastNotReady}
+		}
+		key, ok := broadcastSessionKey(cc.Envelope)
+		if !ok {
+			return &dispatch.UsageError{Message: broadcastOwnerOnlyHint}
+		}
+		raw := strings.TrimSpace(cc.Envelope.RawArgs)
+		action, value := splitBroadcastAction(raw)
+		now := st.clock()
+		st.prune(now)
+
+		switch strings.ToLower(action) {
+		case "batal", "cancel", "stop":
+			st.drop(key)
+			return broadcastReply(ctx, cc, broadcastCancelledHint)
+		case "mode":
+			if sess, ok := st.get(key, now); ok && sess.step == broadcastStepMode {
+				return st.chooseMode(ctx, cc, deps, key, sess, value)
+			}
+		case "target":
+			if sess, ok := st.get(key, now); ok && sess.step == broadcastStepTarget {
+				return st.chooseTargets(ctx, cc, key, sess, value)
+			}
+		case "confirm":
+			if sess, ok := st.get(key, now); ok && sess.step == broadcastStepConfirm {
+				return st.confirmSend(ctx, cc, deps, key, sess, value)
+			}
+		}
+		// v1 falls through to startSession(text) for any other shape, including
+		// a stray `mode`/`target`/`confirm` with no matching pending draft.
+		return st.startDraft(ctx, cc, deps, key, raw)
+	}
+}
+
+// isBroadcastPersonalChat reports whether the frame came from a personal 1:1
+// chat. A group (@g.us), a broadcast list/status (@broadcast) or an empty chat
+// is refused. This is the DM-only trust boundary.
+func isBroadcastPersonalChat(env ingest.Envelope) bool {
+	if env.IsGroup {
+		return false
+	}
+	chat := strings.TrimSpace(env.ChatJID)
+	if chat == "" {
+		return false
+	}
+	_, server, found := strings.Cut(chat, "@")
+	if !found {
+		return false
+	}
+	switch server {
+	case "s.whatsapp.net":
+		return true
+	default:
+		// Any @lid/@g.us/@broadcast/unknown server is not a personal phone
+		// chat. @lid is opaque; without a verified mapping it is never treated
+		// as the same identity as a PN chat.
+		return false
+	}
+}
+
+// broadcastSessionKey scopes a draft to BOTH the canonical sender identity and
+// the ACTUAL chat namespace. Two chats never share a draft, and a PN chat is
+// never merged with a LID chat (no unverified aliasing). ok is false when the
+// sender or chat cannot be resolved.
+func broadcastSessionKey(env ingest.Envelope) (string, bool) {
+	who := broadcastOwnerKey(env)
+	chat := strings.TrimSpace(env.ChatJID)
+	if who == "" || chat == "" {
+		return "", false
+	}
+	return who + "|" + chat, true
+}
+
+// ── step 1: draft ──────────────────────────────────────────────────────────
+
+func (st *broadcastState) startDraft(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, key, raw string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("broadcast: %w", err)
+	}
+	text, dryRun := parseBroadcastDraftText(raw)
+	draft, err := buildBroadcastDraft(cc.Envelope, text)
+	if err != nil {
+		return err
+	}
+	if err := st.open(key, cc.Envelope, draft, dryRun); err != nil {
+		return err
+	}
+	return broadcastReply(ctx, cc, st.modePrompt(deps))
+}
+
+// open stores a fresh draft session, replacing any previous one for this
+// sender+chat key (v1 sessions.set overwrite). The table is bounded; expired
+// entries are pruned first and the oldest session is evicted before refusing.
+func (st *broadcastState) open(key string, env ingest.Envelope, draft broadcastDraft, dryRun bool) error {
+	now := st.clock()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pruneLocked(now)
+	if _, exists := st.sessions[key]; !exists && len(st.sessions) >= broadcastMaxSessions {
+		st.evictOldestLocked()
+		if len(st.sessions) >= broadcastMaxSessions {
+			return &dispatch.UsageError{Message: broadcastBusyHint}
+		}
+	}
+	st.sessions[key] = &broadcastSession{
+		ownerJID:  env.SenderJID,
+		ownerName: strings.TrimSpace(env.PushName),
+		step:      broadcastStepMode,
+		draft:     draft,
+		dryRun:    dryRun,
+		exp:       now.Add(broadcastSessionTTL),
+	}
+	return nil
+}
+
+// buildBroadcastDraft turns the inbound envelope plus the owner-typed text into
+// a text or forward-media draft. Pure: no download, no send, no list.
+//
+// A media draft is approved only when the unwrapped leaf classifies as exactly
+// ONE supported storable leaf via store.CustomProtoKind (the shared trust
+// classifier: it refuses multi-leaf, wrapper, protocol, unknown and
+// MessageContextInfo shapes) AND carries no replay provenance. The approved
+// source is cloned and its foreign context/provenance stripped before it is
+// frozen, so nothing from the source can leak into a broadcast.
+func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, error) {
+	if raw := broadcastMediaSource(env); raw != nil {
+		if err := broadcastRejectReplay(env, raw); err != nil {
+			return broadcastDraft{}, err
+		}
+		inner := broadcastUnwrapApproved(raw)
+		if inner == nil {
+			return broadcastDraft{}, &dispatch.UsageError{Message: broadcastEmptyDraft}
+		}
+		kind := store.CustomProtoKind(inner)
+		if kind == "" || !broadcastIsMediaKind(kind) {
+			return broadcastDraft{}, &dispatch.UsageError{Message: broadcastEmptyDraft}
+		}
+		caption := cleanBroadcastText(typed)
+		if caption == "" {
+			leafText, _ := ingest.ExtractText(inner)
+			caption = cleanBroadcastText(leafText)
+		}
+		if caption == "" && env.Quoted != nil {
+			caption = cleanBroadcastText(env.Quoted.Text)
+		}
+		if len(caption) > broadcastMaxCaptionBytes {
+			return broadcastDraft{}, &dispatch.UsageError{Message: "caption broadcast kegedean (maks 1 KB)."}
+		}
+		approved := broadcastApprovedLeaf(inner)
+		if approved == nil {
+			return broadcastDraft{}, &dispatch.UsageError{Message: broadcastEmptyDraft}
+		}
+		if size := proto.Size(approved); size > broadcastMaxLeafBytes {
+			return broadcastDraft{}, &dispatch.UsageError{Message: "media broadcast kegedean buat diteruskan."}
+		}
+		return broadcastDraft{
+			kind:      broadcastDraftMedia,
+			caption:   caption,
+			mediaKind: kind,
+			leaf:      approved,
+			mimeType:  env.Media.MimeType,
+			media:     ingest.MediaInfoOf(inner),
+		}, nil
+	}
+
+	text := cleanBroadcastText(typed)
+	if text == "" && env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaNone {
+		// v1 createTextBroadcastDraft: `text || cht.quoted?.text`. The quote's
+		// own replay provenance (view-once/ephemeral anywhere in its chain) is
+		// refused first, so consumable content is never reused as plain text.
+		if err := broadcastQuoteHasReplayProvenance(env.Quoted); err != nil {
+			return broadcastDraft{}, err
+		}
+		text = cleanBroadcastText(env.Quoted.Text)
+	}
+	if text == "" {
+		return broadcastDraft{}, &dispatch.UsageError{Message: broadcastUsageHint}
+	}
+	if len(text) > broadcastMaxDraftBytes {
+		return broadcastDraft{}, &dispatch.UsageError{Message: "teks broadcast kegedean (maks 4 KB)."}
+	}
+	return broadcastDraft{kind: broadcastDraftText, text: text, preview: groupStatusSourcePreview(env.Quoted, text)}, nil
+}
+
+// broadcastIsMediaKind reports whether a store-kind word is a media payload this
+// command can forward (text leaves are handled by the text path).
+func broadcastIsMediaKind(kind string) bool {
+	switch kind {
+	case "image", "video", "audio", "sticker", "document":
+		return true
+	default:
+		return false
+	}
+}
+
+// broadcastMediaSource picks the media leaf a broadcast would forward: the
+// quoted target's real leaf first (v1 cht.quoted), else the attached leaf.
+func broadcastMediaSource(env ingest.Envelope) *waE2E.Message {
+	if env.Quoted != nil && env.Quoted.RawQuoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
+		return env.Quoted.RawQuoted
+	}
+	if env.Raw != nil && env.Media.Kind != ingest.MediaNone {
+		return env.Raw
+	}
+	return nil
+}
+
+// broadcastUnwrapApproved peels WhatsApp wrapper frames to the innermost
+// payload, refusing depth exhaustion. Returns nil if the chain is deeper than
+// ingest's own cap (a crafted loop must never be approved).
+func broadcastUnwrapApproved(raw *waE2E.Message) *waE2E.Message {
+	inner, _ := ingest.UnwrapMessage(raw)
+	return inner
+}
+
+// broadcastRejectReplay refuses view-once and ephemeral content by walking the
+// WHOLE wrapper chain, not just the innermost frame. A view-once/ephemeral
+// wrapper buried under a document-with-caption or device-sent wrapper must
+// still be refused, and a leaf ContextInfo.Expiration or a leaf viewOnce flag
+// blocks too (matching the store's own trust boundary).
+func broadcastRejectReplay(env ingest.Envelope, raw *waE2E.Message) error {
+	if env.IsViewOnce || env.EphemeralExpiration != 0 {
+		return &dispatch.UsageError{Message: broadcastReplayBlocked}
+	}
+	msg := raw
+	for depth := 0; depth <= broadcastMaxWrapperDepth && msg != nil; depth++ {
+		next, replay := broadcastWrapperStep(msg)
+		if replay {
+			return &dispatch.UsageError{Message: broadcastReplayBlocked}
+		}
+		if next == nil {
+			break
+		}
+		msg = next
+	}
+	inner, _ := ingest.UnwrapMessage(raw)
+	if inner == nil {
+		// No proto, or a non-nil proto that unwraps to nothing: a crafted or
+		// over-deep chain. Fail closed rather than approve an uninspectable
+		// payload.
+		return &dispatch.UsageError{Message: broadcastReplayBlocked}
+	}
+	if broadcastLeafViewOnce(inner) {
+		return &dispatch.UsageError{Message: broadcastReplayBlocked}
+	}
+	if ci := broadcastLeafContextInfo(inner); ci != nil && ci.GetExpiration() > 0 {
+		return &dispatch.UsageError{Message: broadcastReplayBlocked}
+	}
+	return nil
+}
+
+// broadcastWrapperStep returns the next inner message plus whether the CURRENT
+// frame is a view-once/ephemeral wrapper. A bounded self-walk (over
+// broadcastMaxWrapperDepth levels) is deliberate: ingest.UnwrapMessage already
+// caps its depth, and this second walk guarantees no wrapper kind is skipped
+// even when nested under a document/device wrapper.
+func broadcastWrapperStep(msg *waE2E.Message) (*waE2E.Message, bool) {
+	switch {
+	case msg.GetViewOnceMessage() != nil, msg.GetViewOnceMessageV2() != nil,
+		msg.GetViewOnceMessageV2Extension() != nil, msg.GetEphemeralMessage() != nil:
+		return nil, true
+	case msg.GetDocumentWithCaptionMessage() != nil:
+		return msg.GetDocumentWithCaptionMessage().GetMessage(), false
+	case msg.GetEditedMessage() != nil:
+		return msg.GetEditedMessage().GetMessage(), false
+	case msg.GetDeviceSentMessage() != nil:
+		return msg.GetDeviceSentMessage().GetMessage(), false
+	default:
+		return nil, false
+	}
+}
+
+// broadcastQuoteHasReplayProvenance refuses a normalized quote whose own chain
+// carries view-once/ephemeral provenance. Returns a UsageError so both the text
+// fallback and the group-status command can surface the same refusal.
+func broadcastQuoteHasReplayProvenance(q *ingest.QuotedMessage) error {
+	if q == nil {
+		return nil
+	}
+	return broadcastRejectReplay(ingest.Envelope{}, q.RawQuoted)
+}
+
+var (
+	groupStatusURLPattern       = regexp.MustCompile(`(?i)https?://[^\s<>)\]"']+`)
+	groupStatusURLTrailingPunct = regexp.MustCompile(`[.,!?;:]+$`)
+)
+
+// GroupStatusFirstURL mirrors v1 extractFirstHttpUrl
+// (toolkit/web/urlIntentVocabulary.js:3-6): first http(s) URL, trailing sentence
+// punctuation removed. Shared with the transport so quote matching and preview
+// application cannot drift.
+func GroupStatusFirstURL(text string) string {
+	match := groupStatusURLPattern.FindString(text)
+	if match == "" {
+		return ""
+	}
+	return groupStatusURLTrailingPunct.ReplaceAllString(match, "")
+}
+
+// SameGroupStatusURL mirrors v1 sameUrl (linkPreview.js:74-87): normalized
+// absolute URLs compare by their parsed form; unparsable values compare as
+// trimmed text. No network and no credential stripping happens here.
+func SameGroupStatusURL(a, b string) bool {
+	left, right := normalizeGroupStatusURL(a), normalizeGroupStatusURL(b)
+	if left != "" && right != "" {
+		return left == right
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
+func normalizeGroupStatusURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return u.String()
+}
+
+func cleanGroupStatusString(s string, runeCap int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > runeCap {
+		return string(runes[:runeCap])
+	}
+	return s
+}
+
+func copyGroupStatusBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	return append([]byte(nil), b...)
+}
+
+// groupStatusURLCandidate applies v1's non-network cleanUrl guard: absolute
+// http(s), no embedded credentials, bounded length. DNS/private-host checks
+// belong to the transport's trusted URL validator before any apply/fetch.
+func groupStatusURLCandidate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > groupStatusPreviewMetadataURLCap {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return u.String()
+}
+
+func groupStatusDescriptor(directPath string, mediaKey, thumbnailSHA256, thumbnailEncSHA256 []byte, timestamp *int64, width, height uint32) *GroupStatusThumbnailMetadata {
+	path := strings.TrimSpace(directPath)
+	if path == "" {
+		return nil
+	}
+	if len([]rune(path)) > groupStatusPreviewDirectPathCap {
+		return nil
+	}
+	if len(mediaKey) != 32 || len(thumbnailSHA256) != 32 || len(thumbnailEncSHA256) != 32 {
+		return nil
+	}
+	out := &GroupStatusThumbnailMetadata{
+		ThumbnailDirectPath: path,
+		MediaKey:            copyGroupStatusBytes(mediaKey),
+		ThumbnailSHA256:     copyGroupStatusBytes(thumbnailSHA256),
+		ThumbnailEncSHA256:  copyGroupStatusBytes(thumbnailEncSHA256),
+	}
+	if timestamp != nil && *timestamp >= 0 {
+		out.MediaKeyTimestamp = *timestamp
+		out.HasMediaKeyTimestamp = true
+	}
+	if width > 0 {
+		out.ThumbnailWidth = width
+	}
+	if height > 0 {
+		out.ThumbnailHeight = height
+	}
+	return out
+}
+
+// groupStatusSourcePreview builds the smallest source-confirmed preview from a
+// quoted extendedTextMessage. It never reads the quote's body, contextInfo,
+// externalAdReply or any attached caption metadata. A replay-flagged or
+// unparsable quote yields nil, so callers can still send plain text.
+func groupStatusSourcePreview(q *ingest.QuotedMessage, text string) *GroupStatusPreview {
+	if q == nil || q.RawQuoted == nil || broadcastQuoteHasReplayProvenance(q) != nil {
+		return nil
+	}
+	link := GroupStatusFirstURL(text)
+	if link == "" {
+		return nil
+	}
+	inner, _ := ingest.UnwrapMessage(q.RawQuoted)
+	leaf := inner.GetExtendedTextMessage()
+	if leaf == nil || !SameGroupStatusURL(leaf.GetMatchedText(), link) {
+		return nil
+	}
+	p := &GroupStatusPreview{MatchedText: link, PreviewType: waE2E.ExtendedTextMessage_NONE}
+	if title := cleanGroupStatusString(leaf.GetTitle(), groupStatusPreviewTitleCap); title != "" {
+		p.Title = title
+	}
+	if description := cleanGroupStatusString(leaf.GetDescription(), groupStatusPreviewDescriptionCap); description != "" {
+		p.Description = description
+	}
+	if leaf.PreviewType != nil {
+		p.PreviewType = *leaf.PreviewType
+	}
+	if thumb := copyGroupStatusBytes(leaf.JPEGThumbnail); len(thumb) > 0 && len(thumb) <= groupStatusPreviewThumbBytes {
+		p.JPEGThumbnail = thumb
+	}
+	if w := leaf.GetThumbnailWidth(); w > 0 {
+		p.ThumbnailWidth = w
+	}
+	if h := leaf.GetThumbnailHeight(); h > 0 {
+		p.ThumbnailHeight = h
+	}
+	if w := leaf.GetVideoWidth(); w > 0 {
+		p.VideoWidth = w
+	}
+	if h := leaf.GetVideoHeight(); h > 0 {
+		p.VideoHeight = h
+	}
+	if u := groupStatusURLCandidate(leaf.GetVideoContentURL()); u != "" {
+		p.VideoContentURL = u
+	}
+	hq := groupStatusDescriptor(leaf.GetThumbnailDirectPath(), leaf.MediaKey,
+		leaf.ThumbnailSHA256, leaf.ThumbnailEncSHA256, leaf.MediaKeyTimestamp,
+		leaf.GetThumbnailWidth(), leaf.GetThumbnailHeight())
+	if hq != nil {
+		p.ThumbnailDirectPath = hq.ThumbnailDirectPath
+		p.MediaKey = hq.MediaKey
+		p.ThumbnailSHA256 = hq.ThumbnailSHA256
+		p.ThumbnailEncSHA256 = hq.ThumbnailEncSHA256
+		p.HasMediaKeyTimestamp = hq.HasMediaKeyTimestamp
+		p.MediaKeyTimestamp = hq.MediaKeyTimestamp
+	}
+	if faviconLeaf := leaf.GetFaviconMmsMetadata(); faviconLeaf != nil {
+		if favicon := groupStatusDescriptor(
+			faviconLeaf.GetThumbnailDirectPath(), faviconLeaf.GetMediaKey(),
+			faviconLeaf.GetThumbnailSHA256(), faviconLeaf.GetThumbnailEncSHA256(),
+			faviconLeaf.MediaKeyTimestamp, faviconLeaf.GetThumbnailWidth(), faviconLeaf.GetThumbnailHeight(),
+		); favicon != nil {
+			p.Favicon = favicon
+		}
+	}
+	if md := leaf.GetLinkPreviewMetadata(); md != nil {
+		if md.SocialMediaPostType != nil {
+			p.SocialMediaPostType = int32(*md.SocialMediaPostType)
+			p.HasSocialMediaPostType = true
+		}
+		if d := md.GetLinkMediaDuration(); d > 0 {
+			p.LinkMediaDuration = d
+			p.HasLinkMediaDuration = true
+		}
+		if md.GetLinkInlineVideoMuted() {
+			p.LinkInlineVideoMuted = true
+		}
+		if u := groupStatusURLCandidate(md.GetVideoContentURL()); u != "" {
+			p.MetadataVideoContentURL = u
+		}
+		if caption := cleanGroupStatusString(md.GetVideoContentCaption(), groupStatusPreviewDescriptionCap); caption != "" {
+			p.VideoContentCaption = caption
+		}
+	}
+	// v1 filterExtendedTextPreview refuses a metadata-only matchedText: without
+	// title/description/inline thumb/HQ path there is no card to send.
+	if p.Title == "" && p.Description == "" && len(p.JPEGThumbnail) == 0 && p.ThumbnailDirectPath == "" {
+		return nil
+	}
+	return p
+}
+
+func broadcastLeafViewOnce(msg *waE2E.Message) bool {
+	switch {
+	case msg.GetImageMessage() != nil:
+		return msg.GetImageMessage().GetViewOnce()
+	case msg.GetVideoMessage() != nil:
+		return msg.GetVideoMessage().GetViewOnce()
+	case msg.GetAudioMessage() != nil:
+		return msg.GetAudioMessage().GetViewOnce()
+	default:
+		return false
+	}
+}
+
+func broadcastLeafContextInfo(msg *waE2E.Message) *waE2E.ContextInfo {
+	switch {
+	case msg.GetImageMessage() != nil:
+		return msg.GetImageMessage().GetContextInfo()
+	case msg.GetVideoMessage() != nil:
+		return msg.GetVideoMessage().GetContextInfo()
+	case msg.GetAudioMessage() != nil:
+		return msg.GetAudioMessage().GetContextInfo()
+	case msg.GetDocumentMessage() != nil:
+		return msg.GetDocumentMessage().GetContextInfo()
+	case msg.GetStickerMessage() != nil:
+		return msg.GetStickerMessage().GetContextInfo()
+	default:
+		return nil
+	}
+}
+
+// broadcastApprovedLeaf deep-clones an already-classified single media leaf and
+// strips the source's foreign context and top-level provenance (MessageContextInfo).
+// The original proto is never mutated. The result is a bare leaf the send path
+// can safely annotate with only our own forwarded markers and footer.
+func broadcastApprovedLeaf(inner *waE2E.Message) *waE2E.Message {
+	clone, ok := proto.Clone(inner).(*waE2E.Message)
+	if !ok || clone == nil {
+		return nil
+	}
+	clone.MessageContextInfo = nil
+	switch {
+	case clone.GetImageMessage() != nil:
+		clone.ImageMessage.ContextInfo = nil
+		clone.ImageMessage.ViewOnce = nil
+	case clone.GetVideoMessage() != nil:
+		clone.VideoMessage.ContextInfo = nil
+		clone.VideoMessage.ViewOnce = nil
+	case clone.GetAudioMessage() != nil:
+		clone.AudioMessage.ContextInfo = nil
+		clone.AudioMessage.ViewOnce = nil
+	case clone.GetStickerMessage() != nil:
+		clone.StickerMessage.ContextInfo = nil
+	case clone.GetDocumentMessage() != nil:
+		clone.DocumentMessage.ContextInfo = nil
+	default:
+		return nil
+	}
+	return clone
+}
+
+// ── step 2: mode ───────────────────────────────────────────────────────────
+
+func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, key string, sess broadcastSession, value string) error {
+	mode, cancel, ok := normalizeBroadcastMode(value)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("broadcast: %w", err)
+	}
+	if cancel {
+		st.drop(key)
+		return broadcastReply(ctx, cc, broadcastCancelledHint)
+	}
+	if !ok {
+		return &dispatch.UsageError{Message: "Pilih tipe: *.broadcast mode 1* (chat grup) atau *.broadcast mode 2* (SW grup). Batal: *.broadcast batal*."}
+	}
+	if mode == broadcastModeSWGC {
+		if _, wired := groupStatusSender(deps); !wired {
+			st.drop(key)
+			return &dispatch.UsageError{Message: broadcastSWGCUnavailable}
+		}
+	}
+	if deps.GroupLister == nil {
+		st.drop(key)
+		return &dispatch.UsageError{Message: broadcastNoAdapter}
+	}
+	groups, err := deps.GroupLister.ListGroups(ctx)
+	if err != nil {
+		st.drop(key)
+		return fmt.Errorf("broadcast list groups: %w", err)
+	}
+	targets, truncated := broadcastTargets(groups)
+	if len(targets) == 0 {
+		st.drop(key)
+		return &dispatch.UsageError{Message: "Tidak ada group valid buat target broadcast ini."}
+	}
+	sess.step = broadcastStepTarget
+	sess.mode = mode
+	sess.groups = targets
+	sess.selected = nil
+	sess.targets = nil
+	if err := st.set(key, sess); err != nil {
+		return err
+	}
+	return broadcastReply(ctx, cc, renderBroadcastTargetPrompt(mode, targets, truncated))
+}
+
+func normalizeBroadcastMode(value string) (broadcastMode, bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "chat", "grup", "group", "gc", "chat grup":
+		return broadcastModeChat, false, true
+	case "2", "sw", "swgc", "status", "story", "sw grup", "status grup":
+		return broadcastModeSWGC, false, true
+	case "batal", "cancel", "stop":
+		return broadcastModeChat, true, false
+	default:
+		return broadcastModeChat, false, false
+	}
+}
+
+// groupStatusSender resolves the one shared group-status capability. It probes
+// both existing optional seams so either family's transport can host it without
+// a new Deps field: Deps.Media (the media/messenger surface) and
+// Deps.GroupLister (the group surface the group-native lane already extends with
+// its own capability interfaces). The first match wins; nil means unsupported.
+func groupStatusSender(deps *Deps) (GroupStatusSender, bool) {
+	if deps == nil {
+		return nil, false
+	}
+	if deps.Media != nil {
+		if sender, ok := deps.Media.(GroupStatusSender); ok && sender != nil {
+			return sender, true
+		}
+	}
+	if deps.GroupLister != nil {
+		if sender, ok := deps.GroupLister.(GroupStatusSender); ok && sender != nil {
+			return sender, true
+		}
+	}
+	return nil, false
+}
+
+// broadcastTargets keeps only numeric @g.us ids, dedupes, sorts by subject (v1
+// getKnownBroadcastGroups) and bounds the list.
+func broadcastTargets(groups []GroupSummary) ([]broadcastTarget, bool) {
+	seen := make(map[string]struct{}, len(groups))
+	out := make([]broadcastTarget, 0, len(groups))
+	for _, g := range groups {
+		jid := strings.TrimSpace(g.JID)
+		if !isBroadcastGroupJID(jid) {
+			continue
+		}
+		if _, dup := seen[jid]; dup {
+			continue
+		}
+		seen[jid] = struct{}{}
+		subject := strings.TrimSpace(g.Subject)
+		if subject == "" {
+			subject = jid
+		}
+		out = append(out, broadcastTarget{JID: jid, Subject: subject})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Subject < out[j].Subject })
+	truncated := false
+	if len(out) > broadcastMaxTargets {
+		out = out[:broadcastMaxTargets]
+		truncated = true
+	}
+	return out, truncated
+}
+
+// isBroadcastGroupJID accepts only "<digits>@g.us". That rejects phone JIDs,
+// opaque @lid identities, status@broadcast and any other namespace outright —
+// no digit-based aliasing between namespaces is possible.
+func isBroadcastGroupJID(jid string) bool {
+	if !strings.HasSuffix(jid, "@g.us") {
+		return false
+	}
+	user := strings.TrimSuffix(jid, "@g.us")
+	if user == "" {
+		return false
+	}
+	for i := 0; i < len(user); i++ {
+		if user[i] < '0' || user[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ── step 3: targets ────────────────────────────────────────────────────────
+
+func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.CommandContext, key string, sess broadcastSession, value string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("broadcast: %w", err)
+	}
+	choice := strings.ToLower(strings.TrimSpace(value))
+	switch {
+	case choice == "selesai" || choice == "done" || choice == "lanjut" || choice == "next":
+		if len(sess.selected) == 0 {
+			return &dispatch.UsageError{Message: "Belum ada target dipilih. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
+		}
+		return st.enterConfirm(ctx, cc, key, sess, sess.pickSelected())
+	case choice == "reset" || choice == "ulang":
+		sess.selected = nil
+		if err := st.set(key, sess); err != nil {
+			return err
+		}
+		return broadcastReply(ctx, cc, "Pilihan target di-reset. Pakai *.broadcast target 1,3-5* atau *.broadcast target semua*.")
+	case strings.HasPrefix(choice, "hapus "):
+		kind, indexes := parseBroadcastSelection(strings.TrimSpace(choice[len("hapus "):]), len(sess.groups))
+		if kind != "indexes" {
+			return &dispatch.UsageError{Message: "Nomor target yang mau dihapus ga valid."}
+		}
+		sess.selected = removeBroadcastIndexes(sess.selected, indexes)
+		if err := st.set(key, sess); err != nil {
+			return err
+		}
+		return broadcastReply(ctx, cc, fmt.Sprintf("Target terpilih sekarang: %d. Pakai *.broadcast target selesai* kalau udah.", len(sess.selected)))
+	}
+
+	kind, indexes := parseBroadcastSelection(value, len(sess.groups))
+	switch kind {
+	case "cancel":
+		st.drop(key)
+		return broadcastReply(ctx, cc, broadcastCancelledHint)
+	case "indexes":
+		sess.selected = mergeBroadcastIndexes(sess.selected, indexes)
+		if err := st.set(key, sess); err != nil {
+			return err
+		}
+		return broadcastReply(ctx, cc, renderBroadcastMultiPick(sess.selected, sess.pickSelected()))
+	case "all":
+		return st.enterConfirm(ctx, cc, key, sess, append([]broadcastTarget(nil), sess.groups...))
+	default:
+		return &dispatch.UsageError{Message: "Target ga valid. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
+	}
+}
+
+func (sess broadcastSession) pickSelected() []broadcastTarget {
+	out := make([]broadcastTarget, 0, len(sess.selected))
+	for _, index := range sess.selected {
+		if index >= 0 && index < len(sess.groups) {
+			out = append(out, sess.groups[index])
+		}
+	}
+	return out
+}
+
+func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.CommandContext, key string, sess broadcastSession, targets []broadcastTarget) error {
+	if len(targets) == 0 {
+		return &dispatch.UsageError{Message: "Belum ada target dipilih. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
+	}
+	sess.step = broadcastStepConfirm
+	sess.targets = targets
+	sess.largeOK = false
+	if err := st.set(key, sess); err != nil {
+		return err
+	}
+	return broadcastReply(ctx, cc, renderBroadcastPreview(sess))
+}
+
+// parseBroadcastSelection ports v1 parseTargetSelection
+// (broadcastService.js:173-196): "batal", "semua"/"all"/"*", or a comma/space
+// separated list of numbers and inclusive ranges.
+func parseBroadcastSelection(input string, total int) (string, []int) {
+	value := strings.ToLower(strings.TrimSpace(input))
+	switch value {
+	case "batal", "cancel", "stop":
+		return "cancel", nil
+	case "all", "semua", "*":
+		indexes := make([]int, 0, total)
+		for i := 0; i < total; i++ {
+			indexes = append(indexes, i)
+		}
+		return "all", indexes
+	}
+	if value == "" || total <= 0 {
+		return "invalid", nil
+	}
+	set := make(map[int]struct{}, 8)
+	for _, part := range strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	}) {
+		if start, end, ok := parseBroadcastRange(part); ok {
+			if start < 1 || end < start || end > total {
+				return "invalid", nil
+			}
+			for item := start; item <= end; item++ {
+				set[item-1] = struct{}{}
+			}
+			continue
+		}
+		item, ok := parseBroadcastIndex(part)
+		if !ok || item < 1 || item > total {
+			return "invalid", nil
+		}
+		set[item-1] = struct{}{}
+	}
+	if len(set) == 0 {
+		return "invalid", nil
+	}
+	indexes := make([]int, 0, len(set))
+	for index := range set {
+		indexes = append(indexes, index)
+	}
+	sort.Ints(indexes)
+	return "indexes", indexes
+}
+
+func parseBroadcastRange(part string) (int, int, bool) {
+	start, end, found := strings.Cut(part, "-")
+	if !found {
+		return 0, 0, false
+	}
+	from, okFrom := parseBroadcastIndex(start)
+	to, okTo := parseBroadcastIndex(end)
+	if !okFrom || !okTo {
+		return 0, 0, false
+	}
+	return from, to, true
+}
+
+func parseBroadcastIndex(part string) (int, bool) {
+	if part == "" {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(part); i++ {
+		if part[i] < '0' || part[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + int(part[i]-'0')
+		if n > 1_000_000 {
+			return 0, false
+		}
+	}
+	return n, true
+}
+
+func mergeBroadcastIndexes(current, next []int) []int {
+	set := make(map[int]struct{}, len(current)+len(next))
+	for _, index := range current {
+		set[index] = struct{}{}
+	}
+	for _, index := range next {
+		set[index] = struct{}{}
+	}
+	out := make([]int, 0, len(set))
+	for index := range set {
+		out = append(out, index)
+	}
+	sort.Ints(out)
+	return out
+}
+
+func removeBroadcastIndexes(current, drop []int) []int {
+	remove := make(map[int]struct{}, len(drop))
+	for _, index := range drop {
+		remove[index] = struct{}{}
+	}
+	out := make([]int, 0, len(current))
+	for _, index := range current {
+		if _, gone := remove[index]; !gone {
+			out = append(out, index)
+		}
+	}
+	return out
+}
+
+// ── step 4: confirm + send ─────────────────────────────────────────────────
+
+func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, key string, sess broadcastSession, value string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("broadcast: %w", err)
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "batal", "cancel", "stop", "n":
+		st.drop(key)
+		return broadcastReply(ctx, cc, broadcastCancelledHint)
+	case "y", "ya", "iya", "yes", "gas", "gass", "kirim":
+	default:
+		return &dispatch.UsageError{Message: "Balas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."}
+	}
+
+	// Dry-run: nothing is sent and nothing is charged. A UsageError makes the
+	// dispatcher send this single body and refund in full.
+	if sess.dryRun {
+		st.drop(key)
+		return &dispatch.UsageError{Message: renderBroadcastDryRun(sess)}
+	}
+
+	// v1 requires a second `y` above 50 targets (broadcastCommand.js:210-214).
+	if len(sess.targets) > broadcastLargeConfirm && !sess.largeOK {
+		sess.largeOK = true
+		if err := st.set(key, sess); err != nil {
+			return err
+		}
+		return broadcastReply(ctx, cc, broadcastBox("Konfirmasi Ekstra", []string{
+			fmt.Sprintf("│ Target: %d group", len(sess.targets)),
+			"┊ Ini banyak, pakai *.broadcast confirm y* sekali lagi.",
+		}))
+	}
+
+	now := st.clock()
+	if !st.canTake(now, len(sess.targets)) {
+		used, remaining := st.usage(now)
+		st.drop(key)
+		return &dispatch.UsageError{Message: renderBroadcastRateLimit(used, remaining, len(sess.targets))}
+	}
+
+	if sess.mode == broadcastModeSWGC && sess.draft.kind == broadcastDraftMedia {
+		if err := st.prepareSWGCMedia(ctx, cc, deps, &sess); err != nil {
+			st.drop(key)
+			return err
+		}
+	}
+
+	st.drop(key)
+	return st.sendBatch(ctx, cc, deps, sess)
+}
+
+// prepareSWGCMedia downloads the draft's media once, before the first send, so
+// a download failure aborts the batch instead of producing partial sends. The
+// size/MIME come from the ACTUAL source leaf via ingest.MediaInfoOf, and the
+// byte cap is enforced BOTH before the download (from the declared FileLength)
+// and after the bytes arrive, so a synthetic envelope can never skip the
+// adapter's pre-download size cap.
+func (st *broadcastState) prepareSWGCMedia(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess *broadcastSession) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("broadcast: %w", err)
+	}
+	if deps.DownloadMedia == nil {
+		return &dispatch.UsageError{Message: broadcastMediaUnavail}
+	}
+	cap := broadcastSWGCByteCap(sess.draft.mediaKind)
+	if declared := sess.draft.media.Size; declared > uint64(cap) {
+		return &dispatch.UsageError{Message: broadcastMediaUnavail}
+	}
+	data, mime, err := deps.DownloadMedia(ctx, ingest.Envelope{
+		ChatJID: "", MessageID: "", Raw: sess.draft.leaf, Media: sess.draft.media,
+	})
+	if err != nil {
+		// A real download failure is a media failure (never a usage hint), so
+		// the dispatcher applies the media refund ratio and keeps the cause.
+		if cc != nil {
+			cc.MarkMediaFailed()
+		}
+		return fmt.Errorf("broadcast swgc media: %w", err)
+	}
+	if len(data) == 0 {
+		return &dispatch.UsageError{Message: broadcastMediaUnavail}
+	}
+	if int64(len(data)) > cap {
+		return &dispatch.UsageError{Message: broadcastMediaUnavail}
+	}
+	sess.mediaData = data
+	switch {
+	case mime != "":
+		sess.mediaMime = mime
+	case sess.draft.media.MimeType != "":
+		sess.mediaMime = sess.draft.media.MimeType
+	default:
+		sess.mediaMime = sess.draft.mimeType
+	}
+	return nil
+}
+
+// broadcastSWGCByteCap is the structural byte cap for one SWGC media kind,
+// matching the live adapter's mediaSizeCap.
+func broadcastSWGCByteCap(kind string) int64 {
+	switch kind {
+	case "video":
+		return broadcastSWGCAVideoCap
+	case "document":
+		return broadcastSWGCDocumentCap
+	case "audio":
+		return broadcastSWGCAudioCap
+	default: // image, sticker
+		return broadcastSWGCImageCap
+	}
+}
+
+// sendBatch sends sequentially: no goroutine per target, no detached network.
+// Every wait and every send observes ctx, and each send reserves one slot of
+// the hourly window that is released again when the send did not ACK.
+//
+// Outcome truthfulness: a batch is "success" ONLY when every target ACKed. On
+// any failure/partial/cancel the batch is consumed once and returns a
+// *dispatch.UsageError carrying the truthful final report (so the dispatcher
+// sends exactly one report and refunds) JOINED with the per-target operational
+// causes (so errors.Is still matches). It never reports full success after a
+// failure, and never returns a retryable error that would replay the batch.
+func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession) error {
+	total := len(sess.targets)
+	if err := broadcastReply(ctx, cc, broadcastBox("Broadcast", []string{
+		fmt.Sprintf("│ Mulai kirim ke %d group...", total),
+	})); err != nil {
+		return err
+	}
+
+	var okCount, failCount, skipCount, attempted, lastProgress int
+	failures := make([]string, 0, broadcastMaxFailures)
+	causes := make([]error, 0, 4)
+
+	for i, target := range sess.targets {
+		if err := ctx.Err(); err != nil {
+			skipCount += total - i
+			causes = append(causes, err)
+			break
+		}
+		slot, taken := st.take(st.clock())
+		if !taken {
+			skipCount += total - i
+			causes = append(causes, errors.New("broadcast: hourly send cap reached mid-batch"))
+			break
+		}
+		err := st.sendOne(ctx, cc, deps, sess, target)
+		attempted++
+		if err != nil {
+			st.release(slot)
+			failCount++
+			causes = append(causes, err)
+			if len(failures) < broadcastMaxFailures {
+				failures = append(failures, fmt.Sprintf("┊ - %s: %s", broadcastTargetLabel(target), broadcastFailureLabel(err)))
+			}
+		} else {
+			okCount++
+			cc.MarkEffect()
+		}
+		if attempted == total || attempted-lastProgress >= 5 {
+			lastProgress = attempted
+			_ = broadcastReply(ctx, cc, broadcastBox("Broadcast", []string{
+				fmt.Sprintf("│ Progress: %d/%d", attempted, total),
+			}))
+		}
+		if i < total-1 {
+			if werr := st.wait(ctx, st.delay()); werr != nil {
+				skipCount += total - i - 1
+				causes = append(causes, werr)
+				break
+			}
+		}
+	}
+
+	report := renderBroadcastReport(okCount, failCount, skipCount, failures)
+	// Full success: the only path that reports success and is counted.
+	if failCount == 0 && skipCount == 0 {
+		return broadcastReply(ctx, cc, report)
+	}
+	// Partial/failed/canceled: the dispatcher owns the ONE final report and the
+	// refund, and the frame is journaled served (consumed once) so a redelivery
+	// can never replay sends. Operational causes ride along for errors.Is.
+	usageErr := &dispatch.UsageError{Message: report}
+	if len(causes) == 0 {
+		return usageErr
+	}
+	return fmt.Errorf("%w %w", usageErr, errors.Join(causes...))
+}
+
+// sendOne retries ONLY when the transport wrapped ErrBroadcastRetryable, which
+// asserts nothing was sent. A timeout, a canceled context or an opaque error is
+// never retried: it may already have been delivered.
+func (st *broadcastState) sendOne(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession, target broadcastTarget) error {
+	var lastErr error
+	for attempt := 0; attempt <= broadcastRetryMax; attempt++ {
+		lastErr = st.sendAttempt(ctx, cc, deps, sess, target)
+		if lastErr == nil {
+			return nil
+		}
+		if ctx.Err() != nil || !errors.Is(lastErr, ErrBroadcastRetryable) || attempt == broadcastRetryMax {
+			break
+		}
+		if werr := st.wait(ctx, st.retryDelay(attempt)); werr != nil {
+			return werr
+		}
+	}
+	return lastErr
+}
+
+func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession, target broadcastTarget) error {
+	if sess.mode == broadcastModeSWGC {
+		sender, ok := groupStatusSender(deps)
+		if !ok {
+			return errors.New("broadcast: group status sender not wired")
+		}
+		// Same owner footer as chat mode (v1 buildBroadcastFooter), never a raw
+		// foreign caption. SWGC footer carries no mention: a group status has no
+		// mention surface, so only the owner label is rendered.
+		footer, _ := broadcastFooter(sess.ownerJID, sess.ownerName, broadcastModeSWGC)
+		body := sess.draft.caption
+		if sess.draft.kind == broadcastDraftText {
+			body = sess.draft.text
+		}
+		if err := sender.SendGroupStatus(ctx, target.JID, GroupStatusSpec{
+			MediaKind: sess.draft.mediaKind,
+			Media:     sess.mediaData,
+			MimeType:  sess.mediaMime,
+			Caption:   joinBroadcastCaption(body, footer),
+			Preview:   sess.draft.preview,
+		}); err != nil {
+			// Inside the batch, any failure yields the batch's single truthful
+			// UsageError (full refund, one report), so the per-send error only
+			// needs to keep its cause; no media-failed ratio applies here.
+			return fmt.Errorf("broadcast group status %s: %w", target.JID, err)
+		}
+		return nil
+	}
+	msg := buildBroadcastChatMessage(sess.draft, sess.ownerJID, sess.ownerName)
+	if msg == nil {
+		return errors.New("broadcast: empty message")
+	}
+	if err := cc.Reply.Send(ctx, target.JID, msg); err != nil {
+		return fmt.Errorf("broadcast send %s: %w", target.JID, err)
+	}
+	return nil
+}
+
+// buildBroadcastChatMessage builds one chat-mode broadcast payload
+// (v1 buildChatMessage + buildForwardedContent, broadcastService.js:355-430).
+func buildBroadcastChatMessage(draft broadcastDraft, ownerJID, ownerName string) *waE2E.Message {
+	footer, mention := broadcastFooter(ownerJID, ownerName, broadcastModeChat)
+	if draft.kind == broadcastDraftText {
+		msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(joinBroadcastCaption(draft.text, footer)),
+		}}
+		if mention != "" {
+			msg.ExtendedTextMessage.ContextInfo = &waE2E.ContextInfo{MentionedJID: []string{mention}}
+		}
+		return msg
+	}
+	return buildForwardedLeaf(draft, footer, mention)
+}
+
+// buildForwardedLeaf deep-copies the source leaf, strips every foreign
+// context/mention, marks it forwarded (v1 forwardingScore +5) and appends the
+// owner footer. The original proto is never mutated.
+func buildForwardedLeaf(draft broadcastDraft, footer, mention string) *waE2E.Message {
+	if draft.leaf == nil {
+		return nil
+	}
+	cloned, ok := proto.Clone(draft.leaf).(*waE2E.Message)
+	if !ok || cloned == nil {
+		return nil
+	}
+	// A fresh ContextInfo drops the source's quoted context and mention list:
+	// neither may leak into a broadcast to unrelated groups.
+	ci := &waE2E.ContextInfo{
+		ForwardingScore: proto.Uint32(5),
+		IsForwarded:     proto.Bool(true),
+	}
+	if mention != "" {
+		ci.MentionedJID = []string{mention}
+	}
+	switch {
+	case cloned.GetImageMessage() != nil:
+		cloned.ImageMessage.ContextInfo = ci
+		cloned.ImageMessage.Caption = proto.String(joinBroadcastCaption(
+			pickRicherBroadcastCaption(cloned.ImageMessage.GetCaption(), draft.caption), footer))
+		cloned.ImageMessage.ViewOnce = nil
+	case cloned.GetVideoMessage() != nil:
+		cloned.VideoMessage.ContextInfo = ci
+		cloned.VideoMessage.Caption = proto.String(joinBroadcastCaption(
+			pickRicherBroadcastCaption(cloned.VideoMessage.GetCaption(), draft.caption), footer))
+		cloned.VideoMessage.ViewOnce = nil
+	case cloned.GetAudioMessage() != nil:
+		// audioMessage carries no caption field, so the footer text is dropped
+		// exactly like v1's `if (caption) message.caption = caption`.
+		cloned.AudioMessage.ContextInfo = ci
+		cloned.AudioMessage.ViewOnce = nil
+	case cloned.GetStickerMessage() != nil:
+		cloned.StickerMessage.ContextInfo = ci
+	case cloned.GetDocumentMessage() != nil:
+		cloned.DocumentMessage.ContextInfo = ci
+		cloned.DocumentMessage.Caption = proto.String(joinBroadcastCaption(
+			pickRicherBroadcastCaption(cloned.DocumentMessage.GetCaption(), draft.caption), footer))
+	default:
+		return nil
+	}
+	return cloned
+}
+
+// pickRicherBroadcastCaption is v1 pickRicherCaption (broadcastService.js:388-395):
+// a line break is worth 1000 characters, so a multiline caption always beats a
+// single-line one; on an exact tie the leaf caption wins.
+func pickRicherBroadcastCaption(leafCaption, override string) string {
+	if override == "" {
+		return leafCaption
+	}
+	if leafCaption == "" {
+		return override
+	}
+	if broadcastCaptionScore(leafCaption) >= broadcastCaptionScore(override) {
+		return leafCaption
+	}
+	return override
+}
+
+func broadcastCaptionScore(s string) int {
+	return strings.Count(s, "\n")*1000 + len(s)
+}
+
+// broadcastFooter mirrors v1 buildBroadcastFooter. The mention is only emitted
+// for a real phone identity: an @lid is opaque and is never rendered as digits.
+func broadcastFooter(ownerJID, ownerName string, mode broadcastMode) (string, string) {
+	mention := broadcastOwnerMention(ownerJID)
+	label := strings.TrimSpace(ownerName)
+	if label == "" {
+		label = strings.TrimPrefix(mention, "@")
+		if i := strings.IndexByte(label, '@'); i >= 0 {
+			label = label[:i]
+		}
+	}
+	if mode == broadcastModeSWGC {
+		if label == "" {
+			return "", ""
+		}
+		return "\n\n> _*Broadcast from*_ " + label, ""
+	}
+	// v1 chat mode returns no footer at all without a phone number, so an
+	// opaque @lid owner never renders a digits-looking mention.
+	if mention == "" {
+		return "", ""
+	}
+	return "\n\n> _*Broadcast from*_ @" + strings.TrimSuffix(mention, "@s.whatsapp.net"), mention
+}
+
+func broadcastOwnerMention(ownerJID string) string {
+	canonical := credits.CanonicalUserJID(ownerJID)
+	if !strings.HasSuffix(canonical, "@s.whatsapp.net") {
+		return ""
+	}
+	return canonical
+}
+
+// joinBroadcastCaption is v1 joinCaptionWithFooter.
+func joinBroadcastCaption(caption, footer string) string {
+	if footer == "" {
+		return caption
+	}
+	if strings.TrimSpace(caption) == "" {
+		return strings.TrimLeft(footer, "\n")
+	}
+	return strings.TrimRight(caption, " \t\r\n") + footer
+}
+
+// ── rendering (v1 broadcastInteractive.js bodies) ──────────────────────────
+
+func broadcastBox(title string, lines []string) string {
+	return "╭─⬡〔 ✦ " + title + " 〕─⬡\n" + strings.Join(lines, "\n") + "\n╰─⬡"
+}
+
+func (st *broadcastState) modePrompt(deps *Deps) string {
+	lines := []string{
+		"│ Draft siap.",
+		"┊",
+		"┊ Pilih tipe kirim:",
+		"┊ 1. chat grup",
+	}
+	if _, ok := groupStatusSender(deps); ok {
+		lines = append(lines, "┊ 2. SW grup")
+	} else {
+		lines = append(lines, "┊ 2. SW grup (belum tersedia)")
+	}
+	lines = append(lines, "┊", "┊ Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
+	return broadcastBox("Broadcast", lines)
+}
+
+func renderBroadcastTargetPrompt(mode broadcastMode, targets []broadcastTarget, truncated bool) string {
+	lines := []string{
+		"│ Mode: " + broadcastModeLabel(mode),
+		"┊",
+		"┊ Pilih target:",
+	}
+	for i, target := range targets {
+		if i >= broadcastMaxDisplayed {
+			lines = append(lines, fmt.Sprintf("┊ … dan %d grup lainnya", len(targets)-i))
+			break
+		}
+		lines = append(lines, fmt.Sprintf("┊ %d. %s", i+1, broadcastTargetLabel(target)))
+	}
+	if truncated {
+		lines = append(lines, fmt.Sprintf("┊ (dibatasi %d grup)", broadcastMaxTargets))
+	}
+	lines = append(lines, "┊", "┊ Pakai *.broadcast target <nomor/range>* atau *.broadcast target semua*")
+	return broadcastBox("Target Broadcast", lines)
+}
+
+func renderBroadcastMultiPick(selected []int, targets []broadcastTarget) string {
+	lines := []string{
+		fmt.Sprintf("│ Target terpilih: %d", len(selected)),
+	}
+	for i, target := range targets {
+		if i >= broadcastMaxDisplayed {
+			lines = append(lines, fmt.Sprintf("┊ … dan %d grup lainnya", len(targets)-i))
+			break
+		}
+		lines = append(lines, fmt.Sprintf("┊ %d. %s", i+1, broadcastTargetLabel(target)))
+	}
+	lines = append(lines, "┊", "┊ Pakai *.broadcast target <nomor/range>*, *.broadcast target selesai*, atau *.broadcast target reset*")
+	return broadcastBox("Target Broadcast", lines)
+}
+
+func renderBroadcastPreview(sess broadcastSession) string {
+	lines := []string{
+		"│ Mode: " + broadcastModeLabel(sess.mode),
+		"┊ Dry-run: " + map[bool]string{true: "ya", false: "tidak"}[sess.dryRun],
+		"┊ Isi: " + broadcastDraftLabel(sess.draft),
+		"┊ Footer: > _*Broadcast from*_ " + broadcastOwnerLabel(sess),
+		"┊",
+		fmt.Sprintf("┊ Target (%d):", len(sess.targets)),
+	}
+	for i, target := range sess.targets {
+		if i >= broadcastMaxDisplayed {
+			lines = append(lines, fmt.Sprintf("┊ … dan %d grup lainnya", len(sess.targets)-i))
+			break
+		}
+		lines = append(lines, fmt.Sprintf("┊ %d. %s", i+1, broadcastTargetLabel(target)))
+	}
+	return "╭─⬡〔 ✦ Preview Broadcast 〕─⬡\n" + strings.Join(lines, "\n") +
+		"\n╰─⬡\n\nBalas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."
+}
+
+func renderBroadcastDryRun(sess broadcastSession) string {
+	return broadcastBox("Dry-Run Broadcast", []string{
+		"│ Ga ada pesan yang dikirim.",
+		"┊ Mode: " + broadcastModeLabel(sess.mode),
+		fmt.Sprintf("┊ Target: %d", len(sess.targets)),
+	})
+}
+
+func renderBroadcastRateLimit(used, remaining, requested int) string {
+	return broadcastBox("Rate Limit Broadcast", []string{
+		"│ Batas kirim per jam tercapai.",
+		fmt.Sprintf("┊ Dipakai: %d/%d", used, broadcastRateCap),
+		fmt.Sprintf("┊ Sisa: %d", remaining),
+		fmt.Sprintf("┊ Diminta: %d", requested),
+		"┊ Coba lagi nanti (window 1 jam).",
+	})
+}
+
+func renderBroadcastReport(okCount, failCount, skipCount int, failures []string) string {
+	lines := []string{
+		fmt.Sprintf("│ berhasil: %d", okCount),
+		fmt.Sprintf("┊ gagal: %d", failCount),
+	}
+	if skipCount > 0 {
+		lines = append(lines, fmt.Sprintf("┊ tidak terkirim: %d", skipCount))
+	}
+	if len(failures) > 0 {
+		lines = append(lines, "┊", "┊ gagal:")
+		lines = append(lines, failures...)
+	}
+	return broadcastBox("Broadcast Selesai", lines)
+}
+
+func broadcastModeLabel(mode broadcastMode) string {
+	if mode == broadcastModeSWGC {
+		return "SW grup"
+	}
+	return "chat grup"
+}
+
+func broadcastTargetLabel(target broadcastTarget) string {
+	if strings.TrimSpace(target.Subject) != "" {
+		return target.Subject
+	}
+	return target.JID
+}
+
+func broadcastDraftLabel(draft broadcastDraft) string {
+	if draft.kind == broadcastDraftText {
+		return truncateBroadcastText(draft.text, 160)
+	}
+	label := draft.mediaKind
+	if caption := truncateBroadcastText(draft.caption, 160); caption != "" {
+		label += " + " + caption
+	}
+	return label
+}
+
+func broadcastOwnerLabel(sess broadcastSession) string {
+	if sess.mode == broadcastModeSWGC {
+		if sess.ownerName != "" {
+			return sess.ownerName
+		}
+		return "-"
+	}
+	if mention := broadcastOwnerMention(sess.ownerJID); mention != "" {
+		return "@" + strings.TrimSuffix(mention, "@s.whatsapp.net")
+	}
+	return "-"
+}
+
+// broadcastFailureLabel keeps the report truthful without echoing a transport
+// body, URL or key into a group-visible message.
+func broadcastFailureLabel(err error) string {
+	switch {
+	case err == nil:
+		return "unknown"
+	case errors.Is(err, context.Canceled):
+		return "dibatalkan"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, ErrBroadcastRetryable):
+		return "koneksi tidak stabil"
+	default:
+		return "gagal kirim"
+	}
+}
+
+// ── parsing helpers ────────────────────────────────────────────────────────
+
+func splitBroadcastAction(raw string) (string, string) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return "", ""
+	}
+	if i := strings.IndexAny(text, " \t\r\n"); i >= 0 {
+		return text[:i], strings.TrimSpace(text[i+1:])
+	}
+	return text, ""
+}
+
+var broadcastDryRunFlags = map[string]struct{}{
+	"--dry-run": {},
+	"--dryrun":  {},
+	"dry-run":   {},
+	"dryrun":    {},
+}
+
+// parseBroadcastDraftText removes v1's dry-run flags (parseBroadcastOptions)
+// while preserving the remaining text byte-for-byte, including newlines: only
+// the flag tokens and their separators are dropped, never the draft's line
+// structure.
+func parseBroadcastDraftText(raw string) (string, bool) {
+	var b strings.Builder
+	dryRun := false
+	first := true
+	for i := 0; i < len(raw); {
+		start := i
+		for i < len(raw) && isBroadcastSpace(raw[i]) {
+			i++
+		}
+		sep := raw[start:i]
+		if i >= len(raw) {
+			break
+		}
+		j := i
+		for j < len(raw) && !isBroadcastSpace(raw[j]) {
+			j++
+		}
+		token := raw[i:j]
+		i = j
+		if _, ok := broadcastDryRunFlags[strings.ToLower(token)]; ok {
+			dryRun = true
+			continue
+		}
+		if !first {
+			b.WriteString(sep)
+		}
+		b.WriteString(token)
+		first = false
+	}
+	return strings.TrimSpace(b.String()), dryRun
+}
+
+func isBroadcastSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+// cleanBroadcastText is v1 createMediaBroadcastDraft's caption cleanup: BOM
+// dropped, CRLF/CR normalized to LF, outer whitespace trimmed.
+func cleanBroadcastText(value string) string {
+	text := strings.TrimPrefix(value, "\ufeff")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	return strings.TrimSpace(text)
+}
+
+func truncateBroadcastText(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range value {
+		if count == limit {
+			return value[:i] + "…"
+		}
+		count++
+	}
+	return value
+}
+
+func broadcastOwnerKey(env ingest.Envelope) string {
+	if key := credits.CanonicalUserJID(env.SenderJID); key != "" {
+		return key
+	}
+	return strings.TrimSpace(env.SenderJID)
+}
+
+func broadcastReply(ctx context.Context, cc *dispatch.CommandContext, text string) error {
+	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
+		return fmt.Errorf("broadcast reply: %w", err)
+	}
+	return nil
+}
+
+// ── clock, wait and rate window ────────────────────────────────────────────
+
+func (st *broadcastState) clock() time.Time {
+	if st.now != nil {
+		return st.now()
+	}
+	return time.Now()
+}
+
+func (st *broadcastState) wait(ctx context.Context, d time.Duration) error {
+	if st.sleep != nil {
+		return st.sleep(ctx, d)
+	}
+	return broadcastSleep(ctx, d)
+}
+
+// broadcastSleep is the production cancelable wait: one timer, no goroutine.
+func broadcastSleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (st *broadcastState) delay() time.Duration {
+	span := int64(broadcastDelayMax-broadcastDelayMin) + 1
+	jitter := int64(0)
+	if st.jitter != nil {
+		jitter = st.jitter(span)
+	}
+	if jitter < 0 {
+		jitter = 0
+	}
+	if jitter >= span {
+		jitter = span - 1
+	}
+	return broadcastDelayMin + time.Duration(jitter)
+}
+
+func (st *broadcastState) retryDelay(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	base := int64(broadcastRetryBase) << attempt
+	jitter := int64(0)
+	if st.jitter != nil {
+		jitter = st.jitter(250)
+	}
+	if jitter < 0 {
+		jitter = 0
+	}
+	return time.Duration(base + jitter)
+}
+
+// prune removes expired sessions and expired rate entries.
+func (st *broadcastState) prune(now time.Time) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pruneLocked(now)
+}
+
+func (st *broadcastState) pruneLocked(now time.Time) {
+	for key, sess := range st.sessions {
+		if sess == nil || !sess.exp.After(now) {
+			delete(st.sessions, key)
+		}
+	}
+	cutoff := now.Add(-broadcastRateWindow)
+	for id, at := range st.rate {
+		if !at.After(cutoff) {
+			delete(st.rate, id)
+		}
+	}
+}
+
+func (st *broadcastState) evictOldestLocked() {
+	var oldestKey string
+	var oldest time.Time
+	for key, sess := range st.sessions {
+		if oldestKey == "" || sess.exp.Before(oldest) {
+			oldestKey, oldest = key, sess.exp
+		}
+	}
+	if oldestKey != "" {
+		delete(st.sessions, oldestKey)
+	}
+}
+
+func (st *broadcastState) get(owner string, now time.Time) (broadcastSession, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sess, ok := st.sessions[owner]
+	if !ok || sess == nil {
+		return broadcastSession{}, false
+	}
+	if !sess.exp.After(now) {
+		delete(st.sessions, owner)
+		return broadcastSession{}, false
+	}
+	return *sess, true
+}
+
+func (st *broadcastState) set(owner string, sess broadcastSession) error {
+	now := st.clock()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pruneLocked(now)
+	if _, exists := st.sessions[owner]; !exists && len(st.sessions) >= broadcastMaxSessions {
+		st.evictOldestLocked()
+		if len(st.sessions) >= broadcastMaxSessions {
+			return &dispatch.UsageError{Message: broadcastBusyHint}
+		}
+	}
+	sess.exp = now.Add(broadcastSessionTTL)
+	st.sessions[owner] = &sess
+	return nil
+}
+
+func (st *broadcastState) drop(owner string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.sessions, owner)
+}
+
+// close clears all instance state. Idempotent and safe to call from any
+// goroutine; there are no goroutines or timers owned here to join (see
+// BroadcastCommands.Close).
+func (st *broadcastState) close() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.sessions = make(map[string]*broadcastSession)
+	st.rate = make(map[uint64]time.Time)
+}
+
+// usage reports the current hourly window.
+func (st *broadcastState) usage(now time.Time) (int, int) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pruneLocked(now)
+	used := len(st.rate)
+	return used, broadcastRateCap - used
+}
+
+// canTake reports whether n sends still fit in the window, without reserving.
+func (st *broadcastState) canTake(now time.Time, n int) bool {
+	if n <= 0 {
+		return true
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pruneLocked(now)
+	return len(st.rate)+n <= broadcastRateCap
+}
+
+// take reserves one send slot and returns its id, or false at the cap.
+func (st *broadcastState) take(now time.Time) (uint64, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pruneLocked(now)
+	if len(st.rate) >= broadcastRateCap {
+		return 0, false
+	}
+	st.nextID++
+	id := st.nextID
+	st.rate[id] = now
+	return id, true
+}
+
+// release returns an unused slot (the send did not ACK).
+func (st *broadcastState) release(id uint64) {
+	if id == 0 {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.rate, id)
+}

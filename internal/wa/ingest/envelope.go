@@ -26,6 +26,10 @@ type Kind uint8
 const (
 	KindMessage Kind = iota
 	KindReaction
+	// KindRevoke is a message-delete (protocol REVOKE) frame: it carries only
+	// the key of the deleted message, no leaf (v1 isDelete, utils.js:294). The
+	// antidelete feature consumes it; nothing else should treat it as content.
+	KindRevoke
 )
 
 // QuotedMessage is the quote target extracted from the leaf ContextInfo so
@@ -41,27 +45,35 @@ type QuotedMessage struct {
 // Envelope is the immutable normalized contract for one actionable inbound
 // event.
 type Envelope struct {
-	MessageID           string
-	ChatJID             string
-	SenderJID           string
-	SenderLID           string
-	PushName            string
-	Timestamp           time.Time
-	IsGroup             bool
-	IsFromMe            bool
-	IsEdit              bool
-	IsViewOnce          bool
-	EphemeralExpiration uint32
-	Kind                Kind
-	ReactionEmoji       string
-	ReactionTargetID    string
-	RawText             string
-	Prefix              string
-	Command             string // lowercased
-	RawArgs             string
-	Args                []string
-	URLs                []string
-	Media               MediaInfo
+	MessageID  string
+	ChatJID    string
+	SenderJID  string
+	SenderLID  string
+	PushName   string
+	Timestamp  time.Time
+	IsGroup    bool
+	IsFromMe   bool
+	IsEdit     bool
+	IsViewOnce bool
+	// IsGroupStatusMention marks a group status ("status mention") frame, the
+	// trigger for the antitagsw feature (v1 `cht.type ==
+	// "groupStatusMentionMessage"`, utils.js:636-641). It is unwrapped like any
+	// other frame but stays distinguishable from an ordinary message.
+	IsGroupStatusMention bool
+	EphemeralExpiration  uint32
+	Kind                 Kind
+	ReactionEmoji        string
+	ReactionTargetID     string
+	// RevokeTargetID is the deleted message id for a KindRevoke frame. The
+	// frame's own ChatJID/MessageID/sender describe the revoker.
+	RevokeTargetID string
+	RawText        string
+	Prefix         string
+	Command        string // lowercased
+	RawArgs        string
+	Args           []string
+	URLs           []string
+	Media          MediaInfo
 	// Raw is the attached message leaf for media download (set alongside
 	// Media; the quote target's leaf rides in Quoted.RawQuoted).
 	Raw           *waE2E.Message
@@ -77,8 +89,14 @@ type Envelope struct {
 // NormalizeOptions configures the guard lane.
 type NormalizeOptions struct {
 	// Prefixes that introduce a command, longest-prefix matched (e.g. [".", "!"]).
-	// Empty defaults to ["."].
+	// nil = unconfigured, defaults to ["."] (v1 getConfiguredPrefixes default).
+	// An EXPLICIT empty (non-nil) slice = no-prefix mode (v1 cfg prefix "none"):
+	// the first token is a command only when KnownCommand accepts it.
 	Prefixes []string
+	// KnownCommand, when set, lets no-prefix mode promote the first word to a
+	// command only if the router knows it (v1 isKnownCommand, utils.js:256-257).
+	// An unknown plain word is left as prose (auto-AI), never a ghost command.
+	KnownCommand func(token string) bool
 	// AllowFromMeCommands lets the bot's own messages run commands (e.g. .d)
 	// while all other loopback echoes still drop.
 	AllowFromMeCommands bool
@@ -137,12 +155,35 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 		raw = pm.GetEditedMessage()
 	}
 
+	// Revoke / delete frame: it carries only the key of the deleted message, so
+	// it must be classified BEFORE the protocol-only drop. v1 skips our own
+	// deletions (utils.js:610-616 !is.me), so a from-me revoke stays a skip.
+	// REVOKE is proto enum 0, so a real revoke is required to carry a target key
+	// id (an ephemeral-expiration protocol frame has no key and is not a delete).
+	if pm := raw.GetProtocolMessage(); pm != nil && pm.GetType() == waE2E.ProtocolMessage_REVOKE && pm.GetKey().GetID() != "" {
+		if env.IsFromMe {
+			return Envelope{}, DecisionSkip, "from_me"
+		}
+		env.Kind = KindRevoke
+		env.RevokeTargetID = pm.GetKey().GetID()
+		return env, DecisionNext, ""
+	}
+
 	inner, wrapperKind := UnwrapMessage(raw)
 	if inner == nil {
 		return Envelope{}, DecisionSkip, "empty_frame"
 	}
+	// Privacy provenance from the WHOLE wrapper chain, not just the innermost
+	// wrapper: a device-sent or document-with-caption wrapper around a view-once
+	// or ephemeral leaf must not conceal the flag. Read before flattening so
+	// antidelete/custom/broadcast/SWGC can independently refuse the frame.
+	privacy := ChainPrivacyFlags(raw)
 	env.IsEdit = env.IsEdit || wrapperKind == WrapperEdited
-	env.IsViewOnce = strings.HasPrefix(wrapperKind, "view_once")
+	env.IsViewOnce = privacy.ViewOnce
+	if privacy.Expiration > 0 {
+		env.EphemeralExpiration = privacy.Expiration
+	}
+	env.IsGroupStatusMention = env.IsGroupStatusMention || wrapperKind == WrapperGroupStatusMention
 	env.Media = MediaInfoOf(inner)
 	env.Raw = inner
 
@@ -181,6 +222,9 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 		env.RawText = text
 		env.Media = MediaInfoOf(inner)
 		env.Raw = inner
+		if _, kind := UnwrapMessage(inner); kind == WrapperGroupStatusMention {
+			env.IsGroupStatusMention = true
+		}
 	}
 	if text == "" && env.Media.Kind == MediaNone && isProtocolOnly(inner) {
 		return Envelope{}, DecisionSkip, "protocol_only"
@@ -245,23 +289,39 @@ func isProtocolOnly(inner *waE2E.Message) bool {
 // not a command.
 func resolveCommand(text string, opts NormalizeOptions) (prefix, command, rawArgs string) {
 	prefixes := opts.Prefixes
-	if len(prefixes) == 0 {
+	if prefixes == nil {
+		// nil = the caller did not configure prefixes: use v1's default "."
+		// so an unconfigured boot still parses `.cmd`.
 		prefixes = []string{"."}
 	}
+	// An EXPLICIT empty slice means "no prefix configured": nothing is a
+	// command. This must NOT fall back to the default, otherwise every prose
+	// token in a prefix-less group would be misread as an unknown command.
 	for _, p := range prefixes {
-		if len(p) > len(prefix) && strings.HasPrefix(text, p) {
+		if p != "" && len(p) > len(prefix) && strings.HasPrefix(text, p) {
 			prefix = p
 		}
 	}
-	if prefix == "" {
-		return "", "", ""
+	if prefix != "" {
+		body := strings.TrimSpace(text[len(prefix):])
+		cmd, args, _ := strings.Cut(body, " ")
+		if cmd == "" {
+			return "", "", ""
+		}
+		return prefix, strings.ToLower(cmd), strings.TrimSpace(args)
 	}
-	body := strings.TrimSpace(text[len(prefix):])
-	cmd, args, _ := strings.Cut(body, " ")
-	if cmd == "" {
-		return "", "", ""
+	// No prefix matched. In no-prefix mode (explicit empty list, v1 cfg
+	// "none") the FIRST token is a command only when the router knows it;
+	// an unknown plain word stays prose so it can reach the AI lane instead
+	// of becoming a ghost unknown-command. (v1 "all" mode is not ported yet.)
+	if len(prefixes) == 0 && opts.KnownCommand != nil {
+		body := strings.TrimSpace(text)
+		token, rest, _ := strings.Cut(body, " ")
+		if token != "" && opts.KnownCommand(strings.ToLower(token)) {
+			return "", strings.ToLower(token), strings.TrimSpace(rest)
+		}
 	}
-	return prefix, strings.ToLower(cmd), strings.TrimSpace(args)
+	return "", "", ""
 }
 
 // extractURLs pulls absolute http(s) URLs out of the text in first-appearance

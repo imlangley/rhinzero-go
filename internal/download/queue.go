@@ -27,29 +27,64 @@ const (
 // queue has been shut down.
 var ErrQueueFull = errors.New("download: queue full")
 
+// QueueFullError carries the counts used in v1's full-queue user message.
+type QueueFullError struct {
+	Queued int
+	Max    int
+}
+
+func (e *QueueFullError) Error() string {
+	return fmt.Sprintf("%s (%d/%d)", ErrQueueFull, e.Queued, e.Max)
+}
+
+// Is keeps errors.Is(err, ErrQueueFull) true for the typed count error.
+func (e *QueueFullError) Is(target error) bool { return target == ErrQueueFull }
+
 // ErrURLRejected is returned by Submit when the URL fails SSRF validation.
 var ErrURLRejected = errors.New("download: url rejected")
 
-// DefaultConcurrency and DefaultMaxQueue mirror the v1 env defaults
-// (YTDLP_CONCURRENCY=2; the submit-side queue bound this port enforces).
+// DefaultConcurrency mirrors v1's yt-dlp default (2). DefaultMaxQueue is the
+// shared v1 queue cap (50) used by both downloaders; gallery-dl overrides the
+// concurrency with its own env default (3) at app wiring.
 const (
 	DefaultConcurrency = 2
-	DefaultMaxQueue    = 20
+	DefaultMaxQueue    = 50
 )
+
+// Priority is the v1 opt-in yt-dlp lane: private chats go before group jobs.
+type Priority int
+
+const (
+	PriorityNormal  Priority = 0
+	PriorityPrivate Priority = 1
+)
+
+// PriorityFor applies v1's rule: the private lane exists only when enabled and
+// the frame is not from a group. Gallery-dl never enables it.
+func PriorityFor(enabled, isGroup bool) Priority {
+	if enabled && !isGroup {
+		return PriorityPrivate
+	}
+	return PriorityNormal
+}
 
 // job is one queued download task. Its context derives from the submitting
 // handler's context — so a canceled handler cancels the work instead of
 // letting it run to completion against a dead chat — and is additionally
 // canceled when the queue shuts down, so queued work never starts after Close.
 type job struct {
-	ctx    context.Context
-	run    func(context.Context) error
-	cancel context.CancelFunc
+	ctx      context.Context
+	run      func(context.Context) error
+	cancel   context.CancelFunc
+	priority Priority
+	seq      uint64
 }
 
 // Queue is a bounded worker pool for download jobs: `concurrency` workers
-// drain a wait queue of capacity `maxQueue`. Submit rejects with ErrQueueFull
-// once every worker slot is busy and the wait queue is full.
+// drain a pending list of capacity `maxQueue`, ordered by priority descending
+// then enqueue sequence (FIFO inside one priority). Running jobs are never
+// preempted. Submit rejects with ErrQueueFull as soon as the pending list is
+// full.
 //
 // Lifecycle contract: Close cancels queued and in-flight job contexts and
 // joins the workers before returning, so no job can still be sending media
@@ -58,8 +93,15 @@ type Queue struct {
 	name        string
 	concurrency int
 	maxQueue    int
-	jobs        chan *job
 	active      atomic.Int64
+
+	// mu guards pending, closed and seq. Workers block on cond while there is
+	// no work; Submit and Close broadcast instead of busy-waiting.
+	mu      sync.Mutex
+	cond    *sync.Cond
+	pending []*job
+	closed  bool
+	seq     uint64
 
 	// live tracks jobs that have not finished yet (queued + running) so Close
 	// can cancel each one synchronously before it joins the workers. A plain
@@ -68,16 +110,16 @@ type Queue struct {
 	liveMu sync.Mutex
 	live   map[*job]struct{}
 
-	wg sync.WaitGroup
+	wg   sync.WaitGroup
+	done chan struct{}
 
 	closeOnce sync.Once
-	mu        sync.RWMutex
-	closed    bool
 }
 
 // NewQueue builds a queue and starts its workers. concurrency <= 0 falls back
-// to DefaultConcurrency, maxQueue <= 0 to DefaultMaxQueue. The queue lives for
-// the process lifetime; Close cancels remaining work and joins the workers.
+// to DefaultConcurrency, maxQueue <= 0 to DefaultMaxQueue (both >= 1). The
+// queue lives for the process lifetime; Close cancels remaining work and joins
+// the workers.
 func NewQueue(name string, concurrency, maxQueue int) *Queue {
 	if concurrency <= 0 {
 		concurrency = DefaultConcurrency
@@ -89,22 +131,33 @@ func NewQueue(name string, concurrency, maxQueue int) *Queue {
 		name:        name,
 		concurrency: concurrency,
 		maxQueue:    maxQueue,
-		jobs:        make(chan *job, maxQueue),
 		live:        make(map[*job]struct{}),
+		done:        make(chan struct{}),
 	}
+	q.cond = sync.NewCond(&q.mu)
 	q.wg.Add(concurrency)
-	for i := 0; i < concurrency; i++ {
+	for range concurrency {
 		go q.worker()
 	}
+	go func() { q.wg.Wait(); close(q.done) }()
 	return q
 }
 
 func (q *Queue) worker() {
 	defer q.wg.Done()
-	for j := range q.jobs {
-		if j == nil {
-			continue
+	for {
+		q.mu.Lock()
+		for len(q.pending) == 0 && !q.closed {
+			q.cond.Wait()
 		}
+		if len(q.pending) == 0 {
+			q.mu.Unlock()
+			return // closed and fully drained
+		}
+		j := q.pending[0]
+		q.pending[0] = nil
+		q.pending = q.pending[1:]
+		q.mu.Unlock()
 		q.runJob(j)
 	}
 }
@@ -132,13 +185,19 @@ func (q *Queue) runJob(j *job) {
 }
 
 // Submit validates the URL (SSRF: only public http/https targets are allowed,
-// v1 getPublicHttpUrl) and enqueues fn. When all worker slots are busy and the
-// wait queue is at maxQueue, ErrQueueFull is returned immediately.
+// v1 getPublicHttpUrl) and enqueues fn at PriorityNormal. When the pending list
+// is at maxQueue, ErrQueueFull is returned immediately.
 //
 // fn runs with a context derived from ctx (its values are retained and its
 // cancellation propagates) plus queue-shutdown cancellation. A ctx that is
 // already canceled is rejected up front so no work is ever started for it.
 func (q *Queue) Submit(ctx context.Context, rawURL string, fn func(context.Context) error) error {
+	return q.SubmitPriority(ctx, rawURL, PriorityNormal, fn)
+}
+
+// SubmitPriority behaves like Submit with an explicit priority. Higher
+// priorities are picked first; equal priorities keep enqueue order.
+func (q *Queue) SubmitPriority(ctx context.Context, rawURL string, priority Priority, fn func(context.Context) error) error {
 	if err := ValidatePublicURL(rawURL); err != nil {
 		return err
 	}
@@ -153,31 +212,38 @@ func (q *Queue) Submit(ctx context.Context, rawURL string, fn func(context.Conte
 	}
 
 	jobCtx, cancel := context.WithCancel(ctx)
-	j := &job{ctx: jobCtx, run: fn, cancel: cancel}
+	j := &job{ctx: jobCtx, run: fn, cancel: cancel, priority: priority}
 
-	// The RLock is held across the send: Close takes the write lock before
-	// closing the channel, so a concurrent Submit can never send on a closed
-	// channel (no send-on-closed panic), and the closed flag is checked under
-	// the same lock that Close flips it.
-	q.mu.RLock()
+	q.mu.Lock()
 	if q.closed {
-		q.mu.RUnlock()
+		q.mu.Unlock()
 		cancel()
 		return fmt.Errorf("%w: %s queue shut down", ErrQueueFull, q.name)
 	}
-	q.track(j)
-	select {
-	case q.jobs <- j:
-		q.mu.RUnlock()
-		return nil
-	default:
-		queued := len(q.jobs)
-		q.mu.RUnlock()
-		q.untrack(j)
+	if len(q.pending) >= q.maxQueue {
+		queued := len(q.pending)
+		q.mu.Unlock()
 		cancel()
-		return fmt.Errorf("%w (%d/%d)", ErrQueueFull, queued, q.maxQueue)
+		return &QueueFullError{Queued: queued, Max: q.maxQueue}
 	}
+	q.seq++
+	j.seq = q.seq
+	at := len(q.pending)
+	for at > 0 && q.pending[at-1].priority < priority {
+		at--
+	}
+	q.pending = append(q.pending, nil)
+	copy(q.pending[at+1:], q.pending[at:])
+	q.pending[at] = j
+	q.track(j)
+	q.mu.Unlock()
+
+	q.cond.Broadcast()
+	return nil
 }
+
+// Name is the queue identifier used for per-downloader user messages.
+func (q *Queue) Name() string { return q.name }
 
 // track/untrack keep the live set that Close walks to cancel every outstanding
 // job context synchronously.
@@ -207,32 +273,42 @@ func (q *Queue) cancelLive() {
 // before returning. Idempotent and safe to call concurrently.
 //
 // Callers must not call Close from inside a job (it waits on that job).
-func (q *Queue) Close() {
+func (q *Queue) Close() { _ = q.CloseContext(context.Background()) }
+
+// CloseContext cancels work and joins workers within ctx. Repeating it after a
+// timeout waits for the same completion, never closes resources under live jobs.
+func (q *Queue) CloseContext(ctx context.Context) error {
 	q.closeOnce.Do(func() {
 		q.mu.Lock()
 		q.closed = true
-		// Cancel every outstanding job BEFORE closing the channel: a job still
-		// sitting in the channel is then invoked with an already-canceled
-		// context, so it cannot start a subprocess or send after shutdown.
-		// Order matters — cancel first, then release the workers.
+		// Cancel every outstanding job BEFORE waking workers: a job still
+		// pending is then invoked with an already-canceled context, so it
+		// cannot start a subprocess or send after shutdown. Order matters.
 		q.cancelLive()
-		close(q.jobs)
+		q.cond.Broadcast()
 		q.mu.Unlock()
 	})
-	q.wg.Wait()
+	select {
+	case <-q.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Closed reports whether Close has run (shutdown test seam).
 func (q *Queue) Closed() bool {
-	q.mu.RLock()
-	defer q.mu.RUnlock()
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	return q.closed
 }
 
 // Status snapshots the queue load for /readyz (health.QueueStatus). A wait
 // queue at >= 80% capacity sets NearCapacity; 100% full sets Saturated.
 func (q *Queue) Status() health.QueueStatus {
-	queued := len(q.jobs)
+	q.mu.Lock()
+	queued := len(q.pending)
+	q.mu.Unlock()
 	status := health.QueueStatus{
 		Name:   q.name,
 		Active: int(q.active.Load()),

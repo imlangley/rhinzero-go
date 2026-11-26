@@ -54,7 +54,7 @@ func DecodeBounded(r io.Reader, maxBytes int64, maxDimension int) (image.Image, 
 		return nil, "", errors.New("media image: limits must be positive")
 	}
 	limited := &boundedReader{r: r, remaining: maxBytes}
-	cfg, format, err := image.DecodeConfig(limited)
+	cfg, _, err := image.DecodeConfig(limited)
 	if err != nil {
 		return nil, "", err
 	}

@@ -336,3 +336,39 @@ func TestRegisterPackCommandsRejectsReRegister(t *testing.T) {
 		t.Error("duplicate pack registration accepted")
 	}
 }
+
+func TestPackMetaOwnerRouteSetsGlobalIdentity(t *testing.T) {
+	h := newPackHarness(t, &fakePackTransport{})
+	route, ok := h.router.Lookup("packmeta")
+	if !ok || !route.Spec.OwnerOnly || route.Spec.Category != "owner" {
+		t.Fatalf("packmeta route ok=%v ownerOnly=%v category=%q", ok, ok && route.Spec.OwnerOnly, route.Spec.Category)
+	}
+	invoke := func(args ...string) error {
+		env := ingest.Envelope{
+			MessageID: "pm1", ChatJID: userJID, SenderJID: userJID,
+			Timestamp: time.Now(), Kind: ingest.KindMessage,
+			Prefix: ".", Command: "packmeta", RawArgs: strings.Join(args, " "), Args: args,
+		}
+		return route.Spec.Handler(context.Background(),
+			&dispatch.CommandContext{Envelope: env, Reply: h.msgr, IsOwner: true})
+	}
+
+	if meta, _ := h.store.Meta(context.Background()); meta.Name != pack.PackName {
+		t.Fatalf("default name = %q", meta.Name)
+	}
+	if err := invoke("name", "Tim", "Goreng"); err != nil {
+		t.Fatalf("set name: %v", err)
+	}
+	if meta, _ := h.store.Meta(context.Background()); meta.Name != "Tim Goreng" {
+		t.Fatalf("name = %q, want Tim Goreng", meta.Name)
+	}
+	if err := invoke("name"); usageMessage(err) == "" {
+		t.Fatalf("empty value err = %v, want usage outcome", err)
+	}
+	if err := invoke("reset"); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if meta, _ := h.store.Meta(context.Background()); meta.Name != pack.PackName {
+		t.Fatalf("after reset name = %q", meta.Name)
+	}
+}

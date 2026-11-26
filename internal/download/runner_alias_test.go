@@ -78,6 +78,19 @@ func TestCookieExplicitFileWins(t *testing.T) {
 	}
 }
 
+// TestCookieMissingExplicitFallsBack mirrors v1 resolveCookieFileFor: a
+// configured override that is not on disk must never be passed to --cookies,
+// otherwise yt-dlp rejects every download. A real generic jar wins instead.
+func TestCookieMissingExplicitFallsBack(t *testing.T) {
+	dir := mkCookieDir(t, "cookies.txt")
+	missing := filepath.Join(dir, "overrides", "ytdlp.txt")
+	got := resolveCookieFile("https://example.com/x", YTDLPOptions{CookiesDir: dir, CookieFile: missing}, true)
+	want := filepath.Join(dir, "cookies.txt")
+	if got != want {
+		t.Errorf("cookie path = %q, want existing fallback %q", got, want)
+	}
+}
+
 // TestAudioFormatOpusForVoice proves the runner accepts the opus audio format
 // the voice-note plan asks for (codec parity, not m4a re-labelled as voice).
 func TestAudioFormatOpusForVoice(t *testing.T) {
@@ -178,8 +191,8 @@ func TestSystemExecCapsNoisyOutput(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("SystemExec deadlocked on a noisy child (pipe not drained)")
 	}
-	if err != nil {
-		t.Fatalf("noisy child error: %v (stderr: %s)", err, stderr)
+	if !errors.Is(err, ErrOutputTruncated) {
+		t.Fatalf("truncated subprocess output must be a failure: %v (stderr: %s)", err, stderr)
 	}
 	if len(stdout) > cap {
 		t.Fatalf("stdout kept %d bytes, want <= %d", len(stdout), cap)

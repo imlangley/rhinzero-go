@@ -32,6 +32,7 @@ import (
 	"time"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/xterm"
 )
 
 // Result is one normalized image hit (v1 provider result shape).
@@ -275,11 +276,20 @@ type Client struct {
 	tokenExpiry time.Time
 }
 
+// xtermFallback applies v1's public defaults when a field is unset
+// (xtermApi.js:8 config default), so an unconfigured install still resolves.
+func xtermFallback(v, def string) string {
+	if strings.TrimSpace(v) == "" {
+		return def
+	}
+	return v
+}
+
 // NewClient fills the documented defaults.
 func NewClient(opts ClientOptions) *Client {
 	c := &Client{
-		XTermURL:          opts.XTermURL,
-		XTermKey:          opts.XTermKey,
+		XTermURL:          xtermFallback(opts.XTermURL, xterm.DefaultURL),
+		XTermKey:          xtermFallback(opts.XTermKey, xterm.DefaultKey),
 		PixivRefreshToken: opts.PixivRefreshToken,
 		PixivAPIBase:      opts.PixivAPIBase,
 		PixivAuthURL:      opts.PixivAuthURL,

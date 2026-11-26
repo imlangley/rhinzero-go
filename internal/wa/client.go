@@ -650,7 +650,7 @@ func (s *Service) handleStatusStory(evt any) {
 	client := s.currentClient()
 	if client != nil && reactswOn && len(emojis) > 0 {
 		emoji := emojis[time.Now().UnixNano()%int64(len(emojis))]
-		chat, senderJID, msgID := msg.Info.Chat, msg.Info.MessageSource.Sender, msg.Info.ID
+		chat, senderJID, msgID := msg.Info.Chat, msg.Info.Sender, msg.Info.ID
 		s.enqueueAux(func() {
 			ctx, cancel := context.WithTimeout(s.rootCtx, 10*time.Second)
 			defer cancel()

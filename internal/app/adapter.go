@@ -16,6 +16,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
@@ -34,9 +35,10 @@ type waAdapter struct {
 	sender *wapkg.Sender
 	client *whatsmeow.Client
 	// db backs the group-ban lookup; botJID the bot-admin flag.
-	db     *store.DB
-	botJID string
-	logger *slog.Logger
+	db        *store.DB
+	botJID    string
+	logger    *slog.Logger
+	packCache *pack.Store
 	// download, setAnnounce, updateParticipants, sendMedia and sendProto are the
 	// client seams; tests inject them to exercise selection/polarity/error
 	// handling and to capture the outbound shape without a live socket.
@@ -44,8 +46,12 @@ type waAdapter struct {
 	download           func(context.Context, *waE2E.Message) ([]byte, error)
 	setAnnounce        func(context.Context, types.JID, bool) error
 	updateParticipants func(context.Context, types.JID, []types.JID, whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
+	leaveGroup         func(context.Context, types.JID) error
 	sendMedia          func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error)
 	sendProto          func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wapkg.SendResult, error)
+	// purgeAntidelete, when set by the runtime, drops a group's in-memory
+	// antidelete history on a confirmed bot-leave (the runtime owns the cache).
+	purgeAntidelete func(chat string)
 }
 
 func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.Logger) *waAdapter {
@@ -54,8 +60,24 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 		logger = slog.New(slog.DiscardHandler)
 	}
 	sender := svc.Sender()
-	return &waAdapter{sender: sender, client: c, db: db, botJID: botJID, logger: logger, download: c.DownloadAny, setAnnounce: c.SetGroupAnnounce,
-		updateParticipants: c.UpdateGroupParticipants, sendMedia: sender.SendMedia, sendProto: sender.SendProto}
+	return &waAdapter{sender: sender, client: c, db: db, botJID: botJID, logger: logger, download: func(ctx context.Context, m *waE2E.Message) ([]byte, error) { return downloadLeaf(ctx, c, m) }, setAnnounce: c.SetGroupAnnounce,
+		updateParticipants: c.UpdateGroupParticipants, leaveGroup: c.LeaveGroup, sendMedia: sender.SendMedia, sendProto: sender.SendProto}
+}
+
+func (w *waAdapter) sendProtoEffect(ctx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
+	result, err := w.sendProto(ctx, to, msg, extra)
+	if err == nil {
+		dispatch.RecordEffect(ctx)
+	}
+	return result, err
+}
+
+func (w *waAdapter) sendMediaEffect(ctx context.Context, to types.JID, spec wapkg.MediaSpec) (wapkg.SendResult, error) {
+	result, err := w.sendMedia(ctx, to, spec)
+	if err == nil {
+		dispatch.RecordEffect(ctx)
+	}
+	return result, err
 }
 
 // ── dispatch.ReplyMessenger ────────────────────────────────────────────────
@@ -122,10 +144,10 @@ func matchEnvelopeTarget(env ingest.Envelope, chatJID, quotedID string) (envelop
 func (w *waAdapter) ReplyText(ctx context.Context, chatJID, quotedID, quotedSender, text string) error {
 	chat := parseJID(chatJID)
 	if quote := w.quoteFor(ctx, chatJID, quotedID, quotedSender); quote != nil {
-		_, err := w.sendProto(ctx, chat, wapkg.ReplyProto(text, *quote), nil)
+		_, err := w.sendProtoEffect(ctx, chat, wapkg.ReplyProto(text, *quote), nil)
 		return err
 	}
-	_, err := w.sender.SendText(ctx, chat, text)
+	_, err := w.sendProtoEffect(ctx, chat, &waE2E.Message{Conversation: proto.String(text)}, nil)
 	return err
 }
 
@@ -179,7 +201,7 @@ func (w *waAdapter) RevokeMessage(ctx context.Context, chatJID, senderJID, msgID
 		}
 	}
 	msg := w.client.BuildRevoke(chat, sender, types.MessageID(msgID))
-	if _, err := w.sendProto(ctx, chat, msg, nil); err != nil {
+	if _, err := w.sendProtoEffect(ctx, chat, msg, nil); err != nil {
 		return fmt.Errorf("wa adapter: revoke: %w", err)
 	}
 	return nil
@@ -217,7 +239,7 @@ func (w *waAdapter) ownJIDs() (types.JID, types.JID) {
 // required interactive nodes (v1 sendContent for ContactsArrayMessage etc.).
 func (w *waAdapter) Send(ctx context.Context, chatJID string, msg *waE2E.Message) error {
 	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
-	if _, err := w.sendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
+	if _, err := w.sendProtoEffect(ctx, parseJID(chatJID), msg, &extra); err != nil {
 		return fmt.Errorf("wa adapter: send: %w", err)
 	}
 	return nil
@@ -242,15 +264,34 @@ func (w *waAdapter) abortReaction(ctx context.Context, cc *dispatch.CommandConte
 // ── commands.MediaMessenger ────────────────────────────────────────────────
 
 func (w *waAdapter) SendSticker(ctx context.Context, chatJID, quotedID string, webp []byte) error {
-	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindSticker, Data: webp, MimeType: "image/webp",
 		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
+	if err == nil && quotedID != "" {
+		if captureErr := CaptureSticker(ctx, w.packCache, chatJID, webp); captureErr != nil {
+			w.logger.Warn("sticker_capture_failed", "err", captureErr)
+		}
+	}
+	return err
+}
+
+func (w *waAdapter) SendSoundSticker(ctx context.Context, chatJID, quotedID string, webp, opus []byte, durationMS uint32, waveform []byte) error {
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
+		Kind: wapkg.MediaKindSticker, Data: webp, MimeType: "image/webp",
+		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
+		Sound: &wapkg.SoundStickerAudio{Data: opus, DurationMS: durationMS, Waveform: waveform},
+	})
+	if err == nil && quotedID != "" {
+		if captureErr := CaptureSoundSticker(ctx, w.packCache, chatJID, webp, opus, durationMS, waveform); captureErr != nil {
+			w.logger.Warn("sound_sticker_capture_failed", "err", captureErr)
+		}
+	}
 	return err
 }
 
 func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption string, img []byte) error {
-	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindImage, Data: img, Caption: caption,
 		MimeType: imageMime(img),
 		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
@@ -259,7 +300,7 @@ func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption st
 }
 
 func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption string, video []byte) error {
-	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindVideo, Data: video, Caption: caption,
 		MimeType: videoMime(video),
 		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
@@ -274,7 +315,7 @@ func (w *waAdapter) SendAudio(ctx context.Context, chatJID, quotedID string, aud
 		// make WhatsApp show a broken clip (v1 audioMessage mime gating).
 		spec.MimeType = "audio/ogg; codecs=opus"
 	}
-	_, err := w.sendMedia(ctx, parseJID(chatJID), spec)
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), spec)
 	return err
 }
 
@@ -289,7 +330,7 @@ func (w *waAdapter) SendAudioMime(ctx context.Context, chatJID, quotedID, mimeTy
 	if int64(len(audio)) > mediaAudioVideoCap {
 		return fmt.Errorf("wa adapter: send audio: %d bytes exceeds the %d byte cap", len(audio), mediaAudioVideoCap)
 	}
-	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindAudio, Data: audio, MimeType: mimeType,
 		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
@@ -311,7 +352,7 @@ func (w *waAdapter) SendVideoGif(ctx context.Context, chatJID, quotedID string, 
 	if !isMP4(video) {
 		return errors.New("wa adapter: send gif: payload is not an MP4 container")
 	}
-	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindVideo, Data: video, MimeType: "video/mp4", GifPlayback: true,
 		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
@@ -326,7 +367,7 @@ func (w *waAdapter) SendRichHTML(ctx context.Context, chatJID string, msg *waE2E
 		return errors.New("wa adapter: send rich html: nil message")
 	}
 	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
-	if _, err := w.sendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
+	if _, err := w.sendProtoEffect(ctx, parseJID(chatJID), msg, &extra); err != nil {
 		return fmt.Errorf("wa adapter: send rich html: %w", err)
 	}
 	return nil
@@ -348,7 +389,7 @@ func (w *waAdapter) SendDocument(ctx context.Context, chatJID, quotedID, fileNam
 	if name == "" {
 		return errors.New("wa adapter: send document: empty file name")
 	}
-	_, err := w.sendMedia(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind:     wapkg.MediaKindDocument,
 		Data:     data,
 		MimeType: resolveDocumentMime(mime, data),
@@ -356,6 +397,43 @@ func (w *waAdapter) SendDocument(ctx context.Context, chatJID, quotedID, fileNam
 		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err
+}
+
+// SendDocumentCaption is the document variant that carries a bounded metadata
+// card in the proto caption (DocumentMessage supports Caption). It keeps the
+// same validation as SendDocument.
+func (w *waAdapter) SendDocumentCaption(ctx context.Context, chatJID, quotedID, fileName, mime, caption string, data []byte) error {
+	if len(data) == 0 {
+		return errors.New("wa adapter: send document: empty payload")
+	}
+	if int64(len(data)) > mediaDocumentCap {
+		return fmt.Errorf("wa adapter: send document: %d bytes exceeds the %d byte cap", len(data), mediaDocumentCap)
+	}
+	name := strings.TrimSpace(fileName)
+	if name == "" {
+		return errors.New("wa adapter: send document: empty file name")
+	}
+	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
+		Kind:     wapkg.MediaKindDocument,
+		Data:     data,
+		MimeType: resolveDocumentMime(mime, data),
+		FileName: name,
+		Caption:  caption,
+		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
+	})
+	return err
+}
+
+// SendAudioCaption emits one metadata text stanza before the audio. WA's
+// AudioMessage has no caption field, so this is a separate acknowledged send;
+// a send failure does not replay an already accepted audio message.
+func (w *waAdapter) SendAudioCaption(ctx context.Context, chatJID, quotedID, caption string, audio []byte, ptt bool) error {
+	if strings.TrimSpace(caption) != "" {
+		if err := w.ReplyText(ctx, chatJID, quotedID, "", caption); err != nil {
+			return fmt.Errorf("wa adapter: audio caption: %w", err)
+		}
+	}
+	return w.SendAudio(ctx, chatJID, quotedID, audio, ptt)
 }
 
 // isMP4 reports whether data starts with an ISO-BMFF (MP4) ftyp box, the
@@ -384,6 +462,15 @@ func parseJID(s string) types.JID {
 	return jid
 }
 
+// SendAlbum delegates one multi-item album to the shared sender. The sender's
+// partial-result contract is returned verbatim — no sequential fallback here.
+func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
+	if w.sender == nil {
+		return wapkg.AlbumResult{}, errors.New("wa adapter: send album: sender unavailable")
+	}
+	return w.sender.SendAlbum(ctx, to, sources)
+}
+
 // ── commands.GroupActionTransport ──────────────────────────────────────────
 //
 // Direct whatsmeow group IQs (v1 client.group.*).
@@ -396,6 +483,9 @@ func (w *waAdapter) GroupInviteLink(ctx context.Context, groupJID string, reset 
 	link, err := w.client.GetGroupInviteLink(ctx, jid, reset)
 	if err != nil {
 		return "", fmt.Errorf("wa adapter: invite link: %w", err)
+	}
+	if reset {
+		dispatch.RecordEffect(ctx)
 	}
 	return link, nil
 }
@@ -410,6 +500,7 @@ func (w *waAdapter) GroupSetOpen(ctx context.Context, groupJID string, locked bo
 	if err := w.setAnnounce(ctx, jid, locked); err != nil {
 		return fmt.Errorf("wa adapter: set announce: %w", err)
 	}
+	dispatch.RecordEffect(ctx)
 	return nil
 }
 
@@ -528,6 +619,7 @@ func (w *waAdapter) groupMemberMutation(ctx context.Context, groupJID, userJID s
 	if !matched {
 		return fmt.Errorf("wa adapter: %s participant: target %s missing from result", action, want.String())
 	}
+	dispatch.RecordEffect(ctx)
 	return nil
 }
 
@@ -618,12 +710,45 @@ func videoMime(data []byte) string {
 	return "video/mp4"
 }
 
+// mediaDownloader is the typed-download seam onto *whatsmeow.Client; the
+// interface lets a test prove which concrete message type is selected without
+// a live socket (client.Download fits it directly).
+type mediaDownloader interface {
+	Download(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
+}
+
+// downloadLeaf resolves msg's unwrapped leaf to its concrete downloadable type
+// and calls the typed Download. This replaces the deprecated DownloadAny (which
+// matched only the top-level frames, not the ingest-unwrapped leaf the envelope
+// and DetectMediaKind already operate on). Unsupported leaves keep the same
+// "nothing downloadable" error DownloadAny returned.
+func downloadLeaf(ctx context.Context, cli mediaDownloader, msg *waE2E.Message) ([]byte, error) {
+	inner, _ := ingest.UnwrapMessage(msg)
+	if inner == nil {
+		return nil, whatsmeow.ErrNothingDownloadableFound
+	}
+	switch {
+	case inner.GetImageMessage() != nil:
+		return cli.Download(ctx, inner.GetImageMessage())
+	case inner.GetVideoMessage() != nil:
+		return cli.Download(ctx, inner.GetVideoMessage())
+	case inner.GetAudioMessage() != nil:
+		return cli.Download(ctx, inner.GetAudioMessage())
+	case inner.GetDocumentMessage() != nil:
+		return cli.Download(ctx, inner.GetDocumentMessage())
+	case inner.GetStickerMessage() != nil:
+		return cli.Download(ctx, inner.GetStickerMessage())
+	default:
+		return nil, whatsmeow.ErrNothingDownloadableFound
+	}
+}
+
 // downloadMedia resolves the command's media bytes: the quoted target when it
 // carries media, else the attached message. The metadata FileLength is checked
-// against the kind's cap before the download (DownloadAny allocates the whole
-// body up front), the fetched size is checked again, and the fetch runs under
-// mediaFetchTimeout. Errors (never empty+nil) so the command layer refunds the
-// user's credits.
+// against the kind's cap before the download (the typed Download allocates the
+// whole body up front), the fetched size is checked again, and the fetch runs
+// under mediaFetchTimeout. Errors (never empty+nil) so the command layer
+// refunds the user's credits.
 func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
 	raw := env.Raw
 	declared := env.Media.MimeType
@@ -692,6 +817,10 @@ func (w *waAdapter) forgetOnBotLeave(ctx context.Context, evt *events.GroupInfo)
 		// Best-effort (v1): a store failure never breaks the event path.
 		if err := groups.ForgetChat(ctx, w.db, evt.JID.String()); err != nil {
 			w.logger.Warn("group_archive_forget_failed", "jid", evt.JID.String(), "err", err.Error())
+		}
+		// Clear the group's in-memory antidelete history too (no group archive).
+		if w.purgeAntidelete != nil {
+			w.purgeAntidelete(evt.JID.String())
 		}
 		return
 	}
@@ -766,6 +895,7 @@ func (t ephemeralTransport) setGroupTimer(ctx context.Context, groupJID string, 
 	if err := t.client.SetDisappearingTimer(ctx, jid, d, time.Now()); err != nil {
 		return fmt.Errorf("ephemeral transport: set group timer: %w", err)
 	}
+	dispatch.RecordEffect(ctx)
 	return nil
 }
 
@@ -773,6 +903,7 @@ func (t ephemeralTransport) SetDefaultDisappearingMode(ctx context.Context, dura
 	if err := t.client.SetDefaultDisappearingTimer(ctx, time.Duration(durationSec)*time.Second); err != nil {
 		return fmt.Errorf("ephemeral transport: set default timer: %w", err)
 	}
+	dispatch.RecordEffect(ctx)
 	return nil
 }
 
@@ -795,7 +926,7 @@ func (t ephemeralTransport) QueryGroupMetadata(ctx context.Context, groupJID str
 			}
 		}
 	}
-	return ephemeral.GroupMeta{JID: groupJID, Ephemeral: info.GroupEphemeral.DisappearingTimer, IsBotAdmin: isAdmin}, nil
+	return ephemeral.GroupMeta{JID: groupJID, Ephemeral: info.DisappearingTimer, IsBotAdmin: isAdmin}, nil
 }
 
 // buildEphemeralToggle returns the Deps.EphemeralToggle closure: account
@@ -837,7 +968,7 @@ func buildEphemeralToggle(svc *wapkg.Service, botJID string) ephemeral.ToggleFun
 // biz/bot nodes the payload needs (v1 carousel.js resolveInteractiveNodes).
 func (w *waAdapter) SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error {
 	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
-	if _, err := w.sendProto(ctx, parseJID(chatJID), msg, &extra); err != nil {
+	if _, err := w.sendProtoEffect(ctx, parseJID(chatJID), msg, &extra); err != nil {
 		return fmt.Errorf("wa adapter: send interactive: %w", err)
 	}
 	return nil

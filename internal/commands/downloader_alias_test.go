@@ -1,8 +1,11 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,26 +23,46 @@ import (
 type fakeDownloadExec struct {
 	mu    sync.Mutex
 	calls [][]string
+	bins  []string
 	// size, when > 0, makes the fabricated output file exactly this many bytes
 	// (used to exercise the caller's RAM cap).
 	size int
+	// metadata, when set, is returned by the metadata-only yt-dlp invocation.
+	// It is not a download call and must not pollute recorded args.
+	metadata string
 }
 
 func (f *fakeDownloadExec) Run(_ context.Context, opts download.ExecOptions) (string, string, error) {
+	if hasArg(opts.Args, "--dump-single-json") {
+		if f.metadata == "" {
+			return "", "", errors.New("download fixture has no metadata response")
+		}
+		return f.metadata, "", nil
+	}
 	f.mu.Lock()
 	f.calls = append(f.calls, append([]string{}, opts.Args...))
+	f.bins = append(f.bins, opts.Binary)
 	size := f.size
 	f.mu.Unlock()
 
+	if opts.Dir == "" {
+		return "", "", errors.New("download test fake requires an isolated output directory")
+	}
 	prefix := "__RHIN_YTDLP_FILE__:"
 	ext := mediaExtForArgs(opts.Args)
-	switch {
-	case hasArg(opts.Args, "--filename"): // gallery-dl
+	if hasArg(opts.Args, "--filename") { // gallery-dl
 		prefix = "__RHIN_GALLERY_DL_FILE__:"
 		ext = ".jpg"
 	}
 	path := filepath.Join(opts.Dir, "media"+ext)
 	payload := []byte("media-bytes")
+	if ext == ".jpg" {
+		var encoded bytes.Buffer
+		if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+			return "", "", err
+		}
+		payload = encoded.Bytes()
+	}
 	if size > 0 {
 		payload = make([]byte, size)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
@@ -58,55 +59,91 @@ func TestLeaseFailedCommitDoesNotConsumeGuard(t *testing.T) {
 	if got := leaseStateOf(t, db, txID); got != "refunded" {
 		t.Fatalf("status = %s, want refunded", got)
 	}
-	p, _ := db.GetProfile(ctx, CanonicalUserJID(jid))
-	if p.Credits != 100 {
-		t.Fatalf("balance = %d, want 100", p.Credits)
+	p, err := db.GetProfile(ctx, CanonicalUserJID(jid))
+	if err != nil || p.DailyCredits != 40 || p.Credits != 100 {
+		t.Fatalf("buckets after failed-commit recovery = %+v, %v; want 40/100", p, err)
+	}
+	ledger, err := db.GetTransaction(ctx, txID)
+	if err != nil || ledger.Refunded != 1 || ledger.DailyUsed != 1 || ledger.BalanceUsed != 0 {
+		t.Fatalf("ledger after failed-commit recovery = %+v, %v", ledger, err)
 	}
 }
 
-// TestLeaseFailedRefundRetryable proves a FAILED Refund stays retryable and a
-// later Refund succeeds exactly once.
+// A failed refund preserves pending or committed state and remains retryable.
 func TestLeaseFailedRefundRetryable(t *testing.T) {
-	db := newTestDB(t)
-	ctx := context.Background()
-	svc := NewService(db)
-	jid := "628111111202"
-	if _, err := db.GetOrCreateProfile(ctx, CanonicalUserJID(jid), "T"); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AddCredits(ctx, CanonicalUserJID(jid), 100); err != nil {
-		t.Fatal(err)
-	}
-	lease, err := svc.ReserveForCommand(ctx, jid, "paid", false)
-	if err != nil {
-		t.Fatalf("reserve: %v", err)
-	}
-	txID := lease.TxID
-
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, rerr := lease.Refund(canceled, false, "first"); rerr == nil {
-		t.Fatal("Refund(canceled) = nil err, want error")
-	}
-	if got := leaseStateOf(t, db, txID); got != "reserved" {
-		t.Fatalf("status after failed refund = %s, want reserved", got)
-	}
-	amount, rerr := lease.Refund(ctx, false, "second")
-	if rerr != nil {
-		t.Fatalf("retry refund: %v", rerr)
-	}
-	if amount != 1 {
-		t.Fatalf("retry refund amount = %d, want 1", amount)
-	}
-	if got := leaseStateOf(t, db, txID); got != "refunded" {
-		t.Fatalf("status = %s, want refunded", got)
+	for _, committed := range []bool{false, true} {
+		status := "reserved"
+		if committed {
+			status = "committed"
+		}
+		t.Run(status, func(t *testing.T) {
+			db := newTestDB(t)
+			ctx := context.Background()
+			svc := NewService(db)
+			jid := CanonicalUserJID("628111111202")
+			if _, err := db.GetOrCreateProfile(ctx, jid, "T"); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetDailyCredits(ctx, jid, 10, WIBWindow(time.Now()).Key); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.AddCredits(ctx, jid, 100); err != nil {
+				t.Fatal(err)
+			}
+			lease, err := svc.ReserveForCommandSpec(ctx, jid, "paid", false, CostSpec{Cost: 25})
+			if err != nil {
+				t.Fatalf("reserve: %v", err)
+			}
+			if committed {
+				if err := lease.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := db.GetProfile(ctx, jid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger, err := db.GetTransaction(ctx, lease.TxID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			priorState := lease.state
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			if amount, rerr := lease.Refund(canceled, false, "first"); rerr == nil || amount != 0 {
+				t.Fatalf("Refund(canceled) = %d, %v; want 0, error", amount, rerr)
+			}
+			if lease.state != priorState || lease.Committed != committed {
+				t.Fatalf("failed refund changed lease: state=%d committed=%v", lease.state, lease.Committed)
+			}
+			after, err := db.GetProfile(ctx, jid)
+			if err != nil || *after != *before {
+				t.Fatalf("failed refund changed profile: %+v, %v", after, err)
+			}
+			afterLedger, err := db.GetTransaction(ctx, lease.TxID)
+			if err != nil || afterLedger != ledger {
+				t.Fatalf("failed refund changed ledger: %+v, %v", afterLedger, err)
+			}
+			if amount, rerr := lease.Refund(ctx, false, "second"); rerr != nil || amount != 25 {
+				t.Fatalf("retry refund = %d, %v; want 25, nil", amount, rerr)
+			}
+			after, err = db.GetProfile(ctx, jid)
+			if err != nil || after.DailyCredits != 10 || after.Credits != 100 {
+				t.Fatalf("retry buckets = %+v, %v; want 10/100", after, err)
+			}
+			afterLedger, err = db.GetTransaction(ctx, lease.TxID)
+			if err != nil || afterLedger.Status != "refunded" || afterLedger.Refunded != 25 || afterLedger.Reason != "second" {
+				t.Fatalf("retry ledger = %+v, %v", afterLedger, err)
+			}
+			if amount, rerr := lease.Refund(ctx, false, "third"); rerr != nil || amount != 0 {
+				t.Fatalf("repeat retry refund = %d, %v; want 0, nil", amount, rerr)
+			}
+		})
 	}
 }
 
-// TestLeaseOppositeFinalizationRejected proves the documented outcome: once a
-// lease is committed, a Refund returns ErrLeaseFinalized and does not silently
-// mutate the ledger; once refunded, a Commit returns ErrLeaseFinalized.
-func TestLeaseOppositeFinalizationRejected(t *testing.T) {
+// A committed lease may refund once; a refunded lease cannot be committed.
+func TestLeaseCommittedRefundAndRefundedCommit(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	svc := NewService(db)
@@ -118,19 +155,41 @@ func TestLeaseOppositeFinalizationRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Committed → refund rejected.
-	l1, err := svc.ReserveForCommand(ctx, jid, "paid", false)
+	// Committed → refund restores the original buckets exactly once.
+	w := WIBWindow(time.Now())
+	if err := db.SetDailyCredits(ctx, CanonicalUserJID(jid), 10, w.Key); err != nil {
+		t.Fatal(err)
+	}
+	l1, err := svc.ReserveForCommandSpec(ctx, jid, "paid", false, CostSpec{Cost: 25})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := l1.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	if _, rerr := l1.Refund(ctx, false, "too late"); rerr != ErrLeaseFinalized {
-		t.Fatalf("Refund after commit = %v, want ErrLeaseFinalized", rerr)
+	if amount, rerr := l1.Refund(ctx, false, "after commit"); rerr != nil || amount != 25 {
+		t.Fatalf("Refund after commit = %d, %v; want 25, nil", amount, rerr)
 	}
-	if got := leaseStateOf(t, db, l1.TxID); got != "committed" {
-		t.Fatalf("status = %s, want committed (refund must not mutate)", got)
+	if l1.Committed || l1.state != leaseRefunded {
+		t.Fatalf("lease after refund = committed:%v state:%d", l1.Committed, l1.state)
+	}
+	ledger, err := db.GetTransaction(ctx, l1.TxID)
+	if err != nil || ledger.Status != "refunded" || ledger.Refunded != 25 || ledger.DailyUsed != 10 || ledger.BalanceUsed != 15 {
+		t.Fatalf("ledger after committed refund = %+v, %v", ledger, err)
+	}
+	p, err := db.GetProfile(ctx, CanonicalUserJID(jid))
+	if err != nil || p.DailyCredits != 10 || p.Credits != 100 {
+		t.Fatalf("buckets after committed refund = %+v, %v; want 10/100", p, err)
+	}
+	if amount, rerr := l1.Refund(ctx, false, "again"); rerr != nil || amount != 0 {
+		t.Fatalf("repeated committed refund = %d, %v; want 0, nil", amount, rerr)
+	}
+	unchanged, err := db.GetTransaction(ctx, l1.TxID)
+	if err != nil || unchanged != ledger {
+		t.Fatalf("repeated refund changed ledger = %+v, %v", unchanged, err)
+	}
+	if err := l1.Commit(ctx); err != ErrLeaseFinalized {
+		t.Fatalf("Commit after committed refund = %v, want ErrLeaseFinalized", err)
 	}
 
 	// Refunded → commit rejected.
@@ -223,9 +282,8 @@ func TestReserveForCommandSpecBillsPassedSpecKeepsTrigger(t *testing.T) {
 	}
 }
 
-// TestLeaseConcurrentCommitRefund proves the mutex serializes racing
-// finalizations: exactly one completes, the other is a no-op or
-// ErrLeaseFinalized, and the ledger reflects a single outcome.
+// The mutex serializes racing Commit/Refund calls: Refund always completes,
+// whether Commit wins first or rejects the already-refunded lease.
 func TestLeaseConcurrentCommitRefund(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
@@ -243,13 +301,25 @@ func TestLeaseConcurrentCommitRefund(t *testing.T) {
 			t.Fatalf("reserve: %v", err)
 		}
 		var wg sync.WaitGroup
+		var commitErr, refundErr error
+		var amount int64
 		wg.Add(2)
-		go func() { defer wg.Done(); _ = lease.Commit(ctx) }()
-		go func() { defer wg.Done(); _, _ = lease.Refund(ctx, false, "race") }()
+		go func() { defer wg.Done(); commitErr = lease.Commit(ctx) }()
+		go func() { defer wg.Done(); amount, refundErr = lease.Refund(ctx, false, "race") }()
 		wg.Wait()
-		status := leaseStateOf(t, db, lease.TxID)
-		if status != "committed" && status != "refunded" {
-			t.Fatalf("race %d: status = %s, want exactly one of committed/refunded", i, status)
+		if commitErr != nil && commitErr != ErrLeaseFinalized {
+			t.Fatalf("race %d: commit = %v", i, commitErr)
 		}
+		if refundErr != nil || amount != 1 {
+			t.Fatalf("race %d: refund = %d, %v; want 1, nil", i, amount, refundErr)
+		}
+		ledger, err := db.GetTransaction(ctx, lease.TxID)
+		if err != nil || ledger.Status != "refunded" || ledger.Refunded != 1 {
+			t.Fatalf("race %d: ledger = %+v, %v; want refunded/1", i, ledger, err)
+		}
+	}
+	p, err := db.GetProfile(ctx, CanonicalUserJID(jid))
+	if err != nil || p.DailyCredits != 40 || p.Credits != 100 {
+		t.Fatalf("racing refunds changed buckets = %+v, %v; want 40/100", p, err)
 	}
 }

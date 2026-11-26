@@ -1,31 +1,23 @@
 // pack_transport.go — the live `.pack send` transport plus the two boot-shell
 // seams the parent calls (open the cache, capture on real sticker sends).
 //
-// WHAT THIS IS NOT: a native WhatsApp sticker-pack (StickerPackMessage) send.
-// The pinned whatsmeow (c88388f9) exposes whatsmeow.MediaStickerPack but has NO
-// media type for the pack thumbnail ("WhatsApp Sticker Pack Thumbnail Keys" /
-// /mms/thumbnail-sticker-pack) that a StickerPackMessage's thumbnail* fields
-// require. A native pack therefore cannot be assembled on this pin, so this
-// transport uses the documented fallback and says so plainly: it delivers the
-// requested bounded pack as a sequence of ordinary sticker messages, one at a
-// time, streaming each sticker's bytes from the per-chat scope. No code here
-// claims a StickerPackMessage was sent and nothing here renders an ACK that
-// would imply one.
-//
-// Partial sends are reported truthfully: if some stickers cannot be read, or a
-// send fails partway, the returned error carries how many actually went out, so
-// the command layer never tells the user a full pack was delivered when it was
-// not.
+// `.pack send <n>` sends ONE native WhatsApp StickerPackMessage: ZIP + JPEG
+// cover are encrypted with one shared media key, uploaded through the pinned
+// whatsmeow client, and the single proto goes through the shared SendProto
+// funnel. See internal/wa/sticker_pack.go for the Zapo-derived wire contract.
+// There is no sequential-sticker fallback: a partial or failed send is an
+// error, never a claimed successful pack.
 package app
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
+	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 )
 
 // OpenPackCache opens the per-chat sticker cache the `.pack` family reads. The
@@ -48,51 +40,40 @@ func CaptureSticker(ctx context.Context, store *pack.Store, chatID string, webp 
 	return store.Capture(ctx, chatID, webp)
 }
 
-// NewPackTransport builds the live transport. media is the adapter's
-// commands.MediaMessenger (SendSticker); it is nil in headless boots, where the
-// transport reports a clear error instead of panicking.
-func NewPackTransport(media commands.MediaMessenger, logger *slog.Logger) commands.PackTransport {
-	return &packTransport{media: media, logger: logger}
+// CaptureSoundSticker records both payloads only after the transport accepts them.
+func CaptureSoundSticker(ctx context.Context, store *pack.Store, chatID string, webp, audio []byte, durationMS uint32, waveform []byte) error {
+	if store == nil || len(webp) == 0 {
+		return nil
+	}
+	return store.CaptureSound(ctx, chatID, webp, audio, durationMS, waveform)
+}
+
+// nativePackSender is the narrow transport seam. The live waAdapter implements
+// it; headless tests inject a fake and never open a WhatsApp socket.
+type nativePackSender interface {
+	SendStickerPack(ctx context.Context, chatJID string, b *pack.Bundle) error
+}
+
+// NewPackTransport builds the live transport. sender is the adapter bound to
+// the active WhatsApp sender/client; nil reports a clear error instead of
+// panicking in a headless boot.
+func NewPackTransport(sender nativePackSender, _ *slog.Logger) commands.PackTransport {
+	return &packTransport{sender: sender}
 }
 
 type packTransport struct {
-	media  commands.MediaMessenger
-	logger *slog.Logger
+	sender nativePackSender
 }
 
-// PartialSendError reports how many of a pack's stickers actually went out
-// before the send stopped. It carries the real counts so logs and callers never
-// record a partial delivery as a completed pack; the command layer marks the
-// media failure and the dispatcher owns the single user-facing line.
-type PartialSendError struct {
-	Sent  int
-	Total int
-	Err   error
-}
-
-func (e *PartialSendError) Error() string {
-	return fmt.Sprintf("pack transport: sent %d of %d stickers: %v", e.Sent, e.Total, e.Err)
-}
-
-func (e *PartialSendError) Unwrap() error { return e.Err }
-
-// SendStickerPack sends the bundle's stickers as sequential sticker messages to
-// chatJID. This is the documented fallback, NOT a native pack send. An
-// unreadable sticker is skipped (v1 parity: one bad sticker never kills the
-// pack), but the returned error is truthful: whenever sent < total — because a
-// sticker could not be read, a send failed partway, or the context was canceled
-// — it is a *PartialSendError carrying the real counts. nil means every sticker
-// went out.
-//
-// A bundle carries the hashed chat scope it was built for; if that scope does
-// not match chatJID this refuses to send, so a caller cannot leak chat A's pack
-// into chat B by passing a stale bundle.
+// SendStickerPack sends the bundle as one native pack to chatJID. A bundle
+// carries the hashed chat scope it was built for; a stale bundle cannot leak
+// chat A's pack into chat B. Errors preserve the sender's cause.
 func (t *packTransport) SendStickerPack(ctx context.Context, chatJID string, b *pack.Bundle) error {
 	if t == nil {
 		return errors.New("pack transport: nil transport")
 	}
-	if t.media == nil {
-		return errors.New("pack transport: no media messenger")
+	if t.sender == nil {
+		return errors.New("pack transport: no pack sender")
 	}
 	if b == nil || len(b.Stickers) == 0 {
 		return pack.ErrPackEmpty
@@ -100,32 +81,20 @@ func (t *packTransport) SendStickerPack(ctx context.Context, chatJID string, b *
 	if b.Scope != "" && b.Scope != pack.ScopeKey(chatJID) {
 		return errors.New("pack transport: bundle scope does not match chat")
 	}
-	total := len(b.Stickers)
-	sent := 0
-	for _, ref := range b.Stickers {
-		if err := ctx.Err(); err != nil {
-			return &PartialSendError{Sent: sent, Total: total, Err: err}
-		}
-		raw, err := b.StickerBytes(ctx, ref.Hash)
-		if err != nil {
-			// One unreadable sticker must not abort the whole pack, but it does
-			// mean fewer than `total` stickers go out — recorded below.
-			t.warn("pack_sticker_unreadable", "hash", ref.Hash, "err", err.Error())
-			continue
-		}
-		if err := t.media.SendSticker(ctx, chatJID, "", raw); err != nil {
-			return &PartialSendError{Sent: sent, Total: total, Err: err}
-		}
-		sent++
-	}
-	if sent < total {
-		return &PartialSendError{Sent: sent, Total: total, Err: errors.New("some stickers could not be read")}
-	}
-	return nil
+	return t.sender.SendStickerPack(ctx, chatJID, b)
 }
 
-func (t *packTransport) warn(msg string, args ...any) {
-	if t.logger != nil {
-		t.logger.Warn(msg, args...)
+// SendStickerPack is the waAdapter's native-pack implementation. The proto
+// send already went through Sender.SendProto (hooks included); recording the
+// effect here prevents a later reaction failure from replaying an accepted
+// pack send.
+func (w *waAdapter) SendStickerPack(ctx context.Context, chatJID string, b *pack.Bundle) error {
+	if w == nil || w.sender == nil {
+		return errors.New("pack transport: no WhatsApp sender")
 	}
+	if _, err := wapkg.NewStickerPackSender(w.sender, w.client).Send(ctx, parseJID(chatJID), b); err != nil {
+		return err
+	}
+	dispatch.RecordEffect(ctx)
+	return nil
 }

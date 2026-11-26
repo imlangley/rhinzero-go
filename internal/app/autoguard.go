@@ -86,7 +86,7 @@ func aiGuardHasNumericCode(text string) bool {
 // dash-separated groups allowed. RE2 has no lookahead, so tokenize and test.
 func aiGuardHasAlphaCode(text string) bool {
 	for _, tok := range strings.FieldsFunc(text, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-'
 	}) {
 		if len(tok) < 5 || len(tok) > 12 {
 			continue

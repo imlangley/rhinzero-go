@@ -549,6 +549,11 @@ func readBoundedFile(path string, cap int64) ([]byte, error) {
 	if int64(len(out)) > cap {
 		return nil, fmt.Errorf("ffmpeg: output exceeds the %d byte cap after read", cap)
 	}
+	// A zero-byte output is a failed conversion, not a result: callers would
+	// otherwise send empty bytes as a successful media message.
+	if len(out) == 0 {
+		return nil, errors.New("ffmpeg: output is empty")
+	}
 	return out, nil
 }
 

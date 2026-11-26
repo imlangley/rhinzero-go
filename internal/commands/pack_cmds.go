@@ -1,6 +1,7 @@
 // pack_cmds.go — the `.pack` sticker-pack command family (v1
 // helpers/Events/pack.js): `.pack`/`.pack list` show the chat's packs, `.pack
-// info` prints the chat's pool stats, `.pack send <n>` delivers one pack.
+// info` prints the chat's pool stats, `.pack send <n>` delivers one native
+// WhatsApp sticker pack.
 //
 // Privacy: packs are scoped to the invoking chat (pack.Store keys stickers by
 // the hashed canonical chat id), so a pack only ever contains stickers this bot
@@ -27,6 +28,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -42,11 +44,9 @@ const (
 
 // PackTransport delivers one built pack to a chat. The command layer builds the
 // pack.Bundle (ZIP + cover/tray + ordered sticker list) and hands it over; the
-// live implementation (internal/app) sends the stickers as sequential sticker
-// messages because the pinned whatsmeow cannot assemble a native
-// StickerPackMessage (see internal/app/pack_transport.go). A native-capable
-// transport can be wired later without touching the command layer. The
-// transport never owns the bundle: the caller removes it after the call.
+// live implementation (internal/app) uploads the ZIP and cover with one media
+// key and sends one native StickerPackMessage (internal/wa/sticker_pack.go).
+// The transport never owns the bundle: the caller removes it after the call.
 type PackTransport interface {
 	SendStickerPack(ctx context.Context, chatJID string, b *pack.Bundle) error
 }
@@ -64,7 +64,7 @@ type PackDeps struct {
 // not call this itself — the parent wires it after the pack store is opened, so
 // the command layer never reaches for process-global state.
 func RegisterPackCommands(reg *dispatch.Registry, pd *PackDeps) error {
-	return reg.Register(dispatch.RouteSpec{
+	if err := reg.Register(dispatch.RouteSpec{
 		Name: "pack",
 		Aliases: []string{
 			"spack", "stikerpack", "stickerpack", "packstiker", "packsticker",
@@ -73,6 +73,17 @@ func RegisterPackCommands(reg *dispatch.Registry, pd *PackDeps) error {
 		Category:    "maker",
 		Description: "Daftar & kirim sticker pack",
 		Handler:     packCmd(pd),
+	}); err != nil {
+		return err
+	}
+	// The pack identity is bot-wide, so only the owner may change it.
+	return reg.Register(dispatch.RouteSpec{
+		Name:        "packmeta",
+		Aliases:     []string{"setpack", "packidentity"},
+		Category:    "owner",
+		Description: "Atur nama/publisher pack (owner)",
+		OwnerOnly:   true,
+		Handler:     packMetaCmd(pd),
 	})
 }
 
@@ -97,6 +108,73 @@ func packCmd(pd *PackDeps) dispatch.HandlerFunc {
 	}
 }
 
+// packMetaCmd is the owner-only global pack-identity control: the minimal CRUD
+// seam for a future admin panel (it calls the same pack.Store methods a panel
+// route would). Identity is text only, so it leaks no per-chat sticker data.
+func packMetaCmd(pd *PackDeps) dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if pd == nil || pd.Store == nil {
+			return &dispatch.UsageError{Message: packNotReady}
+		}
+		env := cc.Envelope
+		sub := ""
+		if len(env.Args) > 0 {
+			sub = strings.ToLower(strings.TrimSpace(env.Args[0]))
+		}
+		switch sub {
+		case "name", "nama":
+			return packMetaApply(ctx, cc, pd, true)
+		case "publisher", "author", "penerbit":
+			return packMetaApply(ctx, cc, pd, false)
+		case "reset", "hapus":
+			if err := pd.Store.ResetMeta(ctx); err != nil {
+				return fmt.Errorf("pack meta reset: %w", err)
+			}
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+				"identitas pack direset ke default")
+		default:
+			meta, err := pd.Store.Meta(ctx)
+			if err != nil {
+				return fmt.Errorf("pack meta: %w", err)
+			}
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf(
+				"📦 pack: *%s* by %s\n.packmeta name <teks> • .packmeta publisher <teks> • .packmeta reset",
+				meta.Name, meta.Publisher))
+		}
+	}
+}
+
+// packMetaApply sets one field of the global identity. Bad input (missing or
+// too-long text) is a usage outcome; a real store failure keeps its cause.
+func packMetaApply(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps, isName bool) error {
+	env := cc.Envelope
+	field := "publisher"
+	if isName {
+		field = "name"
+	}
+	val := ""
+	if len(env.Args) >= 2 {
+		val = strings.TrimSpace(strings.Join(env.Args[1:], " "))
+	}
+	if val == "" || len(val) > pack.MaxPackMetaLen {
+		return &dispatch.UsageError{Message: fmt.Sprintf("pakai: .packmeta %s <teks> (maks %d)", field, pack.MaxPackMetaLen)}
+	}
+	meta, err := pd.Store.Meta(ctx)
+	if err != nil {
+		return fmt.Errorf("pack meta: %w", err)
+	}
+	if isName {
+		meta.Name = val
+	} else {
+		meta.Publisher = val
+	}
+	if err := pd.Store.SetMeta(ctx, meta); err != nil {
+		return fmt.Errorf("pack meta set: %w", err)
+	}
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+		fmt.Sprintf("✅ pack %s = *%s*", field, val))
+}
+
 // packInfo prints the chat's pool aggregate (v1 pack.js getPackStats shape).
 func packInfo(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) error {
 	stats, err := pd.Store.Stats(ctx, cc.Envelope.ChatJID)
@@ -108,7 +186,7 @@ func packInfo(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf(
 		"📦 *%s* by %s\n%d sticker • %d animated • %d pack\nMaksimal %d sticker per pack, dibagi berurutan tanpa duplikat.",
-		pack.PackName, stats.Publisher, stats.Total, stats.Animated, stats.PackCount, stats.StickersPerPack))
+		stats.Name, stats.Publisher, stats.Total, stats.Animated, stats.PackCount, stats.StickersPerPack))
 }
 
 // packList prints the minimal truthful text picker; each line names the
@@ -149,7 +227,7 @@ func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 	}
 	packNumber := 0
 	if len(env.Args) >= 2 {
-		packNumber = atoiOr(env.Args[1:], 0)
+		packNumber, _ = strconv.Atoi(env.Args[1])
 	}
 	if packNumber < 1 {
 		return packUsageList(ctx, cc, pd)

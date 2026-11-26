@@ -547,6 +547,13 @@ func TestReadBoundedFile(t *testing.T) {
 	if _, err := readBoundedFile(filepath.Join(dir, "missing.bin"), 16); err == nil {
 		t.Fatal("expected an error for a missing file")
 	}
+	empty := filepath.Join(dir, "empty.bin")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoundedFile(empty, 16); err == nil {
+		t.Fatal("expected an error for a zero-byte output")
+	}
 }
 
 // TestProbeUnavailableFailsTruthfully proves a video conversion fails loudly

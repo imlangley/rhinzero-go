@@ -176,13 +176,61 @@ func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
 	if err := registerDownloaderCommands(reg, deps); err != nil {
 		return err
 	}
+	if err := RegisterExtraDownloadCommands(reg, deps); err != nil {
+		return err
+	}
 	if err := registerUtilCommands(reg, deps); err != nil {
 		return err
 	}
 	if err := registerGroupCommands(reg, deps); err != nil {
 		return err
 	}
-	return registerGameCommands(reg, deps)
+	if err := RegisterGroupExtraCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := RegisterGroupStatusCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := registerGameCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := RegisterPersonalCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := registerConverterCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := RegisterDocumentCommands(reg, deps); err != nil {
+		return err
+	}
+	if deps.DB != nil {
+		if err := RegisterCustomCommands(reg, deps); err != nil {
+			return err
+		}
+		if err := RegisterAudioDataCommands(reg, deps); err != nil {
+			return err
+		}
+	}
+	voiceOpts := VoiceOptions{Env: deps.Env}
+	if deps.Config != nil {
+		if snap := deps.Config.Snapshot(); snap != nil {
+			voiceOpts.Voices = snap.TTSVoices
+		}
+	}
+	// Independent families were written with "parent wires me after RegisterAll"
+	// comments but the parent only ever called RegisterAll: without these three
+	// lines .hd/.remini/.transcribe, broadcast and owner-extra commands fall
+	// through as unknown commands and the user gets no reply at all.
+	if err := RegisterMediaToolsCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := RegisterBroadcastCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := RegisterOperatorExtraCommands(reg, deps); err != nil {
+		return err
+	}
+	return RegisterVoiceCommands(reg, deps, voiceOpts)
 }
 
 // Register registers all builtin commands into reg.
@@ -191,21 +239,21 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 		deps.StartedAt = time.Now()
 	}
 	specs := []dispatch.RouteSpec{
-		{Name: "menu", Aliases: []string{"m", "commands", "allmenu"}, Category: "umum",
+		{Name: "menu", Aliases: []string{"m", "commands", "allmenu", "help", "guide", "panduan", "cara"}, Category: "umum", AllowReaction: true,
 			Description: "Daftar semua perintah", Handler: deps.menu()},
 		{Name: "owner", Aliases: []string{"ownercontact", "kontakowner", "contactowner", "ownercontacts"}, Category: "umum",
 			Description: "Kontak owner bot", Handler: deps.ownerContacts()},
-		{Name: "about", Aliases: []string{"help", "info", "ping", "runtime"}, Category: "umum",
+		{Name: "about", Aliases: []string{"info", "ping", "runtime"}, Category: "umum",
 			Description: "Info bot, versi & latensi", Handler: deps.about()},
-		{Name: "profile", Aliases: []string{"limit", "credit", "credits", "me", "status", "myplan", "balance", "cek"}, Category: "umum",
+		{Name: "profile", Aliases: []string{"limit", "credit", "credits", "me", "status", "myplan", "balance", "cek", "whoami", "prof", "saldo"}, Category: "umum",
 			Description: "Status credit & affinity kamu", Handler: deps.profile()},
 		{Name: "pricing", Aliases: []string{"plan", "plans", "topup", "buycredit"}, Category: "umum",
 			Description: "Daftar harga plan & topup", Handler: deps.pricing()},
-		{Name: "affinity", Aliases: []string{"tier", "tiers", "level", "xp"}, Category: "umum",
+		{Name: "affinity", Aliases: []string{"tier", "tiers", "level", "xp", "aff", "cekaffinity"}, Category: "umum",
 			Description: "Ladder affinity & XP", Handler: deps.affinity()},
 		{Name: "set", Category: "owner", OwnerOnly: true,
 			Description: "Pengaturan runtime bot (owner)", Handler: deps.set()},
-		{Name: "d", Aliases: []string{"del", "delete"}, Category: "umum",
+		{Name: "d", Aliases: []string{"del", "delete"}, Category: "umum", AllowReaction: true,
 			Description: "Hapus pesan bot yang di-reply", Handler: deps.del()},
 	}
 	for _, s := range specs {
@@ -395,7 +443,22 @@ func (dp *Deps) about() dispatch.HandlerFunc {
 
 func (dp *Deps) profile() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		st, err := dp.Credits.PeekStatus(ctx, cc.Envelope.SenderJID, cc.Envelope.PushName, cc.IsOwner, dp.Tiers)
+		// v1 STATUS: owners may inspect another user by mention/reply/phone in
+		// DM only. Everyone else stays pinned to self. Groups never resolve a
+		// target, so another user's paid card cannot enter the room.
+		jid, pushName, isOwner := cc.Envelope.SenderJID, cc.Envelope.PushName, cc.IsOwner
+		if cc.IsOwner && !cc.Envelope.IsGroup {
+			target, err := resolveOwnerTarget(cc.Envelope)
+			switch {
+			case err == nil && target.JID != jid:
+				// No trusted per-target owner check here: render other users as
+				// ordinary users instead of claiming an owner plan for them.
+				jid, pushName, isOwner = target.JID, "", false
+			case err != nil && !errors.Is(err, errTargetMissing):
+				return replyText(ctx, cc, targetFailureText("profile", err))
+			}
+		}
+		st, err := dp.Credits.PeekStatus(ctx, jid, pushName, isOwner, dp.Tiers)
 		if err != nil {
 			return fmt.Errorf("profile: %w", err)
 		}
@@ -404,19 +467,33 @@ func (dp *Deps) profile() dispatch.HandlerFunc {
 		if cc.Envelope.IsGroup {
 			st = st.PublicGroupSummary()
 		}
-		xp := dp.xpOf(ctx, cc.Envelope.SenderJID)
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, renderProfile(st, cc.IsOwner, xp))
+		xp := dp.xpOf(ctx, jid)
+		name := st.Name
+		if jid == cc.Envelope.SenderJID && cc.Envelope.PushName != "" {
+			name = cc.Envelope.PushName
+		}
+		ownerName := "Owner"
+		if dp.Config != nil && dp.Config.Snapshot().OwnerName != "" {
+			ownerName = dp.Config.Snapshot().OwnerName
+		}
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
+			renderProfile(st, isOwner, xp, name, cc.Envelope.IsGroup, ownerName))
 	}
 }
 
-func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64) string {
-	name := "Unknown"
+func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64, displayName string, isGroup bool, ownerName string) string {
+	phone := "Unknown"
 	if st.JID != "" {
-		name = strings.SplitN(st.JID, "@", 2)[0]
+		phone = strings.SplitN(st.JID, "@", 2)[0]
+	}
+	if displayName == "" {
+		displayName = phone
 	}
 	var b strings.Builder
 	b.WriteString("╭─⬡〔 ✦ STATUS 〕─⬡\n")
-	fmt.Fprintf(&b, "│ Nomor: %s\n", name)
+	fmt.Fprintf(&b, "│ @%s\n", phone)
+	fmt.Fprintf(&b, "│ Nama: %s\n", displayName)
+	fmt.Fprintf(&b, "│ Nomor: %s\n", phone)
 	fmt.Fprintf(&b, "│ Status: %s\n", map[bool]string{true: "Owner", false: "User"}[isOwner])
 	if st.Plan != "" || st.Unlimited {
 		fmt.Fprintf(&b, "│ Plan: %s\n", st.PlanName)
@@ -431,6 +508,15 @@ func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64) string {
 	}
 	fmt.Fprintf(&b, "│ Affinity: %s\n", affinityLabel(st))
 	fmt.Fprintf(&b, "│ XP: %d\n", xp)
+	fmt.Fprintf(&b, "│ Total Chat: %d\n", st.AIUsageCount)
+	if isGroup {
+		b.WriteString("│ Chat Type: Group\n")
+	} else {
+		b.WriteString("│ Chat Type: Private\n")
+	}
+	if isOwner {
+		fmt.Fprintf(&b, "│ Verified Owner (%s)\n", ownerName)
+	}
 	if st.Affinity.NextTier != "" {
 		fmt.Fprintf(&b, "│ Next: %s (%d XP lagi)\n", st.Affinity.NextTier, st.Affinity.XPToNext)
 	} else {

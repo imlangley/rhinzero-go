@@ -18,14 +18,23 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
+// emptyReplyFallback is the visible line every provider path must produce on
+// empty output: a committed turn with "" reaches the user as no reply at all.
+const emptyReplyFallback = "jawabannya kepotong/ngaco. coba ulang sekali ya."
+
 // Engine runs direct replies or bounded PEL tool rounds.
 type Engine struct {
 	Provider ai.Provider
 	Tools    *tools.Catalog
 	DB       *store.DB
 	Config   config.Env
-	Prompt   composer.ComposeInput
-	Now      func() time.Time
+	// ConfigMgr, when set, supplies the live operator names (bot full name /
+	// nickname / owner name) on every turn, so a `.set`/reload takes effect on
+	// the next turn without a restart (v1 promptBuilder.js:353-355 reads the
+	// config per turn). Nil keeps the Prompt fields as captured at wiring.
+	ConfigMgr *config.Manager
+	Prompt    composer.ComposeInput
+	Now       func() time.Time
 }
 
 // TurnRequest is one user turn. ChatJID and SenderJID are canonical,
@@ -38,7 +47,11 @@ type TurnRequest struct {
 	Images      []ai.MediaPart
 	ToolContext ai.ToolContext
 	Offline     bool
-	ForcePEL    bool // default false follows Env.PELEnabled; tests/callers may force
+	// OfflineReason/OfflineSince fill the offline persona placeholders when
+	// Offline is true (v1 promptData.offlineReason/offlineSince).
+	OfflineReason string
+	OfflineSince  string
+	ForcePEL      bool // default false follows Env.PELEnabled; tests/callers may force
 
 	// Turn carries per-turn prompt context (speaker profile, affinity, quoted
 	// attribution). The engine overlays it on a COPY of Engine.Prompt for every
@@ -66,6 +79,11 @@ type QuotedContext struct {
 	IsBot      bool
 	Text       string
 	MediaType  string
+	// MediaOrigin/Forwarded/QuotedMediaMeta come from the normalized envelope;
+	// the composer renders them as untrusted reference metadata.
+	MediaOrigin     string
+	Forwarded       bool
+	QuotedMediaMeta composer.QuotedMediaMeta
 }
 
 // TurnResult is one completed response, with audit-friendly metadata.
@@ -78,9 +96,7 @@ type TurnResult struct {
 	Usage        ai.TokenUsage
 }
 
-// RunTurn executes one complete turn: tool-free short/offline path, or
-// bounded Plan-Evidence Loop with final synthesis. This is the sole place
-// that records completed-turn +1 usage and +3 XP.
+// RunTurn generates and preserves history; the caller accounts only after delivery acceptance.
 func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, error) {
 	if e.Provider == nil {
 		return TurnResult{}, fmt.Errorf("pel: provider is required")
@@ -106,6 +122,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, erro
 	if req.ToolContext.SenderJID == "" {
 		req.ToolContext.SenderJID = req.SenderJID
 	}
+	req.ToolContext.UserText = req.Text
 
 	turnCtx := ctx
 	cancel := func() {}
@@ -162,7 +179,7 @@ func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Me
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose direct prompt: %w", err)
 	}
-	msgs := append(system, history...)
+	msgs := append(append([]ai.Message{}, system...), history...)
 	resp, err := e.Provider.Complete(ctx, ai.ChatRequest{
 		Tier:      tier,
 		Messages:  msgs,
@@ -173,7 +190,7 @@ func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Me
 	}
 	text := SanitizeFinalReply(resp.Text)
 	if text == "" {
-		text = "jawabannya kepotong/ngaco. coba ulang sekali ya."
+		text = emptyReplyFallback
 	}
 	if err := e.persistCompletion(ctx, req, text, now); err != nil {
 		return TurnResult{}, err
@@ -203,7 +220,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose planning prompt: %w", err)
 	}
-	messages := append(system, history...)
+	messages := append(append([]ai.Message{}, system...), history...)
 	available := e.Tools.AvailableTools(req.ToolContext)
 	var runs []composer.ToolRun
 	var evidenceParts []string
@@ -280,12 +297,17 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	if toolsInvoked == 0 {
 		final = SanitizeFinalReply(lastText)
 		if final == "" {
-			final = "jawabannya kepotong/ngaco. coba ulang sekali ya."
+			final = emptyReplyFallback
 		}
 	} else {
 		final, err = e.synthesize(ctx, req, history, evidenceParts, ev, totals, now)
 		if err != nil {
 			return TurnResult{}, err
+		}
+		// The tool path had no empty-output fallback: the turn was committed
+		// with "" and ai_cmds returned nil, so the user saw no reply at all.
+		if final == "" {
+			final = emptyReplyFallback
 		}
 		// Synthesis usage is included in the result, not double-recorded.
 		// (Usage/cost accounting is outside this task; RecordAITurn is the
@@ -363,9 +385,6 @@ func (e *Engine) persistCompletion(ctx context.Context, req TurnRequest, text st
 	if err := e.compactHistory(ctx, req, now); err != nil {
 		return err
 	}
-	if err := e.DB.RecordAITurn(ctx, req.SenderJID, 3); err != nil {
-		return fmt.Errorf("pel: record completed turn: %w", err)
-	}
 	return nil
 }
 
@@ -426,12 +445,39 @@ func (e *Engine) compactHistory(ctx context.Context, req TurnRequest, now func()
 
 // turnPrompt overlays the per-turn context on a COPY of the shared base
 // prompt. Engine.Prompt keeps the cached persona/base fields; the copy carries
-// only this turn's speaker profile, affinity and quoted attribution.
+// only this turn's speaker profile, affinity and quoted attribution, plus the
+// live operator names resolved fresh from the config manager.
 func (e *Engine) turnPrompt(req TurnRequest) composer.ComposeInput {
-	prompt := e.Prompt
+	prompt := e.PromptWithLiveNames()
 	prompt.Profile = req.Turn.Profile
 	prompt.Affinity = req.Turn.Affinity
 	prompt.Reply = replyBlockInput(req.Turn.Quoted)
+	prompt.OfflineReason = req.OfflineReason
+	prompt.OfflineSince = req.OfflineSince
+	return prompt
+}
+
+// PromptWithLiveNames returns a copy of the base prompt with the operator names
+// re-resolved from the live config snapshot (v1 promptBuilder.js:353-355:
+// botFullName = botname || botfullname || "Rhinzero"; nickname/ownername read
+// live). The shared Engine.Prompt is never mutated, so concurrent turns cannot
+// bleed one reload's names into another. With no manager the captured base
+// names stand (nil-safe).
+func (e *Engine) PromptWithLiveNames() composer.ComposeInput {
+	prompt := e.Prompt
+	if e.ConfigMgr == nil {
+		return prompt
+	}
+	snap := e.ConfigMgr.Snapshot()
+	if snap == nil {
+		return prompt
+	}
+	prompt.BotFullName = snap.BotName
+	if prompt.BotFullName == "" {
+		prompt.BotFullName = snap.BotFullName
+	}
+	prompt.BotNickname = snap.BotNickname
+	prompt.OwnerName = snap.OwnerName
 	return prompt
 }
 
@@ -442,11 +488,14 @@ func replyBlockInput(q *QuotedContext) *composer.ReplyContextInput {
 		return nil
 	}
 	return &composer.ReplyContextInput{
-		SenderName: q.SenderName,
-		SenderTag:  q.SenderTag,
-		IsBot:      q.IsBot,
-		Text:       q.Text,
-		MediaType:  q.MediaType,
+		SenderName:  q.SenderName,
+		SenderTag:   q.SenderTag,
+		IsBot:       q.IsBot,
+		Text:        q.Text,
+		MediaType:   q.MediaType,
+		MediaOrigin: q.MediaOrigin,
+		Forwarded:   q.Forwarded,
+		Meta:        q.QuotedMediaMeta,
 	}
 }
 
@@ -490,7 +539,6 @@ func addUsage(a, b ai.TokenUsage) ai.TokenUsage {
 }
 
 var (
-	boldRe         = regexp.MustCompile(`\*\*(\S(?:.*?\S)?)\*\*`)
 	toolJSONRe     = regexp.MustCompile(`(?is)\{\s*"tool_calls"\s*:\s*\[[\s\S]*?\]\s*\}`)
 	functionJSONRe = regexp.MustCompile(`(?is)\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{[^{}]*\}\s*\}`)
 	toolCallTagRe  = regexp.MustCompile(`(?is)<tool_call\b[^>]*>[\s\S]*?</tool_call\s*>`)

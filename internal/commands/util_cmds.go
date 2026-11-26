@@ -14,11 +14,13 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/xterm"
 )
 
 // utilDeps is the per-handler fetch seam: tests override the func fields,
@@ -26,6 +28,9 @@ import (
 type utilDeps struct {
 	// fetchGet GETs a URL and returns the body (bounded).
 	fetchGet func(ctx context.Context, url string, maxBytes int64, acceptRe *regexp.Regexp) ([]byte, error)
+	// fetchGetUA GETs a URL with a caller-supplied User-Agent (bounded,
+	// same SSRF policy as fetchGet). gTTS rotates one per chunk.
+	fetchGetUA func(ctx context.Context, url, ua string, maxBytes int64) ([]byte, error)
 	// fetchPostForm POSTs a multipart form and returns the body.
 	fetchPostForm func(ctx context.Context, url string, form *formBody) ([]byte, error)
 }
@@ -44,7 +49,7 @@ type formField struct {
 }
 
 func newUtilDeps() *utilDeps {
-	return &utilDeps{fetchGet: httpGetBounded, fetchPostForm: httpPostForm}
+	return &utilDeps{fetchGet: httpGetBounded, fetchGetUA: httpGetUA, fetchPostForm: httpPostForm}
 }
 
 // utilRegistry is the shared util command provider.
@@ -56,9 +61,9 @@ type utilRegistry struct {
 func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 	u := &utilRegistry{deps: deps, ud: newUtilDeps()}
 	specs := []dispatch.RouteSpec{
-		{Name: "ssweb", Aliases: []string{"ss"}, Category: "download",
+		{Name: "ssweb", Category: "download", AllowReaction: true,
 			Description: "Screenshot halaman web", Handler: u.ssCmd()},
-		{Name: "tourl", Aliases: []string{"termaicdn", "upload", "cdn"}, Category: "utility",
+		{Name: "tourl", Aliases: []string{"termaicdn", "upload", "cdn"}, Category: "utility", AllowReaction: true,
 			Description: "Upload media jadi link (Termai CDN)", Handler: u.uploadCmd("termaicdn")},
 		{Name: "catbox", Category: "utility",
 			Description: "Upload media ke catbox", Handler: u.uploadCmd("catbox")},
@@ -82,28 +87,26 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 }
 
 // xterm resolves the XTerm/Termai API base URL + key (v1 xtermApi.js: env
-// first, then config.json api.xterm, then the default URL).
+// first, then config.json api.xterm, then the public defaults).
 func (u *utilRegistry) xterm() (baseURL, key string, ok bool) {
-	baseURL, key = "https://api.termai.cc", ""
-	if u.deps.Env != nil && u.deps.Env.XTermAPIKey != "" {
-		key = u.deps.Env.XTermAPIKey
-	}
-	if key == "" && u.deps.Config != nil {
+	var envURL, envKey, cfgURL, cfgKey string
+	if u.deps != nil && u.deps.Config != nil {
 		if snap := u.deps.Config.Snapshot(); snap != nil {
-			key = strings.TrimSpace(snap.API.Xterm.Key)
-			if x := strings.TrimSpace(snap.API.Xterm.URL); x != "" {
-				baseURL = strings.TrimRight(x, "/")
-			}
+			cfgURL, cfgKey = snap.API.Xterm.URL, snap.API.Xterm.Key
 		}
 	}
+	if u.deps != nil && u.deps.Env != nil {
+		envURL, envKey = u.deps.Env.XTermAPIURL, u.deps.Env.XTermAPIKey
+	}
+	baseURL, key = xterm.Resolve(envURL, envKey, cfgURL, cfgKey)
 	return baseURL, key, key != ""
 }
 
-// ── .ss / .ssweb — webpage screenshot (v1 tools.js:516). ───────────────────
+// ── .ssweb — webpage screenshot; .ss belongs to sound stickers. ────────────
 
 func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 	usage := usageText("rhin bakal ambil screenshot dari link yang kamu kirim",
-		[]string{".ssweb https://contoh.com"}, []string{".ss https://contoh.com"})
+		[]string{".ssweb https://contoh.com"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		target := ""
@@ -152,6 +155,9 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 		if !hasMedia || u.deps.DownloadMedia == nil {
 			return &dispatch.UsageError{Message: usages[provider]}
+		}
+		if provider == "termaicdn" && u.termaiCDNKey() == "" {
+			return &dispatch.UsageError{Message: "Upload belum dikonfigurasi operator (TERMAI_CDN_KEY)."}
 		}
 		data, mimeType, err := u.deps.DownloadMedia(ctx, env)
 		if err != nil {
@@ -236,7 +242,7 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 		// response JSON has a path field (the URL).
 		cdnKey := u.termaiCDNKey()
 		if cdnKey == "" {
-			return "", fmt.Errorf("TERMAI_CDN_KEY belum dikonfigurasi")
+			return "", &dispatch.UsageError{Message: "Upload belum dikonfigurasi operator (TERMAI_CDN_KEY)."}
 		}
 		form := &formBody{Fields: []formField{
 			{Name: "file", FileName: filetName, MimeType: partMime, Data: data},
@@ -387,6 +393,103 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 // tts.js:138). v1 sends a normal audio file (mimetype audio/mpeg), NOT a
 // voice note; .tts belongs to the separate voice family. ───────────────────
 
+const (
+	gttsMaxChars = 200
+	// v1 has no input cap; one command must not issue hundreds of sequential
+	// provider requests. 2000 UTF-16 units ≈ 10 chunks, still a long utterance.
+	gttsMaxInputUnits = 2000
+	gttsPartBytes     = 4 << 20
+	gttsTotalBytes    = 16 << 20
+)
+
+// gttsUAs rotates per chunk (v1 gtts.js:77 UAS.getRandom()). Small diverse
+// list: the mechanism matters, not the exact 80 v1 strings.
+var gttsUAs = []string{
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15",
+	"Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0",
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0 Safari/537.36 OPR/105.0",
+}
+
+// gttsLanguages is v1's allowlist (services/tts/gtts.js:6-58). An unknown code
+// is a usage error instead of a provider guess.
+var gttsLanguages = map[string]struct{}{
+	"af": {}, "sq": {}, "ar": {}, "hy": {}, "ca": {}, "zh": {}, "zh-cn": {},
+	"zh-tw": {}, "zh-yue": {}, "hr": {}, "cs": {}, "da": {}, "nl": {}, "en": {},
+	"en-au": {}, "en-uk": {}, "en-us": {}, "eo": {}, "fi": {}, "fr": {}, "de": {},
+	"el": {}, "ht": {}, "hi": {}, "hu": {}, "is": {}, "id": {}, "it": {}, "ja": {},
+	"ko": {}, "la": {}, "lv": {}, "mk": {}, "no": {}, "pl": {}, "pt": {},
+	"pt-br": {}, "ro": {}, "ru": {}, "sr": {}, "sk": {}, "es": {}, "es-es": {},
+	"es-us": {}, "sw": {}, "sv": {}, "ta": {}, "th": {}, "tr": {}, "vi": {},
+	"cy": {},
+}
+
+// gttsChunks splits on v1 punctuation/space tokens and joins while
+// currentPart.length + part.length < 200 (v1 gtts.js:199 — the inserted space
+// is deliberately NOT counted). Lengths are UTF-16 code units, matching JS.
+// Overlong tokens are hard-split below 200 units without breaking a surrogate
+// pair.
+func gttsChunks(text string, max int) []string {
+	if max <= 0 {
+		return nil
+	}
+	parts := gttsSplitRe.Split(text, -1)
+	var out []string
+	cur := ""
+	flush := func() {
+		if cur != "" {
+			out = append(out, cur)
+			cur = ""
+		}
+	}
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		if utf16Length(cur)+utf16Length(part) < max {
+			if cur != "" {
+				cur += " "
+			}
+			cur += part
+			continue
+		}
+		flush()
+		if utf16Length(part) >= max {
+			pieces, rest := gttsHardSplit(part, max)
+			out = append(out, pieces...)
+			cur = rest
+			continue
+		}
+		cur = part
+	}
+	flush()
+	return out
+}
+
+// gttsHardSplit keeps every emitted piece strictly below max UTF-16 units and
+// never splits a rune (astral runes consume two units).
+func gttsHardSplit(part string, max int) ([]string, string) {
+	r := []rune(part)
+	var out []string
+	start, units := 0, 0
+	for i, rne := range r {
+		w := 1
+		if rne > 0xFFFF {
+			w = 2
+		}
+		if units+w >= max {
+			out = append(out, string(r[start:i]))
+			start, units = i, 0
+		}
+		units += w
+	}
+	return out, string(r[start:])
+}
+
+var gttsSplitRe = regexp.MustCompile(`[¡!()\[\]¶;|°•—«»≤≥‹›\n ]+`)
+
+func utf16Length(s string) int { return len(utf16.Encode([]rune(s))) }
+
 func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 	usage := usageText("teks jadi suara", []string{".gtts id|halo", ".gtts en|hello"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -399,28 +502,95 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 		if u.deps.Media == nil {
 			return &dispatch.UsageError{Message: "adapter media belum siap — butuh koneksi WA aktif 🤖"}
 		}
-		// v1: GET https://translate.google.com/translate_tts?ie=UTF-8&tl=<lang>
-		// &q=<text>&client=tw-ob (single request; v1 chunks at MAX_CHARS=200).
-		// shortcut: no 200-char chunking yet — text longer than the provider's
-		// single-request cap may be truncated; upgrade if long gtts use appears.
-		api := fmt.Sprintf("https://translate.google.com/translate_tts?ie=UTF-8&tl=%s&q=%s&client=tw-ob",
-			url.QueryEscape(lang), url.QueryEscape(text))
-		audio, err := u.ud.fetchGet(ctx, api, 4<<20, nil)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("gtts: %w", err)
+		// v1 services/tts/gtts.js: chunk at MAX_CHARS=200 and fetch each part
+		// with total/idx/textlen so long text is never silently truncated.
+		lang = strings.ToLower(lang)
+		if _, ok := gttsLanguages[lang]; !ok {
+			return &dispatch.UsageError{Message: usage}
 		}
-		// Validate the actual audio bytes; a provider error page must never be
-		// sent as audio.
-		if !isAudioBytes(audio) {
+		if utf16Length(text) > gttsMaxInputUnits {
+			return &dispatch.UsageError{Message: fmt.Sprintf("teks terlalu panjang (maksimal %d karakter)", gttsMaxInputUnits)}
+		}
+		var audio []byte
+		chunks := gttsChunks(text, gttsMaxChars)
+		if len(chunks) == 0 {
+			return &dispatch.UsageError{Message: usage}
+		}
+		family := ""
+		for idx, chunk := range chunks {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("gtts: %w", err)
+			}
+			// v1 gtts.js:185: ie, tl, q, total, idx, client, textlen.
+			api := fmt.Sprintf("https://translate.google.com/translate_tts?ie=UTF-8&tl=%s&q=%s&total=%d&idx=%d&client=tw-ob&textlen=%d",
+				url.QueryEscape(lang), url.QueryEscape(chunk), len(chunks), idx, utf16Length(chunk))
+			part, err := u.ud.fetchGetUA(ctx, api, gttsUAs[idx%len(gttsUAs)], gttsPartBytes)
+			if err != nil {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("gtts: %w", err)
+			}
+			// Google gTTS returns MP3-family audio. A provider error page or
+			// a different container must never be appended to the output.
+			payload, partFamily, ok := gttsMP3Payload(part)
+			if !ok {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("gtts: provider did not return MP3 audio")
+			}
+			if family == "" {
+				family = partFamily
+			} else if family != partFamily {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("gtts: mixed audio formats across chunks")
+			}
+			if int64(len(audio))+int64(len(payload)) > gttsTotalBytes {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("gtts: audio exceeds %d bytes", gttsTotalBytes)
+			}
+			audio = append(audio, payload...)
+		}
+		if len(audio) == 0 {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("gtts: provider did not return audio")
+			return fmt.Errorf("gtts: empty audio")
 		}
 		if err := u.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, false); err != nil {
 			return fmt.Errorf("gtts send: %w", err)
 		}
 		return nil
 	}
+}
+
+// gttsMP3Payload accepts only the MP3 family gTTS emits: an ID3v2 tag
+// followed by MPEG frame sync, or a bare MPEG frame sync. A later ID3 tag is
+// stripped only when its syncsafe length is valid and leaves audio bytes;
+// arbitrary bytes are never skipped. Full frame decoding is intentionally
+// out of scope — this validates container/frame boundary only.
+func gttsMP3Payload(data []byte) (payload []byte, family string, ok bool) {
+	if len(data) >= 3 && string(data[:3]) == "ID3" {
+		if len(data) < 10 {
+			return nil, "", false
+		}
+		for _, b := range data[6:10] {
+			if b&0x80 != 0 {
+				return nil, "", false
+			}
+		}
+		tagLen := 10 + int(uint32(data[6])<<21|uint32(data[7])<<14|uint32(data[8])<<7|uint32(data[9]))
+		if data[5]&0x10 != 0 { // ID3v2.4 footer
+			tagLen += 10
+		}
+		if tagLen >= len(data) {
+			return nil, "", false
+		}
+		data = data[tagLen:]
+	}
+	if !isMPEGFrame(data) {
+		return nil, "", false
+	}
+	return data, "mp3", true
+}
+
+func isMPEGFrame(data []byte) bool {
+	return len(data) >= 4 && data[0] == 0xFF && data[1]&0xE0 == 0xE0
 }
 
 // isAudioBytes accepts the container/codec signatures gTTS can return: an ID3

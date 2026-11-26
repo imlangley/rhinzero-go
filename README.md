@@ -50,6 +50,11 @@ make vet    # go vet ./...
 make lint   # golangci-lint run
 ```
 
+Project-local tool binaries live in `.bin/` (git-ignored). Prepend it to PATH so
+`make lint` and the ffmpeg/yt-dlp/gallery-dl consumers resolve those exact
+versions; the production unit does the same via `deploy/rhinzero-go.service`.
+`GALLERY_DL_BINARY` can override only the gallery-dl path (see `.env.example`).
+
 CI runs these gates on every PR. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the one-PR-per-blueprint-step workflow, Conventional Commits rules, and secret hygiene. Security issues go through [`SECURITY.md`](SECURITY.md) — never a public issue.
 
 ## License

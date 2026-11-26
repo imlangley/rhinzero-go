@@ -59,6 +59,7 @@ type scheduler struct {
 	aiWake chan struct{}
 
 	wg        sync.WaitGroup
+	enqueueWG sync.WaitGroup
 	closeOnce sync.Once
 	done      chan struct{} // closed after every worker has exited
 }
@@ -93,6 +94,12 @@ func newScheduler(parent context.Context, logger *slog.Logger) *scheduler {
 	// and only then closes done.
 	go func() {
 		s.wg.Wait()
+		// Admissions check cancellation and register backpressure under mu.
+		// Join those senders before draining so none can refill an empty lane.
+		s.mu.Lock()
+		s.drained = true
+		s.mu.Unlock()
+		s.enqueueWG.Wait()
 		s.drainQueues()
 		close(s.done)
 	}()
@@ -128,10 +135,6 @@ func (s *scheduler) cancelled() bool { return s.ctx.Err() != nil }
 func (s *scheduler) drainQueues() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.drained {
-		return
-	}
-	s.drained = true
 	for {
 		select {
 		case <-s.control:
@@ -338,11 +341,11 @@ func (s *scheduler) enqueue(ch chan func(context.Context), job func(context.Cont
 		return
 	default:
 	}
+	s.enqueueWG.Add(1)
 	s.mu.Unlock()
-	// Lane is saturated: apply backpressure without holding s.mu (a lane worker
-	// never needs s.mu to consume, so this cannot deadlock). A cancel here still
-	// ends the wait; the residual window is a full lane racing cancel, far past
-	// the bound any live path reaches.
+	defer s.enqueueWG.Done()
+	// Join saturated admissions before the final drain; a select may choose its
+	// send even when cancellation is also ready.
 	select {
 	case ch <- job:
 	case <-s.ctx.Done():
