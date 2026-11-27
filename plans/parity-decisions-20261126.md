@@ -126,3 +126,4 @@ Dicek parent: `.game` tanpa renderer dulu mengembalikan nil sehingga lease di-co
 - Risiko diketahui: balasan "berubah" pada `.blacklist add` bisa keliru saat dua admin menambah bersamaan (tulisannya tetap benar); entri blacklist nomor PN dari v1 tidak cocok dengan pengirim LID tanpa mapping terpercaya; video menu lebih dari 60 detik lolos bila pesan tidak membawa durasi; `theme.go` (cyberBox, PR #13) sudah tidak punya pemanggil hidup tetapi masih diuji.
 - Merge harus memakai merge commit, bukan squash atau rebase, agar histori lokal (156 commit sebelum snapshot) tercatat di `main`.
 - Produksi tidak disentuh. Deploy butuh instruksi operasional baru: backup, rekonsiliasi delta Node ke Go di salinan terpisah, switch, cek device.
+- Merge: PR #15 masuk ke `main` sebagai merge commit `528c303` (2026-11-27). CI hijau: Windows, Linux+race, dan lint. Tidak ada deploy. `main` lokal masih dirty dan belum disinkronkan ke `528c303`.
