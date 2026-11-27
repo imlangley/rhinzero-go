@@ -1,9 +1,9 @@
 // scheduler.go — fixed bounded lanes for admitted inbound frames, so a slow
 // media job or a long AI turn never blocks control commands, and AI work in one
 // chat stays FIFO while other chats keep progressing. No per-chat goroutines and
-// no generic lane framework: two single-worker channels plus a small fixed AI
-// worker pool backed by a chat→FIFO map and one wake/completion signal.
-// Concurrency is FOUR lane workers (1 control + 1 ordinary + 2 AI) plus ONE
+// no generic lane framework: ONE control worker, a small fixed ordinary pool and
+// a small fixed AI pool backed by a chat→FIFO map and one wake/completion signal.
+// Concurrency is FIVE lane workers (1 control + 2 ordinary + 2 AI) plus ONE
 // completion goroutine that only closes done after the workers join.
 package app
 
@@ -13,22 +13,24 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"time"
 )
 
 // lane selects which fixed worker pool an admitted frame runs on.
 type lane uint8
 
 const (
-	laneOrdinary lane = iota // default: single worker, so expensive media copies never overlap
+	laneOrdinary lane = iota // default: bounded pool, so a slow media job does not block every later one
 	laneControl              // cheap dispatch (.menu/.about), must stay responsive under load
 	laneAI                   // .rhin chat history; small fixed pool, per-chat FIFO
 )
 
 const (
-	schedControlCap  = 64
-	schedOrdinaryCap = 16
-	schedAIWorkers   = 2
-	schedAILimit     = 32 // total queued AI jobs across all chats before a busy reply
+	schedControlCap      = 64
+	schedOrdinaryCap     = 16
+	schedOrdinaryWorkers = 2 // bounded for a 2-core/150M VPS: one slow job leaves one worker free
+	schedAIWorkers       = 2
+	schedAILimit         = 32 // total queued AI jobs across all chats before a busy reply
 )
 
 // scheduler runs admitted frames on fixed bounded lanes. All fields are set
@@ -37,6 +39,11 @@ type scheduler struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	logger *slog.Logger
+
+	// jobTimeout bounds each control/ordinary job when positive; 0 (production
+	// default) adds no deadline. Tests inject a short value. AI turns keep their
+	// provider turn semantics (no added cap).
+	jobTimeout time.Duration
 
 	control  chan func(context.Context)
 	ordinary chan func(context.Context)
@@ -73,23 +80,26 @@ func newScheduler(parent context.Context, logger *slog.Logger) *scheduler {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s := &scheduler{
-		ctx:      ctx,
-		cancel:   cancel,
-		logger:   logger,
-		control:  make(chan func(context.Context), schedControlCap),
-		ordinary: make(chan func(context.Context), schedOrdinaryCap),
-		aiQ:      make(map[string][]func(context.Context)),
-		aiBusy:   make(map[string]bool),
-		aiWake:   make(chan struct{}, schedAIWorkers),
-		done:     make(chan struct{}),
+		ctx:        ctx,
+		cancel:     cancel,
+		logger:     logger,
+		jobTimeout: 0, // no production cap: long downloader/video jobs keep their own bounds
+		control:    make(chan func(context.Context), schedControlCap),
+		ordinary:   make(chan func(context.Context), schedOrdinaryCap),
+		aiQ:        make(map[string][]func(context.Context)),
+		aiBusy:     make(map[string]bool),
+		aiWake:     make(chan struct{}, schedAIWorkers),
+		done:       make(chan struct{}),
 	}
-	s.wg.Add(2 + schedAIWorkers)
+	s.wg.Add(1 + schedOrdinaryWorkers + schedAIWorkers)
 	go func() { defer s.wg.Done(); s.runLane(s.control) }()
-	go func() { defer s.wg.Done(); s.runLane(s.ordinary) }()
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		go func() { defer s.wg.Done(); s.runLane(s.ordinary) }()
+	}
 	for i := 0; i < schedAIWorkers; i++ {
 		go func() { defer s.wg.Done(); s.runAI() }()
 	}
-	// ONE completion goroutine: it waits for all four lane workers, then drains
+	// ONE completion goroutine: it waits for all five lane workers, then drains
 	// and counts every callback still queued (no worker can receive them now),
 	// and only then closes done.
 	go func() {
@@ -106,19 +116,38 @@ func newScheduler(parent context.Context, logger *slog.Logger) *scheduler {
 	return s
 }
 
-// runJob runs one job, recovering a panic so a bad frame can never kill a lane
-// worker or strand the queue. A recovered panic is logged WITH its stack so the
-// crash is never silent. This is the envelope-less backstop: an admitted frame's
-// own wrapper (App.scheduleJob → recoverAdmitted) already journals the failed
-// status and swallows the panic before it reaches here.
-func (s *scheduler) runJob(job func(context.Context)) {
+// runJobContext runs one job with ctx, recovering a panic so a bad frame can
+// never kill a lane worker or strand the queue. A recovered panic is logged WITH
+// its stack so the crash is never silent. This is the envelope-less backstop: an
+// admitted frame's own wrapper (App.scheduleJob → recoverAdmitted) already
+// journals the failed status and swallows the panic before it reaches here.
+func (s *scheduler) runJobContext(ctx context.Context, job func(context.Context)) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.logger.Error("scheduler_job_panic",
 				"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
 		}
 	}()
-	job(s.ctx)
+	job(ctx)
+}
+
+// runJob runs one AI job on the scheduler lifetime. AI turns keep their provider
+// turn semantics (the provider call has its own bounded timeout), so no extra cap
+// is added here.
+func (s *scheduler) runJob(job func(context.Context)) { s.runJobContext(s.ctx, job) }
+
+// runJobTimed runs one control/ordinary job. A positive jobTimeout bounds it, so
+// a hung ffmpeg/provider call returns control of the worker; the zero production
+// default adds no deadline, leaving each job its own bounds (downloader
+// subprocess timeouts, video-enhance limits).
+func (s *scheduler) runJobTimed(job func(context.Context)) {
+	if s.jobTimeout <= 0 {
+		s.runJobContext(s.ctx, job)
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, s.jobTimeout)
+	defer cancel()
+	s.runJobContext(ctx, job)
 }
 
 // cancelled reports whether the scheduler has stopped (cancel or close).
@@ -160,12 +189,13 @@ ai:
 	s.logger.Warn("scheduler_jobs_dropped", "reason", "cancelled", "dropped_total", s.dropped)
 }
 
-// runLane drains a single-worker bounded lane until the context ends. It never
-// STARTS a job on a cancelled scheduler: ctx is checked both before popping the
-// channel and immediately before execution, so a select that returns a job while
-// ctx.Done() is also ready cannot lead to post-cancel work (the dequeued job is
-// counted dropped instead). A job already running finishes cooperatively on the
-// cancelled s.ctx; the completion goroutine counts whatever stays queued.
+// runLane drains a bounded lane until the context ends. runJobTimed applies the
+// configured cap when positive (production default 0 = no added deadline). It
+// never STARTS a job on a cancelled scheduler: ctx is checked both before popping
+// the channel and immediately before execution, so a select that returns a job
+// while ctx.Done() is also ready cannot lead to post-cancel work (the dequeued
+// job is counted dropped instead). A job already running finishes cooperatively
+// on the cancelled s.ctx; the completion goroutine counts whatever stays queued.
 func (s *scheduler) runLane(ch chan func(context.Context)) {
 	for {
 		if s.cancelled() {
@@ -179,7 +209,7 @@ func (s *scheduler) runLane(ch chan func(context.Context)) {
 				s.noteDrop()
 				return
 			}
-			s.runJob(job)
+			s.runJobTimed(job)
 		}
 	}
 }
