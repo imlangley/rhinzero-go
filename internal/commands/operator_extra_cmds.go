@@ -302,10 +302,11 @@ func (oe *operatorExtra) setProfilePhotoCmd() dispatch.HandlerFunc {
 
 // ── .cekapikey ─────────────────────────────────────────────────────────────
 
-// keyCheckerPayload is the whitelisted key-checker response (v1 destructures
-// exactly these fields from res.data).
-type keyCheckerPayload struct {
-	Data keyCheckerData `json:"data"`
+// keyCheckerFeature is one entry of res.data.features.
+type keyCheckerFeature struct {
+	Max int `json:"max"`
+	Use int `json:"use"`
+	Hit int `json:"hit"`
 }
 
 // keyCheckerData carries only the metrics v1 renders. Nothing else in the
@@ -326,11 +327,100 @@ type keyCheckerData struct {
 			Seconds int `json:"seconds"`
 		} `json:"format"`
 	} `json:"resetEvery"`
-	Features map[string]struct {
-		Max int `json:"max"`
-		Use int `json:"use"`
-		Hit int `json:"hit"`
-	} `json:"features"`
+	Features map[string]keyCheckerFeature `json:"features"`
+}
+
+// keyCheckerDataFrom decodes only the whitelisted fields, accepting a number
+// sent as a JSON string. v1 rendered whatever it received; a strict struct made
+// a shape change look like an invalid key.
+func keyCheckerDataFrom(body []byte) (keyCheckerData, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		return keyCheckerData{}, errKeyCheckerShape
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(top["data"], &m); err != nil {
+		return keyCheckerData{}, errKeyCheckerShape
+	}
+	var d keyCheckerData
+	d.Limit = jsonInt(m["limit"])
+	d.Usage = jsonInt(m["usage"])
+	d.TotalHit = jsonInt(m["totalHit"])
+	d.Remaining = jsonInt(m["remaining"])
+	d.Reset = jsonString(m["reset"])
+	d.Expired = jsonString(m["expired"])
+	d.IsExpired = jsonBool(m["isExpired"])
+	var every map[string]json.RawMessage
+	if json.Unmarshal(m["resetEvery"], &every) == nil {
+		var format map[string]json.RawMessage
+		if json.Unmarshal(every["format"], &format) == nil {
+			d.ResetEvery.Format.Days = jsonInt(format["days"])
+			d.ResetEvery.Format.Hours = jsonInt(format["hours"])
+			d.ResetEvery.Format.Minutes = jsonInt(format["minutes"])
+			d.ResetEvery.Format.Seconds = jsonInt(format["seconds"])
+		}
+	}
+	var features map[string]map[string]json.RawMessage
+	if json.Unmarshal(m["features"], &features) == nil && len(features) > 0 {
+		d.Features = make(map[string]keyCheckerFeature, len(features))
+		for name, f := range features {
+			d.Features[name] = keyCheckerFeature{
+				Max: jsonInt(f["max"]), Use: jsonInt(f["use"]), Hit: jsonInt(f["hit"]),
+			}
+		}
+	}
+	return d, nil
+}
+
+// jsonInt accepts a JSON number or a numeric string; anything else is zero.
+func jsonInt(raw json.RawMessage) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+			return v
+		}
+	}
+	return 0
+}
+
+// jsonString accepts a JSON string or a bare number.
+func jsonString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n.String()
+	}
+	return ""
+}
+
+// jsonBool accepts a JSON bool or its "true"/"false" string form.
+func jsonBool(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var b bool
+	if err := json.Unmarshal(raw, &b); err == nil {
+		return b
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		v, err := strconv.ParseBool(strings.TrimSpace(s))
+		return err == nil && v
+	}
+	return false
 }
 
 func (oe *operatorExtra) apiKeyCmd() dispatch.HandlerFunc {
@@ -366,13 +456,12 @@ func (oe *operatorExtra) apiKeyCmd() dispatch.HandlerFunc {
 			}
 			return fmt.Errorf("cekapikey: %w", err)
 		}
-		var res keyCheckerPayload
-		if err := json.Unmarshal(body, &res); err != nil {
-			// The raw provider body may echo the key, and a json.UnmarshalTypeError
-			// names the offending field; never wrap it into the error.
+		d, err := keyCheckerDataFrom(body)
+		if err != nil {
+			// The raw provider body may echo the key; never wrap the decode
+			// error into the reply.
 			return errKeyCheckerShape
 		}
-		d := res.Data
 		if d.Limit == 0 && d.Usage == 0 && d.TotalHit == 0 && d.Remaining == 0 &&
 			len(d.Features) == 0 && d.Reset == "" && d.Expired == "" {
 			return &dispatch.UsageError{Message: "respons key-checker kosong, key-nya ga kebaca. cek lagi key/limitnya."}
@@ -477,6 +566,10 @@ func operatorGetKeyed(ctx context.Context, rawURL string, maxBytes int64) ([]byt
 	if err != nil {
 		return nil, errors.New("invalid request URL")
 	}
+	// The Go default UA is refused by some WAF paths; v1 sent a bot UA and
+	// expected JSON, so match it before parsing the payload.
+	req.Header.Set("User-Agent", "rhinzero-bot/1.0")
+	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", sanitizeFetchError(err))
