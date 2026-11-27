@@ -34,6 +34,9 @@ type Env struct {
 	DeviceOSVersion   string        // WA_DEVICE_OS_VERSION
 	MediaFetchTimeout time.Duration // WA_MEDIA_FETCH_TIMEOUT_MS (default 90s)
 	GroupMetaTTL      time.Duration // WA_GROUP_META_TTL_MS (default 5m)
+	// WA_PROCESS_AFTER_MS drops inbound events older than this epoch-ms cutoff;
+	// 0 (unset) disables the filter and keeps default behaviour.
+	ProcessAfterMS int64
 
 	// AI
 	APIKey         string // RHIN_API_KEY
@@ -216,6 +219,7 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		DeviceOSVersion:   g("WA_DEVICE_OS_VERSION"),
 		MediaFetchTimeout: gd("WA_MEDIA_FETCH_TIMEOUT_MS", 90*time.Second),
 		GroupMetaTTL:      gd("WA_GROUP_META_TTL_MS", 5*time.Minute),
+		ProcessAfterMS:    epochMS(g("WA_PROCESS_AFTER_MS")),
 
 		APIKey:         g("RHIN_API_KEY"),
 		APIBaseURL:     g("RHIN_API_BASE_URL"),
@@ -339,6 +343,15 @@ func normalizePairingMode(raw string) string {
 		// "code", "auto", and anything unknown falls back to "code"
 		return "code"
 	}
+}
+
+// epochMS parses a positive epoch-millisecond env value; anything else -> 0
+// (feature disabled).
+func epochMS(raw string) int64 {
+	if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && n > 0 {
+		return n
+	}
+	return 0
 }
 
 func splitList(s string) []string {
