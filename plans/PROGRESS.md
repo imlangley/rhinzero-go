@@ -19,6 +19,25 @@
 > Setelah data diverifikasi barulah switch serial Node stop → Go start, cek
 > ledger/health/WA/device, dan pertahankan backup Node terkini untuk rollback.
 
+## Batch 429 broadcast dan ketahanan provider - 2026-11-28 (ACTIVE)
+
+- `.bc` gagal saat memilih target: `list groups: info query returned status 429`. Daftar grup sekarang memakai satu respons batch dengan cache 10 menit (termasuk seam tes), 429 dipetakan menjadi hint Indonesia, dan hasil gagal tidak di-cache.
+- Pencarian gambar tidak lagi gagal total karena satu kandidat: gambar yang gagal disiapkan dilewati diam-diam, dan hanya nol terkirim yang menjadi error.
+- Caption album pencarian hanya judul/nomor (tanpa `Source:`), lalu satu kartu ringkasan `hasil "<query>"` dan `gambar <awal>-<akhir> dari <jumlah>`. Tidak ada daftar sumber per item dan tidak ada baris `dilewati`. Jalur downloader (yt/ig/tt/fb/x) tidak diubah dan tetap memakai caption metadata.
+- Fallback provider: waifu SFW memakai nekos.best saat `api.waifu.im` gagal; Openverse 429 jatuh ke Wikimedia Commons; Safebooru memakai `sample_url` sebelum file asli.
+- yt-dlp: menambahkan `--js-runtimes` (env `YTDLP_JS_RUNTIME`, lalu node/deno/qjs di PATH), `--remote-components` bila env diisi, `-N` dari `YTDLP_CONCURRENT_FRAGMENTS` (1..16), `--ffmpeg-location`, selector format v1, dan klasifikasi error bot/cookie sebagai `ErrAccessChallenge`.
+- key-checker: mengirim `User-Agent`/`Accept` dan menerima angka berbentuk string; payload tanpa metrik tetap menjadi hint kosong.
+- Gate lokal: build, vet, 40 paket shuffled tests, lint 0, gofmt, diff-check hijau. Device belum diuji untuk kartu ringkasan dan cache grup.
+
+## Fix `.bc` daftar grup kena 429 - 2026-11-28 (subagent, belum commit)
+
+- Live failure `.bc` → "Chat grup": `broadcast list groups: wa adapter: list groups: info query returned status 429: rate-overlimit`. Jalur daftar di `internal/app/group_transport.go` hanya satu IQ `GetJoinedGroups` (bukan info per grup); 429 muncul saat kueri itu diulang cepat. whatsmeow pin ini tidak punya API daftar grup dari store, jadi tidak ada jalur store murni.
+- Fix: batch joined-group di-cache 10 menit di `waAdapter` (salinan slice, TTL), error 429 dipetakan ke sentinel `commands.ErrGroupListRateLimited` (cause whatsmeow tetap via `errors.Is`), dan `chooseMode` mengembalikan `dispatch.UsageError` "WhatsApp membatasi daftar grup, coba lagi beberapa menit." tanpa retry. Cap 200 target dan urutan subject tidak berubah.
+- File: `internal/app/adapter.go`, `internal/app/group_transport.go`, `internal/app/group_transport_test.go` (baru), `internal/commands/builtin.go`, `internal/commands/broadcast_cmds.go`, `internal/commands/broadcast_cmds_test.go`.
+- Test baru: batch dipakai tanpa `GroupInfo`, 429 jadi hint usage dengan satu panggilan, cache mencegah batch kedua dalam TTL dan tidak menyimpan kegagalan.
+- Gate: `gofmt` bersih; `go build ./...` OK; `go vet ./internal/commands ./internal/app ./internal/wa` OK; `go test -count=1 ./internal/commands ./internal/app ./internal/wa` OK (22.020s / 88.273s / 2.370s); `golangci-lint run --new-from-rev=3409c61` 0 issues; `git diff --check` bersih.
+- Limitasi: cache in-process hilang saat restart dan tidak menyegarkan keanggotaan sampai 10 menit; `.listgc` memakai jalur yang sama tetapi belum memetakan 429 ke hint; belum device/live-verified.
+
 ## Batch koreksi UX, DM interactive, dan pager - 2026-11-28 (ACTIVE)
 
 - `.menu` render di grup tapi tidak di chat 1:1. Penyebab: `internal/wa/interactive/nodes.go` menambahkan `<bot biz_bot="1">` hanya untuk private chat; grup tanpa node itu berhasil. Node bot dihapus, `<biz interactive native_flow>` tetap.

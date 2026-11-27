@@ -24,10 +24,11 @@ import (
 // ── fakes ──────────────────────────────────────────────────────────────────
 
 type broadcastLister struct {
-	mu     sync.Mutex
-	groups []GroupSummary
-	err    error
-	calls  int
+	mu        sync.Mutex
+	groups    []GroupSummary
+	err       error
+	calls     int
+	infoCalls int
 }
 
 func (l *broadcastLister) ListGroups(context.Context) ([]GroupSummary, error) {
@@ -41,6 +42,9 @@ func (l *broadcastLister) ListGroups(context.Context) ([]GroupSummary, error) {
 }
 
 func (l *broadcastLister) GroupInfo(context.Context, string, string) (GroupDetail, error) {
+	l.mu.Lock()
+	l.infoCalls++
+	l.mu.Unlock()
 	return GroupDetail{}, errors.New("not used")
 }
 
@@ -60,6 +64,12 @@ func (l *broadcastLister) callCount() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.calls
+}
+
+func (l *broadcastLister) infoCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.infoCalls
 }
 
 // broadcastSend is one recorded outbound broadcast.
@@ -425,6 +435,47 @@ func TestBroadcastNoValidGroupsIsUsage(t *testing.T) {
 	hint := requireUsage(t, h.runArgs("mode chat"))
 	if !strings.Contains(hint.Message, "Tidak ada group valid") {
 		t.Fatalf("no-groups hint = %q", hint.Message)
+	}
+}
+
+// TestBroadcastGroupListUsesBatchWithoutGroupInfo proves the mode step reads the
+// one joined-group batch (subjects included) and never issues a per-group info
+// query, which is the call WhatsApp rate-limits.
+func TestBroadcastGroupListUsesBatchWithoutGroupInfo(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(3)
+	if err := h.runArgs("halo"); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	if err := h.runArgs("mode chat"); err != nil {
+		t.Fatalf("mode: %v", err)
+	}
+	if got := h.lister.callCount(); got != 1 {
+		t.Fatalf("ListGroups calls = %d, want 1", got)
+	}
+	if got := h.lister.infoCount(); got != 0 {
+		t.Fatalf("GroupInfo calls = %d, want 0 (batch carries subjects)", got)
+	}
+}
+
+// TestBroadcastGroupListRateLimitIsUsageHint proves a 429 from the joined-group
+// query becomes an operator hint, not the raw adapter error, and is not
+// retried.
+func TestBroadcastGroupListRateLimitIsUsageHint(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.lister.err = fmt.Errorf("%w: info query returned status 429: rate-overlimit", ErrGroupListRateLimited)
+	if err := h.runArgs("halo"); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	hint := requireUsage(t, h.runArgs("mode chat"))
+	if !strings.Contains(hint.Message, "membatasi daftar grup") {
+		t.Fatalf("rate-limit hint = %q", hint.Message)
+	}
+	if got := h.lister.callCount(); got != 1 {
+		t.Fatalf("ListGroups calls = %d, want 1 (no tight retry)", got)
+	}
+	if len(h.msgr.sent()) != 0 {
+		t.Fatal("rate-limited listing produced outbound sends")
 	}
 }
 

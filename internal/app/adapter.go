@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
+	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
@@ -53,6 +55,13 @@ type waAdapter struct {
 	// purgeAntidelete, when set by the runtime, drops a group's in-memory
 	// antidelete history on a confirmed bot-leave (the runtime owns the cache).
 	purgeAntidelete func(chat string)
+	// groupList caches the last joined-group batch: the server query is
+	// rate-limited (429) and every .bc tap would otherwise repeat it.
+	groupListMu   sync.Mutex
+	groupListAt   time.Time
+	groupListData []commands.GroupSummary
+	// joinedGroups is the client seam; nil falls back to client.GetJoinedGroups.
+	joinedGroups func(context.Context) ([]*types.GroupInfo, error)
 }
 
 func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.Logger) *waAdapter {

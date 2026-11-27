@@ -146,6 +146,10 @@ type GroupLister interface {
 	SendMentions(ctx context.Context, chatJID, quotedID, quotedSender, text string, mentions []string) error
 }
 
+// ErrGroupListRateLimited marks a joined-group listing that WhatsApp refused
+// with a 429. Callers turn it into an operator hint; it is never retried.
+var ErrGroupListRateLimited = errors.New("commands: whatsapp rate-limited the group list")
+
 type GroupSummary struct {
 	JID, Subject string
 	Created      time.Time
