@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -75,6 +76,35 @@ func TestPinPagerSendsNextOnly(t *testing.T) {
 	}
 	if got := btns["Lagi"]; got != ".pin kucing --geser 5 --page 2" {
 		t.Fatalf("Lagi id = %q", got)
+	}
+	if len(media.replies) != 0 {
+		t.Fatalf("summary replies = %v, want none", media.replies)
+	}
+}
+
+// TestSearchAlbumPagerIsOnlySecondBubble proves a multi-image batch leaves two
+// bubbles: the album (detail in its first caption) and the pager. No summary.
+func TestSearchAlbumPagerIsOnlySecondBubble(t *testing.T) {
+	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "miku", pagerOpts); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if media.calls != 1 || len(media.specs) != 5 {
+		t.Fatalf("album calls/sources = %d/%d, want 1/5", media.calls, len(media.specs))
+	}
+	if len(media.replies) != 0 || len(media.images) != 0 {
+		t.Fatalf("extra text/sequential bubbles: replies=%v images=%d", media.replies, len(media.images))
+	}
+	if !strings.Contains(media.specs[0].Caption, "gambar 1-5 dari 5") {
+		t.Fatalf("first caption = %q, want merged detail", media.specs[0].Caption)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the pager only", len(sent))
 	}
 }
 
