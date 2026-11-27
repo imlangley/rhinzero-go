@@ -93,43 +93,43 @@ func buildReport(rep migrate.DocsReport, err error) reportDoc {
 		Unsupported: rep.Unsupported,
 		Pending:     rep.Pending,
 		Counts: map[string]int64{
-			"source_pref_chats":      rep.Report.SourcePrefChats,
-			"source_pref_toggles":    rep.Report.SourcePrefToggles,
-			"source_pref_schedules":  rep.Report.SourcePrefSchedules,
-			"source_audio_urls":      rep.Report.SourceAudioURLs,
-			"source_badwords":        rep.Report.SourceBadwords,
-			"target_pref_features":   rep.Report.TargetPrefFeatures,
-			"target_pref_schedules":  rep.Report.TargetPrefSchedules,
-			"target_audio_urls":      rep.Report.TargetAudioURLs,
-			"target_badwords":        rep.Report.TargetBadwords,
+			"source_pref_chats":      rep.SourcePrefChats,
+			"source_pref_toggles":    rep.SourcePrefToggles,
+			"source_pref_schedules":  rep.SourcePrefSchedules,
+			"source_audio_urls":      rep.SourceAudioURLs,
+			"source_badwords":        rep.SourceBadwords,
+			"target_pref_features":   rep.TargetPrefFeatures,
+			"target_pref_schedules":  rep.TargetPrefSchedules,
+			"target_audio_urls":      rep.TargetAudioURLs,
+			"target_badwords":        rep.TargetBadwords,
 			"target_checklists":      rep.TargetChecklists,
 			"target_checklist_items": rep.TargetChecklistItems,
 			"target_reminders":       rep.TargetReminders,
-			"skipped_private_pref":   rep.Report.SkippedPrivatePref,
-			"skipped_invalid_url":    rep.Report.SkippedInvalidURL,
-			"skipped_unknown_list":   rep.Report.SkippedUnknownList,
-			"skipped_cap":            rep.Report.SkippedCap,
+			"skipped_private_pref":   rep.SkippedPrivatePref,
+			"skipped_invalid_url":    rep.SkippedInvalidURL,
+			"skipped_unknown_list":   rep.SkippedUnknownList,
+			"skipped_cap":            rep.SkippedCap,
 			"skipped_conflicts":      rep.SkippedConflicts,
 			"skipped_checklists":     rep.SkippedChecklists,
 			"skipped_reminders":      rep.SkippedReminders,
 			"unknown_fields":         rep.UnknownFields,
-			"skipped_lids":           rep.Report.SkippedLIDs,
-			"skipped_users":          rep.Report.SkippedUsers,
-			"skipped_set_cmd":        rep.Report.SkippedSetCmd,
+			"skipped_lids":           rep.SkippedLIDs,
+			"skipped_users":          rep.SkippedUsers,
+			"skipped_set_cmd":        rep.SkippedSetCmd,
 			"pending_setcmd":         rep.PendingSetCmd,
 		},
 	}
-	if rep.Report.SourceCmdDocs > 0 {
-		doc.Counts["skipped_cmd"] = rep.Report.SourceCmdDocs
+	if rep.SourceCmdDocs > 0 {
+		doc.Counts["skipped_cmd"] = rep.SourceCmdDocs
 	}
-	if rep.Report.SourceLinksGlobal > 0 {
-		doc.Counts["skipped_links_global"] = rep.Report.SourceLinksGlobal
+	if rep.SourceLinksGlobal > 0 {
+		doc.Counts["skipped_links_global"] = rep.SourceLinksGlobal
 	}
-	if rep.Report.SourceResponse > 0 {
-		doc.Counts["skipped_response"] = rep.Report.SourceResponse
+	if rep.SourceResponse > 0 {
+		doc.Counts["skipped_response"] = rep.SourceResponse
 	}
-	if rep.Report.SourceFquoted > 0 {
-		doc.Counts["skipped_fquoted"] = rep.Report.SourceFquoted
+	if rep.SourceFquoted > 0 {
+		doc.Counts["skipped_fquoted"] = rep.SourceFquoted
 	}
 	return doc
 }

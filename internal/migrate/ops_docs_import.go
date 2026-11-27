@@ -115,7 +115,7 @@ func ImportOpsDocs(ctx context.Context, sourcePath string, target *store.DB, opt
 	if err != nil {
 		return rep, err
 	}
-	rep.PendingSetCmd = rep.Report.SkippedSetCmd
+	rep.PendingSetCmd = rep.SkippedSetCmd
 
 	checklists, err := readChecklists(ctx, src, &rep)
 	if err != nil {
@@ -146,7 +146,7 @@ func ImportOpsDocs(ctx context.Context, sourcePath string, target *store.DB, opt
 		if err := importDocs(ctx, tx, docs, docOpts, &rep.Report); err != nil {
 			return err
 		}
-		rep.SkippedConflicts += rep.Report.SkippedTextConflict + rep.Report.SkippedUserConflict
+		rep.SkippedConflicts += rep.SkippedTextConflict + rep.SkippedUserConflict
 		if rep.SkippedConflicts > 0 {
 			return fmt.Errorf("%w: preference text or legacy user differs from target", ErrDocsConflict)
 		}
@@ -172,30 +172,30 @@ func ImportOpsDocs(ctx context.Context, sourcePath string, target *store.DB, opt
 		err = nil
 	}
 
-	if rep.Report.SourceCmdDocs > 0 {
-		rep.Unsupported["cmd"] = rep.Report.SourceCmdDocs
+	if rep.SourceCmdDocs > 0 {
+		rep.Unsupported["cmd"] = rep.SourceCmdDocs
 	}
-	if rep.Report.SourceLinksGlobal > 0 {
-		rep.Unsupported["links"] = rep.Report.SourceLinksGlobal
+	if rep.SourceLinksGlobal > 0 {
+		rep.Unsupported["links"] = rep.SourceLinksGlobal
 	}
-	if rep.Report.SourceResponse > 0 {
-		rep.Unsupported["response"] = rep.Report.SourceResponse
+	if rep.SourceResponse > 0 {
+		rep.Unsupported["response"] = rep.SourceResponse
 	}
-	if rep.Report.SourceFquoted > 0 {
-		rep.Unsupported["fquoted"] = rep.Report.SourceFquoted
+	if rep.SourceFquoted > 0 {
+		rep.Unsupported["fquoted"] = rep.SourceFquoted
 	}
 	rep.Pending = map[string]int64{}
 	for key, n := range rep.Unsupported {
 		rep.Pending[key] = n
 	}
-	if rep.Report.SkippedPrivatePref > 0 {
-		rep.Pending["private_prefs"] = rep.Report.SkippedPrivatePref
+	if rep.SkippedPrivatePref > 0 {
+		rep.Pending["private_prefs"] = rep.SkippedPrivatePref
 	}
-	if rep.Report.SkippedUsers > 0 {
-		rep.Pending["users"] = rep.Report.SkippedUsers
+	if rep.SkippedUsers > 0 {
+		rep.Pending["users"] = rep.SkippedUsers
 	}
-	if rep.Report.SkippedLIDs > 0 {
-		rep.Pending["lids"] = rep.Report.SkippedLIDs
+	if rep.SkippedLIDs > 0 {
+		rep.Pending["lids"] = rep.SkippedLIDs
 	}
 	if rep.PendingSetCmd > 0 {
 		rep.Pending["setcmd"] = rep.PendingSetCmd

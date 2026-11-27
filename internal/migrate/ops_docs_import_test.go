@@ -97,7 +97,7 @@ func TestImportOpsDocsGroupPrefsAndCorePreserved(t *testing.T) {
 	if !rep.Partial || rep.Pending["private_prefs"] != 1 {
 		t.Fatalf("private prefs not reported as pending: %+v", rep)
 	}
-	if rep.Report.TargetPrefFeatures != 1 || rep.Report.SkippedPrivatePref != 1 {
+	if rep.TargetPrefFeatures != 1 || rep.SkippedPrivatePref != 1 {
 		t.Fatalf("preference counters wrong: %+v", rep.Report)
 	}
 	if len(rep.Unsupported) != 0 {
@@ -140,7 +140,7 @@ func TestImportOpsDocsGroupPrefsAndCorePreserved(t *testing.T) {
 }
 
 func TestImportOpsDocsConflictRollsBack(t *testing.T) {
-	src := opsSources(t, nil)
+	// Seed conflict and a new group in one source; both must roll back.
 	target := opsTarget(t)
 	ctx := context.Background()
 	if err := target.WriteTx(ctx, func(tx *sql.Tx) error {
@@ -150,7 +150,7 @@ func TestImportOpsDocsConflictRollsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A second seed-only group must be rolled back with the conflict.
-	src = buildV1(t, map[string][][2]string{
+	src := buildV1(t, map[string][][2]string{
 		"preferences": {
 			{"p1", `{"` + opsGroup + `":{"welcome":true},"120363000000000102@g.us":{"mute":true}}`},
 		},
@@ -195,7 +195,7 @@ func TestImportOpsDocsUsersExtrasConsent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("default import: %v", err)
 	}
-	if rep.Report.SkippedUsers != 1 || rep.Pending["users"] != 1 || !rep.Partial {
+	if rep.SkippedUsers != 1 || rep.Pending["users"] != 1 || !rep.Partial {
 		t.Fatalf("users not reported as pending: %+v", rep)
 	}
 	if mustCoreDigest(t, def) != defBefore {
@@ -209,7 +209,7 @@ func TestImportOpsDocsUsersExtrasConsent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("consented import: %v", err)
 	}
-	if rep.Report.TargetUsersLegacyMerged != 1 || rep.Report.SkippedUsers != 0 {
+	if rep.TargetUsersLegacyMerged != 1 || rep.SkippedUsers != 0 {
 		t.Fatalf("user extras counters wrong: %+v", rep.Report)
 	}
 	if _, pending := rep.Pending["users"]; pending {
@@ -230,7 +230,7 @@ func TestImportOpsDocsUsersExtrasConsent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repeat consented import: %v", err)
 	}
-	if rep.Report.TargetUsersLegacyMerged != 1 || rep.SkippedConflicts != 0 {
+	if rep.TargetUsersLegacyMerged != 1 || rep.SkippedConflicts != 0 {
 		t.Fatalf("repeat not idempotent: %+v", rep.Report)
 	}
 }
