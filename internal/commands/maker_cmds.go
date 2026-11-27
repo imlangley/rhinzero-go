@@ -164,33 +164,53 @@ func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 	}
 }
 
+// stickerPhaseBudget is the sound-sticker encoding budget. The sticker ladder
+// needs v1's predictor (1s probe + up to 3 full encodes) plus a full-length
+// last-resort encode; 120s leaves room for that on a slow host without
+// inheriting the time already spent on trim/audio.
+const stickerPhaseBudget = 120 * time.Second
+
 func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) ([]byte, []byte, uint32, []byte, error) {
 	if len(video) == 0 || len(video) > ffmpeg.MaxConvertInputBytes {
 		return nil, nil, 0, nil, fmt.Errorf("video must contain 1..%d bytes", ffmpeg.MaxConvertInputBytes)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	jobCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	// Copy the video stream before decoding: long sources are trimmed, not
 	// rejected, while the shared converter still verifies pixels/container.
-	trimmed, err := soundTranscode(ctx, video, []string{
+	trimmed, err := soundTranscode(jobCtx, video, []string{
 		"-map", "0:v:0", "-map", "0:a:0", "-t", "10", "-c:v", "copy", "-c:a", "aac", "-f", "mp4",
 	}, ffmpeg.MaxConvertOutputBytes)
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
-	trimmed, err = ffmpeg.Convert(ctx, trimmed, ffmpeg.FormatMP4)
+	trimmed, err = ffmpeg.Convert(jobCtx, trimmed, ffmpeg.FormatMP4)
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
-	opus, err := soundTranscode(ctx, trimmed, []string{
-		"-map", "0:a:0", "-vn", "-t", "10", "-c:a", "libopus", "-f", "ogg",
+	// The sticker ladder gets its own deadline from the caller ctx. Sharing the
+	// 60s job budget made the ladder start with almost nothing left.
+	stickerCtx, stickerCancel := context.WithTimeout(ctx, stickerPhaseBudget)
+	defer stickerCancel()
+	webp, used, err := ffmpeg.ConvertToSticker(stickerCtx, trimmed, true, meta)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	// The ladder may shorten the animation as a last resort; the audio track
+	// must be cut to the exact same length.
+	duration := used.DurationSeconds
+	if duration <= 0 {
+		duration = ffmpeg.MaxVideoStickerSeconds
+	}
+	opus, err := soundTranscode(jobCtx, trimmed, []string{
+		"-map", "0:a:0", "-vn", "-t", strconv.Itoa(int(duration)), "-c:a", "libopus", "-f", "ogg",
 		"-b:a", "48k", "-ac", "1", "-ar", "48000", "-map_metadata", "-1",
 		"-application", "voip", "-compression_level", "5", "-page_duration", "20000",
 	}, ffmpeg.MaxConvertOutputBytes)
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
-	pcm, err := soundTranscode(ctx, opus, []string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, 10*16000*2)
+	pcm, err := soundTranscode(jobCtx, opus, []string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, 10*16000*2)
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
@@ -201,10 +221,6 @@ func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) 
 	durationMS := uint32((len(pcm)/2*1000 + 15999) / 16000)
 	if durationMS == 0 || durationMS > 10000 {
 		return nil, nil, 0, nil, fmt.Errorf("audio duration %d ms is outside 1..10000", durationMS)
-	}
-	webp, _, err := ffmpeg.ConvertToSticker(ctx, trimmed, true, meta)
-	if err != nil {
-		return nil, nil, 0, nil, err
 	}
 	return webp, opus, durationMS, soundWaveform(pcm), nil
 }
@@ -352,7 +368,9 @@ func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("smeme decode: %w", err)
 		}
-		drawn := drawMemeText(img, top, bottom)
+		// Letterbox to the 512 square first: the meme text is drawn on the
+		// final sticker canvas, not on the raw source dimensions.
+		drawn := drawMemeText(mediaimage.ResizeFit512(img), top, bottom)
 		var buf bytes.Buffer
 		if err := png.Encode(&buf, drawn); err != nil {
 			cc.MarkMediaFailed()
