@@ -68,8 +68,11 @@ const (
 
 	// maxJSONBytes bounds every JSON API response body.
 	maxJSONBytes = 4 << 20
-	// MaxImageBytes is v1 fetchGuards' DEFAULT_MAX_IMAGE_BYTES.
-	MaxImageBytes = 8 << 20
+	// MaxImageBytes bounds one candidate image. v1 used 8 MiB
+	// (fetchGuards DEFAULT_MAX_IMAGE_BYTES); that rejected common 10-20 MB
+	// Safebooru/Danbooru originals. 16 MiB matches WhatsApp's own image
+	// limit, so a bigger byte cap would only be recompressed or refused.
+	MaxImageBytes = 16 << 20
 	// MaxVideoBytes keeps one downloaded video inside WhatsApp's media limit.
 	MaxVideoBytes = 16 << 20
 	// maxImageDimension rejects decompression bombs before pixel allocation.
