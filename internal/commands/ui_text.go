@@ -1,15 +1,16 @@
 // ui_text.go — the one WhatsApp text theme for user-facing command output.
 //
-// WhatsApp-native formatting only: *bold* headings, _italic_ hints, `inline`
-// commands and ```monospace``` for multiline blocks. No box art, bullets,
-// arrows, emoji or pseudo-fonts; the middle dot separates facts inside a line.
-// One blank line separates blocks and a hint appears once per reply.
+// WhatsApp-native formatting inside one light frame: *bold* headings, _italic_
+// hints and `inline` commands. No arrows, emoji or pseudo-fonts; the middle dot
+// separates facts inside a line. One blank line separates blocks and a hint
+// appears once per reply.
 //
 // Card shape:
 //
-//	*HEADING*
-//	Label: value
-//	- list row
+//	╭─ *HEADING*
+//	│ Label: value
+//	│ - list row
+//	╰─
 package commands
 
 import (
@@ -22,26 +23,23 @@ import (
 func uiCard(heading string, rows ...string) string {
 	heading = strings.TrimSpace(heading)
 	var b strings.Builder
-	wrote := false
+	b.WriteString("╭─")
 	if heading != "" {
-		b.WriteString("*")
+		b.WriteString(" *")
 		b.WriteString(heading)
 		b.WriteString("*")
-		wrote = true
 	}
 	for _, row := range rows {
 		if row == "" {
 			continue
 		}
-		// A caller-supplied multiline row still emits every logical line.
+		// A caller-supplied multiline row still frames every logical line.
 		for _, line := range strings.Split(row, "\n") {
-			if wrote {
-				b.WriteString("\n")
-			}
+			b.WriteString("\n│ ")
 			b.WriteString(line)
-			wrote = true
 		}
 	}
+	b.WriteString("\n╰─")
 	return b.String()
 }
 

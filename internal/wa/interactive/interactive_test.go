@@ -150,7 +150,7 @@ func TestBuildListNativeFlow(t *testing.T) {
 
 // TestAdditionalNodesNativeFlow: whatsmeow does not attach a <biz> node for
 // interactiveMessage (checked at send.go's getButtonTypeFromMessage), so the
-// builder carries it explicitly. A DM gets biz+bot; a group gets biz only.
+// builder carries it explicitly. No bot node in either chat type.
 func TestAdditionalNodesNativeFlow(t *testing.T) {
 	msg, err := BuildListMessage("Menu", "Pilih", "Menu", "", []ListSection{{
 		Title: "S", Rows: []ListRow{{Title: "R", RowID: "r"}},
@@ -160,11 +160,8 @@ func TestAdditionalNodesNativeFlow(t *testing.T) {
 	}
 	dm := types.NewJID("6281234567890", types.DefaultUserServer)
 	nodes := InteractiveAdditionalNodes(dm, msg, nil)
-	if len(nodes) != 2 {
-		t.Fatalf("DM nodes = %d (%+v), want biz+bot", len(nodes), tags(nodes))
-	}
-	if nodes[0].Tag != "biz" || nodes[1].Tag != "bot" {
-		t.Fatalf("DM node order = %v, want biz then bot", tags(nodes))
+	if len(nodes) != 1 || nodes[0].Tag != "biz" {
+		t.Fatalf("DM nodes = %d (%+v), want biz only", len(nodes), tags(nodes))
 	}
 	content, ok := nodes[0].Content.([]binary.Node)
 	if !ok || len(content) != 1 || content[0].Tag != "interactive" ||
@@ -179,12 +176,40 @@ func TestAdditionalNodesNativeFlow(t *testing.T) {
 	}
 
 	extra := SendRequestExtraOf(dm, msg)
-	if extra.AdditionalNodes == nil || len(*extra.AdditionalNodes) != 2 {
-		t.Fatalf("SendRequestExtraOf DM nodes = %+v, want biz+bot", extra.AdditionalNodes)
+	if extra.AdditionalNodes == nil || len(*extra.AdditionalNodes) != 1 ||
+		(*extra.AdditionalNodes)[0].Tag != "biz" {
+		t.Fatalf("SendRequestExtraOf DM nodes = %+v, want biz only", extra.AdditionalNodes)
 	}
-	if forwarded := InteractiveAdditionalNodes(dm, msg, nodes); len(forwarded) != 2 ||
-		forwarded[0].Tag != "biz" || forwarded[1].Tag != "bot" {
-		t.Fatalf("forwarded native-flow nodes = %v, want no duplicate biz/bot", tags(forwarded))
+	if forwarded := InteractiveAdditionalNodes(dm, msg, nodes); len(forwarded) != 1 ||
+		forwarded[0].Tag != "biz" {
+		t.Fatalf("forwarded native-flow nodes = %v, want no duplicate biz", tags(forwarded))
+	}
+}
+
+// TestPrivateChatExtraBizWithoutBot pins the fix: a 1:1 interactive send rides
+// only the biz node; the v1 bot node suppressed rendering on this account.
+func TestPrivateChatExtraBizWithoutBot(t *testing.T) {
+	msg, err := BuildListMessage("Menu", "Pilih", "Menu", "", []ListSection{{
+		Title: "S", Rows: []ListRow{{Title: "R", RowID: "r"}},
+	}})
+	if err != nil {
+		t.Fatalf("BuildListMessage: %v", err)
+	}
+	extra := SendRequestExtraOf(dmJID, msg)
+	if extra.AdditionalNodes == nil {
+		t.Fatal("private-chat extra has no nodes, want biz")
+	}
+	nodes := *extra.AdditionalNodes
+	if len(nodes) != 1 || nodes[0].Tag != "biz" {
+		t.Fatalf("private-chat extra nodes = %v, want [biz]", tagsOf(nodes))
+	}
+	if hasNodeOfTag(nodes, "bot") {
+		t.Fatal("private-chat extra still carries a bot node")
+	}
+
+	// Legacy listMessage: whatsmeow attaches biz, so a DM gets no manual node.
+	if got := SendRequestExtraOf(dmJID, legacyListMessage()).AdditionalNodes; got != nil {
+		t.Fatalf("legacy list DM nodes = %v, want none", tagsOf(*got))
 	}
 }
 
@@ -309,14 +334,14 @@ func TestListDefaultsAndCallerPreserved(t *testing.T) {
 }
 
 // TestAdditionalNodesLegacyList keeps the manual legacy ListMessage path
-// correct: whatsmeow attaches the biz node itself for listMessage, so only the
-// DM bot node rides along and a group gets none.
+// correct: whatsmeow attaches the biz node itself for listMessage, so nothing
+// rides along in a DM or a group.
 func TestAdditionalNodesLegacyList(t *testing.T) {
 	msg := legacyListMessage()
 	dm := types.NewJID("6281234567890", types.DefaultUserServer)
 	nodes := InteractiveAdditionalNodes(dm, msg, nil)
-	if len(nodes) != 1 || nodes[0].Tag != "bot" || nodes[0].Attrs["biz_bot"] != "1" {
-		t.Fatalf("DM legacy list nodes = %v, want a single bot node", tags(nodes))
+	if len(nodes) != 0 {
+		t.Fatalf("DM legacy list nodes = %v, want none", tags(nodes))
 	}
 
 	grp := types.NewJID("123456789", types.GroupServer)
@@ -327,14 +352,14 @@ func TestAdditionalNodesLegacyList(t *testing.T) {
 
 // TestCallerBizDroppedLegacyList preserves the caller-supplied biz de-dup: a
 // legacy listMessage already gets whatsmeow's biz node, so the caller's is
-// dropped and only the DM bot node remains.
+// dropped too.
 func TestCallerBizDroppedLegacyList(t *testing.T) {
 	msg := legacyListMessage()
 	dm := types.NewJID("6281234567890", types.DefaultUserServer)
 	caller := []binary.Node{BIZ_INTERACTIVE_NODE}
 	nodes := InteractiveAdditionalNodes(dm, msg, caller)
-	if len(nodes) != 1 || nodes[0].Tag != "bot" {
-		t.Fatalf("nodes after legacy dedup = %v, want bot only", tags(nodes))
+	if len(nodes) != 0 {
+		t.Fatalf("nodes after legacy dedup = %v, want none", tags(nodes))
 	}
 }
 
@@ -511,12 +536,11 @@ func TestNativeFlowNodesBareVsWrapped(t *testing.T) {
 				t.Fatalf("%s: zapoAttachesBizNode = true, want false for interactive", name)
 			}
 
-			// DM: our biz node + the bot node.
+			// DM and group: our biz node only, never a bot node.
 			dm := InteractiveAdditionalNodes(dmJID, msg, nil)
-			if got := tagsOf(dm); len(got) != 2 || got[0] != "biz" || got[1] != "bot" {
-				t.Fatalf("%s DM nodes = %v, want [biz bot]", name, got)
+			if got := tagsOf(dm); len(got) != 1 || got[0] != "biz" {
+				t.Fatalf("%s DM nodes = %v, want [biz]", name, got)
 			}
-			// Group: biz node only, never the bot node.
 			grp := InteractiveAdditionalNodes(groupJID, msg, nil)
 			if got := tagsOf(grp); len(got) != 1 || got[0] != "biz" {
 				t.Fatalf("%s group nodes = %v, want [biz]", name, got)
@@ -554,15 +578,15 @@ func TestWrappedListStillLibraryHandled(t *testing.T) {
 		if !zapoAttachesBizNode(msg) {
 			t.Fatalf("%s: zapoAttachesBizNode = false, want true for list", name)
 		}
-		if nodes := InteractiveAdditionalNodes(dmJID, msg, nil); len(nodes) != 1 || nodes[0].Tag != "bot" {
-			t.Fatalf("%s: nodes = %v, want [bot] only (library owns biz)", name, tagsOf(nodes))
+		if nodes := InteractiveAdditionalNodes(dmJID, msg, nil); len(nodes) != 0 {
+			t.Fatalf("%s: nodes = %v, want none (library owns biz)", name, tagsOf(nodes))
 		}
 	}
 }
 
 // TestCallerBizDroppedWhenLibraryHandles asserts a caller-supplied biz node is
-// dropped for a list send (whatsmeow attaches its own), leaving only the bot
-// node in a DM and nothing at all in a group.
+// dropped for a list send (whatsmeow attaches its own), leaving nothing at all
+// in a DM or a group.
 func TestCallerBizDroppedWhenLibraryHandles(t *testing.T) {
 	list := &waE2E.Message{ListMessage: &waE2E.ListMessage{
 		Title:      proto.String("Menu"),
@@ -571,10 +595,9 @@ func TestCallerBizDroppedWhenLibraryHandles(t *testing.T) {
 	}}
 	caller := []binary.Node{BIZ_INTERACTIVE_NODE}
 	nodes := InteractiveAdditionalNodes(dmJID, list, caller)
-	if got := tagsOf(nodes); len(got) != 1 || got[0] != "bot" {
-		t.Fatalf("DM nodes = %v, want [bot] after biz dedup", got)
+	if got := tagsOf(nodes); len(got) != 0 {
+		t.Fatalf("DM nodes = %v, want none after biz dedup", got)
 	}
-	// Group: no bot node either, so nothing rides along.
 	if got := tagsOf(InteractiveAdditionalNodes(groupJID, list, caller)); len(got) != 0 {
 		t.Fatalf("group nodes = %v, want none", got)
 	}
