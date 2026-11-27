@@ -24,7 +24,7 @@ func (r *CompiledRoute) Category() string { return r.Spec.Category }
 // boot-phase activity.
 type Registry struct {
 	routes []*CompiledRoute
-	byCmd  map[string]*CompiledRoute // lowercase name or alias → route
+	byCmd  map[string]*CompiledRoute // lowercase name or alias -> route
 	frozen bool
 }
 
@@ -71,6 +71,25 @@ func (rg *Registry) claim(key, owner, displayName string) error {
 			return fmt.Errorf("dispatch: duplicate command %q (already registered as %q)", displayName, existing.Spec.Name)
 		}
 		return fmt.Errorf("dispatch: alias %q of %q collides with command %q", key, displayName, existing.Spec.Name)
+	}
+	return nil
+}
+
+// MarkBadword opts canonical routes into the global badword guard (v1
+// `badword: true`). It must run before Freeze. An unknown name is an error, so
+// a stale opt-in list can never silently ship: every name must resolve. Aliases
+// share their canonical route's spec, so flagging the canonical name covers
+// them.
+func (rg *Registry) MarkBadword(names ...string) error {
+	if rg.frozen {
+		return fmt.Errorf("dispatch: registry frozen, cannot mark badword route")
+	}
+	for _, name := range names {
+		route, ok := rg.byCmd[strings.ToLower(strings.TrimSpace(name))]
+		if !ok {
+			return fmt.Errorf("dispatch: badword route %q is not registered", name)
+		}
+		route.Spec.BadwordGuard = true
 	}
 	return nil
 }

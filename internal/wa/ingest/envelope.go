@@ -26,6 +26,10 @@ type Kind uint8
 const (
 	KindMessage Kind = iota
 	KindReaction
+	// KindRevoke is a message-delete (protocol REVOKE) frame: it carries only
+	// the key of the deleted message, no leaf (v1 isDelete, utils.js:294). The
+	// antidelete feature consumes it; nothing else should treat it as content.
+	KindRevoke
 )
 
 // QuotedMessage is the quote target extracted from the leaf ContextInfo so
@@ -41,43 +45,58 @@ type QuotedMessage struct {
 // Envelope is the immutable normalized contract for one actionable inbound
 // event.
 type Envelope struct {
-	MessageID           string
-	ChatJID             string
-	SenderJID           string
-	SenderLID           string
-	PushName            string
-	Timestamp           time.Time
-	IsGroup             bool
-	IsFromMe            bool
-	IsEdit              bool
-	IsViewOnce          bool
-	EphemeralExpiration uint32
-	Kind                Kind
-	ReactionEmoji       string
-	ReactionTargetID    string
-	RawText             string
-	Prefix              string
-	Command             string // lowercased
-	RawArgs             string
-	Args                []string
-	URLs                []string
-	Media               MediaInfo
+	MessageID  string
+	ChatJID    string
+	SenderJID  string
+	SenderLID  string
+	PushName   string
+	Timestamp  time.Time
+	IsGroup    bool
+	IsFromMe   bool
+	IsEdit     bool
+	IsViewOnce bool
+	// IsGroupStatusMention marks a group status ("status mention") frame, the
+	// trigger for the antitagsw feature (v1 `cht.type ==
+	// "groupStatusMentionMessage"`, utils.js:636-641). It is unwrapped like any
+	// other frame but stays distinguishable from an ordinary message.
+	IsGroupStatusMention bool
+	EphemeralExpiration  uint32
+	Kind                 Kind
+	ReactionEmoji        string
+	ReactionTargetID     string
+	// RevokeTargetID is the deleted message id for a KindRevoke frame. The
+	// frame's own ChatJID/MessageID/sender describe the revoker.
+	RevokeTargetID string
+	RawText        string
+	Prefix         string
+	Command        string // lowercased
+	RawArgs        string
+	Args           []string
+	URLs           []string
+	Media          MediaInfo
 	// Raw is the attached message leaf for media download (set alongside
 	// Media; the quote target's leaf rides in Quoted.RawQuoted).
 	Raw           *waE2E.Message
 	Quoted        *QuotedMessage
 	MentionedJIDs []string
-	// QuotedParticipantAlt is the phone form of Quoted.Participant when the
-	// quote carries an @lid participant and SenderAlt/RecipientAlt reveal the
-	// matching phone JID in the same stanza.
+	// QuotedParticipantAlt is the phone form of Quoted.Participant when this
+	// stanza itself pairs that participant (Sender/SenderAlt, or Chat/
+	// RecipientAlt on own frames) and the paired side is a real phone JID.
+	// Empty = unresolvable; callers keep the raw Quoted.Participant.
 	QuotedParticipantAlt string
 }
 
 // NormalizeOptions configures the guard lane.
 type NormalizeOptions struct {
 	// Prefixes that introduce a command, longest-prefix matched (e.g. [".", "!"]).
-	// Empty defaults to ["."].
+	// nil = unconfigured, defaults to ["."] (v1 getConfiguredPrefixes default).
+	// An EXPLICIT empty (non-nil) slice = no-prefix mode (v1 cfg prefix "none"):
+	// the first token is a command only when KnownCommand accepts it.
 	Prefixes []string
+	// KnownCommand, when set, lets no-prefix mode promote the first word to a
+	// command only if the router knows it (v1 isKnownCommand, utils.js:256-257).
+	// An unknown plain word is left as prose (auto-AI), never a ghost command.
+	KnownCommand func(token string) bool
 	// AllowFromMeCommands lets the bot's own messages run commands (e.g. .d)
 	// while all other loopback echoes still drop.
 	AllowFromMeCommands bool
@@ -136,12 +155,35 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 		raw = pm.GetEditedMessage()
 	}
 
+	// Revoke / delete frame: it carries only the key of the deleted message, so
+	// it must be classified BEFORE the protocol-only drop. v1 skips our own
+	// deletions (utils.js:610-616 !is.me), so a from-me revoke stays a skip.
+	// REVOKE is proto enum 0, so a real revoke is required to carry a target key
+	// id (an ephemeral-expiration protocol frame has no key and is not a delete).
+	if pm := raw.GetProtocolMessage(); pm != nil && pm.GetType() == waE2E.ProtocolMessage_REVOKE && pm.GetKey().GetID() != "" {
+		if env.IsFromMe {
+			return Envelope{}, DecisionSkip, "from_me"
+		}
+		env.Kind = KindRevoke
+		env.RevokeTargetID = pm.GetKey().GetID()
+		return env, DecisionNext, ""
+	}
+
 	inner, wrapperKind := UnwrapMessage(raw)
 	if inner == nil {
 		return Envelope{}, DecisionSkip, "empty_frame"
 	}
+	// Privacy provenance from the WHOLE wrapper chain, not just the innermost
+	// wrapper: a device-sent or document-with-caption wrapper around a view-once
+	// or ephemeral leaf must not conceal the flag. Read before flattening so
+	// antidelete/custom/broadcast/SWGC can independently refuse the frame.
+	privacy := ChainPrivacyFlags(raw)
 	env.IsEdit = env.IsEdit || wrapperKind == WrapperEdited
-	env.IsViewOnce = strings.HasPrefix(wrapperKind, "view_once")
+	env.IsViewOnce = privacy.ViewOnce
+	if privacy.Expiration > 0 {
+		env.EphemeralExpiration = privacy.Expiration
+	}
+	env.IsGroupStatusMention = env.IsGroupStatusMention || wrapperKind == WrapperGroupStatusMention
 	env.Media = MediaInfoOf(inner)
 	env.Raw = inner
 
@@ -180,6 +222,9 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 		env.RawText = text
 		env.Media = MediaInfoOf(inner)
 		env.Raw = inner
+		if _, kind := UnwrapMessage(inner); kind == WrapperGroupStatusMention {
+			env.IsGroupStatusMention = true
+		}
 	}
 	if text == "" && env.Media.Kind == MediaNone && isProtocolOnly(inner) {
 		return Envelope{}, DecisionSkip, "protocol_only"
@@ -244,23 +289,39 @@ func isProtocolOnly(inner *waE2E.Message) bool {
 // not a command.
 func resolveCommand(text string, opts NormalizeOptions) (prefix, command, rawArgs string) {
 	prefixes := opts.Prefixes
-	if len(prefixes) == 0 {
+	if prefixes == nil {
+		// nil = the caller did not configure prefixes: use v1's default "."
+		// so an unconfigured boot still parses `.cmd`.
 		prefixes = []string{"."}
 	}
+	// An EXPLICIT empty slice means "no prefix configured": nothing is a
+	// command. This must NOT fall back to the default, otherwise every prose
+	// token in a prefix-less group would be misread as an unknown command.
 	for _, p := range prefixes {
-		if len(p) > len(prefix) && strings.HasPrefix(text, p) {
+		if p != "" && len(p) > len(prefix) && strings.HasPrefix(text, p) {
 			prefix = p
 		}
 	}
-	if prefix == "" {
-		return "", "", ""
+	if prefix != "" {
+		body := strings.TrimSpace(text[len(prefix):])
+		cmd, args, _ := strings.Cut(body, " ")
+		if cmd == "" {
+			return "", "", ""
+		}
+		return prefix, strings.ToLower(cmd), strings.TrimSpace(args)
 	}
-	body := strings.TrimSpace(text[len(prefix):])
-	cmd, args, _ := strings.Cut(body, " ")
-	if cmd == "" {
-		return "", "", ""
+	// No prefix matched. In no-prefix mode (explicit empty list, v1 cfg
+	// "none") the FIRST token is a command only when the router knows it;
+	// an unknown plain word stays prose so it can reach the AI lane instead
+	// of becoming a ghost unknown-command. (v1 "all" mode is not ported yet.)
+	if len(prefixes) == 0 && opts.KnownCommand != nil {
+		body := strings.TrimSpace(text)
+		token, rest, _ := strings.Cut(body, " ")
+		if token != "" && opts.KnownCommand(strings.ToLower(token)) {
+			return "", strings.ToLower(token), strings.TrimSpace(rest)
+		}
 	}
-	return prefix, strings.ToLower(cmd), strings.TrimSpace(args)
+	return "", "", ""
 }
 
 // extractURLs pulls absolute http(s) URLs out of the text in first-appearance
@@ -331,36 +392,40 @@ func canonicalChatJID(info types.MessageInfo, senderPhone types.JID) string {
 	return info.Chat.String()
 }
 
-// altForParticipant is the phone form of a quoted participant, resolved only
-// from the same stanza's sender forms (cheapest resolution; no store lookup on
-// the hot path). In LID mode the ContextInfo participant can be an @lid; when
-// that member is the sender of this conversation, the phone form is already in
-// SenderAlt/Sender. Unresolvable participants keep the raw string.
+// altForParticipant returns the phone form of a quoted participant, resolved
+// ONLY from the pairing this stanza itself carries: when the quoted participant
+// is the sender (Sender/SenderAlt) or — for the bot's own frames — the chat
+// peer (Chat/RecipientAlt), the stanza holds both forms and the phone side is
+// the alternate. LIDs are opaque (their digits are not a phone number), so
+// there is no digit derivation and no store lookup on the hot path. An
+// unresolvable participant keeps the raw string ("" here; the caller falls
+// back to Quoted.Participant).
 func altForParticipant(participant string, info types.MessageInfo) string {
 	pj, err := types.ParseJID(participant)
-	if err != nil || pj.Server != "lid" || pj.User == "" {
+	if err != nil || pj.User == "" {
 		return ""
 	}
-	for _, jid := range []types.JID{info.SenderAlt, info.Sender, info.RecipientAlt} {
-		if jid.Server != types.DefaultUserServer || jid.User == "" {
+	if pj.Server == types.DefaultUserServer {
+		return "" // already the phone form; nothing to resolve
+	}
+	pj = pj.ToNonAD()
+	// (lidSide, phoneSide) pairs visible in this one stanza.
+	type jidPair struct{ lid, phone types.JID }
+	pairs := []jidPair{
+		{info.Sender, info.SenderAlt},
+		{info.SenderAlt, info.Sender},
+		{info.Chat, info.RecipientAlt},
+	}
+	for _, pair := range pairs {
+		if pair.phone.Server != types.DefaultUserServer || pair.phone.User == "" {
 			continue
 		}
-		if lidDigitsOf(pj.User) == jid.User {
-			return jid.String()
+		if pair.lid.Server != types.HiddenUserServer || pair.lid.User == "" {
+			continue
+		}
+		if pair.lid.ToNonAD() == pj {
+			return pair.phone.ToNonAD().String()
 		}
 	}
 	return ""
-}
-
-// lidDigitsOf strips the LID routing prefix: modern LID user halves are the
-// phone's subscriber digits behind a fixed-width region component, so the
-// bare phone digits are the trailing part after removing that offset.
-func lidDigitsOf(lidUser string) string {
-	// shortcut: prefix width follows WhatsApp's current LID layout (12-digit
-	// region block for 3-digit country prefixes); upgrade to a store lookup
-	// when cross-conversation member resolution is ever needed.
-	if len(lidUser) > 12 {
-		return lidUser[len(lidUser)-12:]
-	}
-	return lidUser
 }

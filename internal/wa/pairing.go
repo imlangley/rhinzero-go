@@ -47,12 +47,41 @@ type PairManager struct {
 	qrCh chan string
 
 	mu       sync.Mutex
-	status   string // "requesting_code" | "rate_limited_qr_fallback" | "qr_only" | "paired"
+	status   string // "requesting_code" | "rate_limited_qr_fallback" | "qr_only" | "code_issued" | "paired"
 	code     string // last server-minted pairing code (display only)
 	lastQR   string
 	qrWrites int
 	attempts int
 	stopped  bool
+	paired   bool // genuine PairSuccess recorded; blocks status overwrite/code request
+
+	// pairedCh is closed once the device is ACTUALLY paired (PairSuccess).
+	// Issuing a link code only means the server minted a code — it must never
+	// be reported as logged in.
+	pairedOnce sync.Once
+	pairedCh   chan struct{}
+}
+
+// MarkPaired records a genuine PairSuccess and stops the pairing loop. Safe to
+// call more than once and from the event goroutine.
+func (p *PairManager) MarkPaired() {
+	p.pairedOnce.Do(func() {
+		p.mu.Lock()
+		p.paired = true
+		p.status = "paired"
+		p.mu.Unlock()
+		close(p.pairedCh)
+	})
+}
+
+// setStatus writes status unless a genuine PairSuccess already latched it, so a
+// late Run can never downgrade "paired" back to a pre-pairing status.
+func (p *PairManager) setStatus(s string) {
+	p.mu.Lock()
+	if !p.paired {
+		p.status = s
+	}
+	p.mu.Unlock()
 }
 
 // NewPairManager builds a pairing supervisor.
@@ -66,7 +95,7 @@ func NewPairManager(opts PairOptions) *PairManager {
 	if opts.RetryMax <= 0 {
 		opts.RetryMax = 8
 	}
-	return &PairManager{opts: opts, qrCh: make(chan string, 8), status: "starting"}
+	return &PairManager{opts: opts, qrCh: make(chan string, 8), status: "starting", pairedCh: make(chan struct{})}
 }
 
 // PushQR delivers a fresh QR payload (called from the event bridge).
@@ -104,18 +133,24 @@ func (p *PairManager) Attempts() int {
 	return p.attempts
 }
 
-// Run drives the pairing loop until paired or ctx is done.
+// Run drives the pairing loop until paired or ctx is done. If a genuine
+// PairSuccess already landed before Run started (MarkPaired closed pairedCh),
+// Run returns immediately without overwriting the paired status or requesting a
+// link code the phone no longer needs.
 func (p *PairManager) Run(ctx context.Context) {
+	select {
+	case <-p.pairedCh:
+		p.opts.Logger.Info("pairing_already_complete")
+		return
+	default:
+	}
+
 	mode := p.opts.Mode
 	if mode == "qr" {
-		p.mu.Lock()
-		p.status = "qr_only"
-		p.mu.Unlock()
+		p.setStatus("qr_only")
 		p.opts.Logger.Info("pairing_qr_mode")
 	} else {
-		p.mu.Lock()
-		p.status = "requesting_code"
-		p.mu.Unlock()
+		p.setStatus("requesting_code")
 		p.opts.Logger.Info("pairing_mode", "mode", "code", "has_phone", p.opts.Phone != "")
 	}
 
@@ -133,6 +168,12 @@ func (p *PairManager) Run(ctx context.Context) {
 		select {
 		case qr := <-p.qrCh:
 			p.writeQR(qr)
+		case <-p.pairedCh:
+			if retryTimer != nil {
+				retryTimer.Stop()
+			}
+			p.opts.Logger.Info("pairing_complete")
+			return
 		case <-retryC:
 			// Code endpoint may have drained its bucket — re-poll (v1
 			// schedulePairingCodeRetry), until the retry cap.
@@ -171,18 +212,19 @@ func (p *PairManager) Run(ctx context.Context) {
 // attemptCode requests a link code once, classifying rate limits (429 → QR
 // fallback) and hard failures (log + QR stays available).
 func (p *PairManager) attemptCode(ctx context.Context) {
+	if p.isPaired() {
+		// A genuine PairSuccess already landed: never request a code the phone
+		// no longer needs, and never rewrite the paired status.
+		return
+	}
 	if p.opts.Phone == "" {
 		p.opts.Logger.Warn("pairing_code_skipped", "reason", "WA_PHONE_NUMBER not set")
-		p.mu.Lock()
-		p.status = "qr_only"
-		p.mu.Unlock()
+		p.setStatus("qr_only")
 		return
 	}
 	if p.opts.CodeClient == nil {
 		p.opts.Logger.Warn("pairing_code_skipped", "reason", "no code transport")
-		p.mu.Lock()
-		p.status = "qr_only"
-		p.mu.Unlock()
+		p.setStatus("qr_only")
 		return
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -195,19 +237,26 @@ func (p *PairManager) attemptCode(ctx context.Context) {
 	case err == nil:
 		p.mu.Lock()
 		p.code = code
-		p.status = "paired"
 		p.mu.Unlock()
+		// A server-minted code is NOT a paired device: the phone still has to
+		// type it. Only events.PairSuccess marks the session paired.
+		p.setStatus("code_issued")
 		// Server-minted code is what the phone types; display it grouped.
 		p.opts.Logger.Info("pairing_code_ready", "display", groupCode(code))
 	case IsRateLimited(err):
-		p.mu.Lock()
-		p.status = "rate_limited_qr_fallback"
-		p.mu.Unlock()
+		p.setStatus("rate_limited_qr_fallback")
 		p.opts.Logger.Warn("pairing_code_rate_limited",
 			"reason", err.Error(), "fallback", "qr", "retry_ms", p.opts.RetryInterval.Milliseconds())
 	default:
 		p.opts.Logger.Info("pairing_code_skipped", "reason", err.Error())
 	}
+}
+
+// isPaired reports whether a genuine PairSuccess has been recorded.
+func (p *PairManager) isPaired() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.paired
 }
 
 // writeQR renders one QR rotation to the PNG path (best-effort; storage trouble

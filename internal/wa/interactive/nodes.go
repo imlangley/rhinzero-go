@@ -39,10 +39,13 @@ var BOT_NODE = binary.Node{
 }
 
 // zapoAttachesBizNode reports whether whatsmeow natively attaches a biz node
-// for this message kind. listMessage gets it automatically.
+// for this message kind. listMessage gets it automatically, wrapped or not.
 func zapoAttachesBizNode(msg *waE2E.Message) bool {
 	if msg == nil {
 		return false
+	}
+	if leaf, _ := ingest.UnwrapMessage(msg); leaf != nil {
+		msg = leaf
 	}
 	return msg.ListMessage != nil
 }
@@ -51,6 +54,9 @@ func zapoAttachesBizNode(msg *waE2E.Message) bool {
 func needsBizNode(msg *waE2E.Message) bool {
 	if msg == nil {
 		return false
+	}
+	if leaf, _ := ingest.UnwrapMessage(msg); leaf != nil {
+		msg = leaf
 	}
 	return msg.InteractiveMessage != nil || msg.ListMessage != nil ||
 		msg.ButtonsMessage != nil

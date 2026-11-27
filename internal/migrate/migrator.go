@@ -17,8 +17,9 @@ import (
 )
 
 var (
-	ErrCorruptV1Document          = errors.New("migration: corrupt v1 document")
-	ErrMigrationIntegrityMismatch = errors.New("migration: integrity mismatch")
+	ErrCorruptV1Document             = errors.New("migration: corrupt v1 document")
+	ErrMigrationIntegrityMismatch    = errors.New("migration: integrity mismatch")
+	ErrDocMigrationIntegrityMismatch = errors.New("migration: document integrity mismatch")
 )
 
 type Options struct {
@@ -26,31 +27,82 @@ type Options struct {
 	// Strict fails loud on any corrupt v1 document. Nil (the zero value)
 	// means strict, so loose mode must pass an explicit &false.
 	Strict *bool
+	// V1DataDir is the folder holding v1's whole-collection JSON files.
+	// Empty means no file docs; SQLite doc tables are still scanned.
+	V1DataDir string
+	// ImportLIDs, ImportUsers and SetCmdChat are consent gates. SetCmdChat
+	// is used verbatim as the target chat key (no identity derivation).
+	ImportLIDs  bool
+	ImportUsers bool
+	SetCmdChat  string
 }
 
 // isStrict reports whether corrupt documents must abort the migration.
 func (o Options) isStrict() bool { return o.Strict == nil || *o.Strict }
 
 type Report struct {
-	SourceProfiles       int64  `json:"source_profiles"`
-	SourceCreditSum      int64  `json:"source_credit_sum"`
-	SourceDailyCreditSum int64  `json:"source_daily_credit_sum"`
-	SourceXPSum          int64  `json:"source_xp_sum"`
-	SourceTransactions   int64  `json:"source_transactions"`
-	SourceConversations  int64  `json:"source_conversations"`
-	SourceMessages       int64  `json:"source_messages"`
-	SourceGroups         int64  `json:"source_groups"`
-	TargetProfiles       int64  `json:"target_profiles"`
-	TargetCreditSum      int64  `json:"target_credit_sum"`
-	TargetDailyCreditSum int64  `json:"target_daily_credit_sum"`
-	TargetXPSum          int64  `json:"target_xp_sum"`
-	TargetTransactions   int64  `json:"target_transactions"`
-	TargetConversations  int64  `json:"target_conversations"`
-	TargetMessages       int64  `json:"target_messages"`
-	TargetGroups         int64  `json:"target_groups"`
-	SourceDigest         string `json:"source_digest"`
-	TargetDigest         string `json:"target_digest"`
-	DryRun               bool   `json:"dry_run"`
+	SourceProfiles          int64  `json:"source_profiles"`
+	SourceCreditSum         int64  `json:"source_credit_sum"`
+	SourceDailyCreditSum    int64  `json:"source_daily_credit_sum"`
+	SourceXPSum             int64  `json:"source_xp_sum"`
+	SourceTransactions      int64  `json:"source_transactions"`
+	SourceConversations     int64  `json:"source_conversations"`
+	SourceMessages          int64  `json:"source_messages"`
+	SourceGroups            int64  `json:"source_groups"`
+	SourceCmdDocs           int64  `json:"source_cmd_docs"`
+	SourcePrefChats         int64  `json:"source_pref_chats"`
+	SourcePrefToggles       int64  `json:"source_pref_toggles"`
+	SourcePrefSchedules     int64  `json:"source_pref_schedules"`
+	SourceUsers             int64  `json:"source_users"`
+	SourceBadwords          int64  `json:"source_badwords"`
+	SourceLinksGlobal       int64  `json:"source_links_global"`
+	SourceLids              int64  `json:"source_lids"`
+	SourceFquoted           int64  `json:"source_fquoted"`
+	SourceAudioLists        int64  `json:"source_audio_lists"`
+	SourceAudioURLs         int64  `json:"source_audio_urls"`
+	SourceSetCmd            int64  `json:"source_set_cmd"`
+	SourceResponse          int64  `json:"source_response"`
+	TargetProfiles          int64  `json:"target_profiles"`
+	TargetCreditSum         int64  `json:"target_credit_sum"`
+	TargetDailyCreditSum    int64  `json:"target_daily_credit_sum"`
+	TargetXPSum             int64  `json:"target_xp_sum"`
+	TargetTransactions      int64  `json:"target_transactions"`
+	TargetConversations     int64  `json:"target_conversations"`
+	TargetMessages          int64  `json:"target_messages"`
+	TargetGroups            int64  `json:"target_groups"`
+	TargetPrefFeatures      int64  `json:"target_pref_features"`
+	TargetBannedCmdMerged   int64  `json:"target_banned_cmd_merged"`
+	TargetPrefSchedules     int64  `json:"target_pref_schedules"`
+	TargetLidsMapped        int64  `json:"target_lids_mapped"`
+	TargetUsersLegacyMerged int64  `json:"target_users_legacy_merged"`
+	TargetAudioURLs         int64  `json:"target_audio_urls"`
+	TargetBadwords          int64  `json:"target_badwords"`
+	TargetCustomMediaCmds   int64  `json:"target_custom_media_cmds"`
+	TargetCustomResponses   int64  `json:"target_custom_responses"`
+	SkippedCorruptDoc       int64  `json:"skipped_corrupt_doc"`
+	SkippedPrivatePref      int64  `json:"skipped_private_pref"`
+	SkippedPrefNoGroup      int64  `json:"skipped_pref_no_group"`
+	SkippedTextConflict     int64  `json:"skipped_text_conflict"`
+	SkippedUnknownList      int64  `json:"skipped_unknown_list"`
+	SkippedInvalidURL       int64  `json:"skipped_invalid_url"`
+	SkippedCap              int64  `json:"skipped_cap"`
+	SkippedCmd              int64  `json:"skipped_cmd"`
+	SkippedBadwords         int64  `json:"skipped_badwords"`
+	SkippedLinksGlobal      int64  `json:"skipped_links_global"`
+	SkippedFquoted          int64  `json:"skipped_fquoted"`
+	SkippedResponse         int64  `json:"skipped_response"`
+	SkippedUnmappedLID      int64  `json:"skipped_unmapped_lid"`
+	SkippedLIDs             int64  `json:"skipped_lids"`
+	SkippedUsers            int64  `json:"skipped_users"`
+	SkippedUserNoProfile    int64  `json:"skipped_user_no_profile"`
+	SkippedUserConflict     int64  `json:"skipped_user_conflict"`
+	SkippedLIDNoProfile     int64  `json:"skipped_lid_no_profile"`
+	SkippedSetCmd           int64  `json:"skipped_set_cmd"`
+	SourceDigest            string `json:"source_digest"`
+	TargetDigest            string `json:"target_digest"`
+	DocSourceDigest         string `json:"doc_source_digest"`
+	DocTargetDigest         string `json:"doc_target_digest"`
+	DryRun                  bool   `json:"dry_run"`
 }
 
 type document struct {
@@ -87,6 +139,11 @@ func Migrate(ctx context.Context, sourcePath string, target *store.DB, opts Opti
 	if err != nil {
 		return report, err
 	}
+	groupJIDs := collectGroupJIDs(data.groups)
+	docs, err := readDocSources(ctx, src, opts, groupJIDs, &data.report, opts.isStrict())
+	if err != nil {
+		return report, err
+	}
 	report = data.report
 	report.DryRun = opts.DryRun
 	if opts.DryRun {
@@ -103,6 +160,17 @@ func Migrate(ctx context.Context, sourcePath string, target *store.DB, opts Opti
 		return verifyTx(ctx, tx, &report)
 	}); err != nil {
 		return report, fmt.Errorf("migration: import transaction rolled back: %w", err)
+	}
+	// Document imports are deliberately a SECOND transaction: verifyTx's
+	// profile/setting digest must observe only the normalized import.
+	if docs.hasEntries() {
+		if err := target.WriteTx(ctx, func(tx *sql.Tx) error {
+			return importDocs(ctx, tx, docs, opts, &report)
+		}); err != nil {
+			return report, fmt.Errorf("migration: document import rolled back: %w", err)
+		}
+	} else {
+		report.DocTargetDigest = digestOf(nil)
 	}
 	return report, nil
 }

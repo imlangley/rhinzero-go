@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,11 +158,12 @@ func assertEmptyDispatchState(t *testing.T, db *store.DB, chat string, before in
 	assertRefundedLedger(t, db, wantLedger)
 }
 
-// TestRhinEmptyCompletionHandlerIsOrdinaryError proves the .rhin handler turns
-// an empty provider completion into an ordinary non-UsageError and does not
-// self-reply or persist an assistant row. h.run aborts on error, so the handler
-// is invoked directly.
-func TestRhinEmptyCompletionHandlerIsOrdinaryError(t *testing.T) {
+// TestRhinEmptyCompletionHandlerIsUsageOutcome proves the .rhin handler turns
+// an empty provider completion into the shared usage outcome carrying v1's
+// retry hint (rhinService.js:482-499). The handler itself sends nothing: the
+// dispatcher owns the single usage message. No assistant row is persisted.
+// h.run aborts on error, so the handler is invoked directly.
+func TestRhinEmptyCompletionHandlerIsUsageOutcome(t *testing.T) {
 	h := newHarness(t)
 	h.deps.AI = emptyAIEngine(t, h, emptyProviderFunc(func(context.Context, ai.ChatRequest) (ai.ChatResponse, error) {
 		return ai.ChatResponse{Text: " \n\t"}, nil
@@ -178,29 +180,28 @@ func TestRhinEmptyCompletionHandlerIsOrdinaryError(t *testing.T) {
 		t.Fatal("rhin not registered")
 	}
 	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("rhin", observability.ChatDM), Reply: h.msgr}
-	// The baseline dispatch package has no UsageError type, so "ordinary"
-	// simply means any non-nil handler error (not a silent nil success).
-	if err := route.Spec.Handler(context.Background(), cc); err == nil {
-		t.Fatal("empty completion returned nil error (silent success)")
+	var usage *dispatch.UsageError
+	if err := route.Spec.Handler(context.Background(), cc); !errors.As(err, &usage) {
+		t.Fatalf("empty completion error = %v, want *dispatch.UsageError", err)
+	}
+	if usage.Message != "hm? coba ulang / sebut lebih jelas yang mau dicari." {
+		t.Fatalf("usage message = %q, want v1's retry hint", usage.Message)
 	}
 	if len(h.msgr.replies) != 0 {
-		t.Fatalf("handler self-replied on failure: %v", h.msgr.replies)
+		t.Fatalf("handler replies = %q, want none (the dispatcher sends the single usage message)", h.msgr.replies)
 	}
 	assertUserOnlyHistory(t, h.db, chat, 1)
 	assertNoAIAccounting(t, h.db, chat)
 }
 
-// TestRhinEmptyCompletionDispatcherRefundsAndRetries drives the real dispatcher
-// for the text-only direct and tool-backed synthesis paths. An empty completion
-// is a provider failure: ResultFailed after a full refund, exactly one
+// TestRhinEmptyCompletionDispatcherRefundsOnce drives the real dispatcher for
+// the text-only direct and tool-backed synthesis paths. An empty completion is
+// a served usage outcome: ResultOK after a full refund, exactly one message
+// (v1's retry hint, never a failure line on top), exactly one
 // cost-1/refunded/refunded-1 ledger row, no XP/AIUsage/Command counters, and
-// user-only history. The canonical retry really invokes the provider again and
-// the third delivery is a terminal duplicate.
-//
-// NOTE: the baseline dispatcher sends NO terminal reply for a real handler
-// error (only media failures get feedback), so no reply is asserted here. The
-// separate dispatcher-feedback PR owns that limitation.
-func TestRhinEmptyCompletionDispatcherRefundsAndRetries(t *testing.T) {
+// user-only history. The frame is journaled as served, so a redelivery of the
+// same frame is a terminal duplicate (no second call, no second row).
+func TestRhinEmptyCompletionDispatcherRefundsOnce(t *testing.T) {
 	cases := []struct {
 		name           string
 		pel            bool
@@ -257,31 +258,43 @@ func TestRhinEmptyCompletionDispatcherRefundsAndRetries(t *testing.T) {
 				Prefix: ".", Command: "rhin", RawArgs: tc.text,
 			}
 
-			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultFailed {
-				t.Fatalf("dispatch = %v, want Failed (empty completion is a provider failure)", got)
+			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+				t.Fatalf("dispatch = %v, want OK (empty completion is a served usage outcome)", got)
 			}
 			assertEmptyDispatchState(t, h.db, chat, before, 1, 1)
 			if calls != tc.wantPerAttempt {
 				t.Fatalf("provider calls = %d, want %d", calls, tc.wantPerAttempt)
 			}
 
-			// The canonical retry really invokes the provider once more.
-			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultFailed {
-				t.Fatalf("retry dispatch = %v, want Failed", got)
+			// Exactly one message: v1 retry hint, with no failure/refund line on top.
+			if len(h.msgr.replies) != 1 {
+				t.Fatalf("replies = %q, want exactly one", h.msgr.replies)
 			}
-			assertEmptyDispatchState(t, h.db, chat, before, 2, 2)
-			if calls != tc.wantPerAttempt*2 {
-				t.Fatalf("provider calls after retry = %d, want %d", calls, tc.wantPerAttempt*2)
+			if msg := h.msgr.replies[0]; !strings.Contains(msg, "coba ulang") || strings.Contains(msg, "gagal") || strings.Contains(msg, "refund") || strings.Contains(msg, "jangan ulang") {
+				t.Fatalf("reply = %q, want the retry hint without failure wording", msg)
+			}
+
+			// The frame is already answered: a redelivery is a terminal duplicate,
+			// not a second provider call, ledger row or message.
+			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
+				t.Fatalf("retry dispatch = %v, want Duplicate (frame already answered)", got)
+			}
+			assertEmptyDispatchState(t, h.db, chat, before, 1, 1)
+			if calls != tc.wantPerAttempt {
+				t.Fatalf("provider calls after retry = %d, want %d", calls, tc.wantPerAttempt)
 			}
 
 			// The third delivery is a terminal duplicate: no call, no new row.
 			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
 				t.Fatalf("third delivery = %v, want Duplicate", got)
 			}
-			if calls != tc.wantPerAttempt*2 {
-				t.Fatalf("provider calls after duplicate = %d, want %d", calls, tc.wantPerAttempt*2)
+			if calls != tc.wantPerAttempt {
+				t.Fatalf("provider calls after duplicate = %d, want %d", calls, tc.wantPerAttempt)
 			}
-			assertRefundedLedger(t, h.db, 2)
+			if len(h.msgr.replies) != 1 {
+				t.Fatalf("replies after redelivery = %q, want still exactly one", h.msgr.replies)
+			}
+			assertRefundedLedger(t, h.db, 1)
 		})
 	}
 }

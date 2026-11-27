@@ -1,32 +1,46 @@
 // maker_cmds.go — Milestone M4: sticker & image-maker command family
-// (.s/.swm/.burik/.smeme/.qc/.brat/.triggered). Every handler degrades to a
-// usage hint when Deps.Media / Deps.DownloadMedia are absent (test harness).
+// (.s/.swm/.burik/.smeme/.qc/.brat/.triggered). No-work paths (missing media,
+// missing text, missing .swm pack name, no media adapter, out-of-range level)
+// return a shared *dispatch.UsageError so the dispatcher owns the single hint
+// and the full refund; genuine processing/send failures return normally.
 package commands
 
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
+	"image/jpeg"
 	"image/png"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/sticker"
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "s", Aliases: []string{"sticker", "setiker", "stiker", "stc", "stkr"},
-			Category: "maker", Description: "Jadiin media jadi sticker",
+			Category: "maker", AllowReaction: true, Description: "Jadiin media jadi sticker",
 			Handler: deps.stickerCmd("")},
+		{Name: "soundsticker", Aliases: []string{"sndsticker", "sndstik", "stikersuara", "ss"},
+			Category: "maker", Description: "Sticker animasi bersuara dari video (maks 10 detik)",
+			Handler: deps.soundStickerCmd()},
 		{Name: "swm", Aliases: []string{"stickerwm", "setikerwm", "colongstiker", "colongstc", "colongsticker"},
 			Category: "maker", Description: "Sticker dengan pack|author kustom",
 			Handler: deps.stickerCmd("wm")},
 		{Name: "burik", Aliases: []string{"burikan", "blur"},
-			Category: "maker", Description: "Efek gambar burik/blur",
+			Category: "maker", AllowReaction: true, Description: "Efek gambar burik/blur",
 			Handler: deps.burikCmd()},
 		{Name: "smeme", Aliases: []string{"stickermeme", "stikermeme"},
 			Category: "maker", Description: "Sticker meme teks atas|bawah",
@@ -55,18 +69,18 @@ func (d *Deps) stickerMetadata() sticker.Metadata {
 	return sticker.Metadata{PackName: "『 R 』", Publisher: "『 R 』"}
 }
 
-// requireMedia resolves the input media for a maker command. On miss it calls
-// MarkMediaFailed and sends the usage hint; ok=false means stop, and err
-// (download failure / empty body) must be returned by the handler so the
+// requireMedia resolves the input media for a maker command. On miss (no
+// attachment/quoted media, or no adapter wired) it returns ok=false with a
+// *dispatch.UsageError carrying the hint — the dispatcher owns that single
+// message and the full refund, so the handler just returns mediaErr. A genuine
+// download failure marks the media failed and returns a plain error so the
 // dispatcher logs the real cause instead of an err=null media_failed.
 func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, usage string) ([]byte, string, string, bool, error) {
 	env := cc.Envelope
 	hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 	if !hasMedia || d.Media == nil || d.DownloadMedia == nil {
-		// v1 maker.js:330: no media → usage reply only, never a failure
-		// (MarkMediaFailed here made the dispatcher add a refund reply).
-		_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
-		return nil, "", "", false, nil
+		// v1 maker.js:330: no media → usage outcome only, never a failure.
+		return nil, "", "", false, &dispatch.UsageError{Message: usage}
 	}
 	data, mime, err := d.DownloadMedia(ctx, env)
 	if err != nil {
@@ -86,21 +100,22 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 	// v1 works on reply/attached media (no caption required).
 	const usage = "reply/attach gambar atau video (maks 10 detik)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		// .swm requires a pack name; validate it BEFORE any media download so
+		// a missing name is a pure usage outcome with no side effect.
+		var pack string
+		if mode == "wm" {
+			pack = strings.TrimSpace(cc.Envelope.RawArgs)
+			if pack == "" {
+				return &dispatch.UsageError{Message: "bikin sticker dengan watermark teks"}
+			}
+		}
 		data, mime, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
 		}
 		meta := d.stickerMetadata()
 		if mode == "wm" {
-			// v1 maker.js:462-506: the whole args text is the packname
-			// (required — usage hint when missing), author stays 『 R 』.
-			pack := strings.TrimSpace(cc.Envelope.RawArgs)
-			if pack == "" {
-				cc.MarkMediaFailed()
-				_ = cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-					"bikin sticker dengan watermark teks")
-				return nil
-			}
+			// v1 maker.js:462-506: the whole args text is the packname.
 			meta.PackName = pack
 		}
 		isVideo := strings.HasPrefix(mime, "video/") || mime == "image/gif"
@@ -116,11 +131,162 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 	}
 }
 
+// SoundStickerMessenger is optional so existing media adapters/fakes stay valid.
+type SoundStickerMessenger interface {
+	SendSoundSticker(context.Context, string, string, []byte, []byte, uint32, []byte) error
+}
+
+func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
+	const usage = "reply/attach video yang ada audionya: `.ss` atau `.soundsticker` (maks 10 detik)"
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		kind := cc.Envelope.Media.Kind
+		if q := cc.Envelope.Quoted; q != nil && q.Media.Kind != ingest.MediaNone {
+			kind = q.Media.Kind
+		}
+		sender, ready := d.Media.(SoundStickerMessenger)
+		if kind != ingest.MediaVideo || !ready || d.DownloadMedia == nil {
+			return &dispatch.UsageError{Message: usage}
+		}
+		data, mime, quotedID, ok, err := d.requireMedia(ctx, cc, usage)
+		if !ok {
+			return err
+		}
+		if !strings.HasPrefix(mime, "video/") {
+			return &dispatch.UsageError{Message: usage}
+		}
+		webp, opus, durationMS, waveform, err := makeSoundSticker(ctx, data, d.stickerMetadata())
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("sound sticker: %w", err)
+		}
+		if err := sender.SendSoundSticker(ctx, cc.Envelope.ChatJID, quotedID, webp, opus, durationMS, waveform); err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("sound sticker send: %w", err)
+		}
+		return nil
+	}
+}
+
+func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) ([]byte, []byte, uint32, []byte, error) {
+	if len(video) == 0 || len(video) > ffmpeg.MaxConvertInputBytes {
+		return nil, nil, 0, nil, fmt.Errorf("video must contain 1..%d bytes", ffmpeg.MaxConvertInputBytes)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	// Copy the video stream before decoding: long sources are trimmed, not
+	// rejected, while the shared converter still verifies pixels/container.
+	trimmed, err := soundTranscode(ctx, video, []string{
+		"-map", "0:v:0", "-map", "0:a:0", "-t", "10", "-c:v", "copy", "-c:a", "aac", "-f", "mp4",
+	}, ffmpeg.MaxConvertOutputBytes)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	trimmed, err = ffmpeg.Convert(ctx, trimmed, ffmpeg.FormatMP4)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	opus, err := soundTranscode(ctx, trimmed, []string{
+		"-map", "0:a:0", "-vn", "-t", "10", "-c:a", "libopus", "-f", "ogg",
+		"-b:a", "48k", "-ac", "1", "-ar", "48000", "-map_metadata", "-1",
+		"-application", "voip", "-compression_level", "5", "-page_duration", "20000",
+	}, ffmpeg.MaxConvertOutputBytes)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	pcm, err := soundTranscode(ctx, opus, []string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, 10*16000*2)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	if len(pcm)%2 != 0 {
+		return nil, nil, 0, nil, fmt.Errorf("invalid PCM sample length")
+	}
+	// Decoded samples exclude Opus pre-skip/padding; container duration does not.
+	durationMS := uint32((len(pcm)/2*1000 + 15999) / 16000)
+	if durationMS == 0 || durationMS > 10000 {
+		return nil, nil, 0, nil, fmt.Errorf("audio duration %d ms is outside 1..10000", durationMS)
+	}
+	webp, _, err := ffmpeg.ConvertToSticker(ctx, trimmed, true, meta)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+	return webp, opus, durationMS, soundWaveform(pcm), nil
+}
+
+// soundTranscode reuses the runner's binary/timeout and the shared bounded file
+// reader; whitelisted containers exclude playlists and local-file indirection.
+func soundTranscode(ctx context.Context, input []byte, outArgs []string, cap int64) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "rhinzero-sound-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	in, out := filepath.Join(dir, "input.bin"), filepath.Join(dir, "output.bin")
+	if err := os.WriteFile(in, input, 0600); err != nil {
+		return nil, err
+	}
+	diagnostics, err := os.Create(filepath.Join(dir, "stderr"))
+	if err != nil {
+		return nil, err
+	}
+	defer diagnostics.Close()
+	r := ffmpeg.NewRunner()
+	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
+	defer cancel()
+	args := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file,pipe",
+		"-format_whitelist", "mov,matroska,webm,avi,mpeg,mpegts,flv,ogg", "-threads", "4", "-i", in}
+	args = append(args, outArgs...)
+	args = append(args, "-threads", "4", "-fs", strconv.FormatInt(cap+1, 10), out)
+	cmd := exec.CommandContext(ctx, r.Bin, args...)
+	proctree.Configure(cmd, proctree.DefaultGrace)
+	cmd.Stderr = diagnostics
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("sound ffmpeg: %w", ctx.Err())
+		}
+		if _, seekErr := diagnostics.Seek(0, io.SeekStart); seekErr != nil {
+			return nil, fmt.Errorf("sound ffmpeg: %w", err)
+		}
+		detail, _ := io.ReadAll(io.LimitReader(diagnostics, 8192))
+		return nil, fmt.Errorf("sound ffmpeg: %w: %s", err, strings.TrimSpace(string(detail)))
+	}
+	return readMediaFile(out, cap)
+}
+
+// soundWaveform matches v1's mean absolute amplitude, normalized to 64 bars.
+func soundWaveform(pcm []byte) []byte {
+	bars := make([]byte, 64)
+	samples, block := len(pcm)/2, (len(pcm)/2+63)/64
+	var levels [64]float64
+	peak := 0.001
+	for bar := range bars {
+		start, end := bar*block, min((bar+1)*block, samples)
+		for i := start; i < end; i++ {
+			v := int32(int16(binary.LittleEndian.Uint16(pcm[2*i:])))
+			if v < 0 {
+				v = -v
+			}
+			levels[bar] += float64(v) / 32768
+		}
+		if end > start {
+			levels[bar] /= float64(end - start)
+		}
+		peak = max(peak, levels[bar])
+	}
+	for i := range bars {
+		bars[i] = byte(levels[i] / peak * 100)
+	}
+	return bars
+}
+
 // ── .burik (burikan, blur) ─────────────────────────────────────────────────
 
 func (d *Deps) burikCmd() dispatch.HandlerFunc {
-	const usage = "📎 reply/attach gambar dengan caption `.burik`"
+	const usage = " reply/attach gambar dengan caption `.burik [level 1-10]`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		level, levelErr := burikLevel(cc.Envelope.Args)
+		if levelErr != nil {
+			return levelErr
+		}
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
@@ -130,13 +296,11 @@ func (d *Deps) burikCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("burik decode: %w", err)
 		}
-		level := 2
-		if n := atoiOr(cc.Envelope.Args, 2); n > 0 {
-			level = n
-		}
 		out := mediaimage.ApplyBurik(img, level)
 		var buf bytes.Buffer
-		if err := png.Encode(&buf, out); err != nil {
+		// v1 re-encodes the fried image (ffmpeg -q:v 22 jpg). JPEG at quality
+		// 90 keeps the full-res result sharp without the PNG cloud cost.
+		if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: 90}); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("burik encode: %w", err)
 		}
@@ -147,32 +311,43 @@ func (d *Deps) burikCmd() dispatch.HandlerFunc {
 	}
 }
 
-// atoiOr reads args[0] as an int, falling back to def.
-func atoiOr(args []string, def int) int {
-	if len(args) == 0 {
-		return def
+// burikLevel reads the optional amplitude level for `.burik`. No argument uses
+// the v1 default (2); a present argument must be an integer in 1..10 — anything
+// else (non-numeric, overflow, out of range) is reported as a usage outcome
+// instead of silently falling back to the default. strconv.Atoi rejects
+// overflow rather than wrapping the way a hand-rolled digit loop would.
+func burikLevel(args []string) (int, error) {
+	const def, min, max = 2, 1, 10
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return def, nil
 	}
-	n := 0
-	for _, r := range args[0] {
-		if r < '0' || r > '9' {
-			return def
-		}
-		n = n*10 + int(r-'0')
+	n, err := strconv.Atoi(strings.TrimSpace(args[0]))
+	if err != nil {
+		return 0, &dispatch.UsageError{Message: "level burik harus angka 1-10 ya (contoh `.burik 4`)"}
 	}
-	return n
+	if n < min || n > max {
+		return 0, &dispatch.UsageError{Message: "level burik cuma 1-10 ya"}
+	}
+	return n, nil
 }
 
 // ── .smeme (stickermeme, stikermeme) ───────────────────────────────────────
 
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
-	const usage = "📎 reply/attach gambar dengan caption `.smeme teks atas | teks bawah`"
+	const usage = " reply/attach gambar dengan caption `.smeme teks atas | teks bawah`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		// v1 renderMemeSticker throws "Sertakan teks meme" on empty text;
+		// validate it BEFORE the media fetch so a missing caption is a pure
+		// usage outcome with no side effect.
+		top, bottom, _ := strings.Cut(strings.TrimSpace(cc.Envelope.RawArgs), "|")
+		top, bottom = strings.TrimSpace(top), strings.TrimSpace(bottom)
+		if top == "" && bottom == "" {
+			return &dispatch.UsageError{Message: "sertakan teks meme ya, contoh `.smeme teks atas | teks bawah`"}
+		}
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
 		}
-		top, bottom, _ := strings.Cut(strings.TrimSpace(cc.Envelope.RawArgs), "|")
-		top, bottom = strings.TrimSpace(top), strings.TrimSpace(bottom)
 		// Draw the meme text with the pure-Go imaging stack, then push it
 		// through the shared sticker pipeline for the EXIF + resize pass.
 		img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
@@ -201,17 +376,15 @@ func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 // ── .qc (quoted) ────────────────────────────────────────────────────────────
 
 func (d *Deps) qcCmd() dispatch.HandlerFunc {
-	const usage = "💬 `.qc <teks>` buat jadiin teks bubble chat WA"
+	const usage = " `.qc <teks>` buat jadiin teks bubble chat WA"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
 		if text == "" {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: usage}
 		}
 		if d.Media == nil {
-			cc.MarkMediaFailed()
-			return nil
+			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 		}
 		img := renderChatBubble(text, env.PushName)
 		var buf bytes.Buffer
@@ -234,17 +407,15 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 // ── .brat (brathd, bart, bratgenerator) ────────────────────────────────────
 
 func (d *Deps) bratCmd() dispatch.HandlerFunc {
-	const usage = "🖋️ `.brat <teks>` buat gambar brat-style"
+	const usage = " `.brat <teks>` buat gambar brat-style"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
 		if text == "" {
-			cc.MarkMediaFailed()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: usage}
 		}
 		if d.Media == nil {
-			cc.MarkMediaFailed()
-			return nil
+			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 		}
 		img := renderBratImage(text)
 		var buf bytes.Buffer
@@ -262,7 +433,7 @@ func (d *Deps) bratCmd() dispatch.HandlerFunc {
 // ── .triggered (triggered-image, triggered-video) ──────────────────────────
 
 func (d *Deps) triggeredCmd() dispatch.HandlerFunc {
-	const usage = "📎 reply/attach gambar dengan caption `.triggered`"
+	const usage = " reply/attach gambar dengan caption `.triggered`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {

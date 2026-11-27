@@ -18,6 +18,16 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
+// PROVISIONAL (operator mandate 2026-11-26): the goldens in this file pin the
+// current v1-derived cyberBox frame ONLY to keep the merged gate green. The
+// latest mandate -- ALL bot-owned WhatsApp text UI consistent and improved vs
+// v1, and native interactive LIST rows title+id only (no description/desc) --
+// supersedes the byte-identical v1 frame. A designer presentation patch
+// (isolated current-main snapshot, no commits) will replace these frame
+// expectations; do NOT treat the exact frame bytes as final. Presentation-only:
+// the merged semantic fixes (empty completion, revoke, input validation) are not
+// theme tests and remain locked.
+
 // TestAboutUsesCanonicalFrame pins the v1 Rhinzero presentation frame on the
 // runtime .about reply (v1 toolkit/ui/messageText.js cyberBox: ╭─⬡〔 ✦ *TITLE*
 // 〕─⬡ / │ ▸ line / ╰─⬡) with the configured runtime BotName. RED until the
@@ -27,28 +37,26 @@ func TestAboutUsesCanonicalFrame(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "theme-a1", userJID, "about")
 
-	if !strings.HasPrefix(out, "╭─⬡〔 ✦ *ABOUT BOT* 〕─⬡") {
-		t.Fatalf("about missing canonical frame head:\n%s", out)
+	if !strings.HasPrefix(out, "╭─ *TestBot*") {
+		t.Fatalf("about missing canonical card frame head:\n%s", out)
 	}
-	if !strings.Contains(out, "│ ▸ Bot: *TestBot*") {
-		t.Fatalf("about missing configured BotName line:\n%s", out)
-	}
-	if !strings.Contains(out, "│ ▸ Uptime: ") {
+	if !strings.Contains(out, "│ Uptime: ") {
 		t.Fatalf("about missing uptime line:\n%s", out)
 	}
-	if !strings.Contains(out, "│ ▸ Latensi dispatch: ") {
+	if !strings.Contains(out, "│ Latensi dispatch: ") {
 		t.Fatalf("about missing latency line:\n%s", out)
 	}
-	if !strings.HasSuffix(out, "╰─⬡") {
+	if !strings.HasSuffix(out, "╰─") {
 		t.Fatalf("about missing canonical short foot:\n%s", out)
 	}
-	if strings.Contains(out, "ℹ️") || strings.Contains(out, "╰────────────────⬡") {
-		t.Fatalf("about still uses the old plain/long frame:\n%s", out)
+	if strings.Contains(out, "✦") || strings.Contains(out, "╰────────────────⬡") {
+		t.Fatalf("about still uses the retired frame:\n%s", out)
 	}
 }
 
 // ---------- cyberBox renderer goldens ----------
 
+// PROVISIONAL: frame bytes are superseded by the 2026-11-26 operator UI mandate.
 func TestCyberBoxGolden(t *testing.T) {
 	got := cyberBox("ABOUT BOT", "Bot: *TestBot*", "Versi: dev", "Uptime: 1h 30m")
 	want := "╭─⬡〔 ✦ *ABOUT BOT* 〕─⬡\n" +
@@ -96,15 +104,15 @@ func TestAllCoreSurfacesUseCanonicalFrame(t *testing.T) {
 	}{{"menu", nil}, {"about", nil}, {"profile", nil}, {"pricing", nil}, {"affinity", nil}}
 	for _, tc := range cases {
 		out := h.reply(t, "frame-"+tc.name, userJID, tc.name, tc.args...)
-		if !strings.Contains(out, "╭─⬡〔 ✦ *") {
-			t.Fatalf(".%s missing canonical ✦ frame:\n%s", tc.name, out)
+		if !strings.Contains(out, "╭─ *") {
+			t.Fatalf(".%s missing canonical card frame:\n%s", tc.name, out)
 		}
-		if strings.Contains(out, "╰────────────────⬡") || strings.Contains(out, "│ ◦ ") {
-			t.Fatalf(".%s still uses the old long frame/◦ bullets:\n%s", tc.name, out)
+		if strings.Contains(out, "✦") || strings.Contains(out, "│ ◦ ") {
+			t.Fatalf(".%s still uses the retired ✦/◦ frame:\n%s", tc.name, out)
 		}
 	}
 	setHub := h.reply(t, "frame-set", ownerJID, "set")
-	if !strings.Contains(setHub, "╭─⬡〔 ✦ *PENGATURAN* 〕─⬡") {
+	if !strings.Contains(setHub, "╭─ *PENGATURAN*") {
 		t.Fatalf(".set hub missing canonical frame:\n%s", setHub)
 	}
 }
@@ -123,8 +131,8 @@ func TestSetHubKeepsAllSixKeysAndValues(t *testing.T) {
 	}
 	out := h.reply(t, "set-keys", ownerJID, "set")
 	for _, want := range []string{
-		"public: On", "autotyping: Off", "autoreadpc: Off", "autoreadgc: On",
-		"linkpreview: Off", "ephemeral: Grup On · Privat Off",
+		"Mode akses publik: On", "Indikator mengetik: Off", "Baca chat pribadi: Off", "Baca chat grup: On",
+		"Preview tautan: Off", "Pesan sementara: Grup On · Privat Off",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("set hub missing %q:\n%s", want, out)
@@ -136,15 +144,16 @@ func TestSetHubKeepsAllSixKeysAndValues(t *testing.T) {
 // the text fallback and the interactive list header title — on the canonical
 // ✦ frame with runtime BotName, role and command count (already-known facts
 // only). RED until the menu header routes through cyberBox.
+// PROVISIONAL: frame bytes are superseded by the 2026-11-26 operator UI mandate.
 func TestMenuPrimaryHeaderUsesCanonicalFrame(t *testing.T) {
 	h := newHarness(t)
 
 	textMenu := h.reply(t, "theme-mh1", userJID, "menu")
-	if !strings.HasPrefix(textMenu, "╭─⬡〔 ✦ *TestBot* 〕─⬡\n") {
+	if !strings.HasPrefix(textMenu, "╭─ *MENU*\n│ TestBot · Pengguna\n") {
 		t.Fatalf("menu text header not on canonical frame:\n%s", textMenu)
 	}
-	if !strings.Contains(textMenu, "👤 ") || !strings.Contains(textMenu, "📚 7 perintah") {
-		t.Fatalf("menu header lost name/role/count facts:\n%s", textMenu)
+	if !strings.Contains(textMenu, " perintah") {
+		t.Fatalf("menu header lost category count facts:\n%s", textMenu)
 	}
 
 	var sent *waE2E.Message
@@ -157,8 +166,8 @@ func TestMenuPrimaryHeaderUsesCanonicalFrame(t *testing.T) {
 		t.Fatal("menu did not send interactive list")
 	}
 	title := sent.GetViewOnceMessage().GetMessage().GetInteractiveMessage().GetHeader().GetTitle()
-	if !strings.HasPrefix(title, "╭─⬡〔 ✦ *TestBot* 〕─⬡\n") {
-		t.Fatalf("interactive menu header not themed:\n%q", title)
+	if title != "TestBot" {
+		t.Fatalf("interactive menu header title = %q, want runtime BotName", title)
 	}
 }
 
@@ -180,10 +189,11 @@ func TestMenuInteractiveFooterAndRows(t *testing.T) {
 		t.Fatalf("menu footer = %q, want runtime BotName", im.GetFooter().GetText())
 	}
 	buttons := im.GetNativeFlowMessage().GetButtons()
-	if len(buttons) != 1 || buttons[0].GetName() != "single_select" {
+	if len(buttons) != 4 || buttons[0].GetName() != "single_select" || buttons[1].GetName() != "single_select" ||
+		buttons[2].GetName() != "quick_reply" || buttons[3].GetName() != "quick_reply" {
 		t.Fatalf("native-flow buttons changed: %+v", buttons)
 	}
-	if len(buttons[0].GetButtonParamsJSON()) == 0 {
+	if len(buttons[1].GetButtonParamsJSON()) == 0 {
 		t.Fatal("menu buttonParamsJSON empty")
 	}
 }
@@ -248,28 +258,41 @@ func TestMenuInteractiveFullInventory(t *testing.T) {
 			} `json:"rows"`
 		} `json:"sections"`
 	}
-	if err := json.Unmarshal([]byte(im.GetNativeFlowMessage().GetButtons()[0].GetButtonParamsJSON()), &bp); err != nil {
+	var sectionsJSON string
+	for _, btn := range im.GetNativeFlowMessage().GetButtons() {
+		if strings.Contains(btn.GetButtonParamsJSON(), `"sections"`) {
+			sectionsJSON = btn.GetButtonParamsJSON()
+			break
+		}
+	}
+	if sectionsJSON == "" {
+		t.Fatal("menu has no sections payload")
+	}
+	if err := json.Unmarshal([]byte(sectionsJSON), &bp); err != nil {
 		t.Fatalf("decode menu params: %v", err)
 	}
-	if len(bp.Sections) != 6 {
-		t.Fatalf("menu sections = %d, want 6 categories", len(bp.Sections))
+	// Final UI mandate: one category picker section whose rows select a
+	// category (".menu <kategori>"), not one section per category. 9 categories
+	// remain visible in a non-owner DM (owner+group are hidden).
+	if len(bp.Sections) != 1 {
+		t.Fatalf("menu sections = %d, want 1 category picker", len(bp.Sections))
 	}
 	seen := make(map[string]bool)
 	total := 0
 	for _, sec := range bp.Sections {
 		for _, row := range sec.Rows {
 			total++
-			if !strings.HasPrefix(row.ID, ".") || seen[row.ID] {
-				t.Fatalf("menu row not unique runnable command: %+v", row)
+			if !strings.HasPrefix(row.ID, ".menu ") || seen[row.ID] {
+				t.Fatalf("menu row not a unique category selector: %+v", row)
 			}
 			seen[row.ID] = true
-			if _, ok := sh.router.Lookup(strings.TrimPrefix(row.ID, ".")); !ok {
-				t.Fatalf("row id %q maps to no registered command", row.ID)
+			if strings.TrimSpace(strings.TrimPrefix(row.ID, ".menu")) == "" {
+				t.Fatalf("row id %q names no category", row.ID)
 			}
 		}
 	}
-	if total != 37 {
-		t.Fatalf("menu rows = %d, want the full 37 registered routes", total)
+	if total != 9 {
+		t.Fatalf("menu rows = %d, want the 9 visible categories (117 registered routes, owner-only and group hidden in a DM)", total)
 	}
 }
 
@@ -288,7 +311,7 @@ func TestPricingPreservesExactFiguresAndOrder(t *testing.T) {
 		if p.Key == "owner" {
 			continue
 		}
-		line := fmt.Sprintf("%s — Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)
+		line := fmt.Sprintf("%s - Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)
 		idx := strings.Index(out, line)
 		if idx < 0 {
 			t.Fatalf("pricing lost exact plan line %q:\n%s", line, out)
@@ -305,7 +328,7 @@ func TestPricingPreservesExactFiguresAndOrder(t *testing.T) {
 	}
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
 	for _, p := range pkgs {
-		line := fmt.Sprintf("%s — Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)
+		line := fmt.Sprintf("%s - Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)
 		idx := strings.Index(out, line)
 		if idx < 0 {
 			t.Fatalf("pricing lost exact topup line %q:\n%s", line, out)
@@ -324,8 +347,9 @@ func TestAboutPreservesBuildInfoFacts(t *testing.T) {
 	version, commit, goVer := buildinfo.Summary()
 	out := h.reply(t, "about-facts", userJID, "about")
 	for _, want := range []string{
-		"│ ▸ Versi: " + version + " · Go " + goVer,
-		"│ ▸ Commit: " + commit,
+		"│ Versi: " + version,
+		"│ Go: " + goVer,
+		"│ Commit: " + commit,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("about lost buildinfo fact %q:\n%s", want, out)

@@ -11,6 +11,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // moderationTestApp boots a headless App with a seeded config and swaps in a
@@ -32,27 +33,40 @@ func moderationTestApp(t *testing.T) (*App, *fakeEnforcement) {
 	}
 	t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
 
-	fake := &fakeEnforcement{}
+	fake := &fakeEnforcement{botAdmin: true}
 	a.pending.cmdDeps.Media = fake
 	a.pending.cmdDeps.GroupsTransport = fake
+	a.pending.dispatcher.Groups = fake
 	return a, fake
 }
 
 // fakeEnforcement records RevokeMessage / GroupKick calls. It satisfies the
-// dispatch.ReplyMessenger + commands.GroupActionTransport seams moderateGroup
-// drives (the waAdapter satisfies both with one type in production).
+// dispatch.ReplyMessenger + commands.GroupActionTransport + dispatch.GroupInspector
+// seams moderateGroup drives (the waAdapter satisfies all three with one type in
+// production). botAdmin/userAdmin supply the live metadata the feature gates
+// read; a nil-style false value is the fail-closed default.
 type fakeEnforcement struct {
-	revoked [][3]string // chat, sender, msgID
-	kicked  [][2]string // group, user
-	kickErr error
+	revoked   [][3]string // chat, sender, msgID
+	kicked    [][2]string // group, user
+	replies   []string    // ReplyText texts, in order
+	sent      []*waE2E.Message
+	kickErr   error
+	botAdmin  bool
+	userAdmin bool
+	cmdBanned bool
 }
 
-func (f *fakeEnforcement) ReplyText(context.Context, string, string, string, string) error {
+func (f *fakeEnforcement) ReplyText(_ context.Context, _, _, _, text string) error {
+	f.replies = append(f.replies, text)
 	return nil
 }
 func (f *fakeEnforcement) React(context.Context, string, string, string) error { return nil }
 func (f *fakeEnforcement) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
+	return nil
+}
+func (f *fakeEnforcement) Send(_ context.Context, _ string, msg *waE2E.Message) error {
+	f.sent = append(f.sent, msg)
 	return nil
 }
 func (f *fakeEnforcement) GroupInviteLink(context.Context, string, bool) (string, error) {
@@ -65,6 +79,12 @@ func (f *fakeEnforcement) GroupParticipants(context.Context, string) ([]string, 
 func (f *fakeEnforcement) GroupKick(_ context.Context, group, user string) error {
 	f.kicked = append(f.kicked, [2]string{group, user})
 	return f.kickErr
+}
+func (f *fakeEnforcement) IsGroupAdmin(_ context.Context, _, _ string) (bool, bool, error) {
+	return f.userAdmin, f.botAdmin, nil
+}
+func (f *fakeEnforcement) IsCommandBanned(context.Context, string, string) (bool, error) {
+	return f.cmdBanned, nil
 }
 func (f *fakeEnforcement) GroupAdd(context.Context, string, string) error     { return nil }
 func (f *fakeEnforcement) GroupPromote(context.Context, string, string) error { return nil }
@@ -86,6 +106,7 @@ var (
 	_ commands.MediaMessenger       = (*fakeEnforcement)(nil)
 	_ dispatch.ReplyMessenger       = (*fakeEnforcement)(nil)
 	_ commands.GroupActionTransport = (*fakeEnforcement)(nil)
+	_ dispatch.GroupInspector       = (*fakeEnforcement)(nil)
 )
 
 // groupEnvelope builds one actionable group frame the moderation pre-check
@@ -110,7 +131,7 @@ func TestModerationEnforcement(t *testing.T) {
 	if err := a.Store.UpsertGroupSettings(ctx, store.GroupSettings{GroupJID: chat, AntilinkMode: groups.AntilinkDelete}); err != nil {
 		t.Fatal(err)
 	}
-	result, handled := a.moderateGroup(ctx, groupEnvelope(chat, sender, "MOD1", "join https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrSt"))
+	result, handled := a.moderateGroup(ctx, groupEnvelope(chat, sender, "MOD1", "join https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrSt"), nil)
 	if !handled || result != dispatch.ResultOK {
 		t.Fatalf("antilink delete = (%v, %v), want (OK, true)", result, handled)
 	}
@@ -125,7 +146,7 @@ func TestModerationEnforcement(t *testing.T) {
 	if err := a.Store.UpsertGroupSettings(ctx, store.GroupSettings{GroupJID: chat, AntilinkMode: groups.AntilinkKick}); err != nil {
 		t.Fatal(err)
 	}
-	result, handled = a.moderateGroup(ctx, groupEnvelope(chat, sender, "MOD2", "look https://example.com/page"))
+	result, handled = a.moderateGroup(ctx, groupEnvelope(chat, sender, "MOD2", "look https://example.com/page"), nil)
 	if !handled || result != dispatch.ResultOK {
 		t.Fatalf("antilink kick = (%v, %v), want (OK, true)", result, handled)
 	}
@@ -134,7 +155,7 @@ func TestModerationEnforcement(t *testing.T) {
 	}
 
 	// Clean message: no enforcement, frame flows on to the dispatcher.
-	result, handled = a.moderateGroup(ctx, groupEnvelope(chat, sender, "MOD3", "no links here"))
+	result, handled = a.moderateGroup(ctx, groupEnvelope(chat, sender, "MOD3", "no links here"), nil)
 	if handled || result != dispatch.ResultOK {
 		t.Fatalf("clean message = (%v, %v), want (OK, false)", result, handled)
 	}
@@ -143,8 +164,9 @@ func TestModerationEnforcement(t *testing.T) {
 	}
 }
 
-// TestModerationNoAdapterFailsClosed proves a missing enforcement surface
-// logs and still stops the frame instead of crashing.
+// TestModerationNoAdapterFailsClosed proves a missing enforcement surface is an
+// honest FAILED outcome (retry-once), not a fake success, and never reaches the
+// fake adapter.
 func TestModerationNoAdapterFailsClosed(t *testing.T) {
 	a, fake := moderationTestApp(t)
 	a.pending.cmdDeps.Media = nil
@@ -154,9 +176,9 @@ func TestModerationNoAdapterFailsClosed(t *testing.T) {
 	if err := a.Store.UpsertGroupSettings(ctx, store.GroupSettings{GroupJID: chat, AntilinkMode: groups.AntilinkDelete}); err != nil {
 		t.Fatal(err)
 	}
-	result, handled := a.moderateGroup(ctx, groupEnvelope(chat, "6281111111111@s.whatsapp.net", "MOD4", "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrSt"))
-	if !handled || result != dispatch.ResultOK {
-		t.Fatalf("nil adapter = (%v, %v), want (OK, true)", result, handled)
+	result, handled := a.moderateGroup(ctx, groupEnvelope(chat, "6281111111111@s.whatsapp.net", "MOD4", "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrSt"), nil)
+	if !handled || result != dispatch.ResultFailed {
+		t.Fatalf("nil adapter = (%v, %v), want (Failed, true)", result, handled)
 	}
 	if len(fake.revoked) != 0 || len(fake.kicked) != 0 {
 		t.Fatal("nil adapter must not reach the fake")

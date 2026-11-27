@@ -4,29 +4,41 @@
 package vision
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 )
 
-// MaxImageBytes is the hard cap for one vision/edit image input
-// (8 MiB default; WA media can exceed it and must be rejected before
-// base64 inflation).
+// MaxImageBytes is the hard cap for one vision/edit image input (8 MiB
+// default; WA media can exceed it and must be rejected before base64
+// inflation).
 const MaxImageBytes = 8 << 20
 
-var allowedImageMimes = map[string]bool{
-	"image/jpeg": true,
-	"image/png":  true,
-	"image/webp": true,
+// MaxImageDimension is the pixel cap per side. media/image.DecodeBounded
+// checks it from the header BEFORE allocating the pixel buffer, so a crafted
+// 50,000×50,000 header is rejected without an OOM.
+const MaxImageDimension = 4096
+
+// formatMime maps an image.Decode format name onto the MIME the endpoints
+// accept. Only JPEG/PNG/WebP are served; GIF/BMP/etc. are rejected even though
+// the standard library can decode them.
+var formatMime = map[string]string{
+	"jpeg": "image/jpeg",
+	"png":  "image/png",
+	"webp": "image/webp",
 }
 
-// ValidateImage checks size + magic-byte MIME (http.DetectContentType) and
-// returns the detected MIME type. GIF and other formats are rejected —
-// vision and image-edit endpoints take JPEG/PNG/WebP only.
+// ValidateImage proves the bytes are a REAL, fully decodable JPEG/PNG/WebP and
+// returns the MIME derived from the decoder's format — never the caller's
+// declared type. A header-only sniff is not enough: a truncated or lying
+// payload accepted here would flow straight into a provider or an outbound
+// send. Decoding is bounded by MaxImageBytes and MaxImageDimension, so an
+// oversized or bomb-shaped image is rejected before pixel allocation.
 func ValidateImage(data []byte, declaredMime string) (string, error) {
 	if len(data) == 0 {
 		return "", errors.New("vision: empty image")
@@ -34,12 +46,16 @@ func ValidateImage(data []byte, declaredMime string) (string, error) {
 	if len(data) > MaxImageBytes {
 		return "", fmt.Errorf("vision: image exceeds %d bytes", MaxImageBytes)
 	}
-	sniffed := http.DetectContentType(data[:min(len(data), 512)])
-	if !allowedImageMimes[sniffed] {
-		return "", fmt.Errorf("vision: unsupported image type %q", sniffed)
+	_, format, err := mediaimage.DecodeBounded(bytes.NewReader(data), MaxImageBytes, MaxImageDimension)
+	if err != nil {
+		return "", fmt.Errorf("vision: undecodable or oversized image: %w", err)
 	}
-	_ = declaredMime // info only; sniffed magic bytes are authoritative
-	return sniffed, nil
+	mime, ok := formatMime[format]
+	if !ok {
+		return "", fmt.Errorf("vision: unsupported image format %q", format)
+	}
+	_ = declaredMime // info only; the decoded format is authoritative
+	return mime, nil
 }
 
 // ── Preset & filter catalog (v1 helpers/Events/ai.js aifilters + edits) ────
@@ -56,9 +72,11 @@ type Edit struct {
 	Prompt string
 }
 
-// Presets ported from v1 aifilters (sdimg2img weight|prompt format is
-// collapsed to plain prompt text; the leading "N[...]" block is preserved
-// verbatim because the image-edit backend parses it).
+// Presets ported from v1 aifilters (helpers/Events/ai.js:407-420 —
+// sdimg2img weight|prompt format collapsed to plain prompt text; the leading
+// "N[...]" block is preserved verbatim because the image-edit backend parses
+// it). v1's aifilters has NO ghibli key: ghibli lives only in the edits map,
+// so `.ghibli` routes through the edit path.
 var Presets = []Preset{
 	{Name: "naruto", Prompt: "1552[11850:0.7]|Naruto uzumaki, Anime Naruto, wearing a konoha headband"},
 	{Name: "statue", Prompt: "1552[469:0.9]|stone statue"},
@@ -71,12 +89,12 @@ var Presets = []Preset{
 	{Name: "cyberpunk", Prompt: "1548[]|cyberpunk"},
 	{Name: "wangdong", Prompt: "1552[13077:0.9]"},
 	{Name: "cartoon", Prompt: "916[]"},
-	// ghibli appears as filter AND edit in v1; the edit prompt is the
-	// canonical Ghibli style-transfer text.
-	{Name: "ghibli", Prompt: "convert the image into Studio Ghibli style animation, soft hand-drawn colors, warm lighting, dreamy atmosphere, high detail background painting, expressive character design"},
 }
 
-// Edits ported from v1 edits map (skin-color ops + character/style ops).
+// Edits ported from v1's edits map (helpers/Events/ai.js:459-492). Every entry
+// here is an actual, selectable v1 key. `hd` and `remove_bg` were NOT in v1 and
+// are intentionally absent (they would advertise a capability the catalog does
+// not back).
 var Edits = []Edit{
 	{Name: "hitamkan", Prompt: "change skin color to black"},
 	{Name: "irengkan", Prompt: "change skin color to black"},
@@ -103,9 +121,14 @@ var Edits = []Edit{
 	{Name: "ghibli", Prompt: "convert the image into Studio Ghibli style animation, soft hand-drawn colors, warm lighting, dreamy atmosphere, high detail background painting, expressive character design"},
 	{Name: "tofigur", Prompt: "illustration of a 1/7 scale figure, highly detailed and realistic style, placed on a computer desk. the figure is mounted on a circular transparent acrylic base (no text or logos). on the computer screen, show the 3D modeling process of the same figure. next to the monitor, place a Tamiya-style toy packaging box with the original artwork printed on it. scene should look natural, clean, and photorealistic."},
 	{Name: "jadifigur", Prompt: "illustration of a 1/7 scale figure, highly detailed and realistic style, placed on a computer desk. the figure is mounted on a circular transparent acrylic base (no text or logos). on the computer screen, show the 3D modeling process of the same figure. next to the monitor, place a Tamiya-style toy packaging box with the original artwork printed on it. scene should look natural, clean, and photorealistic."},
-	{Name: "hd", Prompt: "enhance the image to high definition, sharpen details, reduce noise, keep the original composition and colors"},
-	{Name: "remove_bg", Prompt: "remove the background, keep the main subject with a clean transparent background"},
 }
+
+// The v1 edits map also contains the entry ["orenkan","orenin","orany
+// oranyekan"] (ai.js:466): the third "key" is a single space-joined string, not
+// a real command word, so it can never be parsed as a command. It is an
+// unreachable v1 artifact and is deliberately NOT registered here (inventing a
+// `.orany`/`.oranyekan` command would be false parity). `orenin` carries the
+// same prompt via its own entry below.
 
 // FindPreset resolves a preset name (case-insensitive).
 func FindPreset(name string) (Preset, bool) {
@@ -117,22 +140,28 @@ func FindEdit(name string) (Edit, bool) {
 	return find(Edits, name, func(e Edit) string { return e.Name })
 }
 
-// PresetList renders the .aipreset list reply (v1 grouped layout).
+// PresetList renders the .aipreset list reply from the ACTUAL Presets table, so
+// it can never advertise a name that `.aipreset <name>` would reject. v1's own
+// text listed `ghibli` under Style/Effect even though aifilters never carried
+// it; we do not reproduce that inconsistency (ghibli is an edit, not a preset).
 func PresetList() string {
-	groups := map[string][]string{
-		"Anime/Cartoon": {"naruto", "luffy", "disney", "disney3d", "disney3d_ip", "disneypixar", "cartoon"},
-		"Style/Effect":  {"cyberpunk", "wangdong", "ghibli"},
-		"Patung/Statue": {"statue", "jadipatung"},
+	groups := []struct {
+		name  string
+		items []string
+	}{
+		{"Anime/Cartoon", []string{"naruto", "luffy", "disney", "disney3d", "disney3d_ip", "disneypixar", "cartoon"}},
+		{"Style/Effect", []string{"cyberpunk", "wangdong"}},
+		{"Patung/Statue", []string{"statue", "jadipatung"}},
 	}
-	order := []string{"Anime/Cartoon", "Style/Effect", "Patung/Statue"}
 	var b strings.Builder
 	fmt.Fprintf(&b, "*AI Presets* _(%d available)_\n\n", len(Presets))
-	for _, g := range order {
-		b.WriteString("_" + g + "_\n")
-		for _, name := range groups[g] {
-			if _, ok := FindPreset(name); ok {
-				b.WriteString("▸ `" + name + "`\n")
+	for _, g := range groups {
+		b.WriteString("_" + g.name + "_\n")
+		for _, name := range g.items {
+			if _, ok := FindPreset(name); !ok {
+				continue // never advertise a name the catalog cannot serve
 			}
+			b.WriteString("- `" + name + "`\n")
 		}
 		b.WriteString("\n")
 	}
@@ -140,30 +169,32 @@ func PresetList() string {
 	return b.String()
 }
 
-// EditList renders the .aiedit list reply (v1 grouped layout, 5 shown/group).
+// EditList renders the .aiedit list reply from the ACTUAL Edits table (5 shown
+// per group, matching v1's layout). Names not in the catalog are never listed.
 func EditList() string {
-	groups := map[string][]string{
-		"Warna Kulit":     {"hitamkan", "irengkan", "irengin", "putihkan", "putihin", "merahkan", "merahin", "orenkan", "orenin", "kuningkan", "kuningin", "hijaukan", "hijauin", "birukan", "boruin", "ungukan", "unguin", "gelapkan", "gelapin", "jadibiru"},
-		"Character/Style": {"ironman", "chibi", "ghibli", "tofigur", "jadifigur", "hd", "remove_bg"},
+	groups := []struct {
+		name  string
+		items []string
+	}{
+		{"Warna Kulit", []string{"hitamkan", "irengkan", "irengin", "putihkan", "putihin", "merahkan", "merahin", "orenkan", "orenin", "kuningkan", "kuningin", "hijaukan", "hijauin", "birukan", "boruin", "ungukan", "unguin", "gelapkan", "gelapin", "jadibiru"}},
+		{"Character/Style", []string{"ironman", "chibi", "ghibli", "tofigur", "jadifigur"}},
 	}
-	order := []string{"Warna Kulit", "Character/Style"}
 	var b strings.Builder
 	fmt.Fprintf(&b, "*AI Edits* _(%d available)_\n\n", len(Edits))
-	for _, g := range order {
-		b.WriteString("_" + g + "_\n")
-		names := groups[g]
+	for _, g := range groups {
+		b.WriteString("_" + g.name + "_\n")
 		shown := 0
-		for _, name := range names {
+		for _, name := range g.items {
 			if _, ok := FindEdit(name); !ok {
 				continue
 			}
 			if shown < 5 {
-				b.WriteString("▸ `" + name + "`\n")
+				b.WriteString("- `" + name + "`\n")
 			}
 			shown++
 		}
 		if shown > 5 {
-			fmt.Fprintf(&b, "▸ _+%d lainnya_\n", shown-5)
+			fmt.Fprintf(&b, "- _+%d lainnya_\n", shown-5)
 		}
 		b.WriteString("\n")
 	}
@@ -185,15 +216,30 @@ func find[T any](items []T, name string, fieldName func(T) string) (T, bool) {
 // RunImageEdit runs one image edit/generation through the provider's
 // ImageEditProvider. presetOrEdit may name a preset/edit from the catalog;
 // its prompt replaces freeText when found. image may be nil (txt2img).
+//
+// The provider's OUTPUT is validated here, not trusted: the returned bytes must
+// be non-empty, within MaxImageBytes, and actually FULLY DECODE as JPEG/PNG/
+// WebP (ValidateImage). The provider's own MimeType field is never trusted — a
+// header-only or lying payload must not reach d.Media.SendImage.
 func RunImageEdit(ctx context.Context, ep ai.ImageEditProvider, presetOrEdit, freeText string, image []byte) (ai.ImageEditResponse, error) {
 	if ep == nil {
 		return ai.ImageEditResponse{}, errors.New("vision: image-edit provider required")
 	}
 	prompt := strings.TrimSpace(freeText)
-	if preset, ok := FindPreset(presetOrEdit); ok && prompt == "" {
+	if preset, ok := FindPreset(presetOrEdit); ok {
+		// ADAPTATION (not exact v1): v1's `.naruto <text>` resets cht.q to the
+		// preset prompt and drops the trailing text. We preserve the style
+		// prompt and append the user's extra text as guidance, so the style is
+		// never lost when a preset/edit word carries trailing input.
 		prompt = preset.Prompt
-	} else if edit, ok := FindEdit(presetOrEdit); ok && prompt == "" {
+		if freeText != "" {
+			prompt = preset.Prompt + ", " + freeText
+		}
+	} else if edit, ok := FindEdit(presetOrEdit); ok {
 		prompt = edit.Prompt
+		if freeText != "" {
+			prompt = edit.Prompt + ", " + freeText
+		}
 	}
 	if prompt == "" {
 		return ai.ImageEditResponse{}, errors.New("vision: prompt required")
@@ -206,5 +252,16 @@ func RunImageEdit(ctx context.Context, ep ai.ImageEditProvider, presetOrEdit, fr
 		}
 		req.Image = ai.MediaPart{MimeType: mime, Data: image}
 	}
-	return ep.EditImage(ctx, req)
+	resp, err := ep.EditImage(ctx, req)
+	if err != nil {
+		return ai.ImageEditResponse{}, err
+	}
+	mime, err := ValidateImage(resp.Data, resp.MimeType)
+	if err != nil {
+		return ai.ImageEditResponse{}, fmt.Errorf("vision: provider returned an unusable image: %w", err)
+	}
+	// Replace the provider's claimed MIME with the sniffed one: the bytes are
+	// authoritative and the downstream sender must not carry a lie.
+	resp.MimeType = mime
+	return resp, nil
 }

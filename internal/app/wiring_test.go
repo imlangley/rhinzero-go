@@ -42,7 +42,7 @@ func TestAbortReactionStampsFailureEmoji(t *testing.T) {
 		t.Fatalf("wa.New: %v", err)
 	}
 	defer svc.Disconnect()
-	w := &waAdapter{sender: svc.Sender()}
+	w := &waAdapter{sender: svc.Sender(), sendProto: svc.Sender().SendProto}
 
 	// Reaction frame with a target: the ❌ stamp is attempted (headless it
 	// fails with ErrNotConnected — the point is no panic, no silence).

@@ -18,6 +18,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // ReplyMessenger is the outbound surface handlers and guards may use. The bot
@@ -32,6 +33,42 @@ type ReplyMessenger interface {
 	React(ctx context.Context, chatJID, targetMsgID, emoji string) error
 	// RevokeMessage unsend-stanza senderJID's msgID in chatJID.
 	RevokeMessage(ctx context.Context, chatJID, senderJID, msgID string) error
+	// Send sends a waE2E.Message proto to chatJID (v1 sendContent, supports
+	// ContactsArrayMessage and other direct protos without a quote).
+	Send(ctx context.Context, chatJID string, msg *waE2E.Message) error
+}
+
+type trackedReply struct {
+	ReplyMessenger
+	cc *CommandContext
+}
+
+func (r trackedReply) ReplyText(ctx context.Context, chat, id, sender, text string) error {
+	if err := r.ReplyMessenger.ReplyText(ctx, chat, id, sender, text); err != nil {
+		return err
+	}
+	if progress, _ := ctx.Value(progressContextKey{}).(bool); !progress {
+		r.cc.MarkEffect()
+	}
+	return nil
+}
+
+func (r trackedReply) Send(ctx context.Context, chat string, msg *waE2E.Message) error {
+	if err := r.ReplyMessenger.Send(ctx, chat, msg); err != nil {
+		return err
+	}
+	if progress, _ := ctx.Value(progressContextKey{}).(bool); !progress {
+		r.cc.MarkEffect()
+	}
+	return nil
+}
+
+func (r trackedReply) RevokeMessage(ctx context.Context, chat, sender, id string) error {
+	if err := r.ReplyMessenger.RevokeMessage(ctx, chat, sender, id); err != nil {
+		return err
+	}
+	RecordEffect(ctx)
+	return nil
 }
 
 // ChatPresence shows/clears the typing indicator for a chat (v1
@@ -47,10 +84,29 @@ type GroupInspector interface {
 	IsCommandBanned(ctx context.Context, groupJID, cmd string) (bool, error)
 }
 
-// HandlerFunc is one command's implementation. Returning nil only counts as
-// success when the handler did not call MarkMediaFailed; both handlers and
-// media plumbing report failure through the CommandContext, never silently.
+// HandlerFunc succeeds only with accepted delivery/completed-effect evidence and no failure.
 type HandlerFunc func(ctx context.Context, cc *CommandContext) error
+
+// UsageError reports "the input was wrong / there was nothing to do here" — a
+// help-shaped outcome, not a command failure. A handler returns it (or any
+// error wrapping it) instead of sending its own hint and returning nil, so the
+// dispatcher can refund the lease in FULL exactly once, send exactly one usage
+// message, skip the usage counter, and journal the frame as served instead of
+// retryable.
+//
+// Message is the single user-facing hint; empty means "say nothing". The
+// dispatcher owns the send, so the handler must not reply on this path.
+type UsageError struct {
+	Message string
+}
+
+// Error implements error.
+func (e *UsageError) Error() string {
+	if e == nil || e.Message == "" {
+		return "dispatch: usage"
+	}
+	return "dispatch: usage: " + e.Message
+}
 
 // RouteSpec is the declarative registration for one command.
 type RouteSpec struct {
@@ -65,9 +121,13 @@ type RouteSpec struct {
 	GroupOnly        bool
 	PrivateOnly      bool
 	AllowReaction    bool
-	RateLimitPerMin  int // 0 = unlimited
-	CustomCost       *int64
-	Handler          HandlerFunc
+	// BadwordGuard opts this route into the owner's global badword filter (v1
+	// dispatcher.js:168-183 `badword: true`): when the argument text contains a
+	// listed word the command never reserves credit or runs. Set via
+	// Registry.MarkBadword before Freeze, never by editing the route's file.
+	BadwordGuard    bool
+	RateLimitPerMin int // 0 = unlimited
+	Handler         HandlerFunc
 }
 
 // CommandContext is passed to every handler invocation.
@@ -81,6 +141,7 @@ type CommandContext struct {
 	Reply           ReplyMessenger
 
 	mediaFailed atomic.Bool
+	effectDone  atomic.Bool
 }
 
 // MarkMediaFailed tells the dispatcher the command failed part-way (e.g. the
@@ -90,3 +151,14 @@ func (cc *CommandContext) MarkMediaFailed() { cc.mediaFailed.Store(true) }
 
 // MediaFailed reports whether MarkMediaFailed was called.
 func (cc *CommandContext) MediaFailed() bool { return cc.mediaFailed.Load() }
+
+// MarkEffect records an accepted delivery or completed mutation, never progress feedback.
+func (cc *CommandContext) MarkEffect() { cc.effectDone.Store(true) }
+
+// ReplyTransport retains optional capabilities when the dispatcher tracks core sends.
+func (cc *CommandContext) ReplyTransport() ReplyMessenger {
+	if reply, ok := cc.Reply.(trackedReply); ok {
+		return reply.ReplyMessenger
+	}
+	return cc.Reply
+}

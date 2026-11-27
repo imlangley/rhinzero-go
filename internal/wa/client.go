@@ -19,7 +19,6 @@ import (
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	waCompanionReg "go.mau.fi/whatsmeow/proto/waCompanionReg"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -40,6 +39,14 @@ const (
 	StateConnected    State = "connected"
 	StateLoggedOut    State = "logged_out"
 	StateReplaced     State = "replaced"
+)
+
+// Terminal errors: the session cannot resume in this process. main returns
+// them as a nonzero exit so systemd Restart=on-failure owns recovery.
+var (
+	ErrTerminalLoggedOut    = errors.New("wa: logged out (session cannot resume; re-pair required)")
+	ErrTerminalReplaced     = errors.New("wa: session replaced by another process")
+	ErrTerminalMaxReconnect = errors.New("wa: reconnect attempts exhausted")
 )
 
 // Options configures Service.
@@ -74,10 +81,19 @@ type Service struct {
 
 	client  *whatsmeow.Client
 	pairMgr *PairManager
+	// sender is the ONE stable Sender for this Service: Sender() always
+	// returns this pointer so the app adapter and every AddHook(ephemeral)
+	// mutate the same hook list.
+	sender *Sender
 
 	handlerMu sync.RWMutex
-	handlers  []func(any)
+	handlers  []func(context.Context, any)
 	evtCh     chan func() // serialized async handler pump (order-preserving)
+	// auxCh carries non-message transport work (call policy, presence, status
+	// story) OFF whatsmeow's synchronous stream callback. Fixed count, bounded,
+	// tracked; saturation backpressures the ordered callback (never a
+	// goroutine-per-event).
+	auxCh chan func()
 
 	statusStory func() (reactOn bool, emojis []string, readSW bool) // set by app (cfg.reactsw/autoreadsw)
 
@@ -86,10 +102,26 @@ type Service struct {
 	failures   int // consecutive disconnects since last success
 	terminated bool
 
-	cancel context.CancelFunc
+	// Immutable after New/Boot; read without s.mu:
+	//   rootCtx, cancel  — service lifecycle, set in New.
+	//   startCh          — closed by Boot to release the worker supervisor.
+	//   connectedCh      — closed by Boot once ConnectContext succeeded.
+	//   done             — closed when every service worker has exited.
+	//   client, pairMgr  — set once during Boot before callbacks are accepted.
+	rootCtx     context.Context
+	cancel      context.CancelFunc
+	startCh     chan struct{}
+	connectedCh chan struct{}
+	done        chan struct{}
+	// bootStarted is set (under mu) once Boot has launched the supervisor, so
+	// Disconnect on a never-Booted service returns immediately instead of
+	// waiting on a done channel nothing will close.
+	bootStarted bool
 }
 
-// New builds a Service. Boot opens the connection.
+// New builds a Service. Boot opens the connection. rootCtx is a placeholder
+// cancelled on a failed/never-run Boot; Boot itself derives the real lifecycle
+// context from the caller's ctx so shutdown follows the App's cancels.
 func New(opts Options) (*Service, error) {
 	if opts.Store == nil {
 		return nil, errors.New("wa: Store is required")
@@ -100,16 +132,68 @@ func New(opts Options) (*Service, error) {
 	if opts.Env.MaxReconnect <= 0 {
 		opts.Env.MaxReconnect = 10
 	}
+	rootCtx, cancel := context.WithCancel(context.Background())
 	return &Service{
 		opts:  opts,
 		state: StateDisconnected,
 		// ponytail: one slow AI turn must not freeze whatsmeow's stream loop
-		// (live: "Node handling took 697s") — bounded FIFO pump keeps order.
-		evtCh: make(chan func(), 256),
+		// (live: "Node handling took 697s") — bounded FIFO pump keeps order;
+		// aux is the fixed bounded lane for non-message transport work.
+		evtCh:       make(chan func(), 256),
+		auxCh:       make(chan func(), 64),
+		sender:      &Sender{logger: opts.Logger},
+		rootCtx:     rootCtx,
+		cancel:      cancel,
+		startCh:     make(chan struct{}),
+		connectedCh: make(chan struct{}),
+		done:        make(chan struct{}),
 	}, nil
 }
 
-// pump runs the serialized handler fan-out. Started by Boot; exits on ctx.
+// supervise is the SINGLE completion owner: one goroutine, started before any
+// callback can be accepted, waits for Boot to publish (startCh), then runs the
+// ordered pump + fixed bounded aux lane + the pairing loop until they all exit,
+// and only then closes done. Because every worker is spawned here and done is
+// closed last, no worker can be Added after a join has begun.
+func (s *Service) supervise() {
+	defer close(s.done)
+	select {
+	case <-s.startCh:
+	case <-s.rootCtx.Done():
+		return
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); s.pump(s.rootCtx) }()
+	go func() { defer wg.Done(); s.aux(s.rootCtx) }()
+	if pm := s.pairingManager(); pm != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case <-s.connectedCh:
+				// ConnectContext succeeded: the socket is up, so PairPhone can
+				// actually reach the server. Running Run earlier would race a
+				// not-yet-connected client into ErrNotConnected.
+			case <-s.rootCtx.Done():
+				return
+			}
+			pm.Run(s.rootCtx)
+		}()
+	}
+	wg.Wait()
+}
+
+// pairingManager returns the PairManager installed by Boot, or nil for a
+// resumed session. Locked so it is race-free against Boot's publish.
+func (s *Service) pairingManager() *PairManager {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pairMgr
+}
+
+// pump runs the serialized handler fan-out. Started by supervise; exits on ctx.
 func (s *Service) pump(ctx context.Context) {
 	for {
 		select {
@@ -121,11 +205,56 @@ func (s *Service) pump(ctx context.Context) {
 	}
 }
 
-// Boot creates the whatsmeow client, connects, and starts pairing when the
-// stored session is not logged in. Safe to call once; a second call is a no-op.
+// aux runs the fixed bounded auxiliary lane (call policy, presence, status
+// story) so those network calls stay off whatsmeow's stream callback.
+func (s *Service) aux(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case f := <-s.auxCh:
+			f()
+		}
+	}
+}
+
+// enqueueAux routes bounded auxiliary transport work onto the fixed lane. It
+// blocks while the lane is saturated (honest backpressure) but returns false
+// immediately once the service context is cancelled, so it never hangs after
+// shutdown.
+func (s *Service) enqueueAux(f func()) bool {
+	select {
+	case <-s.rootCtx.Done():
+		return false
+	default:
+	}
+	select {
+	case s.auxCh <- f:
+		return true
+	case <-s.rootCtx.Done():
+		return false
+	}
+}
+
+// Boot creates the whatsmeow client, connects, and installs the pairing
+// supervisor when the stored session has no credentials. Safe to call once; a
+// second call is a no-op.
+//
+// Ordering matters: the PairManager is INSTALLED before ConnectContext so a QR
+// arriving during the handshake has somewhere to land, but its Run loop is only
+// released after ConnectContext succeeds (supervise waits on connectedCh) —
+// PairPhone before the socket is up just returns ErrNotConnected.
+//
+// On error every service worker is cancelled and joined before returning, so
+// the caller can close the store immediately afterwards.
 func (s *Service) Boot(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.Lock()
-	if s.client != nil {
+	if s.bootStarted {
+		// Single-flight: a concurrent or re-entrant Boot must not start a
+		// second supervisor (which would double-close startCh/done).
 		s.mu.Unlock()
 		return nil
 	}
@@ -134,62 +263,105 @@ func (s *Service) Boot(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New("wa: whatsmeow container not opened (store Options.WhatsmeowPath missing)")
 	}
+	s.bootStarted = true
+	// Derive the real lifecycle context from the caller's ctx so cancelling the
+	// App's boot/run context cancels every service worker. The New-time
+	// placeholder is released here.
+	oldCancel := s.cancel
+	rootCtx, cancel := context.WithCancel(ctx)
+	s.rootCtx = rootCtx
+	s.cancel = cancel
+	// Single completion owner: one supervisor goroutine, started before any
+	// callback can be accepted. Every worker is started by that supervisor, so
+	// no worker is ever Added after a join has begun.
+	go s.supervise()
+	s.mu.Unlock()
+	oldCancel() // release the New-time placeholder parent
 
-	ctx, s.cancel = context.WithCancel(ctx)
-	go s.pump(ctx)
+	booted := false
+	defer func() {
+		if !booted {
+			cancel()
+			s.mu.Lock()
+			c := s.client
+			s.mu.Unlock()
+			if c != nil {
+				c.Disconnect() // stop whatsmeow's own goroutines on a failed boot
+			}
+			<-s.done // join the supervisor and everything it owns
+		}
+	}()
 
 	// Device identity overrides (v1 resolveDeviceOverrides): unset env means
 	// keep whatsmeow's own default identity — overriding the browser breaks
 	// pairing crypto, so only explicit values are applied, before NewClient.
 	applyDeviceOverrides(s.opts.Env)
 
-	device, err := container.GetFirstDevice(ctx)
+	device, err := container.GetFirstDevice(s.rootCtx)
 	if err != nil {
-		s.mu.Unlock()
 		return fmt.Errorf("wa: load device: %w", err)
 	}
-	s.client = whatsmeow.NewClient(device, &waLogger{s.opts.Logger})
-	s.client.AddEventHandler(s.handleEvent)
-	s.mu.Unlock()
+	// Session decision comes from the STORED credentials, not IsLoggedIn right
+	// after ConnectContext (that flips only once the auth handshake finishes):
+	// a device with an ID is a stored session to resume; no ID means genuinely
+	// unpaired and the pairing path must be installed before the first QR.
+	unpaired := needsPairing(device)
 
-	s.setState(StateConnecting)
-	if err := s.client.ConnectContext(ctx); err != nil {
+	client := whatsmeow.NewClient(device, &waLogger{s.opts.Logger})
+	client.AddEventHandler(s.handleEvent)
+	s.sender.setClient(client, s.rootCtx, s.auxCh)
+	pm := (*PairManager)(nil)
+	if unpaired {
+		pm = NewPairManager(PairOptions{
+			CodeClient:    &whatsmeowCodeClient{client: client},
+			Mode:          s.opts.Env.PairingMode,
+			Phone:         s.opts.Env.WAPhoneNumber,
+			RetryInterval: s.opts.Env.PairingRetry,
+			RetryMax:      s.opts.Env.PairingRetryMax,
+			QRPNGPath:     s.opts.Env.QRPNGPath,
+			Logger:        s.opts.Logger,
+		})
+	}
+	// Publish client + pairing under the mutex so any concurrent reader
+	// (State, Client, the QR bridge) sees a consistent pair.
+	s.mu.Lock()
+	s.client = client
+	s.pairMgr = pm
+	s.mu.Unlock()
+	if unpaired {
+		s.setState(StatePairing)
+	} else {
+		s.setState(StateConnecting)
+	}
+
+	// Release the supervisor now that client/pairMgr are published; its
+	// pairing loop still waits for connectedCh.
+	close(s.startCh)
+
+	if err := client.ConnectContext(s.rootCtx); err != nil {
 		if !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
 			s.setState(StateDisconnected)
 			return fmt.Errorf("wa: connect: %w", err)
 		}
 	}
+	close(s.connectedCh) // pairing Run may now use the socket
 
-	if s.client.IsLoggedIn() {
-		s.setState(StateConnected)
-		if s.opts.Env.MarkOnline {
-			// Announce presence so the server pushes messages immediately
-			// (v1 markOnlineOnConnect comment).
-			go func() {
-				pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				if err := s.client.SendPresence(pctx, types.PresenceAvailable); err != nil {
-					s.opts.Logger.Warn("wa_presence_failed", "err", err)
-				}
-			}()
-		}
-		return nil
+	// A stored session is only "connected" once the real connection/auth event
+	// arrives (handleEvent *events.Connected) — never on a presence proxy.
+	if !unpaired && s.opts.Env.MarkOnline {
+		// Announce presence so the server pushes messages immediately (v1
+		// markOnlineOnConnect). Runs on the bounded aux lane, not a raw
+		// untracked goroutine.
+		s.enqueueAux(func() {
+			pctx, cancel := context.WithTimeout(s.rootCtx, 10*time.Second)
+			defer cancel()
+			if err := client.SendPresence(pctx, types.PresenceAvailable); err != nil {
+				s.opts.Logger.Warn("wa_presence_failed", "err", err)
+			}
+		})
 	}
 
-	// Unpaired: run the pairing supervisor.
-	s.setState(StatePairing)
-	s.mu.Lock()
-	s.pairMgr = NewPairManager(PairOptions{
-		CodeClient:    &whatsmeowCodeClient{client: s.client},
-		Mode:          s.opts.Env.PairingMode,
-		Phone:         s.opts.Env.WAPhoneNumber,
-		RetryInterval: s.opts.Env.PairingRetry,
-		RetryMax:      s.opts.Env.PairingRetryMax,
-		QRPNGPath:     s.opts.Env.QRPNGPath,
-		Logger:        s.opts.Logger,
-	})
-	s.mu.Unlock()
-	go s.pairMgr.Run(ctx)
+	booted = true // workers now belong to the running service
 	return nil
 }
 
@@ -238,6 +410,14 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// needsPairing reports whether the stored device is genuinely unpaired. The
+// decision is the stored credential itself (device ID), not IsLoggedIn right
+// after ConnectContext: an existing device must never start the pairing
+// supervisor, and an empty one must start it before the first QR arrives.
+func needsPairing(device *store.Device) bool {
+	return device == nil || device.ID == nil || device.ID.IsEmpty()
+}
+
 // State returns the current connection state string (health provider hook).
 func (s *Service) State() string {
 	s.mu.Lock()
@@ -246,36 +426,34 @@ func (s *Service) State() string {
 }
 
 // RegisterHandler subscribes fn to every whatsmeow event (ingest lane hooks
-// message/receipt/group events here).
-func (s *Service) RegisterHandler(fn func(any)) {
+// message/receipt/group events here). fn receives the service lifecycle context
+// so downstream work (dispatch, AI, downloads) is cancelled with the service
+// rather than running on a detached context. Register before Boot so seeds.
+func (s *Service) RegisterHandler(fn func(context.Context, any)) {
 	s.handlerMu.Lock()
 	defer s.handlerMu.Unlock()
 	s.handlers = append(s.handlers, fn)
 }
 
-// Sender returns the outbound sender bound to this client.
-func (s *Service) Sender() *Sender {
-	return &Sender{client: s.client, logger: s.opts.Logger}
-}
+// Sender returns the ONE outbound sender bound to this Service. It is the same
+// pointer on every call, so hooks registered through any handle (the app
+// adapter's, the ephemeral hook's) apply to every send path.
+func (s *Service) Sender() *Sender { return s.sender }
 
 // Client exposes the underlying whatsmeow client for the app adapter, whose
 // media download and group IQs call client-level APIs Sender doesn't wrap.
-func (s *Service) Client() *whatsmeow.Client { return s.client }
+func (s *Service) Client() *whatsmeow.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client
+}
 
-// ResolveLIDToPN best-effort resolves a "<digits>@lid" string to its phone
-// form via whatsmeow's LID store. Returns "" for non-LIDs or unknown mapping.
-// Callers should prefer the stanza's own SenderAlt and only fall back here;
-// this is never used on the inbound hot path.
-func (s *Service) ResolveLIDToPN(ctx context.Context, jid string) string {
-	l, err := types.ParseJID(jid)
-	if err != nil || l.Server != types.HiddenUserServer || l.IsEmpty() || s.client == nil {
-		return ""
-	}
-	pn, err := s.client.Store.LIDs.GetPNForLID(ctx, l)
-	if err != nil || pn.IsEmpty() {
-		return ""
-	}
-	return pn.String()
+// currentClient is the locked client read for the event goroutine. Boot writes
+// s.client under s.mu, so unlocked reads here would be a data race.
+func (s *Service) currentClient() *whatsmeow.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client
 }
 
 // SetStatusStoryPolicy wires the live status-story policy (v1 cfg.reactsw +
@@ -285,19 +463,53 @@ func (s *Service) SetStatusStoryPolicy(fn func() (reactOn bool, emojis []string,
 	s.statusStory = fn
 }
 
-// Disconnect stops the event loop and closes the websocket cleanly.
-func (s *Service) Disconnect() {
+// Disconnect cancels the service context, closes the websocket, and joins the
+// service-owned workers. Idempotent; it does not touch the DB (the App closes
+// the store only after this returns).
+func (s *Service) Disconnect() { _ = s.DisconnectContext(context.Background()) }
+
+// DisconnectContext is Disconnect with a join deadline. It returns ctx.Err()
+// if service workers do not finish in time, so the caller can keep the store
+// open instead of closing it underneath live workers.
+func (s *Service) DisconnectContext(ctx context.Context) error {
+	s.cancel()
 	s.mu.Lock()
-	cancel := s.cancel
-	s.cancel = nil
+	c := s.client
+	started := s.bootStarted
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if c != nil {
+		c.Disconnect() // self-initiated: no Disconnected event fired
 	}
-	if s.client != nil {
-		s.client.Disconnect() // self-initiated: no Disconnected event fired
+	if !started {
+		s.setState(StateDisconnected)
+		return nil
 	}
-	s.setState(StateDisconnected)
+	// s.done is closed by the supervisor only after every worker it owns has
+	// exited, so a single wait covers pump + aux + pairing.
+	select {
+	case <-s.done:
+		s.setState(StateDisconnected)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// callBlockNotice is the neutral pre-block message. It deliberately does not
+// say the caller is blocked: the block may still fail.
+const callBlockNotice = "Panggilan tidak diizinkan. Akses chat akan diblokir; hubungi owner kalau perlu bantuan."
+
+// blockCaller applies the v1 call-block order with the corrected honesty rule:
+// a neutral notice is sent first (a failure there is non-fatal — the block is
+// the point), then the real block. The returned error is the block API's, so a
+// rejected block never reports success.
+func blockCaller(
+	ctx context.Context,
+	notice func(context.Context, string) error,
+	block func(context.Context) error,
+) error {
+	_ = notice(ctx, callBlockNotice)
+	return block(ctx)
 }
 
 // handleEvent is the whatsmeow event hook: supervision + fan-out.
@@ -314,30 +526,24 @@ func (s *Service) handleEvent(evt any) {
 		s.superviseDisconnect()
 
 	case *events.LoggedOut:
-		// Terminal: session can never resume. whatsmeow already deleted the
-		// stored credentials for device_removed/connect-failure logouts; delete
-		// defensively for the stream-error case so a relaunch re-pairs (v1
-		// logged_out_credentials_cleared).
-		s.mu.Lock()
-		s.state = StateLoggedOut
-		terminated := s.terminated
-		s.terminated = true
-		s.mu.Unlock()
+		// Terminal: session can never resume. Notify FIRST (non-blocking, no
+		// network/DB work in the callback), then clean credentials during the
+		// orderly shutdown. whatsmeow already deletes the store for both of its
+		// own LoggedOut paths (connectionevents.go device_removed and
+		// IsLoggedOut), so this is only the defensive tail for a logout event
+		// that arrived without local deletion.
+		fired := s.markTerminal(StateLoggedOut)
 		s.opts.Logger.Error("wa_logged_out", "on_connect", e.OnConnect, "reason", int(e.Reason))
-		s.clearCredentials()
-		if !terminated && s.opts.OnTerminal != nil {
+		if fired && s.opts.OnTerminal != nil {
 			s.opts.OnTerminal("logged_out")
 		}
 
 	case *events.StreamReplaced:
-		// Terminal: NEVER fight another active process on this number.
-		s.mu.Lock()
-		s.state = StateReplaced
-		terminated := s.terminated
-		s.terminated = true
-		s.mu.Unlock()
+		// Terminal: NEVER fight another active process on this number, and NEVER
+		// delete the session — the other process owns it now.
+		fired := s.markTerminal(StateReplaced)
 		s.opts.Logger.Error("wa_stream_replaced", "reason", "another process linked this session")
-		if !terminated && s.opts.OnTerminal != nil {
+		if fired && s.opts.OnTerminal != nil {
 			s.opts.OnTerminal("replaced")
 		}
 
@@ -351,13 +557,21 @@ func (s *Service) handleEvent(evt any) {
 		}
 
 	case *events.PairSuccess:
+		// Genuine pairing completion: stop the pairing loop and let the real
+		// Connected event own the connected state.
 		s.opts.Logger.Info("wa_pair_success", "jid", e.ID.String())
+		if pm := s.pairingManager(); pm != nil {
+			pm.MarkPaired()
+		}
 
 	case *events.PairError:
 		s.opts.Logger.Warn("wa_pair_error", "err", fmt.Sprint(e.Error))
 
 	case *events.CallOffer:
-		// v1 index.js:637 handleIncomingCall: reject and optionally block.
+		// v1 index.js:637 handleIncomingCall: reject and optionally block. All
+		// network work runs on the fixed bounded aux lane so the stream
+		// callback stays short; call policy is never silently dropped — a
+		// saturated lane backpressures the callback instead.
 		if s.opts.CallPolicy == nil {
 			return
 		}
@@ -369,27 +583,48 @@ func (s *Service) handleEvent(evt any) {
 		if !reject && !block {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if reject && s.client != nil {
-			if err := s.client.RejectCall(ctx, from, e.CallID); err != nil {
-				s.opts.Logger.Warn("call_reject_failed", "err", err)
-			} else {
-				s.opts.Logger.Info("call_rejected")
-			}
-			if _, err := s.client.SendMessage(ctx, from, &waE2E.Message{Conversation: proto.String("JANGAN TELFON!")}); err != nil {
-				s.opts.Logger.Warn("call_reply_failed", "err", err)
-			}
+		client := s.currentClient()
+		if client == nil {
+			return
 		}
-		if block {
-			// v1 replies with the block notice + owner contact before blocking.
-			if _, err := s.client.SendMessage(ctx, from, &waE2E.Message{Conversation: proto.String("*KAMU TELAH DI BLOKIR!*\n- Menelfon tidak diizinkan\n> _Hubungi owner untuk unblock_")}); err != nil {
-				s.opts.Logger.Warn("call_block_reply_failed", "err", err)
+		callID := e.CallID
+		s.enqueueAux(func() {
+			ctx, cancel := context.WithTimeout(s.rootCtx, 30*time.Second)
+			defer cancel()
+			if reject {
+				if err := client.RejectCall(ctx, from, callID); err != nil {
+					s.opts.Logger.Warn("call_reject_failed", "err", err)
+				} else {
+					s.opts.Logger.Info("call_rejected")
+				}
+				// v1 replies "JANGAN TELFON!" through the send pipeline.
+				if _, err := s.sender.SendText(ctx, from, "JANGAN TELFON!"); err != nil {
+					s.opts.Logger.Warn("call_reply_failed", "err", err)
+				}
 			}
-			// ponytail: whatsmeow has no block API for multidevice — skip the
-			// v1 privacy.blockUser tail; the reject+notice is the live policy
-			// anyway (v1 live cfg.call.block=false).
-		}
+			if !block {
+				return
+			}
+			// v1 index.js:637 order, corrected: a neutral notice first (it must
+			// never claim the block already happened), then the real block, and
+			// success only when the API returned without error.
+			if err := blockCaller(ctx,
+				func(ctx context.Context, text string) error {
+					if _, err := s.sender.SendText(ctx, from, text); err != nil {
+						s.opts.Logger.Warn("call_block_notice_failed", "err", err)
+						return err
+					}
+					return nil
+				},
+				func(ctx context.Context) error {
+					_, err := client.UpdateBlocklist(ctx, from, events.BlocklistChangeActionBlock, "")
+					return err
+				}); err != nil {
+				s.opts.Logger.Error("call_block_failed", "jid", from.String(), "err", err)
+				return
+			}
+			s.opts.Logger.Info("call_blocked", "jid", from.String())
+		})
 
 	default:
 		s.handleStatusStory(evt)
@@ -412,41 +647,61 @@ func (s *Service) handleStatusStory(evt any) {
 	if s.statusStory != nil {
 		reactswOn, emojis, readsw = s.statusStory()
 	}
-	if reactswOn && len(emojis) > 0 && s.client != nil {
+	client := s.currentClient()
+	if client != nil && reactswOn && len(emojis) > 0 {
 		emoji := emojis[time.Now().UnixNano()%int64(len(emojis))]
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := s.client.SendMessage(ctx, msg.Info.Chat, s.client.BuildReaction(
-			msg.Info.Chat, msg.Info.Sender, msg.Info.ID, emoji)); err != nil {
-			s.opts.Logger.Warn("status_react_failed", "err", err)
-		}
+		chat, senderJID, msgID := msg.Info.Chat, msg.Info.Sender, msg.Info.ID
+		s.enqueueAux(func() {
+			ctx, cancel := context.WithTimeout(s.rootCtx, 10*time.Second)
+			defer cancel()
+			if _, err := client.SendMessage(ctx, chat, client.BuildReaction(chat, senderJID, msgID, emoji)); err != nil {
+				s.opts.Logger.Warn("status_react_failed", "err", err)
+			}
+		})
 		return
 	}
-	if readsw && msg.Info.ID != "" && s.client != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := s.client.MarkRead(ctx, []types.MessageID{msg.Info.ID}, time.Now(), msg.Info.Chat, msg.Info.Sender); err != nil {
-			s.opts.Logger.Warn("status_read_failed", "err", err)
-		}
+	if client != nil && readsw && msg.Info.ID != "" {
+		chat, senderJID, msgID := msg.Info.Chat, msg.Info.Sender, msg.Info.ID
+		s.enqueueAux(func() {
+			ctx, cancel := context.WithTimeout(s.rootCtx, 10*time.Second)
+			defer cancel()
+			if err := client.MarkRead(ctx, []types.MessageID{msgID}, time.Now(), chat, senderJID); err != nil {
+				s.opts.Logger.Warn("status_read_failed", "err", err)
+			}
+		})
 	}
 }
 
 // fanOut delivers evt to registered handlers on the async pump.
 func (s *Service) fanOut(evt any) {
 	s.handlerMu.RLock()
-	handlers := append([]func(any){}, s.handlers...)
+	handlers := append([]func(context.Context, any){}, s.handlers...)
 	s.handlerMu.RUnlock()
 	if len(handlers) == 0 || s.evtCh == nil {
 		return
 	}
 	// Async fan-out: a slow handler (AI turn, media download) must never block
 	// whatsmeow's stream loop; the pump keeps per-event order. Supervision
-	// above stays synchronous.
+	// above stays synchronous. The enqueue selects on ctx so it can never hang
+	// once the service is cancelled (Disconnect) or the pump has exited.
+	// Cancelled services never accept new work: without this precheck the
+	// select below could still pick the queue after ctx.Done() fires.
+	select {
+	case <-s.rootCtx.Done():
+		return
+	default:
+	}
 	e := evt
-	s.evtCh <- func() {
+	ctx := s.rootCtx
+	job := func() {
 		for _, h := range handlers {
-			h(e)
+			h(ctx, e)
 		}
+	}
+	select {
+	case s.evtCh <- job:
+	case <-s.rootCtx.Done():
+		// Shutting down: drop the event rather than block the stream callback.
 	}
 }
 
@@ -458,36 +713,38 @@ func (s *Service) superviseDisconnect() {
 	s.failures++
 	s.state = StateDisconnected
 	failures := s.failures
-	terminated := s.terminated
-	if failures >= s.opts.Env.MaxReconnect {
+	exhausted := failures >= s.opts.Env.MaxReconnect && !s.terminated
+	if exhausted {
 		s.terminated = true
 	}
 	s.mu.Unlock()
 
 	s.opts.Logger.Warn("wa_disconnected", "consecutive_failures", failures,
 		"max_reconnect", s.opts.Env.MaxReconnect)
-	if failures >= s.opts.Env.MaxReconnect && !terminated && s.opts.OnTerminal != nil {
+	if exhausted && s.opts.OnTerminal != nil {
 		s.opts.OnTerminal("max_reconnect")
 	}
+}
+
+// markTerminal latches a terminal condition once, returning whether this call
+// performed the transition (so OnTerminal fires exactly once). The reason is
+// carried to main by the OnTerminal callback, which maps it to a nonzero exit
+// for systemd Restart=on-failure.
+func (s *Service) markTerminal(state State) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.terminated {
+		return false
+	}
+	s.terminated = true
+	s.state = state
+	return true
 }
 
 func (s *Service) setState(st State) {
 	s.mu.Lock()
 	s.state = st
 	s.mu.Unlock()
-}
-
-func (s *Service) clearCredentials() {
-	if s.client == nil || s.client.Store == nil || s.client.Store.ID == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := s.client.Store.Delete(ctx); err != nil {
-		s.opts.Logger.Error("wa_credentials_clear_failed", "err", err)
-	} else {
-		s.opts.Logger.Info("wa_credentials_cleared")
-	}
 }
 
 // WriteQRPNG renders qr as a PNG at path (640px, EC level M), written atomically
