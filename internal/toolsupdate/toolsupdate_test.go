@@ -191,8 +191,14 @@ func TestUpdateHappyPath(t *testing.T) {
 	assertNoLeftovers(t, cur)
 
 	st := u.Status()[0]
-	if !st.Managed || st.Version != "2.0.0" || st.LastResult != "updated" || st.Path != cur {
-		t.Fatalf("unexpected status: %+v", st)
+	// Windows resolves the same file to its canonical case (EvalSymlinks), so
+	// compare case-insensitively there; a case-only difference is not a defect.
+	samePath := filepath.Clean(st.Path) == filepath.Clean(cur)
+	if runtime.GOOS == "windows" {
+		samePath = strings.EqualFold(filepath.Clean(st.Path), filepath.Clean(cur))
+	}
+	if !st.Managed || st.Version != "2.0.0" || st.LastResult != "updated" || !samePath {
+		t.Fatalf("unexpected status: %+v (cur=%q)", st, cur)
 	}
 }
 

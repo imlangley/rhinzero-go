@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ const (
 )
 
 type captureMessenger struct {
+	mu        sync.Mutex // concurrent-turn tests share one messenger
 	replies   []string
 	replyMeta [][3]string // chat, msgID, sender per ReplyText call
 	revoked   [][3]string // chat, sender, msgID
@@ -34,6 +36,8 @@ type captureMessenger struct {
 }
 
 func (f *captureMessenger) ReplyText(_ context.Context, chat, msgID, sender, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.replies = append(f.replies, text)
 	f.replyMeta = append(f.replyMeta, [3]string{chat, msgID, sender})
 	return nil
@@ -42,12 +46,16 @@ func (f *captureMessenger) ReplyText(_ context.Context, chat, msgID, sender, tex
 func (f *captureMessenger) React(context.Context, string, string, string) error { return nil }
 
 func (f *captureMessenger) RevokeMessage(_ context.Context, chat, sender, msgID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.revoked = append(f.revoked, [3]string{chat, sender, msgID})
 	return nil
 }
 
 // Send captures a direct proto send (ContactsArrayMessage etc.).
 func (f *captureMessenger) Send(_ context.Context, _ string, msg *waE2E.Message) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.sent = append(f.sent, msg)
 	return nil
 }

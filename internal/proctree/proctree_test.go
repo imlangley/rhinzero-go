@@ -114,20 +114,9 @@ func assertHeartbeatStable(t *testing.T, path string, d time.Duration) {
 	}
 }
 
-// assertHeartbeatGrows waits for a positive event with a bounded deadline.
-func assertHeartbeatGrows(t *testing.T, path string, from int64, d time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(d)
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for time.Now().Before(deadline) {
-		<-ticker.C
-		if heartbeatSize(path) > from {
-			return
-		}
-	}
-	t.Fatalf("heartbeat stayed at %d bytes after the direct child died", from)
-}
+// assertHeartbeatGrows lives in proctree_windows_test.go: its only caller is
+// the Windows grandchild-grace test, and keeping it here would make it an
+// unused function in the Linux build that lint checks.
 
 // TestCancelInvalidProcess guards the pid <= 0 path: signalling group 0 would
 // target the bot itself. Reaching the assertions proves the bot survived.

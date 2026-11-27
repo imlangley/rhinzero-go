@@ -91,3 +91,18 @@ func TestDefaultCancelLeavesGrandchildAlive(t *testing.T) {
 	}
 	assertHeartbeatGrows(t, beat, heartbeatSize(beat), 600*time.Millisecond)
 }
+
+// assertHeartbeatGrows waits for a positive event with a bounded deadline.
+func assertHeartbeatGrows(t *testing.T, path string, from int64, d time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for time.Now().Before(deadline) {
+		<-ticker.C
+		if heartbeatSize(path) > from {
+			return
+		}
+	}
+	t.Fatalf("heartbeat stayed at %d bytes after the direct child died", from)
+}

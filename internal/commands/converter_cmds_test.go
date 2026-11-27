@@ -491,6 +491,9 @@ func TestConverterWebpTargetsFormat(t *testing.T) {
 // .togif sends the same MP4 through the gif-playback capability — never a real
 // GIF mislabelled as video.
 func TestConverterToMP4AndTogif(t *testing.T) {
+	if !ffmpeg.NewRunner().Available() {
+		t.Skipf("SKIP (ffmpeg unavailable): real video conversion NOT exercised")
+	}
 	src := converterAnimatedWebP(t)
 	for _, cmd := range []string{"tomp4", "tovideo"} {
 		t.Run(cmd, func(t *testing.T) {
