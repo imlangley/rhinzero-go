@@ -164,33 +164,33 @@ type menuHeaderPreparer interface {
 const menuTextChunkRunes = 5500
 
 // chunkMenuText splits a rendered menu at line boundaries so every chunk keeps
-// the first-line `*HEADING*`: complete command rows survive exactly once and no
+// the `╭─ *HEADING*` frame: complete command rows survive exactly once and no
 // hint/notice line is duplicated. A single row longer than the cap stays whole
 // in its own chunk.
 func chunkMenuText(text string) []string {
-	lines := strings.Split(text, "\n")
 	if utf8.RuneCountInString(text) <= menuTextChunkRunes {
 		return []string{text}
 	}
-	// The bold heading is the only card marker now; re-emit it per chunk.
-	var head, body []string
-	if n := len(lines); n > 1 && strings.HasPrefix(lines[0], "*") && strings.HasSuffix(lines[0], "*") {
-		head = lines[:1]
-		body = lines[1:]
-	} else {
+	card, notice, ok := strings.Cut(text, "\n╰─")
+	if !ok || !strings.HasPrefix(card, "╭─") {
 		return []string{text} // not a card: send as one piece
 	}
+	lines := strings.Split(card, "\n")
+	head, body := lines[:1], lines[1:]
+	// Reserve frame and notice space; the notice belongs only to the last chunk.
+	overhead := utf8.RuneCountInString(head[0] + "\n╰─" + notice)
 	var chunks []string
 	var cur []string
-	size := 0
+	size := overhead
 	flush := func() {
 		if len(cur) == 0 {
 			return
 		}
-		card := append(append([]string{}, head...), cur...)
-		chunks = append(chunks, strings.Join(card, "\n"))
+		chunk := append(append([]string{}, head...), cur...)
+		chunk = append(chunk, "╰─")
+		chunks = append(chunks, strings.Join(chunk, "\n"))
 		cur = nil
-		size = 0
+		size = overhead
 	}
 	for _, line := range body {
 		if size+utf8.RuneCountInString(line)+1 > menuTextChunkRunes && len(cur) > 0 {
@@ -203,6 +203,7 @@ func chunkMenuText(text string) []string {
 	if len(chunks) == 0 {
 		return []string{text}
 	}
+	chunks[len(chunks)-1] += notice
 	return chunks
 }
 
