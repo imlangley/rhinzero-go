@@ -18,31 +18,28 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-// Operator mandate 2026-11-27: every bot-owned WhatsApp text uses native
-// formatting (bold heading, one fact per line, `inline` commands, _hint_),
-// no box art. These tests pin that contract while keeping the semantic fixes
-// (empty completion, revoke, input validation) locked.
+// Operator mandate: every bot-owned WhatsApp text uses native formatting
+// inside one light frame (bold heading on `╭─`, one fact per line prefixed
+// `│ `, closing `╰─`, `inline` commands, _hint_). These tests pin that contract
+// while keeping the semantic fixes (empty completion, revoke, input validation)
+// locked.
 
-// TestAboutUsesNativeHeading pins the WhatsApp-native .about card: brand
-// heading verbatim on the first line, one fact per line, no box art.
+// TestAboutUsesNativeHeading pins the framed .about card: bold brand heading on
+// the `╭─` line and one framed fact per line.
 func TestAboutUsesNativeHeading(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "theme-a1", userJID, "about")
 
-	if !strings.HasPrefix(out, "*TestBot*\n") {
-		t.Fatalf("about missing bold heading:\n%s", out)
+	if !strings.HasPrefix(out, "╭─ *TestBot*\n") {
+		t.Fatalf("about missing framed bold heading:\n%s", out)
 	}
-	if !strings.Contains(out, "\nUptime: ") {
-		t.Fatalf("about missing uptime line:\n%s", out)
+	if !strings.Contains(out, "\n│ Uptime: ") {
+		t.Fatalf("about missing framed uptime line:\n%s", out)
 	}
-	if !strings.Contains(out, "\nLatensi dispatch: ") {
-		t.Fatalf("about missing latency line:\n%s", out)
+	if !strings.Contains(out, "\n│ Latensi dispatch: ") {
+		t.Fatalf("about missing framed latency line:\n%s", out)
 	}
-	for _, glyph := range []string{"╭", "╰", "│", "✦", "◦"} {
-		if strings.Contains(out, glyph) {
-			t.Fatalf("about still has frame glyph %q:\n%s", glyph, out)
-		}
-	}
+	assertFramedCard(t, "about", out)
 }
 
 // ---------- core surfaces share the native card ----------
@@ -56,18 +53,16 @@ func TestAllCoreSurfacesUseNativeHeading(t *testing.T) {
 	for _, tc := range cases {
 		out := h.reply(t, "frame-"+tc.name, userJID, tc.name, tc.args...)
 		first, _, _ := strings.Cut(out, "\n")
-		if !strings.HasPrefix(first, "*") || !strings.HasSuffix(first, "*") {
-			t.Fatalf(".%s first line is not a bold heading:\n%s", tc.name, out)
+		if !strings.HasPrefix(first, "╭─ *") || !strings.HasSuffix(first, "*") {
+			t.Fatalf(".%s first line is not a framed bold heading:\n%s", tc.name, out)
 		}
-		for _, glyph := range []string{"╭", "╰", "│", "✦", "◦"} {
-			if strings.Contains(out, glyph) {
-				t.Fatalf(".%s still has frame glyph %q:\n%s", tc.name, glyph, out)
-			}
+		if !strings.Contains(out, "\n│ ") || !strings.Contains(out, "\n╰─") {
+			t.Fatalf(".%s is not framed:\n%s", tc.name, out)
 		}
 	}
 	setHub := h.reply(t, "frame-set", ownerJID, "set")
-	if !strings.HasPrefix(setHub, "*PENGATURAN*\n") {
-		t.Fatalf(".set hub missing bold heading:\n%s", setHub)
+	if !strings.HasPrefix(setHub, "╭─ *PENGATURAN*\n") {
+		t.Fatalf(".set hub missing framed bold heading:\n%s", setHub)
 	}
 }
 
@@ -100,8 +95,8 @@ func TestMenuPrimaryHeaderUsesNativeHeading(t *testing.T) {
 	h := newHarness(t)
 
 	textMenu := h.reply(t, "theme-mh1", userJID, "menu")
-	if !strings.HasPrefix(textMenu, "*MENU*\nTestBot · Pengguna\n") {
-		t.Fatalf("menu text header not on native heading:\n%s", textMenu)
+	if !strings.HasPrefix(textMenu, "╭─ *MENU*\n│ TestBot · Pengguna\n") {
+		t.Fatalf("menu text header not on framed heading:\n%s", textMenu)
 	}
 	if !strings.Contains(textMenu, " perintah") {
 		t.Fatalf("menu header lost category count facts:\n%s", textMenu)

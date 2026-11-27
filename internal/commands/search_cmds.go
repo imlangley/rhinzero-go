@@ -29,6 +29,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand"
 	"strings"
 
@@ -37,6 +38,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -288,6 +290,60 @@ func (sc *searchCmds) sendResults(ctx context.Context, cc *dispatch.CommandConte
 	return sc.sendImageBatch(ctx, cc, title, results, 0)
 }
 
+// searchPager is the pagination state of one successful batch, expressed the
+// way every handler already parses it: `--geser` is the page size and `--page`
+// the 1-based page (offset = (page-1)*amount). extra carries flags the family
+// needs to run the same query again (e.g. `--nsfw --confirm`).
+type searchPager struct {
+	text   string
+	amount int
+	page   int
+	extra  string
+}
+
+// sendSearchPager sends "Lagi"/"Sebelumnya" quick replies after a batch has
+// already arrived. The reply id carries the whole next command, so the buttons
+// need no server state. Text-first: the batch is sent, so a build/send error is
+// logged and ignored — never turned into a command failure.
+func (sc *searchCmds) sendSearchPager(ctx context.Context, cc *dispatch.CommandContext, title string, p searchPager, hasNext bool) {
+	if sc.deps == nil || sc.deps.InteractiveSender == nil || p.amount < 1 || p.page < 1 {
+		return
+	}
+	cmd := cc.Envelope.Prefix + cc.Envelope.Command
+	if cc.Envelope.Command == "" {
+		return
+	}
+	pageID := func(page int) string {
+		parts := []string{cmd}
+		if p.text != "" {
+			parts = append(parts, p.text)
+		}
+		parts = append(parts, fmt.Sprintf("--geser %d --page %d", p.amount, page))
+		if p.extra != "" {
+			parts = append(parts, p.extra)
+		}
+		return strings.Join(parts, " ")
+	}
+	var buttons []interactive.QuickReply
+	if p.page > 1 {
+		buttons = append(buttons, interactive.QuickReply{Title: "Sebelumnya", ID: pageID(p.page - 1)})
+	}
+	if hasNext {
+		buttons = append(buttons, interactive.QuickReply{Title: "Lagi", ID: pageID(p.page + 1)})
+	}
+	if len(buttons) == 0 {
+		return
+	}
+	msg, err := interactive.BuildNativeFlowQuickReplies(title, fmt.Sprintf("Halaman %d", p.page), "Rhin", buttons)
+	if err != nil {
+		slog.Warn("search_pager_build_failed", "err", err.Error())
+		return
+	}
+	if err := sc.deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
+		slog.Warn("search_pager_send_failed", "err", err.Error())
+	}
+}
+
 // imageResults is the shared body for the plain image providers.
 func (sc *searchCmds) imageResults(
 	ctx context.Context, cc *dispatch.CommandContext, title, usageText string,
@@ -318,6 +374,9 @@ func (sc *searchCmds) imageResults(
 		cc.MarkMediaFailed()
 		return fmt.Errorf("%s: tidak ada gambar yang berhasil dikirim", title)
 	}
+	sc.sendSearchPager(ctx, cc, title, searchPager{
+		text: args.Text, amount: args.Amount, page: args.Page,
+	}, len(results) >= args.Amount)
 	return nil
 }
 
@@ -362,6 +421,9 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("pinterest: %w", err)
 		}
+		sc.sendSearchPager(ctx, cc, "Pinterest", searchPager{
+			text: q.Text, amount: q.Amount, page: q.Page,
+		}, len(urls) > end)
 		return nil
 	}
 }
@@ -641,6 +703,13 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("danbooru: tidak ada gambar yang berhasil dikirim")
 		}
+		extra := ""
+		if allowNSFW {
+			extra = "--nsfw --confirm"
+		}
+		sc.sendSearchPager(ctx, cc, "Danbooru", searchPager{
+			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
+		}, len(results) >= q.Amount)
 		return nil
 	}
 }
@@ -678,6 +747,13 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("waifu: tidak ada gambar yang berhasil dikirim")
 		}
+		extra := ""
+		if allowNSFW {
+			extra = "--nsfw --confirm"
+		}
+		sc.sendSearchPager(ctx, cc, "Waifu.im", searchPager{
+			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
+		}, len(results) >= q.Amount)
 		return nil
 	}
 }
@@ -708,6 +784,9 @@ func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("neko: tidak ada gambar yang berhasil dikirim")
 		}
+		sc.sendSearchPager(ctx, cc, "NekosAPI", searchPager{
+			text: q.Text, amount: q.Amount, page: q.Page,
+		}, len(results) >= q.Amount)
 		return nil
 	}
 }
@@ -779,6 +858,13 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("pixiv: tidak ada gambar yang berhasil dikirim")
 		}
+		extra := ""
+		if nsfw {
+			extra = "--confirm"
+		}
+		sc.sendSearchPager(ctx, cc, title, searchPager{
+			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
+		}, len(results) >= q.Amount)
 		return nil
 	}
 }
