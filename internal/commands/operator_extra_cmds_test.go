@@ -1025,8 +1025,8 @@ func TestApiKeyRedactsEscapedKeyAndBoundsFeatures(t *testing.T) {
 	}
 }
 
-// TestApiKeyMalformedJSONGenericError: an unmarshal failure yields a generic
-// error with no raw provider body.
+// TestApiKeyMalformedJSONGenericError: a payload with no usable metric is an
+// empty-data usage reply, and no raw provider body reaches it.
 func TestApiKeyMalformedJSONGenericError(t *testing.T) {
 	h := newExtraHarness(t)
 	h.deps.Env = &config.Env{XTermAPIKey: "k-secret"}
@@ -1034,7 +1034,9 @@ func TestApiKeyMalformedJSONGenericError(t *testing.T) {
 		return []byte(`{"data":{"limit": "not-a-number","echo":"k-secret"}}`), nil
 	}
 	_, err := h.call(ingest.Envelope{ChatJID: "c", Command: "cekapikey"})
-	requireNotUsage(t, err)
+	if err == nil || !strings.Contains(err.Error(), "kosong") {
+		t.Fatalf("want empty-data usage error, got %v", err)
+	}
 	if strings.Contains(err.Error(), "k-secret") || strings.Contains(err.Error(), "echo") {
 		t.Fatalf("error leaked provider body: %v", err)
 	}
@@ -1068,5 +1070,19 @@ func TestParseChannelURLRejectsCredentialsPortsAndExtraSegments(t *testing.T) {
 	parts, ok := parseChannelURL("https://whatsapp.com/channel/abc012?x=secret")
 	if !ok || parts[1] != "abc012" {
 		t.Fatalf("query link = %v,%v", parts, ok)
+	}
+}
+
+func TestApiKeyAcceptsNumericStrings(t *testing.T) {
+	h := newExtraHarness(t)
+	h.deps.Env = &config.Env{XTermAPIKey: "k"}
+	h.oe.fetchKeyed = func(context.Context, string, int64) ([]byte, error) {
+		return []byte(`{"data":{"limit":"100","usage":"3","totalHit":"9","remaining":"97","isExpired":"true","features":{"tts":{"max":"50","use":"1","hit":"1"}}}}`), nil
+	}
+	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "cekapikey"})
+	for _, want := range []string{"100", "97", "Kedaluwarsa", "tts", "50"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %q", want, out)
+		}
 	}
 }
