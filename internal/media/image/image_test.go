@@ -31,18 +31,17 @@ func TestResizeFit512(t *testing.T) {
 	if b.Dx() != 512 || b.Dy() != 512 {
 		t.Fatalf("got %dx%d, want 512x512", b.Dx(), b.Dy())
 	}
-	// 1000x500 fits at 512x256; vertical padding must be transparent.
-	if a := color.NRGBAModel.Convert(out.At(256, 0)).(color.NRGBA); a.A != 0 {
-		t.Fatalf("expected transparent pad at top, got alpha %d", a.A)
+	// Stretch fills the whole square: every corner stays opaque, so no
+	// transparent letterbox bars remain.
+	for _, p := range [][2]int{{0, 0}, {511, 0}, {0, 511}, {511, 511}, {256, 0}} {
+		if a := color.NRGBAModel.Convert(out.At(p[0], p[1])).(color.NRGBA); a.A != 255 {
+			t.Fatalf("expected opaque pixel at %v, got alpha %d", p, a.A)
+		}
 	}
-	if a := color.NRGBAModel.Convert(out.At(256, 255)).(color.NRGBA); a.A != 255 {
-		t.Fatalf("expected opaque content in middle, got alpha %d", a.A)
-	}
-	// 500x1000 fits at 256x512; horizontal padding must be transparent.
 	srcTall := solidPNG(t, 500, 1000)
 	outTall := ResizeFit512(pngDecode(t, srcTall))
-	if a := color.NRGBAModel.Convert(outTall.At(0, 256)).(color.NRGBA); a.A != 0 {
-		t.Fatalf("expected transparent pad at left for tall input, got alpha %d", a.A)
+	if a := color.NRGBAModel.Convert(outTall.At(0, 256)).(color.NRGBA); a.A != 255 {
+		t.Fatalf("expected opaque left edge for tall input, got alpha %d", a.A)
 	}
 }
 

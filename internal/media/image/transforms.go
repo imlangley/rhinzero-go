@@ -13,16 +13,13 @@ import (
 
 const StickerSide = 512
 
-// ResizeFit512 resizes to fit in a 512x512 box without changing aspect ratio,
-// and centers the result on a transparent 512x512 canvas.
+// ResizeFit512 stretches the image to exactly 512x512. The operator asked for a
+// distorted 1:1 fill, matching v1's `scale=512:512` sticker behaviour.
 func ResizeFit512(img image.Image) *image.NRGBA {
-	bounds := img.Bounds()
-	if bounds.Empty() {
+	if img.Bounds().Empty() {
 		return imaging.New(StickerSide, StickerSide, color.NRGBA{})
 	}
-	fit := imaging.Fit(img, StickerSide, StickerSide, imaging.Lanczos)
-	canvas := imaging.New(StickerSide, StickerSide, color.NRGBA{})
-	return imaging.PasteCenter(canvas, fit)
+	return imaging.Resize(img, StickerSide, StickerSide, imaging.Lanczos)
 }
 
 // ApplyBurik is the v1 deepfry look (task brief params: saturation boost,
