@@ -148,18 +148,13 @@ func (r *Runner) EncodeVideoToWebP(ctx context.Context, src []byte, t Tier, dura
 	return r.run(ctx, bytes.NewReader(src), args...)
 }
 
-// Available reports whether the ffmpeg binary is on PATH and runnable.
+// Available reports whether the ffmpeg binary is resolvable on PATH. A
+// `ffmpeg -version` probe used to spawn a second process and fail under load,
+// which made a live sticker look like "binary unavailable"; an actual encode
+// reports real ffmpeg errors, so only resolution belongs here.
 func (r *Runner) Available() bool {
-	path, err := exec.LookPath(r.Bin)
-	if err != nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "-version")
-	proctree.Configure(cmd, proctree.DefaultGrace)
-	out, err := cmd.Output()
-	return err == nil && len(out) > 0 && strings.Contains(string(out), "ffmpeg")
+	_, err := exec.LookPath(r.Bin)
+	return err == nil
 }
 
 // randName returns a short random hex string for temp file names.
