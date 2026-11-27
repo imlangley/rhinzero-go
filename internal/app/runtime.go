@@ -356,6 +356,15 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	if dispatcher == nil || evt == nil {
 		return dispatch.ResultFailed
 	}
+	// Drop events older than the operator's cutover timestamp before normalize,
+	// dedupe or scheduling: a preserved session can replay messages Node v1
+	// already handled, and the in-memory deduper cannot know those IDs.
+	if cutoff := a.Env.ProcessAfterMS; cutoff > 0 && evt.Info.Timestamp.UnixMilli() < cutoff {
+		a.Logger.Warn("inbound_older_than_cutoff",
+			"reason", "before_process_after",
+			"ts_bucket", evt.Info.Timestamp.UTC().Format("2006-01-02T15"))
+		return dispatch.ResultOK // filtered, not a dispatch failure
+	}
 
 	var prefixes []string
 	if a.ConfigMgr != nil {
