@@ -650,20 +650,20 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 		if len(users) == 0 {
 			return replyText(ctx, cc, fmt.Sprintf("halaman %d kosong. total user tercatat: %d", page, total))
 		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "*LIST USER* · halaman %d · total %d\n", page, total)
+		rows := []string{uiFact("Halaman", fmt.Sprintf("%d · total %d user", page, total))}
 		for i, u := range users {
 			ban := ""
 			if u.Banned {
 				ban = " · BANNED"
 			}
-			fmt.Fprintf(&b, "\n%d. %s%s\nPlan: %s · Topup: %d · XP: %d",
-				offset+i+1, displayNumber(u.JID), ban, u.Plan, u.Credits, u.XP)
+			rows = append(rows,
+				uiItem(fmt.Sprintf("%d. %s%s", offset+i+1, displayNumber(u.JID), ban)),
+				fmt.Sprintf("Plan: %s · Topup: %d · XP: %d", u.Plan, u.Credits, u.XP))
 		}
 		if int64(offset+len(users)) < total {
-			fmt.Fprintf(&b, "\n\nnext: .listuser %d", page+1)
+			rows = append(rows, uiFact("Berikutnya", uiCommand(fmt.Sprintf(".listuser %d", page+1))))
 		}
-		return replyText(ctx, cc, b.String())
+		return replyText(ctx, cc, uiCard("LIST USER", rows...))
 	}
 }
 
