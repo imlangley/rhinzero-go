@@ -184,18 +184,10 @@ func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) 
 	// before the sticker ladder even started.
 	jobCtx, cancel := context.WithTimeout(ctx, soundTranscodeBudget)
 	defer cancel()
-	// Copy the video stream before decoding: long sources are trimmed, not
-	// rejected, while the shared converter still verifies pixels/container.
-	trimmed, err := soundTranscode(jobCtx, video, []string{
-		"-map", "0:v:0", "-map", "0:a:0", "-t", "10", "-c:v", "copy", "-c:a", "aac", "-f", "mp4",
-	}, ffmpeg.MaxConvertOutputBytes)
-	if err != nil {
-		return nil, nil, 0, nil, err
-	}
-	trimmed, err = ffmpeg.Convert(jobCtx, trimmed, ffmpeg.FormatMP4)
-	if err != nil {
-		return nil, nil, 0, nil, err
-	}
+	// v1 hands the original video to both the audio and sticker stages: the
+	// sticker ladder applies -t/-vf itself and the Opus stage uses -t. The old
+	// trim-copy + full MP4 re-encode was pure overhead and ate the time budget.
+	trimmed := video
 	// The sticker ladder gets its own deadline from the caller ctx. Sharing the
 	// 60s job budget made the ladder start with almost nothing left.
 	stickerCtx, stickerCancel := context.WithTimeout(ctx, stickerPhaseBudget)
