@@ -76,6 +76,8 @@ const safebooruFixture = `[
  {"id":7296360,"file_url":"https://safebooru.org/images/88/a.jpg","sample_url":"https://safebooru.org/samples/88/s.jpg",
   "width":3133,"height":4432,"rating":"general","tags":"1girl hatsune_miku vocaloid"},
  {"id":7296130,"file_url":"","sample_url":"https://safebooru.org/samples/88/b.jpg",
+  "rating":"general","tags":"hatsune_miku"},
+ {"id":7296120,"file_url":"https://safebooru.org/images/88/c.png","sample_url":"",
   "rating":"general","tags":"hatsune_miku"}
 ]`
 
@@ -86,15 +88,19 @@ func TestSafebooruParsesRealShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Safebooru: %v", err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("got %d results, want 2", len(got))
+	if len(got) != 3 {
+		t.Fatalf("got %d results, want 3", len(got))
 	}
-	if got[0].URL != "https://safebooru.org/images/88/a.jpg" {
-		t.Errorf("url = %q", got[0].URL)
+	// Both URLs present → the sample wins: file_url is often a huge original.
+	if got[0].URL != "https://safebooru.org/samples/88/s.jpg" {
+		t.Errorf("sample preference = %q", got[0].URL)
 	}
-	// file_url empty → falls back to sample_url (v1 file_url || sample_url).
+	// sample_url empty → falls back to file_url (never invented).
 	if got[1].URL != "https://safebooru.org/samples/88/b.jpg" {
 		t.Errorf("sample fallback = %q", got[1].URL)
+	}
+	if got[2].URL != "https://safebooru.org/images/88/c.png" {
+		t.Errorf("file-only fallback = %q", got[2].URL)
 	}
 	if !strings.Contains(got[0].Body, "Rating: safe") {
 		t.Errorf("body = %q", got[0].Body)
@@ -192,6 +198,37 @@ func TestWaifuImResponseFilterEvenWhenProviderLeaks(t *testing.T) {
 	}
 }
 
+func TestWaifuImFallsBackToNekosBest(t *testing.T) {
+	// Only nekos.best answers: the waifu.im call fails (missing fixture), and
+	// the SFW path must still return real nekos.best waifu results.
+	r := &routeFunc{responses: map[string]string{"https://nekos.best": nekosBestFixture}}
+	c := newTestClient(r)
+	got, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false)
+	if err != nil {
+		t.Fatalf("WaifuIm fallback: %v", err)
+	}
+	if len(got) != 1 || got[0].URL != "https://nekos.best/api/v2/neko/x.png" {
+		t.Fatalf("fallback results = %+v", got)
+	}
+	if !r.called("nekos.best/api/v2/waifu") {
+		t.Errorf("wrong fallback category: %v", r.calls)
+	}
+	if !strings.Contains(got[0].Title, "Nekos.best waifu") {
+		t.Errorf("title does not name fallback provider: %q", got[0].Title)
+	}
+}
+
+func TestWaifuImNSFWDoesNotFallback(t *testing.T) {
+	r := &routeFunc{responses: map[string]string{"https://nekos.best": nekosBestFixture}}
+	c := newTestClient(r)
+	if _, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, true); err == nil {
+		t.Fatal("NSFW primary error was swallowed by a fallback")
+	}
+	if r.called("nekos.best") {
+		t.Errorf("NSFW path called SFW fallback: %v", r.calls)
+	}
+}
+
 // ── neko: nekosapi primary, nekos.best fallback (both real shapes) ──────────
 
 const nekosAPIFixture = `[{"id":12782,"url":"https://cdn.nekosapi.com/a.webp","rating":"safe","artist_name":null,"source_url":null}]`
@@ -249,6 +286,56 @@ func TestOpenverseParsesRealShape(t *testing.T) {
 	}
 	if got[0].Source != "https://flickr.com/x" || !strings.Contains(got[0].Body, "flickr") {
 		t.Fatalf("result = %+v", got[0])
+	}
+}
+
+// Commons Action API shape: pages is an object; thumburl preferred over url.
+const commonsFixture = `{"query":{"pages":{
+ "42":{"pageid":42,"title":"File:Sunset.jpg","imageinfo":[
+   {"url":"https://upload.wikimedia.org/a.jpg","thumburl":"https://upload.wikimedia.org/thumb/a.jpg",
+    "descriptionurl":"https://commons.wikimedia.org/wiki/File:Sunset.jpg"}]}}}}`
+
+func openverse429Client(commonsBody string) *Client {
+	return NewClient(ClientOptions{Fetch: func(_ context.Context, req Request) ([]byte, error) {
+		switch {
+		case strings.HasPrefix(req.URL, "https://api.openverse.org"):
+			return nil, errors.New("search: HTTP 429")
+		case strings.HasPrefix(req.URL, "https://commons.wikimedia.org"):
+			return []byte(commonsBody), nil
+		default:
+			return nil, errors.New("unexpected provider " + req.URL)
+		}
+	}})
+}
+
+func TestOpenverse429FallsBackToCommons(t *testing.T) {
+	c := openverse429Client(commonsFixture)
+	got, err := c.Openverse(context.Background(), Args{Text: "sunset", Amount: 5, Page: 1})
+	if err != nil {
+		t.Fatalf("Openverse fallback: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d results", len(got))
+	}
+	if got[0].URL != "https://upload.wikimedia.org/thumb/a.jpg" {
+		t.Errorf("thumburl preference = %q", got[0].URL)
+	}
+	if got[0].Source != "https://commons.wikimedia.org/wiki/File:Sunset.jpg" {
+		t.Errorf("source = %q", got[0].Source)
+	}
+	if !strings.Contains(got[0].Body, "Wikimedia Commons") {
+		t.Errorf("body must name real provider: %q", got[0].Body)
+	}
+}
+
+func TestOpenverse429KeepsOriginalErrorWhenCommonsEmpty(t *testing.T) {
+	c := openverse429Client(`{"query":{"pages":{}}}`)
+	got, err := c.Openverse(context.Background(), Args{Text: "sunset", Amount: 5, Page: 1})
+	if got != nil {
+		t.Fatalf("empty Commons fabricated results: %+v", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "HTTP 429") {
+		t.Fatalf("original 429 not preserved: %v", err)
 	}
 }
 

@@ -737,13 +737,16 @@ func TestSearchSendsAtMostMaxAmount(t *testing.T) {
 	}
 }
 
-// ── caption carries the real source URL ────────────────────────────────────
+// ── caption keeps title/body, never the source URL ────────────────────────
 
-func TestCaptionIncludesSource(t *testing.T) {
+func TestCaptionOmitsSource(t *testing.T) {
 	res := search.Result{Title: "Pick", Body: "Rating: safe", Source: "https://example.com/page"}
 	got := resultCaption("Fallback", res, 1)
-	if !strings.Contains(got, "Pick") || !strings.Contains(got, "Rating: safe") || !strings.Contains(got, "Source: https://example.com/page") {
+	if !strings.Contains(got, "Pick") || !strings.Contains(got, "Rating: safe") {
 		t.Errorf("caption = %q", got)
+	}
+	if strings.Contains(got, "Source:") || strings.Contains(got, "https://example.com/page") {
+		t.Errorf("caption still carries the source: %q", got)
 	}
 	got = resultCaption("Fallback", search.Result{URL: "https://x"}, 3)
 	if !strings.Contains(got, "Fallback #3") {

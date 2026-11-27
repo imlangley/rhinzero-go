@@ -12,13 +12,13 @@ import (
 func albumResults(n int) []search.Result {
 	results := make([]search.Result, n)
 	for i := range results {
-		results[i] = search.Result{URL: "https://example.com/" + string(rune('a'+i)) + ".jpg", Source: "src"}
+		results[i] = search.Result{URL: "https://example.com/" + string(rune('a'+i)) + ".jpg", Source: "src", Title: "Album image"}
 	}
 	return results
 }
 
 // TestSearchAlbumReplacesSequentialFanout proves one multi-result command sends
-// ONE native album, keeps the caption on the first item only, and does not also
+// ONE native album, keeps the title caption on the first item only, and does not also
 // replay the images sequentially.
 func TestSearchAlbumReplacesSequentialFanout(t *testing.T) {
 	client := &fakeSearchClient{results: albumResults(3), imageBytes: tinySearchPNG(t)}
@@ -39,11 +39,17 @@ func TestSearchAlbumReplacesSequentialFanout(t *testing.T) {
 			t.Fatalf("source %d = %+v, want normalized JPEG", i, spec)
 		}
 	}
-	if !strings.Contains(media.specs[0].Caption, "Safebooru #1") {
-		t.Fatalf("first caption = %q, want Safebooru #1", media.specs[0].Caption)
+	if media.specs[0].Caption != "Album image" {
+		t.Fatalf("first caption = %q, want title only", media.specs[0].Caption)
+	}
+	if strings.Contains(media.specs[0].Caption, "src") {
+		t.Fatalf("caption still carries the source: %q", media.specs[0].Caption)
 	}
 	if media.specs[1].Caption != "" || media.specs[2].Caption != "" {
 		t.Fatalf("later captions = %q/%q, want empty", media.specs[1].Caption, media.specs[2].Caption)
+	}
+	if len(media.replies) != 1 || !strings.Contains(media.replies[0], "gambar 1-3 dari 3") {
+		t.Fatalf("summary replies = %v, want one range card", media.replies)
 	}
 	if len(media.images) != 0 {
 		t.Fatalf("sequential fanout still ran: images=%d", len(media.images))

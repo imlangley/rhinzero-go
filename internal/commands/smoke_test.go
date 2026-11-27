@@ -28,14 +28,15 @@ import (
 
 // fakeMedia is the full mockable outbound stack: text + every media verb.
 type fakeMedia struct {
-	replies   []string
-	reactions []string
-	stickers  [][]byte
-	images    [][]byte
-	videos    [][]byte
-	audios    [][]byte
-	ptts      int
-	sendErr   error
+	replies       []string
+	reactions     []string
+	stickers      [][]byte
+	images        [][]byte
+	imageCaptions []string
+	videos        [][]byte
+	audios        [][]byte
+	ptts          int
+	sendErr       error
 }
 
 func (f *fakeMedia) ReplyText(_ context.Context, _, _, _, text string) error {
@@ -55,8 +56,9 @@ func (f *fakeMedia) SendSticker(ctx context.Context, _, _ string, webp []byte) e
 	}
 	return f.sendErr
 }
-func (f *fakeMedia) SendImage(ctx context.Context, _, _, _ string, img []byte) error {
+func (f *fakeMedia) SendImage(ctx context.Context, _, _, caption string, img []byte) error {
 	f.images = append(f.images, img)
+	f.imageCaptions = append(f.imageCaptions, caption)
 	if f.sendErr == nil {
 		dispatch.RecordEffect(ctx)
 	}
