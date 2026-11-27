@@ -94,7 +94,7 @@ del _alias, _canon
 # v2 session identity / deployment values are preserved (post-cutover install).
 V2_PREFERRED = {
     "ENV_MODE", "PORT", "TEMP_ROOT", "STRICT_PREFLIGHT", "GO_MEM_LIMIT",
-    "WA_SESSION_ID", "WA_PHONE_NUMBER",
+    "WA_SESSION_ID", "WA_PHONE_NUMBER", "WA_PROCESS_AFTER_MS",
 }
 # Auth/QR paths belong to the Go deployment: take the v2 target value or omit;
 # never carry the Node path (it points at the old session directory).

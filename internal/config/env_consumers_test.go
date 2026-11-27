@@ -21,6 +21,21 @@ func TestTermaiAliasEnvironment(t *testing.T) {
 	}
 }
 
+// TestEpochMSEnv pins the WA_PROCESS_AFTER_MS parsing contract (0 = disabled).
+func TestEpochMSEnv(t *testing.T) {
+	if got := LoadEnv(lookupFrom(nil)).ProcessAfterMS; got != 0 {
+		t.Fatalf("unset = %d, want 0", got)
+	}
+	if got := LoadEnv(lookupFrom(map[string]string{"WA_PROCESS_AFTER_MS": " 1764208819000 "})).ProcessAfterMS; got != 1764208819000 {
+		t.Fatalf("parsed = %d", got)
+	}
+	for _, raw := range []string{"", "0", "-1", "nope"} {
+		if got := LoadEnv(lookupFrom(map[string]string{"WA_PROCESS_AFTER_MS": raw})).ProcessAfterMS; got != 0 {
+			t.Fatalf("%q = %d, want 0", raw, got)
+		}
+	}
+}
+
 func TestLegacyProviderAndCookieEnvironment(t *testing.T) {
 	env := LoadEnv(lookupFrom(map[string]string{
 		"XTERM_API_URL": " https://relay.example/ ", "XTERM_API_KEY": "fixture-key",

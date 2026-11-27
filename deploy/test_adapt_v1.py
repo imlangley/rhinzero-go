@@ -216,6 +216,7 @@ class TestEnvAdapt(unittest.TestCase):
         self.assertNotIn("WA_PHONE_NUMBER", env["output_keys"])
         self.assertIn("ZAPO_SESSION_ID", env["v1_keys_not_consumed"])
         self.assertIn("WA_SESSION_ID", env["go_only_default_keys"])
+        self.assertIn("WA_PROCESS_AFTER_MS", env["go_only_default_keys"])
 
 
 class TestEnvStaging(unittest.TestCase):
