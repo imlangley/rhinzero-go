@@ -129,15 +129,8 @@ func parseBadwordList(src string) []string {
 
 // renderBadwordList frames the list (multi-line screen style).
 func renderBadwordList(words []string) string {
-	var b strings.Builder
-	b.WriteString("╭── *BADWORD* ──\n")
 	if len(words) == 0 {
-		b.WriteString("│ (kosong)\n")
-	} else {
-		for _, w := range words {
-			b.WriteString("│ " + w + "\n")
-		}
+		return uiCard("BADWORD", "(kosong)")
 	}
-	b.WriteString("╰──────────")
-	return b.String()
+	return uiCard("BADWORD", words...)
 }

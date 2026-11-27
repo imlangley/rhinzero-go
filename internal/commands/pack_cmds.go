@@ -205,14 +205,12 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 
 // renderPackList builds the text picker body from the chat's packs.
 func renderPackList(packs []pack.PackInfo) string {
-	var b strings.Builder
-	b.WriteString("╭─ *Sticker Pack*\n")
+	rows := make([]string, 0, len(packs))
 	for _, p := range packs {
-		fmt.Fprintf(&b, "│ %d. %s %d - %d sticker (%d animated) -> .pack send %d\n",
-			p.Number, p.Name, p.Number, p.Total, p.Animated, p.Number)
+		rows = append(rows, fmt.Sprintf("%d. %s %d - %d sticker (%d animated) -> .pack send %d",
+			p.Number, p.Name, p.Number, p.Total, p.Animated, p.Number))
 	}
-	b.WriteString("╰─")
-	return b.String()
+	return uiCard("Sticker Pack", rows...)
 }
 
 // packSend delivers one of the chat's packs. A missing/invalid number is a

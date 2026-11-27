@@ -54,46 +54,6 @@ func TestAboutUsesCanonicalFrame(t *testing.T) {
 	}
 }
 
-// ---------- cyberBox renderer goldens ----------
-
-// PROVISIONAL: frame bytes are superseded by the 2026-11-26 operator UI mandate.
-func TestCyberBoxGolden(t *testing.T) {
-	got := cyberBox("ABOUT BOT", "Bot: *TestBot*", "Versi: dev", "Uptime: 1h 30m")
-	want := "╭─⬡〔 ✦ *ABOUT BOT* 〕─⬡\n" +
-		"│ ▸ Bot: *TestBot*\n" +
-		"│ ▸ Versi: dev\n" +
-		"│ ▸ Uptime: 1h 30m\n" +
-		"╰─⬡"
-	if got != want {
-		t.Fatalf("cyberBox =\n%s\nwant\n%s", got, want)
-	}
-}
-
-func TestCyberBoxEmptyTitleAndBlankLines(t *testing.T) {
-	got := cyberBox("", "  ", "first", "", "second  ")
-	want := "╭─⬡\n│ ▸ first\n│ ▸ second\n╰─⬡"
-	if got != want {
-		t.Fatalf("cyberBox =\n%q\nwant\n%q", got, want)
-	}
-}
-
-func TestCyberBoxMultilineWrapsAligned(t *testing.T) {
-	got := cyberBox("X", "one\ntwo  ")
-	want := "╭─⬡〔 ✦ *X* 〕─⬡\n│ ▸ one\n│   two\n╰─⬡"
-	if got != want {
-		t.Fatalf("cyberBox =\n%q\nwant\n%q", got, want)
-	}
-}
-
-// Meaningful user/content unicode must survive untouched (no emoji stripping).
-func TestCyberBoxPreservesUnicodeContent(t *testing.T) {
-	got := cyberBox("STATUS", "Nama: Budi 🎧", "XP: ∞")
-	want := "╭─⬡〔 ✦ *STATUS* 〕─⬡\n│ ▸ Nama: Budi 🎧\n│ ▸ XP: ∞\n╰─⬡"
-	if got != want {
-		t.Fatalf("cyberBox =\n%q\nwant\n%q", got, want)
-	}
-}
-
 // ---------- six core surfaces share the frame ----------
 
 func TestAllCoreSurfacesUseCanonicalFrame(t *testing.T) {

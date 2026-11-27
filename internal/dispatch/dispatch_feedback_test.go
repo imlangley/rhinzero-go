@@ -246,6 +246,41 @@ func TestDispatchHandlerErrorSendsOneMessage(t *testing.T) {
 	}
 }
 
+// TestUserFacingFeedbackUsesTypedAlias proves refund, credit and rate-limit
+// text names the command the user actually typed, not the canonical route.
+func TestUserFacingFeedbackUsesTypedAlias(t *testing.T) {
+	p := newPipeline(t, RouteSpec{Name: "instagram", Aliases: []string{"ig"}, Category: "download",
+		RateLimitPerMin: 1,
+		Handler: func(_ context.Context, cc *CommandContext) error {
+			cc.MarkEffect()
+			return nil
+		}})
+	p.grantCredits(t, 100)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	env := dmEnv("alias-fb", "ig")
+	cc := &CommandContext{Envelope: env, Reply: p.msgr}
+	p.d.refundFeedback(context.Background(), logger, cc, env, "instagram", &credits.Lease{Cost: 1}, 1, nil, errors.New("boom"))
+	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "*ig*") || strings.Contains(reply, "instagram") {
+		t.Fatalf("refund feedback = %q, want typed trigger ig", reply)
+	}
+
+	p.d.creditReply(logger, context.Background(), cc, env, "instagram")
+	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "*ig*") || strings.Contains(reply, "instagram") {
+		t.Fatalf("credit feedback = %q, want typed trigger ig", reply)
+	}
+
+	if got := p.d.Dispatch(context.Background(), dmEnv("alias-rate-1", "ig"), time.Now()); got != ResultOK {
+		t.Fatalf("first typed dispatch = %v, want OK", got)
+	}
+	if got := p.d.Dispatch(context.Background(), dmEnv("alias-rate-2", "ig"), time.Now()); got != ResultGuardRejected {
+		t.Fatalf("second typed dispatch = %v, want rate-limited", got)
+	}
+	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "*ig*") || strings.Contains(reply, "instagram") {
+		t.Fatalf("rate-limit feedback = %q, want typed trigger ig", reply)
+	}
+}
+
 // ---------- canceled-request credit cleanup ----------
 
 // TestDispatchCancelDuringHandlerRefundsOnce proves the financial cleanup of an
