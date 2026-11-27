@@ -396,7 +396,7 @@ func TestMenuVariantRouting(t *testing.T) {
 	if strings.Contains(out, "belum didukung") {
 		t.Fatalf("document variant regressed to a fake unsupported reply: %q", out)
 	}
-	if !strings.Contains(out, "Kategori") {
+	if !strings.Contains(out, "KATEGORI") {
 		t.Fatalf("document variant lost the text menu: %q", out)
 	}
 	if len(sent) != 1 {
@@ -456,7 +456,8 @@ func TestMenuDocumentVariantSendsPDF(t *testing.T) {
 
 // TestMenuDefaultVariantCTAAndNotice pins the default/linkpreview shape:
 // highlight_label, quick replies, a CTA only when a URL is configured, the
-// fallback notice in the body, and the Web line only for linkpreview.
+// fallback notice once in the text reply (not the interactive body), and the
+// Web line only for linkpreview.
 func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 	h := newHarness(t)
 	if err := h.cfg.Update(func(fc *config.FileConfig) error {
@@ -499,8 +500,11 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 		t.Fatal("section highlight_label missing")
 	}
 	body := menuInteractive(sent[0]).GetBody().GetText()
-	if !strings.Contains(body, "allmenu") {
-		t.Fatalf("interactive body lacks the fallback notice: %q", body)
+	if strings.Contains(body, "allmenu") {
+		t.Fatalf("interactive body duplicates the fallback notice: %q", body)
+	}
+	if !strings.Contains(strings.Join(h.msgr.replies, "\n"), "allmenu") {
+		t.Fatal("text fallback lost the one fallback notice")
 	}
 
 	// linkpreview adds the Web line to the body; default does not.
@@ -633,24 +637,22 @@ func TestMenuCTAIgnoresNonHTTPURL(t *testing.T) {
 }
 
 // TestChunkMenuTextKeepsRowsWhole proves long menus split on complete lines,
-// every chunk is an independently framed card, and no command row is lost or
-// duplicated.
+// every chunk keeps the bold heading, and no command row is lost or duplicated.
 func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 	var b strings.Builder
-	b.WriteString("╭─ *MENU*\n")
+	b.WriteString("*MENU*\n")
 	for i := 0; i < 900; i++ {
-		fmt.Fprintf(&b, "│ - ```!cmd%d``` · deskripsi perintah nomor %d\n", i, i)
+		fmt.Fprintf(&b, "- `!cmd%d` · deskripsi perintah nomor %d\n", i, i)
 	}
-	b.WriteString("╰─")
 	text := b.String()
 	chunks := chunkMenuText(text)
 	if len(chunks) < 2 {
 		t.Fatalf("chunks = %d, want several", len(chunks))
 	}
-	// Every chunk framed; body rows stay whole.
+	// Every chunk keeps the heading; body rows stay whole.
 	for i, chunk := range chunks {
-		if !strings.HasPrefix(chunk, "╭─ *MENU*\n") || !strings.HasSuffix(chunk, "\n╰─") {
-			t.Fatalf("chunk %d not framed: %.40q", i, chunk)
+		if !strings.HasPrefix(chunk, "*MENU*\n") {
+			t.Fatalf("chunk %d missing heading: %.40q", i, chunk)
 		}
 		if n := utf8.RuneCountInString(chunk); n > menuTextChunkRunes+200 {
 			t.Fatalf("chunk %d = %d runes, exceeds the cap", i, n)
@@ -660,7 +662,7 @@ func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 	var got []string
 	for _, chunk := range chunks {
 		for _, line := range strings.Split(chunk, "\n") {
-			if strings.Contains(line, "```!cmd") {
+			if strings.Contains(line, "`!cmd") {
 				got = append(got, line)
 			}
 		}
@@ -669,13 +671,13 @@ func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 		t.Fatalf("command rows = %d, want 900 (no loss, no duplicates)", len(got))
 	}
 	for i, line := range got {
-		if want := fmt.Sprintf("│ - ```!cmd%d``` · deskripsi perintah nomor %d", i, i); line != want {
+		if want := fmt.Sprintf("- `!cmd%d` · deskripsi perintah nomor %d", i, i); line != want {
 			t.Fatalf("row %d reordered or changed: %q", i, line)
 		}
 	}
-	// Short input is one already-framed chunk, unchanged.
-	one := chunkMenuText("╭─ *MENU*\n│ - x\n╰─")
-	if len(one) != 1 || one[0] != "╭─ *MENU*\n│ - x\n╰─" {
+	// Short input is one already-headed chunk, unchanged.
+	one := chunkMenuText("*MENU*\n- x")
+	if len(one) != 1 || one[0] != "*MENU*\n- x" {
 		t.Fatalf("short card re-framed: %v", one)
 	}
 }
@@ -701,7 +703,7 @@ func TestMenuAllAndAllmenuSendMediaOnceAndFullText(t *testing.T) {
 			}
 			var full int
 			for _, r := range h.msgr.replies {
-				if strings.Contains(r, "```!menu```") && strings.Contains(r, "UMUM") {
+				if strings.Contains(r, "`!menu`") && strings.Contains(r, "UMUM") {
 					full++
 				}
 			}

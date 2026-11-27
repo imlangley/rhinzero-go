@@ -8,16 +8,16 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/download"
 )
 
-// uiAllowedNonASCII is the whole non-ASCII set the theme may emit: one
-// box-drawing frame family plus the middle dot. Everything else must be ASCII.
+// uiAllowedNonASCII is the whole non-ASCII set the theme may emit: only the
+// middle dot separator. Everything else must be ASCII.
 var uiAllowedNonASCII = map[rune]bool{
-	'╭': true, '─': true, '╰': true, '│': true, '·': true,
+	'·': true,
 	// Functional truncation marker is ASCII "..." — no decorative non-ASCII.
 }
 
 // assertThemeCodepoints fails on any non-ASCII code point outside the allowed
-// frame family, including emoji, variation selectors, ZWJ and the forbidden v1
-// decorations. It is the enforcement behind ADDENDUM 3.
+// separator, including emoji, variation selectors, ZWJ, box art and the
+// forbidden v1 decorations. It is the enforcement behind ADDENDUM 3.
 func assertThemeCodepoints(t *testing.T, name, out string) {
 	t.Helper()
 	for _, r := range out {
@@ -32,18 +32,23 @@ func assertThemeCodepoints(t *testing.T, name, out string) {
 // A change here changes the whole bot's look, so it must be deliberate.
 func TestUICardFrame(t *testing.T) {
 	got := uiCard("STATUS", uiFact("Plan", "Free"), uiFact("Kosong", ""), uiItem("Umum · 7 perintah"))
-	want := "╭─ *STATUS*\n│ Plan: Free\n│ Kosong\n│ - Umum · 7 perintah\n╰─"
+	want := "*STATUS*\nPlan: Free\nKosong\n- Umum · 7 perintah"
 	if got != want {
 		t.Fatalf("card = %q, want %q", got, want)
 	}
 	assertThemeCodepoints(t, "card", got)
+	for _, glyph := range []string{"╭", "╰", "│", "•", "▸"} {
+		if strings.Contains(got, glyph) {
+			t.Fatalf("card still has box glyph %q:\n%s", glyph, got)
+		}
+	}
 }
 
-// TestUICardFramesMultilineRows proves a raw multiline row keeps the frame on
-// every logical line and a heading is bolded exactly once.
+// TestUICardFramesMultilineRows proves a raw multiline row emits every logical
+// line and a heading is bolded exactly once.
 func TestUICardFramesMultilineRows(t *testing.T) {
 	got := uiCard("STATUS", "baris satu\nbaris dua")
-	want := "╭─ *STATUS*\n│ baris satu\n│ baris dua\n╰─"
+	want := "*STATUS*\nbaris satu\nbaris dua"
 	if got != want {
 		t.Fatalf("multiline card = %q, want %q", got, want)
 	}
@@ -79,7 +84,7 @@ func TestUIJoinAndNote(t *testing.T) {
 	if got := uiNote("  pilih di bawah  "); got != "_pilih di bawah_" {
 		t.Fatalf("note = %q", got)
 	}
-	if got := uiCommand("!menu"); got != "```!menu```" {
+	if got := uiCommand("!menu"); got != "`!menu`" {
 		t.Fatalf("command = %q", got)
 	}
 }
@@ -94,26 +99,29 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 	}
 	summary := renderMenuSummary("TestBot", "Teman", "Pengguna", "!", categories)
 	for _, want := range []string{
-		"╭─ *MENU*",
-		"│ TestBot · Pengguna",
-		"│ *Kategori*",
-		"│ - Umum · 1 perintah",
-		"│ - Grup · 1 perintah",
-		"│ Pilih kategori di bawah.",
-		"│ Semua perintah: ```!menu all```",
-		"List atau tombol tidak muncul? Ketik ```!allmenu```",
+		"*MENU*",
+		"TestBot · Pengguna",
+		"*KATEGORI*",
+		"- Umum · 1 perintah",
+		"- Grup · 1 perintah",
+		"Pilih kategori di bawah.",
+		"Semua perintah: `!menu all`",
+		"List atau tombol tidak muncul? Ketik `!allmenu`",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}
 	}
+	if n := strings.Count(summary, "List atau tombol tidak muncul?"); n != 1 {
+		t.Fatalf("fallback hint appears %d times, want 1:\n%s", n, summary)
+	}
 	assertThemeCodepoints(t, "summary", summary)
 
 	list := renderMenuList("!", "all", categories)
-	if !strings.HasPrefix(list, "╭─ *MENU*\n│ *UMUM*\n│ - ```!menu``` · Daftar semua perintah\n│ *GRUP*\n") {
+	if !strings.HasPrefix(list, "*MENU*\n*UMUM*\n- `!menu` · Daftar semua perintah\n*GRUP*\n") {
 		t.Fatalf("list card shape changed:\n%s", list)
 	}
-	if !strings.Contains(list, "│ Ketik ```!menu <kategori>``` buat filter.") {
+	if !strings.Contains(list, "Ketik `!menu <kategori>` buat filter.") {
 		t.Fatalf("all-menu hint missing:\n%s", list)
 	}
 	assertThemeCodepoints(t, "list", list)
