@@ -17,67 +17,153 @@ import (
 
 // ── scheduler unit tests (no App/DB) ───────────────────────────────────────
 
-// TestSchedulerControlRunsWhileOrdinaryBlocked proves the control lane keeps
-// running while the ordinary (media) lane is blocked on a slow job — the core
-// reason the lanes exist.
-func TestSchedulerControlRunsWhileOrdinaryBlocked(t *testing.T) {
+// TestSchedulerControlRunsWhileOrdinarySaturated proves the control lane keeps
+// running while EVERY ordinary (media) worker is blocked — the core reason the
+// lanes exist.
+func TestSchedulerControlRunsWhileOrdinarySaturated(t *testing.T) {
 	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
 
-	ordinaryStarted := make(chan struct{})
+	ordinaryStarted := make(chan struct{}, schedOrdinaryWorkers)
 	release := make(chan struct{})
-	s.submitOrdinary(func(context.Context) {
-		close(ordinaryStarted)
-		<-release // block the single ordinary worker
-	})
-	<-ordinaryStarted
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		s.submitOrdinary(func(context.Context) {
+			ordinaryStarted <- struct{}{}
+			<-release // block every ordinary worker
+		})
+	}
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		select {
+		case <-ordinaryStarted:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatalf("only %d of %d ordinary workers started", i, schedOrdinaryWorkers)
+		}
+	}
 
 	control := make(chan struct{})
 	s.submitControl(func(context.Context) { close(control) })
 	select {
 	case <-control:
 	case <-time.After(2 * time.Second):
-		t.Fatal("control lane blocked while ordinary media job was running")
+		t.Fatal("control lane blocked while ordinary media workers were saturated")
 	}
 	close(release)
 }
 
-// TestSchedulerOrdinaryLaneWorkerCountIsOne proves the ordinary (media) lane runs
-// exactly ONE job at a time: a second ordinary job cannot start until the first
-// returns. That serializes media work within that single worker; it is NOT a
-// whole-process peak-RAM guarantee (the AI lane keeps its own 2 workers).
-func TestSchedulerOrdinaryLaneWorkerCountIsOne(t *testing.T) {
+// TestSchedulerOrdinaryWorkersOverlap proves the ordinary (media) pool runs two
+// jobs at once: one slow ffmpeg/provider call no longer serializes every later
+// media command. The pool stays bounded at schedOrdinaryWorkers.
+func TestSchedulerOrdinaryWorkersOverlap(t *testing.T) {
 	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
 
-	started := make(chan int, 2)
+	started := make(chan int, schedOrdinaryWorkers)
 	release := make(chan struct{})
-	for i := 0; i < 2; i++ {
+	for i := 0; i < schedOrdinaryWorkers; i++ {
 		i := i
 		s.submitOrdinary(func(context.Context) {
 			started <- i
 			<-release
 		})
 	}
-	select {
-	case <-started: // the single worker picked up the first job
-	case <-time.After(2 * time.Second):
-		t.Fatal("ordinary worker never started")
-	}
-	select {
-	case n := <-started:
-		t.Fatalf("ordinary lane ran job %d concurrently: worker count > 1", n)
-	case <-time.After(150 * time.Millisecond):
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		select {
+		case <-started: // every worker picked up a job concurrently
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatalf("only %d of %d ordinary jobs ran concurrently", i, schedOrdinaryWorkers)
+		}
 	}
 	close(release)
+}
+
+// TestSchedulerJobTimeoutFreesWorker proves a control/ordinary job that ignores
+// completion is cancelled at jobTimeout and its worker serves later work. Both
+// ordinary workers are held, so the queued job can only run once a timeout frees
+// one.
+func TestSchedulerJobTimeoutFreesWorker(t *testing.T) {
+	s := newScheduler(context.Background(), nil)
+	defer s.close(context.Background())
+	s.jobTimeout = 50 * time.Millisecond
+
+	started := make(chan struct{}, schedOrdinaryWorkers)
+	hung := func(ctx context.Context) {
+		started <- struct{}{}
+		<-ctx.Done() // a cooperative hung job returns on the lane deadline
+	}
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		s.submitOrdinary(hung)
+	}
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("ordinary workers never started the hung jobs")
+		}
+	}
+
+	next := make(chan struct{})
+	s.submitOrdinary(func(context.Context) { close(next) })
 	select {
-	case <-started: // queued job runs only after the worker frees
+	case <-next:
 	case <-time.After(2 * time.Second):
-		t.Fatal("queued ordinary job never ran after the worker freed")
+		t.Fatal("timed-out ordinary jobs kept their workers; queued job never ran")
 	}
 }
 
-// TestSchedulerSameChatAIFIFO proves AI jobs for one chat run in enqueue order.
+// TestSchedulerDefaultJobsHaveNoAddedDeadline proves production adds no job
+// deadline: a default scheduler passes a deadline-free context to control and
+// ordinary jobs, so long downloader/video jobs keep their own bounds.
+func TestSchedulerDefaultJobsHaveNoAddedDeadline(t *testing.T) {
+	s := newScheduler(context.Background(), nil)
+	defer s.close(context.Background())
+	if s.jobTimeout != 0 {
+		t.Fatalf("production jobTimeout = %v, want 0 (no added cap)", s.jobTimeout)
+	}
+
+	check := func(ctx context.Context, name string) {
+		if _, ok := ctx.Deadline(); ok {
+			t.Errorf("%s job got an added deadline; production must add no cap", name)
+		}
+	}
+	control := make(chan struct{})
+	s.submitControl(func(ctx context.Context) { check(ctx, "control"); close(control) })
+	select {
+	case <-control:
+	case <-time.After(2 * time.Second):
+		t.Fatal("control job never ran")
+	}
+	ordinary := make(chan struct{})
+	s.submitOrdinary(func(ctx context.Context) { check(ctx, "ordinary"); close(ordinary) })
+	select {
+	case <-ordinary:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ordinary job never ran")
+	}
+}
+
+// TestSchedulerAIJobsNotTimed proves even an injected control/ordinary cap does
+// not apply to AI turns: an AI job outliving jobTimeout still finishes, keeping
+// the existing provider turn semantics.
+func TestSchedulerAIJobsNotTimed(t *testing.T) {
+	s := newScheduler(context.Background(), nil)
+	defer s.close(context.Background())
+	s.jobTimeout = 20 * time.Millisecond
+
+	done := make(chan struct{})
+	if !s.tryAI("chatTimed", func(context.Context) {
+		time.Sleep(100 * time.Millisecond)
+		close(done)
+	}) {
+		t.Fatal("tryAI rejected")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("AI job was cut by the control/ordinary lane timeout")
+	}
+}
 func TestSchedulerSameChatAIFIFO(t *testing.T) {
 	s := newScheduler(context.Background(), nil)
 	defer s.close(context.Background())
@@ -325,27 +411,29 @@ func TestSchedulerPanicIsLoggedAndLaneSurvives(t *testing.T) {
 }
 
 // TestSchedulerCancelDropsEveryQueuedJob proves the cancellation accounting:
-// with all four lane workers blocked, nine queued jobs (3 control + 2 ordinary +
+// with all five lane workers blocked, nine queued jobs (3 control + 2 ordinary +
 // 4 AI) are ALL counted as dropped and released on join, and NONE runs. This is
 // the regression for countDrop only counting the one job a worker happened to
 // select after ctxDone.
 func TestSchedulerCancelDropsEveryQueuedJob(t *testing.T) {
 	s := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
-	started := make(chan struct{}, 4)
+	started := make(chan struct{}, 1+schedOrdinaryWorkers+schedAIWorkers)
 	release := make(chan struct{})
 	block := func(context.Context) { started <- struct{}{}; <-release }
 	s.submitControl(block)
-	s.submitOrdinary(block)
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		s.submitOrdinary(block)
+	}
 	if !s.tryAI("recovery-a", block) || !s.tryAI("recovery-b", block) {
 		t.Fatal("initial AI jobs rejected")
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 1+schedOrdinaryWorkers+schedAIWorkers; i++ {
 		select {
 		case <-started:
 		case <-time.After(2 * time.Second):
 			s.cancel()
 			close(release)
-			t.Fatal("all four workers must be occupied before queueing")
+			t.Fatal("all five workers must be occupied before queueing")
 		}
 	}
 
