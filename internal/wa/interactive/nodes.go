@@ -3,8 +3,10 @@
 // whatsmeow attaches the <biz> interactive/node stanza itself only for legacy
 // listMessage/buttons. Native-flow interactiveMessage (wrapped in a view-once
 // frame, and carousel-only payloads) need BIZ_INTERACTIVE_NODE attached
-// manually via SendRequestExtra.AdditionalNodes. The bot node is added for
-// private chats.
+// manually via SendRequestExtra.AdditionalNodes.
+//
+// The v1 <bot biz_bot="1"> node is gone: adding it suppressed interactive
+// rendering in 1:1 chats on this account, while groups rendered fine without it.
 package interactive
 
 import (
@@ -31,13 +33,6 @@ var BIZ_INTERACTIVE_NODE = binary.Node{
 	}},
 }
 
-// BOT_NODE marks an interactive message as a bot in private 1:1 chats.
-// v1: BOT_NODE = {tag:"bot", attrs:{biz_bot:"1"}}.
-var BOT_NODE = binary.Node{
-	Tag:   "bot",
-	Attrs: binary.Attrs{"biz_bot": "1"},
-}
-
 // zapoAttachesBizNode reports whether whatsmeow natively attaches a biz node
 // for this message kind. listMessage gets it automatically, wrapped or not.
 func zapoAttachesBizNode(msg *waE2E.Message) bool {
@@ -62,20 +57,14 @@ func needsBizNode(msg *waE2E.Message) bool {
 		msg.ButtonsMessage != nil
 }
 
-// isPrivateChat reports whether jid is a 1:1 DM (not a group/broadcast).
-func isPrivateChat(jid types.JID) bool {
-	server := jid.Server
-	return server != types.GroupServer && server != types.BroadcastServer
-}
-
 // InteractiveAdditionalNodes returns the extra stanza nodes that must ride
 // along with interactive sends (v1 resolveInteractiveNodes).
 //
 //   - <biz interactive[native_flow,v=1] native_flow[v=9,name=mixed]>: needed for
 //     native-flow interactiveMessage and carousel-only payloads; whatsmeow
 //     attaches it itself only for legacy list/buttons.
-//   - <bot biz_bot=1>: needed in private 1:1 chats (not groups) for the phone
-//     to render interactive content.
+//
+// jid no longer changes the result; it stays in the signature for callers.
 //
 // Callers pass these via:
 //
@@ -98,11 +87,6 @@ func InteractiveAdditionalNodes(jid types.JID, msg *waE2E.Message, callerNodes [
 	// inject our own.
 	if needsBizNode(leaf) && !zapoAttachesBizNode(leaf) && !hasNodeOfTag(result, "biz") {
 		result = append(result, BIZ_INTERACTIVE_NODE)
-	}
-
-	// bot node for interactive in private chats (1:1 DMs).
-	if needsBizNode(leaf) && isPrivateChat(jid) && !hasNodeOfTag(result, "bot") {
-		result = append(result, BOT_NODE)
 	}
 
 	return result

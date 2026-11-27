@@ -112,8 +112,8 @@ type MediaMessenger interface {
 type DownloadMediaFunc func(ctx context.Context, env ingest.Envelope) (data []byte, mime string, err error)
 
 // InteractiveSender sends one pre-built interactive message (list menu).
-// The adapter implementation rides interactive.SendRequestExtraOf's biz/bot
-// nodes through SendProto so WhatsApp renders the native-flow payload.
+// The adapter implementation rides interactive.SendRequestExtraOf's biz
+// node through SendProto so WhatsApp renders the native-flow payload.
 type InteractiveSender interface {
 	SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error
 }
