@@ -94,17 +94,14 @@ func (r *Runner) run(ctx context.Context, input io.Reader, args ...string) ([]by
 	return out, nil
 }
 
-// squareFilter letterboxes the frame onto a transparent square canvas. The
-// source keeps its aspect ratio (no distortion) and nothing is cropped.
+// squareFilter forces the frame onto a side×side square, stretching the source
+// to fill it. The operator asked for a distorted fill, not letterboxing.
 func squareFilter(side, fps int) string {
 	filter := ""
 	if fps > 0 {
 		filter = fmt.Sprintf("fps=%d,", fps)
 	}
-	return filter + fmt.Sprintf(
-		"scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba,setsar=1",
-		side, side, side, side,
-	)
+	return filter + fmt.Sprintf("scale=%d:%d,format=rgba,setsar=1", side, side)
 }
 
 // EncodeImageToWebP encodes src (PNG/JPEG/etc.) as a still WebP at tier.
