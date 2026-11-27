@@ -19,6 +19,16 @@
 > Setelah data diverifikasi barulah switch serial Node stop → Go start, cek
 > ledger/health/WA/device, dan pertahankan backup Node terkini untuk rollback.
 
+## Batch 429 broadcast dan ketahanan provider - 2026-11-28 (ACTIVE)
+
+- `.bc` gagal saat memilih target: `list groups: info query returned status 429`. Daftar grup sekarang memakai satu respons batch dengan cache 10 menit (termasuk seam tes), 429 dipetakan menjadi hint Indonesia, dan hasil gagal tidak di-cache.
+- Pencarian gambar tidak lagi gagal total karena satu kandidat: gambar yang gagal disiapkan dilewati diam-diam, dan hanya nol terkirim yang menjadi error.
+- Caption album pencarian hanya judul/nomor (tanpa `Source:`), lalu satu kartu ringkasan `hasil "<query>"` dan `gambar <awal>-<akhir> dari <jumlah>`. Tidak ada daftar sumber per item dan tidak ada baris `dilewati`. Jalur downloader (yt/ig/tt/fb/x) tidak diubah dan tetap memakai caption metadata.
+- Fallback provider: waifu SFW memakai nekos.best saat `api.waifu.im` gagal; Openverse 429 jatuh ke Wikimedia Commons; Safebooru memakai `sample_url` sebelum file asli.
+- yt-dlp: menambahkan `--js-runtimes` (env `YTDLP_JS_RUNTIME`, lalu node/deno/qjs di PATH), `--remote-components` bila env diisi, `-N` dari `YTDLP_CONCURRENT_FRAGMENTS` (1..16), `--ffmpeg-location`, selector format v1, dan klasifikasi error bot/cookie sebagai `ErrAccessChallenge`.
+- key-checker: mengirim `User-Agent`/`Accept` dan menerima angka berbentuk string; payload tanpa metrik tetap menjadi hint kosong.
+- Gate lokal: build, vet, 40 paket shuffled tests, lint 0, gofmt, diff-check hijau. Device belum diuji untuk kartu ringkasan dan cache grup.
+
 ## Fix `.bc` daftar grup kena 429 - 2026-11-28 (subagent, belum commit)
 
 - Live failure `.bc` → "Chat grup": `broadcast list groups: wa adapter: list groups: info query returned status 429: rate-overlimit`. Jalur daftar di `internal/app/group_transport.go` hanya satu IQ `GetJoinedGroups` (bukan info per grup); 429 muncul saat kueri itu diulang cepat. whatsmeow pin ini tidak punya API daftar grup dari store, jadi tidak ada jalur store murni.
