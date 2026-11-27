@@ -637,26 +637,34 @@ func TestMenuCTAIgnoresNonHTTPURL(t *testing.T) {
 }
 
 // TestChunkMenuTextKeepsRowsWhole proves long menus split on complete lines,
-// every chunk keeps the bold heading, and no command row is lost or duplicated.
+// every chunk keeps the `╭─` header and `╰─` closer, and no command row is lost
+// or duplicated.
 func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 	var b strings.Builder
-	b.WriteString("*MENU*\n")
+	b.WriteString("╭─ *MENU*\n")
 	for i := 0; i < 900; i++ {
-		fmt.Fprintf(&b, "- `!cmd%d` · deskripsi perintah nomor %d\n", i, i)
+		fmt.Fprintf(&b, "│ - `!cmd%d` · deskripsi perintah nomor %d\n", i, i)
 	}
+	b.WriteString("╰─")
+	b.WriteString("\n\n- List atau tombol tidak muncul? Ketik `!allmenu`")
 	text := b.String()
 	chunks := chunkMenuText(text)
 	if len(chunks) < 2 {
 		t.Fatalf("chunks = %d, want several", len(chunks))
 	}
-	// Every chunk keeps the heading; body rows stay whole.
+	// Every chunk is a closed card; body rows stay whole.
+	notice := 0
 	for i, chunk := range chunks {
-		if !strings.HasPrefix(chunk, "*MENU*\n") {
-			t.Fatalf("chunk %d missing heading: %.40q", i, chunk)
+		if !strings.HasPrefix(chunk, "╭─ *MENU*\n") || !strings.Contains(chunk, "\n╰─") {
+			t.Fatalf("chunk %d is not a framed card: %.40q", i, chunk)
 		}
-		if n := utf8.RuneCountInString(chunk); n > menuTextChunkRunes+200 {
+		notice += strings.Count(chunk, "tidak muncul?")
+		if n := utf8.RuneCountInString(chunk); n > menuTextChunkRunes {
 			t.Fatalf("chunk %d = %d runes, exceeds the cap", i, n)
 		}
+	}
+	if notice != 1 {
+		t.Fatalf("fallback notice appears %d times, want 1", notice)
 	}
 	// The exact command set survives, in order, once each.
 	var got []string
@@ -671,13 +679,14 @@ func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 		t.Fatalf("command rows = %d, want 900 (no loss, no duplicates)", len(got))
 	}
 	for i, line := range got {
-		if want := fmt.Sprintf("- `!cmd%d` · deskripsi perintah nomor %d", i, i); line != want {
+		if want := fmt.Sprintf("│ - `!cmd%d` · deskripsi perintah nomor %d", i, i); line != want {
 			t.Fatalf("row %d reordered or changed: %q", i, line)
 		}
 	}
-	// Short input is one already-headed chunk, unchanged.
-	one := chunkMenuText("*MENU*\n- x")
-	if len(one) != 1 || one[0] != "*MENU*\n- x" {
+	// Short input is one already-framed chunk, unchanged.
+	short := "╭─ *MENU*\n│ - x\n╰─"
+	one := chunkMenuText(short)
+	if len(one) != 1 || one[0] != short {
 		t.Fatalf("short card re-framed: %v", one)
 	}
 }

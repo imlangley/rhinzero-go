@@ -31,7 +31,7 @@ import (
 func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "s", Aliases: []string{"sticker", "setiker", "stiker", "stc", "stkr"},
-			Category: "maker", AllowReaction: true, Description: "Jadiin media jadi sticker",
+			Category: "maker", AllowReaction: true, Description: "Sticker; tambah `atas|bawah` untuk meme",
 			Handler: deps.stickerCmd("")},
 		{Name: "soundsticker", Aliases: []string{"sndsticker", "sndstik", "stikersuara", "ss"},
 			Category: "maker", Description: "Sticker animasi bersuara dari video (maks 10 detik)",
@@ -100,15 +100,24 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 		// .swm requires a pack name; validate it BEFORE any media download so
 		// a missing name is a pure usage outcome with no side effect.
 		var pack string
+		var top, bottom string
+		var meme bool
 		if mode == "wm" {
 			pack = strings.TrimSpace(cc.Envelope.RawArgs)
 			if pack == "" {
 				return &dispatch.UsageError{Message: "bikin sticker dengan watermark teks"}
 			}
+		} else if raw := strings.TrimSpace(cc.Envelope.RawArgs); strings.Contains(raw, "|") {
+			// `.s atas|bawah` is a meme sticker; anything else stays plain.
+			top, bottom = splitMemeText(raw)
+			meme = true
 		}
 		data, mime, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
+		}
+		if meme {
+			return d.renderMemeSticker(ctx, cc, data, quotedID, top, bottom)
 		}
 		meta := d.stickerMetadata()
 		if mode == "wm" {
@@ -346,14 +355,47 @@ func burikLevel(args []string) (int, error) {
 
 // ── .smeme (stickermeme, stikermeme) ───────────────────────────────────────
 
+// splitMemeText splits the raw caption on the first `|`: left is the top text,
+// right the bottom text. A missing pipe leaves the whole text on top.
+func splitMemeText(raw string) (top, bottom string) {
+	top, bottom, _ = strings.Cut(strings.TrimSpace(raw), "|")
+	return strings.TrimSpace(top), strings.TrimSpace(bottom)
+}
+
+// renderMemeSticker draws the caption on the 512 canvas and sends it through
+// the shared sticker pipeline. The caller validates text and fetches media.
+func (d *Deps) renderMemeSticker(ctx context.Context, cc *dispatch.CommandContext, data []byte, quotedID, top, bottom string) error {
+	// Letterbox to the 512 square first: the meme text is drawn on the
+	// final sticker canvas, not on the raw source dimensions.
+	img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
+	if err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("smeme decode: %w", err)
+	}
+	drawn := drawMemeText(mediaimage.ResizeFit512(img), top, bottom)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, drawn); err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("smeme encode: %w", err)
+	}
+	webp, _, err := ffmpeg.ConvertToSticker(ctx, buf.Bytes(), false, d.stickerMetadata())
+	if err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("smeme sticker: %w", err)
+	}
+	if err := d.Media.SendSticker(ctx, cc.Envelope.ChatJID, quotedID, webp); err != nil {
+		return fmt.Errorf("smeme send: %w", err)
+	}
+	return nil
+}
+
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 	const usage = " reply/attach gambar dengan caption `.smeme teks atas | teks bawah`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		// v1 renderMemeSticker throws "Sertakan teks meme" on empty text;
 		// validate it BEFORE the media fetch so a missing caption is a pure
 		// usage outcome with no side effect.
-		top, bottom, _ := strings.Cut(strings.TrimSpace(cc.Envelope.RawArgs), "|")
-		top, bottom = strings.TrimSpace(top), strings.TrimSpace(bottom)
+		top, bottom := splitMemeText(cc.Envelope.RawArgs)
 		if top == "" && bottom == "" {
 			return &dispatch.UsageError{Message: "sertakan teks meme ya, contoh `.smeme teks atas | teks bawah`"}
 		}
@@ -361,30 +403,7 @@ func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 		if !ok {
 			return mediaErr
 		}
-		// Draw the meme text with the pure-Go imaging stack, then push it
-		// through the shared sticker pipeline for the EXIF + resize pass.
-		img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("smeme decode: %w", err)
-		}
-		// Letterbox to the 512 square first: the meme text is drawn on the
-		// final sticker canvas, not on the raw source dimensions.
-		drawn := drawMemeText(mediaimage.ResizeFit512(img), top, bottom)
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, drawn); err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("smeme encode: %w", err)
-		}
-		webp, _, err := ffmpeg.ConvertToSticker(ctx, buf.Bytes(), false, d.stickerMetadata())
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("smeme sticker: %w", err)
-		}
-		if err := d.Media.SendSticker(ctx, cc.Envelope.ChatJID, quotedID, webp); err != nil {
-			return fmt.Errorf("smeme send: %w", err)
-		}
-		return nil
+		return d.renderMemeSticker(ctx, cc, data, quotedID, top, bottom)
 	}
 }
 
