@@ -317,16 +317,16 @@ func newUserStatsTool(c *Catalog) ai.Tool {
 			if tc.IsGroup {
 				// Group privacy boundary: only group-local activity is shown;
 				// plan/credits/XP never leak into a group chat (v1 boundary).
-				var msgCount int64
+				var msgCount, commands, stickers int64
 				var lastSeen int64
 				err := c.opts.DB.QueryRowContext(ctx,
-					`SELECT msg_count, last_seen_at FROM group_member_stats WHERE group_jid = ? AND member_jid = ?`,
-					tc.ChatJID, tc.SenderJID).Scan(&msgCount, &lastSeen)
+					`SELECT msg_count, commands, stickers, last_seen_at FROM group_member_stats WHERE group_jid = ? AND member_jid = ?`,
+					tc.ChatJID, tc.SenderJID).Scan(&msgCount, &commands, &stickers, &lastSeen)
 				if err != nil {
 					return "no group activity recorded yet", nil
 				}
-				return fmt.Sprintf("group activity for this member: %d messages, last seen %s",
-					msgCount, time.UnixMilli(lastSeen).In(composer.JakartaLocation).Format("2006-01-02 15:04")), nil
+				return fmt.Sprintf("group activity for this member: %d messages, %d commands, %d stickers, last seen %s",
+					msgCount, commands, stickers, time.UnixMilli(lastSeen).In(composer.JakartaLocation).Format("2006-01-02 15:04")), nil
 			}
 			return fmt.Sprintf("plan: %s, credits: %d, xp: %d, total AI chats: %d",
 				p.Plan, p.Credits, p.XP, p.AIUsageCount), nil

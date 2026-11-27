@@ -89,6 +89,8 @@ type GroupMemberStat struct {
 	GroupJID   string
 	MemberJID  string
 	MsgCount   int64
+	Commands   int64
+	Stickers   int64
 	LastSeenAt int64
 }
 
@@ -99,17 +101,19 @@ func (db *DB) FlushGroupMemberStats(ctx context.Context, stats []GroupMemberStat
 		return nil
 	}
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		stmt, err := tx.Prepare(`INSERT INTO group_member_stats (group_jid, member_jid, msg_count, last_seen_at)
-			VALUES (?, ?, ?, ?)
+		stmt, err := tx.Prepare(`INSERT INTO group_member_stats (group_jid, member_jid, msg_count, commands, stickers, last_seen_at)
+			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(group_jid, member_jid) DO UPDATE SET
 				msg_count = msg_count + excluded.msg_count,
+				commands = commands + excluded.commands,
+				stickers = stickers + excluded.stickers,
 				last_seen_at = MAX(last_seen_at, excluded.last_seen_at)`)
 		if err != nil {
 			return fmt.Errorf("store: prepare stats flush: %w", err)
 		}
 		defer stmt.Close()
 		for _, s := range stats {
-			if _, err := stmt.Exec(s.GroupJID, s.MemberJID, s.MsgCount, s.LastSeenAt); err != nil {
+			if _, err := stmt.Exec(s.GroupJID, s.MemberJID, s.MsgCount, s.Commands, s.Stickers, s.LastSeenAt); err != nil {
 				return fmt.Errorf("store: flush stat %s/%s: %w", s.GroupJID, s.MemberJID, err)
 			}
 		}
