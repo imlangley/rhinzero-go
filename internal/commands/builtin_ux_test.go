@@ -530,9 +530,9 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 	}
 }
 
-// TestSettingsListSectionsCarryLabels proves every settings list section names
-// itself with a short ASCII uppercase highlight_label and its rows stay
-// title+id only.
+// TestSettingsListSectionsCarryLabels proves the settings list carries no
+// section highlight_label (single_select has no per-row state) and every row
+// title carries its current value beside the label.
 func TestSettingsListSectionsCarryLabels(t *testing.T) {
 	h := newHarness(t)
 	var sent []*waE2E.Message
@@ -560,19 +560,18 @@ func TestSettingsListSectionsCarryLabels(t *testing.T) {
 		t.Fatal("no sections")
 	}
 	for _, sec := range params.Sections {
-		if sec.HighlightLabel == "" || sec.HighlightLabel != strings.ToUpper(sec.HighlightLabel) {
-			t.Fatalf("section %q highlight_label = %q", sec.Title, sec.HighlightLabel)
-		}
-		for _, r := range sec.HighlightLabel {
-			if r > 0x7F {
-				t.Fatalf("highlight_label %q is not ASCII", sec.HighlightLabel)
-			}
+		if sec.HighlightLabel != "" {
+			t.Fatalf("section %q highlight_label = %q, want empty", sec.Title, sec.HighlightLabel)
 		}
 		for _, row := range sec.Rows {
 			for k := range row {
 				if k != "title" && k != "id" {
 					t.Fatalf("settings row carries %q", k)
 				}
+			}
+			title, _ := row["title"].(string)
+			if !strings.Contains(title, " · ") {
+				t.Fatalf("settings row title %q does not carry the current value", title)
 			}
 		}
 	}

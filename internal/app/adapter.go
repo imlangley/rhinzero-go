@@ -39,16 +39,17 @@ type waAdapter struct {
 	botJID    string
 	logger    *slog.Logger
 	packCache *pack.Store
-	// download, setAnnounce, updateParticipants, sendMedia and sendProto are the
-	// client seams; tests inject them to exercise selection/polarity/error
-	// handling and to capture the outbound shape without a live socket.
-	// Production binds the real client/sender methods.
+	// download, setAnnounce, updateParticipants, sendMedia, sendProto and
+	// sendAlbum are the client seams; tests inject them to exercise
+	// selection/polarity/error handling and to capture the outbound shape
+	// without a live socket. Production binds the real client/sender methods.
 	download           func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
 	setAnnounce        func(context.Context, types.JID, bool) error
 	updateParticipants func(context.Context, types.JID, []types.JID, whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
 	leaveGroup         func(context.Context, types.JID) error
 	sendMedia          func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error)
 	sendProto          func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wapkg.SendResult, error)
+	sendAlbum          func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error)
 	// purgeAntidelete, when set by the runtime, drops a group's in-memory
 	// antidelete history on a confirmed bot-leave (the runtime owns the cache).
 	purgeAntidelete func(chat string)
@@ -530,12 +531,21 @@ func parseJID(s string) types.JID {
 }
 
 // SendAlbum delegates one multi-item album to the shared sender. The sender's
-// partial-result contract is returned verbatim — no sequential fallback here.
+// partial-result contract is returned verbatim - no sequential fallback here.
+// Any acknowledged parent/child stanza is real delivery evidence.
 func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
-	if w.sender == nil {
-		return wapkg.AlbumResult{}, errors.New("wa adapter: send album: sender unavailable")
+	send := w.sendAlbum
+	if send == nil {
+		if w.sender == nil {
+			return wapkg.AlbumResult{}, errors.New("wa adapter: send album: sender unavailable")
+		}
+		send = w.sender.SendAlbum
 	}
-	return w.sender.SendAlbum(ctx, to, sources)
+	result, err := send(ctx, to, sources)
+	if result.ParentID != "" || result.Sent > 0 {
+		dispatch.RecordEffect(ctx)
+	}
+	return result, err
 }
 
 // ── commands.GroupActionTransport ──────────────────────────────────────────
