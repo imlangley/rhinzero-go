@@ -471,3 +471,21 @@ func TestClassifyGalleryDLError(t *testing.T) {
 // corrects — queued work must be canceled, not executed after shutdown. The
 // replacement contract lives in queue_lifecycle_test.go
 // (TestCloseCancelsQueuedAndIsIdempotent).
+
+func TestBuildYTDLPArgsJSRuntime(t *testing.T) {
+	old := ytdlpLookPath
+	ytdlpLookPath = func(name string) (string, error) {
+		if name == "node" {
+			return "/usr/bin/node", nil
+		}
+		return "", errors.New("missing")
+	}
+	defer func() { ytdlpLookPath = old }()
+	t.Setenv("YTDLP_CONCURRENT_FRAGMENTS", "8")
+	args := BuildYTDLPArgs("https://youtu.be/x", t.TempDir(), YTDLPOptions{})
+	for _, want := range []string{"--js-runtimes", "node:/usr/bin/node", "-N", "8"} {
+		if !contains(args, want) {
+			t.Errorf("missing %q in %v", want, args)
+		}
+	}
+}

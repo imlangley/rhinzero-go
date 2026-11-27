@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,6 +123,41 @@ type GalleryDLOptions struct {
 	MaxFileMB  int
 }
 
+// ytdlpLookPath is a test seam for runtime/ffmpeg discovery.
+var ytdlpLookPath = exec.LookPath
+
+// ytdlpJSRuntime resolves the EJS runtime yt-dlp needs for YouTube extraction
+// (v1 always passed node:<path>). An explicit env value wins; a missing runtime
+// returns "", which must not fail the download.
+func ytdlpJSRuntime() string {
+	if v := strings.TrimSpace(os.Getenv("YTDLP_JS_RUNTIME")); v != "" {
+		return v
+	}
+	for _, name := range []string{"node", "deno", "qjs"} {
+		if p, err := ytdlpLookPath(name); err == nil && p != "" {
+			return name + ":" + p
+		}
+	}
+	return ""
+}
+
+// ytdlpConcurrentFragments returns -N when the env value is a sane count.
+func ytdlpConcurrentFragments() int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("YTDLP_CONCURRENT_FRAGMENTS")))
+	if err != nil || n < 1 || n > 16 {
+		return 0
+	}
+	return n
+}
+
+// ytdlpFFmpegDir returns the directory holding ffmpeg, or "" when absent.
+func ytdlpFFmpegDir() string {
+	if p, err := ytdlpLookPath("ffmpeg"); err == nil && p != "" {
+		return filepath.Dir(p)
+	}
+	return ""
+}
+
 // BuildYTDLPArgs builds the discrete CLI args for one yt-dlp download.
 // tempDir must be a confined per-job temp directory (the output template
 // inside it is the only writable target). Audio vs video vs platform flags
@@ -158,6 +194,21 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		"--print", "after_move:" + ytdlpFilePrefix + "%(filepath)s",
 	}
 
+	// YouTube extraction needs an external JS runtime plus EJS scripts; v1
+	// passed both unconditionally. Missing pieces are skipped, never fatal.
+	if rt := ytdlpJSRuntime(); rt != "" {
+		args = append(args, "--js-runtimes", rt)
+	}
+	if rc := strings.TrimSpace(os.Getenv("YTDLP_REMOTE_COMPONENTS")); rc != "" {
+		args = append(args, "--remote-components", rc)
+	}
+	if n := ytdlpConcurrentFragments(); n > 0 {
+		args = append(args, "-N", strconv.Itoa(n))
+	}
+	if dir := ytdlpFFmpegDir(); dir != "" {
+		args = append(args, "--ffmpeg-location", dir)
+	}
+
 	if cookiePath := resolveCookieFile(input, opts, true); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
@@ -179,7 +230,7 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 	case isYouTube:
 		args = append(args,
 			"-f", fmt.Sprintf(
-				"b[vcodec^=avc1][ext=mp4][height<=%d]/bv*[vcodec^=avc1][ext=mp4][height<=%d]+ba[ext=m4a]/best[height<=%d]/best",
+				"b[ext=mp4][height<=%d]/bv*[ext=mp4][height<=%d]+ba[ext=m4a]/best[height<=%d]/best",
 				maxHeight, maxHeight, maxHeight),
 			"--merge-output-format", "mp4",
 			"--fixup", "never",
@@ -655,7 +706,10 @@ func (SystemExec) Run(ctx context.Context, opts ExecOptions) (string, string, er
 			err = errors.Join(err, ErrUnavailable)
 		case strings.Contains(diagnostic, "no video") || strings.Contains(diagnostic, "no media") || strings.Contains(diagnostic, "static"):
 			err = errors.Join(err, ErrNoMedia)
-		case strings.Contains(diagnostic, "challenge") || strings.Contains(diagnostic, "rehydration") || strings.Contains(diagnostic, "captcha") || strings.Contains(diagnostic, "403 forbidden"):
+		case strings.Contains(diagnostic, "challenge") || strings.Contains(diagnostic, "rehydration") ||
+			strings.Contains(diagnostic, "captcha") || strings.Contains(diagnostic, "403 forbidden") ||
+			strings.Contains(diagnostic, "sign in to confirm") || strings.Contains(diagnostic, "not a bot") ||
+			strings.Contains(diagnostic, "cookies"):
 			err = errors.Join(err, ErrAccessChallenge)
 		}
 	}
