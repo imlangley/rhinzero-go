@@ -983,6 +983,9 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 	groups, err := deps.GroupLister.ListGroups(ctx)
 	if err != nil {
 		st.drop(key)
+		if errors.Is(err, ErrGroupListRateLimited) {
+			return &dispatch.UsageError{Message: "WhatsApp membatasi daftar grup, coba lagi beberapa menit."}
+		}
 		return fmt.Errorf("broadcast list groups: %w", err)
 	}
 	targets, truncated := broadcastTargets(groups)

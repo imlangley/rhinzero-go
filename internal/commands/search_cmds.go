@@ -231,14 +231,16 @@ func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext
 // only on the first item; otherwise (or on a pre-send album failure) it sends
 // them sequentially. indexBase keeps `.pin` pagination captions stable.
 //
-// A send error after some images already arrived is NOT success: it returns the
-// real error WITH the actual sent/total counts, never a fabricated nil.
-// Ambiguous-failure sends are never retried, so a message cannot be duplicated.
+// Preparation failures skip individual candidates. Ambiguous send failures are
+// never retried, so a message cannot be duplicated.
 func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandContext, title string, results []search.Result, indexBase int) (int, error) {
 	if len(results) > search.MaxAmount {
 		results = results[:search.MaxAmount]
 	}
 	total := len(results)
+	sent, skipped := 0, 0
+	deliveredIdx := make([]int, 0, total)
+	firstPrepareErr := error(nil)
 	if len(results) > 1 {
 		if album, ok := sc.deps.Media.(GalleryAlbumMessenger); ok {
 			if to, err := types.ParseJID(cc.Envelope.ChatJID); err == nil {
@@ -259,28 +261,72 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 				}
 				result, err := album.SendAlbum(ctx, to, sources)
 				if err == nil {
-					return len(results), nil
+					all := make([]int, len(results))
+					for i := range all {
+						all[i] = i
+					}
+					sent = len(results)
+					sc.sendImageBatchSources(ctx, cc, results, all, indexBase, 0)
+					return sent, nil
 				}
 				if result.ParentID != "" || result.Sent > 0 {
-					// A parent/child stanza already went out: replaying would
-					// duplicate delivered media.
 					return result.Sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", result.Sent, total, err)
 				}
 				// Pre-send failure: no album stanza exists, so sequential is safe.
+				firstPrepareErr = err
 			}
 		}
 	}
-	sent := 0
 	for idx, result := range results {
 		if err := ctx.Err(); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
 		}
-		if err := sc.sendImage(ctx, cc, resultCaption(title, result, indexBase+idx+1), result); err != nil {
+		still, err := sc.prepareImage(ctx, result)
+		if err != nil {
+			skipped++
+			if firstPrepareErr == nil {
+				firstPrepareErr = err
+			}
+			continue
+		}
+		if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, resultCaption(title, result, indexBase+idx+1), still); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
 		}
 		sent++
+		deliveredIdx = append(deliveredIdx, idx)
+	}
+	if sent == 0 && skipped > 0 {
+		return 0, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstPrepareErr)
+	}
+	if sent > 0 {
+		sc.sendImageBatchSources(ctx, cc, results, deliveredIdx, indexBase, skipped)
 	}
 	return sent, nil
+}
+
+func (sc *searchCmds) sendImageBatchSources(ctx context.Context, cc *dispatch.CommandContext, results []search.Result, deliveredIdx []int, indexBase, skipped int) {
+	if len(deliveredIdx) < 2 && skipped == 0 {
+		return
+	}
+	rows := make([]string, 0, len(deliveredIdx)+1)
+	// The first delivered item's source is already in the album/caption.
+	if len(deliveredIdx) > 1 {
+		for _, idx := range deliveredIdx[1:] {
+			if results[idx].Source == "" {
+				continue
+			}
+			rows = append(rows, uiItem(fmt.Sprintf("#%d %s", indexBase+idx+1, results[idx].Source)))
+		}
+	}
+	if skipped > 0 {
+		rows = append(rows, uiItem(fmt.Sprintf("dilewati: %d (gambar tidak dapat diproses)", skipped)))
+	}
+	if len(rows) == 0 {
+		return
+	}
+	if err := replyText(ctx, cc, uiCard("SUMBER GAMBAR", rows...)); err != nil {
+		slog.Warn("search_sources_send_failed", "err", err.Error())
+	}
 }
 
 // sendResults is the single-result-family entry point; it caps at

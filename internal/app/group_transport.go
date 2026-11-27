@@ -7,27 +7,65 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
 
+// groupListCacheTTL bounds how often the joined-group IQ repeats. The query is
+// server-side and answers 429 when tapped repeatedly; one batch already carries
+// every subject, so no per-group info call is needed.
+const groupListCacheTTL = 10 * time.Minute
+
 // ListGroups returns every group the bot is a participant in
 // (whatsmeow GetJoinedGroups; v1 listgc equivalent).
 func (w *waAdapter) ListGroups(ctx context.Context) ([]commands.GroupSummary, error) {
-	infos, err := w.client.GetJoinedGroups(ctx)
+	if cached, ok := w.cachedGroups(); ok {
+		return cached, nil
+	}
+	fetch := w.joinedGroups
+	if fetch == nil {
+		if w.client == nil {
+			return nil, fmt.Errorf("wa adapter: list groups: no whatsmeow client")
+		}
+		fetch = w.client.GetJoinedGroups
+	}
+	infos, err := fetch(ctx)
 	if err != nil {
+		if errors.Is(err, whatsmeow.ErrIQRateOverLimit) {
+			return nil, fmt.Errorf("%w: wa adapter: list groups: %w", commands.ErrGroupListRateLimited, err)
+		}
 		return nil, fmt.Errorf("wa adapter: list groups: %w", err)
 	}
 	out := make([]commands.GroupSummary, 0, len(infos))
 	for _, gi := range infos {
 		out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated})
 	}
+	w.storeGroups(out)
 	return out, nil
+}
+
+func (w *waAdapter) cachedGroups() ([]commands.GroupSummary, bool) {
+	w.groupListMu.Lock()
+	defer w.groupListMu.Unlock()
+	if w.groupListAt.IsZero() || time.Since(w.groupListAt) > groupListCacheTTL {
+		return nil, false
+	}
+	return append([]commands.GroupSummary(nil), w.groupListData...), true
+}
+
+func (w *waAdapter) storeGroups(groups []commands.GroupSummary) {
+	w.groupListMu.Lock()
+	defer w.groupListMu.Unlock()
+	w.groupListAt = time.Now()
+	w.groupListData = append([]commands.GroupSummary(nil), groups...)
 }
 
 // GroupInfo fetches one group's metadata, tagged with the bot's + viewer's
