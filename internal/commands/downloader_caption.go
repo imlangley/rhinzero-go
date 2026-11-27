@@ -15,8 +15,8 @@ import (
 const maxDownloadCaptionRunes = 1500
 
 // buildDownloadCaption mirrors v1 helpers/Events/downloader/formatting.js
-// buildCaption: header frame, only available fields, closing frame. A metadata
-// miss still yields platform + filename + real size, never an empty caption.
+// buildCaption: heading, only available fields. A metadata miss still yields
+// platform + filename + real size, never an empty caption.
 func buildDownloadCaption(meta download.MediaMetadata, platform download.Platform, size int64, fileName string) string {
 	if meta.Platform == download.PlatformUnknown {
 		meta.Platform = platform
@@ -39,31 +39,29 @@ func buildDownloadCaption(meta download.MediaMetadata, platform download.Platfor
 		name = "-"
 	}
 
-	lines := []string{"╭─ *" + strings.ToUpper(string(meta.Platform)) + "*"}
-	lines = append(lines, "│ file: "+name)
+	rows := []string{uiFact("File", name)}
 	if uploader != "" {
-		lines = append(lines, "│ uploader: "+uploader)
+		rows = append(rows, uiFact("Uploader", uploader))
 	}
 	if meta.ViewCount > 0 {
-		lines = append(lines, "│ views: "+captionCount(meta.ViewCount))
+		rows = append(rows, uiFact("Views", captionCount(meta.ViewCount)))
 	}
 	if meta.LikeCount > 0 {
-		lines = append(lines, "│ likes: "+captionCount(meta.LikeCount))
+		rows = append(rows, uiFact("Likes", captionCount(meta.LikeCount)))
 	}
 	if meta.Duration > 0 {
-		lines = append(lines, "│ duration: "+captionDuration(meta.Duration))
+		rows = append(rows, uiFact("Duration", captionDuration(meta.Duration)))
 	}
 	if meta.UploadDate != "" {
-		lines = append(lines, "│ uploaded: "+captionDate(meta.UploadDate))
+		rows = append(rows, uiFact("Uploaded", captionDate(meta.UploadDate)))
 	}
 	if format := captionField(meta.Format); format != "" {
-		lines = append(lines, "│ format: "+format)
+		rows = append(rows, uiFact("Format", format))
 	}
 	if size > 0 {
-		lines = append(lines, "│ size: "+captionBytes(size))
+		rows = append(rows, uiFact("Size", captionBytes(size)))
 	}
-	lines = append(lines, "╰─")
-	return clampDownloadCaption(strings.Join(lines, "\n"))
+	return clampDownloadCaption(uiCard(strings.ToUpper(string(meta.Platform)), rows...))
 }
 
 func captionField(s string) string {
@@ -160,5 +158,5 @@ func clampDownloadCaption(s string) string {
 	if len(runes) <= maxDownloadCaptionRunes {
 		return string(runes)
 	}
-	return string(runes[:maxDownloadCaptionRunes-5]) + "...\n╰─"
+	return string(runes[:maxDownloadCaptionRunes-3]) + "..."
 }

@@ -238,14 +238,14 @@ func validateReminderText(text string, dueAtMS, nowMS int64) string {
 
 func formatReminderList(rems []store.Reminder) string {
 	if len(rems) == 0 {
-		return "belum ada reminder aktif."
+		return "Belum ada reminder aktif."
 	}
 	var b strings.Builder
 	for i, r := range rems {
 		if i > 0 {
 			b.WriteString("\n\n")
 		}
-		fmt.Fprintf(&b, "%d. *%s*\n   id: %s\n   waktu: %s\n   status: %s",
+		fmt.Fprintf(&b, "%d. *%s*\nID: %s\nWaktu: %s\nStatus: %s",
 			i+1, r.Text, r.ReminderID, formatPersonalTime(r.DueAt), r.Status)
 	}
 	return b.String()
@@ -335,7 +335,7 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 	var reply strings.Builder
 	fmt.Fprintf(&reply, "checklist jadi.\nid: %s\nitem: %d\n\n*%s*", list.ChecklistID, len(list.Items), list.Title)
 	for _, item := range list.Items[:min(len(list.Items), 30)] {
-		fmt.Fprintf(&reply, "\n[ ] %d. %s", item.Position, item.Text)
+		fmt.Fprintf(&reply, "\n- [ ] %d. %s", item.Position, item.Text)
 	}
 	if len(list.Items) > 30 {
 		fmt.Fprintf(&reply, "\n... dan %d item lagi", len(list.Items)-30)
@@ -406,13 +406,13 @@ func formatChecklistList(lists []store.Checklist) string {
 		if i > 0 {
 			b.WriteString("\n\n")
 		}
-		fmt.Fprintf(&b, "%d. *%s*\n   id: %s\n", i+1, c.Title, c.ChecklistID)
+		fmt.Fprintf(&b, "%d. *%s*\nID: %s\n", i+1, c.Title, c.ChecklistID)
 		for j, it := range c.Items {
 			mark := box
 			if it.Done {
 				mark = "[x]"
 			}
-			fmt.Fprintf(&b, "%s %d. %s\n", mark, j+1, it.Text)
+			fmt.Fprintf(&b, "- %s %d. %s\n", mark, j+1, it.Text)
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

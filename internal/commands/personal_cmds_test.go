@@ -315,7 +315,7 @@ func TestRemindListInGroupDMsOwnerNotGroup(t *testing.T) {
 func TestRemindListEmpty(t *testing.T) {
 	h := newPersonalHarness(t)
 	h.run(t, "remind", "list", false)
-	if got := h.msgr.last().Text; got != "belum ada reminder aktif." {
+	if got := h.msgr.last().Text; got != "Belum ada reminder aktif." {
 		t.Fatalf("empty list = %q", got)
 	}
 }
@@ -474,7 +474,7 @@ func TestChecklistAddReplyPreviewBoundaries(t *testing.T) {
 					t.Fatalf("stored item %d = %+v", i+1, item)
 				}
 				if i < 30 {
-					want += fmt.Sprintf("\n[ ] %d. %s", i+1, items[i])
+					want += fmt.Sprintf("\n- [ ] %d. %s", i+1, items[i])
 				}
 			}
 			if count > 30 {
@@ -493,7 +493,7 @@ func TestChecklistAddGroupDMsPreview(t *testing.T) {
 	if len(h.msgr.sent) != 2 {
 		t.Fatalf("creation sent %d replies, want DM + group ack", len(h.msgr.sent))
 	}
-	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "*Belanja*\n[ ] 1. beras") {
+	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "*Belanja*\n- [ ] 1. beras") {
 		t.Fatalf("creation preview not DM'd: %+v", detail)
 	}
 	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "checklist lu udah jadi. detail-nya gua kirim ke DM lu ya." {

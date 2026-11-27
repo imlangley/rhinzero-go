@@ -207,10 +207,10 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 func renderPackList(packs []pack.PackInfo) string {
 	rows := make([]string, 0, len(packs))
 	for _, p := range packs {
-		rows = append(rows, fmt.Sprintf("%d. %s %d - %d sticker (%d animated) -> .pack send %d",
-			p.Number, p.Name, p.Number, p.Total, p.Animated, p.Number))
+		rows = append(rows, fmt.Sprintf("- %s · %d sticker (%d animated) · .pack send %d",
+			p.Name, p.Total, p.Animated, p.Number))
 	}
-	return uiCard("Sticker Pack", rows...)
+	return uiCard("STICKER PACK", rows...)
 }
 
 // packSend delivers one of the chat's packs. A missing/invalid number is a
