@@ -1636,108 +1636,105 @@ func joinBroadcastCaption(caption, footer string) string {
 // ── rendering (v1 broadcastInteractive.js bodies) ──────────────────────────
 
 func broadcastBox(title string, lines []string) string {
-	return "╭─ *" + title + "*\n" + strings.Join(lines, "\n") + "\n╰─"
+	return uiCard(title, lines...)
 }
 
 func (st *broadcastState) modePrompt(deps *Deps) string {
 	lines := []string{
-		"│ Draft siap.",
-		"",
-		" Pilih tipe kirim:",
-		" 1. chat grup",
+		"Draft siap.",
+		"Pilih tipe kirim:",
+		"1. chat grup",
 	}
 	if _, ok := groupStatusSender(deps); ok {
-		lines = append(lines, " 2. SW grup")
+		lines = append(lines, "2. SW grup")
 	} else {
-		lines = append(lines, " 2. SW grup (belum tersedia)")
+		lines = append(lines, "2. SW grup (belum tersedia)")
 	}
-	lines = append(lines, "", " Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
+	lines = append(lines, "Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
 	return broadcastBox("Broadcast", lines)
 }
 
 func renderBroadcastTargetPrompt(mode broadcastMode, targets []broadcastTarget, truncated bool) string {
 	lines := []string{
-		"│ Mode: " + broadcastModeLabel(mode),
-		"",
-		" Pilih target:",
+		uiFact("Mode", broadcastModeLabel(mode)),
+		"Pilih target:",
 	}
 	for i, target := range targets {
 		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf(" ... dan %d grup lainnya", len(targets)-i))
+			lines = append(lines, fmt.Sprintf("... dan %d grup lainnya", len(targets)-i))
 			break
 		}
-		lines = append(lines, fmt.Sprintf("│ %d. %s", i+1, broadcastTargetLabel(target)))
+		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
 	if truncated {
-		lines = append(lines, fmt.Sprintf(" (dibatasi %d grup)", broadcastMaxTargets))
+		lines = append(lines, fmt.Sprintf("(dibatasi %d grup)", broadcastMaxTargets))
 	}
-	lines = append(lines, "", " Pakai *.broadcast target <nomor/range>* atau *.broadcast target semua*")
+	lines = append(lines, "Pakai *.broadcast target <nomor/range>* atau *.broadcast target semua*")
 	return broadcastBox("Target Broadcast", lines)
 }
 
 func renderBroadcastMultiPick(selected []int, targets []broadcastTarget) string {
 	lines := []string{
-		fmt.Sprintf("│ Target terpilih: %d", len(selected)),
+		fmt.Sprintf("Target terpilih: %d", len(selected)),
 	}
 	for i, target := range targets {
 		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf(" ... dan %d grup lainnya", len(targets)-i))
+			lines = append(lines, fmt.Sprintf("... dan %d grup lainnya", len(targets)-i))
 			break
 		}
-		lines = append(lines, fmt.Sprintf("│ %d. %s", i+1, broadcastTargetLabel(target)))
+		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
-	lines = append(lines, "", " Pakai *.broadcast target <nomor/range>*, *.broadcast target selesai*, atau *.broadcast target reset*")
+	lines = append(lines, "Pakai *.broadcast target <nomor/range>*, *.broadcast target selesai*, atau *.broadcast target reset*")
 	return broadcastBox("Target Broadcast", lines)
 }
 
 func renderBroadcastPreview(sess broadcastSession) string {
 	lines := []string{
-		"│ Mode: " + broadcastModeLabel(sess.mode),
-		" Dry-run: " + map[bool]string{true: "ya", false: "tidak"}[sess.dryRun],
-		" Isi: " + broadcastDraftLabel(sess.draft),
-		" Footer: > _*Broadcast from*_ " + broadcastOwnerLabel(sess),
-		"│",
-		fmt.Sprintf("│ Target (%d):", len(sess.targets)),
+		uiFact("Mode", broadcastModeLabel(sess.mode)),
+		uiFact("Dry-run", map[bool]string{true: "ya", false: "tidak"}[sess.dryRun]),
+		uiFact("Isi", broadcastDraftLabel(sess.draft)),
+		uiFact("Footer", "> _*Broadcast from*_ "+broadcastOwnerLabel(sess)),
+		fmt.Sprintf("Target (%d):", len(sess.targets)),
 	}
 	for i, target := range sess.targets {
 		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf("│ ... dan %d grup lainnya", len(sess.targets)-i))
+			lines = append(lines, fmt.Sprintf("... dan %d grup lainnya", len(sess.targets)-i))
 			break
 		}
-		lines = append(lines, fmt.Sprintf("│ %d. %s", i+1, broadcastTargetLabel(target)))
+		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
-	return "╭─ *Preview Broadcast*\n" + strings.Join(lines, "\n") +
-		"\n╰─\n\nBalas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."
+	return broadcastBox("Preview Broadcast", lines) +
+		"\n\nBalas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."
 }
 
 func renderBroadcastDryRun(sess broadcastSession) string {
 	return broadcastBox("Dry-Run Broadcast", []string{
-		"│ Ga ada pesan yang dikirim.",
-		" Mode: " + broadcastModeLabel(sess.mode),
-		fmt.Sprintf(" Target: %d", len(sess.targets)),
+		"Ga ada pesan yang dikirim.",
+		uiFact("Mode", broadcastModeLabel(sess.mode)),
+		uiFact("Target", fmt.Sprintf("%d", len(sess.targets))),
 	})
 }
 
 func renderBroadcastRateLimit(used, remaining, requested int) string {
 	return broadcastBox("Rate Limit Broadcast", []string{
-		"│ Batas kirim per jam tercapai.",
-		fmt.Sprintf(" Dipakai: %d/%d", used, broadcastRateCap),
-		fmt.Sprintf(" Sisa: %d", remaining),
-		fmt.Sprintf(" Diminta: %d", requested),
-		" Coba lagi nanti (window 1 jam).",
+		"Batas kirim per jam tercapai.",
+		uiFact("Dipakai", fmt.Sprintf("%d/%d", used, broadcastRateCap)),
+		uiFact("Sisa", fmt.Sprintf("%d", remaining)),
+		uiFact("Diminta", fmt.Sprintf("%d", requested)),
+		"Coba lagi nanti (window 1 jam).",
 	})
 }
 
 func renderBroadcastReport(okCount, failCount, skipCount int, failures []string) string {
 	lines := []string{
-		fmt.Sprintf("│ berhasil: %d", okCount),
-		fmt.Sprintf(" gagal: %d", failCount),
+		fmt.Sprintf("berhasil: %d", okCount),
+		fmt.Sprintf("gagal: %d", failCount),
 	}
 	if skipCount > 0 {
-		lines = append(lines, fmt.Sprintf(" tidak terkirim: %d", skipCount))
+		lines = append(lines, fmt.Sprintf("tidak terkirim: %d", skipCount))
 	}
 	if len(failures) > 0 {
-		lines = append(lines, "", " gagal:")
+		lines = append(lines, "gagal:")
 		lines = append(lines, failures...)
 	}
 	return broadcastBox("Broadcast Selesai", lines)

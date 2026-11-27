@@ -444,17 +444,12 @@ func asciiOnly(s string) string {
 }
 
 func renderMenuSummary(botName, pushName, role, prefix string, categories []dispatch.CatalogEntry) string {
-	var b strings.Builder
-	b.WriteString("╭─ *MENU*\n")
-	fmt.Fprintf(&b, "│ %s · %s\n", botName, role)
-	b.WriteString("│\n│ *Kategori*\n")
+	rows := []string{botName + " · " + role, "*Kategori*"}
 	for _, cat := range categories {
-		fmt.Fprintf(&b, "│ - %s · %d perintah\n", menuCategoryLabel(cat.Category), len(cat.Commands))
+		rows = append(rows, uiItem(fmt.Sprintf("%s · %d perintah", menuCategoryLabel(cat.Category), len(cat.Commands))))
 	}
-	b.WriteString("│\n│ Pilih kategori di bawah.\n")
-	fmt.Fprintf(&b, "│ Semua perintah: %s\n", uiCommand(prefix+"menu all"))
-	b.WriteString("╰─")
-	return b.String() + menuFallbackNotice(prefix)
+	rows = append(rows, "Pilih kategori di bawah.", uiFact("Semua perintah", uiCommand(prefix+"menu all")))
+	return uiCard("MENU", rows...) + menuFallbackNotice(prefix)
 }
 
 // renderMenuList is the text view: one section heading per visible category,
@@ -464,24 +459,19 @@ func renderMenuList(prefix, filter string, categories []dispatch.CatalogEntry) s
 	if filter != "" && filter != "all" {
 		heading = "MENU · " + strings.ToUpper(filter)
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "╭─ *%s*\n", heading)
-	for i, cat := range categories {
-		if i > 0 {
-			b.WriteString("│\n")
-		}
-		fmt.Fprintf(&b, "│ *%s*\n", strings.ToUpper(menuCategoryLabel(cat.Category)))
+	var rows []string
+	for _, cat := range categories {
+		rows = append(rows, "*"+strings.ToUpper(menuCategoryLabel(cat.Category))+"*")
 		for _, cmd := range cat.Commands {
-			line := "│ - " + uiCommand(prefix+cmd.Name)
+			line := uiCommand(prefix + cmd.Name)
 			if cmd.Description != "" {
-				line += " · " + cmd.Description
+				line += " · " + clampRunes(cmd.Description, 40)
 			}
-			b.WriteString(line + "\n")
+			rows = append(rows, uiItem(line))
 		}
 	}
 	if filter == "all" {
-		fmt.Fprintf(&b, "│\n│ Ketik %s buat filter.\n", uiCommand(prefix+"menu <kategori>"))
+		rows = append(rows, "Ketik "+uiCommand(prefix+"menu <kategori>")+" buat filter.")
 	}
-	b.WriteString("╰─")
-	return b.String()
+	return uiCard(heading, rows...)
 }

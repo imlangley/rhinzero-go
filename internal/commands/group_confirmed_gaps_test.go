@@ -124,6 +124,19 @@ func TestUnbanCmdReportsUnblockedAndNotFound(t *testing.T) {
 	}
 }
 
+// TestUnbanCmdNoArgHint proves the no-argument hint of `.unbancmd` starts with
+// the typed command, never the blocking command's usage.
+func TestUnbanCmdNoArgHint(t *testing.T) {
+	h := newGIHarness(t)
+	out := strings.TrimSpace(h.reply("unbancmd", ""))
+	if !strings.HasPrefix(out, "`.unbancmd <cmd...>`") {
+		t.Fatalf("unbancmd no-arg hint = %q", out)
+	}
+	if strings.Contains(out, "`.bancmd <cmd...>`") {
+		t.Fatalf("unbancmd hint points at .bancmd: %q", out)
+	}
+}
+
 func TestSetWelcomeValidatesExactWhitelistAndKeepsTextPath(t *testing.T) {
 	h := newGIHarness(t)
 	before := gapSettings(t, h)

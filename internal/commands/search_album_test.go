@@ -1,0 +1,125 @@
+package commands
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/wa"
+)
+
+func albumResults(n int) []search.Result {
+	results := make([]search.Result, n)
+	for i := range results {
+		results[i] = search.Result{URL: "https://example.com/" + string(rune('a'+i)) + ".jpg", Source: "src"}
+	}
+	return results
+}
+
+// TestSearchAlbumReplacesSequentialFanout proves one multi-result command sends
+// ONE native album, keeps the caption on the first item only, and does not also
+// replay the images sequentially.
+func TestSearchAlbumReplacesSequentialFanout(t *testing.T) {
+	client := &fakeSearchClient{results: albumResults(3), imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}
+	reg, _ := newSearchHarness(t, client, media)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "cats"); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	if media.calls != 1 {
+		t.Fatalf("album calls = %d, want 1", media.calls)
+	}
+	if len(media.specs) != 3 {
+		t.Fatalf("album sources = %d, want 3", len(media.specs))
+	}
+	for i, spec := range media.specs {
+		if spec.Kind != wa.MediaKindImage || spec.MimeType != "image/jpeg" || len(spec.Data) == 0 {
+			t.Fatalf("source %d = %+v, want normalized JPEG", i, spec)
+		}
+	}
+	if !strings.Contains(media.specs[0].Caption, "Safebooru #1") {
+		t.Fatalf("first caption = %q, want Safebooru #1", media.specs[0].Caption)
+	}
+	if media.specs[1].Caption != "" || media.specs[2].Caption != "" {
+		t.Fatalf("later captions = %q/%q, want empty", media.specs[1].Caption, media.specs[2].Caption)
+	}
+	if len(media.images) != 0 {
+		t.Fatalf("sequential fanout still ran: images=%d", len(media.images))
+	}
+}
+
+// TestSearchAlbumPreSendFailureFallsBack keeps the old sequential behavior when
+// no album stanza was acknowledged.
+func TestSearchAlbumPreSendFailureFallsBack(t *testing.T) {
+	boom := errors.New("prepare failed")
+	client := &fakeSearchClient{results: albumResults(3), imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}, err: boom}
+	reg, _ := newSearchHarness(t, client, media)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "cats"); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	if media.calls != 1 {
+		t.Fatalf("album calls = %d, want 1", media.calls)
+	}
+	if len(media.images) != 3 {
+		t.Fatalf("fallback images = %d, want 3", len(media.images))
+	}
+}
+
+// TestSearchAlbumPartialFailureDoesNotReplay proves an acknowledged parent makes
+// the partial failure final: no sequential replay, and the handler marks the
+// media failure so the dispatcher owns the refund.
+func TestSearchAlbumPartialFailureDoesNotReplay(t *testing.T) {
+	boom := errors.New("child send failed")
+	client := &fakeSearchClient{results: albumResults(3), imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{
+		fakeMedia: &fakeMedia{},
+		result:    wa.AlbumResult{ParentID: "PARENT-1", Sent: 1},
+		err:       boom,
+	}
+	reg, _ := newSearchHarness(t, client, media)
+
+	cc, err := runSearch(t, reg, media, "safebooru", "cats")
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want album cause", err)
+	}
+	if !cc.MediaFailed() {
+		t.Fatal("media failure not marked")
+	}
+	if media.calls != 1 {
+		t.Fatalf("album calls = %d, want 1", media.calls)
+	}
+	if len(media.images) != 0 {
+		t.Fatalf("fallback replayed delivered items: images=%d", len(media.images))
+	}
+}
+
+// TestPinAlbumKeepsPaginationCaption proves `.pin` paging feeds the album with
+// the sliced results and preserves the offset caption on the first source.
+func TestPinAlbumKeepsPaginationCaption(t *testing.T) {
+	client := &fakeSearchClient{
+		pinterest:  []string{"https://i.pinimg.com/1.jpg", "https://i.pinimg.com/2.jpg", "https://i.pinimg.com/3.jpg", "https://i.pinimg.com/4.jpg"},
+		imageBytes: tinySearchPNG(t),
+	}
+	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}
+	reg, _ := newSearchHarness(t, client, media)
+
+	if _, err := runSearch(t, reg, media, "pin", "kucing --geser 2 --page 2"); err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	if media.calls != 1 || len(media.specs) != 2 {
+		t.Fatalf("album calls/sources = %d/%d, want 1/2", media.calls, len(media.specs))
+	}
+	if !strings.Contains(media.specs[0].Caption, "Pinterest #3") {
+		t.Fatalf("first caption = %q, want Pinterest #3", media.specs[0].Caption)
+	}
+	if media.specs[1].Caption != "" {
+		t.Fatalf("second caption = %q, want empty", media.specs[1].Caption)
+	}
+	if len(media.images) != 0 {
+		t.Fatalf("sequential fanout still ran: images=%d", len(media.images))
+	}
+}

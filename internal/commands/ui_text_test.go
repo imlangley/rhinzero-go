@@ -52,6 +52,26 @@ func TestUICardFramesMultilineRows(t *testing.T) {
 	}
 }
 
+func TestUIClampAndMask(t *testing.T) {
+	if got := clampRunes("deskripsi pendek", 40); got != "deskripsi pendek" {
+		t.Fatalf("clamp short = %q", got)
+	}
+	long := strings.Repeat("a", 50)
+	got := clampRunes(long, 40)
+	if got != strings.Repeat("a", 37)+"..." {
+		t.Fatalf("clamp long = %q", got)
+	}
+	for in, want := range map[string]string{
+		"628123456789":                "6281****89",
+		"628123456789@s.whatsapp.net": "6281****89",
+		"12345":                       "12345",
+	} {
+		if got := maskJIDUser(in); got != want {
+			t.Errorf("maskJIDUser(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestUIJoinAndNote(t *testing.T) {
 	if got := uiJoin("a", "", "b"); got != "a\n\nb" {
 		t.Fatalf("join = %q", got)
@@ -90,7 +110,7 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 	assertThemeCodepoints(t, "summary", summary)
 
 	list := renderMenuList("!", "all", categories)
-	if !strings.HasPrefix(list, "╭─ *MENU*\n│ *UMUM*\n│ - ```!menu``` · Daftar semua perintah\n│\n│ *GRUP*\n") {
+	if !strings.HasPrefix(list, "╭─ *MENU*\n│ *UMUM*\n│ - ```!menu``` · Daftar semua perintah\n│ *GRUP*\n") {
 		t.Fatalf("list card shape changed:\n%s", list)
 	}
 	if !strings.Contains(list, "│ Ketik ```!menu <kategori>``` buat filter.") {

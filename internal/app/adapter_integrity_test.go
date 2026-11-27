@@ -875,3 +875,63 @@ func TestQuoteSeamEndToEnd(t *testing.T) {
 		t.Fatalf("end-to-end quote = %+v, want the command leaf + sender", ci)
 	}
 }
+
+// TestSendAlbumRecordsOnlyDeliveredEffect proves SendAlbum supplies the
+// post-send effect evidence the dispatcher requires: an acknowledged parent
+// makes a later nil return valid, while a pre-send failure records nothing.
+func TestSendAlbumRecordsOnlyDeliveredEffect(t *testing.T) {
+	to := types.NewJID("120363021212121212", types.GroupServer)
+	sources := []wapkg.AlbumSource{
+		func(context.Context) (wapkg.MediaSpec, error) { return wapkg.MediaSpec{}, nil },
+		func(context.Context) (wapkg.MediaSpec, error) { return wapkg.MediaSpec{}, nil },
+	}
+
+	cases := []struct {
+		name string
+		send func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error)
+		want dispatch.Result
+	}{
+		{
+			name: "delivered",
+			send: func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
+				return wapkg.AlbumResult{ParentID: "PARENT-1", Sent: 2}, nil
+			},
+			want: dispatch.ResultOK,
+		},
+		{
+			name: "pre-send",
+			send: func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
+				return wapkg.AlbumResult{}, errors.New("prepare failed")
+			},
+			want: dispatch.ResultFailed,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTestAppDB(t)
+			w := &waAdapter{sendAlbum: tc.send}
+			reg := dispatch.NewRegistry()
+			if err := reg.Register(dispatch.RouteSpec{
+				Name: "menu", Handler: func(hctx context.Context, _ *dispatch.CommandContext) error {
+					_, _ = w.SendAlbum(hctx, to, sources)
+					return nil // A delivered album is the only effect evidence here.
+				},
+			}); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			d := &dispatch.Dispatcher{
+				Router:  reg.Freeze(),
+				Credits: credits.NewService(db),
+				DB:      db,
+				Deduper: ingest.NewDeduper(0, 0, 0),
+				Reply:   noopReply{},
+				Config:  func() bool { return true },
+				Logger:  slog.New(slog.DiscardHandler),
+			}
+			env := ingest.Envelope{MessageID: "ALBUM-1", ChatJID: to.String(), SenderJID: "628111111111@s.whatsapp.net", Command: "menu"}
+			if got := d.Dispatch(context.Background(), env, time.Now()); got != tc.want {
+				t.Fatalf("dispatch = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
