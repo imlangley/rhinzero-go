@@ -389,16 +389,14 @@ func TestTraceMoeParsesEnvelopeAndPostsBody(t *testing.T) {
 		t.Fatalf("matches = %+v", got)
 	}
 	caption := AnimeCaption(got[0])
-	if !strings.HasPrefix(caption, "*ANIME FOUND*\n") || !strings.Contains(caption, "98.00%") || !strings.Contains(caption, "anilist.co/anime/21") {
+	if !strings.HasPrefix(caption, "╭─ *ANIME FOUND*\n") || !strings.Contains(caption, "98.00%") || !strings.Contains(caption, "anilist.co/anime/21") {
 		t.Errorf("caption = %q", caption)
 	}
-	if !strings.Contains(caption, "\nEpisode: 1\n") || !strings.Contains(caption, "\nSource: ep1.mkv\n") {
-		t.Errorf("caption lost native fields: %q", caption)
+	if !strings.Contains(caption, "\n│ Episode: 1\n") || !strings.Contains(caption, "\n│ Source: ep1.mkv\n") {
+		t.Errorf("caption lost framed fields: %q", caption)
 	}
-	for _, glyph := range []string{"╭", "╰", "│"} {
-		if strings.Contains(caption, glyph) {
-			t.Errorf("caption still has frame glyph %q: %q", glyph, caption)
-		}
+	if !strings.HasSuffix(caption, "\n╰─") {
+		t.Errorf("caption missing frame closer: %q", caption)
 	}
 }
 
