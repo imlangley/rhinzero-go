@@ -19,6 +19,17 @@
 > Setelah data diverifikasi barulah switch serial Node stop → Go start, cek
 > ledger/health/WA/device, dan pertahankan backup Node terkini untuk rollback.
 
+## Batch stiker, teks native, dan picker interactive - 2026-11-27 (ACTIVE)
+
+- Batch kedua setelah uji device: tiga commit di-merge ke `fix/big-batch2-20261127` dari `e106e0f` (PR #20 cap gambar 16 MiB sudah merged dan belum di-deploy).
+- `.ss`/stiker: predictor v1 dipulihkan (probe 1 detik, margin 1.12, maksimum 3 encode) lalu ladder penuh sebagai upaya terakhir; durasi turun ke 6/4 detik hanya bila ukuran tetap melampaui batas dan Opus ikut dipotong; error encoder tidak lagi ditelan sehingga timeout muncul sebagai `context.DeadlineExceeded`, bukan "video too complex". Fase stiker punya budget 120 detik sendiri, terpisah dari trim/Opus/PCM.
+- Aspek: video dan fallback statis sekarang `scale=...:force_original_aspect_ratio=decrease` + `pad` transparan, bukan stretch ke kotak 1:1. Ladder statis dapat tangga sisi 512/384/320/256.
+- `.smeme` sekarang benar-benar menggambar teks: aturan v1 (uppercase, wrap 10 karakter/3 baris, ukuran `min(72,max(12,w/ceil(longest*0.68)))`, outline hitam 2px, margin 10, gap 6). Font Impact dibaca runtime dari `RHINZERO_MEME_FONT` → `/opt/rhinzero/data/impact.ttf` → `../rhinzero/data/impact.ttf`, fallback embedded GoBold; file berlisensi tidak masuk repo.
+- Teks: `uiCard` tidak lagi memakai frame `╭─│╰─`; heading `*UPPER*`, satu fakta per baris, `- ` native, `uiCommand` single-backtick, satu hint italic. `downloader_caption`, `anime`, `pack`, `owner`, `personal`, `group` ikut kontrak ini.
+- `.bc` interactive: teks selalu dikirim dulu, lalu quick replies mode (Chat grup/SW grup/Batal), list target 50 baris pertama dengan highlight jumlah grup, list yang sama untuk multi-pick, dan quick replies Kirim/Batal pada konfirmasi. Mode SW grup hanya quick replies karena status grup tidak punya permukaan native-flow. Error build/send interactive hanya di-log.
+- Gate lokal: `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...` (40 paket ok, 0 FAIL), `golangci-lint run` 0 issues, `gofmt -l .` kosong, `git diff --check` bersih. Race hanya di CI (tidak ada compiler C lokal).
+- Belum diverifikasi: render stiker letterbox/animasi pendek di WhatsApp, glyph Impact di device, apakah klien Android/iOS merender `- ` dan `>` sebagai list/quote, dan batas baris list WhatsApp (Go tidak memvalidasi batas client).
+
 ## Perbaikan pasca-deploy dan uji device - 2026-11-27 (ACTIVE)
 
 - PR #17 merged `a8b4c98`: schema v8 menyimpan `commands`/`stickers` per anggota grup; PR #18 merged `0c46b3d`: `WA_PROCESS_AFTER_MS` menolak pesan lama yang sudah diproses v1. Keduanya sudah di-deploy ke `/opt/rhinzero-go` dengan backup.
