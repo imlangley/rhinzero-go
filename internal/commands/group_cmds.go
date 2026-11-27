@@ -1105,7 +1105,7 @@ func (d *Deps) listGroupsCmd() dispatch.HandlerFunc {
 			if name == "" {
 				name = gc.JID
 			}
-			g += fmt.Sprintf("\n%d. %s\n   %s", i+1, name, gc.JID)
+			g += fmt.Sprintf("\n%d. %s\n%s", i+1, name, gc.JID)
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, g)
 	}
@@ -1135,7 +1135,7 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 				uiFact("Jumlah Member", fmt.Sprintf("%d", rec.Size)),
 				uiFact("Pembuat Grup", jidUserOr(rec.Owner, "Tak diketahui")),
 				uiFact("Dibuat pada", rec.Created.Format("2006-01-02 15:04:05")),
-				uiFact("isBotAdmin", boolMark(rec.IsBotAdmin)),
+				uiFact("Bot admin", boolMark(rec.IsBotAdmin)),
 			),
 			uiCard("PENGATURAN GRUP",
 				uiItem("Announce (Hanya Admin Bisa Chat): "+yesNo(rec.Announce)),

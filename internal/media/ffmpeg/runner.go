@@ -78,8 +78,8 @@ func (r *Runner) run(ctx context.Context, input io.Reader, args ...string) ([]by
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return nil, fmt.Errorf("ffmpeg: timeout after %v", r.Timeout)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("ffmpeg: aborted after %v: %w", r.Timeout, ctxErr)
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if len(detail) > 500 {
@@ -94,14 +94,28 @@ func (r *Runner) run(ctx context.Context, input io.Reader, args ...string) ([]by
 	return out, nil
 }
 
-// EncodeImageToWebP encodes src (PNG/JPEG/etc.) as a still WebP at quality.
-func (r *Runner) EncodeImageToWebP(ctx context.Context, src []byte, quality int) ([]byte, error) {
+// squareFilter letterboxes the frame onto a transparent square canvas. The
+// source keeps its aspect ratio (no distortion) and nothing is cropped.
+func squareFilter(side, fps int) string {
+	filter := ""
+	if fps > 0 {
+		filter = fmt.Sprintf("fps=%d,", fps)
+	}
+	return filter + fmt.Sprintf(
+		"scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba,setsar=1",
+		side, side, side, side,
+	)
+}
+
+// EncodeImageToWebP encodes src (PNG/JPEG/etc.) as a still WebP at tier.
+func (r *Runner) EncodeImageToWebP(ctx context.Context, src []byte, tier Tier) ([]byte, error) {
 	if len(src) == 0 {
 		return nil, errors.New("ffmpeg: empty image input")
 	}
 	args := []string{
 		"-vcodec", "libwebp",
-		"-q:v", fmt.Sprintf("%d", quality),
+		"-vf", squareFilter(tier.MaxSide, 0),
+		"-q:v", fmt.Sprintf("%d", tier.Quality),
 		"-compression_level", "2",
 		"-preset", "icon",
 		"-threads", "0",
@@ -117,7 +131,7 @@ func (r *Runner) EncodeVideoToWebP(ctx context.Context, src []byte, t Tier, dura
 	if len(src) == 0 {
 		return nil, errors.New("ffmpeg: empty video input")
 	}
-	filter := fmt.Sprintf("fps=%d,scale=%d:%d,format=rgba,setsar=1", t.FPS, t.MaxSide, t.MaxSide)
+	filter := squareFilter(t.MaxSide, t.FPS)
 	args := []string{
 		"-ss", "0",
 		"-t", fmt.Sprintf("%d", int(durationSeconds)),

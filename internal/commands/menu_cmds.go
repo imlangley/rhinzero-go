@@ -163,9 +163,8 @@ type menuHeaderPreparer interface {
 // command/category lines, never truncated mid-row.
 const menuTextChunkRunes = 5500
 
-// chunkMenuText splits a rendered menu at line boundaries so every chunk is an
-// independently framed card: the first line (`╭─ …`) and closing `╰─` are
-// re-emitted per chunk, all complete command rows survive exactly once, and no
+// chunkMenuText splits a rendered menu at line boundaries so every chunk keeps
+// the first-line `*HEADING*`: complete command rows survive exactly once and no
 // hint/notice line is duplicated. A single row longer than the cap stays whole
 // in its own chunk.
 func chunkMenuText(text string) []string {
@@ -173,12 +172,11 @@ func chunkMenuText(text string) []string {
 	if utf8.RuneCountInString(text) <= menuTextChunkRunes {
 		return []string{text}
 	}
-	// The card frame: everything between the header line and the closing ╰─.
-	var head, body, tail []string
-	if n := len(lines); n > 1 && strings.HasPrefix(lines[0], "╭─") && lines[n-1] == "╰─" {
+	// The bold heading is the only card marker now; re-emit it per chunk.
+	var head, body []string
+	if n := len(lines); n > 1 && strings.HasPrefix(lines[0], "*") && strings.HasSuffix(lines[0], "*") {
 		head = lines[:1]
-		body = lines[1 : n-1]
-		tail = lines[n-1:]
+		body = lines[1:]
 	} else {
 		return []string{text} // not a card: send as one piece
 	}
@@ -190,7 +188,6 @@ func chunkMenuText(text string) []string {
 			return
 		}
 		card := append(append([]string{}, head...), cur...)
-		card = append(card, tail...)
 		chunks = append(chunks, strings.Join(card, "\n"))
 		cur = nil
 		size = 0
@@ -247,7 +244,7 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 		if variant == "document" {
 			// v1 sends a PDF document first, then the plain interactive list.
 			// Helvetica is WinAnsi-only, so the PDF uses a plain ASCII listing
-			// (the framed text card above/below still carries the theme).
+			// (the native text card above/below still carries the theme).
 			if doc, ok := dp.Media.(DocumentMessenger); ok {
 				pdf := buildTextPDF(renderMenuPlain(prefix, categories))
 				if err := doc.SendDocument(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "Rhinzero Menu.pdf", "application/pdf", pdf); err != nil {
@@ -334,7 +331,7 @@ func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, p
 	if url := dp.menuWebURL(); url != "" {
 		ctas = append(ctas, interactive.CTA{Text: "Kanal WhatsApp", URL: url})
 	}
-	body := "Pilih kategori di bawah." + menuFallbackNotice(prefix)
+	body := "Pilih kategori di bawah."
 	if variant == "linkpreview" {
 		if url := dp.menuWebURL(); url != "" {
 			body = "Web: " + url + "\n" + body
@@ -444,7 +441,7 @@ func asciiOnly(s string) string {
 }
 
 func renderMenuSummary(botName, pushName, role, prefix string, categories []dispatch.CatalogEntry) string {
-	rows := []string{botName + " · " + role, "*Kategori*"}
+	rows := []string{botName + " · " + role, "*KATEGORI*"}
 	for _, cat := range categories {
 		rows = append(rows, uiItem(fmt.Sprintf("%s · %d perintah", menuCategoryLabel(cat.Category), len(cat.Commands))))
 	}
