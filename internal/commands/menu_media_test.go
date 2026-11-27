@@ -233,7 +233,7 @@ func TestMenuConsumesStoredMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Text fallback first, then media, then the interactive list.
-	if replies := h.msgr.replies; len(replies) == 0 || !strings.Contains(replies[len(replies)-1], "Kategori") {
+	if replies := h.msgr.replies; len(replies) == 0 || !strings.Contains(replies[len(replies)-1], "KATEGORI") {
 		t.Fatalf("menu text fallback = %v", h.msgr.replies)
 	}
 	if len(media.images) != 1 {
@@ -266,7 +266,7 @@ func TestMenuConsumesStoredMedia(t *testing.T) {
 	if err := invokeUX(t, h2, uxEnvelope("menu"), true); err != nil {
 		t.Fatal(err)
 	}
-	if out := h2.msgr.replies[len(h2.msgr.replies)-1]; !strings.Contains(out, "Kategori") {
+	if out := h2.msgr.replies[len(h2.msgr.replies)-1]; !strings.Contains(out, "KATEGORI") {
 		t.Fatalf("media failure must fall back to the text menu: %q", out)
 	}
 

@@ -18,45 +18,36 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-// PROVISIONAL (operator mandate 2026-11-26): the goldens in this file pin the
-// current v1-derived cyberBox frame ONLY to keep the merged gate green. The
-// latest mandate -- ALL bot-owned WhatsApp text UI consistent and improved vs
-// v1, and native interactive LIST rows title+id only (no description/desc) --
-// supersedes the byte-identical v1 frame. A designer presentation patch
-// (isolated current-main snapshot, no commits) will replace these frame
-// expectations; do NOT treat the exact frame bytes as final. Presentation-only:
-// the merged semantic fixes (empty completion, revoke, input validation) are not
-// theme tests and remain locked.
+// Operator mandate 2026-11-27: every bot-owned WhatsApp text uses native
+// formatting (bold heading, one fact per line, `inline` commands, _hint_),
+// no box art. These tests pin that contract while keeping the semantic fixes
+// (empty completion, revoke, input validation) locked.
 
-// TestAboutUsesCanonicalFrame pins the v1 Rhinzero presentation frame on the
-// runtime .about reply (v1 toolkit/ui/messageText.js cyberBox: ╭─⬡〔 ✦ *TITLE*
-// 〕─⬡ / │ ▸ line / ╰─⬡) with the configured runtime BotName. RED until the
-// theme renderer lands; underlying facts (version/commit/go/uptime/latency)
-// stay the same.
-func TestAboutUsesCanonicalFrame(t *testing.T) {
+// TestAboutUsesNativeHeading pins the WhatsApp-native .about card: brand
+// heading verbatim on the first line, one fact per line, no box art.
+func TestAboutUsesNativeHeading(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "theme-a1", userJID, "about")
 
-	if !strings.HasPrefix(out, "╭─ *TestBot*") {
-		t.Fatalf("about missing canonical card frame head:\n%s", out)
+	if !strings.HasPrefix(out, "*TestBot*\n") {
+		t.Fatalf("about missing bold heading:\n%s", out)
 	}
-	if !strings.Contains(out, "│ Uptime: ") {
+	if !strings.Contains(out, "\nUptime: ") {
 		t.Fatalf("about missing uptime line:\n%s", out)
 	}
-	if !strings.Contains(out, "│ Latensi dispatch: ") {
+	if !strings.Contains(out, "\nLatensi dispatch: ") {
 		t.Fatalf("about missing latency line:\n%s", out)
 	}
-	if !strings.HasSuffix(out, "╰─") {
-		t.Fatalf("about missing canonical short foot:\n%s", out)
-	}
-	if strings.Contains(out, "✦") || strings.Contains(out, "╰────────────────⬡") {
-		t.Fatalf("about still uses the retired frame:\n%s", out)
+	for _, glyph := range []string{"╭", "╰", "│", "✦", "◦"} {
+		if strings.Contains(out, glyph) {
+			t.Fatalf("about still has frame glyph %q:\n%s", glyph, out)
+		}
 	}
 }
 
-// ---------- six core surfaces share the frame ----------
+// ---------- core surfaces share the native card ----------
 
-func TestAllCoreSurfacesUseCanonicalFrame(t *testing.T) {
+func TestAllCoreSurfacesUseNativeHeading(t *testing.T) {
 	h := newHarness(t)
 	cases := []struct {
 		name string
@@ -64,16 +55,19 @@ func TestAllCoreSurfacesUseCanonicalFrame(t *testing.T) {
 	}{{"menu", nil}, {"about", nil}, {"profile", nil}, {"pricing", nil}, {"affinity", nil}}
 	for _, tc := range cases {
 		out := h.reply(t, "frame-"+tc.name, userJID, tc.name, tc.args...)
-		if !strings.Contains(out, "╭─ *") {
-			t.Fatalf(".%s missing canonical card frame:\n%s", tc.name, out)
+		first, _, _ := strings.Cut(out, "\n")
+		if !strings.HasPrefix(first, "*") || !strings.HasSuffix(first, "*") {
+			t.Fatalf(".%s first line is not a bold heading:\n%s", tc.name, out)
 		}
-		if strings.Contains(out, "✦") || strings.Contains(out, "│ ◦ ") {
-			t.Fatalf(".%s still uses the retired ✦/◦ frame:\n%s", tc.name, out)
+		for _, glyph := range []string{"╭", "╰", "│", "✦", "◦"} {
+			if strings.Contains(out, glyph) {
+				t.Fatalf(".%s still has frame glyph %q:\n%s", tc.name, glyph, out)
+			}
 		}
 	}
 	setHub := h.reply(t, "frame-set", ownerJID, "set")
-	if !strings.Contains(setHub, "╭─ *PENGATURAN*") {
-		t.Fatalf(".set hub missing canonical frame:\n%s", setHub)
+	if !strings.HasPrefix(setHub, "*PENGATURAN*\n") {
+		t.Fatalf(".set hub missing bold heading:\n%s", setHub)
 	}
 }
 
@@ -100,17 +94,14 @@ func TestSetHubKeepsAllSixKeysAndValues(t *testing.T) {
 	}
 }
 
-// TestMenuPrimaryHeaderUsesCanonicalFrame pins the menu's own header — both
-// the text fallback and the interactive list header title — on the canonical
-// ✦ frame with runtime BotName, role and command count (already-known facts
-// only). RED until the menu header routes through cyberBox.
-// PROVISIONAL: frame bytes are superseded by the 2026-11-26 operator UI mandate.
-func TestMenuPrimaryHeaderUsesCanonicalFrame(t *testing.T) {
+// TestMenuPrimaryHeaderUsesNativeHeading pins the menu's own header on the
+// native bold heading with runtime BotName and role.
+func TestMenuPrimaryHeaderUsesNativeHeading(t *testing.T) {
 	h := newHarness(t)
 
 	textMenu := h.reply(t, "theme-mh1", userJID, "menu")
-	if !strings.HasPrefix(textMenu, "╭─ *MENU*\n│ TestBot · Pengguna\n") {
-		t.Fatalf("menu text header not on canonical frame:\n%s", textMenu)
+	if !strings.HasPrefix(textMenu, "*MENU*\nTestBot · Pengguna\n") {
+		t.Fatalf("menu text header not on native heading:\n%s", textMenu)
 	}
 	if !strings.Contains(textMenu, " perintah") {
 		t.Fatalf("menu header lost category count facts:\n%s", textMenu)
@@ -307,9 +298,9 @@ func TestAboutPreservesBuildInfoFacts(t *testing.T) {
 	version, commit, goVer := buildinfo.Summary()
 	out := h.reply(t, "about-facts", userJID, "about")
 	for _, want := range []string{
-		"│ Versi: " + version,
-		"│ Go: " + goVer,
-		"│ Commit: " + commit,
+		"Versi: " + version,
+		"Go: " + goVer,
+		"Commit: " + commit,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("about lost buildinfo fact %q:\n%s", want, out)
