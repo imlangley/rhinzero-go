@@ -492,9 +492,15 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 		return nil, fmt.Errorf("ffmpeg: conversion canceled before ffmpeg: %w", err)
 	}
 	r := NewRunner()
-	if r.Timeout > 0 {
+	timeout := r.Timeout
+	if timeout > 0 {
+		// Respect a caller-supplied deadline when it is longer: .ss gives its
+		// re-encode phase 180s, which a hard 60s override was cutting short.
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) > timeout {
+			timeout = time.Until(deadline)
+		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, r.Timeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	outPath := filepath.Join(dir, "output.bin")
@@ -511,7 +517,7 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if errors.Is(ctxErr, context.DeadlineExceeded) {
-				return nil, fmt.Errorf("ffmpeg: conversion timed out after %s: %w", r.Timeout, ctxErr)
+				return nil, fmt.Errorf("ffmpeg: conversion timed out after %s: %w", timeout, ctxErr)
 			}
 			return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", ctxErr)
 		}
