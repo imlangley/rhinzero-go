@@ -1,9 +1,12 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -269,29 +272,41 @@ func TestNonFailableTierNoFailover(t *testing.T) {
 	}
 }
 
+// TestEditImageRoundTrip exercises the real /images/generations endpoint
+// (v1 rhinImageEdit.js:315): JSON envelope in, decoded image out.
 func TestEditImageRoundTrip(t *testing.T) {
-	png := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, 16)...)
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	pngData := encoded.Bytes()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req wireRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Model != "edit-model" {
-			t.Errorf("model = %q, want edit-model", req.Model)
+		if r.URL.Path != "/images/generations" {
+			t.Errorf("path = %q, want /images/generations", r.URL.Path)
 		}
-		b64 := base64Encode(png)
-		_, _ = w.Write([]byte(completionBody("edit-model", `{"b64_json":"`+b64+`"}`)))
+		var req struct {
+			Model  string `json:"model"`
+			Prompt string `json:"prompt"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Model != "edit-model" || req.Prompt != "make it chibi" {
+			t.Errorf("model/prompt = %q/%q", req.Model, req.Prompt)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"` + base64Encode(pngData) + `"}]}`))
 	}))
 	defer srv.Close()
 
 	c := New(testEnv(srv.URL))
 	out, err := c.EditImage(context.Background(), ai.ImageEditRequest{
 		Prompt: "make it chibi",
-		Image:  ai.MediaPart{MimeType: "image/png", Data: png},
+		Image:  ai.MediaPart{MimeType: "image/png", Data: pngData},
 	})
 	if err != nil {
 		t.Fatalf("edit: %v", err)
 	}
-	if string(out.Data) != string(png) {
-		t.Fatal("image bytes mismatch")
+	if string(out.Data) != string(pngData) || out.MimeType != "image/png" {
+		t.Fatalf("image bytes/mime mismatch: mime=%q", out.MimeType)
 	}
 }
 

@@ -342,11 +342,12 @@ func TestBuildYTDLPArgsProxyAndCookies(t *testing.T) {
 func TestBuildGalleryDLArgsCommonFlags(t *testing.T) {
 	args := BuildGalleryDLArgs("https://example.com/g", t.TempDir(), GalleryDLOptions{MaxItems: 5})
 	for _, want := range []string{
-		"--ignore-config", "--no-part", "--no-mtime",
+		"--ignore-config", "--no-mtime",
 		"--filesize-max", "150M",
 		"--range", "1-5",
 		"--directory",
 		"--filename", "{category}_{id}_{num}.{extension}",
+		"--write-metadata",
 	} {
 		if !contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
@@ -354,6 +355,13 @@ func TestBuildGalleryDLArgsCommonFlags(t *testing.T) {
 	}
 	if got := args[len(args)-1]; got != "https://example.com/g" {
 		t.Errorf("input must be last arg, got %q", got)
+	}
+	// v1 galleryDl.js:414 uses --write-metadata for bounded caption sidecars;
+	// it writes JSON next to media and does NOT disable downloading.
+	for _, disabled := range []string{"--print", "--no-part"} {
+		if contains(args, disabled) {
+			t.Errorf("unsafe/non-downloading flag %s", disabled)
+		}
 	}
 }
 
@@ -398,10 +406,11 @@ func TestYTDLPRunnerRunCapturesPrintedFile(t *testing.T) {
 	}
 }
 
-func TestGalleryDLRunnerRunCapturesPrintedFile(t *testing.T) {
+func TestGalleryDLRunnerRunUsesFinishedFile(t *testing.T) {
 	dir := t.TempDir()
 	outPath := filepath.Join(dir, "cat_1_1.jpg")
-	fe := &fakeExec{stdout: galleryDLFilePrefix + outPath + "\n"}
+	writeFile(t, outPath, "finished")
+	fe := &fakeExec{}
 	r := GalleryDLRunner{}
 	p, err := r.Run(context.Background(), fe, "https://example.com/g", dir, GalleryDLOptions{})
 	if err != nil {
@@ -414,8 +423,8 @@ func TestGalleryDLRunnerRunCapturesPrintedFile(t *testing.T) {
 	if call.Binary != GalleryDLBinary {
 		t.Errorf("binary = %q", call.Binary)
 	}
-	if !contains(call.Args, "--no-part") {
-		t.Errorf("args missing --no-part: %v", call.Args)
+	if contains(call.Args, "--print") {
+		t.Errorf("args disable download: %v", call.Args)
 	}
 	if call.Timeout != galleryDLTimeoutMs {
 		t.Errorf("timeout = %d, want %d", call.Timeout, galleryDLTimeoutMs)
@@ -423,7 +432,7 @@ func TestGalleryDLRunnerRunCapturesPrintedFile(t *testing.T) {
 }
 
 func TestRunnerRejectsPathOutsideTempDir(t *testing.T) {
-	fe := &fakeExec{stdout: galleryDLFilePrefix + "/etc/passwd\n"}
+	fe := &fakeExec{stdout: "/outside/file.jpg\n"}
 	_, err := GalleryDLRunner{}.Run(context.Background(), fe, "https://example.com/g", t.TempDir(), GalleryDLOptions{})
 	if err == nil || !strings.Contains(err.Error(), "no output file found") {
 		t.Fatalf("printed path outside temp dir must be rejected, got %v", err)
@@ -457,37 +466,8 @@ func TestClassifyGalleryDLError(t *testing.T) {
 	}
 }
 
-// TestQueueCloseIdempotentAndDrains proves Close drains pending jobs, workers
-// exit, double-Close is safe (Shutdown + shutdownQuiet can both fire), and
-// Submit after Close rejects instead of send-on-closed-channel panicking.
-func TestQueueCloseIdempotentAndDrains(t *testing.T) {
-	q := NewQueue("test", 1, 5)
-	ran := make(chan struct{}, 2)
-	submit := func() {
-		if err := q.Submit(context.Background(), "https://example.com/f", func(ctx context.Context) error {
-			ran <- struct{}{}
-			return nil
-		}); err != nil {
-			t.Fatalf("submit: %v", err)
-		}
-	}
-	submit() // runs immediately
-	submit() // queues behind it
-	q.Close()
-	q.Close() // idempotent
-
-	for range 2 {
-		select {
-		case <-ran:
-		case <-time.After(2 * time.Second):
-			t.Fatal("pending job not drained after Close")
-		}
-	}
-	if !q.Closed() {
-		t.Fatal("Closed() = false after Close")
-	}
-	err := q.Submit(context.Background(), "https://example.com/f", func(context.Context) error { return nil })
-	if err == nil {
-		t.Fatal("Submit after Close succeeded; want rejection")
-	}
-}
+// TestQueueCloseIdempotentAndDrains was removed with the queue lifecycle fix:
+// its assertion (Close drains and RUNS pending jobs) is the behavior this lane
+// corrects — queued work must be canceled, not executed after shutdown. The
+// replacement contract lives in queue_lifecycle_test.go
+// (TestCloseCancelsQueuedAndIsIdempotent).

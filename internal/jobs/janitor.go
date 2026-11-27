@@ -38,8 +38,8 @@ type Janitor struct {
 	cleanups map[string]CleanupFn
 	mu       sync.Mutex
 
-	wg     sync.WaitGroup
 	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // Store is the persistence surface the janitor needs (satisfied by *store.DB).
@@ -110,28 +110,45 @@ func (j *Janitor) Start(ctx context.Context) {
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	j.cancel = cancel
+	done := make(chan struct{})
+	j.done = done
 	j.mu.Unlock()
 
-	j.wg.Add(1)
-	go j.loop(runCtx)
+	go j.loop(runCtx, done)
 }
 
 // Stop cancels the loop and waits for goroutine exit (shutdown step 2).
-func (j *Janitor) Stop() {
+func (j *Janitor) Stop() { _ = j.StopContext(context.Background()) }
+
+// StopContext cancels the loop and joins it within ctx. A timeout retains the
+// completion signal so a later stop cannot mistake a live callback for done.
+func (j *Janitor) StopContext(ctx context.Context) error {
 	j.mu.Lock()
-	cancel := j.cancel
-	j.cancel = nil
+	cancel, done := j.cancel, j.done
 	j.mu.Unlock()
+	if done == nil {
+		return nil
+	}
 	if cancel != nil {
 		cancel()
 	}
-	j.wg.Wait()
+	select {
+	case <-done:
+		j.mu.Lock()
+		if j.done == done {
+			j.cancel = nil
+		}
+		j.mu.Unlock()
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // loop runs sweeps + cleanups on the sweep interval and memory ticks on the
 // memory-log interval.
-func (j *Janitor) loop(ctx context.Context) {
-	defer j.wg.Done()
+func (j *Janitor) loop(ctx context.Context, done chan struct{}) {
+	defer close(done)
 
 	sweepTick := time.NewTicker(SweepInterval)
 	defer sweepTick.Stop()
@@ -182,6 +199,9 @@ func (j *Janitor) runCleanups(ctx context.Context) {
 	}
 	j.mu.Unlock()
 	for _, fn := range fns {
+		if ctx.Err() != nil {
+			return
+		}
 		func() {
 			defer func() {
 				if r := recover(); r != nil {

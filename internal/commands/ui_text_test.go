@@ -1,0 +1,117 @@
+package commands
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/download"
+)
+
+// uiAllowedNonASCII is the whole non-ASCII set the theme may emit: one
+// box-drawing frame family plus the middle dot. Everything else must be ASCII.
+var uiAllowedNonASCII = map[rune]bool{
+	'╭': true, '─': true, '╰': true, '│': true, '·': true,
+	// Functional truncation marker is ASCII "..." — no decorative non-ASCII.
+}
+
+// assertThemeCodepoints fails on any non-ASCII code point outside the allowed
+// frame family, including emoji, variation selectors, ZWJ and the forbidden v1
+// decorations. It is the enforcement behind ADDENDUM 3.
+func assertThemeCodepoints(t *testing.T, name, out string) {
+	t.Helper()
+	for _, r := range out {
+		if r < 0x80 || uiAllowedNonASCII[r] {
+			continue
+		}
+		t.Errorf("%s contains disallowed code point U+%04X %q", name, r, string(r))
+	}
+}
+
+// TestUICardFrame locks the one card shape every user-facing command uses.
+// A change here changes the whole bot's look, so it must be deliberate.
+func TestUICardFrame(t *testing.T) {
+	got := uiCard("STATUS", uiFact("Plan", "Free"), uiFact("Kosong", ""), uiItem("Umum · 7 perintah"))
+	want := "╭─ *STATUS*\n│ Plan: Free\n│ Kosong\n│ - Umum · 7 perintah\n╰─"
+	if got != want {
+		t.Fatalf("card = %q, want %q", got, want)
+	}
+	assertThemeCodepoints(t, "card", got)
+}
+
+// TestUICardFramesMultilineRows proves a raw multiline row keeps the frame on
+// every logical line and a heading is bolded exactly once.
+func TestUICardFramesMultilineRows(t *testing.T) {
+	got := uiCard("STATUS", "baris satu\nbaris dua")
+	want := "╭─ *STATUS*\n│ baris satu\n│ baris dua\n╰─"
+	if got != want {
+		t.Fatalf("multiline card = %q, want %q", got, want)
+	}
+	if strings.Count(got, "*STATUS*") != 1 || strings.Contains(got, "**") {
+		t.Fatalf("heading markup = %q", got)
+	}
+}
+
+func TestUIJoinAndNote(t *testing.T) {
+	if got := uiJoin("a", "", "b"); got != "a\n\nb" {
+		t.Fatalf("join = %q", got)
+	}
+	if got := uiNote("  pilih di bawah  "); got != "_pilih di bawah_" {
+		t.Fatalf("note = %q", got)
+	}
+	if got := uiCommand("!menu"); got != "```!menu```" {
+		t.Fatalf("command = %q", got)
+	}
+}
+
+// TestMenuCardsShareTheTheme keeps .menu's screens on the same frame, proves
+// the fallback notice rides every .menu text reply, and enforces the
+// code-point contract on the real renderer output.
+func TestMenuCardsShareTheTheme(t *testing.T) {
+	categories := []dispatch.CatalogEntry{
+		{Category: "umum", Commands: []dispatch.CommandInfo{{Name: "menu", Description: "Daftar semua perintah"}}},
+		{Category: "group", Commands: []dispatch.CommandInfo{{Name: "kick"}}},
+	}
+	summary := renderMenuSummary("TestBot", "Teman", "Pengguna", "!", categories)
+	for _, want := range []string{
+		"╭─ *MENU*",
+		"│ TestBot · Pengguna",
+		"│ *Kategori*",
+		"│ - Umum · 1 perintah",
+		"│ - Grup · 1 perintah",
+		"│ Pilih kategori di bawah.",
+		"│ Semua perintah: ```!menu all```",
+		"List atau tombol tidak muncul? Ketik ```!allmenu```",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary missing %q:\n%s", want, summary)
+		}
+	}
+	assertThemeCodepoints(t, "summary", summary)
+
+	list := renderMenuList("!", "all", categories)
+	if !strings.HasPrefix(list, "╭─ *MENU*\n│ *UMUM*\n│ - ```!menu``` · Daftar semua perintah\n│\n│ *GRUP*\n") {
+		t.Fatalf("list card shape changed:\n%s", list)
+	}
+	if !strings.Contains(list, "│ Ketik ```!menu <kategori>``` buat filter.") {
+		t.Fatalf("all-menu hint missing:\n%s", list)
+	}
+	assertThemeCodepoints(t, "list", list)
+}
+
+// TestConvertedScreensUseThemeGlyphs guards the wide sweep: converted status,
+// key-checker, newsletter and downloader captions emit only the allowed frame
+// family. Functional passthrough (reaction glyphs, AI source markers, pack
+// watermark) is intentionally outside this set.
+func TestConvertedScreensUseThemeGlyphs(t *testing.T) {
+	var kc keyCheckerData
+	kc.Limit, kc.Usage, kc.Remaining = 100, 3, 97
+	kc.Features = map[string]struct {
+		Max int `json:"max"`
+		Use int `json:"use"`
+		Hit int `json:"hit"`
+	}{"tts": {Max: 10, Use: 1, Hit: 1}}
+	assertThemeCodepoints(t, "keychecker", renderKeyChecker(kc, "k"))
+	assertThemeCodepoints(t, "newsletter", renderNewsletterInfo(NewsletterInfo{Name: "Kanal", Subscribers: 3}))
+	assertThemeCodepoints(t, "download", buildDownloadCaption(download.MediaMetadata{Title: "Judul", ViewCount: 12}, download.PlatformTikTok, 2048, "video.mp4"))
+}

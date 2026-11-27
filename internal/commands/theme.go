@@ -7,16 +7,6 @@ package commands
 
 import "strings"
 
-// botNameOf reads the runtime BotName, falling back to the v1 brand default.
-func botNameOf(dp *Deps) string {
-	if dp != nil && dp.Config != nil {
-		if snap := dp.Config.Snapshot(); snap != nil && snap.BotName != "" {
-			return snap.BotName
-		}
-	}
-	return "Rhinzero"
-}
-
 // cyberBox renders the canonical frame: a bold ✦ title row, one `│ ▸` row per
 // logical line, and the short ╰─⬡ foot. A logical line containing newlines
 // wraps with aligned `│` continuation rows (no ▸). Empty lines are dropped;

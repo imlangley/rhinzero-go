@@ -635,7 +635,15 @@ func TestRefundMediaFailedUsesSpecRatio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("media refund: %v", err)
 	}
-	if amount != 18 { // store rounds 35 * 0.5 up (refund never under-restores)
-		t.Fatalf("media refund amount = %d, want the 0.5 ratio of 35 (rounded up)", amount)
+	if amount != 17 {
+		t.Fatalf("media refund amount = %d, want the actual restored daily bucket 17", amount)
+	}
+	p, err = db.GetProfile(ctx, CanonicalUserJID(jid))
+	if err != nil || p.DailyCredits != 22 || p.Credits != 100 {
+		t.Fatalf("partial refund buckets = %+v, %v; want daily22/permanent100", p, err)
+	}
+	tx, err := db.GetTransaction(ctx, lease2.TxID)
+	if err != nil || tx.Refunded != amount || tx.Status != "refunded" {
+		t.Fatalf("partial refund ledger = %+v, %v", tx, err)
 	}
 }

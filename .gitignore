@@ -32,12 +32,14 @@ data/
 *.out
 coverage.txt
 coverage.html
+__pycache__/
 
 # Throwaway spikes
 /tmp/
 /spikes/
 
 # Agent / editor state
+.openchamber/
 .opencode*
 .claude/
 CLAUDE.md
@@ -45,3 +47,21 @@ CLAUDE.md
 .sisyphus/
 .kiro/
 graphify-out/
+
+# Working notes stay local (operator 2026-11-26): the ledger, STACK.md, the parity
+# decisions and the distilled v1 contracts are tracked; per-lane notes and
+# generated inventory data are not.
+plans/native-sticker-pack-port.md
+plans/porting-detail-*.md
+plans/stack-audit-*.md
+plans/v1-reading/*
+!plans/v1-reading/README.md
+!plans/v1-reading/coverage.md
+!plans/v1-reading/porting-contracts.md
+!plans/v1-reading/inventory.py
+!plans/v1-reading/test_inventory.py
+
+# BEGIN oh-my-opencode-slim worktrees
+.slim/worktrees/
+.slim/worktrees.json
+# END oh-my-opencode-slim worktrees

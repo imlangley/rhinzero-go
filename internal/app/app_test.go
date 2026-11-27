@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -64,7 +66,7 @@ func TestHermeticLifecycle(t *testing.T) {
 	bootElapsed := time.Since(bootStart)
 	t.Logf("boot-to-ready: %v", bootElapsed)
 	if bootElapsed >= 3*time.Second {
-		t.Fatalf("boot-to-ready %v exceeds the 3s budget (Blueprint §7b)", bootElapsed)
+		t.Fatalf("boot-to-ready %v exceeds the 3s budget (Blueprint ┬º7b)", bootElapsed)
 	}
 
 	base := fmt.Sprintf("http://%s", a.Addr)
@@ -190,6 +192,107 @@ func TestBootFailsOnCorruptConfig(t *testing.T) {
 	if readErr != nil || string(got) != string(corrupt) {
 		t.Fatalf("corrupt config was modified: %q (err %v)", got, readErr)
 	}
+	if err := a.Store.Ping(context.Background()); err == nil {
+		t.Fatal("failed Boot left the store open")
+	}
+	if _, err := a.packCache.Stats(context.Background(), packChat); err == nil {
+		t.Fatal("failed Boot left the sticker cache open")
+	}
+	if !a.YTQueue.Closed() || !a.GalleryQueue.Closed() {
+		t.Fatal("failed Boot left download queues open")
+	}
+	if err := a.Boot(context.Background()); err == nil {
+		t.Fatal("Boot reused a torn-down app")
+	}
+}
+
+func TestBootCanceledBeforeResourcesOpen(t *testing.T) {
+	env := testEnv(t)
+	a := New(Options{Env: env, SkipWhatsApp: true, BindAddr: "127.0.0.1:0"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := a.Boot(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Boot error = %v, want context.Canceled", err)
+	}
+	if a.Store != nil || a.HTTPServer != nil || a.YTQueue != nil {
+		t.Fatal("canceled Boot opened resources")
+	}
+}
+
+func TestConcurrentBootAndShutdownShareResources(t *testing.T) {
+	env := testEnv(t)
+	a := New(Options{Env: env, SkipWhatsApp: true, BindAddr: "127.0.0.1:0", TempRoot: env.AuthDir})
+	t.Cleanup(func() {
+		if err := a.Shutdown(context.Background()); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- a.Boot(context.Background()) }()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatalf("concurrent Boot: %v", err)
+		}
+	}
+	if err := a.Store.Ping(context.Background()); err != nil {
+		t.Fatalf("booted store: %v", err)
+	}
+	for range 2 {
+		go func() { done <- a.Shutdown(context.Background()) }()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatalf("concurrent Shutdown: %v", err)
+		}
+	}
+	if got := strings.Join(a.Steps(), ","); got != "flag,janitor_stopped,wa_disconnected,store_closed,http_stopped" {
+		t.Fatalf("concurrent shutdown repeated teardown: %s", got)
+	}
+	if err := a.Store.Ping(context.Background()); err == nil {
+		t.Fatal("concurrent Shutdown left store open")
+	}
+}
+
+func TestLifecycleGateRespectsCallerDeadline(t *testing.T) {
+	a := New(Options{Env: testEnv(t)})
+	a.lifecycleGate <- struct{}{} // an existing Boot/Shutdown owns the lifecycle
+	defer func() { <-a.lifecycleGate }()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := a.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown wait = %v", err)
+	}
+	if err := a.Boot(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("boot wait = %v", err)
+	}
+}
+
+func TestShutdownQueueTimeoutKeepsResourcesOpen(t *testing.T) {
+	a, _ := e2eApp(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	if err := a.YTQueue.Submit(context.Background(), "https://example.com/f", func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := a.Shutdown(ctx)
+	close(release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown queue timeout = %v", err)
+	}
+	if err := a.Store.Ping(context.Background()); err != nil {
+		t.Fatalf("closed store under live queue: %v", err)
+	}
+	if err := a.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func contains(haystack, needle string) bool {
@@ -216,7 +319,11 @@ func TestBootIdempotent(t *testing.T) {
 	if err := a.Boot(context.Background()); err != nil {
 		t.Fatalf("second Boot: %v", err)
 	}
-	t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
+	t.Cleanup(func() {
+		if err := a.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	})
 	if a.HTTPServer == nil || a.Store == nil || a.Janitor == nil {
 		t.Fatal("boot did not wire all subsystems")
 	}
@@ -245,14 +352,21 @@ func dmEvent(id, chat, sender, text string) *events.Message {
 
 // captureReply is the dispatch.ReplyMessenger fake capturing replies for the
 // e2e assertion.
-type captureReply struct{ texts []string }
+type captureReply struct {
+	texts   []string
+	revokes []string
+}
 
 func (c *captureReply) ReplyText(_ context.Context, _, _, _, text string) error {
 	c.texts = append(c.texts, text)
 	return nil
 }
-func (c *captureReply) React(context.Context, string, string, string) error         { return nil }
-func (c *captureReply) RevokeMessage(context.Context, string, string, string) error { return nil }
+func (c *captureReply) React(context.Context, string, string, string) error { return nil }
+func (c *captureReply) RevokeMessage(_ context.Context, _, sender, id string) error {
+	c.revokes = append(c.revokes, sender+"/"+id)
+	return nil
+}
+func (c *captureReply) Send(context.Context, string, *waE2E.Message) error { return nil }
 
 // e2eApp boots a headless App with a seeded config for the e2e dispatch tests.
 func e2eApp(t *testing.T) (*App, *captureReply) {
@@ -326,6 +440,132 @@ func TestHandleInboundMessageE2E(t *testing.T) {
 	// 5) Unknown command → unknown, no crash.
 	if got := a.HandleInboundMessage(context.Background(), dmEvent("E2E4", chat, sender, ".bukancommand")); got != dispatch.ResultUnknownCommand {
 		t.Fatalf("unknown command = %v, want ResultUnknownCommand", got)
+	}
+}
+
+// reactionKeyEvent builds a raw reaction frame. The key describes the TARGET
+// (author in Participant, FromMe for the bot's own message), while Info.Sender
+// is the REACTOR — they are intentionally independent.
+func reactionKeyEvent(id, chat, reactor, target, emoji, keyRemote, keyParticipant string, fromMe bool) *events.Message {
+	chatJID, _ := types.ParseJID(chat)
+	reactorJID, _ := types.ParseJID(reactor)
+	key := &waCommon.MessageKey{
+		ID: proto.String(target), RemoteJID: proto.String(keyRemote), FromMe: proto.Bool(fromMe),
+	}
+	if keyParticipant != "" {
+		key.Participant = proto.String(keyParticipant)
+	}
+	return &events.Message{Info: types.MessageInfo{
+		MessageSource: types.MessageSource{Chat: chatJID, Sender: reactorJID, IsGroup: chatJID.Server == types.GroupServer},
+		ID:            id, Timestamp: time.Unix(1700000000, 0),
+	}, Message: &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{
+		Text: proto.String(emoji), Key: key,
+	}}}
+}
+
+func reactionEvent(id, chat, reactor, target, emoji string) *events.Message {
+	return reactionKeyEvent(id, chat, reactor, target, emoji, chat, "", false)
+}
+
+func ownEvent(id, chat, text string) *events.Message {
+	chatJID, _ := types.ParseJID(chat)
+	botJID, _ := types.ParseJID("628123456789@s.whatsapp.net")
+	return &events.Message{Info: types.MessageInfo{
+		MessageSource: types.MessageSource{Chat: chatJID, Sender: botJID, IsFromMe: true},
+		ID:            id, Timestamp: time.Unix(1700000000, 0),
+	}, Message: &waE2E.Message{Conversation: proto.String(text)}}
+}
+
+func TestHandleInboundMessageReactionUsesTargetAndDispatchesNormally(t *testing.T) {
+	a, replies := e2eApp(t)
+	ctx := context.Background()
+	chat, author := "6282223334444@s.whatsapp.net", "6281111111111@s.whatsapp.net"
+	reactor := "6281999999999@s.whatsapp.net"
+
+	if got := a.HandleInboundMessage(ctx, dmEvent("target-1", chat, author, "menu")); got != dispatch.ResultOK {
+		t.Fatalf("target admission = %v", got)
+	}
+
+	// Reactor is a different user than the target author: still routes through
+	// the real dispatcher, credits and reply transport.
+	if got := a.HandleInboundMessage(ctx, reactionEvent("react-1", chat, reactor, "target-1", "📋")); got != dispatch.ResultOK {
+		t.Fatalf("reaction dispatch = %v, want ResultOK", got)
+	}
+	if len(replies.texts) == 0 || !strings.Contains(replies.texts[len(replies.texts)-1], "perintah") {
+		t.Fatalf("reaction result = %q, want menu reply", replies.texts)
+	}
+
+	cases := []struct {
+		name, id string
+		evt      *events.Message
+	}{
+		{"missing_target", "react-2", reactionEvent("react-2", chat, reactor, "missing", "📋")},
+		{"unsupported_emoji", "react-3", reactionEvent("react-3", chat, reactor, "target-1", "🙂")},
+		{"foreign_key_chat", "react-4", reactionKeyEvent("react-4", chat, reactor, "target-1", "📋", "6282999999999@s.whatsapp.net", "", false)},
+		{"mismatched_participant", "react-5", reactionKeyEvent("react-5", chat, reactor, "target-1", "📋", chat, "6281777777777@s.whatsapp.net", false)},
+		{"wrong_fromme", "react-6", reactionKeyEvent("react-6", chat, reactor, "target-1", "📋", chat, "", true)},
+	}
+	for _, tc := range cases {
+		before := len(replies.texts)
+		if got := a.HandleInboundMessage(ctx, tc.evt); got != dispatch.ResultOK {
+			t.Fatalf("%s: %v, want ignored", tc.name, got)
+		}
+		if len(replies.texts) != before {
+			t.Fatalf("%s dispatched: %q", tc.name, replies.texts[before:])
+		}
+	}
+
+	// Bot-authored target: FromMe=true and no participant is a valid target key.
+	if got := a.HandleInboundMessage(ctx, ownEvent("own-1", chat, ".menu")); got != dispatch.ResultOK {
+		t.Fatalf("own target admission = %v", got)
+	}
+	before := len(replies.texts)
+	if got := a.HandleInboundMessage(ctx, reactionKeyEvent("react-7", chat, author, "own-1", "📋", chat, "", true)); got != dispatch.ResultOK {
+		t.Fatalf("fromMe target reaction = %v, want ResultOK", got)
+	}
+	if len(replies.texts) <= before {
+		t.Fatal("fromMe target reaction produced no reply")
+	}
+}
+
+// TestReactionDeleteUsesReactorForGuards proves the reaction command inherits
+// the REACTOR's owner/admin rights, not the target author's. The target is a
+// third party's message in both cases.
+func TestReactionDeleteUsesReactorForGuards(t *testing.T) {
+	a, replies := e2eApp(t)
+	ctx := context.Background()
+	chat := "6282223334444@s.whatsapp.net"
+	author := "6281111111111@s.whatsapp.net"
+	reactor := "6281999999999@s.whatsapp.net"
+
+	if got := a.HandleInboundMessage(ctx, dmEvent("del-target", chat, author, "pesan orang lain")); got != dispatch.ResultOK {
+		t.Fatalf("target admission = %v", got)
+	}
+
+	// Non-owner reactor: shared usage guard denies, no revoke of the target.
+	beforeTexts, beforeRevokes := len(replies.texts), len(replies.revokes)
+	if got := a.HandleInboundMessage(ctx, reactionEvent("del-nonowner", chat, reactor, "del-target", "❌")); got != dispatch.ResultOK {
+		t.Fatalf("non-owner delete reaction = %v, want ResultOK (usage handled)", got)
+	}
+	if len(replies.revokes) != beforeRevokes {
+		t.Fatalf("non-owner reactor revoked target: %v", replies.revokes[beforeRevokes:])
+	}
+	if len(replies.texts) <= beforeTexts || !strings.Contains(replies.texts[len(replies.texts)-1], "admin grup") {
+		t.Fatalf("non-owner reactor reply = %q, want guard rejection", replies.texts[beforeTexts:])
+	}
+
+	// Owner reactor: owner guard authorizes the same target delete.
+	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
+		fc.Owner = []string{reactor}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+	if got := a.HandleInboundMessage(ctx, reactionEvent("del-owner", chat, reactor, "del-target", "🗑")); got != dispatch.ResultOK {
+		t.Fatalf("owner delete reaction = %v, want ResultOK", got)
+	}
+	if len(replies.revokes) != beforeRevokes+1 || replies.revokes[beforeRevokes] != author+"/del-target" {
+		t.Fatalf("owner revoke = %v, want one revoke of %s/del-target", replies.revokes, author)
 	}
 }
 
