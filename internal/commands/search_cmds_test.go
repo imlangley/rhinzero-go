@@ -26,23 +26,24 @@ import (
 // called". The NSFW args are captured so tests can prove the command layer
 // passes the policy decision to the provider explicitly.
 type fakeSearchClient struct {
-	pinterest    []string
-	pins         []search.Pin
-	videoURL     string
-	google       []string
-	results      []search.Result
-	pixivResults []search.Result
-	pixivErr     error
-	anime        []search.AnimeMatch
-	imageBytes   []byte
-	imageErr     error
-	videoBytes   []byte
-	videoErr     error
-	animeErr     error
-	pinterestErr error
-	waifuErr     error
-	providerErr  error
-	googleErr    error
+	pinterest     []string
+	pins          []search.Pin
+	videoURL      string
+	google        []string
+	results       []search.Result
+	pixivResults  []search.Result
+	pixivErr      error
+	anime         []search.AnimeMatch
+	imageBytes    []byte
+	imageErr      error
+	imageErrByURL map[string]error
+	videoBytes    []byte
+	videoErr      error
+	animeErr      error
+	pinterestErr  error
+	waifuErr      error
+	providerErr   error
+	googleErr     error
 
 	// Per-call sequences for pinvid: when non-nil they are indexed by call
 	// order, otherwise the single value fields above are used.
@@ -179,8 +180,11 @@ func (f *fakeSearchClient) TraceMoe(context.Context, []byte) ([]search.AnimeMatc
 	return f.anime, nil
 }
 
-func (f *fakeSearchClient) Image(context.Context, string) ([]byte, error) {
+func (f *fakeSearchClient) Image(_ context.Context, rawURL string) ([]byte, error) {
 	f.note("Image")
+	if err := f.imageErrByURL[rawURL]; err != nil {
+		return nil, err
+	}
 	return f.imageBytes, f.imageErr
 }
 
@@ -733,13 +737,16 @@ func TestSearchSendsAtMostMaxAmount(t *testing.T) {
 	}
 }
 
-// ── caption carries the real source URL ────────────────────────────────────
+// ── caption keeps title/body, never the source URL ────────────────────────
 
-func TestCaptionIncludesSource(t *testing.T) {
+func TestCaptionOmitsSource(t *testing.T) {
 	res := search.Result{Title: "Pick", Body: "Rating: safe", Source: "https://example.com/page"}
 	got := resultCaption("Fallback", res, 1)
-	if !strings.Contains(got, "Pick") || !strings.Contains(got, "Rating: safe") || !strings.Contains(got, "Source: https://example.com/page") {
+	if !strings.Contains(got, "Pick") || !strings.Contains(got, "Rating: safe") {
 		t.Errorf("caption = %q", got)
+	}
+	if strings.Contains(got, "Source:") || strings.Contains(got, "https://example.com/page") {
+		t.Errorf("caption still carries the source: %q", got)
 	}
 	got = resultCaption("Fallback", search.Result{URL: "https://x"}, 3)
 	if !strings.Contains(got, "Fallback #3") {
