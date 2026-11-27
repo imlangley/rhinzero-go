@@ -239,7 +239,7 @@ func TestBroadcastIntegrityPartialBatchTruthfulOutcome(t *testing.T) {
 	replies := h.msgr.replies[repliesBefore:]
 	reports := 0
 	for _, r := range replies {
-		if strings.Contains(r, "Broadcast Selesai") {
+		if strings.Contains(r, "BROADCAST SELESAI") {
 			reports++
 		}
 	}

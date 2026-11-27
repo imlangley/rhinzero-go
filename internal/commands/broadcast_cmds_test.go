@@ -913,7 +913,7 @@ func TestBroadcastLargeTargetNeedsSecondConfirm(t *testing.T) {
 	if got := len(h.msgr.sent()); got != 0 {
 		t.Fatalf("first confirm sent %d messages, want 0", got)
 	}
-	if extra := h.msgr.lastReply(t); !strings.Contains(extra, "Konfirmasi Ekstra") {
+	if extra := h.msgr.lastReply(t); !strings.Contains(extra, "KONFIRMASI EKSTRA") {
 		t.Fatalf("large-confirm body = %q", extra)
 	}
 	sess, ok := h.state.get(broadcastTestKey(), h.now)
