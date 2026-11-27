@@ -754,6 +754,49 @@ func TestCaptionOmitsSource(t *testing.T) {
 	}
 }
 
+// TestBatchCaptionMergesDetailIntoFirstImage pins the merged shape: the batch
+// range rides on the first image's caption, not a second text bubble.
+func TestBatchCaptionMergesDetailIntoFirstImage(t *testing.T) {
+	pick := search.Result{Title: "Pick"}
+	got := batchCaption("Fallback", "cats", pick, 1, 3, 3)
+	if got != "Pick\nhasil \"cats\" · gambar 1-3 dari 3" {
+		t.Errorf("caption = %q", got)
+	}
+	got = batchCaption("Fallback", "", pick, 1, 3, 3)
+	if got != "Pick\ngambar 1-3 dari 3" {
+		t.Errorf("caption without query = %q", got)
+	}
+	got = batchCaption("Fallback", "cats", pick, 1, 1, 1)
+	if got != "Pick" {
+		t.Errorf("single caption = %q, want title only", got)
+	}
+}
+
+// TestSearchBatchCaptionOmitsEmptyQuery covers .neko, which has no query: the
+// first caption keeps the range and drops the hasil row.
+func TestSearchBatchCaptionOmitsEmptyQuery(t *testing.T) {
+	client := &fakeSearchClient{results: sourcedResults(2), imageBytes: tinySearchPNG(t)}
+	media := &fakeMedia{}
+	reg, _ := newSearchHarness(t, client, media)
+
+	if _, err := runSearch(t, reg, media, "neko", ""); err != nil {
+		t.Fatalf("neko: %v", err)
+	}
+	if len(media.replies) != 0 {
+		t.Fatalf("replies = %v, want none", media.replies)
+	}
+	if len(media.imageCaptions) != 2 {
+		t.Fatalf("captions = %v, want 2", media.imageCaptions)
+	}
+	got := media.imageCaptions[0]
+	if strings.Contains(got, "hasil") || !strings.Contains(got, "gambar 1-2 dari 2") {
+		t.Fatalf("first caption = %q, want range only", got)
+	}
+	if strings.Contains(media.imageCaptions[1], "gambar ") {
+		t.Fatalf("later caption %q still carries detail", media.imageCaptions[1])
+	}
+}
+
 // ── real dispatcher: full refund, one hint, no provider call ───────────────
 
 // searchLedgerHarness wires a real Dispatcher over the search family with a
