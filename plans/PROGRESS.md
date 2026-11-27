@@ -19,8 +19,24 @@
 > Setelah data diverifikasi barulah switch serial Node stop → Go start, cek
 > ledger/health/WA/device, dan pertahankan backup Node terkini untuk rollback.
 
-## Batch stiker, teks native, dan picker interactive - 2026-11-27 (ACTIVE)
+## Batch koreksi UX, DM interactive, dan pager - 2026-11-28 (ACTIVE)
 
+- `.menu` render di grup tapi tidak di chat 1:1. Penyebab: `internal/wa/interactive/nodes.go` menambahkan `<bot biz_bot="1">` hanya untuk private chat; grup tanpa node itu berhasil. Node bot dihapus, `<biz interactive native_flow>` tetap.
+- Frame ASCII dikembalikan sesuai koreksi operator: `uiCard` lagi-lagi menghasilkan `╭─ *HEADING*`, `│ `, `╰─`, dengan bold/italic/backtick WA tetap dipertahankan. `.listuser` ikut memakai card.
+- `.s` sekarang bisa meme: `.s` polos = stiker biasa, `.s atas|bawah` = meme, `.smeme` tanpa teks = usage error. Satu helper render dipakai keduanya.
+- Pencarian gambar dapat quick reply `Lagi`/`Sebelumnya` untuk `.pin`, `.safebooru/.booru`, `.danbooru`, `.waifu`, `.neko`, `.openverse`, `.pixiv`. Id tombol membawa command yang diketik + `--geser <jumlah> --page <n>`; parser memperlakukan `--geser` sebagai ukuran halaman, bukan offset, sesuai v1. Tidak ada state server.
+- Gate lokal: `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...` (40 paket ok, 0 FAIL), `golangci-lint run` 0 issues, `gofmt -l .` kosong, `git diff --check` bersih.
+- Belum diverifikasi di device: apakah WhatsApp sekarang merender list/quick reply di chat 1:1 setelah node bot dihapus, dan tombol pager benar-benar muncul di bubble.
+
+## Fix render picker interactive di chat 1:1 - 2026-11-27 (subagent)
+
+- Branch `fix/dm-interactive-node-20261127` dari `b0f4c99` (worktree `dm-interactive-20261127`), belum commit/merge/deploy.
+- Penyebab dugaan: `interactive.InteractiveAdditionalNodes` menambah `<bot biz_bot="1">` untuk DM (grup tidak), dan stanza diterima tetapi klien tidak merender picker. Node bot dihapus; injeksi `<biz interactive native_flow>` tidak berubah.
+- File: `internal/wa/interactive/nodes.go` (hapus `BOT_NODE`, `isPrivateChat`, append bot), `internal/wa/interactive/interactive_test.go` (DM kini hanya `[biz]`, legacy list DM tanpa node manual, tes baru `TestPrivateChatExtraBizWithoutBot`), `internal/commands/builtin.go` (komentar).
+- Gate: `gofmt` bersih; `go build ./...` OK; `go vet ./internal/wa/interactive ./internal/app` OK; `go test -count=1 ./internal/wa/interactive ./internal/app ./internal/commands` OK (0.030s / 82.076s / 11.592s); `golangci-lint run --new-from-rev=b0f4c99` 0 issues; `git diff --check` bersih. Race tidak dijalankan (tanpa compiler C lokal).
+- Belum device-verified: apakah WhatsApp benar-benar merender list/quick reply di chat 1:1 setelah node bot hilang. Grup tidak berubah.
+
+## Batch stiker, teks native, dan picker interactive - 2026-11-27 (ACTIVE)
 - Batch kedua setelah uji device: tiga commit di-merge ke `fix/big-batch2-20261127` dari `e106e0f` (PR #20 cap gambar 16 MiB sudah merged dan belum di-deploy).
 - `.ss`/stiker: predictor v1 dipulihkan (probe 1 detik, margin 1.12, maksimum 3 encode) lalu ladder penuh sebagai upaya terakhir; durasi turun ke 6/4 detik hanya bila ukuran tetap melampaui batas dan Opus ikut dipotong; error encoder tidak lagi ditelan sehingga timeout muncul sebagai `context.DeadlineExceeded`, bukan "video too complex". Fase stiker punya budget 120 detik sendiri, terpisah dari trim/Opus/PCM.
 - Aspek: video dan fallback statis sekarang `scale=...:force_original_aspect_ratio=decrease` + `pad` transparan, bukan stretch ke kotak 1:1. Ladder statis dapat tangga sisi 512/384/320/256.

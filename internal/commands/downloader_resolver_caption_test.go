@@ -36,25 +36,18 @@ func TestDownloadCaptionFieldsClampAndControlStrip(t *testing.T) {
 			t.Errorf("caption missing %q: %s", want, caption)
 		}
 	}
-	for _, glyph := range []string{"╭", "╰", "│"} {
-		if strings.Contains(caption, glyph) {
-			t.Fatalf("caption still has frame glyph %q: %s", glyph, caption)
-		}
+	if !strings.HasPrefix(caption, "╭─ *TIKTOK*\n") {
+		t.Fatalf("caption heading not on the frame header: %s", caption)
 	}
-	if !strings.HasPrefix(caption, "*TIKTOK*\n") {
-		t.Fatalf("caption heading not first line: %s", caption)
-	}
+	assertFramedCard(t, "download caption", caption)
 	for _, r := range caption {
 		if r != '\n' && (r < 32 || r == 127) {
 			t.Fatalf("control rune %q in caption", r)
 		}
 	}
-	long := clampDownloadCaption("*YOUTUBE*\n" + strings.Repeat("x", maxDownloadCaptionRunes+100))
+	long := clampDownloadCaption("╭─ *YOUTUBE*\n" + strings.Repeat("x", maxDownloadCaptionRunes+100))
 	if len([]rune(long)) > maxDownloadCaptionRunes || !strings.HasSuffix(long, "...") {
 		t.Fatalf("clamped caption len=%d suffix=%q", len([]rune(long)), long[len(long)-8:])
-	}
-	if strings.Contains(long, "╰─") {
-		t.Fatalf("clamped caption has a fake frame closer: %q", long[len(long)-8:])
 	}
 	fallback := buildDownloadCaption(download.MediaMetadata{}, download.PlatformPinterest, 1234, "pin.jpg")
 	if !strings.Contains(fallback, "PINTEREST") || !strings.Contains(fallback, "pin.jpg") || !strings.Contains(fallback, "Size:") {
