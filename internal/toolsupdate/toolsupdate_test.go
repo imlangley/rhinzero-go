@@ -191,13 +191,18 @@ func TestUpdateHappyPath(t *testing.T) {
 	assertNoLeftovers(t, cur)
 
 	st := u.Status()[0]
-	// Windows resolves the same file to its canonical case (EvalSymlinks), so
-	// compare case-insensitively there; a case-only difference is not a defect.
-	samePath := filepath.Clean(st.Path) == filepath.Clean(cur)
-	if runtime.GOOS == "windows" {
-		samePath = strings.EqualFold(filepath.Clean(st.Path), filepath.Clean(cur))
+	// resolve() canonicalizes the binary (long path, real case), while the temp
+	// path here can be the 8.3 short form on Windows. Resolve both sides the
+	// same way; the intent is "the status names the same managed file".
+	wantPath := cur
+	if real, err := filepath.EvalSymlinks(cur); err == nil {
+		wantPath = real
 	}
-	if !st.Managed || st.Version != "2.0.0" || st.LastResult != "updated" || !samePath {
+	gotPath := st.Path
+	if real, err := filepath.EvalSymlinks(st.Path); err == nil {
+		gotPath = real
+	}
+	if !st.Managed || st.Version != "2.0.0" || st.LastResult != "updated" || filepath.Clean(gotPath) != filepath.Clean(wantPath) {
 		t.Fatalf("unexpected status: %+v (cur=%q)", st, cur)
 	}
 }
