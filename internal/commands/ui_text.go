@@ -60,6 +60,30 @@ func uiItem(text string) string { return "- " + text }
 // uiCommand renders a copy-pasteable command in WhatsApp monospace.
 func uiCommand(command string) string { return "```" + command + "```" }
 
+// clampRunes bounds one list-row description so a long provider text cannot
+// force the card into extra continuation lines. The marker is ASCII.
+func clampRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n || n <= 0 {
+		return s
+	}
+	if n <= 3 {
+		return string(r[:n])
+	}
+	return string(r[:n-3]) + "..."
+}
+
+// maskJIDUser hides the middle of a phone number for user-facing cards:
+// 628123456789 → 6281****89. Opaque LIDs pass through unchanged.
+func maskJIDUser(jid string) string {
+	user := jidUser(jid)
+	r := []rune(user)
+	if len(r) <= 6 {
+		return user
+	}
+	return string(r[:4]) + "****" + string(r[len(r)-2:])
+}
+
 // uiNote renders a closing hint in WhatsApp italics. One line only; it is a
 // footnote, not a second card.
 func uiNote(text string) string { return "_" + strings.TrimSpace(text) + "_" }

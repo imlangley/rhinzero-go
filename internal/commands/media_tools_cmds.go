@@ -158,6 +158,8 @@ func mediaToolsSpecs(m *mediaToolsRegistry) []dispatch.RouteSpec {
 			Description: "Bikin fake iMessage quote", Handler: m.iqcCmd()},
 		{Name: "ngl", Aliases: []string{"fake-ngl"}, Category: "media",
 			Description: "Bikin fake NGL image", Handler: m.nglCmd()},
+		{Name: "brat", Aliases: []string{"brathd", "bart", "bratgenerator"}, Category: "media",
+			Description: "Teks brat-style jadi sticker", Handler: m.bratCmd()},
 		{Name: "bratv", Aliases: []string{"bratvid", "bratvidhd", "bartvideo", "bratvideogenerator", "bratvideo", "bartv", "bartvideogenerator"}, Category: "media",
 			Description: "Bikin sticker brat video", Handler: m.bratvCmd()},
 		{Name: "pinkgreen", Category: "media",
@@ -1236,9 +1238,49 @@ func flagValue(raw, prefix, def string) string {
 	return def
 }
 
-// ── .bratv family (maker.js:821) ───────────────────────────────────────────
+// ── .brat / .bratv families (maker.js:736,821) ─────────────────────────────
 
+const bratUsage = " `.brat <teks>` atau `.brat <teks> --emoji=whatsapp`"
 const bratvUsage = " `.bratvid <teks>` atau `.bratvid <teks> --emoji=whatsapp`"
+
+func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		env := cc.Envelope
+		text, emoji, hd, err := parseBratArgs(env.RawArgs, env.Command, bratUsage)
+		if err != nil {
+			return err
+		}
+		if cc.Reply == nil || m.deps.Media == nil {
+			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, _, configured := m.u.xterm(); !configured {
+			return &dispatch.UsageError{Message: "XTERM_API_KEY belum dikonfigurasi"}
+		}
+		body, err := m.xtermGet(ctx, "/api/maker/brat", url.Values{
+			"text": {text}, "emojiType": {emoji}, "hd": {strconv.FormatBool(hd)},
+		}, maxMediaToolImageBytes)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("brat: %w", err)
+		}
+		if len(body) == 0 {
+			cc.MarkMediaFailed()
+			return errors.New("brat: provider mengembalikan body kosong")
+		}
+		webp, _, err := ffmpeg.ConvertToSticker(ctx, body, stickerInputIsAnimated(body), m.deps.stickerMetadata())
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("brat sticker: %w", err)
+		}
+		if err := m.deps.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
+			return mediaSendFailed(cc, "brat send", err)
+		}
+		return nil
+	}
+}
 
 func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1284,9 +1326,13 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 // TYPED command contains "hd" (v1 `cht.cmd.includes("hd")`, i.e. .bratvidhd).
 // Text is required and bounded (refused, never truncated).
 func parseBratvArgs(raw, cmd string) (text, emoji string, hd bool, err error) {
+	return parseBratArgs(raw, cmd, bratvUsage)
+}
+
+func parseBratArgs(raw, cmd, usage string) (text, emoji string, hd bool, err error) {
 	text = strings.TrimSpace(strings.SplitN(raw, "--", 2)[0])
 	if text == "" {
-		return "", "", false, &dispatch.UsageError{Message: bratvUsage}
+		return "", "", false, &dispatch.UsageError{Message: usage}
 	}
 	if len(text) > maxMediaToolText {
 		return "", "", false, &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}

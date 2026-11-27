@@ -114,8 +114,20 @@ func twoDigits(n int64) string {
 
 func captionDate(s string) string {
 	s = captionField(s)
-	if len(s) >= 8 {
-		return s[:4] + "-" + s[4:6] + "-" + s[6:8]
+	if len(s) == 8 {
+		digits := true
+		for _, r := range s {
+			if r < '0' || r > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			return s[:4] + "-" + s[4:6] + "-" + s[6:8]
+		}
+	}
+	if len(s) > 10 {
+		s = s[:10]
 	}
 	return s
 }

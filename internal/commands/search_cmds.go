@@ -35,7 +35,9 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow/types"
 )
 
 // SearchClient is the provider surface the search commands need. The concrete
@@ -186,14 +188,15 @@ func resultCaption(fallbackTitle string, result search.Result, index int) string
 	return b.String()
 }
 
-// sendImage downloads one result image through the guarded client and sends
-// it. Pixiv CDN URLs need the Referer header, so they go through PixivImage.
+// prepareImage downloads one result image through the guarded client and
+// returns the validated JPEG still. Pixiv CDN URLs need the Referer header, so
+// they go through PixivImage.
 //
 // The validated bytes are ALWAYS re-encoded to a JPEG still before send: a raw
 // animated GIF/WebP forwarded as a still image is not proven to render in
 // WhatsApp. Normalization is mandatory, so a normalization failure is a real
 // error — the unsupported/raw container is never passed through.
-func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext, caption string, result search.Result) error {
+func (sc *searchCmds) prepareImage(ctx context.Context, result search.Result) ([]byte, error) {
 	var (
 		data []byte
 		err  error
@@ -204,44 +207,85 @@ func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext
 		data, err = sc.client.Image(ctx, result.URL)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	img, _, err := search.ValidateImageStickerInput(data, search.MaxImageBytes)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	still, err := search.NormalizeStillImage(img)
+	return search.NormalizeStillImage(img)
+}
+
+func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext, caption string, result search.Result) error {
+	still, err := sc.prepareImage(ctx, result)
 	if err != nil {
 		return err
 	}
 	return sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, still)
 }
 
-// sendResults sends at most the already-bounded result slice, sequentially,
-// and reports how many actually went out. It caps the slice at search.MaxAmount
-// as defense in depth: a provider that ignores the requested amount can never
-// make the bot emit an unbounded batch.
+// sendImageBatch sends the already-bounded result slice. Two or more results
+// use one native album when the media surface supports it, with the caption
+// only on the first item; otherwise (or on a pre-send album failure) it sends
+// them sequentially. indexBase keeps `.pin` pagination captions stable.
 //
 // A send error after some images already arrived is NOT success: it returns the
-// real error (so the dispatcher refunds/owns the failure line) WITH the actual
-// sent/total counts, never a fabricated nil. Ambiguous-failure sends are never
-// retried, so a message can never be duplicated.
-func (sc *searchCmds) sendResults(ctx context.Context, cc *dispatch.CommandContext, title string, results []search.Result) (int, error) {
+// real error WITH the actual sent/total counts, never a fabricated nil.
+// Ambiguous-failure sends are never retried, so a message cannot be duplicated.
+func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandContext, title string, results []search.Result, indexBase int) (int, error) {
 	if len(results) > search.MaxAmount {
 		results = results[:search.MaxAmount]
 	}
 	total := len(results)
+	if len(results) > 1 {
+		if album, ok := sc.deps.Media.(GalleryAlbumMessenger); ok {
+			if to, err := types.ParseJID(cc.Envelope.ChatJID); err == nil {
+				sources := make([]wa.AlbumSource, len(results))
+				for i := range results {
+					target := results[i]
+					caption := ""
+					if i == 0 {
+						caption = resultCaption(title, target, indexBase+1)
+					}
+					sources[i] = func(ctx context.Context) (wa.MediaSpec, error) {
+						still, err := sc.prepareImage(ctx, target)
+						if err != nil {
+							return wa.MediaSpec{}, err
+						}
+						return wa.MediaSpec{Kind: wa.MediaKindImage, MimeType: "image/jpeg", Caption: caption, Data: still}, nil
+					}
+				}
+				result, err := album.SendAlbum(ctx, to, sources)
+				if err == nil {
+					return len(results), nil
+				}
+				if result.ParentID != "" || result.Sent > 0 {
+					// A parent/child stanza already went out: replaying would
+					// duplicate delivered media.
+					return result.Sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", result.Sent, total, err)
+				}
+				// Pre-send failure: no album stanza exists, so sequential is safe.
+			}
+		}
+	}
 	sent := 0
 	for idx, result := range results {
 		if err := ctx.Err(); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
 		}
-		if err := sc.sendImage(ctx, cc, resultCaption(title, result, idx+1), result); err != nil {
+		if err := sc.sendImage(ctx, cc, resultCaption(title, result, indexBase+idx+1), result); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
 		}
 		sent++
 	}
 	return sent, nil
+}
+
+// sendResults is the single-result-family entry point; it caps at
+// search.MaxAmount as defense in depth so a provider that ignores the requested
+// amount can never make the bot emit an unbounded batch.
+func (sc *searchCmds) sendResults(ctx context.Context, cc *dispatch.CommandContext, title string, results []search.Result) (int, error) {
+	return sc.sendImageBatch(ctx, cc, title, results, 0)
 }
 
 // imageResults is the shared body for the plain image providers.
@@ -303,25 +347,20 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		}
 		end := min(offset+q.Amount, len(urls))
 		total := end - offset
-		sent := 0
+		results := make([]search.Result, 0, total)
 		for idx, rawURL := range urls[offset:end] {
-			if err := ctx.Err(); err != nil {
-				cc.MarkMediaFailed()
-				return fmt.Errorf("pinterest: kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
-			}
-			result := search.Result{
+			results = append(results, search.Result{
 				URL:    rawURL,
 				Source: rawURL,
 				Title:  fmt.Sprintf("Pinterest #%d", offset+idx+1),
-			}
-			if err := sc.sendImage(ctx, cc, resultCaption("Pinterest", result, offset+idx+1), result); err != nil {
-				// A partial batch is NOT success: surface the real error with
-				// the actual count so the dispatcher refunds and the user is
-				// told what arrived. Never retried (no duplicate sends).
-				cc.MarkMediaFailed()
-				return fmt.Errorf("pinterest: kirim %d/%d gambar gagal: %w", sent, total, err)
-			}
-			sent++
+			})
+		}
+		if _, err := sc.sendImageBatch(ctx, cc, "Pinterest", results, offset); err != nil {
+			// A partial batch is NOT success: surface the real error with the
+			// actual count so the dispatcher refunds and the user is told what
+			// arrived. Never retried (no duplicate sends).
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinterest: %w", err)
 		}
 		return nil
 	}

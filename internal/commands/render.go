@@ -1,4 +1,4 @@
-// render.go — pure-Go canvas helpers for .qc/.brat/.smeme/.triggered.
+// render.go — pure-Go canvas helpers for .qc/.smeme/.triggered.
 // Deliberately minimal pixel shapes: these commands just need deterministic
 // images through the shared sticker pipeline (v1 used headless canvases too).
 package commands
@@ -43,17 +43,6 @@ func renderChatBubble(text, sender string) *image.NRGBA {
 	// A pale strip as the "sender" row keeps the template readable even
 	// without a font renderer.
 	draw.Draw(canvas, image.Rect(28, 28, w-28, 40), &image.Uniform{color.NRGBA{R: 120, G: 200, B: 140}}, image.Point{}, draw.Src)
-	return canvas
-}
-
-// renderBratImage draws the classic brat cover: low-sat green field with a
-// wide dark strip (the text position) across the middle.
-func renderBratImage(text string) *image.NRGBA {
-	const w, h = 512, 512
-	canvas := imaging.New(w, h, color.NRGBA{R: 122, G: 149, B: 60})
-	dark := color.NRGBA{R: 30, G: 34, B: 22, A: 235}
-	stripH := 64
-	draw.Draw(canvas, image.Rect(24, h/2-stripH/2, w-24, h/2+stripH/2), &image.Uniform{dark}, image.Point{}, draw.Src)
 	return canvas
 }
 

@@ -261,7 +261,7 @@ func TestProfileAliasesDispatchSameCard(t *testing.T) {
 	h := newHarness(t)
 	for i, alias := range []string{"profile", "whoami", "prof", "saldo"} {
 		out := h.reply(t, fmt.Sprintf("pa%d", i), userJID, alias)
-		if !strings.Contains(out, "STATUS") || !strings.Contains(out, "628111111111") {
+		if !strings.Contains(out, "STATUS") || !strings.Contains(out, "6281****11") {
 			t.Fatalf("alias %q card = %q", alias, out)
 		}
 	}
@@ -294,7 +294,7 @@ func TestProfileOwnerTargetByMentionAndPhone(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := h.msgr.replies[len(h.msgr.replies)-1]
-			if !strings.Contains(out, "628111111111") || !strings.Contains(out, "Nama: Target") || !strings.Contains(out, "Topup: 321") {
+			if !strings.Contains(out, "6281****11") || !strings.Contains(out, "Nama: Target") || !strings.Contains(out, "Topup: 321") {
 				t.Fatalf("owner target card = %q", out)
 			}
 			if strings.Contains(out, "Status: Owner") {
@@ -329,7 +329,7 @@ func TestProfileNonOwnerPinnedToSelf(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(out, "628111111111") || !strings.Contains(out, "Topup: 7") {
+	if !strings.Contains(out, "6281****11") || !strings.Contains(out, "Topup: 7") {
 		t.Fatalf("self-pinned card = %q", out)
 	}
 	if strings.Contains(out, "999") || strings.Contains(out, "628999999999") {
