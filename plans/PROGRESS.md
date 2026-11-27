@@ -19,7 +19,16 @@
 > Setelah data diverifikasi barulah switch serial Node stop → Go start, cek
 > ledger/health/WA/device, dan pertahankan backup Node terkini untuk rollback.
 
-## Parity batch dan persiapan rilis — 2026-11-26 (ACTIVE)
+## Perbaikan pasca-deploy dan uji device - 2026-11-27 (ACTIVE)
+
+- PR #17 merged `a8b4c98`: schema v8 menyimpan `commands`/`stickers` per anggota grup; PR #18 merged `0c46b3d`: `WA_PROCESS_AFTER_MS` menolak pesan lama yang sudah diproses v1. Keduanya sudah di-deploy ke `/opt/rhinzero-go` dengan backup.
+- Rekonsiliasi data terbaru diterapkan pada salinan lalu produksi: 140 profil, 1.252 transaksi, 649 pesan, 51 statistik, checklist 1 + 12 item, integritas/FK OK. Session dan pairing Go dipertahankan; Node tetap stop. Owner list sekarang berisi primary dan tester.
+- Uji HP/ADB: 130 command canonical tercatat di log, 10 `dispatch_failed` (ffmpeg timeout/ukuran, provider HTTP 500/429, WA 429, DNS waifu, key-checker, dua no-effect). Tidak ada panic. Bukti UI: 26 screenshot awal + dump teks per command; log penuh di `/opt/rhinzero-go/.updates/logwatch-20261127/`.
+- Anomali yang diperbaiki di branch `fix/big-batch-20261127` (merge tiga commit): album native untuk hasil 2+ gambar + effect evidence, ordinary lane 2 worker tanpa deadline produksi, dan standarisasi teks/UI (badge `.set`, nama command di pesan gagal, tanggal metadata, nomor di-mask, hint `.unbancmd`, `.brat` lewat provider sticker, frame seragam).
+- Gate lokal branch integrasi: `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...` (40 paket ok, 0 FAIL), `golangci-lint run` 0 issues, `gofmt -l .` kosong, `git diff --check` bersih. Race tidak dijalankan lokal (tanpa compiler C); CI Ubuntu yang membuktikan.
+- Belum diverifikasi: render album di device WhatsApp, provider live untuk `.brat`, dan perbaikan rich-HTML forwarded banner (limitasi protokol, tidak diubah).
+
+## Parity batch dan persiapan rilis - 2026-11-26 (ACTIVE)
 
 ### Checkpoint kandidat integrasi — 2026-11-27
 
