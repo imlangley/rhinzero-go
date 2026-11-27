@@ -18,8 +18,8 @@ func albumResults(n int) []search.Result {
 }
 
 // TestSearchAlbumReplacesSequentialFanout proves one multi-result command sends
-// ONE native album, keeps the title caption on the first item only, and does not also
-// replay the images sequentially.
+// ONE native album whose first caption carries the title and the batch detail,
+// and does not also replay the images sequentially or send a second card.
 func TestSearchAlbumReplacesSequentialFanout(t *testing.T) {
 	client := &fakeSearchClient{results: albumResults(3), imageBytes: tinySearchPNG(t)}
 	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}
@@ -39,8 +39,8 @@ func TestSearchAlbumReplacesSequentialFanout(t *testing.T) {
 			t.Fatalf("source %d = %+v, want normalized JPEG", i, spec)
 		}
 	}
-	if media.specs[0].Caption != "Album image" {
-		t.Fatalf("first caption = %q, want title only", media.specs[0].Caption)
+	if media.specs[0].Caption != "Album image\nhasil \"cats\" · gambar 1-3 dari 3" {
+		t.Fatalf("first caption = %q, want title + detail", media.specs[0].Caption)
 	}
 	if strings.Contains(media.specs[0].Caption, "src") {
 		t.Fatalf("caption still carries the source: %q", media.specs[0].Caption)
@@ -48,8 +48,8 @@ func TestSearchAlbumReplacesSequentialFanout(t *testing.T) {
 	if media.specs[1].Caption != "" || media.specs[2].Caption != "" {
 		t.Fatalf("later captions = %q/%q, want empty", media.specs[1].Caption, media.specs[2].Caption)
 	}
-	if len(media.replies) != 1 || !strings.Contains(media.replies[0], "gambar 1-3 dari 3") {
-		t.Fatalf("summary replies = %v, want one range card", media.replies)
+	if len(media.replies) != 0 {
+		t.Fatalf("replies = %v, want none (detail lives in the album caption)", media.replies)
 	}
 	if len(media.images) != 0 {
 		t.Fatalf("sequential fanout still ran: images=%d", len(media.images))
@@ -122,8 +122,14 @@ func TestPinAlbumKeepsPaginationCaption(t *testing.T) {
 	if !strings.Contains(media.specs[0].Caption, "Pinterest #3") {
 		t.Fatalf("first caption = %q, want Pinterest #3", media.specs[0].Caption)
 	}
+	if !strings.Contains(media.specs[0].Caption, `hasil "kucing" · gambar 3-4 dari 2`) {
+		t.Fatalf("first caption = %q, want the page range merged in", media.specs[0].Caption)
+	}
 	if media.specs[1].Caption != "" {
 		t.Fatalf("second caption = %q, want empty", media.specs[1].Caption)
+	}
+	if len(media.replies) != 0 {
+		t.Fatalf("replies = %v, want none", media.replies)
 	}
 	if len(media.images) != 0 {
 		t.Fatalf("sequential fanout still ran: images=%d", len(media.images))
