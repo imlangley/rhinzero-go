@@ -170,8 +170,10 @@ func failProvider(cc *dispatch.CommandContext, label, reason string, err error) 
 // ready reports whether the provider client and media messenger are wired.
 func (sc *searchCmds) ready() bool { return sc.client != nil && sc.deps != nil && sc.deps.Media != nil }
 
-// resultCaption is the caption contract: provider title, its body lines, then
-// the source URL. Nothing is invented; an empty provider field stays empty.
+// resultCaption is the caption contract: provider title and its body lines.
+// The source URL is deliberately not part of the caption; the batch summary
+// names the platform and query instead. Nothing is invented; an empty provider
+// field stays empty.
 func resultCaption(fallbackTitle string, result search.Result, index int) string {
 	head := result.Title
 	if head == "" {
@@ -182,10 +184,6 @@ func resultCaption(fallbackTitle string, result search.Result, index int) string
 	if result.Body != "" {
 		b.WriteString("\n")
 		b.WriteString(result.Body)
-	}
-	if result.Source != "" {
-		b.WriteString("\nSource: ")
-		b.WriteString(result.Source)
 	}
 	return b.String()
 }
@@ -229,17 +227,17 @@ func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext
 // sendImageBatch sends the already-bounded result slice. Two or more results
 // use one native album when the media surface supports it, with the caption
 // only on the first item; otherwise (or on a pre-send album failure) it sends
-// them sequentially. indexBase keeps `.pin` pagination captions stable.
+// them sequentially. indexBase keeps `.pin` pagination captions stable, query
+// names the search in the summary card.
 //
 // Preparation failures skip individual candidates. Ambiguous send failures are
 // never retried, so a message cannot be duplicated.
-func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandContext, title string, results []search.Result, indexBase int) (int, error) {
+func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result, indexBase int) (int, error) {
 	if len(results) > search.MaxAmount {
 		results = results[:search.MaxAmount]
 	}
 	total := len(results)
 	sent, skipped := 0, 0
-	deliveredIdx := make([]int, 0, total)
 	firstPrepareErr := error(nil)
 	if len(results) > 1 {
 		if album, ok := sc.deps.Media.(GalleryAlbumMessenger); ok {
@@ -261,12 +259,8 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 				}
 				result, err := album.SendAlbum(ctx, to, sources)
 				if err == nil {
-					all := make([]int, len(results))
-					for i := range all {
-						all[i] = i
-					}
 					sent = len(results)
-					sc.sendImageBatchSources(ctx, cc, results, all, indexBase, 0)
+					sc.sendBatchSummary(ctx, cc, title, query, indexBase+1, sent)
 					return sent, nil
 				}
 				if result.ParentID != "" || result.Sent > 0 {
@@ -293,47 +287,38 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
 		}
 		sent++
-		deliveredIdx = append(deliveredIdx, idx)
 	}
 	if sent == 0 && skipped > 0 {
 		return 0, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstPrepareErr)
 	}
 	if sent > 0 {
-		sc.sendImageBatchSources(ctx, cc, results, deliveredIdx, indexBase, skipped)
+		sc.sendBatchSummary(ctx, cc, title, query, indexBase+1, sent)
 	}
 	return sent, nil
 }
 
-func (sc *searchCmds) sendImageBatchSources(ctx context.Context, cc *dispatch.CommandContext, results []search.Result, deliveredIdx []int, indexBase, skipped int) {
-	if len(deliveredIdx) < 2 && skipped == 0 {
+// sendBatchSummary sends one short card after a multi-image batch: platform,
+// query and the delivered range. A failure is logged; delivered media already
+// arrived, so it never turns the command into a failure.
+func (sc *searchCmds) sendBatchSummary(ctx context.Context, cc *dispatch.CommandContext, platform, query string, firstIndex, delivered int) {
+	if delivered < 2 {
 		return
 	}
-	rows := make([]string, 0, len(deliveredIdx)+1)
-	// The first delivered item's source is already in the album/caption.
-	if len(deliveredIdx) > 1 {
-		for _, idx := range deliveredIdx[1:] {
-			if results[idx].Source == "" {
-				continue
-			}
-			rows = append(rows, uiItem(fmt.Sprintf("#%d %s", indexBase+idx+1, results[idx].Source)))
-		}
+	rows := make([]string, 0, 2)
+	if query != "" {
+		rows = append(rows, fmt.Sprintf("hasil %q", query))
 	}
-	if skipped > 0 {
-		rows = append(rows, uiItem(fmt.Sprintf("dilewati: %d (gambar tidak dapat diproses)", skipped)))
-	}
-	if len(rows) == 0 {
-		return
-	}
-	if err := replyText(ctx, cc, uiCard("SUMBER GAMBAR", rows...)); err != nil {
-		slog.Warn("search_sources_send_failed", "err", err.Error())
+	rows = append(rows, fmt.Sprintf("gambar %d-%d dari %d", firstIndex, firstIndex+delivered-1, delivered))
+	if err := replyText(ctx, cc, uiCard(strings.ToUpper(platform), rows...)); err != nil {
+		slog.Warn("search_summary_send_failed", "err", err.Error())
 	}
 }
 
 // sendResults is the single-result-family entry point; it caps at
 // search.MaxAmount as defense in depth so a provider that ignores the requested
 // amount can never make the bot emit an unbounded batch.
-func (sc *searchCmds) sendResults(ctx context.Context, cc *dispatch.CommandContext, title string, results []search.Result) (int, error) {
-	return sc.sendImageBatch(ctx, cc, title, results, 0)
+func (sc *searchCmds) sendResults(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result) (int, error) {
+	return sc.sendImageBatch(ctx, cc, title, query, results, 0)
 }
 
 // searchPager is the pagination state of one successful batch, expressed the
@@ -411,7 +396,7 @@ func (sc *searchCmds) imageResults(
 		// the frame is refunded and the single hint explains it.
 		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
 	}
-	sent, err := sc.sendResults(ctx, cc, title, results)
+	sent, err := sc.sendResults(ctx, cc, title, args.Text, results)
 	if err != nil {
 		cc.MarkMediaFailed()
 		return fmt.Errorf("%s: %w", title, err)
@@ -460,7 +445,7 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 				Title:  fmt.Sprintf("Pinterest #%d", offset+idx+1),
 			})
 		}
-		if _, err := sc.sendImageBatch(ctx, cc, "Pinterest", results, offset); err != nil {
+		if _, err := sc.sendImageBatch(ctx, cc, "Pinterest", q.Text, results, offset); err != nil {
 			// A partial batch is NOT success: surface the real error with the
 			// actual count so the dispatcher refunds and the user is told what
 			// arrived. Never retried (no duplicate sends).
@@ -621,7 +606,7 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 			if title == "" {
 				title = "Pinterest video"
 			}
-			caption := title + "\nSource: " + pin.Link
+			caption := title
 			if err := sc.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, data); err != nil {
 				// Partial delivery is a failure, not a success: keep what
 				// arrived, report the real count, never retry.
@@ -740,7 +725,7 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		if len(results) == 0 {
 			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok di Danbooru."}
 		}
-		sent, err := sc.sendResults(ctx, cc, "Danbooru", results)
+		sent, err := sc.sendResults(ctx, cc, "Danbooru", q.Text, results)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("danbooru: %w", err)
@@ -784,7 +769,7 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 		if len(results) == 0 {
 			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok di Waifu.im."}
 		}
-		sent, err := sc.sendResults(ctx, cc, "Waifu.im", results)
+		sent, err := sc.sendResults(ctx, cc, "Waifu.im", q.Text, results)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("waifu: %w", err)
@@ -821,7 +806,7 @@ func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 		if len(results) == 0 {
 			return &dispatch.UsageError{Message: "ga nemu neko yang cocok."}
 		}
-		sent, err := sc.sendResults(ctx, cc, "NekosAPI", results)
+		sent, err := sc.sendResults(ctx, cc, "NekosAPI", q.Text, results)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("neko: %w", err)
@@ -895,7 +880,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 		if len(results) == 0 {
 			return &dispatch.UsageError{Message: emptyText}
 		}
-		sent, err := sc.sendResults(ctx, cc, title, results)
+		sent, err := sc.sendResults(ctx, cc, title, q.Text, results)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("pixiv: %w", err)
