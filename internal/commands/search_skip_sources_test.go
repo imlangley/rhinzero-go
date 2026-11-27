@@ -43,15 +43,17 @@ func TestSearchBatchSkipsUnsupportedImage(t *testing.T) {
 	if len(media.images) != 4 {
 		t.Fatalf("images sent = %d, want 4", len(media.images))
 	}
-	if len(media.replies) != 1 {
-		t.Fatalf("summary replies = %d, want 1: %v", len(media.replies), media.replies)
+	if len(media.replies) != 0 {
+		t.Fatalf("replies = %v, want none: detail belongs in the first caption", media.replies)
 	}
-	got := media.replies[0]
-	if !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-4 dari 4") {
-		t.Fatalf("summary %q missing query/range", got)
+	first := media.imageCaptions[0]
+	if !strings.Contains(first, `hasil "cats"`) || !strings.Contains(first, "gambar 1-5 dari 5") {
+		t.Fatalf("first caption %q missing query/planned range", first)
 	}
-	if strings.Contains(got, "dilewati") || strings.Count(got, "\n│ ") != 2 {
-		t.Fatalf("summary %q must carry exactly query+range", got)
+	for _, caption := range media.imageCaptions[1:] {
+		if strings.Contains(caption, "gambar ") || strings.Contains(caption, "hasil") {
+			t.Fatalf("later caption %q still carries detail", caption)
+		}
 	}
 	for _, caption := range media.imageCaptions {
 		if strings.Contains(caption, "https://") || strings.Contains(caption, boom.Error()) {
@@ -83,7 +85,7 @@ func TestSearchBatchAllUnsupportedReturnsError(t *testing.T) {
 	}
 }
 
-func TestSearchBatchSummaryNamesQueryAndRange(t *testing.T) {
+func TestSearchBatchCaptionNamesQueryAndRange(t *testing.T) {
 	client := &fakeSearchClient{results: sourcedResults(3), imageBytes: tinySearchPNG(t)}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
@@ -91,15 +93,23 @@ func TestSearchBatchSummaryNamesQueryAndRange(t *testing.T) {
 	if _, err := runSearch(t, reg, media, "safebooru", "cats"); err != nil {
 		t.Fatalf("safebooru: %v", err)
 	}
-	if len(media.replies) != 1 {
-		t.Fatalf("summary replies = %d, want 1: %v", len(media.replies), media.replies)
+	if len(media.replies) != 0 {
+		t.Fatalf("replies = %v, want none: detail belongs in the first caption", media.replies)
 	}
-	got := media.replies[0]
-	if !strings.Contains(got, "*SAFEBOORU*") || !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3 dari 3") {
-		t.Fatalf("summary = %q, want platform/query/range", got)
+	if len(media.imageCaptions) != 3 {
+		t.Fatalf("captions = %v, want 3", media.imageCaptions)
+	}
+	got := media.imageCaptions[0]
+	if !strings.Contains(got, "Safebooru #1") || !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3 dari 3") {
+		t.Fatalf("first caption = %q, want title/query/range", got)
 	}
 	if strings.Contains(got, "https://") || strings.Contains(got, "dilewati") {
-		t.Fatalf("summary = %q, want no URLs and no skip row", got)
+		t.Fatalf("first caption = %q, want no URLs and no skip row", got)
+	}
+	for _, caption := range media.imageCaptions[1:] {
+		if strings.Contains(caption, "gambar ") || strings.Contains(caption, "hasil") {
+			t.Fatalf("later caption %q still carries detail", caption)
+		}
 	}
 }
 
@@ -113,6 +123,10 @@ func TestSearchSingleResultSendsNoSummary(t *testing.T) {
 	}
 	if len(media.images) != 1 || len(media.replies) != 0 {
 		t.Fatalf("images/replies = %d/%d, want 1/0", len(media.images), len(media.replies))
+	}
+	got := media.imageCaptions[0]
+	if strings.Contains(got, "gambar") || strings.Contains(got, "hasil") {
+		t.Fatalf("single caption = %q, want title only", got)
 	}
 }
 
@@ -137,15 +151,16 @@ func TestSearchAlbumSkipsUnsupportedImage(t *testing.T) {
 	if len(media.images) != 4 {
 		t.Fatalf("fallback images = %d, want 4", len(media.images))
 	}
-	if len(media.replies) != 1 || strings.Contains(media.replies[0], "dilewati") {
-		t.Fatalf("summary = %v, want one silent card", media.replies)
+	if len(media.replies) != 0 {
+		t.Fatalf("replies = %v, want none", media.replies)
 	}
-	if strings.Contains(media.replies[0], boom.Error()) {
-		t.Fatalf("summary leaked raw error: %q", media.replies[0])
+	first := media.imageCaptions[0]
+	if !strings.Contains(first, "gambar 1-5 dari 5") || strings.Contains(first, boom.Error()) {
+		t.Fatalf("first caption = %q, want the planned range and no raw error", first)
 	}
 }
 
-func TestSearchAlbumSendsSummaryAfterAlbum(t *testing.T) {
+func TestSearchAlbumCaptionMergesDetail(t *testing.T) {
 	client := &fakeSearchClient{results: sourcedResults(3), imageBytes: tinySearchPNG(t)}
 	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}
 	reg, _ := newSearchHarness(t, client, media)
@@ -156,11 +171,14 @@ func TestSearchAlbumSendsSummaryAfterAlbum(t *testing.T) {
 	if media.calls != 1 || len(media.specs) != 3 {
 		t.Fatalf("album calls/sources = %d/%d, want 1/3", media.calls, len(media.specs))
 	}
-	if len(media.replies) != 1 {
-		t.Fatalf("summary replies = %d, want 1: %v", len(media.replies), media.replies)
+	if len(media.replies) != 0 {
+		t.Fatalf("replies = %v, want none", media.replies)
 	}
-	got := media.replies[0]
+	got := media.specs[0].Caption
 	if !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3 dari 3") || strings.Contains(got, "https://") {
-		t.Fatalf("summary = %q wrong", got)
+		t.Fatalf("first caption = %q wrong", got)
+	}
+	if media.specs[1].Caption != "" || media.specs[2].Caption != "" {
+		t.Fatalf("later captions = %q/%q, want empty", media.specs[1].Caption, media.specs[2].Caption)
 	}
 }
