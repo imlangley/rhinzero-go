@@ -375,12 +375,12 @@ func TestSuccessfulMakerChargeAndShape(t *testing.T) {
 	h := newUsageHarness(t)
 	h.fund(t, 100)
 
-	got := h.dispatch(t, "ok-brat", "brat", ingest.MediaNone, "halo dunia")
+	got := h.dispatch(t, "ok-qc", "qc", ingest.MediaNone, "halo dunia")
 	if got != dispatch.ResultOK {
 		t.Fatalf("dispatch = %v, want OK", got)
 	}
-	if n := h.media.images.Load(); n != 1 {
-		t.Fatalf(".brat images sent = %d, want 1", n)
+	if n := h.media.stickers.Load(); n != 1 {
+		t.Fatalf(".qc stickers sent = %d, want 1", n)
 	}
 	if status := h.ledgerStatus(t); status != "committed" {
 		t.Fatalf("ledger status = %q, want committed (charge kept)", status)

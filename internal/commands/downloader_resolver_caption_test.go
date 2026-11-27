@@ -51,6 +51,21 @@ func TestDownloadCaptionFieldsClampAndControlStrip(t *testing.T) {
 	}
 }
 
+// TestCaptionDateOnlyReformatsEightDigits proves a provider date that is not a
+// bare 8-digit stamp passes through safely instead of becoming "2026--0-9".
+func TestCaptionDateOnlyReformatsEightDigits(t *testing.T) {
+	for in, want := range map[string]string{
+		"20261125":         "2026-11-25",
+		"2026-11-25":       "2026-11-25",
+		"2026--0-9":        "2026--0-9",
+		"2026-11-25T01:02": "2026-11-25",
+	} {
+		if got := captionDate(in); got != want {
+			t.Errorf("captionDate(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 type captionRecordingMedia struct {
 	*fakeMedia
 	videoCaptions []string

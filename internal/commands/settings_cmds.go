@@ -186,7 +186,9 @@ func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) err
 	}
 	// Native list rows carry title+id only; the current value rides in the
 	// title so no description field is serialized.
-	sections := []interactive.ListSection{{Title: "Pengaturan aktif", HighlightLabel: "AKTIF", Rows: make([]interactive.ListRow, 0, len(liveSettingOptions)+1)}}
+	// WhatsApp single_select has no per-row selected state; a section badge
+	// would mislabel the first row as active while it shows its true value.
+	sections := []interactive.ListSection{{Title: "Pengaturan aktif", Rows: make([]interactive.ListRow, 0, len(liveSettingOptions)+1)}}
 	for _, option := range liveSettingOptions {
 		sections[0].Rows = append(sections[0].Rows, interactive.ListRow{
 			Title: fmt.Sprintf("%s · %s", option.label, option.get(cfg)), RowID: prefix + "set " + option.key,

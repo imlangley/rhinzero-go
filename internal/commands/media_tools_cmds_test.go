@@ -148,7 +148,7 @@ func (h *mediaToolsHarness) routeGet(rawURL string) ([]byte, error) {
 	case strings.Contains(rawURL, "/api/img2txt/instant-describe"):
 		return []byte(`{"prompt":"a small red square"}`), nil
 	case strings.Contains(rawURL, "/api/maker/iqc"), strings.Contains(rawURL, "/api/maker/ngl"),
-		strings.Contains(rawURL, "/api/maker/brat-animate"):
+		strings.Contains(rawURL, "/api/maker/brat"):
 		return toolPNG(), nil
 	default:
 		// A provider result URL: an image (remini/removebg/enhance/everything
@@ -236,9 +236,10 @@ func TestMediaToolsAliasesMatchV1(t *testing.T) {
 		"whatmusic": "whatmusic", "musixsearch": "whatmusic", "searchmusic": "whatmusic",
 		"searchsong": "whatmusic", "musicrecognition": "whatmusic",
 		"transcribe": "transcribe", "audio2text": "transcribe", "audio2txt": "transcribe",
-		// maker.js:746 / :788 / :821 / :903
+		// maker.js:736 / :821 / :903
 		"iqc": "iqc", "iqc-wa": "iqc",
 		"ngl": "ngl", "fake-ngl": "ngl",
+		"brat": "brat", "brathd": "brat", "bart": "brat", "bratgenerator": "brat",
 		"bratv": "bratv", "bratvid": "bratv", "bratvidhd": "bratv", "bartvideo": "bratv",
 		"bratvideogenerator": "bratv", "bratvideo": "bratv", "bartv": "bratv",
 		"bartvideogenerator": "bratv",
@@ -254,11 +255,11 @@ func TestMediaToolsAliasesMatchV1(t *testing.T) {
 			t.Errorf("%q → %q, want %q", alias, route.Name(), canonical)
 		}
 	}
-	if got, wantCount := len(router.Routes()), 12; got != wantCount {
+	if got, wantCount := len(router.Routes()), 13; got != wantCount {
 		t.Errorf("registered %d canonical commands, want %d", got, wantCount)
 	}
 	// Names the family must never claim (owned elsewhere / absent in v1).
-	for _, banned := range []string{"s", "brat", "brathd", "sticker", "tts"} {
+	for _, banned := range []string{"s", "sticker", "tts"} {
 		if _, ok := router.Lookup(banned); ok {
 			t.Errorf("%q must not be claimed by the media-tools family", banned)
 		}
@@ -311,6 +312,7 @@ func TestMediaToolsNoWorkIsUsageWithNoNetwork(t *testing.T) {
 		{"pinkgreen-no-media", "pinkgreen", ingest.MediaNone, "", (*mediaToolsHarness).pinkGreen, "pinkgreen"},
 		{"iqc-no-text", "iqc", ingest.MediaNone, "", (*mediaToolsHarness).iqc, "iqc"},
 		{"ngl-no-text", "ngl", ingest.MediaNone, "", (*mediaToolsHarness).ngl, "ngl"},
+		{"brat-no-text", "brat", ingest.MediaNone, "", (*mediaToolsHarness).brat, "brat"},
 		{"bratv-no-text", "bratv", ingest.MediaNone, "", (*mediaToolsHarness).bratv, "bratv"},
 		// Wrong media kind: an audio sent to an image tool is a usage miss.
 		{"remini-wrong-kind", "remini", ingest.MediaAudio, "", (*mediaToolsHarness).remini, "remini"},
@@ -362,6 +364,7 @@ func (h *mediaToolsHarness) whatMusic() dispatch.HandlerFunc  { return h.m.whatM
 func (h *mediaToolsHarness) transcribe() dispatch.HandlerFunc { return h.m.transcribeCmd() }
 func (h *mediaToolsHarness) iqc() dispatch.HandlerFunc        { return h.m.iqcCmd() }
 func (h *mediaToolsHarness) ngl() dispatch.HandlerFunc        { return h.m.nglCmd() }
+func (h *mediaToolsHarness) brat() dispatch.HandlerFunc       { return h.m.bratCmd() }
 func (h *mediaToolsHarness) bratv() dispatch.HandlerFunc      { return h.m.bratvCmd() }
 func (h *mediaToolsHarness) pinkGreen() dispatch.HandlerFunc  { return h.m.pinkGreenCmd() }
 
@@ -1288,6 +1291,32 @@ func TestParseBratvArgsHDFromTypedCommand(t *testing.T) {
 	}
 }
 
+func TestBratSendsStickerAndRequiresConfiguredKey(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("brat", ingest.MediaNone, "halo dunia")
+	if err := h.m.bratCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("brat: %v", err)
+	}
+	if len(h.media.stickers) != 1 {
+		t.Fatalf("stickers = %d, want 1", len(h.media.stickers))
+	}
+	if len(h.media.images) != 0 {
+		t.Fatal("brat must send a sticker, not an image")
+	}
+
+	empty := newMediaToolsHarness(t)
+	empty.m.u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return nil, nil
+	}
+	cc = empty.cc("brat", ingest.MediaNone, "halo")
+	if err := empty.m.bratCmd()(context.Background(), cc); err == nil {
+		t.Fatal("empty provider body must fail, not send a blank image")
+	}
+	if len(empty.media.stickers)+len(empty.media.images) != 0 {
+		t.Fatal("empty provider body sent media")
+	}
+}
+
 func TestBratvSendsStickerWithDefaultMetadata(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	cc := h.cc("bratvidhd", ingest.MediaNone, "halo dunia")
@@ -1368,6 +1397,7 @@ func TestMediaToolsTypedTriggerCosts(t *testing.T) {
 		"whatmusic": 5, "musixsearch": 1, "searchmusic": 1, "searchsong": 1, "musicrecognition": 1,
 		"transcribe": 5, "audio2text": 5, "audio2txt": 5,
 		"iqc": 1, "iqc-wa": 1, "ngl": 1, "fake-ngl": 1,
+		"brat": 1, "brathd": 2, "bart": 1, "bratgenerator": 1,
 		"bratv": 1, "bratvid": 1, "bratvidhd": 1, "bartvideo": 1,
 		"bratvideogenerator": 1, "bratvideo": 1, "bartv": 1, "bartvideogenerator": 1,
 		"pinkgreen": 1,

@@ -282,8 +282,12 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 			if secs < 1 {
 				secs = 1
 			}
+			displayName := env.Command
+			if displayName == "" {
+				displayName = spec.Name
+			}
 			return reject("rate_limited",
-				fmt.Sprintf("sabar dulu, command *%s* bisa dipakai lagi dalam %dd.", spec.Name, secs))
+				fmt.Sprintf("sabar dulu, command *%s* bisa dipakai lagi dalam %dd.", displayName, secs))
 		}
 	}
 
@@ -474,12 +478,16 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	if cc == nil || cc.Reply == nil || lease == nil {
 		return
 	}
+	displayName := env.Command
+	if displayName == "" {
+		displayName = specName
+	}
 	prefix := "proses media gagal."
 	if handlerErr != nil {
-		prefix = fmt.Sprintf("command *%s* gagal diproses.", specName)
+		prefix = fmt.Sprintf("command *%s* gagal diproses.", displayName)
 	}
 	if cc.effectDone.Load() {
-		prefix = fmt.Sprintf("ada aksi atau kiriman *%s* yang sudah diterima, tetapi penyelesaiannya gagal. jangan ulang otomatis.", specName)
+		prefix = fmt.Sprintf("ada aksi atau kiriman *%s* yang sudah diterima, tetapi penyelesaiannya gagal. jangan ulang otomatis.", displayName)
 	}
 	msg := prefix
 	if !lease.Noop { // owners / cost-0 commands have no amount to report
@@ -550,10 +558,14 @@ func (d *Dispatcher) reply(ctx context.Context, logger *slog.Logger, cc *Command
 // creditReply answers ErrInsufficientCredits with the live balance and the
 // WIB reset label (v1 message parity).
 func (d *Dispatcher) creditReply(logger *slog.Logger, ctx context.Context, cc *CommandContext, env ingest.Envelope, cmd string) Result {
-	msg := fmt.Sprintf("credit kurang.\ncommand *%s* butuh credit.\nsisa 0 credit, reset nanti.", cmd)
+	displayName := env.Command
+	if displayName == "" {
+		displayName = cmd
+	}
+	msg := fmt.Sprintf("credit kurang.\ncommand *%s* butuh credit.\nsisa 0 credit, reset nanti.", displayName)
 	if st, err := d.Credits.PeekStatus(ctx, env.SenderJID, env.PushName, cc.IsOwner, nil); err == nil {
 		msg = fmt.Sprintf("credit kurang.\ncommand *%s* butuh credit.\nsisa %d credit, reset %s.",
-			cmd, st.TotalRemaining, st.Window.NextResetLabel)
+			displayName, st.TotalRemaining, st.Window.NextResetLabel)
 	} else {
 		logger.Warn("credit_status_peek_failed", slog.Any("err", err))
 	}
