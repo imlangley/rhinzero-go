@@ -10,7 +10,7 @@ import (
 )
 
 // sourcedResults builds n results whose URLs and sources are distinct so a
-// follow-up row can be attributed to one image.
+// leaked URL is attributable to one image.
 func sourcedResults(n int) []search.Result {
 	out := make([]search.Result, n)
 	for i := range out {
@@ -44,17 +44,19 @@ func TestSearchBatchSkipsUnsupportedImage(t *testing.T) {
 		t.Fatalf("images sent = %d, want 4", len(media.images))
 	}
 	if len(media.replies) != 1 {
-		t.Fatalf("follow-up replies = %d, want 1: %v", len(media.replies), media.replies)
+		t.Fatalf("summary replies = %d, want 1: %v", len(media.replies), media.replies)
 	}
 	got := media.replies[0]
-	if !strings.Contains(got, "dilewati: 1") {
-		t.Fatalf("follow-up %q missing skip count", got)
+	if !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-4 dari 4") {
+		t.Fatalf("summary %q missing query/range", got)
 	}
-	if !strings.Contains(got, "#2 https://src/2") || !strings.Contains(got, "#4 https://src/4") || !strings.Contains(got, "#5 https://src/5") {
-		t.Fatalf("follow-up %q missing delivered sources", got)
+	if strings.Contains(got, "dilewati") || strings.Count(got, "\n│ ") != 2 {
+		t.Fatalf("summary %q must carry exactly query+range", got)
 	}
-	if strings.Contains(got, "#3 ") || strings.Contains(got, boom.Error()) {
-		t.Fatalf("follow-up %q leaked skipped row or raw error", got)
+	for _, caption := range media.imageCaptions {
+		if strings.Contains(caption, "https://") || strings.Contains(caption, boom.Error()) {
+			t.Fatalf("caption leaked a URL or raw error: %q", caption)
+		}
 	}
 }
 
@@ -81,7 +83,7 @@ func TestSearchBatchAllUnsupportedReturnsError(t *testing.T) {
 	}
 }
 
-func TestSearchBatchListsRemainingSources(t *testing.T) {
+func TestSearchBatchSummaryNamesQueryAndRange(t *testing.T) {
 	client := &fakeSearchClient{results: sourcedResults(3), imageBytes: tinySearchPNG(t)}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
@@ -90,18 +92,18 @@ func TestSearchBatchListsRemainingSources(t *testing.T) {
 		t.Fatalf("safebooru: %v", err)
 	}
 	if len(media.replies) != 1 {
-		t.Fatalf("follow-up replies = %d, want 1: %v", len(media.replies), media.replies)
+		t.Fatalf("summary replies = %d, want 1: %v", len(media.replies), media.replies)
 	}
 	got := media.replies[0]
-	if !strings.Contains(got, "#2 https://src/2") || !strings.Contains(got, "#3 https://src/3") {
-		t.Fatalf("follow-up %q missing #2/#3 sources", got)
+	if !strings.Contains(got, "*SAFEBOORU*") || !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3 dari 3") {
+		t.Fatalf("summary = %q, want platform/query/range", got)
 	}
-	if strings.Contains(got, "#1 ") {
-		t.Fatalf("follow-up %q repeated the caption source", got)
+	if strings.Contains(got, "https://") || strings.Contains(got, "dilewati") {
+		t.Fatalf("summary = %q, want no URLs and no skip row", got)
 	}
 }
 
-func TestSearchSingleResultSendsNoSourceList(t *testing.T) {
+func TestSearchSingleResultSendsNoSummary(t *testing.T) {
 	client := &fakeSearchClient{results: sourcedResults(1), imageBytes: tinySearchPNG(t)}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
@@ -135,15 +137,15 @@ func TestSearchAlbumSkipsUnsupportedImage(t *testing.T) {
 	if len(media.images) != 4 {
 		t.Fatalf("fallback images = %d, want 4", len(media.images))
 	}
-	if len(media.replies) != 1 || !strings.Contains(media.replies[0], "dilewati: 1") {
-		t.Fatalf("follow-up = %v, want one skip line", media.replies)
+	if len(media.replies) != 1 || strings.Contains(media.replies[0], "dilewati") {
+		t.Fatalf("summary = %v, want one silent card", media.replies)
 	}
 	if strings.Contains(media.replies[0], boom.Error()) {
-		t.Fatalf("follow-up leaked raw error: %q", media.replies[0])
+		t.Fatalf("summary leaked raw error: %q", media.replies[0])
 	}
 }
 
-func TestSearchAlbumSendsSourceListAfterAlbum(t *testing.T) {
+func TestSearchAlbumSendsSummaryAfterAlbum(t *testing.T) {
 	client := &fakeSearchClient{results: sourcedResults(3), imageBytes: tinySearchPNG(t)}
 	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}
 	reg, _ := newSearchHarness(t, client, media)
@@ -155,10 +157,10 @@ func TestSearchAlbumSendsSourceListAfterAlbum(t *testing.T) {
 		t.Fatalf("album calls/sources = %d/%d, want 1/3", media.calls, len(media.specs))
 	}
 	if len(media.replies) != 1 {
-		t.Fatalf("follow-up replies = %d, want 1: %v", len(media.replies), media.replies)
+		t.Fatalf("summary replies = %d, want 1: %v", len(media.replies), media.replies)
 	}
 	got := media.replies[0]
-	if !strings.Contains(got, "#2 https://src/2") || !strings.Contains(got, "#3 https://src/3") || strings.Contains(got, "#1 ") {
-		t.Fatalf("follow-up %q wrong", got)
+	if !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3 dari 3") || strings.Contains(got, "https://") {
+		t.Fatalf("summary = %q wrong", got)
 	}
 }
