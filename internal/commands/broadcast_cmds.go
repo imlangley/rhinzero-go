@@ -50,6 +50,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/url"
 	"regexp"
@@ -62,6 +63,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
@@ -83,6 +85,7 @@ const (
 	broadcastMaxCaptionBytes = 1024
 	broadcastMaxLeafBytes    = 256 << 10
 	broadcastMaxDisplayed    = 50
+	broadcastTargetRowRunes  = 48
 	broadcastMaxFailures     = 20
 
 	// SWGC media byte caps, matching the live adapter's structural limits
@@ -435,7 +438,7 @@ func (st *broadcastState) handler(deps *Deps) dispatch.HandlerFunc {
 			}
 		case "target":
 			if sess, ok := st.get(key, now); ok && sess.step == broadcastStepTarget {
-				return st.chooseTargets(ctx, cc, key, sess, value)
+				return st.chooseTargets(ctx, cc, deps, key, sess, value)
 			}
 		case "confirm":
 			if sess, ok := st.get(key, now); ok && sess.step == broadcastStepConfirm {
@@ -501,7 +504,11 @@ func (st *broadcastState) startDraft(ctx context.Context, cc *dispatch.CommandCo
 	if err := st.open(key, cc.Envelope, draft, dryRun); err != nil {
 		return err
 	}
-	return broadcastReply(ctx, cc, st.modePrompt(deps))
+	if err := broadcastReply(ctx, cc, st.modePrompt(deps)); err != nil {
+		return err
+	}
+	broadcastSendModePicker(ctx, cc, deps)
+	return nil
 }
 
 // open stores a fresh draft session, replacing any previous one for this
@@ -991,7 +998,13 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 	if err := st.set(key, sess); err != nil {
 		return err
 	}
-	return broadcastReply(ctx, cc, renderBroadcastTargetPrompt(mode, targets, truncated))
+	if err := broadcastReply(ctx, cc, renderBroadcastTargetPrompt(mode, targets, truncated)); err != nil {
+		return err
+	}
+	if mode != broadcastModeSWGC {
+		broadcastSendTargetPicker(ctx, cc, deps, targets)
+	}
+	return nil
 }
 
 func normalizeBroadcastMode(value string) (broadcastMode, bool, bool) {
@@ -1079,7 +1092,7 @@ func isBroadcastGroupJID(jid string) bool {
 
 // ── step 3: targets ────────────────────────────────────────────────────────
 
-func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.CommandContext, key string, sess broadcastSession, value string) error {
+func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, key string, sess broadcastSession, value string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("broadcast: %w", err)
 	}
@@ -1089,7 +1102,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		if len(sess.selected) == 0 {
 			return &dispatch.UsageError{Message: "Belum ada target dipilih. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
 		}
-		return st.enterConfirm(ctx, cc, key, sess, sess.pickSelected())
+		return st.enterConfirm(ctx, cc, deps, key, sess, sess.pickSelected())
 	case choice == "reset" || choice == "ulang":
 		sess.selected = nil
 		if err := st.set(key, sess); err != nil {
@@ -1118,9 +1131,13 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		return broadcastReply(ctx, cc, renderBroadcastMultiPick(sess.selected, sess.pickSelected()))
+		if err := broadcastReply(ctx, cc, renderBroadcastMultiPick(sess.selected, sess.pickSelected())); err != nil {
+			return err
+		}
+		broadcastSendTargetPicker(ctx, cc, deps, sess.groups)
+		return nil
 	case "all":
-		return st.enterConfirm(ctx, cc, key, sess, append([]broadcastTarget(nil), sess.groups...))
+		return st.enterConfirm(ctx, cc, deps, key, sess, append([]broadcastTarget(nil), sess.groups...))
 	default:
 		return &dispatch.UsageError{Message: "Target ga valid. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
 	}
@@ -1136,7 +1153,7 @@ func (sess broadcastSession) pickSelected() []broadcastTarget {
 	return out
 }
 
-func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.CommandContext, key string, sess broadcastSession, targets []broadcastTarget) error {
+func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, key string, sess broadcastSession, targets []broadcastTarget) error {
 	if len(targets) == 0 {
 		return &dispatch.UsageError{Message: "Belum ada target dipilih. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
 	}
@@ -1146,7 +1163,11 @@ func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.Command
 	if err := st.set(key, sess); err != nil {
 		return err
 	}
-	return broadcastReply(ctx, cc, renderBroadcastPreview(sess))
+	if err := broadcastReply(ctx, cc, renderBroadcastPreview(sess)); err != nil {
+		return err
+	}
+	broadcastSendConfirmPicker(ctx, cc, deps)
+	return nil
 }
 
 // parseBroadcastSelection ports v1 parseTargetSelection
@@ -1285,9 +1306,9 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		return broadcastReply(ctx, cc, broadcastBox("Konfirmasi Ekstra", []string{
-			fmt.Sprintf("│ Target: %d group", len(sess.targets)),
-			" Ini banyak, pakai *.broadcast confirm y* sekali lagi.",
+		return broadcastReply(ctx, cc, broadcastBox("KONFIRMASI EKSTRA", []string{
+			fmt.Sprintf("Target: %d group", len(sess.targets)),
+			"Ini banyak, pakai *.broadcast confirm y* sekali lagi.",
 		}))
 	}
 
@@ -1383,7 +1404,7 @@ func broadcastSWGCByteCap(kind string) int64 {
 func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession) error {
 	total := len(sess.targets)
 	if err := broadcastReply(ctx, cc, broadcastBox("Broadcast", []string{
-		fmt.Sprintf("│ Mulai kirim ke %d group...", total),
+		fmt.Sprintf("Mulai kirim ke %d group...", total),
 	})); err != nil {
 		return err
 	}
@@ -1411,7 +1432,7 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 			failCount++
 			causes = append(causes, err)
 			if len(failures) < broadcastMaxFailures {
-				failures = append(failures, fmt.Sprintf(" - %s: %s", broadcastTargetLabel(target), broadcastFailureLabel(err)))
+				failures = append(failures, fmt.Sprintf("- %s: %s", broadcastTargetLabel(target), broadcastFailureLabel(err)))
 			}
 		} else {
 			okCount++
@@ -1420,7 +1441,7 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 		if attempted == total || attempted-lastProgress >= 5 {
 			lastProgress = attempted
 			_ = broadcastReply(ctx, cc, broadcastBox("Broadcast", []string{
-				fmt.Sprintf("│ Progress: %d/%d", attempted, total),
+				fmt.Sprintf("Progress: %d/%d", attempted, total),
 			}))
 		}
 		if i < total-1 {
@@ -1633,6 +1654,94 @@ func joinBroadcastCaption(caption, footer string) string {
 	return strings.TrimRight(caption, " \t\r\n") + footer
 }
 
+// ── interactive pickers (text is always sent first) ───────────────────────
+
+// broadcastSendModePicker adds native quick replies to the mode prompt. The
+// SWGC action is offered only when a group-status sender is wired; its target
+// step stays text-only because group-status publish has no picker surface.
+func broadcastSendModePicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps) {
+	prefix := menuPrefix(cc.Envelope.Prefix)
+	buttons := []interactive.QuickReply{
+		{Title: "Chat grup", ID: prefix + "broadcast mode chat"},
+	}
+	if _, ok := groupStatusSender(deps); ok {
+		buttons = append(buttons, interactive.QuickReply{Title: "SW grup", ID: prefix + "broadcast mode swgc"})
+	}
+	buttons = append(buttons, interactive.QuickReply{Title: "Batal", ID: prefix + "broadcast batal"})
+	broadcastSendQuickReplies(ctx, cc, deps, "Broadcast", "Pilih tipe kirim.", buttons)
+}
+
+// broadcastSendTargetPicker mirrors the framed target list as a native list.
+// Only the first broadcastMaxDisplayed rows are representable; the rest stay
+// text-only and remain typeable through the range syntax.
+func broadcastSendTargetPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, targets []broadcastTarget) {
+	if deps == nil || deps.InteractiveSender == nil || len(targets) == 0 {
+		return
+	}
+	msg, err := broadcastTargetListMessage(menuPrefix(cc.Envelope.Prefix), targets)
+	if err != nil {
+		slog.Warn("broadcast_interactive_build_failed", "step", "target", "err", err.Error())
+		return
+	}
+	if err := deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
+		slog.Warn("broadcast_interactive_send_failed", "step", "target", "err", err.Error())
+	}
+}
+
+// broadcastTargetListMessage renders the same first-50 targets the framed text
+// list shows. Rows carry only title+id; no description field exists by design.
+func broadcastTargetListMessage(prefix string, targets []broadcastTarget) (*waE2E.Message, error) {
+	rows := make([]interactive.ListRow, 0, broadcastMaxDisplayed)
+	for i, target := range targets {
+		if i >= broadcastMaxDisplayed {
+			break
+		}
+		rows = append(rows, interactive.ListRow{
+			Title: clampRunes(broadcastTargetLabel(target), broadcastTargetRowRunes),
+			RowID: fmt.Sprintf("%sbroadcast target %d", prefix, i+1),
+		})
+	}
+	sections := []interactive.ListSection{{
+		Title:          "Target Broadcast",
+		HighlightLabel: fmt.Sprintf("%d GRUP", len(rows)),
+		Rows:           rows,
+	}}
+	quickReplies := []interactive.QuickReply{
+		{Title: "Selesai", ID: prefix + "broadcast target selesai"},
+		{Title: "Reset", ID: prefix + "broadcast target reset"},
+		{Title: "Batal", ID: prefix + "broadcast batal"},
+	}
+	return interactive.BuildListMessageWithActions(
+		"Target Broadcast", "Pilih target broadcast.", "Target", "", sections, quickReplies, nil)
+}
+
+// broadcastSendConfirmPicker adds Kirim/Batal quick replies after the preview.
+// The >50 second confirmation deliberately stays text-only.
+func broadcastSendConfirmPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps) {
+	prefix := menuPrefix(cc.Envelope.Prefix)
+	broadcastSendQuickReplies(ctx, cc, deps, "Preview Broadcast", "Kirim broadcast ini?", []interactive.QuickReply{
+		{Title: "Kirim", ID: prefix + "broadcast confirm y"},
+		{Title: "Batal", ID: prefix + "broadcast batal"},
+	})
+}
+
+// broadcastSendQuickReplies builds and sends one quick-reply picker. Builder or
+// send errors are logged and ignored: the text prompt already went out, so an
+// interactive failure never fails or blocks the broadcast.
+func broadcastSendQuickReplies(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, header, body string, buttons []interactive.QuickReply) {
+	if deps == nil || deps.InteractiveSender == nil {
+		return
+	}
+	msg, err := interactive.BuildNativeFlowQuickReplies(header, body, "", buttons)
+	if err != nil {
+		slog.Warn("broadcast_interactive_build_failed", "err", err.Error())
+		return
+	}
+	if err := deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
+		slog.Warn("broadcast_interactive_send_failed", "err", err.Error())
+	}
+}
+
 // ── rendering (v1 broadcastInteractive.js bodies) ──────────────────────────
 
 func broadcastBox(title string, lines []string) string {
@@ -1651,7 +1760,7 @@ func (st *broadcastState) modePrompt(deps *Deps) string {
 		lines = append(lines, "2. SW grup (belum tersedia)")
 	}
 	lines = append(lines, "Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
-	return broadcastBox("Broadcast", lines)
+	return broadcastBox("BROADCAST", lines)
 }
 
 func renderBroadcastTargetPrompt(mode broadcastMode, targets []broadcastTarget, truncated bool) string {
@@ -1670,7 +1779,7 @@ func renderBroadcastTargetPrompt(mode broadcastMode, targets []broadcastTarget, 
 		lines = append(lines, fmt.Sprintf("(dibatasi %d grup)", broadcastMaxTargets))
 	}
 	lines = append(lines, "Pakai *.broadcast target <nomor/range>* atau *.broadcast target semua*")
-	return broadcastBox("Target Broadcast", lines)
+	return broadcastBox("TARGET BROADCAST", lines)
 }
 
 func renderBroadcastMultiPick(selected []int, targets []broadcastTarget) string {
@@ -1685,7 +1794,7 @@ func renderBroadcastMultiPick(selected []int, targets []broadcastTarget) string 
 		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
 	lines = append(lines, "Pakai *.broadcast target <nomor/range>*, *.broadcast target selesai*, atau *.broadcast target reset*")
-	return broadcastBox("Target Broadcast", lines)
+	return broadcastBox("TARGET BROADCAST", lines)
 }
 
 func renderBroadcastPreview(sess broadcastSession) string {
@@ -1693,7 +1802,7 @@ func renderBroadcastPreview(sess broadcastSession) string {
 		uiFact("Mode", broadcastModeLabel(sess.mode)),
 		uiFact("Dry-run", map[bool]string{true: "ya", false: "tidak"}[sess.dryRun]),
 		uiFact("Isi", broadcastDraftLabel(sess.draft)),
-		uiFact("Footer", "> _*Broadcast from*_ "+broadcastOwnerLabel(sess)),
+		uiFact("Footer", "Broadcast from "+broadcastOwnerLabel(sess)),
 		fmt.Sprintf("Target (%d):", len(sess.targets)),
 	}
 	for i, target := range sess.targets {
@@ -1703,12 +1812,12 @@ func renderBroadcastPreview(sess broadcastSession) string {
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
-	return broadcastBox("Preview Broadcast", lines) +
+	return broadcastBox("PREVIEW BROADCAST", lines) +
 		"\n\nBalas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."
 }
 
 func renderBroadcastDryRun(sess broadcastSession) string {
-	return broadcastBox("Dry-Run Broadcast", []string{
+	return broadcastBox("DRY-RUN BROADCAST", []string{
 		"Ga ada pesan yang dikirim.",
 		uiFact("Mode", broadcastModeLabel(sess.mode)),
 		uiFact("Target", fmt.Sprintf("%d", len(sess.targets))),
@@ -1716,7 +1825,7 @@ func renderBroadcastDryRun(sess broadcastSession) string {
 }
 
 func renderBroadcastRateLimit(used, remaining, requested int) string {
-	return broadcastBox("Rate Limit Broadcast", []string{
+	return broadcastBox("RATE LIMIT BROADCAST", []string{
 		"Batas kirim per jam tercapai.",
 		uiFact("Dipakai", fmt.Sprintf("%d/%d", used, broadcastRateCap)),
 		uiFact("Sisa", fmt.Sprintf("%d", remaining)),
@@ -1737,7 +1846,7 @@ func renderBroadcastReport(okCount, failCount, skipCount int, failures []string)
 		lines = append(lines, "gagal:")
 		lines = append(lines, failures...)
 	}
-	return broadcastBox("Broadcast Selesai", lines)
+	return broadcastBox("BROADCAST SELESAI", lines)
 }
 
 func broadcastModeLabel(mode broadcastMode) string {

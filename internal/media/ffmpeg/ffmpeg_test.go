@@ -102,12 +102,12 @@ func TestEncodeImageArgsConstruction(t *testing.T) {
 	r := NewRunner()
 	r.Bin = fake
 	r.TempRoot = dir
-	_, err := r.EncodeImageToWebP(context.Background(), []byte("x"), 72)
+	_, err := r.EncodeImageToWebP(context.Background(), []byte("x"), Tier{MaxSide: 512, Quality: 72})
 	if err == nil {
 		t.Fatal("expected the fake ffmpeg to fail (exit 1)")
 	}
 	// The error must carry the full argv with discrete flags, never a shell string.
-	for _, want := range []string{"-vcodec", "libwebp", "-q:v", "72", "-preset", "icon", "-f", "webp", ".input", ".webp"} {
+	for _, want := range []string{"-vcodec", "libwebp", "-vf", "scale=512:512:force_original_aspect_ratio=decrease", "pad=512:512", "-q:v", "72", "-preset", "icon", "-f", "webp", ".input", ".webp"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("argv missing %q: %v", want, err)
 		}
@@ -124,7 +124,7 @@ func TestEncodeVideoArgsConstruction(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the fake ffmpeg to fail (exit 1)")
 	}
-	for _, want := range []string{"-vf", "fps=12,scale=448:448,format=rgba,setsar=1", "-q:v", "60", "-t", "10", "-an"} {
+	for _, want := range []string{"-vf", "fps=12,scale=448:448:force_original_aspect_ratio=decrease,pad=448:448", "format=rgba,setsar=1", "-q:v", "60", "-t", "10", "-an"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("argv missing %q: %v", want, err)
 		}
@@ -139,7 +139,7 @@ func TestRunnerTimeoutAndMissingBinary(t *testing.T) {
 	if r.Available() {
 		t.Fatal("Available must be false for a missing binary")
 	}
-	if _, err := r.EncodeImageToWebP(context.Background(), []byte("x"), 80); err == nil {
+	if _, err := r.EncodeImageToWebP(context.Background(), []byte("x"), Tier{MaxSide: 512, Quality: 80}); err == nil {
 		t.Fatal("expected error from missing binary")
 	}
 }
@@ -185,12 +185,13 @@ func paddedWebp(t *testing.T, base []byte, pad int) []byte {
 }
 
 func TestLadderStepsDownWhenOutputTooBig(t *testing.T) {
-	// Encoder emits a valid-but-oversized WebP: every rung must be tried,
-	// then the ladder must reject the input entirely.
+	// Encoder emits a valid-but-oversized WebP: the predictor, the full rung
+	// walk and the duration fallback must all be tried, then the ladder must
+	// reject the input entirely.
 	base := tinyWebp(t)
 	oversized := paddedWebp(t, base, 600*1024)
 	calls := 0
-	encode := func(ctx context.Context, tier Tier) ([]byte, error) {
+	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		calls++
 		return append([]byte(nil), oversized...), nil
 	}
@@ -201,8 +202,9 @@ func TestLadderStepsDownWhenOutputTooBig(t *testing.T) {
 	if !strings.Contains(err.Error(), "too complex") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if calls != len(animatedLadder) {
-		t.Fatalf("encoder called %d times, want %d (one per rung)", calls, len(animatedLadder))
+	// 1 probe + 3 predictor attempts + 7 remaining rungs + 2 duration steps.
+	if want := len(animatedLadder) + 3; calls != want {
+		t.Fatalf("encoder called %d times, want %d", calls, want)
 	}
 }
 
@@ -210,7 +212,7 @@ func TestLadderStepsDownToSmallestRung(t *testing.T) {
 	base := tinyWebp(t)
 	oversized := paddedWebp(t, base, 600*1024)
 	// Output shrinks with each rung; only the last rung fits.
-	encode := func(ctx context.Context, tier Tier) ([]byte, error) {
+	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		if tier.MaxSide <= 192 {
 			return append([]byte(nil), base...), nil // last rung fits
 		}
@@ -230,7 +232,7 @@ func TestLadderStepsDownToSmallestRung(t *testing.T) {
 
 func TestLadderAcceptsFirstRungWhenItFits(t *testing.T) {
 	base := tinyWebp(t)
-	encode := func(ctx context.Context, tier Tier) ([]byte, error) {
+	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		return base, nil
 	}
 	_, tier, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{})
@@ -243,7 +245,7 @@ func TestLadderAcceptsFirstRungWhenItFits(t *testing.T) {
 }
 
 func TestLadderEncoderErrorPropagates(t *testing.T) {
-	encode := func(ctx context.Context, tier Tier) ([]byte, error) {
+	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		return nil, errors.New("boom")
 	}
 	if _, _, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{}); err == nil || !strings.Contains(err.Error(), "boom") {

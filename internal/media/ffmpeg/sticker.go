@@ -20,6 +20,9 @@ type TierUsed struct {
 	Index   int
 	Tier    Tier
 	Encoder string // "ffmpeg" or "purego"
+	// DurationSeconds is the animation length actually encoded (0 for stills).
+	// The sound-sticker path trims its Opus track to this same length.
+	DurationSeconds float64
 }
 
 // MaxStickerBytes is the WhatsApp hard limit for a single sticker WebP.
@@ -53,7 +56,7 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 			return nil, TierUsed{}, errors.New("ffmpeg: static image exceeded pure-Go budget and ffmpeg is unavailable")
 		}
 		out, tier, err := ladderStatic(ctx, func(c context.Context, tier Tier) ([]byte, error) {
-			return r.EncodeImageToWebP(c, inputBytes, tier.Quality)
+			return r.EncodeImageToWebP(c, inputBytes, tier)
 		}, inputBytes, meta)
 		if err != nil {
 			return nil, TierUsed{}, err
@@ -65,8 +68,8 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 	if !r.Available() {
 		return nil, TierUsed{}, errors.New("ffmpeg: binary unavailable for animated sticker")
 	}
-	out, tier, err := ladderAnimated(ctx, func(c context.Context, tier Tier) ([]byte, error) {
-		return r.EncodeVideoToWebP(c, inputBytes, tier, MaxVideoStickerSeconds)
+	out, tier, err := ladderAnimated(ctx, func(c context.Context, tier Tier, seconds float64) ([]byte, error) {
+		return r.EncodeVideoToWebP(c, inputBytes, tier, seconds)
 	}, inputBytes, meta)
 	if err != nil {
 		return nil, TierUsed{}, err
@@ -146,40 +149,129 @@ func ladderStatic(
 }
 
 // ladderAnimated walks the animated rungs via encode (v1 videoToWebp).
+//
+// It first runs v1's complexity predictor: one 1s probe at 512/15/q60 derives
+// the content's true bits-per-pixel-per-frame, then up to three full-length
+// encodes pick the first rung predicted to fit, recomputing the prediction
+// from real bytes after each overshoot. The whole 10-rung ladder remains as a
+// last-resort walk, and only after that does duration shrink (10s -> 6s -> 4s).
 func ladderAnimated(
 	ctx context.Context,
-	encode func(ctx context.Context, tier Tier) ([]byte, error),
+	encode func(ctx context.Context, tier Tier, durationSeconds float64) ([]byte, error),
 	src []byte,
 	meta sticker.Metadata,
 ) ([]byte, TierUsed, error) {
 	_ = src
-	var smallestOver []byte
-	var smallestTier TierUsed
+	target := float64(MaxStickerBytes - EXIFSizeReserveBytes)
 
-	for i, tier := range animatedLadder {
-		webp, err := encode(ctx, tier)
-		if err != nil {
-			if smallestOver != nil {
-				break // a later rung failed; keep the best previous result
+	probe, err := encode(ctx, Tier{MaxSide: 512, FPS: calibrationFPS, Quality: calibrationQuality}, 1)
+	if err != nil {
+		return nil, TierUsed{}, fmt.Errorf("ffmpeg: sticker complexity probe: %w", err)
+	}
+	bppf := float64(len(probe)*8) / (512 * 512 * calibrationFPS)
+
+	var (
+		firstErr  error
+		best      []byte
+		bestTier  TierUsed
+		attempted = make(map[string]bool, len(animatedLadder)+2)
+	)
+	tierKey := func(tier Tier, seconds float64) string {
+		return fmt.Sprintf("%d/%d/%d/%g", tier.MaxSide, tier.FPS, tier.Quality, seconds)
+	}
+	// tryRung encodes one rung. A failed encode is remembered, not swallowed,
+	// so a deadline or encoder fault can still surface after the walk.
+	tryRung := func(index int, tier Tier, seconds float64) ([]byte, bool, error) {
+		attempted[tierKey(tier, seconds)] = true
+		webp, encErr := encode(ctx, tier, seconds)
+		if encErr != nil {
+			if firstErr == nil {
+				firstErr = encErr
 			}
-			return nil, TierUsed{}, err
+			return nil, false, nil
 		}
-		out, err := sticker.InjectEXIF(webp, meta)
-		if err != nil {
-			return nil, TierUsed{}, err
+		out, xErr := sticker.InjectEXIF(webp, meta)
+		if xErr != nil {
+			return nil, false, xErr
 		}
 		if len(out) <= MaxStickerBytes {
-			return out, TierUsed{Index: i, Tier: tier, Encoder: "ffmpeg"}, nil
+			return out, true, nil
 		}
-		if smallestOver == nil || len(out) < len(smallestOver) {
-			smallestOver = out
-			smallestTier = TierUsed{Index: i, Tier: tier, Encoder: "ffmpeg"}
+		if best == nil || len(out) < len(best) {
+			best = out
+			bestTier = TierUsed{Index: index, Tier: tier, Encoder: "ffmpeg", DurationSeconds: seconds}
+		}
+		// The real output measures this content better than the 1s probe.
+		bppf = float64(len(webp)*8) /
+			(float64(tier.MaxSide*tier.MaxSide*tier.FPS) * seconds) / qualityFactor(tier.Quality)
+		return nil, false, nil
+	}
+
+	for try := 0; try < maxPredictorTries; try++ {
+		pick := -1
+		for i, tier := range animatedLadder {
+			if attempted[tierKey(tier, maxDurationSeconds)] {
+				continue
+			}
+			if estimateBytes(bppf, tier, maxDurationSeconds) <= target {
+				pick = i
+				break
+			}
+		}
+		if pick < 0 {
+			for i := len(animatedLadder) - 1; i >= 0; i-- {
+				if !attempted[tierKey(animatedLadder[i], maxDurationSeconds)] {
+					pick = i
+					break
+				}
+			}
+		}
+		if pick < 0 {
+			break
+		}
+		out, ok, err := tryRung(pick, animatedLadder[pick], maxDurationSeconds)
+		if err != nil {
+			return nil, TierUsed{}, err
+		}
+		if ok {
+			return out, TierUsed{Index: pick, Tier: animatedLadder[pick], Encoder: "ffmpeg", DurationSeconds: maxDurationSeconds}, nil
 		}
 	}
-	if smallestOver != nil {
-		return nil, smallestTier, fmt.Errorf(
+
+	// Last-resort full walk of the size ladder at full duration.
+	for i, tier := range animatedLadder {
+		if attempted[tierKey(tier, maxDurationSeconds)] {
+			continue
+		}
+		out, ok, err := tryRung(i, tier, maxDurationSeconds)
+		if err != nil {
+			return nil, TierUsed{}, err
+		}
+		if ok {
+			return out, TierUsed{Index: i, Tier: tier, Encoder: "ffmpeg", DurationSeconds: maxDurationSeconds}, nil
+		}
+	}
+
+	// Duration is the true last resort: the smallest rung, shorter animation.
+	smallest := animatedLadder[len(animatedLadder)-1]
+	for _, seconds := range []float64{6, 4} {
+		out, ok, err := tryRung(len(animatedLadder)-1, smallest, seconds)
+		if err != nil {
+			return nil, TierUsed{}, err
+		}
+		if ok {
+			return out, TierUsed{Index: len(animatedLadder) - 1, Tier: smallest, Encoder: "ffmpeg", DurationSeconds: seconds}, nil
+		}
+	}
+
+	// "Too complex" is only honest when every rung actually produced output.
+	if firstErr != nil {
+		return nil, bestTier, fmt.Errorf("ffmpeg: animated sticker encode failed: %w", firstErr)
+	}
+	if best != nil {
+		return nil, bestTier, fmt.Errorf(
 			"ffmpeg: video too complex for a sticker under %d bytes (best attempt %d bytes at side=%d fps=%d q=%d)",
-			MaxStickerBytes, len(smallestOver), smallestTier.Tier.MaxSide, smallestTier.Tier.FPS, smallestTier.Tier.Quality,
+			MaxStickerBytes, len(best), bestTier.Tier.MaxSide, bestTier.Tier.FPS, bestTier.Tier.Quality,
 		)
 	}
 	return nil, TierUsed{}, errors.New("ffmpeg: all ladder rungs failed")

@@ -651,13 +651,13 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 			return replyText(ctx, cc, fmt.Sprintf("halaman %d kosong. total user tercatat: %d", page, total))
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, " LIST USER · halaman %d · total %d\n", page, total)
+		fmt.Fprintf(&b, "*LIST USER* · halaman %d · total %d\n", page, total)
 		for i, u := range users {
 			ban := ""
 			if u.Banned {
 				ban = " · BANNED"
 			}
-			fmt.Fprintf(&b, "\n%d. %s%s\n   plan: %s · topup: %d · XP: %d",
+			fmt.Fprintf(&b, "\n%d. %s%s\nPlan: %s · Topup: %d · XP: %d",
 				offset+i+1, displayNumber(u.JID), ban, u.Plan, u.Credits, u.XP)
 		}
 		if int64(offset+len(users)) < total {
@@ -699,7 +699,7 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 	}
 	now := time.Now().UnixMilli()
 	var b strings.Builder
-	fmt.Fprintf(&b, " LIST USER %s\n\n", strings.ToUpper(mode))
+	fmt.Fprintf(&b, "*LIST USER %s*\n\n", strings.ToUpper(mode))
 	count := 0
 	for page := 1; page <= maxListOffset/listPageSize+1; page++ {
 		users, err := d.DB.ListProfilesPage(ctx, listPageSize, (page-1)*listPageSize)
@@ -721,7 +721,7 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 				if elapsed < 0 {
 					elapsed = 0
 				}
-				detail = fmt.Sprintf("    Lama afk: %s\n    Alasan: %s\n\n",
+				detail = fmt.Sprintf("Lama afk: %s\nAlasan: %s\n\n",
 					formatDuration(time.Duration(elapsed)*time.Millisecond), entry.Reason)
 			case "banned":
 				if !u.Banned {
@@ -732,11 +732,11 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 					continue
 				}
 				if ok {
-					detail = fmt.Sprintf("    Banned sampai: %s\n    Sisa waktu: %s\n\n",
+					detail = fmt.Sprintf("Banned sampai: %s\nSisa waktu: %s\n\n",
 						time.UnixMilli(until).In(ownerWIBZone).Format("2006-01-02 15:04 WIB"),
 						formatDuration(time.Duration(until-now)*time.Millisecond))
 				} else {
-					detail = "    Banned sampai: -\n\n"
+					detail = "Banned sampai: -\n\n"
 				}
 			}
 			count++
