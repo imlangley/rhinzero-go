@@ -1,17 +1,15 @@
 // ui_text.go — the one WhatsApp text theme for user-facing command output.
 //
-// The frame is the only decoration: one box-drawing family plus the middle dot
-// separator. No emoji, no arrows, no geometric shapes, no pseudo-fonts;
-// WhatsApp-native *bold* marks the card heading and monospace marks commands.
-// v2 deliberately does not copy the v1 frame (v1 used a different glyph set per
-// screen), only its card idea.
+// WhatsApp-native formatting only: *bold* headings, _italic_ hints, `inline`
+// commands and ```monospace``` for multiline blocks. No box art, bullets,
+// arrows, emoji or pseudo-fonts; the middle dot separates facts inside a line.
+// One blank line separates blocks and a hint appears once per reply.
 //
 // Card shape:
 //
-//	╭─ *HEADING*
-//	│ Label: value
-//	│ - list row
-//	╰─
+//	*HEADING*
+//	Label: value
+//	- list row
 package commands
 
 import (
@@ -24,23 +22,26 @@ import (
 func uiCard(heading string, rows ...string) string {
 	heading = strings.TrimSpace(heading)
 	var b strings.Builder
-	b.WriteString("╭─")
+	wrote := false
 	if heading != "" {
-		b.WriteString(" *")
+		b.WriteString("*")
 		b.WriteString(heading)
 		b.WriteString("*")
+		wrote = true
 	}
 	for _, row := range rows {
 		if row == "" {
 			continue
 		}
-		// A caller-supplied multiline row still frames every logical line.
+		// A caller-supplied multiline row still emits every logical line.
 		for _, line := range strings.Split(row, "\n") {
-			b.WriteString("\n│ ")
+			if wrote {
+				b.WriteString("\n")
+			}
 			b.WriteString(line)
+			wrote = true
 		}
 	}
-	b.WriteString("\n╰─")
 	return b.String()
 }
 
@@ -57,8 +58,8 @@ func uiFact(label, value string) string {
 // single marker so long command names wrap cleanly on a phone.
 func uiItem(text string) string { return "- " + text }
 
-// uiCommand renders a copy-pasteable command in WhatsApp monospace.
-func uiCommand(command string) string { return "```" + command + "```" }
+// uiCommand renders a copy-pasteable command in WhatsApp inline monospace.
+func uiCommand(command string) string { return "`" + command + "`" }
 
 // clampRunes bounds one list-row description so a long provider text cannot
 // force the card into extra continuation lines. The marker is ASCII.
@@ -89,7 +90,7 @@ func maskJIDUser(jid string) string {
 func uiNote(text string) string { return "_" + strings.TrimSpace(text) + "_" }
 
 // uiWarn marks a recoverable user error with the next step on its own line.
-// Plain ASCII only: the theme allows no decorative non-ASCII beyond the frame.
+// Plain ASCII only: the theme allows no decorative non-ASCII.
 func uiWarn(text string) string { return "! " + strings.TrimSpace(text) }
 
 // uiJoin stacks cards with one blank line between them.

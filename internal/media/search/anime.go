@@ -58,9 +58,9 @@ func (c *Client) TraceMoe(ctx context.Context, imageBytes []byte) ([]AnimeMatch,
 	return payload.Result, nil
 }
 
-// AnimeCaption renders the trace.moe match in the house theme card (v1's
-// emoji caption at search.js:762-768 is replaced; the frame family and
-// Label: value lines match the shared uiCard shape without importing it).
+// AnimeCaption renders the trace.moe match with WhatsApp-native formatting
+// (v1's emoji caption at search.js:762-768 is replaced; Label: value lines
+// match the shared card shape without importing it).
 func AnimeCaption(match AnimeMatch) string {
 	episode := "Unknown"
 	if match.Episode != nil {
@@ -72,7 +72,7 @@ func AnimeCaption(match AnimeMatch) string {
 	if filename == "" {
 		filename = "Unknown"
 	}
-	return fmt.Sprintf("╭─ *ANIME FOUND*\n│ Episode: %s\n│ Similarity: %.2f%%\n│ Filename: %s\n│\n│ Preview Video: `%s`\n│ Anilist Link: `%s`\n╰─",
+	return fmt.Sprintf("*ANIME FOUND*\nEpisode: %s\nSimilarity: %.2f%%\nSource: %s\nPreview Video: `%s`\nAnilist Link: `%s`",
 		episode, match.Similarity*100, filename, match.Video, anilistLink(match.Anilist))
 }
 
