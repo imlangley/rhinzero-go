@@ -3,7 +3,9 @@ package search
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -65,9 +67,12 @@ func (c *Client) Safebooru(ctx context.Context, args Args) ([]Result, error) {
 	}
 	out := make([]Result, 0, len(posts))
 	for _, post := range posts {
-		imageURL := post.FileURL
+		// Prefer the sample: file_url is often a multi-MB original PNG, and
+		// v1's selection (file_url || sample_url) never implied downloading
+		// originals. Never invent a URL when both are empty.
+		imageURL := post.SampleURL
 		if imageURL == "" {
-			imageURL = post.SampleURL
+			imageURL = post.FileURL
 		}
 		if imageURL == "" {
 			continue
@@ -217,7 +222,16 @@ func (c *Client) WaifuIm(ctx context.Context, args Args, allowNSFW bool) ([]Resu
 		} `json:"items"`
 	}
 	if err := c.getJSON(ctx, endpoint, &payload); err != nil {
-		return nil, err
+		if allowNSFW {
+			return nil, err
+		}
+		// waifu.im can be unreachable by DNS (seen live); nekos.best exposes
+		// the same `waifu` category with a compatible response shape.
+		fallback, ferr := c.nekosBestCategory(ctx, "waifu", "Nekos.best waifu", args.Amount)
+		if ferr != nil || len(fallback) == 0 {
+			return nil, fmt.Errorf("search: waifu.im gagal, fallback nekos.best juga gagal: %w", err)
+		}
+		return fallback, nil
 	}
 	out := make([]Result, 0, len(payload.Items))
 	for _, item := range payload.Items {
@@ -305,7 +319,13 @@ func (c *Client) nekosAPI(ctx context.Context, amount int) ([]Result, error) {
 }
 
 func (c *Client) nekosBest(ctx context.Context, amount int) ([]Result, error) {
-	endpoint := "https://nekos.best/api/v2/neko?" + url.Values{
+	return c.nekosBestCategory(ctx, "neko", "Nekos.best", amount)
+}
+
+// nekosBestCategory queries one nekos.best category (neko, waifu, ...) and
+// labels the results with the real provider name.
+func (c *Client) nekosBestCategory(ctx context.Context, category, label string, amount int) ([]Result, error) {
+	endpoint := "https://nekos.best/api/v2/" + category + "?" + url.Values{
 		"amount": {strconv.Itoa(amount)},
 	}.Encode()
 	var payload struct {
@@ -338,7 +358,7 @@ func (c *Client) nekosBest(ctx context.Context, amount int) ([]Result, error) {
 		out = append(out, Result{
 			URL:    item.URL,
 			Source: source,
-			Title:  fmt.Sprintf("Nekos.best #%d", idx+1),
+			Title:  fmt.Sprintf("%s #%d", label, idx+1),
 			Body:   "Rating: safe\nArtist: " + compactText(artist, 80),
 		})
 	}
@@ -370,7 +390,16 @@ func (c *Client) Openverse(ctx context.Context, args Args) ([]Result, error) {
 		} `json:"results"`
 	}
 	if err := c.getJSON(ctx, endpoint, &payload); err != nil {
-		return nil, err
+		if !hasHTTPStatus(err, http.StatusTooManyRequests) {
+			return nil, err
+		}
+		// Openverse's anonymous quota answers 429. Wikimedia Commons needs no
+		// key; return its results instead of a bare rate-limit error.
+		fallback, ferr := c.commonsSearch(ctx, args)
+		if ferr != nil || len(fallback) == 0 {
+			return nil, err
+		}
+		return fallback, nil
 	}
 	out := make([]Result, 0, len(payload.Results))
 	for _, item := range payload.Results {
@@ -405,6 +434,90 @@ func (c *Client) Openverse(ctx context.Context, args Args) ([]Result, error) {
 		})
 	}
 	return trimResults(dedupeResults(out), args.Amount), nil
+}
+
+// commonsPage / commonsInfo are the Wikimedia Commons Action API shapes used
+// by the Openverse rate-limit fallback.
+type commonsPage struct {
+	PageID    int           `json:"pageid"`
+	Title     string        `json:"title"`
+	ImageInfo []commonsInfo `json:"imageinfo"`
+}
+
+type commonsInfo struct {
+	URL            string `json:"url"`
+	ThumbURL       string `json:"thumburl"`
+	DescriptionURL string `json:"descriptionurl"`
+}
+
+// commonsSearch queries Commons file pages without a key. Provenance differs
+// from Openverse: results are Commons files, not Openverse's aggregated index,
+// so the body names Commons instead of copying an Openverse license claim.
+func (c *Client) commonsSearch(ctx context.Context, args Args) ([]Result, error) {
+	amount := min(max(1, args.Amount), MaxAmount)
+	endpoint := "https://commons.wikimedia.org/w/api.php?" + url.Values{
+		"action":       {"query"},
+		"format":       {"json"},
+		"generator":    {"search"},
+		"gsrsearch":    {args.Text},
+		"gsrnamespace": {"6"},
+		"gsrlimit":     {strconv.Itoa(amount)},
+		"gsroffset":    {strconv.Itoa((max(1, args.Page) - 1) * amount)},
+		"prop":         {"imageinfo"},
+		"iiprop":       {"url"},
+		"iiurlwidth":   {"1024"},
+	}.Encode()
+	var payload struct {
+		Query struct {
+			Pages map[string]commonsPage `json:"pages"`
+		} `json:"query"`
+	}
+	if err := c.getJSON(ctx, endpoint, &payload); err != nil {
+		return nil, err
+	}
+	pages := make([]commonsPage, 0, len(payload.Query.Pages))
+	for _, page := range payload.Query.Pages {
+		pages = append(pages, page)
+	}
+	// pages is a JSON object, so map order is random; pageid keeps it stable.
+	sort.Slice(pages, func(i, j int) bool { return pages[i].PageID < pages[j].PageID })
+	out := make([]Result, 0, len(pages))
+	for _, page := range pages {
+		if len(page.ImageInfo) == 0 {
+			continue
+		}
+		info := page.ImageInfo[0]
+		imageURL := info.ThumbURL
+		if imageURL == "" {
+			imageURL = info.URL
+		}
+		if imageURL == "" {
+			continue
+		}
+		source := info.DescriptionURL
+		if source == "" && page.Title != "" {
+			source = "https://commons.wikimedia.org/wiki/" +
+				url.PathEscape(strings.ReplaceAll(page.Title, " ", "_"))
+		}
+		title := strings.TrimPrefix(page.Title, "File:")
+		if title == "" {
+			title = "Wikimedia Commons image"
+		}
+		out = append(out, Result{
+			URL:    imageURL,
+			Source: source,
+			Title:  compactText(title, 60),
+			Body:   "Provider: Wikimedia Commons",
+		})
+	}
+	return trimResults(dedupeResults(out), amount), nil
+}
+
+// hasHTTPStatus matches the "HTTP <code>" form used by the shared fetch guard
+// (ai/tools) and this package's POST path. There is no typed status error to
+// assert on, so the code is matched as a substring.
+func hasHTTPStatus(err error, code int) bool {
+	return err != nil && strings.Contains(err.Error(), "HTTP "+strconv.Itoa(code))
 }
 
 // booruTags normalizes a user query into the booru tag form v1 accepted:
