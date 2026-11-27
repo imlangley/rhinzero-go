@@ -107,7 +107,7 @@ func TestEncodeImageArgsConstruction(t *testing.T) {
 		t.Fatal("expected the fake ffmpeg to fail (exit 1)")
 	}
 	// The error must carry the full argv with discrete flags, never a shell string.
-	for _, want := range []string{"-vcodec", "libwebp", "-vf", "scale=512:512:force_original_aspect_ratio=decrease", "pad=512:512", "-q:v", "72", "-preset", "icon", "-f", "webp", ".input", ".webp"} {
+	for _, want := range []string{"-vcodec", "libwebp", "-vf", "scale=512:512", "-q:v", "72", "-preset", "icon", "-f", "webp", ".input", ".webp"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("argv missing %q: %v", want, err)
 		}
@@ -124,7 +124,7 @@ func TestEncodeVideoArgsConstruction(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the fake ffmpeg to fail (exit 1)")
 	}
-	for _, want := range []string{"-vf", "fps=12,scale=448:448:force_original_aspect_ratio=decrease,pad=448:448", "format=rgba,setsar=1", "-q:v", "60", "-t", "10", "-an"} {
+	for _, want := range []string{"-vf", "fps=12,scale=448:448", "format=rgba,setsar=1", "-q:v", "60", "-t", "10", "-an"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("argv missing %q: %v", want, err)
 		}

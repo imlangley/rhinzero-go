@@ -87,9 +87,9 @@ func TestEncoderErrorOnRungSurfacesWrapped(t *testing.T) {
 	}
 }
 
-// TestLetterboxKeepsSquareTransparentCorners: a 16:9 source becomes a 512
-// square canvas with transparent letterbox bars, never a stretched frame.
-func TestLetterboxKeepsSquareTransparentCorners(t *testing.T) {
+// TestStretchFillsSquareCorners: a 16:9 source is stretched to a 512 square
+// canvas, so the corners are fully opaque (operator asked for a distorted fill).
+func TestStretchFillsSquareCorners(t *testing.T) {
 	r := realRunner(t)
 	img := image.NewNRGBA(image.Rect(0, 0, 640, 360))
 	for i := range img.Pix {
@@ -110,8 +110,8 @@ func TestLetterboxKeepsSquareTransparentCorners(t *testing.T) {
 	if b := decoded.Bounds(); b.Dx() != 512 || b.Dy() != 512 {
 		t.Fatalf("output %dx%d, want 512x512", b.Dx(), b.Dy())
 	}
-	if _, _, _, a := color.NRGBAModel.Convert(decoded.At(0, 0)).RGBA(); a != 0 {
-		t.Fatalf("corner alpha = %d, want 0 (transparent letterbox)", a)
+	if _, _, _, a := color.NRGBAModel.Convert(decoded.At(0, 0)).RGBA(); a != 0xffff {
+		t.Fatalf("corner alpha = %d, want opaque (stretched fill)", a)
 	}
 }
 
