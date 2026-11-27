@@ -267,6 +267,18 @@ CREATE TABLE group_afk_tags (
 		// no existing row or config key is rewritten.
 		sql: BadwordSchemaSQL,
 	},
+	{
+		version: 8,
+		name:    "group member command and sticker counters",
+		// v1 tracked three counters per group member — messages, commands and
+		// stickers (appDataStore.upsertGroupMemberStats) — but v2 only carried
+		// msg_count, so the other two were dropped. Additive columns default 0
+		// for every existing row.
+		sql: `
+ALTER TABLE group_member_stats ADD COLUMN commands INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE group_member_stats ADD COLUMN stickers INTEGER NOT NULL DEFAULT 0;
+`,
+	},
 }
 
 // migrate applies pending migrations in order, each in its own transaction.

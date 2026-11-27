@@ -52,17 +52,23 @@ func TestOpenTwiceMigrationIdempotent(t *testing.T) {
 	}
 }
 
-func TestMigrationSevenAppliesOnceToExistingVersionSixDB(t *testing.T) {
+func TestLaterMigrationsApplyOnceToExistingVersionSixDB(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
 	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DROP TABLE global_badwords`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`DELETE FROM schema_migrations WHERE version = 7`)
+		if _, err := tx.Exec(`ALTER TABLE group_member_stats DROP COLUMN commands`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`ALTER TABLE group_member_stats DROP COLUMN stickers`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM schema_migrations WHERE version >= 7`)
 		return err
 	}); err != nil {
-		t.Fatalf("reset migration-7 fixture: %v", err)
+		t.Fatalf("reset post-6 migration fixture: %v", err)
 	}
 
 	for run := 1; run <= 2; run++ {
@@ -71,11 +77,11 @@ func TestMigrationSevenAppliesOnceToExistingVersionSixDB(t *testing.T) {
 		}
 		var rows int
 		if err := db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM schema_migrations WHERE version = 7`).Scan(&rows); err != nil {
-			t.Fatalf("read migration-7 ledger: %v", err)
+			`SELECT COUNT(*) FROM schema_migrations WHERE version >= 7`).Scan(&rows); err != nil {
+			t.Fatalf("read migration-7+ ledger: %v", err)
 		}
-		if rows != 1 {
-			t.Fatalf("migration-7 ledger rows after run %d = %d, want 1", run, rows)
+		if want := len(migrations) - 6; rows != want {
+			t.Fatalf("migration-7+ ledger rows after run %d = %d, want %d", run, rows, want)
 		}
 		var table int
 		if err := db.QueryRowContext(ctx,
