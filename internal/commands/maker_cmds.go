@@ -170,11 +170,19 @@ func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 // inheriting the time already spent on trim/audio.
 const stickerPhaseBudget = 120 * time.Second
 
+// soundTranscodeBudget covers trim + MP4 re-encode + Opus + PCM. A 60s budget
+// was exhausted by the re-encode alone on a large source, so the opus step then
+// failed with "context deadline exceeded" before the sticker ladder could run.
+const soundTranscodeBudget = 180 * time.Second
+
 func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) ([]byte, []byte, uint32, []byte, error) {
 	if len(video) == 0 || len(video) > ffmpeg.MaxConvertInputBytes {
 		return nil, nil, 0, nil, fmt.Errorf("video must contain 1..%d bytes", ffmpeg.MaxConvertInputBytes)
 	}
-	jobCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	// 180s: the copy-trim + MP4 re-encode alone can consume the old 60s on a
+	// large source, which surfaced as "sound ffmpeg: context deadline exceeded"
+	// before the sticker ladder even started.
+	jobCtx, cancel := context.WithTimeout(ctx, soundTranscodeBudget)
 	defer cancel()
 	// Copy the video stream before decoding: long sources are trimmed, not
 	// rejected, while the shared converter still verifies pixels/container.
