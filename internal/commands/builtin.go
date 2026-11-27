@@ -284,7 +284,7 @@ type ownerContact struct {
 // falling back to FileConfig.Owner phone numbers (v1 global.owner) —
 // others.js:37-99. v1 coerces every element with String(contact?.number ||
 // contact), so a numeric element is a valid phone, not a skip.
-func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallback []string) []ownerContact {
+func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallback []string, ownerName string) []ownerContact {
 	type objContact struct {
 		Number      string `json:"number"`
 		DisplayName string `json:"displayName"`
@@ -330,7 +330,10 @@ func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallb
 		}
 		name := c.DisplayName
 		if name == "" {
-			name = "+" + digits
+			name = ownerName
+		}
+		if name == "" {
+			name = "Owner"
 		}
 		var b strings.Builder
 		b.WriteString("BEGIN:VCARD\nVERSION:3.0\n")
@@ -391,14 +394,16 @@ func (dp *Deps) ownerContacts() dispatch.HandlerFunc {
 		var defaults map[string]string
 		var fallback []string
 		displayName := ""
+		ownerName := ""
 		if dp.Config != nil {
 			snap := dp.Config.Snapshot()
 			raw = snap.Cfg.Menu.OwnerContacts
 			defaults = snap.Cfg.Menu.OwnerContactDefaults
 			displayName = snap.Cfg.Menu.OwnerContactsDisplayName
 			fallback = snap.Owner
+			ownerName = snap.OwnerName
 		}
-		contacts := buildOwnerContacts(raw, defaults, fallback)
+		contacts := buildOwnerContacts(raw, defaults, fallback, ownerName)
 		if len(contacts) == 0 {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "kontak owner belum dikonfigurasi")
 		}
@@ -489,7 +494,7 @@ func (dp *Deps) profile() dispatch.HandlerFunc {
 func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64, displayName string, isGroup bool, ownerName string) string {
 	phone := "Unknown"
 	if st.JID != "" {
-		phone = strings.SplitN(st.JID, "@", 2)[0]
+		phone = maskJIDUser(st.JID)
 	}
 	if displayName == "" {
 		displayName = phone

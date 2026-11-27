@@ -48,9 +48,6 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "qc", Aliases: []string{"quoted"},
 			Category: "maker", Description: "Bubble chat bergaya WA",
 			Handler: deps.qcCmd()},
-		{Name: "brat", Aliases: []string{"brathd", "bart", "bratgenerator"},
-			Category: "maker", Description: "Teks brat-style jadi gambar",
-			Handler: deps.bratCmd()},
 		{Name: "triggered", Aliases: []string{"triggered-image", "triggered-video"},
 			Category: "maker", Description: "Efek triggered GIF",
 			Handler: deps.triggeredCmd()},
@@ -399,32 +396,6 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 		}
 		if err := d.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
 			return fmt.Errorf("qc send: %w", err)
-		}
-		return nil
-	}
-}
-
-// ── .brat (brathd, bart, bratgenerator) ────────────────────────────────────
-
-func (d *Deps) bratCmd() dispatch.HandlerFunc {
-	const usage = " `.brat <teks>` buat gambar brat-style"
-	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		env := cc.Envelope
-		text := strings.TrimSpace(env.RawArgs)
-		if text == "" {
-			return &dispatch.UsageError{Message: usage}
-		}
-		if d.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
-		}
-		img := renderBratImage(text)
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, img); err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("brat encode: %w", err)
-		}
-		if err := d.Media.SendImage(ctx, env.ChatJID, env.MessageID, "", buf.Bytes()); err != nil {
-			return fmt.Errorf("brat send: %w", err)
 		}
 		return nil
 	}

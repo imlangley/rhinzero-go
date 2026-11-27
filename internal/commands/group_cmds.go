@@ -819,7 +819,10 @@ func (d *Deps) antitoxicCmd() dispatch.HandlerFunc {
 // the typed command name is refused (758-759); unban reports both buckets
 // (798-811). The typed command is already lowercased by ingest.
 func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
-	const usage = " `.bancmd <cmd...>` / `.bancmd --list` / `.unbancmd <cmd...>`"
+	usage := " `.bancmd <cmd...>` / `.bancmd --list` / `.unbancmd <cmd...>`"
+	if !isBan {
+		usage = " `.unbancmd <cmd...>`"
+	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		words := commandWords(env.RawArgs)
@@ -1555,7 +1558,7 @@ func (d *Deps) afkCmd() dispatch.HandlerFunc {
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 			fmt.Sprintf("@%s Sekarang *AFK!*\n\n- Dengan alasan: %s\n- Waktu: %s",
-				jidUser(env.SenderJID), reason, time.UnixMilli(nowMS).Format("2006-01-02 15:04:05 MST")))
+				maskJIDUser(env.SenderJID), reason, time.UnixMilli(nowMS).Format("2006-01-02 15:04:05 MST")))
 	}
 }
 
