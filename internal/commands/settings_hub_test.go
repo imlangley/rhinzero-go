@@ -1,0 +1,261 @@
+package commands
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
+)
+
+// chidLister hosts the newsletter seam on the GroupLister field, exactly like
+// the production adapter.
+type chidLister struct {
+	fakeNative
+	info NewsletterInfo
+	err  error
+	code string
+}
+
+func (c *chidLister) NewsletterInfoByInvite(_ context.Context, code string) (NewsletterInfo, error) {
+	c.code = code
+	return c.info, c.err
+}
+
+func (c *chidLister) NewsletterReact(context.Context, string, int, string) error { return nil }
+
+func channelChID(t *testing.T, h *harness) config.MenuChID {
+	t.Helper()
+	return h.cfg.Snapshot().Cfg.Menu.ChID
+}
+
+func TestSetChIDFromLinkPersistsProviderIdentity(t *testing.T) {
+	h := newHarness(t)
+	lister := &chidLister{info: NewsletterInfo{JID: "120363000000000001@newsletter", Name: "Saluran Uji", InviteCode: "AbC_-9"}}
+	h.deps.GroupLister = lister
+
+	const link = "https://whatsapp.com/channel/AbC_-9"
+	if err := invokeUX(t, h, uxEnvelope("set", "chid", link), true); err != nil {
+		t.Fatal(err)
+	}
+	if lister.code != "AbC_-9" {
+		t.Fatalf("invite code = %q", lister.code)
+	}
+	ch := channelChID(t, h)
+	if ch.NewsletterJID != "120363000000000001@newsletter" || ch.NewsletterName != "Saluran Uji" || ch.ChannelURL != link {
+		t.Fatalf("chId = %+v", ch)
+	}
+	loaded, _, err := config.LoadFileWithRecovery(filepath.Join(h.cfgDir, "config.json"))
+	if err != nil || loaded.Cfg.Menu.ChID.ChannelURL != link {
+		t.Fatalf("persisted chId = %+v, err=%v", loaded.Cfg.Menu.ChID, err)
+	}
+}
+
+func TestSetChIDProviderFailureLeavesConfig(t *testing.T) {
+	h := newHarness(t)
+	if err := h.cfg.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.Menu.ChID = config.MenuChID{NewsletterJID: "120363000000000009@newsletter", NewsletterName: "Lama", ChannelURL: "https://whatsapp.com/channel/old"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.deps.GroupLister = &chidLister{err: context.DeadlineExceeded}
+	if err := invokeUX(t, h, uxEnvelope("set", "chid", "https://whatsapp.com/channel/new"), true); err != nil {
+		t.Fatal(err)
+	}
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "Konfigurasi tidak diubah") {
+		t.Fatalf("provider failure reply = %q", out)
+	}
+	if ch := channelChID(t, h); ch.NewsletterJID != "120363000000000009@newsletter" || ch.ChannelURL != "https://whatsapp.com/channel/old" {
+		t.Fatalf("provider failure changed chId = %+v", ch)
+	}
+}
+
+func TestSetChIDFromQuotedChannelKeepsOldURL(t *testing.T) {
+	h := newHarness(t)
+	if err := h.cfg.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.Menu.ChID = config.MenuChID{ChannelURL: "https://whatsapp.com/channel/lama", ServerMessageID: 7}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		ContextInfo: &waE2E.ContextInfo{
+			ForwardedNewsletterMessageInfo: &waE2E.ContextInfo_ForwardedNewsletterMessageInfo{
+				NewsletterJID:   proto.String("120363000000000002@newsletter"),
+				NewsletterName:  proto.String("Kanal Quote"),
+				ServerMessageID: proto.Int32(99),
+			},
+		},
+	}}
+	env := uxEnvelope("set", "chid")
+	env.Quoted = &ingest.QuotedMessage{RawQuoted: raw}
+	if err := invokeUX(t, h, env, true); err != nil {
+		t.Fatal(err)
+	}
+	ch := channelChID(t, h)
+	if ch.NewsletterJID != "120363000000000002@newsletter" || ch.NewsletterName != "Kanal Quote" || ch.ServerMessageID != 99 {
+		t.Fatalf("quoted chId = %+v", ch)
+	}
+	if ch.ChannelURL != "https://whatsapp.com/channel/lama" {
+		t.Fatalf("quoted path changed URL to %q", ch.ChannelURL)
+	}
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "URL kanal tidak berubah") {
+		t.Fatalf("quoted reply = %q", out)
+	}
+}
+
+func TestSetChIDResetAndStatus(t *testing.T) {
+	h := newHarness(t)
+	if err := h.cfg.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.Menu.ChID = config.MenuChID{NewsletterJID: "120363000000000003@newsletter", NewsletterName: "N", ChannelURL: "https://whatsapp.com/channel/x"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := invokeUX(t, h, uxEnvelope("set", "chid", "reset"), true); err != nil {
+		t.Fatal(err)
+	}
+	if ch := channelChID(t, h); ch != (config.MenuChID{}) {
+		t.Fatalf("reset chId = %+v", ch)
+	}
+	if err := invokeUX(t, h, uxEnvelope("set", "chid"), true); err != nil {
+		t.Fatal(err)
+	}
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "KANAL") || !strings.Contains(out, "set chid") {
+		t.Fatalf("status reply = %q", out)
+	}
+}
+
+// registerHubCommands registers one noop route for every command the hub
+// references but the base harness does not register, so the full category map
+// can be exercised offline.
+func registerHubCommands(t *testing.T, h *harness) *dispatch.Router {
+	t.Helper()
+	reg := dispatch.NewRegistry()
+	if err := Register(reg, h.deps); err != nil {
+		t.Fatal(err)
+	}
+	for _, cat := range setHubCategories {
+		for _, item := range cat.items {
+			if _, _, ok := h.deps.setHubValue(item.key, &h.deps.Config.Snapshot().Cfg); ok {
+				continue
+			}
+			// Duplicate names already registered by Register are ignored: the
+			// real route stays and the hub sees it either way.
+			_ = reg.Register(dispatch.RouteSpec{
+				Name: item.key, Category: "owner", OwnerOnly: true,
+				Handler: func(context.Context, *dispatch.CommandContext) error { return nil },
+			})
+		}
+	}
+	router := reg.Freeze()
+	h.router = router
+	h.deps.Router = router
+	return router
+}
+
+// TestSetHubCategoriesResolveAndSerializeClean proves every section/row target
+// is a real route and no row carries a description.
+func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
+	h := newHarness(t)
+	router := registerHubCommands(t, h)
+	var sent []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		return nil
+	})
+	if err := invokeUX(t, h, uxEnvelope("set"), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d", len(sent))
+	}
+	payload := decodeList(t, sent[0])
+	if len(payload.Sections) != len(setHubCategories) {
+		t.Fatalf("sections = %d, want %d", len(payload.Sections), len(setHubCategories))
+	}
+	for _, section := range payload.Sections {
+		for _, row := range section.Rows {
+			if row.Description != nil {
+				t.Fatalf("row %q carries a description", row.ID)
+			}
+			fields := strings.Fields(strings.TrimPrefix(row.ID, "!"))
+			if len(fields) == 0 || len(fields) > 2 {
+				t.Fatalf("row id %q is not a command target", row.ID)
+			}
+			target := fields[0]
+			if _, ok := router.Lookup(target); !ok {
+				t.Fatalf("row %q target %q is not registered", row.ID, target)
+			}
+		}
+	}
+	// Unknown categories are one usage reply listing the real ids.
+	if err := invokeUX(t, h, uxEnvelope("set", "nope"), true); err != nil {
+		t.Fatal(err)
+	}
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "tampilan") {
+		t.Fatalf("unknown category hint = %q", out)
+	}
+}
+
+// TestSetCategoryFiltersToItsItems proves `.set <kategori>` sends only that
+// category and drops routes the build does not have.
+func TestSetCategoryFiltersToItsItems(t *testing.T) {
+	h := newHarness(t)
+	h.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error { return nil })
+	if err := invokeUX(t, h, uxEnvelope("set", "tampilan"), true); err != nil {
+		t.Fatal(err)
+	}
+	out := h.msgr.replies[len(h.msgr.replies)-1]
+	for _, want := range []string{"Tipe menu", "Prefix", "Kanal menu"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("tampilan card missing %q: %q", want, out)
+		}
+	}
+	if strings.Contains(out, "autotyping") || strings.Contains(out, "Set plan") {
+		t.Fatalf("tampilan card leaked other categories: %q", out)
+	}
+	// A command with no route in this build stays out of its category.
+	if err := invokeUX(t, h, uxEnvelope("set", "lanjutan"), true); err != nil {
+		t.Fatal(err)
+	}
+	out = h.msgr.replies[len(h.msgr.replies)-1]
+	if strings.Contains(out, "Set plan") {
+		t.Fatalf("unregistered command advertised: %q", out)
+	}
+	if !strings.Contains(out, "belum punya pengaturan") {
+		t.Fatalf("empty category reply = %q", out)
+	}
+}
+
+// TestSetHubJSONHasNoDescription keeps the raw payload contract explicit.
+func TestSetHubJSONHasNoDescription(t *testing.T) {
+	h := newHarness(t)
+	registerHubCommands(t, h)
+	var sent []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		return nil
+	})
+	if err := invokeUX(t, h, uxEnvelope("set", "tampilan"), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 {
+		t.Fatal("no interactive category list")
+	}
+	raw := menuSectionsButton(t, sent[0]).GetButtonParamsJSON()
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, `"description"`) {
+		t.Fatal("category payload carries a description field")
+	}
+}
