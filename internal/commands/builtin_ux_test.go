@@ -61,7 +61,7 @@ func invokeUX(t *testing.T, h *harness, env ingest.Envelope, owner bool) error {
 }
 
 func uxEnvelope(command string, args ...string) ingest.Envelope {
-	return ingest.Envelope{MessageID: "ux", ChatJID: userJID, SenderJID: ownerJID, Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: "!", Command: command, Args: args}
+	return ingest.Envelope{MessageID: "ux", ChatJID: userJID, SenderJID: ownerJID, Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: "!", Command: command, Args: args, RawArgs: strings.Join(args, " ")}
 }
 
 func TestMenuTextPrecedesInteractiveAndSurvivesSendFailure(t *testing.T) {
@@ -403,17 +403,18 @@ func TestMenuVariantRouting(t *testing.T) {
 		t.Fatal("document variant must still send the interactive list")
 	}
 
-	// location stays an honest named seam: no invented coordinates, no payload.
+	// location/interactive-product/interactive-order are now real variants;
+	// the fake-quote wiring is pinned by TestMenuFakeQuoteVariants below.
 	sent = nil
 	if err := invokeUX(t, h, uxEnvelope("menu", "location"), true); err != nil {
 		t.Fatal(err)
 	}
 	out = h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(out, "koordinat") {
-		t.Fatalf("location variant must name the missing coordinate seam: %q", out)
+	if !strings.Contains(out, "KATEGORI") {
+		t.Fatalf("location variant lost the text menu: %q", out)
 	}
-	if len(sent) != 0 {
-		t.Fatal("location variant must not send an interactive payload")
+	if len(sent) != 1 {
+		t.Fatal("location variant must send the interactive list")
 	}
 
 	// Known category still filters (types never shadow categories).
