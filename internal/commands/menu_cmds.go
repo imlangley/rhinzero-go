@@ -11,14 +11,14 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // Menu variants follow v1 others.js:295-297 (args > cfg.menu.activeType >
-// "default"). v2 ships the variants that need no new transport: default,
-// linkpreview and catalog (catalog degrades: the optional product-thumbnail
-// quote needs a media seam). The remaining names are recognised so a
-// configured activeType never silently becomes a category lookup; they answer
-// with an honest text menu instead of pretending to work.
+// "default"). v2 ships every listed variant: default, linkpreview, catalog,
+// document, the fake-quote variants (interactive-product, interactive-order,
+// location) and their quoted submenu. "rich" stays an honest text answer
+// (operator scope-out 2026-11-28).
 var menuTypes = map[string]bool{
 	"default":             true,
 	"catalog":             true,
@@ -45,8 +45,20 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			role = "Owner"
 		}
 		arg := ""
+		submenu := false
 		if len(cc.Envelope.Args) > 0 {
-			arg = strings.ToLower(strings.TrimSpace(cc.Envelope.Args[0]))
+			// v1 matches the category on the first token; --content may ride the
+			// same token ("umum --content") or follow it.
+			fields := strings.Fields(cc.Envelope.Args[0])
+			for _, f := range append(fields, cc.Envelope.Args[1:]...) {
+				if f == "--content" {
+					submenu = true
+					continue
+				}
+				if arg == "" {
+					arg = strings.ToLower(f)
+				}
+			}
 		}
 		categories := visibleMenuCategories(dp.Router, cc.IsOwner, cc.Envelope.IsGroup)
 
@@ -62,8 +74,9 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 		}
 
 		filtered := categories[:0]
+		category := strings.ToLower(strings.TrimSpace(arg))
 		for _, cat := range categories {
-			if strings.EqualFold(cat.Category, arg) {
+			if strings.EqualFold(cat.Category, category) {
 				filtered = append(filtered, cat)
 			}
 		}
@@ -75,7 +88,32 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 				fmt.Sprintf("Kategori %q tidak ada.\n\n%s", arg, uiCard("KATEGORI", rows...)))
 		}
-		return dp.replyMenuText(ctx, cc, renderMenuList(prefix, arg, filtered)+menuFallbackNotice(prefix))
+		// --content ports v1's submenu: the command list quotes the per-category
+		// order card (others.js:341-370).
+		if submenu {
+			thumbnail, _ := resolveMenuThumbnail()
+			ci, err := interactive.BuildOrderMenuQuote(thumbnail)
+			if err != nil {
+				return fmt.Errorf("menu submenu quote: %w", err)
+			}
+			label := menuCategoryLabel(category)
+			order := ci.QuotedMessage.OrderMessage
+			order.Message = proto.String(label + " Menu")
+			order.OrderTitle = proto.String(label + " Menu")
+			order.TotalCurrencyCode = proto.String(label + " Category")
+			ci.MentionedJID = nil
+			ci.ForwardingScore = proto.Uint32(1)
+			ci.IsForwarded = proto.Bool(true)
+			for _, chunk := range chunkMenuText(renderMenuList(prefix, category, filtered) + menuFallbackNotice(prefix)) {
+				if err := cc.Reply.Send(ctx, cc.Envelope.ChatJID, &waE2E.Message{
+					ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(chunk), ContextInfo: ci},
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		return dp.replyMenuText(ctx, cc, renderMenuList(prefix, category, filtered)+menuFallbackNotice(prefix))
 	}
 }
 
@@ -217,16 +255,36 @@ func (dp *Deps) replyMenuText(ctx context.Context, cc *dispatch.CommandContext, 
 	return nil
 }
 
+// replyMenuCatalogText ports v1's catalog summary quote (others.js:635-666): the
+// same bounded text chunks, each carrying the synthetic product card. No
+// thumbnail = plain text, matching the v1 fallback; never a hard failure.
+func (dp *Deps) replyMenuCatalogText(ctx context.Context, cc *dispatch.CommandContext, text string) error {
+	thumbnail, ok := resolveMenuThumbnail()
+	if !ok || len(thumbnail) == 0 {
+		return dp.replyMenuText(ctx, cc, text)
+	}
+	ci, err := interactive.BuildProductMenuQuote(thumbnail)
+	if err != nil {
+		slog.Warn("menu_catalog_quote_failed", "err", err.Error())
+		return dp.replyMenuText(ctx, cc, text)
+	}
+	ci.MentionedJID = nil
+	ci.ForwardingScore = proto.Uint32(1)
+	ci.IsForwarded = proto.Bool(true)
+	for _, chunk := range chunkMenuText(text) {
+		if err := cc.Reply.Send(ctx, cc.Envelope.ChatJID, &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(chunk), ContextInfo: ci},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // unsupportedMenuVariant explains the precise missing seam for a variant that
 // cannot be honestly built yet. Never claims the type is supported.
 func unsupportedMenuVariant(variant string) string {
 	switch variant {
-	case "location":
-		return "Varian location butuh koordinat menu yang dikonfigurasi (tidak ada default palsu)."
-	case "interactive-product":
-		return "Varian interactive-product butuh identitas produk dan pesan produk asli dari operator."
-	case "interactive-order":
-		return "Varian interactive-order butuh token pesanan dan konteks order asli dari operator."
 	case "rich":
 		return "Varian rich butuh generator rich-html v1 dan bukti Meta AI asli; tidak dipalsukan."
 	default:
@@ -240,8 +298,14 @@ func unsupportedMenuVariant(variant string) string {
 func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, role, variant string, categories []dispatch.CatalogEntry) error {
 	summary := renderMenuSummary(botName, cc.Envelope.PushName, role, prefix, categories)
 
+	if variant == "location" || variant == "interactive-product" || variant == "interactive-order" {
+		if err := dp.replyMenuText(ctx, cc, summary); err != nil {
+			return err
+		}
+		return dp.sendMenuList(ctx, cc, prefix, botName, variant, interactive.ListHeaderMedia{}, categories)
+	}
 	if !menuMediaTypes[variant] {
-		// document/location/... are not one of the list variants.
+		// document does not consume stored menu media.
 		if variant == "document" {
 			// v1 sends a PDF document first, then the plain interactive list.
 			// Helvetica is WinAnsi-only, so the PDF uses a plain ASCII listing
@@ -267,8 +331,13 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 	}
 
 	// 1. guaranteed text fallback FIRST (v2 contract; v1's summary was an
-	// interactive caption only).
-	if err := dp.replyMenuText(ctx, cc, summary); err != nil {
+	// interactive caption only). Catalog quotes its summary with a synthetic
+	// product card (others.js:635-666); without a thumbnail it stays plain.
+	if variant == "catalog" {
+		if err := dp.replyMenuCatalogText(ctx, cc, summary); err != nil {
+			return err
+		}
+	} else if err := dp.replyMenuText(ctx, cc, summary); err != nil {
 		return err
 	}
 
@@ -301,6 +370,15 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 	}
 
 	return dp.sendMenuList(ctx, cc, prefix, botName, variant, header, categories)
+}
+
+// menuInteractiveLeaf returns the interactive node whether the builder wrapped
+// it in a view-once envelope or not.
+func menuInteractiveLeaf(msg *waE2E.Message) *waE2E.InteractiveMessage {
+	if im := msg.GetInteractiveMessage(); im != nil {
+		return im
+	}
+	return msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
 }
 
 // sendMenuList builds and sends the native category picker. Builder errors are
@@ -348,6 +426,53 @@ func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, p
 	if err != nil {
 		slog.Warn("menu_build_failed", "variant", variant, "err", err.Error())
 		return nil
+	}
+	// Fake-quote variants carry the v1 synthetic product/order/location card on
+	// the interactive leaf (others.js:431-720). Missing thumbnail = no image on
+	// the card; the quote itself still ships.
+	switch variant {
+	case "interactive-product", "location":
+		thumbnail, _ := resolveMenuThumbnail()
+		ci, err := interactive.BuildProductMenuQuote(thumbnail)
+		if err != nil {
+			slog.Warn("menu_fakequote_build_failed", "variant", variant, "err", err.Error())
+			break
+		}
+		if variant == "location" {
+			// shortcut: v1 hardcodes Jakarta coordinates for the menu card; move
+			// to config when the operator wants them editable.
+			ci, err = interactive.BuildLocationMenuQuote(-6.2088, 106.8456, botName, "WhatsApp Bot", thumbnail)
+			if err != nil {
+				slog.Warn("menu_fakequote_build_failed", "variant", variant, "err", err.Error())
+				break
+			}
+		}
+		if err := interactive.SetInteractiveContextInfo(msg, ci); err != nil {
+			slog.Warn("menu_fakequote_attach_failed", "variant", variant, "err", err.Error())
+		}
+		if variant == "location" {
+			// v1 also sets the header to a location card (others.js:686).
+			if im := menuInteractiveLeaf(msg); im != nil {
+				im.Header.HasMediaAttachment = proto.Bool(true)
+				im.Header.Media = &waE2E.InteractiveMessage_Header_LocationMessage{LocationMessage: &waE2E.LocationMessage{
+					DegreesLatitude:  proto.Float64(-6.2088),
+					DegreesLongitude: proto.Float64(106.8456),
+					Name:             proto.String(botName),
+					Address:          proto.String("WhatsApp Bot"),
+					JPEGThumbnail:    thumbnail,
+				}}
+			}
+		}
+	case "interactive-order":
+		thumbnail, _ := resolveMenuThumbnail()
+		ci, err := interactive.BuildOrderMenuQuote(thumbnail)
+		if err != nil {
+			slog.Warn("menu_fakequote_build_failed", "variant", variant, "err", err.Error())
+			break
+		}
+		if err := interactive.SetInteractiveContextInfo(msg, ci); err != nil {
+			slog.Warn("menu_fakequote_attach_failed", "variant", variant, "err", err.Error())
+		}
 	}
 	if sendErr := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); sendErr != nil {
 		slog.Warn("menu_interactive_send_failed", "err", sendErr.Error())
