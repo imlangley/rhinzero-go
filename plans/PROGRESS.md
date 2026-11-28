@@ -1,5 +1,31 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Fix group AI mention trigger - 2026-11-28 (ACTIVE, belum commit)
+
+- Audit source membuktikan Go sebelumnya hanya mengenali mention/reply ke PN bot, bukan own LID; `ai_interactive` juga tidak terdaftar di `.on/.off` meski runtime punya consumer per grup. Kedua gap dapat menyebabkan mention grup diam; pemicu spesifik screenshot tetap belum terbukti.
+- `attachWhatsAppRuntime` kini membaca own LID lewat adapter `ownJIDs()` dan meneruskannya ke group AI trigger. Mention dan quoted participant menerima PN atau LID yang cocok, tetap namespace-safe; tidak ada penyamaan digit PN/LID. Headless/unpaired tanpa LID tetap PN-only.
+- `ai_interactive` kini menjadi wired group feature; `.on ai_interactive` / `.off ai_interactive` mengubah setting persisted yang dipakai gate runtime.
+- Regression tests: own LID mention dan quote trigger; foreign LID dengan digit mirip tidak trigger; PN-only tetap bekerja; feature dikenali, persist/apply, dan command `.on/.off` teruji.
+- Verifikasi parent: `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...` (40 packages, no failures), `golangci-lint run` (0 issues), `gofmt -l` untuk enam file berubah kosong, `git diff --check` bersih.
+- Belum: commit, push, deploy, live/device WA test, dan audit parity penuh AI (tools, prompt, history/memory, provider). Tidak ada data produksi/config/secret dibaca atau diubah pada pass ini.
+
+## Toggle preferensi AI per user/grup - 2026-11-28 (ACTIVE, belum commit)
+
+- Command ringkas `.on ai` / `.off ai`: di DM menulis tri-state preferensi milik sender saja pada `user_profiles.extra_json.aiInteractive`; tanpa nilai eksplisit, runtime mewarisi `cfg.AIInteractive.Private`. Di grup, hanya admin terverifikasi/owner dapat mengubah `GroupFeatures.AIInteractive` untuk grup itu; override grup tetap menang atas `cfg.AIInteractive.Group`.
+- Alias `.on/.off ai_interactive` tetap berfungsi. Route tidak lagi punya guard statis group/admin agar DM dapat mencapai handler; handler menolak semua token non-AI di DM dan memverifikasi admin secara live di grup. Toggle tidak mengubah preferensi user lain, grup lain, maupun default global.
+- Profile update memakai transaction read-modify-write `extra_json`, mempertahankan key lain dan kolom finansial; malformed JSON menolak read/write agar tidak tertimpa. Preference hanya dikunci dengan PN valid; LID-only DM tidak diterjemahkan ke nomor dan mewarisi default.
+- Tests: per-user isolation, config fallback/explicit override, LID fallback, DM refusal untuk token grup, grup admin gate, persistence/corrupt JSON guard, alias legacy.
+- Gate parent: `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...` (40 packages, no failures), `golangci-lint run` (0 issues), `gofmt -l` seluruh file Go berubah kosong, `git diff --check` bersih.
+- Belum commit/push/deploy dan belum device-verified. Perubahan route handler diperiksa lewat focused test/full suite; admin grup memerlukan `GroupInspector` runtime dan fail-closed jika tidak tersedia.
+
+## Audit read-only parity AI Go vs v1 - 2026-11-28
+
+- Verdict: **belum parity-complete**. Core chat/history, compaction, persona composer, PEL search/fetch, quote attribution, privasi paid fields di grup, reply splitting, image-edit commands, dan offline owner mode punya implementasi Go serta tes offline; belum device/live-provider verified.
+- Gap berprioritas: persistent user facts (`memory_save`/`USER FACTS`) dan recent bot-action memory belum ditemukan di Go; tool catalog Go hanya 6 builtins dibanding tools v1 yang lebih luas (group stats/info/leaderboard, lyrics, reminders, media/runtime actions); AI turn input tidak meliputi PDF/sticker/image-as-document dan current voice note di jalur normal.
+- Gap lain: prompt Go belum menyertakan group speaker snapshot/current-user context/recent actions/provocation state; provider Go punya satu-hop fallback tanpa retry/backoff v1; reset history hanya current chat, bukan bulk scope.
+- Sumber audit utama: `internal/app/runtime.go`, `internal/commands/ai_cmds.go`, `internal/ai/composer/`, `internal/ai/pel/`, `internal/ai/tools/builtin.go`, `internal/ai/provider/client.go`, `internal/store/conversations.go`; v1 `helpers/Events/ai.js`, `helpers/interactive.js`, `services/ai/`, `toolkit/ai/`.
+- Audit read-only; tidak ada kode/provider/device/produksi yang dijalankan. Jangan klaim lane AI lancar/setara v1 sampai gap prioritas ditutup dan device/provider checks dilakukan.
+
 > Dibaca PERTAMA saat lanjut kerja setelah jeda. Di-update di setiap PR merge.
 > Struktur: Status per Step · Keputusan di Lapangan · Peta File v2 · Deviasi dari v1.
 > **Koreksi recovery:** status milestone lama mencatat implementasi/check saat itu, bukan bukti kesetaraan penuh atau hasil render di WhatsApp. Checkpoint terbaru di bawah mengalahkan klaim lama yang sudah terbantahkan.

@@ -43,24 +43,36 @@ func mediaClassOf(kind ingest.MediaKind) groups.MediaClass {
 	}
 }
 
-// mentionsBot reports whether the envelope mentions the bot's own JID.
+// mentionsBot reports whether the envelope mentions any of the bot's own JIDs
+// (PN and LID when the store knows it).
 //
 // Matching is namespace-preserving: an identity resolves to a canonical
 // user@server key only when it is a real 1:1 JID (phone @s.whatsapp.net or
 // @lid), with the device suffix stripped via credits.SplitJIDParts. A LID and
 // a phone JID never match on equal digits alone — LIDs are opaque and this
-// bridge is only ever handed the bot's own JID, so it cannot prove a PN<->LID
+// bridge is only ever handed the bot's own JIDs, so it cannot prove a PN<->LID
 // equivalence; treating equal digits as equal would let an unrelated @lid spoof
 // the bot. Empty/malformed inputs, a missing server, and non-personal servers
 // (g.us/broadcast/newsletter/…) never match.
-func mentionsBot(env ingest.Envelope, botJID string) bool {
-	bot, ok := personalJIDKey(botJID)
-	if !ok {
+func mentionsBot(env ingest.Envelope, botJIDs ...string) bool {
+	var keys []string
+	for _, id := range botJIDs {
+		if key, ok := personalJIDKey(id); ok {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
 		return false
 	}
 	for _, m := range env.MentionedJIDs {
-		if key, ok := personalJIDKey(m); ok && key == bot {
-			return true
+		key, ok := personalJIDKey(m)
+		if !ok {
+			continue
+		}
+		for _, bot := range keys {
+			if key == bot {
+				return true
+			}
 		}
 	}
 	return false

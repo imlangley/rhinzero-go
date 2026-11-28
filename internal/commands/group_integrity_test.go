@@ -22,6 +22,21 @@ import (
 
 const groupJID = "120363021212121212@g.us"
 
+// giGroups adds the GroupInspector half the on/off handler resolves live
+// (liveGroupAdmin); the route is no longer AdminOnly at the spec level.
+type giGroups struct {
+	*fakeGroups
+	admin bool
+}
+
+func (g *giGroups) IsGroupAdmin(context.Context, string, string) (bool, bool, error) {
+	return g.admin, true, nil
+}
+
+func (g *giGroups) IsCommandBanned(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 // giHarness wires the group family against a real temp store + frozen router.
 type giHarness struct {
 	t      *testing.T
@@ -29,7 +44,7 @@ type giHarness struct {
 	router *dispatch.Router
 	deps   *Deps
 	msgr   *captureMessenger
-	groups *fakeGroups
+	groups *giGroups
 }
 
 func newGIHarness(t *testing.T) *giHarness {
@@ -48,7 +63,7 @@ func newGIHarness(t *testing.T) *giHarness {
 	if err != nil {
 		t.Fatalf("load cfg: %v", err)
 	}
-	h := &giHarness{t: t, db: db, msgr: &captureMessenger{}, groups: &fakeGroups{}}
+	h := &giHarness{t: t, db: db, msgr: &captureMessenger{}, groups: &giGroups{fakeGroups: &fakeGroups{}, admin: true}}
 	h.deps = &Deps{
 		Credits:         credits.NewService(db),
 		DB:              db,
@@ -156,7 +171,7 @@ func TestOnRejectsUnknown(t *testing.T) {
 // autodownload, antitagsw, antidelete) persist a real switch — only valid now
 // that each has a runtime consumer, so `.on` no longer reports a ghost success.
 func TestOnWiredFeatureToggles(t *testing.T) {
-	for _, token := range []string{"autosticker", "autodownload", "antitagsw", "antidelete"} {
+	for _, token := range []string{"autosticker", "autodownload", "antitagsw", "antidelete", "ai_interactive", "ai"} {
 		t.Run(token, func(t *testing.T) {
 			h := newGIHarness(t)
 			out := h.reply("on", token)
@@ -198,6 +213,101 @@ func TestOnOffIdempotentNotice(t *testing.T) {
 	h.reply("off", "mute")
 	if out := h.reply("off", "mute"); !strings.Contains(out, "sudah non-aktif") {
 		t.Fatalf("double-off reply = %q", out)
+	}
+}
+
+// callDM runs one command in a private chat (IsGroup=false, chat = sender).
+func (h *giHarness) callDM(cmd, rawArgs, sender string) (*dispatch.CommandContext, error) {
+	h.t.Helper()
+	return h.callEnv(ingest.Envelope{
+		MessageID: "dm-" + cmd + "-" + rawArgs, ChatJID: sender, SenderJID: sender,
+		Kind: ingest.KindMessage, IsGroup: false,
+		Prefix: ".", Command: cmd, RawArgs: rawArgs, Args: strings.Fields(rawArgs),
+	})
+}
+
+// TestOnAIPrivatePerUser proves `.on/.off ai` in a DM writes only the sender's
+// own profile override, is independent per user, and refuses every non-AI token
+// in a private chat.
+func TestOnAIPrivatePerUser(t *testing.T) {
+	h := newGIHarness(t)
+	ctx := context.Background()
+	const alice, bob = "628111111111@s.whatsapp.net", "628222222222@s.whatsapp.net"
+
+	// Unset: inherits config (reported as no stored override).
+	if _, set, err := h.db.GetAIInteractiveOverride(ctx, alice); err != nil || set {
+		t.Fatalf("alice unset = set:%v err:%v", set, err)
+	}
+	// Non-AI token in DM is refused with usage, nothing is written.
+	if _, err := h.callDM("on", "welcome", alice); err == nil {
+		t.Fatal("DM .on welcome must be refused")
+	} else if _, ok := err.(*dispatch.UsageError); !ok {
+		t.Fatalf("DM non-ai error = %T, want UsageError", err)
+	}
+	if _, err := h.db.GetProfile(ctx, alice); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("DM non-ai must not create a profile, err=%v", err)
+	}
+
+	// Alice turns AI on for herself only.
+	h.msgr.replies = nil
+	if _, err := h.callDM("on", "ai", alice); err != nil {
+		t.Fatalf("dm .on ai: %v", err)
+	}
+	if v, set, err := h.db.GetAIInteractiveOverride(ctx, alice); err != nil || !set || !v {
+		t.Fatalf("alice = %v,%v,%v; want true,true,nil", v, set, err)
+	}
+	if _, set, err := h.db.GetAIInteractiveOverride(ctx, bob); err != nil || set {
+		t.Fatalf("bob must stay unset, got set:%v err:%v", set, err)
+	}
+	// Legacy alias works in DM too.
+	if _, err := h.callDM("off", "ai_interactive", alice); err != nil {
+		t.Fatalf("dm .off ai_interactive: %v", err)
+	}
+	if v, set, err := h.db.GetAIInteractiveOverride(ctx, alice); err != nil || !set || v {
+		t.Fatalf("alice off = %v,%v,%v; want false,true,nil", v, set, err)
+	}
+}
+
+// TestOnAIGroupAdminGate proves group `.on ai` still requires a live-verified
+// group admin and writes the group's feature document, not any user profile.
+func TestOnAIGroupAdminGate(t *testing.T) {
+	h := newGIHarness(t)
+	ctx := context.Background()
+
+	// Non-admin is refused and persists nothing.
+	h.groups.admin = false
+	out := func() string {
+		h.msgr.replies = nil
+		if _, err := h.call("on", "ai"); err != nil {
+			t.Fatalf("on ai: %v", err)
+		}
+		return h.msgr.replies[len(h.msgr.replies)-1]
+	}()
+	if !strings.Contains(out, "khusus admin") {
+		t.Fatalf("non-admin reply = %q, want admin refusal", out)
+	}
+	feats, err := h.db.GetGroupFeatures(ctx, groupJID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if feats.AIInteractive != nil {
+		t.Fatalf("non-admin must not write the group toggle: %+v", feats)
+	}
+
+	// Admin persists the group override; no profile row is touched.
+	h.groups.admin = true
+	h.reply("on", "ai")
+	feats, _ = h.db.GetGroupFeatures(ctx, groupJID)
+	if !groups.FeatureEnabled(feats, "ai") {
+		t.Fatalf(".on ai must persist the group AI toggle: %+v", feats)
+	}
+	if _, err := h.db.GetProfile(ctx, "[REDACTED]"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("group .on ai must not create a user profile, err=%v", err)
+	}
+	h.reply("off", "ai")
+	feats, _ = h.db.GetGroupFeatures(ctx, groupJID)
+	if groups.FeatureEnabled(feats, "ai") {
+		t.Fatal(".off ai must clear the group AI toggle")
 	}
 }
 
