@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,13 +56,23 @@ type fakeSearchClient struct {
 
 	calls    []string
 	lastNSFW map[string]bool // provider name → allowNSFW received
+
+	// prefetchImages downloads concurrently, so notes/counters are guarded and
+	// imageCalls counts fetches (the album-fallback "no re-download" check).
+	mu         sync.Mutex
+	imageCalls int
+	imageHook  func(context.Context, string) error
 }
 
 func (f *fakeSearchClient) note(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, name)
 }
 
 func (f *fakeSearchClient) called(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, c := range f.calls {
 		if c == name {
 			return true
@@ -180,8 +191,17 @@ func (f *fakeSearchClient) TraceMoe(context.Context, []byte) ([]search.AnimeMatc
 	return f.anime, nil
 }
 
-func (f *fakeSearchClient) Image(_ context.Context, rawURL string) ([]byte, error) {
+func (f *fakeSearchClient) Image(ctx context.Context, rawURL string) ([]byte, error) {
 	f.note("Image")
+	f.mu.Lock()
+	f.imageCalls++
+	hook := f.imageHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, rawURL); err != nil {
+			return nil, err
+		}
+	}
 	if err := f.imageErrByURL[rawURL]; err != nil {
 		return nil, err
 	}
@@ -993,6 +1013,80 @@ func TestSendResultsAllSuccessIsNil(t *testing.T) {
 	}
 	if len(media.images) != 2 {
 		t.Fatalf("images sent = %d, want 2", len(media.images))
+	}
+}
+
+// ── concurrent prefetch: bounded memory, early stop ────────────────────────
+
+// TestPrefetchImagesStopCancelsOutstandingWork proves stop() ends the batch:
+// fetches outside the 3-image window never start and no worker is left running.
+func TestPrefetchImagesStopCancelsOutstandingWork(t *testing.T) {
+	var mu sync.Mutex
+	started := 0
+	client := &fakeSearchClient{imageBytes: tinySearchPNG(t)}
+	client.imageHook = func(ctx context.Context, _ string) error {
+		mu.Lock()
+		started++
+		mu.Unlock()
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	sc := &searchCmds{deps: &Deps{Media: &fakeMedia{}}, client: client}
+	results := make([]search.Result, 10)
+	for i := range results {
+		results[i] = search.Result{URL: "https://cdn/x.jpg"}
+	}
+	_, stop := sc.prefetchImages(context.Background(), results)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := started
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("prefetch workers did not start: %d", n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	done := make(chan struct{})
+	go func() {
+		stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stop() left workers running")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if started > 3 {
+		t.Fatalf("fetches started after stop = %d, want at most the 3-image window", started)
+	}
+}
+
+// TestSendImageBatchSendFailureStopsPrefetch proves a sequential send failure
+// ends the batch immediately: the remaining candidates are never downloaded.
+func TestSendImageBatchSendFailureStopsPrefetch(t *testing.T) {
+	results := make([]search.Result, 6)
+	for i := range results {
+		results[i] = search.Result{URL: "https://cdn/x.jpg"}
+	}
+	client := &fakeSearchClient{results: results, imageBytes: tinySearchPNG(t)}
+	media := &nthFailMedia{fakeMedia: &fakeMedia{}, failAt: 1}
+	reg, _ := newSearchHarness(t, client, media)
+	cc, err := runSearch(t, reg, media, "safebooru", "miku --album")
+	if err == nil {
+		t.Fatal("send failure reported success")
+	}
+	if !cc.MediaFailed() {
+		t.Error("send failure did not mark media failed")
+	}
+	if client.imageCalls >= len(results) {
+		t.Fatalf("image fetches = %d of %d, prefetch kept working after the batch stopped", client.imageCalls, len(results))
 	}
 }
 

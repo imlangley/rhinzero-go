@@ -19,17 +19,33 @@ var staticLadder = []Tier{
 	{MaxSide: 256, Quality: 10},
 }
 
+// animatedLadder is ordered by the operator's priority: 10s duration first,
+// then the highest resolution that fits, then the highest quality within that
+// resolution. Each resolution group therefore falls through its qualities
+// (q80 -> q20) before the next, smaller resolution is considered. Sizes are
+// from the production testsrc2 720x1280 matrix (2 vCPU): 10s 512/15 never
+// fits, 384/12/q60 is the first rung that does, 320/10 has wide headroom.
 var animatedLadder = []Tier{
 	{MaxSide: 512, FPS: 15, Quality: 80},
-	{MaxSide: 512, FPS: 12, Quality: 70},
-	{MaxSide: 448, FPS: 12, Quality: 60},
-	{MaxSide: 384, FPS: 12, Quality: 55},
-	{MaxSide: 352, FPS: 10, Quality: 50},
+	{MaxSide: 512, FPS: 15, Quality: 60},
+	{MaxSide: 512, FPS: 15, Quality: 40},
+	{MaxSide: 512, FPS: 15, Quality: 20},
+	{MaxSide: 384, FPS: 12, Quality: 80},
+	{MaxSide: 384, FPS: 12, Quality: 60},
+	{MaxSide: 384, FPS: 12, Quality: 40},
+	{MaxSide: 384, FPS: 12, Quality: 20},
+	{MaxSide: 320, FPS: 10, Quality: 80},
+	{MaxSide: 320, FPS: 10, Quality: 60},
 	{MaxSide: 320, FPS: 10, Quality: 40},
-	{MaxSide: 288, FPS: 8, Quality: 30},
+	{MaxSide: 320, FPS: 10, Quality: 20},
+	{MaxSide: 256, FPS: 8, Quality: 80},
+	{MaxSide: 256, FPS: 8, Quality: 60},
+	{MaxSide: 256, FPS: 8, Quality: 40},
 	{MaxSide: 256, FPS: 8, Quality: 20},
-	{MaxSide: 224, FPS: 6, Quality: 10},
-	{MaxSide: 192, FPS: 4, Quality: 5},
+	{MaxSide: 192, FPS: 4, Quality: 80},
+	{MaxSide: 192, FPS: 4, Quality: 60},
+	{MaxSide: 192, FPS: 4, Quality: 40},
+	{MaxSide: 192, FPS: 4, Quality: 20},
 }
 
 // v1 calibration constants (toolkit/media/exif.js).
@@ -37,7 +53,11 @@ const (
 	calibrationQuality = 60
 	calibrationFPS     = 15
 	estimateMargin     = 1.12
-	maxPredictorTries  = 3
+	// measuredOvershootMargin re-anchors the model after a real oversize output.
+	// Measured bytes on low rungs run above the calibrated quality factors, so
+	// the next pick carries this headroom on top of estimateMargin; without it
+	// the search grazes the limit and pays for another full encode.
+	measuredOvershootMargin = 1.12
 	// maxDurationSeconds is the normal animated-sticker length; shorter steps
 	// (6s, 4s) are only used after the whole size ladder overshoots.
 	maxDurationSeconds = 10
