@@ -119,8 +119,11 @@ func TestPinAlbumKeepsPaginationCaption(t *testing.T) {
 	if media.calls != 1 || len(media.specs) != 2 {
 		t.Fatalf("album calls/sources = %d/%d, want 1/2", media.calls, len(media.specs))
 	}
-	if !strings.Contains(media.specs[0].Caption, "Pinterest #3") {
-		t.Fatalf("first caption = %q, want Pinterest #3", media.specs[0].Caption)
+	if strings.Contains(media.specs[0].Caption, "Pinterest #") {
+		t.Fatalf("first caption = %q, synthetic title leaked", media.specs[0].Caption)
+	}
+	if !strings.Contains(media.specs[0].Caption, "gambar ") {
+		t.Fatalf("first caption = %q, want the batch range", media.specs[0].Caption)
 	}
 	if !strings.Contains(media.specs[0].Caption, `hasil "kucing" · gambar 3-4 dari 2`) {
 		t.Fatalf("first caption = %q, want the page range merged in", media.specs[0].Caption)

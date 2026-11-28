@@ -176,7 +176,7 @@ func (sc *searchCmds) ready() bool { return sc.client != nil && sc.deps != nil &
 // field stays empty.
 func resultCaption(fallbackTitle string, result search.Result, index int) string {
 	head := result.Title
-	if head == "" {
+	if head == "" && fallbackTitle != "" {
 		head = fmt.Sprintf("%s #%d", fallbackTitle, index)
 	}
 	var b strings.Builder
@@ -199,6 +199,9 @@ func batchCaption(title, query string, result search.Result, first, last, total 
 	detail := fmt.Sprintf("gambar %d-%d dari %d", first, last, total)
 	if query != "" {
 		detail = fmt.Sprintf("hasil %q · %s", query, detail)
+	}
+	if caption == "" {
+		return detail
 	}
 	return caption + "\n" + detail
 }
@@ -384,7 +387,7 @@ func (sc *searchCmds) imageResults(
 	if !sc.ready() {
 		return unavailable("")
 	}
-	args := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+	args := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 	if args.Text == "" {
 		return &dispatch.UsageError{Message: usageText}
 	}
@@ -396,6 +399,26 @@ func (sc *searchCmds) imageResults(
 		// A real, succeeded query with zero hits is an honest no-work outcome;
 		// the frame is refunded and the single hint explains it.
 		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
+	}
+	// Carousel is the default image batch; --album/env=album forces the album.
+	// A carousel also replaces the separate pager (Next rides the last card).
+	// Missing capability or a pre-send failure falls through to the album path.
+	if !batchAlbumRequested(cc.Envelope.RawArgs) {
+		nextID := ""
+		if len(results) >= args.Amount {
+			nextID = carouselNextID(cc, args.Text, args.Amount, args.Page+1)
+		}
+		handled, cerr := sc.sendBatchAsCarousel(ctx, cc, title, args.Text, results, 0, nextID)
+		if handled {
+			if cerr != nil {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("%s: %w", title, cerr)
+			}
+			return nil
+		}
+		if cerr != nil {
+			slog.Warn("search_carousel_fallback", "command", title, "err", cerr.Error())
+		}
 	}
 	sent, err := sc.sendResults(ctx, cc, title, args.Text, results)
 	if err != nil {
@@ -439,14 +462,13 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		end := min(offset+q.Amount, len(urls))
 		total := end - offset
 		results := make([]search.Result, 0, total)
-		for idx, rawURL := range urls[offset:end] {
+		for _, rawURL := range urls[offset:end] {
 			results = append(results, search.Result{
 				URL:    rawURL,
 				Source: rawURL,
-				Title:  fmt.Sprintf("Pinterest #%d", offset+idx+1),
 			})
 		}
-		if _, err := sc.sendImageBatch(ctx, cc, "Pinterest", q.Text, results, offset); err != nil {
+		if _, err := sc.sendImageBatch(ctx, cc, "", q.Text, results, offset); err != nil {
 			// A partial batch is NOT success: surface the real error with the
 			// actual count so the dispatcher refunds and the user is told what
 			// arrived. Never retried (no duplicate sends).

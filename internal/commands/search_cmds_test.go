@@ -754,6 +754,18 @@ func TestCaptionOmitsSource(t *testing.T) {
 	}
 }
 
+// TestCaptionEmptyFallbackHasNoSyntheticHead pins the .pin path: without a
+// provider title or fallback the caption is the batch detail alone.
+func TestCaptionEmptyFallbackHasNoSyntheticHead(t *testing.T) {
+	if got := resultCaption("", search.Result{URL: "https://x"}, 3); got != "" {
+		t.Fatalf("caption = %q, want empty", got)
+	}
+	got := batchCaption("", "cats", search.Result{URL: "https://x"}, 1, 2, 2)
+	if got != `hasil "cats" · gambar 1-2 dari 2` {
+		t.Fatalf("batch caption = %q", got)
+	}
+}
+
 // TestBatchCaptionMergesDetailIntoFirstImage pins the merged shape: the batch
 // range rides on the first image's caption, not a second text bubble.
 func TestBatchCaptionMergesDetailIntoFirstImage(t *testing.T) {
