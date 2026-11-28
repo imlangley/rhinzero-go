@@ -66,8 +66,9 @@ func httpSourceURL(raw string) string {
 }
 
 // carouselNextID is the same command id sendSearchPager puts on "Lagi", so the
-// carousel's last-card Next needs no server state.
-func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int) string {
+// carousel's last-card Next needs no server state. extra carries the flags the
+// family needs to run the same query again (e.g. `--nsfw --confirm`).
+func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int, extra string) string {
 	if cc.Envelope.Command == "" {
 		return ""
 	}
@@ -76,6 +77,9 @@ func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int)
 		parts = append(parts, query)
 	}
 	parts = append(parts, fmt.Sprintf("--geser %d --page %d", amount, page))
+	if extra != "" {
+		parts = append(parts, extra)
+	}
 	return strings.Join(parts, " ")
 }
 
@@ -101,33 +105,55 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		body = fmt.Sprintf("Hasil %q (%d-%d)", query, first, last)
 	}
 	cards := make([]interactive.CarouselCard, 0, len(results))
+	// A candidate that cannot be prepared or uploaded is skipped, matching the
+	// album path; card numbers keep the original index so one failure never
+	// renumbers the rest.
+	skipped := 0
+	var firstErr error
 	for i, result := range results {
 		still, err := sc.prepareImage(ctx, result)
 		if err != nil {
-			return false, fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+i+1, err)
+			skipped++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+i+1, err)
+			}
+			continue
 		}
 		leaf, err := prep.PrepareMediaLeaf(ctx, "image", still)
 		if err != nil {
-			return false, fmt.Errorf("carousel unggah gambar %d: %w", indexBase+i+1, err)
+			skipped++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("carousel unggah gambar %d: %w", indexBase+i+1, err)
+			}
+			continue
 		}
 		image := leaf.GetImageMessage()
 		if image == nil {
-			return false, fmt.Errorf("carousel: media leaf %d bukan gambar", indexBase+i+1)
+			skipped++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("carousel: media leaf %d bukan gambar", indexBase+i+1)
+			}
+			continue
 		}
 		cardBody := fmt.Sprintf("Result #%d", indexBase+i+1)
 		if result.Body != "" {
 			cardBody += "\n" + result.Body
 		}
-		card := interactive.CarouselCard{
+		cards = append(cards, interactive.CarouselCard{
 			ImageLeaf: image,
 			Body:      cardBody,
 			Footer:    query,
 			CTAURL:    httpSourceURL(result.Source),
-		}
-		if i == len(results)-1 && nextID != "" {
-			card.Buttons = []interactive.QuickReply{{Title: "Next", ID: nextID}}
-		}
-		cards = append(cards, card)
+		})
+	}
+	if len(cards) == 0 {
+		return false, firstErr
+	}
+	if skipped > 0 {
+		slog.Warn("search_carousel_partial", "skipped", skipped, "sent", len(cards))
+	}
+	if nextID != "" {
+		cards[len(cards)-1].Buttons = []interactive.QuickReply{{Title: "Next", ID: nextID}}
 	}
 	msg, err := interactive.BuildCarousel(title, body, "", cards)
 	if err != nil {

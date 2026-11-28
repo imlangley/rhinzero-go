@@ -535,9 +535,10 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 	}
 }
 
-// TestSettingsListSectionsCarryLabels proves the settings list carries no
-// section highlight_label (single_select has no per-row state) and every row
-// title carries its current value beside the label.
+// TestSettingsListSectionsCarryLabels proves each settings section carries an
+// item-count highlight_label, every row stays title+id only, and live/special
+// rows carry their current value beside the label. Command rows point straight
+// at their own route and therefore have no value suffix.
 func TestSettingsListSectionsCarryLabels(t *testing.T) {
 	h := newHarness(t)
 	var sent []*waE2E.Message
@@ -565,8 +566,8 @@ func TestSettingsListSectionsCarryLabels(t *testing.T) {
 		t.Fatal("no sections")
 	}
 	for _, sec := range params.Sections {
-		if sec.HighlightLabel != "" {
-			t.Fatalf("section %q highlight_label = %q, want empty", sec.Title, sec.HighlightLabel)
+		if sec.HighlightLabel == "" {
+			t.Fatalf("section %q lacks highlight_label", sec.Title)
 		}
 		for _, row := range sec.Rows {
 			for k := range row {
@@ -575,7 +576,8 @@ func TestSettingsListSectionsCarryLabels(t *testing.T) {
 				}
 			}
 			title, _ := row["title"].(string)
-			if !strings.Contains(title, " · ") {
+			id, _ := row["id"].(string)
+			if strings.Contains(id, " set ") && !strings.Contains(title, " · ") {
 				t.Fatalf("settings row title %q does not carry the current value", title)
 			}
 		}
