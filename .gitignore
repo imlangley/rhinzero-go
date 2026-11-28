@@ -20,7 +20,12 @@ configs/config.json.invalid*
 .cookies/
 .bin/
 .tmp/
-data/
+data/*
+# impact.ttf is Microsoft-licensed: never commit (operator-owned runtime font,
+# loaded via RHINZERO_MEME_FONT or /opt/rhinzero/data/impact.ttf). The tracked
+# thumbnail template lives at assets/thumbnail.jpg (also operator-local).
+!data/README.md
+/assets/thumbnail.jpg
 *.log
 
 # Build & test artifacts
