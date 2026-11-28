@@ -1,15 +1,28 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## Fix group AI mention trigger - 2026-11-28 (ACTIVE, belum commit)
+## Fix temp dir downloader - 2026-11-28 (DEPLOYED, tanpa ubah kode)
+
+- Gejala: `.tt <url>` gagal `download: mkdir /tmp/rhin-dl-...: read-only file system`.
+- Sebab: unit service memakai `ProtectSystem=strict`, jadi `/tmp` read-only. `TEMP_ROOT`/`TMPDIR` tidak diset di proses, sehingga `os.TempDir()` (dipakai ffmpeg/maker) jatuh ke `/tmp`.
+- Perbaikan (operasional, bukan kode): drop-in `60-runtime-temp.conf` memuat `.runtime-temp.env`; file itu kini berisi `TEMP_ROOT=/opt/rhinzero-go/.tmp` dan `TMPDIR=/opt/rhinzero-go/.tmp` (plus cutoff aktif). `/opt/rhinzero-go` ada di `ReadWritePaths`.
+- Verifikasi: env efektif proses memuat kedua variabel; `/opt/rhinzero-go/.tmp` writable; `/readyz` 6/6 lulus setelah restart. Uji nyata `.tt` dari WhatsApp belum dilakukan.
+- Tidak ada perubahan kode/commit untuk perbaikan ini; hanya ledger.
+
+## Fix group AI mention trigger + per-chat toggle - 2026-11-28 (DEPLOYED)
 
 - Audit source membuktikan Go sebelumnya hanya mengenali mention/reply ke PN bot, bukan own LID; `ai_interactive` juga tidak terdaftar di `.on/.off` meski runtime punya consumer per grup. Kedua gap dapat menyebabkan mention grup diam; pemicu spesifik screenshot tetap belum terbukti.
 - `attachWhatsAppRuntime` kini membaca own LID lewat adapter `ownJIDs()` dan meneruskannya ke group AI trigger. Mention dan quoted participant menerima PN atau LID yang cocok, tetap namespace-safe; tidak ada penyamaan digit PN/LID. Headless/unpaired tanpa LID tetap PN-only.
 - `ai_interactive` kini menjadi wired group feature; `.on ai_interactive` / `.off ai_interactive` mengubah setting persisted yang dipakai gate runtime.
 - Regression tests: own LID mention dan quote trigger; foreign LID dengan digit mirip tidak trigger; PN-only tetap bekerja; feature dikenali, persist/apply, dan command `.on/.off` teruji.
 - Verifikasi parent: `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...` (40 packages, no failures), `golangci-lint run` (0 issues), `gofmt -l` untuk enam file berubah kosong, `git diff --check` bersih.
-- Belum: commit, push, deploy, live/device WA test, dan audit parity penuh AI (tools, prompt, history/memory, provider). Tidak ada data produksi/config/secret dibaca atau diubah pada pass ini.
+- Commit `0573a3b` pushed ke `origin/deploy/caption-clean-20261128` dan binary-only deployed ke `/opt/rhinzero-go`; build binary ELF Linux/amd64 CGO0 SHA256 `797c6156ec736e3c0bdca687e98a838160c0e7d7cb3f66ad8dfb41bea8bac95a`.
+- Backup sebelum penggantian binary: `/opt/rhinzero-go/.backups/ai-preferences-0573a3b-20261128T1203Z` (binary lama, `config.json`, `.env`, `.auth` termasuk app-data dan WhatsApp session DB); DB/config/session tidak dimigrasikan atau ditimpa.
+- Cutoff sebelum start: `WA_PROCESS_AFTER_MS=1795868704426` (2026-11-28T12:25:04Z). Deployment 12:25:42Z; readiness 12:27:32Z = 6/6 pass, `whatsapp connected`, commit `56389ecc0a65`, `/readyz` 200. File binary owner `rhinzero:rhinzero`, mode 700; `.env` mode 600.
+- Operasional: saat deploy service Go dihentikan singkat untuk backup konsisten, lalu binary atomik diganti dan service kembali aktif. PM2 daemon hidup tetapi `pm2 jlist` kosong; tidak ada Node v1 process saat pemeriksaan. Deployment binary-only, tanpa data reconciliation/migration.
+- Insiden: `/opt/rhinzero-go/.runtime-temp.env` tertimpa saat menyiapkan cutoff karena tidak diperiksa terlebih dahulu; berisi hanya nilai cutoff baru `1795868704426` pada verifikasi terakhir. Backup folder menyimpan `.env` sebelum perubahan, tetapi file `.runtime-temp.env` sebelumnya tidak dibackup. Perlu konfirmasi/rekonstruksi manual bila file itu punya semantik lain.
+- Belum: device command test `.on/.off ai`, mention/tag group response, dan parity AI menyeluruh. Audit read-only menyatakan AI Go belum parity-complete (lihat bagian audit di bawah).
 
-## Toggle preferensi AI per user/grup - 2026-11-28 (ACTIVE, belum commit)
+## Toggle preferensi AI per user/grup - 2026-11-28 (DEPLOYED, commit 0573a3b)
 
 - Command ringkas `.on ai` / `.off ai`: di DM menulis tri-state preferensi milik sender saja pada `user_profiles.extra_json.aiInteractive`; tanpa nilai eksplisit, runtime mewarisi `cfg.AIInteractive.Private`. Di grup, hanya admin terverifikasi/owner dapat mengubah `GroupFeatures.AIInteractive` untuk grup itu; override grup tetap menang atas `cfg.AIInteractive.Group`.
 - Alias `.on/.off ai_interactive` tetap berfungsi. Route tidak lagi punya guard statis group/admin agar DM dapat mencapai handler; handler menolak semua token non-AI di DM dan memverifikasi admin secara live di grup. Toggle tidak mengubah preferensi user lain, grup lain, maupun default global.
