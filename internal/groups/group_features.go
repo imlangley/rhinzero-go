@@ -88,11 +88,19 @@ var FeatureActions = []FeatureAction{
 	{Name: "autosticker", Label: "Auto sticker", Wired: true},
 	{Name: "autodownload", Label: "Auto download", Wired: true},
 	{Name: "antitagsw", Label: "Anti tag status", Group: true, Wired: true},
+	// ai is the per-group/per-user auto-AI gate the runtime reads through
+	// GroupFeatures.AIInteractiveEnabled (runtime.go resolveGroupAutoAI) and,
+	// in a DM, the sender's own extra_json override. ai_interactive stays a
+	// backward-compatible alias.
+	{Name: "ai", Label: "AI interaktif", Group: true, Wired: true},
 }
 
 // KnownFeature reports whether token is a valid `.on/.off` action.
 func KnownFeature(token string) (FeatureAction, bool) {
 	token = strings.ToLower(strings.TrimSpace(token))
+	if token == "ai_interactive" {
+		token = "ai"
+	}
 	for _, f := range FeatureActions {
 		if f.Name == token {
 			return f, true
@@ -129,7 +137,7 @@ func ApplyGroupFeature(f *store.GroupFeatures, token string, on bool) {
 		f.AutoSticker = on
 	case "autodownload":
 		f.AutoDownload = on
-	case "ai_interactive":
+	case "ai", "ai_interactive":
 		b := on
 		f.AIInteractive = &b
 	case "antiimg":
@@ -174,7 +182,7 @@ func FeatureEnabled(f store.GroupFeatures, token string) bool {
 		return f.AutoSticker
 	case "autodownload":
 		return f.AutoDownload
-	case "ai_interactive":
+	case "ai", "ai_interactive":
 		return f.AIInteractive != nil && *f.AIInteractive
 	case "antiimg":
 		return f.AntiIMG

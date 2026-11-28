@@ -314,7 +314,9 @@ func TestSmokeCoreCommandFamilies(t *testing.T) {
 		{"group-dm-rejected", "group", "linkgc", dispatch.ResultGuardRejected},
 		{"kick-dm-rejected", "kick", "", dispatch.ResultGuardRejected},
 		{"promote-dm-rejected", "promote", "", dispatch.ResultGuardRejected},
-		{"on-dm-rejected", "on", "welcome", dispatch.ResultGuardRejected},
+		// .on is shared with the per-user `.on ai` DM toggle now, so a
+		// non-AI token in DM reaches the handler and is refused as usage.
+		{"on-dm-non-ai-usage", "on", "welcome", dispatch.ResultOK},
 		{"antilink-dm-rejected", "antilink", "on", dispatch.ResultGuardRejected},
 		{"antibot-dm-rejected", "antibot", "on", dispatch.ResultGuardRejected},
 		{"antitoxic-dm-rejected", "antitoxic", "on", dispatch.ResultGuardRejected},
