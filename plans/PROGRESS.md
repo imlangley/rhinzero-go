@@ -1,5 +1,16 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Perf media lokal (downloader/sticker/image) - 2026-11-28 (DEPLOYED 0b39fa6)
+
+- Baseline produksi 24 jam (VPS 2 vCPU/1GB): `hd` p50 20,4 s; `ss` p50 14,3 s; `pin` p50 10,2 s; `tt` p50 7,3 s (p90 27 s); `s` p90 10,8 s. Baseline CLI VPS: spawn `yt-dlp --version` 1,2 s; safebooru API 521 ms; unduh 5 gambar serial 1,62 s vs paralel 0,25 s; ffmpeg probe 1,24 s, 10 s 512/15/q80 = 4,7 s/2,5 MB.
+- Retry downloader: `ChainBudget` 5 menit membungkus seluruh chain (proxy + direct + fallback resolver/API); `ErrTimeout` tidak lagi me-retry stage yang sama; rantai direct hanya untuk `ErrSubprocessFailed` + proxy diset. Timeout per-attempt (yt-dlp 180 s, gallery-dl 60 s) tidak diubah; kontrak refund/error tetap.
+- Sticker: ladder diganti mengikuti matriks produksi (512/15, 384/12, 320/10, 256/8, 192/4 × q80/q60/q40/q20), prioritas durasi 10 s → resolusi → kualitas; probe langsung melompat ke rung yang diprediksi muat, overshoot di-re-anchor lalu lompat (bukan walk), durasi 6/4 s hanya bila seluruh rung 10 s overshoot. Rasio 1:1 dengan pad tetap. Bukti: klip 10 s kompleks 2 spawn (probe + final), 1,26 s di laptop.
+- Image source: prefetch + SSRF validate + decode + normalize paralel maksimum 3 (token dilepas saat dikonsumsi, jadi maksimum 3 still siap di memori), upload/carousel tetap serial dan berurutan; fallback album memakai byte yang sama sehingga tidak mengunduh ulang. Nomor global, skip, Source, Next, dan guard NSFW tidak berubah.
+- Gate parent: `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...` (semua paket ok), `golangci-lint run` 0 issues, `gofmt -l` tiga paket kosong, `git diff --check` bersih. Race detector lokal tidak tersedia (tanpa compiler C); CI Ubuntu belum dijalankan untuk commit ini.
+- Deploy: commit `0b39fa6` pushed; binary Linux/amd64 SHA256 `fd030e6145b6d1261362a38838bad307c13ccde2fa3dcfeb5c6172e9fcd83d17`; backup `/opt/rhinzero-go/.backups/media-perf-0b39fa6-20261128T1330Z` (binary, config, `.env`, `.runtime-temp.env`, `.auth`); cutoff `WA_PROCESS_AFTER_MS=1795883842094`; start 16:46Z, `/readyz` 6/6, `wa_connected`, versi `0b39fa6e2859`.
+- Belum: device/live re-measurement p50/p90 setelah perubahan (perlu command nyata), `.ss` sound-sticker ladder pada media nyata, dan race CI.
+- Tidak diubah (sengaja): worker lane ordinary tetap 2 karena `MemoryMax=150M` + 1GB RAM berisiko OOM; fragment concurrency `-N` tetap opt-in (risiko 429 fail-fast).
+
 ## Fix temp dir downloader - 2026-11-28 (DEPLOYED, tanpa ubah kode)
 
 - Gejala: `.tt <url>` gagal `download: mkdir /tmp/rhin-dl-...: read-only file system`.
