@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"strings"
+	"sync"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
@@ -233,6 +234,75 @@ func (sc *searchCmds) prepareImage(ctx context.Context, result search.Result) ([
 	return search.NormalizeStillImage(img)
 }
 
+// preparedImage is one prefetched candidate: the validated still, or the error
+// that keeps it out of the batch.
+type preparedImage struct {
+	still []byte
+	err   error
+}
+
+// prefetchImages prepares result images concurrently (at most 3 held in
+// memory) and yields them in original index order. Call stop once when the
+// batch ends; it cancels outstanding work and waits for every worker.
+func (sc *searchCmds) prefetchImages(ctx context.Context, results []search.Result) (get func(int) preparedImage, stop func()) {
+	type slot struct {
+		done     chan struct{}
+		img      preparedImage
+		hadToken bool
+		release  sync.Once
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	slots := make([]slot, len(results))
+	for i := range slots {
+		slots[i].done = make(chan struct{})
+	}
+	// The token is released only when get consumes the slot, so at most 3
+	// stills are ready in memory at once.
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	// Tokens are taken by ONE dispatcher in index order: with in-order
+	// consumption that guarantees a held token always belongs to an index
+	// before the one get is waiting on, so no slot can starve behind a later
+	// one. Unordered acquires deadlocked exactly there.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range results {
+			select {
+			case sem <- struct{}{}:
+				slots[i].hadToken = true
+			case <-ctx.Done():
+				for j := i; j < len(results); j++ {
+					slots[j].img.err = ctx.Err()
+					close(slots[j].done)
+				}
+				return
+			}
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				slots[i].img.still, slots[i].img.err = sc.prepareImage(ctx, results[i])
+				close(slots[i].done)
+			}(i)
+		}
+	}()
+	// get is replayable: the album path may consume a slot and the sequential
+	// fallback then reuses the same prepared bytes instead of re-downloading.
+	get = func(i int) preparedImage {
+		s := &slots[i]
+		<-s.done
+		if s.hadToken {
+			s.release.Do(func() { <-sem })
+		}
+		return s.img
+	}
+	stop = func() {
+		cancel()
+		wg.Wait()
+	}
+	return get, stop
+}
+
 func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext, caption string, result search.Result) error {
 	still, err := sc.prepareImage(ctx, result)
 	if err != nil {
@@ -258,6 +328,8 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 	if total > 0 {
 		firstCaption = batchCaption(title, query, results[0], indexBase+1, indexBase+total, total)
 	}
+	get, stop := sc.prefetchImages(ctx, results)
+	defer stop()
 	sent, skipped := 0, 0
 	firstPrepareErr := error(nil)
 	if len(results) > 1 {
@@ -265,17 +337,16 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			if to, err := types.ParseJID(cc.Envelope.ChatJID); err == nil {
 				sources := make([]wa.AlbumSource, len(results))
 				for i := range results {
-					target := results[i]
 					caption := ""
 					if i == 0 {
 						caption = firstCaption
 					}
 					sources[i] = func(ctx context.Context) (wa.MediaSpec, error) {
-						still, err := sc.prepareImage(ctx, target)
-						if err != nil {
-							return wa.MediaSpec{}, err
+						p := get(i)
+						if p.err != nil {
+							return wa.MediaSpec{}, p.err
 						}
-						return wa.MediaSpec{Kind: wa.MediaKindImage, MimeType: "image/jpeg", Caption: caption, Data: still}, nil
+						return wa.MediaSpec{Kind: wa.MediaKindImage, MimeType: "image/jpeg", Caption: caption, Data: p.still}, nil
 					}
 				}
 				result, err := album.SendAlbum(ctx, to, sources)
@@ -290,23 +361,23 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			}
 		}
 	}
-	for idx, result := range results {
+	for idx := range results {
 		if err := ctx.Err(); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
 		}
-		still, err := sc.prepareImage(ctx, result)
-		if err != nil {
+		p := get(idx)
+		if p.err != nil {
 			skipped++
 			if firstPrepareErr == nil {
-				firstPrepareErr = err
+				firstPrepareErr = p.err
 			}
 			continue
 		}
-		caption := resultCaption(title, result, indexBase+idx+1)
+		caption := resultCaption(title, results[idx], indexBase+idx+1)
 		if idx == 0 {
 			caption = firstCaption
 		}
-		if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, still); err != nil {
+		if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, p.still); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
 		}
 		sent++

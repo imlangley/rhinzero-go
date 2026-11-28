@@ -22,20 +22,32 @@ import (
 
 // --- Ladder constants -------------------------------------------------------
 
-func TestAnimatedLadderMatchesV1(t *testing.T) {
-	// Ported verbatim from v1 toolkit/media/exif.js VIDEO_WEBP_LADDER.
-	want := []Tier{
-		{512, 15, 80}, {512, 12, 70}, {448, 12, 60}, {384, 12, 55},
-		{352, 10, 50}, {320, 10, 40}, {288, 8, 30}, {256, 8, 20},
-		{224, 6, 10}, {192, 4, 5},
+func TestAnimatedLadderShape(t *testing.T) {
+	// Rebuilt from the production testsrc2 measurement matrix: the five
+	// resolutions tried, each at q80 -> q20, so quality drops within a
+	// resolution before the resolution itself drops.
+	wantSides := []int{512, 384, 320, 256, 192}
+	wantFPS := []int{15, 12, 10, 8, 4}
+	wantQ := []int{80, 60, 40, 20}
+	if len(animatedLadder) != len(wantSides)*len(wantQ) {
+		t.Fatalf("animated ladder has %d rungs, want %d", len(animatedLadder), len(wantSides)*len(wantQ))
 	}
-	if len(animatedLadder) != len(want) {
-		t.Fatalf("animated ladder has %d rungs, want %d", len(animatedLadder), len(want))
-	}
-	for i, tier := range want {
-		if animatedLadder[i] != tier {
-			t.Fatalf("rung %d = %+v, want %+v", i, animatedLadder[i], tier)
+	for i, tier := range animatedLadder {
+		row, col := i/len(wantQ), i%len(wantQ)
+		if tier.MaxSide != wantSides[row] || tier.FPS != wantFPS[row] || tier.Quality != wantQ[col] {
+			t.Fatalf("rung %d = %+v, want {%d %d %d}", i, tier, wantSides[row], wantFPS[row], wantQ[col])
 		}
+	}
+	// The production matrix's first rung that fits 10s testsrc2.
+	first := Tier{MaxSide: 384, FPS: 12, Quality: 60}
+	found := false
+	for _, tier := range animatedLadder {
+		if tier == first {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("animated ladder is missing the 384/12/q60 rung")
 	}
 }
 
@@ -56,18 +68,28 @@ func TestStaticLadderShape(t *testing.T) {
 }
 
 func TestAnimatedLadderStepsDown(t *testing.T) {
-	// The encoder walks down this ladder on failure, so later rungs must
-	// request strictly less work (side never grows, fps/quality never rise).
-	for i := 1; i < len(animatedLadder); i++ {
-		prev, cur := animatedLadder[i-1], animatedLadder[i]
-		if cur.MaxSide > prev.MaxSide {
-			t.Fatalf("rung %d side %d > rung %d side %d", i, cur.MaxSide, i-1, prev.MaxSide)
+	// The search assumes a lower index is never less work, so predicted sizes
+	// fall monotonically along the ladder. Within a resolution the quality
+	// must drop before the resolution itself does.
+	prevWork := 1e18
+	for i, tier := range animatedLadder {
+		work := float64(tier.MaxSide*tier.MaxSide) * float64(tier.FPS) * qualityFactor(tier.Quality)
+		if work >= prevWork {
+			t.Fatalf("rung %d work %.0f >= rung %d work %.0f", i, work, i-1, prevWork)
 		}
-		if cur.FPS > prev.FPS {
-			t.Fatalf("rung %d fps %d > rung %d fps %d", i, cur.FPS, i-1, prev.FPS)
+		prevWork = work
+		if i == 0 {
+			continue
 		}
-		if cur.Quality >= prev.Quality {
-			t.Fatalf("rung %d quality %d >= rung %d quality %d", i, cur.Quality, i-1, prev.Quality)
+		prev := animatedLadder[i-1]
+		if tier.MaxSide > prev.MaxSide {
+			t.Fatalf("rung %d side %d > rung %d side %d", i, tier.MaxSide, i-1, prev.MaxSide)
+		}
+		if tier.FPS > prev.FPS {
+			t.Fatalf("rung %d fps %d > rung %d fps %d", i, tier.FPS, i-1, prev.FPS)
+		}
+		if tier.MaxSide == prev.MaxSide && tier.Quality >= prev.Quality {
+			t.Fatalf("rung %d quality %d >= rung %d quality %d", i, tier.Quality, i-1, prev.Quality)
 		}
 	}
 }
@@ -184,15 +206,73 @@ func paddedWebp(t *testing.T, base []byte, pad int) []byte {
 	return out
 }
 
-func TestLadderStepsDownWhenOutputTooBig(t *testing.T) {
-	// Encoder emits a valid-but-oversized WebP: the predictor, the full rung
-	// walk and the duration fallback must all be tried, then the ladder must
-	// reject the input entirely.
+// webpOfSize builds a valid WebP of roughly size bytes for ladder tests.
+func webpOfSize(t *testing.T, size int) []byte {
+	t.Helper()
 	base := tinyWebp(t)
-	oversized := paddedWebp(t, base, 600*1024)
-	calls := 0
+	pad := size - len(base) - 8
+	if pad < 0 {
+		t.Fatalf("size %d too small for a padded WebP", size)
+	}
+	pad += pad & 1
+	return paddedWebp(t, base, pad)
+}
+
+func ladderIndex(tier Tier) int {
+	for i, t := range animatedLadder {
+		if t == tier {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestLadderMatrixLandsOn384AtFullDuration(t *testing.T) {
+	// Probe bytes equal to the production matrix (512/15/q60, 1s of testsrc2
+	// 720x1280) predict 384/12/q60 as the highest-resolution rung that fits at
+	// 10s. The encoder must take it in one shot and never trade duration away.
+	rung := Tier{MaxSide: 384, FPS: 12, Quality: 60}
+	probe := webpOfSize(t, 89600)
+	full := webpOfSize(t, 480*1024) // matrix 384/12/q60 ~ 491KB
+	var fullTiers []Tier
+	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
+		if seconds == 1 {
+			return append([]byte(nil), probe...), nil
+		}
+		if seconds != maxDurationSeconds {
+			t.Fatalf("duration dropped to %gs while a 10s rung fits", seconds)
+		}
+		fullTiers = append(fullTiers, tier)
+		if tier == rung {
+			return append([]byte(nil), full...), nil
+		}
+		return webpOfSize(t, 900*1024), nil
+	}
+	out, used, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fullTiers) != 1 || fullTiers[0] != rung {
+		t.Fatalf("full encodes = %v, want exactly %+v", fullTiers, rung)
+	}
+	if used.Tier != rung || used.DurationSeconds != maxDurationSeconds {
+		t.Fatalf("returned %+v, want %+v at 10s", used, rung)
+	}
+	if len(out) > MaxStickerBytes {
+		t.Fatalf("output %d bytes exceeds %d", len(out), MaxStickerBytes)
+	}
+}
+
+func TestLadderStepsDownWhenOutputTooBig(t *testing.T) {
+	// Encoder emits a valid-but-oversized WebP: the predictor, the search and
+	// the duration fallback must all be tried, then the ladder must reject the
+	// input entirely. It must not walk every rung to learn that.
+	oversized := webpOfSize(t, 600*1024)
+	var calls int
+	var durations []float64
 	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		calls++
+		durations = append(durations, seconds)
 		return append([]byte(nil), oversized...), nil
 	}
 	_, _, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
@@ -202,19 +282,129 @@ func TestLadderStepsDownWhenOutputTooBig(t *testing.T) {
 	if !strings.Contains(err.Error(), "too complex") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// 1 probe + 3 predictor attempts + 7 remaining rungs + 2 duration steps.
-	if want := len(animatedLadder) + 3; calls != want {
-		t.Fatalf("encoder called %d times, want %d", calls, want)
+	if calls > 5 {
+		t.Fatalf("encoder called %d times, want <= 5 (probe + few jumps + duration fallback)", calls)
+	}
+	shorter := false
+	for _, seconds := range durations {
+		if seconds < maxDurationSeconds {
+			shorter = true
+		}
+	}
+	if !shorter {
+		t.Fatalf("duration fallback never attempted: %v", durations)
+	}
+}
+
+func TestLadderProbePicksRungDirectly(t *testing.T) {
+	// A 120KB probe predicts a mid rung fits; that rung is encoded first and
+	// accepted, so the whole search is probe + one full encode.
+	fit := webpOfSize(t, 120*1024)
+	var seq []struct {
+		tier    Tier
+		seconds float64
+	}
+	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
+		seq = append(seq, struct {
+			tier    Tier
+			seconds float64
+		}{tier, seconds})
+		return append([]byte(nil), fit...), nil
+	}
+	out, used, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seq) != 2 {
+		t.Fatalf("encoder called %d times, want probe + 1 (%v)", len(seq), seq)
+	}
+	if seq[0].seconds != 1 || seq[1].seconds != maxDurationSeconds {
+		t.Fatalf("unexpected probe/full order: %+v", seq)
+	}
+	if used.Index < 1 || used.Tier != seq[1].tier {
+		t.Fatalf("rung not taken directly from the probe: %+v", used)
+	}
+	if len(out) > MaxStickerBytes {
+		t.Fatalf("output %d bytes exceeds %d", len(out), MaxStickerBytes)
+	}
+}
+
+func TestLadderOvershootJumpsStraightDown(t *testing.T) {
+	// The probe predicts a high rung fits, but its real output is 2MB. The next
+	// pick must jump several rungs down from the measurement, not step one at a
+	// time, and stop at the first rung that fits.
+	probe := webpOfSize(t, 100*1024)
+	huge := webpOfSize(t, 2*1024*1024)
+	fit := webpOfSize(t, 300*1024)
+	var full []Tier
+	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
+		if seconds == 1 {
+			return append([]byte(nil), probe...), nil
+		}
+		full = append(full, tier)
+		if len(full) == 1 {
+			return append([]byte(nil), huge...), nil
+		}
+		return append([]byte(nil), fit...), nil
+	}
+	_, used, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full) != 2 {
+		t.Fatalf("full encodes = %d, want probe + overshoot + jumped fit (%v)", len(full), full)
+	}
+	jump := ladderIndex(full[1]) - ladderIndex(full[0])
+	if jump <= 1 {
+		t.Fatalf("ladder walked %d rung(s) after a 5x overshoot, want a jump: %v", jump, full)
+	}
+	if used.Tier != full[1] {
+		t.Fatalf("returned %+v, want the jumped rung %+v", used, full[1])
+	}
+}
+
+func TestLadderDurationSkipsDoomedStep(t *testing.T) {
+	// Everything overshoots at 10s, even the smallest rung (900KB). The measured
+	// model rules out 6s, so only 4s is attempted and accepted.
+	probe := webpOfSize(t, 2500*1024)
+	huge := webpOfSize(t, 900*1024)
+	fit := webpOfSize(t, 100*1024)
+	smallest := animatedLadder[len(animatedLadder)-1]
+	var durations []float64
+	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
+		if seconds == 1 {
+			return append([]byte(nil), probe...), nil
+		}
+		if tier != smallest {
+			return append([]byte(nil), huge...), nil
+		}
+		durations = append(durations, seconds)
+		if seconds == maxDurationSeconds {
+			return append([]byte(nil), huge...), nil
+		}
+		return append([]byte(nil), fit...), nil
+	}
+	_, used, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used.DurationSeconds != 4 {
+		t.Fatalf("duration = %g, want 4s", used.DurationSeconds)
+	}
+	for _, seconds := range durations {
+		if seconds == 6 {
+			t.Fatalf("doomed 6s step was encoded: %v", durations)
+		}
 	}
 }
 
 func TestLadderStepsDownToSmallestRung(t *testing.T) {
 	base := tinyWebp(t)
 	oversized := paddedWebp(t, base, 600*1024)
-	// Output shrinks with each rung; only the last rung fits.
+	// Output shrinks with each rung; only the 192px rungs fit.
 	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		if tier.MaxSide <= 192 {
-			return append([]byte(nil), base...), nil // last rung fits
+			return append([]byte(nil), base...), nil // 192px fits
 		}
 		return append([]byte(nil), oversized...), nil
 	}
@@ -222,8 +412,11 @@ func TestLadderStepsDownToSmallestRung(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tier.Index != len(animatedLadder)-1 || tier.Tier.MaxSide != 192 {
-		t.Fatalf("expected last rung (192px), got %+v", tier)
+	if tier.Tier.MaxSide != 192 {
+		t.Fatalf("expected a 192px rung, got %+v", tier)
+	}
+	if tier.DurationSeconds != maxDurationSeconds {
+		t.Fatalf("duration = %g, want full 10s while a 10s rung fits", tier.DurationSeconds)
 	}
 	if len(out) == 0 {
 		t.Fatal("output empty")

@@ -59,18 +59,18 @@ func TestNoiseLadderConvergesUnderBudget(t *testing.T) {
 	}
 }
 
-// TestEncoderErrorOnRungSurfacesWrapped makes rung 2 (448/12/60) fail while a
-// best-oversize attempt already exists; the deadline must surface honestly
-// instead of the old "video too complex" lie.
+// TestEncoderErrorOnRungSurfacesWrapped makes the rung the search actually
+// reaches fail while a best-oversize attempt already exists; the deadline must
+// surface honestly instead of the old "video too complex" lie.
 func TestEncoderErrorOnRungSurfacesWrapped(t *testing.T) {
 	base := tinyWebp(t)
 	oversized := paddedWebp(t, base, 600*1024)
-	rung2 := Tier{MaxSide: 448, FPS: 12, Quality: 60}
+	lastRung := animatedLadder[len(animatedLadder)-1]
 	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		if seconds == 1 {
 			return append([]byte(nil), oversized...), nil // probe succeeds
 		}
-		if tier == rung2 {
+		if tier == lastRung {
 			return nil, context.DeadlineExceeded
 		}
 		return append([]byte(nil), oversized...), nil

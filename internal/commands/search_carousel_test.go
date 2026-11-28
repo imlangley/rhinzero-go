@@ -425,6 +425,71 @@ func TestSearchCarouselAllCandidatesFailed(t *testing.T) {
 	}
 }
 
+// TestSearchCarouselPrefetchKeepsIndexOrder proves concurrent prefetch does not
+// reorder cards: failed candidates at indexes 1 and 3 are skipped and the three
+// survivors keep their original Result numbers.
+func TestSearchCarouselPrefetchKeepsIndexOrder(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "carousel")
+	boom := errors.New("download failed")
+	results := []search.Result{
+		{URL: "https://cdn/0.jpg"}, {URL: "https://cdn/1.jpg"}, {URL: "https://cdn/2.jpg"},
+		{URL: "https://cdn/3.jpg"}, {URL: "https://cdn/4.jpg"},
+	}
+	client := &fakeSearchClient{
+		results:    results,
+		imageBytes: tinySearchPNG(t),
+		imageErrByURL: map[string]error{
+			"https://cdn/1.jpg": boom,
+			"https://cdn/3.jpg": boom,
+		},
+	}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "miku --geser 5", pagerOpts); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	cards := carouselCards(t, sent[0])
+	if len(cards) != 3 {
+		t.Fatalf("cards = %d, want 3 (two candidates skipped)", len(cards))
+	}
+	for i, want := range []string{"Result #1", "Result #3", "Result #5"} {
+		if got := cards[i].GetBody().GetText(); got != want {
+			t.Fatalf("card %d body = %q, want %q", i, got, want)
+		}
+	}
+	if client.imageCalls != len(results) {
+		t.Fatalf("image fetches = %d, want one per candidate (%d)", client.imageCalls, len(results))
+	}
+}
+
+// TestSendImageBatchAlbumFallbackReusesPrefetch proves the pre-send album
+// failure path reuses the prefetched stills: the sequential fallback must not
+// download any candidate a second time.
+func TestSendImageBatchAlbumFallbackReusesPrefetch(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "album")
+	client := &fakeSearchClient{results: pagerResults(3), imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}, err: errors.New("album ditolak")}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "miku --album --geser 3", pagerOpts); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	if media.calls != 1 {
+		t.Fatalf("album calls = %d, want 1", media.calls)
+	}
+	if len(media.images) != 3 {
+		t.Fatalf("sequential images = %d, want 3", len(media.images))
+	}
+	if client.imageCalls != 3 {
+		t.Fatalf("image fetches = %d, want 3 (album sources re-downloaded?)", client.imageCalls)
+	}
+}
+
 func TestSearchCarouselPinPagination(t *testing.T) {
 	t.Setenv("RHINZERO_BATCH_STYLE", "")
 	urls := make([]string, 8)

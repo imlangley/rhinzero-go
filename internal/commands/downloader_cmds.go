@@ -419,6 +419,12 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	}
 	defer os.RemoveAll(dir)
 
+	// One deadline for the whole resolver chain (local resolvers + API): a
+	// single slow attempt keeps its own subprocess timeout, but stacked
+	// retries and fallbacks cannot run past it.
+	ctx, cancel := download.WithChainBudget(ctx)
+	defer cancel()
+
 	exec := downloadExec()
 	maxFileMB := int((plan.maxBytes + (1 << 20) - 1) >> 20)
 	var cookieFile, galleryCookieFile, proxy, galleryBinary string

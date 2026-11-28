@@ -110,16 +110,18 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 	// renumbers the rest.
 	skipped := 0
 	var firstErr error
+	get, stop := sc.prefetchImages(ctx, results)
+	defer stop()
 	for i, result := range results {
-		still, err := sc.prepareImage(ctx, result)
-		if err != nil {
+		p := get(i)
+		if p.err != nil {
 			skipped++
 			if firstErr == nil {
-				firstErr = fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+i+1, err)
+				firstErr = fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+i+1, p.err)
 			}
 			continue
 		}
-		leaf, err := prep.PrepareMediaLeaf(ctx, "image", still)
+		leaf, err := prep.PrepareMediaLeaf(ctx, "image", p.still)
 		if err != nil {
 			skipped++
 			if firstErr == nil {
