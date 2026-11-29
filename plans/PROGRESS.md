@@ -1,5 +1,14 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Downloader: cookies TikTok + temuan YouTube/proxy - 2026-11-29 (DEPLOYED, tanpa ubah kode)
+
+- Gejala: `.tt https://vt.tiktok.com/...` gagal `yt-dlp exit 1` → `gallery-dl no output` → `API HTTP 429` (22,8 s). Akar: TikTok memblokir IP datacenter VPS (`status code 10231`), bukan bug kode.
+- Bukti di VPS (link yang sama): tanpa apa-apa gagal `10231`; proxy saja gagal `403`; **cookies saja (direct) sukses 4,3 s**; proxy+cookies gagal `403`. Proxy SOCKS5 `127.0.0.1:1080` (warplb, exit 104.28.x Cloudflare) hidup tetapi **justru merusak TikTok** → **`DOWNLOADER_PROXY` tidak diset** (direct). Proxy tetap tersedia bila platform lain membutuhkan.
+- Cookies operator (`C:\Users\Rhin\Documents\!!!PENTING\Cookies`) diunggah ke `/opt/rhinzero-go/.cookies/` dengan nama yang dibaca runner (`resolveCookieFile`+`providerCookieFileFor`, runner hanya `os.Stat`, isi tidak dibaca bot): `tiktok-cookies.txt`, `instagram-cookies.txt`, `reddit-cookies.txt`, `x-cookies.txt`; mode 600 owner rhinzero. `CookieCache` bot memperbarui file tiktok/instagram saat jalan (ukuran berubah 03:42/03:45) — perilaku normal.
+- **YouTube**: `.yt` ternyata sudah gagal sejak 27 Nov. Dari VPS, `cookies.txt` (YouTube) membuat yt-dlp hanya menerima storyboard (0 format) → `Requested format is not available`; **tanpa cookies YouTube sukses** (44 format, 21 MB, 6,3 s). File `cookies.txt` dipindah ke `.cookies/disabled/youtube-cookies.txt` agar tidak menjadi fallback generik yang mencemari host lain. Jangan pasang `cookies.txt` generik lagi kecuali terbukti membantu.
+- Verifikasi akhir: TikTok lewat flag produksi + `tiktok-cookies.txt` versi terbaru sukses 3,6 s / 1,16 MB. Tidak ada restart; cookies dibaca per-run. Uji dari WhatsApp belum dilakukan.
+- Belum: Instagram/X/Reddit belum diuji dengan link asli; proxy belum dipakai untuk platform mana pun; benchmark p50/p90 pasca-perf masih menunggu pemakaian nyata.
+
 ## Perf media lokal (downloader/sticker/image) - 2026-11-28 (DEPLOYED 0b39fa6)
 
 - Baseline produksi 24 jam (VPS 2 vCPU/1GB): `hd` p50 20,4 s; `ss` p50 14,3 s; `pin` p50 10,2 s; `tt` p50 7,3 s (p90 27 s); `s` p90 10,8 s. Baseline CLI VPS: spawn `yt-dlp --version` 1,2 s; safebooru API 521 ms; unduh 5 gambar serial 1,62 s vs paralel 0,25 s; ffmpeg probe 1,24 s, 10 s 512/15/q80 = 4,7 s/2,5 MB.
