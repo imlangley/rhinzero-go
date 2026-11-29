@@ -62,6 +62,11 @@ const (
 	MaxConvertInputBytes = 16 << 20
 	// MaxConvertOutputBytes caps what a conversion may produce.
 	MaxConvertOutputBytes = 16 << 20
+	// MaxNormalizeInputBytes caps what NormalizeVideoForWhatsApp will stage to
+	// probe. It is larger than MaxConvertInputBytes on purpose: an already
+	// compatible video above the conversion cap is still passed through, while
+	// an incompatible one fails inside Convert's own 16 MiB guard.
+	MaxNormalizeInputBytes = 64 << 20
 	// MaxConvertSeconds caps output duration. checkSourceBounds rejects a
 	// source longer than this before any transcode, so -t never silently
 	// truncates a legitimate clip (see convertVideo/convertAudio).
@@ -126,6 +131,64 @@ func Convert(ctx context.Context, src []byte, target Format) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// NormalizeVideoForWhatsApp returns src unchanged when ffprobe proves it is
+// already H.264/yuv420p with AAC (or no) audio; otherwise it transcodes through
+// Convert(ctx, src, FormatMP4). An unmeasurable or unbounded source fails
+// closed: only a proven compatible stream earns the zero-copy fast path.
+func NormalizeVideoForWhatsApp(ctx context.Context, src []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: normalization canceled: %w", err)
+	}
+	if len(src) == 0 {
+		return nil, errors.New("ffmpeg: empty video input")
+	}
+	if len(src) > MaxNormalizeInputBytes {
+		return nil, fmt.Errorf("ffmpeg: video is %d bytes, over the %d byte normalization probe cap", len(src), MaxNormalizeInputBytes)
+	}
+	info, err := probeSource(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateSource(info, sourceVideo); err != nil {
+		return nil, err
+	}
+	// Codec compatibility alone is not enough: callers label the result
+	// video/mp4. ffprobe reports MOV and MP4 under one format_name, so the
+	// bytes carry the only reliable container proof.
+	if whatsAppVideoCompatible(info) && isMP4VideoContainer(src) {
+		return src, nil
+	}
+	return Convert(ctx, src, FormatMP4)
+}
+
+// isMP4VideoContainer reports whether src opens with an ISO-BMFF ftyp box and
+// not the QuickTime brand that ffprobe groups with MP4. Matroska, AVI and raw
+// H.264 have no ftyp box, so they never earn the pass-through.
+func isMP4VideoContainer(src []byte) bool {
+	if len(src) < 12 || string(src[4:8]) != "ftyp" {
+		return false
+	}
+	return string(src[8:12]) != "qt  "
+}
+
+// whatsAppVideoCompatible reports whether a probed source needs no transcode.
+// Unknown codecs are never assumed compatible, so a probe gap converts instead
+// of shipping bytes WhatsApp may refuse to render.
+func whatsAppVideoCompatible(info sourceMetadata) bool {
+	if !info.HasVideo || info.VideoCodec == "" {
+		return false
+	}
+	if !strings.EqualFold(info.VideoCodec, "h264") || !strings.EqualFold(info.PixelFormat, "yuv420p") {
+		return false
+	}
+	for _, codec := range info.AudioCodecs {
+		if !strings.EqualFold(codec, "aac") {
+			return false
+		}
+	}
+	return true
 }
 
 // ── still images (no external binary) ──────────────────────────────────────
@@ -295,26 +358,34 @@ type sourceMetadata struct {
 	Width       int
 	Height      int
 	FormatName  string
+	VideoCodec  string   // first video stream's codec_name
+	PixelFormat string   // first video stream's pix_fmt
+	AudioCodecs []string // one codec_name per audio stream
 }
 
 // checkSourceBounds stages src and rejects a source the converter cannot prove
 // is bounded, before any transcode. Playlist containers are refused so a
 // crafted source cannot steer ffmpeg at another local file or URL.
 func checkSourceBounds(ctx context.Context, src []byte, kind sourceKind) error {
-	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-probe-")
-	if err != nil {
-		return fmt.Errorf("ffmpeg: probe temp dir: %w", err)
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "probe.bin")
-	if err := os.WriteFile(path, src, 0o600); err != nil {
-		return fmt.Errorf("ffmpeg: probe stage input: %w", err)
-	}
-	info, err := probeMedia(ctx, path)
+	info, err := probeSource(ctx, src)
 	if err != nil {
 		return err
 	}
 	return validateSource(info, kind)
+}
+
+// probeSource stages src into a private temp dir and measures it with ffprobe.
+func probeSource(ctx context.Context, src []byte) (sourceMetadata, error) {
+	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-probe-")
+	if err != nil {
+		return sourceMetadata{}, fmt.Errorf("ffmpeg: probe temp dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "probe.bin")
+	if err := os.WriteFile(path, src, 0o600); err != nil {
+		return sourceMetadata{}, fmt.Errorf("ffmpeg: probe stage input: %w", err)
+	}
+	return probeMedia(ctx, path)
 }
 
 // validateSource fails closed: it refuses a source whose required stream type,
@@ -357,7 +428,7 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 	argv := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file,pipe",
-		"-show_entries", "stream=codec_type,width,height,duration:format=duration,format_name",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration:format=duration,format_name",
 		"-of", "json", path,
 	}
 	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), argv...)
@@ -381,6 +452,8 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 type probeJSON struct {
 	Streams []struct {
 		CodecType string `json:"codec_type"`
+		CodecName string `json:"codec_name"`
+		PixelFmt  string `json:"pix_fmt"`
 		Width     int    `json:"width"`
 		Height    int    `json:"height"`
 		Duration  string `json:"duration"`
@@ -392,7 +465,9 @@ type probeJSON struct {
 }
 
 // parseProbe aggregates the widest stream and the longest duration, so a
-// multi-stream container cannot dodge the pixel or time cap.
+// multi-stream container cannot dodge the pixel or time cap. Codec fields are
+// kept for the normalization fast path; the first video stream matches what
+// videoOutputArgs maps (-map 0:v:0).
 func parseProbe(out []byte) (sourceMetadata, error) {
 	var raw probeJSON
 	if err := json.Unmarshal(out, &raw); err != nil {
@@ -411,6 +486,10 @@ func parseProbe(out []byte) (sourceMetadata, error) {
 	for _, s := range raw.Streams {
 		switch s.CodecType {
 		case "video":
+			if !info.HasVideo {
+				info.VideoCodec = s.CodecName
+				info.PixelFormat = s.PixelFmt
+			}
 			info.HasVideo = true
 			if s.Width > info.Width {
 				info.Width = s.Width
@@ -420,6 +499,7 @@ func parseProbe(out []byte) (sourceMetadata, error) {
 			}
 		case "audio":
 			info.HasAudio = true
+			info.AudioCodecs = append(info.AudioCodecs, s.CodecName)
 		}
 		track(s.Duration)
 	}

@@ -780,8 +780,9 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 	caption := buildDownloadCaption(meta, platform, total, filepath.Base(paths[0]))
 
 	// Carousel (default for multi-item galleries) needs the upload seam and 2-10
-	// image/video slides. The metadata caption goes out as its own bubble first;
-	// a pre-send failure falls through to the existing album/sequential path.
+	// image/video slides. The metadata caption is the carousel's own outer body,
+	// so the batch stays one bubble; a pre-send failure falls through to the
+	// existing album/sequential path.
 	if len(paths) > 1 && !batchAlbumRequested("") {
 		handled, cerr := d.sendGalleryAsCarousel(ctx, chatJID, quotedID, paths, caption, platform)
 		if handled {
@@ -878,9 +879,14 @@ func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.Me
 	}
 	mime := http.DetectContentType(data[:min(len(data), 512)])
 	isMP4 := len(data) >= 12 && string(data[4:8]) == "ftyp"
-	switch {
-	case isMP4:
+	if isMP4 || strings.HasPrefix(mime, "video/") {
+		data, err = mediaffmpeg.NormalizeVideoForWhatsApp(ctx, data)
+		if err != nil {
+			return wa.MediaSpec{}, fmt.Errorf("download: normalize gallery video: %w", err)
+		}
 		return wa.MediaSpec{Kind: wa.MediaKindVideo, Data: data, MimeType: "video/mp4", Caption: caption}, nil
+	}
+	switch {
 	case strings.HasPrefix(mime, "image/"):
 		if len(data) > maxDownloadImageBytes {
 			return wa.MediaSpec{}, download.ErrFileTooLarge
@@ -896,8 +902,6 @@ func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.Me
 			mime = "image/jpeg"
 		}
 		return wa.MediaSpec{Kind: wa.MediaKindImage, Data: data, MimeType: mime, Caption: caption}, nil
-	case strings.HasPrefix(mime, "video/"):
-		return wa.MediaSpec{Kind: wa.MediaKindVideo, Data: data, MimeType: mime, Caption: caption}, nil
 	default:
 		return wa.MediaSpec{}, fmt.Errorf("download: gallery item is not image or video")
 	}
