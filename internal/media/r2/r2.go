@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +44,14 @@ const (
 	// defaultUploadTimeout bounds a single upload when the caller's context
 	// carries no deadline, so a background context cannot hang forever.
 	defaultUploadTimeout = 60 * time.Second
+	// defaultReadTimeout is the same bound for one list page or object GET.
+	defaultReadTimeout = 60 * time.Second
+	// maxListPageSize is the S3 ListObjectsV2 per-page ceiling.
+	maxListPageSize = 1000
+	// maxListXMLBytes bounds one list response before it is parsed.
+	maxListXMLBytes = 4 << 20
+	// defaultListPages matches v1's listObjects page cap.
+	defaultListPages = 20
 )
 
 // ErrUnavailable is the typed "no usable R2 configuration" error. A caller
@@ -258,9 +267,17 @@ func (c *Client) host() string {
 	return strings.TrimPrefix(c.endpoint, "https://")
 }
 
-// sign builds the SigV4 headers for one request. The canonical request includes
-// "host" (which net/http sets from the URL), so the map returned here omits it.
+// sign builds the SigV4 headers for one object request. The canonical request
+// includes "host" (which net/http sets from the URL), so the map returned here
+// omits it.
 func (c *Client) sign(method, key string, query []kv, payloadHash string, now time.Time, headers map[string]string) map[string]string {
+	return c.signURI(method, storagePath(c.bucket, key), query, payloadHash, now, headers)
+}
+
+// signURI is sign for an explicit canonical URI. A bucket-level LIST must sign
+// `/<bucket>` (storagePath with an empty key would add a trailing slash and
+// break the signature).
+func (c *Client) signURI(method, uri string, query []kv, payloadHash string, now time.Time, headers map[string]string) map[string]string {
 	amzDate, dateStamp := formatAmzDate(now)
 	host := c.host()
 	signing := make(map[string]string, len(headers)+3)
@@ -271,7 +288,7 @@ func (c *Client) sign(method, key string, query []kv, payloadHash string, now ti
 	signing["x-amz-content-sha256"] = payloadHash
 	signing["x-amz-date"] = amzDate
 
-	canonical, signedHeaders := canonicalRequest(method, storagePath(c.bucket, key), query, signing, payloadHash)
+	canonical, signedHeaders := canonicalRequest(method, uri, query, signing, payloadHash)
 	scope := dateStamp + "/" + region + "/" + service + "/aws4_request"
 	stringToSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canonical))
 	sig := hex.EncodeToString(hmacSum(signingKey(c.secretAccessKey, dateStamp), []byte(stringToSign)))
@@ -304,6 +321,184 @@ func (c *Client) presignGET(key string, expires int, now time.Time) string {
 	sig := hex.EncodeToString(hmacSum(signingKey(c.secretAccessKey, dateStamp), []byte(stringToSign)))
 	query = append(query, kv{"X-Amz-Signature", sig})
 	return c.endpoint + storagePath(c.bucket, key) + "?" + buildQuery(query)
+}
+
+// ListPrefix returns every object key under prefix (S3 ListObjectsV2). It
+// paginates on NextContinuationToken and fails closed instead of returning a
+// short list: a truncated page without a token, or more pages than maxPages,
+// is an error. maxKeys is clamped to the S3 per-page ceiling, maxPages to
+// defaultListPages*2 so an operator cap can never become unbounded work.
+func (c *Client) ListPrefix(ctx context.Context, prefix string, maxKeys, maxPages int) ([]string, error) {
+	if !c.Configured() {
+		return nil, ErrUnavailable
+	}
+	if maxKeys <= 0 || maxKeys > maxListPageSize {
+		maxKeys = maxListPageSize
+	}
+	if maxPages <= 0 {
+		maxPages = defaultListPages
+	}
+	if maxPages > 2*defaultListPages {
+		maxPages = 2 * defaultListPages
+	}
+	prefix = strings.TrimSpace(prefix)
+	if strings.ContainsAny(prefix, "\x00\\") {
+		return nil, errors.New("r2: invalid list prefix")
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultReadTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	uri := "/" + encodeSegment(c.bucket)
+	totalCap := maxKeys * maxPages
+	keys := make([]string, 0, min(maxKeys, 1024))
+	token := ""
+	for page := 0; page < maxPages; page++ {
+		query := []kv{{"list-type", "2"}, {"max-keys", strconv.Itoa(maxKeys)}}
+		if prefix != "" {
+			query = append(query, kv{"prefix", prefix})
+		}
+		if token != "" {
+			query = append(query, kv{"continuation-token", token})
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+uri+"?"+buildQuery(query), nil)
+		if err != nil {
+			return nil, errors.New("r2: build list request failed")
+		}
+		for name, value := range c.signURI(http.MethodGet, uri, query, unsignedPayload, c.now(), nil) {
+			req.Header.Set(name, value)
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, fmt.Errorf("r2: list request failed: %w", sanitizeTransportErr(err))
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxListXMLBytes+1))
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("r2: list failed: HTTP %d", resp.StatusCode)
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("r2: read list response: %w", readErr)
+		}
+		if len(body) > maxListXMLBytes {
+			return nil, errors.New("r2: list response exceeds size limit")
+		}
+		var result listBucketResult
+		if err := xml.Unmarshal(body, &result); err != nil {
+			return nil, errors.New("r2: invalid list response")
+		}
+		for _, obj := range result.Contents {
+			if obj.Key == "" {
+				continue
+			}
+			if len(keys) >= totalCap {
+				return nil, fmt.Errorf("r2: list exceeds %d keys", totalCap)
+			}
+			keys = append(keys, obj.Key)
+		}
+		if !result.IsTruncated {
+			return keys, nil
+		}
+		if result.NextContinuationToken == "" {
+			return nil, errors.New("r2: truncated list without continuation token")
+		}
+		token = result.NextContinuationToken
+	}
+	return nil, fmt.Errorf("r2: list pagination exceeded %d pages", maxPages)
+}
+
+type listBucketResult struct {
+	IsTruncated           bool   `xml:"IsTruncated"`
+	NextContinuationToken string `xml:"NextContinuationToken"`
+	Contents              []struct {
+		Key string `xml:"Key"`
+	} `xml:"Contents"`
+}
+
+// GetObject reads one archived object into memory. The key must stay inside the
+// "stickers/" namespace. A signed header GET is used (no presigned URL exists to
+// leak); redirects are refused by the client and no URL/body is ever echoed in
+// an error. Content-Length is checked before the body, the read is capped at
+// maxBytes+1, and a short body is an error rather than truncated success.
+func (c *Client) GetObject(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
+	if !c.Configured() {
+		return nil, ErrUnavailable
+	}
+	if err := validArchiveKey(key); err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 {
+		return nil, errors.New("r2: get needs a positive byte limit")
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultReadTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.objectURL(key), nil)
+	if err != nil {
+		return nil, errors.New("r2: build get request failed")
+	}
+	for name, value := range c.sign(http.MethodGet, key, nil, unsignedPayload, c.now(), nil) {
+		req.Header.Set(name, value)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, fmt.Errorf("r2: get request failed: %w", sanitizeTransportErr(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+		return nil, fmt.Errorf("r2: get failed: HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength == 0 {
+		return nil, errors.New("r2: get returned an empty object")
+	}
+	if resp.ContentLength > maxBytes {
+		return nil, fmt.Errorf("r2: object exceeds %d bytes", maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, fmt.Errorf("r2: read object response: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, errors.New("r2: get returned an empty object")
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("r2: object exceeds %d bytes", maxBytes)
+	}
+	if resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength {
+		return nil, errors.New("r2: object body length does not match Content-Length")
+	}
+	return data, nil
+}
+
+// validArchiveKey keeps a read inside the sticker archive: no absolute paths,
+// no traversal/empty segments, bounded length, and the one known prefix.
+func validArchiveKey(key string) error {
+	if len(key) == 0 || len(key) > maxKeyLength || !strings.HasPrefix(key, "stickers/") {
+		return errors.New("r2: invalid archive object key")
+	}
+	if strings.ContainsAny(key, "\x00\\") {
+		return errors.New("r2: invalid archive object key")
+	}
+	for _, seg := range strings.Split(key, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return errors.New("r2: invalid archive object key")
+		}
+	}
+	return nil
 }
 
 func clampTTL(seconds int) int {
