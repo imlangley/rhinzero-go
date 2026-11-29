@@ -114,6 +114,33 @@ func TestDownloadMediaSelection(t *testing.T) {
 	if err == nil || data != nil {
 		t.Fatalf("failed download = (%v, %v), want nil data + error", data, err)
 	}
+
+	// 6) A view-once PTV quote wins over the current leaf and downloads its
+	// typed VideoMessage (PTV is a view-once video, so the same kind/cap apply).
+	ptv := &waE2E.VideoMessage{}
+	quotedPtv := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{
+		Message: &waE2E.Message{PtvMessage: ptv},
+	}}
+	env = ingest.Envelope{
+		MessageID: "m2",
+		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/webm"},
+		Raw:       &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: attached}},
+		Quoted: &ingest.QuotedMessage{
+			Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4"},
+			RawQuoted: quotedPtv,
+		},
+	}
+	got = nil
+	w.download = okDownload(webmPayload, &got)
+	if _, mime, err = w.downloadMedia(context.Background(), env); err != nil {
+		t.Fatalf("quoted PTV download: %v", err)
+	}
+	if got != whatsmeow.DownloadableMessage(ptv) {
+		t.Fatalf("downloaded %T, want the quoted view-once PTV leaf", got)
+	}
+	if mime != "video/webm" {
+		t.Fatalf("mime = %q, want sniffed video/webm", mime)
+	}
 }
 
 // fakeDownloader records which concrete DownloadableMessage downloadLeaf
@@ -130,6 +157,7 @@ func (f *fakeDownloader) Download(_ context.Context, msg whatsmeow.DownloadableM
 func TestDownloadLeafSelectsTypedMessage(t *testing.T) {
 	img := &waE2E.ImageMessage{}
 	vid := &waE2E.VideoMessage{}
+	ptv := &waE2E.VideoMessage{}
 	aud := &waE2E.AudioMessage{}
 	doc := &waE2E.DocumentMessage{}
 	stk := &waE2E.StickerMessage{}
@@ -140,6 +168,7 @@ func TestDownloadLeafSelectsTypedMessage(t *testing.T) {
 	}{
 		{"image", &waE2E.Message{ImageMessage: img}, img},
 		{"video", &waE2E.Message{VideoMessage: vid}, vid},
+		{"ptv", &waE2E.Message{PtvMessage: ptv}, ptv},
 		{"audio", &waE2E.Message{AudioMessage: aud}, aud},
 		{"document", &waE2E.Message{DocumentMessage: doc}, doc},
 		{"sticker", &waE2E.Message{StickerMessage: stk}, stk},
@@ -155,16 +184,40 @@ func TestDownloadLeafSelectsTypedMessage(t *testing.T) {
 		}
 	}
 
-	// A wrapper frame resolves to its inner leaf (ingest unwrap), not the wrapper.
-	wrapped := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{
-		Message: &waE2E.Message{ImageMessage: img},
-	}}
-	f := &fakeDownloader{}
-	if _, err := downloadLeaf(context.Background(), f, wrapped); err != nil {
-		t.Fatalf("wrapped download: %v", err)
+	// Every view-once wrapper variant resolves to its inner leaf (never the
+	// wrapper frame), including a view-once PTV.
+	wrappers := []struct {
+		name string
+		make func(*waE2E.Message) *waE2E.Message
+	}{
+		{"view_once", func(m *waE2E.Message) *waE2E.Message {
+			return &waE2E.Message{ViewOnceMessage: &waE2E.FutureProofMessage{Message: m}}
+		}},
+		{"view_once_v2", func(m *waE2E.Message) *waE2E.Message {
+			return &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: m}}
+		}},
+		{"view_once_v2_extension", func(m *waE2E.Message) *waE2E.Message {
+			return &waE2E.Message{ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{Message: m}}
+		}},
 	}
-	if f.got != whatsmeow.DownloadableMessage(img) {
-		t.Fatalf("wrapped leaf selected %T, want *waE2E.ImageMessage", f.got)
+	for _, wc := range wrappers {
+		for _, leaf := range []struct {
+			name string
+			msg  *waE2E.Message
+			want whatsmeow.DownloadableMessage
+		}{
+			{"image", &waE2E.Message{ImageMessage: img}, img},
+			{"video", &waE2E.Message{VideoMessage: vid}, vid},
+			{"ptv", &waE2E.Message{PtvMessage: ptv}, ptv},
+		} {
+			f := &fakeDownloader{}
+			if _, err := downloadLeaf(context.Background(), f, wc.make(leaf.msg)); err != nil {
+				t.Fatalf("%s/%s download: %v", wc.name, leaf.name, err)
+			}
+			if f.got != leaf.want {
+				t.Fatalf("%s/%s selected %T, want %T", wc.name, leaf.name, f.got, leaf.want)
+			}
+		}
 	}
 
 	// No downloadable leaf keeps DownloadAny's "nothing downloadable" error.
@@ -258,9 +311,10 @@ func TestSendStickerReplayNotRecaptured(t *testing.T) {
 }
 
 // TestSelectDownloadable pins the typed-leaf selection to the deprecated
-// DownloadAny precedence (image, video, audio, document, sticker). PTV stays
-// unsupported because DownloadAny never handled it.
+// DownloadAny precedence (image, video, audio, document, sticker), plus PTV:
+// it is the same *waE2E.VideoMessage leaf, selected by identity.
 func TestSelectDownloadable(t *testing.T) {
+	ptv := &waE2E.VideoMessage{}
 	cases := []struct {
 		name string
 		raw  *waE2E.Message
@@ -278,7 +332,7 @@ func TestSelectDownloadable(t *testing.T) {
 			}},
 			"image",
 		},
-		{"ptv unsupported", &waE2E.Message{PtvMessage: &waE2E.VideoMessage{}}, ""},
+		{"ptv", &waE2E.Message{PtvMessage: ptv}, "ptv"},
 		{"text only", &waE2E.Message{Conversation: ptrString("hi")}, ""},
 		{"nil", nil, ""},
 	}
@@ -309,6 +363,10 @@ func TestSelectDownloadable(t *testing.T) {
 			case "sticker":
 				if _, ok := leaf.(*waE2E.StickerMessage); !ok {
 					t.Fatalf("selectDownloadable = %T, want *waE2E.StickerMessage", leaf)
+				}
+			case "ptv":
+				if got, ok := leaf.(*waE2E.VideoMessage); !ok || got != ptv {
+					t.Fatalf("selectDownloadable = %T, want the PTV *waE2E.VideoMessage", leaf)
 				}
 			}
 		})
