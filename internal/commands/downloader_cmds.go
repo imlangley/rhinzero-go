@@ -779,8 +779,8 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 	}
 	caption := buildDownloadCaption(meta, platform, total, filepath.Base(paths[0]))
 
-	// Carousel (default for multi-item galleries) needs an all-image batch and
-	// the upload seam. The metadata caption goes out as its own bubble first;
+	// Carousel (default for multi-item galleries) needs the upload seam and 2-10
+	// image/video slides. The metadata caption goes out as its own bubble first;
 	// a pre-send failure falls through to the existing album/sequential path.
 	if len(paths) > 1 && !batchAlbumRequested("") {
 		handled, cerr := d.sendGalleryAsCarousel(ctx, chatJID, quotedID, paths, caption, platform)
