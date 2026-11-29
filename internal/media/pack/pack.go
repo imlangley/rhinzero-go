@@ -214,26 +214,45 @@ func encodeSoundBlob(webp []byte, sound SoundSticker) []byte {
 }
 
 // SoundSticker reads a persisted sound sticker by its WebP+audio content key.
-// The chat's own scope wins; a key that the shared legacy manifest actually
-// references falls back to the legacy scope. No other private scope is ever
-// consulted.
+// A key or paired WebP belonging to a disabled/inactive legacy entry is denied
+// before any private copy is returned; otherwise the chat's own scope wins,
+// then an enabled legacy key. No other private scope is ever consulted.
 func (s *Store) SoundSticker(ctx context.Context, chatID, key string) ([]byte, SoundSticker, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, SoundSticker{}, err
 	}
-	webp, sound, err := readSoundBlob(s.root, scopeKey(chatID), key)
-	if err == nil {
-		return webp, sound, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return nil, SoundSticker{}, err
+	if !isHash(key) {
+		return nil, SoundSticker{}, errors.New("pack: bad sound sticker hash")
 	}
 	legacy, lerr := s.loadLegacy(ctx)
 	if lerr != nil {
 		return nil, SoundSticker{}, lerr
 	}
-	if legacy != nil && legacy.hasSound(key) {
-		return readSoundBlob(s.root, legacyDir, key)
+	webp, sound, err := readSoundBlob(s.root, scopeKey(chatID), key)
+	if err == nil {
+		if legacy != nil && (legacy.isDisabled(sha256Hex(webp)) || legacy.isDisabledSound(key)) {
+			return nil, SoundSticker{}, fs.ErrNotExist
+		}
+		return webp, sound, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, SoundSticker{}, err
+	}
+	if legacy == nil {
+		return nil, SoundSticker{}, err
+	}
+	if legacy.isDisabledSound(key) {
+		return nil, SoundSticker{}, fs.ErrNotExist
+	}
+	if legacy.hasSound(key) {
+		webp, sound, lerr := readSoundBlob(s.root, legacyDir, key)
+		if lerr != nil {
+			return nil, SoundSticker{}, lerr
+		}
+		if legacy.isDisabled(sha256Hex(webp)) {
+			return nil, SoundSticker{}, fs.ErrNotExist
+		}
+		return webp, sound, nil
 	}
 	return nil, SoundSticker{}, err
 }

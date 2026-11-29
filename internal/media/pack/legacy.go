@@ -152,16 +152,65 @@ func (l *legacyCollection) hasSound(key string) bool {
 	return false
 }
 
-// filterKnown drops private entries whose bytes are already in the legacy
-// collection, so a re-captured identical sticker is exposed once (content
-// addressed on both sides), not in both a legacy page and a private page.
+// hasManifestHash reports any manifest membership, enabled or disabled. It is
+// used for dedupe/suppression: a disabled legacy hash must not come back to
+// life through a private copy captured later.
+func (l *legacyCollection) hasManifestHash(hash string) bool {
+	for _, item := range l.manifest.Items {
+		if item.Hash == hash {
+			return true
+		}
+	}
+	return false
+}
+
+// isDisabled reports an owner-disabled/inactive legacy entry for hash.
+func (l *legacyCollection) isDisabled(hash string) bool {
+	for _, item := range l.manifest.Items {
+		if item.Hash == hash && item.Disabled {
+			return true
+		}
+	}
+	return false
+}
+
+// isDisabledSound reports a sound key owned by a disabled entry.
+func (l *legacyCollection) isDisabledSound(key string) bool {
+	for _, item := range l.manifest.Items {
+		if item.Disabled && item.Sound != "" && item.Sound == key {
+			return true
+		}
+	}
+	return false
+}
+
+// filterKnown drops private entries whose bytes already exist in the legacy
+// manifest, enabled or disabled. Enabled duplicates are still served from the
+// legacy page; disabled duplicates are suppressed so a private copy cannot
+// revive an owner-disabled sticker.
 func (l *legacyCollection) filterKnown(entries []scopeEntry) []scopeEntry {
 	if l == nil || len(entries) == 0 {
 		return entries
 	}
 	out := make([]scopeEntry, 0, len(entries))
 	for _, e := range entries {
-		if !l.hasHash(e.hash) {
+		if !l.hasManifestHash(e.hash) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// filterDisabled drops only private copies of disabled manifest hashes. It is
+// the follow-up variant: enabled duplicates still compete normally with their
+// enabled legacy row.
+func (l *legacyCollection) filterDisabled(entries []scopeEntry) []scopeEntry {
+	if l == nil || len(entries) == 0 {
+		return entries
+	}
+	out := make([]scopeEntry, 0, len(entries))
+	for _, e := range entries {
+		if !l.isDisabled(e.hash) {
 			out = append(out, e)
 		}
 	}

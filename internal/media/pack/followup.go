@@ -48,6 +48,7 @@ func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) 
 	if err != nil {
 		return nil, err
 	}
+	entries = legacy.filterDisabled(entries)
 	if len(entries) > privateBudget {
 		entries = entries[:privateBudget]
 	}
@@ -117,9 +118,10 @@ func (s *Store) followUpSoundKeys(ctx context.Context, scope string, max int) []
 	return keys
 }
 
-// Sticker reads one validated WebP by content hash. The chat's own scope wins;
-// a hash that the shared legacy manifest actually contains falls back to the
-// legacy scope. No other private scope is ever consulted.
+// Sticker reads one validated WebP by content hash. A disabled/inactive legacy
+// hash is denied before the private scope is consulted, so a later private copy
+// cannot revive it. Otherwise the chat's own scope wins, then an enabled legacy
+// entry; no other private scope is ever consulted.
 func (s *Store) Sticker(ctx context.Context, chatID, hash string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -127,16 +129,19 @@ func (s *Store) Sticker(ctx context.Context, chatID, hash string) ([]byte, error
 	if !isHash(hash) {
 		return nil, errors.New("pack: bad sticker hash")
 	}
+	legacy, lerr := s.loadLegacy(ctx)
+	if lerr != nil {
+		return nil, lerr
+	}
+	if legacy != nil && legacy.isDisabled(hash) {
+		return nil, fs.ErrNotExist
+	}
 	raw, err := s.readBlob(scopeKey(chatID), hash)
 	if err == nil {
 		return raw, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
-	}
-	legacy, lerr := s.loadLegacy(ctx)
-	if lerr != nil {
-		return nil, lerr
 	}
 	if legacy != nil && legacy.hasHash(hash) {
 		return s.readBlob(legacyDir, hash)
