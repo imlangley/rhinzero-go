@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,11 +21,18 @@ import (
 // NOT implement GalleryAlbumMessenger so tests cannot silently take the album.
 type carouselMedia struct {
 	*fakeMedia
-	leaves int
+	leaves   int
+	videoErr error
 }
 
-func (m *carouselMedia) PrepareMediaLeaf(_ context.Context, _ string, _ []byte) (*waE2E.Message, error) {
+func (m *carouselMedia) PrepareMediaLeaf(_ context.Context, kind string, _ []byte) (*waE2E.Message, error) {
+	if kind == "video" && m.videoErr != nil {
+		return nil, m.videoErr
+	}
 	m.leaves++
+	if kind == "video" {
+		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{URL: protoString2("https://cdn/card.mp4")}}, nil
+	}
 	return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{URL: protoString2("https://cdn/card.jpg")}}, nil
 }
 
@@ -295,7 +303,7 @@ func TestGalleryCarouselAllImages(t *testing.T) {
 	}
 }
 
-func TestGalleryMixedBatchKeepsExistingPath(t *testing.T) {
+func TestGalleryMixedBatchSendsVideoCard(t *testing.T) {
 	t.Setenv("RHINZERO_BATCH_STYLE", "")
 	media := &carouselMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
@@ -305,11 +313,83 @@ func TestGalleryMixedBatchKeepsExistingPath(t *testing.T) {
 	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
 		t.Fatalf("sendGalleryDownload: %v", err)
 	}
+	if len(media.images) != 0 || len(media.videos) != 0 {
+		t.Fatalf("mixed batch fell back sequentially: images=%d videos=%d", len(media.images), len(media.videos))
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel", len(sent))
+	}
+	cards := carouselCards(t, sent[0])
+	if len(cards) != 2 {
+		t.Fatalf("cards = %d, want 2", len(cards))
+	}
+	headers := map[string]string{}
+	for _, card := range cards {
+		switch {
+		case card.GetHeader().GetImageMessage() != nil:
+			headers[card.GetBody().GetText()] = "image"
+		case card.GetHeader().GetVideoMessage() != nil:
+			headers[card.GetBody().GetText()] = "video"
+		default:
+			t.Fatalf("card %q has no media header", card.GetBody().GetText())
+		}
+		if !card.GetHeader().GetHasMediaAttachment() {
+			t.Fatalf("card %q lacks hasMediaAttachment", card.GetBody().GetText())
+		}
+	}
+	if headers["a.png"] != "image" || headers["b.mp4"] != "video" {
+		t.Fatalf("card headers = %v, want image a.png + video b.mp4", headers)
+	}
+}
+
+// TestGalleryVideoLeafPrepareFailureFallsBack proves a failed video upload is
+// pre-send: the already prepared image leaf is not a stanza, so the mixed batch
+// falls back whole with the caption on item one and no carousel replay.
+func TestGalleryVideoLeafPrepareFailureFallsBack(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	media := &carouselMedia{fakeMedia: &fakeMedia{}, videoErr: errors.New("video upload down")}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+	var sent []*waE2E.Message
+	withPagerSender(d, &sent, nil)
+
+	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
+		t.Fatalf("sendGalleryDownload: %v", err)
+	}
 	if len(sent) != 0 {
-		t.Fatalf("mixed batch sent %d carousels", len(sent))
+		t.Fatalf("interactive sends = %d, want the fallback path only", len(sent))
+	}
+	if media.leaves != 1 {
+		t.Fatalf("prepared leaves = %d, want only the image leaf", media.leaves)
 	}
 	if len(media.images) != 1 || len(media.videos) != 1 {
-		t.Fatalf("images/videos = %d/%d, want 1/1", len(media.images), len(media.videos))
+		t.Fatalf("sequential sends = %d images/%d videos, want one each", len(media.images), len(media.videos))
+	}
+	if len(media.imageCaptions) != 1 || media.imageCaptions[0] == "" {
+		t.Fatalf("image captions = %q, want the metadata caption once", media.imageCaptions)
+	}
+	if len(media.replies) != 0 {
+		t.Fatalf("metadata bubbles = %v, want the caption on item one only", media.replies)
+	}
+}
+
+// TestGalleryOverTenSlidesKeepsExistingPath pins the v1 2-10 card bound: a
+// larger batch falls back whole instead of building cards a device may reject.
+func TestGalleryOverTenSlidesKeepsExistingPath(t *testing.T) {
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+	var sent []*waE2E.Message
+	withPagerSender(d, &sent, nil)
+
+	paths := make([]string, 11)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("%d.png", i)
+	}
+	handled, err := d.sendGalleryAsCarousel(context.Background(), galleryAlbumChat, "", paths, "caption", download.Platform("test"))
+	if handled || err != nil {
+		t.Fatalf("handled/err = %v/%v, want false/nil", handled, err)
+	}
+	if len(sent) != 0 || media.leaves != 0 {
+		t.Fatalf("11 slides sent carousel: sends=%d leaves=%d", len(sent), media.leaves)
 	}
 }
 

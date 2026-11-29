@@ -9,9 +9,7 @@ package commands
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -168,35 +166,41 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 }
 
 // sendGalleryAsCarousel sends the metadata bubble, then one card per finished
-// gallery image. handled=false means no media went out and the caller keeps the
-// existing album/sequential path (the metadata bubble may already exist).
+// gallery image or video (v1 downloader.js sendGalleryCarousel: 2-10 slides).
+// handled=false means no media went out and the caller keeps the existing
+// album/sequential path (the metadata bubble may already exist).
 func (d *Deps) sendGalleryAsCarousel(ctx context.Context, chatJID, quotedID string, paths []string, caption string, platform download.Platform) (bool, error) {
-	if len(paths) < 2 || d.Media == nil || d.InteractiveSender == nil {
+	if len(paths) < 2 || len(paths) > 10 || d.Media == nil || d.InteractiveSender == nil {
 		return false, nil
 	}
 	prep, ok := d.Media.(menuHeaderPreparer)
-	if !ok || !allGalleryImages(paths) {
+	if !ok {
 		return false, nil
 	}
 	cards := make([]interactive.CarouselCard, 0, len(paths))
 	for _, path := range paths {
 		spec, err := d.galleryItemSpec(ctx, path, "")
-		if err != nil || spec.Kind != wa.MediaKindImage {
-			return false, nil
-		}
-		leaf, err := prep.PrepareMediaLeaf(ctx, "image", spec.Data)
 		if err != nil {
 			return false, nil
 		}
-		image := leaf.GetImageMessage()
-		if image == nil {
+		card := interactive.CarouselCard{Body: filepath.Base(path), Footer: string(platform)}
+		switch spec.Kind {
+		case wa.MediaKindImage:
+			leaf, err := prep.PrepareMediaLeaf(ctx, "image", spec.Data)
+			if err != nil || leaf.GetImageMessage() == nil {
+				return false, nil
+			}
+			card.ImageLeaf = leaf.GetImageMessage()
+		case wa.MediaKindVideo:
+			leaf, err := prep.PrepareMediaLeaf(ctx, "video", spec.Data)
+			if err != nil || leaf.GetVideoMessage() == nil {
+				return false, nil
+			}
+			card.VideoLeaf = leaf.GetVideoMessage()
+		default:
 			return false, nil
 		}
-		cards = append(cards, interactive.CarouselCard{
-			ImageLeaf: image,
-			Body:      filepath.Base(path),
-			Footer:    string(platform),
-		})
+		cards = append(cards, card)
 	}
 	msg, err := interactive.BuildCarousel("Galeri", fmt.Sprintf("%d media", len(cards)), "", cards)
 	if err != nil {
@@ -211,29 +215,4 @@ func (d *Deps) sendGalleryAsCarousel(ctx context.Context, chatJID, quotedID stri
 		return true, fmt.Errorf("gallery carousel: %w", err)
 	}
 	return true, nil
-}
-
-// allGalleryImages sniffs only the leading bytes of every finished file, so a
-// mixed batch (any video) keeps the existing path without decoding media.
-func allGalleryImages(paths []string) bool {
-	for _, path := range paths {
-		f, err := os.Open(path)
-		if err != nil {
-			return false
-		}
-		head := make([]byte, 512)
-		n, _ := io.ReadFull(f, head)
-		f.Close()
-		if n == 0 {
-			return false
-		}
-		head = head[:n]
-		if n >= 12 && string(head[4:8]) == "ftyp" {
-			return false
-		}
-		if !strings.HasPrefix(http.DetectContentType(head), "image/") {
-			return false
-		}
-	}
-	return true
 }
