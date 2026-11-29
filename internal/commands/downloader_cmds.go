@@ -419,6 +419,12 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	}
 	defer os.RemoveAll(dir)
 
+	// One deadline for the whole resolver chain (local resolvers + API): a
+	// single slow attempt keeps its own subprocess timeout, but stacked
+	// retries and fallbacks cannot run past it.
+	ctx, cancel := download.WithChainBudget(ctx)
+	defer cancel()
+
 	exec := downloadExec()
 	maxFileMB := int((plan.maxBytes + (1 << 20) - 1) >> 20)
 	var cookieFile, galleryCookieFile, proxy, galleryBinary string
@@ -462,7 +468,7 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 			return nil
 		}
 		causes = append(causes, fmt.Errorf("download: gallery: %w", err))
-		if !resolverFallbackAllowed(err) {
+		if !resolverAlternativeAllowed(err) {
 			return errors.Join(causes...)
 		}
 		if route.Fallback == download.ResolverYTDLP {
@@ -500,10 +506,10 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 		return nil
 	}
 	causes = append(causes, fmt.Errorf("download: yt-dlp: %w", err))
-	if !resolverFallbackAllowed(err) {
+	if !resolverAlternativeAllowed(err) {
 		return errors.Join(causes...)
 	}
-	if route.Fallback == download.ResolverGalleryDL && resolverFallbackAllowed(err) {
+	if route.Fallback == download.ResolverGalleryDL {
 		err = download.RunStage(ctx, downloadRetry, proxy, func(ctx context.Context, _ int, useProxy bool) error {
 			opts := galleryOpts
 			opts.MaxFileMB = maxDownloadVideoBytes >> 20
@@ -697,6 +703,29 @@ func resolverFallbackAllowed(err error) bool {
 	return download.IsRetryableError(err)
 }
 
+// resolverAlternativeAllowed lets the configured local alternative run when the
+// selected resolver alone reports ErrUnsupportedURL (v1 resolverChain.js:297-315).
+// Permanent causes joined with it stay fatal; the API gate keeps the old predicate.
+func resolverAlternativeAllowed(err error) bool {
+	if resolverFallbackAllowed(err) {
+		return true
+	}
+	if !errors.Is(err, download.ErrUnsupportedURL) {
+		return false
+	}
+	for _, permanent := range []error{
+		context.Canceled, context.DeadlineExceeded,
+		download.ErrURLRejected, download.ErrUnavailable, download.ErrFileTooLarge,
+		download.ErrRateLimited, download.ErrDependencyMissing,
+		download.ErrOutputTruncated, errAlbumPartial, errMediaPartial,
+	} {
+		if errors.Is(err, permanent) {
+			return false
+		}
+	}
+	return true
+}
+
 // Fan out gallery items sequentially by default. A trusted album capability
 // replaces the fanout for multi-item results only; single items never become an
 // album. A hard per-item cap keeps any one file out of RAM at a time: album
@@ -750,9 +779,10 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 	}
 	caption := buildDownloadCaption(meta, platform, total, filepath.Base(paths[0]))
 
-	// Carousel (default for multi-item galleries) needs an all-image batch and
-	// the upload seam. The metadata caption goes out as its own bubble first;
-	// a pre-send failure falls through to the existing album/sequential path.
+	// Carousel (default for multi-item galleries) needs the upload seam and 2-10
+	// image/video slides. The metadata caption is the carousel's own outer body,
+	// so the batch stays one bubble; a pre-send failure falls through to the
+	// existing album/sequential path.
 	if len(paths) > 1 && !batchAlbumRequested("") {
 		handled, cerr := d.sendGalleryAsCarousel(ctx, chatJID, quotedID, paths, caption, platform)
 		if handled {
@@ -849,9 +879,14 @@ func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.Me
 	}
 	mime := http.DetectContentType(data[:min(len(data), 512)])
 	isMP4 := len(data) >= 12 && string(data[4:8]) == "ftyp"
-	switch {
-	case isMP4:
+	if isMP4 || strings.HasPrefix(mime, "video/") {
+		data, err = mediaffmpeg.NormalizeVideoForWhatsApp(ctx, data)
+		if err != nil {
+			return wa.MediaSpec{}, fmt.Errorf("download: normalize gallery video: %w", err)
+		}
 		return wa.MediaSpec{Kind: wa.MediaKindVideo, Data: data, MimeType: "video/mp4", Caption: caption}, nil
+	}
+	switch {
 	case strings.HasPrefix(mime, "image/"):
 		if len(data) > maxDownloadImageBytes {
 			return wa.MediaSpec{}, download.ErrFileTooLarge
@@ -867,8 +902,6 @@ func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.Me
 			mime = "image/jpeg"
 		}
 		return wa.MediaSpec{Kind: wa.MediaKindImage, Data: data, MimeType: mime, Caption: caption}, nil
-	case strings.HasPrefix(mime, "video/"):
-		return wa.MediaSpec{Kind: wa.MediaKindVideo, Data: data, MimeType: mime, Caption: caption}, nil
 	default:
 		return wa.MediaSpec{}, fmt.Errorf("download: gallery item is not image or video")
 	}

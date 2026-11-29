@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -104,6 +105,66 @@ func (db *DB) RecordAITurn(ctx context.Context, jid string, xpDelta int64) error
 			jid, xpDelta, now, now)
 		if err != nil {
 			return fmt.Errorf("store: record ai turn: %w", err)
+		}
+		return nil
+	})
+}
+
+// AIInteractiveExtraKey is the extra_json key holding a user's explicit
+// private auto-AI preference. Absent means "inherit the configured default".
+const AIInteractiveExtraKey = "aiInteractive"
+
+// GetAIInteractiveOverride reports the sender's explicit private AI preference.
+// set=false means no override (or no profile row): the caller inherits config.
+// Corrupt extra_json is an error so the caller fails closed, never a silent wipe.
+func (db *DB) GetAIInteractiveOverride(ctx context.Context, jid string) (value, set bool, err error) {
+	var raw string
+	if err := db.QueryRowContext(ctx, `SELECT extra_json FROM user_profiles WHERE jid = ?`, jid).Scan(&raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("store: get ai preference: %w", err)
+	}
+	extra, err := decodeExtraJSON(raw)
+	if err != nil {
+		return false, false, err
+	}
+	v, ok := extra[AIInteractiveExtraKey]
+	if !ok {
+		return false, false, nil
+	}
+	if err := json.Unmarshal(v, &value); err != nil {
+		return false, false, fmt.Errorf("store: malformed ai preference: %w", err)
+	}
+	return value, true, nil
+}
+
+// SetAIInteractiveOverride persists an explicit private AI preference in
+// extra_json, preserving every other key and the profile's numeric columns. A
+// missing profile row is created first; corrupt extra_json fails closed.
+func (db *DB) SetAIInteractiveOverride(ctx context.Context, jid string, on bool) error {
+	now := nowMillis()
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, created_at, updated_at)
+			VALUES (?, ?, ?) ON CONFLICT(jid) DO NOTHING`, jid, now, now); err != nil {
+			return fmt.Errorf("store: ensure profile: %w", err)
+		}
+		extra, err := readExtraJSON(tx, jid)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(on)
+		if err != nil {
+			return fmt.Errorf("store: encode ai preference: %w", err)
+		}
+		extra[AIInteractiveExtraKey] = raw
+		encoded, err := json.Marshal(extra)
+		if err != nil {
+			return fmt.Errorf("store: encode extra json: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE user_profiles SET extra_json = ?, updated_at = ? WHERE jid = ?`,
+			string(encoded), now, jid); err != nil {
+			return fmt.Errorf("store: set ai preference: %w", err)
 		}
 		return nil
 	})

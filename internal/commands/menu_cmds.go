@@ -68,6 +68,12 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			// both), plus the route pointer notice.
 			return dp.menuAllBody(ctx, cc, prefix, true)
 		case arg != "" && menuTypes[arg]:
+			// Menu type is a GLOBAL owner decision (.set menu). A non-owner
+			// typing `.menu <type>` gets the active type, never a per-user
+			// override; the owner keeps the one-shot preview.
+			if !cc.IsOwner {
+				arg = dp.activeMenuType()
+			}
 			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, arg, categories)
 		case arg == "":
 			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, dp.activeMenuType(), categories)

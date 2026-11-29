@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/disintegration/imaging"
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
@@ -41,9 +42,12 @@ func registerGroupCommands(reg *dispatch.Registry, deps *Deps) error {
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
 			Description: "Promote/demote admin",
 			Handler:     deps.promoteCmd()},
+		// Not GroupOnly/AdminOnly: `.on/.off ai` is also a per-user DM switch.
+		// Every other token stays group-admin-only, enforced in the handler
+		// (DM rejects it, group requires live-confirmed admin/owner).
 		{Name: "on", Aliases: []string{"off"},
-			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "Aktif/aktif-kan fitur grup (welcome/antilink/...)",
+			Category:    "group",
+			Description: "Aktif/aktif-kan fitur grup (welcome/antilink/...) atau .on/.off ai di DM",
 			Handler:     deps.onOffCmd()},
 		{Name: "antilink",
 			Category: "group", GroupOnly: true, AdminOnly: true,
@@ -383,6 +387,29 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 		}
 		turnOn := pole == "on"
 		token := strings.ToLower(env.Args[0])
+		if token == "ai_interactive" {
+			token = "ai"
+		}
+		// The route spec is shared by the group controls and the DM `ai`
+		// toggle, so the group-only/admin gates live here: a DM may only touch
+		// the sender's own `ai` preference, and group writes need a real
+		// verified admin (liveGroupAdmin fails closed, never digit-matches).
+		if !env.IsGroup {
+			if token != "ai" {
+				return &dispatch.UsageError{Message: featureListText(env.Prefix, env.Command)}
+			}
+			return d.setPrivateAI(ctx, cc, turnOn)
+		}
+		if !cc.IsOwner {
+			admin, err := d.liveGroupAdmin(ctx, env)
+			if err != nil {
+				return err
+			}
+			if !admin {
+				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+					"perintah ini khusus admin grup")
+			}
+		}
 		// antilink is mode-driven (delete/kick/off), not a plain bool; its
 		// on/off rides the legacy antilink_mode scalar so old readers agree.
 		if token == "antilink" {
@@ -440,6 +467,25 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 			fmt.Sprintf("%s: *%s*", label, token))
 	}
+}
+
+func (d *Deps) setPrivateAI(ctx context.Context, cc *dispatch.CommandContext, turnOn bool) error {
+	jid, ok := credits.PhoneUserJID(cc.Envelope.SenderJID)
+	if !ok {
+		return &dispatch.UsageError{Message: "Preferensi AI pribadi tidak tersedia untuk identitas WhatsApp ini."}
+	}
+	if d.DB == nil {
+		return fmt.Errorf("set private ai: store unavailable")
+	}
+	value := "Nonaktif"
+	if turnOn {
+		value = "Aktif"
+	}
+	if err := d.DB.SetAIInteractiveOverride(ctx, jid, turnOn); err != nil {
+		return fmt.Errorf("set private ai: %w", err)
+	}
+	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
+		fmt.Sprintf("AI otomatis pribadi: *%s*", value))
 }
 
 // setAntilinkFeature flips the antilink mode scalar from `.on/.off antilink`.

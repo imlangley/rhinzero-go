@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -143,6 +144,45 @@ func TestRecordAITurnAccuracy(t *testing.T) {
 	p, _ = db.GetProfile(ctx, jid)
 	if p.AIUsageCount != 5 || p.XP != 15 {
 		t.Fatalf("after 5 turns: usage=%d xp=%d, want 5/15", p.AIUsageCount, p.XP)
+	}
+}
+
+func TestAIInteractiveOverridePreservesProfileExtra(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	jid := "628111000333@s.whatsapp.net"
+	if _, err := db.GetOrCreateProfile(ctx, jid, ""); err != nil {
+		t.Fatal(err)
+	}
+	execWrite(t, db, `UPDATE user_profiles SET extra_json = ?, credits = ? WHERE jid = ?`, `{"keep":"value"}`, 17, jid)
+	if _, set, err := db.GetAIInteractiveOverride(ctx, jid); err != nil || set {
+		t.Fatalf("unset preference = set:%v err:%v", set, err)
+	}
+	if err := db.SetAIInteractiveOverride(ctx, jid, false); err != nil {
+		t.Fatal(err)
+	}
+	value, set, err := db.GetAIInteractiveOverride(ctx, jid)
+	if err != nil || !set || value {
+		t.Fatalf("off override = value:%v set:%v err:%v", value, set, err)
+	}
+	p, err := db.GetProfile(ctx, jid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var extra map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(p.ExtraJSON), &extra); err != nil {
+		t.Fatal(err)
+	}
+	if string(extra["keep"]) != `"value"` || p.Credits != 17 {
+		t.Fatalf("unrelated profile data changed: extra=%s credits=%d", p.ExtraJSON, p.Credits)
+	}
+
+	execWrite(t, db, `UPDATE user_profiles SET extra_json = ? WHERE jid = ?`, `{broken`, jid)
+	if err := db.SetAIInteractiveOverride(ctx, jid, true); err == nil {
+		t.Fatal("corrupt extra_json must refuse preference write")
+	}
+	if _, _, err := db.GetAIInteractiveOverride(ctx, jid); err == nil {
+		t.Fatal("corrupt extra_json must fail closed on read")
 	}
 }
 

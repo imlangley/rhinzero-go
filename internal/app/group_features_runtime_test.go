@@ -80,6 +80,34 @@ func TestMentionsBotNamespaceSafe(t *testing.T) {
 	}
 }
 
+// TestGroupAITriggeredBotLID proves the LID half of the group trigger: an
+// LID-addressed group mentions/replies to the bot's own LID, while a foreign
+// LID that merely shares the PN digits never matches (opaque namespace).
+func TestGroupAITriggeredBotLID(t *testing.T) {
+	const botPN = "628111111111@s.whatsapp.net"
+	const botLID = "30168034869324@lid"
+
+	if !groupAITriggered(ingest.Envelope{MentionedJIDs: []string{botLID}}, "rhin", botPN, botLID) {
+		t.Fatal("mention of the bot LID must trigger")
+	}
+	if groupAITriggered(ingest.Envelope{MentionedJIDs: []string{"628111111111@lid"}}, "rhin", botPN, botLID) {
+		t.Fatal("a LID with the PN's digits must not trigger")
+	}
+	// PN-only behavior is unchanged when no LID is known.
+	if !groupAITriggered(ingest.Envelope{MentionedJIDs: []string{botPN}}, "rhin", botPN, "") {
+		t.Fatal("PN mention must still trigger without a LID")
+	}
+	// Reply to the bot's LID-addressed message.
+	env := ingest.Envelope{Quoted: &ingest.QuotedMessage{Participant: botLID}}
+	if !groupAITriggered(env, "rhin", botPN, botLID) {
+		t.Fatal("reply to the bot LID must trigger")
+	}
+	env.Quoted = &ingest.QuotedMessage{Participant: "628111111111@lid"}
+	if groupAITriggered(env, "rhin", botPN, botLID) {
+		t.Fatal("reply to a foreign LID with the PN's digits must not trigger")
+	}
+}
+
 // TestEvaluateGroupFeaturesAdminBypass proves an admin/owner never triggers a
 // feature, even for a toxic message with a media-block on.
 func TestEvaluateGroupFeaturesAdminBypass(t *testing.T) {

@@ -9,12 +9,9 @@ package commands
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -23,6 +20,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 var (
@@ -66,8 +64,9 @@ func httpSourceURL(raw string) string {
 }
 
 // carouselNextID is the same command id sendSearchPager puts on "Lagi", so the
-// carousel's last-card Next needs no server state.
-func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int) string {
+// carousel's last-card Next needs no server state. extra carries the flags the
+// family needs to run the same query again (e.g. `--nsfw --confirm`).
+func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int, extra string) string {
 	if cc.Envelope.Command == "" {
 		return ""
 	}
@@ -76,6 +75,9 @@ func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int)
 		parts = append(parts, query)
 	}
 	parts = append(parts, fmt.Sprintf("--geser %d --page %d", amount, page))
+	if extra != "" {
+		parts = append(parts, extra)
+	}
 	return strings.Join(parts, " ")
 }
 
@@ -101,33 +103,57 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		body = fmt.Sprintf("Hasil %q (%d-%d)", query, first, last)
 	}
 	cards := make([]interactive.CarouselCard, 0, len(results))
+	// A candidate that cannot be prepared or uploaded is skipped, matching the
+	// album path; card numbers keep the original index so one failure never
+	// renumbers the rest.
+	skipped := 0
+	var firstErr error
+	get, stop := sc.prefetchImages(ctx, results)
+	defer stop()
 	for i, result := range results {
-		still, err := sc.prepareImage(ctx, result)
-		if err != nil {
-			return false, fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+i+1, err)
+		p := get(i)
+		if p.err != nil {
+			skipped++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+i+1, p.err)
+			}
+			continue
 		}
-		leaf, err := prep.PrepareMediaLeaf(ctx, "image", still)
+		leaf, err := prep.PrepareMediaLeaf(ctx, "image", p.still)
 		if err != nil {
-			return false, fmt.Errorf("carousel unggah gambar %d: %w", indexBase+i+1, err)
+			skipped++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("carousel unggah gambar %d: %w", indexBase+i+1, err)
+			}
+			continue
 		}
 		image := leaf.GetImageMessage()
 		if image == nil {
-			return false, fmt.Errorf("carousel: media leaf %d bukan gambar", indexBase+i+1)
+			skipped++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("carousel: media leaf %d bukan gambar", indexBase+i+1)
+			}
+			continue
 		}
 		cardBody := fmt.Sprintf("Result #%d", indexBase+i+1)
 		if result.Body != "" {
 			cardBody += "\n" + result.Body
 		}
-		card := interactive.CarouselCard{
+		cards = append(cards, interactive.CarouselCard{
 			ImageLeaf: image,
 			Body:      cardBody,
 			Footer:    query,
 			CTAURL:    httpSourceURL(result.Source),
-		}
-		if i == len(results)-1 && nextID != "" {
-			card.Buttons = []interactive.QuickReply{{Title: "Next", ID: nextID}}
-		}
-		cards = append(cards, card)
+		})
+	}
+	if len(cards) == 0 {
+		return false, firstErr
+	}
+	if skipped > 0 {
+		slog.Warn("search_carousel_partial", "skipped", skipped, "sent", len(cards))
+	}
+	if nextID != "" {
+		cards[len(cards)-1].Buttons = []interactive.QuickReply{{Title: "Next", ID: nextID}}
 	}
 	msg, err := interactive.BuildCarousel(title, body, "", cards)
 	if err != nil {
@@ -139,45 +165,57 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 	return true, nil
 }
 
-// sendGalleryAsCarousel sends the metadata bubble, then one card per finished
-// gallery image. handled=false means no media went out and the caller keeps the
-// existing album/sequential path (the metadata bubble may already exist).
+// sendGalleryAsCarousel sends ONE stanza for a finished gallery: the metadata
+// caption rides the outer body, and each card gets a kind/position label
+// (v1 downloader.js sendGalleryCarousel: 2-10 slides). handled=false means
+// nothing was sent and the caller keeps the existing album/sequential path.
 func (d *Deps) sendGalleryAsCarousel(ctx context.Context, chatJID, quotedID string, paths []string, caption string, platform download.Platform) (bool, error) {
-	if len(paths) < 2 || d.Media == nil || d.InteractiveSender == nil {
+	if len(paths) < 2 || len(paths) > 10 || d.Media == nil || d.InteractiveSender == nil {
 		return false, nil
 	}
 	prep, ok := d.Media.(menuHeaderPreparer)
-	if !ok || !allGalleryImages(paths) {
+	if !ok {
 		return false, nil
 	}
 	cards := make([]interactive.CarouselCard, 0, len(paths))
-	for _, path := range paths {
+	for i, path := range paths {
 		spec, err := d.galleryItemSpec(ctx, path, "")
-		if err != nil || spec.Kind != wa.MediaKindImage {
-			return false, nil
-		}
-		leaf, err := prep.PrepareMediaLeaf(ctx, "image", spec.Data)
 		if err != nil {
 			return false, nil
 		}
-		image := leaf.GetImageMessage()
-		if image == nil {
+		card := interactive.CarouselCard{
+			Body:   fmt.Sprintf("%s %d/%d", galleryKindLabel(spec.Kind), i+1, len(paths)),
+			Footer: galleryPlatformLabel(platform),
+		}
+		switch spec.Kind {
+		case wa.MediaKindImage:
+			leaf, err := prep.PrepareMediaLeaf(ctx, "image", spec.Data)
+			if err != nil || leaf.GetImageMessage() == nil {
+				return false, nil
+			}
+			card.ImageLeaf = leaf.GetImageMessage()
+		case wa.MediaKindVideo:
+			leaf, err := prep.PrepareMediaLeaf(ctx, "video", spec.Data)
+			if err != nil || leaf.GetVideoMessage() == nil {
+				return false, nil
+			}
+			card.VideoLeaf = leaf.GetVideoMessage()
+		default:
 			return false, nil
 		}
-		cards = append(cards, interactive.CarouselCard{
-			ImageLeaf: image,
-			Body:      filepath.Base(path),
-			Footer:    string(platform),
-		})
+		cards = append(cards, card)
 	}
-	msg, err := interactive.BuildCarousel("Galeri", fmt.Sprintf("%d media", len(cards)), "", cards)
+	msg, err := interactive.BuildCarousel("Galeri", caption, "", cards)
 	if err != nil {
 		return false, nil
 	}
-	// Metadata stays its own first bubble; the cards carry no caption.
-	if err := d.sendCaptionText(ctx, chatJID, quotedID, caption); err != nil {
-		slog.Warn("gallery_carousel_caption_failed", "err", err.Error())
-		return false, nil
+	// The carousel replaces the old separate metadata bubble, so it must carry
+	// the command quote itself. Only the trusted envelope that names this exact
+	// command leaf in this chat is used; no id-only quote is invented.
+	if ci := carouselQuoteContextInfo(ctx, chatJID, quotedID); ci != nil {
+		if err := interactive.SetInteractiveContextInfo(msg, ci); err != nil {
+			return false, nil
+		}
 	}
 	if err := d.InteractiveSender.SendInteractive(ctx, chatJID, msg); err != nil {
 		return true, fmt.Errorf("gallery carousel: %w", err)
@@ -185,27 +223,37 @@ func (d *Deps) sendGalleryAsCarousel(ctx context.Context, chatJID, quotedID stri
 	return true, nil
 }
 
-// allGalleryImages sniffs only the leading bytes of every finished file, so a
-// mixed batch (any video) keeps the existing path without decoding media.
-func allGalleryImages(paths []string) bool {
-	for _, path := range paths {
-		f, err := os.Open(path)
-		if err != nil {
-			return false
-		}
-		head := make([]byte, 512)
-		n, _ := io.ReadFull(f, head)
-		f.Close()
-		if n == 0 {
-			return false
-		}
-		head = head[:n]
-		if n >= 12 && string(head[4:8]) == "ftyp" {
-			return false
-		}
-		if !strings.HasPrefix(http.DetectContentType(head), "image/") {
-			return false
-		}
+// galleryKindLabel names a card's media kind without leaking a filename.
+func galleryKindLabel(kind wa.MediaKind) string {
+	if kind == wa.MediaKindVideo {
+		return "Video"
 	}
-	return true
+	return "Foto"
+}
+
+// galleryPlatformLabel titles the card footer; an unknown platform still gets a
+// human label instead of an empty footer.
+func galleryPlatformLabel(platform download.Platform) string {
+	name := strings.TrimSpace(string(platform))
+	if name == "" {
+		return "UNDUHAN"
+	}
+	return strings.ToUpper(name)
+}
+
+// carouselQuoteContextInfo returns the quote for the inbound command leaf the
+// dispatcher installed, and only when quotedID names that same leaf in this
+// chat. A bare id, another chat or a missing envelope yields no quote.
+func carouselQuoteContextInfo(ctx context.Context, chatJID, quotedID string) *waE2E.ContextInfo {
+	env, ok := dispatch.ReplyEnvelope(ctx)
+	if !ok || quotedID == "" || env.MessageID == "" || env.ChatJID != chatJID || quotedID != env.MessageID {
+		return nil
+	}
+	return wa.QuoteContextInfo(wa.ReplyKey{
+		RemoteJID:   env.ChatJID,
+		ID:          env.MessageID,
+		Participant: env.SenderJID,
+		FromMe:      env.IsFromMe,
+		Quoted:      env.Raw,
+	})
 }
