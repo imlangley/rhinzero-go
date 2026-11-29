@@ -18,6 +18,7 @@
 | `ffmpeg` (binary host) | **9.1 stable** (bukan prerelease/master); lokal `.bin/ffmpeg.exe` + `.bin/ffprobe.exe` | 2026-11-20 (rilis hulu); dipin 2026-11-25 | gyan.dev release-essentials zip `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd`; build master 2026-10-01 global sengaja tidak ditimpa | <https://ffmpeg.org/releases/> · <https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256> |
 | `yt-dlp` (binary host) | **2026.11.23**; lokal `.bin/yt-dlp.exe` | 2026-11-23; dipin 2026-11-25 | `yt-dlp.exe` sha256 `622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c`; Linux `yt-dlp_linux` `249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d` | <https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23> · `SHA2-256SUMS` |
 | `gallery-dl` (binary host) | **v1.32.21**; lokal `.bin/gallery-dl.exe` | 2026-11-21; dipin 2026-11-25 | rilisan pindah ke Codeberg (GitHub release **0 asset**); `gallery-dl.exe` sha256 `310018a5d4581a217419e30e1a55fec4b15552687efe4d3411a0bb42a4add8ae`, `gallery-dl.bin` `a0adde5c659a621218ab3d5e41e7b8c5d1578827cc2765436aa2767488a8b180` | <https://codeberg.org/mikf/gallery-dl/releases/tag/v1.32.21> · `SHA256SUMS` |
+| `PySocks` (opsional gallery-dl VPS) | **1.7.1** | 2026-11-29 | Dukungan SOCKS app-local; wheel `py3-none-any` SHA256 `2725bd0a9925919b9b51739eea5f9e2bae91e83288108a9ad338b2e3a4435ee5`. Aktif bersama gallery-dl 1.32.21; proxy tetap opt-in, bukan global. | <https://pypi.org/pypi/PySocks/1.7.1/json> |
 
 ## Breaking-change scan whatsmeow
 
