@@ -15,10 +15,12 @@ type FollowUpCandidate struct {
 	SoundKey string
 }
 
-// FollowUpCandidates lists up to max stickers from ONE chat scope. Both the
-// sticker and sound scans are capped, so a cache at ActiveEntryCap cannot make
-// one AI reply read an unbounded set of files. Corrupt sound sidecars are
-// skipped; the ordinary sticker remains a valid candidate.
+// FollowUpCandidates lists up to max stickers: this chat's own candidates plus,
+// when the shared legacy collection is opted in, a rotating window of legacy
+// stickers so both the chat's new stickers and the imported v1 set can appear.
+// Both the sticker and sound scans are capped, so a cache at ActiveEntryCap
+// cannot make one AI reply read an unbounded set of files. Corrupt sound
+// sidecars are skipped; the ordinary sticker remains a valid candidate.
 func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) ([]FollowUpCandidate, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -29,20 +31,32 @@ func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) 
 	if max > ActiveEntryCap {
 		max = ActiveEntryCap
 	}
+	legacy, err := s.loadLegacy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	privateBudget, legacyBudget := max, 0
+	if legacy != nil && len(legacy.served) > 0 {
+		legacyBudget = max / 2
+		if legacyBudget == 0 {
+			legacyBudget = 1
+		}
+		privateBudget = max - legacyBudget
+	}
 	scope := scopeKey(chatID)
 	entries, err := s.listScope(scope, false)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) > max {
-		entries = entries[:max]
+	if len(entries) > privateBudget {
+		entries = entries[:privateBudget]
 	}
 	byHash := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
 		byHash[e.hash] = struct{}{}
 	}
 	soundByHash := make(map[string]string, len(entries))
-	for _, key := range s.followUpSoundKeys(ctx, scope, max) {
+	for _, key := range s.followUpSoundKeys(ctx, scope, privateBudget) {
 		webp, _, err := s.SoundSticker(ctx, chatID, key)
 		if err != nil {
 			continue
@@ -52,9 +66,17 @@ func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) 
 			soundByHash[h] = key
 		}
 	}
-	out := make([]FollowUpCandidate, 0, len(entries))
+	out := make([]FollowUpCandidate, 0, len(entries)+legacyBudget)
 	for _, e := range entries {
 		out = append(out, FollowUpCandidate{Hash: e.hash, SoundKey: soundByHash[e.hash]})
+	}
+	if legacy != nil && legacyBudget > 0 {
+		for _, item := range legacy.rotate(scope, legacyBudget) {
+			if _, seen := byHash[item.Hash]; seen {
+				continue
+			}
+			out = append(out, FollowUpCandidate{Hash: item.Hash, SoundKey: item.Sound})
+		}
 	}
 	return out, nil
 }
@@ -95,7 +117,9 @@ func (s *Store) followUpSoundKeys(ctx context.Context, scope string, max int) []
 	return keys
 }
 
-// Sticker reads one validated WebP from one chat scope by content hash.
+// Sticker reads one validated WebP by content hash. The chat's own scope wins;
+// a hash that the shared legacy manifest actually contains falls back to the
+// legacy scope. No other private scope is ever consulted.
 func (s *Store) Sticker(ctx context.Context, chatID, hash string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -103,5 +127,19 @@ func (s *Store) Sticker(ctx context.Context, chatID, hash string) ([]byte, error
 	if !isHash(hash) {
 		return nil, errors.New("pack: bad sticker hash")
 	}
-	return s.readBlob(scopeKey(chatID), hash)
+	raw, err := s.readBlob(scopeKey(chatID), hash)
+	if err == nil {
+		return raw, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	legacy, lerr := s.loadLegacy(ctx)
+	if lerr != nil {
+		return nil, lerr
+	}
+	if legacy != nil && legacy.hasHash(hash) {
+		return s.readBlob(legacyDir, hash)
+	}
+	return nil, err
 }
