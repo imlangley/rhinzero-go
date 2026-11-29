@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -198,11 +199,23 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 	return bundle, nil
 }
 
-// writeZipEntry adds one stored (uncompressed) entry. Header timestamps stay
-// zero so identical content yields identical archive bytes.
+// writeZipEntry adds one stored (uncompressed) entry. CreateRaw with a fully
+// populated header keeps the data-descriptor flag clear so the local header
+// carries the real CRC and sizes, matching the v1 zapo-js writer; some native
+// pack readers trust the local header over the central directory. Header
+// timestamps stay zero so identical content yields identical archive bytes.
 func writeZipEntry(zw *zip.Writer, name string, data []byte) error {
-	hdr := &zip.FileHeader{Name: name, Method: zip.Store}
-	w, err := zw.CreateHeader(hdr)
+	size := uint64(len(data))
+	hdr := &zip.FileHeader{
+		Name:               name,
+		Method:             zip.Store,
+		CRC32:              crc32.ChecksumIEEE(data),
+		CompressedSize64:   size,
+		UncompressedSize64: size,
+		ReaderVersion:      20,
+		CreatorVersion:     20,
+	}
+	w, err := zw.CreateRaw(hdr)
 	if err != nil {
 		return fmt.Errorf("pack: zip header %s: %w", name, err)
 	}
