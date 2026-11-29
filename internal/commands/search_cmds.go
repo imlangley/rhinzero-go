@@ -481,7 +481,7 @@ func (sc *searchCmds) sendImageBatchWithStyle(
 	ctx context.Context, cc *dispatch.CommandContext, title, pagerTitle, query string,
 	results []search.Result, indexBase int, pager searchPager, hasNext bool,
 ) error {
-	if !batchAlbumRequested(cc.Envelope.RawArgs) {
+	if !sc.deps.batchAlbumRequested(cc.Envelope.RawArgs) {
 		nextID := ""
 		if hasNext {
 			nextID = carouselNextID(cc, pager.text, pager.amount, pager.page+1, pager.extra)

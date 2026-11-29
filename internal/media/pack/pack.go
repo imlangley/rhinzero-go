@@ -8,8 +8,10 @@
 //     sha256(canonical chat id), so the chat id never touches disk and no PII
 //     appears in any file name or path.
 //   - A pack built for chat C can only ever contain stickers captured in chat
-//     C. There is no global pool and no path by which one chat's produced
-//     stickers can be replayed into another. (v1 shared every produced sticker
+//     C, EXCEPT for the opt-in immutable LEGACY collection (legacy.go) that the
+//     operator explicitly imports from v1. That collection is shared by design;
+//     it is never written by runtime capture, and no chat's private scope is
+//     ever exposed to another chat. (v1 shared every newly produced sticker
 //     across all users in one pool — that leak is not ported.)
 //   - Only stickers the bot itself produced are captured. Capture is a
 //     deliberate call on the maker send paths, never an automatic sweep of a
@@ -187,14 +189,7 @@ func (s *Store) capture(ctx context.Context, chatID string, webp []byte, sound *
 	if sound != nil {
 		// Audio bytes are part of the key: distinct sound tracks never overwrite.
 		key := SoundKey(webp, sound.Audio)
-		var raw bytes.Buffer
-		_ = binary.Write(&raw, binary.LittleEndian, sound.DurationMS)
-		_ = binary.Write(&raw, binary.LittleEndian, uint32(len(webp)))
-		_ = binary.Write(&raw, binary.LittleEndian, uint32(len(sound.Audio)))
-		_, _ = raw.Write(sound.Waveform)
-		_, _ = raw.Write(webp)
-		_, _ = raw.Write(sound.Audio)
-		if err := s.writeFileAtomic(soundName(scope, key), raw.Bytes()); err != nil {
+		if err := s.writeFileAtomic(soundName(scope, key), encodeSoundBlob(webp, *sound)); err != nil {
 			return err
 		}
 	}
@@ -204,7 +199,24 @@ func (s *Store) capture(ctx context.Context, chatID string, webp []byte, sound *
 	return s.enforceSoundCap(scope)
 }
 
+// encodeSoundBlob serializes the paired WebP+audio payload. Audio bytes are part
+// of the key, and the header carries both lengths plus the waveform so a read
+// can reject a lying or truncated sidecar.
+func encodeSoundBlob(webp []byte, sound SoundSticker) []byte {
+	var raw bytes.Buffer
+	_ = binary.Write(&raw, binary.LittleEndian, sound.DurationMS)
+	_ = binary.Write(&raw, binary.LittleEndian, uint32(len(webp)))
+	_ = binary.Write(&raw, binary.LittleEndian, uint32(len(sound.Audio)))
+	_, _ = raw.Write(sound.Waveform)
+	_, _ = raw.Write(webp)
+	_, _ = raw.Write(sound.Audio)
+	return raw.Bytes()
+}
+
 // SoundSticker reads a persisted sound sticker by its WebP+audio content key.
+// A key or paired WebP belonging to a disabled/inactive legacy entry is denied
+// before any private copy is returned; otherwise the chat's own scope wins,
+// then an enabled legacy key. No other private scope is ever consulted.
 func (s *Store) SoundSticker(ctx context.Context, chatID, key string) ([]byte, SoundSticker, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, SoundSticker{}, err
@@ -212,7 +224,45 @@ func (s *Store) SoundSticker(ctx context.Context, chatID, key string) ([]byte, S
 	if !isHash(key) {
 		return nil, SoundSticker{}, errors.New("pack: bad sound sticker hash")
 	}
-	f, err := s.root.Open(soundName(scopeKey(chatID), key))
+	legacy, lerr := s.loadLegacy(ctx)
+	if lerr != nil {
+		return nil, SoundSticker{}, lerr
+	}
+	webp, sound, err := readSoundBlob(s.root, scopeKey(chatID), key)
+	if err == nil {
+		if legacy != nil && (legacy.isDisabled(sha256Hex(webp)) || legacy.isDisabledSound(key)) {
+			return nil, SoundSticker{}, fs.ErrNotExist
+		}
+		return webp, sound, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, SoundSticker{}, err
+	}
+	if legacy == nil {
+		return nil, SoundSticker{}, err
+	}
+	if legacy.isDisabledSound(key) {
+		return nil, SoundSticker{}, fs.ErrNotExist
+	}
+	if legacy.hasSound(key) {
+		webp, sound, lerr := readSoundBlob(s.root, legacyDir, key)
+		if lerr != nil {
+			return nil, SoundSticker{}, lerr
+		}
+		if legacy.isDisabled(sha256Hex(webp)) {
+			return nil, SoundSticker{}, fs.ErrNotExist
+		}
+		return webp, sound, nil
+	}
+	return nil, SoundSticker{}, err
+}
+
+// readSoundBlob reads and validates one encoded sound payload from scope.
+func readSoundBlob(root *os.Root, scope, key string) ([]byte, SoundSticker, error) {
+	if !isHash(key) {
+		return nil, SoundSticker{}, errors.New("pack: bad sound sticker hash")
+	}
+	f, err := root.Open(soundName(scope, key))
 	if err != nil {
 		return nil, SoundSticker{}, err
 	}
@@ -249,8 +299,10 @@ type PackInfo struct {
 	Animated  int
 }
 
-// List returns chat chatID's packs as consecutive StickersPerPack slices of the
-// ordered cache.
+// List returns chat chatID's packs as consecutive StickersPerPack slices. When
+// the opt-in legacy collection is present its pages come first, preserving the
+// v1 source order; this chat's private pages follow, so a short legacy page is
+// never mixed with private entries.
 func (s *Store) List(ctx context.Context, chatID string) ([]PackInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -259,15 +311,39 @@ func (s *Store) List(ctx context.Context, chatID string) ([]PackInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	legacy, err := s.loadLegacy(ctx)
+	if err != nil {
+		return nil, err
+	}
 	entries, err := s.listScope(scopeKey(chatID), true)
 	if err != nil {
 		return nil, err
 	}
-	packs := make([]PackInfo, 0, (len(entries)+StickersPerPack-1)/StickersPerPack)
+	entries = legacy.filterKnown(entries)
+	legacyPages := 0
+	if legacy != nil {
+		legacyPages = legacy.pages
+	}
+	packs := make([]PackInfo, 0, legacyPages+(len(entries)+StickersPerPack-1)/StickersPerPack)
+	for n := 1; n <= legacyPages; n++ {
+		chunk := legacy.itemsForPage(n)
+		p := PackInfo{
+			Number:    n,
+			Name:      fmt.Sprintf("%s %d", legacy.name(meta), n),
+			Publisher: legacy.publisher(meta),
+			Total:     len(chunk),
+		}
+		for _, e := range chunk {
+			if e.Animated {
+				p.Animated++
+			}
+		}
+		packs = append(packs, p)
+	}
 	for i := 0; i < len(entries); i += StickersPerPack {
 		chunk := entries[i:min(i+StickersPerPack, len(entries))]
 		p := PackInfo{
-			Number:    i/StickersPerPack + 1,
+			Number:    legacyPages + i/StickersPerPack + 1,
 			Name:      meta.Name,
 			Publisher: meta.Publisher,
 			Total:     len(chunk),
@@ -292,9 +368,15 @@ type Stats struct {
 	Publisher       string
 }
 
-// Stats aggregates chat chatID's cache.
+// Stats aggregates chat chatID's cache and, when opted in, the shared legacy
+// collection. The identity shown is the legacy pack's own when present, so the
+// source name/publisher is not silently replaced by the Go defaults.
 func (s *Store) Stats(ctx context.Context, chatID string) (Stats, error) {
 	meta, err := s.Meta(ctx)
+	if err != nil {
+		return Stats{}, err
+	}
+	legacy, err := s.loadLegacy(ctx)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -303,6 +385,10 @@ func (s *Store) Stats(ctx context.Context, chatID string) (Stats, error) {
 		return Stats{}, err
 	}
 	st := Stats{Name: meta.Name, Publisher: meta.Publisher, StickersPerPack: StickersPerPack, PackCount: len(packs)}
+	if legacy != nil {
+		st.Name = legacy.name(meta)
+		st.Publisher = legacy.publisher(meta)
+	}
 	for _, p := range packs {
 		st.Total += p.Total
 		st.Animated += p.Animated
@@ -438,16 +524,24 @@ func setMetaField(fields map[string]json.RawMessage, key, val string) {
 
 // StickerRef is one ordered sticker in a pack, without its bytes loaded. Its
 // Animated flag is filled by BuildBundle, which already reads the bytes.
+//
+// scope is the backing scope for a legacy-collection entry; empty means the
+// bundle's destination chat scope. It stays unexported so a transport cannot
+// point a read at another scope: Bundle membership is the only way in.
 type StickerRef struct {
 	Hash     string
 	FileName string
 	Emojis   []string
 	Animated bool
+
+	scope string
 }
 
-// packRefs returns chat chatID's ordered sticker references for pack
-// packNumber as a consecutive StickersPerPack slice. It returns ErrPackEmpty
-// when the scope is empty and ErrPackNotFound when the number is past the end.
+// packRefs returns chat chatID's ordered sticker references for visible pack
+// packNumber. Legacy pages (when the shared collection is opted in) occupy the
+// first pages and keep their source order, emoji and animation flag; private
+// pages follow unchanged. It returns ErrPackEmpty when the chat has nothing and
+// ErrPackNotFound when the number is past the end.
 func (s *Store) packRefs(ctx context.Context, chatID string, packNumber int) ([]StickerRef, error) {
 	if packNumber < 1 {
 		return nil, ErrPackNotFound
@@ -455,11 +549,27 @@ func (s *Store) packRefs(ctx context.Context, chatID string, packNumber int) ([]
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	legacy, err := s.loadLegacy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if legacy != nil && packNumber <= legacy.pages {
+		return legacy.refs(packNumber), nil
+	}
+	if legacy != nil {
+		packNumber -= legacy.pages
+	}
 	entries, err := s.listScope(scopeKey(chatID), false)
 	if err != nil {
 		return nil, err
 	}
+	entries = legacy.filterKnown(entries)
 	if len(entries) == 0 {
+		// Requesting a page past an existing legacy collection is "not found",
+		// not "nothing captured": this chat may have no private pages yet.
+		if legacy != nil && legacy.pages > 0 {
+			return nil, ErrPackNotFound
+		}
 		return nil, ErrPackEmpty
 	}
 	// Bound the pack number against the real pack count BEFORE multiplying:
@@ -603,10 +713,14 @@ func (s *Store) enforceCap(scope string) error {
 // MaxStickerBytes+1, and the bytes must hash to the requested name. The read is
 // never truncated to fit — a lying length is an error, not a silent short read.
 func (s *Store) readBlob(scope, hash string) ([]byte, error) {
+	return readBlobRoot(s.root, scope, hash)
+}
+
+func readBlobRoot(root *os.Root, scope, hash string) ([]byte, error) {
 	if !isHash(hash) {
 		return nil, errors.New("pack: bad blob hash")
 	}
-	f, err := s.root.Open(blobName(scope, hash))
+	f, err := root.Open(blobName(scope, hash))
 	if err != nil {
 		return nil, err
 	}

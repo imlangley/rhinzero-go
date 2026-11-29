@@ -111,6 +111,7 @@ type followUpSenderFake struct {
 	calls      []followUpCall
 	stickerErr error
 	soundErr   error
+	env        any // trusted dispatch envelope installed for a sticker reply
 }
 
 func (f *followUpSenderFake) ReplyText(context.Context, string, string, string, string) error {
@@ -122,11 +123,23 @@ func (f *followUpSenderFake) RevokeMessage(context.Context, string, string, stri
 }
 func (f *followUpSenderFake) Send(context.Context, string, *waE2E.Message) error { return nil }
 
-func (f *followUpSenderFake) SendFollowUpSticker(_ context.Context, chat, quote string, webp []byte) error {
+func (f *followUpSenderFake) SendFollowUpSticker(ctx context.Context, chat, quote string, webp []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if env, ok := dispatch.ReplyEnvelope(ctx); ok {
+		f.env = env
+	}
 	f.calls = append(f.calls, followUpCall{kind: "sticker", chat: chat, quote: quote, webp: append([]byte(nil), webp...)})
 	return f.stickerErr
+}
+
+// replyEnvelope captures the trusted envelope the runtime installed for this
+// send, so the sticker-reply quote path can assert it.
+func (f *followUpSenderFake) replyEnvelope() (ingest.Envelope, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	env, ok := f.env.(ingest.Envelope)
+	return env, ok
 }
 
 func (f *followUpSenderFake) SendFollowUpSoundSticker(_ context.Context, chat, quote string, webp, audio []byte, duration uint32, waveform []byte) error {

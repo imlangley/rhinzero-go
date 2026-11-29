@@ -500,6 +500,43 @@ func TestNormalizeQuotedImageForSticker(t *testing.T) {
 	}
 }
 
+func TestNormalizeQuotedViewOnceVideoForSticker(t *testing.T) {
+	sender := userJID("628123456789")
+	quoted := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{
+		Message: &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+			Mimetype:   ptrStr("video/mp4"),
+			FileLength: ptrU64(8192),
+		}},
+	}}
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: ptrStr(".s"),
+		ContextInfo: &waE2E.ContextInfo{
+			StanzaID:      ptrStr("QUOTED2"),
+			Participant:   ptrStr(sender.String()),
+			QuotedMessage: quoted,
+		},
+	}}
+	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, msg), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if env.IsViewOnce {
+		t.Error("current frame must not inherit the quoted view-once flag")
+	}
+	if env.Quoted == nil {
+		t.Fatal("quoted = nil, want quoted view-once video")
+	}
+	if env.Quoted.RawQuoted != quoted {
+		t.Error("RawQuoted should preserve the view-once wrapper for the downloader")
+	}
+	if env.Quoted.Media.Kind != MediaVideo || env.Quoted.Media.Size != 8192 {
+		t.Errorf("quoted media = %+v, want video 8192 bytes", env.Quoted.Media)
+	}
+	if env.Command != "s" {
+		t.Errorf("command = %q, want s", env.Command)
+	}
+}
+
 func TestNormalizeReaction(t *testing.T) {
 	sender := userJID("628123456789")
 	msg := &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{

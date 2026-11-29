@@ -45,7 +45,8 @@ type Bundle struct {
 	Stickers      []StickerRef
 	AnimatedCount int
 
-	store *Store // backs StickerBytes for transports that stream stickers
+	store   *Store            // backs StickerBytes for transports that stream stickers
+	backing map[string]string // hash -> actual scope, restricts StickerBytes to members
 }
 
 // Remove deletes the temporary ZIP backing the bundle.
@@ -57,7 +58,10 @@ func (b *Bundle) Remove() {
 
 // StickerBytes reads one of this bundle's stickers by hash. It lets a transport
 // stream stickers one at a time without touching the store directly; a bundle
-// built by a nil store (test literal) has no backing and returns an error.
+// built by a nil store (test literal) has no backing and returns an error. Only
+// a hash that is actually a member of this bundle is readable, and it is read
+// from the scope that backs that member (legacy or this chat), never from a
+// caller-chosen one.
 func (b *Bundle) StickerBytes(ctx context.Context, hash string) ([]byte, error) {
 	if b == nil || b.store == nil {
 		return nil, errors.New("pack: bundle has no backing store")
@@ -65,11 +69,18 @@ func (b *Bundle) StickerBytes(ctx context.Context, hash string) ([]byte, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return b.store.readBlob(b.Scope, hash)
+	scope, ok := b.backing[hash]
+	if !ok {
+		return nil, errors.New("pack: sticker is not part of this bundle")
+	}
+	return b.store.readBlob(scope, hash)
 }
 
-// BuildBundle assembles chat chatID's pack packNumber from the ordered scope.
-// A pack can only ever contain stickers captured in chatID.
+// BuildBundle assembles chat chatID's pack packNumber. Legacy pages (when opted
+// in) come from the shared immutable collection with their source identity;
+// private pages come only from stickers captured in chatID. Bundle.Scope stays
+// the destination chat so the transport guard still applies, while each sticker
+// is read from the scope that actually backs it.
 func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) (*Bundle, error) {
 	scope := scopeKey(chatID)
 	refs, err := s.packRefs(ctx, chatID, packNumber)
@@ -79,6 +90,21 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 	meta, err := s.Meta(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	name, publisher, packID := meta.Name, meta.Publisher, ""
+	if refs[0].scope == legacyDir {
+		legacy, lerr := s.loadLegacy(ctx)
+		if lerr != nil {
+			return nil, lerr
+		}
+		if legacy == nil {
+			return nil, errors.New("pack: legacy manifest vanished")
+		}
+		name, publisher = legacy.name(meta), legacy.publisher(meta)
+		packID = legacy.stickerPackID(packNumber)
+	} else {
+		packID = "rhinzu-" + refs[0].Hash[:8] + "-" + fmt.Sprint(packNumber)
 	}
 
 	tmp, err := os.CreateTemp(s.dir, "pack-*.zip")
@@ -98,12 +124,13 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 	bundle := &Bundle{
 		Scope:         scope,
 		PackNumber:    packNumber,
-		StickerPackID: "rhinzu-" + refs[0].Hash[:8] + "-" + fmt.Sprint(packNumber),
-		Name:          meta.Name,
-		Publisher:     meta.Publisher,
+		StickerPackID: packID,
+		Name:          name,
+		Publisher:     publisher,
 		ZipPath:       tmpName,
 		Stickers:      refs,
 		store:         s,
+		backing:       make(map[string]string, len(refs)),
 	}
 
 	var cover []byte
@@ -114,7 +141,11 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 			return nil, err
 		}
 		ref := &bundle.Stickers[i]
-		raw, err := s.readBlob(scope, ref.Hash)
+		refScope := ref.scope
+		if refScope == "" {
+			refScope = scope
+		}
+		raw, err := s.readBlob(refScope, ref.Hash)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("pack: read sticker %s: %w", ref.Hash, err)
@@ -123,7 +154,8 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 			cleanup()
 			return nil, err
 		}
-		ref.Animated = isAnimatedWebP(raw)
+		bundle.backing[ref.Hash] = refScope
+		ref.Animated = ref.Animated || isAnimatedWebP(raw)
 		if ref.Animated {
 			bundle.AnimatedCount++
 		}

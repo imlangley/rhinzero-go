@@ -783,7 +783,7 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 	// image/video slides. The metadata caption is the carousel's own outer body,
 	// so the batch stays one bubble; a pre-send failure falls through to the
 	// existing album/sequential path.
-	if len(paths) > 1 && !batchAlbumRequested("") {
+	if len(paths) > 1 && !d.batchAlbumRequested("") {
 		handled, cerr := d.sendGalleryAsCarousel(ctx, chatJID, quotedID, paths, caption, platform)
 		if handled {
 			if cerr != nil {

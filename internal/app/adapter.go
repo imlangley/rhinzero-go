@@ -854,8 +854,9 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 
 // selectDownloadable picks the typed leaf to download. It unwraps wrapper
 // frames and follows the same precedence the deprecated DownloadAny used
-// (image, video, audio, document, sticker), returning nil for anything else
-// (PTV included - DownloadAny never handled it).
+// (image, video/PTV, audio, document, sticker), returning nil for anything
+// else. PTV shares the VideoMessage leaf type, so a view-once PTV converts
+// like any video.
 func selectDownloadable(msg *waE2E.Message) whatsmeow.DownloadableMessage {
 	inner, _ := ingest.UnwrapMessage(msg)
 	if inner == nil {
@@ -866,6 +867,8 @@ func selectDownloadable(msg *waE2E.Message) whatsmeow.DownloadableMessage {
 		return inner.GetImageMessage()
 	case inner.GetVideoMessage() != nil:
 		return inner.GetVideoMessage()
+	case inner.GetPtvMessage() != nil:
+		return inner.GetPtvMessage()
 	case inner.GetAudioMessage() != nil:
 		return inner.GetAudioMessage()
 	case inner.GetDocumentMessage() != nil:

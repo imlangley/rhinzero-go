@@ -450,11 +450,16 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// Group moderation still precedes custom replies and auto-content routing.
 	autoAI := false
 	offline := false
+	// v1's inbound sticker reply (interactive.js:372-401, called at :870) is
+	// checked before AI/custom routing. Keep such a frame out of the auto-AI
+	// rewrite; the admitted branch below either answers with a cached sticker or
+	// ends silently, never as an AI turn.
+	stickerReply := a.stickerReplyEligible(env)
 	// v1's offline case runs before the private auto-AI gate (client.js:219,
 	// interactive.js:1205), so an eligible DM keeps its prose text until the
 	// post-ingress cap check below rather than becoming an ordinary AI turn.
 	offlineCandidate := a.offlineCandidate(env)
-	if env.Command == "" && !offlineCandidate && a.ResolveAutoAI(env) {
+	if env.Command == "" && !offlineCandidate && !stickerReply && a.ResolveAutoAI(env) {
 		autoAI = true
 		env.Command = "rhin"
 		env.RawArgs = strings.TrimSpace(env.RawText)
@@ -499,6 +504,9 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		if _, result, handled := a.groupIngress(ctx, dispatcher, env); handled {
 			a.journal(deduper, env, result)
 			return result
+		}
+		if stickerReply {
+			return a.dispatchStickerReply(ctx, sched, dispatcher, deduper, env)
 		}
 		if offlineCandidate {
 			switch a.admitOfflineDM(env) {
@@ -562,6 +570,9 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 			if result, handled := a.moderateGroup(ctx, env, evt); handled {
 				a.journal(deduper, env, result)
 				return result
+			}
+			if stickerReply {
+				return a.dispatchStickerReply(ctx, sched, dispatcher, deduper, env)
 			}
 			if env.Command == "" {
 				// Stored owner triggers run after moderation but before auto

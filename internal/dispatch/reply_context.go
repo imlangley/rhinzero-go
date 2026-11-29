@@ -46,6 +46,14 @@ func withReplyEnvelope(ctx context.Context, env ingest.Envelope) context.Context
 	return context.WithValue(ctx, replyEnvelopeKey{}, env)
 }
 
+// WithReplyEnvelope installs an already-admitted inbound envelope for a caller
+// that sends outside the dispatcher but must still quote the same trusted leaf
+// (the passive sticker reply). Only pass a normalized envelope for this send;
+// never one from another chat or message.
+func WithReplyEnvelope(ctx context.Context, env ingest.Envelope) context.Context {
+	return withReplyEnvelope(ctx, env)
+}
+
 // ReplyEnvelope returns the original normalized envelope the dispatcher
 // installed for this handler context. ok is false when dispatch did not install
 // one (a bare caller). It returns the immutable stored value — callers must not
