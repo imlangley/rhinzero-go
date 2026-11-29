@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
@@ -930,5 +931,98 @@ func TestSearchCarouselAlbumFlagOnPinKeepsAlbumAndPager(t *testing.T) {
 	}
 	if got := pagerButtons(t, sent[0])["Lagi"]; got != ".pin kucing --geser 2 --page 3" {
 		t.Fatalf("Lagi id = %q", got)
+	}
+}
+
+func batchStyleManager(t *testing.T, mode string) *config.Manager {
+	t.Helper()
+	return config.NewManager(filepath.Join(t.TempDir(), "config.json"), &config.FileConfig{
+		Cfg: config.RuntimeCfg{BatchStyle: mode},
+	})
+}
+
+// TestSearchBatchStyleSavedChoiceOverridesEnv pins the precedence on the search
+// path: a saved choice beats the legacy env in both directions.
+func TestSearchBatchStyleSavedChoiceOverridesEnv(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "album")
+	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	deps.Config = batchStyleManager(t, "carousel")
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "miku", pagerOpts); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	if media.leaves != 5 || len(sent) != 1 || sent[0].GetInteractiveMessage().GetCarouselMessage() == nil {
+		t.Fatalf("saved carousel lost: leaves=%d sends=%d", media.leaves, len(sent))
+	}
+}
+
+func TestSearchBatchStyleSavedAlbumOverridesEnvCarousel(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "carousel")
+	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	deps.Config = batchStyleManager(t, "album")
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "miku", pagerOpts); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	if media.leaves != 0 || len(media.images) != 5 {
+		t.Fatalf("saved album lost: leaves=%d images=%d", media.leaves, len(media.images))
+	}
+	if len(sent) != 1 || sent[0].GetInteractiveMessage().GetCarouselMessage() != nil {
+		t.Fatalf("interactive sends = %d, want the pager only", len(sent))
+	}
+}
+
+func TestSearchBatchStyleAlbumFlagBeatsSavedCarousel(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	deps.Config = batchStyleManager(t, "carousel")
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "miku --album", pagerOpts); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	if media.leaves != 0 || len(media.images) != 5 {
+		t.Fatalf("--album did not override saved carousel: leaves=%d images=%d", media.leaves, len(media.images))
+	}
+}
+
+func TestGalleryBatchStyleSavedAlbumSkipsCarousel(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "carousel")
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	d := &Deps{Media: media, TempDir: t.TempDir(), Config: batchStyleManager(t, "album")}
+	var sent []*waE2E.Message
+	withPagerSender(d, &sent, nil)
+
+	if err := d.sendGalleryDownload(context.Background(), &galleryAlbumExec{names: []string{"a.png", "b.png"}}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
+		t.Fatalf("sendGalleryDownload: %v", err)
+	}
+	if len(sent) != 0 || len(media.images) != 2 {
+		t.Fatalf("saved album lost: sends=%d images=%d", len(sent), len(media.images))
+	}
+}
+
+func TestGalleryBatchStyleSavedCarouselOverridesEnvAlbum(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "album")
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	d := &Deps{Media: media, TempDir: t.TempDir(), Config: batchStyleManager(t, "carousel")}
+	var sent []*waE2E.Message
+	withPagerSender(d, &sent, nil)
+
+	if err := d.sendGalleryDownload(context.Background(), &galleryAlbumExec{names: []string{"a.png", "b.png"}}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
+		t.Fatalf("sendGalleryDownload: %v", err)
+	}
+	if len(sent) != 1 || len(media.images) != 0 {
+		t.Fatalf("saved carousel lost: sends=%d images=%d", len(sent), len(media.images))
 	}
 }

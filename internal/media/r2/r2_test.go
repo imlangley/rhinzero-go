@@ -548,3 +548,178 @@ func resp(status int, body []byte) *http.Response {
 		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
 }
+
+// ── read API (ListObjectsV2 + bounded GET) ─────────────────────────────────
+
+func listXML(keys []string, truncated bool, token string) []byte {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>`)
+	b.WriteString("<IsTruncated>")
+	if truncated {
+		b.WriteString("true")
+	} else {
+		b.WriteString("false")
+	}
+	b.WriteString("</IsTruncated>")
+	for _, k := range keys {
+		b.WriteString("<Contents><Key>" + k + "</Key></Contents>")
+	}
+	if token != "" {
+		b.WriteString("<NextContinuationToken>" + token + "</NextContinuationToken>")
+	}
+	b.WriteString("</ListBucketResult>")
+	return []byte(b.String())
+}
+
+// TestListPrefixSignsBucketURIAndPaginates pins the bucket-level canonical URI
+// (`/<bucket>`, no trailing slash), the exact sorted list query, and that a
+// continuation token reaches the second page.
+func TestListPrefixSignsBucketURIAndPaginates(t *testing.T) {
+	var reqs []*http.Request
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		reqs = append(reqs, req)
+		switch len(reqs) {
+		case 1:
+			return resp(200, listXML([]string{"stickers/aa.webp"}, true, "tok+/=")), nil
+		case 2:
+			return resp(200, listXML([]string{"stickers/bb.audio.ogg"}, false, "")), nil
+		}
+		t.Fatal("unexpected extra list request")
+		return nil, nil
+	})
+	c := newTestClient(goldenEnv(), rt, goldenRand())
+	keys, err := c.ListPrefix(context.Background(), "stickers/", 2, 2)
+	if err != nil {
+		t.Fatalf("ListPrefix: %v", err)
+	}
+	if len(keys) != 2 || keys[0] != "stickers/aa.webp" || keys[1] != "stickers/bb.audio.ogg" {
+		t.Fatalf("keys = %v", keys)
+	}
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	first := reqs[0]
+	if first.URL.Path != "/rhinzero" {
+		t.Fatalf("list path = %q, want /rhinzero", first.URL.Path)
+	}
+	if got := first.URL.Query().Get("list-type"); got != "2" {
+		t.Fatalf("list-type = %q", got)
+	}
+	if got := first.URL.Query().Get("prefix"); got != "stickers/" {
+		t.Fatalf("prefix = %q", got)
+	}
+	if got := first.URL.Query().Get("max-keys"); got != "2" {
+		t.Fatalf("max-keys = %q", got)
+	}
+	if got := reqs[1].URL.Query().Get("continuation-token"); got != "tok+/=" {
+		t.Fatalf("continuation-token = %q", got)
+	}
+
+	// Rebuild page one's canonical request independently and compare the
+	// signature: proves the signer used /<bucket>, not /<bucket>/<key>.
+	headers := map[string]string{
+		"host":                 goldenHost,
+		"x-amz-content-sha256": unsignedPayload,
+		"x-amz-date":           "20261113T000000Z",
+	}
+	query := []kv{{"list-type", "2"}, {"max-keys", "2"}, {"prefix", "stickers/"}}
+	canonical, signed := canonicalRequest("GET", "/rhinzero", query, headers, unsignedPayload)
+	scope := "20261113/auto/s3/aws4_request"
+	sts := "AWS4-HMAC-SHA256\n20261113T000000Z\n" + scope + "\n" + sha256Hex([]byte(canonical))
+	wantSig := hex.EncodeToString(hmacSum(signingKey(goldenSecret, "20261113"), []byte(sts)))
+	wantAuth := "AWS4-HMAC-SHA256 Credential=" + goldenAccess + "/" + scope +
+		", SignedHeaders=" + signed + ", Signature=" + wantSig
+	if got := first.Header.Get("Authorization"); got != wantAuth {
+		t.Fatalf("list Authorization mismatch:\n got %q\n want %q", got, wantAuth)
+	}
+}
+
+func TestListPrefixPageCapFailsClosed(t *testing.T) {
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return resp(200, listXML([]string{"stickers/aa.webp"}, true, "next")), nil
+	})
+	c := newTestClient(goldenEnv(), rt, goldenRand())
+	if _, err := c.ListPrefix(context.Background(), "stickers/", 1, 1); err == nil {
+		t.Fatal("truncated list at page cap accepted")
+	}
+}
+
+func TestListPrefixTruncatedWithoutTokenFails(t *testing.T) {
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return resp(200, listXML([]string{"stickers/aa.webp"}, true, "")), nil
+	})
+	c := newTestClient(goldenEnv(), rt, goldenRand())
+	if _, err := c.ListPrefix(context.Background(), "stickers/", 1, 2); err == nil {
+		t.Fatal("truncated list without a continuation token accepted")
+	}
+}
+
+func getResp(status int, body []byte) *http.Response {
+	r := resp(status, body)
+	r.ContentLength = int64(len(body))
+	return r
+}
+
+func TestGetObjectReadsBounded(t *testing.T) {
+	body := []byte("RIFFxxxxWEBP-object")
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/rhinzero/stickers/"+goldenKey {
+			t.Fatalf("get path = %q", req.URL.Path)
+		}
+		if req.Header.Get("Authorization") == "" {
+			t.Fatal("get request not signed")
+		}
+		return getResp(200, body), nil
+	})
+	c := newTestClient(goldenEnv(), rt, goldenRand())
+	got, err := c.GetObject(context.Background(), "stickers/"+goldenKey, 1024)
+	if err != nil {
+		t.Fatalf("GetObject: %v", err)
+	}
+	if !bytes.Equal(got, body) {
+		t.Fatalf("body mismatch")
+	}
+}
+
+func TestGetObjectRejectsUnsafeOrBrokenReads(t *testing.T) {
+	oversize := bytes.Repeat([]byte("x"), 17)
+	cases := []struct {
+		name    string
+		key     string
+		max     int64
+		status  int
+		body    []byte
+		content int64
+	}{
+		{name: "file scheme key", key: "delivery/x.webp", max: 10},
+		{name: "traversal", key: "stickers/../secret", max: 10},
+		{name: "empty segment", key: "stickers//x.webp", max: 10},
+		{name: "empty object", key: "stickers/a.webp", max: 10, status: 200, body: nil, content: 0},
+		{name: "content-length oversize", key: "stickers/a.webp", max: 16, status: 200, body: oversize, content: 17},
+		{name: "streamed oversize", key: "stickers/a.webp", max: 16, status: 200, body: oversize, content: -1},
+		{name: "truncated", key: "stickers/a.webp", max: 100, status: 200, body: []byte("short"), content: 10},
+		{name: "redirect", key: "stickers/a.webp", max: 100, status: 302, body: nil, content: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				r := getResp(tc.status, tc.body)
+				r.ContentLength = tc.content
+				if tc.status == 302 {
+					r.Header.Set("Location", goldenEndpoint+"/rhinzero/leak?X-Amz-Signature=secret")
+				}
+				return r, nil
+			})
+			c := newTestClient(goldenEnv(), rt, goldenRand())
+			_, err := c.GetObject(context.Background(), tc.key, tc.max)
+			if err == nil {
+				t.Fatal("unsafe/broken get accepted")
+			}
+			for _, leak := range []string{"X-Amz-Signature", "https://", "Authorization"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Fatalf("error leaked %q: %v", leak, err)
+				}
+			}
+		})
+	}
+}

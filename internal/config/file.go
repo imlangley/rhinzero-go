@@ -89,6 +89,10 @@ type RuntimeCfg struct {
 	Offline *OfflineCfg `json:"offline,omitempty"`
 	// GCURLs is the operator-managed group-invite list (v1 cfg.gcurl).
 	GCURLs []string `json:"gcurl,omitempty"`
+	// BatchStyle is the owner-chosen multi-media delivery: "carousel" or
+	// "album". Empty keeps the legacy RHINZERO_BATCH_STYLE fallback and the
+	// carousel default; validation rejects any other stored value.
+	BatchStyle string `json:"batch_style,omitempty"`
 
 	extras map[string]json.RawMessage // keys inside "cfg" outside the known set
 }
@@ -193,7 +197,7 @@ var rootKnownKeys = map[string]bool{
 var cfgKnownKeys = map[string]bool{
 	"public": true, "ai_interactive": true, "autotyping": true, "autoreadsw": true,
 	"autoreadpc": true, "autoreadgc": true, "linkpreview": true, "welcome": true,
-	"prefixes": true, "similarCmd": true, "ai_voice": true, "ai_config": true,
+	"batch_style": true, "prefixes": true, "similarCmd": true, "ai_voice": true, "ai_config": true,
 	"ephemeral": true, "ephemeralGroup": true, "ephemeralPrivate": true,
 	"affinity_tiers": true, "first": true, "menu": true,
 	// Typed in this struct (see the field comments above) — explicit so the
@@ -262,6 +266,31 @@ func (c *RuntimeCfg) SetPublicAccessMode(mode string) error {
 	return nil
 }
 
+// BatchStyleMode reports the saved batch delivery mode, or "" when unset so
+// the legacy env fallback still applies.
+func (c *RuntimeCfg) BatchStyleMode() string {
+	if c == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(c.BatchStyle)) {
+	case "album":
+		return "album"
+	case "carousel":
+		return "carousel"
+	}
+	return ""
+}
+
+// validateBatchStyle rejects a stored value outside the two delivery modes;
+// an absent/empty value means the legacy fallback, which is valid.
+func (c *RuntimeCfg) validateBatchStyle() error {
+	switch strings.ToLower(strings.TrimSpace(c.BatchStyle)) {
+	case "", "carousel", "album":
+		return nil
+	}
+	return fmt.Errorf("config: unknown batch_style %q (carousel, album)", c.BatchStyle)
+}
+
 func (c *RuntimeCfg) UnmarshalJSON(data []byte) error {
 	type alias RuntimeCfg
 	// publicRaw captures the wire value before the alias decode: its bool field
@@ -291,7 +320,7 @@ func (c *RuntimeCfg) UnmarshalJSON(data []byte) error {
 			}
 			*c = RuntimeCfg(a)
 			c.Public, c.PublicMode, c.extras = true, mode, extras
-			return nil
+			return c.validateBatchStyle()
 		}
 	}
 	var a alias
@@ -304,7 +333,7 @@ func (c *RuntimeCfg) UnmarshalJSON(data []byte) error {
 	}
 	*c = RuntimeCfg(a)
 	c.extras = extras
-	return nil
+	return c.validateBatchStyle()
 }
 
 // patchPublicWire replaces the value of the top-level "public" key in a cfg
