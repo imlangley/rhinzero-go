@@ -559,3 +559,20 @@ func snapshotTree(t *testing.T, root string) string {
 	}
 	return b.String()
 }
+func TestReportRefusesExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.json")
+	original := []byte("source index")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReportExclusive(path, []byte("report")); err == nil {
+		t.Fatal("report overwrote an existing file")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(original) {
+		t.Fatalf("existing file changed: %v", err)
+	}
+	if err := writeReportExclusive(filepath.Join(t.TempDir(), "report.json"), []byte("{}")); err != nil {
+		t.Fatalf("new report: %v", err)
+	}
+}

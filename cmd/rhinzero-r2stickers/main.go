@@ -98,7 +98,9 @@ func mainExit(args []string, stdout, stderr io.Writer) int {
 	rep, err := run(ctx, opts, client, opts.FFmpeg)
 	if data, jerr := json.MarshalIndent(rep, "", "  "); jerr == nil {
 		data = append(data, '\n')
-		_ = writeFileAtomic(opts.Report, data)
+		if rerr := writeReportExclusive(opts.Report, data); rerr != nil && err == nil {
+			err = fmt.Errorf("write report: %w", rerr)
+		}
 		_, _ = stdout.Write(data)
 	}
 	if err != nil {
@@ -1185,26 +1187,11 @@ func writeJSONAtomic(dir, name string, v any) error {
 	return nil
 }
 
-func writeFileAtomic(path string, data []byte) error {
+func writeReportExclusive(path string, data []byte) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-report-")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return writeFileExclusive(path, data)
 }
 
 func sha256Hex(b []byte) string {
