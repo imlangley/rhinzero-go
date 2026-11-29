@@ -468,7 +468,7 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 			return nil
 		}
 		causes = append(causes, fmt.Errorf("download: gallery: %w", err))
-		if !resolverFallbackAllowed(err) {
+		if !resolverAlternativeAllowed(err) {
 			return errors.Join(causes...)
 		}
 		if route.Fallback == download.ResolverYTDLP {
@@ -506,10 +506,10 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 		return nil
 	}
 	causes = append(causes, fmt.Errorf("download: yt-dlp: %w", err))
-	if !resolverFallbackAllowed(err) {
+	if !resolverAlternativeAllowed(err) {
 		return errors.Join(causes...)
 	}
-	if route.Fallback == download.ResolverGalleryDL && resolverFallbackAllowed(err) {
+	if route.Fallback == download.ResolverGalleryDL {
 		err = download.RunStage(ctx, downloadRetry, proxy, func(ctx context.Context, _ int, useProxy bool) error {
 			opts := galleryOpts
 			opts.MaxFileMB = maxDownloadVideoBytes >> 20
@@ -701,6 +701,29 @@ func (d *Deps) sendCaptionText(ctx context.Context, chatJID, quotedID, caption s
 // acknowledged send keep their original cause (v1 types.js:105-144).
 func resolverFallbackAllowed(err error) bool {
 	return download.IsRetryableError(err)
+}
+
+// resolverAlternativeAllowed lets the configured local alternative run when the
+// selected resolver alone reports ErrUnsupportedURL (v1 resolverChain.js:297-315).
+// Permanent causes joined with it stay fatal; the API gate keeps the old predicate.
+func resolverAlternativeAllowed(err error) bool {
+	if resolverFallbackAllowed(err) {
+		return true
+	}
+	if !errors.Is(err, download.ErrUnsupportedURL) {
+		return false
+	}
+	for _, permanent := range []error{
+		context.Canceled, context.DeadlineExceeded,
+		download.ErrURLRejected, download.ErrUnavailable, download.ErrFileTooLarge,
+		download.ErrRateLimited, download.ErrDependencyMissing,
+		download.ErrOutputTruncated, errAlbumPartial, errMediaPartial,
+	} {
+		if errors.Is(err, permanent) {
+			return false
+		}
+	}
+	return true
 }
 
 // Fan out gallery items sequentially by default. A trusted album capability

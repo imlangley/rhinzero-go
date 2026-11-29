@@ -644,3 +644,71 @@ func TestAPIFailFastOnRateLimitAndPermanentResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestResolverAlternativeAllowsUnsupportedLocalFallback(t *testing.T) {
+	withTargetPlan(t)
+	unsupported := fmt.Errorf("%w: photo url", download.ErrUnsupportedURL)
+
+	exec := &routingExec{ytErr: unsupported, metadata: captionMetaJSON}
+	withRoutingExec(t, exec)
+	media := &captionRecordingMedia{fakeMedia: &fakeMedia{}}
+	if err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://www.tiktok.com/@a/video/1", planVideo); err != nil {
+		t.Fatal(err)
+	}
+	if len(exec.calls) != 2 || exec.calls[0] != "yt" || exec.calls[1] != "gallery" || len(media.imageCaptions) != 2 {
+		t.Fatalf("unsupported fallback calls=%v captions=%d", exec.calls, len(media.imageCaptions))
+	}
+
+	reversed := &routingExec{galleryErr: unsupported, metadata: captionMetaJSON}
+	withRoutingExec(t, reversed)
+	media = &captionRecordingMedia{fakeMedia: &fakeMedia{}}
+	if err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://www.tiktok.com/@a/photo/1", planVideo); err != nil {
+		t.Fatal(err)
+	}
+	if len(reversed.calls) != 2 || reversed.calls[0] != "gallery" || reversed.calls[1] != "yt" || len(media.videoCaptions) != 1 {
+		t.Fatalf("gallery->yt unsupported fallback calls=%v videos=%d", reversed.calls, len(media.videoCaptions))
+	}
+}
+
+func TestResolverUnsupportedBothLocalNoAPI(t *testing.T) {
+	withTargetPlan(t)
+	unsupported := fmt.Errorf("%w: photo url", download.ErrUnsupportedURL)
+	exec := &routingExec{ytErr: unsupported, galleryErr: unsupported}
+	withRoutingExec(t, exec)
+	api := &fakeAPIResolver{t: t, result: apiResult(download.MediaMetadata{Title: "API"}, download.APIItem{Mode: download.ModeVideo})}
+	withFakeAPI(t, api)
+	media := &captionRecordingMedia{fakeMedia: &fakeMedia{}}
+	err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://www.tiktok.com/@a/video/1", planVideo)
+	if !errors.Is(err, download.ErrUnsupportedURL) || len(exec.calls) != 2 || len(api.calls) != 0 {
+		t.Fatalf("both unsupported err=%v calls=%v API calls=%d", err, exec.calls, len(api.calls))
+	}
+	if len(media.images)+len(media.videos) != 0 {
+		t.Fatalf("both unsupported sent media: images=%d videos=%d", len(media.images), len(media.videos))
+	}
+}
+
+func TestResolverAlternativeRefusesJoinedPermanent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"unsupported alone", fmt.Errorf("run: %w", download.ErrUnsupportedURL), true},
+		{"unsupported+unavailable", errors.Join(fmt.Errorf("run: %w", download.ErrUnsupportedURL), download.ErrUnavailable), false},
+		{"unsupported+rejected", errors.Join(download.ErrUnsupportedURL, download.ErrURLRejected), false},
+		{"unsupported+too large", errors.Join(download.ErrUnsupportedURL, download.ErrFileTooLarge), false},
+		{"unsupported+rate", errors.Join(download.ErrUnsupportedURL, download.ErrRateLimited), false},
+		{"unsupported+canceled", errors.Join(download.ErrUnsupportedURL, context.Canceled), false},
+		{"unsupported+truncated", errors.Join(download.ErrUnsupportedURL, download.ErrOutputTruncated), false},
+		{"unsupported+partial", errors.Join(download.ErrUnsupportedURL, errMediaPartial), false},
+		{"transient", download.ErrNoMedia, true},
+		{"nil", nil, false},
+	} {
+		if got := resolverAlternativeAllowed(tc.err); got != tc.want {
+			t.Errorf("%s: resolverAlternativeAllowed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if resolverFallbackAllowed(fmt.Errorf("run: %w", download.ErrUnsupportedURL)) {
+		t.Error("API gate must stay closed for unsupported URL")
+	}
+}
