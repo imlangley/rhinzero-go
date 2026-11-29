@@ -728,3 +728,105 @@ func TestLegacyRotateRandomStartCoversEveryOffsetAndSkipsDisabled(t *testing.T) 
 		}
 	}
 }
+
+// TestLegacyDisabledHashStaysHiddenWithPrivateCopy covers the overlap the review
+// found: a private capture of the same hash must not revive a disabled legacy
+// sticker, while its bytes and unrelated private stickers stay intact.
+func TestLegacyDisabledHashStaysHiddenWithPrivateCopy(t *testing.T) {
+	enabled := variantSticker(t, 81)
+	disabled := variantSticker(t, 82)
+	unrelated := variantSticker(t, 83)
+	opus := func(seed byte) []byte {
+		b := append([]byte("OggS\x00\x02"), bytes.Repeat([]byte{0}, 8)...)
+		b = append(b, []byte("OpusHead")...)
+		return append(b, bytes.Repeat([]byte{seed}, 16)...)
+	}
+	legacyAudio, privateAudio, unrelatedAudio := opus(1), opus(2), opus(3)
+
+	dir, rep := importFixture(t, []legacyFixtureItem{
+		{WebP: enabled, Emoji: "🦏"},
+		{WebP: disabled, Emoji: "🚫", Disabled: true, HasAudio: true, Audio: legacyAudio, AudioMS: 1200},
+	})
+	if rep.Imported != 2 || rep.ImportedDisabled != 1 {
+		t.Fatalf("report = %+v", rep)
+	}
+
+	s := openStoreAt(t, dir)
+	ctx := context.Background()
+	if err := s.Capture(ctx, chatA, disabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CaptureSound(ctx, chatA, disabled, privateAudio, 900, bytes.Repeat([]byte{7}, 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CaptureSound(ctx, chatA, unrelated, unrelatedAudio, 800, bytes.Repeat([]byte{8}, 64)); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{sha256Hex(disabled), sha256Hex(unrelated)} {
+		if _, err := s.root.Stat(blobName(scopeKey(chatA), h)); err != nil {
+			t.Fatalf("private blob %s removed: %v", h, err)
+		}
+	}
+
+	_ = s.Close()
+	s = openStoreAt(t, dir)
+	legacy, err := s.loadLegacy(ctx)
+	if err != nil || legacy == nil || !legacy.isDisabled(sha256Hex(disabled)) {
+		t.Fatalf("disabled membership lost after reopen: %v", err)
+	}
+
+	packs, err := s.List(ctx, chatA)
+	if err != nil || len(packs) != 2 || packs[0].Total != 1 || packs[1].Total != 1 {
+		t.Fatalf("list = %+v err=%v", packs, err)
+	}
+	for n, want := range map[int]string{1: sha256Hex(enabled), 2: sha256Hex(unrelated)} {
+		b, err := s.BuildBundle(ctx, chatA, n)
+		if err != nil {
+			t.Fatalf("bundle %d: %v", n, err)
+		}
+		if len(b.Stickers) != 1 || b.Stickers[0].Hash != want {
+			b.Remove()
+			t.Fatalf("bundle %d = %+v, want %s", n, b.Stickers, want)
+		}
+		if _, err := b.StickerBytes(ctx, sha256Hex(disabled)); err == nil {
+			b.Remove()
+			t.Fatalf("bundle %d served disabled hash", n)
+		}
+		b.Remove()
+	}
+
+	cands, err := s.FollowUpCandidates(ctx, chatA, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, c := range cands {
+		if c.Hash == sha256Hex(disabled) {
+			t.Fatal("disabled hash served as follow-up candidate")
+		}
+		seen[c.Hash] = true
+	}
+	if !seen[sha256Hex(enabled)] || !seen[sha256Hex(unrelated)] {
+		t.Fatalf("candidates lost enabled/unrelated: %+v", cands)
+	}
+
+	if _, err := s.Sticker(ctx, chatA, sha256Hex(disabled)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disabled sticker read err = %v, want not-exist", err)
+	}
+	if _, err := s.Sticker(ctx, chatA, sha256Hex(enabled)); err != nil {
+		t.Fatalf("enabled sticker read: %v", err)
+	}
+	if _, err := s.Sticker(ctx, chatA, sha256Hex(unrelated)); err != nil {
+		t.Fatalf("unrelated private sticker read: %v", err)
+	}
+
+	if _, _, err := s.SoundSticker(ctx, chatA, SoundKey(disabled, legacyAudio)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disabled legacy sound err = %v, want not-exist", err)
+	}
+	if _, _, err := s.SoundSticker(ctx, chatA, SoundKey(disabled, privateAudio)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disabled private sound err = %v, want not-exist", err)
+	}
+	if _, _, err := s.SoundSticker(ctx, chatA, SoundKey(unrelated, unrelatedAudio)); err != nil {
+		t.Fatalf("unrelated private sound: %v", err)
+	}
+}
