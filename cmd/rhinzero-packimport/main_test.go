@@ -113,6 +113,32 @@ func TestRunApplyNeedsExplicitPermission(t *testing.T) {
 	}
 }
 
+func TestRunReportNeverOverwritesSourceOrManifest(t *testing.T) {
+	src := writePool(t, 1)
+	index := filepath.Join(src, "index.json")
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-source-dir", src, "-report", index}, &out, &errOut); code == 0 {
+		t.Fatal("report overwrote the source index")
+	}
+	after, err := os.ReadFile(index)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("source index changed: %v", err)
+	}
+	dst := t.TempDir()
+	manifest := filepath.Join(dst, "_legacy", "manifest.json")
+	args := []string{"-source-dir", src, "-target-dir", dst, "-apply", "-allow-shared-legacy"}
+	if code := run(append(args, "-report", manifest), &out, &errOut); code == 0 {
+		t.Fatal("report overwrote the promoted manifest")
+	}
+	if code := run(args, &out, &errOut); code != 0 {
+		t.Fatalf("imported manifest not intact: exit=%d stderr=%s", code, errOut.String())
+	}
+}
+
 func TestRunApplyPromotesAndRerunIsNoop(t *testing.T) {
 	src := writePool(t, 2)
 	dst := t.TempDir()

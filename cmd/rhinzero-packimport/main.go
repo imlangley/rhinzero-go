@@ -56,7 +56,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		data = append(data, '\n')
 		switch {
 		case reportPath != "":
-			if werr := os.WriteFile(reportPath, data, 0o600); werr != nil && err == nil {
+			f, werr := os.OpenFile(reportPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if werr == nil {
+				_, werr = f.Write(data)
+				if cerr := f.Close(); werr == nil {
+					werr = cerr
+				}
+			}
+			if werr != nil && err == nil {
 				err = fmt.Errorf("write report: %w", werr)
 			}
 		default:
