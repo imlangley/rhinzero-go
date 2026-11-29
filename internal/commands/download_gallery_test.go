@@ -3,17 +3,70 @@ package commands
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/download"
+	mediaffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	"github.com/imlangley/rhinzero-go/internal/wa"
 )
 
 type galleryExec func(download.ExecOptions) error
+
+func TestGalleryVideoSpecNormalizesCodec(t *testing.T) {
+	converterVideoBytes(t) // Reuse the existing native-tool availability check.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vp9.mp4")
+	cmd := exec.Command(mediaffmpeg.NewRunner().Bin, "-v", "error", "-nostdin",
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-an", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("VP9 fixture: %v: %s", err, out)
+	}
+	d := &Deps{}
+	spec, err := d.galleryItemSpec(context.Background(), path, "caption")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Kind != wa.MediaKindVideo || spec.MimeType != "video/mp4" || spec.Caption != "caption" {
+		t.Fatalf("normalized spec = %s/%s/%q", spec.Kind, spec.MimeType, spec.Caption)
+	}
+	output := filepath.Join(dir, "normalized.mp4")
+	if err := os.WriteFile(output, spec.Data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probe := os.Getenv("FFPROBE_BINARY")
+	if probe == "" {
+		probe = "ffprobe"
+	}
+	data, err := exec.Command(probe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", output).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct {
+		Streams []struct {
+			Codec  string `json:"codec_name"`
+			Pixels string `json:"pix_fmt"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(data, &info); err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Streams) != 1 || info.Streams[0].Codec != "h264" || info.Streams[0].Pixels != "yuv420p" {
+		t.Fatalf("uploaded gallery codec remains incompatible: %s", data)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := d.galleryItemSpec(ctx, path, "caption"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("normalization lost cancellation: %v", err)
+	}
+}
 
 func (f galleryExec) Run(_ context.Context, opts download.ExecOptions) (string, string, error) {
 	return "", "", f(opts)

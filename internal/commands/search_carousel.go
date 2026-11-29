@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 var (
@@ -165,10 +165,10 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 	return true, nil
 }
 
-// sendGalleryAsCarousel sends the metadata bubble, then one card per finished
-// gallery image or video (v1 downloader.js sendGalleryCarousel: 2-10 slides).
-// handled=false means no media went out and the caller keeps the existing
-// album/sequential path (the metadata bubble may already exist).
+// sendGalleryAsCarousel sends ONE stanza for a finished gallery: the metadata
+// caption rides the outer body, and each card gets a kind/position label
+// (v1 downloader.js sendGalleryCarousel: 2-10 slides). handled=false means
+// nothing was sent and the caller keeps the existing album/sequential path.
 func (d *Deps) sendGalleryAsCarousel(ctx context.Context, chatJID, quotedID string, paths []string, caption string, platform download.Platform) (bool, error) {
 	if len(paths) < 2 || len(paths) > 10 || d.Media == nil || d.InteractiveSender == nil {
 		return false, nil
@@ -178,12 +178,15 @@ func (d *Deps) sendGalleryAsCarousel(ctx context.Context, chatJID, quotedID stri
 		return false, nil
 	}
 	cards := make([]interactive.CarouselCard, 0, len(paths))
-	for _, path := range paths {
+	for i, path := range paths {
 		spec, err := d.galleryItemSpec(ctx, path, "")
 		if err != nil {
 			return false, nil
 		}
-		card := interactive.CarouselCard{Body: filepath.Base(path), Footer: string(platform)}
+		card := interactive.CarouselCard{
+			Body:   fmt.Sprintf("%s %d/%d", galleryKindLabel(spec.Kind), i+1, len(paths)),
+			Footer: galleryPlatformLabel(platform),
+		}
 		switch spec.Kind {
 		case wa.MediaKindImage:
 			leaf, err := prep.PrepareMediaLeaf(ctx, "image", spec.Data)
@@ -202,17 +205,55 @@ func (d *Deps) sendGalleryAsCarousel(ctx context.Context, chatJID, quotedID stri
 		}
 		cards = append(cards, card)
 	}
-	msg, err := interactive.BuildCarousel("Galeri", fmt.Sprintf("%d media", len(cards)), "", cards)
+	msg, err := interactive.BuildCarousel("Galeri", caption, "", cards)
 	if err != nil {
 		return false, nil
 	}
-	// Metadata stays its own first bubble; the cards carry no caption.
-	if err := d.sendCaptionText(ctx, chatJID, quotedID, caption); err != nil {
-		slog.Warn("gallery_carousel_caption_failed", "err", err.Error())
-		return false, nil
+	// The carousel replaces the old separate metadata bubble, so it must carry
+	// the command quote itself. Only the trusted envelope that names this exact
+	// command leaf in this chat is used; no id-only quote is invented.
+	if ci := carouselQuoteContextInfo(ctx, chatJID, quotedID); ci != nil {
+		if err := interactive.SetInteractiveContextInfo(msg, ci); err != nil {
+			return false, nil
+		}
 	}
 	if err := d.InteractiveSender.SendInteractive(ctx, chatJID, msg); err != nil {
 		return true, fmt.Errorf("gallery carousel: %w", err)
 	}
 	return true, nil
+}
+
+// galleryKindLabel names a card's media kind without leaking a filename.
+func galleryKindLabel(kind wa.MediaKind) string {
+	if kind == wa.MediaKindVideo {
+		return "Video"
+	}
+	return "Foto"
+}
+
+// galleryPlatformLabel titles the card footer; an unknown platform still gets a
+// human label instead of an empty footer.
+func galleryPlatformLabel(platform download.Platform) string {
+	name := strings.TrimSpace(string(platform))
+	if name == "" {
+		return "UNDUHAN"
+	}
+	return strings.ToUpper(name)
+}
+
+// carouselQuoteContextInfo returns the quote for the inbound command leaf the
+// dispatcher installed, and only when quotedID names that same leaf in this
+// chat. A bare id, another chat or a missing envelope yields no quote.
+func carouselQuoteContextInfo(ctx context.Context, chatJID, quotedID string) *waE2E.ContextInfo {
+	env, ok := dispatch.ReplyEnvelope(ctx)
+	if !ok || quotedID == "" || env.MessageID == "" || env.ChatJID != chatJID || quotedID != env.MessageID {
+		return nil
+	}
+	return wa.QuoteContextInfo(wa.ReplyKey{
+		RemoteJID:   env.ChatJID,
+		ID:          env.MessageID,
+		Participant: env.SenderJID,
+		FromMe:      env.IsFromMe,
+		Quoted:      env.Raw,
+	})
 }

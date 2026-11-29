@@ -449,8 +449,10 @@ func (f *fakeAPIResolver) Resolve(_ context.Context, raw string, platform downlo
 		item := &f.result.Items[i]
 		if item.Path == "" {
 			item.Path = filepath.Join(dir, fmt.Sprintf("api-item-%d", i+1))
-			data := []byte("\x00\x00\x00\x18ftypmp42isommp42")
-			if item.Mode == download.ModeImage {
+			var data []byte
+			if item.Mode == download.ModeVideo {
+				data = converterVideoBytes(f.t)
+			} else {
 				data = apiJPEGBytes(f.t)
 			}
 			if err := os.WriteFile(item.Path, data, 0o600); err != nil {

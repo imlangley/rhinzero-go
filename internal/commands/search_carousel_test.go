@@ -5,16 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // carouselMedia adds the upload seam the carousel needs; it deliberately does
@@ -257,16 +262,15 @@ func TestSearchCarouselSendFailureIsFinal(t *testing.T) {
 }
 
 // mixedGalleryExec writes one PNG and one MP4 so the all-image pre-check fails.
-type mixedGalleryExec struct{}
+// The MP4 must be a real ffmpeg fixture: galleryItemSpec normalizes videos, so
+// a header-only fake is rejected before any card is built.
+type mixedGalleryExec struct{ video []byte }
 
 func (f *mixedGalleryExec) Run(ctx context.Context, opts download.ExecOptions) (string, string, error) {
 	if _, _, err := (&galleryAlbumExec{names: []string{"a.png"}}).Run(ctx, opts); err != nil {
 		return "", "", err
 	}
-	head := append([]byte{0, 0, 0, 0x18}, []byte("ftypisom")...)
-	data := make([]byte, len(head)+32)
-	copy(data, head)
-	if err := os.WriteFile(filepath.Join(opts.Dir, "b.mp4"), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(opts.Dir, "b.mp4"), f.video, 0o600); err != nil {
 		return "", "", err
 	}
 	return "", "", nil
@@ -282,8 +286,8 @@ func TestGalleryCarouselAllImages(t *testing.T) {
 	if err := d.sendGalleryDownload(context.Background(), &galleryAlbumExec{names: []string{"a.png", "b.png"}}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
 		t.Fatalf("sendGalleryDownload: %v", err)
 	}
-	if len(media.replies) != 1 {
-		t.Fatalf("metadata bubbles = %d, want 1 before the carousel", len(media.replies))
+	if len(media.replies) != 0 {
+		t.Fatalf("separate metadata bubbles = %d, want the carousel only", len(media.replies))
 	}
 	if len(media.images) != 0 {
 		t.Fatalf("sequential images = %d, want none", len(media.images))
@@ -291,12 +295,18 @@ func TestGalleryCarouselAllImages(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("interactive sends = %d, want the carousel", len(sent))
 	}
+	if body := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(body, "DOWNLOAD") || !strings.Contains(body, "File: a.png") {
+		t.Fatalf("carousel body = %q, want the metadata caption inside it", body)
+	}
 	cards := carouselCards(t, sent[0])
 	if len(cards) != 2 {
 		t.Fatalf("cards = %d, want 2", len(cards))
 	}
-	if got := cards[0].GetBody().GetText(); got != "a.png" {
-		t.Fatalf("card body = %q, want the filename", got)
+	if got := cards[0].GetBody().GetText(); got != "Foto 1/2" {
+		t.Fatalf("card body = %q, want the kind/position label", got)
+	}
+	if strings.Contains(cards[0].GetBody().GetText(), "a.png") {
+		t.Fatal("card body leaked the raw filename")
 	}
 	if _, ok := cardButtonNames(t, cards[0])["cta_url"]; ok {
 		t.Fatal("gallery cards must not carry a Source cta_url")
@@ -310,7 +320,7 @@ func TestGalleryMixedBatchSendsVideoCard(t *testing.T) {
 	var sent []*waE2E.Message
 	withPagerSender(d, &sent, nil)
 
-	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
+	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{video: converterVideoBytes(t)}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
 		t.Fatalf("sendGalleryDownload: %v", err)
 	}
 	if len(media.images) != 0 || len(media.videos) != 0 {
@@ -337,8 +347,209 @@ func TestGalleryMixedBatchSendsVideoCard(t *testing.T) {
 			t.Fatalf("card %q lacks hasMediaAttachment", card.GetBody().GetText())
 		}
 	}
-	if headers["a.png"] != "image" || headers["b.mp4"] != "video" {
-		t.Fatalf("card headers = %v, want image a.png + video b.mp4", headers)
+	if headers["Foto 1/2"] != "image" || headers["Video 2/2"] != "video" {
+		t.Fatalf("card headers = %v, want image on Foto 1/2 + video on Video 2/2", headers)
+	}
+}
+
+// TestGalleryCarouselPlatformLabels pins the single-bubble card contract across
+// platform constants: kind/position labels, titled footer, no filename, and no
+// fabricated quote without a trusted dispatch envelope.
+func TestGalleryCarouselPlatformLabels(t *testing.T) {
+	dir := t.TempDir()
+	pngPath := filepath.Join(dir, "a.png")
+	if err := os.WriteFile(pngPath, tinySearchPNG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mp4Path := filepath.Join(dir, "b.mp4")
+	if err := os.WriteFile(mp4Path, converterVideoBytes(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		platform download.Platform
+		footer   string
+	}{
+		{download.PlatformYouTube, "YOUTUBE"},
+		{download.PlatformTikTok, "TIKTOK"},
+		{download.PlatformFacebook, "FACEBOOK"},
+		{download.PlatformVimeo, "VIMEO"},
+		{download.PlatformDailymotion, "DAILYMOTION"},
+		{download.PlatformTwitch, "TWITCH"},
+		{download.PlatformSoundCloud, "SOUNDCLOUD"},
+		{download.PlatformBandcamp, "BANDCAMP"},
+		{download.PlatformMixcloud, "MIXCLOUD"},
+		{download.PlatformInstagram, "INSTAGRAM"},
+		{download.PlatformX, "X"},
+		{download.PlatformReddit, "REDDIT"},
+		{download.PlatformPinterest, "PINTEREST"},
+		{download.PlatformSpotify, "SPOTIFY"},
+		{download.PlatformMediaFire, "MEDIAFIRE"},
+		{download.PlatformGitHub, "GITHUB"},
+		{download.PlatformRednote, "REDNOTE"},
+		{download.PlatformUnknown, "UNDUHAN"},
+	} {
+		t.Run(string(tc.platform), func(t *testing.T) {
+			media := &carouselMedia{fakeMedia: &fakeMedia{}}
+			d := &Deps{Media: media, TempDir: t.TempDir()}
+			var sent []*waE2E.Message
+			withPagerSender(d, &sent, nil)
+
+			handled, err := d.sendGalleryAsCarousel(context.Background(), galleryAlbumChat, "cmd-1", []string{pngPath, mp4Path}, "Judul\nUploader", tc.platform)
+			if err != nil || !handled {
+				t.Fatalf("handled/err = %v/%v", handled, err)
+			}
+			if len(media.replies) != 0 {
+				t.Fatalf("separate bubbles = %d, want the carousel only", len(media.replies))
+			}
+			if len(sent) != 1 {
+				t.Fatalf("interactive sends = %d, want 1", len(sent))
+			}
+			outer := sent[0].GetInteractiveMessage()
+			if got := outer.GetBody().GetText(); got != "Judul\nUploader" {
+				t.Fatalf("outer body = %q, want the metadata caption", got)
+			}
+			if outer.GetContextInfo() != nil {
+				t.Fatal("bare caller must not fabricate a quote")
+			}
+			cards := carouselCards(t, sent[0])
+			for i, want := range []string{"Foto 1/2", "Video 2/2"} {
+				got := cards[i].GetBody().GetText()
+				if got != want {
+					t.Fatalf("card %d body = %q, want %q", i, got, want)
+				}
+				if strings.Contains(got, filepath.Base(pngPath)) || strings.Contains(got, filepath.Base(mp4Path)) {
+					t.Fatalf("card %d body leaked a filename", i)
+				}
+				if got := cards[i].GetFooter().GetText(); got != tc.footer {
+					t.Fatalf("card %d footer = %q, want %q", i, got, tc.footer)
+				}
+			}
+		})
+	}
+}
+
+// dispatchGalleryQuote runs one bounded test command through the REAL
+// dispatch.Dispatcher so guards.go installs the reply envelope, then returns the
+// outer carousel ContextInfo the gallery send produced. quotedIDArg and
+// chatArg let a case pass a mismatched id/chat on purpose.
+func dispatchGalleryQuote(t *testing.T, msgID, envChat, quotedIDArg, chatArg string) *waE2E.ContextInfo {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: filepath.Join(dir, "quote.sqlite")})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if err := db.AddCredits(context.Background(), userJID, 100); err != nil {
+		t.Fatalf("credits: %v", err)
+	}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	deps := &Deps{Media: media, TempDir: t.TempDir()}
+	var sent []*waE2E.Message
+	deps.InteractiveSender = interactiveSenderFunc(func(ctx context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		dispatch.RecordEffect(ctx)
+		return nil
+	})
+
+	gdir := t.TempDir()
+	pngPath := filepath.Join(gdir, "a.png")
+	if err := os.WriteFile(pngPath, tinySearchPNG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{pngPath, pngPath}
+
+	reg := dispatch.NewRegistry()
+	var handlerErr, returnErr error
+	if err := reg.Register(dispatch.RouteSpec{
+		Name: "galleryquote",
+		Handler: func(ctx context.Context, cc *dispatch.CommandContext) error {
+			handled, err := deps.sendGalleryAsCarousel(ctx, chatArg, quotedIDArg, paths, "caption", download.PlatformInstagram)
+			handlerErr = err
+			if err != nil || !handled {
+				returnErr = fmt.Errorf("gallery carousel not handled: handled=%v err=%v", handled, err)
+				return returnErr
+			}
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	d := &dispatch.Dispatcher{
+		Router:  reg.Freeze(),
+		Credits: credits.NewService(db),
+		DB:      db,
+		Deduper: ingest.NewDeduper(0, 0, 0),
+		Reply:   media,
+		Owner:   func(string, string) bool { return false },
+		Logger:  slog.New(slog.DiscardHandler),
+	}
+	env := ingest.Envelope{
+		MessageID: msgID, ChatJID: envChat, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "galleryquote",
+		Prefix: ".", Raw: &waE2E.Message{Conversation: proto.String("the command leaf")},
+	}
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK (handlerErr=%v returnErr=%v sent=%d replies=%q)",
+			got, handlerErr, returnErr, len(sent), media.replies)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want 1", len(sent))
+	}
+	return sent[0].GetInteractiveMessage().GetContextInfo()
+}
+
+// TestGalleryCarouselQuoteFromTrustedEnvelope proves the single merged bubble
+// quotes the real command leaf (id + participant + raw leaf) when the public
+// Dispatcher installed the envelope, and refuses a wrong id or wrong chat.
+func TestGalleryCarouselQuoteFromTrustedEnvelope(t *testing.T) {
+	ci := dispatchGalleryQuote(t, "cmd-quote-1", userJID, "cmd-quote-1", userJID)
+	if ci == nil {
+		t.Fatal("trusted command leaf produced no quote")
+	}
+	if ci.GetStanzaID() != "cmd-quote-1" || ci.GetParticipant() != userJID {
+		t.Fatalf("quote key = %q/%q", ci.GetStanzaID(), ci.GetParticipant())
+	}
+	if got := ci.GetQuotedMessage().GetConversation(); got != "the command leaf" {
+		t.Fatalf("quoted leaf = %q, want the raw command leaf", got)
+	}
+	if ci := dispatchGalleryQuote(t, "cmd-quote-2", userJID, "some-other-id", userJID); ci != nil {
+		t.Fatalf("mismatched id fabricated a quote: %+v", ci)
+	}
+	if ci := dispatchGalleryQuote(t, "cmd-quote-3", userJID, "cmd-quote-3", "628999999999@s.whatsapp.net"); ci != nil {
+		t.Fatalf("wrong chat fabricated a quote: %+v", ci)
+	}
+}
+
+// TestGalleryCarouselSendFailureNoReplay pins the ambiguous-send invariant on
+// the shared prepared path: the send error keeps its cause and is marked
+// album-partial, and nothing is replayed sequentially or as a caption bubble.
+func TestGalleryCarouselSendFailureNoReplay(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+	var sent []*waE2E.Message
+	marker := errors.New("interactive down")
+	withPagerSender(d, &sent, marker)
+
+	err := d.sendGalleryDownload(context.Background(), &galleryAlbumExec{names: []string{"a.png", "b.png"}}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{})
+	if !errors.Is(err, marker) {
+		t.Fatalf("err = %v, want the send cause", err)
+	}
+	if !errors.Is(err, errAlbumPartial) {
+		t.Fatalf("err = %v, want the album-partial marker", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want exactly the ambiguous attempt", len(sent))
+	}
+	if len(media.images) != 0 || len(media.videos) != 0 {
+		t.Fatalf("ambiguous send replayed sequentially: images=%d videos=%d", len(media.images), len(media.videos))
+	}
+	if len(media.replies) != 0 {
+		t.Fatalf("metadata bubble sent after the carousel attempt: %v", media.replies)
 	}
 }
 
@@ -352,7 +563,7 @@ func TestGalleryVideoLeafPrepareFailureFallsBack(t *testing.T) {
 	var sent []*waE2E.Message
 	withPagerSender(d, &sent, nil)
 
-	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
+	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{video: converterVideoBytes(t)}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
 		t.Fatalf("sendGalleryDownload: %v", err)
 	}
 	if len(sent) != 0 {

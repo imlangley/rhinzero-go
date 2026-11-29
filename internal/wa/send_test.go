@@ -49,7 +49,7 @@ func TestReplyContextInfoCarriesQuotedLeaf(t *testing.T) {
 // name, PTT, GifPlayback and the optional quote land on the right leaf, and a
 // non-document kind never carries a file name.
 func TestBuildMediaMessageFields(t *testing.T) {
-	resp := whatsmeow.UploadResponse{URL: "https://mm", DirectPath: "/p", FileLength: 42}
+	resp := whatsmeow.UploadResponse{URL: "https://mm", DirectPath: "/p", FileLength: 42, StreamingSidecar: []byte("real-upload-sidecar")}
 	quote := &ReplyKey{RemoteJID: "62811@s.whatsapp.net", ID: "Q1", Participant: "62822@s.whatsapp.net"}
 
 	audio := buildMediaMessage(MediaSpec{Kind: MediaKindAudio, MimeType: "audio/ogg; codecs=opus", PTT: true, Quote: quote}, resp)
@@ -66,6 +66,9 @@ func TestBuildMediaMessageFields(t *testing.T) {
 
 	video := buildMediaMessage(MediaSpec{Kind: MediaKindVideo, MimeType: "video/mp4", Caption: "cap", GifPlayback: true}, resp)
 	vm := video.GetVideoMessage()
+	if string(vm.GetStreamingSidecar()) != string(resp.StreamingSidecar) {
+		t.Fatal("video dropped streaming sidecar from the upload response")
+	}
 	if !vm.GetGifPlayback() {
 		t.Fatal("gif playback flag not set")
 	}
