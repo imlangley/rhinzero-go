@@ -118,20 +118,20 @@ View-once tidak wajib. v1 mengirim seluruh varian menu fake-quote sebagai bare `
 
 Perbedaan: album (`wa/album.go`, `AlbumMessage` parent + child berasosiasi) mengirim media mentah bergrup tanpa aksi per item; carousel (`interactiveMessage.carouselMessage.cards`, whatsmeow `InteractiveMessage_CarouselMessage` sudah ada di pin) mengirim kartu swipe dengan header media + body + tombol native-flow per kartu. v1 memakai carousel untuk hasil image search (kartu per gambar + tombol `Source` cta_url + `Next` di kartu terakhir, `search.js:100-159`) dan gallery downloader (`downloader.js:187`).
 
-Operator memutuskan (2026-11-28): carousel jadi **opsi** pengganti album, bukan penggihan paksa. Bentuk: capability seam `CarouselMessenger` paralel dengan `GalleryAlbumMessenger`, pemilih per perintah/config; default tetap album (terbukti render di perangkat operator), carousel opsional untuk image-source batch. Karena kartu carousel bawa tombol per item (Source/Next), pager quick-reply terpisah bisa dihilangkan saat mode carousel aktif — navigasi Next pindah ke kartu terakhir.
+Keputusan terbaru operator (2026-11-28): carousel jadi default untuk batch image di jalur yang mendukungnya; album tetap tersedia sebagai pilihan dan fallback. Pada rilis `1f08b13`, jalur pencarian ini baru terhubung untuk Safebooru dan Openverse; `.pin`, Danbooru, Waifu, Neko, dan Pixiv masih lewat album/sequential + pager. Saat carousel berhasil terkirim, tombol Next di kartu terakhir menggantikan pager terpisah.
 
 Prasyarat implementasi (semua sudah ada di repo):
-- Node `<biz interactive native_flow>`: `interactive.InteractiveAdditionalNodes` sudah menginjeksi untuk interactiveMessage; `needsBizNode` perlu diperluas cek `msg.InteractiveMessage.GetCarouselMessage() != nil` (bare carousel-only tidak terdeteksi saat ini karena field `InteractiveMessage` memang sudah non-nil — verifikasi unwrap, bukan asumsi).
+- Node `<biz interactive native_flow>`: `interactive.InteractiveAdditionalNodes` sudah menginjeksi untuk bare carousel; `needsBizNode` mengenali `InteractiveMessage` yang berisi carousel.
 - Upload header per kartu: `PrepareMediaLeaf` (image/video) sudah ada di `waAdapter`; kartu carousel butuh leaf image/upload + `hasMediaAttachment` per kartu seperti `uploadCardMedia` v1.
 - Builder baru di `internal/wa/interactive` yang membangun `carouselMessage{cards, messageVersion:1}`; ikuti pola bare (tanpa view-once wrapper) sesuai keputusan fake quote; v1 memakai view-once untuk ini, jadi kalau bare gagal render, fallback ke view-once hanya dengan bukti perangkat.
-- Partial/dedupe: carousel satu stanza (berbeda dari album parent+children), jadi gagal = tidak ada yang terkirim; aman di-retry sequential tanpa risiko duplikasi parent/child.
+- Partial/dedupe: album boleh menjadi fallback bila carousel belum dicoba dikirim. Gagal setelah `SendInteractive` dicoba dapat berarti status kirim tidak diketahui; jangan replay sebagai album.
 - Caption/batas: body bubble memuat ringkasan query/rentang yang sama dengan kontrak caption batch; jumlah kartu ikuti `search.MaxAmount`; tetap tanpa `description` pada row/tombol.
 
-Risiko render: v1 membungkus carousel dalam view-once (`search.js:146-158`) dan Go belum punya bukti perangkat untuk bare carousel; operator sudah mengonfirmasi album/status/rich HTML, tetapi belum carousel. Uji perangkat wajib sebelum jadi default.
+Risiko render: v1 membungkus carousel dalam view-once (`search.js:146-158`). Rilis Go memakai bare carousel pada jalur yang sudah terhubung, tetapi render belum terverifikasi. Uji jalur yang benar-benar mengirim carousel sebelum menilai perlu tidaknya wrapper.
 
 ### Thumbnail default
 
-Operator menetapkan thumbnail default menu sebagai `assets/thumbnail.jpg` (file di-copy 2026-11-28, operator-local: git-ignored seperti font). Pola v1 (`others.js:9-26`): file lokal lebih dulu, fallback URL config (`menu.thumbnailUrl`) dengan bound 1 MiB/15s/content-type image, cache proses; gagal = header teks saja, tanpa payload palsu. Go mengikuti pola ini: file lokal `assets/thumbnail.jpg` + fallback URL config, dipakai untuk header media menu (`default`/`linkpreview`/`catalog`), quoted product/order/location buatan, dan submenu `--content`. Header media tetap lewat `PrepareMediaLeaf`/upload normal; `jpegThumbnail` quoted boleh memakai byte thumbnail langsung (field proto memang jpeg bytes). Font meme `data/impact.ttf` juga sudah di-copy ke repo root (tetap git-ignored karena lisensi Microsoft; runtime load path tidak berubah).
+Operator menetapkan `assets/thumbnail.jpg` sebagai thumbnail default menu. File ini tersedia di checkout lokal dan di-ignore Git seperti font `data/impact.ttf`. Loader di `1f08b13` membaca override `RHINZERO_MENU_THUMBNAIL` atau file lokal untuk quote menu/submenu, termasuk ringkasan `catalog`. Fallback URL (`menu.thumbnailUrl`) dan pemakaian aset default sebagai header media masih rencana, bukan kemampuan rilis ini. Keberadaan aset di VPS belum diverifikasi.
 
 | Prioritas | Fitur/flow | Surface yang disarankan | Nilai fungsional |
 | --- | --- | --- | --- |
@@ -201,12 +201,17 @@ Ini kontrak kerja untuk tahap implementasi berikutnya, bukan perubahan kode pada
 - Perubahan sempit image-source: `gofmt` pada file sendiri, `go test ./internal/commands -run 'Search|Pinterest|Album|Caption'` (sesuaikan nama test aktual), `git diff --check`.
 - Setelah semua perubahan disetujui dan direkonsiliasi: gate repo sesuai `AGENTS.md` (`go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on ./...`, `golangci-lint run`, `git diff --check`). Tidak ada deploy/device test tanpa instruksi dan bukti aktual.
 
+## Bukti WhatsApp dari operator — PR #29 (`1f08b13`)
+
+- `.menu interactive-product`: kartu produk dan tombol Menu terlihat. `.menu interactive-order`: kartu order dan tombol Menu terlihat. `.menu location`: kartu lokasi, peta, dan tombol Menu terlihat.
+- `.menu umum --content`: quote order `Umum Menu` dan daftar command berbingkai terlihat. Beberapa baris panjang terlipat di luar garis kiri frame.
+- `.menu catalog`: picker polos terlihat. Awal bubble ringkasan tidak masuk screenshot, sehingga quote produk pada ringkasan belum terverifikasi. Loader rilis membaca file lokal/override env; deployment binary saja tidak membuktikan aset yang di-ignore Git sudah tersedia di VPS.
+- `.pin`: album lima gambar, caption query/rentang tanpa `Pinterest #N`, dan tombol `Lagi` di bubble terpisah terlihat. Ini menguji album/pager, bukan carousel. Belum ada bukti tap tombol, isi picker, atau hasil di kedua klien dari rangkaian ini.
+
 ## Belum dipastikan
 
-- Audit ini statis. Tidak ada service, akun WhatsApp, atau device yang dijalankan untuk dokumen ini.
-- Operator mengonfirmasi album, group status, dan rich HTML render di WhatsApp Android dan Web desktop. Menu/pager native, sticker-pack, CTA/list, preview, serta caption jenis media lain belum dikonfirmasi di dokumen ini.
-- Varian menu `location`, `interactive-product`, `interactive-order` belum dikirim di Go; jawaban sekarang berupa teks jujur, bukan payload palsu. Operator memutuskan fake quote + submenu diporting (koordinat/identitas produk dianggap tersedia, `rich` scope-out); v1 membuktikan fake quote menu dikirim bare interactiveMessage tanpa view-once, tetap uji perangkat per varian karena kombinasi quoted+interactive belum pernah dikirim Go.
-- Thumbnail default `assets/thumbnail.jpg` sudah di-copy (35 KB, operator-local git-ignored) dan `data/impact.ttf` juga di-copy (git-ignored lisensi; runtime path tidak berubah). Pola v1 lokal-file dulu lalu fallback URL config dengan bound. Implementasi mengikuti keputusan itu.
+- Operator sebelumnya mengonfirmasi album, group status, dan rich HTML render di WhatsApp Android dan Web desktop. Untuk rilis ini, quote `catalog`, thumbnail, bare carousel, aksi picker/pager, sticker-pack, CTA, dan caption jenis media lain masih butuh bukti tersendiri. `.menu rich` tetap di luar scope.
+- Thumbnail default `assets/thumbnail.jpg` dan font `data/impact.ttf` tersedia di checkout lokal dan di-ignore Git. Loader thumbnail pada rilis ini membaca override env atau file lokal; fallback URL masih rencana. Keberadaan thumbnail di VPS belum dicek dari QA ini.
 - Caption image-source saat ini menggabungkan judul fallback dan ringkasan batch; keputusan apakah judul fallback hilang untuk semua provider atau hanya Pinterest perlu persetujuan sebelum memperluas scope.
 - Metadata downloader dapat menyertakan source URL; caption audio dapat memerlukan dua pesan; album child index memiliki bukti proto, tetapi rendering child/order tetap perlu uji device.
 - Audit menemukan komentar lama yang menyatakan adapter live belum mendukung album/document; implementasi aktual mendukung keduanya. Komentar itu tidak diubah dalam scope dokumentasi ini.

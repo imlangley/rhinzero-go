@@ -79,9 +79,31 @@ func TestCarouselBuilderRejectsBadCards(t *testing.T) {
 	if _, err := BuildCarousel("h", "b", "", []CarouselCard{{Body: "no header"}}); err == nil {
 		t.Fatal("card without media and title must error")
 	}
+	if _, err := BuildCarousel("h", "b", "", []CarouselCard{{
+		ImageLeaf: &waE2E.ImageMessage{}, VideoLeaf: &waE2E.VideoMessage{},
+	}}); err == nil {
+		t.Fatal("card with both image and video must error")
+	}
 	// A text-only card is valid.
 	if _, err := BuildCarousel("h", "b", "", []CarouselCard{{Title: "Text card"}}); err != nil {
 		t.Fatalf("text card: %v", err)
+	}
+}
+
+// TestCarouselBuilderVideoHeader pins the mixed-media path: a video leaf rides
+// the same header oneof v1's sendGalleryCarousel sets.
+func TestCarouselBuilderVideoHeader(t *testing.T) {
+	video := &waE2E.VideoMessage{URL: protoString("https://cdn/x.mp4")}
+	msg, err := BuildCarousel("Galeri", "2 media", "", []CarouselCard{{VideoLeaf: video, Body: "b.mp4"}})
+	if err != nil {
+		t.Fatalf("BuildCarousel: %v", err)
+	}
+	card := msg.GetInteractiveMessage().GetCarouselMessage().GetCards()[0]
+	if card.GetHeader().GetVideoMessage() == nil || !card.GetHeader().GetHasMediaAttachment() {
+		t.Fatal("card header video/hasMediaAttachment missing")
+	}
+	if card.GetHeader().GetTitle() != "" {
+		t.Fatalf("video card also carries a title %q", card.GetHeader().GetTitle())
 	}
 }
 

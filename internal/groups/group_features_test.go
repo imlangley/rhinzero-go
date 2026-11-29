@@ -26,6 +26,18 @@ func TestKnownFeatureAndApply(t *testing.T) {
 	if FeatureEnabled(f, "mute") {
 		t.Fatal("mute should be off")
 	}
+	// ai_interactive is wired: the runtime reads AIInteractiveEnabled.
+	if act, ok := KnownFeature("ai_interactive"); !ok || !act.Wired || !act.Group {
+		t.Fatalf("ai_interactive must be a known wired group feature: %+v ok=%v", act, ok)
+	}
+	ApplyGroupFeature(&f, "ai_interactive", true)
+	if !FeatureEnabled(f, "ai_interactive") || !f.AIInteractiveEnabled(false) {
+		t.Fatal("ai_interactive on must persist and enable the group gate")
+	}
+	ApplyGroupFeature(&f, "ai_interactive", false)
+	if FeatureEnabled(f, "ai_interactive") || f.AIInteractiveEnabled(true) {
+		t.Fatal("ai_interactive off must override the global flag")
+	}
 }
 
 func TestShouldModerateAdminBypass(t *testing.T) {

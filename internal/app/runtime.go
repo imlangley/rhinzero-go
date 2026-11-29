@@ -76,6 +76,10 @@ type pendingWiring struct {
 	// transcribeAudio is the offline DM audio seam; production uses the same
 	// XTerm route as .transcribe, tests swap it to stay hermetic.
 	transcribeAudio func(context.Context, ingest.Envelope, []byte) (string, error)
+	// botLID is the bot's own LID as reported by the live client store; empty
+	// when unpaired/headless. Group mention/reply matching accepts either the
+	// PN (cmdDeps.BotJID) or this LID, never cross-namespace digits.
+	botLID string
 }
 
 // wireRuntime builds every dispatch-facing subsystem. Called once from Boot
@@ -283,6 +287,11 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	wiring.cmdDeps.GroupLister = adapter
 	wiring.cmdDeps.DownloadMedia = adapter.downloadMedia
 	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
+	// The bot's LID (when the store reports one) lets group mention/reply
+	// triggers match an LID-addressed group; empty falls back to the PN alone.
+	if _, lid := adapter.ownJIDs(); !lid.IsEmpty() {
+		wiring.botLID = lid.ToNonAD().String()
+	}
 	wiring.cmdDeps.EphemeralToggle = buildEphemeralToggle(svc, wiring.cmdDeps.BotJID)
 	wiring.cmdDeps.InteractiveSender = adapter
 	wiring.cmdDeps.GameRenderer = adapter
@@ -1832,7 +1841,21 @@ func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
 	if env.IsGroup {
 		return a.resolveGroupAutoAI(env, cfg, isOwner)
 	}
-	if !cfg.Cfg.AIInteractive.Private {
+	// A validated PN sender may carry an explicit `.on/.off ai` override in
+	// their own profile; unset inherits the configured default. A LID-only
+	// frame has no trusted PN key, so it inherits too. A corrupt/unreadable
+	// profile fails closed instead of guessing.
+	enabled := cfg.Cfg.AIInteractive.Private
+	if key, ok := credits.PhoneUserJID(env.SenderJID); ok && a.Store != nil {
+		v, set, err := a.Store.GetAIInteractiveOverride(context.Background(), key)
+		if err != nil {
+			return false
+		}
+		if set {
+			enabled = v
+		}
+	}
+	if !enabled {
 		return false
 	}
 	// Owners bypass the OTP/machine guard: an owner's plain DM always reaches
@@ -1860,8 +1883,12 @@ func (a *App) resolveGroupAutoAI(env ingest.Envelope, snap *config.FileConfig, i
 	wiring := a.pending
 	a.mu.Unlock()
 	botJID := ""
-	if wiring != nil && wiring.cmdDeps != nil {
-		botJID = wiring.cmdDeps.BotJID
+	botLID := ""
+	if wiring != nil {
+		if wiring.cmdDeps != nil {
+			botJID = wiring.cmdDeps.BotJID
+		}
+		botLID = wiring.botLID
 	}
 	// Same nickname fallback the runtime used to build the engine identity
 	// (wireRuntime: an empty configured nickname defaults to "rhin").
@@ -1869,7 +1896,7 @@ func (a *App) resolveGroupAutoAI(env ingest.Envelope, snap *config.FileConfig, i
 	if nickname == "" {
 		nickname = "rhin"
 	}
-	if !groupAITriggered(env, nickname, botJID) {
+	if !groupAITriggered(env, nickname, botJID, botLID) {
 		return false
 	}
 	// Same OTP/machine guard as private; owners bypass it.
@@ -1880,18 +1907,24 @@ func (a *App) resolveGroupAutoAI(env ingest.Envelope, snap *config.FileConfig, i
 }
 
 // groupAITriggered reports v1's real group trigger: a nickname prefix, a bot
-// mention, or a reply to the bot's own message (interactive.js:768-779).
-func groupAITriggered(env ingest.Envelope, nickname, botJID string) bool {
+// mention, or a reply to the bot's own message (interactive.js:768-779). The
+// bot may be addressed by PN or by LID depending on the group; both are tried,
+// namespace-preserving.
+func groupAITriggered(env ingest.Envelope, nickname, botJID, botLID string) bool {
 	nick := strings.ToLower(strings.TrimSpace(nickname))
 	if nick != "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(env.RawText)), nick) {
 		return true
 	}
-	if mentionsBot(env, botJID) {
+	if mentionsBot(env, botJID, botLID) {
 		return true
 	}
 	if env.Quoted != nil && env.Quoted.Participant != "" {
-		if key, ok := personalJIDKey(env.Quoted.Participant); ok {
-			if bot, ok2 := personalJIDKey(botJID); ok2 && key == bot {
+		key, ok := personalJIDKey(env.Quoted.Participant)
+		if !ok {
+			return false
+		}
+		for _, id := range []string{botJID, botLID} {
+			if bot, ok2 := personalJIDKey(id); ok2 && key == bot {
 				return true
 			}
 		}

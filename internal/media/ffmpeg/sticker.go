@@ -148,13 +148,16 @@ func ladderStatic(
 	return nil, TierUsed{}, errors.New("ffmpeg: static image does not fit the WhatsApp sticker budget")
 }
 
-// ladderAnimated walks the animated rungs via encode (v1 videoToWebp).
+// ladderAnimated picks animated rungs via encode (v1 videoToWebp).
 //
-// It first runs v1's complexity predictor: one 1s probe at 512/15/q60 derives
-// the content's true bits-per-pixel-per-frame, then up to three full-length
-// encodes pick the first rung predicted to fit, recomputing the prediction
-// from real bytes after each overshoot. The whole 10-rung ladder remains as a
-// last-resort walk, and only after that does duration shrink (10s -> 6s -> 4s).
+// One 1s probe at 512/15/q60 derives the content's bits-per-pixel-per-frame.
+// The first full-length encode is then the best-quality rung that probe predicts
+// to fit, so a rung is skipped or taken directly instead of walked. After a real
+// overshoot the measured bytes re-anchor the model with extra headroom, and the
+// next pick is again the best predicted-to-fit rung — several rungs below the
+// overshoot when the estimate says so. Duration shrinks (10s -> 6s -> 4s) only
+// once the smallest rung overshoots at full length; those steps are predicted
+// from the measured model too, so a doomed 6s encode is skipped.
 func ladderAnimated(
 	ctx context.Context,
 	encode func(ctx context.Context, tier Tier, durationSeconds float64) ([]byte, error),
@@ -171,16 +174,19 @@ func ladderAnimated(
 	bppf := float64(len(probe)*8) / (512 * 512 * calibrationFPS)
 
 	var (
-		firstErr  error
-		best      []byte
-		bestTier  TierUsed
-		attempted = make(map[string]bool, len(animatedLadder)+2)
+		firstErr       error
+		best           []byte
+		bestTier       TierUsed
+		measured       bool // bppf re-anchored from a real oversize output
+		lastOver       = -1 // worst-quality rung measured oversize at full length
+		smallestOver10 bool
+		attempted      = make(map[string]bool, len(animatedLadder)+2)
 	)
 	tierKey := func(tier Tier, seconds float64) string {
 		return fmt.Sprintf("%d/%d/%d/%g", tier.MaxSide, tier.FPS, tier.Quality, seconds)
 	}
 	// tryRung encodes one rung. A failed encode is remembered, not swallowed,
-	// so a deadline or encoder fault can still surface after the walk.
+	// so a deadline or encoder fault can still surface after the search.
 	tryRung := func(index int, tier Tier, seconds float64) ([]byte, bool, error) {
 		attempted[tierKey(tier, seconds)] = true
 		webp, encErr := encode(ctx, tier, seconds)
@@ -201,28 +207,53 @@ func ladderAnimated(
 			best = out
 			bestTier = TierUsed{Index: index, Tier: tier, Encoder: "ffmpeg", DurationSeconds: seconds}
 		}
-		// The real output measures this content better than the 1s probe.
+		// The real output measures this content better than the 1s probe. The
+		// extra margin keeps the next pick from grazing the limit again, which
+		// is what turns a second overshoot into another full encode.
 		bppf = float64(len(webp)*8) /
-			(float64(tier.MaxSide*tier.MaxSide*tier.FPS) * seconds) / qualityFactor(tier.Quality)
+			(float64(tier.MaxSide*tier.MaxSide*tier.FPS) * seconds) /
+			qualityFactor(tier.Quality) * measuredOvershootMargin
+		measured = true
+		if index > lastOver {
+			lastOver = index
+		}
+		if index == len(animatedLadder)-1 && seconds == maxDurationSeconds {
+			smallestOver10 = true
+		}
 		return nil, false, nil
 	}
 
-	for try := 0; try < maxPredictorTries; try++ {
+	for {
+		// Rungs above lastOver are larger than a real oversize output, so they
+		// are never retried. Among the rest, take the best predicted to fit;
+		// that is the jump: a big overshoot pushes the pick several rungs down.
 		pick := -1
-		for i, tier := range animatedLadder {
-			if attempted[tierKey(tier, maxDurationSeconds)] {
+		for i := lastOver + 1; i < len(animatedLadder); i++ {
+			if attempted[tierKey(animatedLadder[i], maxDurationSeconds)] {
 				continue
 			}
-			if estimateBytes(bppf, tier, maxDurationSeconds) <= target {
+			if estimateBytes(bppf, animatedLadder[i], maxDurationSeconds) <= target {
 				pick = i
 				break
 			}
 		}
 		if pick < 0 {
-			for i := len(animatedLadder) - 1; i >= 0; i-- {
-				if !attempted[tierKey(animatedLadder[i], maxDurationSeconds)] {
-					pick = i
-					break
+			// Nothing is predicted to fit. With a measured anchor, probe the next
+			// rung below it (one step); otherwise the probe says even the smallest
+			// rung is too big, and that rung is the only candidate left.
+			if measured {
+				for i := lastOver + 1; i < len(animatedLadder); i++ {
+					if !attempted[tierKey(animatedLadder[i], maxDurationSeconds)] {
+						pick = i
+						break
+					}
+				}
+			} else {
+				for i := len(animatedLadder) - 1; i >= 0; i-- {
+					if !attempted[tierKey(animatedLadder[i], maxDurationSeconds)] {
+						pick = i
+						break
+					}
 				}
 			}
 		}
@@ -238,23 +269,14 @@ func ladderAnimated(
 		}
 	}
 
-	// Last-resort full walk of the size ladder at full duration.
-	for i, tier := range animatedLadder {
-		if attempted[tierKey(tier, maxDurationSeconds)] {
-			continue
-		}
-		out, ok, err := tryRung(i, tier, maxDurationSeconds)
-		if err != nil {
-			return nil, TierUsed{}, err
-		}
-		if ok {
-			return out, TierUsed{Index: i, Tier: tier, Encoder: "ffmpeg", DurationSeconds: maxDurationSeconds}, nil
-		}
-	}
-
 	// Duration is the true last resort: the smallest rung, shorter animation.
+	// Skip a step the measured model says cannot fit, so 10s oversize on heavy
+	// content goes straight to 4s instead of paying for a doomed 6s encode.
 	smallest := animatedLadder[len(animatedLadder)-1]
 	for _, seconds := range []float64{6, 4} {
+		if smallestOver10 && estimateBytes(bppf, smallest, seconds) > target {
+			continue
+		}
 		out, ok, err := tryRung(len(animatedLadder)-1, smallest, seconds)
 		if err != nil {
 			return nil, TierUsed{}, err

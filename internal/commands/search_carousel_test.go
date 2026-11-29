@@ -2,28 +2,42 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // carouselMedia adds the upload seam the carousel needs; it deliberately does
 // NOT implement GalleryAlbumMessenger so tests cannot silently take the album.
 type carouselMedia struct {
 	*fakeMedia
-	leaves int
+	leaves   int
+	videoErr error
 }
 
-func (m *carouselMedia) PrepareMediaLeaf(_ context.Context, _ string, _ []byte) (*waE2E.Message, error) {
+func (m *carouselMedia) PrepareMediaLeaf(_ context.Context, kind string, _ []byte) (*waE2E.Message, error) {
+	if kind == "video" && m.videoErr != nil {
+		return nil, m.videoErr
+	}
 	m.leaves++
+	if kind == "video" {
+		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{URL: protoString2("https://cdn/card.mp4")}}, nil
+	}
 	return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{URL: protoString2("https://cdn/card.jpg")}}, nil
 }
 
@@ -248,16 +262,15 @@ func TestSearchCarouselSendFailureIsFinal(t *testing.T) {
 }
 
 // mixedGalleryExec writes one PNG and one MP4 so the all-image pre-check fails.
-type mixedGalleryExec struct{}
+// The MP4 must be a real ffmpeg fixture: galleryItemSpec normalizes videos, so
+// a header-only fake is rejected before any card is built.
+type mixedGalleryExec struct{ video []byte }
 
 func (f *mixedGalleryExec) Run(ctx context.Context, opts download.ExecOptions) (string, string, error) {
 	if _, _, err := (&galleryAlbumExec{names: []string{"a.png"}}).Run(ctx, opts); err != nil {
 		return "", "", err
 	}
-	head := append([]byte{0, 0, 0, 0x18}, []byte("ftypisom")...)
-	data := make([]byte, len(head)+32)
-	copy(data, head)
-	if err := os.WriteFile(filepath.Join(opts.Dir, "b.mp4"), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(opts.Dir, "b.mp4"), f.video, 0o600); err != nil {
 		return "", "", err
 	}
 	return "", "", nil
@@ -273,11 +286,45 @@ func TestGalleryCarouselAllImages(t *testing.T) {
 	if err := d.sendGalleryDownload(context.Background(), &galleryAlbumExec{names: []string{"a.png", "b.png"}}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
 		t.Fatalf("sendGalleryDownload: %v", err)
 	}
-	if len(media.replies) != 1 {
-		t.Fatalf("metadata bubbles = %d, want 1 before the carousel", len(media.replies))
+	if len(media.replies) != 0 {
+		t.Fatalf("separate metadata bubbles = %d, want the carousel only", len(media.replies))
 	}
 	if len(media.images) != 0 {
 		t.Fatalf("sequential images = %d, want none", len(media.images))
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel", len(sent))
+	}
+	if body := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(body, "DOWNLOAD") || !strings.Contains(body, "File: a.png") {
+		t.Fatalf("carousel body = %q, want the metadata caption inside it", body)
+	}
+	cards := carouselCards(t, sent[0])
+	if len(cards) != 2 {
+		t.Fatalf("cards = %d, want 2", len(cards))
+	}
+	if got := cards[0].GetBody().GetText(); got != "Foto 1/2" {
+		t.Fatalf("card body = %q, want the kind/position label", got)
+	}
+	if strings.Contains(cards[0].GetBody().GetText(), "a.png") {
+		t.Fatal("card body leaked the raw filename")
+	}
+	if _, ok := cardButtonNames(t, cards[0])["cta_url"]; ok {
+		t.Fatal("gallery cards must not carry a Source cta_url")
+	}
+}
+
+func TestGalleryMixedBatchSendsVideoCard(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+	var sent []*waE2E.Message
+	withPagerSender(d, &sent, nil)
+
+	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{video: converterVideoBytes(t)}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
+		t.Fatalf("sendGalleryDownload: %v", err)
+	}
+	if len(media.images) != 0 || len(media.videos) != 0 {
+		t.Fatalf("mixed batch fell back sequentially: images=%d videos=%d", len(media.images), len(media.videos))
 	}
 	if len(sent) != 1 {
 		t.Fatalf("interactive sends = %d, want the carousel", len(sent))
@@ -286,29 +333,274 @@ func TestGalleryCarouselAllImages(t *testing.T) {
 	if len(cards) != 2 {
 		t.Fatalf("cards = %d, want 2", len(cards))
 	}
-	if got := cards[0].GetBody().GetText(); got != "a.png" {
-		t.Fatalf("card body = %q, want the filename", got)
+	headers := map[string]string{}
+	for _, card := range cards {
+		switch {
+		case card.GetHeader().GetImageMessage() != nil:
+			headers[card.GetBody().GetText()] = "image"
+		case card.GetHeader().GetVideoMessage() != nil:
+			headers[card.GetBody().GetText()] = "video"
+		default:
+			t.Fatalf("card %q has no media header", card.GetBody().GetText())
+		}
+		if !card.GetHeader().GetHasMediaAttachment() {
+			t.Fatalf("card %q lacks hasMediaAttachment", card.GetBody().GetText())
+		}
 	}
-	if _, ok := cardButtonNames(t, cards[0])["cta_url"]; ok {
-		t.Fatal("gallery cards must not carry a Source cta_url")
+	if headers["Foto 1/2"] != "image" || headers["Video 2/2"] != "video" {
+		t.Fatalf("card headers = %v, want image on Foto 1/2 + video on Video 2/2", headers)
 	}
 }
 
-func TestGalleryMixedBatchKeepsExistingPath(t *testing.T) {
+// TestGalleryCarouselPlatformLabels pins the single-bubble card contract across
+// platform constants: kind/position labels, titled footer, no filename, and no
+// fabricated quote without a trusted dispatch envelope.
+func TestGalleryCarouselPlatformLabels(t *testing.T) {
+	dir := t.TempDir()
+	pngPath := filepath.Join(dir, "a.png")
+	if err := os.WriteFile(pngPath, tinySearchPNG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mp4Path := filepath.Join(dir, "b.mp4")
+	if err := os.WriteFile(mp4Path, converterVideoBytes(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		platform download.Platform
+		footer   string
+	}{
+		{download.PlatformYouTube, "YOUTUBE"},
+		{download.PlatformTikTok, "TIKTOK"},
+		{download.PlatformFacebook, "FACEBOOK"},
+		{download.PlatformVimeo, "VIMEO"},
+		{download.PlatformDailymotion, "DAILYMOTION"},
+		{download.PlatformTwitch, "TWITCH"},
+		{download.PlatformSoundCloud, "SOUNDCLOUD"},
+		{download.PlatformBandcamp, "BANDCAMP"},
+		{download.PlatformMixcloud, "MIXCLOUD"},
+		{download.PlatformInstagram, "INSTAGRAM"},
+		{download.PlatformX, "X"},
+		{download.PlatformReddit, "REDDIT"},
+		{download.PlatformPinterest, "PINTEREST"},
+		{download.PlatformSpotify, "SPOTIFY"},
+		{download.PlatformMediaFire, "MEDIAFIRE"},
+		{download.PlatformGitHub, "GITHUB"},
+		{download.PlatformRednote, "REDNOTE"},
+		{download.PlatformUnknown, "UNDUHAN"},
+	} {
+		t.Run(string(tc.platform), func(t *testing.T) {
+			media := &carouselMedia{fakeMedia: &fakeMedia{}}
+			d := &Deps{Media: media, TempDir: t.TempDir()}
+			var sent []*waE2E.Message
+			withPagerSender(d, &sent, nil)
+
+			handled, err := d.sendGalleryAsCarousel(context.Background(), galleryAlbumChat, "cmd-1", []string{pngPath, mp4Path}, "Judul\nUploader", tc.platform)
+			if err != nil || !handled {
+				t.Fatalf("handled/err = %v/%v", handled, err)
+			}
+			if len(media.replies) != 0 {
+				t.Fatalf("separate bubbles = %d, want the carousel only", len(media.replies))
+			}
+			if len(sent) != 1 {
+				t.Fatalf("interactive sends = %d, want 1", len(sent))
+			}
+			outer := sent[0].GetInteractiveMessage()
+			if got := outer.GetBody().GetText(); got != "Judul\nUploader" {
+				t.Fatalf("outer body = %q, want the metadata caption", got)
+			}
+			if outer.GetContextInfo() != nil {
+				t.Fatal("bare caller must not fabricate a quote")
+			}
+			cards := carouselCards(t, sent[0])
+			for i, want := range []string{"Foto 1/2", "Video 2/2"} {
+				got := cards[i].GetBody().GetText()
+				if got != want {
+					t.Fatalf("card %d body = %q, want %q", i, got, want)
+				}
+				if strings.Contains(got, filepath.Base(pngPath)) || strings.Contains(got, filepath.Base(mp4Path)) {
+					t.Fatalf("card %d body leaked a filename", i)
+				}
+				if got := cards[i].GetFooter().GetText(); got != tc.footer {
+					t.Fatalf("card %d footer = %q, want %q", i, got, tc.footer)
+				}
+			}
+		})
+	}
+}
+
+// dispatchGalleryQuote runs one bounded test command through the REAL
+// dispatch.Dispatcher so guards.go installs the reply envelope, then returns the
+// outer carousel ContextInfo the gallery send produced. quotedIDArg and
+// chatArg let a case pass a mismatched id/chat on purpose.
+func dispatchGalleryQuote(t *testing.T, msgID, envChat, quotedIDArg, chatArg string) *waE2E.ContextInfo {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: filepath.Join(dir, "quote.sqlite")})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if err := db.AddCredits(context.Background(), userJID, 100); err != nil {
+		t.Fatalf("credits: %v", err)
+	}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	deps := &Deps{Media: media, TempDir: t.TempDir()}
+	var sent []*waE2E.Message
+	deps.InteractiveSender = interactiveSenderFunc(func(ctx context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		dispatch.RecordEffect(ctx)
+		return nil
+	})
+
+	gdir := t.TempDir()
+	pngPath := filepath.Join(gdir, "a.png")
+	if err := os.WriteFile(pngPath, tinySearchPNG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{pngPath, pngPath}
+
+	reg := dispatch.NewRegistry()
+	var handlerErr, returnErr error
+	if err := reg.Register(dispatch.RouteSpec{
+		Name: "galleryquote",
+		Handler: func(ctx context.Context, cc *dispatch.CommandContext) error {
+			handled, err := deps.sendGalleryAsCarousel(ctx, chatArg, quotedIDArg, paths, "caption", download.PlatformInstagram)
+			handlerErr = err
+			if err != nil || !handled {
+				returnErr = fmt.Errorf("gallery carousel not handled: handled=%v err=%v", handled, err)
+				return returnErr
+			}
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	d := &dispatch.Dispatcher{
+		Router:  reg.Freeze(),
+		Credits: credits.NewService(db),
+		DB:      db,
+		Deduper: ingest.NewDeduper(0, 0, 0),
+		Reply:   media,
+		Owner:   func(string, string) bool { return false },
+		Logger:  slog.New(slog.DiscardHandler),
+	}
+	env := ingest.Envelope{
+		MessageID: msgID, ChatJID: envChat, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "galleryquote",
+		Prefix: ".", Raw: &waE2E.Message{Conversation: proto.String("the command leaf")},
+	}
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK (handlerErr=%v returnErr=%v sent=%d replies=%q)",
+			got, handlerErr, returnErr, len(sent), media.replies)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want 1", len(sent))
+	}
+	return sent[0].GetInteractiveMessage().GetContextInfo()
+}
+
+// TestGalleryCarouselQuoteFromTrustedEnvelope proves the single merged bubble
+// quotes the real command leaf (id + participant + raw leaf) when the public
+// Dispatcher installed the envelope, and refuses a wrong id or wrong chat.
+func TestGalleryCarouselQuoteFromTrustedEnvelope(t *testing.T) {
+	ci := dispatchGalleryQuote(t, "cmd-quote-1", userJID, "cmd-quote-1", userJID)
+	if ci == nil {
+		t.Fatal("trusted command leaf produced no quote")
+	}
+	if ci.GetStanzaID() != "cmd-quote-1" || ci.GetParticipant() != userJID {
+		t.Fatalf("quote key = %q/%q", ci.GetStanzaID(), ci.GetParticipant())
+	}
+	if got := ci.GetQuotedMessage().GetConversation(); got != "the command leaf" {
+		t.Fatalf("quoted leaf = %q, want the raw command leaf", got)
+	}
+	if ci := dispatchGalleryQuote(t, "cmd-quote-2", userJID, "some-other-id", userJID); ci != nil {
+		t.Fatalf("mismatched id fabricated a quote: %+v", ci)
+	}
+	if ci := dispatchGalleryQuote(t, "cmd-quote-3", userJID, "cmd-quote-3", "628999999999@s.whatsapp.net"); ci != nil {
+		t.Fatalf("wrong chat fabricated a quote: %+v", ci)
+	}
+}
+
+// TestGalleryCarouselSendFailureNoReplay pins the ambiguous-send invariant on
+// the shared prepared path: the send error keeps its cause and is marked
+// album-partial, and nothing is replayed sequentially or as a caption bubble.
+func TestGalleryCarouselSendFailureNoReplay(t *testing.T) {
 	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+	var sent []*waE2E.Message
+	marker := errors.New("interactive down")
+	withPagerSender(d, &sent, marker)
+
+	err := d.sendGalleryDownload(context.Background(), &galleryAlbumExec{names: []string{"a.png", "b.png"}}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{})
+	if !errors.Is(err, marker) {
+		t.Fatalf("err = %v, want the send cause", err)
+	}
+	if !errors.Is(err, errAlbumPartial) {
+		t.Fatalf("err = %v, want the album-partial marker", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want exactly the ambiguous attempt", len(sent))
+	}
+	if len(media.images) != 0 || len(media.videos) != 0 {
+		t.Fatalf("ambiguous send replayed sequentially: images=%d videos=%d", len(media.images), len(media.videos))
+	}
+	if len(media.replies) != 0 {
+		t.Fatalf("metadata bubble sent after the carousel attempt: %v", media.replies)
+	}
+}
+
+// TestGalleryVideoLeafPrepareFailureFallsBack proves a failed video upload is
+// pre-send: the already prepared image leaf is not a stanza, so the mixed batch
+// falls back whole with the caption on item one and no carousel replay.
+func TestGalleryVideoLeafPrepareFailureFallsBack(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	media := &carouselMedia{fakeMedia: &fakeMedia{}, videoErr: errors.New("video upload down")}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+	var sent []*waE2E.Message
+	withPagerSender(d, &sent, nil)
+
+	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{video: converterVideoBytes(t)}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
+		t.Fatalf("sendGalleryDownload: %v", err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("interactive sends = %d, want the fallback path only", len(sent))
+	}
+	if media.leaves != 1 {
+		t.Fatalf("prepared leaves = %d, want only the image leaf", media.leaves)
+	}
+	if len(media.images) != 1 || len(media.videos) != 1 {
+		t.Fatalf("sequential sends = %d images/%d videos, want one each", len(media.images), len(media.videos))
+	}
+	if len(media.imageCaptions) != 1 || media.imageCaptions[0] == "" {
+		t.Fatalf("image captions = %q, want the metadata caption once", media.imageCaptions)
+	}
+	if len(media.replies) != 0 {
+		t.Fatalf("metadata bubbles = %v, want the caption on item one only", media.replies)
+	}
+}
+
+// TestGalleryOverTenSlidesKeepsExistingPath pins the v1 2-10 card bound: a
+// larger batch falls back whole instead of building cards a device may reject.
+func TestGalleryOverTenSlidesKeepsExistingPath(t *testing.T) {
 	media := &carouselMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 	var sent []*waE2E.Message
 	withPagerSender(d, &sent, nil)
 
-	if err := d.sendGalleryDownload(context.Background(), &mixedGalleryExec{}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{}); err != nil {
-		t.Fatalf("sendGalleryDownload: %v", err)
+	paths := make([]string, 11)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("%d.png", i)
 	}
-	if len(sent) != 0 {
-		t.Fatalf("mixed batch sent %d carousels", len(sent))
+	handled, err := d.sendGalleryAsCarousel(context.Background(), galleryAlbumChat, "", paths, "caption", download.Platform("test"))
+	if handled || err != nil {
+		t.Fatalf("handled/err = %v/%v, want false/nil", handled, err)
 	}
-	if len(media.images) != 1 || len(media.videos) != 1 {
-		t.Fatalf("images/videos = %d/%d, want 1/1", len(media.images), len(media.videos))
+	if len(sent) != 0 || media.leaves != 0 {
+		t.Fatalf("11 slides sent carousel: sends=%d leaves=%d", len(sent), media.leaves)
 	}
 }
 
@@ -327,5 +619,316 @@ func TestGalleryAlbumEnvSkipsCarousel(t *testing.T) {
 	}
 	if len(media.images) != 2 {
 		t.Fatalf("sequential images = %d, want 2", len(media.images))
+	}
+}
+
+// carouselNextIDOf decodes the quick-reply id on the last card.
+func carouselNextIDOf(t *testing.T, cards []*waE2E.InteractiveMessage) string {
+	t.Helper()
+	raw := cardButtonNames(t, cards[len(cards)-1])["quick_reply"]
+	if raw == "" {
+		t.Fatal("last card carries no Next quick reply")
+	}
+	var params struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &params); err != nil {
+		t.Fatalf("quick reply params: %v", err)
+	}
+	return params.ID
+}
+
+// TestSearchCarouselSkipsFailedCandidate proves one broken candidate no longer
+// aborts the batch: the rest still forms the carousel, card numbers keep the
+// original indexes and Next rides the last delivered card.
+func TestSearchCarouselSkipsFailedCandidate(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "carousel")
+	boom := errors.New("download failed")
+	results := []search.Result{
+		{URL: "https://cdn/a.jpg", Source: "https://src/a"},
+		{URL: "https://cdn/b.jpg", Source: "https://src/b"},
+		{URL: "https://cdn/c.jpg", Source: "https://src/c"},
+	}
+	client := &fakeSearchClient{
+		results:       results,
+		imageBytes:    tinySearchPNG(t),
+		imageErrByURL: map[string]error{"https://cdn/b.jpg": boom},
+	}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	cc, err := runSearch(t, reg, media, "safebooru", "miku --geser 3", pagerOpts)
+	if err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	if cc.MediaFailed() {
+		t.Fatal("partial carousel wrongly marked media failed")
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
+	}
+	cards := carouselCards(t, sent[0])
+	if len(cards) != 2 {
+		t.Fatalf("cards = %d, want 2 (one candidate skipped)", len(cards))
+	}
+	if got := cards[0].GetBody().GetText(); got != "Result #1" {
+		t.Fatalf("card 0 body = %q", got)
+	}
+	if got := cards[1].GetBody().GetText(); got != "Result #3" {
+		t.Fatalf("card 1 body = %q, want the original index", got)
+	}
+	if got := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(got, "(1-3)") {
+		t.Fatalf("header body = %q, want the planned range", got)
+	}
+	if _, ok := cardButtonNames(t, cards[0])["quick_reply"]; ok {
+		t.Fatal("Next must stay on the last successful card only")
+	}
+	if got := carouselNextIDOf(t, cards); got != ".safebooru miku --geser 3 --page 2" {
+		t.Fatalf("Next id = %q", got)
+	}
+}
+
+// TestSearchCarouselAllCandidatesFailed proves the carousel reports handled=false
+// with the cause when nothing could be uploaded, so the caller keeps the album.
+func TestSearchCarouselAllCandidatesFailed(t *testing.T) {
+	boom := errors.New("download failed")
+	client := &fakeSearchClient{
+		imageBytes:    tinySearchPNG(t),
+		imageErrByURL: map[string]error{"https://cdn/a.jpg": boom, "https://cdn/b.jpg": boom},
+	}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	deps := &Deps{Media: media}
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+	sc := &searchCmds{deps: deps, client: client}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, Command: "safebooru"}}
+
+	handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", []search.Result{
+		{URL: "https://cdn/a.jpg"}, {URL: "https://cdn/b.jpg"},
+	}, 0, "next")
+	if handled || err == nil {
+		t.Fatalf("handled/err = %v/%v, want false + cause", handled, err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("interactive sends = %d, want none", len(sent))
+	}
+}
+
+// TestSearchCarouselPrefetchKeepsIndexOrder proves concurrent prefetch does not
+// reorder cards: failed candidates at indexes 1 and 3 are skipped and the three
+// survivors keep their original Result numbers.
+func TestSearchCarouselPrefetchKeepsIndexOrder(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "carousel")
+	boom := errors.New("download failed")
+	results := []search.Result{
+		{URL: "https://cdn/0.jpg"}, {URL: "https://cdn/1.jpg"}, {URL: "https://cdn/2.jpg"},
+		{URL: "https://cdn/3.jpg"}, {URL: "https://cdn/4.jpg"},
+	}
+	client := &fakeSearchClient{
+		results:    results,
+		imageBytes: tinySearchPNG(t),
+		imageErrByURL: map[string]error{
+			"https://cdn/1.jpg": boom,
+			"https://cdn/3.jpg": boom,
+		},
+	}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "miku --geser 5", pagerOpts); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	cards := carouselCards(t, sent[0])
+	if len(cards) != 3 {
+		t.Fatalf("cards = %d, want 3 (two candidates skipped)", len(cards))
+	}
+	for i, want := range []string{"Result #1", "Result #3", "Result #5"} {
+		if got := cards[i].GetBody().GetText(); got != want {
+			t.Fatalf("card %d body = %q, want %q", i, got, want)
+		}
+	}
+	if client.imageCalls != len(results) {
+		t.Fatalf("image fetches = %d, want one per candidate (%d)", client.imageCalls, len(results))
+	}
+}
+
+// TestSendImageBatchAlbumFallbackReusesPrefetch proves the pre-send album
+// failure path reuses the prefetched stills: the sequential fallback must not
+// download any candidate a second time.
+func TestSendImageBatchAlbumFallbackReusesPrefetch(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "album")
+	client := &fakeSearchClient{results: pagerResults(3), imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}, err: errors.New("album ditolak")}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "safebooru", "miku --album --geser 3", pagerOpts); err != nil {
+		t.Fatalf("safebooru: %v", err)
+	}
+	if media.calls != 1 {
+		t.Fatalf("album calls = %d, want 1", media.calls)
+	}
+	if len(media.images) != 3 {
+		t.Fatalf("sequential images = %d, want 3", len(media.images))
+	}
+	if client.imageCalls != 3 {
+		t.Fatalf("image fetches = %d, want 3 (album sources re-downloaded?)", client.imageCalls)
+	}
+}
+
+func TestSearchCarouselPinPagination(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	urls := make([]string, 8)
+	for i := range urls {
+		urls[i] = "https://i.pinimg.com/x.jpg"
+	}
+	client := &fakeSearchClient{pinterest: urls, imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "pin", "kucing --geser 2 --page 2", pagerOpts); err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
+	}
+	cards := carouselCards(t, sent[0])
+	if got := cards[0].GetBody().GetText(); got != "Result #3" {
+		t.Fatalf("card 0 body = %q, want the page offset", got)
+	}
+	if got := carouselNextIDOf(t, cards); got != ".pin kucing --geser 2 --page 3" {
+		t.Fatalf("Next id = %q", got)
+	}
+}
+
+func TestSearchCarouselDanbooruNextKeepsNSFWFlags(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	owner := func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true }
+	if _, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", pagerOpts, owner); err != nil {
+		t.Fatalf("danbooru: %v", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
+	}
+	if got := carouselNextIDOf(t, carouselCards(t, sent[0])); !strings.Contains(got, "--nsfw --confirm") {
+		t.Fatalf("Next id = %q, want the NSFW flags preserved", got)
+	}
+}
+
+func TestSearchCarouselPixivNSFWNextKeepsConfirm(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	client := &fakeSearchClient{pixivResults: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", pagerOpts); err != nil {
+		t.Fatalf("pixiv_nsfw: %v", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
+	}
+	got := carouselNextIDOf(t, carouselCards(t, sent[0]))
+	if !strings.Contains(got, "--confirm") || strings.Contains(got, "--nsfw") {
+		t.Fatalf("Next id = %q, want only --confirm", got)
+	}
+}
+
+func TestSearchCarouselWaifuNextKeepsNSFWFlags(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "waifu", "waifu --nsfw --confirm", pagerOpts); err != nil {
+		t.Fatalf("waifu: %v", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
+	}
+	if got := carouselNextIDOf(t, carouselCards(t, sent[0])); !strings.Contains(got, "--nsfw --confirm") {
+		t.Fatalf("Next id = %q, want the NSFW flags preserved", got)
+	}
+}
+
+func TestSearchCarouselNekoSendsCarousel(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "neko", "", pagerOpts); err != nil {
+		t.Fatalf("neko: %v", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
+	}
+	if got := carouselNextIDOf(t, carouselCards(t, sent[0])); got != ".neko --geser 5 --page 2" {
+		t.Fatalf("Next id = %q", got)
+	}
+}
+
+// TestSearchCarouselNSFWWithoutConfirmBuildsNothing pins the gate order: an
+// unconfirmed NSFW request is refused before any card is prepared.
+func TestSearchCarouselNSFWWithoutConfirmBuildsNothing(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	owner := func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true }
+	_, err := runSearch(t, reg, media, "danbooru", "miku --nsfw", pagerOpts, owner)
+	var ue *dispatch.UsageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("err = %v, want UsageError", err)
+	}
+	if len(sent) != 0 || media.leaves != 0 {
+		t.Fatalf("unconfirmed NSFW sent carousel: sends=%d leaves=%d", len(sent), media.leaves)
+	}
+}
+
+func TestSearchCarouselAlbumFlagOnPinKeepsAlbumAndPager(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	urls := make([]string, 8)
+	for i := range urls {
+		urls[i] = "https://i.pinimg.com/x.jpg"
+	}
+	client := &fakeSearchClient{pinterest: urls, imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "pin", "kucing --geser 2 --page 2 --album", pagerOpts); err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	if media.calls != 1 || len(media.specs) != 2 {
+		t.Fatalf("album calls/sources = %d/%d, want 1/2", media.calls, len(media.specs))
+	}
+	if len(sent) != 1 || sent[0].GetInteractiveMessage().GetCarouselMessage() != nil {
+		t.Fatalf("interactive sends = %d, want the pager only", len(sent))
+	}
+	if got := pagerButtons(t, sent[0])["Lagi"]; got != ".pin kucing --geser 2 --page 3" {
+		t.Fatalf("Lagi id = %q", got)
 	}
 }

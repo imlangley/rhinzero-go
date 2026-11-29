@@ -604,16 +604,17 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 		}}
 	case MediaKindVideo:
 		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
-			URL:           proto.String(resp.URL),
-			DirectPath:    proto.String(resp.DirectPath),
-			MediaKey:      resp.MediaKey,
-			FileEncSHA256: resp.FileEncSHA256,
-			FileSHA256:    resp.FileSHA256,
-			FileLength:    proto.Uint64(length),
-			Mimetype:      proto.String(spec.MimeType),
-			Caption:       proto.String(spec.Caption),
-			GifPlayback:   proto.Bool(spec.GifPlayback),
-			ContextInfo:   quote,
+			URL:              proto.String(resp.URL),
+			DirectPath:       proto.String(resp.DirectPath),
+			MediaKey:         resp.MediaKey,
+			FileEncSHA256:    resp.FileEncSHA256,
+			FileSHA256:       resp.FileSHA256,
+			FileLength:       proto.Uint64(length),
+			StreamingSidecar: resp.StreamingSidecar,
+			Mimetype:         proto.String(spec.MimeType),
+			Caption:          proto.String(spec.Caption),
+			GifPlayback:      proto.Bool(spec.GifPlayback),
+			ContextInfo:      quote,
 		}}
 	case MediaKindSticker:
 		return &waE2E.Message{StickerMessage: &waE2E.StickerMessage{

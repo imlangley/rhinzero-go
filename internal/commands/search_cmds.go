@@ -4,10 +4,9 @@
 // .booru, .danbooru, .waifu/.waifuim, .neko/.nekos, .openimg/.openverse,
 // .pixiv/.pixiv_safe, .pixiv_nsfw.
 //
-// Output shape is deliberately minimal and text-first: each hit is sent as ONE
-// image/video message whose caption carries the title, rating/artist line and
-// the source URL. There is no carousel or layout spec here — the interactive
-// upgrade is a separate lane.
+// Output shape is minimal and text-first: carousel is the default image batch
+// (see search_carousel.go) and the album/sequential path is its fallback. Each
+// card/hit carries the title, rating/artist line and the source URL.
 //
 // Handler contract (mirrors the sibling tts_cmds.go family):
 //   - A no-work path (no query, provider not configured, media not ready,
@@ -32,6 +31,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"strings"
+	"sync"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
@@ -234,6 +234,75 @@ func (sc *searchCmds) prepareImage(ctx context.Context, result search.Result) ([
 	return search.NormalizeStillImage(img)
 }
 
+// preparedImage is one prefetched candidate: the validated still, or the error
+// that keeps it out of the batch.
+type preparedImage struct {
+	still []byte
+	err   error
+}
+
+// prefetchImages prepares result images concurrently (at most 3 held in
+// memory) and yields them in original index order. Call stop once when the
+// batch ends; it cancels outstanding work and waits for every worker.
+func (sc *searchCmds) prefetchImages(ctx context.Context, results []search.Result) (get func(int) preparedImage, stop func()) {
+	type slot struct {
+		done     chan struct{}
+		img      preparedImage
+		hadToken bool
+		release  sync.Once
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	slots := make([]slot, len(results))
+	for i := range slots {
+		slots[i].done = make(chan struct{})
+	}
+	// The token is released only when get consumes the slot, so at most 3
+	// stills are ready in memory at once.
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	// Tokens are taken by ONE dispatcher in index order: with in-order
+	// consumption that guarantees a held token always belongs to an index
+	// before the one get is waiting on, so no slot can starve behind a later
+	// one. Unordered acquires deadlocked exactly there.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range results {
+			select {
+			case sem <- struct{}{}:
+				slots[i].hadToken = true
+			case <-ctx.Done():
+				for j := i; j < len(results); j++ {
+					slots[j].img.err = ctx.Err()
+					close(slots[j].done)
+				}
+				return
+			}
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				slots[i].img.still, slots[i].img.err = sc.prepareImage(ctx, results[i])
+				close(slots[i].done)
+			}(i)
+		}
+	}()
+	// get is replayable: the album path may consume a slot and the sequential
+	// fallback then reuses the same prepared bytes instead of re-downloading.
+	get = func(i int) preparedImage {
+		s := &slots[i]
+		<-s.done
+		if s.hadToken {
+			s.release.Do(func() { <-sem })
+		}
+		return s.img
+	}
+	stop = func() {
+		cancel()
+		wg.Wait()
+	}
+	return get, stop
+}
+
 func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext, caption string, result search.Result) error {
 	still, err := sc.prepareImage(ctx, result)
 	if err != nil {
@@ -259,6 +328,8 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 	if total > 0 {
 		firstCaption = batchCaption(title, query, results[0], indexBase+1, indexBase+total, total)
 	}
+	get, stop := sc.prefetchImages(ctx, results)
+	defer stop()
 	sent, skipped := 0, 0
 	firstPrepareErr := error(nil)
 	if len(results) > 1 {
@@ -266,17 +337,16 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			if to, err := types.ParseJID(cc.Envelope.ChatJID); err == nil {
 				sources := make([]wa.AlbumSource, len(results))
 				for i := range results {
-					target := results[i]
 					caption := ""
 					if i == 0 {
 						caption = firstCaption
 					}
 					sources[i] = func(ctx context.Context) (wa.MediaSpec, error) {
-						still, err := sc.prepareImage(ctx, target)
-						if err != nil {
-							return wa.MediaSpec{}, err
+						p := get(i)
+						if p.err != nil {
+							return wa.MediaSpec{}, p.err
 						}
-						return wa.MediaSpec{Kind: wa.MediaKindImage, MimeType: "image/jpeg", Caption: caption, Data: still}, nil
+						return wa.MediaSpec{Kind: wa.MediaKindImage, MimeType: "image/jpeg", Caption: caption, Data: p.still}, nil
 					}
 				}
 				result, err := album.SendAlbum(ctx, to, sources)
@@ -291,23 +361,23 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			}
 		}
 	}
-	for idx, result := range results {
+	for idx := range results {
 		if err := ctx.Err(); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
 		}
-		still, err := sc.prepareImage(ctx, result)
-		if err != nil {
+		p := get(idx)
+		if p.err != nil {
 			skipped++
 			if firstPrepareErr == nil {
-				firstPrepareErr = err
+				firstPrepareErr = p.err
 			}
 			continue
 		}
-		caption := resultCaption(title, result, indexBase+idx+1)
+		caption := resultCaption(title, results[idx], indexBase+idx+1)
 		if idx == 0 {
 			caption = firstCaption
 		}
-		if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, still); err != nil {
+		if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, p.still); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
 		}
 		sent++
@@ -316,13 +386,6 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 		return 0, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstPrepareErr)
 	}
 	return sent, nil
-}
-
-// sendResults is the single-result-family entry point; it caps at
-// search.MaxAmount as defense in depth so a provider that ignores the requested
-// amount can never make the bot emit an unbounded batch.
-func (sc *searchCmds) sendResults(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result) (int, error) {
-	return sc.sendImageBatch(ctx, cc, title, query, results, 0)
 }
 
 // searchPager is the pagination state of one successful batch, expressed the
@@ -400,19 +463,34 @@ func (sc *searchCmds) imageResults(
 		// the frame is refunded and the single hint explains it.
 		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
 	}
-	// Carousel is the default image batch; --album/env=album forces the album.
-	// A carousel also replaces the separate pager (Next rides the last card).
-	// Missing capability or a pre-send failure falls through to the album path.
+	if err := sc.sendImageBatchWithStyle(ctx, cc, title, title, args.Text, results, 0, searchPager{
+		text: args.Text, amount: args.Amount, page: args.Page,
+	}, len(results) >= args.Amount); err != nil {
+		return fmt.Errorf("%s: %w", title, err)
+	}
+	return nil
+}
+
+// sendImageBatchWithStyle is the shared batch path for every image provider.
+// Carousel is the default; --album/env=album forces the album, and a carousel
+// that could not send anything (missing capability or every candidate failed
+// to prepare) falls through to the album. A carousel replaces the separate
+// pager (Next rides its last card); only the album path sends the pager.
+// The media-failed mark and the caller's error prefix stay at the caller.
+func (sc *searchCmds) sendImageBatchWithStyle(
+	ctx context.Context, cc *dispatch.CommandContext, title, pagerTitle, query string,
+	results []search.Result, indexBase int, pager searchPager, hasNext bool,
+) error {
 	if !batchAlbumRequested(cc.Envelope.RawArgs) {
 		nextID := ""
-		if len(results) >= args.Amount {
-			nextID = carouselNextID(cc, args.Text, args.Amount, args.Page+1)
+		if hasNext {
+			nextID = carouselNextID(cc, pager.text, pager.amount, pager.page+1, pager.extra)
 		}
-		handled, cerr := sc.sendBatchAsCarousel(ctx, cc, title, args.Text, results, 0, nextID)
+		handled, cerr := sc.sendBatchAsCarousel(ctx, cc, title, query, results, indexBase, nextID)
 		if handled {
 			if cerr != nil {
 				cc.MarkMediaFailed()
-				return fmt.Errorf("%s: %w", title, cerr)
+				return cerr
 			}
 			return nil
 		}
@@ -420,18 +498,16 @@ func (sc *searchCmds) imageResults(
 			slog.Warn("search_carousel_fallback", "command", title, "err", cerr.Error())
 		}
 	}
-	sent, err := sc.sendResults(ctx, cc, title, args.Text, results)
+	sent, err := sc.sendImageBatch(ctx, cc, title, query, results, indexBase)
 	if err != nil {
 		cc.MarkMediaFailed()
-		return fmt.Errorf("%s: %w", title, err)
+		return err
 	}
 	if sent == 0 {
 		cc.MarkMediaFailed()
-		return fmt.Errorf("%s: tidak ada gambar yang berhasil dikirim", title)
+		return fmt.Errorf("tidak ada gambar yang berhasil dikirim")
 	}
-	sc.sendSearchPager(ctx, cc, title, searchPager{
-		text: args.Text, amount: args.Amount, page: args.Page,
-	}, len(results) >= args.Amount)
+	sc.sendSearchPager(ctx, cc, pagerTitle, pager, hasNext)
 	return nil
 }
 
@@ -445,7 +521,7 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
@@ -468,16 +544,16 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 				Source: rawURL,
 			})
 		}
-		if _, err := sc.sendImageBatch(ctx, cc, "", q.Text, results, offset); err != nil {
+		// Title stays empty so the batch caption carries no synthetic provider
+		// header; the pager keeps naming Pinterest.
+		if err := sc.sendImageBatchWithStyle(ctx, cc, "", "Pinterest", q.Text, results, offset, searchPager{
+			text: q.Text, amount: q.Amount, page: q.Page,
+		}, len(urls) > end); err != nil {
 			// A partial batch is NOT success: surface the real error with the
 			// actual count so the dispatcher refunds and the user is told what
 			// arrived. Never retried (no duplicate sends).
-			cc.MarkMediaFailed()
 			return fmt.Errorf("pinterest: %w", err)
 		}
-		sc.sendSearchPager(ctx, cc, "Pinterest", searchPager{
-			text: q.Text, amount: q.Amount, page: q.Page,
-		}, len(urls) > end)
 		return nil
 	}
 }
@@ -724,7 +800,7 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
@@ -748,22 +824,15 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		if len(results) == 0 {
 			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok di Danbooru."}
 		}
-		sent, err := sc.sendResults(ctx, cc, "Danbooru", q.Text, results)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("danbooru: %w", err)
-		}
-		if sent == 0 {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("danbooru: tidak ada gambar yang berhasil dikirim")
-		}
 		extra := ""
 		if allowNSFW {
 			extra = "--nsfw --confirm"
 		}
-		sc.sendSearchPager(ctx, cc, "Danbooru", searchPager{
+		if err := sc.sendImageBatchWithStyle(ctx, cc, "Danbooru", "Danbooru", q.Text, results, 0, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-		}, len(results) >= q.Amount)
+		}, len(results) >= q.Amount); err != nil {
+			return fmt.Errorf("danbooru: %w", err)
+		}
 		return nil
 	}
 }
@@ -775,7 +844,7 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		// v1 warns before NSFW and needs an explicit confirmation
 		// (search.js:1046-1060); --nsfw --confirm is that opt-in.
 		allowNSFW := false
@@ -792,22 +861,15 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 		if len(results) == 0 {
 			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok di Waifu.im."}
 		}
-		sent, err := sc.sendResults(ctx, cc, "Waifu.im", q.Text, results)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("waifu: %w", err)
-		}
-		if sent == 0 {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("waifu: tidak ada gambar yang berhasil dikirim")
-		}
 		extra := ""
 		if allowNSFW {
 			extra = "--nsfw --confirm"
 		}
-		sc.sendSearchPager(ctx, cc, "Waifu.im", searchPager{
+		if err := sc.sendImageBatchWithStyle(ctx, cc, "Waifu.im", "Waifu.im", q.Text, results, 0, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-		}, len(results) >= q.Amount)
+		}, len(results) >= q.Amount); err != nil {
+			return fmt.Errorf("waifu: %w", err)
+		}
 		return nil
 	}
 }
@@ -821,7 +883,7 @@ func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		results, err := sc.client.Neko(ctx, q.Args())
 		if err != nil {
 			return failProvider(cc, "neko", "", err)
@@ -829,18 +891,11 @@ func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 		if len(results) == 0 {
 			return &dispatch.UsageError{Message: "ga nemu neko yang cocok."}
 		}
-		sent, err := sc.sendResults(ctx, cc, "NekosAPI", q.Text, results)
-		if err != nil {
-			cc.MarkMediaFailed()
+		if err := sc.sendImageBatchWithStyle(ctx, cc, "NekosAPI", "NekosAPI", q.Text, results, 0, searchPager{
+			text: q.Text, amount: q.Amount, page: q.Page,
+		}, len(results) >= q.Amount); err != nil {
 			return fmt.Errorf("neko: %w", err)
 		}
-		if sent == 0 {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("neko: tidak ada gambar yang berhasil dikirim")
-		}
-		sc.sendSearchPager(ctx, cc, "NekosAPI", searchPager{
-			text: q.Text, amount: q.Amount, page: q.Page,
-		}, len(results) >= q.Amount)
 		return nil
 	}
 }
@@ -880,7 +935,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
@@ -903,22 +958,15 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 		if len(results) == 0 {
 			return &dispatch.UsageError{Message: emptyText}
 		}
-		sent, err := sc.sendResults(ctx, cc, title, q.Text, results)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("pixiv: %w", err)
-		}
-		if sent == 0 {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("pixiv: tidak ada gambar yang berhasil dikirim")
-		}
 		extra := ""
 		if nsfw {
 			extra = "--confirm"
 		}
-		sc.sendSearchPager(ctx, cc, title, searchPager{
+		if err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-		}, len(results) >= q.Amount)
+		}, len(results) >= q.Amount); err != nil {
+			return fmt.Errorf("pixiv: %w", err)
+		}
 		return nil
 	}
 }

@@ -53,6 +53,21 @@ func NormalizePhoneDigits(v string) string {
 	return b.String()
 }
 
+// PhoneUserJID returns the canonical phone-addressed key ("<digits>@s.whatsapp.net")
+// for a personal JID, and false for group/broadcast/@lid identities. LID digits
+// are never reinterpreted as a phone number.
+func PhoneUserJID(jid string) (string, bool) {
+	p := SplitJIDParts(jid)
+	if p.User == "" || p.Server != "s.whatsapp.net" {
+		return "", false
+	}
+	canonical := CanonicalUserJID(jid)
+	if canonical == "" {
+		return "", false
+	}
+	return canonical, true
+}
+
 // CanonicalUserJID normalizes a personal JID to its stable primary form:
 // phone JIDs become "<digits>@s.whatsapp.net" (device stripped); @lid and
 // @g.us keep their (device-stripped) user@server form. Store profile rows are

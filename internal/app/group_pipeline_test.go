@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -505,6 +506,55 @@ func TestGroupAutoAIGate(t *testing.T) {
 		MentionedJIDs: []string{a.pending.cmdDeps.BotJID},
 	}) {
 		t.Fatal("a bot mention must trigger group auto-AI")
+	}
+}
+
+// TestPrivateAutoAIOverride proves the per-user private gate: an explicit
+// `.on/.off ai` in the sender's profile overrides the global
+// cfg.AIInteractive.Private default, unset inherits it, users are independent,
+// and a LID-only sender (no trusted PN) inherits the global default.
+func TestPrivateAutoAIOverride(t *testing.T) {
+	a, _ := e2eApp(t)
+	ctx := context.Background()
+	const alice = "6281" + "1111" + "1111@s.whatsapp.net"
+	const bob = "6282" + "2222" + "2222@s.whatsapp.net"
+	dm := func(sender, text string) ingest.Envelope {
+		return ingest.Envelope{ChatJID: sender, SenderJID: sender, RawText: text}
+	}
+
+	// Global default is OFF and nobody has an override: no route.
+	if a.ResolveAutoAI(dm(alice, "halo")) {
+		t.Fatal("private auto-AI must be off by default")
+	}
+	// Alice opts in: only alice routes.
+	if err := a.Store.SetAIInteractiveOverride(ctx, alice, true); err != nil {
+		t.Fatal(err)
+	}
+	if !a.ResolveAutoAI(dm(alice, "halo")) {
+		t.Fatal("alice's explicit .on ai must route her DM")
+	}
+	if a.ResolveAutoAI(dm(bob, "halo")) {
+		t.Fatal("bob must not inherit alice's override")
+	}
+	// Explicit off beats a global ON.
+	if err := a.ConfigMgr.Update(func(c *config.FileConfig) error {
+		c.Cfg.AIInteractive.Private = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !a.ResolveAutoAI(dm(bob, "halo")) {
+		t.Fatal("unset user must inherit global ON")
+	}
+	if err := a.Store.SetAIInteractiveOverride(ctx, alice, false); err != nil {
+		t.Fatal(err)
+	}
+	if a.ResolveAutoAI(dm(alice, "halo")) {
+		t.Fatal("explicit .off ai must override global ON")
+	}
+	// LID-only sender has no trusted PN key: inherits global, never digit-matched.
+	if !a.ResolveAutoAI(ingest.Envelope{ChatJID: "123@lid", SenderJID: "999@lid", RawText: "halo"}) {
+		t.Fatal("LID-only sender must inherit the global default (ON)")
 	}
 }
 

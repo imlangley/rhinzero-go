@@ -632,6 +632,170 @@ func withPartialSecondFrame(t *testing.T, src []byte, frameW, canvasW int) []byt
 	return nil
 }
 
+// TestParseProbeVideoCodecs pins the codec fields the normalization fast path
+// depends on: the first video stream wins, and every audio codec is kept.
+func TestParseProbeVideoCodecs(t *testing.T) {
+	out := []byte(`{"streams":[
+		{"codec_type":"video","codec_name":"vp9","pix_fmt":"yuv420p","width":720,"height":900,"duration":"2.4"},
+		{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv444p","width":320,"height":240},
+		{"codec_type":"audio","codec_name":"opus","duration":"2.4"},
+		{"codec_type":"audio","codec_name":"aac"}],
+		"format":{"duration":"2.4","format_name":"mov,mp4,m4a"}}`)
+	got, err := parseProbe(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.VideoCodec != "vp9" || got.PixelFormat != "yuv420p" || got.Width != 720 || got.Height != 900 {
+		t.Fatalf("parseProbe video = %q/%q %dx%d, want first stream vp9/yuv420p 720x900",
+			got.VideoCodec, got.PixelFormat, got.Width, got.Height)
+	}
+	if len(got.AudioCodecs) != 2 || got.AudioCodecs[0] != "opus" || got.AudioCodecs[1] != "aac" {
+		t.Fatalf("parseProbe audio codecs = %v, want [opus aac]", got.AudioCodecs)
+	}
+	// A probe without codec fields must leave them empty rather than guess.
+	bare, err := parseProbe([]byte(`{"streams":[{"codec_type":"video","width":32,"height":24}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bare.VideoCodec != "" || bare.PixelFormat != "" || len(bare.AudioCodecs) != 0 {
+		t.Fatalf("parseProbe without codec fields = %+v, want empty codec info", bare)
+	}
+}
+
+// TestWhatsAppVideoCompatible pins the pass-through predicate, including the
+// fail-closed cases (missing codec, non-AAC audio, wrong pix_fmt).
+func TestWhatsAppVideoCompatible(t *testing.T) {
+	cases := []struct {
+		name string
+		info sourceMetadata
+		want bool
+	}{
+		{"h264 yuv420p no audio", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv420p"}, true},
+		{"h264 yuv420p aac", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv420p", HasAudio: true, AudioCodecs: []string{"aac"}}, true},
+		{"h264 yuv420p mixed aac", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv420p", HasAudio: true, AudioCodecs: []string{"aac", "opus"}}, false},
+		{"h264 with audio missing codec", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv420p", HasAudio: true, AudioCodecs: []string{""}}, false},
+		{"vp9", sourceMetadata{HasVideo: true, VideoCodec: "vp9", PixelFormat: "yuv420p"}, false},
+		{"hevc", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv420p"}, false},
+		{"av1", sourceMetadata{HasVideo: true, VideoCodec: "av1", PixelFormat: "yuv420p"}, false},
+		{"h264 yuv444p", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv444p"}, false},
+		{"h264 missing pix_fmt", sourceMetadata{HasVideo: true, VideoCodec: "h264"}, false},
+		{"missing codec", sourceMetadata{HasVideo: true, PixelFormat: "yuv420p"}, false},
+		{"no video", sourceMetadata{HasAudio: true}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := whatsAppVideoCompatible(tc.info); got != tc.want {
+				t.Fatalf("whatsAppVideoCompatible(%+v) = %v, want %v", tc.info, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNormalizeVideoForWhatsAppConvertsNonMP4 proves H.264/AAC in another
+// container is still transcoded: callers label the result video/mp4, and
+// ffprobe reports QuickTime MOV under the same format_name as MP4.
+func TestNormalizeVideoForWhatsAppConvertsNonMP4(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	args := []string{
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+	}
+	for _, container := range []string{"matroska", "mov"} {
+		t.Run(container, func(t *testing.T) {
+			src := runFFmpegForTest(t, r, append(args, "-f", container)...)
+			out, err := NormalizeVideoForWhatsApp(context.Background(), src)
+			if err != nil {
+				t.Fatalf("normalize %s: %v", container, err)
+			}
+			if bytes.Equal(out, src) {
+				t.Fatalf("%s source was passed through unchanged", container)
+			}
+			if err := verifySignature(FormatMP4, out); err != nil {
+				t.Fatal(err)
+			}
+			streams := probeStreamSummary(t, out)
+			if !strings.Contains(streams, "h264") || !strings.Contains(streams, "aac") {
+				t.Fatalf("%s normalized streams = %q, want h264 video + aac audio", container, streams)
+			}
+			decodeFully(t, out)
+		})
+	}
+}
+
+// TestNormalizeVideoForWhatsAppKeepsCompatible proves a compatible source is
+// returned byte-for-byte instead of being needlessly re-encoded.
+func TestNormalizeVideoForWhatsAppKeepsCompatible(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	for _, tc := range []struct {
+		name  string
+		video []byte
+	}{
+		{"h264 with aac", makeTestVideo(t, r)},
+		{"silent h264", runFFmpegForTest(t, r,
+			"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+			"-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-f", "mp4")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := NormalizeVideoForWhatsApp(context.Background(), tc.video)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(out, tc.video) {
+				t.Fatal("compatible video was re-encoded instead of preserved")
+			}
+		})
+	}
+}
+
+// TestNormalizeVideoForWhatsAppConvertsIncompatible proves a VP9 source is
+// normalized to H.264/yuv420p+AAC and the result fully decodes.
+func TestNormalizeVideoForWhatsAppConvertsIncompatible(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	vp9 := optionalFFmpegForTest(t, r,
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-f", "mp4")
+	out, err := NormalizeVideoForWhatsApp(context.Background(), vp9)
+	if err != nil {
+		t.Fatalf("normalize vp9: %v", err)
+	}
+	if err := verifySignature(FormatMP4, out); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(out, vp9) {
+		t.Fatal("VP9 source was passed through unchanged")
+	}
+	streams := probeStreamSummary(t, out)
+	if !strings.Contains(streams, "h264") || !strings.Contains(streams, "yuv420p") {
+		t.Fatalf("normalized streams = %q, want video h264 yuv420p", streams)
+	}
+	if !strings.Contains(streams, "aac") {
+		t.Fatalf("normalized streams = %q, want audio aac", streams)
+	}
+	decodeFully(t, out)
+}
+
+func TestNormalizeVideoForWhatsAppRejectsBadInput(t *testing.T) {
+	if _, err := NormalizeVideoForWhatsApp(context.Background(), nil); err == nil {
+		t.Fatal("expected an error for empty input")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := NormalizeVideoForWhatsApp(ctx, []byte("x")); err == nil {
+		t.Fatal("expected an error for a canceled context")
+	} else if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled normalization error = %v, want context.Canceled", err)
+	}
+	oversize := make([]byte, MaxNormalizeInputBytes+1)
+	if _, err := NormalizeVideoForWhatsApp(context.Background(), oversize); err == nil {
+		t.Fatal("expected an error for input over the normalization probe cap")
+	}
+}
+
 // --- helpers ---------------------------------------------------------------
 
 // runFFmpegForTest generates one fixture with the real binary and returns its
@@ -653,6 +817,64 @@ func runFFmpegForTest(t *testing.T, r *Runner, args ...string) []byte {
 		t.Fatalf("read fixture: %v", err)
 	}
 	return b
+}
+
+// optionalFFmpegForTest generates a fixture and skips only when the host's
+// ffmpeg genuinely lacks the requested encoder. Any other generation failure
+// is a real bug and fails the test instead of hiding behind a skip.
+func optionalFFmpegForTest(t *testing.T, r *Runner, args ...string) []byte {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "fixture.bin")
+	argv := append([]string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error"}, args...)
+	argv = append(argv, out)
+	cmd := exec.Command(r.Bin, argv...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := stderr.String()
+		missingEncoder := strings.Contains(msg, "Unknown encoder") ||
+			(strings.Contains(msg, "Encoder (codec ") && strings.Contains(msg, "not found"))
+		if missingEncoder {
+			t.Skipf("SKIP (host ffmpeg lacks the fixture encoder): %v: %s", err, msg)
+		}
+		t.Fatalf("generate fixture: %v: %s", err, msg)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	return b
+}
+
+// probeStreamSummary returns ffprobe's per-stream "type,codec,pix_fmt" lines.
+func probeStreamSummary(t *testing.T, media []byte) string {
+	t.Helper()
+	out := writeTempMedia(t, media)
+	argv := []string{"-hide_banner", "-loglevel", "error",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt", "-of", "csv=p=0", out}
+	cmd := exec.Command(ffprobeBin(), argv...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("ffprobe streams: %v: %s", err, stderr.String())
+	}
+	return stdout.String()
+}
+
+// decodeFully decodes every packet and fails on a corrupt container/stream.
+func decodeFully(t *testing.T, media []byte) {
+	t.Helper()
+	out := writeTempMedia(t, media)
+	cmd := exec.Command(NewRunner().Bin, "-hide_banner", "-v", "error", "-i", out, "-f", "null", "-")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("full decode failed: %v: %s", err, stderr.String())
+	}
+	if strings.TrimSpace(stderr.String()) != "" {
+		t.Fatalf("full decode reported errors: %s", stderr.String())
+	}
 }
 
 // makeTestVideo renders a 1s clip carrying both a video and an audio stream.

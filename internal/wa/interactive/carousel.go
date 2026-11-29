@@ -1,10 +1,10 @@
 // carousel.go — bare carousel builder (v1 connection/carousel.js
 // buildCarouselMessage + helpers/Events/search.js sendPinterestCarousel).
 //
-// Card layout mirrors v1: an uploaded image leaf as the card header, optional
-// title for text-only cards, body/footer text, and native-flow buttons
+// Card layout mirrors v1: an uploaded image or video leaf as the card header,
+// optional title for text-only cards, body/footer text, and native-flow buttons
 // (cta_url "Source" plus a quick_reply "Next" on the last card). BuildCarousel
-// never uploads: the caller must prepare every image leaf first.
+// never uploads: the caller must prepare every media leaf first.
 //
 // Deliberate deviation: this is a bare InteractiveMessage, not a
 // viewOnceMessage wrapper. v1 wrapped the carousel in view-once; bare render
@@ -19,11 +19,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// CarouselCard is one swipeable card. ImageLeaf is an already-uploaded image
-// leaf (PrepareMediaLeaf); when nil, Title must be set so the card has a
-// header. CTAURL becomes a cta_url button; Buttons become quick replies.
+// CarouselCard is one swipeable card. ImageLeaf or VideoLeaf is an already-
+// uploaded leaf (PrepareMediaLeaf); when both are nil, Title must be set so the
+// card has a header. CTAURL becomes a cta_url button; Buttons become quick
+// replies.
 type CarouselCard struct {
 	ImageLeaf *waE2E.ImageMessage
+	VideoLeaf *waE2E.VideoMessage
 	Title     string
 	Body      string
 	Footer    string
@@ -41,7 +43,10 @@ func BuildCarousel(header, body, footer string, cards []CarouselCard) (*waE2E.Me
 	}
 	built := make([]*waE2E.InteractiveMessage, 0, len(cards))
 	for i, card := range cards {
-		if card.ImageLeaf == nil && card.Title == "" {
+		if card.ImageLeaf != nil && card.VideoLeaf != nil {
+			return nil, fmt.Errorf("interactive: carousel card %d has both image and video media", i)
+		}
+		if card.ImageLeaf == nil && card.VideoLeaf == nil && card.Title == "" {
 			return nil, fmt.Errorf("interactive: carousel card %d has no media and no title", i)
 		}
 		buttons, err := cardNativeButtons(card, i)
@@ -54,10 +59,14 @@ func BuildCarousel(header, body, footer string, cards []CarouselCard) (*waE2E.Me
 				NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{Buttons: buttons},
 			},
 		}
-		if card.ImageLeaf != nil {
+		switch {
+		case card.ImageLeaf != nil:
 			cm.Header.Media = &waE2E.InteractiveMessage_Header_ImageMessage{ImageMessage: card.ImageLeaf}
 			cm.Header.HasMediaAttachment = proto.Bool(true)
-		} else {
+		case card.VideoLeaf != nil:
+			cm.Header.Media = &waE2E.InteractiveMessage_Header_VideoMessage{VideoMessage: card.VideoLeaf}
+			cm.Header.HasMediaAttachment = proto.Bool(true)
+		default:
 			cm.Header.Title = proto.String(card.Title)
 		}
 		if card.Body != "" {
