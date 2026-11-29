@@ -35,12 +35,44 @@ func boolOption(key, label string, get func(*config.RuntimeCfg) *bool) settingOp
 	}
 }
 
+// batchStyleLabel names one saved delivery mode.
+func batchStyleLabel(mode string) string {
+	if mode == "album" {
+		return "Album"
+	}
+	return "Carousel"
+}
+
+// batchStyleDisplay shows the effective mode, marking a legacy env fallback so
+// an unset saved choice never claims to be the operator's own.
+func batchStyleDisplay(c *config.RuntimeCfg) string {
+	if mode := c.BatchStyleMode(); mode != "" {
+		return batchStyleLabel(mode)
+	}
+	if batchStyleMode(c) == "album" {
+		return "Album (env)"
+	}
+	return "Carousel (default)"
+}
+
 var liveSettingOptions = []settingOption{
 	boolOption("autotyping", "Indikator mengetik", func(c *config.RuntimeCfg) *bool { return &c.AutoTyping }),
 	boolOption("autoreadpc", "Baca chat pribadi", func(c *config.RuntimeCfg) *bool { return &c.AutoReadPC }),
 	boolOption("autoreadgc", "Baca chat grup", func(c *config.RuntimeCfg) *bool { return &c.AutoReadGC }),
 	boolOption("autoreadsw", "Baca status WhatsApp", func(c *config.RuntimeCfg) *bool { return &c.AutoReadSW }),
 	boolOption("linkpreview", "Preview tautan", func(c *config.RuntimeCfg) *bool { return &c.LinkPreview }),
+	{
+		key: "batch", label: "Tampilan banyak media",
+		get: batchStyleDisplay,
+		set: func(c *config.RuntimeCfg, value string) error {
+			switch value {
+			case "carousel", "album":
+				c.BatchStyle = value
+				return nil
+			}
+			return fmt.Errorf("gunakan carousel atau album")
+		},
+	},
 	boolOption("ai_private", "AI otomatis di chat pribadi", func(c *config.RuntimeCfg) *bool { return &c.AIInteractive.Private }),
 	boolOption("partresponse", "AI part response", func(c *config.RuntimeCfg) *bool { return &c.AIInteractive.PartResponse }),
 	{
@@ -233,6 +265,7 @@ var setHubCategories = []setHubCategory{
 		{label: "Daftar respon", key: "listrespon"},
 	}},
 	{id: "media", title: "Media", items: []setHubItem{
+		{key: "batch"},
 		{label: "Media menu", key: "setthumb"},
 	}},
 	{id: "lanjutan", title: "Lanjutan", items: []setHubItem{
@@ -394,6 +427,8 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 		example = fmt.Sprintf("Contoh: %sset reactsw on <emoji1> <emoji2> atau %sset reactsw off.", prefix, prefix)
 	case "public":
 		example = fmt.Sprintf("Contoh: %sset public on, %sset public onlygc, atau %sset public onlyjoingc.", prefix, prefix, prefix)
+	case "batch":
+		example = fmt.Sprintf("Contoh: %sset batch carousel atau %sset batch album.", prefix, prefix)
 	default:
 		example = fmt.Sprintf("Contoh: %sset %s on atau %sset %s off.", prefix, option.key, prefix, option.key)
 	}
@@ -412,10 +447,17 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 		{Title: "Matikan", ID: prefix + "set " + option.key + " off"},
 		{Title: "Kembali", ID: prefix + "set"},
 	}
-	if option.key == "call" || option.key == "reactsw" || option.key == "public" {
+	switch option.key {
+	case "call", "reactsw", "public":
 		// Compound values are text-driven; on/off buttons would imply that
 		// toggling alone selects the access policy.
 		return nil
+	case "batch":
+		buttons = []interactive.QuickReply{
+			{Title: "Carousel", ID: prefix + "set batch carousel"},
+			{Title: "Album", ID: prefix + "set batch album"},
+			{Title: "Kembali", ID: prefix + "set"},
+		}
 	}
 	msg, err := interactive.BuildNativeFlowQuickReplies(option.label, text, "Rhin", buttons)
 	if err != nil {
@@ -434,6 +476,8 @@ func settingUsage(prefix string, option *settingOption) string {
 		return usageText("atur reaksi otomatis ke status", []string{prefix + "set reactsw on <emoji1> <emoji2>", prefix + "set reactsw off"}, nil)
 	case "public":
 		return usageText("atur mode akses bot", []string{prefix + "set public on", prefix + "set public off", prefix + "set public onlypc", prefix + "set public onlygc", prefix + "set public onlyjoingc"}, nil)
+	case "batch":
+		return usageText("atur tampilan batch media", []string{prefix + "set batch carousel", prefix + "set batch album"}, []string{"carousel", "album"})
 	default:
 		return usageText("ubah "+strings.ToLower(option.label), []string{prefix + "set " + option.key + " on", prefix + "set " + option.key + " off"}, nil)
 	}

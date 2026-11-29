@@ -1,7 +1,7 @@
 // search_carousel.go — carousel output for image batches.
 //
 // Carousel is the default for image batches (operator decision 2026-11-28);
-// album is the fallback and the operator override (--album or
+// album is the fallback and the owner override (`.set batch album`, --album or
 // RHINZERO_BATCH_STYLE=album), and stays the path whenever the media seam
 // cannot upload image leaves.
 package commands
@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
@@ -28,16 +29,33 @@ var (
 	albumFlagRe    = regexp.MustCompile(`(?i)--album\b`)
 )
 
-// batchAlbumRequested reports the album override: --album or
-// RHINZERO_BATCH_STYLE=album. Empty rawArgs means env only (downloader).
-//
-// shortcut: env-only persistence, move to the config schema when the operator
-// asks for saved per-chat settings.
-func batchAlbumRequested(rawArgs string) bool {
+// batchStyleMode resolves the effective delivery mode: an explicit saved
+// choice first, then the legacy RHINZERO_BATCH_STYLE=album fallback, then the
+// carousel default. An unset saved value is the only case env may decide.
+func batchStyleMode(cfg *config.RuntimeCfg) string {
+	if mode := cfg.BatchStyleMode(); mode != "" {
+		return mode
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("RHINZERO_BATCH_STYLE")), "album") {
+		return "album"
+	}
+	return "carousel"
+}
+
+// batchAlbumRequested reports the album override: --album always wins, then
+// the saved owner setting, then the legacy env fallback. Empty rawArgs means
+// no per-request flag (downloader).
+func (d *Deps) batchAlbumRequested(rawArgs string) bool {
+	if albumFlagRe.MatchString(rawArgs) {
 		return true
 	}
-	return albumFlagRe.MatchString(rawArgs)
+	var cfg *config.RuntimeCfg
+	if d != nil && d.Config != nil {
+		if snap := d.Config.Snapshot(); snap != nil {
+			cfg = &snap.Cfg
+		}
+	}
+	return batchStyleMode(cfg) == "album"
 }
 
 // stripBatchFlags removes --carousel/--album so they never become query text.
