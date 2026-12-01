@@ -1,5 +1,32 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Deploy corrective settings/stats/consent - 2026-12-01 (PR #37 merged; deployed; device QA pending)
+- PR #37 merged to `main` as `89c1e8a6cad2f1325a00bccf3734e9e3e46a7ad1`
+  (tree `5e33e7b` identical to branch `c29da7c`). CI: Linux+race PASS11m32s,
+  Windows PASS5m11s, golangci-lint v2.15.0 PASS.
+- Release artifact from the exact merged commit: linux/amd64, CGO0, `-trimpath`,
+  stamp `commit=89c1e8a6cad2 go1.27.4`, SHA256
+  `8fb612bf4305dc4584f67fd12db9aed6d74a385d8f09089ca211b8dcc39ebdea`;
+  ELF64 static (no PT_INTERP), verified on the host, never executed on Windows.
+- Deploy in place: backup `fix-live-settings-20261201T053108Z` holds the previous
+  binary (`c5c02a7c...` verified) plus a `tar -d`-verified archive of `.env`,
+  `.runtime-temp.env`, `config.json`, `.auth`, `.cookies`. Graceful stop, atomic
+  swap, `WA_PROCESS_AFTER_MS` 1796087832560 -> 1796103070414 in both env files
+  and confirmed effective via `/proc` environ.
+- Post-start: readiness6/6 (0 failed/warnings), commit `89c1e8a6cad2`, WhatsApp
+  connected, NRestarts0, schema10, `quick_check=ok`, all monitored row counts
+  unchanged (profiles145, credits1363, ai_messages749, ai_state15, group
+  settings6, member stats51, checklist items12, rate limits206), no warnings in
+  the first minutes.
+- Corrective scope deployed: `.set` Media menu opens the category instead of the
+  upload handler; group self-stats/info use the trusted stanza PN/LID pair for
+  the current viewer only; every downloader shape requires an approved resolver;
+  shared non-persistence predicate and single live checklist mutation; durable
+  checklist/reminder creates are fenced before fallible receipts.
+- Not proven: device rendering/behavior of the corrected menus and stats, live
+  provider/downloader calls, other members' opposite-namespace identity mapping,
+  and current group-activity aggregation (no runtime writer; imported counters
+  can be stale). No claim that every AI tool works live.
 ## Device regression + late security review — 2026-12-01 (in progress; not released)
 
 - Operator device reports: `.set` -> list `Media menu` invokes an image-input
