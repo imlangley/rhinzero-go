@@ -49,8 +49,23 @@ type formField struct {
 	Data     []byte
 }
 
-func newUtilDeps() *utilDeps {
-	return &utilDeps{fetchGet: httpGetBounded, fetchGetUA: httpGetUA, fetchPostForm: httpPostForm}
+func newUtilDeps(deps *Deps) *utilDeps {
+	ud := &utilDeps{fetchGet: httpGetBounded, fetchGetUA: httpGetUA, fetchPostForm: httpPostForm}
+	if deps == nil {
+		return ud
+	}
+	// Resolve the optional test seam per call, so a caller that installs it
+	// after boot still reaches the same real seams and guards.
+	ud.fetchGet = func(ctx context.Context, rawURL string, maxBytes int64, acceptRe *regexp.Regexp) ([]byte, error) {
+		return httpGetBoundedVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, rawURL, maxBytes, acceptRe)
+	}
+	ud.fetchGetUA = func(ctx context.Context, rawURL, ua string, maxBytes int64) ([]byte, error) {
+		return httpGetUAVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, rawURL, ua, maxBytes)
+	}
+	ud.fetchPostForm = func(ctx context.Context, rawURL string, form *formBody) ([]byte, error) {
+		return httpPostFormVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, rawURL, form)
+	}
+	return ud
 }
 
 // utilRegistry is the shared util command provider.
@@ -60,7 +75,7 @@ type utilRegistry struct {
 }
 
 func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
-	u := &utilRegistry{deps: deps, ud: newUtilDeps()}
+	u := &utilRegistry{deps: deps, ud: newUtilDeps(deps)}
 	specs := []dispatch.RouteSpec{
 		{Name: "ssweb", Category: "download", AllowReaction: true,
 			Description: "Screenshot halaman web", Handler: u.ssCmd()},
@@ -658,7 +673,7 @@ func (u *utilRegistry) fetchLyrics(ctx context.Context, query string) (lyricsTra
 // LyricsLookupText is the AI tool backend for search_lyrics: the same bounded
 // Termai lookup .lyrics uses, as plain attributed text for the model.
 func LyricsLookupText(ctx context.Context, deps *Deps, query string) (string, error) {
-	t, err := (&utilRegistry{deps: deps, ud: newUtilDeps()}).fetchLyrics(ctx, query)
+	t, err := (&utilRegistry{deps: deps, ud: newUtilDeps(deps)}).fetchLyrics(ctx, query)
 	if errors.Is(err, errLyricsNotFound) {
 		return "", nil // search_lyrics renders its own honest NOT FOUND
 	}

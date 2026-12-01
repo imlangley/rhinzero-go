@@ -75,6 +75,20 @@ func BlockedIP(ip net.IP) bool {
 	return false
 }
 
+// LookupFunc resolves a provider host into addresses for the SSRF guards. A
+// nil LookupFunc means the system resolver. An injected lookup only changes how
+// a host is resolved: every returned address still goes through BlockedIP, and
+// both the initial URL and each redirect hop are validated with it.
+type LookupFunc func(context.Context, string) ([]net.IP, error)
+
+// resolveLookup returns lookup, or the system resolver when nil.
+func resolveLookup(lookup LookupFunc) func(context.Context, string) ([]net.IP, error) {
+	if lookup != nil {
+		return lookup
+	}
+	return defaultLookup
+}
+
 // defaultLookup resolves a hostname through the system resolver; tests inject
 // their own resolver instead.
 func defaultLookup(ctx context.Context, host string) ([]net.IP, error) {
@@ -222,7 +236,7 @@ func pinnedDialContext(d dialContext, lookup func(context.Context, string) ([]ne
 // a clone of the caller's *http.Transport with the environment proxy disabled
 // and DialContext pinned to validated public IPs. An injected non-*http.Transport
 // (offline unit fake, integration stub) is returned untouched.
-func securedTransport(client *http.Client, lookup func(context.Context, string) ([]net.IP, error)) http.RoundTripper {
+func securedTransport(client *http.Client, lookup LookupFunc) http.RoundTripper {
 	base := client.Transport
 	if base == nil {
 		base = http.DefaultTransport
@@ -242,7 +256,7 @@ func securedTransport(client *http.Client, lookup func(context.Context, string) 
 	c.DialTLS = nil //nolint:staticcheck // SA1019: must clear the legacy field too; DialTLSContext alone is not enough when a caller sets only DialTLS
 	c.DialTLSContext = nil
 	d := &net.Dialer{Timeout: 30 * time.Second}
-	c.DialContext = pinnedDialContext(d, lookup)
+	c.DialContext = pinnedDialContext(d, resolveLookup(lookup))
 	return c
 }
 
@@ -255,15 +269,18 @@ func closeOwnedTransport(rt http.RoundTripper) {
 	}
 }
 
-// publicRedirectPolicy re-validates each redirect hop against the same
+// publicRedirectPolicyFor re-validates each redirect hop against the same
 // public-IP guard as the initial URL and caps the chain, so a redirect to a
-// private host is refused before the next request is issued.
-func publicRedirectPolicy(req *http.Request, via []*http.Request) error {
-	if len(via) > MaxRedirectHops {
-		return fmt.Errorf("tools: redirect chain exceeded %d hops", MaxRedirectHops)
+// private host is refused before the next request is issued. nil lookup keeps
+// the system resolver.
+func publicRedirectPolicyFor(lookup LookupFunc) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) > MaxRedirectHops {
+			return fmt.Errorf("tools: redirect chain exceeded %d hops", MaxRedirectHops)
+		}
+		_, err := ValidatePublicURL(req.Context(), req.URL.String(), lookup)
+		return err
 	}
-	_, err := ValidatePublicURL(req.Context(), req.URL.String(), nil)
-	return err
 }
 
 // NewPublicHTTPClient returns a copy of base (http.DefaultClient when nil)
@@ -278,12 +295,22 @@ func publicRedirectPolicy(req *http.Request, via []*http.Request) error {
 // carrying a non-*http.Transport (a trusted offline fake) shares that transport
 // unchanged, and this package neither mutates nor closes it.
 func NewPublicHTTPClient(base *http.Client) *http.Client {
+	return NewPublicHTTPClientWithLookup(base, nil)
+}
+
+// NewPublicHTTPClientWithLookup is NewPublicHTTPClient with an injected
+// resolver: the initial dial pin, the per-hop redirect guard and the block
+// decision all use lookup, so a test can answer fixed provider hosts without a
+// real DNS query. lookup == nil is exactly NewPublicHTTPClient. An injected
+// lookup cannot weaken the guard — every address it returns is still checked by
+// BlockedIP.
+func NewPublicHTTPClientWithLookup(base *http.Client, lookup LookupFunc) *http.Client {
 	if base == nil {
 		base = http.DefaultClient
 	}
 	c := *base // copy: never mutate the shared client
-	c.Transport = securedTransport(base, defaultLookup)
-	c.CheckRedirect = publicRedirectPolicy
+	c.Transport = securedTransport(base, lookup)
+	c.CheckRedirect = publicRedirectPolicyFor(lookup)
 	return &c
 }
 
@@ -293,6 +320,13 @@ func NewPublicHTTPClient(base *http.Client) *http.Client {
 // The returned string is the final (post-redirect) target; a trusted caller
 // must not log it. On error it is empty. Non-2xx statuses are errors.
 func SafeFetch(ctx context.Context, client *http.Client, rawURL string, maxBytes int) ([]byte, string, error) {
+	return SafeFetchWithLookup(ctx, client, rawURL, maxBytes, nil)
+}
+
+// SafeFetchWithLookup is SafeFetch resolved with an injected lookup: the
+// initial URL validation, the dial-time pin and every redirect hop use it.
+// lookup == nil is exactly SafeFetch; the block decision is unchanged.
+func SafeFetchWithLookup(ctx context.Context, client *http.Client, rawURL string, maxBytes int, lookup LookupFunc) ([]byte, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -302,7 +336,7 @@ func SafeFetch(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	if err := ctx.Err(); err != nil {
 		return nil, "", fmt.Errorf("tools: %w", err) // no request after cancel
 	}
-	cleaned, err := ValidatePublicURL(ctx, rawURL, nil)
+	cleaned, err := ValidatePublicURL(ctx, rawURL, lookup)
 	if err != nil {
 		return nil, "", err
 	}
@@ -311,7 +345,7 @@ func SafeFetch(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	}
 	// Reuse the shared factory so SafeFetch and NewPublicHTTPClient agree on
 	// the dial-time IP pin and the per-hop redirect guard.
-	c := NewPublicHTTPClient(client)
+	c := NewPublicHTTPClientWithLookup(client, lookup)
 	// Close only the cloned transport's idle pool, never the shared client's.
 	defer closeOwnedTransport(c.Transport)
 

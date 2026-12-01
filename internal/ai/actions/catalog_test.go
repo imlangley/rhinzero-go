@@ -250,6 +250,8 @@ func TestAIParityActionBuildRemainingFamilies(t *testing.T) {
 		{"danbooru", `{"query":"miku"}`, "danbooru", "miku"},
 		{"waifu", `{"query":"maid"}`, "waifu", "maid"},
 		{"neko", `{"query":"cat"}`, "neko", "cat"},
+		{"neko", `{}`, "neko", ""},
+		{"neko", `{"amount":5}`, "neko", ""},
 		{"openimg", `{"query":"fuji"}`, "openimg", "fuji"},
 		{"grouplink", `{}`, "group", "linkgc"},
 		{"closegroup", `{}`, "group", "close"},
@@ -447,6 +449,57 @@ func TestAIParityActionGenerationIsExposed(t *testing.T) {
 	} {
 		if _, err := Build("text2img", json.RawMessage(raw)); err == nil {
 			t.Errorf("accepted invalid generation %s", raw)
+		}
+	}
+}
+
+// TestAIParityImageSearchAmountField proves the explicit image-count field
+// exists for every image source. V1 carried the count as a --geser token in
+// cfg.query; that legacy form stays accepted, and the structured field wins
+// when both are present.
+func TestAIParityImageSearchAmountField(t *testing.T) {
+	sources := []string{
+		"image_source_chooser", "pinterest", "pinterestvideo", "googleimage",
+		"safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw",
+	}
+	for _, source := range sources {
+		var schema struct {
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(descriptor(t, source).Parameters, &schema); err != nil {
+			t.Fatalf("%s schema: %v", source, err)
+		}
+		if schema.Properties["amount"].Type != "integer" {
+			t.Errorf("%s amount schema = %q, want integer", source, schema.Properties["amount"].Type)
+		}
+		req := mustBuild(t, source, `{"msg":"Pilih sumber gambar","query":"sakura","amount":10}`)
+		if !strings.Contains(string(req.Config), `"amount":10`) {
+			t.Errorf("%s dropped amount: %s", source, req.Config)
+		}
+	}
+	req := mustBuild(t, "openimg", `{"query":"sakura"}`)
+	if strings.Contains(req.RawArgs, "--geser") {
+		t.Errorf("absent amount leaked a flag: %q", req.RawArgs)
+	}
+	// V1 legacy form: --geser stays in the query text and the bridge lets the
+	// structured field win when both are present.
+	if req := mustBuild(t, "openimg", `{"query":"sakura --geser 7"}`); req.RawArgs != "sakura --geser 7" {
+		t.Errorf("legacy query flag = %q", req.RawArgs)
+	}
+	// V1's parseResultAmount did parseInt(String(value)), so a numeric string
+	// is the same count; other non-integers are rejected by the schema.
+	if req := mustBuild(t, "openimg", `{"query":"sakura","amount":"10"}`); !strings.Contains(string(req.Config), `"amount":10`) {
+		t.Errorf("numeric string amount = %s", req.Config)
+	}
+	for _, raw := range []string{
+		`{"query":"sakura","amount":"banyak"}`,
+		`{"query":"sakura","amount":1.5}`,
+		`{"query":"sakura","amount":true}`,
+	} {
+		if _, err := Build("openimg", json.RawMessage(raw)); err == nil {
+			t.Errorf("accepted non-integer amount: %s", raw)
 		}
 	}
 }

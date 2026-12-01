@@ -293,7 +293,7 @@ func newTestUtilDeps(t *testing.T) (*utilRegistry, *fakeMedia, *captureMessenger
 		DB: db, Config: config.NewManager(cfgPath, loaded),
 		Media: media, DownloadMedia: fakeDownloader,
 	}
-	return &utilRegistry{deps: deps, ud: newUtilDeps()}, media, &captureMessenger{}
+	return &utilRegistry{deps: deps, ud: newUtilDeps(deps)}, media, &captureMessenger{}
 }
 
 // gttsMPEGFrame is a minimal MP3 frame sync; gttsMP3Fixture wraps it in a

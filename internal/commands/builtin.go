@@ -11,18 +11,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
+	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/buildinfo"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
+	"github.com/imlangley/rhinzero-go/internal/media/tts"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -46,6 +49,15 @@ type Deps struct {
 	// Env carries the typed environment (provider keys: XTERM_API_KEY,
 	// TENOR_API_KEY, TERMAI_CDN_KEY) for the utility commands.
 	Env *config.Env
+	// ProviderHTTPClient is a per-instance HTTP test seam for the utility/media
+	// provider calls. nil keeps production clients unchanged. The URL publicness
+	// check, redirect policy, body caps, MIME checks and key redaction stay real;
+	// a custom transport must open no sockets (it bypasses the dial-time pin).
+	ProviderHTTPClient *http.Client
+	// ProviderLookup resolves the provider hosts those calls validate. nil keeps
+	// the system resolver. It only changes how a host is resolved: every address
+	// it returns still goes through the tools public-IP block list.
+	ProviderLookup tools.LookupFunc
 	// Tiers is cfg.cfg.affinity_tiers (custom XP ladder override).
 	Tiers     map[string]int
 	StartedAt time.Time
@@ -56,6 +68,9 @@ type Deps struct {
 	// DownloadMedia resolves one Envelope's attached/quoted media bytes.
 	// nil ⇒ same usage-hint degradation.
 	DownloadMedia DownloadMediaFunc
+	// VoiceFetch overrides the TTS relay transport for this instance. A nil
+	// value keeps the SSRF-safe production fetcher.
+	VoiceFetch tts.FetchFunc
 	// BotJID is the bot's own canonical user JID (group admin checks).
 	BotJID string
 

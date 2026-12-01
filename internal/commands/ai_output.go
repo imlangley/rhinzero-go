@@ -784,18 +784,48 @@ func (o *AIOutputs) deliverAnswer(ctx context.Context, reply dispatch.ReplyMesse
 	return &dispatch.UsageError{Message: "pilihan jawaban AI tidak dikenal."}
 }
 
+// answerMIME mirrors the v1 aiAnswerDeliveryFlow.js MIME table for single-file
+// delivery; an unknown extension keeps the generic text/plain label.
 func answerMIME(name string) string {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".json":
-		return "application/json"
-	case ".md":
-		return "text/markdown"
-	case ".zip":
-		return "application/zip"
-	case ".html":
-		return "text/html"
+	case ".c":
+		return "text/x-c"
+	case ".cpp":
+		return "text/x-c++src"
+	case ".css":
+		return "text/css"
 	case ".csv":
 		return "text/csv"
+	case ".go":
+		return "text/x-go"
+	case ".html":
+		return "text/html"
+	case ".java":
+		return "text/x-java-source"
+	case ".js", ".jsx", ".mjs":
+		return "text/javascript"
+	case ".json":
+		return "application/json"
+	case ".lua":
+		return "text/x-lua"
+	case ".md":
+		return "text/markdown"
+	case ".py":
+		return "text/x-python"
+	case ".rs":
+		return "text/x-rust"
+	case ".sh":
+		return "application/x-sh"
+	case ".toml":
+		return "application/toml"
+	case ".ts", ".tsx":
+		return "text/typescript"
+	case ".xml":
+		return "application/xml"
+	case ".yaml", ".yml":
+		return "application/yaml"
+	case ".zip":
+		return "application/zip"
 	}
 	return "text/plain"
 }
