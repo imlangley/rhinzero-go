@@ -27,24 +27,42 @@ import (
 // called". The NSFW args are captured so tests can prove the command layer
 // passes the policy decision to the provider explicitly.
 type fakeSearchClient struct {
-	pinterest     []string
-	pins          []search.Pin
-	videoURL      string
-	google        []string
-	results       []search.Result
-	pixivResults  []search.Result
-	pixivErr      error
-	anime         []search.AnimeMatch
-	imageBytes    []byte
-	imageErr      error
-	imageErrByURL map[string]error
-	videoBytes    []byte
-	videoErr      error
-	animeErr      error
-	pinterestErr  error
-	waifuErr      error
-	providerErr   error
-	googleErr     error
+	pinterest []string
+	// pinterestSeq, when set, is indexed by Pinterest call order so a test can
+	// model a live re-scrape that returns a re-ordered list.
+	pinterestSeq   [][]string
+	pinterestCalls int
+	pins           []search.Pin
+	videoURL       string
+	google         []string
+	results        []search.Result
+	pixivResults   []search.Result
+	pixivErr       error
+	anime          []search.AnimeMatch
+	imageBytes     []byte
+	imageErr       error
+	imageErrByURL  map[string]error
+	// imageBytesByURL serves one distinct body per candidate URL so a test can
+	// tell which pins a page actually sent.
+	imageBytesByURL map[string][]byte
+	videoBytes      []byte
+	videoErr        error
+	animeErr        error
+	pinterestErr    error
+	waifuErr        error
+	providerErr     error
+	googleErr       error
+
+	// Per-call provider results (pager proofs): when resultSeq is set it is
+	// indexed by call order across the Result-returning providers, otherwise
+	// the single `results` value is reused (existing tests).
+	resultSeq   [][]search.Result
+	resultCalls int
+	// argsLog records the Args each provider actually received.
+	argsLog map[string][]search.Args
+	// lastPinterestQuery records the text the Pinterest endpoint was queried
+	// with (flag stripping proof).
+	lastPinterestQuery string
 
 	// Per-call sequences for pinvid: when non-nil they are indexed by call
 	// order, otherwise the single value fields above are used.
@@ -88,10 +106,47 @@ func (f *fakeSearchClient) recordNSFW(name string, allow bool) {
 	f.lastNSFW[name] = allow
 }
 
-func (f *fakeSearchClient) Pinterest(context.Context, string) ([]string, error) {
+// recordArgs logs the Args one provider received (pager Page/Amount proofs).
+func (f *fakeSearchClient) recordArgs(name string, args search.Args) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.argsLog == nil {
+		f.argsLog = map[string][]search.Args{}
+	}
+	f.argsLog[name] = append(f.argsLog[name], args)
+}
+
+// nextResults returns the per-call result list, or the shared `results` when no
+// sequence is configured (keeps every existing fake behaviour intact).
+func (f *fakeSearchClient) nextResults() []search.Result {
+	if f.resultSeq == nil {
+		return f.results
+	}
+	f.mu.Lock()
+	i := f.resultCalls
+	f.resultCalls++
+	f.mu.Unlock()
+	if i < len(f.resultSeq) {
+		return f.resultSeq[i]
+	}
+	return f.resultSeq[len(f.resultSeq)-1]
+}
+
+func (f *fakeSearchClient) Pinterest(_ context.Context, text string) ([]string, error) {
 	f.note("Pinterest")
+	f.mu.Lock()
+	f.lastPinterestQuery = text
+	i := f.pinterestCalls
+	f.pinterestCalls++
+	f.mu.Unlock()
 	if f.pinterestErr != nil {
 		return nil, f.pinterestErr
+	}
+	if f.pinterestSeq != nil {
+		if i < len(f.pinterestSeq) {
+			return f.pinterestSeq[i], nil
+		}
+		return f.pinterestSeq[len(f.pinterestSeq)-1], nil
 	}
 	return f.pinterest, nil
 }
@@ -130,50 +185,59 @@ func (f *fakeSearchClient) GoogleImages(context.Context, string) ([]string, erro
 
 func (f *fakeSearchClient) Safebooru(_ context.Context, args search.Args) ([]search.Result, error) {
 	f.note("Safebooru")
+	f.recordArgs("Safebooru", args)
 	if f.providerErr != nil {
 		return nil, f.providerErr
 	}
-	return f.results, nil
+	return f.nextResults(), nil
 }
 
 func (f *fakeSearchClient) Danbooru(_ context.Context, args search.Args, allowNSFW bool) ([]search.Result, error) {
 	f.note("Danbooru")
 	f.recordNSFW("Danbooru", allowNSFW)
+	f.recordArgs("Danbooru", args)
 	if f.providerErr != nil {
 		return nil, f.providerErr
 	}
-	return f.results, nil
+	return f.nextResults(), nil
 }
 
 func (f *fakeSearchClient) WaifuIm(_ context.Context, args search.Args, allowNSFW bool) ([]search.Result, error) {
 	f.note("WaifuIm")
 	f.recordNSFW("WaifuIm", allowNSFW)
+	f.recordArgs("WaifuIm", args)
 	if f.waifuErr != nil {
 		return nil, f.waifuErr
 	}
-	return f.results, nil
+	return f.nextResults(), nil
 }
 
 func (f *fakeSearchClient) Neko(_ context.Context, args search.Args) ([]search.Result, error) {
 	f.note("Neko")
+	f.recordArgs("Neko", args)
 	if f.providerErr != nil {
 		return nil, f.providerErr
 	}
-	return f.results, nil
+	return f.nextResults(), nil
 }
 
 func (f *fakeSearchClient) Openverse(_ context.Context, args search.Args) ([]search.Result, error) {
 	f.note("Openverse")
+	f.recordArgs("Openverse", args)
 	if f.providerErr != nil {
 		return nil, f.providerErr
 	}
-	return f.results, nil
+	return f.nextResults(), nil
 }
 
-func (f *fakeSearchClient) Pixiv(_ context.Context, _ search.Args, mode search.PixivMode) ([]search.Result, error) {
+func (f *fakeSearchClient) Pixiv(_ context.Context, args search.Args, mode search.PixivMode) ([]search.Result, error) {
 	f.note("Pixiv:" + string(mode))
+	f.recordArgs("Pixiv", args)
 	if f.pixivErr != nil {
 		return nil, f.pixivErr
+	}
+	if f.resultSeq != nil {
+		return f.nextResults(), nil
 	}
 	return f.pixivResults, nil
 }
@@ -204,6 +268,9 @@ func (f *fakeSearchClient) Image(ctx context.Context, rawURL string) ([]byte, er
 	}
 	if err := f.imageErrByURL[rawURL]; err != nil {
 		return nil, err
+	}
+	if img, ok := f.imageBytesByURL[rawURL]; ok {
+		return img, nil
 	}
 	return f.imageBytes, f.imageErr
 }
@@ -499,6 +566,135 @@ func TestPixivNsfwGroupGate(t *testing.T) {
 		t.Error("pixiv nsfw called without confirm")
 	}
 	wantUsage(t, media, err, "confirm")
+}
+
+// TestSearchNsfwGroupAdminUsesTrustedRoster: search routes are NOT AdminOnly,
+// so the dispatcher never fills cc.IsGroupAdmin for them. The NSFW opt-in must
+// still honour a real group admin from the trusted GroupInfo roster
+// (v1 search.js:949 / :1297) and keep failing closed on missing, errored or
+// foreign-group metadata. No provider call on a deny.
+func TestSearchNsfwGroupAdminUsesTrustedRoster(t *testing.T) {
+	const (
+		group  = "120363000000000001@g.us"
+		member = "6281111111111@s.whatsapp.net"
+		lid    = "99665544332211@lid"
+	)
+	groupEnv := func(e *ingest.Envelope, _ *dispatch.CommandContext) {
+		e.IsGroup = true
+		e.ChatJID = group
+		e.SenderJID = member
+		e.SenderLID = lid
+	}
+	cases := []struct {
+		name   string
+		lister GroupLister
+		owner  bool
+		want   bool
+	}{
+		{"owner bypass", nil, true, true},
+		{"roster admin by PN", &fakeResetLister{detail: GroupDetail{JID: group, Admins: []string{member}}}, false, true},
+		{"roster admin by LID", &fakeResetLister{detail: GroupDetail{JID: group, Admins: []string{lid}}}, false, true},
+		{"user-admin flag", &fakeResetLister{detail: GroupDetail{JID: group, IsUserAdmin: true}}, false, true},
+		{"plain member", &fakeResetLister{detail: GroupDetail{JID: group}}, false, false},
+		{"no lister", nil, false, false},
+		{"lister error", &fakeResetLister{err: errors.New("lookup failed")}, false, false},
+		{"foreign group detail", &fakeResetLister{detail: GroupDetail{JID: "120363999999999999@g.us", IsUserAdmin: true}}, false, false},
+	}
+	for _, tc := range cases {
+		t.Run("danbooru/"+tc.name, func(t *testing.T) {
+			client := &fakeSearchClient{
+				results:    []search.Result{{URL: "https://cdn/x.jpg", Source: "https://src"}},
+				imageBytes: tinySearchPNG(t),
+			}
+			media := &fakeMedia{}
+			reg, deps := newSearchHarness(t, client, media)
+			deps.GroupLister = tc.lister
+			opts := []func(*ingest.Envelope, *dispatch.CommandContext){groupEnv}
+			if tc.owner {
+				opts = append(opts, func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true })
+			}
+			_, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", opts...)
+			if !tc.want {
+				if client.called("Danbooru") {
+					t.Error("provider called for a denied NSFW request")
+				}
+				wantUsage(t, media, err, "owner")
+				return
+			}
+			if err != nil {
+				t.Fatalf("allowed NSFW failed: %v", err)
+			}
+			if !client.lastNSFW["Danbooru"] {
+				t.Error("allowed NSFW passed allowNSFW=false")
+			}
+		})
+		t.Run("pixiv_nsfw/"+tc.name, func(t *testing.T) {
+			client := &fakeSearchClient{
+				pixivResults: []search.Result{{URL: "https://i.pximg/x.jpg", Source: "https://www.pixiv.net/artworks/1"}},
+				imageBytes:   tinySearchPNG(t),
+			}
+			media := &fakeMedia{}
+			reg, deps := newSearchHarness(t, client, media)
+			deps.GroupLister = tc.lister
+			opts := []func(*ingest.Envelope, *dispatch.CommandContext){groupEnv}
+			if tc.owner {
+				opts = append(opts, func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true })
+			}
+			_, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", opts...)
+			if !tc.want {
+				if client.called("Pixiv:nsfw") {
+					t.Error("provider called for a denied NSFW request")
+				}
+				wantUsage(t, media, err, "admin")
+				return
+			}
+			if err != nil {
+				t.Fatalf("allowed NSFW failed: %v", err)
+			}
+			if !client.called("Pixiv:nsfw") {
+				t.Error("allowed NSFW never reached the provider")
+			}
+		})
+	}
+
+	// A pager "Lagi" replays the same command, so the guard must be re-checked
+	// per execution: admin on page 1, demoted before the tap → denied.
+	client := &fakeSearchClient{
+		results:    []search.Result{{URL: "https://cdn/x.jpg", Source: "https://src"}},
+		imageBytes: tinySearchPNG(t),
+	}
+	media := &fakeMedia{}
+	reg, deps := newSearchHarness(t, client, media)
+	lister := &fakeResetLister{detail: GroupDetail{JID: group, IsUserAdmin: true}}
+	deps.GroupLister = lister
+	if _, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", groupEnv); err != nil {
+		t.Fatalf("admin page 1: %v", err)
+	}
+	lister.detail = GroupDetail{JID: group}
+	client.calls = nil
+	media.replies = nil
+	_, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", groupEnv)
+	if client.called("Danbooru") {
+		t.Error("demoted admin still reached the provider on replay")
+	}
+	wantUsage(t, media, err, "owner")
+
+	// V1 parity: .pixiv_nsfw gates groups only (:1297), so a private-chat
+	// non-owner keeps the confirmed path. .danbooru stays stricter than v1 in
+	// private chat on purpose (it refuses a non-owner there too) - a documented
+	// security deviation, unchanged here.
+	client = &fakeSearchClient{
+		pixivResults: []search.Result{{URL: "https://i.pximg/x.jpg", Source: "https://www.pixiv.net/artworks/1"}},
+		imageBytes:   tinySearchPNG(t),
+	}
+	media = &fakeMedia{}
+	reg, _ = newSearchHarness(t, client, media)
+	if _, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm"); err != nil {
+		t.Fatalf("private pixiv nsfw: %v", err)
+	}
+	if !client.called("Pixiv:nsfw") {
+		t.Error("private pixiv nsfw did not reach the provider (v1 allows it)")
+	}
 }
 
 func TestPixivUnavailableIsTypedUsage(t *testing.T) {

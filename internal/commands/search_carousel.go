@@ -100,17 +100,19 @@ func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int,
 }
 
 // sendBatchAsCarousel uploads one image leaf per result and sends ONE carousel
-// stanza. handled=false means nothing was sent and the caller may fall back to
+// stanza. cards is how many cards the sent stanza carried (so a caller that
+// remembers delivered URLs only treats a full batch as delivered).
+// handled=false means nothing was sent and the caller may fall back to
 // the album path (missing capability, prepare/upload/build failure).
 // handled=true means the batch was consumed: a send error must be reported, not
 // replayed, because the stanza may already exist.
-func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result, indexBase int, nextID string) (bool, error) {
+func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result, indexBase int, nextID string) (int, bool, error) {
 	if len(results) == 0 || sc.deps == nil || sc.deps.InteractiveSender == nil || sc.deps.Media == nil {
-		return false, nil
+		return 0, false, nil
 	}
 	prep, ok := sc.deps.Media.(menuHeaderPreparer)
 	if !ok {
-		return false, nil
+		return 0, false, nil
 	}
 	if len(results) > search.MaxAmount {
 		results = results[:search.MaxAmount]
@@ -165,7 +167,7 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		})
 	}
 	if len(cards) == 0 {
-		return false, firstErr
+		return 0, false, firstErr
 	}
 	if skipped > 0 {
 		slog.Warn("search_carousel_partial", "skipped", skipped, "sent", len(cards))
@@ -175,12 +177,12 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 	}
 	msg, err := interactive.BuildCarousel(title, body, "", cards)
 	if err != nil {
-		return false, fmt.Errorf("carousel build: %w", err)
+		return 0, false, fmt.Errorf("carousel build: %w", err)
 	}
 	if err := sc.deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
-		return true, fmt.Errorf("carousel kirim: %w", err)
+		return len(cards), true, fmt.Errorf("carousel kirim: %w", err)
 	}
-	return true, nil
+	return len(cards), true, nil
 }
 
 // sendGalleryAsCarousel sends ONE stanza for a finished gallery: the metadata

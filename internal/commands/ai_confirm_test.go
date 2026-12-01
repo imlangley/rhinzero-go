@@ -342,3 +342,89 @@ func TestAIParityConfirmScope(t *testing.T) {
 		t.Fatalf("partial status=%q", last)
 	}
 }
+
+// TestAIImageSearchConfirmTokens is source-only regression coverage for the new
+// image_search kind: executor runs once, never for foreign/expired/cancelled
+// tokens, and a failed prompt send drops both siblings before returning.
+func TestAIImageSearchConfirmTokens(t *testing.T) {
+	cases := []string{"confirm_once", "foreign", "expired", "cancel", "failed_offer"}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := aiConfirmHarness(t)
+			c := h.deps.Confirms
+			var sent []*waE2E.Message
+			sendErr := errors.New("ambiguous send")
+			h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+				sent = append(sent, msg)
+				if name == "failed_offer" {
+					return sendErr
+				}
+				return nil
+			})
+			runs := 0
+			c.SetGroupExecutor(func(_ context.Context, inv dispatch.NestedInvocation) error {
+				runs++
+				if inv.Command != "danbooru" || inv.RawArgs != "--confirm --geser 10 sakura --nsfw" {
+					t.Fatalf("trusted invocation=%+v", inv)
+				}
+				return nil
+			})
+			env := resetEnv(userJID, userJID, "rhin", "", "")
+			err := c.Offer(context.Background(), h.msgr, env, "Danbooru NSFW/eksplisit?", "tap Ya", "Ya",
+				ConfirmPayload{Kind: "image_search", Inv: dispatch.NestedInvocation{Command: "danbooru", RawArgs: "--confirm --geser 10 sakura --nsfw"}})
+			if name == "failed_offer" {
+				if !errors.Is(err, sendErr) {
+					t.Fatalf("offer err=%v", err)
+				}
+				c.mu.Lock()
+				left := len(c.pending)
+				c.mu.Unlock()
+				if left != 0 || runs != 0 {
+					t.Fatalf("failed offer pending=%d runs=%d", left, runs)
+				}
+				return
+			}
+			if err != nil || len(sent) != 1 {
+				t.Fatalf("offer err=%v sends=%d", err, len(sent))
+			}
+			confirm, cancel := confirmButtonIDs(t, sent[0])
+			var usage *dispatch.UsageError
+			switch name {
+			case "foreign":
+				foreign := env
+				foreign.ChatJID = "another@g.us"
+				if err := clickConfirm(t, h, foreign, confirm, false); !errors.As(err, &usage) {
+					t.Fatalf("foreign click=%v", err)
+				}
+			case "expired":
+				c.mu.Lock()
+				c.pending[confirm].exp = time.Now().Add(-time.Minute)
+				c.mu.Unlock()
+				if err := clickConfirm(t, h, env, confirm, false); !errors.As(err, &usage) {
+					t.Fatalf("expired click=%v", err)
+				}
+			case "cancel":
+				if err := clickConfirm(t, h, env, cancel, false); err != nil {
+					t.Fatalf("cancel click=%v", err)
+				}
+				if err := clickConfirm(t, h, env, confirm, false); !errors.As(err, &usage) {
+					t.Fatalf("cancel sibling click=%v", err)
+				}
+			case "confirm_once":
+				if err := clickConfirm(t, h, env, confirm, false); err != nil {
+					t.Fatalf("confirm click=%v", err)
+				}
+				if err := clickConfirm(t, h, env, confirm, false); !errors.As(err, &usage) {
+					t.Fatalf("replay click=%v", err)
+				}
+			}
+			want := 0
+			if name == "confirm_once" {
+				want = 1
+			}
+			if runs != want {
+				t.Fatalf("runs=%d, want %d", runs, want)
+			}
+		})
+	}
+}

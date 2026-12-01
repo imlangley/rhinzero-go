@@ -30,6 +30,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/media/tts"
 	"github.com/imlangley/rhinzero-go/internal/xterm"
 )
@@ -138,7 +139,21 @@ func (v *voiceCommands) client() *tts.Client {
 		envURL, envKey = v.env.XTermAPIURL, v.env.XTermAPIKey
 	}
 	base, key := xterm.Resolve(envURL, envKey, cfgURL, cfgKey)
-	return tts.NewClient(tts.Options{BaseURL: base, APIKey: key, Fetch: v.fetch})
+	return tts.NewClient(tts.Options{BaseURL: base, APIKey: key, Fetch: v.fetchFn()})
+}
+
+// fetchFn resolves the relay transport per call: the registration-time option
+// wins, then the per-instance Deps seam, then nil (the SSRF-safe production
+// default). Reading Deps here keeps the seam injectable after boot without a
+// second network path.
+func (v *voiceCommands) fetchFn() tts.FetchFunc {
+	if v.fetch != nil {
+		return v.fetch
+	}
+	if v.deps != nil {
+		return v.deps.VoiceFetch
+	}
+	return nil
 }
 
 // catalog renders the v1 `.voice list` card, lowercasing each entry the way v1
@@ -153,10 +168,15 @@ func (v *voiceCommands) catalog() string {
 	return b.String()
 }
 
-// synthesizeAndSend is the shared tail: clean the text, call the relay, send
-// the audio as an ordinary MP3 (v1 sends audio/mpeg with ai:true — never a
-// voice note, so ptt=false). It never replies: no-work paths return
-// *UsageError, failures return a plain error (see the file header contract).
+// synthesizeAndSend is the shared tail: clean the text, call the relay, then
+// send. Ordinary .voice audio stays the provider MP3 with ptt=false (v1
+// tts.js:123-128 sends audio/mpeg). The AI voice path keeps v1's ptt voice-note
+// intent (helpers/interactive.js:1280-1288) but transcodes the provider MP3 to
+// real OGG/Opus through the same converter .tovn uses, because the shared send
+// boundary only accepts an Opus payload as PTT (internal/wa/send.go audioMime).
+// It never replies: no-work paths return *UsageError, failures return a plain
+// error (see the file header contract). A local encode failure marks the media
+// failed so the dispatcher keeps its media refund handling.
 func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.CommandContext, voice, text string) error {
 	env := cc.Envelope
 	clean := tts.CleanText(text)
@@ -180,7 +200,18 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 		// dispatcher owns the single failure line and the refund.
 		return fmt.Errorf("voice: %w", err)
 	}
-	if err := v.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, isAIVoice(ctx)); err != nil {
+	ptt := isAIVoice(ctx)
+	if ptt {
+		opus, cerr := ffmpeg.Convert(ctx, audio, ffmpeg.FormatOpus)
+		if cerr != nil {
+			// Nothing was sent: report the real encoder cause, and mark the
+			// media failure so refund/ratio handling matches .tovn.
+			cc.MarkMediaFailed()
+			return fmt.Errorf("voice opus: %w", cerr)
+		}
+		audio = opus
+	}
+	if err := v.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, ptt); err != nil {
 		return fmt.Errorf("voice send: %w", err)
 	}
 	return nil

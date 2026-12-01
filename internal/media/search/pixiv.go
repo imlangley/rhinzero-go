@@ -91,7 +91,9 @@ var pixivR18Tags = map[string]bool{"r-18": true, "r-18g": true}
 // Pixiv searches pixiv for still artworks.
 //
 // v1 semantics preserved:
-//   - `offset = (page-1)*amount` (getPixivSearchOffset, pixiv.js:34-38)
+//   - `offset = (page-1)*amount` (getPixivSearchOffset, pixiv.js:34-38) is the
+//     requested window, applied to the FILTERED stream here (v1 applied it to
+//     the raw stream, so a filtered-out item made page 2 repeat page 1)
 //   - up to pixivMaxBackfillBatches of 30-item batches per (target, query)
 //   - ugoira is skipped (isSupportedPixivStillArtwork)
 //   - SAFE drops R-18, NSFW keeps ONLY R-18 (pixiv.js:348-349)
@@ -119,6 +121,12 @@ func (c *Client) Pixiv(ctx context.Context, args Args, mode PixivMode) ([]Result
 		limit = DefaultAmount
 	}
 	offset := (max(1, args.Page) - 1) * limit
+	// v1 applied `offset` to the RAW pixiv stream and filtered afterwards, so
+	// page 2 repeated a page-1 artwork whenever a filtered-out (R-18/ugoira)
+	// item sat before it. Here the page is a window of the FILTERED stream:
+	// scan from raw 0, count kept items, skip the first `offset`. Bounded by
+	// v1's per-target cap (pixivMaxBackfillBatches x 30 raw items).
+	skip := offset
 
 	// v1 NSFW mode narrows the search targets (helpers/Events/search.js:1341).
 	targets := pixivDefaultTargets
@@ -138,7 +146,7 @@ func (c *Client) Pixiv(ctx context.Context, args Args, mode PixivMode) ([]Result
 				"search_target":                  {target},
 				"sort":                           {"popular_desc"},
 				"filter":                         {"for_ios"},
-				"offset":                         {strconv.Itoa(offset + batch*pixivSearchPageSize)},
+				"offset":                         {strconv.Itoa(batch * pixivSearchPageSize)},
 				"merge_plain_keyword_results":    {"true"},
 				"include_translated_tag_results": {"true"},
 			}
@@ -181,6 +189,10 @@ func (c *Client) Pixiv(ctx context.Context, args Args, mode PixivMode) ([]Result
 					continue
 				}
 				seen[key] = struct{}{}
+				if skip > 0 {
+					skip--
+					continue
+				}
 				results = append(results, result)
 				if len(results) >= limit {
 					break

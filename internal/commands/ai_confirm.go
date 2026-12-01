@@ -30,7 +30,7 @@ var ErrAIResetQueueFull = errors.New("commands: ai reset queue full")
 
 // ConfirmPayload is the trusted action a Ya tap must run.
 type ConfirmPayload struct {
-	Kind  string // "reset_bulk" | "group_action"
+	Kind  string // "reset_bulk" | "group_action" | "image_search"
 	Scope string // reset_bulk: "private_all" | "group_all"
 	Inv   dispatch.NestedInvocation
 }
@@ -58,7 +58,8 @@ func NewConfirms(deps *Deps) *Confirms {
 	return &Confirms{deps: deps, pending: make(map[string]*confirmEntry)}
 }
 
-// SetGroupExecutor installs the guarded runner for group_action confirmations.
+// SetGroupExecutor installs the guarded runner for confirmations that execute a
+// nested command (group_action, image_search).
 func (c *Confirms) SetGroupExecutor(fn func(context.Context, dispatch.NestedInvocation) error) {
 	c.executor = fn
 }
@@ -71,7 +72,7 @@ func (c *Confirms) SetGroupExecutor(fn func(context.Context, dispatch.NestedInvo
 func (c *Confirms) Register(reg *dispatch.Registry) error {
 	return reg.Register(dispatch.RouteSpec{
 		Name: "ai_confirm", Category: "ai",
-		Description: "Konfirmasi tombol sekali pakai (bulk reset / aksi grup)",
+		Description: "Konfirmasi tombol sekali pakai (bulk reset / aksi grup / pencarian NSFW)",
 		Handler:     c.confirmHandler(),
 	})
 }
@@ -240,6 +241,18 @@ func (c *Confirms) confirmHandler() dispatch.HandlerFunc {
 			}
 			if err := c.checkCurrentTarget(ctx, cc, e.inv); err != nil {
 				return err
+			}
+			if err := c.executor(ctx, e.inv); err != nil {
+				return err
+			}
+			cc.MarkEffect()
+			return nil
+		case "image_search":
+			// The stored invocation already carries --confirm and the resolved
+			// amount; owner/admin/provider guards re-run inside the nested
+			// dispatch on this fresh click frame.
+			if c.executor == nil {
+				return &dispatch.UsageError{Message: "pencarian NSFW belum bisa dijalankan dari tombol ini."}
 			}
 			if err := c.executor(ctx, e.inv); err != nil {
 				return err
