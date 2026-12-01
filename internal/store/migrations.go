@@ -279,6 +279,22 @@ ALTER TABLE group_member_stats ADD COLUMN commands INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE group_member_stats ADD COLUMN stickers INTEGER NOT NULL DEFAULT 0;
 `,
 	},
+	{
+		version: 9,
+		name:    "bot-produced send result metadata",
+		// v1 actionMemory kept a one-hour, eight-entry per-requester ring in
+		// memory (toolkit/ai/actionMemory.js). Additive DDL owned by
+		// bot_actions.go; no existing row or history table is rewritten.
+		sql: BotActionSchemaSQL,
+	},
+	{
+		version: 10,
+		name:    "explicit user facts",
+		// v1 kept a ten-fact per-sender ring in appDataStore under
+		// toolkit/ai/userFacts.js. Additive DDL owned by user_facts.go; no
+		// existing profile, credit, history or group row is rewritten.
+		sql: UserFactSchemaSQL,
+	},
 }
 
 // migrate applies pending migrations in order, each in its own transaction.

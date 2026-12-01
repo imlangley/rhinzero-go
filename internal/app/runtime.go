@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/ai/actions"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/ai/provider"
@@ -59,6 +60,7 @@ type pendingWiring struct {
 	dispatcher *dispatch.Dispatcher
 	search     *search.Client
 	pack       *commands.PackDeps
+	aiOutputs  *commands.AIOutputs
 	// antidelete is the bounded, opt-in, in-memory group message history
 	// (feature OFF clears it lazily; bot-leave/shutdown purge explicitly).
 	antidelete      *antideleteCache
@@ -79,7 +81,8 @@ type pendingWiring struct {
 	// botLID is the bot's own LID as reported by the live client store; empty
 	// when unpaired/headless. Group mention/reply matching accepts either the
 	// PN (cmdDeps.BotJID) or this LID, never cross-namespace digits.
-	botLID string
+	botLID  string
+	aiGroup groupContext
 }
 
 // wireRuntime builds every dispatch-facing subsystem. Called once from Boot
@@ -145,16 +148,46 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		cache = nil // composer falls back to the identity stub
 	}
 	aiProvider := provider.New(a.Env)
-	toolCatalog := aitools.NewCatalog(nil, aitools.CatalogOptions{
-		DB:         db,
-		APIBaseURL: a.Env.APIBaseURL,
-		APIKey:     a.Env.APIKey,
+	// Lyrics service: the AI search_lyrics tool reuses the exact .lyrics
+	// lookup. cmdDeps is created below (it needs the engine), so the tool reads
+	// this once-boot-assigned reference; no dispatch happens before wiring.
+	var lyricsDeps *commands.Deps
+	// Group/user info tools read trusted metadata through this same once-boot
+	// reference; no dispatch happens before wiring.
+	var toolDeps *commands.Deps
+	var actionDispatcher *dispatch.Dispatcher
+	var aiOutputs *commands.AIOutputs
+	var confirms *commands.Confirms
+	commandTools := aitools.NewCommandTools(func(ctx context.Context, tc ai.ToolContext, req actions.Request) (ai.ToolResult, error) {
+		return a.executeAICommand(ctx, toolDeps, actionDispatcher, aiOutputs, tc, req)
+	})
+	toolCatalog := aitools.NewCatalog(commandTools, aitools.CatalogOptions{
+		DB:                  db,
+		APIBaseURL:          a.Env.APIBaseURL,
+		APIKey:              a.Env.APIKey,
+		SearchModel:         a.Env.SearchModel,
+		SearchFallbackModel: a.Env.SearchFallbackModel,
+		PersonSearchModel:   a.Env.PersonSearchModel,
+		WebFetchModel:       a.Env.WebFetchModel,
+		FetchURLsMax:        a.Env.FetchURLsMax,
+		ResultBudget:        a.Env.ToolResultBudget,
+		GroupInfoBackend: func(ctx context.Context, groupJID, viewerJID string) (aitools.ToolGroupInfo, error) {
+			return a.aiGroupInfoBackend(ctx, toolDeps, groupJID, viewerJID)
+		},
+		UserInfoBackend: func(ctx context.Context, chatJID, viewerJID, targetJID string, isGroup bool) (aitools.ToolUserInfo, error) {
+			return a.aiUserInfoBackend(ctx, toolDeps, chatJID, viewerJID, targetJID, isGroup)
+		},
+		LyricsBackend: func(ctx context.Context, query string) (string, error) {
+			return commands.LyricsLookupText(ctx, lyricsDeps, query)
+		},
 	})
 	engine := &pel.Engine{
 		Provider: aiProvider,
 		Tools:    toolCatalog,
 		DB:       db,
 		Config:   a.Env,
+		Logger:   a.Logger,
+		Context:  a.aiTurnContext,
 		// Live config manager: the engine re-resolves operator names per turn so
 		// a `.set` rename takes effect without a restart (nil-safe in pel).
 		ConfigMgr: a.ConfigMgr,
@@ -181,6 +214,8 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		Queue:        ytQueue,
 		GalleryQueue: galQueue,
 	}
+	lyricsDeps = cmdDeps
+	toolDeps = cmdDeps
 	if err := commands.RegisterAll(registry, cmdDeps); err != nil {
 		return fmt.Errorf("app: register commands: %w", err)
 	}
@@ -216,6 +251,21 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		searchClient.Close()
 		return fmt.Errorf("app: register moderation commands: %w", err)
 	}
+	// Bounded AI output choices (buttons/list/answer delivery). Registered before
+	// the freeze; the resume callback attaches after the dispatcher exists.
+	aiOutputs = commands.NewAIOutputs(cmdDeps)
+	if err := aiOutputs.Register(registry); err != nil {
+		searchClient.Close()
+		return fmt.Errorf("app: register ai output choices: %w", err)
+	}
+	// One-tap confirmations (D1 bulk reset, D2/D5 group mutations). Registered
+	// pre-freeze; the guarded group executor attaches after the dispatcher.
+	confirms = commands.NewConfirms(cmdDeps)
+	if err := confirms.Register(registry); err != nil {
+		searchClient.Close()
+		return fmt.Errorf("app: register ai confirm: %w", err)
+	}
+	cmdDeps.Confirms = confirms
 	// The v1 offline DM responder reuses the rhin route (history, credits,
 	// typing and AI lane) with a context marker selecting the offline path.
 	// Rebuild the frozen table once at boot; the public catalog is unchanged.
@@ -256,16 +306,58 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		DefaultRateLimitPerMin: defaultRateLimitPerMin,
 		Logger:                 a.Logger,
 	}
+	actionDispatcher = dispatcher
+	a.wireAIOutputResume(aiOutputs, cmdDeps, dispatcher)
+	// Confirmed group actions run through the same guarded nested seam: admin/
+	// bot-admin and group guards are re-evaluated on the click frame.
+	confirms.SetGroupExecutor(func(ctx context.Context, inv dispatch.NestedInvocation) error {
+		res := dispatcher.ExecuteNested(ctx, inv, time.Now())
+		if res.MediaFailed && res.Err == nil {
+			res.Err = errors.New("app: confirmed group action media failure")
+		}
+		if res.Err != nil {
+			return res.Err
+		}
+		if res.Usage || res.Result == dispatch.ResultGuardRejected ||
+			res.Result == dispatch.ResultInsufficientCredits || res.Result == dispatch.ResultUnknownCommand {
+			// The child already sent its one bubble (guard/usage/credit); an empty
+			// UsageError still refunds/journal the click without a second reply.
+			if res.FeedbackSent {
+				return &dispatch.UsageError{}
+			}
+			return &dispatch.UsageError{Message: "aksi grup tidak bisa dijalankan, coba lagi."}
+		}
+		if !res.EffectDone {
+			return errors.New("app: confirmed group action completed without an effect")
+		}
+		return nil
+	})
 	a.mu.Lock()
 	a.Router = router
 	a.Dispatcher = dispatcher
 	a.pending = &pendingWiring{cmdDeps: cmdDeps, dispatcher: dispatcher, search: searchClient, pack: packDeps, antidelete: newAntideleteCache(), reactionTargets: newReactionTargetCache(), joinNotice: make(map[string]time.Time),
+		aiOutputs: aiOutputs,
 		transcribeAudio: func(ctx context.Context, env ingest.Envelope, data []byte) (string, error) {
 			return commands.TranscribeOfflineAudio(ctx, cmdDeps, env, data)
 		},
 	}
 	a.mu.Unlock()
 	return nil
+}
+
+// runAIReset runs one chat's reset through the scheduler barrier. The call
+// returns only after the queued/in-flight AI work for that chat finished and
+// the reset itself ran (or with an honest error).
+func (a *App) runAIReset(ctx context.Context, chatJID string) error {
+	a.mu.Lock()
+	sched, db := a.sched, a.Store
+	a.mu.Unlock()
+	if sched == nil || db == nil {
+		return errors.New("app: ai reset barrier unavailable")
+	}
+	return sched.runAIResetBarrier(ctx, chatJID, func(jobCtx context.Context) error {
+		return db.ResetAIChat(jobCtx, chatJID)
+	})
 }
 
 // attachWhatsAppRuntime connects the live adapter surfaces (media messenger,
@@ -295,11 +387,19 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	wiring.cmdDeps.EphemeralToggle = buildEphemeralToggle(svc, wiring.cmdDeps.BotJID)
 	wiring.cmdDeps.InteractiveSender = adapter
 	wiring.cmdDeps.GameRenderer = adapter
+	// Live bulk reset goes through the scheduler barrier: queued/in-flight AI
+	// work for each chat finishes first, then the reset runs, and the handler
+	// reports the real outcome. No scheduler → the handler refuses, never
+	// bypasses the barrier.
+	if a.sched != nil {
+		wiring.cmdDeps.RunAIReset = a.runAIReset
+	}
 	wiring.dispatcher.Reply = adapter
 	wiring.dispatcher.Groups = adapter
 	// Confirmed bot-leave clears that group's in-memory antidelete history
 	// (never a group archive). adapter.go exposes the purge hook it calls.
 	adapter.purgeAntidelete = func(chat string) {
+		wiring.aiGroup.purge(chat)
 		if wiring.antidelete != nil {
 			wiring.antidelete.purgeChat(chat)
 		}
@@ -346,6 +446,24 @@ func (a *App) autoRead(svc *wa.Service, evt *events.Message) {
 		return
 	}
 	svc.Sender().MarkRead(evt.Info.Chat, evt.Info.Sender, []types.MessageID{evt.Info.ID})
+}
+
+// reactionTargetLeaf returns the leaf a reaction may later rewrite, or nil when
+// the frame must not be retained. This closes a privacy defect, not a blanket
+// "no group reactions": a frame is refused only when it is marked private —
+// view-once or ephemeral/expiry — which whatsmeow already delivered unwrapped,
+// so env.IsViewOnce (merged in Normalize) and evt.RawMessage/IsEphemeral are the
+// real signal while evt.Message has no wrapper left. Ordinary frames are cached
+// as before.
+func reactionTargetLeaf(env ingest.Envelope, evt *events.Message) *waE2E.Message {
+	if env.IsViewOnce || env.EphemeralExpiration > 0 || evt.IsViewOnce || evt.IsEphemeral {
+		return nil
+	}
+	leaf, wrapper := ingest.UnwrapMessage(evt.Message)
+	if leaf == nil || wrapper != "" || ingest.HasPrivateWrapper(evt.Message) || ingest.HasPrivateWrapper(evt.RawMessage) {
+		return nil
+	}
+	return leaf
 }
 
 // HandleInboundMessage runs one raw WhatsApp event through the full pipeline:
@@ -408,7 +526,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	wiring := a.pending
 	a.mu.Unlock()
 	if wiring != nil && wiring.reactionTargets != nil && env.Kind == ingest.KindMessage && evt.Message != nil {
-		if leaf, wrapper := ingest.UnwrapMessage(evt.Message); leaf != nil && wrapper == "" && !ingest.HasPrivateWrapper(evt.Message) {
+		if leaf := reactionTargetLeaf(env, evt); leaf != nil {
 			wiring.reactionTargets.remember(env.ChatJID, evt.Info.Chat.ToNonAD().String(), env.MessageID, env.SenderJID, env.IsFromMe, leaf, time.Now())
 		}
 	}
@@ -450,6 +568,10 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// Group moderation still precedes custom replies and auto-content routing.
 	autoAI := false
 	offline := false
+	platformDownload := false
+	if wiring != nil && wiring.aiOutputs != nil {
+		env, platformDownload = wiring.aiOutputs.PreparePlatformDownload(env)
+	}
 	// v1's inbound sticker reply (interactive.js:372-401, called at :870) is
 	// checked before AI/custom routing. Keep such a frame out of the auto-AI
 	// rewrite; the admitted branch below either answers with a cached sticker or
@@ -571,6 +693,14 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 				a.journal(deduper, env, result)
 				return result
 			}
+			if env.Command == "" && env.Kind == ingest.KindMessage && wiring != nil && a.ConfigMgr != nil {
+				features, err := a.Store.GetGroupFeatures(ctx, env.ChatJID)
+				if err == nil && features.AIInteractiveEnabled(a.ConfigMgr.Snapshot().Cfg.AIInteractive.Group) {
+					wiring.aiGroup.remember(env, time.Now())
+				} else {
+					wiring.aiGroup.purge(env.ChatJID)
+				}
+			}
 			if stickerReply {
 				return a.dispatchStickerReply(ctx, sched, dispatcher, deduper, env)
 			}
@@ -606,9 +736,18 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		// group effect here; the dispatcher owns the rejection reply and journal.
 	}
 
+	// Passive AI pricing is a trusted origin decision made here, never read
+	// from model/env strings: only the auto-AI promotion above can carry the
+	// 5/1 admission. Explicit `.rhin`, aliases, reactions and offline keep the
+	// normal route cost.
+	admission := a.passiveAIAdmission(env, autoAI, offline)
+	if platformDownload {
+		wiring.aiOutputs.ConsumePlatformDownload(env)
+	}
+
 	if sched == nil {
 		// Headless/no-scheduler: run the full admitted pipeline inline.
-		return a.dispatchAdmitted(ctx, dispatcher, env, offline)
+		return a.dispatchAdmittedWith(ctx, dispatcher, env, offline, admission)
 	}
 
 	// Live: schedule on the right fixed lane. Same-chat AI work stays FIFO on
@@ -617,7 +756,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// job records the honest terminal dedupe status even if it panics outside
 	// the dispatcher (see scheduleJob).
 	l := classifyLane(a.Router, env, autoAI)
-	job, busy := a.scheduleJob(dispatcher, deduper, env, offline)
+	job, busy := a.scheduleJobWithAdmission(dispatcher, deduper, env, offline, admission)
 	sched.submit(l, env.ChatJID, job, busy)
 	return dispatch.ResultOK
 }
@@ -797,9 +936,16 @@ func onlyJoinGCNotice(links []string) string {
 // in-flight entry must never strand) before the panic reaches the scheduler's
 // logger. Panic values propagate; only the journaling is guaranteed here.
 func (a *App) scheduleJob(dispatcher *dispatch.Dispatcher, deduper *ingest.Deduper, env ingest.Envelope, offline bool) (job func(context.Context), busy func(context.Context)) {
+	return a.scheduleJobWithAdmission(dispatcher, deduper, env, offline, nil)
+}
+
+// scheduleJobWithAdmission is scheduleJob plus the trusted passive cost
+// admission chosen by HandleInboundMessage. The busy fallback never reserves,
+// so it keeps the nil admission.
+func (a *App) scheduleJobWithAdmission(dispatcher *dispatch.Dispatcher, deduper *ingest.Deduper, env ingest.Envelope, offline bool, admission *dispatch.Admission) (job func(context.Context), busy func(context.Context)) {
 	job = func(ctx context.Context) {
 		defer a.recoverAdmitted(env, deduper)
-		a.dispatchAdmitted(ctx, dispatcher, env, offline)
+		a.dispatchAdmittedWith(ctx, dispatcher, env, offline, admission)
 	}
 	// busy carries the SAME envelope and deduper, so its panic recovery must be
 	// just as honest: a panicking ReplyMessenger must journal the failed-retry
@@ -831,12 +977,14 @@ func (a *App) recoverAdmitted(env ingest.Envelope, deduper *ingest.Deduper) {
 		"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
 }
 
-// dispatchAdmitted runs the guard + credit pipeline for an already-admitted
-// frame (dedupe journal entry is in-flight). The dispatcher journals the
-// terminal outcome itself on every path, so no extra journal is written here.
-func (a *App) dispatchAdmitted(ctx context.Context, dispatcher *dispatch.Dispatcher, env ingest.Envelope, offline bool) dispatch.Result {
+// dispatchAdmittedWith adds the trusted passive admission for this frame. A nil
+// admission keeps the normal typed route cost unchanged.
+func (a *App) dispatchAdmittedWith(ctx context.Context, dispatcher *dispatch.Dispatcher, env ingest.Envelope, offline bool, admission *dispatch.Admission) dispatch.Result {
 	if offline {
 		ctx = context.WithValue(ctx, offlineTurnKey{}, true)
+	}
+	if admission != nil {
+		return dispatcher.DispatchAdmittedWith(ctx, env, time.Now(), *admission)
 	}
 	return dispatcher.DispatchAdmitted(ctx, env, time.Now())
 }
@@ -968,6 +1116,7 @@ func (a *App) offlineTurn(ctx context.Context, cc *dispatch.CommandContext, deps
 		}
 		text = strings.TrimSpace(transcript)
 	}
+	text = ai.SanitizeInputText(ai.SanitizeQuotedText(text), a.Env.AIInputMaxChars)
 	images, mediaErr := a.offlineImages(ctx, deps, env, hasImage)
 	if mediaErr != nil {
 		var usageErr *dispatch.UsageError
@@ -1052,10 +1201,11 @@ func (a *App) offlineQuote(env ingest.Envelope, botJID string) *pel.QuotedContex
 	}
 	tag := jidUserPart(who)
 	return &pel.QuotedContext{
+		StanzaID:   q.StanzaID,
 		SenderName: tag,
 		SenderTag:  tag,
 		IsBot:      tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(botJID),
-		Text:       q.Text,
+		Text:       ai.SanitizeQuotedText(q.Text),
 		MediaType:  offlineMediaLabel(q.Media.Kind),
 	}
 }
@@ -1180,6 +1330,11 @@ func classifyLane(router *dispatch.Router, env ingest.Envelope, autoAI bool) lan
 	// its handler runs a long INLINE batch over every group; on control it would
 	// block menu/status/owner traffic for the whole batch. Pin it ordinary.
 	if route.Spec.Name == "broadcast" {
+		return laneOrdinary
+	}
+	// ai_confirm must NOT share the target chat's AI lane: its bulk reset
+	// barrier waits for that lane's FIFO, and waiting on itself would deadlock.
+	if route.Spec.Name == "ai_confirm" {
 		return laneOrdinary
 	}
 	switch route.Category() {
@@ -1542,6 +1697,9 @@ func (a *App) PurgeAntiDeleteHistory() {
 	a.mu.Unlock()
 	if wiring != nil && wiring.antidelete != nil {
 		wiring.antidelete.purgeAll()
+	}
+	if wiring != nil {
+		wiring.aiGroup.purge("")
 	}
 }
 

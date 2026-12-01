@@ -1,0 +1,452 @@
+package actions
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/ai"
+)
+
+func mustBuild(t *testing.T, source string, raw string) Request {
+	t.Helper()
+	req, err := Build(source, json.RawMessage(raw))
+	if err != nil {
+		t.Fatalf("Build(%s): %v", source, err)
+	}
+	return req
+}
+
+func descriptor(t *testing.T, source string) Descriptor {
+	t.Helper()
+	d, ok := Lookup(source)
+	if !ok {
+		t.Fatalf("missing descriptor %q", source)
+	}
+	return d
+}
+
+func TestAIParityActionManifestComplete(t *testing.T) {
+	urlTools := []string{"yt", "tt", "ig", "fb", "x", "vm", "dm", "tw", "rd", "sc"}
+	runtimeTools := []string{
+		"text2img", "removebg", "tourl", "transcribe", "whatmusic", "ssweb",
+		"objectdetection", "docinfo", "pdftext", "img2prompt", "remini",
+		"animesearch", "pinsticker", "textdoc", "getchid", "hextorgba",
+		"rgbatohex", "profile", "stats", "reactionmenu", "infogc", "afk",
+	}
+	staticTools := []string{
+		"download_choice", "download_platform_list", "voice", "voice_limit",
+		"remind", "checklist", "memory_save", "long_answer_delivery",
+		"image_source_chooser", "pinterest", "pinterestvideo", "pinterestdl",
+		"googleimage", "safebooru", "danbooru", "waifu", "neko", "openimg",
+		"pixiv_safe", "pixiv_nsfw", "sticker", "soundsticker", "smeme",
+		"convert_media", "ytdlp", "lyrics", "menu", "opengroup", "closegroup",
+		"kick", "promote", "demote", "grouplink", "setdesc", "setname",
+		"hidetag", "add", "toggle", "resetlink",
+	}
+	special := []string{"imageedit", "videoenhance", "docask"}
+	interactive := []string{"send_button", "send_list"}
+	want := append(append(append(append(urlTools, runtimeTools...), staticTools...), special...), interactive...)
+
+	if len(All()) != 76 {
+		t.Fatalf("manifest size = %d, want 76", len(All()))
+	}
+	if len(urlTools) != 10 || len(runtimeTools) != 22 || len(staticTools) != 39 || len(special) != 3 || len(interactive) != 2 {
+		t.Fatalf("source family counts changed: %d/%d/%d/%d/%d", len(urlTools), len(runtimeTools), len(staticTools), len(special), len(interactive))
+	}
+	seen := map[string]bool{}
+	for _, d := range All() {
+		if d.Name != "action_"+d.Source {
+			t.Errorf("%s name = %q", d.Source, d.Name)
+		}
+		if seen[d.Name] {
+			t.Errorf("duplicate tool name %q", d.Name)
+		}
+		seen[d.Name] = true
+		if d.Description == "" {
+			t.Errorf("%s has no description", d.Source)
+		}
+		if d.Eligible == nil {
+			t.Errorf("%s has no eligibility", d.Source)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(d.Parameters, &schema); err != nil {
+			t.Errorf("%s schema is not JSON: %v", d.Source, err)
+		}
+		if schema["type"] != "object" {
+			t.Errorf("%s schema type = %v", d.Source, schema["type"])
+		}
+	}
+	for _, source := range want {
+		if _, ok := Lookup(source); !ok {
+			t.Errorf("manifest missing source %q", source)
+		}
+	}
+	for _, forbidden := range []string{"rhin", "autoai", "aichat", "ai_interactive", "resetaichat", "clearsesichat"} {
+		for _, d := range All() {
+			if d.Command == forbidden {
+				t.Errorf("recursive AI command exposed: %s -> %s", d.Source, d.Command)
+			}
+		}
+	}
+	if d := descriptor(t, "memory_save"); !d.Native {
+		t.Error("memory_save must reuse the native tool, not a wrapper action")
+	}
+	for _, source := range []string{"setdesc", "setname"} {
+		d := descriptor(t, source)
+		if d.NotOffered || d.Command != source {
+			t.Errorf("%s must be a fixed route now: %+v", source, d)
+		}
+	}
+	for _, source := range []string{"pinsticker", "getchid", "hextorgba", "rgbatohex", "profile", "stats", "reactionmenu", "infogc", "afk"} {
+		if d := descriptor(t, source); !d.NotOffered {
+			t.Errorf("%s must stay inventory-only (not in v1 offered union)", source)
+		}
+	}
+	notOffered := 0
+	for _, d := range All() {
+		if d.NotOffered {
+			notOffered++
+		}
+	}
+	if notOffered != 9 {
+		t.Errorf("inventory-only declarations = %d, want 9", notOffered)
+	}
+	if d := descriptor(t, "rgbatohex"); d.Command != "rgbatohex" {
+		t.Errorf("rgbatohex command = %q", d.Command)
+	}
+	if d := descriptor(t, "stats"); d.Command != "stats" {
+		t.Errorf("stats command = %q", d.Command)
+	}
+	if d := descriptor(t, "reactionmenu"); d.Command != "reactionmenu" {
+		t.Errorf("reactionmenu command = %q", d.Command)
+	}
+	for _, source := range []string{"download_choice", "download_platform_list", "send_button", "send_list", "image_source_chooser", "long_answer_delivery", "voice_limit"} {
+		if d := descriptor(t, source); !d.Output || d.OutputCommand == "" {
+			t.Errorf("%s must be an output callback descriptor", source)
+		}
+	}
+	if d := descriptor(t, "voice_limit"); !strings.Contains(strings.ToLower(d.Description), "quota") ||
+		strings.Contains(strings.ToLower(d.Description), "sariawan") {
+		t.Errorf("voice_limit description must state the real limit: %q", d.Description)
+	}
+}
+
+func TestAIParityActionBuildFamilies(t *testing.T) {
+	cases := []struct {
+		source string
+		raw    string
+		cmd    string
+		args   string
+		target string
+		url    string
+		output bool
+	}{
+		{"yt", `{"url":"https://youtu.be/abc","msg":"ok"}`, "yt", "https://youtu.be/abc", "", "https://youtu.be/abc", false},
+		{"sc", `{"url":"https://soundcloud.com/a/b","type":"audio"}`, "soundcloud", "https://soundcloud.com/a/b", "", "https://soundcloud.com/a/b", false},
+		{"sc", `{"url":"https://soundcloud.com/a/b"}`, "soundcloud", "https://soundcloud.com/a/b", "", "https://soundcloud.com/a/b", false},
+		{"tt", `{"url":"https://www.tiktok.com/@a/video/1"}`, "tiktok", "https://www.tiktok.com/@a/video/1", "", "https://www.tiktok.com/@a/video/1", false},
+		{"text2img", `{"args":"orange cat","msg":"bikin","gen":{"size":"1024x1024","seed":42}}`, "txt2img", "orange cat", "", "", false},
+		{"imageedit", `{"prompt":"make it anime","confidence":0.9,"gen":{"size":"1K"}}`, "imageedit", "make it anime", "", "", false},
+		{"videoenhance", `{"msg":"enhance"}`, "vhd", "", "", "", false},
+		{"docask", `{"question":"ringkas","pages":"1-2"}`, "docask", "1-2|ringkas", "", "", false},
+		{"pdftext", `{"args":"3-4"}`, "pdftext", "3-4", "", "", false},
+		{"docinfo", `{}`, "docinfo", "", "", "", false},
+		{"pinterest", `{"query":"raiden shogun"}`, "pin", "raiden shogun", "", "", false},
+		{"googleimage", `{"query":"mount fuji"}`, "gis", "mount fuji", "", "", false},
+		{"pixiv_safe", `{"query":"hatsune miku"}`, "pixiv", "hatsune miku", "", "", false},
+		{"pixiv_nsfw", `{"query":"hatsune miku"}`, "pixiv_nsfw", "hatsune miku", "", "", false},
+		{"pinterestdl", `{"url":"https://pin.it/abc"}`, "pinterestdl", "https://pin.it/abc", "", "https://pin.it/abc", false},
+		{"lyrics", `{"query":"lagu a"}`, "lyrics", "lagu a", "", "", false},
+		{"remind", `{"action":"add","duration":"10 menit","text":"minum obat"}`, "remind", "add 10 menit|minum obat", "", "", false},
+		{"checklist", `{"action":"add","title":"Belanja","items":["beras","telur"]}`, "checklist", "add Belanja|beras, telur", "", "", false},
+		{"toggle", `{"feature":"welcome","enabled":false}`, "off", "welcome", "", "", false},
+		{"opengroup", `{}`, "group", "open", "", "", false},
+		{"resetlink", `{}`, "group", "resetlink", "", "", false},
+		{"kick", `{"target":"628111111111"}`, "kick", "", "628111111111", "", false},
+		{"promote", `{"target":"628111111111"}`, "promote", "", "628111111111", "", false},
+		{"demote", `{"target":"628111111111"}`, "demote", "", "628111111111", "", false},
+		{"add", `{"target":"628111111111"}`, "add", "", "628111111111", "", false},
+		{"convert_media", `{"to":"gif"}`, "togif", "", "", "", false},
+		{"convert_media", `{"to":"mp3"}`, "tomp3", "", "", "", false},
+		{"voice", `{"msg":"halo semuanya"}`, "voice", "halo semuanya", "", "", false},
+		{"sticker", `{}`, "s", "", "", "", false},
+		{"smeme", `{"text":"atas|bawah"}`, "smeme", "atas|bawah", "", "", false},
+		{"soundsticker", `{}`, "soundsticker", "", "", "", false},
+		{"menu", `{}`, "menu", "", "", "", false},
+		{"stats", `{}`, "stats", "", "", "", false},
+		{"reactionmenu", `{}`, "reactionmenu", "", "", "", false},
+		{"ssweb", `{"args":"https://example.com"}`, "ssweb", "https://example.com", "", "https://example.com", false},
+		{"getchid", `{"args":"https://whatsapp.com/channel/abc"}`, "getchid", "https://whatsapp.com/channel/abc", "", "https://whatsapp.com/channel/abc", false},
+		{"hextorgba", `{"args":"#ff5733"}`, "hextorgba", "#ff5733", "", "", false},
+		{"rgbatohex", `{"args":"rgba(255,87,51,1)"}`, "rgbatohex", "rgba(255,87,51,1)", "", "", false},
+		{"download_choice", `{"msg":"mau yang mana?","buttons":[{"displayText":"MP4","id":"download_mp4"}]}`, "", "", "", "", true},
+		{"download_platform_list", `{"msg":"pilih","buttonText":"Platform","sections":[{"title":"Video","rows":[{"title":"YouTube","id":"platform_youtube"}]}]}`, "", "", "", "", true},
+		{"image_source_chooser", `{"msg":"source?","query":"sakura"}`, "", "", "", "", true},
+		{"long_answer_delivery", `{"msg":"panjang","delivery":{"offer":true}}`, "", "", "", "", true},
+		{"voice_limit", `{"msg":"lagi sariawan"}`, "", "", "", "", true},
+	}
+	for _, tc := range cases {
+		req := mustBuild(t, tc.source, tc.raw)
+		if req.Command != tc.cmd || req.RawArgs != tc.args || req.Target != tc.target || req.URL != tc.url || req.Output != tc.output {
+			t.Errorf("%s = {cmd:%q args:%q target:%q url:%q output:%v}, want {cmd:%q args:%q target:%q url:%q output:%v}",
+				tc.source, req.Command, req.RawArgs, req.Target, req.URL, req.Output,
+				tc.cmd, tc.args, tc.target, tc.url, tc.output)
+		}
+		if len(req.Config) == 0 || !json.Valid(req.Config) {
+			t.Errorf("%s config is not valid JSON", tc.source)
+		}
+	}
+}
+
+func TestAIParityConversionConsumerAliases(t *testing.T) {
+	// v1 helpers/interactive/aiResponseDispatch.js:235-249 is the execution
+	// contract, including consumer aliases omitted by its prose schema.
+	for target, command := range map[string]string{
+		"mp4": "tomp4", "video": "tomp4", "gif": "togif",
+		"image": "toimage", "img": "toimage", "jpg": "webp2jpg",
+		"jpeg": "webp2jpg", "png": "webp2png", "audio": "toaudio",
+		"mp3": "tomp3", "vn": "tovn",
+	} {
+		t.Run(target, func(t *testing.T) {
+			req := mustBuild(t, "convert_media", `{"to":"`+target+`"}`)
+			if req.Command != command {
+				t.Fatalf("target=%s command=%s want=%s", target, req.Command, command)
+			}
+		})
+	}
+}
+
+func TestAIParityActionBuildRemainingFamilies(t *testing.T) {
+	cases := []struct {
+		source string
+		raw    string
+		cmd    string
+		args   string
+	}{
+		{"tt", `{"url":"https://www.tiktok.com/@a/video/1"}`, "tiktok", "https://www.tiktok.com/@a/video/1"},
+		{"ig", `{"url":"https://instagram.com/p/abc"}`, "instagramdl", "https://instagram.com/p/abc"},
+		{"fb", `{"url":"https://facebook.com/watch/1"}`, "facebookdl", "https://facebook.com/watch/1"},
+		{"x", `{"url":"https://x.com/a/status/1"}`, "x", "https://x.com/a/status/1"},
+		{"vm", `{"url":"https://vimeo.com/1"}`, "vm", "https://vimeo.com/1"},
+		{"dm", `{"url":"https://dai.ly/x"}`, "dm", "https://dai.ly/x"},
+		{"tw", `{"url":"https://twitch.tv/a"}`, "tw", "https://twitch.tv/a"},
+		{"rd", `{"url":"https://reddit.com/r/a/1"}`, "rd", "https://reddit.com/r/a/1"},
+		{"removebg", `{}`, "removebg", ""},
+		{"tourl", `{}`, "tourl", ""},
+		{"transcribe", `{}`, "transcribe", ""},
+		{"whatmusic", `{}`, "whatmusic", ""},
+		{"objectdetection", `{}`, "objectdetection", ""},
+		{"img2prompt", `{}`, "img2prompt", ""},
+		{"remini", `{}`, "remini", ""},
+		{"animesearch", `{}`, "animesearch", ""},
+		{"pinsticker", `{"args":"cat"}`, "pinstik", "cat"},
+		{"textdoc", `{"args":"hello"}`, "textdoc", "hello"},
+		{"profile", `{}`, "profile", ""},
+		{"infogc", `{}`, "infogc", ""},
+		{"afk", `{"args":"makan"}`, "afk", "makan"},
+		{"pinterestvideo", `{"query":"cat"}`, "pinvid", "cat"},
+		{"safebooru", `{"query":"miku"}`, "safebooru", "miku"},
+		{"danbooru", `{"query":"miku"}`, "danbooru", "miku"},
+		{"waifu", `{"query":"maid"}`, "waifu", "maid"},
+		{"neko", `{"query":"cat"}`, "neko", "cat"},
+		{"openimg", `{"query":"fuji"}`, "openimg", "fuji"},
+		{"grouplink", `{}`, "group", "linkgc"},
+		{"closegroup", `{}`, "group", "close"},
+		{"hidetag", `{"msg":"hai"}`, "hidetag", "hai"},
+		{"ytdlp", `{"url":"https://youtu.be/x","type":"vn"}`, "playvn", "https://youtu.be/x"},
+		{"ytdlp", `{"url":"https://youtu.be/x","type":"mp3"}`, "ytmp3", "https://youtu.be/x"},
+		{"ytdlp", `{"url":"https://youtu.be/x","type":"audio"}`, "ytm4a", "https://youtu.be/x"},
+		{"ytdlp", `{"url":"https://youtu.be/x"}`, "ytdlp", "https://youtu.be/x"},
+		{"send_button", `{"msg":"pilih","buttons":[{"displayText":"A","id":"a"}]}`, "", ""},
+		{"send_list", `{"msg":"pilih","buttonText":"List","sections":[{"title":"A","rows":[{"title":"A","id":"a"}]}]}`, "", ""},
+	}
+	for _, tc := range cases {
+		req := mustBuild(t, tc.source, tc.raw)
+		if req.Command != tc.cmd || req.RawArgs != tc.args {
+			t.Errorf("%s = {cmd:%q args:%q}, want {cmd:%q args:%q}", tc.source, req.Command, req.RawArgs, tc.cmd, tc.args)
+		}
+	}
+	if req := mustBuild(t, "setdesc", `{"value":"new"}`); req.Command != "setdesc" || req.RawArgs != "new" {
+		t.Errorf("setdesc route = %+v", req)
+	}
+	if req := mustBuild(t, "setname", `{"value":"new"}`); req.Command != "setname" || req.RawArgs != "new" {
+		t.Errorf("setname route = %+v", req)
+	}
+	if req := mustBuild(t, "memory_save", `{"facts":[{"key":"a","value":"b"}]}`); !req.Native || req.Command != "" {
+		t.Errorf("memory_save must stay native: %+v", req)
+	}
+}
+
+func TestAIParityActionRejectsUnsafeJSON(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		raw    string
+		want   string
+	}{
+		{"unknown field", "pinterest", `{"query":"x","jid":"6281@s.whatsapp.net"}`, "unknown field"},
+		{"null field", "text2img", `{"args":null}`, "null"},
+		{"null payload", "menu", `null`, "null"},
+		{"trailing", "text2img", `{"args":"x"} {}`, "trailing"},
+		{"wrong type", "text2img", `{"args":123}`, "string"},
+		{"missing required", "remind", `{"action":"add","duration":"10 menit"}`, "missing required"},
+		{"empty required", "pinterest", `{"query":"   "}`, "empty"},
+		{"sticker text", "sticker", `{"text":"meme"}`, "smeme"},
+		{"nsfw confirm", "pixiv_nsfw", `{"query":"miku --confirm"}`, "explicit user confirmation"},
+		{"nsfw confirm danbooru", "danbooru", `{"query":"miku --confirm"}`, "explicit user confirmation"},
+		{"unsafe path", "long_answer_delivery", `{"msg":"x","delivery":{"offer":true,"files":[{"path":"../secret","content":"x"}]}}`, "delivery root"},
+		{"absolute path", "long_answer_delivery", `{"msg":"x","delivery":{"offer":true,"files":[{"path":"C:/secret","content":"x"}]}}`, "relative"},
+		{"bad url", "ytdlp", `{"url":"file:///etc/passwd"}`, "http"},
+		{"bad button count", "download_choice", `{"msg":"x","buttons":[]}`, "at least"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Build(tc.source, json.RawMessage(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+
+	// The target is a hint only; no JID-shaped field can be smuggled into the
+	// command args. The parent must resolve target against mentions/quote/self.
+	req := mustBuild(t, "kick", `{"target":"628111111111"}`)
+	if req.RawArgs != "" {
+		t.Errorf("target must not become raw args: %q", req.RawArgs)
+	}
+	if req.Target != "628111111111" {
+		t.Errorf("target hint = %q", req.Target)
+	}
+	if _, err := Build("kick", json.RawMessage(`{"target":"628111111111","jid":"628111111111@s.whatsapp.net"}`)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("forged jid field err = %v", err)
+	}
+
+	big := `{"args":"` + strings.Repeat("a", MaxPayloadBytes+1) + `"}`
+	if _, err := Build("text2img", json.RawMessage(big)); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized payload err = %v", err)
+	}
+}
+
+func TestAIParityActionEligibility(t *testing.T) {
+	base := ai.ToolContext{ChatJID: "6281@s.whatsapp.net", SenderJID: "6281@s.whatsapp.net"}
+	with := func(f func(*ai.ToolContext)) ai.ToolContext {
+		tc := base
+		f(&tc)
+		return tc
+	}
+	cases := []struct {
+		source string
+		tc     ai.ToolContext
+		want   bool
+	}{
+		{"imageedit", with(func(tc *ai.ToolContext) { tc.MediaKind = "image" }), true},
+		{"imageedit", with(func(tc *ai.ToolContext) { tc.MediaKind = "sticker" }), true},
+		{"imageedit", with(func(tc *ai.ToolContext) { tc.MediaKind = "video" }), false},
+		{"sticker", with(func(tc *ai.ToolContext) { tc.MediaKind = "video" }), true},
+		{"sticker", with(func(tc *ai.ToolContext) { tc.MediaKind = "audio" }), false},
+		{"soundsticker", with(func(tc *ai.ToolContext) { tc.MediaKind = "video" }), true},
+		{"soundsticker", with(func(tc *ai.ToolContext) { tc.MediaKind = "image" }), false},
+		{"convert_media", with(func(tc *ai.ToolContext) { tc.MediaKind = "pdf" }), true},
+		{"convert_media", with(func(tc *ai.ToolContext) { tc.MediaKind = "document" }), true},
+		{"transcribe", with(func(tc *ai.ToolContext) { tc.MediaKind = "audio" }), true},
+		{"transcribe", with(func(tc *ai.ToolContext) { tc.MediaKind = "image" }), false},
+		{"docask", with(func(tc *ai.ToolContext) { tc.MediaKind = "pdf" }), true},
+		{"docask", with(func(tc *ai.ToolContext) { tc.MediaKind = "document" }), false},
+		{"ytdlp", with(func(tc *ai.ToolContext) { tc.HasURL = true }), true},
+		{"ytdlp", with(func(tc *ai.ToolContext) { tc.HasURL = false }), false},
+		{"kick", with(func(tc *ai.ToolContext) { tc.IsGroup = true; tc.IsBotAdmin = true; tc.IsAdmin = true }), true},
+		{"kick", with(func(tc *ai.ToolContext) { tc.IsGroup = true; tc.IsBotAdmin = true; tc.IsAdmin = false }), false},
+		{"kick", with(func(tc *ai.ToolContext) { tc.IsGroup = false; tc.IsOwner = true; tc.IsBotAdmin = true }), false},
+		{"grouplink", with(func(tc *ai.ToolContext) { tc.IsGroup = true; tc.IsBotAdmin = true }), true},
+		{"grouplink", with(func(tc *ai.ToolContext) { tc.IsGroup = true; tc.IsBotAdmin = false }), false},
+		{"infogc", with(func(tc *ai.ToolContext) { tc.IsGroup = true }), false},
+		{"infogc", base, false},
+		{"voice", with(func(tc *ai.ToolContext) { tc.VoiceLimitHit = false }), true},
+		{"voice", with(func(tc *ai.ToolContext) { tc.VoiceLimitHit = true }), false},
+		{"voice_limit", with(func(tc *ai.ToolContext) { tc.VoiceLimitHit = true }), true},
+		{"voice_limit", with(func(tc *ai.ToolContext) { tc.VoiceLimitHit = false }), false},
+		{"memory_save", with(func(tc *ai.ToolContext) { tc.MemoryConsent = true }), true},
+		{"memory_save", with(func(tc *ai.ToolContext) { tc.MemoryConsent = true; tc.IsGroup = true }), false},
+		{"memory_save", with(func(tc *ai.ToolContext) { tc.MemoryConsent = false }), false},
+		{"menu", base, true},
+	}
+	for _, tc := range cases {
+		d := descriptor(t, tc.source)
+		if got := d.Eligible(tc.tc); got != tc.want {
+			t.Errorf("%s eligible(%+v) = %v, want %v", tc.source, tc.tc, got, tc.want)
+		}
+	}
+}
+
+func TestAIParityActionURLIsHintOnly(t *testing.T) {
+	d := descriptor(t, "ytdlp")
+	// A model-invented URL is syntactically valid but the trusted context says
+	// there is no URL, so the action is not offered/executable. When HasURL is
+	// true the parent callback still rechecks the exact source envelope.
+	req := mustBuild(t, "ytdlp", `{"url":"https://example.com/video"}`)
+	if req.URL != "https://example.com/video" {
+		t.Fatalf("url hint = %q", req.URL)
+	}
+	if d.Eligible(ai.ToolContext{}) {
+		t.Error("ytdlp eligible without trusted HasURL")
+	}
+	if !d.Eligible(ai.ToolContext{HasURL: true}) {
+		t.Error("ytdlp not eligible with trusted HasURL")
+	}
+}
+
+func TestAIParityActionRejectsModelConfirmForEveryQuery(t *testing.T) {
+	// Safe providers are included: their parsers can still interpret the token.
+	for _, source := range []string{
+		"pixiv_nsfw", "danbooru", "waifu", "pixiv_safe", "safebooru",
+		"pinterest", "pinterestvideo", "googleimage", "neko", "openimg", "lyrics",
+	} {
+		req := mustBuild(t, source, `{"query":"miku"}`)
+		if strings.Contains(strings.ToLower(req.RawArgs), "--confirm") {
+			t.Errorf("%s synthesized --confirm: %q", source, req.RawArgs)
+		}
+		for _, raw := range []string{
+			`{"query":"miku --confirm"}`,
+			`{"query":"miku   --CONFIRM"}`,
+			`{"query":"miku\n--confirm"}`,
+		} {
+			if _, err := Build(source, json.RawMessage(raw)); err == nil {
+				t.Errorf("%s accepted model-supplied --confirm: %s", source, raw)
+			}
+		}
+	}
+	if _, err := Build("pinsticker", json.RawMessage(`{"args":"cat --confirm"}`)); err == nil {
+		t.Error("pinsticker accepted model-supplied --confirm")
+	}
+	if _, err := Build("image_source_chooser", json.RawMessage(`{"msg":"source?","query":"cat --confirm"}`)); err == nil {
+		t.Error("image_source_chooser accepted model-supplied --confirm")
+	}
+}
+
+func TestAIParityActionGenerationIsExposed(t *testing.T) {
+	req := mustBuild(t, "text2img", `{"args":"cat","gen":{"size":"1024x1024","seed":2147483647,"negative_prompt":"blur","prompt_extend":true,"watermark":false}}`)
+	if len(req.Gen) == 0 {
+		t.Fatal("text2img gen was silently dropped")
+	}
+	var gen map[string]any
+	if err := json.Unmarshal(req.Gen, &gen); err != nil {
+		t.Fatalf("gen JSON: %v", err)
+	}
+	if gen["size"] != "1024x1024" || gen["negative_prompt"] != "blur" {
+		t.Errorf("gen = %s", req.Gen)
+	}
+	req = mustBuild(t, "imageedit", `{"prompt":"x","gen":{"size":"4K","thinking_mode":true}}`)
+	if len(req.Gen) == 0 || !strings.Contains(string(req.Gen), "4K") || !strings.Contains(string(req.Gen), "thinking_mode") {
+		t.Errorf("imageedit gen = %s", req.Gen)
+	}
+	for _, raw := range []string{
+		`{"args":"cat","gen":{"size":"huge"}}`,
+		`{"args":"cat","gen":{"seed":-1}}`,
+		`{"args":"cat","gen":{"seed":2147483648}}`,
+	} {
+		if _, err := Build("text2img", json.RawMessage(raw)); err == nil {
+			t.Errorf("accepted invalid generation %s", raw)
+		}
+	}
+}

@@ -585,18 +585,26 @@ func TestMenuFallbackOnlyOnDefinitiveReject(t *testing.T) {
 		t.Fatalf("definitive reject should fall back to text, got %q", out)
 	}
 
-	// Ambiguous error (deadline) ⇒ no text fallback (no reply at all).
+	// Ambiguous error (deadline) ⇒ no text fallback (no reply at all), and the
+	// cause is returned instead of being swallowed as a successful no-op.
 	h2 := newHarness(t)
 	called := false
 	h2.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
 		called = true
 		return context.DeadlineExceeded
 	})
-	h2.run(t, "menu-fb-timeout", ownerJID, "menu")
+	route, _ := h2.router.Lookup("menu")
+	cc := &dispatch.CommandContext{
+		Envelope: uxEnvelope("menu"), IsOwner: true, Reply: h2.msgr,
+		Timer: observability.StartTiming("menu", observability.ChatDM),
+	}
+	if err := route.Spec.Handler(context.Background(), cc); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ambiguous send error = %v, want deadline", err)
+	}
 	if !called {
 		t.Fatal("interactive sender was never called")
 	}
-	if len(h2.msgr.replies) != 1 {
+	if len(h2.msgr.replies) != 0 {
 		t.Fatalf("ambiguous send must not double-deliver, got replies %v", h2.msgr.replies)
 	}
 }

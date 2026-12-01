@@ -55,21 +55,27 @@ type imageOptions struct {
 // imageRequest is the /images/generations wire body (v1 rhinImageEdit.js:168-212).
 // Only fields the source actually sends are present; no invented keys.
 type imageRequest struct {
-	Model       string   `json:"model"`
-	Prompt      string   `json:"prompt"`
-	N           int      `json:"n"`
-	Size        string   `json:"size"`
-	Quality     string   `json:"quality"`
-	Background  string   `json:"background"`
-	ImageDetail string   `json:"image_detail"`
-	OutputFmt   string   `json:"output_format"`
-	Codec       string   `json:"codec"`
-	RespFormat  string   `json:"response_format"`
-	Compression *int     `json:"output_compression,omitempty"`
-	Watermark   bool     `json:"watermark"`
-	Image       string   `json:"image,omitempty"`
-	ImageURL    string   `json:"image_url,omitempty"`
-	Images      []string `json:"images,omitempty"`
+	Model            string   `json:"model"`
+	Prompt           string   `json:"prompt"`
+	N                int      `json:"n"`
+	Size             string   `json:"size"`
+	Quality          string   `json:"quality"`
+	Background       string   `json:"background"`
+	ImageDetail      string   `json:"image_detail"`
+	OutputFmt        string   `json:"output_format"`
+	Codec            string   `json:"codec"`
+	RespFormat       string   `json:"response_format"`
+	Compression      *int     `json:"output_compression,omitempty"`
+	NegativePrompt   *string  `json:"negative_prompt,omitempty"`
+	Seed             *int64   `json:"seed,omitempty"`
+	PromptExtend     *bool    `json:"prompt_extend,omitempty"`
+	PromptExtendMode *string  `json:"prompt_extend_mode,omitempty"`
+	EnableThinking   *bool    `json:"enable_thinking,omitempty"`
+	ThinkingMode     *bool    `json:"thinking_mode,omitempty"`
+	Watermark        bool     `json:"watermark"`
+	Image            string   `json:"image,omitempty"`
+	ImageURL         string   `json:"image_url,omitempty"`
+	Images           []string `json:"images,omitempty"`
 }
 
 // stableOptions builds the option set once from env, validating each enum to
@@ -110,7 +116,7 @@ type imageOptionEnv struct {
 // (when present) is sent as a data URI under image/image_url/images; URL-first
 // R2 upload of the source is the parent uploader's concern, so this port keeps
 // the self-contained data-URI form and never invents a URL field.
-func buildImageRequest(model, prompt string, img ai.MediaPart, o imageOptions) imageRequest {
+func buildImageRequest(model, prompt string, img ai.MediaPart, o imageOptions, gen *ai.ImageGenerationOptions) imageRequest {
 	req := imageRequest{
 		Model:       model,
 		Prompt:      prompt,
@@ -123,6 +129,20 @@ func buildImageRequest(model, prompt string, img ai.MediaPart, o imageOptions) i
 		Codec:       o.codec,
 		RespFormat:  o.responseFmt,
 		Watermark:   false, // v1:167 clean outputs unless explicitly requested
+	}
+	if gen != nil {
+		if gen.Size != nil {
+			req.Size = *gen.Size
+		}
+		req.NegativePrompt = gen.NegativePrompt
+		req.Seed = gen.Seed
+		req.PromptExtend = gen.PromptExtend
+		req.PromptExtendMode = gen.PromptExtendMode
+		req.EnableThinking = gen.EnableThinking
+		req.ThinkingMode = gen.ThinkingMode
+		if gen.Watermark != nil {
+			req.Watermark = *gen.Watermark
+		}
 	}
 	// v1:179-181 sends output_compression only for a non-PNG codec.
 	if o.codec != "png" {
@@ -259,9 +279,9 @@ func validateResultImage(data []byte, maxBytes int64) (string, error) {
 // generateImage sends one /images/generations request and returns bounded bytes.
 // The timeout is owned here (v1 IMAGE_REQUEST_TIMEOUT_MS): the caller's context
 // is wrapped, so a background root context cannot hang the request forever.
-func (c *Client) generateImage(ctx context.Context, model, prompt string, img ai.MediaPart) (ai.ImageEditResponse, error) {
+func (c *Client) generateImage(ctx context.Context, model, prompt string, img ai.MediaPart, gen *ai.ImageGenerationOptions) (ai.ImageEditResponse, error) {
 	opts := c.imageOpts
-	payload := buildImageRequest(model, prompt, img, opts)
+	payload := buildImageRequest(model, prompt, img, opts, gen)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return ai.ImageEditResponse{}, errors.New("provider: image request encode failed")

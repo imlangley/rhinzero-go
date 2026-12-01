@@ -128,6 +128,27 @@ func TestOfflineDMResponder(t *testing.T) {
 	}
 }
 
+func TestAIParityOfflineInputSanitizedBeforeProviderAndHistory(t *testing.T) {
+	a, _ := e2eApp(t)
+	p := &offlineCaptureProvider{reply: "jawaban"}
+	wireOfflineProvider(t, a, p)
+	seedOffline(t, a, 10)
+	a.Env.AIInputMaxChars = 500
+	chat, sender := "6282223334444@s.whatsapp.net", "6281111111111@s.whatsapp.net"
+	text := "halo @62899999999 " + strings.Repeat("a", 501)
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("OFF-SANITIZED", chat, sender, text)); got != dispatch.ResultOK {
+		t.Fatalf("offline dispatch=%v", got)
+	}
+	value := offlineUserTexts(p)
+	if strings.Contains(value, "62899999999") || !strings.Contains(value, "batas 500 karakter") {
+		t.Fatalf("offline provider text not sanitized/capped: %q", value)
+	}
+	rows, err := a.Store.ListAIMessages(context.Background(), chat, 0)
+	if err != nil || len(rows) != 2 || rows[0].Content != value {
+		t.Fatal("offline history did not persist the actual sanitized text")
+	}
+}
+
 // TestOfflineSkipsOwnerAndGroup keeps v1's !is.owner && !is.group eligibility.
 func TestOfflineSkipsOwnerAndGroup(t *testing.T) {
 	a, replies := e2eApp(t)

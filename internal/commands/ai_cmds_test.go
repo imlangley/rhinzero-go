@@ -80,9 +80,10 @@ func rhinHarness(t *testing.T) (*harness, *fakeAIProvider) {
 	return h, provider
 }
 
-// TestRhinEmptyTurnSkipsProvider: `.rhin` with no text and no image must return
-// a *dispatch.UsageError (dispatcher refunds in full, sends one message) and
-// never call the provider (empty user turn = the "empty room" hallucination).
+// TestRhinEmptyTurnSkipsProvider: a bare `.rhin` (no text, no media) is the
+// v1 noarg info card (ai.js:157) — exactly one reply, no provider call, and
+// nothing persisted. Mention-only text stays a usage error (see
+// TestAIParitySanitizedTurn), so the empty-room turn can still never happen.
 func TestRhinEmptyTurnSkipsProvider(t *testing.T) {
 	h, provider := rhinHarness(t)
 	route, ok := h.router.Lookup("rhin")
@@ -99,28 +100,24 @@ func TestRhinEmptyTurnSkipsProvider(t *testing.T) {
 		Reply:    h.msgr,
 	}
 	err := route.Spec.Handler(context.Background(), cc)
-	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) {
-		t.Fatalf("empty turn returned %v, want *dispatch.UsageError", err)
+	if err != nil {
+		t.Fatalf("noarg info card returned %v", err)
 	}
-	if !strings.Contains(usage.Message, "mau ngobrol apa") {
-		t.Fatalf("usage message = %q", usage.Message)
-	}
-	// The handler must NOT reply itself — the dispatcher owns the one message.
-	if len(h.msgr.replies) != 0 {
-		t.Fatalf("handler self-replied on the usage path: %v", h.msgr.replies)
+	// v1 ai.js:157: a bare `.rhin` is the info card — exactly one reply, no
+	// provider call, nothing persisted.
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "RHINZERO AI") {
+		t.Fatalf("noarg info card = %v", h.msgr.replies)
 	}
 	if provider.called != 0 {
-		t.Fatalf("provider called %d times on an empty turn, want 0", provider.called)
+		t.Fatalf("provider called %d times on the info card, want 0", provider.called)
 	}
-	// The original live bug was an EMPTY user row in ai_messages; the guard
-	// must return before RunTurn so nothing is persisted.
+	// Nothing is persisted on the info path either.
 	rows, err2 := h.deps.DB.ListAIMessages(context.Background(), userJID, 0)
 	if err2 != nil {
 		t.Fatal(err2)
 	}
 	if len(rows) != 0 {
-		t.Fatalf("empty turn persisted %d ai_messages rows, want 0: %+v", len(rows), rows)
+		t.Fatalf("info card persisted %d ai_messages rows, want 0: %+v", len(rows), rows)
 	}
 }
 

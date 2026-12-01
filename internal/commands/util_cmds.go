@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -613,6 +614,76 @@ func isAudioBytes(data []byte) bool {
 
 // ── .lyrics / .lirik — Termai lyrics search (v1 search.js:792). ─────────────
 
+// lyricsTrack is the subset of the v1 lyrics envelope surfaced by both the
+// .lyrics card and the AI search_lyrics tool.
+type lyricsTrack struct {
+	TrackName        string `json:"track_name"`
+	ArtistName       string `json:"artist_name"`
+	AlbumName        string `json:"album_name"`
+	FirstReleaseDate string `json:"first_release_date"`
+	TrackLength      int    `json:"track_length"`
+	TrackShareURL    string `json:"track_share_url"`
+	Lyrics           string `json:"lyrics"`
+}
+
+// errLyricsNotFound marks a real "no such song" answer, distinct from a
+// transport/credential failure so the AI tool can stay honest.
+var errLyricsNotFound = errors.New("lyrics: not found")
+
+// errLyricsUnconfigured marks a missing xterm credential.
+var errLyricsUnconfigured = errors.New("lyrics: XTERM_API_KEY belum dikonfigurasi")
+
+// fetchLyrics is one bounded Termai lyrics lookup (v1 search.js:792). The
+// envelope is {status, data}; anything without status:true and data is a miss.
+func (u *utilRegistry) fetchLyrics(ctx context.Context, query string) (lyricsTrack, error) {
+	base, key, ok := u.xterm()
+	if !ok {
+		return lyricsTrack{}, errLyricsUnconfigured
+	}
+	api := base + "/api/search/lyrics?query=" + url.QueryEscape(query) + "&key=" + url.QueryEscape(key)
+	out, err := u.ud.fetchGet(ctx, api, 1<<20, nil)
+	if err != nil {
+		return lyricsTrack{}, err
+	}
+	var data struct {
+		Status bool         `json:"status"`
+		Data   *lyricsTrack `json:"data"`
+	}
+	if err := json.Unmarshal(out, &data); err != nil || !data.Status || data.Data == nil {
+		return lyricsTrack{}, errLyricsNotFound
+	}
+	return *data.Data, nil
+}
+
+// LyricsLookupText is the AI tool backend for search_lyrics: the same bounded
+// Termai lookup .lyrics uses, as plain attributed text for the model.
+func LyricsLookupText(ctx context.Context, deps *Deps, query string) (string, error) {
+	t, err := (&utilRegistry{deps: deps, ud: newUtilDeps()}).fetchLyrics(ctx, query)
+	if errors.Is(err, errLyricsNotFound) {
+		return "", nil // search_lyrics renders its own honest NOT FOUND
+	}
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Judul: %s\nPenyanyi: %s\n", t.TrackName, t.ArtistName)
+	if t.AlbumName != "" {
+		fmt.Fprintf(&b, "Album: %s\n", t.AlbumName)
+	}
+	if t.FirstReleaseDate != "" {
+		fmt.Fprintf(&b, "Rilis: %s\n", t.FirstReleaseDate)
+	}
+	if t.TrackLength > 0 {
+		fmt.Fprintf(&b, "Durasi: %d:%02d\n", t.TrackLength/60, t.TrackLength%60)
+	}
+	if t.TrackShareURL != "" {
+		fmt.Fprintf(&b, "URL: %s\n", t.TrackShareURL)
+	}
+	b.WriteString("\nLirik:\n")
+	b.WriteString(t.Lyrics)
+	return b.String(), nil
+}
+
 func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 	usage := usageText("cari lirik lagu", []string{".lirik [judul lagu]"}, []string{".liriksearch", ".lyrics"})
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -621,13 +692,11 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 		if query == "" {
 			return &dispatch.UsageError{Message: usage}
 		}
-		base, key, ok := u.xterm()
-		if !ok {
-			return &dispatch.UsageError{Message: "XTERM_API_KEY belum dikonfigurasi"}
-		}
-		api := base + "/api/search/lyrics?query=" + url.QueryEscape(query) + "&key=" + url.QueryEscape(key)
-		out, err := u.ud.fetchGet(ctx, api, 1<<20, nil)
+		t, err := u.fetchLyrics(ctx, query)
 		if err != nil {
+			if errors.Is(err, errLyricsUnconfigured) {
+				return &dispatch.UsageError{Message: "XTERM_API_KEY belum dikonfigurasi"}
+			}
 			// A cancellation/deadline is not "no lyrics found": propagate the
 			// ctx error (%w at the caller) instead of masking it as a miss.
 			if cerr := ctx.Err(); cerr != nil {
@@ -635,25 +704,6 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 			}
 			return &dispatch.UsageError{Message: "ga nemu liriknya. mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
 		}
-		// v1 fetchJsonWithTimeout + services/lyrics.js: the envelope is
-		// {status, data}, and the handler rejects anything without status:true
-		// AND a present data object.
-		var data struct {
-			Status bool `json:"status"`
-			Data   *struct {
-				TrackName        string `json:"track_name"`
-				ArtistName       string `json:"artist_name"`
-				AlbumName        string `json:"album_name"`
-				FirstReleaseDate string `json:"first_release_date"`
-				TrackLength      int    `json:"track_length"`
-				TrackShareURL    string `json:"track_share_url"`
-				Lyrics           string `json:"lyrics"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(out, &data); err != nil || !data.Status || data.Data == nil {
-			return &dispatch.UsageError{Message: "ga nemu liriknya. mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
-		}
-		t := *data.Data
 		m, s := t.TrackLength/60, t.TrackLength%60
 		var b strings.Builder
 		card := uiCard("LIRIK",

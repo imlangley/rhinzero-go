@@ -394,7 +394,7 @@ func TestEvidenceLevelDeterminism(t *testing.T) {
 			{Name: "web_search", OK: true, ResponseChar: 500},
 			{Name: "web_fetch", OK: true, ResponseChar: 4000},
 		}, EvidencePageRead},
-		{"crawl counts as search-level", []ToolRun{{Name: "web_crawl", OK: true, ResponseChar: 900}}, EvidenceSearchSnippetsOnly},
+		{"crawl is not an available evidence source", []ToolRun{{Name: "web_crawl", OK: true, ResponseChar: 900}}, EvidenceNothingRead},
 	}
 	for _, tc := range cases {
 		if got := Level(tc.runs); got != tc.want {

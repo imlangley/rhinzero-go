@@ -14,6 +14,7 @@ package dispatch
 
 import (
 	"context"
+	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -23,6 +24,38 @@ type replyEnvelopeKey struct{}
 
 type commandContextKey struct{}
 type progressContextKey struct{}
+type botActionCommandKey struct{}
+type failureFeedbackKey struct{}
+
+// MarkNoRetry records that the admitted frame already attempted work, so a
+// later failure is journaled FailedNoRetry instead of a replayable failure.
+func MarkNoRetry(ctx context.Context) {
+	if cc, ok := ctx.Value(commandContextKey{}).(*CommandContext); ok {
+		cc.MarkNoRetry()
+	}
+}
+
+// NoRetryRequested reports whether MarkNoRetry was recorded for this frame.
+func NoRetryRequested(ctx context.Context) bool {
+	cc, ok := ctx.Value(commandContextKey{}).(*CommandContext)
+	return ok && cc.NoRetry()
+}
+
+// SuppressFailureFeedback hides the dispatcher's generic failure/refund bubble
+// for a nested child whose outcome the trusted caller reports itself. The
+// financial result and error stay truthful; only the duplicate bubble is cut.
+func SuppressFailureFeedback(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, failureFeedbackKey{}, true)
+}
+
+// FailureFeedbackSuppressed reports whether the generic failure bubble is off.
+func FailureFeedbackSuppressed(ctx context.Context) bool {
+	suppressed, _ := ctx.Value(failureFeedbackKey{}).(bool)
+	return suppressed
+}
 
 // RecordEffect prevents replay of an accepted send or completed mutation after a later failure.
 func RecordEffect(ctx context.Context) {
@@ -37,6 +70,41 @@ func RecordEffect(ctx context.Context) {
 // ProgressContext excludes a preamble from completion and replay evidence.
 func ProgressContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, progressContextKey{}, true)
+}
+
+// IsProgress reports whether ctx is a progress preamble send. Transport
+// observers use it to skip progress feedback the same way RecordEffect does.
+func IsProgress(ctx context.Context) bool {
+	progress, _ := ctx.Value(progressContextKey{}).(bool)
+	return progress
+}
+
+// IsAdmitted reports whether ctx is inside an admitted command handler. Guard
+// rejections and bare transport callers carry the reply envelope but not this
+// marker, so observers can avoid recording them as command results.
+func IsAdmitted(ctx context.Context) bool {
+	_, ok := ctx.Value(commandContextKey{}).(*CommandContext)
+	return ok
+}
+
+// BotActionContext marks a trusted runtime caller that sends its own confirmed
+// bot output outside the dispatcher (passive sticker reply). Ordinary callers
+// carrying only WithReplyEnvelope are not command results and stay unmarked.
+func BotActionContext(ctx context.Context, command string) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, botActionCommandKey{}, command)
+}
+
+// BotActionCommand returns the trusted runtime command marker when present.
+func BotActionCommand(ctx context.Context) (string, bool) {
+	command, ok := ctx.Value(botActionCommandKey{}).(string)
+	return command, ok && command != ""
 }
 
 // withReplyEnvelope installs env on ctx for the outbound quote seam. The value

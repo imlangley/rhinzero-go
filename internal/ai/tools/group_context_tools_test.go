@@ -1,0 +1,337 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/store"
+)
+
+const testGroupJID = "1203630@g.us"
+
+func contextCatalog(t *testing.T) *Catalog {
+	t.Helper()
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: filepath.Join(t.TempDir(), "app.sqlite")})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	c := NewCatalog(nil, CatalogOptions{DB: db})
+	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
+		return ToolGroupInfo{
+			JID: testGroupJID, Subject: "Rhin Test", Topic: "ai parity", Owner: "62811@s.whatsapp.net",
+			Description: "testing group", MemberCount: 3, AdminCount: 1,
+			Admins: []string{"62811@s.whatsapp.net"}, Members: []string{"62811@s.whatsapp.net", "62812@s.whatsapp.net"},
+			Announce: true, BotFeatures: map[string]bool{"antilink": true},
+		}, nil
+	}
+	c.opts.UserInfoBackend = func(_ context.Context, chatJID, viewerJID, target string, _ bool) (ToolUserInfo, error) {
+		if chatJID == "" || viewerJID == "" || strings.HasPrefix(target, "999") {
+			return ToolUserInfo{Allowed: false, Reason: "unverified_target"}, nil
+		}
+		return ToolUserInfo{Allowed: true, JID: target, Name: "Verified Name", About: "status text", Role: "member"}, nil
+	}
+	if err := db.FlushGroupMemberStats(context.Background(), []store.GroupMemberStat{
+		{GroupJID: testGroupJID, MemberJID: "62811@s.whatsapp.net", MsgCount: 12, Commands: 3, Stickers: 1, LastSeenAt: 1764400000000},
+		{GroupJID: testGroupJID, MemberJID: "62812@s.whatsapp.net", MsgCount: 4, Commands: 7, Stickers: 0, LastSeenAt: 1764400001000},
+	}); err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	return c
+}
+
+func runContextTool(t *testing.T, c *Catalog, name string, tc ai.ToolContext, args string) (ai.ToolResult, error) {
+	t.Helper()
+	return c.ExecuteCall(context.Background(), tc, NewTurnState(), ai.ToolCall{Name: name, Arguments: json.RawMessage(args)})
+}
+
+func TestAIParityInfoToolsRegistered(t *testing.T) {
+	c := contextCatalog(t)
+	for _, name := range []string{"get_group_info", "get_user_info", "get_user_stats", "get_group_stats", "get_group_leaderboard"} {
+		if _, ok := c.Get(name); !ok {
+			t.Errorf("%s missing from catalog", name)
+		}
+	}
+}
+
+func TestAIParityGroupInfoPrivacy(t *testing.T) {
+	c := contextCatalog(t)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_info", tc, `{}`)
+	if err != nil || res.IsError {
+		t.Fatalf("group info = %+v, err %v", res, err)
+	}
+	for _, want := range []string{"Rhin Test", "Admins:", "62811@s.whatsapp.net"} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("group info missing %q: %q", want, res.Content)
+		}
+	}
+	for _, leak := range []string{"invite", "plan", "credits", "balance", "62812@s.whatsapp.net"} {
+		if strings.Contains(strings.ToLower(res.Content), leak) {
+			t.Errorf("group info leaked %q: %q", leak, res.Content)
+		}
+	}
+	dm, _ := runContextTool(t, c, "get_group_info", ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net"}, `{}`)
+	if !dm.IsError || !strings.Contains(dm.Content, "not a group chat") {
+		t.Fatalf("DM group info must fail: %+v", dm)
+	}
+	outsider, _ := runContextTool(t, c, "get_group_info", ai.ToolContext{ChatJID: testGroupJID, SenderJID: "outsider@lid", IsGroup: true}, `{}`)
+	if !outsider.IsError || !strings.Contains(outsider.Content, "viewer not a member") {
+		t.Fatal("owner being present must not authorize an unrelated viewer")
+	}
+}
+
+func TestAIParityGroupStatsWhitelist(t *testing.T) {
+	c := contextCatalog(t)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_stats", tc, `{}`)
+	if err != nil || res.IsError {
+		t.Fatalf("group stats = %+v, err %v", res, err)
+	}
+	for _, leak := range []string{"plan", "credits", "balance", "invite", "aiUsageCount"} {
+		if strings.Contains(strings.ToLower(res.Content), leak) {
+			t.Fatalf("group stats leaked %q: %q", leak, res.Content)
+		}
+	}
+	var parsed struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			MemberCount int `json:"memberCount"`
+			AdminCount  int `json:"adminCount"`
+			Members     []struct {
+				JID      string `json:"jid"`
+				Messages int64  `json:"messages"`
+				Commands int64  `json:"commands"`
+				Stickers int64  `json:"stickers"`
+				IsAdmin  bool   `json:"isAdmin"`
+			} `json:"members"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &parsed); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !parsed.OK || parsed.Data.MemberCount != 3 || parsed.Data.AdminCount != 1 || len(parsed.Data.Members) != 2 {
+		t.Fatalf("group summary = %+v", parsed)
+	}
+}
+
+func TestAIParityLeaderboardBounded(t *testing.T) {
+	c := contextCatalog(t)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"commands","limit":1}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	if !strings.Contains(res.Content, `"metric":"commands"`) || strings.Count(res.Content, `"jid"`) != 1 {
+		t.Fatalf("leaderboard limit/rank = %q", res.Content)
+	}
+	if !strings.Contains(res.Content, "62812@s.whatsapp.net") {
+		t.Fatalf("top by commands wrong: %q", res.Content)
+	}
+	if bad, _ := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"credits"}`); !bad.IsError {
+		t.Fatalf("invalid metric must fail: %+v", bad)
+	}
+	if dm, _ := runContextTool(t, c, "get_group_leaderboard", ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net"}, `{}`); !dm.IsError {
+		t.Fatalf("DM leaderboard must fail: %+v", dm)
+	}
+}
+
+func TestAIParityUserStatsBoundary(t *testing.T) {
+	c := contextCatalog(t)
+	if _, err := c.opts.DB.GetOrCreateProfile(context.Background(), "62811@s.whatsapp.net", "Rhin"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	dm := ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net"}
+	self, err := runContextTool(t, c, "get_user_stats", dm, `{}`)
+	if err != nil || self.IsError || !strings.Contains(self.Content, `"scope":"private_self"`) {
+		t.Fatalf("DM self stats = %+v, err %v", self, err)
+	}
+	foreignDM, _ := runContextTool(t, c, "get_user_stats", dm, `{"user_tag":"62899@s.whatsapp.net"}`)
+	if !foreignDM.IsError {
+		t.Fatalf("DM foreign stats must fail: %+v", foreignDM)
+	}
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	group, err := runContextTool(t, c, "get_user_stats", tc, `{"user_tag":"62812@s.whatsapp.net"}`)
+	if err != nil || group.IsError || !strings.Contains(group.Content, `"scope":"group_local"`) {
+		t.Fatalf("group member stats = %+v, err %v", group, err)
+	}
+	for _, leak := range []string{"plan", "credits", "xp", "balance"} {
+		if strings.Contains(strings.ToLower(group.Content), leak) {
+			t.Fatalf("group stats leaked %q: %q", leak, group.Content)
+		}
+	}
+	foreign, _ := runContextTool(t, c, "get_user_stats", tc, `{"user_tag":"62813@s.whatsapp.net"}`)
+	if !foreign.IsError {
+		t.Fatalf("foreign group member must fail: %+v", foreign)
+	}
+	cross, _ := runContextTool(t, c, "get_user_stats", tc, `{"user_tag":"62811@lid"}`)
+	if !cross.IsError {
+		t.Fatalf("same digit PN/LID must fail: %+v", cross)
+	}
+}
+
+func TestAIParityUserInfoVerified(t *testing.T) {
+	c := contextCatalog(t)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	res, err := runContextTool(t, c, "get_user_info", tc, `{"user_tag":"62812@s.whatsapp.net"}`)
+	if err != nil || res.IsError || !strings.Contains(res.Content, "status text") {
+		t.Fatalf("user info = %+v, err %v", res, err)
+	}
+	denied, _ := runContextTool(t, c, "get_user_info", tc, `{"user_tag":"999@s.whatsapp.net"}`)
+	if !denied.IsError || !strings.Contains(denied.Content, "not verified") {
+		t.Fatalf("unverified/nonmember user must fail: %+v", denied)
+	}
+	c.opts.UserInfoBackend = func(context.Context, string, string, string, bool) (ToolUserInfo, error) {
+		return ToolUserInfo{Allowed: false, Reason: "unverified_target"}, nil
+	}
+	backendDenied, _ := runContextTool(t, c, "get_user_info", tc, `{"user_tag":"62812@s.whatsapp.net"}`)
+	if !backendDenied.IsError || !strings.Contains(backendDenied.Content, "unverified target") {
+		t.Fatalf("backend denial must surface: %+v", backendDenied)
+	}
+	cross, _ := runContextTool(t, c, "get_user_info", tc, `{"user_tag":"62811@lid"}`)
+	if !cross.IsError {
+		t.Fatalf("same digit PN/LID must fail: %+v", cross)
+	}
+	if missing, _ := runContextTool(t, c, "get_user_info", tc, `{}`); !missing.IsError {
+		t.Fatalf("missing user_tag must fail")
+	}
+}
+
+func TestAIParityContextUnavailableAndCancel(t *testing.T) {
+	bare := NewCatalog(nil, CatalogOptions{DB: nil})
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	for _, name := range []string{"get_group_info", "get_group_stats", "get_user_info", "get_user_stats", "get_group_leaderboard"} {
+		res, _ := runContextTool(t, bare, name, tc, `{}`)
+		if !res.IsError {
+			t.Errorf("%s must fail without trusted source/store", name)
+		}
+	}
+	c := contextCatalog(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tool, _ := c.Get("get_group_stats")
+	res, _ := tool.Execute(ctx, tc, json.RawMessage(`{}`))
+	if !res.IsError || !strings.Contains(res.Content, "context canceled") {
+		t.Fatalf("cancel must win: %+v", res)
+	}
+}
+
+func TestAIParityContextWrongChatAndEmptyMembers(t *testing.T) {
+	c := contextCatalog(t)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
+		return ToolGroupInfo{JID: "999@g.us", Subject: "Wrong", Members: []string{"62811@s.whatsapp.net"}}, nil
+	}
+	if res, _ := runContextTool(t, c, "get_group_info", tc, `{}`); !res.IsError || !strings.Contains(res.Content, "wrong chat") {
+		t.Fatalf("wrong-chat metadata accepted: %+v", res)
+	}
+
+	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
+		return ToolGroupInfo{JID: testGroupJID, Subject: "No roster", Members: nil}, nil
+	}
+	if res, _ := runContextTool(t, c, "get_user_info", tc, `{"user_tag":"62812@s.whatsapp.net"}`); !res.IsError {
+		t.Fatalf("foreign lookup with empty membership must fail: %+v", res)
+	}
+	if res, _ := runContextTool(t, c, "get_user_info", tc, `{"user_tag":"62811@s.whatsapp.net"}`); !res.IsError {
+		t.Fatalf("self lookup with empty membership must fail: %+v", res)
+	}
+}
+
+func TestAIParityContextStrictArgs(t *testing.T) {
+	c := contextCatalog(t)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	bad := []struct{ name, args string }{
+		{"get_group_info", `{"chat":"other@g.us"}`},
+		{"get_group_stats", `[]`},
+		{"get_group_leaderboard", `{"metric":"messages","limit":"5"}`},
+		{"get_group_leaderboard", `{"metric":"messages","limit":null}`},
+		{"get_user_info", `{"user_tag":123}`},
+		{"get_user_stats", `{"user_tag":[]}`},
+	}
+	for _, tcse := range bad {
+		res, _ := runContextTool(t, c, tcse.name, tc, tcse.args)
+		if !res.IsError || !strings.Contains(strings.ToLower(res.Content), "invalid") {
+			t.Errorf("%s %s accepted: %+v", tcse.name, tcse.args, res)
+		}
+	}
+}
+
+func TestAIParityUserInfoMismatchAndDmForeign(t *testing.T) {
+	c := contextCatalog(t)
+	c.opts.UserInfoBackend = func(context.Context, string, string, string, bool) (ToolUserInfo, error) {
+		return ToolUserInfo{Allowed: true, JID: "999@s.whatsapp.net", Name: "Mismatch", About: "x"}, nil
+	}
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	res, _ := runContextTool(t, c, "get_user_info", tc, `{"user_tag":"62812@s.whatsapp.net"}`)
+	if !res.IsError || !strings.Contains(res.Content, "unverified target") {
+		t.Fatalf("mismatched user info JID accepted: %+v", res)
+	}
+	dm := ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net"}
+	if res, _ := runContextTool(t, c, "get_user_info", dm, `{"user_tag":"62812@s.whatsapp.net"}`); !res.IsError {
+		t.Fatalf("DM third-party About lookup accepted: %+v", res)
+	}
+	if res, _ := runContextTool(t, c, "get_user_stats", dm, `{"user_tag":"62812@s.whatsapp.net"}`); !res.IsError {
+		t.Fatalf("DM third-party stats accepted: %+v", res)
+	}
+}
+
+func TestAIParityContextCancelCauseAndBoundedRows(t *testing.T) {
+	c := contextCatalog(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := queryGroupActivity(ctx, c, testGroupJID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("query cancel cause = %v", err)
+	}
+	// 30 local rows must be bounded to the leaderboard limit.
+	stats := make([]store.GroupMemberStat, 0, 30)
+	for i := 0; i < 30; i++ {
+		stats = append(stats, store.GroupMemberStat{
+			GroupJID: testGroupJID, MemberJID: fmt.Sprintf("62%09d@s.whatsapp.net", i),
+			MsgCount: int64(i + 1), LastSeenAt: 1764400000000,
+		})
+	}
+	if err := c.opts.DB.FlushGroupMemberStats(context.Background(), stats); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	// Members whitelist stays short; the SQL summary itself is bounded.
+	res, err := runContextTool(t, c, "get_group_leaderboard", ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}, `{"metric":"messages","limit":25}`)
+	if err != nil || res.IsError {
+		t.Fatalf("bounded leaderboard = %+v, err %v", res, err)
+	}
+	var parsed struct {
+		Data struct {
+			Limited bool `json:"limited"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &parsed); err != nil || !parsed.Data.Limited {
+		t.Fatalf("limit marker missing: %q err %v", res.Content, err)
+	}
+}
+
+func TestAIParityContextLongCJKStillValidJSON(t *testing.T) {
+	c := contextCatalog(t)
+	long := strings.Repeat("漢", 20000)
+	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
+		return ToolGroupInfo{
+			JID: testGroupJID, Subject: long, Description: long, Owner: "62811@s.whatsapp.net",
+			MemberCount: 1, AdminCount: 1, Admins: []string{long}, Members: []string{"62811@s.whatsapp.net"},
+		}, nil
+	}
+	res, err := runContextTool(t, c, "get_group_stats", ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}, `{}`)
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	if utf16Len(res.Content) > chatToolOutputMax {
+		t.Fatalf("budget overrun: %d", utf16Len(res.Content))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(res.Content), &parsed); err != nil {
+		t.Fatalf("bounded JSON invalid: %v (%q)", err, res.Content)
+	}
+}

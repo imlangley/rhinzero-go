@@ -115,3 +115,17 @@ func TestToolAutoUpdateEnvironment(t *testing.T) {
 		t.Fatalf("managed bin dir override ignored: %q", off.ToolBinDir)
 	}
 }
+
+// TestWebFetchURLsMaxEnv pins WEB_FETCH_URLS_MAX (v1 FETCH_URLS_MAX):
+// default 5, clamped into 1..8, garbage falls back to the default.
+func TestWebFetchURLsMaxEnv(t *testing.T) {
+	if got := LoadEnv(lookupFrom(nil)).FetchURLsMax; got != 5 {
+		t.Fatalf("unset = %d, want 5", got)
+	}
+	cases := map[string]int{"1": 1, "8": 8, "0": 1, "9": 8, "nope": 5}
+	for raw, want := range cases {
+		if got := LoadEnv(lookupFrom(map[string]string{"WEB_FETCH_URLS_MAX": raw})).FetchURLsMax; got != want {
+			t.Fatalf("%q = %d, want %d", raw, got, want)
+		}
+	}
+}

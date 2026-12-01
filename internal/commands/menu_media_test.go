@@ -212,14 +212,16 @@ func TestSetThumbResetAndOwnerOnly(t *testing.T) {
 	}
 }
 
-// TestMenuConsumesStoredMedia pins how .menu uses the stored media and that the
-// full text always survives a media failure.
+// TestMenuConsumesStoredMedia pins how .menu uses the stored media: the live
+// picker is the only bubble, and the small full menu rides `.allmenu` as the
+// stored media's caption instead of a second text message.
 func TestMenuConsumesStoredMedia(t *testing.T) {
 	h := newMediaHarness(t)
 	h.deps.DownloadMedia = mediaDownload(tinyMenuPNG(t), "image/png")
 	if err := invokeUX(t, h, uxEnvelope("setthumb"), true); err != nil {
 		t.Fatal(err)
 	}
+	h.msgr.replies = nil
 
 	media := &menuMediaTestMessenger{}
 	h.deps.Media = media
@@ -232,45 +234,42 @@ func TestMenuConsumesStoredMedia(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("menu"), true); err != nil {
 		t.Fatal(err)
 	}
-	// Text fallback first, then media, then the interactive list.
-	if replies := h.msgr.replies; len(replies) == 0 || !strings.Contains(replies[len(replies)-1], "KATEGORI") {
-		t.Fatalf("menu text fallback = %v", h.msgr.replies)
-	}
-	if len(media.images) != 1 {
-		t.Fatalf("menu image sends = %d, want 1", len(media.images))
-	}
-	if sent != 1 {
-		t.Fatalf("interactive sends = %d, want 1", sent)
+	// This fake has no PrepareMediaLeaf seam; the production adapter embeds
+	// media in the header, so the command must not add a standalone media bubble.
+	if sent != 1 || len(media.images) != 0 || len(h.msgr.replies) != 0 {
+		t.Fatalf("menu deliveries: interactive=%d images=%d text=%v", sent, len(media.images), h.msgr.replies)
 	}
 
-	// .allmenu: media first with a short caption, then the full text menu.
+	// .allmenu: the complete small menu fits the caption bound, so the media
+	// send is the entire delivery.
 	if err := invokeUX(t, h, uxEnvelope("allmenu"), true); err != nil {
 		t.Fatal(err)
 	}
-	if len(media.images) != 2 {
-		t.Fatalf("allmenu image sends = %d, want 2 total", len(media.images))
+	if len(media.images) != 1 || !strings.Contains(media.images[0], "UMUM") {
+		t.Fatalf("allmenu lost the full menu from its media caption: %v", media.images)
 	}
-	text := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(text, "UMUM") || !strings.Contains(text, "menu") {
-		t.Fatalf("allmenu dropped the full text menu:\n%s", text)
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("allmenu added a secondary text bubble: %v", h.msgr.replies)
 	}
 
-	// Media send failure still leaves the full text menu.
+	// A failed caption-media send is ambiguous: report the cause, do not
+	// follow it with a second delivery of the same menu.
 	h2 := newMediaHarness(t)
 	h2.deps.DownloadMedia = mediaDownload(tinyMenuPNG(t), "image/png")
 	if err := invokeUX(t, h2, uxEnvelope("setthumb"), true); err != nil {
 		t.Fatal(err)
 	}
+	h2.msgr.replies = nil
 	failing := &menuMediaTestMessenger{failAll: true}
 	h2.deps.Media = failing
-	if err := invokeUX(t, h2, uxEnvelope("menu"), true); err != nil {
-		t.Fatal(err)
+	if err := invokeUX(t, h2, uxEnvelope("allmenu"), true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ambiguous caption-media send error = %v", err)
 	}
-	if out := h2.msgr.replies[len(h2.msgr.replies)-1]; !strings.Contains(out, "KATEGORI") {
-		t.Fatalf("media failure must fall back to the text menu: %q", out)
+	if len(h2.msgr.replies) != 0 {
+		t.Fatalf("ambiguous allmenu media send was replayed as text: %v", h2.msgr.replies)
 	}
 
-	// No stored media: no media send, plain text + interactive.
+	// No stored media: no media send; the interactive picker is still one bubble.
 	h3 := newMediaHarness(t)
 	plain := &menuMediaTestMessenger{}
 	h3.deps.Media = plain
@@ -310,8 +309,12 @@ func TestMenuHeaderMediaEmbedded(t *testing.T) {
 		t.Fatalf("interactive sends = %d", len(sent))
 	}
 	hdr := menuInteractive(sent[0]).GetHeader()
-	if !hdr.GetHasMediaAttachment() || hdr.GetImageMessage() == nil {
-		t.Fatalf("header media missing: media=%v attachment=%v", hdr.GetImageMessage() != nil, hdr.GetHasMediaAttachment())
+	pm := hdr.GetProductMessage()
+	if !hdr.GetHasMediaAttachment() || pm == nil {
+		t.Fatalf("header product missing: media=%v attachment=%v", hdr.GetProductMessage() != nil, hdr.GetHasMediaAttachment())
+	}
+	if got := pm.GetProduct().GetProductImage().GetDirectPath(); got != "/prepared" {
+		t.Fatalf("product image = %q, want the prepared stored-media leaf", got)
 	}
 }
 

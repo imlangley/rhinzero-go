@@ -168,7 +168,8 @@ func TestAIIntegrityNoWorkReturnsUsageNoProvider(t *testing.T) {
 		args string
 		env  ingest.Envelope
 	}{
-		{"rhin no text no image", "rhin", "", ingest.Envelope{}},
+		// Bare `.rhin` is the v1 noarg info card now (ai.js:157), not an empty
+		// turn; TestRhinEmptyTurnSkipsProvider pins that card instead.
 		{"txt2img no prompt", "txt2img", "", ingest.Envelope{}},
 		{"imageedit no media", "imageedit", "", ingest.Envelope{}},
 		{"aipreset unknown", "aipreset", "nope-not-a-preset", ingest.Envelope{}},

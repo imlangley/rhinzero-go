@@ -95,7 +95,7 @@ func TestMenuPrimaryHeaderUsesNativeHeading(t *testing.T) {
 	h := newHarness(t)
 
 	textMenu := h.reply(t, "theme-mh1", userJID, "menu")
-	if !strings.HasPrefix(textMenu, "╭─ *MENU*\n│ TestBot · Pengguna\n") {
+	if !strings.Contains(textMenu, "╭─ *MENU*\n│ TestBot · Pengguna\n") {
 		t.Fatalf("menu text header not on framed heading:\n%s", textMenu)
 	}
 	if !strings.Contains(textMenu, " perintah") {

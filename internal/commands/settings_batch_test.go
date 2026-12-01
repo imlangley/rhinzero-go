@@ -45,9 +45,11 @@ func TestSetBatchShowsChoicesAndPersists(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("set", "batch"), true); err != nil {
 		t.Fatal(err)
 	}
-	text := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(text, "Tampilan banyak media") || !strings.Contains(text, "Carousel (default)") {
-		t.Fatalf("batch picker text = %q", text)
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("batch picker sent a redundant text bubble: %v", h.msgr.replies)
+	}
+	if text := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(text, "Tampilan banyak media") || !strings.Contains(text, "Carousel (default)") {
+		t.Fatalf("batch picker interactive body = %q", text)
 	}
 	if len(sent) != 1 {
 		t.Fatalf("interactive sends = %d, want the choice buttons", len(sent))
@@ -76,7 +78,14 @@ func TestSetBatchShowsChoicesAndPersists(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("set", "media"), true); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "Tampilan banyak media · Album") {
+	if len(sent) != 2 || len(h.msgr.replies) != 1 {
+		t.Fatalf("media category deliveries: interactive=%d text=%v", len(sent), h.msgr.replies)
+	}
+	var mediaRows []string
+	for _, row := range decodeList(t, sent[1]).Sections[0].Rows {
+		mediaRows = append(mediaRows, row.Title)
+	}
+	if out := strings.Join(mediaRows, "\n"); !strings.Contains(out, "Tampilan banyak media · Album") {
 		t.Fatalf("media category missing current mode: %q", out)
 	}
 }

@@ -1,0 +1,801 @@
+// ai_output.go — F7c output interfaces for AI tool results (v1
+// helpers/interactive.js:2070-2135,2315-2367,2395+, imageSourceFlow.js,
+// aiAnswerDeliveryFlow.js). All choices are opaque, chat+actor scoped, one-shot
+// and RAM-only: a restart expires them safely. A model-supplied id is never
+// executed as a command — only the semantic label reaches the resume callback.
+package commands
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+)
+
+const (
+	aiOutputChoiceTTL  = 10 * time.Minute
+	aiOutputMaxChoices = 64
+	aiOutputMaxButtons = 3
+	aiOutputMaxRows    = 20
+	aiOutputMaxText    = 120_000
+	aiOutputMaxFiles   = 40
+	aiOutputMaxBytes   = 180_000
+	aiOutputMaxPath    = 240
+)
+
+// AIOutputRequest is the source-shaped tool result: cmd, msg and opaque cfg.
+// The parent action layer can build it from a trusted admitted command.
+type AIOutputRequest struct {
+	Command string
+	Msg     string
+	Cfg     json.RawMessage
+}
+
+type aiOutputCfg struct {
+	Msg        string            `json:"msg"`
+	Footer     string            `json:"footer"`
+	Title      string            `json:"title"`
+	ButtonText string            `json:"buttonText"`
+	Buttons    []aiOutputButton  `json:"buttons"`
+	Sections   []aiOutputSection `json:"sections"`
+	Query      string            `json:"query"`
+	Delivery   *aiOutputDelivery `json:"delivery"`
+	VoiceLimit int               `json:"voiceLimit"`
+}
+
+type aiOutputButton struct {
+	DisplayText string `json:"displayText"`
+	ID          string `json:"id"`
+}
+
+type aiOutputRow struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	ID          string `json:"id"`
+}
+
+type aiOutputSection struct {
+	Title string        `json:"title"`
+	Rows  []aiOutputRow `json:"rows"`
+}
+
+type aiOutputDelivery struct {
+	Offer     bool             `json:"offer"`
+	OfferText string           `json:"offerText"`
+	Prompt    string           `json:"prompt"`
+	Title     string           `json:"title"`
+	FileName  string           `json:"fileName"`
+	Files     []aiOutputFileIn `json:"files"`
+}
+
+type aiOutputFileIn struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// AIOutputs owns bounded choice state and the output senders. Deps is read
+// only: the parent wires the instance into its action/PEL layer.
+type AIOutputs struct {
+	deps      *Deps
+	resume    func(context.Context, *dispatch.CommandContext, string, string, string) error
+	mu        sync.Mutex
+	pending   map[string]*aiPendingChoice
+	platforms map[string]aiPlatformChoice
+}
+
+type aiPlatformChoice struct {
+	platform string
+	expires  time.Time
+}
+
+type aiPendingChoice struct {
+	token, scope, kind, label, query, group string
+	exp                                     time.Time
+	text, fileName                          string
+	files                                   []aiOutputFile
+}
+
+type aiOutputFile struct {
+	path, content string
+}
+
+// NewAIOutputs builds an empty output handler. SetResume installs the
+// conversation continuation used for semantic button/list choices.
+func NewAIOutputs(deps *Deps) *AIOutputs {
+	return &AIOutputs{deps: deps, pending: make(map[string]*aiPendingChoice), platforms: make(map[string]aiPlatformChoice)}
+}
+
+// RememberDownloadPlatform stores only the user's successful scoped selection,
+// never a URL/body. A restart discards this waiting-link state safely.
+func (o *AIOutputs) RememberDownloadPlatform(env ingest.Envelope, platform string) error {
+	if scope := aiOutputScope(env); scope != "" && aiPlatformCommand(platform) != "" {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		now := time.Now()
+		for key, choice := range o.platforms {
+			if !now.Before(choice.expires) {
+				delete(o.platforms, key)
+			}
+		}
+		if _, exists := o.platforms[scope]; !exists && len(o.platforms) >= aiOutputMaxChoices {
+			return &dispatch.UsageError{Message: "terlalu banyak pilihan download menunggu; coba lagi nanti."}
+		}
+		o.platforms[scope] = aiPlatformChoice{platform: platform, expires: now.Add(aiOutputChoiceTTL)}
+		return nil
+	}
+	return &dispatch.UsageError{Message: "platform atau konteks download tidak valid."}
+}
+
+// PreparePlatformDownload peeks before admission: duplicates cannot consume a
+// choice, and mismatched/unknown hosts never become an arbitrary downloader.
+func (o *AIOutputs) PreparePlatformDownload(env ingest.Envelope) (ingest.Envelope, bool) {
+	if env.Command != "" || env.Kind != ingest.KindMessage || len(env.URLs) == 0 {
+		return env, false
+	}
+	o.mu.Lock()
+	choice, exists := o.platforms[aiOutputScope(env)]
+	o.mu.Unlock()
+	if !exists || !time.Now().Before(choice.expires) {
+		return env, false
+	}
+	for _, rawURL := range env.URLs {
+		plan := download.PlanForURL(rawURL)
+		platform := choice.platform
+		if platform == "ytmusic" {
+			platform = "youtube"
+		}
+		if string(plan.Platform) != platform {
+			continue
+		}
+		env.Command, env.RawArgs, env.Args = aiPlatformCommand(choice.platform), rawURL, []string{rawURL}
+		return env, true
+	}
+	return env, false
+}
+
+func (o *AIOutputs) ConsumePlatformDownload(env ingest.Envelope) {
+	o.mu.Lock()
+	delete(o.platforms, aiOutputScope(env))
+	o.mu.Unlock()
+}
+
+func aiPlatformCommand(platform string) string {
+	switch platform {
+	case "youtube", "tiktok", "instagram", "facebook", "x", "vimeo", "dailymotion", "twitch", "reddit", "soundcloud", "bandcamp", "mixcloud", "spotify", "mediafire":
+		return platform
+	case "ytmusic":
+		return "ytm4a"
+	case "pinterest":
+		return "pinterestdl"
+	}
+	return ""
+}
+
+func (o *AIOutputs) SetResume(fn func(context.Context, *dispatch.CommandContext, string, string, string) error) {
+	o.resume = fn
+}
+
+// SetReply was removed: the text sender must be the per-call admitted
+// CommandContext.Reply, never shared mutable state across turns.
+
+// Register exposes the opaque-token choice route. No model-configurable
+// command string can reach dispatch through this route.
+func (o *AIOutputs) Register(reg *dispatch.Registry) error {
+	if err := reg.Register(dispatch.RouteSpec{
+		Name: "ai_choice", Category: "ai",
+		Description: "Lanjut pilihan AI (token sekali pakai)",
+		Handler:     o.choiceHandler(),
+	}); err != nil {
+		return err
+	}
+	// Only a semantic continuation starts a new paid AI text turn.
+	return reg.Register(dispatch.RouteSpec{Name: "ai_continue", Category: "ai", Description: "Lanjut percakapan AI", Handler: o.choiceHandler()})
+}
+
+func aiOutputScope(env ingest.Envelope) string {
+	chat, sender := strings.TrimSpace(env.ChatJID), strings.TrimSpace(env.SenderJID)
+	if chat == "" || sender == "" {
+		return ""
+	}
+	return chat + ":" + sender
+}
+
+func newOpaqueToken() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("ai output token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func (o *AIOutputs) choiceActionID(env ingest.Envelope, token string) string {
+	key, _, _ := strings.Cut(token, ":")
+	command := "ai_choice"
+	o.mu.Lock()
+	if pending := o.pending[key]; pending != nil && pending.kind == "semantic" {
+		command = "ai_continue"
+	}
+	o.mu.Unlock()
+	return menuPrefix(env.Prefix) + command + " " + token
+}
+
+func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query string, text, fileName string, files []aiOutputFile) (string, error) {
+	scope := aiOutputScope(env)
+	if scope == "" {
+		return "", &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap, pilihan AI tidak bisa dibuat."}
+	}
+	token, err := newOpaqueToken()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	o.mu.Lock()
+	for key, p := range o.pending {
+		if now.After(p.exp) {
+			delete(o.pending, key)
+		}
+	}
+	if len(o.pending) >= aiOutputMaxChoices {
+		o.mu.Unlock()
+		return "", &dispatch.UsageError{Message: "terlalu banyak pilihan AI yang menunggu. coba lagi nanti ya."}
+	}
+	o.pending[token] = &aiPendingChoice{
+		token: token, scope: scope, kind: kind, label: label, query: query, group: group,
+		exp: now.Add(aiOutputChoiceTTL), text: text, fileName: fileName, files: files,
+	}
+	o.mu.Unlock()
+	return token, nil
+}
+
+// takePending validates chat+actor+expiry BEFORE consuming, then consumes the
+// whole sibling group so another button of the same prompt can never replay.
+func (o *AIOutputs) takePending(env ingest.Envelope, token string) (*aiPendingChoice, error) {
+	scope := aiOutputScope(env)
+	if scope == "" || strings.TrimSpace(token) == "" {
+		return nil, &dispatch.UsageError{Message: "pilihan AI tidak dikenal atau sudah kadaluarsa."}
+	}
+	o.mu.Lock()
+	p := o.pending[token]
+	if p == nil || p.scope != scope || !time.Now().Before(p.exp) {
+		o.mu.Unlock()
+		return nil, &dispatch.UsageError{Message: "pilihan AI tidak dikenal atau sudah kadaluarsa."}
+	}
+	delete(o.pending, token)
+	if p.group != "" {
+		for key, sibling := range o.pending {
+			if sibling.group == p.group {
+				delete(o.pending, key)
+			}
+		}
+	}
+	o.mu.Unlock()
+	return p, nil
+}
+
+func (o *AIOutputs) sendButtons(ctx context.Context, env ingest.Envelope, text, footer string, buttons []interactive.QuickReply) error {
+	if o.deps == nil || o.deps.InteractiveSender == nil {
+		return &dispatch.UsageError{Message: "tombol interaktif belum tersedia."}
+	}
+	actions := make([]interactive.QuickReply, len(buttons))
+	for i, button := range buttons {
+		actions[i] = interactive.QuickReply{Title: button.Title, ID: o.choiceActionID(env, button.ID)}
+	}
+	msg, err := interactive.BuildNativeFlowQuickReplies("AI", text, footer, actions)
+	if err != nil {
+		return fmt.Errorf("ai output buttons: %w", err)
+	}
+	dispatch.MarkNoRetry(ctx)
+	if err := o.deps.InteractiveSender.SendInteractive(ctx, env.ChatJID, msg); err != nil {
+		return fmt.Errorf("ai output buttons: %w", err)
+	}
+	return nil
+}
+
+func (o *AIOutputs) sendList(ctx context.Context, env ingest.Envelope, title, body, buttonText, footer string, sections []interactive.ListSection) error {
+	if o.deps == nil || o.deps.InteractiveSender == nil {
+		return &dispatch.UsageError{Message: "pilihan interaktif belum tersedia."}
+	}
+	actions := make([]interactive.ListSection, len(sections))
+	for i, section := range sections {
+		actions[i] = section
+		actions[i].Rows = make([]interactive.ListRow, len(section.Rows))
+		for j, row := range section.Rows {
+			actions[i].Rows[j] = interactive.ListRow{Title: row.Title, RowID: o.choiceActionID(env, row.RowID)}
+		}
+	}
+	buttonText = fallback(buttonText, "Pilih")
+	msg, err := interactive.BuildListMessageWithHeader(title, body, buttonText, footer,
+		interactive.ListHeaderMedia{}, actions, nil, nil, buttonText)
+	if err != nil {
+		return fmt.Errorf("ai output list: %w", err)
+	}
+	dispatch.MarkNoRetry(ctx)
+	if err := o.deps.InteractiveSender.SendInteractive(ctx, env.ChatJID, msg); err != nil {
+		return fmt.Errorf("ai output list: %w", err)
+	}
+	return nil
+}
+
+func (o *AIOutputs) replyText(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, text string) error {
+	if reply == nil {
+		return &dispatch.UsageError{Message: "pengirim pesan belum tersedia."}
+	}
+	return reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
+}
+
+// Execute delivers one v1-shaped output. reply is the per-call admitted
+// CommandContext.Reply (never shared mutable state). It reports whether the
+// tool turn is terminal (the handler owns its one deliverable) and any cause.
+func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, req AIOutputRequest) (terminal bool, err error) {
+	var pendingGroup, pendingToken string
+	defer func() {
+		if err == nil {
+			return
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		for token, choice := range o.pending {
+			if token == pendingToken || (pendingGroup != "" && choice.group == pendingGroup) {
+				delete(o.pending, token)
+			}
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	var cfg aiOutputCfg
+	if len(req.Cfg) > 0 {
+		if err := json.Unmarshal(req.Cfg, &cfg); err != nil {
+			return false, &dispatch.UsageError{Message: "konfigurasi keluaran AI tidak valid."}
+		}
+	}
+	text := strings.TrimSpace(req.Msg)
+	if text == "" {
+		text = strings.TrimSpace(cfg.Msg) // parent Request.Config may flatten msg
+	}
+	cmd := strings.ToLower(strings.TrimSpace(req.Command))
+	switch cmd {
+	case "", "text":
+		if text == "" {
+			return false, &dispatch.UsageError{Message: "jawaban AI kosong."}
+		}
+		if !shouldOfferAnswerDelivery(text, cfg) {
+			return false, nil // parent keeps its plain short reply
+		}
+		state, files, err := sanitizeAnswerDelivery(text, cfg, env)
+		if err != nil {
+			return false, err
+		}
+		token, err := o.addPending(env, "", "ai_answer", "", "", state.text, state.fileName, files)
+		if err != nil {
+			return false, err
+		}
+		pendingToken = token
+		buttons := []interactive.QuickReply{
+			{Title: "Chat", ID: token + ":chat"},
+			{Title: map[bool]string{true: "File ZIP", false: "File"}[len(files) > 1], ID: token + ":file"},
+			{Title: "Batal", ID: token + ":cancel"},
+		}
+		prompt, footer := "", ""
+		if cfg.Delivery != nil {
+			prompt = cfg.Delivery.OfferText
+			if prompt == "" {
+				prompt = cfg.Delivery.Prompt
+			}
+			footer = cfg.Delivery.Title
+		}
+		prompt = strings.TrimSpace(prompt)
+		if prompt == "" {
+			if len(files) > 1 {
+				prompt = "nih ada file/config juga. mau gua kirim di chat atau jadi file?"
+			} else {
+				prompt = "jawabannya agak panjang. mau gua kirim di chat atau jadi file?"
+			}
+		}
+		if footer == "" {
+			footer = "pilih format jawaban"
+		}
+		if err := o.sendButtons(ctx, env, prompt, footer, buttons); err != nil {
+			o.mu.Lock()
+			delete(o.pending, token)
+			o.mu.Unlock()
+			return true, err
+		}
+		return true, nil
+	case "send_button":
+		if o.resume == nil || len(cfg.Buttons) == 0 || len(cfg.Buttons) > aiOutputMaxButtons {
+			return false, &dispatch.UsageError{Message: "tombol AI tidak tersedia."}
+		}
+		buttons := make([]interactive.QuickReply, 0, len(cfg.Buttons))
+		tokens := make([]string, 0, len(cfg.Buttons))
+		group, err := newOpaqueToken()
+		if err != nil {
+			return false, err
+		}
+		pendingGroup = group
+		for _, b := range cfg.Buttons {
+			label := strings.TrimSpace(b.DisplayText)
+			if label == "" || len([]rune(label)) > 80 {
+				return false, &dispatch.UsageError{Message: "label tombol AI tidak valid."}
+			}
+			token, err := o.addPending(env, group, "semantic", label, cfg.Query, "", "", nil)
+			if err != nil {
+				return false, err
+			}
+			tokens = append(tokens, token)
+			buttons = append(buttons, interactive.QuickReply{Title: label, ID: token})
+		}
+		if err := o.sendButtons(ctx, env, fallback(text, "Pilih salah satu:"), cfg.Footer, buttons); err != nil {
+			o.mu.Lock()
+			for _, token := range tokens {
+				delete(o.pending, token)
+			}
+			o.mu.Unlock()
+			return true, err
+		}
+		return true, nil
+	case "send_list", "image_source_chooser", "download_platform_list":
+		sections := cfg.Sections
+		switch cmd {
+		case "image_source_chooser":
+			sections = imageSourceSections()
+		case "download_platform_list":
+			sections = downloadPlatformSections()
+		}
+		if o.resume == nil || len(sections) == 0 || len(sections) > 10 {
+			return false, &dispatch.UsageError{Message: "daftar pilihan AI tidak tersedia."}
+		}
+		out := make([]interactive.ListSection, 0, len(sections))
+		group, err := newOpaqueToken()
+		if err != nil {
+			return false, err
+		}
+		pendingGroup = group
+		rows := 0
+		for _, sec := range sections {
+			if strings.TrimSpace(sec.Title) == "" || len(sec.Rows) == 0 {
+				return false, &dispatch.UsageError{Message: "daftar pilihan AI tidak valid."}
+			}
+			listRows := make([]interactive.ListRow, 0, len(sec.Rows))
+			for _, row := range sec.Rows {
+				label := strings.TrimSpace(row.Title)
+				if label == "" || len([]rune(label)) > 80 {
+					return false, &dispatch.UsageError{Message: "label pilihan AI tidak valid."}
+				}
+				if desc := strings.TrimSpace(row.Description); desc != "" && len([]rune(desc)) <= 120 {
+					label += " · " + desc
+				}
+				rows++
+				if rows > aiOutputMaxRows {
+					return false, &dispatch.UsageError{Message: "daftar pilihan AI terlalu panjang."}
+				}
+				kind := "semantic"
+				switch cmd {
+				case "image_source_chooser":
+					kind = "image_source:" + strings.TrimPrefix(row.ID, "imgsrc_")
+				case "download_platform_list":
+					kind = "download_platform:" + strings.TrimPrefix(row.ID, "platform_")
+				}
+				token, err := o.addPending(env, group, kind, label, cfg.Query, "", "", nil)
+				if err != nil {
+					return false, err
+				}
+				listRows = append(listRows, interactive.ListRow{Title: label, RowID: token})
+			}
+			out = append(out, interactive.ListSection{Title: sec.Title, Rows: listRows})
+		}
+		body := fallback(text, "Pilih dari menu:")
+		if cmd == "image_source_chooser" {
+			body = "oke, mau gua ambil " + fallback(cfg.Query, "itu") + " dari source yang mana?"
+			if len([]rune(strings.TrimSpace(text))) >= 8 {
+				body = text
+			}
+		}
+		if err := o.sendList(ctx, env, cfg.Title, body, cfg.ButtonText, cfg.Footer, out); err != nil {
+			return true, err
+		}
+		return true, nil
+	case "download_format", "download_choice":
+		url := sourceDownloadURL(env)
+		if url == "" || o.resume == nil {
+			return false, &dispatch.UsageError{Message: "link asli tidak tersedia untuk dipilih formatnya."}
+		}
+		choices := []struct{ label, kind string }{{"MP4", "download_mp4"}, {"MP3", "download_mp3"}, {"Batal", "cancel"}}
+		buttons := make([]interactive.QuickReply, 0, len(choices))
+		group, err := newOpaqueToken()
+		if err != nil {
+			return false, err
+		}
+		pendingGroup = group
+		for _, c := range choices {
+			token, err := o.addPending(env, group, c.kind, c.label, url, "", "", nil)
+			if err != nil {
+				return false, err
+			}
+			buttons = append(buttons, interactive.QuickReply{Title: c.label, ID: token})
+		}
+		if err := o.sendButtons(ctx, env, fallback(text, "mau format apa?"), "pilih format", buttons); err != nil {
+			return true, err
+		}
+		return true, nil
+	case "voice_limit":
+		if cfg.VoiceLimit <= 0 {
+			return false, &dispatch.UsageError{Message: "batas voice AI belum tersedia dari konfigurasi provider."}
+		}
+		return true, o.replyText(ctx, reply, env, fmt.Sprintf("batas voice AI dari provider: %d karakter sekali kirim.", cfg.VoiceLimit))
+	}
+	return false, &dispatch.UsageError{Message: "jenis keluaran AI tidak dikenal."}
+}
+
+func fallback(v, def string) string {
+	if v = strings.TrimSpace(v); v != "" {
+		return v
+	}
+	return def
+}
+
+func shouldOfferAnswerDelivery(text string, cfg aiOutputCfg) bool {
+	if cfg.Delivery != nil && cfg.Delivery.Offer {
+		return true
+	}
+	lines := strings.Count(text, "\n") + 1
+	fences := strings.Count(text, "```")
+	return len(text) >= 3500 || lines >= 80 || (fences >= 2 && len(text) >= 1200)
+}
+
+type aiAnswerState struct {
+	text, fileName string
+}
+
+func sanitizeAnswerDelivery(text string, cfg aiOutputCfg, env ingest.Envelope) (aiAnswerState, []aiOutputFile, error) {
+	if len(text) > aiOutputMaxText {
+		return aiAnswerState{}, nil, &dispatch.UsageError{Message: "jawaban AI terlalu besar untuk dikirim lengkap; minta bagian yang lebih kecil."}
+	}
+	state := aiAnswerState{text: text, fileName: "rhin-answer.md"}
+	if cfg.Delivery == nil {
+		return state, nil, nil
+	}
+	if name := strings.TrimSpace(cfg.Delivery.FileName); name != "" {
+		state.fileName = safeAnswerFileName(name)
+	}
+	var files []aiOutputFile
+	total := 0
+	seen := map[string]bool{}
+	for _, f := range cfg.Delivery.Files {
+		if len(files) >= aiOutputMaxFiles {
+			return state, nil, &dispatch.UsageError{Message: "terlalu banyak file untuk jawaban AI."}
+		}
+		path := safeZipEntry(f.Path)
+		if path == "" || seen[path] {
+			return state, nil, &dispatch.UsageError{Message: "nama file jawaban AI tidak valid."}
+		}
+		seen[path] = true
+		total += len(f.Content)
+		if total > aiOutputMaxBytes {
+			return state, nil, &dispatch.UsageError{Message: "file jawaban AI terlalu besar."}
+		}
+		files = append(files, aiOutputFile{path: path, content: f.Content})
+	}
+	return state, files, nil
+}
+
+func safeAnswerFileName(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = filepath.Base(name)
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || strings.ContainsRune(`<>:"|?*`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return "rhin-answer.md"
+	}
+	if r := []rune(name); len(r) > 120 {
+		name = string(r[:120])
+	}
+	if !strings.Contains(name, ".") {
+		name += ".md"
+	}
+	return name
+}
+
+func safeZipEntry(path string) string {
+	path = strings.ReplaceAll(strings.TrimSpace(path), "\\", "/")
+	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, ":") {
+		return ""
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == "" || part == "." || part == ".." {
+			return ""
+		}
+	}
+	if len(path) > aiOutputMaxPath {
+		return ""
+	}
+	return path
+}
+
+func buildAnswerZip(files []aiOutputFile) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range files {
+		w, err := zw.Create(f.path)
+		if err != nil {
+			return nil, fmt.Errorf("ai answer zip: %w", err)
+		}
+		if _, err := w.Write([]byte(f.content)); err != nil {
+			return nil, fmt.Errorf("ai answer zip: %w", err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, fmt.Errorf("ai answer zip: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// sourceDownloadURL reads the original URL from the trusted leaf. Never invent
+// one from captions or model text.
+func sourceDownloadURL(env ingest.Envelope) string {
+	if len(env.URLs) > 0 {
+		return env.URLs[0]
+	}
+	if env.Quoted != nil {
+		if len(env.Quoted.URLs) > 0 {
+			return env.Quoted.URLs[0]
+		}
+		if urls := ingest.ExtractURLs(env.Quoted.Text); len(urls) > 0 {
+			return urls[0]
+		}
+	}
+	return ""
+}
+
+func imageSourceSections() []aiOutputSection {
+	return []aiOutputSection{
+		{Title: "General", Rows: []aiOutputRow{
+			{Title: "Pinterest", ID: "imgsrc_pinterest"},
+			{Title: "Pinterest Video", ID: "imgsrc_pinterestvideo"},
+			{Title: "Google Image", ID: "imgsrc_googleimage"},
+			{Title: "Openverse", ID: "imgsrc_openimg"},
+		}},
+		{Title: "Anime / Art", Rows: []aiOutputRow{
+			{Title: "Safebooru", ID: "imgsrc_safebooru"},
+			{Title: "Danbooru", ID: "imgsrc_danbooru"},
+			{Title: "Pixiv Safe", ID: "imgsrc_pixiv_safe"},
+			{Title: "Pixiv NSFW", ID: "imgsrc_pixiv_nsfw"},
+			{Title: "Neko", ID: "imgsrc_neko"},
+		}},
+	}
+}
+
+func downloadPlatformSections() []aiOutputSection {
+	return []aiOutputSection{{Title: "Video / Social", Rows: []aiOutputRow{
+		{Title: "YouTube", ID: "platform_youtube"},
+		{Title: "TikTok", ID: "platform_tiktok"},
+		{Title: "Instagram", ID: "platform_instagram"},
+		{Title: "Facebook", ID: "platform_facebook"},
+		{Title: "X / Twitter", ID: "platform_x"},
+		{Title: "Vimeo", ID: "platform_vimeo"},
+		{Title: "Dailymotion", ID: "platform_dailymotion"},
+		{Title: "Twitch", ID: "platform_twitch"},
+		{Title: "Reddit", ID: "platform_reddit"},
+	}}, {Title: "Audio / File / Other", Rows: []aiOutputRow{
+		{Title: "SoundCloud", ID: "platform_soundcloud"},
+		{Title: "Bandcamp", ID: "platform_bandcamp"},
+		{Title: "Mixcloud", ID: "platform_mixcloud"},
+		{Title: "YouTube Music", ID: "platform_ytmusic"},
+		{Title: "Spotify", ID: "platform_spotify"},
+		{Title: "MediaFire", ID: "platform_mediafire"},
+		{Title: "Pinterest", ID: "platform_pinterest"},
+	}}}
+}
+
+// choiceHandler is registered by Register; parent admitted clicks carry only
+// the opaque token (optionally "token:choice" for long-answer buttons).
+func (o *AIOutputs) choiceHandler() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		env := cc.Envelope
+		arg := ""
+		if len(env.Args) > 0 {
+			arg = strings.TrimSpace(env.Args[0])
+		}
+		parts := strings.SplitN(arg, ":", 2)
+		p, err := o.takePending(env, parts[0])
+		if err != nil {
+			return err
+		}
+		if (p.kind == "semantic") != strings.EqualFold(env.Command, "ai_continue") {
+			return &dispatch.UsageError{Message: "pilihan AI harus dilanjutkan dari tombol aslinya."}
+		}
+		// The suffix can never override the saved label: only the ai_answer
+		// kind has bound choices (chat/file/cancel); every other kind must be
+		// clicked with its bare token.
+		suffix := ""
+		if len(parts) == 2 {
+			suffix = strings.ToLower(strings.TrimSpace(parts[1]))
+		}
+		if p.kind == "ai_answer" {
+			switch suffix {
+			case "chat", "file", "cancel":
+			default:
+				return &dispatch.UsageError{Message: "pilihan jawaban AI tidak dikenal."}
+			}
+			dispatch.MarkNoRetry(ctx)
+			if err := o.deliverAnswer(ctx, cc.Reply, env, p, suffix); err != nil {
+				return err
+			}
+			cc.MarkEffect()
+			return nil
+		}
+		if suffix != "" {
+			return &dispatch.UsageError{Message: "pilihan AI tidak dikenal."}
+		}
+		if o.resume == nil {
+			return &dispatch.UsageError{Message: "pilihan AI tidak bisa dilanjutkan."}
+		}
+		if err := o.resume(ctx, cc, p.kind, p.label, p.query); err != nil {
+			return err
+		}
+		return nil
+	}
+}
+
+func (o *AIOutputs) deliverAnswer(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, p *aiPendingChoice, choice string) error {
+	switch choice {
+	case "cancel":
+		return o.replyText(ctx, reply, env, "oke, batal.")
+	case "chat":
+		return o.replyText(ctx, reply, env, p.text)
+	case "file":
+		doc, ok := o.deps.Media.(DocumentMessenger)
+		if !ok {
+			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen."}
+		}
+		if len(p.files) > 1 {
+			buf, err := buildAnswerZip(p.files)
+			if err != nil {
+				return err
+			}
+			return doc.SendDocument(ctx, env.ChatJID, env.MessageID, "rhin-answer.zip", "application/zip", buf)
+		}
+		name, content, mime := p.fileName, p.text, "text/plain"
+		if len(p.files) == 1 {
+			name, content, mime = p.files[0].path, p.files[0].content, answerMIME(p.files[0].path)
+		}
+		return doc.SendDocument(ctx, env.ChatJID, env.MessageID, name, mime, []byte(content))
+	}
+	return &dispatch.UsageError{Message: "pilihan jawaban AI tidak dikenal."}
+}
+
+func answerMIME(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".json":
+		return "application/json"
+	case ".md":
+		return "text/markdown"
+	case ".zip":
+		return "application/zip"
+	case ".html":
+		return "text/html"
+	case ".csv":
+		return "text/csv"
+	}
+	return "text/plain"
+}

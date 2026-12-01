@@ -142,6 +142,15 @@ type CommandContext struct {
 
 	mediaFailed atomic.Bool
 	effectDone  atomic.Bool
+	// noRetry marks a parent frame whose nested child already attempted work;
+	// a later parent failure must journal FailedNoRetry, not a replayable one.
+	noRetry atomic.Bool
+	// feedbackSent records that the dispatcher itself sent guard/usage/refund
+	// feedback for this frame (nested callers report it without re-sending).
+	feedbackSent atomic.Bool
+	// suppressFailureFeedback hides only the generic failure/refund bubble;
+	// the financial result and Err stay truthful.
+	suppressFailureFeedback atomic.Bool
 }
 
 // MarkMediaFailed tells the dispatcher the command failed part-way (e.g. the
@@ -154,6 +163,23 @@ func (cc *CommandContext) MediaFailed() bool { return cc.mediaFailed.Load() }
 
 // MarkEffect records an accepted delivery or completed mutation, never progress feedback.
 func (cc *CommandContext) MarkEffect() { cc.effectDone.Store(true) }
+
+// MarkNoRetry records that work was already attempted, so a later failure of
+// this frame must not be replayed automatically.
+func (cc *CommandContext) MarkNoRetry() { cc.noRetry.Store(true) }
+
+// NoRetry reports whether MarkNoRetry was called.
+func (cc *CommandContext) NoRetry() bool { return cc.noRetry.Load() }
+
+// FeedbackSent reports whether the dispatcher sent user-visible guard, usage or
+// financial feedback for this frame.
+func (cc *CommandContext) FeedbackSent() bool { return cc.feedbackSent.Load() }
+
+// SuppressFailureFeedback hides this frame's generic failure/refund bubble.
+func (cc *CommandContext) SuppressFailureFeedback() { cc.suppressFailureFeedback.Store(true) }
+
+// FailureFeedbackSuppressed reports whether the generic bubble is off.
+func (cc *CommandContext) FailureFeedbackSuppressed() bool { return cc.suppressFailureFeedback.Load() }
 
 // ReplyTransport retains optional capabilities when the dispatcher tracks core sends.
 func (cc *CommandContext) ReplyTransport() ReplyMessenger {
