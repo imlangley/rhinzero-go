@@ -411,26 +411,21 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
-	platform := download.PlanForURL(url).Platform
-	var route download.ResolverPlan
-	// v1 expands on.soundcloud.com and other shortlinks inside resolverChain
-	// for every output mode, so known/custom platforms resolve here too. An
-	// unknown audio URL keeps the legacy direct yt-dlp path used by tests.
-	if plan.kind == dlVideo || plan.kind == dlImage || platform != download.PlatformUnknown {
-		target, err := d.resolveDownloadTarget(ctx, url)
-		if err != nil {
-			return err
-		}
-		if target.Plan.Status != download.StatusSupported || target.Plan.Primary == download.ResolverNone {
-			return fmt.Errorf("%w: %s", download.ErrNoResolver, target.Plan.Status)
-		}
-		route, url = target.Plan, target.URL
-		platform = route.Platform
-		if route.Primary == download.ResolverGalleryDL {
-			// v1 parity: a video-shaped command may deliver images when a
-			// photo-like URL makes gallery-dl the primary resolver.
-			plan = planImage
-		}
+	// Every output shape needs an approved platform; audio must not bypass
+	// resolver validation and hand an arbitrary hostname to a subprocess.
+	target, err := d.resolveDownloadTarget(ctx, url)
+	if err != nil {
+		return err
+	}
+	if target.Plan.Status != download.StatusSupported || target.Plan.Primary == download.ResolverNone {
+		return fmt.Errorf("%w: %s", download.ErrNoResolver, target.Plan.Status)
+	}
+	route, url := target.Plan, target.URL
+	platform := route.Platform
+	if route.Primary == download.ResolverGalleryDL {
+		// v1 parity: a video-shaped command may deliver images when a
+		// photo-like URL makes gallery-dl the primary resolver.
+		plan = planImage
 	}
 	dir, err := os.MkdirTemp(d.tempRoot(), "rhin-dl-")
 	if err != nil {

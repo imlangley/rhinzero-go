@@ -17,6 +17,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 )
 
 // injectBuiltins registers the built-in safe tools into the catalog.
@@ -33,8 +34,13 @@ func (c *Catalog) injectBuiltins() {
 		newGroupStatsTool(c),
 		newGroupLeaderboardTool(c),
 		newUserFactsTool(c),
-		newChecklistTool(c),
 		newAnimeSearchTool(c),
+	}
+	// The command bridge owns checklist mutation through the real .checklist
+	// command (guards, lease, dedupe, effect). The native tool is only for
+	// catalogs without that bridge, so one catalog never offers both.
+	if _, bridged := c.tools["action_checklist"]; !bridged {
+		builtins = append(builtins, newChecklistTool(c))
 	}
 	if c.opts.LyricsBackend != nil {
 		builtins = append(builtins, newSearchLyricsTool(c))
@@ -171,8 +177,7 @@ func newTimeWIBTool() ai.Tool {
 // ── checklist (owner-scoped persistent lists) ─────────────────────────────
 
 var (
-	checklistDisplayOnlyRe = regexp.MustCompile(`(?i)\b(draf|draft|preview|cuma tampil|hanya tampil|biar (?:gue|gua|aku) li(?:a|h)at|buat (?:aku|gue|gua) li(?:a|h)at|jangan (?:di)?simpan|jangan simpen|jangan save|tidak disimpan|ga disimpan|gak disimpan|ga usah simpan|gak usah simpan)\b`)
-	checklistPersistentRe  = regexp.MustCompile(`(?i)\b(todo|to-do|disimpan|simpan|simpen|save|centang|dicentang|ditandai selesai|dipantau|cek nanti|check nanti|packing list)\b`)
+	checklistPersistentRe = regexp.MustCompile(`(?i)\b(todo|to-do|disimpan|simpan|simpen|save|centang|dicentang|ditandai selesai|dipantau|cek nanti|check nanti|packing list)\b`)
 )
 
 func newChecklistTool(c *Catalog) ai.Tool {
@@ -184,7 +189,7 @@ func newChecklistTool(c *Catalog) ai.Tool {
 			if c.opts.DB == nil {
 				return "checklist unavailable", fmt.Errorf("checklist store unavailable")
 			}
-			if checklistDisplayOnlyRe.MatchString(tc.UserText) || !checklistPersistentRe.MatchString(tc.UserText) {
+			if ai.LooksLikeDraftOnlyRequest(tc.UserText) || !checklistPersistentRe.MatchString(tc.UserText) {
 				return "display-only request: do not persist; answer with a plain-text list", nil
 			}
 			var args struct {
@@ -210,6 +215,10 @@ func newChecklistTool(c *Catalog) ai.Tool {
 			if err != nil {
 				return "checklist could not be saved", err
 			}
+			// The row exists: a later synthesis/send failure must not replay the
+			// turn and create a second checklist.
+			dispatch.RecordEffect(ctx)
+			dispatch.MarkNoRetry(ctx)
 			return fmt.Sprintf("saved checklist %s", list.ChecklistID), nil
 		},
 	}

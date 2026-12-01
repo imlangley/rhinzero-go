@@ -2,7 +2,9 @@ package app
 
 // ai_tool_context.go bridges trusted app seams into AI tool callbacks and
 // derives memory consent only from the current user's own direct prose.
-// Nothing here derives identity from digit overlap between PN and LID.
+// Nothing here derives identity from digit overlap between PN and LID: the one
+// equivalence used is the PN/LID pair the current stanza itself carries for
+// the current chat, and only for the sender that stanza authenticated.
 
 import (
 	"context"
@@ -14,6 +16,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
@@ -53,6 +56,62 @@ func canonicalToolJID(raw string) string {
 	return credits.CanonicalUserJID(strings.TrimSpace(raw))
 }
 
+// trustedViewerForms returns the current frame's verified PN/LID pair, but only
+// for exactly this chat and this viewer. A stale, foreign or partial frame
+// grants nothing: the pair exists solely because WhatsApp authenticated this
+// sender on this stanza.
+func trustedViewerForms(ctx context.Context, chatJID, viewerJID string) (pn, lid string, ok bool) {
+	env, found := dispatch.ReplyEnvelope(ctx)
+	if !found || !env.IsGroup {
+		return "", "", false
+	}
+	pn = canonicalToolJID(env.SenderJID)
+	lid = canonicalToolJID(env.SenderLID)
+	if canonicalToolJID(env.ChatJID) != canonicalToolJID(chatJID) ||
+		pn != canonicalToolJID(viewerJID) || pn == "" || lid == "" || pn == lid {
+		return "", "", false
+	}
+	if !strings.HasSuffix(pn, "@s.whatsapp.net") || !strings.HasSuffix(lid, "@lid") {
+		return "", "", false
+	}
+	return pn, lid, true
+}
+
+// collapseViewerForms rewrites the viewer's own alternate form to the phone
+// form inside one roster, once. Group lists are distinct people, so this
+// replaces instead of appending (broadcast/count/admin/mutation consumers must
+// never see the same person twice). Without the pair present, the list is
+// returned untouched.
+func collapseViewerForms(list []string, pn, lid string) []string {
+	present := false
+	for _, raw := range list {
+		if canonicalToolJID(raw) == lid {
+			present = true
+			break
+		}
+	}
+	if !present {
+		return list
+	}
+	out := make([]string, 0, len(list))
+	seen := make(map[string]struct{}, len(list))
+	for _, raw := range list {
+		c := canonicalToolJID(raw)
+		if c == "" {
+			continue
+		}
+		if c == lid {
+			c = pn
+		}
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	return out
+}
+
 // aiGroupInfoBackend maps verified GroupLister metadata into the tools DTO.
 // Missing capabilities (About status, ephemeral timer, join approval) stay
 // empty rather than being invented.
@@ -77,6 +136,15 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 	if err := ctx.Err(); err != nil {
 		return tools.ToolGroupInfo{}, fmt.Errorf("tools: %w", err)
 	}
+	// The roster and admin list carry one namespace form per participant. When
+	// this stanza proves the viewer's PN/LID pair and the roster holds the LID
+	// side, answer with the PN form so viewer checks and role checks resolve
+	// without adding a second entry for the same person.
+	admins := info.Admins
+	if pn, lid, paired := trustedViewerForms(ctx, chatJID, viewerJID); paired {
+		members = collapseViewerForms(members, pn, lid)
+		admins = collapseViewerForms(admins, pn, lid)
+	}
 	dto := tools.ToolGroupInfo{
 		JID:         chatJID,
 		Subject:     info.Subject,
@@ -84,8 +152,8 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 		Owner:       info.Owner,
 		Created:     info.Created.UTC().Format("2006-01-02"),
 		MemberCount: info.Size,
-		AdminCount:  len(info.Admins),
-		Admins:      append([]string(nil), info.Admins...),
+		AdminCount:  len(admins),
+		Admins:      append([]string(nil), admins...),
 		Members:     members,
 		Announce:    info.Announce,
 		Locked:      info.Locked,
@@ -145,6 +213,10 @@ func (a *App) aiUserInfoBackend(ctx context.Context, deps *commands.Deps, chatJI
 		if err := ctx.Err(); err != nil {
 			return tools.ToolUserInfo{}, fmt.Errorf("tools: %w", err)
 		}
+		pn, lid, paired := trustedViewerForms(ctx, chatJID, viewerJID)
+		if paired {
+			members = collapseViewerForms(members, pn, lid)
+		}
 		found := false
 		for _, member := range members {
 			if canonicalToolJID(member) == target {
@@ -165,7 +237,11 @@ func (a *App) aiUserInfoBackend(ctx context.Context, deps *commands.Deps, chatJI
 		if info.JID != chatJID {
 			return tools.ToolUserInfo{Reason: "wrong_group"}, nil
 		}
-		for _, admin := range info.Admins {
+		admins := info.Admins
+		if paired {
+			admins = collapseViewerForms(admins, pn, lid)
+		}
+		for _, admin := range admins {
 			if canonicalToolJID(admin) == target {
 				role = "admin"
 				break

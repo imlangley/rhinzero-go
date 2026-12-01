@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 func TestExplicitMemoryProse(t *testing.T) {
@@ -59,6 +61,98 @@ func (l fakeToolGroupLister) GroupMembers(context.Context, string) ([]string, er
 }
 
 const toolContextGroup = "120363000000000099@g.us"
+
+func TestTrustedViewerFormsExactFrameOnly(t *testing.T) {
+	const group = "120363000000000099@g.us"
+	const pn = "62811@s.whatsapp.net"
+	const lid = "99000000000011@lid"
+	env := ingest.Envelope{ChatJID: group, SenderJID: pn, SenderLID: lid, IsGroup: true}
+	ctx := dispatch.WithReplyEnvelope(context.Background(), env)
+
+	if gotPN, gotLID, ok := trustedViewerForms(ctx, group, pn); !ok || gotPN != pn || gotLID != lid {
+		t.Fatalf("exact pair = %q %q %v", gotPN, gotLID, ok)
+	}
+	for _, tc := range []struct {
+		name, chat, viewer string
+	}{
+		{"wrong chat", "120363000000000098@g.us", pn},
+		{"wrong viewer", group, "62812@s.whatsapp.net"},
+		{"empty viewer", group, ""},
+	} {
+		if _, _, ok := trustedViewerForms(ctx, tc.chat, tc.viewer); ok {
+			t.Errorf("%s granted the pair", tc.name)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		env  ingest.Envelope
+	}{
+		{"no lid", ingest.Envelope{ChatJID: group, SenderJID: pn, IsGroup: true}},
+		{"lid only", ingest.Envelope{ChatJID: group, SenderJID: lid, SenderLID: lid, IsGroup: true}},
+		{"dm", ingest.Envelope{ChatJID: pn, SenderJID: pn, SenderLID: lid}},
+	} {
+		if _, _, ok := trustedViewerForms(dispatch.WithReplyEnvelope(context.Background(), tc.env), group, pn); ok {
+			t.Errorf("%s granted the pair", tc.name)
+		}
+	}
+	if _, _, ok := trustedViewerForms(context.Background(), group, pn); ok {
+		t.Fatal("missing frame granted the pair")
+	}
+}
+
+func TestCollapseViewerFormsReplacesInsteadOfAppending(t *testing.T) {
+	const pn = "62811@s.whatsapp.net"
+	const lid = "99000000000011@lid"
+	if got := collapseViewerForms([]string{lid, "62812@s.whatsapp.net"}, pn, lid); len(got) != 2 || got[0] != pn {
+		t.Fatalf("replace = %v", got)
+	}
+	if got := collapseViewerForms([]string{lid, pn, "62812@s.whatsapp.net"}, pn, lid); len(got) != 2 || got[0] != pn || got[1] != "62812@s.whatsapp.net" {
+		t.Fatalf("both forms must collapse to one entry: %v", got)
+	}
+	if got := collapseViewerForms([]string{pn, "62812@s.whatsapp.net"}, pn, lid); len(got) != 2 || got[0] != pn {
+		t.Fatalf("unrelated roster must stay untouched: %v", got)
+	}
+}
+
+func TestAIParityBackendCollapsesVerifiedViewerPair(t *testing.T) {
+	const pn = "62811@s.whatsapp.net"
+	const lid = "99000000000011@lid"
+	db := newBotActionStore(t)
+	a := &App{Store: db}
+	if _, err := db.GetOrCreateProfile(context.Background(), pn, "Budi"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	deps := &commands.Deps{GroupLister: fakeToolGroupLister{
+		info:    commands.GroupDetail{JID: toolContextGroup, Size: 2, Admins: []string{lid}},
+		members: []string{lid, "62812@s.whatsapp.net"},
+	}}
+	ctx := dispatch.WithReplyEnvelope(context.Background(),
+		ingest.Envelope{ChatJID: toolContextGroup, SenderJID: pn, SenderLID: lid, IsGroup: true})
+
+	info, err := a.aiGroupInfoBackend(ctx, deps, toolContextGroup, pn)
+	if err != nil {
+		t.Fatalf("group info: %v", err)
+	}
+	if len(info.Members) != 2 || info.Members[0] != pn || info.AdminCount != 1 || info.Admins[0] != pn {
+		t.Fatalf("verified pair not collapsed: %+v", info)
+	}
+	self, err := a.aiUserInfoBackend(ctx, deps, toolContextGroup, pn, pn, true)
+	if err != nil || !self.Allowed || self.JID != pn || self.Role != "admin" || self.Name != "Budi" {
+		t.Fatalf("self info = %+v err %v", self, err)
+	}
+	foreign, err := a.aiUserInfoBackend(ctx, deps, toolContextGroup, pn, "62899@s.whatsapp.net", true)
+	if err != nil || foreign.Allowed {
+		t.Fatalf("foreign target = %+v err %v", foreign, err)
+	}
+	// Without the matched frame the same viewer stays unverified.
+	bare, err := a.aiGroupInfoBackend(context.Background(), deps, toolContextGroup, pn)
+	if err != nil {
+		t.Fatalf("bare group info: %v", err)
+	}
+	if strings.Contains(strings.Join(bare.Members, ","), pn) {
+		t.Fatalf("missing frame normalized the roster: %+v", bare)
+	}
+}
 
 func TestAIParityInfoAdapterMapsTrustedGroupMetadata(t *testing.T) {
 	db := newBotActionStore(t)

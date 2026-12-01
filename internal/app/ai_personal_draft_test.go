@@ -148,6 +148,7 @@ func TestAIParityPersonalDraft(t *testing.T) {
 func TestAIParityPersonalDraftNative(t *testing.T) {
 	t.Run("quoted save is not consent", func(t *testing.T) {
 		a, _ := e2eApp(t)
+		useNativeChecklistCatalog(t, a)
 		p := bridgeWireAction(t, a, bridgeActionCall(t, "checklist",
 			`{"title":"Belanja","items":["beras"]}`))
 		evt := personalQuotedEvent("personal-native-save", ".rhin tampilkan checklist belanja", "simpan ya")
@@ -162,6 +163,7 @@ func TestAIParityPersonalDraftNative(t *testing.T) {
 
 	t.Run("quoted draft is not denial", func(t *testing.T) {
 		a, _ := e2eApp(t)
+		useNativeChecklistCatalog(t, a)
 		p := bridgeWireAction(t, a, bridgeActionCall(t, "checklist",
 			`{"title":"Belanja","items":["beras"]}`))
 		evt := personalQuotedEvent("personal-native-draft", ".rhin simpan checklist belanja: beras", "jangan simpan, cuma draf")
@@ -183,6 +185,7 @@ func TestAIParityPersonalDraftTrustedUserText(t *testing.T) {
 	run := func(t *testing.T, typed, contaminated string) int {
 		t.Helper()
 		a, _ := e2eApp(t)
+		useNativeChecklistCatalog(t, a)
 		p := &scriptedMemoryProvider{
 			call: bridgeActionCall(t, "checklist", `{"title":"Belanja","items":["beras"]}`),
 			text: "oke",
@@ -212,6 +215,7 @@ func TestAIParityPersonalDraftTrustedUserText(t *testing.T) {
 	// Authoritative empty typed text (captionless audio/document): req.Text may
 	// carry transcript/document context but must not grant native checklist.
 	a, _ := e2eApp(t)
+	useNativeChecklistCatalog(t, a)
 	p := &scriptedMemoryProvider{
 		call: bridgeActionCall(t, "checklist", `{"title":"Belanja","items":["beras"]}`),
 		text: "oke",
