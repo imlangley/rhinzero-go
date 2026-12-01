@@ -18,6 +18,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // OpenPackCache opens the per-chat sticker cache the `.pack` family reads. The
@@ -58,7 +59,24 @@ type nativePackSender interface {
 // the active WhatsApp sender/client; nil reports a clear error instead of
 // panicking in a headless boot.
 func NewPackTransport(sender nativePackSender, _ *slog.Logger) commands.PackTransport {
-	return &packTransport{sender: sender}
+	t := &packTransport{sender: sender}
+	if interactive, ok := sender.(nativePackInteractiveSender); ok {
+		return &interactivePackTransport{packTransport: t, interactive: interactive}
+	}
+	return t
+}
+
+type nativePackInteractiveSender interface {
+	SendInteractive(context.Context, string, *waE2E.Message) error
+}
+
+type interactivePackTransport struct {
+	*packTransport
+	interactive nativePackInteractiveSender
+}
+
+func (t *interactivePackTransport) SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error {
+	return t.interactive.SendInteractive(ctx, chatJID, msg)
 }
 
 type packTransport struct {

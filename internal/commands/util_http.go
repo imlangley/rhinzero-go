@@ -44,9 +44,17 @@ const maxUploadBody = 16 << 20
 // an error, never a silent truncation) — v1 fetchPublicBoundedBuffer +
 // fetchPublicImageBuffer.
 func httpGetBounded(ctx context.Context, rawURL string, maxBytes int64, acceptRe *regexp.Regexp) ([]byte, error) {
+	return httpGetBoundedVia(ctx, nil, nil, rawURL, maxBytes, acceptRe)
+}
+
+// httpGetBoundedVia is httpGetBounded with optional per-instance seams
+// (Deps.ProviderHTTPClient/ProviderLookup). nil for both keeps the production
+// behaviour; the URL/redirect guards and the exact body cap are the same either
+// way, and an injected lookup still has every address checked by the block list.
+func httpGetBoundedVia(ctx context.Context, client *http.Client, lookup tools.LookupFunc, rawURL string, maxBytes int64, acceptRe *regexp.Regexp) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
 	defer cancel()
-	data, _, err := tools.SafeFetch(ctx, nil, rawURL, int(maxBytes))
+	data, _, err := tools.SafeFetchWithLookup(ctx, client, rawURL, int(maxBytes), lookup)
 	if err != nil {
 		// SafeFetch already strips *url.Error from transport failures (no
 		// query/key leak); unwrap defensively so this seam never forwards one.
@@ -67,16 +75,22 @@ func httpGetBounded(ctx context.Context, rawURL string, maxBytes int64, acceptRe
 // pinned to a validated public IP, exact body cap) through the same
 // tools.NewPublicHTTPClient factory — no separate/unsafe client.
 func httpGetUA(ctx context.Context, rawURL, ua string, maxBytes int64) ([]byte, error) {
+	return httpGetUAVia(ctx, nil, nil, rawURL, ua, maxBytes)
+}
+
+// httpGetUAVia is httpGetUA with optional per-instance seams; nil for both keeps
+// the production client and every guard.
+func httpGetUAVia(ctx context.Context, client *http.Client, lookup tools.LookupFunc, rawURL, ua string, maxBytes int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cleaned, err := tools.ValidatePublicURL(ctx, rawURL, nil)
+	cleaned, err := tools.ValidatePublicURL(ctx, rawURL, lookup)
 	if err != nil {
 		return nil, err
 	}
-	client := tools.NewPublicHTTPClient(nil)
+	client = tools.NewPublicHTTPClientWithLookup(client, lookup)
 	if tr, ok := client.Transport.(*http.Transport); ok {
 		defer tr.CloseIdleConnections()
 	}
@@ -110,6 +124,12 @@ func httpGetUA(ctx context.Context, rawURL, ua string, maxBytes int64) ([]byte, 
 // deadline, the body is capped before assembly, the client pins DNS at dial
 // time and re-validates every redirect, and the response is bounded.
 func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, error) {
+	return httpPostFormVia(ctx, nil, nil, rawURL, form)
+}
+
+// httpPostFormVia is httpPostForm with optional per-instance seams; nil for both
+// keeps the production keyed-upload client and every guard.
+func httpPostFormVia(ctx context.Context, client *http.Client, lookup tools.LookupFunc, rawURL string, form *formBody) ([]byte, error) {
 	// DNS deadline: ValidatePublicURL resolves the provider host, so it must
 	// run under a deadline — a non-resolving or slow host cannot hang here.
 	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
@@ -119,7 +139,7 @@ func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := tools.ValidatePublicURL(ctx, rawURL, nil); err != nil {
+	if _, err := tools.ValidatePublicURL(ctx, rawURL, lookup); err != nil {
 		return nil, err
 	}
 
@@ -163,7 +183,7 @@ func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, e
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	resp, err := uploadClient().Do(req)
+	resp, err := uploadClientFor(client, lookup).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", sanitizeFetchError(err))
 	}
@@ -203,6 +223,20 @@ func uploadClient() *http.Client {
 	return uploadHTTPClient
 }
 
+// uploadClientFor is uploadClient with an optional per-instance base client
+// (Deps.ProviderHTTPClient). base == nil keeps the process-wide production
+// client; otherwise the same SSRF factory clones the injected client and this
+// seam's same-origin redirect policy is applied, so the key can never leave the
+// provider host and the body/response caps are unchanged.
+func uploadClientFor(base *http.Client, lookup tools.LookupFunc) *http.Client {
+	if base == nil && lookup == nil {
+		return uploadClient()
+	}
+	c := tools.NewPublicHTTPClientWithLookup(base, lookup)
+	c.CheckRedirect = uploadRedirectPolicyFor(lookup)
+	return c
+}
+
 // uploadRedirectPolicy bounds redirects and refuses ANY change of origin
 // (scheme or host) on the keyed upload. The provider key rides the query
 // string and the multipart body carries the media; a redirect to a different
@@ -210,16 +244,24 @@ func uploadClient() *http.Client {
 // replay the key or route data off the operator's host. Same-origin hops are
 // still re-validated through the shared SSRF guard.
 func uploadRedirectPolicy(req *http.Request, via []*http.Request) error {
-	if len(via) >= tools.MaxRedirectHops {
-		return fmt.Errorf("redirect chain exceeded %d hops", tools.MaxRedirectHops)
+	return uploadRedirectPolicyFor(nil)(req, via)
+}
+
+// uploadRedirectPolicyFor is uploadRedirectPolicy resolved with lookup; nil is
+// the system resolver. The origin check and the block decision are unchanged.
+func uploadRedirectPolicyFor(lookup tools.LookupFunc) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= tools.MaxRedirectHops {
+			return fmt.Errorf("redirect chain exceeded %d hops", tools.MaxRedirectHops)
+		}
+		prev := via[len(via)-1]
+		if !sameOrigin(prev.URL, req.URL) {
+			// No URL/host echo: the target could carry the key in its query.
+			return errors.New("upload redirect refused: origin changed (key must not leave the provider host)")
+		}
+		_, err := tools.ValidatePublicURL(req.Context(), req.URL.String(), lookup)
+		return err
 	}
-	prev := via[len(via)-1]
-	if !sameOrigin(prev.URL, req.URL) {
-		// No URL/host echo: the target could carry the key in its query.
-		return errors.New("upload redirect refused: origin changed (key must not leave the provider host)")
-	}
-	_, err := tools.ValidatePublicURL(req.Context(), req.URL.String(), nil)
-	return err
 }
 
 // sameOrigin compares scheme and host (hostname:port) case-insensitively. A

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -26,6 +28,9 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	}
 	if req.URL != "" && !aiURLInSource(env, req.URL) {
 		return a.aiActionNoWork(ctx, dispatcher, env, "URL aksi harus berasal dari pesan atau kutipan yang kamu kirim.")
+	}
+	if req.Source == "image_source_chooser" {
+		req.Config = aiChooserConfigWithAmount(req)
 	}
 	if req.Output {
 		if outputs == nil || dispatcher.Reply == nil {
@@ -95,7 +100,21 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		dispatch.RecordEffect(ctx)
 		return ai.ToolResult{Terminal: true, Content: "draft delivered"}, nil
 	}
-	inv := dispatch.NestedInvocation{Command: req.Command, RawArgs: req.RawArgs, Args: req.Args}
+	inv := aiActionInvocation(req)
+	if aiNSFWSearchIntent(req) {
+		if deps.Confirms == nil {
+			return a.aiActionNoWork(ctx, dispatcher, env, "Konfirmasi pencarian NSFW belum tersedia, coba lagi nanti.")
+		}
+		confirmed := inv
+		confirmed.RawArgs = strings.TrimSpace("--confirm " + confirmed.RawArgs)
+		confirmed.Args = strings.Fields(confirmed.RawArgs)
+		if err := deps.Confirms.Offer(ctx, dispatcher.Reply, env, aiNSFWSearchPrompt(req.Source),
+			"pencarian NSFW jalan setelah kamu tap", "Ya, cari",
+			commands.ConfirmPayload{Kind: "image_search", Inv: confirmed}); err != nil {
+			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: confirm nsfw search: %w", err)
+		}
+		return ai.ToolResult{Terminal: true, Content: "confirmation sent"}, nil
+	}
 	if req.Source == "voice" {
 		ctx = commands.AIVoiceContext(ctx)
 	}
@@ -110,7 +129,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		}
 		ctx = ai.WithImageGeneration(ctx, *normalized)
 	}
-	res := dispatcher.ExecuteNested(ctx, inv, time.Now())
+	res := dispatcher.ExecuteNested(dispatch.SuppressFailureFeedback(ctx), inv, time.Now())
 	if req.Source == "voice" {
 		a.aiVoice.record(env.ChatJID, env.SenderJID, res.Err, time.Now())
 	}
@@ -135,6 +154,123 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		return ai.ToolResult{Terminal: true, IsError: true}, errors.New("app: action completed without an effect")
 	}
 	return ai.ToolResult{Terminal: true, Content: "Confirmed action delivered: " + req.Source}, nil
+}
+
+// aiActionInvocation maps the validated action to the child command. The
+// structured amount wins over any legacy --geser still present in the query
+// text, so V1-style callers keep working without controlling the new field.
+func aiActionInvocation(req actions.Request) dispatch.NestedInvocation {
+	inv := dispatch.NestedInvocation{Command: req.Command, RawArgs: req.RawArgs, Args: req.Args}
+	if amount, ok := aiActionSearchAmount(req); ok {
+		inv.RawArgs = strings.TrimSpace(fmt.Sprintf("--geser %d %s", amount, inv.RawArgs))
+		inv.Args = strings.Fields(inv.RawArgs)
+	}
+	return inv
+}
+
+// aiActionSearchAmount reads the model's explicit image count. Presence is
+// distinguished from omission: an omitted field leaves the command default,
+// while a present integer is clamped to the command layer's 1..MaxAmount rule.
+// Config is canonical from Build: non-integer types are rejected there and a
+// numeric string is already an integer (V1's parseInt behavior).
+func aiActionSearchAmount(req actions.Request) (int, bool) {
+	var cfg struct {
+		Amount *int64 `json:"amount"`
+	}
+	if len(req.Config) == 0 || json.Unmarshal(req.Config, &cfg) != nil || cfg.Amount == nil {
+		return 0, false
+	}
+	amount := *cfg.Amount
+	if amount < 1 {
+		amount = 1
+	}
+	if amount > search.MaxAmount {
+		amount = search.MaxAmount
+	}
+	return int(amount), true
+}
+
+// aiChooserConfigWithAmount folds the validated chooser amount into the pending
+// query (field wins over any legacy --geser) so the selected source delivers N.
+func aiChooserConfigWithAmount(req actions.Request) json.RawMessage {
+	amount, ok := aiActionSearchAmount(req)
+	if !ok {
+		return req.Config
+	}
+	var cfg struct {
+		Msg    string `json:"msg"`
+		Query  string `json:"query"`
+		Footer string `json:"footer"`
+	}
+	if json.Unmarshal(req.Config, &cfg) != nil || strings.TrimSpace(cfg.Query) == "" {
+		return req.Config
+	}
+	cfg.Query = aiQueryWithGeser(cfg.Query, amount)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return req.Config
+	}
+	return raw
+}
+
+// aiQueryWithGeser drops the legacy --geser token and appends the structured
+// count exactly once, so the child parses one authoritative count.
+func aiQueryWithGeser(query string, amount int) string {
+	fields := strings.Fields(query)
+	clean := make([]string, 0, len(fields)+2)
+	for i := 0; i < len(fields); i++ {
+		switch {
+		case strings.EqualFold(fields[i], "--geser"):
+			if i+1 < len(fields) {
+				if _, err := strconv.Atoi(fields[i+1]); err == nil {
+					i++
+				}
+			}
+		case strings.HasPrefix(strings.ToLower(fields[i]), "--geser="):
+		default:
+			clean = append(clean, fields[i])
+		}
+	}
+	return strings.Join(clean, " ") + " --geser " + strconv.Itoa(amount)
+}
+
+// aiNSFWSearchIntent reports a model-emitted explicit-content search request.
+// pixiv_nsfw is NSFW by definition; danbooru/waifu need the legacy --nsfw flag.
+func aiNSFWSearchIntent(req actions.Request) bool {
+	if req.Output {
+		return false
+	}
+	return aiNSFWQueryIntent(req.Source, req.RawArgs)
+}
+
+// aiNSFWQueryIntent is the shared source+query check for the direct action and
+// the picked-source resume path. Only the two legacy shapes count; a model or
+// user string can never turn into --confirm here.
+func aiNSFWQueryIntent(source, query string) bool {
+	switch source {
+	case "pixiv_nsfw":
+		return true
+	case "danbooru", "waifu":
+		for _, token := range strings.Fields(strings.ToLower(query)) {
+			if token == "--nsfw" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// aiNSFWSearchPrompt names the provider and the explicit nature of the content.
+func aiNSFWSearchPrompt(source string) string {
+	switch source {
+	case "pixiv_nsfw":
+		return "Cari karya Pixiv NSFW (R-18/eksplisit)?"
+	case "danbooru":
+		return "Cari Danbooru mode NSFW (konten eksplisit)?"
+	case "waifu":
+		return "Cari Waifu.im mode NSFW (konten eksplisit)?"
+	}
+	return "Pencarian NSFW?"
 }
 
 func (a *App) aiActionNoWork(ctx context.Context, dispatcher *dispatch.Dispatcher, env ingest.Envelope, hint string) (ai.ToolResult, error) {

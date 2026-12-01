@@ -236,6 +236,13 @@ func queryField(required bool) Field {
 	return boundedText("query", "clean source query/tag, no chat filler", required, 1000)
 }
 
+// amountField is the explicit image count. V1 encoded the count as a --geser
+// token inside cfg.query; this field is the structured path, while the legacy
+// token is still accepted. No schema maximum: the bridge clamps 1..MaxAmount.
+func amountField() Field {
+	return Field{Name: "amount", Kind: Int, Description: "image count, 1-10; larger values clamp to 10"}
+}
+
 func urlField(required bool) Field {
 	return boundedText("url", "exact URL already present in the current or quoted message", required, 2048)
 }
@@ -523,6 +530,19 @@ func queryArgs() mapFn {
 		if q == "" {
 			return "", "", "", errors.New("query must not be empty")
 		}
+		if hasConfirmToken(q) {
+			return "", "", "", errors.New("--confirm requires an explicit user confirmation, not a model argument")
+		}
+		return q, "", "", nil
+	}
+}
+
+// nekoArgs keeps V1's optional neko query: the handler ignores the text and the
+// provider is category/random, so an empty query is valid. --confirm stays
+// user-owned, never a model argument.
+func nekoArgs() mapFn {
+	return func(v map[string]any) (string, string, string, error) {
+		q := strings.TrimSpace(valueString(v["query"]))
 		if hasConfirmToken(q) {
 			return "", "", "", errors.New("--confirm requires an explicit user confirmation, not a model argument")
 		}

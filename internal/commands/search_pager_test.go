@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -46,7 +47,12 @@ func withPagerSender(deps *Deps, sent *[]*waE2E.Message, err error) {
 func pagerResults(n int) []search.Result {
 	out := make([]search.Result, n)
 	for i := range out {
-		out[i] = search.Result{URL: "https://cdn/x.jpg", Source: "https://src"}
+		// Distinct URLs: random providers dedupe a batch by URL, so identical
+		// fixture entries would collapse to a single delivered card.
+		out[i] = search.Result{
+			URL:    fmt.Sprintf("https://cdn/%d.jpg", i),
+			Source: fmt.Sprintf("https://src/%d", i),
+		}
 	}
 	return out
 }

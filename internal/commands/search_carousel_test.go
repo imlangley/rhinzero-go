@@ -228,9 +228,12 @@ func TestSearchCarouselGlobalNumberingAndProviderBody(t *testing.T) {
 	sc := &searchCmds{deps: deps, client: client}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, Command: "safebooru"}}
 
-	handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", results, 5, "")
+	cardsSent, handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", results, 5, "")
 	if err != nil || !handled {
 		t.Fatalf("handled/err = %v/%v", handled, err)
+	}
+	if cardsSent != len(results) {
+		t.Fatalf("cards = %d, want %d", cardsSent, len(results))
 	}
 	cards := carouselCards(t, sent[0])
 	if got := cards[0].GetBody().GetText(); got != "Result #6\nby artist" {
@@ -706,7 +709,7 @@ func TestSearchCarouselAllCandidatesFailed(t *testing.T) {
 	sc := &searchCmds{deps: deps, client: client}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, Command: "safebooru"}}
 
-	handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", []search.Result{
+	_, handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", []search.Result{
 		{URL: "https://cdn/a.jpg"}, {URL: "https://cdn/b.jpg"},
 	}, 0, "next")
 	if handled || err == nil {

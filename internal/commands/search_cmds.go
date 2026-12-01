@@ -32,6 +32,7 @@ import (
 	"math/rand"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
@@ -39,6 +40,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -68,6 +70,263 @@ type SearchClient interface {
 type searchCmds struct {
 	deps   *Deps
 	client SearchClient
+	// mem is the bounded continuity store (see searchMemory): the pin list a
+	// chat already fetched, plus the URLs a random provider already delivered.
+	mem *searchMemory
+}
+
+// searchMemory is the bounded, in-process continuity store for this family.
+// Two shapes only:
+//   - list: the pin list one chat already fetched, so page 2+ continues it
+//     instead of re-scraping (Pinterest takes no page parameter, so a fresh
+//     fetch CAN re-order the same pool and put page 1's pins back in 6-10).
+//   - seen: the URLs a random provider (waifu/neko) already delivered, so a
+//     "Lagi" tap does not repeat them.
+//
+// ONE retained-text budget covers both shapes (key text + URL text), plus a
+// per-entry cap, an entry-count cap per shape and a TTL on both. No
+// persistence, no goroutines. V1 kept no such state: it re-fetched/re-rolled on
+// every request.
+type searchMemory struct {
+	mu        sync.Mutex
+	lists     map[string]searchListEntry
+	listOrder []string
+	seen      map[string]searchSeenEntry
+	seenOrder []string
+	// bytes is every retained key + URL byte, lists and seen together.
+	bytes int
+	now   func() time.Time
+}
+
+type searchListEntry struct {
+	urls  []string
+	bytes int // len(key) + retained URL text for this entry
+	at    time.Time
+}
+
+type searchSeenEntry struct {
+	urls  map[string]struct{}
+	bytes int
+	at    time.Time
+}
+
+const (
+	searchMemoryTTL = 10 * time.Minute
+	// Entry-count caps per shape; the byte budget is the real bound.
+	searchMemoryMaxLists = 128
+	searchMemoryMaxSeen  = 128
+	// One entry is key + a handful of provider URLs. A provider list that does
+	// not fit (maxJSONBytes is 4 MiB per response) is simply not retained, so a
+	// later page answers honestly instead of pinning it in memory.
+	searchMemoryMaxEntryBytes = 64 << 10
+	// Hard cap on ALL retained text (lists + seen + keys), far under the
+	// process memory budget.
+	searchMemoryMaxBytes = 1 << 20
+)
+
+func newSearchMemory() *searchMemory {
+	return &searchMemory{
+		lists: make(map[string]searchListEntry),
+		seen:  make(map[string]searchSeenEntry),
+		now:   time.Now,
+	}
+}
+
+func searchMemoryKey(chat, sender, command, query string) string {
+	return chat + "\x00" + sender + "\x00" + strings.ToLower(strings.TrimSpace(command)) +
+		"\x00" + strings.ToLower(strings.TrimSpace(query))
+}
+
+func urlBytes(urls []string) int {
+	n := 0
+	for _, u := range urls {
+		n += len(u)
+	}
+	return n
+}
+
+// list returns the stored pin list for a later page, or nil when there is none
+// (never stored, expired or evicted). The slice is shared read-only: callers
+// must never mutate it; storeList keeps its own copy.
+func (m *searchMemory) list(key string) []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.lists[key]
+	if !ok {
+		return nil
+	}
+	if m.now().Sub(e.at) > searchMemoryTTL {
+		m.dropList(key)
+		return nil
+	}
+	return e.urls
+}
+
+// storeList keeps the list the current page was cut from.
+func (m *searchMemory) storeList(key string, urls []string) {
+	if m == nil || len(urls) == 0 {
+		return
+	}
+	size := len(key) + urlBytes(urls)
+	if size > searchMemoryMaxEntryBytes {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.lists[key]; ok {
+		m.dropList(key)
+	}
+	for len(m.listOrder) >= searchMemoryMaxLists {
+		m.dropList(m.listOrder[0])
+	}
+	for m.bytes+size > searchMemoryMaxBytes {
+		if !m.dropOldest() {
+			return
+		}
+	}
+	m.lists[key] = searchListEntry{urls: append([]string(nil), urls...), bytes: size, at: m.now()}
+	m.listOrder = append(m.listOrder, key)
+	m.bytes += size
+}
+
+func (m *searchMemory) dropList(key string) {
+	e, ok := m.lists[key]
+	if !ok {
+		return
+	}
+	m.bytes -= e.bytes
+	delete(m.lists, key)
+	for i, k := range m.listOrder {
+		if k == key {
+			m.listOrder = append(m.listOrder[:i], m.listOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+// unseen filters out URLs this chat already delivered for the same command and
+// query. It never marks anything: only a fully delivered batch is remembered.
+func (m *searchMemory) unseen(key string, urls []string) []string {
+	if m == nil || len(urls) == 0 {
+		return urls
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.seen[key]
+	if !ok {
+		return urls
+	}
+	if m.now().Sub(e.at) > searchMemoryTTL {
+		m.dropSeen(key)
+		return urls
+	}
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		if _, dup := e.urls[u]; dup {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// markSeen remembers a fully delivered batch. Growth is bounded for an EXISTING
+// key too: the entry stops accepting URLs at the per-entry cap and the global
+// budget evicts the oldest entry (which may be this one).
+func (m *searchMemory) markSeen(key string, urls []string) {
+	if m == nil || len(urls) == 0 || len(key) > searchMemoryMaxEntryBytes {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	e, ok := m.seen[key]
+	if ok && now.Sub(e.at) > searchMemoryTTL {
+		m.dropSeen(key)
+		ok = false
+	}
+	if !ok {
+		for len(m.seenOrder) >= searchMemoryMaxSeen {
+			m.dropSeen(m.seenOrder[0])
+		}
+		e = searchSeenEntry{urls: make(map[string]struct{}, len(urls)), bytes: len(key), at: now}
+	}
+	added := 0
+	for _, u := range urls {
+		if _, dup := e.urls[u]; dup {
+			continue
+		}
+		if e.bytes+added+len(u) > searchMemoryMaxEntryBytes {
+			break
+		}
+		e.urls[u] = struct{}{}
+		added += len(u)
+	}
+	if added == 0 {
+		if ok {
+			e.at = now
+			m.seen[key] = e
+		}
+		return
+	}
+	e.bytes += added
+	e.at = now
+	if !ok {
+		m.seen[key] = e
+		m.seenOrder = append(m.seenOrder, key)
+	} else {
+		m.seen[key] = e
+	}
+	m.bytes += added
+	if !ok {
+		m.bytes += len(key)
+	}
+	for m.bytes > searchMemoryMaxBytes {
+		if !m.dropOldest() {
+			return
+		}
+	}
+}
+
+func (m *searchMemory) dropSeen(key string) {
+	e, ok := m.seen[key]
+	if !ok {
+		return
+	}
+	m.bytes -= e.bytes
+	delete(m.seen, key)
+	for i, k := range m.seenOrder {
+		if k == key {
+			m.seenOrder = append(m.seenOrder[:i], m.seenOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+// dropOldest evicts the older of the two shape heads. It reports false when the
+// store is empty.
+func (m *searchMemory) dropOldest() bool {
+	haveList := len(m.listOrder) > 0
+	haveSeen := len(m.seenOrder) > 0
+	switch {
+	case !haveList && !haveSeen:
+		return false
+	case !haveSeen:
+		m.dropList(m.listOrder[0])
+		return true
+	case !haveList:
+		m.dropSeen(m.seenOrder[0])
+		return true
+	}
+	if m.lists[m.listOrder[0]].at.After(m.seen[m.seenOrder[0]].at) {
+		m.dropSeen(m.seenOrder[0])
+		return true
+	}
+	m.dropList(m.listOrder[0])
+	return true
 }
 
 // RegisterSearchCommands registers the whole image-search family (v1
@@ -83,7 +342,7 @@ type searchCmds struct {
 // A nil client is allowed: every route stays registered and answers the
 // "belum siap" usage hint instead of failing boot.
 func RegisterSearchCommands(reg *dispatch.Registry, deps *Deps, client SearchClient) error {
-	sc := &searchCmds{deps: deps, client: client}
+	sc := &searchCmds{deps: deps, client: client, mem: newSearchMemory()}
 	specs := []dispatch.RouteSpec{
 		{Name: "pin", Aliases: []string{"pinterest", "pinterestsearch"},
 			Category: "search", Description: "Cari gambar Pinterest",
@@ -152,6 +411,54 @@ func unavailable(reason string) error {
 		text += " (" + reason + ")"
 	}
 	return &dispatch.UsageError{Message: text}
+}
+
+// interactiveTap reports whether the frame is a button/list tap rather than a
+// typed command. Only a tap may be told "continuation expired"; a typed
+// `--page N` keeps v1's fetch-the-pool behavior.
+func interactiveTap(raw *waE2E.Message) bool {
+	if raw == nil {
+		return false
+	}
+	return raw.GetInteractiveResponseMessage() != nil || raw.GetButtonsResponseMessage() != nil ||
+		raw.GetListResponseMessage() != nil || raw.GetTemplateButtonReplyMessage() != nil
+}
+
+// actorIsGroupAdmin resolves admin state for the CURRENT actor on a route that
+// is not AdminOnly: the dispatcher fills cc.IsGroupAdmin only for AdminOnly
+// routes, so a conditionally-NSFW search route must resolve it here instead of
+// receiving a silently false flag. The check is roster-based on the trusted
+// inbound identity pair (the canonical sender JID this stanza resolved plus the
+// LID WhatsApp paired with it) - never a digit or namespace guess. Owner and
+// metadata failure both stay fail-closed for non-owners.
+func (sc *searchCmds) actorIsGroupAdmin(ctx context.Context, cc *dispatch.CommandContext) bool {
+	if cc.IsOwner || cc.IsGroupAdmin {
+		return true
+	}
+	if sc.deps == nil || sc.deps.GroupLister == nil || !cc.Envelope.IsGroup || cc.Envelope.ChatJID == "" {
+		return false
+	}
+	detail, err := sc.deps.GroupLister.GroupInfo(ctx, cc.Envelope.ChatJID, cc.Envelope.SenderJID)
+	// Same trust bar as the AI reset guard (ai_cmds.go:846): a detail that is
+	// not provably for THIS group fails closed.
+	if err != nil || detail.JID == "" || detail.JID != cc.Envelope.ChatJID {
+		if err != nil {
+			slog.Warn("search_group_admin_check_failed", "err", err.Error())
+		}
+		return false
+	}
+	if detail.IsUserAdmin {
+		return true
+	}
+	// Exact identity match only: the canonical sender JID this stanza resolved
+	// and the LID WhatsApp paired with it. Never compare bare digits across the
+	// PN/LID namespaces.
+	for _, admin := range detail.Admins {
+		if admin == cc.Envelope.SenderJID || (cc.Envelope.SenderLID != "" && admin == cc.Envelope.SenderLID) {
+			return true
+		}
+	}
+	return false
 }
 
 // failProvider classifies a provider error the same way for every family. A
@@ -463,12 +770,106 @@ func (sc *searchCmds) imageResults(
 		// the frame is refunded and the single hint explains it.
 		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
 	}
-	if err := sc.sendImageBatchWithStyle(ctx, cc, title, title, args.Text, results, 0, searchPager{
+	// hasNext is "more MAY exist": a full last page looks identical to a full
+	// page with a successor because these APIs expose no total. A proven-more
+	// check would need a lookahead request with the SAME page size (v1 used
+	// amount+1, which changes pid*limit/page stride and skips one item per
+	// boundary - not ported). Tradeoff: an occasional dead "Lagi" answers
+	// "Hasil berikutnya udah habis." instead of silently skipping content.
+	if _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, args.Text, results, 0, searchPager{
 		text: args.Text, amount: args.Amount, page: args.Page,
 	}, len(results) >= args.Amount); err != nil {
 		return fmt.Errorf("%s: %w", title, err)
 	}
 	return nil
+}
+
+// randomResults serves the providers whose endpoint has no page parameter and
+// returns random items (waifu.im, nekos). V1 re-rolled on every request and
+// shipped no pager. This port keeps the Go "Lagi" tap, so page 2+ must not
+// re-serve cards the chat already got: filter the seen set with a bounded retry
+// and answer honestly (no-work/refund) when nothing new arrives. Page 1 stays
+// V1's fresh reroll. Only a fully delivered batch is remembered, so a failed or
+// ambiguous send is never claimed as delivered and never replayed.
+func (sc *searchCmds) randomResults(
+	ctx context.Context, cc *dispatch.CommandContext, title string, q search.Query, extra string,
+	fetch func(context.Context, search.Args) ([]search.Result, error),
+) error {
+	key := searchMemoryKey(cc.Envelope.ChatJID, cc.Envelope.SenderJID, cc.Envelope.Command, q.Text)
+	continuation := q.Page > 1
+	const attempts = 3
+	var results []search.Result
+	taken := make(map[string]struct{}, q.Amount)
+	for attempt := 0; attempt < attempts; attempt++ {
+		batch, err := fetch(ctx, q.Args())
+		if err != nil {
+			return failProvider(cc, title, "", err)
+		}
+		if continuation {
+			batch = sc.unseenResults(key, batch)
+		}
+		for _, r := range batch {
+			if len(results) >= q.Amount {
+				break
+			}
+			// A retry can re-serve an item this same call already collected.
+			if _, dup := taken[r.URL]; dup {
+				continue
+			}
+			taken[r.URL] = struct{}{}
+			results = append(results, r)
+		}
+		if len(results) >= q.Amount || !continuation {
+			break
+		}
+	}
+	if len(results) == 0 {
+		if continuation {
+			return &dispatch.UsageError{Message: "ga ada gambar baru yang belum dikirim, coba lagi nanti ya."}
+		}
+		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
+	}
+	sent, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
+		text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
+	}, len(results) >= q.Amount)
+	if err != nil {
+		return fmt.Errorf("%s: %w", title, err)
+	}
+	if sent == len(results) {
+		urls := make([]string, 0, len(results))
+		for _, r := range results {
+			urls = append(urls, r.URL)
+		}
+		sc.mem.markSeen(key, urls)
+	}
+	return nil
+}
+
+// unseenResults drops results this chat+sender+command+query already delivered,
+// keeping the provider's order.
+func (sc *searchCmds) unseenResults(key string, in []search.Result) []search.Result {
+	if len(in) == 0 {
+		return in
+	}
+	urls := make([]string, 0, len(in))
+	for _, r := range in {
+		urls = append(urls, r.URL)
+	}
+	keep := sc.mem.unseen(key, urls)
+	if len(keep) == len(urls) {
+		return in
+	}
+	allowed := make(map[string]struct{}, len(keep))
+	for _, u := range keep {
+		allowed[u] = struct{}{}
+	}
+	out := make([]search.Result, 0, len(keep))
+	for _, r := range in {
+		if _, ok := allowed[r.URL]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // sendImageBatchWithStyle is the shared batch path for every image provider.
@@ -477,22 +878,24 @@ func (sc *searchCmds) imageResults(
 // to prepare) falls through to the album. A carousel replaces the separate
 // pager (Next rides its last card); only the album path sends the pager.
 // The media-failed mark and the caller's error prefix stay at the caller.
+// sent is the number of cards/images this call actually delivered, so callers
+// that remember delivered URLs can only remember a full batch.
 func (sc *searchCmds) sendImageBatchWithStyle(
 	ctx context.Context, cc *dispatch.CommandContext, title, pagerTitle, query string,
 	results []search.Result, indexBase int, pager searchPager, hasNext bool,
-) error {
+) (int, error) {
 	if !sc.deps.batchAlbumRequested(cc.Envelope.RawArgs) {
 		nextID := ""
 		if hasNext {
 			nextID = carouselNextID(cc, pager.text, pager.amount, pager.page+1, pager.extra)
 		}
-		handled, cerr := sc.sendBatchAsCarousel(ctx, cc, title, query, results, indexBase, nextID)
+		cards, handled, cerr := sc.sendBatchAsCarousel(ctx, cc, title, query, results, indexBase, nextID)
 		if handled {
 			if cerr != nil {
 				cc.MarkMediaFailed()
-				return cerr
+				return cards, cerr
 			}
-			return nil
+			return cards, nil
 		}
 		if cerr != nil {
 			slog.Warn("search_carousel_fallback", "command", title, "err", cerr.Error())
@@ -501,14 +904,14 @@ func (sc *searchCmds) sendImageBatchWithStyle(
 	sent, err := sc.sendImageBatch(ctx, cc, title, query, results, indexBase)
 	if err != nil {
 		cc.MarkMediaFailed()
-		return err
+		return sent, err
 	}
 	if sent == 0 {
 		cc.MarkMediaFailed()
-		return fmt.Errorf("tidak ada gambar yang berhasil dikirim")
+		return 0, fmt.Errorf("tidak ada gambar yang berhasil dikirim")
 	}
 	sc.sendSearchPager(ctx, cc, pagerTitle, pager, hasNext)
-	return nil
+	return sent, nil
 }
 
 // ── .pin / .pinterest / .pinterestsearch ───────────────────────────────────
@@ -525,9 +928,28 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
-		urls, err := sc.client.Pinterest(ctx, q.Text)
-		if err != nil {
-			return failProvider(cc, "pinterest", "", err)
+		key := searchMemoryKey(cc.Envelope.ChatJID, cc.Envelope.SenderJID, cc.Envelope.Command, q.Text)
+		var urls []string
+		if q.Page > 1 {
+			urls = sc.mem.list(key)
+		}
+		switch {
+		case urls != nil:
+			sc.mem.storeList(key, urls) // keep an active session's list alive
+		case q.Page > 1 && interactiveTap(cc.Envelope.Raw):
+			// A pager tap whose continuation is gone (expired, evicted, or this
+			// page was never served). Re-fetching here CAN re-order the pool
+			// and serve page 1 again, so answer honestly instead.
+			return &dispatch.UsageError{Message: "halaman lanjutan udah kedaluwarsa, ulangi dari halaman 1 dulu ya."}
+		default:
+			// Page 1, or a typed --page jump: v1 fetched the whole pool on
+			// every request, so a typed page keeps that behavior.
+			fetched, err := sc.client.Pinterest(ctx, q.Text)
+			if err != nil {
+				return failProvider(cc, "pinterest", "", err)
+			}
+			urls = fetched
+			sc.mem.storeList(key, urls)
 		}
 		// v1 paginates the already-fetched list client-side
 		// (sendPinterestCarousel: data.slice(offset, offset+amount)).
@@ -546,7 +968,7 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		}
 		// Title stays empty so the batch caption carries no synthetic provider
 		// header; the pager keeps naming Pinterest.
-		if err := sc.sendImageBatchWithStyle(ctx, cc, "", "Pinterest", q.Text, results, offset, searchPager{
+		if _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Pinterest", q.Text, results, offset, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page,
 		}, len(urls) > end); err != nil {
 			// A partial batch is NOT success: surface the real error with the
@@ -575,7 +997,9 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		query := strings.TrimSpace(cc.Envelope.RawArgs)
+		// Flags are command options, never part of the Pinterest query (an AI
+		// planner can send --geser/--page even for this single-pick command).
+		query := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount).Text
 		if query == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
@@ -615,35 +1039,65 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 
 // ── .gis / .googleimage family ─────────────────────────────────────────────
 
-// googleImageCmd ports v1 search.js:511-582: one random image from the Google
-// image result list.
+// googleImageCmd ports v1 search.js:511-582 (one random image) and extends it
+// with an explicit count: `--geser N` sends N unique images. Google's XTerm
+// endpoint takes only a query, so no page cursor is invented.
 func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 	usageText := searchUsage("cari gambar di google",
 		".googleimage [kata kunci]",
-		".gimg [kata kunci]")
+		".gimg [kata kunci] --geser 10")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		query := strings.TrimSpace(cc.Envelope.RawArgs)
-		if query == "" {
+		// V1 always sent ONE random image and ignored a count (search.js:496-568
+		// picks a random URL; the Next button re-rolled). A count is a new
+		// capability: keep 1 as the default, and an explicit --geser N sends N
+		// unique images through the shared batch sender (no invented page API).
+		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), 1)
+		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
-		urls, err := sc.client.GoogleImages(ctx, query)
+		urls, err := sc.client.GoogleImages(ctx, q.Text)
 		if err != nil {
 			return failProvider(cc, "gis", "", err)
 		}
 		if len(urls) == 0 {
 			return &dispatch.UsageError{Message: "Tidak ditemukan!"}
 		}
-		rawURL := urls[rand.Intn(len(urls))] //nolint:gosec // cosmetic pick, not security
-		result := search.GoogleImageResult(rawURL, query)
-		if err := sc.sendImage(ctx, cc, resultCaption("Google Image Search", result, 1), result); err != nil {
-			cc.MarkMediaFailed()
+		if q.Amount <= 1 {
+			rawURL := urls[rand.Intn(len(urls))] //nolint:gosec // cosmetic pick, not security
+			result := search.GoogleImageResult(rawURL, q.Text)
+			if err := sc.sendImage(ctx, cc, resultCaption("Google Image Search", result, 1), result); err != nil {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("gis: %w", err)
+			}
+			return nil
+		}
+		picked := pickUnique(urls, q.Amount)
+		results := make([]search.Result, 0, len(picked))
+		for _, rawURL := range picked {
+			results = append(results, search.GoogleImageResult(rawURL, q.Text))
+		}
+		if _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Google Image Search", q.Text, results, 0, searchPager{
+			text: q.Text, amount: q.Amount, page: 1,
+		}, false); err != nil {
 			return fmt.Errorf("gis: %w", err)
 		}
 		return nil
 	}
+}
+
+// pickUnique returns up to n distinct URLs from pool (order is a cosmetic
+// random sample; GoogleImages already deduped and validated them).
+func pickUnique(pool []string, n int) []string {
+	n = min(n, len(pool))
+	if n <= 0 {
+		return nil
+	}
+	shuffled := append([]string(nil), pool...)
+	rand.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] }) //nolint:gosec // cosmetic pick
+	return shuffled[:n]
 }
 
 // ── .pinvid family ─────────────────────────────────────────────────────────
@@ -662,6 +1116,11 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
+		}
+		if q.Page > 1 {
+			// v1 had no pinvid pager and re-rolled on every request; honoring
+			// --page against a random re-scrape would replay page 1 silently.
+			return &dispatch.UsageError{Message: "pinvid belum dukung halaman, ulangi perintah buat hasil baru ya."}
 		}
 		pins, err := sc.client.PinterestVideos(ctx, q.Text)
 		if err != nil {
@@ -809,7 +1268,10 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		// request, so a plain safe search never needs it.
 		allowNSFW := false
 		if q.NSFW {
-			if !cc.IsOwner && !cc.IsGroupAdmin {
+			// v1 search.js:949 gates group use to admin/owner. The route is not
+			// AdminOnly, so cc.IsGroupAdmin is never filled here; resolve the
+			// trusted roster state instead (re-checked on every tap replay).
+			if !sc.actorIsGroupAdmin(ctx, cc) {
 				return &dispatch.UsageError{Message: " Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup."}
 			}
 			if !q.Confirm {
@@ -828,7 +1290,7 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		if allowNSFW {
 			extra = "--nsfw --confirm"
 		}
-		if err := sc.sendImageBatchWithStyle(ctx, cc, "Danbooru", "Danbooru", q.Text, results, 0, searchPager{
+		if _, err := sc.sendImageBatchWithStyle(ctx, cc, "Danbooru", "Danbooru", q.Text, results, 0, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
 		}, len(results) >= q.Amount); err != nil {
 			return fmt.Errorf("danbooru: %w", err)
@@ -854,23 +1316,13 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 			}
 			allowNSFW = true
 		}
-		results, err := sc.client.WaifuIm(ctx, q.Args(), allowNSFW)
-		if err != nil {
-			return failProvider(cc, "waifu", "", err)
-		}
-		if len(results) == 0 {
-			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok di Waifu.im."}
-		}
 		extra := ""
 		if allowNSFW {
 			extra = "--nsfw --confirm"
 		}
-		if err := sc.sendImageBatchWithStyle(ctx, cc, "Waifu.im", "Waifu.im", q.Text, results, 0, searchPager{
-			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-		}, len(results) >= q.Amount); err != nil {
-			return fmt.Errorf("waifu: %w", err)
-		}
-		return nil
+		return sc.randomResults(ctx, cc, "Waifu.im", q, extra, func(ctx context.Context, args search.Args) ([]search.Result, error) {
+			return sc.client.WaifuIm(ctx, args, allowNSFW)
+		})
 	}
 }
 
@@ -884,19 +1336,9 @@ func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 			return unavailable("")
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
-		results, err := sc.client.Neko(ctx, q.Args())
-		if err != nil {
-			return failProvider(cc, "neko", "", err)
-		}
-		if len(results) == 0 {
-			return &dispatch.UsageError{Message: "ga nemu neko yang cocok."}
-		}
-		if err := sc.sendImageBatchWithStyle(ctx, cc, "NekosAPI", "NekosAPI", q.Text, results, 0, searchPager{
-			text: q.Text, amount: q.Amount, page: q.Page,
-		}, len(results) >= q.Amount); err != nil {
-			return fmt.Errorf("neko: %w", err)
-		}
-		return nil
+		return sc.randomResults(ctx, cc, "NekosAPI", q, "", func(ctx context.Context, args search.Args) ([]search.Result, error) {
+			return sc.client.Neko(ctx, args)
+		})
 	}
 }
 
@@ -940,9 +1382,11 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usageText}
 		}
 		if nsfw {
-			// v1 search.js:1314-1332: group use is owner/admin only, and the
-			// R-18 warning must be confirmed.
-			if cc.Envelope.IsGroup && !cc.IsOwner && !cc.IsGroupAdmin {
+			// v1 search.js:1297-1299: group use is owner/admin only, and the
+			// R-18 warning must be confirmed. Not an AdminOnly route, so the
+			// dispatcher does not fill cc.IsGroupAdmin; resolve the trusted
+			// roster state (again on every pager tap replay).
+			if cc.Envelope.IsGroup && !sc.actorIsGroupAdmin(ctx, cc) {
 				return &dispatch.UsageError{Message: " Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
 			}
 			if !q.Confirm {
@@ -962,7 +1406,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 		if nsfw {
 			extra = "--confirm"
 		}
-		if err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
+		if _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
 		}, len(results) >= q.Amount); err != nil {
 			return fmt.Errorf("pixiv: %w", err)
