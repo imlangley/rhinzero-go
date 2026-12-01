@@ -1,0 +1,10 @@
+{
+  "host": "vps.example.com",
+  "user": "root",
+  "identityFile": "C:\\Users\\you\\.ssh\\id_ed25519",
+  "remoteDir": "/opt/rhinzero-go",
+  "service": "rhinzero-go",
+  "nodeService": "rhinzero-pm2",
+  "readyUrl": "http://127.0.0.1:8080/readyz",
+  "sshPort": 22
+}

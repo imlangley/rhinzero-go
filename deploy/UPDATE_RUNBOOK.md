@@ -51,6 +51,52 @@ This is **not** the initial Node-to-Go cutover in `CUTOVER_RUNBOOK.md`.
   only when the selected feature needs them, without resetting Go DB/session or
   replaying a stale Node ledger. Device-only claims remain pending until checked.
 
+## Reusable binary upload/update
+
+`update.ps1` uses PowerShell 7, installed `ssh`/`scp` and Go locally, plus Python
+3 standard library on the remote Linux host. It does not install dependencies.
+
+1. Copy `deploy/update.example.json` to `deploy/update.local.json`. Set the actual
+   SSH target, identity path, install directory, Go/Node unit names and local
+   readiness URL. Keep this config private and git-ignored; never put credentials
+   in the template. Host keys must already be trusted in OpenSSH `known_hosts`.
+2. Fetch `origin/main`, fast-forward the local branch and keep tracked source
+   clean. The tool requires `HEAD` to match the locally fetched `origin/main`.
+3. Run `pwsh -NoProfile -File deploy/update.ps1 -DryRun` to inspect the plan.
+   This runs local validation only, without build or network access.
+4. Run `pwsh -NoProfile -File deploy/update.ps1` to build a stamped Linux/amd64
+    binary and upload only that binary to a unique file in the private `.updates`
+    directory.
+   The remote SHA-256 must match. This mode does not stop or start any service.
+5. Use `pwsh -NoProfile -File deploy/update.ps1 -Apply` only for an authorized
+   live update. It uploads again, requires Go active and Node inactive, verifies
+   the effective install paths, stops Go, verifies exit, backs up the stopped
+    state, then swaps the binary and updates only `WA_PROCESS_AFTER_MS` opaquely
+    in the loaded operator env files. It starts Go once and verifies readiness,
+    commit, hashes, effective cutoff and database integrity.
+
+The tool targets the existing root-managed systemd install with binary
+`<remoteDir>/rhinzero` and state under that directory. External auth/database or
+operator state paths require a reviewed manual update. Temporary/cache files,
+old backups and old staging are not copied into the new backup. Current DB/WAL,
+config, env, cookies and systemd unit/drop-ins are preserved before replacement.
+An exclusive Linux lock refuses overlapping updates. The tool assumes a trusted
+operator and host; it is not a sandbox against a compromised local service user.
+
+If a mutation fails or SSH disconnects, do not rerun blindly. Inspect the named
+stage/backup and actual service state first. A preflight failure leaves the
+service untouched. A failure after a verified stop but before start leaves Go
+stopped; a failed stop/start command can have an unknown outcome. A failure after
+start means started but unverified. There is no
+automatic rollback, database restore, Node start or backup pruning.
+
+Offline checks (fixtures only, no SSH or live data):
+
+```powershell
+pwsh -NoProfile -File deploy/test_update.ps1
+py -m unittest discover -s deploy -p test_update_remote.py
+```
+
 ## Adapt the latest Node inputs without disclosing secrets
 
 1. Run the staged adapter described in `CONFIG_MIGRATION.md` on the VPS. It reads
