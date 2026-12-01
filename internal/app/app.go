@@ -82,6 +82,9 @@ type App struct {
 	// (Env.BotOwnerNumbers + current FileConfig.Owner); used by the auto-AI
 	// owner bypass. Set at wire time.
 	ownerCheck func(senderJID, senderLID string) bool
+	// aiVoice carries the v1 transient voice-provider breaker (chat+sender
+	// scoped, five minutes). It is trusted runtime state, never model input.
+	aiVoice aiVoiceState
 
 	opts             Options
 	lifecycleGate    chan struct{}

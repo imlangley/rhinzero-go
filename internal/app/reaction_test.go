@@ -129,3 +129,54 @@ func TestPrepareReactionKickUsesReactor(t *testing.T) {
 		}
 	}
 }
+
+// TestReactionTargetLeafRefusesUnwrappedPrivate is the privacy regression for
+// the reaction-target cache: whatsmeow delivers evt.Message already unwrapped,
+// so the old HasPrivateWrapper(evt.Message) check cached a private leaf. The
+// guard must refuse view-once and ephemeral frames through the merged
+// environment and the raw chain.
+func TestReactionTargetLeafRefusesUnwrappedPrivate(t *testing.T) {
+	chat, _ := types.ParseJID(reactionFixtureChat)
+	sender, _ := types.ParseJID(reactionFixtureAuthor)
+	event := func(leaf *waE2E.Message, raw *waE2E.Message, viewOnce, ephemeral bool) *events.Message {
+		return &events.Message{
+			Info: types.MessageInfo{
+				MessageSource: types.MessageSource{Chat: chat, Sender: sender},
+				ID:            "target-1",
+			},
+			Message:     leaf,
+			RawMessage:  raw,
+			IsViewOnce:  viewOnce,
+			IsEphemeral: ephemeral,
+		}
+	}
+	viewOnceWrap := func(m *waE2E.Message) *waE2E.Message {
+		return &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: m}}
+	}
+	ephemeralWrap := func(m *waE2E.Message) *waE2E.Message {
+		return &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: m}}
+	}
+
+	cases := []struct {
+		name string
+		evt  *events.Message
+		want bool
+	}{
+		{"ordinary", event(&waE2E.Message{Conversation: proto.String("hi")}, nil, false, false), true},
+		{"legacy wrapped view-once", event(viewOnceWrap(&waE2E.Message{Conversation: proto.String("hi")}), nil, false, false), false},
+		{"unwrapped view-once", event(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}, viewOnceWrap(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}), true, false), false},
+		{"unwrapped ephemeral", event(&waE2E.Message{Conversation: proto.String("hi")}, ephemeralWrap(&waE2E.Message{Conversation: proto.String("hi")}), false, true), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, decision, reason := ingest.Normalize(tc.evt, ingest.NormalizeOptions{AllowFromMeCommands: true})
+			if decision != ingest.DecisionNext {
+				t.Fatalf("normalize = %d (%s), want next", decision, reason)
+			}
+			got := reactionTargetLeaf(env, tc.evt)
+			if (got != nil) != tc.want {
+				t.Fatalf("retainable = %v, want %v", got != nil, tc.want)
+			}
+		})
+	}
+}

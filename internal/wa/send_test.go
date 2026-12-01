@@ -1,6 +1,10 @@
 package wa
 
 import (
+	"bytes"
+	"context"
+	"image"
+	"image/jpeg"
 	"testing"
 
 	"go.mau.fi/whatsmeow"
@@ -115,5 +119,75 @@ func TestReactionProtoIdentity(t *testing.T) {
 	}
 	if foreign.GetReactionMessage().GetText() != "❌" {
 		t.Fatalf("emoji = %q, want ❌", foreign.GetReactionMessage().GetText())
+	}
+}
+
+// TestBuildMediaMessageDocumentThumbnail proves the optional raw JPEG preview
+// lands on DocumentMessage.JPEGThumbnail and stays nil when unset.
+func TestBuildMediaMessageDocumentThumbnail(t *testing.T) {
+	thumb := jpegThumbnailFixture(t)
+	doc := buildMediaMessage(MediaSpec{
+		Kind: MediaKindDocument, MimeType: "application/pdf", FileName: "Rhinzero Menu.pdf",
+		Caption: "menu", JPEGThumbnail: thumb,
+	}, whatsmeow.UploadResponse{})
+	if !bytes.Equal(doc.GetDocumentMessage().GetJPEGThumbnail(), thumb) {
+		t.Fatalf("document thumbnail = %x, want %x", doc.GetDocumentMessage().GetJPEGThumbnail(), thumb)
+	}
+	bare := buildMediaMessage(MediaSpec{Kind: MediaKindDocument, MimeType: "application/pdf", FileName: "x.pdf"}, whatsmeow.UploadResponse{})
+	if bare.GetDocumentMessage().GetJPEGThumbnail() != nil {
+		t.Fatal("unset document thumbnail must stay nil")
+	}
+}
+
+// jpegThumbnailFixture returns a small, real JPEG the decoder accepts.
+func jpegThumbnailFixture(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// TestPrepareMediaDocumentThumbnailValidation proves the document thumbnail is a
+// bounded, fully-decoded JPEG validated BEFORE the upload: a payload truncated
+// after a valid header, and a malformed one with a correct SOI prefix, are both
+// rejected; a real JPEG passes; a thumbnail on a non-document kind is rejected.
+func TestPrepareMediaDocumentThumbnailValidation(t *testing.T) {
+	valid := jpegThumbnailFixture(t)
+	truncated := valid[:len(valid)-1] // DecodeConfig succeeds, full decode fails
+	cases := []struct {
+		name    string
+		thumb   []byte
+		wantErr bool
+	}{
+		{"none", nil, false},
+		{"real jpeg", valid, false},
+		{"truncated after valid header", truncated, true},
+		{"malformed with soi prefix", []byte{0xff, 0xd8, 0xff, 0}, true},
+		{"oversize", append([]byte{0xff, 0xd8, 0xff}, make([]byte, maxDocumentThumbnail)...), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			up := &fakeUpload{resp: whatsmeow.UploadResponse{FileLength: 9}}
+			_, err := prepareMedia(context.Background(), MediaSpec{
+				Kind: MediaKindDocument, Data: []byte("%PDF-1.4\n"), MimeType: "application/pdf",
+				FileName: "Rhinzero Menu.pdf", JPEGThumbnail: tc.thumb,
+			}, up.fn)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if tc.wantErr && up.calls != 0 {
+				t.Fatalf("upload ran %d times before rejecting the thumbnail", up.calls)
+			}
+		})
+	}
+
+	up := &fakeUpload{}
+	if _, err := prepareMedia(context.Background(), MediaSpec{
+		Kind: MediaKindImage, Data: pngFixture(t), MimeType: "image/png",
+		JPEGThumbnail: valid,
+	}, up.fn); err == nil {
+		t.Fatal("thumbnail on a non-document kind must be rejected")
 	}
 }

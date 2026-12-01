@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image/jpeg"
 	"image/png"
@@ -66,11 +67,18 @@ func (d *Deps) stickerMetadata() sticker.Metadata {
 	return sticker.Metadata{PackName: "『 R 』", Publisher: "『 R 』"}
 }
 
+// unavailableMediaHint is the honest no-work message when a frame carries no
+// downloadable payload. It must not name a specific command (requireMedia is
+// shared by .s/.swm/.burik/.smeme/.triggered/.ss) and must not claim the media
+// expired or was deleted — only that the bot has nothing to work with.
+const unavailableMediaHint = "Media pada pesan/reply ini tidak tersedia untuk bot. Kirim ulang media biasa lalu jalankan perintahnya."
+
 // requireMedia resolves the input media for a maker command. On miss (no
 // attachment/quoted media, or no adapter wired) it returns ok=false with a
 // *dispatch.UsageError carrying the hint — the dispatcher owns that single
-// message and the full refund, so the handler just returns mediaErr. A genuine
-// download failure marks the media failed and returns a plain error so the
+// message and the full refund, so the handler just returns mediaErr. A frame
+// with no usable payload (ErrMediaUnavailable) is also a no-work outcome; any
+// other download failure is genuine and marks the media failed so the
 // dispatcher logs the real cause instead of an err=null media_failed.
 func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, usage string) ([]byte, string, string, bool, error) {
 	env := cc.Envelope
@@ -81,6 +89,9 @@ func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, us
 	}
 	data, mime, err := d.DownloadMedia(ctx, env)
 	if err != nil {
+		if errors.Is(err, ErrMediaUnavailable) {
+			return nil, "", "", false, &dispatch.UsageError{Message: unavailableMediaHint}
+		}
 		cc.MarkMediaFailed()
 		return nil, "", "", false, fmt.Errorf("media download: %w", err)
 	}

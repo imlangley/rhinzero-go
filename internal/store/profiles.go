@@ -170,6 +170,98 @@ func (db *DB) SetAIInteractiveOverride(ctx context.Context, jid string, on bool)
 	})
 }
 
+// SetAllAIInteractive sets the explicit AI preference on EVERY existing user
+// profile and group feature row in one transaction (v1 on-all/off-all,
+// ai.js:225-246). Only the AI key/field is written; every other extra_json key
+// and group feature field is preserved, and no row is created for chats that
+// have no state. Any decode/write error rolls the whole scope back.
+func (db *DB) SetAllAIInteractive(ctx context.Context, on bool) error {
+	rawValue, err := json.Marshal(on)
+	if err != nil {
+		return fmt.Errorf("store: encode ai preference: %w", err)
+	}
+	now := nowMillis()
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT jid, extra_json FROM user_profiles`)
+		if err != nil {
+			return fmt.Errorf("store: list profiles: %w", err)
+		}
+		type profileUpdate struct{ jid, extra string }
+		var updates []profileUpdate
+		for rows.Next() {
+			var jid, raw string
+			if err := rows.Scan(&jid, &raw); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: scan profile: %w", err)
+			}
+			extra, err := decodeExtraJSON(raw)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			extra[AIInteractiveExtraKey] = rawValue
+			encoded, err := json.Marshal(extra)
+			if err != nil {
+				rows.Close()
+				return fmt.Errorf("store: encode extra json: %w", err)
+			}
+			updates = append(updates, profileUpdate{jid: jid, extra: string(encoded)})
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: list profiles: %w", err)
+		}
+		rows.Close()
+		for _, u := range updates {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE user_profiles SET extra_json = ?, updated_at = ? WHERE jid = ?`,
+				u.extra, now, u.jid); err != nil {
+				return fmt.Errorf("store: set ai preference: %w", err)
+			}
+		}
+
+		groupRows, err := tx.QueryContext(ctx,
+			`SELECT group_jid, COALESCE(features_json, '{}') FROM group_settings`)
+		if err != nil {
+			return fmt.Errorf("store: list groups: %w", err)
+		}
+		type groupUpdate struct{ jid, features string }
+		var groupUpdates []groupUpdate
+		for groupRows.Next() {
+			var jid, raw string
+			if err := groupRows.Scan(&jid, &raw); err != nil {
+				groupRows.Close()
+				return fmt.Errorf("store: scan group features: %w", err)
+			}
+			f, err := decodeGroupFeatures(raw)
+			if err != nil {
+				groupRows.Close()
+				return err
+			}
+			f.AIInteractive = &on
+			blob, err := json.Marshal(f)
+			if err != nil {
+				groupRows.Close()
+				return fmt.Errorf("store: marshal group features: %w", err)
+			}
+			groupUpdates = append(groupUpdates, groupUpdate{jid: jid, features: string(blob)})
+		}
+		if err := groupRows.Err(); err != nil {
+			groupRows.Close()
+			return fmt.Errorf("store: list groups: %w", err)
+		}
+		groupRows.Close()
+		for _, u := range groupUpdates {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE group_settings SET features_json = ?, updated_at = ? WHERE group_jid = ?`,
+				u.features, now, u.jid); err != nil {
+				return fmt.Errorf("store: set group feature: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
 // SetLID links the current LID (WhatsApp companion id) onto a profile.
 func (db *DB) SetLID(ctx context.Context, jid, lid string) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {

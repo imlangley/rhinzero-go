@@ -34,8 +34,8 @@ func okDownload(payload []byte, got *whatsmeow.DownloadableMessage) func(context
 // a fallback only), and errors (never empty+nil, so the command layer refunds)
 // when no media is present.
 func TestDownloadMediaSelection(t *testing.T) {
-	quoted := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
-	attached := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}}
+	quoted := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: ptrString("/v1/media/fake-quoted")}}
+	attached := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/fake-attached")}}
 	env := ingest.Envelope{
 		MessageID: "m1",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/webm"},
@@ -117,7 +117,7 @@ func TestDownloadMediaSelection(t *testing.T) {
 
 	// 6) A view-once PTV quote wins over the current leaf and downloads its
 	// typed VideoMessage (PTV is a view-once video, so the same kind/cap apply).
-	ptv := &waE2E.VideoMessage{}
+	ptv := &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/fake-ptv")}
 	quotedPtv := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{
 		Message: &waE2E.Message{PtvMessage: ptv},
 	}}

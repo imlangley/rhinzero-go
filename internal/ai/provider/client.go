@@ -47,8 +47,8 @@ type Client struct {
 	xtermKey string
 }
 
-// New builds a Client from env. RHIN_API_BASE_URL defaults to the v1
-// server; empty model names resolve to the fallback model (TierMain/
+// New builds a Client from env; an unset RHIN_API_BASE_URL fails closed.
+// Empty model names resolve to the fallback model (TierMain/
 // TierFast fall back through FastModel then FallbackModel, matching v1
 // modelForRole resolution order).
 func New(env config.Env) *Client {
@@ -227,11 +227,12 @@ func toWireMessages(msgs []ai.Message) []wireMessage {
 
 // ── Complete + failover ────────────────────────────────────────────────────
 
-// Complete performs one completion on the tier's model. TierMain/TierFast
-// transparently retry once on TierFallback when the primary fails with
-// 429/5xx/timeout and the caller's context is still alive (v1
-// retryWithFallback behavior, condensed to one hop).
+// Complete tries the v1 ordered chat model chain without replaying tools or
+// effects. Permanent request/auth failures and caller cancellation stop it.
 func (c *Client) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return ai.ChatResponse{}, err
+	}
 	if strings.TrimSpace(c.baseURL) == "" {
 		return ai.ChatResponse{}, ErrAPINotConfigured
 	}
@@ -242,21 +243,74 @@ func (c *Client) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatRespo
 	if model == "" {
 		return ai.ChatResponse{}, fmt.Errorf("provider: no model configured for tier %d", req.Tier)
 	}
-	resp, err := c.call(ctx, model, req)
-	if err == nil {
-		return resp, nil
+	tiers := req.FallbackTiers
+	if tiers == nil {
+		switch {
+		case req.Model != "":
+			if req.Tier == ai.TierMain || req.Tier == ai.TierFast || req.Tier == ai.TierVision {
+				tiers = []ai.ModelTier{ai.TierFallback}
+			}
+		case req.Tier == ai.TierMain:
+			tiers = []ai.ModelTier{ai.TierFast, ai.TierFallback}
+		case req.Tier == ai.TierFast:
+			tiers = []ai.ModelTier{ai.TierMain, ai.TierFallback}
+		case req.Tier == ai.TierVision:
+			tiers = []ai.ModelTier{ai.TierMain, ai.TierFast, ai.TierFallback}
+		}
 	}
-	if req.Tier != ai.TierMain && req.Tier != ai.TierFast {
-		return ai.ChatResponse{}, err
+	models := []string{model}
+	seen := map[string]bool{model: true}
+	for _, tier := range tiers {
+		candidate := c.models[tier]
+		if candidate != "" && !seen[candidate] {
+			models = append(models, candidate)
+			seen[candidate] = true
+		}
 	}
-	if !isTransient(err) || !alive(ctx) {
-		return ai.ChatResponse{}, err
+	var lastErr error
+	maxAttempts := req.MaxAttempts
+	if maxAttempts <= 0 || maxAttempts > 3 {
+		maxAttempts = 3
 	}
-	fb := c.models[ai.TierFallback]
-	if fb == "" || fb == model {
-		return ai.ChatResponse{}, err
+	for _, candidate := range models {
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return ai.ChatResponse{}, err
+			}
+			resp, err := c.call(ctx, candidate, req)
+			if err == nil {
+				if err := ctx.Err(); err != nil {
+					return ai.ChatResponse{}, err
+				}
+				// Keep the gateway alias, not an underlying backend model name.
+				resp.Model = candidate
+				return resp, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil {
+				return ai.ChatResponse{}, fmt.Errorf("provider: completion canceled: %w", ctx.Err())
+			}
+			if !isTransient(err) {
+				return ai.ChatResponse{}, err
+			}
+			var transient *TransientError
+			limit := maxAttempts
+			if errors.Is(err, context.DeadlineExceeded) {
+				limit = min(limit, 2) // v1 timeouts retry once, not three full waits.
+			}
+			if attempt >= limit || (errors.As(err, &transient) && transient.Status == http.StatusNotFound) {
+				break
+			}
+			timer := time.NewTimer(time.Second << (attempt - 1))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ai.ChatResponse{}, fmt.Errorf("provider: retry canceled: %w", ctx.Err())
+			case <-timer.C:
+			}
+		}
 	}
-	return c.call(ctx, fb, req)
+	return ai.ChatResponse{}, lastErr
 }
 
 // EditImage implements ai.ImageEditProvider via the real v1 image endpoint:
@@ -276,7 +330,12 @@ func (c *Client) EditImage(ctx context.Context, req ai.ImageEditRequest) (ai.Ima
 	if req.Preset != "" {
 		prompt = req.Preset + "\n\n" + req.Prompt
 	}
-	resp, err := c.generateImage(ctx, model, prompt, req.Image)
+	gen, err := ai.NormalizeImageGeneration(req.Generation)
+	if err != nil {
+		// Trust-boundary validation: no HTTP request and no Termai fallback.
+		return ai.ImageEditResponse{}, err
+	}
+	resp, err := c.generateImage(ctx, model, prompt, req.Image, gen)
 	if err == nil {
 		return resp, nil
 	}
@@ -360,7 +419,7 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 	if status >= 400 {
 		// Provider error bodies can contain keys and private request text.
 		serr := fmt.Errorf("provider: %s: HTTP %d", model, status)
-		if isTransientStatus(status) {
+		if isTransientStatus(status) || status == http.StatusNotFound {
 			return ai.ChatResponse{}, &TransientError{Cause: serr, Status: status}
 		}
 		return ai.ChatResponse{}, serr
@@ -471,13 +530,4 @@ func isTransientStatus(status int) bool {
 func isTransient(err error) bool {
 	var t *TransientError
 	return errors.As(err, &t)
-}
-
-func alive(ctx context.Context) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	default:
-		return true
-	}
 }

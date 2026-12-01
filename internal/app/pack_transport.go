@@ -92,9 +92,16 @@ func (w *waAdapter) SendStickerPack(ctx context.Context, chatJID string, b *pack
 	if w == nil || w.sender == nil {
 		return errors.New("pack transport: no WhatsApp sender")
 	}
-	if _, err := wapkg.NewStickerPackSender(w.sender, w.client).Send(ctx, parseJID(chatJID), b); err != nil {
+	to := parseJID(chatJID)
+	send := w.sendPack
+	if send == nil {
+		send = wapkg.NewStickerPackSender(w.sender, w.client).Send
+	}
+	result, err := send(ctx, to, b)
+	if err != nil {
 		return err
 	}
 	dispatch.RecordEffect(ctx)
+	w.recordBotActions(ctx, to, []string{string(result.ID)}, "sticker_pack")
 	return nil
 }

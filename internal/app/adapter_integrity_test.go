@@ -315,7 +315,7 @@ func TestDownloadMediaRejectsOversizeByMetadata(t *testing.T) {
 	env := ingest.Envelope{
 		MessageID: "m1",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: 17 << 20},
-		Raw:       &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}},
+		Raw:       &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/fake-oversize")}},
 	}
 	_, _, err := w.downloadMedia(context.Background(), env)
 	if err == nil || !strings.Contains(err.Error(), "too large") {
@@ -335,7 +335,7 @@ func TestDownloadMediaRejectsOversizeByLength(t *testing.T) {
 	env := ingest.Envelope{
 		MessageID: "m1",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaAudio, MimeType: "audio/mpeg", Size: 10},
-		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{}},
+		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{DirectPath: ptrString("/v1/media/fake-audio")}},
 	}
 	_, _, err := w.downloadMedia(context.Background(), env)
 	if err == nil || !strings.Contains(err.Error(), "too large") {
@@ -353,7 +353,7 @@ func TestDownloadMediaMagicMimeAuthoritative(t *testing.T) {
 	env := ingest.Envelope{
 		MessageID: "m1",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/jpeg"},
-		Raw:       &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}},
+		Raw:       &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: ptrString("/v1/media/fake-img")}},
 	}
 	if _, mime, err := w.downloadMedia(context.Background(), env); err != nil || mime != "image/png" {
 		t.Fatalf("mime = %q err = %v, want sniffed image/png", mime, err)
@@ -366,7 +366,7 @@ func TestDownloadMediaMagicMimeAuthoritative(t *testing.T) {
 	env = ingest.Envelope{
 		MessageID: "m2",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaAudio, MimeType: "audio/amr"},
-		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{}},
+		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{DirectPath: ptrString("/v1/media/fake-amr")}},
 	}
 	if _, mime, err := w.downloadMedia(context.Background(), env); err != nil || mime != "audio/amr" {
 		t.Fatalf("mime = %q err = %v, want declared audio/amr fallback", mime, err)

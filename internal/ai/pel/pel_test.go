@@ -219,14 +219,19 @@ func TestPELSearchFetchSynthesisAndFormatting(t *testing.T) {
 	catalog := tools.NewCatalog(nil, tools.CatalogOptions{
 		SearchBackend: func(context.Context, string) (string, error) {
 			searches++
-			return "Official page: current details at https://example.com/story", nil
+			return "Official page: current details at https://8.8.8.8/story", nil
 		},
-		// Gateway first: the gateway returns the same HTML (unreadable JSON),
-		// so web_fetch falls back to the direct guarded fetch below — the path
-		// this test exists to exercise.
+		// Gateway returns valid JSON with no content, then the direct guarded
+		// fetch supplies HTML. A malformed JSON gateway response is a failure.
 		APIBaseURL: "https://gateway.test",
 		APIKey:     "k",
-		HTTPClient: staticJSONClient(200, "<html><body>"+pageText+"</body><script>secret()</script></html>"),
+		HTTPClient: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			body := "{}"
+			if r.Method == http.MethodGet {
+				body = "<html><body>" + pageText + "</body><script>secret()</script></html>"
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		})},
 	})
 	step := 0
 	var synthesisSystem, synthesisEvidence string
@@ -239,7 +244,7 @@ func TestPELSearchFetchSynthesisAndFormatting(t *testing.T) {
 			}
 			return ai.ChatResponse{ToolCalls: []ai.ToolCall{{ID: "s1", Name: "web_search", Arguments: json.RawMessage(`{"query":"latest story"}`)}}, FinishReason: "tool_calls"}, nil
 		case 2:
-			return ai.ChatResponse{ToolCalls: []ai.ToolCall{{ID: "f1", Name: "web_fetch", Arguments: json.RawMessage(`{"url":"https://example.com/story"}`)}}, FinishReason: "tool_calls"}, nil
+			return ai.ChatResponse{ToolCalls: []ai.ToolCall{{ID: "f1", Name: "web_fetch", Arguments: json.RawMessage(`{"url":"https://8.8.8.8/story"}`)}}, FinishReason: "tool_calls"}, nil
 		case 3:
 			return ai.ChatResponse{Text: "working"}, nil
 		case 4:

@@ -189,11 +189,13 @@ func BuildListMessageWithActions(title, description, buttonText, footer string, 
 }
 
 // ListHeaderMedia is an upload-prepared media leaf for the picker header.
-// Exactly one field should be set; a nil struct means a text-only header.
+// Exactly one field may be set; a nil struct means a text-only header. Setting
+// more than one is rejected rather than silently choosing one.
 type ListHeaderMedia struct {
 	Image    *waE2E.ImageMessage
 	Video    *waE2E.VideoMessage
 	Document *waE2E.DocumentMessage
+	Product  *waE2E.ProductMessage
 }
 
 // BuildListMessageWithHeader is BuildListMessage plus an embedded header media
@@ -269,6 +271,15 @@ func buildListEnvelopeWithHeader(title, description, buttonText, footer string, 
 		},
 	}
 	if media != nil {
+		fields := 0
+		for _, set := range []bool{media.Image != nil, media.Video != nil, media.Document != nil, media.Product != nil} {
+			if set {
+				fields++
+			}
+		}
+		if fields > 1 {
+			return nil, fmt.Errorf("interactive: header media is ambiguous (set exactly one of image/video/document/product)")
+		}
 		switch {
 		case media.Image != nil:
 			interactiveMsg.Header.Media = &waE2E.InteractiveMessage_Header_ImageMessage{ImageMessage: media.Image}
@@ -278,6 +289,9 @@ func buildListEnvelopeWithHeader(title, description, buttonText, footer string, 
 			interactiveMsg.Header.HasMediaAttachment = proto.Bool(true)
 		case media.Document != nil:
 			interactiveMsg.Header.Media = &waE2E.InteractiveMessage_Header_DocumentMessage{DocumentMessage: media.Document}
+			interactiveMsg.Header.HasMediaAttachment = proto.Bool(true)
+		case media.Product != nil:
+			interactiveMsg.Header.Media = &waE2E.InteractiveMessage_Header_ProductMessage{ProductMessage: media.Product}
 			interactiveMsg.Header.HasMediaAttachment = proto.Bool(true)
 		}
 	}

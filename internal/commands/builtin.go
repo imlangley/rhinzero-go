@@ -22,6 +22,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -78,6 +79,19 @@ type Deps struct {
 	// TempDir overrides os.TempDir for download scratch dirs (tests).
 	TempDir string
 
+	// DocExtractor is the optional per-instance Poppler extractor seam used by
+	// the .docinfo/.pdftext/.docask family and the AI document preparation.
+	// nil ⇒ the native pdftotext/pdfinfo extractor (production default). Tests
+	// inject a non-nil Extractor with a Run seam; magic/size/cancel still run.
+	DocExtractor *document.Extractor
+	// DownloadExec optionally overrides the download CLI process runner. nil ⇒
+	// the production system runner. Tests inject a fake that writes a real temp
+	// file; queue/URL/SSRF guards are untouched.
+	DownloadExec download.ExecRunner
+	// ResolveDownloadTarget optionally overrides URL→resolver planning. nil ⇒
+	// download.ResolveTarget (public-URL/shortlink guards unchanged).
+	ResolveDownloadTarget func(ctx context.Context, raw string) (download.Target, error)
+
 	// EphemeralToggle drives one `.set ephemeral` change out to WhatsApp
 	// (account default + group sweep, v1 ephemeralPolicy). nil ⇒ config-only.
 	EphemeralToggle ephemeral.ToggleFunc
@@ -87,6 +101,15 @@ type Deps struct {
 	// GameRenderer sends a pre-built rich-HTML bubble (game family).
 	// nil → .game degrades to the text fallback.
 	GameRenderer RichHTMLSender
+
+	// Confirms owns one-tap Ya/Batal confirmations (bulk AI reset, AI group
+	// mutations). nil → those surfaces answer an honest "belum tersedia" hint.
+	Confirms *Confirms
+	// RunAIReset runs one chat's AI reset as a real barrier: queued/in-flight AI
+	// work for that chat finishes first, then the reset runs, and the call
+	// returns only after it completed (or with an honest error). nil → bulk
+	// reset refuses instead of bypassing the barrier.
+	RunAIReset func(ctx context.Context, chatJID string) error
 }
 
 // ── Mockable domain surfaces (v1's mythical "handler without a socket") ─────
@@ -111,6 +134,14 @@ type MediaMessenger interface {
 // its quoted target) plus the sniffed MIME type.
 type DownloadMediaFunc func(ctx context.Context, env ingest.Envelope) (data []byte, mime string, err error)
 
+// ErrMediaUnavailable marks a media request whose frame carries no usable
+// payload to download — a view-once WhatsApp never delivered, or a stub with no
+// direct path / a dead (404/410) URL. It is a no-work outcome: the shared media
+// handlers turn it into a *dispatch.UsageError so the dispatcher refunds once,
+// sends a single honest hint, and records no command, instead of reporting a
+// processing failure the user could only retry blindly.
+var ErrMediaUnavailable = errors.New("commands: media unavailable")
+
 // InteractiveSender sends one pre-built interactive message (list menu).
 // The adapter implementation rides interactive.SendRequestExtraOf's biz
 // node through SendProto so WhatsApp renders the native-flow payload.
@@ -132,6 +163,14 @@ type GroupActionTransport interface {
 	GroupAdd(ctx context.Context, groupJID, userJID string) error
 	GroupPromote(ctx context.Context, groupJID, userJID string) error
 	GroupDemote(ctx context.Context, groupJID, userJID string) error
+}
+
+// GroupDetailsTransport is the OPTIONAL group name/description mutation
+// surface. It is separate from GroupActionTransport so existing fakes and
+// mutation-only adapters stay valid; commands type-assert for it.
+type GroupDetailsTransport interface {
+	GroupSetName(ctx context.Context, groupJID, name string) error
+	GroupSetDescription(ctx context.Context, groupJID, description string) error
 }
 
 // GroupLister provides the read-only group metadata operations needed by the
@@ -199,6 +238,9 @@ func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
 		return err
 	}
 	if err := RegisterPersonalCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := RegisterMemoryCommands(reg, deps); err != nil {
 		return err
 	}
 	if err := registerConverterCommands(reg, deps); err != nil {

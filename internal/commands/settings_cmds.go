@@ -2,7 +2,9 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -341,6 +344,29 @@ func (dp *Deps) setCategoryRows(cat setHubCategory, cfg *config.RuntimeCfg, pref
 	return rows
 }
 
+// deliverSettingCard is the one-message contract for every .set view: the
+// interactive picker carries the full status/instructions when the adapter can
+// build and send it; the same card goes out as text only when the adapter is
+// absent, construction failed before any send, or the server definitively
+// rejected the stanza. Any other (ambiguous) send error keeps its cause and is
+// returned without a second delivery.
+func (dp *Deps) deliverSettingCard(ctx context.Context, cc *dispatch.CommandContext, text string, build func() (*waE2E.Message, error)) error {
+	if dp.InteractiveSender != nil {
+		msg, err := build()
+		if err != nil {
+			slog.Warn("set_interactive_build_failed", "err", err.Error())
+		} else if sendErr := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); sendErr == nil {
+			cc.MarkEffect()
+			return nil
+		} else if !errors.Is(sendErr, whatsmeow.ErrServerReturnedError) {
+			return fmt.Errorf("set interactive: %w", sendErr)
+		}
+		// A definitive rejection means the stanza was not delivered, so the
+		// one text card below is a fallback, not a duplicate.
+	}
+	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
+}
+
 func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	prefix := menuPrefix(cc.Envelope.Prefix)
@@ -357,32 +383,21 @@ func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) err
 		uiCard("PENGATURAN", rows...),
 		uiNote("Pilih kategori di bawah."),
 	)
-	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
-		return err
-	}
-	if dp.InteractiveSender == nil {
-		return nil
-	}
-	sections := make([]interactive.ListSection, 0, len(setHubCategories))
-	for _, cat := range setHubCategories {
-		catRows := dp.setCategoryRows(cat, cfg, prefix)
-		if len(catRows) == 0 {
-			continue
+	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
+		sections := make([]interactive.ListSection, 0, len(setHubCategories))
+		for _, cat := range setHubCategories {
+			catRows := dp.setCategoryRows(cat, cfg, prefix)
+			if len(catRows) == 0 {
+				continue
+			}
+			sections = append(sections, interactive.ListSection{
+				Title:          cat.title,
+				HighlightLabel: fmt.Sprintf("%d ITEM", len(catRows)),
+				Rows:           catRows,
+			})
 		}
-		sections = append(sections, interactive.ListSection{
-			Title:          cat.title,
-			HighlightLabel: fmt.Sprintf("%d ITEM", len(catRows)),
-			Rows:           catRows,
-		})
-	}
-	msg, err := interactive.BuildListMessage("Pengaturan bot", uiNote("Pilih pengaturan di bawah."), "Menu", dp.botDisplayName(), sections)
-	if err != nil {
-		return nil
-	}
-	if err := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
-		return nil // Text hub was already sent; avoid a duplicate fallback after ambiguous errors.
-	}
-	return nil
+		return interactive.BuildListMessage("Pengaturan bot", text, "Menu", dp.botDisplayName(), sections)
+	})
 }
 
 func (dp *Deps) sendSetCategory(ctx context.Context, cc *dispatch.CommandContext, cat setHubCategory) error {
@@ -401,19 +416,10 @@ func (dp *Deps) sendSetCategory(ctx context.Context, cc *dispatch.CommandContext
 		uiCard("PENGATURAN · "+strings.ToUpper(cat.title), rows...),
 		uiNote("Pilih pengaturan di bawah."),
 	)
-	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
-		return err
-	}
-	if dp.InteractiveSender == nil {
-		return nil
-	}
-	msg, err := interactive.BuildListMessage(cat.title, uiNote("Pilih pengaturan di bawah."), "Menu", dp.botDisplayName(),
-		[]interactive.ListSection{{Title: cat.title, HighlightLabel: fmt.Sprintf("%d ITEM", len(rows)), Rows: dp.setCategoryRows(cat, cfg, prefix)}})
-	if err != nil {
-		return nil
-	}
-	_ = dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
-	return nil
+	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
+		return interactive.BuildListMessage(cat.title, text, "Menu", dp.botDisplayName(),
+			[]interactive.ListSection{{Title: cat.title, HighlightLabel: fmt.Sprintf("%d ITEM", len(rows)), Rows: dp.setCategoryRows(cat, cfg, prefix)}})
+	})
 }
 
 func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandContext, option settingOption) error {
@@ -436,12 +442,6 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 		uiCard("PENGATURAN", uiItem(uiFact(option.label, current))),
 		uiNote(example),
 	)
-	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
-		return err
-	}
-	if dp.InteractiveSender == nil {
-		return nil
-	}
 	buttons := []interactive.QuickReply{
 		{Title: "Aktifkan", ID: prefix + "set " + option.key + " on"},
 		{Title: "Matikan", ID: prefix + "set " + option.key + " off"},
@@ -450,8 +450,9 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 	switch option.key {
 	case "call", "reactsw", "public":
 		// Compound values are text-driven; on/off buttons would imply that
-		// toggling alone selects the access policy.
-		return nil
+		// toggling alone selects the access policy. One text card is the whole
+		// delivery here.
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 	case "batch":
 		buttons = []interactive.QuickReply{
 			{Title: "Carousel", ID: prefix + "set batch carousel"},
@@ -459,12 +460,9 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 			{Title: "Kembali", ID: prefix + "set"},
 		}
 	}
-	msg, err := interactive.BuildNativeFlowQuickReplies(option.label, text, "Rhin", buttons)
-	if err != nil {
-		return nil
-	}
-	_ = dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
-	return nil
+	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
+		return interactive.BuildNativeFlowQuickReplies(option.label, text, "Rhin", buttons)
+	})
 }
 
 func settingUsage(prefix string, option *settingOption) string {
@@ -548,23 +546,14 @@ func (dp *Deps) sendEphemeralHub(ctx context.Context, cc *dispatch.CommandContex
 		),
 		uiNote("ON memasang timer 24 jam, OFF mematikannya."),
 	)
-	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
-		return err
-	}
-	if dp.InteractiveSender == nil {
-		return nil
-	}
-	sections := []interactive.ListSection{
-		{Title: "Grup", HighlightLabel: "GRUP", Rows: []interactive.ListRow{{Title: "Nyalakan grup", RowID: prefix + "set ephemeral group-on"}, {Title: "Matikan grup", RowID: prefix + "set ephemeral group-off"}}},
-		{Title: "Privat", HighlightLabel: "PRIBADI", Rows: []interactive.ListRow{{Title: "Nyalakan privat", RowID: prefix + "set ephemeral priv-on"}, {Title: "Matikan privat", RowID: prefix + "set ephemeral priv-off"}}},
-		{Title: "Semua chat", Rows: []interactive.ListRow{{Title: "Nyalakan semua", RowID: prefix + "set ephemeral on"}, {Title: "Matikan semua", RowID: prefix + "set ephemeral off"}}},
-	}
-	msg, err := interactive.BuildListMessage("Pesan sementara", uiNote("Pilih cakupan yang mau diubah."), "Menu", dp.botDisplayName(), sections)
-	if err != nil {
-		return nil
-	}
-	_ = dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
-	return nil
+	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
+		sections := []interactive.ListSection{
+			{Title: "Grup", HighlightLabel: "GRUP", Rows: []interactive.ListRow{{Title: "Nyalakan grup", RowID: prefix + "set ephemeral group-on"}, {Title: "Matikan grup", RowID: prefix + "set ephemeral group-off"}}},
+			{Title: "Privat", HighlightLabel: "PRIBADI", Rows: []interactive.ListRow{{Title: "Nyalakan privat", RowID: prefix + "set ephemeral priv-on"}, {Title: "Matikan privat", RowID: prefix + "set ephemeral priv-off"}}},
+			{Title: "Semua chat", Rows: []interactive.ListRow{{Title: "Nyalakan semua", RowID: prefix + "set ephemeral on"}, {Title: "Matikan semua", RowID: prefix + "set ephemeral off"}}},
+		}
+		return interactive.BuildListMessage("Pesan sementara", text, "Menu", dp.botDisplayName(), sections)
+	})
 }
 
 // menuTypeLabels is the ordered .set menu picker; labels follow v1
@@ -619,24 +608,15 @@ func (dp *Deps) sendMenuTypePicker(ctx context.Context, cc *dispatch.CommandCont
 		uiCard("MENU", uiFact("Aktif", label)),
 		uiNote("Pilih tipe menu di bawah."),
 	)
-	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
-		return err
-	}
-	if dp.InteractiveSender == nil {
-		return nil
-	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	rows := make([]interactive.ListRow, 0, len(menuTypeLabels))
-	for _, mt := range menuTypeLabels {
-		rows = append(rows, interactive.ListRow{Title: mt.label, RowID: prefix + "set menu " + mt.id})
-	}
-	msg, err := interactive.BuildListMessage("Tipe menu", "Aktif: "+label+"\n\nPilih tipe menu di bawah.", "Pilih", dp.botDisplayName(),
-		[]interactive.ListSection{{Title: "Tipe menu", Rows: rows}})
-	if err != nil {
-		return nil
-	}
-	_ = dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
-	return nil
+	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
+		rows := make([]interactive.ListRow, 0, len(menuTypeLabels))
+		for _, mt := range menuTypeLabels {
+			rows = append(rows, interactive.ListRow{Title: mt.label, RowID: prefix + "set menu " + mt.id})
+		}
+		return interactive.BuildListMessage("Tipe menu", text, "Pilih", dp.botDisplayName(),
+			[]interactive.ListSection{{Title: "Tipe menu", Rows: rows}})
+	})
 }
 
 // prefixChoices are v1's .set prefix values that have a Go equivalent. v1
@@ -691,24 +671,15 @@ func (dp *Deps) sendPrefixPicker(ctx context.Context, cc *dispatch.CommandContex
 		uiCard("PREFIX", uiFact("Aktif", prefixLabel(cfg.Prefixes))),
 		uiNote("Pilih simbol trigger command di bawah."),
 	)
-	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
-		return err
-	}
-	if dp.InteractiveSender == nil {
-		return nil
-	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	rows := make([]interactive.ListRow, 0, len(prefixChoices))
-	for _, c := range prefixChoices {
-		rows = append(rows, interactive.ListRow{Title: c.label, RowID: prefix + "set prefix " + c.id})
-	}
-	msg, err := interactive.BuildListMessage("Prefix", "Aktif: "+prefixLabel(cfg.Prefixes)+"\n\nPilih simbol trigger di bawah.", "Pilih", dp.botDisplayName(),
-		[]interactive.ListSection{{Title: "Prefix", Rows: rows}})
-	if err != nil {
-		return nil
-	}
-	_ = dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg)
-	return nil
+	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
+		rows := make([]interactive.ListRow, 0, len(prefixChoices))
+		for _, c := range prefixChoices {
+			rows = append(rows, interactive.ListRow{Title: c.label, RowID: prefix + "set prefix " + c.id})
+		}
+		return interactive.BuildListMessage("Prefix", text, "Pilih", dp.botDisplayName(),
+			[]interactive.ListSection{{Title: "Prefix", Rows: rows}})
+	})
 }
 
 func chidLabel(ch *config.MenuChID) string {

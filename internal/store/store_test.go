@@ -66,6 +66,14 @@ func TestLaterMigrationsApplyOnceToExistingVersionSixDB(t *testing.T) {
 		if _, err := tx.Exec(`ALTER TABLE group_member_stats DROP COLUMN stickers`); err != nil {
 			return err
 		}
+		// A genuine version-6 database predates the migration-9/10 artifacts too;
+		// newTestDB migrated fully first, so drop them to simulate the old schema.
+		if _, err := tx.Exec(`DROP TABLE IF EXISTS bot_actions`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TABLE IF EXISTS user_facts`); err != nil {
+			return err
+		}
 		_, err := tx.Exec(`DELETE FROM schema_migrations WHERE version >= 7`)
 		return err
 	}); err != nil {

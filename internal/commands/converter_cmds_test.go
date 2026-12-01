@@ -495,7 +495,7 @@ func TestConverterToMP4AndTogif(t *testing.T) {
 		t.Skipf("SKIP (ffmpeg unavailable): real video conversion NOT exercised")
 	}
 	src := converterAnimatedWebP(t)
-	for _, cmd := range []string{"tomp4", "tovideo"} {
+	for _, cmd := range []string{"tomp4", "tovideo", "mp4"} {
 		t.Run(cmd, func(t *testing.T) {
 			media := &converterMediaFake{}
 			_, err := runConverter(t, converterEnvelope(cmd, ingest.MediaSticker, nil, ""), media,
@@ -548,23 +548,25 @@ func TestConverterVideoToMP4(t *testing.T) {
 func TestConverterToMP3AndVN(t *testing.T) {
 	video := converterVideoBytes(t)
 
-	t.Run("tomp3", func(t *testing.T) {
-		media := &converterMediaFake{}
-		_, err := runConverter(t, converterEnvelope("tomp3", ingest.MediaVideo, nil, ""), media,
-			fixtureDownloader(video, "video/mp4"))
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(media.audios) != 1 {
-			t.Fatalf("sent %d audios, want 1", len(media.audios))
-		}
-		if len(media.audioMimes) != 1 || media.audioMimes[0] != "audio/mpeg" {
-			t.Fatalf(".tomp3 MIME = %v, want audio/mpeg", media.audioMimes)
-		}
-		if !bytes.HasPrefix(media.audios[0], []byte("ID3")) && (len(media.audios[0]) < 2 || media.audios[0][0] != 0xFF) {
-			t.Fatal(".tomp3 output is not an MP3")
-		}
-	})
+	for _, cmd := range []string{"tomp3", "toaudio", "mp3"} {
+		t.Run(cmd, func(t *testing.T) {
+			media := &converterMediaFake{}
+			_, err := runConverter(t, converterEnvelope(cmd, ingest.MediaVideo, nil, ""), media,
+				fixtureDownloader(video, "video/mp4"))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(media.audios) != 1 {
+				t.Fatalf("sent %d audios, want 1", len(media.audios))
+			}
+			if len(media.audioMimes) != 1 || media.audioMimes[0] != "audio/mpeg" {
+				t.Fatalf(".tomp3 MIME = %v, want audio/mpeg", media.audioMimes)
+			}
+			if !bytes.HasPrefix(media.audios[0], []byte("ID3")) && (len(media.audios[0]) < 2 || media.audios[0][0] != 0xFF) {
+				t.Fatal(".tomp3 output is not an MP3")
+			}
+		})
+	}
 
 	t.Run("tovn", func(t *testing.T) {
 		media := &converterMediaFake{}
@@ -587,20 +589,24 @@ func TestConverterToMP3AndVN(t *testing.T) {
 // TestConverterTextDocSendsPDF proves the handler produces a document with the
 // PDF MIME type and a valid xref/object structure.
 func TestConverterTextDocSendsPDF(t *testing.T) {
-	media := &converterMediaFake{}
-	_, err := runConverter(t, converterEnvelope("textdoc", ingest.MediaNone, nil, "halo dunia"), media, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if media.documents != 1 {
-		t.Fatalf("sent %d documents, want 1", media.documents)
-	}
-	if media.documentMime != "application/pdf" || media.documentName != "text.pdf" {
-		t.Fatalf("document = %q/%q, want text.pdf/application/pdf", media.documentName, media.documentMime)
-	}
-	assertValidPDF(t, media.documentData, 1)
-	if !bytes.Contains(media.documentData, []byte("(halo dunia)")) {
-		t.Fatal("PDF content stream missing the source text")
+	for _, cmd := range []string{"textdoc", "todoc"} {
+		t.Run(cmd, func(t *testing.T) {
+			media := &converterMediaFake{}
+			_, err := runConverter(t, converterEnvelope(cmd, ingest.MediaNone, nil, "halo dunia"), media, nil)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if media.documents != 1 {
+				t.Fatalf("sent %d documents, want 1", media.documents)
+			}
+			if media.documentMime != "application/pdf" || media.documentName != "text.pdf" {
+				t.Fatalf("document = %q/%q, want text.pdf/application/pdf", media.documentName, media.documentMime)
+			}
+			assertValidPDF(t, media.documentData, 1)
+			if !bytes.Contains(media.documentData, []byte("(halo dunia)")) {
+				t.Fatal("PDF content stream missing the source text")
+			}
+		})
 	}
 }
 
