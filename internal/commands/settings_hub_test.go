@@ -144,6 +144,9 @@ func registerHubCommands(t *testing.T, h *harness) *dispatch.Router {
 	}
 	for _, cat := range setHubCategories {
 		for _, item := range cat.items {
+			if item.opener {
+				continue // opens a category, not a command
+			}
 			if _, _, ok := h.deps.setHubValue(item.key, &h.deps.Config.Snapshot().Cfg); ok {
 				continue
 			}
@@ -243,6 +246,58 @@ func TestSetCategoryFiltersToItsItems(t *testing.T) {
 	}
 	if !strings.Contains(out, "belum punya pengaturan") {
 		t.Fatalf("empty category reply = %q", out)
+	}
+}
+
+// TestSetMediaMenuRowOpensCategory pins the live device regression: the hub row
+// titled "Media menu" must open the media category (what `.set media` shows),
+// never `.setthumb` — a command that can only succeed with attached media, so a
+// picker tap always dead-ended in "reply atau kirim gambarnya dulu ya".
+func TestSetMediaMenuRowOpensCategory(t *testing.T) {
+	h := newHarness(t)
+	registerHubCommands(t, h)
+	var sent []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		return nil
+	})
+	if err := invokeUX(t, h, uxEnvelope("set"), true); err != nil {
+		t.Fatal(err)
+	}
+	var rowID, section string
+	for _, sec := range decodeList(t, sent[0]).Sections {
+		for _, row := range sec.Rows {
+			if strings.Contains(row.ID, "setthumb") {
+				t.Fatalf("hub advertises the media-upload command as a row: %q", row.ID)
+			}
+			if row.Title == "Media menu" {
+				rowID, section = row.ID, sec.Title
+			}
+		}
+	}
+	if rowID != "!set media" || section != "Media" {
+		t.Fatalf("Media menu row = %q in section %q, want !set media in Media", rowID, section)
+	}
+
+	// The category it opens is the `.set media` view: the batch value plus the
+	// setthumb instruction, and no dead-end upload row.
+	sent = nil
+	if err := invokeUX(t, h, uxEnvelope("set", "media"), true); err != nil {
+		t.Fatal(err)
+	}
+	payload := decodeList(t, sent[0])
+	var ids []string
+	for _, row := range payload.Sections[0].Rows {
+		ids = append(ids, row.ID)
+		if strings.Contains(row.ID, "setthumb") {
+			t.Fatalf("media category still offers the upload command as a row: %q", row.ID)
+		}
+	}
+	if strings.Join(ids, ",") != "!set batch" {
+		t.Fatalf("media category rows = %v, want the batch setting", ids)
+	}
+	if body := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(body, "setthumb") {
+		t.Fatalf("media category dropped the setthumb instruction: %q", body)
 	}
 }
 

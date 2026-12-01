@@ -269,7 +269,11 @@ var setHubCategories = []setHubCategory{
 	}},
 	{id: "media", title: "Media", items: []setHubItem{
 		{key: "batch"},
-		{label: "Media menu", key: "setthumb"},
+		// setthumb needs attached media, which a picker tap can never supply;
+		// the row opens this category and the hint below carries the command.
+		{label: "Media menu", key: "media", opener: true},
+	}, hint: func(prefix string) string {
+		return "Pilih pengaturan di bawah. Media menu: reply atau kirim gambar/video lalu " + uiCommand(prefix+"setthumb") + "."
 	}},
 	{id: "lanjutan", title: "Lanjutan", items: []setHubItem{
 		{label: "Badword", key: "badword"},
@@ -285,10 +289,16 @@ var setHubCategories = []setHubCategory{
 type setHubCategory struct {
 	id, title string
 	items     []setHubItem
+	// hint replaces the generic picker note when the category needs a command
+	// that no row can carry (setthumb needs attached media).
+	hint func(prefix string) string
 }
 
 type setHubItem struct {
 	label, key string
+	// opener marks a row that opens a category view instead of running a
+	// command, so only the hub lists it.
+	opener bool
 }
 
 func findSetCategory(id string) *setHubCategory {
@@ -322,6 +332,12 @@ func (dp *Deps) setHubValue(key string, cfg *config.RuntimeCfg) (string, string,
 // setItemView returns a row title and target ID, or ok=false when a command
 // item has no registered route (never a dead row).
 func (dp *Deps) setItemView(item setHubItem, cfg *config.RuntimeCfg, prefix string) (string, string, bool) {
+	if item.opener {
+		if findSetCategory(item.key) == nil {
+			return "", "", false
+		}
+		return item.label, prefix + "set " + item.key, true
+	}
 	if label, value, ok := dp.setHubValue(item.key, cfg); ok {
 		return label + " · " + value, prefix + "set " + item.key, true
 	}
@@ -334,9 +350,12 @@ func (dp *Deps) setItemView(item setHubItem, cfg *config.RuntimeCfg, prefix stri
 	return item.label, prefix + item.key, true
 }
 
-func (dp *Deps) setCategoryRows(cat setHubCategory, cfg *config.RuntimeCfg, prefix string) []interactive.ListRow {
+func (dp *Deps) setCategoryRows(cat setHubCategory, cfg *config.RuntimeCfg, prefix string, hub bool) []interactive.ListRow {
 	rows := make([]interactive.ListRow, 0, len(cat.items))
 	for _, item := range cat.items {
+		if item.opener && !hub {
+			continue // category openers belong to the hub only
+		}
 		if title, rowID, ok := dp.setItemView(item, cfg, prefix); ok {
 			rows = append(rows, interactive.ListRow{Title: title, RowID: rowID})
 		}
@@ -386,7 +405,7 @@ func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) err
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		sections := make([]interactive.ListSection, 0, len(setHubCategories))
 		for _, cat := range setHubCategories {
-			catRows := dp.setCategoryRows(cat, cfg, prefix)
+			catRows := dp.setCategoryRows(cat, cfg, prefix, true)
 			if len(catRows) == 0 {
 				continue
 			}
@@ -405,6 +424,9 @@ func (dp *Deps) sendSetCategory(ctx context.Context, cc *dispatch.CommandContext
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	rows := make([]string, 0, len(cat.items))
 	for _, item := range cat.items {
+		if item.opener {
+			continue // the hub row that led here would just repeat this view
+		}
 		if title, _, ok := dp.setItemView(item, cfg, prefix); ok {
 			rows = append(rows, uiItem(title))
 		}
@@ -412,13 +434,17 @@ func (dp *Deps) sendSetCategory(ctx context.Context, cc *dispatch.CommandContext
 	if len(rows) == 0 {
 		return &dispatch.UsageError{Message: "Kategori ini belum punya pengaturan yang aktif di build ini."}
 	}
+	note := "Pilih pengaturan di bawah."
+	if cat.hint != nil {
+		note = cat.hint(prefix)
+	}
 	text := uiJoin(
 		uiCard("PENGATURAN · "+strings.ToUpper(cat.title), rows...),
-		uiNote("Pilih pengaturan di bawah."),
+		uiNote(note),
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		return interactive.BuildListMessage(cat.title, text, "Menu", dp.botDisplayName(),
-			[]interactive.ListSection{{Title: cat.title, HighlightLabel: fmt.Sprintf("%d ITEM", len(rows)), Rows: dp.setCategoryRows(cat, cfg, prefix)}})
+			[]interactive.ListSection{{Title: cat.title, HighlightLabel: fmt.Sprintf("%d ITEM", len(rows)), Rows: dp.setCategoryRows(cat, cfg, prefix, false)}})
 	})
 }
 

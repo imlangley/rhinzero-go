@@ -194,6 +194,10 @@ func (d *Deps) remindAdd(ctx context.Context, cc *dispatch.CommandContext, args 
 		}
 		return fmt.Errorf("remind add: %w", err)
 	}
+	// The row is durable: a failed receipt below must not replay this frame
+	// into a second reminder.
+	cc.MarkEffect()
+	cc.MarkNoRetry()
 	return replyPersonalPrivate(ctx, cc,
 		" reminder diset.\nid: "+rem.ReminderID+"\nwaktu: "+formatPersonalTime(rem.DueAt),
 		" reminder lu udah gua set. detail-nya udah gua kirim ke DM lu.")
@@ -332,6 +336,10 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 		}
 		return fmt.Errorf("checklist add: %w", err)
 	}
+	// The row is durable: a failed receipt below must not replay this frame
+	// into a second checklist.
+	cc.MarkEffect()
+	cc.MarkNoRetry()
 	var reply strings.Builder
 	fmt.Fprintf(&reply, "checklist jadi.\nid: %s\nitem: %d\n\n*%s*", list.ChecklistID, len(list.Items), list.Title)
 	for _, item := range list.Items[:min(len(list.Items), 30)] {

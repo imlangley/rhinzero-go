@@ -238,7 +238,7 @@ func TestDownloadAndSendAudioM4APlan(t *testing.T) {
 	m := &fakeMedia{}
 	d := newDownloadDeps(t, m)
 
-	if err := d.downloadAndSend(context.Background(), "chat", "", "https://example.com/a", planForCommand("play")); err != nil {
+	if err := d.downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planForCommand("play")); err != nil {
 		t.Fatalf("downloadAndSend: %v", err)
 	}
 	if len(m.audios) != 1 || m.ptts != 0 {
@@ -254,7 +254,7 @@ func TestDownloadAndSendMP3DocumentPlan(t *testing.T) {
 	m := &docMedia{fakeMedia: &fakeMedia{}}
 	d := newDownloadDeps(t, m)
 
-	if err := d.downloadAndSend(context.Background(), "chat", "", "https://example.com/a", planForCommand("ytmp3")); err != nil {
+	if err := d.downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planForCommand("ytmp3")); err != nil {
 		t.Fatalf("downloadAndSend: %v", err)
 	}
 	if len(m.audios) != 0 {
@@ -280,7 +280,7 @@ func TestDownloadAndSendVoicePlanUsesOpus(t *testing.T) {
 	m := &fakeMedia{}
 	d := newDownloadDeps(t, m)
 
-	if err := d.downloadAndSend(context.Background(), "chat", "", "https://example.com/a", planForCommand("playvn")); err != nil {
+	if err := d.downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planForCommand("playvn")); err != nil {
 		t.Fatalf("downloadAndSend: %v", err)
 	}
 	if m.ptts != 1 {
@@ -300,7 +300,7 @@ func TestMP3WithoutDocumentSurfaceFails(t *testing.T) {
 	m := &fakeMedia{} // no SendDocument
 	d := newDownloadDeps(t, m)
 
-	err := d.downloadAndSend(context.Background(), "chat", "", "https://example.com/a", planForCommand("ytmp3"))
+	err := d.downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planForCommand("ytmp3"))
 	if err == nil {
 		t.Fatal("expected an error when the adapter cannot send documents")
 	}
@@ -369,7 +369,7 @@ func TestDownloadRejectsOversizedFile(t *testing.T) {
 
 	m := &fakeMedia{}
 	d := newDownloadDeps(t, m)
-	err := d.downloadAndSend(context.Background(), "chat", "", "https://example.com/a", planForCommand("play"))
+	err := d.downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planForCommand("play"))
 	if err == nil {
 		t.Fatal("expected a size-cap error for an over-cap file")
 	}
