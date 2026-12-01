@@ -33,6 +33,8 @@ jobs:
           fi
       - name: go vet
         run: go vet ./...
+      - name: Remote update offline checks (Linux)
+        run: python3 -m unittest discover -s deploy -p test_update_remote.py
       - name: Normalize performance budget (uninstrumented)
         run: go test -count=1 ./internal/wa/ingest -run '^TestNormalizeUnderBudget$'
       - name: go test -race
@@ -82,6 +84,10 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go test ./...
+      - name: Update script offline checks
+        run: |
+          pwsh -NoProfile -File deploy/test_update.ps1
+          python -m unittest discover -s deploy -p test_update_remote.py
       - name: Cross-compile linux/amd64 from Windows
         env:
           CGO_ENABLED: "0"

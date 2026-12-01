@@ -3,8 +3,8 @@
 READ-ONLY source inventory. Heads: Go `ae79aaa58cb0310df2a6dadd0d4e4a8ae9936c1b`, v1 `e368ae356a5617e95df90e0504532b4a91b7ea09`.
 No percentages, no device claims. Every row is a source citation; unknown stays unknown.
 
-The earlier [`ai-parity-review-20261130.md`](ai-parity-review-20261130.md) is a
-historical failing checkpoint. Its group-attribution, thinking/fenced-output,
+The earlier failing review is retained in Git history at
+`d8f82f5:docs/ai-parity-review-20261130.md`. Its group-attribution, thinking/fenced-output,
 challenge PAGE READ, UTF-16 budget, finance intent and AI-control defects were
 subsequently repaired; it is not the current status. Parent re-review also
 repaired output click billing/semantic controls, platform→URL routing, PDF

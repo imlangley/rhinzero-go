@@ -1,5 +1,54 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Repository cleanup and reusable update tool — 2026-12-01 (local gates PASS; PR/CI pending; no deployment)
+
+- Started from `origin/main` `d8f82f57f9a657f0f289662e6c815f51670ce3c5`
+  in an isolated `chore/cleanup-upload-20261201` worktree. Root checkout is now
+  clean `main`, fast-forwarded without force. Before switching, all 189 dirty
+  paths were copied to a private external archive and SHA-256 verified; the
+  original index/worktree diff and named stash remain available. No dirty work
+  was discarded or published as new code.
+- Removed the byte-identical `cmd/schema-probe/probe-source` copy, retaining
+  the real schema rehearsal tool and migration/import CLIs. Removed the
+  superseded failing AI review, preserving its Git-history address and repaired
+  defect summary in the current inventory/ledger. Active runbooks, ADRs, parity
+  evidence, contracts, operator assets and persona were retained.
+- Added ignore rules for local update config, private keys, backups/staging,
+  Python caches/venvs, local config variants and patch/editor leftovers.
+  Assertions confirmed 16 private/artifact paths ignored and eight public source/
+  template paths not ignored. The tracked-path private-state audit passed.
+- Branch cleanup captured every original ref before deletion and checked ancestry
+  plus open PRs: 66 merged local branches and 35 merged remote branches removed;
+  26 clean merged worktrees removed, 21 missing-worktree metadata entries pruned.
+  Four unmerged local branches and every dirty/detached worktree were retained.
+  The only generated file in the 14 artifact-bearing worktrees was the previous
+  release binary; it was hash-verified in an external archive before removal.
+  The root build artifact and generated Python cache were also archived, not
+  silently destroyed. Private archive locations remain in operator-local records.
+- Added a reusable PowerShell/OpenSSH upload wrapper with a Python-standard-
+  library remote engine and public-safe config template. Default upload is not
+  a deployment; live stopped-service replacement requires explicit `-Apply`.
+  No dependency install, SSH operation, upload, production restart or data
+  migration was performed during this repository cleanup.
+- Parent Go validation passed: cached Go 1.27.4 with `GOMAXPROCS=2`, serial
+  `go build ./...`, `go vet ./...`, and `go test -p 1 -parallel 1 -count=1
+  -shuffle=on -timeout=1200s ./...` (43 packages, app 359.486s). The removed
+  duplicate probe accounts for one fewer package. `golangci-lint run` returned
+  0 issues; all 551 remaining tracked Go files are gofmt-clean; diff-check passed.
+  These checks did not install dependencies or touch production.
+- Final script checks: `pwsh -NoProfile -File deploy/test_update.ps1` passed
+  23 checks. `py -m unittest discover -s deploy -p test_update_remote.py -v`
+  passed 36 tests (0.475s; three Windows-only capability skips), including
+  effective multi-file cutoff, external-auth refusal, backup-file refusal,
+  restarted-process refusal and process-cutoff mismatch regressions. Cutoff edits
+  use one remote timestamp across loaded files containing the key;
+  `/proc/<PID>/environ` readback verifies only the effective cutoff key. No secret
+  body is returned. Earlier draft self-checks exposed real syntax,
+  refusal/reporting and test-fixture defects; those failures were not accepted
+  as success. Linux CI will exercise symlink tests and the Linux-only lock;
+  those checks are unavailable on this local Windows host. Final CI/merge pending.
+  Device/provider evidence from the existing release remains unchanged.
+
 ## Final reconciliation before release — 2026-12-01 (gates PASS; security verdict pending)
 
 - Parent finished the unchecked lanes. Full repo gate on the candidate:
@@ -656,7 +705,7 @@
 
 - User: "cek lagi hasilnya udah sesuai atau belom". Fresh branch `fix/settings-menu-viewonce-20261130`, Go HEAD `ae79aaa58cb0310df2a6dadd0d4e4a8ae9936c1b`/v1 read-only `e368ae356a5617e95df90e0504532b4a91b7ea09`; dirty work/.ignore preserved; diff-check clean. Designer AI command lane masih running saat mulai: tidak overwrite/tes commands/app atau mengulang klaim build error lama sebagai state baru.
 - **Regresi parent terbukti:** edit terakhir `engine.go:161-170` menyimpan/request history raw tetapi tidak mengembalikan atribusi saat membangun provider view. Existing `TestAIParityGroupHistorySummaryAndCompactionProvenance` FAIL kedua subtest (line139); selected PEL gate FAIL3.300s. SQL provenance dan failed-compaction preservation bukan alasan menghapus speaker dari request.
-- Probe eksternal `go test -overlay ...ai-review-20261130-e37d34-overlay.json` terbukti FAIL: thinking envelope yang berisi code fence lolos + fenced checklist tool_calls lolos (PEL0.014s); Cloudflare/browser challenge menjadi PAGE READ pada single/multi fetch, budget12000 memotong CJK menjadi4000characters, finance query defaultweb (tools0.017s). Probes hanya di approved temp, runtime code tidak diubah. Laporan/citation/command lengkap `docs/ai-parity-review-20261130.md`.
+- Probe eksternal `go test -overlay ...ai-review-20261130-e37d34-overlay.json` terbukti FAIL: thinking envelope yang berisi code fence lolos + fenced checklist tool_calls lolos (PEL0.014s); Cloudflare/browser challenge menjadi PAGE READ pada single/multi fetch, budget12000 memotong CJK menjadi4000characters, finance query defaultweb (tools0.017s). Probes hanya di approved temp, runtime code tidak diubah. Laporan/citation/command lengkap tersimpan di Git `d8f82f5:docs/ai-parity-review-20261130.md`; status terbaru ada di ledger ini.
 - Parent focused provider PASS35.267s, tools PASS0.038s, compaction PASS0.012s, composer PASS0.014s, config PASS0.009s. Existing green tools tests tidak menutup negative probes yang sebelumnya belum ada. gofmt-l selected stable files empty; diff-check clean.
 - Explorer reviewer read-only tools/docask terminal; parent spot-check source dan membuktikan findings. Finding lyrics-unconfigured tidak diterima: `xterm.Resolve` supplies public defaults (reviewer berhenti di caller); follow-up handoff-only sesi sama, tidak edit/runtime perubahan. Inventory klaim OSINT/emptyretry "PEL-side" salah, belum ada implementasi; dicatat ulang.
 - Belum sesuai/full parity: bridge/facts/action memory/output interfaces/info-stats/AniList/webstrategy-policy tetap open; reset/.rhin/input/i2i menunggu terminal handoff. Full current build/vet/shuffle/lint blocked on writer reconciliation, no commit/push/main/deploy/providerlive/device/Linux runtime/race. Next: repair P1 attribution/sanitizer/evidence dahulu, terima lane command kemudian focused/full gate.

@@ -57,6 +57,27 @@ versions; the production unit does the same via `deploy/rhinzero-go.service`.
 
 CI runs these gates on every PR. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the one-PR-per-blueprint-step workflow, Conventional Commits rules, and secret hygiene. Security issues go through [`SECURITY.md`](SECURITY.md) — never a public issue.
 
+## Update an existing server
+
+Use [`deploy/update.ps1`](deploy/update.ps1) from PowerShell 7 with installed
+OpenSSH and Go. The remote server requires Python 3; no Paramiko or extra Python
+package is needed. Copy `deploy/update.example.json` to
+`deploy/update.local.json`, then set the host and SSH identity path locally.
+The local config, keys, build outputs, backups and staging files are git-ignored.
+
+```powershell
+pwsh -NoProfile -File deploy/update.ps1 -DryRun  # inspect; no build or network
+pwsh -NoProfile -File deploy/update.ps1          # build + upload; service untouched
+pwsh -NoProfile -File deploy/update.ps1 -Apply   # backup, swap, restart and verify
+```
+
+Run only from a clean commit matching local `origin/main`; fetch and fast-forward
+`main` first. Upload mode is not a deployment. `-Apply` refuses an inactive Go
+service or an active Node service. It never imports data, replaces operator
+config/session, or starts Node. Review [`deploy/UPDATE_RUNBOOK.md`](deploy/UPDATE_RUNBOOK.md)
+before the first live update. A failed or ambiguous update needs inspection;
+the script never restores databases or retries a mutation automatically.
+
 ## License
 
 [MIT](LICENSE)
