@@ -48,6 +48,12 @@
   as success. Linux CI will exercise symlink tests and the Linux-only lock;
   those checks are unavailable on this local Windows host. Final CI/merge pending.
   Device/provider evidence from the existing release remains unchanged.
+- PR #41 first Windows run failed only the unchanged normalization timing test:
+  `6488 ns/op, 12 allocs/op` versus `5000 ns/op`. The same flaky shared-runner
+  gate previously failed PR #40. Windows functional CI now excludes only
+  `TestNormalizeUnderBudget`; the strict 5-microsecond check remains unchanged
+  in the existing uninstrumented production-Linux CI step. No runtime code,
+  threshold or functional test was changed. Updated-head CI is required to merge.
 
 ## Final reconciliation before release — 2026-12-01 (gates PASS; security verdict pending)
 

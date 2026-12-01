@@ -83,7 +83,8 @@ jobs:
       - name: go test (CGO_ENABLED=0)
         env:
           CGO_ENABLED: "0"
-        run: go test ./...
+        # Timing is gated uninstrumented on production Linux, not the shared Windows runner.
+        run: go test -skip '^TestNormalizeUnderBudget$' ./...
       - name: Update script offline checks
         run: |
           pwsh -NoProfile -File deploy/test_update.ps1
