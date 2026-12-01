@@ -118,7 +118,7 @@ type mediaToolsRegistry struct {
 
 func newMediaToolsRegistry(deps *Deps) *mediaToolsRegistry {
 	return &mediaToolsRegistry{
-		u:                 &utilRegistry{deps: deps, ud: newUtilDeps()},
+		u:                 &utilRegistry{deps: deps, ud: newUtilDeps(deps)},
 		deps:              deps,
 		pollDelay:         3 * time.Second,
 		enhanceMaxChecks:  40,
@@ -384,13 +384,31 @@ func (m *mediaToolsRegistry) postRaw(ctx context.Context, rawURL string, body []
 	return out, nil
 }
 
+// providerHTTPClient is the optional per-instance provider client
+// (Deps.ProviderHTTPClient). nil keeps the process-wide production client.
+func (m *mediaToolsRegistry) providerHTTPClient() *http.Client {
+	if m == nil || m.deps == nil {
+		return nil
+	}
+	return m.deps.ProviderHTTPClient
+}
+
+// providerLookup is the optional per-instance provider resolver
+// (Deps.ProviderLookup). nil keeps the system resolver.
+func (m *mediaToolsRegistry) providerLookup() tools.LookupFunc {
+	if m == nil || m.deps == nil {
+		return nil
+	}
+	return m.deps.ProviderLookup
+}
+
 // openPost performs the request and returns the live response so the video
 // enhancer can consume its body as a stream. Callers own Body.Close.
 func (m *mediaToolsRegistry) openPost(ctx context.Context, rawURL string, body []byte) (*http.Response, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	validated, err := validatePublicToolURL(ctx, rawURL)
+	validated, err := validatePublicToolURL(ctx, m.providerLookup(), rawURL)
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +423,7 @@ func (m *mediaToolsRegistry) openPost(ctx context.Context, rawURL string, body [
 	if m.postDo != nil {
 		return m.postDo(req)
 	}
-	resp, err := uploadClient().Do(req)
+	resp, err := uploadClientFor(m.providerHTTPClient(), m.providerLookup()).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", sanitizeFetchError(err))
 	}
@@ -432,8 +450,7 @@ func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
 		}
 		link, err := m.termaiCDNURL(ctx, data, mime)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("remini: %w", err)
+			return mediaToolProviderFailed(cc, "remini", err)
 		}
 		body, err := m.xtermGet(ctx, "/api/tools/remini", url.Values{"url": {link}}, maxMediaToolJSON)
 		if err != nil {
@@ -502,8 +519,7 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 		}
 		link, err := m.termaiCDNURL(ctx, data, mime)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("enhance: %w", err)
+			return mediaToolProviderFailed(cc, "enhance", err)
 		}
 		createBody, err := m.xtermGet(ctx, "/api/tools/enhance/createTask",
 			url.Values{"url": {link}, "type": {mode}}, maxMediaToolJSON)
@@ -717,8 +733,7 @@ func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 		}
 		link, err := m.termaiCDNURL(ctx, data, mime)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("removebg: %w", err)
+			return mediaToolProviderFailed(cc, "removebg", err)
 		}
 		body, err := m.xtermGet(ctx, "/api/tools/image-removebg", url.Values{"url": {link}}, maxMediaToolJSON)
 		if err != nil {
@@ -773,8 +788,7 @@ func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 		}
 		link, err := m.termaiCDNURL(ctx, data, mime)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("objectdetection: %w", err)
+			return mediaToolProviderFailed(cc, "objectdetection", err)
 		}
 		body, err := m.xtermGet(ctx, "/api/tools/object-detection", url.Values{"url": {link}}, maxMediaToolJSON)
 		if err != nil {
@@ -905,8 +919,7 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 		}
 		link, err := m.termaiCDNURL(ctx, data, mime)
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("img2prompt: %w", err)
+			return mediaToolProviderFailed(cc, "img2prompt", err)
 		}
 		body, err := m.xtermGet(ctx, "/api/img2txt/instant-describe", url.Values{"url": {link}}, maxMediaToolJSON)
 		if err != nil {
@@ -1402,6 +1415,18 @@ func mediaSendFailed(cc *dispatch.CommandContext, op string, err error) error {
 	return fmt.Errorf("%s: %w", op, err)
 }
 
+// mediaToolProviderFailed keeps a no-work provider miss (an unconfigured CDN
+// key) a *dispatch.UsageError — one hint, full refund, no failure bubble — and
+// marks only real provider/transport failures as media failures.
+func mediaToolProviderFailed(cc *dispatch.CommandContext, op string, err error) error {
+	var usage *dispatch.UsageError
+	if errors.As(err, &usage) {
+		return err
+	}
+	cc.MarkMediaFailed()
+	return fmt.Errorf("%s: %w", op, err)
+}
+
 // redactKey removes the configured XTerm provider key — raw and url-escaped —
 // from any provider-derived text before it is rendered, so an echo of the key
 // can never reach the user.
@@ -1442,11 +1467,11 @@ func isPublicHTTPURL(raw string) bool {
 // validatePublicToolURL is the pre-flight SSRF guard for the POST seam: the
 // same ai/tools check the GET seam performs, so a keyed POST can never reach a
 // private address or a URL carrying credentials.
-func validatePublicToolURL(ctx context.Context, raw string) (string, error) {
+func validatePublicToolURL(ctx context.Context, lookup tools.LookupFunc, raw string) (string, error) {
 	if !isPublicHTTPURL(raw) {
 		return "", errors.New("URL provider tidak valid")
 	}
-	parsed, err := tools.ValidatePublicURL(ctx, raw, nil)
+	parsed, err := tools.ValidatePublicURL(ctx, raw, lookup)
 	if err != nil {
 		return "", sanitizeFetchError(err)
 	}

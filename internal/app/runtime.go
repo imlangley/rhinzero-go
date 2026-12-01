@@ -308,10 +308,10 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	}
 	actionDispatcher = dispatcher
 	a.wireAIOutputResume(aiOutputs, cmdDeps, dispatcher)
-	// Confirmed group actions run through the same guarded nested seam: admin/
-	// bot-admin and group guards are re-evaluated on the click frame.
+	// Confirmed actions re-run guards on the click. The click owns propagated
+	// failure feedback, so the child must not send a duplicate generic bubble.
 	confirms.SetGroupExecutor(func(ctx context.Context, inv dispatch.NestedInvocation) error {
-		res := dispatcher.ExecuteNested(ctx, inv, time.Now())
+		res := dispatcher.ExecuteNested(dispatch.SuppressFailureFeedback(ctx), inv, time.Now())
 		if res.MediaFailed && res.Err == nil {
 			res.Err = errors.New("app: confirmed group action media failure")
 		}
@@ -325,7 +325,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 			if res.FeedbackSent {
 				return &dispatch.UsageError{}
 			}
-			return &dispatch.UsageError{Message: "aksi grup tidak bisa dijalankan, coba lagi."}
+			return &dispatch.UsageError{Message: "aksi tidak bisa dijalankan, coba lagi."}
 		}
 		if !res.EffectDone {
 			return errors.New("app: confirmed group action completed without an effect")
@@ -545,6 +545,11 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		}
 	}
 
+	// v1 counts a group member's command only from the text the user sent
+	// (utils.js:369-373,567). Capture it before the platform/auto-AI rewrites
+	// below turn prose into a synthetic `rhin` command.
+	explicitCommand := env.Command != ""
+
 	// v1 client.js:214 logs every actionable frame. Hashes/ids only — the
 	// raw text and JIDs never reach the log (redaction is belt, not braces).
 	senderHash := observability.HashSender(env.SenderJID)
@@ -592,12 +597,18 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// retry proceeds (the dispatcher re-journals). Moderation below runs only on
 	// admitted frames, so a moderated redelivery is a true duplicate rather than
 	// a re-enforcement.
+	// fresh is false only for the one allowed redelivery of a FAILED frame: the
+	// first attempt already recorded its activity, so the retry must not count
+	// the same message twice.
+	fresh := deduper == nil
 	if deduper != nil {
 		switch deduper.Acquire(env.ChatJID, env.MessageID, time.Now()) {
 		case ingest.AcquireDuplicate:
 			return dispatch.ResultDuplicate
-		case ingest.AcquireRetry, ingest.AcquireProcess:
-			// proceed
+		case ingest.AcquireRetry:
+			// proceed without a second activity count
+		case ingest.AcquireProcess:
+			fresh = true
 		}
 	}
 
@@ -681,6 +692,11 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 			return gateResult
 		}
 		if effects {
+			// v1 counts group activity at admission (index.js:478-483), before
+			// moderation/dispatch; a fresh admitted frame is counted exactly once.
+			if fresh {
+				a.countGroupActivity(ctx, env, explicitCommand)
+			}
 			// antidelete consumes a protocol REVOKE before moderation (moderation
 			// drops protocol-only frames). The capture path is folded into
 			// moderateGroup so it reuses the one features+admin read per frame.

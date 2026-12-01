@@ -1,5 +1,271 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Final reconciliation before release — 2026-12-01 (gates PASS; security verdict pending)
+
+- Parent finished the unchecked lanes. Full repo gate on the candidate:
+  `GOMAXPROCS=2 go test -p 1 -parallel 1 -count=1 -shuffle=on -timeout=1200s ./...`
+  → **PASS**, 44 packages ok, no FAIL (app 351s, commands 19s). `go vet ./...`
+  PASS; `golangci-lint run` → 0 issues; `git diff --check` clean; all changed
+  Go files gofmt-clean.
+- Linux/amd64 build `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath`
+  → exit 0, 36,620,579 bytes, SHA256
+  `841c474bab6bd90fc2052daaa144491a16905920a9a24a93ad181a18ecfade85`.
+  Linkage/static claim not independently re-checked on this host.
+- Chooser NSFW consent: picker tap now offers user-owned Ya/Batal, marks the
+  warning as the frame effect (RecordEffect), executes no provider before the
+  tap; Ya preserves the structured amount and re-checks guards; foreign,
+  cancel, replay do nothing. Focused `TestAIImageChooserNSFW*` PASS with the
+  direct-action consent suite.
+- Voice: AI voice keeps PTT by transcoding the provider MP3 to real Ogg/Opus
+  through the existing ffmpeg converter; ordinary `.voice` stays MP3 with
+  ptt=false; conversion failure marks media failed with no send. Focused
+  commands + app tests PASS (0.460s / 12.087s).
+- Failure feedback: child bubble suppressed only at AI callers that propagate
+  the child error; confirmed-tap executor also suppresses and emits its own
+  line. Dispatcher global tests stay on baseline. `TestAIBridgeVideoEnhance-
+  FailureSendsOneLine` and the older vhd failure test now agree on one truthful
+  refund line.
+- Pager fixtures corrected without changing production semantics: identical
+  fixture URLs collapsed under the new per-batch dedupe (random providers) and
+  were replaced with distinct URLs; the waifu/neko carousel tests now prove
+  Next again. Commands gate PASS 0.129s.
+- Earlier parent gate failures were fixed, not blessed: PN admin roster match
+  added, typed-page fake counter fixed, Pixiv NSFW page-2 expectation corrected,
+  native group-stats expectations updated for the live hook counting the query
+  frame, pack test `%d` on a slice fixed, and one unused import removed.
+- Still open: terminal security review of the final candidate, PR/CI/merge,
+  deploy/backup/cutoff, and all device/provider-live evidence. No release claim
+  before those complete.
+
+## Parent reconciliation of completed lanes — 2026-12-01 (in progress; no release)
+
+- Operator requests continuing all unchecked work and checking every completed
+  specialist result. Read terminal handoffs and actual source; resumed only the
+  same unfinished sessions, with disjoint paths and read/edit-only gates.
+  Parent alone runs one bounded process at a time, GOMAXPROCS=2, Go -p 1,
+  -parallel 1, BelowNormal priority. No production/service/data change.
+- Verified installed cached Go 1.27.4 executable. The PATH bootstrap is 1.27.3;
+  forcing GOTOOLCHAIN=local on that bootstrap failed before compilation. Parent
+  now uses the cached 1.27.4 executable directly, GOPROXY=off; nothing installed.
+- Pack quota-failed session was not retried or replaced. Parent completed the
+  bounded mechanical correction in its existing worktree: NewPackTransport
+  preserves the optional interactive capability; pack list marks no-retry before
+  attempting send and never falls back to text after any send error. Plain
+  send-only transports retain their pre-send text fallback. Fixed last-page test
+  and added definitive-rejection no-replay assertion. Parent focused `^TestPack`
+  PASS commands 0.084s / app 4.870s (60s test, 90s outer limit). Integrated four
+  source/test files, hash-equal. V1 helpers/Events/pack.js:15-49 already has a
+  native picker; restoring it is port parity. Bounded 8-pack pages with up to
+  two navigation rows differ from V1's unpaged pack list. HP remains unverified.
+- View-once test source corrected by the same session, then parent removed one
+  unused time import exposed by compilation. Parent `^TestViewOnce` PASS25.811s
+  with repository FFmpeg on PATH (90s test, 110s outer limit). Covers image/video
+  V1/V2/V2Extension wrappers, quoted media/PTV, typed downloader selection,
+  derivative capture, missing/expired payload, cancel and duplicate. Integrated
+  test only. No production root fix; actual HP failure remains unknown. No
+  DirectPath guard removal or 8-to-16MiB cap widening.
+- Sticker focused run first failed on a fixture-only importer assumption:
+  Imported includes disabled entries, ImportedDisabled is a subset. Same-session
+  correction read importer contract and changed expected Imported 2 to 3.
+  Parent rerun PASS15.035s for `TestStickerRuntime|TestStickerAdapter|
+  TestStickerFollowUpRealPool`. Integrated two hash-equal test files. No sticker
+  production behavior change, no import of operator assets, no chance increase.
+- Media resolver seam source-reviewed: per-instance lookup flows through initial
+  URL, redirect and dial validation; private-address block list remains active,
+  nil lookup retains system resolution, no global mutation/private-IP bypass.
+  Parent focused tools SSRF PASS0.105s; util/media/upload commands PASS0.223s.
+  Ten inbound success/refusal tests PASS9.444s (videoenhance, transcribe,
+  whatmusic, removebg, remini, objectdetection, img2prompt, tourl, ssweb/private
+  answer). HTTP/provider/WA fakes, not live-provider or device evidence.
+  Integrated the eight media source/test files after source review.
+- Parent attempted unconditional nested failure-feedback suppression. Existing
+  dispatcher tests FAILED: a parent swallowing the child failure then returning
+  success lost the child's truthful refund line. Global patch was withdrawn;
+  nested.go is baseline. Same count/consent session received the evidence and
+  owns derived-context suppression only at AI callers that propagate the error.
+  Do not update dispatcher tests to bless the global behavior.
+- Native evidence test integrated. Combined group-activity hook correctly counts
+  the querying frame; original seeded expectations 9 messages/2 commands failed
+  with observed 10/3. Parent corrected only these integration expectations; rerun
+  pending. Native production code unchanged.
+- Source review rejected the first output-lane audio patch: silently clearing
+  PTT for MP3 is not complete voice-note parity. Same session now owns TTS-side
+  reuse of existing ffmpeg FormatOpus conversion, reverting only its own adapter
+  downgrade, with actual payload and caller-context tests. Not yet accepted.
+- Pager source review found actual cache bounds gaps: existing-key seen growth
+  unbounded, no seen TTL, and separate budgets contradicted 1MiB combined claim.
+  Same pager session owns correction plus conditional trusted-admin NSFW guards.
+  Same count session owns chooser-to-NSFW-consent and AI-local failure feedback.
+- Still pending: terminal readbacks of these corrections, combined focused
+  verification/formatting, security review, full gates, commit/PR/merge and any
+  release. No claim that all tools work on a device or real provider.
+
+## Resumed with strict local load limits — 2026-12-01 (in progress; no release)
+
+- Latest operator instruction supersedes the single-specialist limit below:
+  resume every unfinished lane for read/edit only, preserving exact disjoint
+  write scopes and existing sessions. No child build/test/vet/lint/FFmpeg,
+  benchmark, install, formatting subprocess or background execution. Parent owns
+  final validation, serial and CPU-limited after reconciliation. Complete native
+  evidence and read-only audit lanes are not restarted. Pack lane is already
+  busy with its no-execution recovery brief; do not launch it twice.
+- Resumed same unfinished sessions: provider/pager, count/chooser/consent, group
+  activity correction, output/voice, random sticker diagnosis, view-once and
+  media success-path evidence. Pack continued its existing read/edit-only pass.
+  Every brief explicitly revokes prior execution gates and requires new tests
+  to be marked NOT RUN. A final lightweight process inventory still found zero
+  Go/compiler/test/lint/FFmpeg processes; no build or test was started.
+- Media recovery hit a session/location mismatch. The idle session directory
+  was reattached to the root (files/worktree unchanged), then the same child
+  session resumed with absolute isolated-worktree paths. No replacement writer
+  or checkout/reset/stash was used. Failed session.send performed no work.
+- Group activity correction is terminal and parent-reviewed. Parent ran only
+  `go test -p 1 -parallel 1 -vet=off -count=1 -timeout=60s -run
+  '^TestGroupActivity' ./internal/app` in its isolated worktree with
+  GOMAXPROCS=2 and BelowNormal priority: PASS5.699s. The outer process had a
+  90-second kill-tree ceiling; no other heavy process was present at start.
+  Integrated runtime.go, group_activity.go and group_activity_test.go into this
+  candidate; SHA256 equality with all three tested source files confirmed.
+  This is focused-tested and integrated, not full-verified or released. One SQL
+  write per admitted group frame remains an explicit tradeoff against V1 batching.
+- Pack recovery stopped with provider free-usage quota exhausted. Parent did
+  not retry, switch model/provider or spawn a replacement writer. Partial picker
+  still lacks the reviewed packTransport forwarding/no-replay correction and
+  is not accepted as live-wired. Other already-running edit-only lanes continue;
+  no new build/test process was launched in response to the quota failure.
+- Operator authorized continuation, explicitly forbidding arbitrary heavy child
+  commands such as builds. At most one active specialist, read/edit only; no
+  child build/test/vet/lint/FFmpeg/benchmark/install. Parent owns any execution,
+  one focused test process at a time with GOMAXPROCS=2, go test -p 1 -parallel 1,
+  and a bounded timeout. No tests while a specialist is active. No full gates or
+  background validation in this recovery pass.
+- Fresh lightweight inspection: eight worktrees still at eda3cec, partial edits
+  preserved; scoped git diff --check clean. No Go/compiler/test/lint/FFmpeg
+  process found. Resume one existing session at a time; do not launch every lane.
+- First recovery item: correct pack picker live wrapper and no-replay behavior.
+  Next: inspect view-once partial artifact, then unresolved sticker/runtime and
+  provider/AI actions. Each handoff is source-reviewed before parent executes
+  a focused check. All previous unverified/deployment limits remain.
+
+## Pause incident — operator reports laptop restart under excessive local load — 2026-12-01
+
+- Stop all work; do not automatically resume subagents, tests, build, vet, lint,
+  integration or release until the operator authorizes continuation. Preserve
+  every partial worktree and file; no reset, deletion, commit or deployment.
+- Parent launched too many concurrent implementation/test lanes without CPU or
+  package-parallelism caps. Some child gates also exceeded the focused-test
+  instruction. This is an orchestration failure; OS restart cause itself has
+  not been established from Windows event logs.
+- Cancellation confirmed for pager/provider, count/consent, group activity,
+  random sticker and pack UX lanes. Output/voice and view-once lanes were already
+  in error; media lane completed. A lightweight local process inspection found
+  no Go/build/test/lint/FFmpeg processes or matching task-test shells at that
+  moment. An errored child is not proof that its partial edits did not apply.
+- If continuation is authorized: one local execution lane, one test process at
+  a time, GOMAXPROCS=2 and go test -p 1 -parallel 1 with focused -run. No parallel
+  full gates. Re-read partial artifacts and reconcile terminal/cancelled state
+  before any new writer; do not blindly rerun a failed background command.
+- Fresh read-only sticker production metadata disproves the empty-pool theory:
+  491 legacy items, 468 enabled and present, 23 disabled; 57 private WebP files
+  across four populated scopes. Service remained active, NRestarts0, ready6/6,
+  binary commit89c1e8a6cad2 matching prior release hash. No private media was
+  opened, imported or changed; no service restart occurred. Sticker failure
+  diagnosis remains unresolved; do not re-import over the populated pool.
+- Pack review found missing live wrapper capability: runtime uses
+  NewPackTransport(adapter), not the direct fake implementing SendInteractive.
+  Same-session correction was requested before this pause; partial state needs
+  inspection. View-once worktree contains adapter.go edits and a new runtime
+  regression despite spawn UNKNOWN. Media helper no-work test parent PASS4.715s;
+  happy-path transport evidence remains incomplete. Nothing in this batch is
+  accepted as fully integrated, released or device-verified.
+
+## AI tools, pagination and V1 improvement comparison — 2026-12-01 (in progress; not released)
+
+- Operator requires actual AI tool/action behavior, every search provider's
+  next-batch path, and explicit model control of image count. Additional mandate:
+  audit concrete improvement opportunities and compare every implemented
+  improvement with actual V1 behavior, not just the previous Go implementation.
+- Fresh baseline: Go `origin/main` / worktree HEAD
+  `eda3cecb46ade78889e744ee3f7d18a0e57e4d43`; V1 read-only HEAD
+  `e368ae356a5617e95df90e0504532b4a91b7ea09`. Root checkout remains
+  `ae79aaa58cb0310df2a6dadd0d4e4a8ae9936c1b` on
+  `fix/settings-menu-viewonce-20261130`, with 189 dirty entries preserved.
+  V1 has three operator-owned dirty entries, untouched. Initial
+  `git diff --check` PASS for both Go checkouts and V1.
+- Comparison acceptance: V1 HEAD + source path/line and caller path; Go
+  before/after; classify as port regression fix, parity, improvement over V1,
+  proposal or evidence gap; state reason, actual validation and remaining limits.
+  Missing app tests alone do not prove a broken feature. No speed/memory claim
+  without measurement. Root ignored `AGENTS.md` records this operator rule.
+- Parent coordination error: pager and count writers initially received the
+  same worktree with conflicting branch-switch instructions. Current branch is
+  `fix/ai-image-count`; writers were told not to switch/reset/stash/commit and
+  to preserve each other's disjoint paths. Additional media-test lane received
+  an isolated-worktree correction. Reconcile only after terminal handoff.
+- Inventory and provider audits are source reviews, not live success evidence.
+  Follow-up in the same explorer sessions checks V1 comparisons and corrects
+  overly broad broken/works labels. In particular, Pinterest client-side slicing
+  follows V1 and is not by itself proof of the device tap defect. Extra-result
+  probes must not change provider page stride or silently skip results.
+- Count writer terminal handoff reviewed against actual diff: V1 already supports
+  model-controlled `--geser` in query text (`services/ai/aiToolRegistry.js:161`,
+  `toolkit/providers/queryBoundary.js:21-25`). Structured `amount` is a clearer
+  contract, not an entirely new capability. Current regression requests ten but
+  its provider fixture returns and asserts one image; Google Image advertises
+  amount while its handler remains single-image. Same-session correction asks
+  for actual delivered-count assertions, all advertised sources, presence-aware
+  clamping and honest legacy compatibility. No acceptance of this lane yet.
+- Count correction terminal: actual inbound fixture now sends 10 images for
+  Pinterest, Safebooru, Danbooru, Waifu, Neko and Openverse, and 10 videos for
+  pinvid; default/legacy/field-precedence/zero cases covered. Parent read the
+  bridge presence-aware clamp and new actual-send tests, reran action schema
+  focused test PASS0.012s. Google actual-ten regression remains RED and belongs
+  to the pager/provider owner; Pixiv app transport proof remains open. Count lane
+  continues in the same session for structured chooser amount and user-owned
+  NSFW Ya/Batal consent; no loosening of model `--confirm` rejection.
+- Confirmed group-activity parity gap: V1 `index.js:399-429,478-483` buffers and
+  writes message/command/sticker counters. Go `FlushGroupMemberStats` has no
+  non-test caller, so AI group stats can read stale imported counters. A separate
+  isolated writer owns the runtime hook and inbound no-double-count regressions;
+  no historical recount, data reset, schema or identity-policy change authorized.
+- Operator device reports extend this batch: incoming stickers do not elicit
+  random replies in private or bot-addressed group chats; occasional post-AI
+  stickers are not observed; explicit view-once-to-sticker conversion still
+  fails. Existing code/seam tests are not accepted as evidence of device success.
+  Separate isolated writers trace real temp pack-store candidates and typed WA
+  media download through actual inbound handlers, with V1 comparisons. V1
+  `helpers/interactive.js:143-194` uses 12 percent follow-up chance and global
+  three-minute cooldown; no unsolicited-message scheduler is requested.
+- `.pack` native interactive list is explicitly requested, alongside an audit
+  and bounded implementation of useful button/list choices across features.
+  Designer owns pack command/picker tests and the cross-feature UX inventory;
+  runtime hookup changes must be reconciled serially with the group writer.
+  Existing one-native-pack transport and per-chat new-sticker privacy stay.
+  Active legacy sharing was previously authorized; this batch does not import
+  assets, inspect private media or globalize newly captured Go stickers.
+- Native-tool lane adds evidence only, no production change. Parent read all
+  455 lines of its new app regression and reran actual inbound web-search,
+  time, seeded group-stats and boot catalog cases PASS5.709s. Provider/WA are
+  fake; anime tests require DNS and may skip offline, cancellation not newly
+  proved app-level. Group seeded-count assertions need reconciliation once the
+  new live stats hook is integrated (the querying inbound frame now counts).
+- Active lane handles (not acceptance): pager/providers `ses_dcfcdd4feffeYH3fF5vkngwjrz`;
+  count/chooser/consent `ses_dcfca1b31ffebN2wAb0Vxg15vJ`;
+  V1 improvement audit `ses_dcfca1b33ffeNkGjr6fJcB3W67`;
+  media actions `ses_dcfc54213ffejWQfdvDaJPpxth`;
+  group activity correction `ses_dcfb9d2d8ffeSAxPnwPisWpBxk`;
+  output/voice `ses_dcfb8629affe16GGefVZKFvX1t`;
+  random stickers `ses_dcfb30813ffeJeHmNe4ttfwXh4`;
+  pack picker/UX `ses_dcfb3080cffe1Frh317KqOR906`;
+  view-once sticker `ses_dcfb30806ffeQHmtNRvkC1ifww`.
+  Native evidence lane `ses_dcfb8629cffehrFMwbxpZETyWx` is terminal; artifact
+  `ai-native-runtime-20261201/internal/app/ai_native_runtime_regression_test.go`
+  remains isolated and unintegrated. Provider/V1 pagination explorer
+  `ses_dcfc54216ffejGsI16Q74nxicl` is terminal with corrected source labels.
+- No new full gate, commit, PR, merge, deploy or production mutation this batch.
+  Next: accept terminal writer handoffs, read exact artifacts, close confirmed
+  defects, write source-backed comparison, then reconcile and run full gates.
+
 ## Deploy corrective settings/stats/consent - 2026-12-01 (PR #37 merged; deployed; device QA pending)
 - PR #37 merged to `main` as `89c1e8a6cad2f1325a00bccf3734e9e3e46a7ad1`
   (tree `5e33e7b` identical to branch `c29da7c`). CI: Linux+race PASS11m32s,
@@ -4404,3 +4670,14 @@ retained historical, not rehashed as fake current reads. **Await user approval.*
 - **IMPROVED — Storage (`internal/store` vs `toolkit/db/sqliteClient.js`):** v1 membaca seluruh tabel + `JSON.parse` tiap `findOne` (`O(N)`), serta menyimpan `creditTransactions` & `messages` sebagai JSON array di dalam blob profil. v2 memakai tabel SQL ternormalisasi + index (`O(log N)`, terukur `p99 = 0.520 ms @ 10k profil`), split file `.auth/whatsmeow-<session>.sqlite` vs `.auth/app-data.sqlite` agar ratchet Signal tidak berebut writer lock dengan ledger kredit, serta pool writer 1 koneksi (`BEGIN IMMEDIATE`) + reader `NumCPU()` (`query_only`).
 - **IMPROVED — Config persistence (`internal/config` vs `detector.js` 20s tick):** v1 menulis ulang `config.json` dari memori tiap 20 detik (rawan menimpa edit manual operator). v2 hanya menulis secara atomik (`temp + fsync + rename` + `.bak`) saat `Manager.Update` dipanggil oleh `.set`, dan membaca hot-path lewat `atomic.Pointer` (`~0.4–3 ns/op, 0 alloc`).
 - **IMPROVED — Toolchain reproduciblity (`go.mod`):** direktif `go 1.27.4` membuat Go mengunduh dan memakai toolchain exact `1.27.4` tanpa menyentuh instalasi global mesin.
+- Final security review of commit 0e7e648 returned "no introduced blocker in
+  reviewed diff" after inspecting the SSRF seams, pack forwarding/no-replay,
+  group activity admission, NSFW consent, voice conversion, nested suppression,
+  search cache and admin roster check. Residuals: GET redirect may follow a
+  public origin (pre-existing policy; POST is same-origin), DM Danbooru gate is
+  stricter than V1, and admin matching fails closed on metadata mismatch.
+- Residual pack-send replay closed after that review: `packSend` now marks
+  no-retry before the native send, and a new inbound regression proves an
+  ambiguous send failure is terminal (redelivery = Duplicate, one transport
+  call). Focused pack tests PASS. Full gate rerun after the fix: PASS 44
+  packages.

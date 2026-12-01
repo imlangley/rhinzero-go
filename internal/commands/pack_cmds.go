@@ -18,21 +18,28 @@
 //     with MarkMediaFailed, so the dispatcher refunds per the media ratio and
 //     owns the single failure line.
 //
-// Unlike v1's native select-list picker, this ships the minimal truthful text
-// list — the interactive picker is a later UI task, and a fake list button that
-// does nothing would be worse than text. Pack delivery goes through the
-// injectable PackTransport so the live WhatsApp wiring stays in internal/app.
+// The `.pack`/`.pack list` picker is the v1 native select-list restored
+// (helpers/Events/pack.js showPackPicker): rows carry counts and route to the
+// guarded `.pack send <n>` command using the INVOKING prefix (v1 hardcoded ".",
+// which broke prefix-changing users). Typed commands remain fully supported.
+// More packs than one WhatsApp single-select page holds are bounded-paginated
+// with real next/previous rows so nothing is silently dropped. Pack delivery
+// goes through the injectable PackTransport; the same live object also
+// implements SendInteractive, so the picker needs no extra runtime wiring.
 package commands
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // Sentinel usage hints. The command returns them wrapped in *dispatch.UsageError
@@ -102,8 +109,10 @@ func packCmd(pd *PackDeps) dispatch.HandlerFunc {
 			return packInfo(ctx, cc, pd)
 		case "send", "kirim":
 			return packSend(ctx, cc, pd)
-		default: // "", "list", "daftar", and unknown sub-commands
-			return packList(ctx, cc, pd)
+		case "list", "daftar":
+			return packList(ctx, cc, pd, packPageArg(env.Args, 1))
+		default: // "", unknown sub-commands
+			return packList(ctx, cc, pd, 1)
 		}
 	}
 }
@@ -189,9 +198,12 @@ func packInfo(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 		stats.Name, stats.Publisher, stats.Total, stats.Animated, stats.PackCount, stats.StickersPerPack))
 }
 
-// packList prints the minimal truthful text picker; each line names the
-// `.pack send <number>` that delivers it.
-func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) error {
+// packList shows the chat's packs as the native single-select picker. The text
+// card is the same single reply only when interactive delivery is unavailable
+// or construction failed BEFORE any send. Any send error keeps its cause and
+// is returned without a second delivery. Packs are re-read for the invoking chat, so
+// a stale/foreign tap can never fetch another chat's pack.
+func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps, page int) error {
 	env := cc.Envelope
 	packs, err := pd.Store.List(ctx, env.ChatJID)
 	if err != nil {
@@ -200,7 +212,119 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 	if len(packs) == 0 {
 		return &dispatch.UsageError{Message: packEmptyHint}
 	}
+	page = clampPackPage(page, packPageCount(len(packs)))
+	if sender, ok := pd.Transport.(packInteractiveSender); ok {
+		prefix := menuPrefix(env.Prefix)
+		if msg := buildPackPicker(prefix, packs, packListBody(packs, page, prefix), page); msg != nil {
+			cc.MarkNoRetry()
+			sendErr := sender.SendInteractive(ctx, env.ChatJID, msg)
+			if sendErr == nil {
+				cc.MarkEffect()
+				return nil
+			}
+			return fmt.Errorf("pack list interactive: %w", sendErr)
+		}
+	}
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, renderPackList(packs))
+}
+
+// packInteractiveSender is forwarded by the live NewPackTransport wrapper.
+type packInteractiveSender interface {
+	SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error
+}
+
+// packPageSize leaves room inside one WhatsApp single-select page for the
+// next/previous navigation rows (10 rows is the client bound).
+const packPageSize = 8
+
+func packPageCount(total int) int {
+	if total <= 0 {
+		return 1
+	}
+	return (total + packPageSize - 1) / packPageSize
+}
+
+func clampPackPage(page, pages int) int {
+	if page < 1 {
+		return 1
+	}
+	if page > pages {
+		return pages
+	}
+	return page
+}
+
+// packPageArg reads the optional page for `.pack list <n>`.
+func packPageArg(args []string, fallback int) int {
+	if len(args) >= 2 {
+		if n, err := strconv.Atoi(strings.TrimSpace(args[1])); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+// packListBody is the picker's single body: pool count/status, the instruction,
+// and the page position when the list is bounded.
+func packListBody(packs []pack.PackInfo, page int, prefix string) string {
+	total, animated := 0, 0
+	for _, p := range packs {
+		total += p.Total
+		animated += p.Animated
+	}
+	lines := []string{
+		fmt.Sprintf("%d pack · %d sticker (%d animated)", len(packs), total, animated),
+		fmt.Sprintf("Pilih pack buat dikirim ke chat ini, atau ketik %spack send <nomor>.", prefix),
+	}
+	if pages := packPageCount(len(packs)); pages > 1 {
+		lines = append(lines, fmt.Sprintf("Halaman %d/%d", page, pages))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// buildPackPicker renders one bounded page of rows. Row ids stay well inside
+// WhatsApp's limits: the id is prefix + a registered `.pack send <n>` /
+// `.pack list <n>` command and never a JID. Titles are counted in codepoints;
+// the count suffix is reserved first so it is never the part truncated away.
+func buildPackPicker(prefix string, packs []pack.PackInfo, body string, page int) *waE2E.Message {
+	page = clampPackPage(page, packPageCount(len(packs)))
+	start := (page - 1) * packPageSize
+	end := min(start+packPageSize, len(packs))
+	section := interactive.ListSection{
+		Title:          "Pack",
+		HighlightLabel: fmt.Sprintf("%d PACK", len(packs)),
+		Rows:           make([]interactive.ListRow, 0, end-start),
+	}
+	for _, p := range packs[start:end] {
+		suffix := fmt.Sprintf(" · %dst %da", p.Total, p.Animated)
+		section.Rows = append(section.Rows, interactive.ListRow{
+			Title: clampRunes(p.Name, max(1, 24-len([]rune(suffix)))) + suffix,
+			RowID: fmt.Sprintf("%spack send %d", prefix, p.Number),
+		})
+	}
+	sections := []interactive.ListSection{section}
+	nav := interactive.ListSection{Title: "Navigasi"}
+	if page > 1 {
+		nav.Rows = append(nav.Rows, interactive.ListRow{
+			Title: "◀ Halaman sebelumnya",
+			RowID: fmt.Sprintf("%spack list %d", prefix, page-1),
+		})
+	}
+	if page < packPageCount(len(packs)) {
+		nav.Rows = append(nav.Rows, interactive.ListRow{
+			Title: "Halaman berikutnya ▶",
+			RowID: fmt.Sprintf("%spack list %d", prefix, page+1),
+		})
+	}
+	if len(nav.Rows) > 0 {
+		sections = append(sections, nav)
+	}
+	msg, err := interactive.BuildListMessage("Sticker Pack", body, "Pilih Pack", "", sections, "Pilih pack")
+	if err != nil {
+		slog.Warn("pack_list_build_failed", "err", err.Error())
+		return nil
+	}
+	return msg
 }
 
 // renderPackList builds the text picker body from the chat's packs.
@@ -240,6 +364,8 @@ func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 		return fmt.Errorf("pack send: %w", err)
 	}
 	defer bundle.Remove()
+	// One-shot native send: an ambiguous transport error must never be replayed.
+	cc.MarkNoRetry()
 
 	_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, "⏳")
 	if err := pd.Transport.SendStickerPack(ctx, env.ChatJID, bundle); err != nil {
