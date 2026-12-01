@@ -264,3 +264,42 @@ func TestPackListAmbiguousSendIsFinalNoReplay(t *testing.T) {
 		t.Fatalf("redelivery re-attempted the picker: %d", len(adapter.pickers))
 	}
 }
+
+// packFailingBundle fails the native pack send to prove the retry journal never
+// replays an ambiguous one-shot send.
+type packFailingBundle struct {
+	packFakeAdapter
+	err   error
+	calls int
+}
+
+func (f *packFailingBundle) SendStickerPack(context.Context, string, *pack.Bundle) error {
+	f.calls++
+	return f.err
+}
+
+// TestPackSendAmbiguousFailureIsNotReplayed: a native send error is terminal;
+// the redelivered frame is a duplicate and the transport is called once.
+func TestPackSendAmbiguousFailureIsNotReplayed(t *testing.T) {
+	a, _ := e2eApp(t)
+	adapter := &packFailingBundle{err: errPickerSend}
+	a.mu.Lock()
+	a.pending.pack.Transport = NewPackTransport(adapter, nil)
+	a.mu.Unlock()
+	if err := a.packCache.Capture(context.Background(), "6282223334444@s.whatsapp.net", testSticker(t, 18)); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	ev := dmEvent("pack-send-fail", "6282223334444@s.whatsapp.net", "6282223334444@s.whatsapp.net", ".pack send 1")
+	if got := a.HandleInboundMessage(context.Background(), ev); got == dispatch.ResultOK {
+		t.Fatal("ambiguous pack send reported success")
+	}
+	if adapter.calls != 1 {
+		t.Fatalf("transport calls = %d, want 1", adapter.calls)
+	}
+	if got := a.HandleInboundMessage(context.Background(), ev); got != dispatch.ResultDuplicate {
+		t.Fatalf("redelivery = %v, want Duplicate", got)
+	}
+	if adapter.calls != 1 {
+		t.Fatalf("redelivery re-sent the pack: %d calls", adapter.calls)
+	}
+}

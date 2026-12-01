@@ -364,6 +364,8 @@ func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 		return fmt.Errorf("pack send: %w", err)
 	}
 	defer bundle.Remove()
+	// One-shot native send: an ambiguous transport error must never be replayed.
+	cc.MarkNoRetry()
 
 	_ = cc.Reply.React(ctx, env.ChatJID, env.MessageID, "⏳")
 	if err := pd.Transport.SendStickerPack(ctx, env.ChatJID, bundle); err != nil {
