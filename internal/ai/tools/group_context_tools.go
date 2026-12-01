@@ -3,7 +3,13 @@ package tools
 // Native chat-context tools from v1 buildToolsArray: get_group_info,
 // get_user_info, get_user_stats, get_group_stats, get_group_leaderboard.
 // Group outputs use a strict field whitelist verified by the parent callback;
-// no plan, credits, history, contact data, invite links or full roster leaks.
+// no credits/balance, history, contact data, invite links or full roster leaks.
+// The one exception is deliberate: get_user_stats for the CURRENT speaker
+// returns that speaker's own plan/XP/usage (v1 getSelfStats), because the
+// requester asked for their own numbers; group-local counters stay the only
+// shape for any other member. Group-local counters exist only where
+// group_member_stats has rows (v1 getGroupSummary skips members without one),
+// so an empty table must stay hasData=false rather than a reconstructed archive.
 
 import (
 	"bytes"
@@ -19,6 +25,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
 const (
@@ -162,7 +169,9 @@ func resolveToolTarget(raw, viewer string, isGroup bool, members []string) (stri
 func verifiedGroupTarget(raw string, tc ai.ToolContext, info ToolGroupInfo) (string, error) {
 	target, ok := resolveToolTarget(raw, tc.SenderJID, true, canonicalMembers(info.Members))
 	if !ok {
-		return "", fmt.Errorf("member identity not verified in this group")
+		// Unverifiable is not the same as proven outsider: rosters carry one
+		// namespace (PN or LID) and an unlisted form may still be the sender.
+		return "", fmt.Errorf("target identity not verified in this group (unverified PN/LID guesses are refused); omit user_tag for your own stats")
 	}
 	return target, nil
 }
@@ -230,7 +239,9 @@ func currentGroupInfo(ctx context.Context, c *Catalog, tc ai.ToolContext) (ToolG
 			}
 		}
 		if !inGroup {
-			return ToolGroupInfo{}, fmt.Errorf("group info denied: viewer not a member")
+			// Rosters carry one namespace form (PN or LID); an unmatched viewer
+			// is unverified, not proven absent, so the error must not claim that.
+			return ToolGroupInfo{}, fmt.Errorf("group info denied: viewer membership not verified for this roster")
 		}
 	}
 	return sanitizeGroupInfo(info), nil
@@ -389,11 +400,23 @@ func newUserInfoTool(c *Catalog) ai.Tool {
 	}
 }
 
+// selfStatsJSON is the requester's own profile view (v1 getSelfStats shape).
+// Credit/balance fields stay out: this result can be read in a group chat.
+func selfStatsJSON(p *store.Profile, scope, jid string) (string, error) {
+	return marshalChatResult(map[string]any{"ok": true, "scope": scope,
+		"data": map[string]any{
+			"jid": jid, "plan": p.Plan, "xp": p.XP, "aiUsageCount": p.AIUsageCount,
+			"commandCount": p.CommandCount, "memberSince": time.UnixMilli(p.CreatedAt).UTC().Format("2006-01-02"),
+			"lastActive": time.UnixMilli(p.UpdatedAt).UTC().Format("2006-01-02"),
+		},
+	}, "members", chatToolOutputMax)
+}
+
 func newUserStatsTool(c *Catalog) ai.Tool {
 	return webTool{
 		catalog:     c,
 		name:        "get_user_stats",
-		description: "Usage stats with a strict chat boundary: DM returns only the current speaker's plan/XP/AI usage; group returns group-local messages/commands/stickers for self or a verified same-group member. Other users' private profiles are never exposed.",
+		description: "Usage stats with a strict chat boundary: DM returns only the current speaker's plan/XP/AI usage; group returns the current speaker's own plan/XP/AI usage (no credit) or group-local messages/commands/stickers for a verified same-group member. Other users' private profiles are never exposed.",
 		parameters:  json.RawMessage(`{"type":"object","properties":{"user_tag":{"type":"string"}}}`),
 		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
 			var args struct {
@@ -408,35 +431,41 @@ func newUserStatsTool(c *Catalog) ai.Tool {
 			if err := ctx.Err(); err != nil {
 				return "", fmt.Errorf("tools: %w", err)
 			}
+			viewer := canonicalJID(tc.SenderJID)
+			if viewer == "" {
+				return "", fmt.Errorf("stats unavailable: no sender identity")
+			}
+			tag := strings.TrimSpace(args.UserTag)
 			if !tc.IsGroup {
 				// v1 rule: private chat always resolves to the sender.
-				if tag := strings.TrimSpace(args.UserTag); tag != "" {
+				if tag != "" {
 					requested, ok := resolveToolTarget(tag, tc.SenderJID, false, nil)
-					if !ok || requested != canonicalJID(tc.SenderJID) {
+					if !ok || requested != viewer {
 						return "", fmt.Errorf("only the current user is available in a private chat")
 					}
 				}
-				p, err := c.opts.DB.GetProfile(ctx, canonicalJID(tc.SenderJID))
+				p, err := c.opts.DB.GetProfile(ctx, viewer)
 				if err != nil {
 					return "", fmt.Errorf("no stats yet for this user: %w", err)
 				}
-				return marshalChatResult(map[string]any{"ok": true, "scope": "private_self",
-					"data": map[string]any{
-						"plan": p.Plan, "xp": p.XP, "aiUsageCount": p.AIUsageCount,
-						"commandCount": p.CommandCount, "memberSince": time.UnixMilli(p.CreatedAt).UTC().Format("2006-01-02"),
-						"lastActive": time.UnixMilli(p.UpdatedAt).UTC().Format("2006-01-02"),
-					},
-				}, "members", chatToolOutputMax)
+				return selfStatsJSON(p, "private_self", viewer)
+			}
+			// Self needs no roster proof: this frame already authenticated the
+			// sender in this chat, and a group roster lists only one namespace
+			// form (PN or LID) for the same person. Roster verification stays
+			// mandatory for every other target below.
+			if tag == "" || canonicalJID(tag) == viewer {
+				p, err := c.opts.DB.GetProfile(ctx, viewer)
+				if err != nil {
+					return "", fmt.Errorf("no stats yet for this user: %w", err)
+				}
+				return selfStatsJSON(p, "group_self", viewer)
 			}
 			info, err := currentGroupInfo(ctx, c, tc)
 			if err != nil {
 				return "", err
 			}
-			rawTarget := strings.TrimSpace(args.UserTag)
-			if rawTarget == "" {
-				rawTarget = tc.SenderJID
-			}
-			member, err := verifiedGroupTarget(rawTarget, tc, info)
+			member, err := verifiedGroupTarget(tag, tc, info)
 			if err != nil {
 				return "", err
 			}

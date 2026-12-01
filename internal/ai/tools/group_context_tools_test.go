@@ -82,7 +82,7 @@ func TestAIParityGroupInfoPrivacy(t *testing.T) {
 		t.Fatalf("DM group info must fail: %+v", dm)
 	}
 	outsider, _ := runContextTool(t, c, "get_group_info", ai.ToolContext{ChatJID: testGroupJID, SenderJID: "outsider@lid", IsGroup: true}, `{}`)
-	if !outsider.IsError || !strings.Contains(outsider.Content, "viewer not a member") {
+	if !outsider.IsError || !strings.Contains(outsider.Content, "membership not verified") {
 		t.Fatal("owner being present must not authorize an unrelated viewer")
 	}
 }
@@ -173,6 +173,62 @@ func TestAIParityUserStatsBoundary(t *testing.T) {
 	cross, _ := runContextTool(t, c, "get_user_stats", tc, `{"user_tag":"62811@lid"}`)
 	if !cross.IsError {
 		t.Fatalf("same digit PN/LID must fail: %+v", cross)
+	}
+}
+
+func TestAIParityUserStatsSelfNeedsNoRosterNamespace(t *testing.T) {
+	c := contextCatalog(t)
+	if _, err := c.opts.DB.GetOrCreateProfile(context.Background(), "62811@s.whatsapp.net", "Rhin"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if err := c.opts.DB.RecordAITurn(context.Background(), "62811@s.whatsapp.net", 7); err != nil {
+		t.Fatalf("seed xp: %v", err)
+	}
+	// LID-addressed roster: the sender's phone form is not listed, which is the
+	// device failure ("not a member") for the same person.
+	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
+		return ToolGroupInfo{
+			JID: testGroupJID, Subject: "Rhin Test", MemberCount: 2, AdminCount: 1,
+			Admins: []string{"62811@lid"}, Members: []string{"62811@lid", "62812@s.whatsapp.net"},
+		}, nil
+	}
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	self, err := runContextTool(t, c, "get_user_stats", tc, `{}`)
+	if err != nil || self.IsError {
+		t.Fatalf("group self stats = %+v, err %v", self, err)
+	}
+	for _, want := range []string{`"scope":"group_self"`, `"jid":"62811@s.whatsapp.net"`, `"xp":7`, `"aiUsageCount":1`} {
+		if !strings.Contains(self.Content, want) {
+			t.Fatalf("group self stats missing %s: %q", want, self.Content)
+		}
+	}
+	if strings.Contains(self.Content, "62811@lid") || strings.Contains(strings.ToLower(self.Content), "credit") {
+		t.Fatalf("group self stats leaked namespace/credit: %q", self.Content)
+	}
+	// A foreign target stays fail-closed with the same roster, and an
+	// unverifiable tag is reported as unverified, not as a proven outsider.
+	foreign, _ := runContextTool(t, c, "get_user_stats", tc, `{"user_tag":"62813@s.whatsapp.net"}`)
+	if !foreign.IsError || !strings.Contains(foreign.Content, "not verified") {
+		t.Fatalf("foreign group target must stay denied: %+v", foreign)
+	}
+	// With the viewer verified in the roster, the denial comes from the target
+	// check and same-digit PN/LID tags still never resolve to each other.
+	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
+		return ToolGroupInfo{
+			JID: testGroupJID, Subject: "Rhin Test", MemberCount: 3, AdminCount: 1,
+			Admins: []string{"62811@s.whatsapp.net"}, Members: []string{"62811@s.whatsapp.net", "62812@s.whatsapp.net", "62811@lid"},
+		}, nil
+	}
+	foreign, _ = runContextTool(t, c, "get_user_stats", tc, `{"user_tag":"62813@s.whatsapp.net"}`)
+	if !foreign.IsError || !strings.Contains(foreign.Content, "target identity not verified") {
+		t.Fatalf("foreign target must fail on the target check: %+v", foreign)
+	}
+	cross, _ := runContextTool(t, c, "get_user_stats", tc, `{"user_tag":"62811@lid"}`)
+	if !cross.IsError {
+		t.Fatalf("same-digit PN/LID tag must stay denied: %+v", cross)
+	}
+	if strings.Contains(cross.Content, `"jid"`) {
+		t.Fatalf("cross-namespace tag returned stats: %+v", cross)
 	}
 }
 

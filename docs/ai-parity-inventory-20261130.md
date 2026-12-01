@@ -252,8 +252,8 @@ Allowlist `webTools.js:3706-3712`; caps search 5 / fetch 6 / anime 2 / lyrics 2 
 | web_fetch | :253 | url **or urls[]** (1-8), format, max_characters, extract_depth, query (:1378-1430,:2204-2287); model WEB_FETCH_MODEL :2156 | `web_fetch.go` + per-turn cache/read receipts, case-sensitive path/query keys (fix v1 bug), one forced missing-source batch within budget. App current+quote trusted context actually wired; no model/history/document-derived sources. Fake gateway/runtime tests; Jikan semantic bridge outside page cache. |
 | web_crawl | :296 | source declaration only; provider unavailable per operator | **OUT**, never offer/call/advertise |
 | time_current_time | :366 | timezone/format | `time_tool.go` — IANA zones + v1 formats; `get_time_wib` kept as compat alias |
-| get_group_info / get_user_info | :381/:393 | group ctx, wired interactive.js:1785-1892 | `group_context_tools.go` + app metadata callbacks wired; trusted current-chat/target guards, sensitive fields restricted |
-| get_user_stats / get_group_stats / get_group_leaderboard | :408/:427/:440 | user_tag/metric/limit | `group_context_tools.go` + store queries wired with privacy/owner-not-member regression; bounded group-local counters only |
+| get_group_info / get_user_info | :381/:393 | group ctx, wired interactive.js:1785-1892 | `group_context_tools.go` + app metadata callbacks; current requester's verified stanza PN/LID pair normalizes their own roster/admin entry without appending a second member. Foreign/missing frame and unverified targets remain denied; no digit inference. Device-discovered correction has real inbound regressions, not yet a device retest. |
+| get_user_stats / get_group_stats / get_group_leaderboard | :408/:427/:440 | user_tag/metric/limit | Self reads the requester's profile (group: no credits), following actual `interactive.js:1736-1751`/`getSelfStats`, not the misleading declaration alone. Other targets expose bounded group-local counters only. `FlushGroupMemberStats` has no live caller, so group activity rows can be imported/stale; no complete/current group archive claim. |
 | anime_manga_lookup | animeTools.js:869 | search/info/top/seasonal/characters/recommendations + origin/media_type/limit/filter :878-913; Jikan URL bridge :839-867; breaker :651-684 | AniList-primary actions/origin, action-preserving bounded Jikan fallback, cancellation intact, breaker3fail/90s and 429 Retry-After single retry clamp15s/default6s. Usage/adult declines do not trip breaker. Known adult flags and child target checked; Jikan recommendations without adult metadata are not claimed verified-safe. Parent focused PASS; no live schema proof. |
 | search_lyrics | lyricsTool.js:7-24 | title; NOT FOUND → web fallback | `lyrics.go` — registered only with a real backend; app wires it to the existing `.lyrics` Termai lookup |
 
@@ -318,6 +318,14 @@ D1 reset scope/guard · D2 command policy/bridge enable · D3 facts/action-memor
   PT_INTERP/PT_DYNAMIC; it was not executed. No release or production mutation.
 
 ## 8. Unverified scope
+
+December1 corrective batch: a device report proved the prior group self-stats
+membership check wrong for a PN sender with a LID roster. Self/profile and the
+current viewer's info/group callbacks now have actual inbound/PEL/store
+regressions with the trusted stanza pair. Opposite-namespace identities for
+other members remain unverified without a trusted mapping; group-local
+aggregation is still not wired, so existing counters are not a current census.
+These are explicit implementation limits, not evidence that every tool works.
 
 Runtime tests here use synthetic envelopes/temp DBs/fake providers and transport,
 not production. No live config/.env access, provider calls or WA device execution.
