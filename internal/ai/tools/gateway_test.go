@@ -53,6 +53,7 @@ func TestGatewayFetchTool(t *testing.T) {
 	defer srv.Close()
 
 	c := NewCatalog(nil, CatalogOptions{APIBaseURL: srv.URL, APIKey: "gate-key", HTTPClient: srv.Client()})
+	c.lookupIP = publicTestLookup
 	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(),
 		ai.ToolCall{Name: "web_fetch", Arguments: json.RawMessage(`{"url":"https://example.com/"}`)})
 	if err != nil {

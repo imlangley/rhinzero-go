@@ -68,6 +68,10 @@ type ChatRequest struct {
 	Temperature float64       `json:"temperature,omitempty"`
 	Tools       []ToolSpec    `json:"tools,omitempty"`
 	Timeout     time.Duration `json:"timeout,omitempty"`
+	// FallbackTiers overrides the default chat model chain. Nil uses the tier's
+	// initial-turn chain; a non-nil empty slice pins the requested model.
+	FallbackTiers []ModelTier `json:"-"`
+	MaxAttempts   int         `json:"-"` // per model: default/cap 3; PEL handoff/recovery/synthesis use 2
 }
 
 // TokenUsage reports billed usage from a completion.
@@ -83,7 +87,7 @@ type ChatResponse struct {
 	FinishReason string     `json:"finishReason,omitempty"` // stop | tool_calls | length | error
 	ToolCalls    []ToolCall `json:"toolCalls,omitempty"`
 	Usage        TokenUsage `json:"usage"`
-	Model        string     `json:"model,omitempty"`
+	Model        string     `json:"model,omitempty"` // successful request alias, required for phase pinning
 }
 
 // Provider is a chat-completion backend.
@@ -93,10 +97,11 @@ type Provider interface {
 
 // ImageEditRequest describes one image edit/generation job.
 type ImageEditRequest struct {
-	Prompt    string    `json:"prompt"`
-	Image     MediaPart `json:"image,omitempty"` // empty = generate from prompt
-	Preset    string    `json:"preset,omitempty"`
-	MaxImages int       `json:"maxImages,omitempty"`
+	Prompt     string                  `json:"prompt"`
+	Image      MediaPart               `json:"image,omitempty"` // empty = generate from prompt
+	Preset     string                  `json:"preset,omitempty"`
+	MaxImages  int                     `json:"maxImages,omitempty"`
+	Generation *ImageGenerationOptions `json:"generation,omitempty"` // per-request overlay; nil preserves env defaults
 }
 
 // ImageEditResponse returns the produced image bytes.
@@ -129,20 +134,30 @@ type ToolSpec struct {
 // ToolContext carries per-turn chat facts a tool may need, already resolved
 // by the router. Tools must treat these as authoritative (pre-validated).
 type ToolContext struct {
-	ChatJID   string
-	SenderJID string
-	UserText  string
-	IsGroup   bool
-	IsOwner   bool
-	IsAdmin   bool
-	HasMedia  bool
+	ChatJID       string
+	SenderJID     string
+	UserText      string
+	IsGroup       bool
+	IsOwner       bool
+	IsAdmin       bool
+	HasMedia      bool
+	MediaKind     string // trusted selected source: image/sticker/video/audio/document/pdf
+	HasURL        bool   // trusted current/quoted URL presence
+	IsBotAdmin    bool
+	VoiceLimitHit bool // trusted provider quota state, never model-selected
+	// MemoryConsent is set by the parent only when the CURRENT direct user
+	// prose explicitly authorizes memory. Never inferred from args, quotes,
+	// documents, web content or model output.
+	MemoryConsent bool
 }
 
 // ToolResult is the outcome of a tool execution, fed back to the model as a
 // tool-role message.
 type ToolResult struct {
-	Content string `json:"content"`
-	IsError bool   `json:"isError"`
+	Content  string `json:"content"`
+	IsError  bool   `json:"isError"`
+	Terminal bool   `json:"-"` // delivery/feedback already owned by the action
+	NoWork   bool   `json:"-"` // terminal usage/denial; caller refunds its AI lease
 }
 
 // Tool is one executable tool. Execute receives raw JSON arguments exactly

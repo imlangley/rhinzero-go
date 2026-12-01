@@ -1,8 +1,8 @@
 // document_cmds_test.go — offline coverage for the PDF command family:
 // registration, the .docinfo card, page-range clamps, honest error mapping
 // (invalid/encrypted/scan/non-PDF/missing-dependency), the untrusted-data
-// docask prompt with no history/tools, and the ≤8000-rune chat vs .txt
-// document send shapes.
+// docask prompt through the history-bearing engine with no tools, and the
+// ≤8000-rune chat vs .txt document send shapes.
 //
 // Contract under test: the handler NEVER replies on a no-work path. It returns
 // *dispatch.UsageError (dispatcher refunds in FULL and sends the single
@@ -18,9 +18,12 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
+	"github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -288,14 +291,35 @@ func TestPdfTextClampedRangeNoticesTruthfully(t *testing.T) {
 
 // --- .docask ---------------------------------------------------------------
 
+// newDocAskEngine wires a real engine over a temp DB + catalog: RunTurn
+// requires both, and the history it reads/writes is the contract under test.
+func newDocAskEngine(t *testing.T, provider ai.Provider) *pel.Engine {
+	t.Helper()
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: t.TempDir() + "/docask.sqlite"})
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return &pel.Engine{
+		Provider: provider,
+		Tools:    tools.NewCatalog(nil, tools.CatalogOptions{DB: db}),
+		DB:       db,
+		Config:   config.Env{MaxTokens: 512},
+		Prompt:   testComposeInput(t),
+	}
+}
+
 // docAskHarness wires a fake AI provider onto the family and returns the
 // harness plus the capturing provider.
 func docAskHarness(t *testing.T) (*docHarness, *fakeAIProvider) {
 	t.Helper()
 	h := newDocHarness(t, samplePDF)
+	withExtractor(t, docExtractor(
+		func() ([]byte, []byte, error) { return []byte("isi dokumen"), nil, nil },
+		func() ([]byte, []byte, error) { return []byte("Pages: 1\n"), nil, nil }))
 	provider := &fakeAIProvider{reply: "ringkasannya: alpha."}
 	h.provider = provider
-	h.deps.AI = &pel.Engine{Provider: provider, Prompt: testComposeInput(t)}
+	h.deps.AI = newDocAskEngine(t, provider)
 	return h, provider
 }
 
@@ -311,7 +335,7 @@ func TestDocAskPromptIsDocumentOnlyUntrusted(t *testing.T) {
 	if provider.called != 1 {
 		t.Fatalf("provider called %d times, want 1", provider.called)
 	}
-	// Exactly system + one user message: no history, no tools.
+	// A fresh chat is exactly system + the new document turn.
 	if len(provider.req.Messages) != 2 {
 		t.Fatalf("messages = %d, want 2 (system + doc prompt): %+v", len(provider.req.Messages), provider.req.Messages)
 	}
@@ -360,4 +384,118 @@ func TestDocAskNoProviderIsUsage(t *testing.T) {
 func TestDocAskBadRangeIsUsage(t *testing.T) {
 	h, _ := docAskHarness(t)
 	h.wantUsage(t, "docask", "9-3|apa isinya?", "range")
+}
+
+// History is retained (v1 ai() reads the chat slice) but scoped to this chat:
+// another chat's recent facts must never reach the document turn.
+func TestDocAskKeepsHistoryScopedToChat(t *testing.T) {
+	h, provider := docAskHarness(t)
+	ctx := context.Background()
+	if err := h.deps.AI.DB.ReplaceCompactedHistory(ctx, userJID, "ringkasan lama proyek alpha", []store.AIMessage{
+		{ChatJID: userJID, SenderJID: userJID, Role: "user", Content: "fakta sebelumnya dari chat ini", TokenEst: 5},
+	}); err != nil {
+		t.Fatalf("seed history: %v", err)
+	}
+	if err := h.deps.AI.DB.AppendAIMessage(ctx, "628999999999@s.whatsapp.net", "628999999999@s.whatsapp.net",
+		"user", "rahasia chat lain jangan bocor", 5); err != nil {
+		t.Fatalf("seed other chat: %v", err)
+	}
+	if err := h.run(t, "docask", "1-1|apa hubungannya?"); err != nil {
+		t.Fatalf("docask: %v", err)
+	}
+	var all strings.Builder
+	for _, m := range provider.req.Messages {
+		all.WriteString(m.Text)
+		all.WriteString("\n")
+	}
+	got := all.String()
+	for _, want := range []string{"ringkasan lama proyek alpha", "fakta sebelumnya dari chat ini", "[DOCUMENT CONTEXT]", "apa hubungannya?"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("request missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "rahasia chat lain") {
+		t.Errorf("other chat history leaked into the document turn:\n%s", got)
+	}
+}
+
+// One accepted turn is persisted as exactly the user document turn plus the
+// assistant answer (engine rows, not a handler-side fake).
+func TestDocAskPersistsOneUserAndAssistantRow(t *testing.T) {
+	h, provider := docAskHarness(t)
+	if err := h.run(t, "docask", "1-1|ringkas dong"); err != nil {
+		t.Fatalf("docask: %v", err)
+	}
+	rows, err := h.deps.AI.DB.ListAIMessages(context.Background(), userJID, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2 (user+assistant): %+v", len(rows), rows)
+	}
+	if rows[0].Role != string(ai.RoleUser) || !strings.Contains(rows[0].Content, "[DOCUMENT CONTEXT]") {
+		t.Errorf("user row = %+v", rows[0])
+	}
+	if rows[1].Role != string(ai.RoleAssistant) || rows[1].Content != provider.reply {
+		t.Errorf("assistant row = %+v", rows[1])
+	}
+}
+
+// An empty completion is a usage outcome with the user row retained and no
+// fabricated assistant turn (engine contract, not a handler fake).
+func TestDocAskEmptyCompletionRetainsUserTurn(t *testing.T) {
+	h, provider := docAskHarness(t)
+	provider.reply = "   "
+	err := h.run(t, "docask", "1-1|ringkas dong")
+	ue, ok := err.(*dispatch.UsageError)
+	if !ok {
+		t.Fatalf("err = %v, want *dispatch.UsageError", err)
+	}
+	if !strings.Contains(ue.Message, "ga dapet jawaban") {
+		t.Errorf("usage message = %q", ue.Message)
+	}
+	if len(h.media.replies) != 0 {
+		t.Errorf("empty completion must not reply: %v", h.media.replies)
+	}
+	rows, lerr := h.deps.AI.DB.ListAIMessages(context.Background(), userJID, 0)
+	if lerr != nil {
+		t.Fatalf("list: %v", lerr)
+	}
+	if len(rows) != 1 || rows[0].Role != string(ai.RoleUser) {
+		t.Fatalf("rows = %+v, want one retained user row", rows)
+	}
+}
+
+// Global PEL must not turn the document turn into a tool round.
+func TestDocAskForceDirectIgnoresPEL(t *testing.T) {
+	h, provider := docAskHarness(t)
+	h.deps.AI.Config.PELEnabled = true
+	if err := h.run(t, "docask", "1-1|ringkas dong"); err != nil {
+		t.Fatalf("docask: %v", err)
+	}
+	if provider.called != 1 {
+		t.Fatalf("provider called %d times, want 1 direct completion", provider.called)
+	}
+	if len(provider.req.Tools) != 0 {
+		t.Errorf("docask must offer no tools, got %d", len(provider.req.Tools))
+	}
+}
+
+// A long answer keeps the v1 sendTextOrDocument shape: .txt, not a bubble.
+func TestDocAskLongAnswerGoesToTextDocument(t *testing.T) {
+	h, provider := docAskHarness(t)
+	provider.reply = strings.Repeat("z", document.MaxDirectChatChars+100)
+	if err := h.run(t, "docask", "1-1|ringkas dong"); err != nil {
+		t.Fatalf("docask: %v", err)
+	}
+	if len(h.media.replies) != 0 {
+		t.Errorf("long answer must not be a chat bubble: %v", h.media.replies)
+	}
+	if len(h.media.docs) != 1 {
+		t.Fatalf("docs = %d, want 1", len(h.media.docs))
+	}
+	doc := h.media.docs[0]
+	if doc.mime != "text/plain" || !strings.HasSuffix(doc.fileName, ".txt") || !strings.Contains(string(doc.data), "zzz") {
+		t.Errorf("doc = %+v, want text/plain *.txt answer", doc)
+	}
 }

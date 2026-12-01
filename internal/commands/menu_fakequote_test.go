@@ -8,10 +8,11 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-// TestMenuFakeQuoteVariants pins the fake-quote contract: interactive-product,
-// interactive-order and location send the text menu first, then exactly one
-// interactive list whose contextInfo quotes the v1-shaped product/order/
-// location card. Rows never carry a description.
+// TestMenuFakeQuoteVariants pins the fake-quote contract: interactive-product
+// and interactive-order send exactly one interactive list whose contextInfo
+// quotes the v1-shaped product/order card. Location is a real-quote variant now
+// (TestMenuRealQuoteNotFabricated), never a fabricated location card. Rows never
+// carry a description.
 func TestMenuFakeQuoteVariants(t *testing.T) {
 	cases := []struct {
 		variant string
@@ -19,7 +20,6 @@ func TestMenuFakeQuoteVariants(t *testing.T) {
 	}{
 		{"interactive-product", func(ci *waE2E.ContextInfo) bool { return ci.GetQuotedMessage().GetProductMessage() != nil }},
 		{"interactive-order", func(ci *waE2E.ContextInfo) bool { return ci.GetQuotedMessage().GetOrderMessage() != nil }},
-		{"location", func(ci *waE2E.ContextInfo) bool { return ci.GetQuotedMessage().GetLocationMessage() != nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.variant, func(t *testing.T) {
@@ -32,12 +32,14 @@ func TestMenuFakeQuoteVariants(t *testing.T) {
 			if err := invokeUX(t, h, uxEnvelope("menu", tc.variant), true); err != nil {
 				t.Fatal(err)
 			}
-			out := h.msgr.replies[len(h.msgr.replies)-1]
-			if !strings.Contains(out, "KATEGORI") {
-				t.Fatalf("%s lost the text fallback: %q", tc.variant, out)
+			if len(h.msgr.replies) != 0 {
+				t.Fatalf("%s sent a redundant text bubble: %v", tc.variant, h.msgr.replies)
 			}
 			if len(sent) != 1 {
 				t.Fatalf("%s interactive sends = %d, want 1", tc.variant, len(sent))
+			}
+			if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "KATEGORI") {
+				t.Fatalf("%s lost the summary from its interactive body: %q", tc.variant, out)
 			}
 			im := sent[0].GetViewOnceMessage().GetMessage().GetInteractiveMessage()
 			if im == nil {
@@ -85,10 +87,8 @@ func TestMenuSubmenuContentFakeQuote(t *testing.T) {
 // text rides an ExtendedTextMessage quoting the synthetic product card, while
 // the interactive list stays plain (no contextInfo, no media header).
 func TestMenuCatalogTextFakeQuote(t *testing.T) {
-	path := useTempThumbnail(t, testJPEG)
+	path := useTempThumbnail(t, realMenuJPEG(t, 64))
 	t.Setenv("RHINZERO_MENU_THUMBNAIL", path)
-	resetMenuThumbnailCache()
-	t.Cleanup(resetMenuThumbnailCache)
 
 	h := newHarness(t)
 	var sent []*waE2E.Message

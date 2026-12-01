@@ -29,7 +29,7 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
-	"github.com/imlangley/rhinzero-go/internal/ai/composer"
+	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -139,7 +139,7 @@ func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, 
 	if err := document.ValidatePDF(data); err != nil {
 		return document.Result{}, classifyExtractErr(err)
 	}
-	ex := newDocumentExtractor()
+	ex := d.extractor()
 	if err := ex.Available(); err != nil {
 		return document.Result{}, classifyExtractErr(err)
 	}
@@ -148,6 +148,15 @@ func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, 
 		return document.Result{}, classifyExtractErr(err)
 	}
 	return res, nil
+}
+
+// extractor returns the per-instance seam when wired, else the native
+// package-default extractor. Production leaves the seam nil.
+func (d *documentCommands) extractor() *document.Extractor {
+	if d != nil && d.deps != nil && d.deps.DocExtractor != nil {
+		return d.deps.DocExtractor
+	}
+	return newDocumentExtractor()
 }
 
 // sendText sends the result as a chat bubble when it fits the direct-chat
@@ -239,7 +248,7 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		if !documentPresent(env) {
 			return &dispatch.UsageError{Message: "reply PDF lalu tanya isi dokumennya\n\ncara pake:\n- .docask 23-30|ringkas isi dokumen ini (reply PDF)\n- .askpdf hal 23-30 apa poin pentingnya? (reply PDF)"}
 		}
-		if d.deps == nil || d.deps.AI == nil || d.deps.AI.Provider == nil {
+		if d.deps == nil || d.deps.AI == nil || d.deps.AI.Provider == nil || d.deps.AI.DB == nil || d.deps.AI.Tools == nil {
 			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya"}
 		}
 		data, derr := d.resolveDocBytes(ctx, env)
@@ -255,39 +264,37 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 			return xerr
 		}
 
-		// Untrusted-data prompt: answer only from the document, no web tools,
-		// no prior chat history (v1 tools.js:187-196).
+		// v1 tools.js:174-205 calls ai() with the full document prompt, the
+		// sender/chat ids and enableWebSearch:false. That is the engine turn:
+		// retained chat history + summary, Main model routing, no tools. The
+		// document body stays untrusted context and the question is the only
+		// new instruction.
 		prompt := document.DocumentContextPrompt(document.RangeLabel(res.Range), document.ContextText(res.Text), question)
-		msgs, cerr := d.composeDocAsk(prompt)
-		if cerr != nil {
-			return cerr
-		}
-		resp, perr := d.deps.AI.Provider.Complete(ctx, ai.ChatRequest{
-			Tier:      ai.TierMain,
-			Messages:  msgs,
-			MaxTokens: d.deps.AI.Config.MaxTokens,
+		result, rerr := d.deps.AI.RunTurn(ctx, pel.TurnRequest{
+			ChatJID:     env.ChatJID,
+			SenderJID:   env.SenderJID,
+			Text:        prompt,
+			ForceDirect: true,
+			ToolContext: ai.ToolContext{
+				ChatJID:   env.ChatJID,
+				SenderJID: env.SenderJID,
+				IsGroup:   env.IsGroup,
+				IsOwner:   cc.IsOwner,
+				IsAdmin:   cc.IsGroupAdmin,
+				HasMedia:  true,
+			},
+			Turn: d.deps.buildTurnContext(ctx, cc),
 		})
-		if perr != nil {
-			return aiConfigError(fmt.Errorf("document: docask completion: %w", perr))
+		if rerr != nil {
+			if errors.Is(rerr, pel.ErrEmptyCompletion) {
+				return &dispatch.UsageError{Message: "ga dapet jawaban dari AI, coba lagi"}
+			}
+			return aiConfigError(fmt.Errorf("document: docask completion: %w", rerr))
 		}
-		answer := strings.TrimSpace(resp.Text)
+		answer := strings.TrimSpace(result.Text)
 		if answer == "" {
 			return &dispatch.UsageError{Message: "ga dapet jawaban dari AI, coba lagi"}
 		}
 		return d.sendText(ctx, cc, answer, name)
 	}
-}
-
-// composeDocAsk builds the direct-path system prompt from a COPY of the
-// engine's base prompt (shared Engine.Prompt is never mutated) with live
-// operator names re-resolved from the config manager, and appends the document
-// turn as the sole user message — no history sideload.
-func (d *documentCommands) composeDocAsk(prompt string) ([]ai.Message, error) {
-	base := d.deps.AI.PromptWithLiveNames() // value copy; shared prompt stays untouched
-	base.Path = ai.PathDirectDefault
-	system, err := composer.Compose(base)
-	if err != nil {
-		return nil, fmt.Errorf("document: compose prompt: %w", err)
-	}
-	return append(system, ai.Message{Role: ai.RoleUser, Text: prompt}), nil
 }

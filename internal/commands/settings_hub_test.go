@@ -209,24 +209,35 @@ func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
 // category and drops routes the build does not have.
 func TestSetCategoryFiltersToItsItems(t *testing.T) {
 	h := newHarness(t)
-	h.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error { return nil })
+	var sent []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		return nil
+	})
 	if err := invokeUX(t, h, uxEnvelope("set", "tampilan"), true); err != nil {
 		t.Fatal(err)
 	}
-	out := h.msgr.replies[len(h.msgr.replies)-1]
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("tampilan category sent a redundant text bubble: %v", h.msgr.replies)
+	}
+	var rowTitles []string
+	for _, row := range decodeList(t, sent[0]).Sections[0].Rows {
+		rowTitles = append(rowTitles, row.Title)
+	}
+	joined := strings.Join(rowTitles, "\n")
 	for _, want := range []string{"Tipe menu", "Prefix", "Kanal menu"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("tampilan card missing %q: %q", want, out)
+		if !strings.Contains(joined, want) {
+			t.Fatalf("tampilan rows missing %q: %q", want, joined)
 		}
 	}
-	if strings.Contains(out, "autotyping") || strings.Contains(out, "Set plan") {
-		t.Fatalf("tampilan card leaked other categories: %q", out)
+	if strings.Contains(joined, "Indikator mengetik") || strings.Contains(joined, "Set plan") {
+		t.Fatalf("tampilan rows leaked other categories: %q", joined)
 	}
 	// A command with no route in this build stays out of its category.
 	if err := invokeUX(t, h, uxEnvelope("set", "lanjutan"), true); err != nil {
 		t.Fatal(err)
 	}
-	out = h.msgr.replies[len(h.msgr.replies)-1]
+	out := h.msgr.replies[len(h.msgr.replies)-1]
 	if strings.Contains(out, "Set plan") {
 		t.Fatalf("unregistered command advertised: %q", out)
 	}

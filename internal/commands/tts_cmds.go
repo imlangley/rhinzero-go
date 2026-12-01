@@ -180,7 +180,7 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 		// dispatcher owns the single failure line and the refund.
 		return fmt.Errorf("voice: %w", err)
 	}
-	if err := v.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, false); err != nil {
+	if err := v.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, isAIVoice(ctx)); err != nil {
 		return fmt.Errorf("voice send: %w", err)
 	}
 	return nil
@@ -197,6 +197,19 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		cmd := strings.ToLower(strings.TrimSpace(env.Command))
 		args := strings.TrimSpace(env.RawArgs)
+		if isAIVoice(ctx) && cmd == "voice" {
+			voice := "bella"
+			if v.deps.Config != nil {
+				if snap := v.deps.Config.Snapshot(); snap != nil && strings.TrimSpace(snap.Cfg.AIVoice) != "" {
+					voice = snap.Cfg.AIVoice
+				}
+			}
+			voice = tts.ResolveVoice(voice, v.voices)
+			if voice == "" {
+				return &dispatch.UsageError{Message: "voice AI yang dikonfigurasi tidak tersedia."}
+			}
+			return v.synthesizeAndSend(ctx, cc, voice, args)
+		}
 
 		switch cmd {
 		case "voice", "tts", "vn":

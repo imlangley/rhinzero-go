@@ -156,7 +156,7 @@ func (a *App) sendStickerReply(ctx context.Context, dispatcher *dispatch.Dispatc
 	// This send runs outside the dispatcher, so install the same admitted
 	// envelope the dispatcher would have: the quote then carries the real
 	// sender/leaf instead of a key-only shell.
-	sendCtx := dispatch.WithReplyEnvelope(ctx, env)
+	sendCtx := dispatch.BotActionContext(dispatch.WithReplyEnvelope(ctx, env), "sticker_reply")
 	if err := sender.SendFollowUpSticker(sendCtx, env.ChatJID, env.MessageID, webp); err != nil {
 		return true, fmt.Errorf("sticker reply send: %w", err)
 	}

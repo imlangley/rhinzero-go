@@ -1,0 +1,730 @@
+package tools
+
+// web_fetch — v1 WEB_FETCH_TOOL + executeSingleWebFetch/executeWebFetch
+// (webTools.js:253-294, 2146-2287). One URL or a bounded list of URLs go to
+// the Rhin gateway /web/fetch; every page is attributed to its own URL and
+// failures stay explicit. URL validation is stricter than v1: each original
+// URL is checked before the authenticated batch (no private target is
+// smuggled in among valid ones) and the direct HTML fallback uses SafeFetch's
+// pinned-IP transport.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/imlangley/rhinzero-go/internal/ai"
+)
+
+const (
+	webFetchDefaultModel   = "tavily"
+	webFetchDefaultURLsMax = 5
+	webFetchURLsMaxCap     = 8
+	webFetchTotalBudget    = 45 * time.Second
+	webFetchTimeoutSingle  = 20 * time.Second
+	webFetchTimeoutMulti   = 45 * time.Second
+	webFetchDirectTimeout  = 15 * time.Second
+	webFetchGatewayMaxByte = 2 << 20
+	webFetchDirectMaxByte  = 1 << 20
+	webFetchPerPageChars   = 16000
+	webFetchTotalChars     = 32000
+	webFetchQueryChars     = 300
+	webFetchArgsMaxByte    = 64 << 10
+	webFetchMaxCharsCap    = 1 << 30
+	fetchMinExcerpt        = 80
+	fetchTruncMarker       = "\n\n[content truncated]"
+	fetchShortMarker       = "[truncated]"
+)
+
+func (c *Catalog) webFetchModel() string {
+	if m := strings.TrimSpace(c.opts.WebFetchModel); m != "" {
+		return m
+	}
+	return webFetchDefaultModel
+}
+
+func (c *Catalog) webFetchURLsMax() int {
+	if n := c.opts.FetchURLsMax; n >= 1 && n <= webFetchURLsMaxCap {
+		return n
+	}
+	return webFetchDefaultURLsMax
+}
+
+// webFetchResultBudget mirrors registry.ExecuteCall so fetch output already
+// fits the final tool-result budget; the trailing status/summary is never cut.
+func (c *Catalog) webFetchResultBudget() int {
+	if n := c.opts.ResultBudget; n > 0 {
+		return n
+	}
+	return DefaultResultBudget
+}
+
+// webFetchSchema mirrors v1 WEB_FETCH_TOOL: url or urls[] plus extraction
+// knobs. Nothing is marked required because either URL form is valid.
+func webFetchSchema(maxURLs int) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{
+	"type":"object",
+	"properties":{
+		"url":{"type":"string","description":"Single full URL. Use urls[] for a batch."},
+		"urls":{"type":"array","items":{"type":"string"},"description":"Bounded URL list (max %d)."},
+		"format":{"type":"string","enum":["markdown","text"]},
+		"extract_depth":{"type":"string","enum":["basic","advanced"]},
+		"query":{"type":"string"},
+		"chunks_per_source":{"type":"number"},
+		"max_characters":{"type":"number"}
+	},
+	"required":[]
+}`, maxURLs))
+}
+
+type webFetchOpts struct {
+	URLs            []string
+	Format          string
+	ExtractDepth    string
+	Query           string
+	ChunksPerSource int
+	MaxCharacters   *int
+}
+
+type webFetchArgs struct {
+	URL             string          `json:"url"`
+	URLs            []string        `json:"urls"`
+	Format          string          `json:"format"`
+	ExtractDepth    string          `json:"extract_depth"`
+	Query           string          `json:"query"`
+	ChunksPerSource json.RawMessage `json:"chunks_per_source"`
+	MaxCharacters   json.RawMessage `json:"max_characters"`
+}
+
+func newWebFetchTool(c *Catalog) ai.Tool {
+	maxURLs := c.webFetchURLsMax()
+	return webTool{
+		catalog: c,
+		name:    "web_fetch",
+		description: fmt.Sprintf("Fetch and extract readable content from one URL or a small list of URLs (max %d) "+
+			"after web_search (or user-provided links). Prefer candidates matching the user's entity/intent. "+
+			"Input: {\"url\": string} or {\"urls\": [string, ...]}.", maxURLs),
+		parameters: webFetchSchema(maxURLs),
+		run:        runWebFetch,
+	}
+}
+
+func runWebFetch(ctx context.Context, c *Catalog, _ ai.ToolContext, rawArgs json.RawMessage) (string, error) {
+	// One whole-operation deadline: the batch timeout plus per-URL fallbacks
+	// (each bounded again inside) can never exceed this. Caller cancel wins.
+	ctx, cancel := context.WithTimeout(ctx, webFetchTotalBudget)
+	defer cancel()
+
+	if len(rawArgs) > webFetchArgsMaxByte {
+		return "", fmt.Errorf("invalid arguments: too large")
+	}
+	opts, err := normalizeWebFetchArgs(rawArgs, c.webFetchURLsMax())
+	if err != nil {
+		return "", err
+	}
+	if len(opts.URLs) == 0 {
+		return "", fmt.Errorf("url or urls required")
+	}
+	// v1 executeWebFetch routes a single Jikan API URL into the dedicated
+	// lookup (webTools.js executeJikanUrlFetch) before gateway credentials.
+	if len(opts.URLs) == 1 {
+		if out, isJikan, err := jikanURLBridge(ctx, c, opts.URLs[0]); isJikan {
+			return out, err
+		}
+	}
+	// Validate every original URL before the authenticated batch: a private
+	// target hidden between public ones is dropped, never forwarded.
+	verified := make([]string, 0, len(opts.URLs))
+	seen := make(map[string]bool, len(opts.URLs))
+	blocked := 0
+	for _, candidate := range opts.URLs {
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("tools: %w", err)
+		}
+		clean, err := ValidatePublicURL(ctx, candidate, c.lookupIP)
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return "", fmt.Errorf("tools: %w", cerr)
+			}
+			blocked++
+			continue
+		}
+		key := clean.String()
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		verified = append(verified, key)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("tools: %w", err)
+	}
+	if len(verified) == 0 {
+		return "", fmt.Errorf("Fetch failed: URL itu diblokir demi keamanan (private/localhost/invalid).") //nolint:staticcheck // v1 exact user-facing phrase
+	}
+
+	// A request that originally carried several URLs keeps the batch/status
+	// path even when validation or the turn cache leaves one URL to fetch, so
+	// blocked/unread counts stay truthful.
+	multiRequest := len(opts.URLs) > 1
+	if !multiRequest {
+		if page, ok := turnStateFromContext(ctx).cachedFetch(verified[0]); ok {
+			return formatFetchPage(page, c.webFetchResultBudget(), true), nil
+		}
+	}
+	cached := make(map[int]fetchPage, len(verified))
+	missing := make([]string, 0, len(verified))
+	if multiRequest {
+		for i, u := range verified {
+			if page, ok := turnStateFromContext(ctx).cachedFetch(u); ok {
+				cached[i] = page
+				continue
+			}
+			missing = append(missing, u)
+		}
+		if len(missing) == 0 {
+			blocks, read := c.mergeFetchBlocks(verified, cached, nil)
+			return c.joinFetchBlocks(blocks, verified, read, blocked), nil
+		}
+	}
+
+	if strings.TrimSpace(c.opts.APIBaseURL) == "" {
+		return "", fmt.Errorf("API belum di set: RHIN_API_BASE_URL kosong") //nolint:staticcheck // v1 user-facing hint
+	}
+	if strings.TrimSpace(c.opts.APIKey) == "" {
+		return "", fmt.Errorf("Fetch unavailable: RHIN_API_KEY not configured") //nolint:staticcheck // v1 exact phrase
+	}
+
+	if !multiRequest {
+		page, err := c.fetchSinglePage(ctx, verified[0], opts)
+		if err != nil {
+			return "", err
+		}
+		c.cacheFetchedPage(ctx, verified, page)
+		return formatFetchPage(page, c.webFetchResultBudget(), false), nil
+	}
+
+	live, err := c.fetchMultiPages(ctx, missing, opts)
+	if err != nil {
+		return "", err
+	}
+	for _, page := range live {
+		c.cacheFetchedPage(ctx, missing, page)
+	}
+	blocks, read := c.mergeFetchBlocks(verified, cached, live)
+	return c.joinFetchBlocks(blocks, verified, read, blocked), nil
+}
+
+// cacheFetchedPage stores only a readable page whose actual source matches one
+// of the requested URLs. Unattributed/redirect-mismatched pages stay uncached.
+func (c *Catalog) cacheFetchedPage(ctx context.Context, requested []string, page fetchPage) {
+	if strings.TrimSpace(page.Content) == "" || page.URL == "" || isLikelyUnreadableFetchedContent(page.Content) {
+		return
+	}
+	matched := false
+	for _, want := range requested {
+		if sameFetchURL(page.URL, want) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return
+	}
+	state := turnStateFromContext(ctx)
+	if state == nil {
+		return
+	}
+	budget := c.webFetchResultBudget()
+	state.putFetchPage(page, budget, budget)
+}
+
+// mergeFetchBlocks orders cached/live pages by the requested URL order. Pages
+// with unknown provenance are appended verbatim; they never mark a URL read.
+func (c *Catalog) mergeFetchBlocks(verified []string, cached map[int]fetchPage, live []fetchPage) ([]string, []bool) {
+	read := make([]bool, len(verified))
+	used := make([]bool, len(live))
+	blocks := make([]string, 0, len(verified)+len(live))
+	for i, want := range verified {
+		if page, ok := cached[i]; ok {
+			blocks = append(blocks, formatFetchPage(page, webFetchPerPageChars, true))
+			read[i] = true
+			continue
+		}
+		for j, page := range live {
+			if used[j] || page.URL == "" || !sameFetchURL(page.URL, want) {
+				continue
+			}
+			blocks = append(blocks, formatFetchPage(page, webFetchPerPageChars, false))
+			read[i] = true
+			used[j] = true
+			break
+		}
+	}
+	for j, page := range live {
+		if !used[j] {
+			blocks = append(blocks, formatFetchPage(page, webFetchPerPageChars, false))
+		}
+	}
+	return blocks, read
+}
+
+// formatFetchPage is the single per-page renderer. A cached page says so and
+// never pretends a provider fetched it again.
+func formatFetchPage(page fetchPage, max int, cached bool) string {
+	title := first(page.Title, "Fetched page")
+	header := "Fetched content from " + title
+	if page.URL == "" {
+		header += " [url=unattributed]"
+	} else {
+		header += " [url=" + page.URL + "]"
+	}
+	if cached {
+		header += " (cached this turn)"
+	}
+	return capFetchContent(header+"\n"+strings.TrimSpace(page.Content), max)
+}
+
+func normalizeWebFetchArgs(rawArgs json.RawMessage, max int) (webFetchOpts, error) {
+	var args webFetchArgs
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return webFetchOpts{}, fmt.Errorf("invalid arguments")
+	}
+	opts := webFetchOpts{Format: "markdown", ExtractDepth: "basic"}
+	seen := make(map[string]bool)
+	add := func(v string) {
+		u := normalizeWebFetchURL(v)
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		opts.URLs = append(opts.URLs, u)
+	}
+	for _, u := range args.URLs {
+		add(u)
+	}
+	add(args.URL)
+	if len(opts.URLs) > max {
+		opts.URLs = opts.URLs[:max]
+	}
+	if strings.EqualFold(strings.TrimSpace(args.Format), "text") {
+		opts.Format = "text"
+	}
+	if strings.EqualFold(strings.TrimSpace(args.ExtractDepth), "advanced") {
+		opts.ExtractDepth = "advanced"
+	}
+	opts.Query = truncateRunes(strings.Join(strings.Fields(args.Query), " "), webFetchQueryChars)
+	if f, ok := flexibleNumber(args.ChunksPerSource); ok {
+		opts.ChunksPerSource = clampFloatToInt(f, 1, 5)
+	}
+	if f, ok := flexibleNumber(args.MaxCharacters); ok {
+		n := clampFloatToInt(f, 0, webFetchMaxCharsCap)
+		opts.MaxCharacters = &n
+	}
+	return opts, nil
+}
+
+// flexibleNumber accepts a JSON number or numeric string, mirroring v1's
+// Number(...) coercion. NaN/Inf and unparsable values are treated as absent.
+func flexibleNumber(raw json.RawMessage) (float64, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0, false
+	}
+	finite := func(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
+	var f float64
+	if json.Unmarshal(raw, &f) == nil {
+		return f, finite(f)
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+			return f, finite(f)
+		}
+	}
+	return 0, false
+}
+
+// clampFloatToInt clamps in float space BEFORE conversion so 1e100 cannot
+// wrap to a negative int (v1 clampInt truncates, but JS has no int wrap).
+func clampFloatToInt(f, min, max float64) int {
+	if math.IsNaN(f) {
+		return int(min)
+	}
+	if f < min {
+		f = min
+	}
+	if f > max {
+		f = max
+	}
+	return int(f)
+}
+
+// normalizeWebFetchURL ports v1 normalizeUrlForFetch (webTools.js:1354-1378):
+// NFKD decomposition, strip combining marks and zero-width glyphs, fold
+// typographic lookalikes, reject any remaining non-ASCII, require http(s), and
+// keep the caller's spelling as the dedupe key.
+var urlTypographicFold = strings.NewReplacer(
+	"\u2010", "-", "\u2011", "-", "\u2012", "-", "\u2013", "-", "\u2014", "-",
+	"\uff0d", "-", "\u2212", "-", "\u2018", "'", "\u2019", "'",
+	"\u201c", `"`, "\u201d", `"`, "\u3002", ".", "\u2044", "/",
+)
+
+func normalizeWebFetchURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = norm.NFKD.String(s)
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\ufeff':
+			return -1
+		}
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		return r
+	}, s)
+	s = urlTypographicFold.Replace(s)
+	for _, r := range s {
+		if r < 0x20 || r > 0x7e {
+			return ""
+		}
+	}
+	lower := strings.ToLower(s)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) {
+		return ""
+	}
+	return s
+}
+
+func (c *Catalog) fetchSinglePage(ctx context.Context, safeURL string, opts webFetchOpts) (fetchPage, error) {
+	maxChars := 0
+	if opts.MaxCharacters != nil {
+		maxChars = *opts.MaxCharacters
+	}
+	body := map[string]any{
+		"model":          c.webFetchModel(),
+		"url":            safeURL,
+		"format":         opts.Format,
+		"extract_depth":  opts.ExtractDepth,
+		"max_characters": maxChars,
+	}
+	if opts.Query != "" {
+		body["query"] = opts.Query
+	}
+	if opts.ChunksPerSource > 0 {
+		body["chunks_per_source"] = opts.ChunksPerSource
+	}
+	raw, err := c.webFetchPost(ctx, body, webFetchTimeoutSingle)
+	if err != nil {
+		return fetchPage{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return fetchPage{}, fmt.Errorf("tools: %w", err)
+	}
+	if !json.Valid(raw) {
+		return fetchPage{}, fmt.Errorf("fetch failed: unreadable gateway response")
+	}
+	content, title, source := gatewayFetchContent(raw)
+	if strings.TrimSpace(content) == "" || isLikelyUnreadableFetchedContent(content) {
+		return c.fetchDirectHTMLPage(ctx, safeURL)
+	}
+	return fetchPage{
+		URL:     first(source, safeURL),
+		Title:   first(title, "Fetched page"),
+		Content: strings.TrimSpace(content),
+	}, nil
+}
+
+func (c *Catalog) fetchMultiPages(ctx context.Context, verified []string, opts webFetchOpts) ([]fetchPage, error) {
+	body := map[string]any{
+		"model":         c.webFetchModel(),
+		"urls":          verified,
+		"format":        opts.Format,
+		"extract_depth": opts.ExtractDepth,
+	}
+	if opts.Query != "" {
+		body["query"] = opts.Query
+	}
+	if opts.ChunksPerSource > 0 {
+		body["chunks_per_source"] = opts.ChunksPerSource
+	}
+	if opts.MaxCharacters != nil {
+		body["max_characters"] = *opts.MaxCharacters
+	}
+	raw, err := c.webFetchPost(ctx, body, webFetchTimeoutMulti)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("tools: %w", err)
+	}
+	pages, err := extractMultiFetchPages(raw)
+	if err != nil {
+		return nil, fmt.Errorf("fetch failed: unreadable gateway response")
+	}
+	if len(pages) == 0 {
+		// v1 falls back to bounded single fetches when the batch envelope has
+		// no page list. Cancel wins immediately; no successful URL repeats.
+		out := make([]fetchPage, 0, len(verified))
+		for _, one := range verified {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("tools: %w", err)
+			}
+			page, err := c.fetchSinglePage(ctx, one, opts)
+			if err != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return nil, fmt.Errorf("tools: %w", cerr)
+				}
+				continue
+			}
+			if strings.TrimSpace(page.Content) != "" {
+				out = append(out, page)
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("tools: %w", err)
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("fetch returned no readable content for multi-url request")
+		}
+		return out, nil
+	}
+
+	read := make([]bool, len(verified))
+	out := make([]fetchPage, 0, len(pages))
+	for i, rawPage := range pages {
+		content, title, source := gatewayFetchContent(rawPage)
+		if strings.TrimSpace(content) == "" {
+			var p struct {
+				RawContent string `json:"raw_content"`
+			}
+			if json.Unmarshal(rawPage, &p) == nil {
+				content = p.RawContent
+			}
+		}
+		content = strings.TrimSpace(content)
+		if content == "" || isLikelyUnreadableFetchedContent(content) {
+			continue
+		}
+		if title == "" {
+			title = fmt.Sprintf("Page %d", i+1)
+		}
+		matched := -1
+		if source != "" {
+			for j, v := range verified {
+				if sameFetchURL(source, v) {
+					matched = j
+					break
+				}
+			}
+			// Never replay a source already used by an earlier page.
+			if matched >= 0 && read[matched] {
+				continue
+			}
+			if matched >= 0 {
+				read[matched] = true
+			}
+		} else if len(verified) == 1 {
+			source = verified[0]
+			read[0] = true
+		}
+		out = append(out, fetchPage{URL: source, Title: title, Content: content})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("fetch returned no readable content for multi-url request")
+	}
+	return out, nil
+}
+
+// joinFetchBlocks fits excerpts plus a truthful per-source status inside the
+// final tool-result budget, so registry.ExecuteCall never silently cuts a
+// later URL or the truncation marker. If the budget cannot hold a usable
+// excerpt per source, only one bounded partial/status line is returned -- no
+// page is claimed read from output that would be discarded.
+func (c *Catalog) joinFetchBlocks(blocks []string, verified []string, read []bool, blocked int) string {
+	missing := make([]string, 0, len(verified))
+	for i, v := range verified {
+		if !read[i] {
+			missing = append(missing, v)
+		}
+	}
+	budget := c.webFetchResultBudget()
+	status := func() string {
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "Fetch status: %d of %d requested URLs read", len(verified)-len(missing), len(verified))
+		if blocked > 0 {
+			fmt.Fprintf(&sb, "; %d blocked/unavailable", blocked)
+		}
+		sb.WriteString("; content truncated to fit result budget.")
+		for _, m := range missing {
+			sb.WriteString("\nNot read: " + m)
+		}
+		return sb.String()
+	}
+	if len(blocks) == 0 {
+		return fitContentToBudget(status(), budget)
+	}
+	summary := ""
+	if len(missing) > 0 || blocked > 0 {
+		summary = status()
+		// Drop the truncation note when the excerpts themselves are not cut.
+		summary = strings.Replace(summary, "; content truncated to fit result budget.", ".", 1)
+	}
+	reserve := 0
+	if summary != "" {
+		reserve = utf16Len(summary) + 2
+	}
+	per := (budget - reserve - 2*(len(blocks)-1)) / len(blocks)
+	if per > webFetchPerPageChars {
+		per = webFetchPerPageChars
+	}
+	if per < fetchMinExcerpt {
+		return fitContentToBudget(status(), budget)
+	}
+	capped := make([]string, 0, len(blocks))
+	for _, b := range blocks {
+		capped = append(capped, capFetchContent(b, per))
+	}
+	out := strings.Join(capped, "\n\n")
+	if summary != "" {
+		out += "\n\n" + summary
+	}
+	return fitContentToBudget(out, budget)
+}
+
+func (c *Catalog) webFetchPost(ctx context.Context, body map[string]any, timeout time.Duration) ([]byte, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("fetch failed: invalid request")
+	}
+	raw, status, err := gatewayPost(ctx, c, "/web/fetch", payload, timeout, webFetchGatewayMaxByte)
+	if err != nil {
+		// Keep the HTTP status and wrap the cause so errors.Is still matches
+		// cancel/deadline/overflow; never echo the body or user URL.
+		if status > 0 {
+			return nil, fmt.Errorf("fetch failed (%d): %w", status, err)
+		}
+		return nil, err
+	}
+	// A non-2xx body is not evidence even if it looks like a page.
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("fetch failed (%d)", status)
+	}
+	return raw, nil
+}
+
+// fetchDirectHTMLFallback keeps the historical string form for focused tests;
+// the cache path uses fetchDirectHTMLPage.
+func (c *Catalog) fetchDirectHTMLFallback(ctx context.Context, safeURL string) (string, error) {
+	page, err := c.fetchDirectHTMLPage(ctx, safeURL)
+	if err != nil {
+		return "", err
+	}
+	return formatFetchPage(page, c.webFetchResultBudget(), false), nil
+}
+
+func (c *Catalog) fetchDirectHTMLPage(ctx context.Context, safeURL string) (fetchPage, error) {
+	if err := ctx.Err(); err != nil {
+		return fetchPage{}, fmt.Errorf("tools: %w", err)
+	}
+	dctx, cancel := context.WithTimeout(ctx, webFetchDirectTimeout)
+	defer cancel()
+	page, contentType, ferr := safeFetchHTML(dctx, c, safeURL, webFetchDirectMaxByte)
+	if ferr != nil {
+		return fetchPage{}, ferr
+	}
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if ct != "" && !strings.Contains(ct, "html") && !strings.Contains(ct, "text/") {
+		return fetchPage{}, fmt.Errorf("page had no readable content")
+	}
+	text, ok := readableHTML(string(page))
+	if !ok {
+		return fetchPage{}, fmt.Errorf("page had no readable content")
+	}
+	title := "Fetched page"
+	if u, err := url.Parse(safeURL); err == nil && u.Hostname() != "" {
+		title = u.Hostname()
+	}
+	return fetchPage{URL: safeURL, Title: title, Content: text}, nil
+}
+
+// sameFetchURL compares two absolute URLs with the shared fetchURLKey helper;
+// used only to match a returned page to a requested source, never to invent one.
+func sameFetchURL(a, b string) bool {
+	ka, kb := fetchURLKey(a), fetchURLKey(b)
+	return ka != "" && ka == kb
+}
+
+// extractMultiFetchPages reads the v1 response envelopes in priority order:
+// pages, results, data.pages, data.results. An empty present list is returned
+// as-is so the caller can apply the single-fetch fallback; malformed JSON is
+// an error, never silently "no pages".
+func extractMultiFetchPages(raw []byte) ([]json.RawMessage, error) {
+	var env struct {
+		Pages   []json.RawMessage `json:"pages"`
+		Results []json.RawMessage `json:"results"`
+		Data    *struct {
+			Pages   []json.RawMessage `json:"pages"`
+			Results []json.RawMessage `json:"results"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Pages != nil {
+		return env.Pages, nil
+	}
+	if env.Results != nil {
+		return env.Results, nil
+	}
+	if env.Data != nil {
+		if env.Data.Pages != nil {
+			return env.Data.Pages, nil
+		}
+		if env.Data.Results != nil {
+			return env.Data.Results, nil
+		}
+	}
+	return nil, nil
+}
+
+// capFetchContent bounds one block and marks a cut so truncated text is not
+// presented as a complete page. Units match registry.truncateRunes (bytes,
+// rune-safe cut), and the result never exceeds max.
+func capFetchContent(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	return fitContentToBudget(s, max)
+}
+
+// fitContentToBudget returns s unchanged when it fits; otherwise a rune-safe
+// prefix plus a visible marker that fits the budget exactly (or a short
+// marker when the budget cannot hold the long one). Any positive budget is
+// honored, so registry.ExecuteCall never truncates web_fetch output again.
+func fitContentToBudget(s string, budget int) string {
+	if budget <= 0 || utf16Len(s) <= budget {
+		return s
+	}
+	if budget <= utf16Len(fetchTruncMarker) {
+		if budget >= len(fetchShortMarker) {
+			return fetchShortMarker
+		}
+		return fetchShortMarker[:budget]
+	}
+	return truncateRunes(s, budget-utf16Len(fetchTruncMarker)) + fetchTruncMarker
+}

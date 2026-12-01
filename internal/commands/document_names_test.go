@@ -1,10 +1,11 @@
-// document_names_test.go — proves the docask system prompt resolves the LIVE
-// operator names (v1 promptBuilder.js:353-355) through the same engine seam
-// the chat paths use, so a config reload reaches document answers too.
+// document_names_test.go — proves the docask engine turn resolves the LIVE
+// operator names (v1 promptBuilder.js:353-355) through the same seam the chat
+// paths use, so a config reload reaches document answers too.
 //
 // The DirectDefault path renders names via the identity fallback (persona
 // files carry no {{botFullName}} token), which is exactly the observable seam:
-// docask must call PromptWithLiveNames(), not the boot-captured base Prompt.
+// docask must run through Engine.turnPrompt → PromptWithLiveNames(), not the
+// boot-captured base Prompt.
 package commands
 
 import (
@@ -13,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
-	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/config"
 )
 
@@ -35,11 +35,9 @@ func TestDocAskComposeUsesLiveNames(t *testing.T) {
 
 	// Nil Cache forces the identity fallback, which renders the operator names
 	// — the only DirectDefault text that carries them.
-	engine := &pel.Engine{
-		Provider:  provider,
-		Prompt:    composer.ComposeInput{BotFullName: "BootBot"},
-		ConfigMgr: mgr,
-	}
+	engine := newDocAskEngine(t, provider)
+	engine.Prompt = composer.ComposeInput{BotFullName: "BootBot"}
+	engine.ConfigMgr = mgr
 	h.deps.AI = engine
 
 	withExtractor(t, docExtractor(
@@ -66,8 +64,8 @@ func TestDocAskComposeUsesLiveNames(t *testing.T) {
 	if strings.Contains(sys, "BootBot") {
 		t.Errorf("docask system prompt used the stale boot name:\n%s", sys)
 	}
-	// Shared base prompt must be untouched (value copy in composeDocAsk).
+	// Shared base prompt must be untouched (turnPrompt works on a copy).
 	if engine.Prompt.BotFullName == "DocLiveName" {
-		t.Errorf("composeDocAsk mutated the shared base prompt: %+v", engine.Prompt)
+		t.Errorf("docask mutated the shared base prompt: %+v", engine.Prompt)
 	}
 }

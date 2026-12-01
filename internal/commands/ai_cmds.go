@@ -4,9 +4,11 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/png"
 	"regexp"
 	"strings"
 	"time"
@@ -17,9 +19,15 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/ai/provider"
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media/document"
+	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -57,11 +65,13 @@ func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
 			Category: "ai", Description: "Reset sesi AI chat ini",
 			Handler: deps.resetAIChat()},
 		// .txt2img — text → image
-		{Name: "txt2img", Aliases: []string{"text2img", "stablediffusion", "sdimg2img"},
+		{Name: "txt2img", Aliases: []string{"text2img", "stablediffusion"},
 			Category: "ai", Description: "Generate gambar dari teks",
 			Handler: deps.txt2img()},
-		// .imageedit — i2i with attached/replied image
-		{Name: "imageedit", Aliases: []string{"edit", "i2i"},
+		// .imageedit — i2i with attached/replied image. v1 ai.js:50-63 puts
+		// img2img/i2i/image2image here, and sdimg2img is an i2i alias too
+		// (isI2i branch of the txt2img handler), so it moves off txt2img.
+		{Name: "imageedit", Aliases: []string{"edit", "i2i", "img2img", "image2image", "sdimg2img"},
 			Category: "ai", Description: "Edit gambar (reply gambar + prompt)",
 			Handler: deps.imageEdit()},
 		// .aipreset — style preset list or apply + image
@@ -239,39 +249,49 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			return errors.New("rhin: reply transport unavailable")
 		}
 		env := cc.Envelope
-		text := strings.TrimSpace(env.RawArgs)
-		// Image input: either quoted image or attached image → vision turn.
-		hasImage := imagePresent(env)
-		images, mediaErr := d.collectImages(ctx, env, hasImage)
-		if mediaErr != nil {
-			// A UsageError (unusable input) refunds in full; any other error is
-			// an actual download failure and refunds the media ratio.
-			var usageErr *dispatch.UsageError
-			if errors.As(mediaErr, &usageErr) {
-				return mediaErr
-			}
-			cc.MarkMediaFailed()
-			return mediaErr
+		// v1 ai.js:157/220: an explicit control token is ALWAYS handled (even
+		// with media/quoted context) and never forwarded as chat. Only the
+		// bare noarg token defers to a media-only AI turn — the preserved Go
+		// additive behavior — instead of showing the info card.
+		// A semantic choice is conversation data, never a settings command.
+		if ctrl, ok := aiControlToken(env); env.Command != "ai_continue" && ok && (ctrl != "" || !aiHasMediaContext(env)) {
+			return d.handleAIControl(ctx, cc, ctrl)
 		}
-		// v1 helpers/interactive/aiInput.js:285-301 transcribes a replied-to
-		// voice note before the AI call. A failed transcript stops this turn so
-		// the dispatcher refunds once; v1 only logged and continued.
-		quotedTranscript, transcriptErr := d.transcribeQuotedVoice(ctx, env)
-		if transcriptErr != nil {
-			var usageErr *dispatch.UsageError
-			if errors.As(transcriptErr, &usageErr) {
-				return transcriptErr
-			}
-			cc.MarkMediaFailed()
-			return transcriptErr
+		text := sanitizeChatText(d, env.RawArgs)
+		images, hasImage, mediaErr := d.collectImages(ctx, env)
+		if mediaErr != nil {
+			return classifyAIMediaErr(cc, mediaErr)
+		}
+		// v1 helpers/interactive/aiInput.js:232-309: document text, current
+		// voice and quoted voice are appended after the typed text, each in its
+		// own bounded block. A failed transcript/extract stops the turn so the
+		// dispatcher refunds once.
+		var parts []string
+		if text != "" {
+			parts = append(parts, text)
+		}
+		docText, err := d.extractAIDocument(ctx, env)
+		if err != nil {
+			return classifyAIMediaErr(cc, err)
+		}
+		if docText != "" {
+			parts = append(parts, docText)
+		}
+		curTranscript, err := d.transcribeCurrentAudio(ctx, env)
+		if err != nil {
+			return classifyAIMediaErr(cc, err)
+		}
+		if curTranscript != "" {
+			parts = append(parts, curTranscript)
+		}
+		quotedTranscript, err := d.transcribeQuotedVoice(ctx, env)
+		if err != nil {
+			return classifyAIMediaErr(cc, err)
 		}
 		if quotedTranscript != "" {
-			if text == "" {
-				text = quotedTranscript
-			} else {
-				text += "\n\n" + quotedTranscript
-			}
+			parts = append(parts, quotedTranscript)
 		}
+		text = strings.Join(parts, "\n\n")
 		// Nothing to answer: no text and no usable image. Return a usage error
 		// so the lease is refunded in full; an empty user turn would otherwise
 		// produce the "empty room" hallucination.
@@ -279,6 +299,7 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa."}
 		}
 
+		mediaKind, hasURL := aiActionInput(env)
 		req := pel.TurnRequest{
 			ChatJID:   env.ChatJID,
 			SenderJID: env.SenderJID,
@@ -287,10 +308,13 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			ToolContext: ai.ToolContext{
 				ChatJID:   env.ChatJID,
 				SenderJID: env.SenderJID,
+				UserText:  trustedAISourceText(env),
 				IsGroup:   env.IsGroup,
 				IsOwner:   cc.IsOwner,
 				IsAdmin:   cc.IsGroupAdmin,
 				HasMedia:  hasImage,
+				MediaKind: mediaKind,
+				HasURL:    hasURL,
 			},
 			Turn: d.buildTurnContext(ctx, cc),
 		}
@@ -305,6 +329,15 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 				return &dispatch.UsageError{Message: "hm? coba ulang / sebut lebih jelas yang mau dicari."}
 			}
 			return aiConfigError(fmt.Errorf("rhin: %w", err))
+		}
+		if result.Terminal {
+			if result.NoWork {
+				return &dispatch.UsageError{Message: result.Text}
+			}
+			cc.MarkEffect()
+			accountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return d.DB.RecordAITurn(accountCtx, env.SenderJID, 3)
 		}
 		if strings.TrimSpace(result.Text) == "" {
 			return errors.New("rhin: AI returned an empty completion") // whitespace-only counts too
@@ -332,15 +365,102 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 	}
 }
 
-// imagePresent reports whether the frame carries an image-like attachment,
-// current or quoted. Voice notes, stickers and other non-vision media are
-// deliberately excluded: they must not count as "usable image" (an unsupported
-// attachment would otherwise create an empty user turn).
-func imagePresent(env ingest.Envelope) bool {
-	if env.Media.Kind == ingest.MediaImage {
-		return true
+// trustedAISourceText is the current user's own typed text: command args when
+// this frame is a command, otherwise the raw plain message. Quoted/document/
+// transcript/history text never grants consent or draft state.
+func trustedAISourceText(env ingest.Envelope) string {
+	if strings.TrimSpace(env.Command) != "" {
+		return strings.TrimSpace(env.RawArgs)
 	}
-	return env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaImage
+	return strings.TrimSpace(env.RawText)
+}
+
+// sanitizeChatText strips JID mentions (v1 inputSanitizer) and caps the typed
+// text at the configured UTF-16 limit. A mention-only/whitespace-only input
+// stays EMPTY - the Go deviation from v1's raw fallback: raw mention digits
+// must never leak to the provider; the turn becomes no-work instead.
+func sanitizeChatText(d *Deps, raw string) string {
+	stripped := ai.SanitizeQuotedText(raw)
+	if stripped == "" {
+		return ""
+	}
+	return ai.SanitizeInputText(stripped, d.aiInputLimit())
+}
+
+// aiInputLimit is the typed AI_INPUT_MAX_CHARS (default 4000 UTF-16 units).
+func (d *Deps) aiInputLimit() int {
+	if d.Env != nil && d.Env.AIInputMaxChars > 0 {
+		return d.Env.AIInputMaxChars
+	}
+	return ai.DefaultInputMaxChars
+}
+
+// classifyAIMediaErr keeps the shared outcome contract: a UsageError is the
+// no-work path (dispatcher refunds fully); anything else is an actual media
+// failure and marks the media failed for the partial refund ratio.
+func classifyAIMediaErr(cc *dispatch.CommandContext, err error) error {
+	var usageErr *dispatch.UsageError
+	if errors.As(err, &usageErr) {
+		return err
+	}
+	cc.MarkMediaFailed()
+	return err
+}
+
+// mediaImageLike reports whether a media leaf is a vision input: an image, a
+// sticker (still or animated, both image/webp), or an image-MIME document
+// (v1 aiInput.js isImageDocument). Other documents/audio never fabricate one.
+func mediaImageLike(mi ingest.MediaInfo) bool {
+	switch mi.Kind {
+	case ingest.MediaImage, ingest.MediaSticker, ingest.MediaAnimatedSticker:
+		return true
+	case ingest.MediaDocument:
+		return strings.HasPrefix(strings.ToLower(mi.MimeType), "image/")
+	}
+	return false
+}
+
+func mediaStickerLike(mi ingest.MediaInfo) bool {
+	return mi.Kind == ingest.MediaSticker || mi.Kind == ingest.MediaAnimatedSticker
+}
+
+// clearQuoted pins the download to the CURRENT leaf.
+func clearQuoted(env ingest.Envelope) ingest.Envelope {
+	env.Quoted = nil
+	return env
+}
+
+// aiImageLeaf selects the image leaf current-first (v1 aiInput.js:268-280):
+// with an attached image the quote must not hijack the download; otherwise the
+// quoted image/sticker/image-document is the fallback.
+func aiImageLeaf(env ingest.Envelope) (ingest.Envelope, bool) {
+	if mediaImageLike(env.Media) {
+		env.Quoted = nil
+		return env, true
+	}
+	if env.Quoted != nil && mediaImageLike(env.Quoted.Media) {
+		env.Raw = nil
+		env.Media = ingest.MediaInfo{}
+		return env, true
+	}
+	return env, false
+}
+
+// aiDocumentLeaf selects a non-image document leaf current-first, then quoted.
+func aiDocumentLeaf(env ingest.Envelope) (ingest.Envelope, ingest.MediaInfo, bool) {
+	pick := func(mi ingest.MediaInfo) bool {
+		return mi.Kind == ingest.MediaDocument && !strings.HasPrefix(strings.ToLower(mi.MimeType), "image/")
+	}
+	switch {
+	case pick(env.Media):
+		env.Quoted = nil
+		return env, env.Media, true
+	case env.Quoted != nil && pick(env.Quoted.Media):
+		env.Raw = nil
+		env.Media = ingest.MediaInfo{}
+		return env, env.Quoted.Media, true
+	}
+	return env, ingest.MediaInfo{}, false
 }
 
 // buildTurnContext assembles the per-turn prompt context from the live
@@ -401,10 +521,11 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 		}
 		tag := jidUserPart(who)
 		tc.Quoted = &pel.QuotedContext{
+			StanzaID:    env.Quoted.StanzaID,
 			SenderName:  tag,
 			SenderTag:   tag,
 			IsBot:       tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(d.BotJID),
-			Text:        env.Quoted.Text,
+			Text:        ai.SanitizeQuotedText(env.Quoted.Text),
 			MediaType:   mediaTypeLabel(env.Quoted.Media.Kind),
 			MediaOrigin: quotedImageOrigin(env),
 			Forwarded:   quotedForwarded(env.Quoted.RawQuoted),
@@ -456,10 +577,10 @@ func mediaTypeLabel(k ingest.MediaKind) string {
 // means no image is in play. This must mirror collectImages' selection so the
 // prompt metadata names the active bytes.
 func quotedImageOrigin(env ingest.Envelope) string {
-	if env.Media.Kind == ingest.MediaImage {
+	if mediaImageLike(env.Media) {
 		return "current"
 	}
-	if env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaImage {
+	if env.Quoted != nil && mediaImageLike(env.Quoted.Media) {
 		return "quoted"
 	}
 	return "none"
@@ -492,41 +613,97 @@ func quotedForwarded(q *waE2E.Message) bool {
 	return ci != nil && (ci.GetIsForwarded() || ci.GetForwardingScore() > 0)
 }
 
-// collectImages gathers up to one image from the envelope. v1's prepareAIInput
-// loads the current image first and falls back to the quoted one; the shared
-// adapter is quote-first for other commands, so .rhin trims the quote only for
-// this call rather than changing DownloadMedia globally. Outcomes:
-//   - parts, nil        → a usable image
-//   - nil, nil          → no media was attached (caller decides what to do)
-//   - nil, *UsageError  → media attached but UNUSABLE (no adapter, empty or
-//     undecodable/oversized bytes): "nothing to do", full refund
-//   - nil, other error  → an ACTUAL download failure (normal error, once)
-func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope, hasMedia bool) ([]ai.MediaPart, error) {
-	if !hasMedia {
-		return nil, nil
+// collectImages gathers up to one image from the envelope, current leaf first
+// (v1's prepareAIInput); the shared adapter is quote-first for other commands,
+// so .rhin pins the leaf itself rather than changing DownloadMedia globally.
+// Outcomes:
+//   - parts, true, nil  → a usable image (image, sticker, or image-document)
+//   - nil, false, nil   → no media was attached (caller decides what to do)
+//   - nil, true, *UsageError → media attached but UNUSABLE: full refund
+//   - nil, true, other error → an ACTUAL download failure (normal error, once)
+func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope) ([]ai.MediaPart, bool, error) {
+	target, ok := aiImageLeaf(env)
+	if !ok {
+		return nil, false, nil
 	}
 	if d.DownloadMedia == nil {
-		return nil, &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return nil, true, &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
-	// v1 helpers/interactive/aiInput.js:268-273. With an attached image the
-	// quote must not hijack the download; a non-image current leaf keeps the
-	// adapter's quoted-first behavior and its quote fallback.
-	if env.Media.Kind == ingest.MediaImage {
-		current := env
-		current.Quoted = nil
-		env = current
-	}
-	data, mime, err := d.DownloadMedia(ctx, env)
+	data, mime, err := d.DownloadMedia(ctx, target)
 	if err != nil {
-		return nil, fmt.Errorf("ai media download: %w", err)
+		return nil, true, fmt.Errorf("ai media download: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya"}
+		return nil, true, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya"}
 	}
-	if mime, err = vision.ValidateImage(data, mime); err != nil {
-		return nil, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran < 8MB ya."}
+	// Sticker bytes are WebP; image-documents may declare any image/* MIME.
+	// The decoded format is authoritative, never the declared type.
+	mime, err = vision.ValidateImage(data, mime)
+	if err != nil {
+		return nil, true, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran < 8MB ya."}
 	}
-	return []ai.MediaPart{{MimeType: mime, Data: data}}, nil
+	return []ai.MediaPart{{MimeType: mime, Data: data}}, true, nil
+}
+
+// extractAIDocument pulls text from a PDF leaf (current first, then quoted)
+// through the shared document extractor; a non-PDF document contributes
+// nothing (never fabricated content). Image-MIME documents are handled by
+// collectImages instead.
+func (d *Deps) extractAIDocument(ctx context.Context, env ingest.Envelope) (string, error) {
+	target, mi, ok := aiDocumentLeaf(env)
+	if !ok {
+		return "", nil
+	}
+	if !document.IsPDFDocument(mi.MimeType, mi.FileName, nil) {
+		return "", nil
+	}
+	if d.DownloadMedia == nil {
+		return "", &dispatch.UsageError{Message: " butuh dokumen dari pesan / reply, tapi adapter media belum siap."}
+	}
+	data, _, err := d.DownloadMedia(ctx, target)
+	if err != nil {
+		return "", fmt.Errorf("ai document download: %w", err)
+	}
+	docs := &documentCommands{deps: d}
+	res, err := docs.runExtract(ctx, target, data, mi.FileName, mi.MimeType, nil)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(res.Text) == "" {
+		return "", nil
+	}
+	name := mi.FileName
+	if name == "" {
+		name = "document"
+	}
+	return fmt.Sprintf("[DOCUMENT TEXT: %s]\n%s\n[/DOCUMENT TEXT]", name, document.ContextText(res.Text)), nil
+}
+
+// transcribeCurrentAudio transcribes an attached voice note (v1 transcribes the
+// current audio earlier in the flow, aiInput.js:277-283), with the same caps
+// and failure contract as the quoted path.
+func (d *Deps) transcribeCurrentAudio(ctx context.Context, env ingest.Envelope) (string, error) {
+	mi := env.Media
+	if mi.Kind != ingest.MediaAudio && mi.Kind != ingest.MediaVoiceNote {
+		return "", nil
+	}
+	if d.DownloadMedia == nil {
+		return "", &dispatch.UsageError{Message: " butuh audio dari pesan, tapi adapter media belum siap."}
+	}
+	data, _, err := d.DownloadMedia(ctx, clearQuoted(env))
+	if err != nil {
+		return "", fmt.Errorf("ai audio download: %w", err)
+	}
+	transcriptEnv := ingest.Envelope{Media: ingest.MediaInfo{Kind: mi.Kind, Seconds: mi.Seconds}}
+	text, err := transcribeOfflineAudio(ctx, newMediaToolsRegistry(d), transcriptEnv, data)
+	if err != nil {
+		return "", err
+	}
+	text = truncateAIChars(strings.TrimSpace(text), quotedVoiceTranscriptLimit)
+	if text == "" {
+		return "", &dispatch.UsageError{Message: offlineTranscribeFailure}
+	}
+	return "[VOICE NOTE TRANSCRIPT]\n" + text + "\n[/VOICE NOTE TRANSCRIPT]", nil
 }
 
 // transcribeQuotedVoice downloads and transcribes a replied-to audio bubble
@@ -587,16 +764,276 @@ func truncateAIChars(s string, max int) string {
 
 // ── .resetaichat (clearsesichat) ─────────────────────────────────────────────
 
+// resetAIChat ports v1 ai.js:259-347 scoped to the safe surface: no arg shows
+// the picker, `current` resets THIS chat only (group admin/owner from trusted
+// metadata, DM self always), and owner-only `private_all`/`group_all` send one
+// Ya/Batal confirmation before the bulk reset runs.
 func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.DB == nil {
 			return &dispatch.UsageError{Message: "database belum siap, sesi AI tidak bisa di-reset."}
 		}
-		if err := d.DB.ResetAIChat(ctx, cc.Envelope.ChatJID); err != nil {
-			return fmt.Errorf("resetaichat: %w", err)
+		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
+		scope := strings.ToLower(strings.TrimSpace(env.RawArgs))
+		switch scope {
+		case "":
+			// No arg must NOT delete: offer the current-chat reset. Without the
+			// interactive sender the safe text instruction is the fallback —
+			// never a destructive fallback on a failed/ambiguous send.
+			if d.InteractiveSender == nil {
+				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+					"Reset memori AI chat ini: ketik "+uiCommand(prefix+"resetaichat current"))
+			}
+			msg, err := interactive.BuildNativeFlowQuickReplies("Reset AI Chat",
+				"Mau reset memori AI yang mana?", "hanya chat ini yang di-reset",
+				[]interactive.QuickReply{{Title: "Chat ini", ID: prefix + "resetaichat current"}})
+			if err != nil {
+				return fmt.Errorf("resetaichat picker: %w", err)
+			}
+			dispatch.MarkNoRetry(ctx)
+			if err := d.InteractiveSender.SendInteractive(ctx, env.ChatJID, msg); err != nil {
+				return fmt.Errorf("resetaichat picker: %w", err)
+			}
+			cc.MarkEffect()
+			return nil
+		case "current":
+			if env.IsGroup && !cc.IsOwner && !d.senderIsGroupAdmin(ctx, env) {
+				return &dispatch.UsageError{Message: "Di grup, reset memori AI cuma buat admin/owner."}
+			}
+			if err := d.DB.ResetAIChat(ctx, env.ChatJID); err != nil {
+				return fmt.Errorf("resetaichat: %w", err)
+			}
+			// The delete is committed; the effect is marked BEFORE the reply so
+			// a failed send can never replay the destructive SQL.
+			cc.MarkEffect()
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+				"memori AI di chat ini udah di-reset. obrolan fresh mulai sekarang!")
+		case "private_all", "group_all":
+			// D1: bulk scopes are owner-only AND need one explicit Ya tap; the
+			// row is never touched by the offer itself.
+			if !cc.IsOwner {
+				return &dispatch.UsageError{Message: "reset massal cuma buat owner bot."}
+			}
+			if d.Confirms == nil || d.InteractiveSender == nil {
+				return &dispatch.UsageError{Message: "konfirmasi reset massal belum tersedia, coba lagi nanti."}
+			}
+			names := map[string]string{"private_all": "semua chat pribadi", "group_all": "semua grup"}
+			prompt := "Reset PERMANEN memori AI untuk " + names[scope] +
+				"? Aksi ini tidak bisa dibatalkan."
+			if err := d.Confirms.Offer(ctx, cc.Reply, env, prompt, "sekali tap, langsung jalan", "Ya, reset",
+				ConfirmPayload{Kind: "reset_bulk", Scope: scope}); err != nil {
+				return err
+			}
+			cc.MarkEffect()
+			return nil
+		default:
+			return &dispatch.UsageError{Message: "reset memori AI chat ini: ketik " + uiCommand(prefix+"resetaichat current") +
+				"."}
 		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, " sesi AI chat di-reset. obrolan fresh mulai sekarang!")
 	}
+}
+
+// senderIsGroupAdmin resolves the requester's admin role from the trusted
+// group metadata (GroupLister.GroupInfo), never from route-guard defaults:
+// CommandContext.IsGroupAdmin is only resolved for AdminOnly routes. Any
+// missing/erroring metadata fails closed.
+func (d *Deps) senderIsGroupAdmin(ctx context.Context, env ingest.Envelope) bool {
+	if d.GroupLister == nil {
+		return false
+	}
+	detail, err := d.GroupLister.GroupInfo(ctx, env.ChatJID, env.SenderJID)
+	if err != nil || detail.JID == "" || detail.JID != env.ChatJID {
+		return false
+	}
+	return detail.IsUserAdmin
+}
+
+// ── .rhin control surface (v1 ai.js:118-255) ────────────────────────────────
+
+// aiHasMediaContext reports whether the envelope carries any media or quoted
+// leaf, which keeps a bare `.rhin` on the AI-turn path instead of the info card.
+func aiHasMediaContext(env ingest.Envelope) bool {
+	if env.Media.Kind != ingest.MediaNone {
+		return true
+	}
+	return env.Quoted != nil && (env.Quoted.Text != "" || env.Quoted.Media.Kind != ingest.MediaNone)
+}
+
+// aiControlToken matches v1's exact whole-q control tokens (v1 does NOT
+// lowercase cht.q — "off-partResponse" is case-sensitive). Empty q is the
+// info card; anything else is freeform chat and must NOT be intercepted.
+func aiControlToken(env ingest.Envelope) (string, bool) {
+	q := strings.TrimSpace(env.RawArgs)
+	switch q {
+	case "":
+		return "", true
+	case "on", "off", "on-group", "off-group", "on-private", "off-private",
+		"on-all", "off-all", "on-partResponse", "off-partResponse":
+		return q, true
+	}
+	return "", false
+}
+
+// handleAIControl applies one v1 control form. Guards are source-exact:
+// owner-only for group/private/all/partResponse scopes, and inside a group
+// every control needs a group admin/owner from trusted metadata.
+func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext, token string) error {
+	env := cc.Envelope
+	if token == "" {
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, d.aiInfoCard(env))
+	}
+	// v1 ai.js:221: every group/private/all/partResponse scope is owner-only.
+	switch token {
+	case "on-group", "off-group", "on-private", "off-private", "on-all", "off-all", "on-partResponse", "off-partResponse":
+		if !cc.IsOwner {
+			return &dispatch.UsageError{Message: "Pengaturan AI scope ini cuma buat owner."}
+		}
+	}
+	if env.IsGroup && !cc.IsOwner && !d.senderIsGroupAdmin(ctx, env) {
+		return &dispatch.UsageError{Message: "Di dalam grup, hanya Admin Grup atau Owner yang bisa mengatur AI."}
+	}
+	value := strings.HasPrefix(token, "on")
+	switch token {
+	case "on", "off":
+		if d.DB == nil {
+			return &dispatch.UsageError{Message: "database belum siap, preferensi AI tidak bisa diubah."}
+		}
+		if env.IsGroup {
+			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) { f.AIInteractive = &value }); err != nil {
+				return fmt.Errorf("rhin toggle: %w", err)
+			}
+		} else if err := d.DB.SetAIInteractiveOverride(ctx, env.SenderJID, value); err != nil {
+			return fmt.Errorf("rhin toggle: %w", err)
+		}
+	case "on-group", "off-group":
+		// v1 ai.js:225-246: the group scope writes the global group default AND
+		// the matching existing override(s). A group invocation pins the
+		// current group (v1's endsWith(group)); the DM invocation has no group
+		// to pin, so only the default changes (safe deviation from v1's
+		// empty-suffix match, which would flip every override).
+		if err := d.setAIInteractiveConfig(ctx, func(c *config.AIInteractive) { c.Group = value }); err != nil {
+			return err
+		}
+		if env.IsGroup {
+			if d.DB == nil {
+				return &dispatch.UsageError{Message: "database belum siap, preferensi grup tidak bisa diubah."}
+			}
+			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) { f.AIInteractive = &value }); err != nil {
+				return fmt.Errorf("rhin toggle: %w", err)
+			}
+		}
+	case "on-private", "off-private":
+		// v1 ai.js:225-246: private scope writes the global private default AND
+		// the issuing user's own existing DM override.
+		if err := d.setAIInteractiveConfig(ctx, func(c *config.AIInteractive) { c.Private = value }); err != nil {
+			return err
+		}
+		if d.DB == nil {
+			return &dispatch.UsageError{Message: "database belum siap, preferensi private tidak bisa diubah."}
+		}
+		if err := d.DB.SetAIInteractiveOverride(ctx, env.SenderJID, value); err != nil {
+			return fmt.Errorf("rhin toggle: %w", err)
+		}
+	case "on-all", "off-all":
+		if err := d.setAIInteractiveConfig(ctx, func(c *config.AIInteractive) { c.Group, c.Private = value, value }); err != nil {
+			return err
+		}
+		if d.DB == nil {
+			return &dispatch.UsageError{Message: "database belum siap, preferensi AI tidak bisa diubah."}
+		}
+		if err := d.DB.SetAllAIInteractive(ctx, value); err != nil {
+			return fmt.Errorf("rhin toggle: %w", err)
+		}
+	case "on-partResponse", "off-partResponse":
+		if err := d.setAIInteractiveConfig(ctx, func(c *config.AIInteractive) { c.PartResponse = value }); err != nil {
+			return err
+		}
+	}
+	cc.MarkEffect()
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+		"AI interaktif "+aiControlTarget(token)+": "+onOffLabel(value)+".")
+}
+
+// setAIInteractiveConfig writes one explicit operator toggle through the
+// atomic config manager; it never changes defaults, only the named field.
+func (d *Deps) setAIInteractiveConfig(ctx context.Context, apply func(*config.AIInteractive)) error {
+	if d.Config == nil {
+		return &dispatch.UsageError{Message: "konfigurasi belum dimuat, pengaturan AI tidak bisa diubah."}
+	}
+	if err := d.Config.Update(func(fc *config.FileConfig) error {
+		apply(&fc.Cfg.AIInteractive)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("rhin config: %w", err)
+	}
+	return nil
+}
+
+func onOffLabel(v bool) string {
+	if v {
+		return "On"
+	}
+	return "Off"
+}
+
+// aiControlTarget names the scope the token touched, for the confirmation line.
+func aiControlTarget(token string) string {
+	switch token {
+	case "on", "off":
+		return "chat ini"
+	case "on-group", "off-group":
+		return "grup (default)"
+	case "on-private", "off-private":
+		return "private (default)"
+	case "on-all", "off-all":
+		return "semua (default)"
+	case "on-partResponse", "off-partResponse":
+		return "part response"
+	}
+	return token
+}
+
+// aiInfoCard renders the noarg card from LIVE fields only: global defaults,
+// the current chat's own toggle, and the real usage — never a capability that
+// is not wired.
+func (d *Deps) aiInfoCard(env ingest.Envelope) string {
+	prefix := menuPrefix(env.Prefix)
+	var snap *config.FileConfig
+	if d.Config != nil {
+		snap = d.Config.Snapshot()
+	}
+	rows := []string{
+		uiFact("Chat", uiCommand(prefix+"rhin <pesan>")+" · kirim/reply gambar buat dianalisa"),
+	}
+	if snap != nil {
+		rows = append(rows,
+			uiFact("Default private", onOffLabel(snap.Cfg.AIInteractive.Private)),
+			uiFact("Default grup", onOffLabel(snap.Cfg.AIInteractive.Group)),
+			uiFact("Part response", onOffLabel(snap.Cfg.AIInteractive.PartResponse)),
+		)
+	}
+	if d.DB != nil {
+		if env.IsGroup {
+			if f, err := d.DB.GetGroupFeatures(context.Background(), env.ChatJID); err == nil {
+				rows = append(rows, uiFact("AI chat ini", groupAIState(f, snap)))
+			}
+		} else if on, set, err := d.DB.GetAIInteractiveOverride(context.Background(), env.SenderJID); err == nil && set {
+			rows = append(rows, uiFact("AI chat ini", onOffLabel(on)+" (override)"))
+		}
+	}
+	rows = append(rows, uiFact("Kontrol", uiCommand(prefix+"rhin on/off")+" (chat ini), "+uiCommand(prefix+"rhin on-group/off-group")+" (owner)"))
+	return uiCard("RHINZERO AI", rows...)
+}
+
+func groupAIState(f store.GroupFeatures, snap *config.FileConfig) string {
+	if f.AIInteractive != nil {
+		return onOffLabel(*f.AIInteractive)
+	}
+	if snap != nil {
+		return onOffLabel(snap.Cfg.AIInteractive.Group) + " (default)"
+	}
+	return "default"
 }
 
 // ── .txt2img (text2img, stablediffusion, sdimg2img) ────────────────────────
@@ -643,6 +1080,16 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 	if d.Media == nil {
 		return &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
+	// v1 ai.js:350-385: the imageedit family turns a sticker source back into a
+	// real sticker with EXIF; animated stickers are rejected (isNoAnimated).
+	// Preset/generation aliases keep the image output even with a sticker
+	// attached — v1 only wires sticker output on the edit command itself.
+	stickerOutput := aiEditFamilyCommand(env.Command) &&
+		(mediaStickerLike(env.Media) || (env.Quoted != nil && mediaStickerLike(env.Quoted.Media)))
+	if stickerOutput && (env.Media.Kind == ingest.MediaAnimatedSticker ||
+		(env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaAnimatedSticker)) {
+		return &dispatch.UsageError{Message: "sticker animasi ga bisa diedit, pakai sticker statis atau gambar ya."}
+	}
 	var image []byte
 	if env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone) {
 		if d.DownloadMedia == nil {
@@ -666,6 +1113,15 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		image = data
 		_ = mime
 	}
+	if stickerOutput {
+		// v1 convertStickerMediaToPng: the edit backend wants a real PNG, not
+		// the raw WebP sticker bytes.
+		pngBytes, err := stickerInputToPNG(image)
+		if err != nil {
+			return &dispatch.UsageError{Message: "sticker-nya ga kebaca, kirim ulang ya."}
+		}
+		image = pngBytes
+	}
 	resp, err := vision.RunImageEdit(ctx, d.ImageEditP, presetOrEdit, freeText, image)
 	if err != nil {
 		if mapped := aiConfigError(err); mapped != err {
@@ -683,11 +1139,49 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 	if caption == "" && presetOrEdit != "" {
 		caption = presetOrEdit
 	}
+	if stickerOutput {
+		// v1 exif.writeExifImg: the edited image goes back out as a real WebP
+		// sticker with the operator pack metadata, not an image caption.
+		webp, _, err := ffmpeg.ConvertToSticker(ctx, resp.Data, false, d.stickerMetadata())
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("imageedit sticker: %w", err)
+		}
+		if err := d.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("imageedit send: %w", err)
+		}
+		return nil
+	}
 	if err := d.Media.SendImage(ctx, env.ChatJID, env.MessageID, caption, resp.Data); err != nil {
 		cc.MarkMediaFailed()
 		return fmt.Errorf("imageedit send: %w", err)
 	}
 	return nil
+}
+
+// aiEditFamilyCommand reports whether the typed command is the v1 imageedit
+// handler family (the only surface with sticker output).
+func aiEditFamilyCommand(cmd string) bool {
+	switch cmd {
+	case "imageedit", "edit", "i2i", "img2img", "image2image", "sdimg2img":
+		return true
+	}
+	return false
+}
+
+// stickerInputToPNG re-encodes validated sticker bytes as PNG (v1
+// convertStickerMediaToPng) so the edit backend never receives raw WebP.
+func stickerInputToPNG(data []byte) ([]byte, error) {
+	img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), vision.MaxImageBytes, vision.MaxImageDimension)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // ── .aipreset (dynamic preset aliases) ───────────────────────────────────────

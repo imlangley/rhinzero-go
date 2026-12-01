@@ -232,7 +232,7 @@ func TestWIBWindowBoundaryRollover(t *testing.T) {
 
 func TestZeroCostCommands(t *testing.T) {
 	t.Parallel()
-	free := []string{"menu", "help", "profile", "credit", "limit", "pricing", "affinity", "sticker", "s"}
+	free := []string{"menu", "help", "profile", "credit", "limit", "pricing", "affinity", "sticker", "s", "ai_choice"}
 	for _, cmd := range free {
 		spec := CommandCost(cmd)
 		if spec.Cost != 0 {
