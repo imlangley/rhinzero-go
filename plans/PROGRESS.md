@@ -4670,3 +4670,14 @@ retained historical, not rehashed as fake current reads. **Await user approval.*
 - **IMPROVED — Storage (`internal/store` vs `toolkit/db/sqliteClient.js`):** v1 membaca seluruh tabel + `JSON.parse` tiap `findOne` (`O(N)`), serta menyimpan `creditTransactions` & `messages` sebagai JSON array di dalam blob profil. v2 memakai tabel SQL ternormalisasi + index (`O(log N)`, terukur `p99 = 0.520 ms @ 10k profil`), split file `.auth/whatsmeow-<session>.sqlite` vs `.auth/app-data.sqlite` agar ratchet Signal tidak berebut writer lock dengan ledger kredit, serta pool writer 1 koneksi (`BEGIN IMMEDIATE`) + reader `NumCPU()` (`query_only`).
 - **IMPROVED — Config persistence (`internal/config` vs `detector.js` 20s tick):** v1 menulis ulang `config.json` dari memori tiap 20 detik (rawan menimpa edit manual operator). v2 hanya menulis secara atomik (`temp + fsync + rename` + `.bak`) saat `Manager.Update` dipanggil oleh `.set`, dan membaca hot-path lewat `atomic.Pointer` (`~0.4–3 ns/op, 0 alloc`).
 - **IMPROVED — Toolchain reproduciblity (`go.mod`):** direktif `go 1.27.4` membuat Go mengunduh dan memakai toolchain exact `1.27.4` tanpa menyentuh instalasi global mesin.
+- Final security review of commit 0e7e648 returned "no introduced blocker in
+  reviewed diff" after inspecting the SSRF seams, pack forwarding/no-replay,
+  group activity admission, NSFW consent, voice conversion, nested suppression,
+  search cache and admin roster check. Residuals: GET redirect may follow a
+  public origin (pre-existing policy; POST is same-origin), DM Danbooru gate is
+  stricter than V1, and admin matching fails closed on metadata mismatch.
+- Residual pack-send replay closed after that review: `packSend` now marks
+  no-retry before the native send, and a new inbound regression proves an
+  ambiguous send failure is terminal (redelivery = Duplicate, one transport
+  call). Focused pack tests PASS. Full gate rerun after the fix: PASS 44
+  packages.
