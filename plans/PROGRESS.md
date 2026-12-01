@@ -1,5 +1,88 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Device regression + late security review — 2026-12-01 (in progress; not released)
+
+- Operator device reports: `.set` -> list `Media menu` invokes an image-input
+  hint whereas direct `.set media` opens the intended category; AI self-stats in
+  a group reports the requester is not a member. Model prose is not proof of
+  which identity/tool caused the denial. Both require actual inbound payload
+  regressions, not handler-only tests.
+- Base `origin/main=03fb6845ee2e174a4c3ce276e18ad362f3614d9f`; separate
+  `fix/live-settings-ai-20261201` worktree. Dirty root189entries preserved;
+  source v1 read-only `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+- Parent error: PR35 was merged/deployed before the security reviewer reached
+  terminal handoff. Its late findings (unknown-host audio resolver bypass,
+  `jangan disimpan` consent gap, duplicate native/bridged checklist mutations)
+  are corrective release work, not a claim that all AI tools work live.
+- Downloader finding reproduced RED: unknown and suffix-spoofed hosts reached
+  the CLI for audio/MP3/VN; actual inbound AI action reached Exec once per
+  shape. Removed the audio exception so every output mode requires an approved
+  resolver before staging/process/send. Synthetic positive audio fixtures now
+  use an approved YouTube URL, not `example.com` as a success contract.
+- Focused GREEN: command rejection/shape/size/cancel gates0.077s; inbound AI
+  unknown-host + refund/dedupe2.733s; existing AI downloader matrix31.949s
+  (pinned FFmpeg9.1 used for valid media); command downloader/resolver/caption
+  and environment consumers0.398s. No private-network request was attempted.
+- Settings terminal diff read: hub `Media menu` selectedRowId used to be
+  `.setthumb`, now `.set media`; the category does not offer a dead-end upload
+  row and preserves the explicit upload instruction. Parent rerun GREEN:
+  settings tests2.264s; emitted ID -> native ListResponse and NativeFlow response
+  -> real dispatcher in DM+group3.724s, exactly one interactive/no media write,
+  same body/rows as typed `.set media`. Writer corrected its unsupported claim
+  about lost thumbnail status: baseline had no such status field.
+- Personal terminal diff read: shared draft predicate includes native-supported
+  `jangan disimpan` variants; bridged catalogs expose only action_checklist,
+  retained native mutation marks effect/no-retry. Same-session closure also
+  fences the shared raw `.checklist add` and `.remind add` durable writes before
+  fallible receipts. Parent read the exact marker/test diff; rerun GREEN app
+  consent/draft/direct+bridged receipt-failure20.893s and predicate/exposure
+  tests0.011/0.050s. Full refunds remain truthful on failed delivery while the
+  saved row remains; redelivery is Duplicate, no second object or child lease.
+- Stats initial RED/diagnosis: normalized requester PN does not literally match
+  a LID roster member. Self stats now reads the requester's profile, but parent
+  requested same-session closure of adjacent info/group-stats callbacks using
+  only the exact trusted inbound PN/LID pair and roster membership, without
+  duplicating the global GroupMembers list or deriving identity from digits.
+- Stats correction terminal diff read: exact chat/viewer stanza PN/LID pair
+  replaces the viewer's own roster/admin entry once (never appended globally),
+  fixing shared info/group-stats callbacks while foreign/missing frames stay
+  unverified. `group_transport.go` and global member lists unchanged. Writer
+  focused3.679s and broader AI/group174.737s PASS; parent full gate now running
+  after every writer terminal. Independent review must be terminal and accepted
+  before commit/PR/integration or deploy. No full-live-tools claim.
+- Remaining stats boundary recorded in the inventory: group activity has no
+  live aggregation caller; imported rows are not a complete/current archive.
+  Current-viewer mapping does not resolve other people's opposite namespace or
+  change live admin authorization. Self-profile behavior follows actual v1
+  interactive.js1736-1751 with no group credit fields.
+- Fresh operational read only: Go service active, running `fc65c27f8b21`,
+  NRestarts0, matching prior deployed hash. No production mutation this batch.
+- Independent reviewer terminal DOWNLOAD+SETTINGS source verdict: no blocker in
+  those corrections; parent already reviewed exact diffs/executed regressions.
+  Reviewer has no execution tool and did not claim independent test PASS.
+  Residual: platform allowlisting is not a comprehensive subprocess-network
+  sandbox/DNS-pinning proof. Same reviewer now reads frozen identity/consent
+  delta; release waits for that final terminal handoff.
+- Full gate first pass: build/vet PASS; every package except commands PASS
+  (app451.186s, provider35.489s, PEL7.239s). Commands exposed queue lifecycle
+  fixtures still using an unknown host for a successful audio path, so they
+  failed before reaching the intended cancel/panic stage. Parent corrected
+  only four fixture URLs to approved YouTube inputs; did not weaken resolver
+  checks or change lifecycle assertions. Focused queue+host guard0.222s and
+  ten shuffled queue repetitions1.940s PASS. Full commands shuffled rerun
+  PASS20.647s; all other full-suite package results remain valid (only four
+  fixture URL strings changed). Final vet PASS; lint0issues; gofmt534files
+  clean; diff-check clean. Frozen reviewed Go hashes unchanged other than the
+  documented fixture correction. No skipped/red assertions hidden.
+- Candidate Linux/amd64 CGO0 cross-build PASS: ELF64LE/x86-64 with no
+  PT_INTERP/PT_DYNAMIC, 36505727bytes; artifact not executed. This dirty-tree
+  artifact is verification only, not the version-stamped release binary.
+- Independent reviewer final terminal STATS+PERSONAL source verdict: no blocker;
+  both original personal findings closed, no privacy/auth regression in scope.
+  Reviewer ran no commands (read/grep only) and could not read v1 source from
+  its sandbox, so v1 line-parity remains parent-verified. Reviewer explicitly
+  did not cover device/provider, global group-admin auth or activity aggregation.
+
 ## Deploy AI parity + menu/settings - 2026-12-01 (PR #35 merged; deployed; device QA pending)
 - PR #35 merged to `main` as `fc65c27f8b21529f2f47e26de930a5c6bbc0442e`
   (merge of `release/ai-menu-20261201` @ `3738da4`; tree `b64a389` identical to
