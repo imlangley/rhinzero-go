@@ -174,6 +174,25 @@ var downloadExec = func() download.ExecRunner { return download.SystemExec{} }
 
 var downloadTarget = download.ResolveTarget
 
+// downloadRunner returns the per-instance runner when wired, else the
+// package-default builder. Production leaves the field nil.
+func (d *Deps) downloadRunner() download.ExecRunner {
+	if d != nil && d.DownloadExec != nil {
+		return d.DownloadExec
+	}
+	return downloadExec()
+}
+
+// resolveDownloadTarget plans one URL through the per-instance resolver seam
+// when wired, else the package default. Public-URL/shortlink guards are owned
+// by the seams themselves, never loosened here.
+func (d *Deps) resolveDownloadTarget(ctx context.Context, raw string) (download.Target, error) {
+	if d != nil && d.ResolveDownloadTarget != nil {
+		return d.ResolveDownloadTarget(ctx, raw)
+	}
+	return downloadTarget(ctx, raw)
+}
+
 func registerDownloaderCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "ytdlp", Aliases: []string{
@@ -220,15 +239,15 @@ func registerDownloaderCommands(reg *dispatch.Registry, deps *Deps) error {
 // (v1: quoted-link forwards work). Empty means reply with the usage hint.
 func resolveDownloadURL(args []string, quotedText string) string {
 	if len(args) > 0 {
+		if urls := ingest.ExtractURLs(strings.Join(args, " ")); len(urls) > 0 {
+			return urls[0]
+		}
 		if u := strings.TrimSpace(args[0]); u != "" {
 			return u
 		}
 	}
-	for _, field := range strings.Fields(quotedText) {
-		lower := strings.ToLower(field)
-		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-			return field
-		}
+	if urls := ingest.ExtractURLs(quotedText); len(urls) > 0 {
+		return urls[0]
 	}
 	return ""
 }
@@ -398,7 +417,7 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	// for every output mode, so known/custom platforms resolve here too. An
 	// unknown audio URL keeps the legacy direct yt-dlp path used by tests.
 	if plan.kind == dlVideo || plan.kind == dlImage || platform != download.PlatformUnknown {
-		target, err := downloadTarget(ctx, url)
+		target, err := d.resolveDownloadTarget(ctx, url)
 		if err != nil {
 			return err
 		}
@@ -425,7 +444,7 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	ctx, cancel := download.WithChainBudget(ctx)
 	defer cancel()
 
-	exec := downloadExec()
+	exec := d.downloadRunner()
 	maxFileMB := int((plan.maxBytes + (1 << 20) - 1) >> 20)
 	var cookieFile, galleryCookieFile, proxy, galleryBinary string
 	if d.Env != nil {

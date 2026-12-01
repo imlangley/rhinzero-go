@@ -205,7 +205,7 @@ func TestFailoverOn5xx(t *testing.T) {
 		var req wireRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		n := atomic.AddInt32(&calls, 1)
-		if req.Model == "main-model" {
+		if req.Model != "fallback-model" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte("upstream down"))
 			return
@@ -223,8 +223,8 @@ func TestFailoverOn5xx(t *testing.T) {
 	if resp.Text != "fallback ok" || resp.Model != "fallback-model" {
 		t.Fatalf("unexpected response: %+v", resp)
 	}
-	if got := atomic.LoadInt32(&calls); got != 2 {
-		t.Fatalf("call count = %d, want 2 (primary 503 + fallback)", got)
+	if got := atomic.LoadInt32(&calls); got != 7 {
+		t.Fatalf("call count = %d, want 7 (3 main + 3 fast + fallback)", got)
 	}
 }
 
@@ -234,7 +234,7 @@ func TestFailoverOn429(t *testing.T) {
 		var req wireRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		atomic.AddInt32(&calls, 1)
-		if req.Model == "fast-model" {
+		if req.Model != "fallback-model" {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
@@ -250,8 +250,8 @@ func TestFailoverOn429(t *testing.T) {
 	if resp.Model != "fallback-model" {
 		t.Fatalf("model: %q", resp.Model)
 	}
-	if got := atomic.LoadInt32(&calls); got != 2 {
-		t.Fatalf("call count = %d, want 2", got)
+	if got := atomic.LoadInt32(&calls); got != 7 {
+		t.Fatalf("call count = %d, want 7 (3 fast + 3 main + fallback)", got)
 	}
 }
 
@@ -264,11 +264,11 @@ func TestNonFailableTierNoFailover(t *testing.T) {
 	defer srv.Close()
 
 	c := New(testEnv(srv.URL))
-	if _, err := c.Complete(context.Background(), ai.ChatRequest{Tier: ai.TierVision}); err == nil {
-		t.Fatal("expected error on 503 vision tier")
+	if _, err := c.Complete(context.Background(), ai.ChatRequest{Tier: ai.TierFallback}); err == nil {
+		t.Fatal("expected error on 503 final fallback tier")
 	}
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("call count = %d, want 1 (no failover for vision)", got)
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Fatalf("call count = %d, want 3 (same alias retry, no further fallback)", got)
 	}
 }
 

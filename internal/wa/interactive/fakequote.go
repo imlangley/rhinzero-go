@@ -70,7 +70,9 @@ func BuildOrderMenuQuote(thumbnail []byte) (*waE2E.ContextInfo, error) {
 		Token:             proto.String(base64.StdEncoding.EncodeToString(raw[:])),
 	}
 	if thumbnail != nil {
-		order.Thumbnail = []byte(base64.StdEncoding.EncodeToString(thumbnail))
+		// v1 passes a JS base64 string for the bytes field; protobufjs decodes it
+		// to the raw JPEG on the wire, so the Go builder stores the raw bytes.
+		order.Thumbnail = thumbnail
 	}
 	return newFakeQuoteContextInfo("RZORDER", &waE2E.Message{OrderMessage: order}), nil
 }

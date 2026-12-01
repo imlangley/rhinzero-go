@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
+	"unicode/utf16"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -39,6 +41,65 @@ type CatalogOptions struct {
 	// Empty APIBaseURL means not configured: the tools report it, no network.
 	APIBaseURL string
 	APIKey     string
+	// WebFetchModel is the gateway extractor model for /web/fetch
+	// (v1 WEB_FETCH_MODEL, default "tavily"). Independent of the chat models.
+	WebFetchModel string
+	// FetchURLsMax bounds one web_fetch batch (v1 WEB_FETCH_URLS_MAX 1..8,
+	// default 5). Zero keeps the default.
+	FetchURLsMax int
+	// SearchModel is the gateway model for /search (v1 SEARCH_MODEL, default
+	// "tavily"). Independent of the chat models.
+	SearchModel string
+	// SearchFallbackModel is the v1 SEARCH_FALLBACK_MODEL alternate used when
+	// the primary returns no results (default "searxng").
+	SearchFallbackModel string
+	// PersonSearchModel is the v1 PERSON_SEARCH_MODEL for OSINT-style queries
+	// (default: SearchModel).
+	PersonSearchModel string
+	// Now is the test seam for the time tools; nil means time.Now.
+	Now func() time.Time
+	// LyricsBackend performs the v1 lyrics lookup (services/lyrics.js) against
+	// the operator-configured lyrics service. Nil keeps search_lyrics out of
+	// the catalog instead of faking NOT FOUND.
+	LyricsBackend func(ctx context.Context, query string) (string, error)
+	// GroupInfoBackend supplies verified, chat-scoped group metadata from the
+	// parent's trusted GroupLister. Group tools never read WA metadata directly.
+	GroupInfoBackend func(ctx context.Context, groupJID, viewerJID string) (ToolGroupInfo, error)
+	// UserInfoBackend resolves a chat-scoped member to a verified profile view.
+	// chatJID is authoritative and never model-controlled; the backend must
+	// return Allowed=false for unverified digit/PN/LID guesses or outsiders.
+	UserInfoBackend func(ctx context.Context, chatJID, viewerJID, targetJID string, isGroup bool) (ToolUserInfo, error)
+}
+
+// ToolGroupInfo is the privacy whitelist the parent may pass to group tools.
+// No credits, plans, invite links, raw metadata or private profile fields.
+type ToolGroupInfo struct {
+	JID          string
+	Subject      string
+	Topic        string
+	Owner        string
+	Description  string
+	Created      string
+	MemberCount  int
+	AdminCount   int
+	Admins       []string // verified member JIDs/names only
+	Members      []string // verified member JIDs, used for local stats only
+	Announce     bool
+	Locked       bool
+	EphemeralH   int
+	JoinApproval bool
+	BotFeatures  map[string]bool
+}
+
+// ToolUserInfo is the allow/deny view for get_user_info. About is the
+// user's own WhatsApp status text only; role is chat-local.
+type ToolUserInfo struct {
+	Allowed bool
+	Reason  string
+	JID     string
+	Name    string
+	About   string
+	Role    string
 }
 
 // Catalog holds the full tool inventory and implements ai.Registry.
@@ -85,10 +146,18 @@ func (c *Catalog) List() []ai.Tool {
 	return out
 }
 
+// eligibilityChecker is the optional per-tool gate the F7a action wrapper
+// implements. It is rechecked in AvailableTools and ExecuteCall so a role,
+// media-kind or URL fact cannot be spoofed by the model.
+type eligibilityChecker interface {
+	Eligible(ai.ToolContext) bool
+}
+
 // AvailableTools returns only tools that pass the ToolContext gates:
 // SafeBroadly (always), OwnerOnly (owner only), AdminOnly (admin only),
-// RequiresMedia (only when HasMedia), and name-exclusion for built-ins
-// that are not visible in some contexts (e.g. owner-only stats tools).
+// RequiresMedia (only when HasMedia), name-exclusion for built-ins
+// that are not visible in some contexts (e.g. owner-only stats tools), and
+// the optional per-tool eligibility hook.
 func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 	var out []ai.ToolSpec
 	for _, t := range c.tools {
@@ -102,6 +171,13 @@ func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 		if s.RequiresMedia && !tc.HasMedia {
 			continue
 		}
+		// memory_save is offered only on turns with trusted explicit consent.
+		if s.Name == "memory_save" && (!tc.MemoryConsent || tc.IsGroup || tc.ChatJID == "" || tc.ChatJID != tc.SenderJID) {
+			continue
+		}
+		if e, ok := t.(eligibilityChecker); ok && !e.Eligible(tc) {
+			continue
+		}
 		out = append(out, s)
 	}
 	return out
@@ -112,6 +188,13 @@ func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 type TurnState struct {
 	seen   map[string]bool // "name:canonicalArgs" → true
 	counts map[string]int  // toolName → successful call count
+	// fetchCache holds readable page bodies fetched earlier in this same turn,
+	// keyed by fetchURLKey. fetchRead is the bounded per-URL read receipt: a
+	// page whose body was not retained (large/aggregate cap) is still evidence
+	// that the URL was read and must not be force-fetched again.
+	fetchCache      map[string]fetchPage
+	fetchCacheBytes int
+	fetchRead       map[[32]byte]bool
 }
 
 // Successes returns the number of successful calls for a tool name.
@@ -147,6 +230,12 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 	if spec.RequiresMedia && !tc.HasMedia {
 		return ai.ToolResult{Content: "this tool requires an attached image", IsError: true}, ErrToolNotAllowed
 	}
+	if spec.Name == "memory_save" && (!tc.MemoryConsent || tc.IsGroup || tc.ChatJID != tc.SenderJID) {
+		return ai.ToolResult{Content: "memory_save requires explicit private self consent", IsError: true}, ErrToolNotAllowed
+	}
+	if e, ok := t.(eligibilityChecker); ok && !e.Eligible(tc) {
+		return ai.ToolResult{Content: "this action is not eligible for this turn", IsError: true}, ErrToolNotAllowed
+	}
 
 	// Validate JSON args (v1 toolCallDedupe: must be valid JSON object).
 	if len(call.Arguments) > 0 && !json.Valid(call.Arguments) {
@@ -165,7 +254,7 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 		return ai.ToolResult{Content: msg, IsError: true}, nil
 	}
 
-	result, err := t.Execute(ctx, tc, call.Arguments)
+	result, err := t.Execute(withTurnState(ctx, state), tc, call.Arguments)
 	budget := c.opts.ResultBudget
 	if budget <= 0 {
 		budget = DefaultResultBudget
@@ -247,15 +336,34 @@ func sortStrings(s []string) {
 }
 
 func truncateRunes(s string, max int) string {
-	if max <= 0 || len(s) <= max {
+	if max <= 0 {
 		return s
 	}
-	// Rune-safe cut.
-	cut := max
-	for cut > 0 && s[cut]&0xC0 == 0x80 {
-		cut--
+	if utf16Len(s) <= max {
+		return s
 	}
-	return s[:cut]
+	// v1 parity: JavaScript character budgets are UTF-16 code units. Cut at a
+	// rune boundary without splitting a surrogate pair.
+	out := make([]rune, 0, len(s))
+	used := 0
+	for _, r := range s {
+		n := utf16.RuneLen(r)
+		if used+n > max {
+			break
+		}
+		out = append(out, r)
+		used += n
+	}
+	return string(out)
+}
+
+// utf16Len mirrors JavaScript String.length for budget/reserve arithmetic.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
 }
 
 // Compile the short-reply pattern once at package init. Mirrors v1

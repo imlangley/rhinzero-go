@@ -133,17 +133,7 @@ func reactionRoute(emoji string) (command, args string) {
 }
 
 func reactionURLs(text string) []string {
-	var urls []string
-	for _, field := range strings.Fields(text) {
-		if !strings.HasPrefix(field, "http://") && !strings.HasPrefix(field, "https://") {
-			continue
-		}
-		trimmed := strings.TrimRight(field, "\"'`]}.,;!?")
-		if u, err := url.Parse(trimmed); err == nil && u.Hostname() != "" {
-			urls = append(urls, trimmed)
-		}
-	}
-	return urls
+	return ingest.ExtractURLs(text)
 }
 
 func reactionDownloadRoute(raw string) (string, bool) {

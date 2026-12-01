@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type QuotedMessage struct {
 	StanzaID    string
 	Participant string
 	Text        string
+	URLs        []string
 	Media       MediaInfo
 	RawQuoted   *waE2E.Message
 }
@@ -107,6 +109,139 @@ type NormalizeOptions struct {
 // match like v1's [^\s)]+.
 var urlPattern = regexp.MustCompile(`https?://[^\s)]+`)
 
+// URL_MAX_TOKEN_LENGTH mirrors v1 helpers/utils.js: URL_OVERLONG_TOKEN guards
+// the fallback regex against catastrophic backtracking on one huge token.
+const maxURLTokenLength = 2048
+
+// bareURLTLDs is v1 URL_REGEX_FALLBACK's public TLD list. The source's list
+// excludes be/tv/ly, so youtu.be/twitch.tv/dai.ly are handled explicitly below
+// rather than by widening the TLD list (which would auto-upgrade unrelated
+// hosts).
+var bareURLTLDs = map[string]struct{}{
+	"com": {}, "watch": {}, "net": {}, "org": {}, "it": {}, "xyz": {},
+	"id": {}, "co": {}, "io": {}, "ru": {}, "uk": {}, "kg": {}, "gov": {},
+	"edu": {}, "dev": {}, "tech": {}, "codes": {}, "ai": {}, "shop": {},
+	"me": {}, "info": {}, "online": {}, "store": {}, "biz": {}, "pro": {},
+	"aka": {}, "moe": {},
+}
+
+// bareURLDownloaderHosts covers the supported downloader hosts whose TLD is
+// missing from v1's fallback list. This is a known-host exception, not a claim
+// that v1's regex supports every .be/.tv/.ly host.
+var bareURLDownloaderHosts = []string{"youtu.be", "twitch.tv", "dai.ly"}
+
+// ExtractURLs is the shared bounded URL scanner used by ingest and downstream
+// context consumers. It accepts absolute http(s) URLs and v1-style bare
+// host.tld[/path] tokens, adds https:// exactly once to bare hosts, preserves
+// order and path/query case, and rejects email/IP/private/credential/ftp
+// pseudo-URLs. Tokens over 2048 chars are skipped, so no fallback regex ever
+// scans an unbounded run.
+func ExtractURLs(text string) []string {
+	if text == "" {
+		return nil
+	}
+	var urls []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		raw = strings.TrimRight(raw, "\"'`]}.,;!?")
+		if raw == "" {
+			return
+		}
+		if _, dup := seen[raw]; dup {
+			return
+		}
+		seen[raw] = struct{}{}
+		urls = append(urls, raw)
+	}
+	for token := range strings.FieldsSeq(text) {
+		if len(token) > maxURLTokenLength {
+			continue
+		}
+		if strings.Contains(token, "http://") || strings.Contains(token, "https://") {
+			for _, m := range urlPattern.FindAllString(token, -1) {
+				add(m)
+			}
+			continue
+		}
+		if !strings.ContainsRune(token, '.') {
+			continue
+		}
+		if bare, ok := bareURL(token); ok {
+			add(bare)
+		}
+	}
+	return urls
+}
+
+// bareURL recognizes a v1 fallback token and returns it with https://. It
+// deliberately rejects userinfo, IP literals, localhost/private pseudo-hosts,
+// non-http schemes and malformed ports before any caller can fetch it.
+func bareURL(token string) (string, bool) {
+	s := strings.TrimLeft(token, "([{<\"'`")
+	s = strings.TrimRight(s, ")]}>\"'`.,;!?")
+	if s == "" || strings.Contains(s, "@") || strings.Contains(s, "://") {
+		return "", false
+	}
+	host := s
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	if host == "" {
+		return "", false
+	}
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		if !allDigits(host[i+1:]) {
+			return "", false
+		}
+		host = host[:i]
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" || net.ParseIP(host) != nil {
+		return "", false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return "", false
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", false
+		}
+		for _, r := range label {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+				return "", false
+			}
+		}
+	}
+	allowed := false
+	if _, ok := bareURLTLDs[labels[len(labels)-1]]; ok {
+		allowed = true
+	} else {
+		for _, known := range bareURLDownloaderHosts {
+			if host == known || strings.HasSuffix(host, "."+known) {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed {
+		return "", false
+	}
+	return "https://" + s, true
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // Normalize turns one inbound events.Message into the Envelope contract,
 // dropping broadcast/newsletter/loopback/protocol noise along the way. The
 // returned reason is empty for DecisionNext.
@@ -175,9 +310,23 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 	}
 	// Privacy provenance from the WHOLE wrapper chain, not just the innermost
 	// wrapper: a device-sent or document-with-caption wrapper around a view-once
-	// or ephemeral leaf must not conceal the flag. Read before flattening so
-	// antidelete/custom/broadcast/SWGC can independently refuse the frame.
+	// or ephemeral leaf must not conceal the flag. whatsmeow itself already
+	// unwrapped evt.Message before delivery, so the wrapper chain (and its
+	// IsViewOnce/IsEphemeral flags) is read from evt.RawMessage as well — without
+	// replacing evt.Message, which still carries the real caption/content. Read
+	// before flattening so antidelete/custom/broadcast/SWGC can independently
+	// refuse the frame.
 	privacy := ChainPrivacyFlags(raw)
+	if evt.RawMessage != nil {
+		p := ChainPrivacyFlags(evt.RawMessage)
+		privacy.ViewOnce = privacy.ViewOnce || p.ViewOnce
+		privacy.Ephemeral = privacy.Ephemeral || p.Ephemeral
+		if privacy.Expiration == 0 {
+			privacy.Expiration = p.Expiration
+		}
+	}
+	privacy.ViewOnce = privacy.ViewOnce || evt.IsViewOnce
+	privacy.Ephemeral = privacy.Ephemeral || evt.IsEphemeral
 	env.IsEdit = env.IsEdit || wrapperKind == WrapperEdited
 	env.IsViewOnce = privacy.ViewOnce
 	if privacy.Expiration > 0 {
@@ -240,15 +389,17 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 			env.Args = args
 		}
 	}
-	env.URLs = extractURLs(env.RawText)
+	env.URLs = ExtractURLs(env.RawText)
 
 	if ctx := ctxInfoOf(inner); ctx != nil {
 		env.MentionedJIDs = ctx.GetMentionedJID()
 		if qm := ctx.GetQuotedMessage(); qm != nil {
+			quotedText := extractQuotedText(qm)
 			env.Quoted = &QuotedMessage{
 				StanzaID:    ctx.GetStanzaID(),
 				Participant: ctx.GetParticipant(),
-				Text:        extractQuotedText(qm),
+				Text:        quotedText,
+				URLs:        ExtractURLs(quotedText),
 				Media:       MediaInfoOf(qm),
 				RawQuoted:   qm,
 			}
@@ -322,25 +473,6 @@ func resolveCommand(text string, opts NormalizeOptions) (prefix, command, rawArg
 		}
 	}
 	return "", "", ""
-}
-
-// extractURLs pulls absolute http(s) URLs out of the text in first-appearance
-// order, deduplicated, trailing punctuation trimmed.
-func extractURLs(text string) []string {
-	matches := urlPattern.FindAllString(text, -1)
-	if len(matches) == 0 {
-		return nil
-	}
-	urls := make([]string, 0, len(matches))
-	seen := make(map[string]struct{}, len(matches))
-	for _, u := range matches {
-		u = strings.TrimRight(u, "\"'`]}.,;!?")
-		if _, dup := seen[u]; !dup {
-			seen[u] = struct{}{}
-			urls = append(urls, u)
-		}
-	}
-	return urls
 }
 
 // lidOf resolves the LID form of the sender: with LID addressing Sender itself

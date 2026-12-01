@@ -87,7 +87,7 @@ func TestEmptyDirectCompletionFails(t *testing.T) {
 // TestEmptyPlannerOnlyPELCompletionFails covers the no-tool PEL branch: the
 // planning call returns plain whitespace (not a tool handoff), so no tools are
 // invoked and the empty answer must fail rather than persist the canned
-// apology. The planning call still carries the advertised tools on the fast
+// apology. The initial planning call carries the advertised tools on the main
 // tier, proving the PEL path was selected.
 func TestEmptyPlannerOnlyPELCompletionFails(t *testing.T) {
 	db := testDB(t)
@@ -113,8 +113,8 @@ func TestEmptyPlannerOnlyPELCompletionFails(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("provider calls = %d, want 1 (tool-free planning path)", calls)
 	}
-	if gotTools == 0 || gotTier != ai.TierFast {
-		t.Fatalf("planning request tools=%d tier=%v, want advertised tools on the fast tier", gotTools, gotTier)
+	if gotTools == 0 || gotTier != ai.TierMain {
+		t.Fatalf("planning request tools=%d tier=%v, want advertised tools on the main tier", gotTools, gotTier)
 	}
 }
 

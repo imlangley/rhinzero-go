@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // AIMessage is one conversation turn.
@@ -70,6 +71,114 @@ func (db *DB) ListAIMessages(ctx context.Context, chatJID string, limit int) ([]
 
 func args(vs ...any) []any { return vs }
 
+// ErrAIPrefixConflict means the chat summary or the exact oldest prefix changed
+// since the caller captured it. Nothing was deleted or rewritten.
+var ErrAIPrefixConflict = errors.New("store: ai prefix conflict")
+
+// ListAIPrefix returns the oldest rows for one chat, oldest-first, capped at
+// limit. A non-positive limit returns no rows (never an accidental full scan).
+func (db *DB) ListAIPrefix(ctx context.Context, chatJID string, limit int) ([]AIMessage, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, chat_jid, sender_jid, role, content, token_est, created_at
+		FROM ai_messages WHERE chat_jid = ? ORDER BY id ASC LIMIT ?`, chatJID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list ai prefix: %w", err)
+	}
+	defer rows.Close()
+	out := make([]AIMessage, 0, limit)
+	for rows.Next() {
+		var m AIMessage
+		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.Role, &m.Content, &m.TokenEst, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// CountAIMessages is the cheap row count used to keep the newest recent
+// messages outside an oldest-prefix compaction.
+func (db *DB) CountAIMessages(ctx context.Context, chatJID string) (int64, error) {
+	var count int64
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM ai_messages WHERE chat_jid = ?`, chatJID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("store: count ai messages: %w", err)
+	}
+	return count, nil
+}
+
+// CompactAIPrefix atomically deletes one exact oldest prefix and replaces the
+// durable summary. The caller must pass the snapshot it captured: current
+// summary, oldest id, cutoff id and count. A changed summary or prefix returns
+// ErrAIPrefixConflict before any delete. Rows after throughID keep their ids,
+// sender, content and timestamps; total_tokens is recomputed from the survivors.
+func (db *DB) CompactAIPrefix(ctx context.Context, chatJID, expectedSummary string,
+	oldestID, throughID int64, expectedCount int, newSummary string) (int64, error) {
+	chatJID = strings.TrimSpace(chatJID)
+	if chatJID == "" || oldestID <= 0 || throughID < oldestID || expectedCount <= 0 ||
+		strings.TrimSpace(newSummary) == "" {
+		return 0, errors.New("store: compact ai prefix: invalid argument")
+	}
+	var removed int64
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		var summary string
+		err := tx.QueryRowContext(ctx,
+			`SELECT summary FROM ai_chat_state WHERE chat_jid = ?`, chatJID).Scan(&summary)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: read ai prefix summary: %w", err)
+		}
+		if summary != expectedSummary {
+			return ErrAIPrefixConflict
+		}
+
+		var count int
+		var minID, maxID sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), MIN(id), MAX(id)
+			FROM ai_messages WHERE chat_jid = ? AND id <= ?`, chatJID, throughID).
+			Scan(&count, &minID, &maxID); err != nil {
+			return fmt.Errorf("store: verify ai prefix: %w", err)
+		}
+		if count != expectedCount || !minID.Valid || minID.Int64 != oldestID ||
+			!maxID.Valid || maxID.Int64 != throughID {
+			return ErrAIPrefixConflict
+		}
+
+		result, err := tx.ExecContext(ctx,
+			`DELETE FROM ai_messages WHERE chat_jid = ? AND id <= ?`, chatJID, throughID)
+		if err != nil {
+			return fmt.Errorf("store: delete ai prefix: %w", err)
+		}
+		removed, err = result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: count deleted ai prefix: %w", err)
+		}
+		if removed != int64(expectedCount) {
+			return ErrAIPrefixConflict
+		}
+
+		var total int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(SUM(token_est), 0) FROM ai_messages WHERE chat_jid = ?`, chatJID).
+			Scan(&total); err != nil {
+			return fmt.Errorf("store: recompute ai prefix total: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ai_chat_state
+			(chat_jid, summary, total_tokens, updated_at) VALUES (?,?,?,?)
+			ON CONFLICT(chat_jid) DO UPDATE SET summary = excluded.summary,
+				total_tokens = excluded.total_tokens, updated_at = excluded.updated_at`,
+			chatJID, newSummary, total, nowMillis()); err != nil {
+			return fmt.Errorf("store: write ai prefix summary: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
 // ReplaceCompactedHistory swaps the full history for the compacted summary +
 // retained tail in one transaction (v1 compaction rewrote the doc in place).
 // summary goes to ai_chat_state; retained messages are re-inserted fresh.
@@ -107,6 +216,62 @@ func (db *DB) ResetAIChat(ctx context.Context, chatJID string) error {
 		_, err := tx.Exec(`DELETE FROM ai_chat_state WHERE chat_jid = ?`, chatJID)
 		return err
 	})
+}
+
+// AIChatIDs lists every chat that holds AI history or state, ascending.
+// groupOnly selects @g.us chats; otherwise only verified 1:1 JIDs
+// (@s.whatsapp.net / @lid) — status, broadcast, newsletter and other opaque
+// chats are never bulk-reset targets.
+func (db *DB) AIChatIDs(ctx context.Context, groupOnly bool) ([]string, error) {
+	q := `SELECT chat_jid FROM ai_messages WHERE ` + aiNamespaceCond(groupOnly) + `
+		UNION SELECT chat_jid FROM ai_chat_state WHERE ` + aiNamespaceCond(groupOnly) + ` ORDER BY chat_jid`
+	rows, err := db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("store: list ai chat ids: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var chat string
+		if err := rows.Scan(&chat); err != nil {
+			return nil, fmt.Errorf("store: list ai chat ids: %w", err)
+		}
+		out = append(out, chat)
+	}
+	return out, rows.Err()
+}
+
+// aiNamespaceCond is the exact bulk-reset namespace filter.
+func aiNamespaceCond(groupOnly bool) string {
+	if groupOnly {
+		return `chat_jid LIKE '%@g.us'`
+	}
+	return `(chat_jid LIKE '%@s.whatsapp.net' OR chat_jid LIKE '%@lid')`
+}
+
+// ResetAIAllChats atomically drops history and state for one namespace
+// (groups or verified private chats only) and returns the number of message
+// rows deleted. No other table is touched.
+func (db *DB) ResetAIAllChats(ctx context.Context, groupOnly bool) (int64, error) {
+	cond := aiNamespaceCond(groupOnly)
+	var removed int64
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM ai_messages WHERE `+cond)
+		if err != nil {
+			return fmt.Errorf("store: bulk delete ai messages: %w", err)
+		}
+		if removed, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("store: count bulk ai delete: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ai_chat_state WHERE `+cond); err != nil {
+			return fmt.Errorf("store: bulk delete ai chat state: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
 
 // GetAIChatState returns (summary, totalTokens) for a chat; zero values with

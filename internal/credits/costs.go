@@ -28,6 +28,7 @@ var zeroCostCommands = map[string]struct{}{
 	"ytdlpstatus": {}, "ytdlpcek": {},
 	"group": {}, "open": {}, "close": {}, "linkgc": {},
 	"kick": {}, "add": {}, "promote": {}, "demote": {},
+	"setname": {}, "setsubject": {}, "setdesc": {}, "setdescription": {},
 	"antilink": {}, "antitoxic": {}, "setwelcome": {}, "setleave": {},
 	"schedule": {}, "schedules": {}, "afk": {},
 	"bancmd": {}, "unbancmd": {},
@@ -36,7 +37,9 @@ var zeroCostCommands = map[string]struct{}{
 	"set": {}, "setdata": {}, "getdata": {}, "deldata": {},
 	"backup": {}, "reloadevents": {}, "listuser": {}, "cekapikey": {},
 	"online": {}, "offline": {},
-	"am": {}, "alight": {}, "ampremium": {}, "amforge": {},
+	"memory":    {}, // private self-service fact inspection/deletion
+	"ai_choice": {}, // opaque control click; the nested action bills itself
+	"am":        {}, "alight": {}, "ampremium": {}, "amforge": {},
 }
 
 // commandCosts — entries from v1 COMMAND_COSTS Map (exact values).
@@ -58,6 +61,7 @@ var commandCosts = map[string]CostSpec{
 	"edit":              {Cost: 20, Category: "media"},
 	"aiedit":            {Cost: 20, Category: "media"},
 	"aipreset":          {Cost: 20, Category: "media"},
+	"ai_confirm":        {Cost: 0, Category: "status", ExemptReadOnly: true},
 	"transcribe":        {Cost: 5, Category: "ai"},
 	"audio2text":        {Cost: 5, Category: "ai"},
 	"audio2txt":         {Cost: 5, Category: "ai"},

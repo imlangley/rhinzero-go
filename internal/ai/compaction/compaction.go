@@ -202,8 +202,8 @@ type SummarizeFunc func(ctx context.Context, toSummarize []ai.Message) (string, 
 // Apply executes the plan.
 //
 //   - ActionSummarize → [assistant summary message, recent tail...]. If the
-//     summarizer fails or returns empty, it falls back gracefully to a
-//     failure marker + recent tail; no history is dropped silently.
+//     summarizer fails or returns empty, preserve the original history so a
+//     failed provider call cannot erase durable messages.
 //   - ActionTruncateOversizedSingle → history with the oversized messages
 //     replaced in place by their bounded Truncations.
 //   - ActionNone → history unchanged.
@@ -227,14 +227,7 @@ func Apply(ctx context.Context, history []ai.Message, plan Plan, summarize Summa
 		}
 		summary = strings.TrimSpace(summary)
 		if err != nil || summary == "" {
-			// Graceful fallback (v1 compaction guard: keep original memory
-			// when compaction fails) — marker + recent tail, nothing lost.
-			out := make([]ai.Message, 0, len(recent)+1)
-			out = append(out, ai.Message{
-				Role: ai.RoleAssistant,
-				Text: SummaryMarker + "\n(ringkasan gagal dibuat — balas dari riwayat yang ada, jangan mengarang)",
-			})
-			return append(out, recent...)
+			return append([]ai.Message(nil), history...)
 		}
 		out := make([]ai.Message, 0, len(recent)+1)
 		out = append(out, ai.Message{Role: ai.RoleAssistant, Text: SummaryMarker + "\n" + summary})

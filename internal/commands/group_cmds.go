@@ -34,6 +34,14 @@ func registerGroupCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "setppgc", Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
 			Description: "Set foto profil grup dari gambar yang di-reply/dilampirkan",
 			Handler:     deps.setGroupProfilePhotoCmd()},
+		{Name: "setname", Aliases: []string{"setsubject"},
+			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
+			Description: "Ubah nama grup",
+			Handler:     deps.setGroupDetailsCmd(false)},
+		{Name: "setdesc", Aliases: []string{"setdescription"},
+			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
+			Description: "Ubah deskripsi grup",
+			Handler:     deps.setGroupDetailsCmd(true)},
 		{Name: "kick", Aliases: []string{"add"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true, AllowReaction: true,
 			Description: "Kick/tambah member",
@@ -142,8 +150,7 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			return d.setGroupProfilePhotoCmd()(ctx, cc)
 		}
 		if d.GroupsTransport == nil {
-			_ = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap - sub-command grup butuh koneksi WA aktif")
-			return nil
+			return &dispatch.UsageError{Message: "adapter grup belum siap - sub-command grup butuh koneksi WA aktif"}
 		}
 		switch sub {
 		case "resetlink":
@@ -169,7 +176,7 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, " "+link)
 		default:
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, usage)
+			return &dispatch.UsageError{Message: usage}
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package interactive
 
 import (
+	"bytes"
 	"encoding/base64"
 	"strings"
 	"testing"
@@ -75,8 +76,10 @@ func TestBuildOrderMenuQuoteShape(t *testing.T) {
 	if len(tok) != 32 {
 		t.Fatalf("token decoded len = %d, want 32", len(tok))
 	}
-	if want := base64.StdEncoding.EncodeToString(thumb); string(om.GetThumbnail()) != want {
-		t.Fatalf("thumbnail = %q, want %q", om.GetThumbnail(), want)
+	// The proto field is raw bytes: protobufjs decodes v1's base64 string to the
+	// JPEG bytes on the wire, so the Go builder must store the same raw bytes.
+	if !bytes.Equal(om.GetThumbnail(), thumb) {
+		t.Fatalf("thumbnail = %x, want raw JPEG %x", om.GetThumbnail(), thumb)
 	}
 
 	ci, err = BuildOrderMenuQuote(nil)

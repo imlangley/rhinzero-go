@@ -151,28 +151,25 @@ func TestSummarizerFailureGracefulFallback(t *testing.T) {
 		return "", errors.New("model unavailable")
 	}
 	out := Apply(context.Background(), history, plan, summarize)
-	if len(out) != 4 {
-		t.Fatalf("fallback must still produce summary-slot + recent tail, got %d", len(out))
+	if len(out) != len(history) {
+		t.Fatalf("failed compaction must preserve all %d messages, got %d", len(history), len(out))
 	}
-	if !strings.Contains(out[0].Text, "ringkasan gagal") {
-		t.Errorf("failure must be explicit, got %q", out[0].Text)
-	}
-	for i := 0; i < 3; i++ {
-		if out[i+1].Text != history[7+i].Text {
-			t.Errorf("recent tail must survive the fallback (message %d altered)", i)
+	for i := range history {
+		if out[i].Text != history[i].Text {
+			t.Errorf("failed compaction altered message %d", i)
 		}
 	}
 
 	// Empty summary treated the same as a failure.
 	empty := func(_ context.Context, _ []ai.Message) (string, error) { return "   ", nil }
 	out = Apply(context.Background(), history, plan, empty)
-	if len(out) != 4 || !strings.Contains(out[0].Text, "ringkasan gagal") {
-		t.Error("empty summary must take the same graceful fallback")
+	if len(out) != len(history) {
+		t.Error("empty summary must preserve original history")
 	}
 
 	// No summarizer configured at all: same fallback, no panic.
 	out = Apply(context.Background(), history, plan, nil)
-	if len(out) != 4 {
+	if len(out) != len(history) {
 		t.Errorf("nil summarizer fallback wrong size %d", len(out))
 	}
 }

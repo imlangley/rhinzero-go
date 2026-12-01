@@ -24,10 +24,20 @@ func (c *Catalog) injectBuiltins() {
 	builtins := []ai.Tool{
 		newWebSearchTool(c),
 		newWebFetchTool(c),
+		newTimeCurrentTimeTool(c),
 		newTimeWIBTool(),
+		newAnimeLookupTool(c),
 		newUserStatsTool(c),
+		newGroupInfoTool(c),
+		newUserInfoTool(c),
+		newGroupStatsTool(c),
+		newGroupLeaderboardTool(c),
+		newUserFactsTool(c),
 		newChecklistTool(c),
 		newAnimeSearchTool(c),
+	}
+	if c.opts.LyricsBackend != nil {
+		builtins = append(builtins, newSearchLyricsTool(c))
 	}
 	for _, t := range builtins {
 		c.tools[t.Spec().Name] = t
@@ -35,94 +45,6 @@ func (c *Catalog) injectBuiltins() {
 }
 
 // ── web_search ─────────────────────────────────────────────────────────────
-
-func newWebSearchTool(c *Catalog) ai.Tool {
-	return webTool{
-		catalog:     c,
-		name:        "web_search",
-		description: "Search the web for real-time information. Returns SERP titles, URLs, and snippets. Input: {\"query\": string}. Craft investigator keywords, not chat sentences.",
-		parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}`),
-		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
-			var args struct {
-				Query string `json:"query"`
-			}
-			if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Query) == "" {
-				return "", fmt.Errorf("query required")
-			}
-			var out string
-			var err error
-			if backend := c.opts.SearchBackend; backend != nil {
-				out, err = backend(ctx, args.Query)
-			} else {
-				out, err = gatewaySearch(ctx, c, args.Query)
-			}
-			if err != nil {
-				return "", err
-			}
-			if strings.TrimSpace(out) == "" {
-				return "", fmt.Errorf("empty SERP for %q", args.Query)
-			}
-			return truncateRunes(out, 4000), nil
-		},
-	}
-}
-
-// gatewaySearch POSTs the Rhin gateway /search the way v1 does
-// (webTools.js:1924-1958): Bearer key, Tavily-shaped body, `data.results` back,
-// formatted as SERP text (v1 formatWebResultEntry:1611-1618).
-func gatewaySearch(ctx context.Context, c *Catalog, query string) (string, error) {
-	if strings.TrimSpace(c.opts.APIBaseURL) == "" {
-		return "", fmt.Errorf("API belum di set: RHIN_API_BASE_URL kosong") //nolint:staticcheck // user-facing v1-style hint
-	}
-	if strings.TrimSpace(c.opts.APIKey) == "" {
-		//nolint:staticcheck // v1 exact user-facing phrase
-		return "", fmt.Errorf("Search unavailable: RHIN_API_KEY not configured")
-	}
-	body, err := json.Marshal(map[string]any{
-		"model": "tavily", "query": query, "search_type": "web", "max_results": 8,
-	})
-	if err != nil {
-		return "", fmt.Errorf("search encode: %w", err)
-	}
-	raw, status, err := gatewayPost(ctx, c, "/search", body, 15*time.Second, 1<<20)
-	if err != nil {
-		if status > 0 {
-			//nolint:staticcheck // v1 exact user-facing phrase
-			return "", fmt.Errorf("Search failed (%d)", status)
-		}
-		return "", err
-	}
-	var parsed struct {
-		Results []gatewaySearchResult `json:"results"`
-		Data    *struct {
-			Results []gatewaySearchResult `json:"results"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", fmt.Errorf("bad search response: %w", err)
-	}
-	results := parsed.Results
-	if len(results) == 0 && parsed.Data != nil {
-		results = parsed.Data.Results
-	}
-	if len(results) == 0 {
-		return "", fmt.Errorf("no useful web results found for %q", query)
-	}
-	var sb strings.Builder
-	for i, r := range results {
-		title := strings.TrimSpace(first(r.Title, r.Name, "Result"))
-		u := strings.TrimSpace(first(r.URL, r.Link))
-		snippet := strings.TrimSpace(first(r.KeyPoints, r.Content, r.Snippet, r.Description))
-		fmt.Fprintf(&sb, "%d. %s\n", i+1, title)
-		if u != "" {
-			fmt.Fprintf(&sb, "   URL: %s\n", u)
-		}
-		if snippet != "" {
-			fmt.Fprintf(&sb, "   Key points: %s\n", snippet)
-		}
-	}
-	return sb.String(), nil
-}
 
 type gatewaySearchResult struct {
 	Title       string `json:"title"`
@@ -230,60 +152,6 @@ func first(vals ...string) string {
 	return ""
 }
 
-// ── web_fetch ──────────────────────────────────────────────────────────────
-
-func newWebFetchTool(c *Catalog) ai.Tool {
-	return webTool{
-		catalog:     c,
-		name:        "web_fetch",
-		description: "Fetch a web page and return its readable text (tags, scripts, and styles stripped). Input: {\"url\": string}. Use for pages the user shared or the best search hit.",
-		parameters:  json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`),
-		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
-			var args struct {
-				URL string `json:"url"`
-			}
-			if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.URL) == "" {
-				return "", fmt.Errorf("url required")
-			}
-			if strings.TrimSpace(c.opts.APIBaseURL) == "" {
-				return "", fmt.Errorf("API belum di set: RHIN_API_BASE_URL kosong")
-			}
-			if strings.TrimSpace(c.opts.APIKey) == "" {
-				//nolint:staticcheck // v1 exact user-facing phrase
-				return "", fmt.Errorf("Fetch unavailable: RHIN_API_KEY not configured")
-			}
-			if _, err := ValidatePublicURL(ctx, args.URL, nil); err != nil {
-				return "", err
-			}
-			body, _ := json.Marshal(map[string]any{
-				"url": args.URL, "format": "markdown", "max_characters": 0,
-			})
-			raw, status, err := gatewayPost(ctx, c, "/web/fetch", body, 20*time.Second, 2<<20)
-			if err != nil {
-				if status > 0 {
-					//nolint:staticcheck // v1 exact user-facing phrase
-					return "", fmt.Errorf("Fetch failed (%d)", status)
-				}
-				return "", err
-			}
-			content, title, source := gatewayFetchContent(raw)
-			if strings.TrimSpace(content) != "" {
-				out := "Fetched content from " + title + " [url=" + source + "]\n" + content
-				return truncateRunes(out, 8000), nil
-			}
-			// v1 fetchDirectHtmlFallback (webTools.js:1813-1829): gateway gave no
-			// readable content, fall back to a direct guarded fetch.
-			page, _, ferr := SafeFetch(ctx, c.opts.HTTPClient, args.URL, 1<<20)
-			if ferr == nil {
-				if text := strings.TrimSpace(extractHTMLText(string(page))); text != "" {
-					return truncateRunes(text, 8000), nil
-				}
-			}
-			return "", fmt.Errorf("page had no readable content")
-		},
-	}
-}
-
 // ── get_time_wib ───────────────────────────────────────────────────────────
 
 func newTimeWIBTool() ai.Tool {
@@ -299,40 +167,6 @@ func newTimeWIBTool() ai.Tool {
 }
 
 // ── get_user_stats (DM vs Group privacy boundary) ──────────────────────────
-
-func newUserStatsTool(c *Catalog) ai.Tool {
-	return webTool{
-		catalog:     c,
-		name:        "get_user_stats",
-		description: "Get usage statistics for the CURRENT speaker only: XP, total AI chats, and (DM only) plan/credits. Never exposes another user's data. Input: {} (no arguments).",
-		parameters:  json.RawMessage(`{"type":"object"}`),
-		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
-			if c.opts.DB == nil {
-				return "stats unavailable", nil
-			}
-			p, err := c.opts.DB.GetProfile(ctx, tc.SenderJID)
-			if err != nil {
-				return "no stats yet for this user", nil
-			}
-			if tc.IsGroup {
-				// Group privacy boundary: only group-local activity is shown;
-				// plan/credits/XP never leak into a group chat (v1 boundary).
-				var msgCount, commands, stickers int64
-				var lastSeen int64
-				err := c.opts.DB.QueryRowContext(ctx,
-					`SELECT msg_count, commands, stickers, last_seen_at FROM group_member_stats WHERE group_jid = ? AND member_jid = ?`,
-					tc.ChatJID, tc.SenderJID).Scan(&msgCount, &commands, &stickers, &lastSeen)
-				if err != nil {
-					return "no group activity recorded yet", nil
-				}
-				return fmt.Sprintf("group activity for this member: %d messages, %d commands, %d stickers, last seen %s",
-					msgCount, commands, stickers, time.UnixMilli(lastSeen).In(composer.JakartaLocation).Format("2006-01-02 15:04")), nil
-			}
-			return fmt.Sprintf("plan: %s, credits: %d, xp: %d, total AI chats: %d",
-				p.Plan, p.Credits, p.XP, p.AIUsageCount), nil
-		},
-	}
-}
 
 // ── checklist (owner-scoped persistent lists) ─────────────────────────────
 
@@ -639,20 +473,28 @@ func score010(v float64) string {
 // package-private lookup seam. Non-2xx bodies come back for bounded error
 // detail; no URL or raw body is echoed.
 func publicJSONRequest(ctx context.Context, c *Catalog, method, rawURL string, body []byte, maxBytes int) ([]byte, int, error) {
+	out, status, _, err := publicJSONRequestHeaders(ctx, c, method, rawURL, body, maxBytes)
+	return out, status, err
+}
+
+// publicJSONRequestHeaders is publicJSONRequest plus the response headers so a
+// caller that must honor Retry-After can read it without duplicating the SSRF
+// transport stack. Every existing caller keeps publicJSONRequest unchanged.
+func publicJSONRequestHeaders(ctx context.Context, c *Catalog, method, rawURL string, body []byte, maxBytes int) ([]byte, int, http.Header, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, 0, fmt.Errorf("anime: %w", err)
+		return nil, 0, nil, fmt.Errorf("anime: %w", err)
 	}
 	if _, err := ValidatePublicURL(ctx, rawURL, c.lookupIP); err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, catalogTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, 0, errors.New("anime: invalid request URL")
+		return nil, 0, nil, errors.New("anime: invalid request URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -667,17 +509,17 @@ func publicJSONRequest(ctx context.Context, c *Catalog, method, rawURL string, b
 	defer closeOwnedTransport(client.Transport)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("anime request: %w", sanitizeURLError(err))
+		return nil, 0, nil, fmt.Errorf("anime request: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("anime read: %w", err)
+		return nil, resp.StatusCode, resp.Header, fmt.Errorf("anime read: %w", err)
 	}
 	if len(out) > maxBytes {
-		return nil, resp.StatusCode, fmt.Errorf("anime response exceeded %d bytes", maxBytes)
+		return nil, resp.StatusCode, resp.Header, fmt.Errorf("anime response exceeded %d bytes", maxBytes)
 	}
-	return out, resp.StatusCode, nil
+	return out, resp.StatusCode, resp.Header, nil
 }
 
 // providerErrorDetail reads only known error fields, never the raw body, and

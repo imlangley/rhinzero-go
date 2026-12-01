@@ -16,6 +16,7 @@ import (
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -151,4 +152,52 @@ func (w *waAdapter) LeaveGroup(ctx context.Context, groupJID string) error {
 	return nil
 }
 
+// groupSetEffect parses the trusted group JID, applies one mutation and records
+// the dispatch effect only after the host accepted it.
+func (w *waAdapter) groupSetEffect(ctx context.Context, groupJID string, apply func(types.JID) error) error {
+	jid, err := types.ParseJID(groupJID)
+	if err != nil || jid.Server != types.GroupServer || jid.User == "" {
+		return fmt.Errorf("wa adapter: parse group jid: invalid group jid")
+	}
+	if apply == nil {
+		return fmt.Errorf("wa adapter: group mutation unavailable")
+	}
+	if err := apply(jid); err != nil {
+		return err
+	}
+	dispatch.RecordEffect(ctx)
+	return nil
+}
+
+// GroupSetName updates the group subject through the pinned
+// whatsmeow Client.SetGroupName IQ (subject SET). Effect is recorded only on
+// success; the caller's context is passed straight through.
+func (w *waAdapter) GroupSetName(ctx context.Context, groupJID, name string) error {
+	if err := w.groupSetEffect(ctx, groupJID, func(jid types.JID) error {
+		if w.client == nil {
+			return fmt.Errorf("no whatsmeow client")
+		}
+		return w.client.SetGroupName(ctx, jid, name)
+	}); err != nil {
+		return fmt.Errorf("wa adapter: set group name: %w", err)
+	}
+	return nil
+}
+
+// GroupSetDescription updates the group topic/description through the pinned
+// whatsmeow Client.SetGroupDescription, which fetches the previous topic id
+// itself (SetGroupTopic previousID=""). Effect is recorded only on success.
+func (w *waAdapter) GroupSetDescription(ctx context.Context, groupJID, description string) error {
+	if err := w.groupSetEffect(ctx, groupJID, func(jid types.JID) error {
+		if w.client == nil {
+			return fmt.Errorf("no whatsmeow client")
+		}
+		return w.client.SetGroupTopic(ctx, jid, "", "", description)
+	}); err != nil {
+		return fmt.Errorf("wa adapter: set group description: %w", err)
+	}
+	return nil
+}
+
 var _ commands.GroupLister = (*waAdapter)(nil)
+var _ commands.GroupDetailsTransport = (*waAdapter)(nil)

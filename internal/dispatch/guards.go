@@ -118,9 +118,26 @@ func (d *Dispatcher) logger() *slog.Logger {
 	return slog.Default()
 }
 
+// dispatchOptions are internal pipeline switches. The zero value is never used
+// directly: Dispatch/DispatchAdmitted pass journal:true, and nested dispatch
+// passes journal:false so a child frame can never touch the parent's journal.
+type dispatchOptions struct {
+	journal                 bool
+	costSpec                *credits.CostSpec
+	nested                  *NestedResult
+	suppressFailureFeedback bool
+}
+
 // dispatchAdmitted is the shared pipeline: no dedupe acquisition, one journal
 // write at the end.
 func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, now time.Time) Result {
+	return d.dispatchAdmittedWith(ctx, env, now, dispatchOptions{journal: true})
+}
+
+func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelope, now time.Time, opts dispatchOptions) Result {
+	if opts.suppressFailureFeedback {
+		ctx = SuppressFailureFeedback(ctx)
+	}
 	logger := d.logger()
 	dispatchStarted := time.Now()
 	chatKind := observability.ChatDM
@@ -140,6 +157,19 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	timer.Mark(observability.StageIngest)
 
 	var cc *CommandContext
+	var attempted bool
+	// Nested callers get the truthful outcome even on early guard returns.
+	defer func() {
+		if opts.nested == nil {
+			return
+		}
+		opts.nested.Attempted = attempted
+		if cc != nil {
+			opts.nested.EffectDone = cc.effectDone.Load()
+			opts.nested.MediaFailed = cc.MediaFailed()
+			opts.nested.FeedbackSent = cc.feedbackSent.Load()
+		}
+	}()
 	// finish journals the outcome, closes the timing span, and emits the
 	// single command_latency line (v1 dispatcher.js:388 parity).
 	finish := func(failed bool) func(Result) Result {
@@ -147,11 +177,11 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 			outcome := ingest.OutcomeSucceeded
 			if failed {
 				outcome = ingest.OutcomeFailedRetryOnce
-				if cc != nil && cc.effectDone.Load() {
+				if cc != nil && (cc.effectDone.Load() || cc.noRetry.Load()) {
 					outcome = ingest.OutcomeFailedNoRetry
 				}
 			}
-			if d.Deduper != nil {
+			if opts.journal && d.Deduper != nil {
 				d.Deduper.Mark(env.ChatJID, env.MessageID, outcome, now)
 			}
 			timer.Mark(observability.StageSend)
@@ -171,13 +201,16 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 		// v1 logs unknown lookups too (outcome NOTFOUND) — no timer exists
 		// yet, so latency is measured inline.
 		logCommandLatency(ctx, logger, env, chatKind, nil, ResultUnknownCommand, dispatchStarted)
-		if d.Deduper != nil {
+		if opts.journal && d.Deduper != nil {
 			d.Deduper.Mark(env.ChatJID, env.MessageID, ingest.OutcomeSucceeded, now)
 		}
 		return ResultUnknownCommand
 	}
 	spec := &route.Spec
 	cc = &CommandContext{Envelope: env, Timer: timer, Reply: d.Reply}
+	if opts.suppressFailureFeedback {
+		cc.SuppressFailureFeedback()
+	}
 	if d.Reply != nil {
 		cc.Reply = trackedReply{ReplyMessenger: d.Reply, cc: cc}
 	}
@@ -302,11 +335,21 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	if costTrigger == "" {
 		costTrigger = spec.Name
 	}
-	lease, err := d.Credits.ReserveForCommandSpec(ctx, env.SenderJID, costTrigger, cc.IsOwner, routeCostSpec(spec, costTrigger))
+	costSpec := routeCostSpec(spec, costTrigger)
+	if opts.costSpec != nil {
+		costSpec = *opts.costSpec
+	}
+	lease, err := d.Credits.ReserveForCommandSpec(ctx, env.SenderJID, costTrigger, cc.IsOwner, costSpec)
 	if err != nil {
 		if errors.Is(err, store.ErrInsufficientCredits) {
 			result := d.creditReply(logger, ctx, cc, env, spec.Name)
+			if opts.nested != nil && result == ResultFailed {
+				opts.nested.Err = err
+			}
 			return finish(result == ResultFailed)(result)
+		}
+		if opts.nested != nil {
+			opts.nested.Err = err
 		}
 		return d.fail(logger, finish(true), env, err, "credit_reserve_failed")
 	}
@@ -323,6 +366,7 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 		defer session.Stop(ctx)
 	}
 	handlerErr := func() (herr error) {
+		attempted = true
 		defer func() {
 			if r := recover(); r != nil {
 				herr = fmt.Errorf("panic in %s: %v", spec.Name, r)
@@ -355,13 +399,22 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 			// The refund failed: never claim a help-only outcome or fake a full
 			// promise. Say what actually happened and retry the frame.
 			logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "usage"))
+			if opts.nested != nil {
+				opts.nested.Err = refundErr
+			}
 			d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, 0, refundErr, refundErr)
 			return d.fail(logger, finish(true), env, refundErr, "usage_refund_failed")
 		}
 		if usageErr.Message != "" {
 			if err := d.replyDetached(ctx, logger, cc, env, usageErr.Message); err != nil {
+				if opts.nested != nil {
+					opts.nested.Err = err
+				}
 				return d.fail(logger, finish(true), env, err, "usage_reply_failed")
 			}
+		}
+		if opts.nested != nil {
+			opts.nested.Usage = true
 		}
 		return finish(false)(ResultOK)
 	}
@@ -386,6 +439,12 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 			if refundErr != nil {
 				logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "commit_recovered"))
 			}
+			if opts.nested != nil {
+				opts.nested.Err = err
+				if refundErr != nil {
+					opts.nested.Err = errors.Join(err, refundErr)
+				}
+			}
 			d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, amount, refundErr, err)
 			return d.fail(logger, finish(true), env, err, "lease_commit_failed")
 		}
@@ -400,6 +459,12 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 	amount, refundErr := lease.Refund(finalizeCtx, cc.MediaFailed(), reason)
 	if refundErr != nil {
 		logger.Warn("lease_refund_failed", slog.Any("err", refundErr))
+	}
+	if opts.nested != nil {
+		opts.nested.Err = handlerErr
+		if refundErr != nil {
+			opts.nested.Err = errors.Join(handlerErr, refundErr)
+		}
 	}
 	// refundFeedback detaches its own short send budget: the request ctx is
 	// often already canceled here, and the one message that says what actually
@@ -478,6 +543,11 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	if cc == nil || cc.Reply == nil || lease == nil {
 		return
 	}
+	// Nested children report their outcome to the trusted caller; the caller
+	// owns the single user-visible bubble.
+	if FailureFeedbackSuppressed(ctx) || cc.FailureFeedbackSuppressed() {
+		return
+	}
 	displayName := env.Command
 	if displayName == "" {
 		displayName = specName
@@ -552,6 +622,7 @@ func (d *Dispatcher) reply(ctx context.Context, logger *slog.Logger, cc *Command
 		logger.Warn("guard_reply_failed", slog.Any("err", err))
 		return err
 	}
+	cc.feedbackSent.Store(true)
 	return nil
 }
 

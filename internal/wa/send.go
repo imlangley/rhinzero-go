@@ -230,6 +230,9 @@ type MediaSpec struct {
 	MimeType string
 	Caption  string // image/video/document only
 	FileName string // document only
+	// JPEGThumbnail is the optional raw JPEG preview embedded in a document
+	// message (v1 document jpegThumbnail). Document kind only; nil omits it.
+	JPEGThumbnail []byte
 	// Quote, when set, bubbles the media under the quoted message (v1
 	// buildMediaProto contextInfo). Nil sends an unquoted media message.
 	Quote *ReplyKey
@@ -284,6 +287,9 @@ const (
 	maxImageDimension = 8192
 	maxImagePixels    = 32 << 20
 	oggOpusScanBytes  = 4096
+	// maxDocumentThumbnail bounds the raw JPEG preview a document message may
+	// carry, so a caller cannot embed an arbitrarily large blob.
+	maxDocumentThumbnail = 64 << 10
 )
 
 // validateMedia resolves the MIME type from the actual bytes before upload.
@@ -295,6 +301,9 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 	}
 	if spec.Sound != nil && spec.Kind != MediaKindSticker {
 		return spec, fmt.Errorf("wa: sound audio requires sticker kind")
+	}
+	if len(spec.JPEGThumbnail) > 0 && spec.Kind != MediaKindDocument {
+		return spec, fmt.Errorf("wa: jpeg thumbnail requires document kind")
 	}
 	switch spec.Kind {
 	case MediaKindImage, MediaKindVideo:
@@ -350,8 +359,37 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			return spec, err
 		}
 		spec.MimeType = mimeType
+	case MediaKindDocument:
+		if len(spec.JPEGThumbnail) > maxDocumentThumbnail {
+			return spec, fmt.Errorf("wa: document thumbnail %d bytes exceeds %d", len(spec.JPEGThumbnail), maxDocumentThumbnail)
+		}
+		if err := validateJPEGThumbnail(spec.JPEGThumbnail); err != nil {
+			return spec, err
+		}
 	}
 	return spec, nil
+}
+
+// validateJPEGThumbnail decodes the bounded document preview so a truncated or
+// malformed image cannot be embedded. Dimensions reuse the image limits; the
+// config decode bounds them cheaply, then the full decode rejects data truncated
+// after a valid header. A nil thumbnail is a no-op.
+func validateJPEGThumbnail(thumb []byte) error {
+	if len(thumb) == 0 {
+		return nil
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(thumb))
+	if err != nil || format != "jpeg" {
+		return fmt.Errorf("wa: document thumbnail is not a JPEG")
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return fmt.Errorf("wa: document thumbnail dimensions %dx%d exceed %d", cfg.Width, cfg.Height, maxImageDimension)
+	}
+	if _, _, err := image.Decode(bytes.NewReader(thumb)); err != nil {
+		return fmt.Errorf("wa: document thumbnail is malformed: %w", err)
+	}
+	return nil
 }
 
 // validateSoundWebP checks complete animation chunks, not a substring match.
@@ -651,6 +689,7 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 			Title:         proto.String(spec.FileName),
 			FileName:      proto.String(spec.FileName),
 			Caption:       proto.String(spec.Caption),
+			JPEGThumbnail: spec.JPEGThumbnail,
 			ContextInfo:   quote,
 		}}
 	}

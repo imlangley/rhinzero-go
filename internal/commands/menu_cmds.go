@@ -2,14 +2,19 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/wa"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
@@ -18,7 +23,9 @@ import (
 // "default"). v2 ships every listed variant: default, linkpreview, catalog,
 // document, the fake-quote variants (interactive-product, interactive-order,
 // location) and their quoted submenu. "rich" stays an honest text answer
-// (operator scope-out 2026-11-28).
+// (operator scope-out 2026-11-28). v1 also plays a random menu audio after the
+// menu (others.js:869-878); that second outgoing send is intentionally not
+// ported while the one-deliverable rule stands.
 var menuTypes = map[string]bool{
 	"default":             true,
 	"catalog":             true,
@@ -97,7 +104,7 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 		// --content ports v1's submenu: the command list quotes the per-category
 		// order card (others.js:341-370).
 		if submenu {
-			thumbnail, _ := resolveMenuThumbnail()
+			thumbnail := dp.menuThumbnail(ctx)
 			ci, err := interactive.BuildOrderMenuQuote(thumbnail)
 			if err != nil {
 				return fmt.Errorf("menu submenu quote: %w", err)
@@ -124,28 +131,32 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 }
 
 // menuAllBody is the shared full-menu body of `.menu all`, `.allmenu` and
-// `.menuall`: stored menu media once, then the complete text menu. `.menu all`
-// additionally carries the pointer notice so list users can find the routes.
+// `.menuall`. The stored media carries the COMPLETE menu as its caption in the
+// one native image/video leaf (the pinned whatsmeow paired-device path adds no
+// caption bound — internal/wa/send.go writes Caption verbatim), so media and
+// full text never split into two bubbles. Without stored media the text follows
+// the app-level chunk cap below.
 func (dp *Deps) menuAllBody(ctx context.Context, cc *dispatch.CommandContext, prefix string, withNotice bool) error {
-	if dp.Media != nil {
-		if kind, data, ok := dp.menuMedia(); ok {
-			caption := fmt.Sprintf("*%s* - daftar lengkap di pesan berikutnya.", dp.botDisplayName())
-			if err := dp.sendMenuMedia(ctx, cc, kind, data, caption); err != nil {
-				slog.Warn("menu_media_send_failed", "err", err.Error())
-			}
-		}
-	}
 	text := renderMenuList(prefix, "all", visibleMenuCategories(dp.Router, cc.IsOwner, cc.Envelope.IsGroup))
 	if withNotice {
 		text += menuFallbackNotice(prefix)
+	}
+	if dp.Media != nil {
+		if kind, data, ok := dp.menuMedia(); ok {
+			if err := dp.sendMenuMedia(ctx, cc, kind, data, text); err != nil {
+				return fmt.Errorf("menu media: %w", err)
+			}
+			cc.MarkEffect()
+			return nil
+		}
 	}
 	return dp.replyMenuText(ctx, cc, text)
 }
 
 // menuAll is the plain-text full menu (.allmenu / .menuall): the fallback for
-// devices that render no interactive list or buttons. Stored menu media rides
-// ahead with a one-line caption, and the full text always follows — the text
-// is the deliverable, never dropped in favour of the media.
+// devices that render no interactive list or buttons. With stored menu media
+// the full text rides as the media caption (one deliverable); without it the
+// text alone is the deliverable.
 func (dp *Deps) menuAll() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if dp.Router == nil {
@@ -203,9 +214,12 @@ type menuHeaderPreparer interface {
 	PrepareMediaLeaf(ctx context.Context, kind string, data []byte) (*waE2E.Message, error)
 }
 
-// menuTextChunkRunes bounds one text bubble; long menus are split on complete
-// command/category lines, never truncated mid-row.
-const menuTextChunkRunes = 5500
+// menuTextChunkRunes bounds one text bubble. This is an APPLICATION bound for
+// the text-only paths (no stored media): large enough that any realistic full
+// registered menu stays in ONE bubble, small enough to stay well under the
+// client text envelope. It is not claimed as a transport-enforced hard limit;
+// the native media caption path (menuAllBody) does not chunk at all.
+const menuTextChunkRunes = 30000
 
 // chunkMenuText splits a rendered menu at line boundaries so every chunk keeps
 // the `╭─ *HEADING*` frame: complete command rows survive exactly once and no
@@ -262,17 +276,26 @@ func (dp *Deps) replyMenuText(ctx context.Context, cc *dispatch.CommandContext, 
 }
 
 // replyMenuCatalogText ports v1's catalog summary quote (others.js:635-666): the
-// same bounded text chunks, each carrying the synthetic product card. No
-// thumbnail = plain text, matching the v1 fallback; never a hard failure.
+// same bounded text chunks, each carrying the synthetic product card. v1
+// uploads the thumbnail and embeds the uploaded image as the product image; the
+// JPEGThumbnail bytes keep the quote alive when the prepare seam is absent.
+// No thumbnail = plain text, matching the v1 fallback; never a hard failure.
 func (dp *Deps) replyMenuCatalogText(ctx context.Context, cc *dispatch.CommandContext, text string) error {
-	thumbnail, ok := resolveMenuThumbnail()
-	if !ok || len(thumbnail) == 0 {
+	thumbnail := dp.menuThumbnail(ctx)
+	if len(thumbnail) == 0 {
 		return dp.replyMenuText(ctx, cc, text)
 	}
 	ci, err := interactive.BuildProductMenuQuote(thumbnail)
 	if err != nil {
 		slog.Warn("menu_catalog_quote_failed", "err", err.Error())
 		return dp.replyMenuText(ctx, cc, text)
+	}
+	if prep, can := dp.Media.(menuHeaderPreparer); can {
+		if leaf, prepErr := prep.PrepareMediaLeaf(ctx, "image", thumbnail); prepErr == nil && leaf.GetImageMessage() != nil {
+			if pm := ci.GetQuotedMessage().GetProductMessage(); pm != nil && pm.GetProduct() != nil {
+				pm.Product.ProductImage = leaf.GetImageMessage()
+			}
+		}
 	}
 	ci.MentionedJID = nil
 	ci.ForwardingScore = proto.Uint32(1)
@@ -292,42 +315,68 @@ func (dp *Deps) replyMenuCatalogText(ctx context.Context, cc *dispatch.CommandCo
 func unsupportedMenuVariant(variant string) string {
 	switch variant {
 	case "rich":
-		return "Varian rich butuh generator rich-html v1 dan bukti Meta AI asli; tidak dipalsukan."
+		// Not ported by operator decision; never claim pending support.
+		return "Varian rich tidak di-port. Gunakan tipe menu lain."
 	default:
 		return "Varian " + variant + " belum punya jalur pengiriman yang jujur."
 	}
 }
 
-// sendMenuVariant renders one menu variant. The rendered text menu is ALWAYS
-// sent first, so a device that renders no list/buttons and a failed media or
-// interactive send still leaves a complete fallback in the chat.
+// sendMenuVariant renders one menu variant. The normal live menu is ONE
+// interactive bubble: stored media is embedded in its header and the summary
+// rides its body. Text is sent only when interactive delivery is unavailable,
+// construction fails before any send, or the server definitively rejects the
+// stanza. An ambiguous send error is returned without replaying the menu.
 func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, role, variant string, categories []dispatch.CatalogEntry) error {
-	summary := renderMenuSummary(botName, cc.Envelope.PushName, role, prefix, categories)
+	summary := uiJoin(dp.menuHeaderCard(botName, cc.Envelope.PushName, role, prefix, categories),
+		renderMenuSummary(botName, cc.Envelope.PushName, role, prefix, categories))
 
 	if variant == "location" || variant == "interactive-product" || variant == "interactive-order" {
-		if err := dp.replyMenuText(ctx, cc, summary); err != nil {
+		sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, summary, interactive.ListHeaderMedia{}, categories)
+		if err != nil {
 			return err
 		}
-		return dp.sendMenuList(ctx, cc, prefix, botName, variant, interactive.ListHeaderMedia{}, categories)
+		if sent {
+			return nil
+		}
+		return dp.replyMenuText(ctx, cc, summary)
 	}
 	if !menuMediaTypes[variant] {
 		// document does not consume stored menu media.
 		if variant == "document" {
-			// v1 sends a PDF document first, then the plain interactive list.
-			// Helvetica is WinAnsi-only, so the PDF uses a plain ASCII listing
-			// (the native text card above/below still carries the theme).
-			if doc, ok := dp.Media.(DocumentMessenger); ok {
-				pdf := buildTextPDF(renderMenuPlain(prefix, categories))
-				if err := doc.SendDocument(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "Rhinzero Menu.pdf", "application/pdf", pdf); err != nil {
-					slog.Warn("menu_document_send_failed", "err", err.Error())
+			// v1 (others.js:722-753, operator fidelity 2026-11-30): the labelled
+			// document rides caption + thumbnail + quote only when a thumbnail
+			// exists, then the picker. The preview is normalized to a real JPEG
+			// within the shared 64 KiB document-thumbnail cap so the send never
+			// bounces on size/format.
+			thumbnail := dp.menuDocumentThumbnail(ctx)
+			docSent := false
+			if len(thumbnail) > 0 {
+				captioned, err := dp.sendMenuDocument(ctx, cc, summary, thumbnail)
+				if err != nil {
+					return err
 				}
-			} else {
-				slog.Warn("menu_document_seam_missing")
+				docSent = captioned
 			}
-			if err := dp.replyMenuText(ctx, cc, summary); err != nil {
+			body := summary
+			if docSent {
+				// The captioned document already carries the summary (v1 picker
+				// body is a bare placeholder after it).
+				body = ""
+			}
+			sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, interactive.ListHeaderMedia{}, categories)
+			if err != nil {
 				return err
 			}
-			return dp.sendMenuList(ctx, cc, prefix, botName, variant, interactive.ListHeaderMedia{}, categories)
+			if sent {
+				return nil
+			}
+			if !docSent {
+				return dp.replyMenuText(ctx, cc, summary)
+			}
+			// Degraded client that renders no picker still received the summary
+			// in the document caption; do not duplicate it.
+			return nil
 		}
 		// Honest text with the precise missing seam; still a complete text menu.
 		if err := dp.replyMenuText(ctx, cc, uiWarn(unsupportedMenuVariant(variant))+"\n\n"+summary); err != nil {
@@ -336,46 +385,181 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 		return nil
 	}
 
-	// 1. guaranteed text fallback FIRST (v2 contract; v1's summary was an
-	// interactive caption only). Catalog quotes its summary with a synthetic
-	// product card (others.js:635-666); without a thumbnail it stays plain.
 	if variant == "catalog" {
+		// v1 keeps the product-quoted summary as its own bubble; the picker
+		// follows only when interactive delivery is available.
 		if err := dp.replyMenuCatalogText(ctx, cc, summary); err != nil {
 			return err
 		}
-	} else if err := dp.replyMenuText(ctx, cc, summary); err != nil {
+		_, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, "", interactive.ListHeaderMedia{}, categories)
 		return err
 	}
 
-	// 2. stored media: embedded into the interactive header when the adapter
-	// exposes the prepare seam, otherwise sent as its own short-captioned
-	// message. Either way the text above already exists.
-	var header interactive.ListHeaderMedia
-	haveHeader := false
-	if dp.Media != nil {
-		if kind, data, ok := dp.menuMedia(); ok {
-			if prep, can := dp.Media.(menuHeaderPreparer); can && (variant == "default" || variant == "linkpreview") {
-				leaf, err := prep.PrepareMediaLeaf(ctx, kind, data)
-				switch {
-				case err != nil:
-					slog.Warn("menu_media_prepare_failed", "err", err.Error())
-				case leaf.GetImageMessage() != nil:
-					header.Image = leaf.GetImageMessage()
-					haveHeader = true
-				case leaf.GetVideoMessage() != nil:
-					header.Video = leaf.GetVideoMessage()
-					haveHeader = true
-				}
-			}
-			if !haveHeader {
-				if err := dp.sendMenuMedia(ctx, cc, kind, data, botName); err != nil {
-					slog.Warn("menu_media_send_failed", "err", err.Error())
-				}
-			}
+	// default / linkpreview: one picker bubble with the v1 product/video header
+	// and the complete summary in its body.
+	header := dp.menuHeaderMedia(ctx, variant, botName)
+	body := summary
+	if variant == "linkpreview" {
+		if url := dp.menuWebURL(); url != "" {
+			body = "Web: " + url + "\n" + body
 		}
 	}
+	sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, header, categories)
+	if err != nil {
+		return err
+	}
+	if sent {
+		return nil
+	}
+	return dp.sendMenuCaptionOrText(ctx, cc, summary)
+}
 
-	return dp.sendMenuList(ctx, cc, prefix, botName, variant, header, categories)
+// menuHeaderMedia prepares (uploads without sending) the picker header media
+// for the default/linkpreview variants. Header precedence is an engineering
+// decision (2026-11-30), not a literal user instruction: an active stored video
+// product header; with nothing stored the resolved thumbnail (local asset,
+// then configured remote) is uploaded for the product header; no source keeps
+// the text-only header. Missing/unsupported seams and preparation errors never
+// cause a second standalone media message beside the live interactive menu.
+func (dp *Deps) menuHeaderMedia(ctx context.Context, variant, botName string) interactive.ListHeaderMedia {
+	var header interactive.ListHeaderMedia
+	if dp.Media == nil || (variant != "default" && variant != "linkpreview") {
+		return header
+	}
+	prep, can := dp.Media.(menuHeaderPreparer)
+	if !can {
+		return header
+	}
+	if kind, data, ok := dp.menuMedia(); ok {
+		leaf, err := prep.PrepareMediaLeaf(ctx, kind, data)
+		if err != nil {
+			slog.Warn("menu_media_prepare_failed", "err", err.Error())
+			return header
+		}
+		switch {
+		case leaf.GetVideoMessage() != nil:
+			header.Video = leaf.GetVideoMessage()
+		case leaf.GetImageMessage() != nil:
+			header.Product = menuProductHeader(leaf.GetImageMessage(), botName, dp.BotJID)
+		default:
+			slog.Warn("menu_media_prepare_unsupported", "kind", kind)
+		}
+		return header
+	}
+	thumbnail := dp.menuThumbnail(ctx)
+	if len(thumbnail) == 0 {
+		return header
+	}
+	leaf, err := prep.PrepareMediaLeaf(ctx, "image", thumbnail)
+	if err != nil {
+		slog.Warn("menu_media_prepare_failed", "err", err.Error())
+		return header
+	}
+	if img := leaf.GetImageMessage(); img != nil {
+		// The upload normally supplies its own thumbnail; a seam that returns
+		// only a descriptor still gets the local JPEG so the product card has
+		// one preview image (never a PNG in the JPEGThumbnail field).
+		if len(img.GetJPEGThumbnail()) == 0 && isThumbnailJPEG(thumbnail) {
+			img.JPEGThumbnail = append([]byte(nil), thumbnail...)
+		}
+		header.Product = menuProductHeader(img, botName, dp.BotJID)
+	}
+	return header
+}
+
+// menuProductHeader builds the v1 default header product card
+// (others.js:600-613) from an uploaded image leaf. BusinessOwnerJID carries the
+// bot's own identity when known — v1 forged the requesting sender there, which
+// would let any user appear as the shop.
+func menuProductHeader(img *waE2E.ImageMessage, botName, botJID string) *waE2E.ProductMessage {
+	product := &waE2E.ProductMessage{
+		Product: &waE2E.ProductMessage_ProductSnapshot{
+			ProductImage:      img,
+			ProductID:         proto.String("rhinzero-menu"),
+			Title:             proto.String(botName),
+			Description:       proto.String("WhatsApp Bot"),
+			CurrencyCode:      proto.String("IDR"),
+			PriceAmount1000:   proto.Int64(0),
+			ProductImageCount: proto.Uint32(1),
+		},
+	}
+	if jid := strings.TrimSpace(botJID); strings.Contains(jid, "@") {
+		product.BusinessOwnerJID = proto.String(jid)
+	}
+	return product
+}
+
+// menuDocumentSender is the optional captioned-document seam the live adapter
+// implements (waAdapter.SendMenuDocument): one document leaf carrying the
+// v1-labelled bytes with caption, JPEG thumbnail and trusted quote.
+type menuDocumentSender interface {
+	SendMenuDocument(ctx context.Context, chatJID, quotedID, fileName, mime, caption string, data, thumbnail []byte) error
+}
+
+// menuDocumentV1Name and menuDocumentV1Bytes are the exact v1 payload
+// (others.js:726-728, operator fidelity 2026-11-30): the labelled bytes are not
+// a structurally valid PDF and are sent verbatim, never re-encoded.
+const (
+	menuDocumentV1Name  = "Rhinzero Menu.pdf"
+	menuDocumentV1Mime  = "application/pdf"
+	menuDocumentV1Bytes = "Rhinzero Menu"
+)
+
+// sendMenuDocument sends the v1 document payload. It reports whether the
+// captioned (new) seam delivered the summary. A send error is returned with
+// its cause and never followed by a replay; the legacy captionless seam is the
+// declared partial fallback while it exists.
+func (dp *Deps) sendMenuDocument(ctx context.Context, cc *dispatch.CommandContext, caption string, thumbnail []byte) (bool, error) {
+	data := []byte(menuDocumentV1Bytes)
+	if sender, ok := dp.Media.(menuDocumentSender); ok {
+		if err := sender.SendMenuDocument(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, menuDocumentV1Name, menuDocumentV1Mime, caption, data, thumbnail); err != nil {
+			return false, fmt.Errorf("menu document: %w", err)
+		}
+		return true, nil
+	}
+	if doc, ok := dp.Media.(DocumentMessenger); ok {
+		if err := doc.SendDocument(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, menuDocumentV1Name, menuDocumentV1Mime, data); err != nil {
+			return false, fmt.Errorf("menu document: %w", err)
+		}
+		return false, nil // the legacy seam cannot carry caption or thumbnail
+	}
+	slog.Warn("menu_document_seam_missing")
+	return false, nil
+}
+
+// sendMenuCaptionOrText keeps the stored media attached to its summary text in
+// ONE native caption leaf; plain text only when no media is stored. A failed
+// caption-media send is returned with its cause and is never followed by a
+// second, duplicate delivery.
+func (dp *Deps) sendMenuCaptionOrText(ctx context.Context, cc *dispatch.CommandContext, text string) error {
+	if dp.Media != nil {
+		if kind, data, ok := dp.menuMedia(); ok {
+			if err := dp.sendMenuMedia(ctx, cc, kind, data, text); err != nil {
+				return fmt.Errorf("menu media: %w", err)
+			}
+			cc.MarkEffect()
+			return nil
+		}
+	}
+	return dp.replyMenuText(ctx, cc, text)
+}
+
+// menuRealQuote builds the contextInfo from the ACTUAL inbound command leaf.
+// Missing provenance is not fabricated: without a resolved leaf or a resolvable
+// sender (a group message with an empty sender JID) no quote ships — the chat
+// JID must never stand in for the participant (v1 default/linkpreview/location
+// quote the user's command, others.js:618-623, 783-788, 705-710).
+func menuRealQuote(env ingest.Envelope) *waE2E.ContextInfo {
+	if env.Raw == nil || env.MessageID == "" || env.ChatJID == "" || strings.TrimSpace(env.SenderJID) == "" {
+		return nil
+	}
+	return wa.QuoteContextInfo(wa.ReplyKey{
+		RemoteJID:   env.ChatJID,
+		ID:          env.MessageID,
+		Participant: env.SenderJID,
+		FromMe:      env.IsFromMe,
+		Quoted:      env.Raw,
+	})
 }
 
 // menuInteractiveLeaf returns the interactive node whether the builder wrapped
@@ -387,11 +571,14 @@ func menuInteractiveLeaf(msg *waE2E.Message) *waE2E.InteractiveMessage {
 	return msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
 }
 
-// sendMenuList builds and sends the native category picker. Builder errors are
-// logged, not treated as a delivered menu (the text fallback already went out).
-func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, variant string, header interactive.ListHeaderMedia, categories []dispatch.CatalogEntry) error {
+// sendMenuList builds and sends the native category picker. It reports
+// (true, nil) once the picker was accepted, (false, nil) when interactive
+// delivery is unavailable or construction failed before any send, and
+// (true, err) for an ambiguous send error. A definitive server rejection also
+// returns (false, nil): that stanza was not delivered, so text fallback is safe.
+func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, variant, body string, header interactive.ListHeaderMedia, categories []dispatch.CatalogEntry) (bool, error) {
 	if dp.InteractiveSender == nil || len(categories) == 0 {
-		return nil
+		return false, nil
 	}
 	section := interactive.ListSection{
 		Title:          "Menu",
@@ -416,11 +603,8 @@ func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, p
 	if url := dp.menuWebURL(); url != "" {
 		ctas = append(ctas, interactive.CTA{Text: "Kanal WhatsApp", URL: url})
 	}
-	body := "Pilih kategori di bawah."
-	if variant == "linkpreview" {
-		if url := dp.menuWebURL(); url != "" {
-			body = "Web: " + url + "\n" + body
-		}
+	if body == "" {
+		body = "Pilih kategori di bawah."
 	}
 	title := botName
 	if variant == "catalog" {
@@ -431,59 +615,69 @@ func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, p
 	msg, err := interactive.BuildListMessageWithHeader(title, body, "Menu", botName, header, []interactive.ListSection{section}, quickReplies, ctas, "Pilih kategori")
 	if err != nil {
 		slog.Warn("menu_build_failed", "variant", variant, "err", err.Error())
-		return nil
+		return false, nil
 	}
-	// Fake-quote variants carry the v1 synthetic product/order/location card on
-	// the interactive leaf (others.js:431-720). Missing thumbnail = no image on
-	// the card; the quote itself still ships.
+	// Quote wiring per variant (v1 others.js): the fake-quote variants carry
+	// the synthetic product/order card on the interactive leaf; the real-quote
+	// variants quote the actual inbound command leaf, or ship without any quote
+	// when no leaf was resolved — provenance is never fabricated.
 	switch variant {
-	case "interactive-product", "location":
-		thumbnail, _ := resolveMenuThumbnail()
+	case "interactive-product":
+		thumbnail := dp.menuThumbnail(ctx)
 		ci, err := interactive.BuildProductMenuQuote(thumbnail)
 		if err != nil {
 			slog.Warn("menu_fakequote_build_failed", "variant", variant, "err", err.Error())
 			break
 		}
-		if variant == "location" {
-			// shortcut: v1 hardcodes Jakarta coordinates for the menu card; move
-			// to config when the operator wants them editable.
-			ci, err = interactive.BuildLocationMenuQuote(-6.2088, 106.8456, botName, "WhatsApp Bot", thumbnail)
-			if err != nil {
-				slog.Warn("menu_fakequote_build_failed", "variant", variant, "err", err.Error())
-				break
-			}
-		}
+		ci.MentionedJID = nil
+		ci.ForwardingScore = proto.Uint32(1)
+		ci.IsForwarded = proto.Bool(true)
 		if err := interactive.SetInteractiveContextInfo(msg, ci); err != nil {
 			slog.Warn("menu_fakequote_attach_failed", "variant", variant, "err", err.Error())
 		}
-		if variant == "location" {
-			// v1 also sets the header to a location card (others.js:686).
-			if im := menuInteractiveLeaf(msg); im != nil {
-				im.Header.HasMediaAttachment = proto.Bool(true)
-				im.Header.Media = &waE2E.InteractiveMessage_Header_LocationMessage{LocationMessage: &waE2E.LocationMessage{
-					DegreesLatitude:  proto.Float64(-6.2088),
-					DegreesLongitude: proto.Float64(106.8456),
-					Name:             proto.String(botName),
-					Address:          proto.String("WhatsApp Bot"),
-					JPEGThumbnail:    thumbnail,
-				}}
-			}
-		}
 	case "interactive-order":
-		thumbnail, _ := resolveMenuThumbnail()
+		thumbnail := dp.menuThumbnail(ctx)
 		ci, err := interactive.BuildOrderMenuQuote(thumbnail)
 		if err != nil {
 			slog.Warn("menu_fakequote_build_failed", "variant", variant, "err", err.Error())
 			break
 		}
+		ci.MentionedJID = nil
+		ci.ForwardingScore = proto.Uint32(999)
+		ci.IsForwarded = proto.Bool(true)
 		if err := interactive.SetInteractiveContextInfo(msg, ci); err != nil {
 			slog.Warn("menu_fakequote_attach_failed", "variant", variant, "err", err.Error())
 		}
+	case "default", "linkpreview", "location":
+		if ci := menuRealQuote(cc.Envelope); ci != nil {
+			if err := interactive.SetInteractiveContextInfo(msg, ci); err != nil {
+				slog.Warn("menu_realquote_attach_failed", "variant", variant, "err", err.Error())
+			}
+		}
+	}
+	if variant == "location" {
+		// v1 also sets the header to a location card (others.js:686-700); the
+		// quoted card stays the caller's real message, never a fake location.
+		thumbnail := dp.menuThumbnail(ctx)
+		if im := menuInteractiveLeaf(msg); im != nil {
+			im.Header.HasMediaAttachment = proto.Bool(true)
+			im.Header.Media = &waE2E.InteractiveMessage_Header_LocationMessage{LocationMessage: &waE2E.LocationMessage{
+				DegreesLatitude:  proto.Float64(-6.2088),
+				DegreesLongitude: proto.Float64(106.8456),
+				Name:             proto.String(botName),
+				Address:          proto.String("WhatsApp Bot"),
+				JPEGThumbnail:    thumbnail,
+			}}
+		}
 	}
 	if sendErr := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); sendErr != nil {
-		slog.Warn("menu_interactive_send_failed", "err", sendErr.Error())
+		if errors.Is(sendErr, whatsmeow.ErrServerReturnedError) {
+			return false, nil
+		}
+		return true, fmt.Errorf("menu interactive: %w", sendErr)
 	}
-	return nil
+	cc.MarkEffect()
+	return true, nil
 }
 
 // menuMediaSender is the optional adapter seam that carries the menu's larger
@@ -541,37 +735,9 @@ func menuCategoryLabel(category string) string {
 }
 
 // renderMenuSummary is the text menu card: bot identity, one category line per
-// visible category with its command count, and the two action hints. It is sent
-// before the interactive list so a device that renders no picker still sees the
-// whole menu.
-// renderMenuPlain is the ASCII listing for the document variant's PDF: the
-// built-in Helvetica font cannot draw the frame glyphs or any non-WinAnsi rune.
-func renderMenuPlain(prefix string, categories []dispatch.CatalogEntry) string {
-	var b strings.Builder
-	b.WriteString("MENU\n")
-	for _, cat := range categories {
-		fmt.Fprintf(&b, "\n%s\n", strings.ToUpper(menuCategoryLabel(cat.Category)))
-		for _, cmd := range cat.Commands {
-			line := "- " + prefix + cmd.Name
-			if cmd.Description != "" {
-				line += " - " + cmd.Description
-			}
-			b.WriteString(asciiOnly(line) + "\n")
-		}
-	}
-	return b.String()
-}
-
-// asciiOnly replaces anything Helvetica/WinAnsi cannot draw.
-func asciiOnly(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x80 {
-			return r
-		}
-		return '?'
-	}, s)
-}
-
+// visible category with its command count, and the two action hints. It rides
+// the picker body when interactive delivery works, and is the text fallback
+// otherwise — never a second standalone bubble beside the picker.
 func renderMenuSummary(botName, pushName, role, prefix string, categories []dispatch.CatalogEntry) string {
 	rows := []string{botName + " · " + role, "*KATEGORI*"}
 	for _, cat := range categories {
@@ -579,6 +745,74 @@ func renderMenuSummary(botName, pushName, role, prefix string, categories []disp
 	}
 	rows = append(rows, "Pilih kategori di bawah.", uiFact("Semua perintah", uiCommand(prefix+"menu all")))
 	return uiCard("MENU", rows...) + menuFallbackNotice(prefix)
+}
+
+// menuHeaderCard restores the v1 runtime-facts block (messageText.js
+// buildMenuHeader): bot uptime, access mode, prefix, command/category totals,
+// date and the requesting user. It is a separate card joined to the theme
+// summary, which keeps renderMenuSummary pinned to its fixed signature.
+func (dp *Deps) menuHeaderCard(botName, pushName, role, prefix string, categories []dispatch.CatalogEntry) string {
+	cmdCount := 0
+	for _, cat := range categories {
+		cmdCount += len(cat.Commands)
+	}
+	rows := []string{
+		uiFact("Bot", botName),
+		uiFact("Uptime", menuUptime(dp.StartedAt)),
+		uiFact("Mode", menuModeLabel(dp)),
+		uiFact("Prefix", prefix),
+		uiFact("Perintah", fmt.Sprintf("%d · %d kategori", cmdCount, len(categories))),
+		uiFact("Tanggal", menuDate()),
+		uiFact("Pengguna", pushName),
+		uiFact("Peran", role),
+	}
+	return uiCard("INFO", rows...)
+}
+
+// menuUptime renders since-start uptime; a zero start time renders "-".
+func menuUptime(started time.Time) string {
+	if started.IsZero() {
+		return "-"
+	}
+	return formatDuration(time.Since(started))
+}
+
+// menuDate renders the v1 id-ID long date (weekday, day month year) on the
+// operator's WIB clock (media_tools wibZone, fixed +7, no tzdata dependency).
+// Go has no id-ID locale, so the Indonesian names are mapped here.
+var menuHari = [...]string{"Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"}
+
+var menuBulan = [...]string{"", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+	"Juli", "Agustus", "September", "Oktober", "November", "Desember"}
+
+func menuDate() string {
+	now := time.Now().In(wibZone())
+	return fmt.Sprintf("%s, %d %s %d", menuHari[now.Weekday()], now.Day(), menuBulan[now.Month()], now.Year())
+}
+
+// menuModeLabel maps the Go tri-state access mode back to the v1 mode label
+// (cfg.mode). The v1 default "public" corresponds to Go's "on"; the default
+// "off" state is what v1 called "self".
+func menuModeLabel(dp *Deps) string {
+	if dp.Config == nil {
+		return "SELF"
+	}
+	snap := dp.Config.Snapshot()
+	if snap == nil {
+		return "SELF"
+	}
+	switch snap.Cfg.PublicAccessMode() {
+	case "on":
+		return "PUBLIC"
+	case "onlypc":
+		return "PRIVATE"
+	case "onlygc":
+		return "GROUP"
+	case "onlyjoingc":
+		return "JOIN GROUP"
+	default:
+		return "SELF"
+	}
 }
 
 // renderMenuList is the text view: one section heading per visible category,

@@ -52,6 +52,7 @@ type waAdapter struct {
 	sendMedia          func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error)
 	sendProto          func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wapkg.SendResult, error)
 	sendAlbum          func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error)
+	sendPack           func(context.Context, types.JID, *pack.Bundle) (wapkg.SendResult, error)
 	// purgeAntidelete, when set by the runtime, drops a group's in-memory
 	// antidelete history on a confirmed bot-leave (the runtime owns the cache).
 	purgeAntidelete func(chat string)
@@ -78,6 +79,9 @@ func (w *waAdapter) sendProtoEffect(ctx context.Context, to types.JID, msg *waE2
 	result, err := w.sendProto(ctx, to, msg, extra)
 	if err == nil {
 		dispatch.RecordEffect(ctx)
+		if kind, ok := botActionSendKind(msg); ok {
+			w.recordBotActions(ctx, to, []string{string(result.ID)}, kind)
+		}
 	}
 	return result, err
 }
@@ -86,6 +90,7 @@ func (w *waAdapter) sendMediaEffect(ctx context.Context, to types.JID, spec wapk
 	result, err := w.sendMedia(ctx, to, spec)
 	if err == nil {
 		dispatch.RecordEffect(ctx)
+		w.recordBotActions(ctx, to, []string{string(result.ID)}, botActionMediaKind(spec))
 	}
 	return result, err
 }
@@ -554,6 +559,16 @@ func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg
 	if result.ParentID != "" || result.Sent > 0 {
 		dispatch.RecordEffect(ctx)
 	}
+	ids := make([]string, 0, len(result.IDs)+1)
+	if result.ParentID != "" {
+		ids = append(ids, string(result.ParentID))
+	}
+	for _, id := range result.IDs {
+		ids = append(ids, string(id))
+	}
+	if len(ids) > 0 {
+		w.recordBotActions(ctx, to, ids, "album")
+	}
 	return result, err
 }
 
@@ -829,6 +844,14 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	if leaf == nil {
 		return nil, "", fmt.Errorf("wa adapter: download media: %w", whatsmeow.ErrNothingDownloadableFound)
 	}
+	// A leaf with no DirectPath carries no payload the bot can fetch (e.g. a
+	// view-once WhatsApp never delivered). Refuse BEFORE the downloader and tag
+	// it ErrMediaUnavailable so the command layer treats it as no-work; the
+	// underlying ErrNoURLPresent cause is preserved for the log.
+	if len(leaf.GetDirectPath()) == 0 {
+		return nil, "", fmt.Errorf("wa adapter: download media: %w",
+			errors.Join(commands.ErrMediaUnavailable, whatsmeow.ErrNoURLPresent))
+	}
 	cap := mediaSizeCap(kind)
 	if size > uint64(cap) {
 		return nil, "", fmt.Errorf("wa adapter: media too large (%d bytes > %d cap)", size, cap)
@@ -837,6 +860,15 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	defer cancel()
 	data, err := w.download(dctx, leaf)
 	if err != nil {
+		// A dead URL (404/410) or a vanished path (no url) is unavailable, not a
+		// transient failure: keep both identities so callers can classify while
+		// the real cause survives. Timeouts, cancellations, 403 (auth), HMAC and
+		// hash mismatches stay genuine failures and are deliberately NOT mapped.
+		if errors.Is(err, whatsmeow.ErrNoURLPresent) ||
+			errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
+			errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
+			return nil, "", fmt.Errorf("wa adapter: download media: %w", errors.Join(commands.ErrMediaUnavailable, err))
+		}
 		return nil, "", fmt.Errorf("wa adapter: download media: %w", err)
 	}
 	if int64(len(data)) > cap {

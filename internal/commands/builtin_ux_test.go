@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,78 +63,87 @@ func uxEnvelope(command string, args ...string) ingest.Envelope {
 	return ingest.Envelope{MessageID: "ux", ChatJID: userJID, SenderJID: ownerJID, Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: "!", Command: command, Args: args, RawArgs: strings.Join(args, " ")}
 }
 
-func TestMenuTextPrecedesInteractiveAndSurvivesSendFailure(t *testing.T) {
-	for _, sendErr := range []error{nil, context.DeadlineExceeded} {
-		h := newHarness(t)
-		h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
-			if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "perintah") {
-				t.Fatal("text menu was not sent before interactive message")
-			}
-			im := menuInteractive(msg)
-			if im.GetFooter().GetText() != "TestBot" {
-				t.Fatalf("menu footer = %q, want runtime BotName", im.GetFooter().GetText())
-			}
-			buttons := im.GetNativeFlowMessage().GetButtons()
-			params := menuSectionsButton(t, msg).GetButtonParamsJSON()
-			var payload struct {
-				Sections []struct {
-					Rows []struct {
-						Title       string  `json:"title"`
-						Description *string `json:"description"`
-						ID          string  `json:"id"`
-					} `json:"rows"`
-				} `json:"sections"`
-			}
-			if err := json.Unmarshal([]byte(params), &payload); err != nil {
-				t.Fatal(err)
-			}
-			if len(payload.Sections) == 0 || len(payload.Sections[0].Rows) == 0 {
-				t.Fatal("no command rows")
-			}
-			for _, section := range payload.Sections {
-				for _, row := range section.Rows {
-					if row.Description != nil {
-						t.Fatalf("native list row %q carries a description", row.ID)
-					}
-					if !strings.HasPrefix(row.ID, "!menu ") {
-						t.Fatalf("row id %q does not use configured prefix", row.ID)
-					}
-					if _, ok := h.router.Lookup("menu"); !ok || strings.TrimSpace(strings.TrimPrefix(row.ID, "!menu")) == "" {
-						t.Fatalf("row %q does not resolve to the menu category route", row.ID)
+func TestMenuDeliversOneInteractiveWithoutTextFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sendErr error
+		wantErr bool
+	}{
+		{"accepted", nil, false},
+		{"ambiguous send", context.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			var sent []*waE2E.Message
+			h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+				sent = append(sent, msg)
+				if len(h.msgr.replies) != 0 {
+					t.Fatal("text menu was sent before interactive message")
+				}
+				im := menuInteractive(msg)
+				if im.GetFooter().GetText() != "TestBot" {
+					t.Fatalf("menu footer = %q, want runtime BotName", im.GetFooter().GetText())
+				}
+				buttons := im.GetNativeFlowMessage().GetButtons()
+				params := menuSectionsButton(t, msg).GetButtonParamsJSON()
+				var payload struct {
+					Sections []struct {
+						Rows []struct {
+							Title       string  `json:"title"`
+							Description *string `json:"description"`
+							ID          string  `json:"id"`
+						} `json:"rows"`
+					} `json:"sections"`
+				}
+				if err := json.Unmarshal([]byte(params), &payload); err != nil {
+					t.Fatal(err)
+				}
+				if len(payload.Sections) == 0 || len(payload.Sections[0].Rows) == 0 {
+					t.Fatal("no command rows")
+				}
+				for _, section := range payload.Sections {
+					for _, row := range section.Rows {
+						if row.Description != nil {
+							t.Fatalf("native list row %q carries a description", row.ID)
+						}
+						if !strings.HasPrefix(row.ID, "!menu ") {
+							t.Fatalf("row id %q does not use configured prefix", row.ID)
+						}
 					}
 				}
+				if len(buttons) != 4 {
+					t.Fatalf("buttons=%d, want companion + sections + owner + all-menu", len(buttons))
+				}
+				var quick map[string]string
+				if err := json.Unmarshal([]byte(buttons[2].GetButtonParamsJSON()), &quick); err != nil {
+					t.Fatal(err)
+				}
+				if buttons[2].GetName() != "quick_reply" || quick["id"] != "!owner" {
+					t.Fatalf("quick reply=%s %v", buttons[2].GetName(), quick)
+				}
+				if buttons[3].GetName() != "quick_reply" {
+					t.Fatalf("buttons=%d, want list + owner + all-menu", len(buttons))
+				}
+				var allQuick map[string]string
+				if err := json.Unmarshal([]byte(buttons[3].GetButtonParamsJSON()), &allQuick); err != nil {
+					t.Fatal(err)
+				}
+				if allQuick["id"] != "!allmenu" || allQuick["display_text"] != "Semua perintah" {
+					t.Fatalf("all-menu quick reply=%v", allQuick)
+				}
+				return tc.sendErr
+			})
+			err := invokeUX(t, h, uxEnvelope("menu"), true)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("menu error = %v, wantErr=%v", err, tc.wantErr)
 			}
-			if len(buttons) != 4 {
-				t.Fatalf("buttons=%d, want companion + sections + owner + all-menu", len(buttons))
+			if len(sent) != 1 {
+				t.Fatalf("interactive sends = %d, want 1", len(sent))
 			}
-			var quick map[string]string
-			if err := json.Unmarshal([]byte(buttons[2].GetButtonParamsJSON()), &quick); err != nil {
-				t.Fatal(err)
+			if len(h.msgr.replies) != 0 {
+				t.Fatalf("text must not be replayed beside the interactive: %v", h.msgr.replies)
 			}
-			if buttons[2].GetName() != "quick_reply" || quick["id"] != "!owner" {
-				t.Fatalf("quick reply=%s %v", buttons[2].GetName(), quick)
-			}
-			if buttons[3].GetName() != "quick_reply" {
-				t.Fatalf("buttons=%d, want list + owner + all-menu", len(buttons))
-			}
-			var allQuick map[string]string
-			if err := json.Unmarshal([]byte(buttons[3].GetButtonParamsJSON()), &allQuick); err != nil {
-				t.Fatal(err)
-			}
-			if allQuick["id"] != "!allmenu" || allQuick["display_text"] != "Semua perintah" {
-				t.Fatalf("all-menu quick reply=%v", allQuick)
-			}
-			if _, ok := h.router.Lookup("allmenu"); !ok {
-				t.Fatal("all-menu quick reply target is not registered")
-			}
-			return sendErr
 		})
-		if err := invokeUX(t, h, uxEnvelope("menu"), true); err != nil {
-			t.Fatal(err)
-		}
-		if len(h.msgr.replies) != 1 {
-			t.Fatalf("text reply count=%d, want 1", len(h.msgr.replies))
-		}
 	}
 }
 
@@ -387,20 +395,19 @@ func TestMenuVariantRouting(t *testing.T) {
 		return nil
 	})
 
-	// document is a real v1 branch: PDF + text + list. Without a document
-	// seam the text and list still go out; nothing claims unsupported.
+	// document is a real v1 branch: PDF + interactive list. Without a document
+	// seam the interactive body still carries the summary; nothing claims unsupported.
 	if err := invokeUX(t, h, uxEnvelope("menu", "document"), true); err != nil {
 		t.Fatal(err)
 	}
-	out := h.msgr.replies[len(h.msgr.replies)-1]
-	if strings.Contains(out, "belum didukung") {
-		t.Fatalf("document variant regressed to a fake unsupported reply: %q", out)
-	}
-	if !strings.Contains(out, "KATEGORI") {
-		t.Fatalf("document variant lost the text menu: %q", out)
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("document variant sent a redundant text bubble: %v", h.msgr.replies)
 	}
 	if len(sent) != 1 {
 		t.Fatal("document variant must still send the interactive list")
+	}
+	if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "KATEGORI") {
+		t.Fatalf("document variant lost the summary from its interactive body: %q", out)
 	}
 
 	// location/interactive-product/interactive-order are now real variants;
@@ -409,12 +416,14 @@ func TestMenuVariantRouting(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("menu", "location"), true); err != nil {
 		t.Fatal(err)
 	}
-	out = h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(out, "KATEGORI") {
-		t.Fatalf("location variant lost the text menu: %q", out)
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("location variant sent a redundant text bubble: %v", h.msgr.replies)
 	}
 	if len(sent) != 1 {
 		t.Fatal("location variant must send the interactive list")
+	}
+	if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "KATEGORI") {
+		t.Fatalf("location variant lost the summary from its interactive body: %q", out)
 	}
 
 	// Known category still filters (types never shadow categories).
@@ -426,9 +435,12 @@ func TestMenuVariantRouting(t *testing.T) {
 	}
 }
 
-// TestMenuDocumentVariantSendsPDF pins the v1 document branch: a real PDF
-// through the document seam, then the text menu and the list.
+// TestMenuDocumentVariantSendsPDF pins the v1 document branch (operator
+// fidelity 2026-11-30): the labelled `Rhinzero Menu` bytes through the document
+// seam, then the list. It is not a structurally valid PDF and is sent verbatim.
 func TestMenuDocumentVariantSendsPDF(t *testing.T) {
+	t.Setenv("RHINZERO_MENU_THUMBNAIL", useTempThumbnail(t, realMenuJPEG(t, 256)))
+	t.Chdir(t.TempDir())
 	h := newHarness(t)
 	media := &docTestMedia{fakeMedia: &fakeMedia{}}
 	h.deps.Media = media
@@ -444,11 +456,11 @@ func TestMenuDocumentVariantSendsPDF(t *testing.T) {
 		t.Fatalf("document sends = %d, want 1", len(media.docs))
 	}
 	doc := media.docs[0]
-	if doc.mime != "application/pdf" || !bytes.Contains(doc.data, []byte("%PDF-1.4")) {
-		t.Fatalf("not a real PDF: mime=%q bytes=%d", doc.mime, len(doc.data))
+	if doc.fileName != "Rhinzero Menu.pdf" || doc.mime != "application/pdf" {
+		t.Fatalf("document name/mime = %q/%q", doc.fileName, doc.mime)
 	}
-	if !strings.Contains(string(doc.data), "MENU") {
-		t.Fatal("PDF does not carry the plain menu listing")
+	if string(doc.data) != "Rhinzero Menu" {
+		t.Fatalf("document bytes = %q, want the v1 payload", doc.data)
 	}
 	if sent != 1 {
 		t.Fatalf("interactive sends = %d, want 1", sent)
@@ -501,11 +513,11 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 		t.Fatal("section highlight_label missing")
 	}
 	body := menuInteractive(sent[0]).GetBody().GetText()
-	if strings.Contains(body, "allmenu") {
-		t.Fatalf("interactive body duplicates the fallback notice: %q", body)
+	if !strings.Contains(body, "allmenu") {
+		t.Fatalf("interactive body lost the fallback notice: %q", body)
 	}
-	if !strings.Contains(strings.Join(h.msgr.replies, "\n"), "allmenu") {
-		t.Fatal("text fallback lost the one fallback notice")
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("default menu sent a redundant text bubble: %v", h.msgr.replies)
 	}
 
 	// linkpreview adds the Web line to the body; default does not.
@@ -694,53 +706,46 @@ func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 	}
 }
 
-// TestMenuAllAndAllmenuSendMediaOnceAndFullText pins operator requirement 5:
-// `.menu all` and `.allmenu` both send the stored media exactly once and the
-// complete text menu exactly once, and `.menu all` carries the fallback notice.
-func TestMenuAllAndAllmenuSendMediaOnceAndFullText(t *testing.T) {
-	for _, cmd := range []string{"menuall", "allmenu"} {
-		t.Run(cmd, func(t *testing.T) {
+// TestMenuAllAliasesSendOneMessageWithMediaCaption pins the operator's
+// single-bubble rule when the complete menu fits WhatsApp's caption bound:
+// `.menu all`, `.allmenu` and `.menuall` each send the stored media exactly once
+// with the full text menu as its caption and no secondary text bubble.
+func TestMenuAllAliasesSendOneMessageWithMediaCaption(t *testing.T) {
+	cases := []struct {
+		name string
+		env  ingest.Envelope
+	}{
+		{"allmenu", uxEnvelope("allmenu")},
+		{"menuall", uxEnvelope("menuall")},
+		{"menu all", uxEnvelope("menu", "all")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newMediaHarness(t)
 			h.deps.DownloadMedia = mediaDownload(tinyMenuPNG(t), "image/png")
 			if err := invokeUX(t, h, uxEnvelope("setthumb"), true); err != nil {
 				t.Fatal(err)
 			}
+			h.msgr.replies = nil
 			media := &menuMediaTestMessenger{}
 			h.deps.Media = media
-			if err := invokeUX(t, h, uxEnvelope(cmd), true); err != nil {
+			if err := invokeUX(t, h, tc.env, true); err != nil {
 				t.Fatal(err)
 			}
 			if len(media.images) != 1 {
-				t.Fatalf("%s: media sends = %d, want 1", cmd, len(media.images))
+				t.Fatalf("media sends = %d, want 1", len(media.images))
 			}
-			var full int
-			for _, r := range h.msgr.replies {
-				if strings.Contains(r, "`!menu`") && strings.Contains(r, "UMUM") {
-					full++
-				}
+			if len(h.msgr.replies) != 0 {
+				t.Fatalf("secondary text bubbles = %d, want 0: %v", len(h.msgr.replies), h.msgr.replies)
 			}
-			if full != 1 {
-				t.Fatalf("%s: full-text replies = %d, want 1:\n%v", cmd, full, h.msgr.replies)
+			caption := media.images[0]
+			if !strings.Contains(caption, "`!menu`") || !strings.Contains(caption, "UMUM") {
+				t.Fatalf("caption lost the full menu:\n%s", caption)
+			}
+			if tc.name == "menu all" && !strings.Contains(caption, "allmenu") {
+				t.Fatalf(".menu all lost the route notice:\n%s", caption)
 			}
 		})
-	}
-	// `.menu all` adds the route notice on top of the same body.
-	h := newMediaHarness(t)
-	h.deps.DownloadMedia = mediaDownload(tinyMenuPNG(t), "image/png")
-	if err := invokeUX(t, h, uxEnvelope("setthumb"), true); err != nil {
-		t.Fatal(err)
-	}
-	media := &menuMediaTestMessenger{}
-	h.deps.Media = media
-	if err := invokeUX(t, h, uxEnvelope("menu", "all"), true); err != nil {
-		t.Fatal(err)
-	}
-	if len(media.images) != 1 {
-		t.Fatalf(".menu all: media sends = %d, want 1", len(media.images))
-	}
-	text := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(text, "UMUM") || !strings.Contains(text, "allmenu") {
-		t.Fatalf(".menu all lost full text or notice:\n%s", text)
 	}
 }
 

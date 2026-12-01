@@ -45,8 +45,11 @@ func TestSetMenuPickerListsEveryType(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("set", "menu"), true); err != nil {
 		t.Fatal(err)
 	}
-	if text := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(text, "Aktif") || !strings.Contains(text, "Default") {
-		t.Fatalf("menu picker text = %q", text)
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("menu picker sent a redundant text bubble: %v", h.msgr.replies)
+	}
+	if body := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(body, "Aktif") || !strings.Contains(body, "Default") {
+		t.Fatalf("menu picker interactive body = %q", body)
 	}
 	if len(sent) != 1 {
 		t.Fatalf("interactive sends = %d, want 1", len(sent))
