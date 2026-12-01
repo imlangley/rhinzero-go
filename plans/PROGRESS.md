@@ -1,5 +1,37 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Deploy AI parity + menu/settings - 2026-12-01 (PR #35 merged; deployed; device QA pending)
+- PR #35 merged to `main` as `fc65c27f8b21529f2f47e26de930a5c6bbc0442e`
+  (merge of `release/ai-menu-20261201` @ `3738da4`; tree `b64a389` identical to
+  the release branch). CI on the PR: Linux+race PASS8m40s, Windows PASS6m30s,
+  golangci-lint v2.15.0 PASS 0 issues.
+- Release artifact built from the exact merged commit: `rhinzero` linux/amd64,
+  CGO0, `-trimpath`, stamp `commit=fc65c27f8b21 go1.27.4`, SHA256
+  `c5c02a7c5653f6708e5eef19d730921cb6b27f53742b48c6d6232b6f063e69c2`;
+  ELF64 static (no PT_INTERP/PT_DYNAMIC), never executed on Windows.
+- Schema rehearsal on a consistent `.backup` copy of the live DB (schema8): the
+  new probe migrated the copy 8->10, integrity/foreign-key ok, and every row
+  count was unchanged (user_profiles145, credit_transactions1355,
+  ai_messages741, ai_chat_state15, group_settings6, group_member_stats51,
+  personal_checklists1/items12, rate_limits203, custom_responses0,
+  welcome_audio0); the pre-release probe then opened the migrated copy cleanly,
+  proving the old binary tolerates the newer schema. Live DB stayed at 8.
+- Deploy in place: backup `ai-menu-fc65c27-20261201T011709Z` holds the old
+  binary (hash `b2274cc...` verified) plus a `tar -d`-verified archive of
+  `.env`, `.runtime-temp.env`, `config.json`, `.auth`, `.cookies`. Old service
+  shut down gracefully (`shutdown_complete`, `scheduler_jobs_dropped=0`), binary
+  swapped atomically, `WA_PROCESS_AFTER_MS` moved 1795964944286 ->
+  1796087832560 in both env files and confirmed effective via `/proc` environ.
+- Post-start: readiness 6/6 (0 failed, 0 warnings), commit `fc65c27f8b21`,
+  WhatsApp connected, NRestarts0, boot 3.976s, schema10, `quick_check=ok`,
+  every row count >= pre-deploy, no Node bot, no global downloader proxy.
+- Not proven: HP/device rendering of menu/settings/view-once, live provider and
+  downloader calls, native Poppler against the new binary (package tests were
+  cross-built but the full suite was not executed on the VPS), and real-chat AI
+  behavior end to end. F0-F9 stay unchecked as full live parity.
+- Rollback: the backup dir holds the previous binary and operator-state archive;
+  migrations 9/10 are additive, so the old binary reads the new schema (verified
+  on the migrated copy).
 ## AI per-source/action evidence — 2026-12-01 (reconciled; full Windows gate PASS; no release)
 
 - Lanjutan mandat menuntaskan `ai-parity-remediation-plan-20261130.md`, bukan
