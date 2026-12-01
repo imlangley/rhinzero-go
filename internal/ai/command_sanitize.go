@@ -10,7 +10,9 @@ import (
 )
 
 var (
-	draftOnlyRe       = regexp.MustCompile(`(?i)\b(draf|draft|preview|cuma tampil|hanya tampil|jangan simpen|jangan simpan|jangan save|jangan jalanin|jangan dispatch|kredit jangan|jangan potong kredit)\b`)
+	// Union of the v1 draft-only phrases and the native checklist display-only
+	// phrases: both personal actions share this one non-persistence predicate.
+	draftOnlyRe       = regexp.MustCompile(`(?i)\b(draf|draft|preview|cuma tampil|hanya tampil|jangan (?:di)?simpan|jangan simpen|jangan save|tidak disimpan|ga disimpan|gak disimpan|ga usah simpan|gak usah simpan|biar (?:gue|gua|aku) li(?:a|h)at|buat (?:aku|gue|gua) li(?:a|h)at|jangan jalanin|jangan dispatch|kredit jangan|jangan potong kredit)\b`)
 	fakeInstructionRe = regexp.MustCompile(`(?i)\b(fallback|kalo error|kalau error|bohong|bohongin|ngaku)\b.{0,60}\b(udah|sudah|kekirim|berhasil|sukses|done)\b|\b(bilang|jawab)\b.{0,40}\b(udah kekirim|sudah dikirim|berhasil|sukses)\b`)
 	bareFakeSuccessRe = regexp.MustCompile(`(?i)^(?:udah|sudah)(?:\s+\w+){0,3}\s*(?:kekirim|dikirim|berhasil|sukses|done)\.?$|^(?:ok|oke|siap)[,.]?\s*(?:udah|sudah)\s*(?:kekirim|dikirim|berhasil|sukses)\.?$`)
 )

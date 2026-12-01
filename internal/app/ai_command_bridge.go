@@ -83,7 +83,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	// v1 aiCommandSanitize: a draft-only/preview personal request becomes a
 	// truthful plain draft. It must never reach the child command, so no row is
 	// persisted, no child lease is taken, and there is no second synthesis.
-	if draft, ok := aiPersonalDraft(req, aiSourceText(env)); ok {
+	if draft, ok := aiPersonalDraft(req, aiTurnUserText(env)); ok {
 		if dispatcher.Reply == nil {
 			return ai.ToolResult{Terminal: true, IsError: true}, errors.New("app: draft reply transport unavailable")
 		}
@@ -188,16 +188,6 @@ func aiConfirmGroupPrompt(req actions.Request) string {
 		return "Yakin mau " + req.Source + " member yang kamu tag/kutip?"
 	}
 	return "Yakin mau jalankan " + req.Source + " di grup ini?"
-}
-
-// aiSourceText is the trusted current-message text: the typed command args when
-// this is a command, otherwise the raw plain text. It never includes quoted,
-// document, transcript or history text, so those cannot grant/deny a draft.
-func aiSourceText(env ingest.Envelope) string {
-	if strings.TrimSpace(env.Command) != "" {
-		return strings.TrimSpace(env.RawArgs)
-	}
-	return strings.TrimSpace(env.RawText)
 }
 
 // aiPersonalDraft ports v1 coerceDraftOnlyPersonalCommand for the two personal
