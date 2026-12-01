@@ -4681,3 +4681,25 @@ retained historical, not rehashed as fake current reads. **Await user approval.*
   ambiguous send failure is terminal (redelivery = Duplicate, one transport
   call). Focused pack tests PASS. Full gate rerun after the fix: PASS 44
   packages.
+
+## Release ai-live — 2026-12-01 (merged + deployed; device QA pending)
+
+- PR #39 merged to `main` as `e31e89d9550c442a51bff4a3f2e0173f90c82a90`
+  (tree identical to reviewed head `7e600da20f13`). CI on that head:
+  Linux+race 9m02s PASS, Windows 7m55s PASS, lint 1m06s PASS. Copilot review
+  was quota-exhausted, not an approval.
+- Release binary built from merged tree with
+  `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath`, version
+  `release-ai-live-20261201`, commit `7e600da20f13`: 25,526,432 bytes,
+  SHA256 `3ac279526fa133de5627fe211627a665b2b796299955d498490af257230b435d`.
+- Deployed in place to `/opt/rhinzero-go`: previous binary and complete operator
+  state archived under
+  `.backups/release-ai-live-20261201T100738Z` (72 MB tar). Readiness after
+  start: 6/6 pass, WhatsApp connected, `NRestarts=0`, installed binary hash
+  equals the built hash. `WA_PROCESS_AFTER_MS` updated to `1796119661915`.
+  Read-only SQLite `quick_check`: app-data `ok`, whatsmeow-default `ok`.
+- Security review of the merged diff returned no introduced blocker; residual
+  risks remain (GET redirect may follow a public origin under the pre-existing
+  policy, DM Danbooru gate is stricter than V1, admin metadata mismatch fails
+  closed). Device rendering, live providers and Pixiv token flow are still
+  unproven.
