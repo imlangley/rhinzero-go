@@ -522,6 +522,20 @@ class Base(unittest.TestCase):
         next_lock = u.acquire_lock(self.dir)
         u.release_lock(next_lock)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX modes only")
+    def test_prepare_allows_service_traversal_without_listing(self):
+        self.patch("require_root", lambda: None)
+        u.prepare(self.dir)
+        mode = os.stat(os.path.join(self.dir, ".updates")).st_mode & 0o777
+        self.assertEqual(mode, 0o711)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX modes only")
+    def test_preflight_rejects_staging_without_traversal(self):
+        updates = os.path.join(self.dir, ".updates")
+        os.chmod(updates, 0o700)
+        errors = u.preflight_state(self.dir, "rhinzero-go", self.staged, self.backup)
+        self.assertIn("staging directory not traversable by service user", errors)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

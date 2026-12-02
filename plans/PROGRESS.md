@@ -1,5 +1,29 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Production deploy — ai-live cleanup (2026-12-01, device QA pending)
+
+- Deployed `main` `cbbe36178b063a5bfc722e740d554dda70f92b30` to
+  `/opt/rhinzero-go` with the new `deploy/update.ps1 -Apply`. Verified running
+  version/commit `cbbe36178b06`; readiness 6/6 with WhatsApp connected;
+  process/exe and installed binary hashes equal
+  `4d461e59f35ed1a8d4c289604536f1f7780ec85dc17c1b22aaed2dd9b4190e1c`;
+  `NRestarts=0`; cutoff `1796132788564`; read-only SQLite `quick_check` OK for
+  app-data and whatsmeow-default.
+- Stopped-state backup: `.backups/update-20261201T134517Z-ab4175d4`
+  (84,597,481-byte archive, archive SHA-256 recorded and equal).
+- First start attempt failed after the swap. Root cause: the update tool created
+  the private `.updates` staging directory as root `0700`, but the existing
+  isolated `ExecStartPre` drop-in runs inside a subdirectory of `.updates` as
+  the service user. Remedy without data loss: `.updates` mode changed to `0711`
+  (traverse, no listing), then `reset-failed` and one `systemctl start`; preflight
+  manual check passed before that start. No rollback, DB restore, session change
+  or Node start was used.
+- Tool fix prepared on `fix/updates-traverse-20261201`: `prepare` creates `0711`
+  and preflight refuses non-traversable staging. Regressions added; 38 Python
+  tests and 23 PowerShell checks PASS locally, with POSIX/lock cases for Linux CI.
+  This is deploy-tooling-only, so no binary redeploy is required for it.
+- Device rendering and provider-live behavior are still unproven.
+
 ## Repository cleanup and reusable update tool — 2026-12-01 (local gates PASS; PR/CI pending; no deployment)
 
 - Started from `origin/main` `d8f82f57f9a657f0f289662e6c815f51670ce3c5`

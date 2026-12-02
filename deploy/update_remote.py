@@ -272,6 +272,9 @@ def preflight_state(dir_, service, staged, backup_dir):
     if not os.path.isdir(updates) or os.path.islink(updates) or \
             updates_real != os.path.join(dir_real, ".updates"):
         errors.append("staging directory unsafe")
+    elif not os.stat(updates).st_mode & stat.S_IXOTH:
+        # A service-user ExecStartPre may run inside a staging subdirectory.
+        errors.append("staging directory not traversable by service user")
     elif not os.path.isfile(staged) or os.path.islink(staged):
         errors.append("staged binary unsafe")
     else:
@@ -422,8 +425,10 @@ def prepare(dir_):
     if os.path.lexists(updates):
         if os.path.islink(updates) or os.path.realpath(updates) != expected_updates or not os.path.isdir(updates):
             raise Refusal("staging directory unsafe")
-    os.makedirs(updates, mode=0o700, exist_ok=True)
-    os.chmod(updates, 0o700)
+    os.makedirs(updates, mode=0o711, exist_ok=True)
+    # The service user must traverse a known staging subdirectory for the
+    # existing ExecStartPre isolation drop-in; listing stays disabled.
+    os.chmod(updates, 0o711)
     return {"ok": True, "updates": updates}
 
 
