@@ -294,7 +294,11 @@ func TestRhinQuotedAttribution(t *testing.T) {
 		if !strings.Contains(sys, "[REPLY CONTEXT]") {
 			t.Fatalf("%s: missing reply block:\n%s", tc.name, sys)
 		}
-		if !strings.Contains(sys, "Quoted speaker: "+tc.wantTag+" (@"+tc.wantTag+")") {
+		if tc.wantIsBot {
+			if !strings.Contains(sys, "Quoted speaker: this bot (YOU)") {
+				t.Errorf("%s: bot speaker not labeled YOU, got:\n%s", tc.name, sys)
+			}
+		} else if !strings.Contains(sys, "Quoted speaker: "+tc.wantTag+" (@"+tc.wantTag+")") {
 			t.Errorf("%s: want speaker %q, got:\n%s", tc.name, tc.wantTag, sys)
 		}
 		wantOwner := "Quoted bubble owner: OTHER USER"

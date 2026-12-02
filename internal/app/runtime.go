@@ -393,12 +393,26 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	wiring.cmdDeps.GroupLister = adapter
 	baseDownload := adapter.downloadMedia
 	wiring.cmdDeps.DownloadMedia = withViewOnceDownload(baseDownload, wiring.viewOnce)
-	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
-	// The bot's LID (when the store reports one) lets group mention/reply
-	// triggers match an LID-addressed group; empty falls back to the PN alone.
-	if _, lid := adapter.ownJIDs(); !lid.IsEmpty() {
-		wiring.botLID = lid.ToNonAD().String()
+	// Verified own identities win over the configured phone: BotJID must never
+	// degrade to a bare "@s.whatsapp.net", and the own LID is kept alongside
+	// the PN so group quote/mention matching never equates their digits.
+	botPN, botLID := adapter.ownJIDs()
+	botJID := ""
+	if own := botPN.ToNonAD(); own.User != "" && own.Server == types.DefaultUserServer {
+		botJID = own.String()
 	}
+	if botJID == "" {
+		if digits := credits.NormalizePhoneDigits(a.Env.WAPhoneNumber); digits != "" {
+			botJID = digits + "@s.whatsapp.net"
+		}
+	}
+	wiring.cmdDeps.BotJID = botJID
+	if !botLID.IsEmpty() {
+		wiring.botLID = botLID.ToNonAD().String()
+	}
+	wiring.aiGroup.botPN = botJID
+	wiring.aiGroup.botLID = wiring.botLID
+	wiring.cmdDeps.AIMentionReply = a.aiMentionReply
 	wiring.cmdDeps.EphemeralToggle = buildEphemeralToggle(svc, wiring.cmdDeps.BotJID)
 	wiring.cmdDeps.InteractiveSender = adapter
 	wiring.cmdDeps.GameRenderer = adapter

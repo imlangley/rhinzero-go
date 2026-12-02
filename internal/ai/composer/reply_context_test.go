@@ -144,7 +144,7 @@ func TestQuotedMediaAnchorBotOwned(t *testing.T) {
 		SenderName: "Rhin", SenderTag: "628bot", IsBot: true,
 		MediaType: "sticker", MediaOrigin: "quoted",
 	})
-	if !strings.Contains(block, "owner: Rhin (@628bot)") ||
+	if !strings.Contains(block, "owner: this bot (YOU)") ||
 		!strings.Contains(block, "This media was sent by YOU (the bot) earlier") {
 		t.Errorf("bot-owned quote not attributed:\n%s", block)
 	}
