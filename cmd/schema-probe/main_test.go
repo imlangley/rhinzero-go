@@ -11,7 +11,7 @@ import (
 )
 
 // Selfcheck: probe refuses a missing path, then rehearses Open on a scratch
-// fixture (fresh store => full migration to v7) and asserts idempotent reopen.
+// fixture (fresh store => current schema) and asserts idempotent reopen.
 func TestProbeSelfcheck(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "nope.sqlite")
@@ -32,7 +32,7 @@ func TestProbeSelfcheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe run: %v", err)
 	}
-	for _, want := range []string{"schema_version=10", "integrity_check=ok", "foreign_key_check=ok issues=0", "rows.schema_migrations=10"} {
+	for _, want := range []string{"schema_version=11", "integrity_check=ok", "foreign_key_check=ok issues=0", "rows.schema_migrations=11", "rows.viewonce_payloads=0"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("probe output missing %q:\n%s", want, out)
 		}

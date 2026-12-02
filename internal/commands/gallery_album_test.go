@@ -146,6 +146,28 @@ func TestGalleryAlbumPartialFailureDoesNotResend(t *testing.T) {
 	}
 }
 
+func TestGalleryAlbumAmbiguousParentDoesNotResend(t *testing.T) {
+	withGalleryExec(t, []string{"item_1.png", "item_2.png"})
+	boom := errors.New("parent ack timeout")
+	media := &recordingGalleryAlbum{
+		fakeMedia: &fakeMedia{},
+		result:    wa.AlbumResult{SendAttempted: true},
+		err:       boom,
+	}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+
+	err := d.sendGalleryDownload(context.Background(), &galleryAlbumExec{names: []string{"item_1.png", "item_2.png"}}, galleryAlbumChat, "", "https://example.com/p", t.TempDir(), download.GalleryDLOptions{})
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want album cause", err)
+	}
+	if media.calls != 1 {
+		t.Fatalf("album calls = %d, want 1", media.calls)
+	}
+	if len(media.images) != 0 || len(media.videos) != 0 {
+		t.Fatalf("ambiguous parent replayed items: images=%d videos=%d", len(media.images), len(media.videos))
+	}
+}
+
 func TestGallerySingletonStaysSequential(t *testing.T) {
 	withGalleryExec(t, []string{"item_1.png"})
 	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}

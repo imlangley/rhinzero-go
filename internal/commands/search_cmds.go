@@ -100,6 +100,8 @@ type searchMemory struct {
 
 type searchListEntry struct {
 	urls  []string
+	shown int // cumulative accepted output for cursor-based providers (.gis)
+	page  int // next page expected by this cursor
 	bytes int // len(key) + retained URL text for this entry
 	at    time.Time
 }
@@ -149,25 +151,39 @@ func urlBytes(urls []string) int {
 // (never stored, expired or evicted). The slice is shared read-only: callers
 // must never mutate it; storeList keeps its own copy.
 func (m *searchMemory) list(key string) []string {
+	urls, _, _, _ := m.listShown(key)
+	return urls
+}
+
+// listShown also returns the cursor's cumulative accepted output and expected
+// next page, so short pages and stale taps do not reuse a later cursor.
+func (m *searchMemory) listShown(key string) ([]string, int, int, bool) {
 	if m == nil {
-		return nil
+		return nil, 0, 0, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.lists[key]
 	if !ok {
-		return nil
+		return nil, 0, 0, false
 	}
 	if m.now().Sub(e.at) > searchMemoryTTL {
 		m.dropList(key)
-		return nil
+		return nil, 0, 0, false
 	}
-	return e.urls
+	return e.urls, e.shown, e.page, true
 }
 
-// storeList keeps the list the current page was cut from.
+// storeList keeps the list the current page was cut from. An empty slice is a
+// valid marker: the continuation exists but its candidate pool is exhausted.
 func (m *searchMemory) storeList(key string, urls []string) {
-	if m == nil || len(urls) == 0 {
+	m.storeListShown(key, urls, 0, 0)
+}
+
+// storeListShown stores the remaining candidate suffix plus the cumulative
+// accepted output that produced it and the next page it belongs to.
+func (m *searchMemory) storeListShown(key string, urls []string, shown, page int) {
+	if m == nil {
 		return
 	}
 	size := len(key) + urlBytes(urls)
@@ -187,9 +203,19 @@ func (m *searchMemory) storeList(key string, urls []string) {
 			return
 		}
 	}
-	m.lists[key] = searchListEntry{urls: append([]string(nil), urls...), bytes: size, at: m.now()}
+	m.lists[key] = searchListEntry{urls: append([]string{}, urls...), shown: shown, page: page, bytes: size, at: m.now()}
 	m.listOrder = append(m.listOrder, key)
 	m.bytes += size
+}
+
+// drop removes one cursor under the memory lock.
+func (m *searchMemory) drop(key string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dropList(key)
 }
 
 func (m *searchMemory) dropList(key string) {
@@ -512,6 +538,15 @@ func batchCaption(title, query string, result search.Result, first, last, total 
 	return caption + "\n" + detail
 }
 
+// boundedShortNote marks a page that stopped at the per-request reserve cap
+// while more pool remains; exhausted pools stay silent (no dead Next).
+func boundedShortNote(accepted, requested int, morePool bool) string {
+	if morePool && accepted < requested {
+		return "sebagian URL gagal, coba Lagi"
+	}
+	return ""
+}
+
 // prepareImage downloads one result image through the guarded client and
 // returns the validated JPEG still. Pixiv CDN URLs need the Referer header, so
 // they go through PixivImage.
@@ -609,32 +644,28 @@ func (sc *searchCmds) prefetchImages(ctx context.Context, results []search.Resul
 	return get, stop
 }
 
-func (sc *searchCmds) sendImage(ctx context.Context, cc *dispatch.CommandContext, caption string, result search.Result) error {
-	still, err := sc.prepareImage(ctx, result)
-	if err != nil {
-		return err
-	}
-	return sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, still)
-}
-
-// sendImageBatch sends the already-bounded result slice. Two or more results
-// use one native album when the media surface supports it, with the caption
-// only on the first item; otherwise (or on a pre-send album failure) it sends
-// them sequentially. indexBase keeps `.pin` pagination captions stable, query
-// names the search in the first item's caption so the batch stays one bubble.
-//
-// Preparation failures skip individual candidates. Ambiguous send failures are
-// never retried, so a message cannot be duplicated.
-func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result, indexBase int) (int, error) {
-	if len(results) > search.MaxAmount {
-		results = results[:search.MaxAmount]
+// sendImageBatch sends results as one album or sequential images. limit > 0 is
+// bounded refill (.gis): failed candidates are skipped until limit accepted
+// images or the reserve ends; consumed advances the caller's cursor. limit <= 0
+// keeps the provider-page behavior. Ambiguous sends are never retried.
+func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result, indexBase, limit int, morePool bool, get func(int) preparedImage) (sent, consumed int, err error) {
+	bounded := limit > 0
+	if !bounded {
+		if len(results) > search.MaxAmount {
+			results = results[:search.MaxAmount]
+		}
+		limit = len(results)
 	}
 	total := len(results)
 	if total == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
-	get, stop := sc.prefetchImages(ctx, results)
-	defer stop()
+	attempted := min(limit, total)
+	if get == nil {
+		var stop func()
+		get, stop = sc.prefetchImages(ctx, results)
+		defer stop()
+	}
 	album, hasAlbum := sc.deps.Media.(GalleryAlbumMessenger)
 	var to types.JID
 	if hasAlbum {
@@ -645,11 +676,19 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 		// first source error, so one bad GIS URL used to cancel the whole album
 		// and fall through to one-bubble-per-image. The same prepared bytes are
 		// reused by the sequential fallback, so a pre-send album failure never
-		// re-downloads.
+		// re-downloads. In bounded mode the loop stops once enough candidates
+		// are accepted; failed URLs pull the next reserve into the batch.
 		prepared := make([]preparedImage, total)
-		firstOK := -1
+		accepted := make([]int, 0, min(limit, total))
 		firstPrepareErr := error(nil)
 		for i := range results {
+			if len(accepted) >= limit {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return 0, consumed, fmt.Errorf("kirim 0/%d gambar lalu dibatalkan: %w", attempted, err)
+			}
+			consumed = i + 1
 			prepared[i] = get(i)
 			if prepared[i].err != nil {
 				if firstPrepareErr == nil {
@@ -657,67 +696,123 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 				}
 				continue
 			}
-			if firstOK < 0 {
-				firstOK = i
+			accepted = append(accepted, i)
+		}
+		if len(accepted) == 0 {
+			return 0, consumed, fmt.Errorf("kirim 0/%d gambar gagal: %w", attempted, firstPrepareErr)
+		}
+		firstIdx := accepted[0]
+		firstCaption := batchCaption(title, query, results[firstIdx], indexBase+firstIdx+1, indexBase+total, total)
+		if bounded {
+			firstCaption = batchCaption(title, query, results[firstIdx], indexBase+1, indexBase+len(accepted), len(accepted))
+			if note := boundedShortNote(len(accepted), limit, morePool); note != "" {
+				firstCaption += "\n" + note
 			}
 		}
-		if firstOK < 0 {
-			return 0, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstPrepareErr)
-		}
-		firstCaption := batchCaption(title, query, results[firstOK], indexBase+firstOK+1, indexBase+total, total)
-		sources := make([]wa.AlbumSource, 0, total)
-		for i := range results {
-			if prepared[i].err != nil {
-				continue
-			}
+		sources := make([]wa.AlbumSource, 0, len(accepted))
+		for ord, idx := range accepted {
 			caption := ""
-			if i == firstOK {
+			if ord == 0 {
 				caption = firstCaption
 			}
-			still := prepared[i].still
+			still := prepared[idx].still
 			sources = append(sources, func(context.Context) (wa.MediaSpec, error) {
 				return wa.MediaSpec{Kind: wa.MediaKindImage, MimeType: "image/jpeg", Caption: caption, Data: still}, nil
 			})
 		}
+		denom := len(accepted)
+		if !bounded {
+			denom = total
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, consumed, fmt.Errorf("kirim 0/%d gambar lalu dibatalkan: %w", denom, err)
+		}
 		if len(sources) > 1 {
 			result, err := album.SendAlbum(ctx, to, sources)
 			if err == nil {
-				return len(sources), nil
+				return len(sources), consumed, nil
 			}
-			if result.ParentID != "" || result.Sent > 0 {
-				return result.Sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", result.Sent, total, err)
+			if result.ParentID != "" || result.Sent > 0 || result.SendAttempted {
+				return result.Sent, consumed, fmt.Errorf("kirim %d/%d gambar gagal: %w", result.Sent, denom, err)
+			}
+			if bounded {
+				return 0, consumed, fmt.Errorf("siapkan album gambar gagal: %w", err)
 			}
 			// Pre-send failure: no album stanza exists, so sequential is safe.
 			slog.Warn("search_album_fallback", "command", title, "err", err.Error())
 		}
 		sent := 0
-		for i := range results {
+		for ord, idx := range accepted {
 			if err := ctx.Err(); err != nil {
-				return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
+				return sent, consumed, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, denom, err)
 			}
-			if prepared[i].err != nil {
-				continue
+			caption := resultCaption(title, results[idx], indexBase+idx+1)
+			if bounded {
+				caption = resultCaption(title, results[idx], indexBase+ord+1)
 			}
-			caption := resultCaption(title, results[i], indexBase+i+1)
-			if i == firstOK {
+			if ord == 0 {
 				caption = firstCaption
 			}
-			if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, prepared[i].still); err != nil {
-				return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
+			if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, prepared[idx].still); err != nil {
+				return sent, consumed, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, denom, err)
 			}
 			sent++
 		}
-		return sent, nil
+		return sent, consumed, nil
+	}
+	if bounded {
+		// Sequential bounded mode prepares the accepted candidates first so the
+		// first caption can state the real range, then sends the same bytes.
+		accepted := make([]int, 0, min(limit, total))
+		firstErr := error(nil)
+		for i := range results {
+			if len(accepted) >= limit {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return 0, consumed, fmt.Errorf("kirim 0/%d gambar lalu dibatalkan: %w", attempted, err)
+			}
+			consumed = i + 1
+			p := get(i)
+			if p.err != nil {
+				if firstErr == nil {
+					firstErr = p.err
+				}
+				continue
+			}
+			accepted = append(accepted, i)
+		}
+		if len(accepted) == 0 {
+			return 0, consumed, fmt.Errorf("kirim 0/%d gambar gagal: %w", attempted, firstErr)
+		}
+		firstCaption := batchCaption(title, query, results[accepted[0]], indexBase+1, indexBase+len(accepted), len(accepted))
+		if note := boundedShortNote(len(accepted), limit, morePool); note != "" {
+			firstCaption += "\n" + note
+		}
+		for ord, idx := range accepted {
+			if err := ctx.Err(); err != nil {
+				return sent, consumed, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, len(accepted), err)
+			}
+			caption := resultCaption(title, results[idx], indexBase+ord+1)
+			if ord == 0 {
+				caption = firstCaption
+			}
+			if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, get(idx).still); err != nil {
+				return sent, consumed, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, len(accepted), err)
+			}
+			sent++
+		}
+		return sent, consumed, nil
 	}
 	// Sequential path keeps the lazy prefetch: a send failure stops the batch
 	// before the remaining candidates are downloaded.
 	firstCaption := batchCaption(title, query, results[0], indexBase+1, indexBase+total, total)
-	sent := 0
 	firstErr := error(nil)
 	for i := range results {
 		if err := ctx.Err(); err != nil {
-			return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
+			return sent, consumed, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
 		}
+		consumed = i + 1
 		p := get(i)
 		if p.err != nil {
 			if firstErr == nil {
@@ -730,14 +825,14 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			caption = firstCaption
 		}
 		if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, p.still); err != nil {
-			return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
+			return sent, consumed, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
 		}
 		sent++
 	}
 	if sent == 0 {
-		return 0, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstErr)
+		return 0, consumed, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstErr)
 	}
-	return sent, nil
+	return sent, consumed, nil
 }
 
 // searchPager is the pagination state of one successful batch, expressed the
@@ -820,9 +915,9 @@ func (sc *searchCmds) imageResults(
 	// amount+1, which changes pid*limit/page stride and skips one item per
 	// boundary - not ported). Tradeoff: an occasional dead "Lagi" answers
 	// "Hasil berikutnya udah habis." instead of silently skipping content.
-	if _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, args.Text, results, 0, searchPager{
+	if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, args.Text, results, 0, searchPager{
 		text: args.Text, amount: args.Amount, page: args.Page,
-	}, len(results) >= args.Amount); err != nil {
+	}, len(results) >= args.Amount, 0); err != nil {
 		return fmt.Errorf("%s: %w", title, err)
 	}
 	return nil
@@ -873,9 +968,9 @@ func (sc *searchCmds) randomResults(
 		}
 		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
 	}
-	sent, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
+	sent, _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
 		text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-	}, len(results) >= q.Amount)
+	}, len(results) >= q.Amount, 0)
 	if err != nil {
 		return fmt.Errorf("%s: %w", title, err)
 	}
@@ -926,36 +1021,47 @@ func (sc *searchCmds) unseenResults(key string, in []search.Result) []search.Res
 // that remember delivered URLs can only remember a full batch.
 func (sc *searchCmds) sendImageBatchWithStyle(
 	ctx context.Context, cc *dispatch.CommandContext, title, pagerTitle, query string,
-	results []search.Result, indexBase int, pager searchPager, hasNext bool,
-) (int, error) {
+	results []search.Result, indexBase int, pager searchPager, hasNext bool, limit int,
+) (sent, consumed int, err error) {
+	bounded := limit > 0
+	if !bounded && len(results) > search.MaxAmount {
+		results = results[:search.MaxAmount]
+	}
+	// One prefetch feeds carousel and its album fallback, so accepted bytes are
+	// not downloaded twice.
+	get, stop := sc.prefetchImages(ctx, results)
+	defer stop()
 	if !sc.deps.batchAlbumRequested(cc.Envelope.RawArgs) {
 		nextID := ""
-		if hasNext {
+		if hasNext || bounded {
 			nextID = carouselNextID(cc, pager.text, pager.amount, pager.page+1, pager.extra)
 		}
-		cards, handled, cerr := sc.sendBatchAsCarousel(ctx, cc, title, query, results, indexBase, nextID)
+		cards, consumed, handled, cerr := sc.sendBatchAsCarousel(ctx, cc, title, query, results, indexBase, limit, hasNext, nextID, get)
 		if handled {
 			if cerr != nil {
 				cc.MarkMediaFailed()
-				return cards, cerr
+				return cards, consumed, cerr
 			}
-			return cards, nil
+			return cards, consumed, nil
 		}
 		if cerr != nil {
 			slog.Warn("search_carousel_fallback", "command", title, "err", cerr.Error())
 		}
 	}
-	sent, err := sc.sendImageBatch(ctx, cc, title, query, results, indexBase)
+	sent, consumed, err = sc.sendImageBatch(ctx, cc, title, query, results, indexBase, limit, hasNext, get)
 	if err != nil {
 		cc.MarkMediaFailed()
-		return sent, err
+		return sent, consumed, err
 	}
 	if sent == 0 {
 		cc.MarkMediaFailed()
-		return 0, fmt.Errorf("tidak ada gambar yang berhasil dikirim")
+		return 0, consumed, fmt.Errorf("tidak ada gambar yang berhasil dikirim")
+	}
+	if bounded {
+		hasNext = hasNext || consumed < len(results)
 	}
 	sc.sendSearchPager(ctx, cc, pagerTitle, pager, hasNext)
-	return sent, nil
+	return sent, consumed, nil
 }
 
 // ── .pin / .pinterest / .pinterestsearch ───────────────────────────────────
@@ -1012,9 +1118,9 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		}
 		// Title stays empty so the batch caption carries no synthetic provider
 		// header; the pager keeps naming Pinterest.
-		if _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Pinterest", q.Text, results, offset, searchPager{
+		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Pinterest", q.Text, results, offset, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page,
-		}, len(urls) > end); err != nil {
+		}, len(urls) > end, 0); err != nil {
 			// A partial batch is NOT success: surface the real error with the
 			// actual count so the dispatcher refunds and the user is told what
 			// arrived. Never retried (no duplicate sends).
@@ -1096,13 +1202,24 @@ func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usageText}
 		}
 		key := searchMemoryKey(cc.Envelope.ChatJID, cc.Envelope.SenderJID, cc.Envelope.Command, q.Text)
-		var urls []string
+		var pool []string
+		shown, cursorPage := 0, 0
 		if q.Page > 1 {
-			urls = sc.mem.list(key)
+			pool, shown, cursorPage, _ = sc.mem.listShown(key)
+		}
+		if pool != nil && cursorPage > 0 && q.Page != cursorPage {
+			// A repeated old Next must not walk a newer cursor. Typed page jumps
+			// stay explicit and re-fetch below.
+			if interactiveTap(cc.Envelope.Raw) {
+				return &dispatch.UsageError{Message: "halaman lanjutan udah kedaluwarsa, ulangi dari halaman 1 dulu ya."}
+			}
+			sc.mem.drop(key)
+			pool, shown = nil, 0
 		}
 		switch {
-		case urls != nil:
-			sc.mem.storeList(key, urls)
+		case pool != nil:
+			// Stored suffix already starts after every consumed URL, including
+			// failed reserve candidates. Empty means exhausted, not missing.
 		case q.Page > 1 && interactiveTap(cc.Envelope.Raw):
 			return &dispatch.UsageError{Message: "halaman lanjutan udah kedaluwarsa, ulangi dari halaman 1 dulu ya."}
 		default:
@@ -1113,31 +1230,74 @@ func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 			if len(fetched) == 0 {
 				return &dispatch.UsageError{Message: "Tidak ditemukan!"}
 			}
-			urls = pickUnique(fetched, len(fetched))
-			sc.mem.storeList(key, urls)
+			pool = pickUnique(fetched, len(fetched))
+			if q.Page > 1 {
+				// Typed jump: no cursor, keep v1's arithmetic slice.
+				offset := (q.Page - 1) * q.Amount
+				if offset >= len(pool) {
+					return &dispatch.UsageError{Message: "Hasil berikutnya udah habis."}
+				}
+				pool = pool[offset:]
+				shown = offset
+			}
 		}
-		offset := (q.Page - 1) * q.Amount
-		if offset >= len(urls) {
+		if len(pool) == 0 {
 			return &dispatch.UsageError{Message: "Hasil berikutnya udah habis."}
 		}
-		end := min(offset+q.Amount, len(urls))
-		results := make([]search.Result, 0, end-offset)
-		for _, rawURL := range urls[offset:end] {
+		// 20 is the existing safe pool cap; a page never scans the whole provider.
+		candidates := pool
+		if max := search.MaxPinterestPicks; len(candidates) > max {
+			candidates = candidates[:max]
+		}
+		morePool := len(pool) > len(candidates)
+		results := make([]search.Result, 0, len(candidates))
+		for _, rawURL := range candidates {
 			results = append(results, search.GoogleImageResult(rawURL, q.Text))
 		}
-		pager := searchPager{text: q.Text, amount: q.Amount, page: q.Page}
-		hasNext := len(urls) > end
-		if len(results) == 1 {
-			if err := sc.sendImage(ctx, cc, resultCaption("Google Image Search", results[0], offset+1), results[0]); err != nil {
-				cc.MarkMediaFailed()
-				return fmt.Errorf("gis: %w", err)
-			}
-			sc.sendSearchPager(ctx, cc, "Google Image Search", pager, hasNext)
-			return nil
+		styleFlag := ""
+		if albumFlagRe.MatchString(cc.Envelope.RawArgs) {
+			styleFlag = "--album"
+		} else if carouselFlagRe.MatchString(cc.Envelope.RawArgs) {
+			styleFlag = "--carousel"
 		}
-		if _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Google Image Search", q.Text, results, offset, pager, hasNext); err != nil {
+		indexBase := shown
+		pager := searchPager{text: q.Text, amount: q.Amount, page: q.Page, extra: styleFlag}
+		if q.Amount == 1 || len(results) == 1 {
+			firstErr := error(nil)
+			for i, result := range results {
+				if err := ctx.Err(); err != nil {
+					sc.mem.drop(key)
+					cc.MarkMediaFailed()
+					return fmt.Errorf("gis: %w", err)
+				}
+				still, err := sc.prepareImage(ctx, result)
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				caption := resultCaption("Google Image Search", result, indexBase+1)
+				if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, still); err != nil {
+					sc.mem.drop(key)
+					cc.MarkMediaFailed()
+					return fmt.Errorf("gis: %w", err)
+				}
+				sc.mem.storeListShown(key, pool[i+1:], shown+1, q.Page+1)
+				sc.sendSearchPager(ctx, cc, "Google Image Search", pager, len(pool) > i+1)
+				return nil
+			}
+			sc.mem.drop(key)
+			cc.MarkMediaFailed()
+			return fmt.Errorf("gis: kirim 0/%d gambar gagal: %w", len(results), firstErr)
+		}
+		sent, consumed, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Google Image Search", q.Text, results, indexBase, pager, morePool, q.Amount)
+		if err != nil {
+			// Ambiguous/failed batch: no cursor replay from its start.
+			sc.mem.drop(key)
 			return fmt.Errorf("gis: %w", err)
 		}
+		sc.mem.storeListShown(key, pool[consumed:], shown+sent, q.Page+1)
 		return nil
 	}
 }
@@ -1437,9 +1597,9 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		if allowNSFW {
 			extra = "--nsfw --confirm"
 		}
-		if _, err := sc.sendImageBatchWithStyle(ctx, cc, "Danbooru", "Danbooru", q.Text, results, 0, searchPager{
+		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, "Danbooru", "Danbooru", q.Text, results, 0, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-		}, len(results) >= q.Amount); err != nil {
+		}, len(results) >= q.Amount, 0); err != nil {
 			return fmt.Errorf("danbooru: %w", err)
 		}
 		return nil
@@ -1571,9 +1731,9 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 		if nsfw {
 			extra = "--confirm"
 		}
-		if _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
+		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
 			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-		}, len(results) >= q.Amount); err != nil {
+		}, len(results) >= q.Amount, 0); err != nil {
 			return fmt.Errorf("pixiv: %w", err)
 		}
 		return nil

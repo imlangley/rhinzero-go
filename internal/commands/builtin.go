@@ -70,9 +70,8 @@ type Deps struct {
 	DownloadMedia DownloadMediaFunc
 	// ViewOnceLookup resolves a quoted stanza id to the inbound view-once leaf
 	// retained by the runtime. WhatsApp omits quoted view-once media, so a reply
-	// needs this RAM cache. nil ⇒ only a quote that still carries its payload
-	// works.
-	ViewOnceLookup func(chatJID, stanzaID string) *waE2E.Message
+	// needs this store. nil ⇒ only a quote that still carries its payload works.
+	ViewOnceLookup func(ctx context.Context, chatJID, stanzaID string) (*waE2E.Message, error)
 	// VoiceFetch overrides the TTS relay transport for this instance. A nil
 	// value keeps the SSRF-safe production fetcher.
 	VoiceFetch tts.FetchFunc

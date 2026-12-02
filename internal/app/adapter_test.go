@@ -117,7 +117,7 @@ func TestDownloadMediaSelection(t *testing.T) {
 
 	// 6) A view-once PTV quote wins over the current leaf and downloads its
 	// typed VideoMessage (PTV is a view-once video, so the same kind/cap apply).
-	ptv := &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/fake-ptv")}
+	ptv := &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/fake-ptv"), MediaKey: []byte{1}, FileEncSHA256: []byte{2}}
 	quotedPtv := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{
 		Message: &waE2E.Message{PtvMessage: ptv},
 	}}

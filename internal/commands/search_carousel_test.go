@@ -27,13 +27,19 @@ import (
 // NOT implement GalleryAlbumMessenger so tests cannot silently take the album.
 type carouselMedia struct {
 	*fakeMedia
-	leaves   int
-	videoErr error
+	leaves     int
+	leafCalls  int
+	leafFailAt int
+	videoErr   error
 }
 
 func (m *carouselMedia) PrepareMediaLeaf(_ context.Context, kind string, _ []byte) (*waE2E.Message, error) {
 	if kind == "video" && m.videoErr != nil {
 		return nil, m.videoErr
+	}
+	m.leafCalls++
+	if m.leafFailAt > 0 && m.leafCalls == m.leafFailAt {
+		return nil, errors.New("upload failed")
 	}
 	m.leaves++
 	if kind == "video" {
@@ -228,7 +234,7 @@ func TestSearchCarouselGlobalNumberingAndProviderBody(t *testing.T) {
 	sc := &searchCmds{deps: deps, client: client}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, Command: "safebooru"}}
 
-	cardsSent, handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", results, 5, "")
+	cardsSent, _, handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", results, 5, 0, false, "", nil)
 	if err != nil || !handled {
 		t.Fatalf("handled/err = %v/%v", handled, err)
 	}
@@ -709,9 +715,9 @@ func TestSearchCarouselAllCandidatesFailed(t *testing.T) {
 	sc := &searchCmds{deps: deps, client: client}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, Command: "safebooru"}}
 
-	_, handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", []search.Result{
+	_, _, handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", []search.Result{
 		{URL: "https://cdn/a.jpg"}, {URL: "https://cdn/b.jpg"},
-	}, 0, "next")
+	}, 0, 0, false, "next", nil)
 	if handled || err == nil {
 		t.Fatalf("handled/err = %v/%v, want false + cause", handled, err)
 	}
