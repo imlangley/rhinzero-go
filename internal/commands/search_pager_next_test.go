@@ -185,8 +185,8 @@ func TestPinNextTapServesTheNextPins(t *testing.T) {
 	if len(sent) != 2 {
 		t.Fatalf("interactive sends = %d, want the page-2 pager", len(sent))
 	}
-	if got := pagerButtons(t, sent[1]); got["Lagi"] == "" || got["Sebelumnya"] == "" {
-		t.Fatalf("page 2 pager buttons = %v, want Sebelumnya+Lagi", got)
+	if got := pagerButtons(t, sent[1]); got["Lagi"] == "" || got["Sebelumnya"] != "" {
+		t.Fatalf("page 2 pager buttons = %v, want Lagi only", got)
 	}
 	// A deliberate re-run stays fresh: page 1 always asks the provider again.
 	if _, err := runSearch(t, reg, media, "pin", "kucing", pagerOpts); err != nil {

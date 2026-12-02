@@ -114,7 +114,7 @@ func TestSearchAlbumPagerIsOnlySecondBubble(t *testing.T) {
 	}
 }
 
-func TestPinPagerSendsPrevWhenPageAboveOne(t *testing.T) {
+func TestPinPagerOnlyOffersNext(t *testing.T) {
 	urls := make([]string, 30)
 	for i := range urls {
 		urls[i] = "https://i.pinimg.com/x.jpg"
@@ -129,8 +129,8 @@ func TestPinPagerSendsPrevWhenPageAboveOne(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	btns := pagerButtons(t, sent[0])
-	if got := btns["Sebelumnya"]; got != ".pin kucing --geser 5 --page 2" {
-		t.Fatalf("Sebelumnya id = %q", got)
+	if got := btns["Sebelumnya"]; got != "" {
+		t.Fatalf("Sebelumnya id = %q, want no previous button", got)
 	}
 	if got := btns["Lagi"]; got != ".pin kucing --geser 5 --page 4" {
 		t.Fatalf("Lagi id = %q", got)
@@ -154,15 +154,16 @@ func TestSearchPagerUsesTypedCommandName(t *testing.T) {
 		t.Fatalf("Lagi id = %q, want typed alias", got)
 	}
 
-	// Pixiv keeps the typed alias too, and page 2 offers both directions.
+	// Pixiv keeps the typed alias too; older pages stay in the chat, so only
+	// the forward button is offered.
 	client.pixivResults = pagerResults(5)
 	sent = nil
 	if _, err := runSearch(t, reg, media, "pixiv_safe", "miku --page 2", pagerOpts); err != nil {
 		t.Fatalf("pixiv err = %v", err)
 	}
 	btns := pagerButtons(t, sent[0])
-	if got := btns["Sebelumnya"]; got != ".pixiv_safe miku --geser 5 --page 1" {
-		t.Fatalf("pixiv Sebelumnya id = %q", got)
+	if got := btns["Sebelumnya"]; got != "" {
+		t.Fatalf("pixiv Sebelumnya id = %q, want no previous button", got)
 	}
 	if got := btns["Lagi"]; got != ".pixiv_safe miku --geser 5 --page 3" {
 		t.Fatalf("pixiv Lagi id = %q", got)
@@ -274,7 +275,7 @@ func TestGoogleImageDefaultCarousel(t *testing.T) {
 	}
 }
 
-func TestGoogleImageSingleResultSendsDirectWithPager(t *testing.T) {
+func TestGoogleImageSingleResultSendsDirectWithoutPreviousPager(t *testing.T) {
 	urls := pinURLs(6)
 	client := &fakeSearchClient{google: urls, imageBytesByURL: pinBytes(t, urls)}
 	media := &fakeMedia{}
@@ -288,11 +289,8 @@ func TestGoogleImageSingleResultSendsDirectWithPager(t *testing.T) {
 	if len(media.images) != 1 {
 		t.Fatalf("gis last page images = %d, want the single remaining image", len(media.images))
 	}
-	if len(sent) != 1 {
-		t.Fatalf("gis last page interactive = %d, want the pager", len(sent))
-	}
-	if btns := pagerButtons(t, sent[0]); btns["Sebelumnya"] == "" || btns["Lagi"] != "" {
-		t.Fatalf("gis last page pager = %v, want Sebelumnya only", btns)
+	if len(sent) != 0 {
+		t.Fatalf("gis last page interactive = %d, want no previous-only pager", len(sent))
 	}
 
 	media.images, sent = nil, nil

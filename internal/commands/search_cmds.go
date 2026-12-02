@@ -630,57 +630,103 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 		results = results[:search.MaxAmount]
 	}
 	total := len(results)
-	firstCaption := ""
-	if total > 0 {
-		firstCaption = batchCaption(title, query, results[0], indexBase+1, indexBase+total, total)
+	if total == 0 {
+		return 0, nil
 	}
 	get, stop := sc.prefetchImages(ctx, results)
 	defer stop()
-	sent, skipped := 0, 0
-	firstPrepareErr := error(nil)
-	if len(results) > 1 {
-		if album, ok := sc.deps.Media.(GalleryAlbumMessenger); ok {
-			if to, err := types.ParseJID(cc.Envelope.ChatJID); err == nil {
-				sources := make([]wa.AlbumSource, len(results))
-				for i := range results {
-					caption := ""
-					if i == 0 {
-						caption = firstCaption
-					}
-					sources[i] = func(ctx context.Context) (wa.MediaSpec, error) {
-						p := get(i)
-						if p.err != nil {
-							return wa.MediaSpec{}, p.err
-						}
-						return wa.MediaSpec{Kind: wa.MediaKindImage, MimeType: "image/jpeg", Caption: caption, Data: p.still}, nil
-					}
+	album, hasAlbum := sc.deps.Media.(GalleryAlbumMessenger)
+	var to types.JID
+	if hasAlbum {
+		to, _ = types.ParseJID(cc.Envelope.ChatJID)
+	}
+	if hasAlbum && to.User != "" && total > 1 {
+		// Prepare every candidate before the album. SendAlbum aborts on the
+		// first source error, so one bad GIS URL used to cancel the whole album
+		// and fall through to one-bubble-per-image. The same prepared bytes are
+		// reused by the sequential fallback, so a pre-send album failure never
+		// re-downloads.
+		prepared := make([]preparedImage, total)
+		firstOK := -1
+		firstPrepareErr := error(nil)
+		for i := range results {
+			prepared[i] = get(i)
+			if prepared[i].err != nil {
+				if firstPrepareErr == nil {
+					firstPrepareErr = prepared[i].err
 				}
-				result, err := album.SendAlbum(ctx, to, sources)
-				if err == nil {
-					return len(results), nil
-				}
-				if result.ParentID != "" || result.Sent > 0 {
-					return result.Sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", result.Sent, total, err)
-				}
-				// Pre-send failure: no album stanza exists, so sequential is safe.
-				firstPrepareErr = err
+				continue
+			}
+			if firstOK < 0 {
+				firstOK = i
 			}
 		}
+		if firstOK < 0 {
+			return 0, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstPrepareErr)
+		}
+		firstCaption := batchCaption(title, query, results[firstOK], indexBase+firstOK+1, indexBase+total, total)
+		sources := make([]wa.AlbumSource, 0, total)
+		for i := range results {
+			if prepared[i].err != nil {
+				continue
+			}
+			caption := ""
+			if i == firstOK {
+				caption = firstCaption
+			}
+			still := prepared[i].still
+			sources = append(sources, func(context.Context) (wa.MediaSpec, error) {
+				return wa.MediaSpec{Kind: wa.MediaKindImage, MimeType: "image/jpeg", Caption: caption, Data: still}, nil
+			})
+		}
+		if len(sources) > 1 {
+			result, err := album.SendAlbum(ctx, to, sources)
+			if err == nil {
+				return len(sources), nil
+			}
+			if result.ParentID != "" || result.Sent > 0 {
+				return result.Sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", result.Sent, total, err)
+			}
+			// Pre-send failure: no album stanza exists, so sequential is safe.
+			slog.Warn("search_album_fallback", "command", title, "err", err.Error())
+		}
+		sent := 0
+		for i := range results {
+			if err := ctx.Err(); err != nil {
+				return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
+			}
+			if prepared[i].err != nil {
+				continue
+			}
+			caption := resultCaption(title, results[i], indexBase+i+1)
+			if i == firstOK {
+				caption = firstCaption
+			}
+			if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, prepared[i].still); err != nil {
+				return sent, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
+			}
+			sent++
+		}
+		return sent, nil
 	}
-	for idx := range results {
+	// Sequential path keeps the lazy prefetch: a send failure stops the batch
+	// before the remaining candidates are downloaded.
+	firstCaption := batchCaption(title, query, results[0], indexBase+1, indexBase+total, total)
+	sent := 0
+	firstErr := error(nil)
+	for i := range results {
 		if err := ctx.Err(); err != nil {
 			return sent, fmt.Errorf("kirim %d/%d gambar lalu dibatalkan: %w", sent, total, err)
 		}
-		p := get(idx)
+		p := get(i)
 		if p.err != nil {
-			skipped++
-			if firstPrepareErr == nil {
-				firstPrepareErr = p.err
+			if firstErr == nil {
+				firstErr = p.err
 			}
 			continue
 		}
-		caption := resultCaption(title, results[idx], indexBase+idx+1)
-		if idx == 0 {
+		caption := resultCaption(title, results[i], indexBase+i+1)
+		if i == 0 {
 			caption = firstCaption
 		}
 		if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, p.still); err != nil {
@@ -688,8 +734,8 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 		}
 		sent++
 	}
-	if sent == 0 && skipped > 0 {
-		return 0, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstPrepareErr)
+	if sent == 0 {
+		return 0, fmt.Errorf("kirim 0/%d gambar gagal: %w", total, firstErr)
 	}
 	return sent, nil
 }
@@ -705,10 +751,12 @@ type searchPager struct {
 	extra  string
 }
 
-// sendSearchPager sends "Lagi"/"Sebelumnya" quick replies after a batch has
-// already arrived. The reply id carries the whole next command, so the buttons
-// need no server state. Text-first: the batch is sent, so a build/send error is
-// logged and ignored — never turned into a command failure.
+// sendSearchPager sends a "Lagi" quick reply after a batch has already arrived.
+// Older pages stay in the chat and are reachable by scrolling, so a
+// "Sebelumnya" button would only duplicate already-visible images. The reply id
+// carries the whole next command, so the button needs no server state.
+// Text-first: the batch is sent, so a build/send error is logged and ignored —
+// never turned into a command failure.
 func (sc *searchCmds) sendSearchPager(ctx context.Context, cc *dispatch.CommandContext, title string, p searchPager, hasNext bool) {
 	if sc.deps == nil || sc.deps.InteractiveSender == nil || p.amount < 1 || p.page < 1 {
 		return
@@ -729,9 +777,6 @@ func (sc *searchCmds) sendSearchPager(ctx context.Context, cc *dispatch.CommandC
 		return strings.Join(parts, " ")
 	}
 	var buttons []interactive.QuickReply
-	if p.page > 1 {
-		buttons = append(buttons, interactive.QuickReply{Title: "Sebelumnya", ID: pageID(p.page - 1)})
-	}
 	if hasNext {
 		buttons = append(buttons, interactive.QuickReply{Title: "Lagi", ID: pageID(p.page + 1)})
 	}

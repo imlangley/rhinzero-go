@@ -4967,3 +4967,23 @@ retained historical, not rehashed as fake current reads. **Await user approval.*
   `golangci-lint run ./internal/commands/...` (0 issues), scoped gofmt and
   `git diff --check` PASS. Earlier full Windows/local and Linux+race CI evidence
   applies to the previous head; corrected-head CI and live delivery still pending.
+## Screenshot follow-up: GIS album, pager, view-once - 2026-12-02 (tests PASS; deploy pending)
+
+- `.gis` album path now prepares every candidate before `SendAlbum`, skips a
+  failed image, and sends the remaining images as ONE album. Previously one bad
+  Google URL aborted the album and the sequential fallback produced one bubble
+  per image. Carousel remains the default; album remains the owner option. The
+  sequential path keeps lazy prefetch and stops on a send failure.
+- Removed the `Sebelumnya` button from all search pagers (`.gis`, `.pin`,
+  Pixiv, etc.). Older pages stay in the chat and are reachable by scrolling;
+  the button only duplicated them. `Lagi` remains. Tests updated accordingly.
+- View-once replies now use a bounded RAM cache: only inbound view-once media
+  protos, 15-minute TTL, 50 per chat, 32 chats, 8 MiB total, 512 KiB per leaf,
+  no media bytes and no logs. `Quoted` keeps a stanza-only identity; `.rvo`,
+  `.rvome`, and `.s` resolve the original leaf through the cache when WhatsApp
+  omits the quoted payload. Cache purges on shutdown. This ports V1's message
+  store behavior without persistence.
+- Parent checks: `go test -count=1 -p 1 -parallel 1 -shuffle=on ./internal/commands ./internal/app` PASS
+  (commands 34.5s, app 389.2s); `go build ./...`, `go vet ./...`,
+  `golangci-lint run` 0 issues, scoped gofmt and `git diff --check` clean.
+  No deployment yet.
