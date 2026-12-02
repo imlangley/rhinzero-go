@@ -19,6 +19,7 @@ import (
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	waCompanionReg "go.mau.fi/whatsmeow/proto/waCompanionReg"
+	waWa6 "go.mau.fi/whatsmeow/proto/waWa6"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -292,9 +293,7 @@ func (s *Service) Boot(ctx context.Context) error {
 		}
 	}()
 
-	// Device identity overrides (v1 resolveDeviceOverrides): unset env means
-	// keep whatsmeow's own default identity — overriding the browser breaks
-	// pairing crypto, so only explicit values are applied, before NewClient.
+	// Android identity needs a fresh pair; unset env keeps the default web identity.
 	applyDeviceOverrides(s.opts.Env)
 
 	device, err := container.GetFirstDevice(s.rootCtx)
@@ -308,6 +307,10 @@ func (s *Service) Boot(ctx context.Context) error {
 	unpaired := needsPairing(device)
 
 	client := whatsmeow.NewClient(device, &waLogger{s.opts.Logger})
+	if strings.EqualFold(s.opts.Env.DeviceBrowser, "smb_android") {
+		// Baileys #2782 pairs SMB Android using a Chrome-typed QR.
+		client.QRClientType = whatsmeow.PairClientChrome
+	}
 	client.AddEventHandler(s.handleEvent)
 	s.sender.setClient(client, s.rootCtx, s.auxCh)
 	pm := (*PairManager)(nil)
@@ -395,6 +398,18 @@ func applyDeviceOverrides(env config.Env) {
 			store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_EDGE.Enum()
 		case "safari":
 			store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_SAFARI.Enum()
+		case "android":
+			// Baileys #2201: Android user-agent, no webInfo, Android device props.
+			store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_ANDROID_PHONE.Enum()
+			store.BaseClientPayload.UserAgent.Platform = waWa6.ClientPayload_UserAgent_ANDROID.Enum()
+			store.BaseClientPayload.WebInfo = nil
+		case "smb_android":
+			// Business accounts require SMB_ANDROID with webInfo (#2782).
+			store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_ANDROID_PHONE.Enum()
+			store.BaseClientPayload.UserAgent.Platform = waWa6.ClientPayload_UserAgent_SMB_ANDROID.Enum()
+			store.BaseClientPayload.WebInfo = &waWa6.ClientPayload_WebInfo{
+				WebSubPlatform: waWa6.ClientPayload_WebInfo_WEB_BROWSER.Enum(),
+			}
 		default:
 			store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_CHROME.Enum()
 		}
@@ -811,7 +826,6 @@ func IsRateLimited(err error) bool {
 type whatsmeowCodeClient struct{ client *whatsmeow.Client }
 
 func (w *whatsmeowCodeClient) RequestPairCode(ctx context.Context, phone string) (string, error) {
-	// showPushNotification=true, clientType Chrome — matches v1
-	// requestPairingCode(digits, true) web-client behavior.
+	// Chrome code type is intentional even with Android device props (#2393/#2782).
 	return w.client.PairPhone(ctx, phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 }
