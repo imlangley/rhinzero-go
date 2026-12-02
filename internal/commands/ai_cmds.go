@@ -354,6 +354,19 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		// instead of replaying accepted bubbles. A failure before any accepted
 		// part keeps the one retry granted by the deduper.
 		for _, part := range aiReplyParts(result.Text, partResponse) {
+			// A group reply whose text names a verified member's @userpart is
+			// upgraded to one native mention send so WhatsApp renders the tag.
+			// handled=false (no token, unverifiable member, nil seam) keeps the
+			// plain bubble; an error never replays after an ambiguous send.
+			if env.IsGroup && d.AIMentionReply != nil {
+				handled, err := d.AIMentionReply(ctx, env, part)
+				if err != nil {
+					return fmt.Errorf("rhin reply: %w", err)
+				}
+				if handled {
+					continue
+				}
+			}
 			if err := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, part); err != nil {
 				return fmt.Errorf("rhin reply: %w", err)
 			}

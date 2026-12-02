@@ -169,6 +169,7 @@ func BuildReplyContextBlock(in *ReplyContextInput) string {
 	owner := "OTHER USER"
 	if in.IsBot {
 		owner = "BOT/YOU"
+		name, tag = "this bot (YOU)", ""
 	} else if in.IsCurrentSpeaker {
 		owner = "CURRENT USER"
 	}
@@ -240,8 +241,13 @@ func BuildQuotedMediaAnchor(in *ReplyContextInput) string {
 		"[QUOTED MEDIA]",
 		"type=" + media + " origin=" + anchorOrigin,
 	}
-	if name := sanitizeContextSnippet(in.SenderName, 80); name != "" {
-		lines = append(lines, "owner: "+name+tagLine(sanitizeContextSnippet(in.SenderTag, 40)))
+	name := sanitizeContextSnippet(in.SenderName, 80)
+	tag := sanitizeContextSnippet(in.SenderTag, 40)
+	if in.IsBot {
+		name, tag = "this bot (YOU)", ""
+	}
+	if name != "" {
+		lines = append(lines, "owner: "+name+tagLine(tag))
 		switch {
 		case in.IsBot:
 			lines = append(lines, "This media was sent by YOU (the bot) earlier — the current user is only reacting to it.")

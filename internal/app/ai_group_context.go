@@ -26,6 +26,11 @@ type groupContextEntry struct {
 type groupContext struct {
 	mu    sync.Mutex
 	chats map[string][]groupContextEntry
+	// botPN/botLID are the bot's own identities, set once when the live
+	// adapter attaches. They let a stored line be marked from_bot without
+	// equating PN and LID digits.
+	botPN  string
+	botLID string
 }
 
 func (c *groupContext) remember(env ingest.Envelope, now time.Time) {
@@ -41,7 +46,8 @@ func (c *groupContext) remember(env ingest.Envelope, now time.Time) {
 	if text == "" {
 		return
 	}
-	line := composer.ChatLineInput{SenderJID: env.SenderJID, Name: env.PushName, Text: text, MediaType: offlineMediaLabel(env.Media.Kind)}
+	line := composer.ChatLineInput{SenderJID: env.SenderJID, Name: env.PushName, Text: text,
+		MediaType: offlineMediaLabel(env.Media.Kind), IsBot: c.isBot(env.SenderJID)}
 	if env.Quoted != nil {
 		line.QuotedSender = env.Quoted.Participant
 		if env.QuotedParticipantAlt != "" {
@@ -76,6 +82,17 @@ func (c *groupContext) remember(env ingest.Envelope, now time.Time) {
 		entries = entries[len(entries)-aiGroupContextLines:]
 	}
 	c.chats[env.ChatJID] = entries
+}
+
+// isBot reports whether a line sender is the bot's own identity
+// (namespace-preserving: a LID never matches a phone JID on equal digits).
+func (c *groupContext) isBot(sender string) bool {
+	for _, id := range []string{c.botPN, c.botLID} {
+		if id != "" && sameJID(sender, id) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *groupContext) recent(chat string, now time.Time) []composer.ChatLineInput {

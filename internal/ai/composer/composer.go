@@ -103,6 +103,9 @@ func Compose(in ComposeInput) ([]ai.Message, error) {
 	case ai.PathToolPlanning:
 		system = toolsIdentityBlock(cache, bot, nick, owner)
 		system += "\n\n" + buildFilteredWebInstruction(in.Tools)
+		if guide := buildToolCapabilityGuide(in.Tools); guide != "" {
+			system += "\n\n" + guide
+		}
 		system += "\n\n" + turnBlocks(in)
 	case ai.PathFinalSynthesis:
 		// The AI chat lane runs under the persona runtime guard (v1

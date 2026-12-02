@@ -1,5 +1,35 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)
+
+- Operator reports on the deployed Android session: AI writes `@<digits>` as
+  plain numbers instead of native mentions; quoted bot stickers can be spoken
+  about as another person's; AI must understand its tools. Source causes:
+  AI replies used plain `ReplyText` (no ContextInfo mentions); BotJID came from
+  `WA_PHONE_NUMBER` instead of the live own client identity; planning prompt had
+  only per-tool name/description.
+- Implemented: optional `Deps.AIMentionReply`; group AI reply parts resolve
+  `@<userpart>` only against the verified roster of that chat (PN/LID namespace
+  preserved, max 20 tokens/4096 members, no invented JIDs) and send through the
+  existing `SendMentions`, falling back to plain text on no match/roster failure
+  with no replay after send error. Own PN/LID now come from `adapter.ownJIDs()`
+  (env phone only fallback); ambient group lines carry `from_bot`; quoted bot
+  bubbles present as `this bot (YOU)` instead of raw digits. Tool-planning prompt
+  gained a filtered capability guide (13 families, derived only from offered
+  tools; <=350 tokens worst case) with real-action/evidence rules.
+- Focused PASS: composer full 0.027s; commands `TestRhinGroupAIMentionHandoff`
+  + `TestRhinQuotedAttribution` + `TestRhin` 0.731s; app mention/quote/group
+  context 1.034s. Core serial suite `./internal/commands ./internal/ai/...`
+  PASS (commands 19.947s, PEL 4.319s, provider 35.344s, tools 0.299s).
+  `go build ./...`, `go vet ./...`, `golangci-lint run` 0 issues, diff-check
+  clean. Two existing tests were updated only where the new explicit bot label
+  replaces raw-digit speaker text; ownership assertions remained.
+- Limits: mention matching is exact userpart only (names are not resolved);
+  a reply containing `@digits` equal to a verified member will tag that member.
+  Unit tests do not prove WhatsApp device rendering of mentions or provider
+  compliance. No pairing/session/DB change. Deployment of this commit follows.
+
+
 ## View-once receive follow-up — 2026-12-02 (DEPLOYED; personal-device .rvo verified)
 
 - Operator authorizes a concrete receive fix and renewed Baileys/Zapo issue

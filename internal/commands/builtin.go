@@ -129,6 +129,11 @@ type Deps struct {
 	// returns only after it completed (or with an honest error). nil → bulk
 	// reset refuses instead of bypassing the barrier.
 	RunAIReset func(ctx context.Context, chatJID string) error
+	// AIMentionReply optionally upgrades one group AI reply part to a native
+	// mention send (ContextInfo.MentionedJID) by resolving @<userpart> tokens
+	// against the verified member list of THIS chat. handled=false keeps the
+	// plain ReplyText path. nil → always plain.
+	AIMentionReply func(ctx context.Context, env ingest.Envelope, text string) (handled bool, err error)
 }
 
 // ── Mockable domain surfaces (v1's mythical "handler without a socket") ─────
