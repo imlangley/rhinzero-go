@@ -1,5 +1,48 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Screenshot release — 2026-12-02 (DEPLOYED; device QA pending)
+
+- PR #42 merged as `a15c7a1b79cbd1a98baa5dafbb0765ea2772fbc8`; PR #43
+  merged as `60e5fc223d902e0c41e40bad7a629e474bec8c98`. Root `main` was clean
+  and fast-forwarded to that merged commit before building/applying. Runtime
+  files match focused-tested correction head `d8cc76377a69` byte-for-byte;
+  only PR #42 deployment tooling and its ledger differ.
+- Corrected relay rejects control/mixed/wrapped control payloads. Pixiv
+  requires a consumed Ya token; pager requests ask again and preserve page.
+  Parent focused forged-input/billing/view-once sticker regressions PASS,
+  build PASS, scoped vet/lint PASS (0 issues), gofmt/diff-check clean. Earlier
+  head `122625e7e179` full Windows/local and Linux+race CI PASS. Corrected-head
+  CI `46817166478` and merged-head CI `46817292222` were still running at
+  deployment; `gh pr merge --auto` merged immediately rather than waiting
+  because no required gate held it. Parent did not claim those runs passed.
+- Applied `pwsh -NoProfile -File deploy/update.ps1 -Apply` once from merged
+  `main`; exit 0. Binary version/commit `60e5fc223d90`, Go 1.27.4,
+  25,628,832 bytes, SHA-256
+  `643b82d3d6ade585d324d88d3ff125633be7737b127132cb9c637ab1d4e04184`.
+  ELF64 amd64 program headers contain no PT_INTERP or PT_DYNAMIC.
+- Verified stopped-state backup:
+  `/opt/rhinzero-go/.backups/update-20261202T052916Z-3ca1abcb`, 655 entries,
+  archive SHA-256
+  `18be550ad805c93497f4aaa5de3206703cc8a0cf8d5077122018e66102421345`.
+  Binary swapped in place, DB/session retained, no import/restore/pairing or
+  Node start. Cutoff refreshed to `1796189439379` and checked against process.
+- Fresh independent readback: service active, PID 116626, `NRestarts=0`,
+  process executable and installed binary hashes equal expected release,
+  version/commit correct, `/readyz` 6/6 pass, WhatsApp connected, Node inactive.
+  Remote engine read-only SQLite quick_check passed app-data + whatsmeow.
+  Backup archive hash rechecked; `config.json` unchanged; `.env` and
+  `.runtime-temp.env` unchanged except WA_PROCESS_AFTER_MS (opaque comparison,
+  no secret contents printed).
+- Release automation run `46817292225` failed in release-please; goreleaser
+  skipped. This is not the manual VPS update outcome. No repository permission
+  or release configuration changes made; failure diagnosis remains separate.
+- Device-unverified: pinvid playback/carousel/album, VN waveform, Pixiv taps,
+  `.colong`/`.cp`, `.rvome` DM and live waifu fallback. `.s` current photo/video
+  caption and quoted video with available payload passed real FFmpeg + fake
+  send; no payload or expired media remains unrecoverable. No native/client
+  render claim from readiness or offline tests. Next: operator device QA and
+  inspect corrected-head CI completion; do not repeat deployment blindly.
+
 ## Production deploy — ai-live cleanup (2026-12-01, device QA pending)
 
 - Deployed `main` `cbbe36178b063a5bfc722e740d554dda70f92b30` to
