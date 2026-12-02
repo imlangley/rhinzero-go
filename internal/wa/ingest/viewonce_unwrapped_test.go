@@ -7,7 +7,30 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
+
+func TestNormalizeDirectViewOnceLeaves(t *testing.T) {
+	for name, leaf := range map[string]*waE2E.Message{
+		"image": {ImageMessage: &waE2E.ImageMessage{ViewOnce: proto.Bool(true)}},
+		"video": {VideoMessage: &waE2E.VideoMessage{ViewOnce: proto.Bool(true)}},
+		"ptv":   {PtvMessage: &waE2E.VideoMessage{ViewOnce: proto.Bool(true)}},
+		"audio": {AudioMessage: &waE2E.AudioMessage{ViewOnce: proto.Bool(true)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, decision, reason := Normalize(unwrappedEvent(userJID("628123456789"),
+				userJID("628111111111"), leaf, nil, false, false), defaultOpts)
+			if decision != DecisionNext || !env.IsViewOnce || !ChainPrivacyFlags(leaf).ViewOnce {
+				t.Fatalf("decision=%v reason=%q viewOnce=%v, want private media", decision, reason, env.IsViewOnce)
+			}
+			if !HasPrivateWrapper(leaf) || !HasPrivateWrapper(&waE2E.Message{
+				ExtendedTextMessage: &waE2E.ExtendedTextMessage{ContextInfo: &waE2E.ContextInfo{QuotedMessage: leaf}},
+			}) {
+				t.Fatal("direct view-once leaf lost privacy in current or quoted content")
+			}
+		})
+	}
+}
 
 // unwrappedEvent builds the REAL whatsmeow shape: evt.Message is the leaf the
 // library already unwrapped, evt.RawMessage still holds the wrapper chain, and

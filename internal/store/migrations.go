@@ -295,6 +295,13 @@ ALTER TABLE group_member_stats ADD COLUMN stickers INTEGER NOT NULL DEFAULT 0;
 		// existing profile, credit, history or group row is rewritten.
 		sql: UserFactSchemaSQL,
 	},
+	{
+		version: 11,
+		name:    "durable inbound view-once payloads",
+		// Replaces the bounded RAM view-once cache with the same TTL and caps in
+		// SQL. Additive DDL owned by viewonce_repo.go; no existing row is touched.
+		sql: ViewOnceSchemaSQL,
+	},
 }
 
 // migrate applies pending migrations in order, each in its own transaction.

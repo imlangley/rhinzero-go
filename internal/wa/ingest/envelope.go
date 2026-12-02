@@ -394,8 +394,8 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 	if ctx := ctxInfoOf(inner); ctx != nil {
 		env.MentionedJIDs = ctx.GetMentionedJID()
 		// A WhatsApp view-once reply often carries only stanzaId/participant and
-		// no quotedMessage. Keep that identity so the runtime's bounded RAM
-		// lookup can resolve the original payload.
+		// no quotedMessage. Keep that identity so the runtime's retained
+		// view-once lookup can resolve the original payload.
 		if qm := ctx.GetQuotedMessage(); qm != nil || ctx.GetStanzaID() != "" {
 			quoted := &QuotedMessage{
 				StanzaID:    ctx.GetStanzaID(),

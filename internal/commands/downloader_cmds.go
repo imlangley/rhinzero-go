@@ -124,10 +124,9 @@ type DocumentMessenger interface {
 	SendDocument(ctx context.Context, chatJID, quotedID, fileName, mime string, data []byte) error
 }
 
-// GalleryAlbumMessenger is the optional multi-item album capability. The live
-// waAdapter does not implement it yet, so gallery fanout stays sequential until
-// a trusted adapter opts in. Once SendAlbum reports a parent or any child was
-// sent, the caller must return its partial failure instead of resending items.
+// GalleryAlbumMessenger is the optional multi-item album capability. Once
+// SendAlbum attempts the parent (SendAttempted), the caller must return its
+// partial failure instead of resending items, even with an empty ParentID.
 type GalleryAlbumMessenger interface {
 	SendAlbum(ctx context.Context, to types.JID, sources []wa.AlbumSource) (wa.AlbumResult, error)
 }
@@ -866,7 +865,7 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 					return nil
 				}
 				switch {
-				case result.ParentID == "" && result.Sent == 0:
+				case !result.SendAttempted && result.ParentID == "" && result.Sent == 0:
 					// Pre-send failure: no album stanza exists, so sequential is safe.
 				case runErr != nil:
 					return errors.Join(errAlbumPartial, fmt.Errorf("download: gallery album: %w", albumErr), runErr)

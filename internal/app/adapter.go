@@ -547,7 +547,8 @@ func parseJID(s string) types.JID {
 
 // SendAlbum delegates one multi-item album to the shared sender. The sender's
 // partial-result contract is returned verbatim - no sequential fallback here.
-// Any acknowledged parent/child stanza is real delivery evidence.
+// Only an acknowledged parent/child is effect evidence; an attempted but
+// unacked parent is no-retry evidence, never a fake completion.
 func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
 	send := w.sendAlbum
 	if send == nil {
@@ -559,6 +560,8 @@ func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg
 	result, err := send(ctx, to, sources)
 	if result.ParentID != "" || result.Sent > 0 {
 		dispatch.RecordEffect(ctx)
+	} else if result.SendAttempted {
+		dispatch.MarkNoRetry(ctx)
 	}
 	ids := make([]string, 0, len(result.IDs)+1)
 	if result.ParentID != "" {
@@ -832,7 +835,8 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	raw := env.Raw
 	declared := env.Media.MimeType
 	size := env.Media.Size
-	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
+	quoted := env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone
+	if quoted {
 		raw = env.Quoted.RawQuoted
 		declared = env.Quoted.Media.MimeType
 		size = env.Quoted.Media.Size
@@ -844,6 +848,17 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	leaf := selectDownloadable(raw)
 	if leaf == nil {
 		return nil, "", fmt.Errorf("wa adapter: download media: %w", whatsmeow.ErrNothingDownloadableFound)
+	}
+	// A metadata-only view-once quote can carry DirectPath but omit the crypto
+	// keys, so downloading it would fail after the fetch. Refuse BEFORE the
+	// downloader; no key is fabricated and ordinary media is untouched.
+	if viewOnceDownload(env, quoted) {
+		if m, ok := leaf.(interface {
+			GetMediaKey() []byte
+			GetFileEncSHA256() []byte
+		}); ok && (len(m.GetMediaKey()) == 0 || len(m.GetFileEncSHA256()) == 0) {
+			return nil, "", fmt.Errorf("wa adapter: download media: %w", commands.ErrMediaUnavailable)
+		}
 	}
 	// A leaf with no DirectPath carries no payload the bot can fetch (e.g. a
 	// view-once WhatsApp never delivered). Refuse BEFORE the downloader and tag
@@ -883,6 +898,17 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 		mime = http.DetectContentType(data)
 	}
 	return data, mime, nil
+}
+
+// The selected quote owns its privacy flags, not the command frame.
+func viewOnceDownload(env ingest.Envelope, quoted bool) bool {
+	raw := env.Raw
+	if quoted {
+		raw = env.Quoted.RawQuoted
+	} else if env.IsViewOnce {
+		return true
+	}
+	return ingest.ChainPrivacyFlags(raw).ViewOnce
 }
 
 // selectDownloadable picks the typed leaf to download. It unwraps wrapper

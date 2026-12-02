@@ -65,8 +65,8 @@ type pendingWiring struct {
 	// (feature OFF clears it lazily; bot-leave/shutdown purge explicitly).
 	antidelete      *antideleteCache
 	reactionTargets *reactionTargetCache
-	// viewOnce retains inbound view-once media protos so a later quoted reply
-	// can relay them despite WhatsApp omitting the quoted payload.
+	// viewOnce retains inbound view-once media protos durably (SQLite) so a
+	// later quoted reply can relay them despite WhatsApp omitting the payload.
 	viewOnce *viewOnceCache
 	// joinNotice bounds the onlyjoingc rejection notices per sender; v1 kept
 	// the same cooldown in sender memories, not in a group profile.
@@ -341,11 +341,14 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		}
 		return nil
 	})
+	viewOnce := newViewOnceCache(db)
+	if err := viewOnce.prune(ctx); err != nil {
+		a.Logger.Warn("viewonce_prune_failed", "err", err)
+	}
+	cmdDeps.ViewOnceLookup = viewOnce.get
 	a.mu.Lock()
 	a.Router = router
 	a.Dispatcher = dispatcher
-	viewOnce := newViewOnceCache()
-	cmdDeps.ViewOnceLookup = viewOnce.get
 	a.pending = &pendingWiring{cmdDeps: cmdDeps, dispatcher: dispatcher, search: searchClient, pack: packDeps, antidelete: newAntideleteCache(), reactionTargets: newReactionTargetCache(), viewOnce: viewOnce, joinNotice: make(map[string]time.Time),
 		aiOutputs: aiOutputs,
 		transcribeAudio: func(ctx context.Context, env ingest.Envelope, data []byte) (string, error) {
@@ -389,12 +392,7 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	wiring.cmdDeps.GroupsTransport = adapter
 	wiring.cmdDeps.GroupLister = adapter
 	baseDownload := adapter.downloadMedia
-	wiring.cmdDeps.DownloadMedia = func(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
-		if wiring.viewOnce != nil {
-			env = withViewOnceQuoted(env, wiring.viewOnce.get)
-		}
-		return baseDownload(ctx, env)
-	}
+	wiring.cmdDeps.DownloadMedia = withViewOnceDownload(baseDownload, wiring.viewOnce)
 	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
 	// The bot's LID (when the store reports one) lets group mention/reply
 	// triggers match an LID-addressed group; empty falls back to the PN alone.
@@ -544,7 +542,18 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	a.mu.Unlock()
 	if wiring != nil && wiring.viewOnce != nil && env.Kind == ingest.KindMessage &&
 		env.IsViewOnce && env.Raw != nil {
-		wiring.viewOnce.remember(env.ChatJID, env.MessageID, env.Raw, time.Now())
+		if err := wiring.viewOnce.remember(ctx, env.ChatJID, env.MessageID, env.Raw, time.Now()); err != nil {
+			a.Logger.Warn("viewonce_store_failed", "err", err)
+		}
+	}
+	if wiring != nil && wiring.viewOnce != nil && env.Quoted != nil &&
+		env.Quoted.StanzaID != "" {
+		hydrated, err := withViewOnceQuoted(ctx, env, wiring.viewOnce.get)
+		if err != nil {
+			a.Logger.Warn("viewonce_hydrate_failed", "err", err)
+			return dispatch.ResultFailed
+		}
+		env = hydrated
 	}
 	if wiring != nil && wiring.reactionTargets != nil && env.Kind == ingest.KindMessage && evt.Message != nil {
 		if leaf := reactionTargetLeaf(env, evt); leaf != nil {
@@ -1735,9 +1744,8 @@ func (a *App) PurgeAntiDeleteHistory() {
 	if wiring != nil && wiring.antidelete != nil {
 		wiring.antidelete.purgeAll()
 	}
-	if wiring != nil && wiring.viewOnce != nil {
-		wiring.viewOnce.purgeAll()
-	}
+	// view-once payloads stay in SQLite: a graceful shutdown must not delete a
+	// still-valid row, only the TTL/caps do that.
 	if wiring != nil {
 		wiring.aiGroup.purge("")
 	}

@@ -546,14 +546,49 @@ func TestViewOnceUnwrapsAndSends(t *testing.T) {
 	}
 }
 
+func TestViewOnceDirectLeafSendsWithoutStore(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{
+		ChatJID: "c", MessageID: "m", Command: "rvo",
+		Quoted: &ingest.QuotedMessage{
+			Participant: "9999@s.whatsapp.net",
+			RawQuoted: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+				Mimetype: strPtr("image/png"), ViewOnce: boolPtr(true),
+			}},
+		},
+	}, Reply: msgr}
+	if err := u.viewOnceCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("rvo direct leaf: %v", err)
+	}
+	if len(media.images) != 1 {
+		t.Fatalf("images=%d, want 1", len(media.images))
+	}
+}
+
+func TestViewOnceLookupErrorPropagates(t *testing.T) {
+	u, _, _ := newTestUtilDeps(t)
+	boom := errors.New("lookup failed")
+	u.deps.ViewOnceLookup = func(context.Context, string, string) (*waE2E.Message, error) {
+		return nil, boom
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{
+		ChatJID: "c", MessageID: "m", Command: "rvo",
+		Quoted: &ingest.QuotedMessage{StanzaID: "VO1", Participant: "9999@s.whatsapp.net"},
+	}}
+	err := u.viewOnceCmd()(context.Background(), cc)
+	if !errors.Is(err, boom) {
+		t.Fatalf("lookup error = %v, want propagated cause", err)
+	}
+}
+
 func TestViewOnceUsesRetainedPayload(t *testing.T) {
 	u, media, msgr := newTestUtilDeps(t)
 	stored := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: strPtr("image/png")}}
-	u.deps.ViewOnceLookup = func(chat, stanza string) *waE2E.Message {
+	u.deps.ViewOnceLookup = func(_ context.Context, chat, stanza string) (*waE2E.Message, error) {
 		if chat != "c" || stanza != "VO1" {
 			t.Fatalf("lookup = %q/%q, want c/VO1", chat, stanza)
 		}
-		return stored
+		return stored, nil
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{
 		ChatJID: "c", MessageID: "m", Command: "rvo",

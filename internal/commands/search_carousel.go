@@ -49,6 +49,9 @@ func (d *Deps) batchAlbumRequested(rawArgs string) bool {
 	if albumFlagRe.MatchString(rawArgs) {
 		return true
 	}
+	if carouselFlagRe.MatchString(rawArgs) {
+		return false
+	}
 	var cfg *config.RuntimeCfg
 	if d != nil && d.Config != nil {
 		if snap := d.Config.Snapshot(); snap != nil {
@@ -99,38 +102,46 @@ func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int,
 	return strings.Join(parts, " ")
 }
 
-// sendBatchAsCarousel uploads one image leaf per result and sends ONE carousel
-// stanza. cards is how many cards the sent stanza carried (so a caller that
-// remembers delivered URLs only treats a full batch as delivered).
-// handled=false means nothing was sent and the caller may fall back to
-// the album path (missing capability, prepare/upload/build failure).
-// handled=true means the batch was consumed: a send error must be reported, not
-// replayed, because the stanza may already exist.
-func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result, indexBase int, nextID string) (int, bool, error) {
+// sendBatchAsCarousel sends one carousel stanza. limit > 0 is bounded refill
+// (.gis): download/upload failures pull the next reserve, and card numbers/body
+// describe accepted cards. consumed advances the caller's cursor. handled=false
+// means nothing was sent, so the album fallback is safe; handled=true must not
+// be replayed after a send error.
+func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result, indexBase, limit int, morePool bool, nextID string, get func(int) preparedImage) (cards, consumed int, handled bool, err error) {
 	if len(results) == 0 || sc.deps == nil || sc.deps.InteractiveSender == nil || sc.deps.Media == nil {
-		return 0, false, nil
+		return 0, 0, false, nil
 	}
 	prep, ok := sc.deps.Media.(menuHeaderPreparer)
 	if !ok {
-		return 0, false, nil
+		return 0, 0, false, nil
 	}
-	if len(results) > search.MaxAmount {
-		results = results[:search.MaxAmount]
+	bounded := limit > 0
+	if !bounded {
+		if len(results) > search.MaxAmount {
+			results = results[:search.MaxAmount]
+		}
+		limit = len(results)
 	}
 	first, last := indexBase+1, indexBase+len(results)
-	body := fmt.Sprintf("Hasil %d-%d", first, last)
-	if query != "" {
-		body = fmt.Sprintf("Hasil %q (%d-%d)", query, first, last)
-	}
-	cards := make([]interactive.CarouselCard, 0, len(results))
+	built := make([]interactive.CarouselCard, 0, limit)
 	// A candidate that cannot be prepared or uploaded is skipped, matching the
-	// album path; card numbers keep the original index so one failure never
-	// renumbers the rest.
+	// album path. Bounded mode numbers accepted cards contiguously; the legacy
+	// page mode keeps the original index so one failure never renumbers it.
 	skipped := 0
-	var firstErr error
-	get, stop := sc.prefetchImages(ctx, results)
-	defer stop()
+	firstErr := error(nil)
+	if get == nil {
+		var stop func()
+		get, stop = sc.prefetchImages(ctx, results)
+		defer stop()
+	}
 	for i, result := range results {
+		if len(built) >= limit {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return len(built), consumed, true, fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+len(built)+1, err)
+		}
+		consumed = i + 1
 		p := get(i)
 		if p.err != nil {
 			skipped++
@@ -155,34 +166,51 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 			}
 			continue
 		}
-		cardBody := fmt.Sprintf("Result #%d", indexBase+i+1)
+		number := indexBase + i + 1
+		if bounded {
+			number = indexBase + len(built) + 1
+		}
+		cardBody := fmt.Sprintf("Result #%d", number)
 		if result.Body != "" {
 			cardBody += "\n" + result.Body
 		}
-		cards = append(cards, interactive.CarouselCard{
+		built = append(built, interactive.CarouselCard{
 			ImageLeaf: image,
 			Body:      cardBody,
 			Footer:    query,
 			CTAURL:    httpSourceURL(result.Source),
 		})
 	}
-	if len(cards) == 0 {
-		return 0, false, firstErr
+	if len(built) == 0 {
+		return 0, consumed, false, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return len(built), consumed, true, fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+len(built)+1, err)
+	}
+	if bounded {
+		first, last = indexBase+1, indexBase+len(built)
+	}
+	body := fmt.Sprintf("Hasil %d-%d", first, last)
+	if query != "" {
+		body = fmt.Sprintf("Hasil %q (%d-%d)", query, first, last)
+	}
+	if bounded && boundedShortNote(len(built), limit, morePool) != "" {
+		body += " · coba Lagi"
 	}
 	if skipped > 0 {
-		slog.Warn("search_carousel_partial", "skipped", skipped, "sent", len(cards))
+		slog.Warn("search_carousel_partial", "skipped", skipped, "sent", len(built))
 	}
-	if nextID != "" {
-		cards[len(cards)-1].Buttons = []interactive.QuickReply{{Title: "Next", ID: nextID}}
+	if nextID != "" && (!bounded || morePool || consumed < len(results)) {
+		built[len(built)-1].Buttons = []interactive.QuickReply{{Title: "Next", ID: nextID}}
 	}
-	msg, err := interactive.BuildCarousel(title, body, "", cards)
+	msg, err := interactive.BuildCarousel(title, body, "", built)
 	if err != nil {
-		return 0, false, fmt.Errorf("carousel build: %w", err)
+		return 0, consumed, false, fmt.Errorf("carousel build: %w", err)
 	}
 	if err := sc.deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
-		return len(cards), true, fmt.Errorf("carousel kirim: %w", err)
+		return len(built), consumed, true, fmt.Errorf("carousel kirim: %w", err)
 	}
-	return len(cards), true, nil
+	return len(built), consumed, true, nil
 }
 
 // sendGalleryAsCarousel sends ONE stanza for a finished gallery: the metadata

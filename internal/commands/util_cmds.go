@@ -741,8 +741,7 @@ func viewOnceWrapper(msg *waE2E.Message) bool {
 	if msg == nil {
 		return false
 	}
-	_, wrapper := ingest.UnwrapMessage(msg)
-	return strings.HasPrefix(wrapper, "view_once")
+	return ingest.ChainPrivacyFlags(msg).ViewOnce
 }
 
 func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
@@ -754,11 +753,14 @@ func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 		}
 		fromStore := false
 		// A WhatsApp reply carries only the view-once stanza id; the payload is
-		// absent from ContextInfo. The runtime retains the inbound view-once
-		// leaf in RAM so this reply can still relay it.
+		// absent from ContextInfo. The runtime retains the inbound leaf durably.
 		if (raw == nil || !viewOnceWrapper(raw)) && env.Quoted != nil &&
 			env.Quoted.StanzaID != "" && u.deps.ViewOnceLookup != nil {
-			if stored := u.deps.ViewOnceLookup(env.ChatJID, env.Quoted.StanzaID); stored != nil {
+			stored, err := u.deps.ViewOnceLookup(ctx, env.ChatJID, env.Quoted.StanzaID)
+			if err != nil {
+				return fmt.Errorf("rvo view-once lookup: %w", err)
+			}
+			if stored != nil {
 				raw, fromStore = stored, true
 			}
 		}
