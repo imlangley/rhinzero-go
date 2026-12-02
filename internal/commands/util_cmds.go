@@ -22,6 +22,7 @@ import (
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/xterm"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // utilDeps is the per-handler fetch seam: tests override the func fields,
@@ -736,28 +737,48 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 
 // ── .getviewonce / .rvo — unwrap a quoted view-once media (v1 others.js). ───
 
+func viewOnceWrapper(msg *waE2E.Message) bool {
+	if msg == nil {
+		return false
+	}
+	_, wrapper := ingest.UnwrapMessage(msg)
+	return strings.HasPrefix(wrapper, "view_once")
+}
+
 func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		quotedViewOnce := false
-		if env.Quoted != nil && env.Quoted.RawQuoted != nil {
-			if _, kind := ingest.UnwrapMessage(env.Quoted.RawQuoted); strings.HasPrefix(kind, "view_once") {
-				quotedViewOnce = true
+		var raw *waE2E.Message
+		if env.Quoted != nil {
+			raw = env.Quoted.RawQuoted
+		}
+		fromStore := false
+		// A WhatsApp reply carries only the view-once stanza id; the payload is
+		// absent from ContextInfo. The runtime retains the inbound view-once
+		// leaf in RAM so this reply can still relay it.
+		if (raw == nil || !viewOnceWrapper(raw)) && env.Quoted != nil &&
+			env.Quoted.StanzaID != "" && u.deps.ViewOnceLookup != nil {
+			if stored := u.deps.ViewOnceLookup(env.ChatJID, env.Quoted.StanzaID); stored != nil {
+				raw, fromStore = stored, true
 			}
 		}
-		if env.Quoted == nil || !quotedViewOnce || env.Quoted.Media.Kind == ingest.MediaNone || u.deps.Media == nil || u.deps.DownloadMedia == nil {
+		if env.Quoted == nil || (!fromStore && !viewOnceWrapper(raw)) || u.deps.Media == nil || u.deps.DownloadMedia == nil {
 			return &dispatch.UsageError{Message: "gua ga bisa ngintip foto/video 1x lihat bro"}
 		}
 		// v1 others.js:902 isMention: getMentions falls back to the quoted participant, so a reply counts.
 		if len(env.MentionedJIDs) == 0 && env.Quoted.Participant == "" {
 			return &dispatch.UsageError{Message: "tag atau bales pesannya, atau masukin nomornya langsung"}
 		}
-		kind := env.Quoted.Media.Kind
+		kind := ingest.DetectMediaKind(raw)
 		switch kind {
 		case ingest.MediaImage, ingest.MediaVideo, ingest.MediaGif, ingest.MediaAudio, ingest.MediaVoiceNote:
 		default:
 			return &dispatch.UsageError{Message: "jenis media ini ga bisa dibuka dari sekali lihat"}
 		}
+		q := *env.Quoted
+		q.RawQuoted = raw
+		q.Media = ingest.MediaInfoOf(raw)
+		env.Quoted = &q
 		data, _, err := u.deps.DownloadMedia(ctx, env)
 		if err != nil {
 			if errors.Is(err, ErrMediaUnavailable) {

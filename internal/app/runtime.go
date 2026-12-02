@@ -65,6 +65,9 @@ type pendingWiring struct {
 	// (feature OFF clears it lazily; bot-leave/shutdown purge explicitly).
 	antidelete      *antideleteCache
 	reactionTargets *reactionTargetCache
+	// viewOnce retains inbound view-once media protos so a later quoted reply
+	// can relay them despite WhatsApp omitting the quoted payload.
+	viewOnce *viewOnceCache
 	// joinNotice bounds the onlyjoingc rejection notices per sender; v1 kept
 	// the same cooldown in sender memories, not in a group profile.
 	joinNotice map[string]time.Time
@@ -341,7 +344,9 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	a.mu.Lock()
 	a.Router = router
 	a.Dispatcher = dispatcher
-	a.pending = &pendingWiring{cmdDeps: cmdDeps, dispatcher: dispatcher, search: searchClient, pack: packDeps, antidelete: newAntideleteCache(), reactionTargets: newReactionTargetCache(), joinNotice: make(map[string]time.Time),
+	viewOnce := newViewOnceCache()
+	cmdDeps.ViewOnceLookup = viewOnce.get
+	a.pending = &pendingWiring{cmdDeps: cmdDeps, dispatcher: dispatcher, search: searchClient, pack: packDeps, antidelete: newAntideleteCache(), reactionTargets: newReactionTargetCache(), viewOnce: viewOnce, joinNotice: make(map[string]time.Time),
 		aiOutputs: aiOutputs,
 		transcribeAudio: func(ctx context.Context, env ingest.Envelope, data []byte) (string, error) {
 			return commands.TranscribeOfflineAudio(ctx, cmdDeps, env, data)
@@ -383,7 +388,13 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	wiring.cmdDeps.Media = adapter
 	wiring.cmdDeps.GroupsTransport = adapter
 	wiring.cmdDeps.GroupLister = adapter
-	wiring.cmdDeps.DownloadMedia = adapter.downloadMedia
+	baseDownload := adapter.downloadMedia
+	wiring.cmdDeps.DownloadMedia = func(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
+		if wiring.viewOnce != nil {
+			env = withViewOnceQuoted(env, wiring.viewOnce.get)
+		}
+		return baseDownload(ctx, env)
+	}
 	wiring.cmdDeps.BotJID = a.Env.WAPhoneNumber + "@s.whatsapp.net"
 	// The bot's LID (when the store reports one) lets group mention/reply
 	// triggers match an LID-addressed group; empty falls back to the PN alone.
@@ -531,6 +542,10 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	a.mu.Lock()
 	wiring := a.pending
 	a.mu.Unlock()
+	if wiring != nil && wiring.viewOnce != nil && env.Kind == ingest.KindMessage &&
+		env.IsViewOnce && env.Raw != nil {
+		wiring.viewOnce.remember(env.ChatJID, env.MessageID, env.Raw, time.Now())
+	}
 	if wiring != nil && wiring.reactionTargets != nil && env.Kind == ingest.KindMessage && evt.Message != nil {
 		if leaf := reactionTargetLeaf(env, evt); leaf != nil {
 			wiring.reactionTargets.remember(env.ChatJID, evt.Info.Chat.ToNonAD().String(), env.MessageID, env.SenderJID, env.IsFromMe, leaf, time.Now())
@@ -1719,6 +1734,9 @@ func (a *App) PurgeAntiDeleteHistory() {
 	a.mu.Unlock()
 	if wiring != nil && wiring.antidelete != nil {
 		wiring.antidelete.purgeAll()
+	}
+	if wiring != nil && wiring.viewOnce != nil {
+		wiring.viewOnce.purgeAll()
 	}
 	if wiring != nil {
 		wiring.aiGroup.purge("")
