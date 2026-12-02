@@ -1,5 +1,47 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## View-once receive follow-up — 2026-12-02 (WIP; no session mutation)
+
+- Operator authorizes a concrete receive fix and renewed Baileys/Zapo issue
+  investigation. Existing release still logs `unavailable type="view_once"`;
+  operator's `.colong` video quote has only MIME, zero SHA and viewOnce flag.
+  Cache-only changes cannot establish receipt and are not this follow-up's goal.
+- Clean main `7c2279f` / V1 read-only `e368ae3` verified. Existing research
+  session `ses_dca1ca46cffeRxoMJtzKsCEd9w` resumed after confirmed idle for current
+  issue/patch evidence; `ses_dc93aa6afffeUScZLtyoJumYeX` owns read-only Go
+  payload/registration feasibility. No branch/PR, heavy subprocess or live edit.
+- Parent verification owner: smallest candidate's synthetic payload/guard test,
+  then actual new-message media descriptor receipt and `.rvo`/`.s` device result
+  if an authorized route exists. Serialized login payload alone is not success.
+  Existing DB/auth preserved; reset/re-pair requires a separate operator decision.
+- Follow-up reports read; parent fetched #2930/#2782/#2393 to reconcile conflict.
+  Android personal and SMB_ANDROID Business have reported receive success;
+  MACOS profile is pairing evidence only, not proven view-once delivery.
+  Parent's earlier Android pair-code proposal was wrong: keep Chrome type.
+  Adapter key guard already exists, so stale finding is not another fix.
+- Fixer `ses_dc91ff292ffeORistEQZtc9Y7x` owns only `internal/wa/client.go`,
+  new `device_identity_test.go`, and public `.env.example`; implements explicit
+  android/smb_android profiles, Business Chrome QR type and bounded wire tests.
+  Default session unchanged; parent holds all formatting/execution gates.
+- Operator approved the personal-account experiment via the Android pairing
+  card: temporary Go downtime, backup, a distinct fresh linked session and QR
+  scan. Existing auth and app-data must remain; no unlink/reset of old session.
+  This supersedes the earlier no-pairing gate only for this bounded experiment.
+  Parent will verify wire tests first, then preserve stopped state and use the
+  existing app-data with a new `WA_SESSION_ID` (separate WA crypto DB).
+- Fixer handoff reconciled; parent trimmed comments without behavior changes.
+  `GOMAXPROCS=2 go test -count=1 -p 1 -parallel 1 -shuffle=on -timeout=120s
+  ./internal/wa -run 'TestApplyDeviceOverrides|TestDeviceQRClientType|TestPair|TestNeedsPairing'`
+  PASS (0.276s); `go vet -p 1 ./internal/wa` PASS; scoped gofmt/diff-check clean.
+  Tests verify registration/login protobuf identity, default web parity and
+  QR types. Business Boot override is mirrored in the test, not a live Boot;
+  actual personal QR/server behavior remains the experiment gate.
+- Fresh VPS preflight: Go active PID 124931, Node inactive, existing session
+  `default`, browser `safari`, auth `.auth`; isolated ExecStartPre unchanged.
+  New Android session/QR paths absent. Parent's temporary experiment engine
+  self-check passes selected-key opaque rewrite/newline preservation and duplicate
+  refusal; it reuses existing stop/backup/swap/cutoff functions. No server edit yet.
+
 ## GIS refill + durable view-once release — 2026-12-02 (DEPLOYED; device QA pending)
 
 - PR #47 merged to `main` as `ee5e4d3681d06b0a1fd6c54484689ac896c765de`;

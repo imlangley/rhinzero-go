@@ -2,6 +2,32 @@
 
 ## Outcome and evidence limits
 
+### Renewed issue check after deployed device failure
+
+Baileys [#2930](https://github.com/WhiskeySockets/Baileys/issues/2930) reports
+new personal-account Android pairing restores content. Go's existing payload
+globals support the exact three fields from merged #2201 without a library fork.
+Business [#2782](https://github.com/WhiskeySockets/Baileys/issues/2782) reports
+`SMB_ANDROID` + present `webInfo` + Chrome pairing type works, while `ANDROID`
+is rejected and `MACOS` pairs but still receives empty view-once envelopes.
+These are reporter results, not verified operator-account outcomes.
+
+Unmerged [#2393](https://github.com/WhiskeySockets/Baileys/pull/2393) proposes
+MACOS for easier pairing; #2782 contradicts it for actual Business view-once
+delivery. It is not treated as a proven receive fix. Pairing-code type remains
+Chrome: changing it to Android was an incorrect parent proposal before this
+issue check. Personal QR follows the Android profile; Business QR explicitly
+uses Chrome as required by #2782. No automatic identity change for existing auth.
+
+Candidate implementation uses existing `WA_DEVICE_BROWSER=android` or
+`smb_android`, both explicit/experimental, with wire tests. It needs fresh
+authorized pairing for an actual receive test. Existing session/DB are retained;
+the code alone does not establish recovery. [#2935](https://github.com/WhiskeySockets/Baileys/issues/2935)
+reports Business pairing stream-516 failures, so acceptance remains uncertain.
+The earlier researcher's missing-key guard finding was stale: the deployed
+adapter already checks keys at `internal/app/adapter.go:852-861`; no duplicate
+handler patch is needed.
+
 Receiving a usable encrypted media payload and retaining that payload are
 different problems. SQLite retention fixes restart loss and incomplete quotes
 only when this companion actually received the original media proto.
