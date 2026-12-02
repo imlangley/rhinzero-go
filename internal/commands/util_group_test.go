@@ -546,6 +546,27 @@ func TestViewOnceUnwrapsAndSends(t *testing.T) {
 	}
 }
 
+func TestViewOnceUsesRetainedPayload(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	stored := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: strPtr("image/png")}}
+	u.deps.ViewOnceLookup = func(chat, stanza string) *waE2E.Message {
+		if chat != "c" || stanza != "VO1" {
+			t.Fatalf("lookup = %q/%q, want c/VO1", chat, stanza)
+		}
+		return stored
+	}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{
+		ChatJID: "c", MessageID: "m", Command: "rvo",
+		Quoted: &ingest.QuotedMessage{StanzaID: "VO1", Participant: "9999@s.whatsapp.net"},
+	}, Reply: msgr}
+	if err := u.viewOnceCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("rvo stored payload: %v", err)
+	}
+	if len(media.images) != 1 {
+		t.Fatalf("rvo stored payload sent %d images, want 1", len(media.images))
+	}
+}
+
 func viewOnceEnvelope(kind ingest.MediaKind) ingest.Envelope {
 	inner := &waE2E.Message{}
 	switch kind {
