@@ -4853,5 +4853,6 @@ retained historical, not rehashed as fake current reads. **Await user approval.*
   normalized video/carousel/album, VN waveform rendering, view-once with real
   payload, `.colong`/`.cp` round trip, Pixiv Ya/Batal tap and image delivery,
   waifu fallback (VPS evidence: waifu.im DNS NXDOMAIN, nekos.best ASN 403,
-  nekos.life 200 JPEG but only one image). No commit, push, merge or deploy;
-  production remains `cbbe36178b06`.
+  nekos.life 200 JPEG but only one image). Committed as `2e7ee34` on
+  `fix/integration-20261202`, pushed, PR #43 opened (CI pending). No merge or
+  deploy; production remains `cbbe36178b06`.
