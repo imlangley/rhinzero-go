@@ -1,5 +1,33 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## GIS refill + durable view-once release — 2026-12-02 (DEPLOYED; device QA pending)
+
+- PR #47 merged to `main` as `ee5e4d3681d06b0a1fd6c54484689ac896c765de`;
+  runtime equals tested head `f71d35c`. CI `46876841005`: Linux/full race,
+  Windows, lint, vet, formatting and update-tool checks PASS. Copilot quota
+  exhausted, not approval; independent P1/P2 re-review CLOSED.
+- `pwsh -NoProfile -File deploy/update.ps1 -DryRun` PASS; `-Apply` once, exit 0.
+  Linux/amd64 CGO=0 ELF inspected without PT_INTERP/PT_DYNAMIC; 25,669,792 bytes,
+  release `ee5e4d3681d0`, installed/process SHA-256
+  `088e39866bbdfa828b0bc02886835bdd51c65cbe51d9368737aabc8f2bc58bf2`.
+- Stopped-state backup verified, 655 entries:
+  `/opt/rhinzero-go/.backups/update-20261202T121612Z-0ae1cb79`,
+  archive SHA-256
+  `a3f09a99ecf1f0973d4ba928f4458a2b9899233c804b7140439b5d161ed9d1af`.
+  Cutoff `1796196071467` → `1796213824655` immediately before start; effective
+  process value verified. DB/session preserved, no reset/import/pair/Node start.
+- Independent SSH readback PASS: active PID `124931`, `NRestarts=0`, exact
+  process/binary hashes, readiness + WA connected, Node inactive. Both SQLite
+  `quick_check` PASS, schema 11/table present; DB `0600`, auth dir `0700`.
+  Config identical; env/runtime override identical except cutoff (opaque check).
+- Evidence in approved OpenCode temp: `gis-viewonce-pr47-ci.log`,
+  `gis-viewonce-deploy-ee5e4d3681d0.log`, `gis-viewonce-postdeploy-verified.json`.
+  Post-merge CI/release automation was pending at readback; no repeat deploy.
+- Device QA pending: GIS counts/styles/Next and available-payload view-once
+  commands. Withheld frames remain unavailable; no Android pairing experiment.
+  SQL TTL is not secure erasure of WAL/backups. Ledger-only update goes directly
+  to main per operator's private/hobby workflow correction; no extra PR.
+
 ## GIS refill + view-once source recovery — 2026-12-02 (review closed; local gates reconciled; not deployed)
 
 - Operator authorized fixing directly actionable defects first, then tracing
