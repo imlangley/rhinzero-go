@@ -4,13 +4,22 @@
 
 ### Renewed issue check after deployed device failure
 
+**Operator device result:** approved fresh personal Android companion pairing
+on deployed `3226c713bc65` succeeded, then a NEW view-once followed by `.rvo`
+returned media (operator: "Media keluar"). New Android crypto DB and old default
+DB are both retained with the existing app-data. Readback: WA connected, cache
+row present, zero unavailable-view_once logs since pairing, all DB quick_check
+PASS. This verifies one operator case, not Business, every media type, historical
+stub recovery, or reconnect behavior. No further restart required for this result.
+
 Baileys [#2930](https://github.com/WhiskeySockets/Baileys/issues/2930) reports
 new personal-account Android pairing restores content. Go's existing payload
 globals support the exact three fields from merged #2201 without a library fork.
 Business [#2782](https://github.com/WhiskeySockets/Baileys/issues/2782) reports
 `SMB_ANDROID` + present `webInfo` + Chrome pairing type works, while `ANDROID`
 is rejected and `MACOS` pairs but still receives empty view-once envelopes.
-These are reporter results, not verified operator-account outcomes.
+These were reporter results; the personal route now also has the operator's
+device result above. Business remains unverified here.
 
 Unmerged [#2393](https://github.com/WhiskeySockets/Baileys/pull/2393) proposes
 MACOS for easier pairing; #2782 contradicts it for actual Business view-once

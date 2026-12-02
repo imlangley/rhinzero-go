@@ -1,6 +1,6 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## View-once receive follow-up — 2026-12-02 (WIP; no session mutation)
+## View-once receive follow-up — 2026-12-02 (DEPLOYED; personal-device .rvo verified)
 
 - Operator authorizes a concrete receive fix and renewed Baileys/Zapo issue
   investigation. Existing release still logs `unavailable type="view_once"`;
@@ -41,6 +41,48 @@
   New Android session/QR paths absent. Parent's temporary experiment engine
   self-check passes selected-key opaque rewrite/newline preservation and duplicate
   refusal; it reuses existing stop/backup/swap/cutoff functions. No server edit yet.
+- Candidate committed/pushed directly to main `3226c713bc65fb018a2484c647fd2f124fee702a`.
+  Linux CGO=0 build/upload PASS, 25,669,792 bytes, SHA-256
+  `7f67475a1e81bf2c1cdc83bb74dc11eba5dc506d8b54547c5dac8f0c961f2cf0`.
+  Operator-approved experiment ran once: stopped old process, verified backup
+  `/opt/rhinzero-go/.backups/android-20261202T134528Z-c01bcc26` (655 entries,
+  SHA `77ec595e37e937279fd7d11ed4906d3442de395845c839273c8a7aa776ffe2fd`),
+  swap, selected env keys android/new-session/qr, cutoff `1796219230423`, start.
+  Parent's immediate MainPID assertion raced systemd start and reported failure;
+  no retry performed. Fresh readback: active PID 126862, NRestarts=0, pairing,
+  new crypto DB and QR present. Readiness warns pairing; not WA connected proof.
+  Old auth/default and app-data retained; waiting for operator QR scan.
+- Operator reported QR expired. Parent read fresh state + library `qrchan.go`:
+  process still pairing, PNG age >198s. Concrete Go defect: service bridge
+  forwards only `events.QR.Codes[0]`, ignoring remaining rotating references.
+  Same fixer resumed for bounded rotation in the existing PairManager loop
+  (60s initial for six-code batch, 20s following, stop on cancel/pair), with
+  synthetic-time regression. No auth wipe or blind experiment replay.
+- Rotation lane cancelled before handoff; no rotation implementation accepted.
+  Operator needed immediate scan, so parent refreshed the same unpaired Android
+  process once (no auth reset/binary swap), cutoff `1796222385146`, PID 127842.
+  User confirmed scan. Fresh readback: `wa_pair_success` at 14:40:50Z,
+  `wa_connected` at 14:40:55Z, active/NRestarts=0, expected candidate hash,
+  ready + WA connected, Node inactive; old default-session file still present.
+  Effective session `android-20261202`, device profile `android`. This proves
+  pairing/connect; actual new view-once receive + `.rvo` media return verified
+  by the operator below.
+  QR rotation defect remains to fix; no extra restart needed while paired.
+- Operator sent a NEW view-once message and confirmed `.rvo`: **Media keluar**.
+  This establishes one real personal-account receive → retrieve → send success,
+  not all media types/Business clients. Independent readback after test: active
+  PID 127842, NRestarts=0, expected hash, WA connected, one retained view-once
+  row, zero unavailable-view_once logs since pairing. SQLite quick_check PASS
+  app-data + new Android + preserved old default DB. No further restart.
+  Evidence `viewonce-android-device-success.json` in approved OpenCode temp.
+- Candidate CI `46894818998` failed; parent inspecting concrete failure separately
+  from successful device test. Release automation failure is not VPS outcome.
+- CI failure cause inspected: `golangci-lint` SA1019 flags deprecated
+  `DangerousInternals()` in the new QR payload test. Windows full test, Linux
+  full race suite, vet/formatting/cross-build all PASS. Added targeted test-only
+  staticcheck exception for the SDK's only effective-QR accessor (offline read,
+  no connection). `GOMAXPROCS=2 golangci-lint run --concurrency 2 ./internal/wa/...`
+  PASS, 0 issues; diff-check clean. No runtime delta/redeploy for this correction.
 
 ## GIS refill + durable view-once release — 2026-12-02 (DEPLOYED; device QA pending)
 

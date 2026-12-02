@@ -141,6 +141,7 @@ func TestDeviceQRClientType(t *testing.T) {
 				// the Android DeviceProps (which would otherwise infer Android).
 				client.QRClientType = whatsmeow.PairClientChrome
 			}
+			//nolint:staticcheck // The effective QR type has no public accessor; this read-only test never connects.
 			if got := client.DangerousInternals().GetQRClientType(); got != tc.want {
 				t.Errorf("GetQRClientType = %q, want %q", got, tc.want)
 			}
