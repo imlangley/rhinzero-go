@@ -83,7 +83,7 @@ func TestSearchAlbumPartialFailureDoesNotReplay(t *testing.T) {
 	client := &fakeSearchClient{results: albumResults(3), imageBytes: tinySearchPNG(t)}
 	media := &recordingGalleryAlbum{
 		fakeMedia: &fakeMedia{},
-		result:    wa.AlbumResult{ParentID: "PARENT-1", Sent: 1},
+		result:    wa.AlbumResult{ParentID: "PARENT-1", Sent: 1, SendAttempted: true},
 		err:       boom,
 	}
 	reg, _ := newSearchHarness(t, client, media)
@@ -100,6 +100,34 @@ func TestSearchAlbumPartialFailureDoesNotReplay(t *testing.T) {
 	}
 	if len(media.images) != 0 {
 		t.Fatalf("fallback replayed delivered items: images=%d", len(media.images))
+	}
+}
+
+// TestSearchAlbumAmbiguousSendDoesNotFallback proves an attempted parent send
+// with no acknowledged ParentID is still final: a timeout may have delivered
+// the album, so sequential replay is forbidden.
+func TestSearchAlbumAmbiguousSendDoesNotFallback(t *testing.T) {
+	boom := errors.New("album send timeout")
+	client := &fakeSearchClient{results: albumResults(3), imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{
+		fakeMedia: &fakeMedia{},
+		result:    wa.AlbumResult{SendAttempted: true},
+		err:       boom,
+	}
+	reg, _ := newSearchHarness(t, client, media)
+
+	cc, err := runSearch(t, reg, media, "safebooru", "cats")
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want album cause", err)
+	}
+	if !cc.MediaFailed() {
+		t.Fatal("media failure not marked")
+	}
+	if media.calls != 1 {
+		t.Fatalf("album calls = %d, want 1", media.calls)
+	}
+	if len(media.images) != 0 {
+		t.Fatalf("ambiguous send replayed sequentially: images=%d", len(media.images))
 	}
 }
 

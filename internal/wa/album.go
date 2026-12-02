@@ -24,20 +24,24 @@ const albumMessageSecretBytes = 32
 // the parent stanza is acknowledged.
 type AlbumSource func(ctx context.Context) (MediaSpec, error)
 
-// AlbumResult records stanzas actually acknowledged. ParentID is empty only
-// when no parent stanza went out; Sent counts acknowledged children in order.
-// A partial result is returned alongside its error so callers never replay
-// items that were already delivered.
+// AlbumResult records stanzas actually acknowledged. SendAttempted is set
+// immediately before the parent send, so a false value proves nothing went
+// out; an empty ParentID after an attempt is ambiguous, not proof of no send.
+// Sent counts acknowledged children in order. A partial result is returned
+// alongside its error so callers never replay items that were already
+// delivered.
 type AlbumResult struct {
-	ParentID types.MessageID
-	Sent     int
-	IDs      []types.MessageID
+	SendAttempted bool
+	ParentID      types.MessageID
+	Sent          int
+	IDs           []types.MessageID
 }
 
 // SendAlbum uploads every child, sends one album parent, then sends the
 // associated children in source order. A failure while preparing children is
-// pre-send and may be retried sequentially; after the parent is sent the caller
-// gets a partial result and must not fall back.
+// pre-send and may be retried sequentially; once the parent send is attempted
+// the result is ambiguous even with an empty ParentID, so the caller must not
+// fall back. After the parent is sent the caller gets a partial result.
 //
 // shortcut: messageIndex is zero-based; the pinned proto defines the field but
 // not its base, and device rendering is unverified.
@@ -87,6 +91,7 @@ func (s *Sender) SendAlbum(ctx context.Context, to types.JID, sources []AlbumSou
 		ExpectedImageCount: proto.Uint32(images),
 		ExpectedVideoCount: proto.Uint32(videos),
 	}}
+	result.SendAttempted = true
 	resp, err := s.SendProto(ctx, to, parent, nil)
 	if err != nil {
 		return result, fmt.Errorf("wa: send album parent: %w", err)

@@ -894,8 +894,10 @@ func TestQuoteSeamEndToEnd(t *testing.T) {
 }
 
 // TestSendAlbumRecordsOnlyDeliveredEffect proves SendAlbum supplies the
-// post-send effect evidence the dispatcher requires: an acknowledged parent
-// makes a later nil return valid, while a pre-send failure records nothing.
+// post-send effect evidence the dispatcher requires: only an acknowledged
+// parent makes a later nil return valid. An attempted-but-unacked parent is
+// no-retry evidence, not completion: it must still fail (refund) without
+// inventing bot action IDs.
 func TestSendAlbumRecordsOnlyDeliveredEffect(t *testing.T) {
 	to := types.NewJID("120363021212121212", types.GroupServer)
 	sources := []wapkg.AlbumSource{
@@ -904,9 +906,11 @@ func TestSendAlbumRecordsOnlyDeliveredEffect(t *testing.T) {
 	}
 
 	cases := []struct {
-		name string
-		send func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error)
-		want dispatch.Result
+		name          string
+		send          func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error)
+		want          dispatch.Result
+		wantNoRetry   bool
+		wantNoActions bool
 	}{
 		{
 			name: "delivered",
@@ -914,6 +918,15 @@ func TestSendAlbumRecordsOnlyDeliveredEffect(t *testing.T) {
 				return wapkg.AlbumResult{ParentID: "PARENT-1", Sent: 2}, nil
 			},
 			want: dispatch.ResultOK,
+		},
+		{
+			name: "attempted-no-ack",
+			send: func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
+				return wapkg.AlbumResult{SendAttempted: true}, errors.New("parent ack timeout")
+			},
+			want:          dispatch.ResultFailed,
+			wantNoRetry:   true,
+			wantNoActions: true,
 		},
 		{
 			name: "pre-send",
@@ -926,12 +939,14 @@ func TestSendAlbumRecordsOnlyDeliveredEffect(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestAppDB(t)
-			w := &waAdapter{sendAlbum: tc.send}
+			w := &waAdapter{sendAlbum: tc.send, db: db}
 			reg := dispatch.NewRegistry()
+			var noRetry bool
 			if err := reg.Register(dispatch.RouteSpec{
 				Name: "menu", Handler: func(hctx context.Context, _ *dispatch.CommandContext) error {
 					_, _ = w.SendAlbum(hctx, to, sources)
-					return nil // A delivered album is the only effect evidence here.
+					noRetry = dispatch.NoRetryRequested(hctx)
+					return nil // Only acknowledged delivery is effect evidence here.
 				},
 			}); err != nil {
 				t.Fatalf("register: %v", err)
@@ -948,6 +963,18 @@ func TestSendAlbumRecordsOnlyDeliveredEffect(t *testing.T) {
 			env := ingest.Envelope{MessageID: "ALBUM-1", ChatJID: to.String(), SenderJID: "628111111111@s.whatsapp.net", Command: "menu"}
 			if got := d.Dispatch(context.Background(), env, time.Now()); got != tc.want {
 				t.Fatalf("dispatch = %v, want %v", got, tc.want)
+			}
+			if noRetry != tc.wantNoRetry {
+				t.Fatalf("no-retry = %v, want %v", noRetry, tc.wantNoRetry)
+			}
+			if tc.wantNoActions {
+				rows, err := db.ListBotActions(context.Background(), to.String(), env.SenderJID)
+				if err != nil {
+					t.Fatalf("ListBotActions: %v", err)
+				}
+				if len(rows) != 0 {
+					t.Fatalf("ambiguous attempt recorded bot actions: %+v", rows)
+				}
 			}
 		})
 	}

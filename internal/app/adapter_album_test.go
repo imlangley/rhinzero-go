@@ -25,8 +25,8 @@ func TestWAAdapterSendAlbumDelegates(t *testing.T) {
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("SendAlbum error = %v, want delegated prepare error", err)
 	}
-	if result.ParentID != "" || result.Sent != 0 || len(result.IDs) != 0 {
-		t.Fatalf("SendAlbum result = %+v, want empty partial result", result)
+	if result.SendAttempted || result.ParentID != "" || result.Sent != 0 || len(result.IDs) != 0 {
+		t.Fatalf("SendAlbum result = %+v, want empty pre-send result", result)
 	}
 }
 
@@ -41,7 +41,7 @@ func TestWAAdapterSendAlbumNilSender(t *testing.T) {
 	if err == nil {
 		t.Fatal("SendAlbum with nil sender: want error, got nil")
 	}
-	if result.ParentID != "" || result.Sent != 0 || len(result.IDs) != 0 {
-		t.Fatalf("SendAlbum result = %+v, want empty partial result", result)
+	if result.SendAttempted || result.ParentID != "" || result.Sent != 0 || len(result.IDs) != 0 {
+		t.Fatalf("SendAlbum result = %+v, want empty pre-send result", result)
 	}
 }
