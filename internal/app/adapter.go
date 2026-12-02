@@ -396,6 +396,7 @@ func (w *waAdapter) SendAudio(ctx context.Context, chatJID, quotedID string, aud
 		// A voice note is OGG/Opus only; labelling anything else as a PTT would
 		// make WhatsApp show a broken clip (v1 audioMessage mime gating).
 		spec.MimeType = "audio/ogg; codecs=opus"
+		spec.Waveform = wapkg.WaveformFromOpus(ctx, audio)
 	}
 	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), spec)
 	return err

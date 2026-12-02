@@ -125,7 +125,7 @@ func TestPinAlbumKeepsPaginationCaption(t *testing.T) {
 	if !strings.Contains(media.specs[0].Caption, "gambar ") {
 		t.Fatalf("first caption = %q, want the batch range", media.specs[0].Caption)
 	}
-	if !strings.Contains(media.specs[0].Caption, `hasil "kucing" · gambar 3-4 dari 2`) {
+	if !strings.Contains(media.specs[0].Caption, `hasil "kucing" · gambar 3-4 dari 4`) {
 		t.Fatalf("first caption = %q, want the page range merged in", media.specs[0].Caption)
 	}
 	if media.specs[1].Caption != "" {
@@ -136,5 +136,28 @@ func TestPinAlbumKeepsPaginationCaption(t *testing.T) {
 	}
 	if len(media.images) != 0 {
 		t.Fatalf("sequential fanout still ran: images=%d", len(media.images))
+	}
+}
+
+func TestPinAlbumCaptionDenominatorAbsolute(t *testing.T) {
+	urls := make([]string, 16)
+	for i := range urls {
+		urls[i] = "https://i.pinimg.com/x.jpg"
+	}
+	client := &fakeSearchClient{pinterest: urls, imageBytes: tinySearchPNG(t)}
+	media := &recordingGalleryAlbum{fakeMedia: &fakeMedia{}}
+	reg, _ := newSearchHarness(t, client, media)
+
+	if _, err := runSearch(t, reg, media, "pin", "kucing --geser 8 --page 2"); err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	if media.calls != 1 || len(media.specs) != 8 {
+		t.Fatalf("album calls/sources = %d/%d, want 1/8", media.calls, len(media.specs))
+	}
+	if !strings.Contains(media.specs[0].Caption, "gambar 9-16 dari 16") {
+		t.Fatalf("first caption = %q, want gambar 9-16 dari 16", media.specs[0].Caption)
+	}
+	if strings.Contains(media.specs[0].Caption, "dari 8") {
+		t.Fatalf("first caption = %q, still uses the page size as denominator", media.specs[0].Caption)
 	}
 }

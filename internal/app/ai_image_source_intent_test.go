@@ -1,0 +1,124 @@
+package app
+
+import (
+	"strings"
+	"testing"
+)
+
+// A model-emitted .neko action for an unambiguous real cat must not be answered
+// with NekosAPI anime art: one usage hint, no provider call, no child charge.
+// Explicit .neko and a user-picked chooser stay untouched (tested below).
+func TestAINekoRealCatIntentNoWork(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		args string
+	}{
+		{"id_cat", "kirim 2 gambar kucing random", `{"query":"kucing random","amount":2}`},
+		{"id_kitten", "gambar anak kucing lucu", `{"query":"anak kucing lucu"}`},
+		{"en_cat", "send 2 random cat pictures", `{"query":"random cat","amount":2}`},
+		{"en_kitten", "send a kitten photo", `{"query":"kitten"}`},
+		{"model_query_only", "cariin dong", `{"query":"kucing"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, replies, media := bridgeApp(t)
+			tr := newSearchTransport(t)
+			a.pending.search.Fetch = tr.fetch
+			bridgeWireAction(t, a, bridgeActionCall(t, "action_neko", tc.args))
+			bridgeDispatch(t, a, dmEvent("neko-cat-"+tc.name, passiveUser, passiveUser, tc.text))
+
+			if tr.total() != 0 || media.count(func(m *bridgeMedia) int { return m.images + m.videos }) != 0 {
+				t.Fatalf("real-cat neko reached the provider: fetches=%d", tr.total())
+			}
+			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], ".openimg") {
+				t.Fatalf("hint=%q, want one correction naming the real-cat provider", replies.texts)
+			}
+			rows := passiveLedger(t, a)
+			if len(rows) != 1 || rows[0].Command != "rhin" || rows[0].Status != "refunded" {
+				t.Fatalf("ledger=%+v, want only the refunded AI lease", rows)
+			}
+		})
+	}
+}
+
+// Anime/catgirl wording and the source itself keep the normal NekosAPI path.
+func TestAINekoAnimeIntentAllowed(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		args string
+		want int
+	}{
+		{"catgirl_anime", "kirim 2 gambar catgirl anime", `{"query":"catgirl","amount":2}`, 2},
+		{"neko_slang", "kirim gambar neko", `{"query":"neko"}`, 5},
+		{"anime_cat", "gambar kucing anime", `{"query":"kucing","amount":1}`, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, replies, media := bridgeApp(t)
+			tr := newSearchTransport(t)
+			a.pending.search.Fetch = tr.fetch
+			bridgeWireAction(t, a, bridgeActionCall(t, "action_neko", tc.args))
+			event := dmEvent("neko-anime-"+tc.name, passiveUser, passiveUser, tc.text)
+			bridgeDispatch(t, a, event)
+			assertSearchCountTurn(t, a, replies, media, tr, event, tc.want, -1)
+			if tr.param("api.nekosapi.com", "limit") == "" {
+				t.Fatal("NekosAPI was not queried")
+			}
+		})
+	}
+}
+
+// A real-cat request routed to the general image provider is unaffected.
+func TestAIOpenImageRealCatAllowed(t *testing.T) {
+	a, replies, media := bridgeApp(t)
+	tr := newSearchTransport(t)
+	a.pending.search.Fetch = tr.fetch
+	bridgeWireAction(t, a, bridgeActionCall(t, "action_openimg", `{"query":"kucing","amount":2}`))
+	event := dmEvent("openimg-real-cat", passiveUser, passiveUser, "kirim 2 gambar kucing random")
+	bridgeDispatch(t, a, event)
+	assertSearchCountTurn(t, a, replies, media, tr, event, 2, -1)
+}
+
+// The chooser is a user decision: the model asks, the user taps Neko, and the
+// picked source still runs even though the query says "kucing".
+func TestAINekoChooserTapUnaffected(t *testing.T) {
+	a, _, media := bridgeApp(t)
+	interactive := &captureInteractive{}
+	a.pending.cmdDeps.InteractiveSender = interactive
+	tr := newSearchTransport(t)
+	a.pending.search.Fetch = tr.fetch
+	bridgeWireAction(t, a, bridgeActionCall(t, "action_image_source_chooser",
+		`{"msg":"pilih source dulu","query":"kucing","amount":2}`))
+	bridgeDispatch(t, a, dmEvent("neko-chooser-src", passiveUser, passiveUser, "kirim 2 gambar kucing random"))
+	if len(interactive.sent) != 1 {
+		t.Fatalf("chooser sent=%d", len(interactive.sent))
+	}
+	if tr.total() != 0 {
+		t.Fatal("chooser fetched before the user picked a source")
+	}
+	row := chooserRowID(t, interactive.sent[0], "Neko")
+	bridgeDispatch(t, a, chooserListClick("neko-chooser-pick", row))
+	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 2 {
+		t.Fatalf("images sent=%d, want the picked Neko amount 2", got)
+	}
+	if tr.param("api.nekosapi.com", "limit") != "2" {
+		t.Fatalf("picked provider limit=%q, want 2", tr.param("api.nekosapi.com", "limit"))
+	}
+}
+
+// An explicit .neko command is the user's own choice and keeps working.
+func TestExplicitNekoRealCatUnaffected(t *testing.T) {
+	a, _, media := bridgeApp(t)
+	wirePassive(t, a, "unused", false)
+	tr := newSearchTransport(t)
+	a.pending.search.Fetch = tr.fetch
+	bridgeDispatch(t, a, dmEvent("explicit-neko-cat", passiveUser, passiveUser, ".neko kucing"))
+	if tr.param("api.nekosapi.com", "limit") == "" {
+		t.Fatal("explicit .neko did not query NekosAPI")
+	}
+	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 5 {
+		t.Fatalf("images sent=%d, want the command default 5", got)
+	}
+}

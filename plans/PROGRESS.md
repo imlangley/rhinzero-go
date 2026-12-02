@@ -4758,3 +4758,100 @@ retained historical, not rehashed as fake current reads. **Await user approval.*
   policy, DM Danbooru gate is stricter than V1, admin metadata mismatch fails
   closed). Device rendering, live providers and Pixiv token flow are still
   unproven.
+
+## Lane fix/pinvid-batch-gis-20261202 - 2026-12-02 (implemented, NOT executed)
+- Base `cbbe36178b063a5bfc722e740d554dda70f92b30` (worktree
+  `.slim/worktrees/fix-pinvid-gis-20261202`). Scope write:
+  `internal/commands/search_cmds.go`, `internal/commands/search_cmds_test.go`,
+  `internal/commands/search_pager_test.go`,
+  `internal/commands/search_pager_next_test.go`,
+  `internal/commands/search_album_test.go`,
+  `internal/app/ai_search_provider_regression_test.go`,
+  `internal/app/ai_image_count_regression_test.go`, `plans/PROGRESS.md`.
+- CP1 semantics (from V1 `helpers/Events/search.js:511-723`): `.gis` sent ONE
+  random image; `.pinvid` without `--geser` sent ONE random video and WITH
+  `--geser` sent ONE interactive video carousel (never sequential bubbles).
+  Operator asked `.gis` to follow the shared image batch/pager default. The
+  default counts and `.gis` batching below are CANDIDATE semantics, not
+  operator-approved final.
+- `.pinvid` changes: default amount `search.DefaultAmount` (5) is grouped into
+  ONE stanza; `--geser N` groups N. Each downloaded video is guarded
+  (`search.ValidateVideoInput`, size+container), normalized with
+  `ffmpeg.NormalizeVideoForWhatsApp`, and re-validated before upload/send. A
+  single result (`--geser 1` or one pin found) sends one ordinary video. N>1
+  sends a native carousel by default, or a native video album when
+  `--album`/saved batch style selects album and `GalleryAlbumMessenger` exists.
+  Missing seam is a typed `UsageError` BEFORE the provider call (no sequential
+  fallback); prepare failure sends nothing; an ambiguous send is returned once,
+  never replayed. `--page` still rejected (V1 had no pinvid pager).
+- Caption change: `batchCaption` used the page size as denominator with an absolute
+  index, so page 2 read `gambar 9-16 dari 8`; it now reads
+  `gambar 9-16 dari 16`. `search_album_test.go` expectation updated from
+  `3-4 dari 2` to `3-4 dari 4` and a screenshot-shaped 9-16 case added.
+- `.gis` changes: default amount `search.DefaultAmount` (5); pool shuffled once
+  and retained in existing `searchMemory` keyed by chat/sender/command/query;
+  `--geser`/`--page` page client-side through `sendImageBatchWithStyle` (carousel
+  default, album fallback) and `sendSearchPager`; typed `--page` refetches like
+  `.pin`; an expired pager tap answers honestly; a one-result page is sent as a
+  plain image and still gets the pager when a page remains.
+- Tests updated/added (NOT run by this lane): pinvid single result one ordinary
+  normalized video, default batch (no flag) 5 cards in one carousel, album style
+  one video album (MP4 specs, no carousel/sequential), missing seams typed usage
+  before provider, all-or-nothing prepare failure, no-replay ambiguous send,
+  unmeasurable video fails closed; gis default batch + no-repeat pager
+  continuation, default carousel (one stanza, Next id), single-result direct send
+  with pager, exhausted page; caption denominator 9-16 dari 16. Stale assertions
+  repaired: `TestGoogleImageCountLane` (explicit count + pager),
+  `TestSearchGISCountStateMachine` (default 5 + pager),
+  `TestAIImageSearchCountAllSources` pinvid row replaced by
+  `TestAIImageSearchPinvidCarousel` (real ffmpeg MP4, upload seam, one stanza,
+  10 video cards, no standalone videos). Existing sequential pinvid tests were
+  replaced (they asserted the removed multi-send).
+- Limitations: no gate was run (operator reserves execution), so every result
+  here is implemented/unverified, not fixed/pass. Device playback of the
+  normalized single video, carousel, and album remains UNVERIFIED; offline
+  tests prove container/normalization/stanza wiring only. ffmpeg/ffprobe
+  dependent pinvid tests skip when the binaries are absent. Album device
+  rendering is unproven (same native album path the gallery already flags).
+  `.gis` pools over the 64 KiB memory entry cap are not retained, so a later
+  tap answers "expired" honestly.
+
+## Screenshot batch reconciliation - 2026-12-02 (gates PASS; device QA pending; not committed/deployed)
+
+- Base `cbbe36178b06`; integration worktree
+  `.slim/worktrees/integration-20261202` with all nine lane diffs copied in.
+  Parent held every execution; lanes were read/edit only.
+- Lanes reconciled (all uncommitted): `fix/pinvid-batch-gis-20261202`
+  (pinvid one-stanza carousel/album + ffmpeg normalize + GIS default 5/pager +
+  caption denominator), `fix/viewonce-feedback-20261202` (rvo UsageError/PTT
+  routing/mention guard, rvome DM), `fix/ptt-waveform-20261202`
+  (64-bar `MediaSpec.Waveform`), `fix/downloader-hints-20261202` (per-command
+  hints), `fix/hide-internal-menu-20261202` (`RouteSpec.Hidden`),
+  `fix/ai-image-source-intent-20261202` (real-cat vs neko guard),
+  `fix/colong-relay-20261202` (payload relay + costs + parity docs),
+  `fix/pixiv-consent-20261202` (Ya/Batal before provider),
+  `fix/waifu-fallback-20261202` (nekos.life last resort).
+- Parent corrections during integration: Pixiv billing test now accounts
+  `credits + daily_credits` (the harness funded the daily bucket, so the old
+  profile-only read hid the single 5-credit commit); pinvid tests use a real
+  ffmpeg-produced MP4 instead of a header-only fixture; the sequential
+  partial-send tests were replaced by all-or-nothing batch tests (failed
+  prepare sends no stanza); `ai_confirm` and `colongplay` are `Hidden`
+  (`listmenu:false` parity) and the full-menu harness registers the relay;
+  unused `mp4Bytes` helper removed.
+- Parent gates, serial, `GOMAXPROCS=2`, `-p 1 -parallel 1`:
+  `go build ./...` PASS, `go vet ./...` PASS, `golangci-lint run` 0 issues,
+  `gofmt -l` clean on changed Go files, `git diff --check` clean,
+  `go test -count=1 -shuffle=on -timeout=1800s ./...` PASS (app 389s,
+  commands 34s, dispatch 0.99s; full log
+  `%TEMP%\opencode\integration-full-3.log`).
+- Decisions honored: pinvid default 5 in one album/carousel (no bubble flood),
+  GIS default 5 with pager memory, rvome DM vs rvo in-chat, colong 6-digit
+  sender-bound one-shot TTL 10m cap 20, Pixiv consent always via buttons even
+  with `--confirm`, waifu fallback chain never crosses SFW/NSFW.
+- Implemented + offline-tested only. Device-unverified: pinvid playback of the
+  normalized video/carousel/album, VN waveform rendering, view-once with real
+  payload, `.colong`/`.cp` round trip, Pixiv Ya/Batal tap and image delivery,
+  waifu fallback (VPS evidence: waifu.im DNS NXDOMAIN, nekos.best ASN 403,
+  nekos.life 200 JPEG but only one image). No commit, push, merge or deploy;
+  production remains `cbbe36178b06`.

@@ -10,12 +10,9 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-// TestSearchGISCountStateMachine is the count-lane app proof: a real inbound
-// `.gis <q> --geser 10` must actually deliver ten distinct images through the
-// dispatcher + provider + media seam (the old handler always sent one), while
-// the default request keeps v1's single random image.
 func TestSearchGISCountStateMachine(t *testing.T) {
 	a, replies := e2eApp(t)
 	const (
@@ -73,22 +70,38 @@ func TestSearchGISCountStateMachine(t *testing.T) {
 	if !strings.Contains(media.captions[0], "1-10") {
 		t.Fatalf("count caption = %q, want the 1-10 range", media.captions[0])
 	}
-	if len(interactive.sent) != 0 {
-		t.Fatalf(".gis count opened %d pagers, want none (the provider has no page API)", len(interactive.sent))
+	if len(interactive.sent) != 1 || !pagerOffers(interactive.sent[0], "--page 2") {
+		t.Fatalf(".gis count pagers = %d, want one Lagi for page 2", len(interactive.sent))
 	}
 	if len(replies.texts) != 0 {
 		t.Fatalf(".gis count sent text bubbles: %v", replies.texts)
 	}
 
-	// V1 default: no count still means exactly one image, no batch.
+	// The default now follows the shared batch default (search.DefaultAmount).
 	media.images, media.captions = nil, nil
+	interactive.sent = nil
 	if got := a.HandleInboundMessage(context.Background(), dmEvent("GIS-COUNT-1", chat, owner, ".gis sakura")); got != dispatch.ResultOK {
 		t.Fatalf(".gis default dispatch = %v", got)
 	}
-	if len(media.images) != 1 {
-		t.Fatalf(".gis default sent %d images, want v1's single image", len(media.images))
+	if len(media.images) != search.DefaultAmount {
+		t.Fatalf(".gis default sent %d images, want %d", len(media.images), search.DefaultAmount)
 	}
-	if len(interactive.sent) != 0 || len(replies.texts) != 0 {
-		t.Fatalf("single .gis added interactive=%d text=%v", len(interactive.sent), replies.texts)
+	if !strings.Contains(media.captions[0], "1-5") {
+		t.Fatalf("default caption = %q, want the 1-5 range", media.captions[0])
 	}
+	if len(interactive.sent) != 1 || !pagerOffers(interactive.sent[0], "--page 2") {
+		t.Fatalf(".gis default pagers = %d, want one Lagi for page 2", len(interactive.sent))
+	}
+	if len(replies.texts) != 0 {
+		t.Fatalf(".gis default sent text bubbles: %v", replies.texts)
+	}
+}
+
+func pagerOffers(msg *waE2E.Message, want string) bool {
+	for _, b := range msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons() {
+		if strings.Contains(b.GetButtonParamsJSON(), want) {
+			return true
+		}
+	}
+	return false
 }

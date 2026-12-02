@@ -7,7 +7,7 @@
 | --- | ---: | --- |
 | owner.js | 33 | 1 PARITY (.set), sisanya DEFERRED M7 (owner-only ops) |
 | group.js | 19 | 9 MOCKED_UP (M6 core), 10 DEFERRED M7 |
-| tools.js | 20 | 1 MOCKED_UP-opsional, 16 DEFERRED M7, 3 REJECTED |
+| tools.js | 20 | 1 MOCKED_UP-opsional, 16 DEFERRED M7, 1 REJECTED, 2 PARITY (restored 2026-12-02) |
 | downloader.js | 14 | 8 MOCKED_UP (M5), 6 DEFERRED M7 |
 | search.js | 15 | DEFERRED M7 (lirik tetap M7; gis opsional M4.3b) |
 | maker.js | 13 | 1 PARITY (.s sticker), 6 MOCKED_UP M4, 6 DEFERRED M7 |
@@ -107,8 +107,8 @@ Status: P=PARITY, M=MOCKED_UP, D=DEFERRED, R=REJECTED. Milestone = target; M7 = 
 | img2prompt | tomprompt, imgtoprompt, imagetoprompt, image2prompt | tools.js:327 | Deskripsi gambar jadi prompt (vision) | D | M7 | vision sudah core; command ini ekor |
 | ss | ssweb | tools.js:516 | Screenshot URL | D | M7 | butuh headless browser |
 | getchid | getchannelid, getsaluranid, getidsaluran | tools.js:601 | ID channel dari link channel | D | M7 | - |
-| colongplay | cp | tools.js:707 | Ambil payload media tertunda via kode | R | - | mekanisme pending-payload v1-specific |
-| colong | c | tools.js:728 | Ambil media tertunda (view-once) | R | - | idem; rvome cukup |
+| colongplay | cp | tools.js:683 | Tampilkan ulang payload .colong sekali pakai | P | - | restored 2026-12-02: RAM relay, sender-bound, 6-digit, 10m, cap 20 |
+| colong | c | tools.js:704 | Salin payload proto pesan yang di-reply ke DM | P | - | restored 2026-12-02: sumber env.Quoted.RawQuoted (Go tak punya message store) |
 | removebg | rbg, rmbg | tools.js:760 | Hapus background gambar | D | M7 | API eksternal |
 | objectdetection | - | tools.js:794 | Deteksi objek gambar | D | M7 | - |
 | hextorgba | rgbatohex, change | tools.js:845 | Konversi warna hex ke rgba | R | - | utilitas trivia, tidak dipakai |
@@ -341,7 +341,8 @@ Deferred 100% by default; daftar ini yang mengunci minimal set:
 **Di luar core (default DEFERRED M7):**
 - converter, tools (pdf/remini/enhance/transcribe/whatmusic/ss/removebg/objectdetection), search providers (booru/pixiv/waifu/neko/pinterest/gis), pack, profile-extra, broadcast, games, tts, lyrics, personal (reminder/checklist), am premium, document
 - owner-only ops (backup/update/listgc/listuser/dll) - ekor M7
-- REJECTED v2: colongplay/colong, hextorgba, reloadevents, ZAPO_* env, HOT_RELOAD_EVENTS/DETECTOR_FILE_WATCH, update (self-update via git; v2 pakai systemd saja)
+- REJECTED v2: hextorgba, reloadevents, ZAPO_* env, HOT_RELOAD_EVENTS/DETECTOR_FILE_WATCH, update (self-update via git; v2 pakai systemd saja)
+- RESTORED 2026-12-02: colongplay/colong (RAM relay dari Quoted.RawQuoted; `.colongplay` Hidden dari katalog seperti `listmenu:false` v1)
 
 ---
 

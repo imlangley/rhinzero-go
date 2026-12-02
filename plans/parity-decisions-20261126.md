@@ -16,6 +16,16 @@ Session notes (operator-authorized record; parent still owns `plans/PROGRESS.md`
 
 Ruangan MBE: `.upswownergc` + semua AM tetap excluded (keputusan 2026-11-26).
 
+## Restored decision (2026-12-02, operator)
+
+`.colong`/`.c` + `.colongplay`/`.cp` dipulihkan dari daftar rejected. Relay ini alat
+debug payload: menampilkan proto persis yang dikirim fitur bot, bukan jalan pintas
+privasi. Batas tetap: hanya pesan yang di-reply oleh pemanggil, sender-bound, sekali
+pakai, TTL 10 menit, cap 20. Go memakai `env.Quoted.RawQuoted` karena tidak ada message
+store. `.colongplay` tetap tersembunyi dari `.menu` (`RouteSpec.Hidden`, parity `listmenu:false`).
+Catatan: `RawQuoted` adalah proto yang disematkan klien pada quote (bukan salinan store
+penuh); payload media memuat mediaKey/URL sensitif dan hanya dikirim ke DM pengirim.
+
 ## Status sesi (Lane C + A selesai, gate hijau)
 
 - Lane C (5 item API): selesai + test. Files: `internal/xterm/*`, `internal/ai/provider/{client,imageedit}*.go`, `internal/ai/tools/{builtin,registry,gateway_test}.go`, `internal/config/env.go` (alias TERMAI_*), `internal/commands/{util_cmds,tts_cmds,ai_cmds,document_cmds}.go`, runtime.go wiring.
@@ -100,7 +110,7 @@ Missing, terurut menurut dampak:
 4. `.blacklist`/`.unblacklist` (M): data dimigrasi tapi command tidak ada; enforcement belum terlacak.
 5. `.set fquoted` (M): tidak ada konsepnya di Go.
 6. `.backup`, `.csesi` (M/S): sebelumnya sengaja tidak diport.
-7. `.setthumb`/`.setvideo` (S); `.colong`/`.colongplay` (S, `.rvome` menggantikan view-once).
+7. `.setthumb`/`.setvideo` (S).
 
 Implemented-not-wired: replay sound-sticker (S); import `response` (S): fitur ada di `custom_cmds.go` tapi import dilewati di `migrate/docs.go`, sehingga auto-response lama hilang saat migrasi.
 

@@ -840,7 +840,7 @@ func TestSearchCarouselPixivNSFWNextKeepsConfirm(t *testing.T) {
 	var sent []*waE2E.Message
 	withPagerSender(deps, &sent, nil)
 
-	if _, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", pagerOpts); err != nil {
+	if _, err := runConfirmedSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", pagerOpts); err != nil {
 		t.Fatalf("pixiv_nsfw: %v", err)
 	}
 	if len(sent) != 1 {

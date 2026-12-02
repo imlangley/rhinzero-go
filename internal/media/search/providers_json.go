@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -222,16 +223,23 @@ func (c *Client) WaifuIm(ctx context.Context, args Args, allowNSFW bool) ([]Resu
 		} `json:"items"`
 	}
 	if err := c.getJSON(ctx, endpoint, &payload); err != nil {
+		// An NSFW request must never be silently downgraded to an SFW source.
 		if allowNSFW {
 			return nil, err
 		}
 		// waifu.im can be unreachable by DNS (seen live); nekos.best exposes
 		// the same `waifu` category with a compatible response shape.
 		fallback, ferr := c.nekosBestCategory(ctx, "waifu", "Nekos.best waifu", args.Amount)
-		if ferr != nil || len(fallback) == 0 {
-			return nil, fmt.Errorf("search: waifu.im gagal, fallback nekos.best juga gagal: %w", err)
+		if ferr == nil && len(fallback) > 0 {
+			return fallback, nil
 		}
-		return fallback, nil
+		// nekos.best blocks some ASNs (HTTP 403, seen live); nekos.life serves
+		// one SFW waifu URL per call, so fewer results are returned honestly.
+		life, lerr := c.nekosLife(ctx)
+		if lerr == nil && len(life) > 0 {
+			return life, nil
+		}
+		return nil, fmt.Errorf("search: waifu.im + fallback SFW gagal: %w", errors.Join(err, ferr, lerr))
 	}
 	out := make([]Result, 0, len(payload.Items))
 	for _, item := range payload.Items {
@@ -363,6 +371,27 @@ func (c *Client) nekosBestCategory(ctx context.Context, category, label string, 
 		})
 	}
 	return trimResults(dedupeResults(out), amount), nil
+}
+
+// nekosLife fetches one SFW waifu image from nekos.life, whose v2 endpoint
+// returns a single `{"url":...}` object. One request yields one result; the
+// caller must not be told a full batch arrived.
+func (c *Client) nekosLife(ctx context.Context) ([]Result, error) {
+	var payload struct {
+		URL string `json:"url"`
+	}
+	if err := c.getJSON(ctx, "https://nekos.life/api/v2/img/waifu", &payload); err != nil {
+		return nil, err
+	}
+	if !httpURL(payload.URL) {
+		return nil, fmt.Errorf("search: nekos.life URL tidak valid: %q", compactText(payload.URL, 80))
+	}
+	return []Result{{
+		URL:    payload.URL,
+		Source: payload.URL, // no landing page is exposed; never invent one
+		Title:  "Nekos.life waifu #1",
+		Body:   "Rating: safe",
+	}}, nil
 }
 
 // ── openverse ───────────────────────────────────────────────────────────────

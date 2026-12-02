@@ -401,9 +401,6 @@ func TestSearchMemoryBounds(t *testing.T) {
 	}
 }
 
-// TestGoogleImageCountLane proves the count extension: the default stays v1's
-// single image, and an explicit --geser N sends N distinct images with no
-// invented pager.
 func TestGoogleImageCountLane(t *testing.T) {
 	urls := pinURLs(12)
 	client := &fakeSearchClient{google: urls, imageBytesByURL: pinBytes(t, urls)}
@@ -425,16 +422,11 @@ func TestGoogleImageCountLane(t *testing.T) {
 			}
 		}
 	}
-	if len(sent) != 0 {
-		t.Fatalf("gis count sent %d interactive messages, want none (no pager)", len(sent))
+	if len(sent) != 1 {
+		t.Fatalf("gis count interactive = %d, want the pager", len(sent))
 	}
-
-	media.images = nil
-	if _, err := runSearch(t, reg, media, "gis", "sakura", pagerOpts); err != nil {
-		t.Fatalf("gis default: %v", err)
-	}
-	if len(media.images) != 1 {
-		t.Fatalf("gis default images = %d, want v1's single image", len(media.images))
+	if got := pagerButtons(t, sent[0])["Lagi"]; got != ".gis sakura --geser 4 --page 2" {
+		t.Fatalf("Lagi id = %q", got)
 	}
 }
 
