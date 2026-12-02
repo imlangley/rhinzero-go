@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,12 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	}
 	if req.Source == "image_source_chooser" {
 		req.Config = aiChooserConfigWithAmount(req)
+	}
+	// NekosAPI serves anime neko/catgirl art; a real-cat request must not be
+	// answered with it. Explicit `.neko` and a user-picked chooser never reach
+	// this bridge.
+	if aiNekoRealCatQuery(req, aiTurnUserText(env)) {
+		return a.aiActionNoWork(ctx, dispatcher, env, "NekosAPI cuma punya gambar neko/anime, bukan kucing asli. Untuk kucing asli, pakai .openimg atau .gis ya.")
 	}
 	if req.Output {
 		if outputs == nil || dispatcher.Reply == nil {
@@ -271,6 +278,38 @@ func aiNSFWSearchPrompt(source string) string {
 		return "Cari Waifu.im mode NSFW (konten eksplisit)?"
 	}
 	return "Pencarian NSFW?"
+}
+
+// aiNekoRealCatQuery reports a model-emitted `.neko` action for an
+// unambiguous real-cat subject. The sender's own wording wins when it mentions
+// cats at all; the model query is only the fallback signal.
+func aiNekoRealCatQuery(req actions.Request, userText string) bool {
+	if req.Source != "neko" {
+		return false
+	}
+	if aiCatMention(userText) {
+		return aiRealCatOnly(userText)
+	}
+	var cfg struct {
+		Query string `json:"query"`
+	}
+	_ = json.Unmarshal(req.Config, &cfg)
+	return aiRealCatOnly(cfg.Query)
+}
+
+var (
+	aiRealCatWords  = regexp.MustCompile(`(?i)\b(?:kucing(?:nya)?|cats?|kitt(?:en|ens|y|ies))\b`)
+	aiAnimeCatWords = regexp.MustCompile(`(?i)\b(?:neko|catgirls?|anime|waifu|manga|chibi|kawaii|fanart)\b|cat\s+girls?`)
+)
+
+func aiCatMention(text string) bool {
+	return aiRealCatWords.MatchString(text) || aiAnimeCatWords.MatchString(text)
+}
+
+// aiRealCatOnly is the narrow classifier: a real-cat word and no anime/catgirl
+// marker in the same text. Ambiguous or anime wording stays allowed.
+func aiRealCatOnly(text string) bool {
+	return aiRealCatWords.MatchString(text) && !aiAnimeCatWords.MatchString(text)
 }
 
 func (a *App) aiActionNoWork(ctx context.Context, dispatcher *dispatch.Dispatcher, env ingest.Envelope, hint string) (ai.ToolResult, error) {

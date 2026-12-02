@@ -495,15 +495,14 @@ func resultCaption(fallbackTitle string, result search.Result, index int) string
 	return b.String()
 }
 
-// batchCaption merges the batch detail into the first image's caption so the
-// album and its range arrive as one bubble. first/last are the planned index
-// range, total the planned count; delivery may still skip unreadable items.
+// batchCaption merges the batch range into the first item's caption. last is
+// the absolute end, so page 2 of 8x2 reads "9-16 dari 16", not "dari 8".
 func batchCaption(title, query string, result search.Result, first, last, total int) string {
 	caption := resultCaption(title, result, first)
 	if total <= 1 {
 		return caption
 	}
-	detail := fmt.Sprintf("gambar %d-%d dari %d", first, last, total)
+	detail := fmt.Sprintf("gambar %d-%d dari %d", first, last, last)
 	if query != "" {
 		detail = fmt.Sprintf("hasil %q · %s", query, detail)
 	}
@@ -1039,9 +1038,6 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 
 // ── .gis / .googleimage family ─────────────────────────────────────────────
 
-// googleImageCmd ports v1 search.js:511-582 (one random image) and extends it
-// with an explicit count: `--geser N` sends N unique images. Google's XTerm
-// endpoint takes only a query, so no page cursor is invented.
 func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 	usageText := searchUsage("cari gambar di google",
 		".googleimage [kata kunci]",
@@ -1050,38 +1046,51 @@ func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		// V1 always sent ONE random image and ignored a count (search.js:496-568
-		// picks a random URL; the Next button re-rolled). A count is a new
-		// capability: keep 1 as the default, and an explicit --geser N sends N
-		// unique images through the shared batch sender (no invented page API).
-		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), 1)
+		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
-		urls, err := sc.client.GoogleImages(ctx, q.Text)
-		if err != nil {
-			return failProvider(cc, "gis", "", err)
+		key := searchMemoryKey(cc.Envelope.ChatJID, cc.Envelope.SenderJID, cc.Envelope.Command, q.Text)
+		var urls []string
+		if q.Page > 1 {
+			urls = sc.mem.list(key)
 		}
-		if len(urls) == 0 {
-			return &dispatch.UsageError{Message: "Tidak ditemukan!"}
+		switch {
+		case urls != nil:
+			sc.mem.storeList(key, urls)
+		case q.Page > 1 && interactiveTap(cc.Envelope.Raw):
+			return &dispatch.UsageError{Message: "halaman lanjutan udah kedaluwarsa, ulangi dari halaman 1 dulu ya."}
+		default:
+			fetched, err := sc.client.GoogleImages(ctx, q.Text)
+			if err != nil {
+				return failProvider(cc, "gis", "", err)
+			}
+			if len(fetched) == 0 {
+				return &dispatch.UsageError{Message: "Tidak ditemukan!"}
+			}
+			urls = pickUnique(fetched, len(fetched))
+			sc.mem.storeList(key, urls)
 		}
-		if q.Amount <= 1 {
-			rawURL := urls[rand.Intn(len(urls))] //nolint:gosec // cosmetic pick, not security
-			result := search.GoogleImageResult(rawURL, q.Text)
-			if err := sc.sendImage(ctx, cc, resultCaption("Google Image Search", result, 1), result); err != nil {
+		offset := (q.Page - 1) * q.Amount
+		if offset >= len(urls) {
+			return &dispatch.UsageError{Message: "Hasil berikutnya udah habis."}
+		}
+		end := min(offset+q.Amount, len(urls))
+		results := make([]search.Result, 0, end-offset)
+		for _, rawURL := range urls[offset:end] {
+			results = append(results, search.GoogleImageResult(rawURL, q.Text))
+		}
+		pager := searchPager{text: q.Text, amount: q.Amount, page: q.Page}
+		hasNext := len(urls) > end
+		if len(results) == 1 {
+			if err := sc.sendImage(ctx, cc, resultCaption("Google Image Search", results[0], offset+1), results[0]); err != nil {
 				cc.MarkMediaFailed()
 				return fmt.Errorf("gis: %w", err)
 			}
+			sc.sendSearchPager(ctx, cc, "Google Image Search", pager, hasNext)
 			return nil
 		}
-		picked := pickUnique(urls, q.Amount)
-		results := make([]search.Result, 0, len(picked))
-		for _, rawURL := range picked {
-			results = append(results, search.GoogleImageResult(rawURL, q.Text))
-		}
-		if _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Google Image Search", q.Text, results, 0, searchPager{
-			text: q.Text, amount: q.Amount, page: 1,
-		}, false); err != nil {
+		if _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Google Image Search", q.Text, results, offset, pager, hasNext); err != nil {
 			return fmt.Errorf("gis: %w", err)
 		}
 		return nil
@@ -1102,9 +1111,6 @@ func pickUnique(pool []string, n int) []string {
 
 // ── .pinvid family ─────────────────────────────────────────────────────────
 
-// pinterestVideoCmd ports v1 search.js:584-723. v1 resolved the download URL
-// per pin and sent a carousel with --geser or a single video otherwise; this
-// text-first port sends the first `Amount` resolvable videos sequentially.
 func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 	usageText := searchUsage("cari video pinterest",
 		".pinterestvideo [kata kunci]",
@@ -1113,14 +1119,24 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable("")
 		}
-		q := search.ParseArgs(cc.Envelope.RawArgs, search.DefaultAmount)
+		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
 		if q.Page > 1 {
-			// v1 had no pinvid pager and re-rolled on every request; honoring
-			// --page against a random re-scrape would replay page 1 silently.
 			return &dispatch.UsageError{Message: "pinvid belum dukung halaman, ulangi perintah buat hasil baru ya."}
+		}
+		albumStyle := sc.deps.batchAlbumRequested(cc.Envelope.RawArgs)
+		if q.Amount > 1 {
+			if albumStyle {
+				if _, ok := sc.deps.Media.(GalleryAlbumMessenger); !ok {
+					return &dispatch.UsageError{Message: "mode album belum aktif untuk pinvid; pakai .set batch carousel ya."}
+				}
+			} else if sc.deps.InteractiveSender == nil {
+				return &dispatch.UsageError{Message: "pinvid banyak video butuh kirim carousel yang belum aktif di sini; coba --geser 1 ya."}
+			} else if _, ok := sc.deps.Media.(menuHeaderPreparer); !ok {
+				return &dispatch.UsageError{Message: "pinvid banyak video butuh kirim carousel yang belum aktif di sini; coba --geser 1 ya."}
+			}
 		}
 		pins, err := sc.client.PinterestVideos(ctx, q.Text)
 		if err != nil {
@@ -1132,49 +1148,135 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 		if len(pins) > q.Amount {
 			pins = pins[:q.Amount]
 		}
-		total := len(pins)
-		sent := 0
-		for _, pin := range pins {
-			if err := ctx.Err(); err != nil {
-				cc.MarkMediaFailed()
-				return fmt.Errorf("pinvid: kirim %d/%d video lalu dibatalkan: %w", sent, total, err)
-			}
-			videoURL, err := sc.client.PinterestVideoDownload(ctx, pin.Link)
+		if len(pins) == 1 {
+			return sc.sendPinVideo(ctx, cc, pins[0])
+		}
+		if albumStyle {
+			return sc.sendPinterestVideoAlbum(ctx, cc, pins)
+		}
+		return sc.sendPinterestVideoCarousel(ctx, cc, q.Text, pins)
+	}
+}
+
+func (sc *searchCmds) sendPinVideo(ctx context.Context, cc *dispatch.CommandContext, pin search.Pin) error {
+	data, err := sc.pinVideoBytes(ctx, pin)
+	if err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("pinvid: %w", err)
+	}
+	title := pin.Title
+	if title == "" {
+		title = "Pinterest video"
+	}
+	if err := sc.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, title, data); err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("pinvid send: %w", err)
+	}
+	return nil
+}
+
+func (sc *searchCmds) pinVideoBytes(ctx context.Context, pin search.Pin) ([]byte, error) {
+	videoURL, err := sc.client.PinterestVideoDownload(ctx, pin.Link)
+	if err != nil {
+		return nil, fmt.Errorf("resolusi: %w", err)
+	}
+	if videoURL == "" {
+		return nil, fmt.Errorf("tidak ada URL video untuk %s", pin.Link)
+	}
+	data, err := sc.client.Video(ctx, videoURL)
+	if err != nil {
+		return nil, fmt.Errorf("unduh: %w", err)
+	}
+	if _, err := search.ValidateVideoInput(data, search.MaxVideoBytes); err != nil {
+		return nil, err
+	}
+	data, err = ffmpeg.NormalizeVideoForWhatsApp(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("normalisasi: %w", err)
+	}
+	if _, err := search.ValidateVideoInput(data, search.MaxVideoBytes); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (sc *searchCmds) sendPinterestVideoCarousel(ctx context.Context, cc *dispatch.CommandContext, query string, pins []search.Pin) error {
+	prep, ok := sc.deps.Media.(menuHeaderPreparer)
+	if !ok || sc.deps.InteractiveSender == nil {
+		return &dispatch.UsageError{Message: "pinvid banyak video butuh kirim carousel yang belum aktif di sini; coba --geser 1 ya."}
+	}
+	cards := make([]interactive.CarouselCard, 0, len(pins))
+	for i, pin := range pins {
+		if err := ctx.Err(); err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinvid: siapkan %d/%d video lalu dibatalkan: %w", i, len(pins), err)
+		}
+		data, err := sc.pinVideoBytes(ctx, pin)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinvid: siapkan %d/%d video gagal: %w", i, len(pins), err)
+		}
+		leaf, err := prep.PrepareMediaLeaf(ctx, "video", data)
+		if err != nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinvid: unggah %d/%d video gagal: %w", i+1, len(pins), err)
+		}
+		video := leaf.GetVideoMessage()
+		if video == nil {
+			cc.MarkMediaFailed()
+			return fmt.Errorf("pinvid: media leaf %d/%d bukan video", i+1, len(pins))
+		}
+		title := pin.Title
+		if title == "" {
+			title = "Pinterest video"
+		}
+		cards = append(cards, interactive.CarouselCard{
+			VideoLeaf: video,
+			Body:      title,
+			CTAURL:    httpSourceURL(pin.Link),
+		})
+	}
+	msg, err := interactive.BuildCarousel("Pinterest Video", fmt.Sprintf("Hasil %q (%d video)", query, len(cards)), "", cards)
+	if err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("pinvid carousel build: %w", err)
+	}
+	if err := sc.deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("pinvid carousel kirim: %w", err)
+	}
+	return nil
+}
+
+func (sc *searchCmds) sendPinterestVideoAlbum(ctx context.Context, cc *dispatch.CommandContext, pins []search.Pin) error {
+	album, ok := sc.deps.Media.(GalleryAlbumMessenger)
+	if !ok {
+		return &dispatch.UsageError{Message: "mode album belum aktif untuk pinvid; pakai .set batch carousel ya."}
+	}
+	to, err := types.ParseJID(cc.Envelope.ChatJID)
+	if err != nil {
+		return fmt.Errorf("pinvid album: %w", err)
+	}
+	sources := make([]wa.AlbumSource, len(pins))
+	for i, pin := range pins {
+		sources[i] = func(ctx context.Context) (wa.MediaSpec, error) {
+			data, err := sc.pinVideoBytes(ctx, pin)
 			if err != nil {
-				// A pin we cannot resolve is a real failure, not something to
-				// silently skip: report where we stopped with the actual count.
-				cc.MarkMediaFailed()
-				return fmt.Errorf("pinvid: kirim %d/%d video gagal (resolusi): %w", sent, total, err)
-			}
-			if videoURL == "" {
-				cc.MarkMediaFailed()
-				return fmt.Errorf("pinvid: kirim %d/%d video gagal: tidak ada URL video untuk %s", sent, total, pin.Link)
-			}
-			data, err := sc.client.Video(ctx, videoURL)
-			if err != nil {
-				cc.MarkMediaFailed()
-				return fmt.Errorf("pinvid: kirim %d/%d video gagal (unduh): %w", sent, total, err)
-			}
-			// Size + container guard BEFORE the bytes reach WhatsApp.
-			if _, err := search.ValidateVideoInput(data, search.MaxVideoBytes); err != nil {
-				cc.MarkMediaFailed()
-				return fmt.Errorf("pinvid: kirim %d/%d video gagal (format): %w", sent, total, err)
+				return wa.MediaSpec{}, fmt.Errorf("video %d: %w", i+1, err)
 			}
 			title := pin.Title
 			if title == "" {
 				title = "Pinterest video"
 			}
-			caption := title
-			if err := sc.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, data); err != nil {
-				// Partial delivery is a failure, not a success: keep what
-				// arrived, report the real count, never retry.
-				cc.MarkMediaFailed()
-				return fmt.Errorf("pinvid: kirim %d/%d video gagal: %w", sent, total, err)
-			}
-			sent++
+			return wa.MediaSpec{Kind: wa.MediaKindVideo, MimeType: "video/mp4", Caption: title, Data: data}, nil
 		}
-		return nil
 	}
+	result, err := album.SendAlbum(ctx, to, sources)
+	if err != nil {
+		cc.MarkMediaFailed()
+		return fmt.Errorf("pinvid album: kirim %d/%d video gagal: %w", result.Sent, len(sources), err)
+	}
+	return nil
 }
 
 // ── .animesearch ───────────────────────────────────────────────────────────
@@ -1365,7 +1467,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 	title := "Pixiv Safe"
 	if nsfw {
 		description = "cari artwork NSFW dari Pixiv"
-		usageLines = []string{".pixiv_nsfw hatsune miku --confirm"}
+		usageLines = []string{".pixiv_nsfw hatsune miku"}
 		title = "Pixiv NSFW"
 	}
 	usageText := searchUsage(description, usageLines...)
@@ -1382,15 +1484,33 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usageText}
 		}
 		if nsfw {
-			// v1 search.js:1297-1299: group use is owner/admin only, and the
-			// R-18 warning must be confirmed. Not an AdminOnly route, so the
-			// dispatcher does not fill cc.IsGroupAdmin; resolve the trusted
-			// roster state (again on every pager tap replay).
+			// v1 search.js:1297-1299: group use is owner/admin only. Not an
+			// AdminOnly route, so the dispatcher does not fill cc.IsGroupAdmin;
+			// resolve the trusted roster state (again on every pager tap replay).
 			if cc.Envelope.IsGroup && !sc.actorIsGroupAdmin(ctx, cc) {
 				return &dispatch.UsageError{Message: " Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
 			}
-			if !q.Confirm {
-				return &dispatch.UsageError{Message: " Pixiv NSFW bisa menampilkan konten R-18. Tambahin `--confirm` kalau mau lanjut."}
+			// Every fresh request needs one Ya/Batal tap, even when the legacy
+			// --confirm flag or an interactive frame type is present. Only the
+			// trusted confirmed child (the Ya tap itself) may reach the provider;
+			// a pager tap is a new request and asks again.
+			if !isConfirmedSearch(ctx) {
+				if sc.deps == nil || sc.deps.Confirms == nil || sc.deps.InteractiveSender == nil {
+					return &dispatch.UsageError{Message: "konfirmasi Pixiv NSFW belum tersedia, coba lagi nanti."}
+				}
+				rawArgs := fmt.Sprintf("%s --geser %d --page %d --confirm", q.Text, q.Amount, q.Page)
+				inv := dispatch.NestedInvocation{
+					Command: "pixiv_nsfw", RawArgs: rawArgs, Args: strings.Fields(rawArgs),
+				}
+				if err := sc.deps.Confirms.Offer(ctx, cc.Reply, cc.Envelope,
+					"Cari artwork Pixiv NSFW (R-18/eksplisit)?",
+					"pencarian NSFW jalan setelah kamu tap", "Ya, cari",
+					ConfirmPayload{Kind: "image_search", Inv: inv}); err != nil {
+					return err
+				}
+				// The prompt is out; refund this offer frame in full so the
+				// confirmed child is the single 5-credit charge (ai_confirm is 0).
+				return &dispatch.UsageError{}
 			}
 		}
 		results, err := sc.client.Pixiv(ctx, q.Args(), mode)

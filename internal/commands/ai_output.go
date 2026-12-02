@@ -194,14 +194,14 @@ func (o *AIOutputs) SetResume(fn func(context.Context, *dispatch.CommandContext,
 // command string can reach dispatch through this route.
 func (o *AIOutputs) Register(reg *dispatch.Registry) error {
 	if err := reg.Register(dispatch.RouteSpec{
-		Name: "ai_choice", Category: "ai",
+		Name: "ai_choice", Category: "ai", Hidden: true,
 		Description: "Lanjut pilihan AI (token sekali pakai)",
 		Handler:     o.choiceHandler(),
 	}); err != nil {
 		return err
 	}
 	// Only a semantic continuation starts a new paid AI text turn.
-	return reg.Register(dispatch.RouteSpec{Name: "ai_continue", Category: "ai", Description: "Lanjut percakapan AI", Handler: o.choiceHandler()})
+	return reg.Register(dispatch.RouteSpec{Name: "ai_continue", Category: "ai", Hidden: true, Description: "Lanjut percakapan AI", Handler: o.choiceHandler()})
 }
 
 func aiOutputScope(env ingest.Envelope) string {

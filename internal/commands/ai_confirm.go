@@ -28,6 +28,19 @@ const (
 // queued, so no reset was claimed.
 var ErrAIResetQueueFull = errors.New("commands: ai reset queue full")
 
+// confirmedSearchKey marks the nested child of a user-confirmed image search, so
+// the child runs the provider instead of asking for consent a second time.
+type confirmedSearchKey struct{}
+
+func withConfirmedSearch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, confirmedSearchKey{}, true)
+}
+
+func isConfirmedSearch(ctx context.Context) bool {
+	confirmed, _ := ctx.Value(confirmedSearchKey{}).(bool)
+	return confirmed
+}
+
 // ConfirmPayload is the trusted action a Ya tap must run.
 type ConfirmPayload struct {
 	Kind  string // "reset_bulk" | "group_action" | "image_search"
@@ -71,7 +84,7 @@ func (c *Confirms) SetGroupExecutor(fn func(context.Context, dispatch.NestedInvo
 // occupied that lane.
 func (c *Confirms) Register(reg *dispatch.Registry) error {
 	return reg.Register(dispatch.RouteSpec{
-		Name: "ai_confirm", Category: "ai",
+		Name: "ai_confirm", Category: "ai", Hidden: true,
 		Description: "Konfirmasi tombol sekali pakai (bulk reset / aksi grup / pencarian NSFW)",
 		Handler:     c.confirmHandler(),
 	})
@@ -250,11 +263,12 @@ func (c *Confirms) confirmHandler() dispatch.HandlerFunc {
 		case "image_search":
 			// The stored invocation already carries --confirm and the resolved
 			// amount; owner/admin/provider guards re-run inside the nested
-			// dispatch on this fresh click frame.
+			// dispatch on this fresh click frame. The consent marker tells the
+			// child it may run the provider without offering again.
 			if c.executor == nil {
 				return &dispatch.UsageError{Message: "pencarian NSFW belum bisa dijalankan dari tombol ini."}
 			}
-			if err := c.executor(ctx, e.inv); err != nil {
+			if err := c.executor(withConfirmedSearch(ctx), e.inv); err != nil {
 				return err
 			}
 			cc.MarkEffect()

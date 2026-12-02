@@ -203,19 +203,109 @@ func TestSearchPagerSkippedWhenEmptyOrUnpaged(t *testing.T) {
 		t.Fatalf("zero results sent %d interactive messages", len(sent))
 	}
 
-	// Single-image .gis and video .pinvid never get a pager.
 	client.google = []string{"https://cdn.example/g.jpg"}
 	client.imageBytes = tinySearchPNG(t)
 	if _, err := runSearch(t, reg, media, "gis", "cat", pagerOpts); err != nil {
 		t.Fatalf("gis err = %v", err)
 	}
-	client.pins = []search.Pin{{Link: "https://pin.it/x"}}
-	client.videoURL = "https://cdn.example/v.mp4"
-	client.videoBytes = mp4Bytes()
-	if _, err := runSearch(t, reg, media, "pinvid", "cat", pagerOpts); err != nil {
-		t.Fatalf("pinvid err = %v", err)
-	}
 	if len(sent) != 0 {
-		t.Fatalf("gis/pinvid sent %d interactive messages", len(sent))
+		t.Fatalf("gis sent %d interactive messages", len(sent))
+	}
+}
+
+func TestGoogleImageDefaultBatchAndPager(t *testing.T) {
+	urls := pinURLs(7)
+	client := &fakeSearchClient{google: urls, imageBytesByURL: pinBytes(t, urls)}
+	media := &fakeMedia{}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "gis", "sakura", pagerOpts); err != nil {
+		t.Fatalf("gis default: %v", err)
+	}
+	first := append([][]byte(nil), media.images...)
+	if len(first) != 5 {
+		t.Fatalf("gis default images = %d, want search.DefaultAmount (5)", len(first))
+	}
+	if len(sent) != 1 {
+		t.Fatalf("gis default interactive = %d, want the pager only", len(sent))
+	}
+	id := pagerButtons(t, sent[0])["Lagi"]
+	if id == "" {
+		t.Fatal("gis page 1 has no Lagi button")
+	}
+	if err := runTap(t, reg, media, id); err != nil {
+		t.Fatalf("gis page 2 tap: %v", err)
+	}
+	second := media.images[5:]
+	if len(second) != 2 {
+		t.Fatalf("gis page 2 images = %d, want the remaining 2", len(second))
+	}
+	noOverlap(t, first, second, "gis page 2")
+	_, err := runSearch(t, reg, media, "gis", "sakura --geser 5 --page 3", pagerOpts)
+	wantUsage(t, media, err, "habis")
+}
+
+func TestGoogleImageDefaultCarousel(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "")
+	urls := pinURLs(7)
+	client := &fakeSearchClient{google: urls, imageBytesByURL: pinBytes(t, urls)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "gis", "sakura", pagerOpts); err != nil {
+		t.Fatalf("gis: %v", err)
+	}
+	if len(media.images) != 0 {
+		t.Fatalf("sequential images = %d, want the carousel only", len(media.images))
+	}
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
+	}
+	cards := carouselCards(t, sent[0])
+	if len(cards) != 5 {
+		t.Fatalf("cards = %d, want 5", len(cards))
+	}
+	if got := carouselNextIDOf(t, cards); got != ".gis sakura --geser 5 --page 2" {
+		t.Fatalf("Next id = %q", got)
+	}
+}
+
+func TestGoogleImageSingleResultSendsDirectWithPager(t *testing.T) {
+	urls := pinURLs(6)
+	client := &fakeSearchClient{google: urls, imageBytesByURL: pinBytes(t, urls)}
+	media := &fakeMedia{}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+
+	if _, err := runSearch(t, reg, media, "gis", "sakura --geser 5 --page 2", pagerOpts); err != nil {
+		t.Fatalf("gis last page: %v", err)
+	}
+	if len(media.images) != 1 {
+		t.Fatalf("gis last page images = %d, want the single remaining image", len(media.images))
+	}
+	if len(sent) != 1 {
+		t.Fatalf("gis last page interactive = %d, want the pager", len(sent))
+	}
+	if btns := pagerButtons(t, sent[0]); btns["Sebelumnya"] == "" || btns["Lagi"] != "" {
+		t.Fatalf("gis last page pager = %v, want Sebelumnya only", btns)
+	}
+
+	media.images, sent = nil, nil
+	if _, err := runSearch(t, reg, media, "gis", "sakura --geser 1", pagerOpts); err != nil {
+		t.Fatalf("gis --geser 1: %v", err)
+	}
+	if len(media.images) != 1 {
+		t.Fatalf("gis --geser 1 images = %d, want 1", len(media.images))
+	}
+	if len(sent) != 1 {
+		t.Fatalf("gis --geser 1 interactive = %d, want the pager", len(sent))
+	}
+	if pagerButtons(t, sent[0])["Lagi"] == "" {
+		t.Fatal("gis --geser 1 page 1 has no Lagi button")
 	}
 }

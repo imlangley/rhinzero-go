@@ -536,7 +536,7 @@ func TestViewOnceUnwrapsAndSends(t *testing.T) {
 	quoted := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{
 		ChatJID: "c", MessageID: "m", Command: "rvo",
-		Quoted: &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaImage}, RawQuoted: quoted},
+		Quoted: &ingest.QuotedMessage{Participant: "9999@s.whatsapp.net", Media: ingest.MediaInfo{Kind: ingest.MediaImage}, RawQuoted: quoted},
 	}, Reply: msgr}
 	if err := u.viewOnceCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("rvo: %v", err)
@@ -546,4 +546,216 @@ func TestViewOnceUnwrapsAndSends(t *testing.T) {
 	}
 }
 
+func viewOnceEnvelope(kind ingest.MediaKind) ingest.Envelope {
+	inner := &waE2E.Message{}
+	switch kind {
+	case ingest.MediaImage:
+		inner.ImageMessage = &waE2E.ImageMessage{Mimetype: strPtr("image/png")}
+	case ingest.MediaVideo:
+		inner.VideoMessage = &waE2E.VideoMessage{Mimetype: strPtr("video/mp4")}
+	case ingest.MediaGif:
+		inner.VideoMessage = &waE2E.VideoMessage{GifPlayback: boolPtr(true)}
+	case ingest.MediaAudio:
+		inner.AudioMessage = &waE2E.AudioMessage{}
+	case ingest.MediaVoiceNote:
+		inner.AudioMessage = &waE2E.AudioMessage{PTT: boolPtr(true)}
+	case ingest.MediaDocument:
+		inner.DocumentMessage = &waE2E.DocumentMessage{}
+	case ingest.MediaSticker:
+		inner.StickerMessage = &waE2E.StickerMessage{}
+	}
+	return ingest.Envelope{
+		ChatJID:   "c",
+		MessageID: "m",
+		Command:   "rvo",
+		Quoted: &ingest.QuotedMessage{
+			StanzaID:    "q",
+			Participant: "9999@s.whatsapp.net",
+			Media:       ingest.MediaInfo{Kind: kind},
+			RawQuoted:   &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}},
+		},
+	}
+}
+
+func TestViewOnceKindRouting(t *testing.T) {
+	cases := []struct {
+		kind       ingest.MediaKind
+		wantPTT    int
+		wantImages int
+		wantVideos int
+		wantAudios int
+	}{
+		{ingest.MediaImage, 0, 1, 0, 0},
+		{ingest.MediaVideo, 0, 0, 1, 0},
+		{ingest.MediaGif, 0, 0, 1, 0},
+		{ingest.MediaAudio, 0, 0, 0, 1},
+		{ingest.MediaVoiceNote, 1, 0, 0, 1},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprint(tc.kind), func(t *testing.T) {
+			u, media, msgr := newTestUtilDeps(t)
+			cc := &dispatch.CommandContext{Envelope: viewOnceEnvelope(tc.kind), Reply: msgr}
+			if err := u.viewOnceCmd()(context.Background(), cc); err != nil {
+				t.Fatalf("rvo: %v", err)
+			}
+			if len(media.images) != tc.wantImages || len(media.videos) != tc.wantVideos || len(media.audios) != tc.wantAudios || media.ptts != tc.wantPTT {
+				t.Fatalf("sends img=%d vid=%d aud=%d ptt=%d", len(media.images), len(media.videos), len(media.audios), media.ptts)
+			}
+		})
+	}
+}
+
+func TestViewOnceUnsupportedKindsFailClosed(t *testing.T) {
+	for _, kind := range []ingest.MediaKind{ingest.MediaDocument, ingest.MediaSticker} {
+		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+			u, media, msgr := newTestUtilDeps(t)
+			downloads := 0
+			u.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+				downloads++
+				return fakeDownloader(context.Background(), ingest.Envelope{})
+			}
+			cc := &dispatch.CommandContext{Envelope: viewOnceEnvelope(kind), Reply: msgr}
+			if hint := requireUsage(t, u.viewOnceCmd()(context.Background(), cc)); hint.Message == "" {
+				t.Fatal("want a usage hint for unsupported view-once media")
+			}
+			if downloads != 0 || len(media.images)+len(media.videos)+len(media.audios) != 0 {
+				t.Fatalf("downloads=%d sends=%d, want none", downloads, len(media.images)+len(media.videos)+len(media.audios))
+			}
+		})
+	}
+}
+
+func TestViewOnceUnavailableIsUsageNoWork(t *testing.T) {
+	u, media, msgr := newTestUtilDeps(t)
+	u.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return nil, "", fmt.Errorf("wa adapter: download media: %w", ErrMediaUnavailable)
+	}
+	cc := &dispatch.CommandContext{Envelope: viewOnceEnvelope(ingest.MediaImage), Reply: msgr}
+	hint := requireUsage(t, u.viewOnceCmd()(context.Background(), cc))
+	if hint.Message != unavailableMediaHint {
+		t.Fatalf("hint = %q, want the shared unavailable hint", hint.Message)
+	}
+	if cc.MediaFailed() {
+		t.Fatal("unavailable media must not MarkMediaFailed")
+	}
+	if len(media.images)+len(media.videos)+len(media.audios) != 0 {
+		t.Fatal("unavailable media must not send anything")
+	}
+}
+
+type relayMedia struct {
+	fakeMedia
+	lastChat  string
+	lastQuote string
+}
+
+func (r *relayMedia) SendImage(_ context.Context, chat, quote, _ string, img []byte) error {
+	r.lastChat, r.lastQuote = chat, quote
+	r.images = append(r.images, img)
+	return nil
+}
+
+func (r *relayMedia) SendVideo(_ context.Context, chat, quote, _ string, video []byte) error {
+	r.lastChat, r.lastQuote = chat, quote
+	r.videos = append(r.videos, video)
+	return nil
+}
+
+func (r *relayMedia) SendAudio(_ context.Context, chat, quote string, audio []byte, ptt bool) error {
+	r.lastChat, r.lastQuote = chat, quote
+	r.audios = append(r.audios, audio)
+	if ptt {
+		r.ptts++
+	}
+	return nil
+}
+
+func TestViewOnceRelayTargets(t *testing.T) {
+	const (
+		group  = "1111@g.us"
+		sender = "2222@lid"
+	)
+	cases := []struct {
+		command   string
+		wantChat  string
+		wantQuote string
+	}{
+		{"rvo", group, "m"},
+		{"getviewonce", group, "m"},
+		{"rvome", sender, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.command, func(t *testing.T) {
+			u, _, msgr := newTestUtilDeps(t)
+			rec := &relayMedia{}
+			u.deps.Media = rec
+			env := viewOnceEnvelope(ingest.MediaImage)
+			env.ChatJID, env.SenderJID, env.MessageID, env.Command = group, sender, "m", tc.command
+			cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
+			if err := u.viewOnceCmd()(context.Background(), cc); err != nil {
+				t.Fatalf("%s: %v", tc.command, err)
+			}
+			if rec.lastChat != tc.wantChat || rec.lastQuote != tc.wantQuote {
+				t.Fatalf("%s sent chat=%q quote=%q, want chat=%q quote=%q", tc.command, rec.lastChat, rec.lastQuote, tc.wantChat, tc.wantQuote)
+			}
+			if len(rec.images) != 1 {
+				t.Fatalf("%s images = %d, want 1", tc.command, len(rec.images))
+			}
+		})
+	}
+}
+
+func TestViewOnceMentionRequiredBeforeDownload(t *testing.T) {
+	u, _, msgr := newTestUtilDeps(t)
+	downloads := 0
+	u.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		downloads++
+		return fakeDownloader(context.Background(), ingest.Envelope{})
+	}
+	env := viewOnceEnvelope(ingest.MediaImage)
+	env.Quoted.Participant = ""
+	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
+	if hint := requireUsage(t, u.viewOnceCmd()(context.Background(), cc)); hint.Message != "tag atau bales pesannya, atau masukin nomornya langsung" {
+		t.Fatalf("hint = %q", hint.Message)
+	}
+	if downloads != 0 {
+		t.Fatalf("downloads = %d, want 0 before the mention guard", downloads)
+	}
+}
+
+func TestViewOnceUnavailableDispatchRefund(t *testing.T) {
+	h := newUsageHarness(t)
+	h.fund(t, 100)
+	before := h.balance(t)
+	h.d.Groups = &fakeGroupInspector{userAdmin: true}
+	h.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return nil, "", fmt.Errorf("wa adapter: download media: %w", ErrMediaUnavailable)
+	}
+	env := viewOnceEnvelope(ingest.MediaImage)
+	env.ChatJID, env.SenderJID, env.IsGroup = "123@g.us", userJID, true
+	env.Prefix, env.Kind, env.Timestamp = ".", ingest.KindMessage, time.Now()
+	if got := h.d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK (usage is a served outcome)", got)
+	}
+	if n := h.msgr.replies.Load(); n != 1 || h.msgr.texts[0] != unavailableMediaHint {
+		t.Fatalf("replies = %d (%q), want exactly the unavailable hint", n, h.msgr.texts)
+	}
+	if n := h.media.total(); n != 0 {
+		t.Fatalf("media sends = %d, want 0", n)
+	}
+	if after := h.balance(t); after != before {
+		t.Fatalf("balance = %d, want %d (full refund)", after, before)
+	}
+	if n := h.ledgerRows(t); n != 1 {
+		t.Fatalf("ledger rows = %d, want 1 (reserved + refunded)", n)
+	}
+	if status := h.ledgerStatus(t); status != "refunded" {
+		t.Fatalf("ledger status = %q, want refunded", status)
+	}
+	if n := h.commandCount(t); n != 0 {
+		t.Fatalf("command counter = %d, want 0", n)
+	}
+}
+
 func strPtr(s string) *string { return &s }
+func boolPtr(b bool) *bool    { return &b }

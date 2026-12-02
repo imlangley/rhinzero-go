@@ -48,6 +48,22 @@ func fullInventoryHarness(t *testing.T) *harness {
 	if err := RegisterModerationCommands(reg, h.deps, ownerCheck); err != nil {
 		t.Fatal(err)
 	}
+	// .colong/.cp are registered by the runtime before Freeze; .cp must stay
+	// hidden from the catalog (v1 listmenu:false).
+	if err := NewPayloadRelay().Register(reg); err != nil {
+		t.Fatal(err)
+	}
+	// Token-only AI actions are registered by the runtime before Freeze; include
+	// them so .allmenu sees the real inventory (and must hide them).
+	outputs := NewAIOutputs(h.deps)
+	if err := outputs.Register(reg); err != nil {
+		t.Fatal(err)
+	}
+	confirms := NewConfirms(h.deps)
+	h.deps.Confirms = confirms
+	if err := confirms.Register(reg); err != nil {
+		t.Fatal(err)
+	}
 	h.router = reg.Freeze()
 	h.deps.Router = h.router
 	h.deps.Env = &config.Env{AuthDir: t.TempDir()}
@@ -194,6 +210,31 @@ func TestMenuCaptionConstructionFallbackStaysOneMessage(t *testing.T) {
 	}
 	if got := media.images[0]; !strings.Contains(got, "KATEGORI") {
 		t.Fatalf("fallback caption lost the menu summary: %q", got)
+	}
+}
+
+// TestFullMenuHidesInternalAITokenRoutes pins v1 parity: the opaque-token
+// actions stay dispatchable but never appear as public commands in .allmenu.
+func TestFullMenuHidesInternalAITokenRoutes(t *testing.T) {
+	h := fullInventoryHarness(t)
+	internal := []string{"ai_choice", "ai_continue", "ai_confirm", "colongplay"}
+	for _, cat := range h.router.Categories() {
+		for _, cmd := range cat.Commands {
+			for _, name := range internal {
+				if cmd.Name == name {
+					t.Fatalf("internal route %q leaked into the .allmenu catalog", name)
+				}
+			}
+		}
+	}
+	text := renderMenuList("!", "all", h.router.Categories())
+	for _, name := range internal {
+		if strings.Contains(text, uiCommand("!"+name)) {
+			t.Fatalf("internal route %q leaked into the rendered menu", name)
+		}
+		if _, ok := h.router.Lookup(name); !ok {
+			t.Fatalf("internal route %q is no longer dispatchable", name)
+		}
 	}
 }
 

@@ -91,7 +91,7 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 			Description: "Teks jadi suara (Google TTS)", Handler: u.ttsCmd()},
 		{Name: "lyrics", Aliases: []string{"lirik", "liriksearch"}, Category: "utility",
 			Description: "Cari lirik lagu", Handler: u.lyricsCmd()},
-		{Name: "getviewonce", Aliases: []string{"rvo", "rvome"}, Category: "utility",
+		{Name: "getviewonce", Aliases: []string{"rvo", "rvome"}, Category: "utility", AdminOnly: true,
 			Description: "Buka foto/video sekali lihat", Handler: u.viewOnceCmd()},
 	}
 	for _, s := range specs {
@@ -739,9 +739,6 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		// v1 rvo deletes the quoted payload's viewOnce flag (others.js:927).
-		// The quote's wrapper state lives in RawQuoted, not env.IsViewOnce
-		// (which describes the invoking command message).
 		quotedViewOnce := false
 		if env.Quoted != nil && env.Quoted.RawQuoted != nil {
 			if _, kind := ingest.UnwrapMessage(env.Quoted.RawQuoted); strings.HasPrefix(kind, "view_once") {
@@ -751,8 +748,21 @@ func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 		if env.Quoted == nil || !quotedViewOnce || env.Quoted.Media.Kind == ingest.MediaNone || u.deps.Media == nil || u.deps.DownloadMedia == nil {
 			return &dispatch.UsageError{Message: "gua ga bisa ngintip foto/video 1x lihat bro"}
 		}
+		// v1 others.js:902 isMention: getMentions falls back to the quoted participant, so a reply counts.
+		if len(env.MentionedJIDs) == 0 && env.Quoted.Participant == "" {
+			return &dispatch.UsageError{Message: "tag atau bales pesannya, atau masukin nomornya langsung"}
+		}
+		kind := env.Quoted.Media.Kind
+		switch kind {
+		case ingest.MediaImage, ingest.MediaVideo, ingest.MediaGif, ingest.MediaAudio, ingest.MediaVoiceNote:
+		default:
+			return &dispatch.UsageError{Message: "jenis media ini ga bisa dibuka dari sekali lihat"}
+		}
 		data, _, err := u.deps.DownloadMedia(ctx, env)
 		if err != nil {
+			if errors.Is(err, ErrMediaUnavailable) {
+				return &dispatch.UsageError{Message: unavailableMediaHint}
+			}
 			cc.MarkMediaFailed()
 			return fmt.Errorf("rvo download: %w", err)
 		}
@@ -760,15 +770,20 @@ func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("rvo: empty media")
 		}
+		target, quoteID := env.ChatJID, env.MessageID
+		if env.Command == "rvome" {
+			target, quoteID = env.SenderJID, ""
+		}
 		var sendErr error
-		switch env.Quoted.Media.Kind {
+		switch kind {
 		case ingest.MediaVideo, ingest.MediaGif:
-			sendErr = u.deps.Media.SendVideo(ctx, env.ChatJID, env.MessageID, "", data)
+			sendErr = u.deps.Media.SendVideo(ctx, target, quoteID, "", data)
 		case ingest.MediaAudio:
-			// v1 others.js:919 accepts audio in the view-once relay.
-			sendErr = u.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, data, false)
+			sendErr = u.deps.Media.SendAudio(ctx, target, quoteID, data, false)
+		case ingest.MediaVoiceNote:
+			sendErr = u.deps.Media.SendAudio(ctx, target, quoteID, data, true)
 		default:
-			sendErr = u.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "", data)
+			sendErr = u.deps.Media.SendImage(ctx, target, quoteID, "", data)
 		}
 		if sendErr != nil {
 			return fmt.Errorf("rvo send: %w", sendErr)

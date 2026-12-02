@@ -126,6 +126,9 @@ func buildCatalog(routes []CompiledRoute) []CatalogEntry {
 	seen := make(map[string]map[string]*RouteSpec)
 	for i := range routes {
 		spec := &routes[i].Spec
+		if spec.Hidden {
+			continue
+		}
 		cat := spec.Category
 		if cat == "" {
 			cat = "lainnya"

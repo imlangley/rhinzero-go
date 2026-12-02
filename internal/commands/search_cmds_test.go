@@ -9,6 +9,7 @@ import (
 	"image/gif"
 	"image/png"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // fakeSearchClient is a fully offline SearchClient. Each method answers from a
@@ -307,12 +309,6 @@ func tinySearchPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// mp4Bytes is a minimal MP4 container the video guard accepts.
-func mp4Bytes() []byte {
-	head := append([]byte{0, 0, 0, 0x18}, []byte("ftypisom")...)
-	return append(head, make([]byte, 32)...)
-}
-
 // newSearchHarness builds Deps + a registry carrying ONLY the search family.
 func newSearchHarness(t *testing.T, client SearchClient, media MediaMessenger) (*dispatch.Registry, *Deps) {
 	t.Helper()
@@ -347,6 +343,30 @@ func runSearch(t *testing.T, reg *dispatch.Registry, reply dispatch.ReplyMesseng
 		opt(&cc.Envelope, cc)
 	}
 	return cc, route.Spec.Handler(context.Background(), cc)
+}
+
+// runConfirmedSearch runs one handler as if the user already tapped Ya: the
+// consent marker skips the offer and reaches the provider.
+func runConfirmedSearch(t *testing.T, reg *dispatch.Registry, reply dispatch.ReplyMessenger, cmd, rawArgs string, opts ...func(*ingest.Envelope, *dispatch.CommandContext)) (*dispatch.CommandContext, error) {
+	t.Helper()
+	router := reg.Freeze()
+	route, ok := router.Lookup(cmd)
+	if !ok {
+		t.Fatalf("command %q not registered", cmd)
+	}
+	env := ingest.Envelope{
+		MessageID: "m-" + cmd,
+		ChatJID:   userJID,
+		SenderJID: userJID,
+		Command:   cmd,
+		RawArgs:   rawArgs,
+		Args:      strings.Fields(rawArgs),
+	}
+	cc := &dispatch.CommandContext{Envelope: env, Reply: reply}
+	for _, opt := range opts {
+		opt(&cc.Envelope, cc)
+	}
+	return cc, route.Spec.Handler(withConfirmedSearch(context.Background()), cc)
 }
 
 // wantUsage asserts the handler returned *dispatch.UsageError carrying want (a
@@ -548,9 +568,9 @@ func TestWaifuNsfwRequiresConfirm(t *testing.T) {
 func TestPixivNsfwGroupGate(t *testing.T) {
 	client := &fakeSearchClient{}
 	media := &fakeMedia{}
-	reg, _ := newSearchHarness(t, client, media)
+	reg, deps := newSearchHarness(t, client, media)
 
-	// Group, non-admin, confirmed: refused (typed usage).
+	// Group, non-admin: refused before any offer or provider call.
 	_, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
 		e.IsGroup = true
 	})
@@ -559,13 +579,22 @@ func TestPixivNsfwGroupGate(t *testing.T) {
 	}
 	wantUsage(t, media, err, "admin")
 
-	// No confirm: typed usage, not called.
-	media.replies = nil
-	_, err = runSearch(t, reg, media, "pixiv_nsfw", "miku")
-	if client.called("Pixiv:nsfw") {
-		t.Error("pixiv nsfw called without confirm")
+	// A direct DM request (even with the legacy --confirm) must offer one
+	// Ya/Batal prompt and never reach the provider before the tap.
+	deps.Confirms = NewConfirms(deps)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+	_, err = runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm")
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || usage.Message != "" {
+		t.Fatalf("typed --confirm err = %v, want the empty offer-usage", err)
 	}
-	wantUsage(t, media, err, "confirm")
+	if len(sent) != 1 {
+		t.Fatalf("offers = %d, want one Ya/Batal prompt", len(sent))
+	}
+	if client.called("Pixiv:nsfw") {
+		t.Error("provider called before the consent tap")
+	}
 }
 
 // TestSearchNsfwGroupAdminUsesTrustedRoster: search routes are NOT AdminOnly,
@@ -636,6 +665,9 @@ func TestSearchNsfwGroupAdminUsesTrustedRoster(t *testing.T) {
 			media := &fakeMedia{}
 			reg, deps := newSearchHarness(t, client, media)
 			deps.GroupLister = tc.lister
+			deps.Confirms = NewConfirms(deps)
+			var sent []*waE2E.Message
+			withPagerSender(deps, &sent, nil)
 			opts := []func(*ingest.Envelope, *dispatch.CommandContext){groupEnv}
 			if tc.owner {
 				opts = append(opts, func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true })
@@ -648,11 +680,15 @@ func TestSearchNsfwGroupAdminUsesTrustedRoster(t *testing.T) {
 				wantUsage(t, media, err, "admin")
 				return
 			}
-			if err != nil {
-				t.Fatalf("allowed NSFW failed: %v", err)
+			var usage *dispatch.UsageError
+			if !errors.As(err, &usage) || usage.Message != "" {
+				t.Fatalf("allowed NSFW err = %v, want the empty offer-usage", err)
 			}
-			if !client.called("Pixiv:nsfw") {
-				t.Error("allowed NSFW never reached the provider")
+			if len(sent) != 1 {
+				t.Fatalf("allowed NSFW offers = %d, want one Ya/Batal prompt", len(sent))
+			}
+			if client.called("Pixiv:nsfw") {
+				t.Error("allowed NSFW reached the provider before consent")
 			}
 		})
 	}
@@ -680,20 +716,28 @@ func TestSearchNsfwGroupAdminUsesTrustedRoster(t *testing.T) {
 	wantUsage(t, media, err, "owner")
 
 	// V1 parity: .pixiv_nsfw gates groups only (:1297), so a private-chat
-	// non-owner keeps the confirmed path. .danbooru stays stricter than v1 in
-	// private chat on purpose (it refuses a non-owner there too) - a documented
-	// security deviation, unchanged here.
+	// non-owner keeps the path. .danbooru stays stricter than v1 in private chat
+	// on purpose (it refuses a non-owner there too) - a documented security
+	// deviation, unchanged here. Both now offer one Ya/Batal before the provider.
 	client = &fakeSearchClient{
 		pixivResults: []search.Result{{URL: "https://i.pximg/x.jpg", Source: "https://www.pixiv.net/artworks/1"}},
 		imageBytes:   tinySearchPNG(t),
 	}
 	media = &fakeMedia{}
-	reg, _ = newSearchHarness(t, client, media)
-	if _, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm"); err != nil {
-		t.Fatalf("private pixiv nsfw: %v", err)
+	reg, deps = newSearchHarness(t, client, media)
+	deps.Confirms = NewConfirms(deps)
+	var privateSent []*waE2E.Message
+	withPagerSender(deps, &privateSent, nil)
+	_, err = runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm")
+	var privateUsage *dispatch.UsageError
+	if !errors.As(err, &privateUsage) || privateUsage.Message != "" {
+		t.Fatalf("private pixiv nsfw err = %v, want one consent offer", err)
 	}
-	if !client.called("Pixiv:nsfw") {
-		t.Error("private pixiv nsfw did not reach the provider (v1 allows it)")
+	if len(privateSent) != 1 {
+		t.Fatalf("private pixiv nsfw offers = %d, want one", len(privateSent))
+	}
+	if client.called("Pixiv:nsfw") {
+		t.Error("private pixiv nsfw reached the provider before consent")
 	}
 }
 
@@ -705,6 +749,345 @@ func TestPixivUnavailableIsTypedUsage(t *testing.T) {
 	wantUsage(t, media, err, "PIXIV_REFRESH_TOKEN")
 	if cc.MediaFailed() {
 		t.Error("unavailable provider wrongly marked media failed")
+	}
+}
+
+// ── pixiv_nsfw consent: one Ya/Batal before any provider work ───────────────
+
+// TestPixivNsfwDirectAlwaysOffersEvenWithConfirm: a direct request offers one
+// Ya/Batal prompt and calls no provider, whether or not the legacy --confirm is
+// present (the flag no longer authorizes by itself).
+func TestPixivNsfwDirectAlwaysOffersEvenWithConfirm(t *testing.T) {
+	for _, raw := range []string{"sakura", "sakura --confirm", "sakura --geser 3 --page 2 --confirm"} {
+		t.Run(raw, func(t *testing.T) {
+			client := &fakeSearchClient{}
+			media := &fakeMedia{}
+			reg, deps := newSearchHarness(t, client, media)
+			deps.Confirms = NewConfirms(deps)
+			var sent []*waE2E.Message
+			withPagerSender(deps, &sent, nil)
+
+			_, err := runSearch(t, reg, media, "pixiv_nsfw", raw)
+			var usage *dispatch.UsageError
+			if !errors.As(err, &usage) || usage.Message != "" {
+				t.Fatalf("err = %v, want the empty offer-usage", err)
+			}
+			if len(sent) != 1 {
+				t.Fatalf("offers = %d, want one Ya/Batal prompt", len(sent))
+			}
+			if client.called("Pixiv:nsfw") {
+				t.Fatal("provider called before the consent tap")
+			}
+		})
+	}
+}
+
+// TestPixivNsfwMissingConfirmWiringIsUsage: with no confirmation surface the
+// route answers one usage error and never falls back to unprotected execution.
+func TestPixivNsfwMissingConfirmWiringIsUsage(t *testing.T) {
+	client := &fakeSearchClient{}
+	media := &fakeMedia{}
+	reg, _ := newSearchHarness(t, client, media) // no Confirms, no InteractiveSender
+	_, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm")
+	wantUsage(t, media, err, "belum tersedia")
+	if client.called("Pixiv:nsfw") {
+		t.Fatal("provider called with no confirmation surface")
+	}
+}
+
+// pixivConsentHarness wires the search family with a real Dispatcher, the
+// ai_confirm route and the nested executor, so the Ya tap is billed exactly
+// once (ai_confirm is cost 0; the child pixiv_nsfw is cost 5).
+type pixivConsentHarness struct {
+	dispatcher *dispatch.Dispatcher
+	deps       *Deps
+	db         *store.DB
+	media      *fakeMedia
+	msgr       *captureMessenger
+	sent       []*waE2E.Message
+	seq        int
+}
+
+func newPixivConsentHarness(t *testing.T, client SearchClient) *pixivConsentHarness {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: filepath.Join(dir, "app.sqlite")})
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := config.SaveFileAtomic(cfgPath, &config.FileConfig{BotName: "SearchBot"}); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+	loaded, _, err := config.LoadFileWithRecovery(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	mgr := config.NewManager(cfgPath, loaded)
+
+	media := &fakeMedia{}
+	h := &pixivConsentHarness{
+		deps:  &Deps{Credits: credits.NewService(db), DB: db, Config: mgr, StartedAt: time.Now(), Media: media},
+		db:    db,
+		media: media,
+		msgr:  &captureMessenger{},
+	}
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		h.sent = append(h.sent, msg)
+		return nil
+	})
+	confirms := NewConfirms(h.deps)
+	h.deps.Confirms = confirms
+
+	reg := dispatch.NewRegistry()
+	if err := RegisterSearchCommands(reg, h.deps, client); err != nil {
+		t.Fatalf("RegisterSearchCommands: %v", err)
+	}
+	if err := confirms.Register(reg); err != nil {
+		t.Fatalf("register ai_confirm: %v", err)
+	}
+	if _, err := db.GetOrCreateProfile(context.Background(), userJID, "SearchUser"); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	if err := db.AddCredits(context.Background(), userJID, 1_000); err != nil {
+		t.Fatalf("fund user: %v", err)
+	}
+
+	d := &dispatch.Dispatcher{
+		Router:  reg.Freeze(),
+		Credits: h.deps.Credits,
+		DB:      db,
+		Deduper: ingest.NewDeduper(0, 0, 0),
+		Reply:   h.msgr,
+		Owner:   func(string, string) bool { return false },
+	}
+	confirms.SetGroupExecutor(func(ctx context.Context, inv dispatch.NestedInvocation) error {
+		res := d.ExecuteNested(dispatch.SuppressFailureFeedback(ctx), inv, time.Now())
+		if res.MediaFailed && res.Err == nil {
+			res.Err = errors.New("pixiv consent media failure")
+		}
+		if res.Err != nil {
+			return res.Err
+		}
+		if res.Usage || res.Result == dispatch.ResultGuardRejected ||
+			res.Result == dispatch.ResultInsufficientCredits || res.Result == dispatch.ResultUnknownCommand {
+			if res.FeedbackSent {
+				return &dispatch.UsageError{}
+			}
+			return &dispatch.UsageError{Message: "aksi tidak bisa dijalankan, coba lagi."}
+		}
+		if !res.EffectDone {
+			return errors.New("pixiv consent completed without an effect")
+		}
+		return nil
+	})
+	h.dispatcher = d
+	return h
+}
+
+func (h *pixivConsentHarness) dispatchFrom(t *testing.T, sender, cmd, rawArgs string) dispatch.Result {
+	t.Helper()
+	h.seq++
+	env := ingest.Envelope{
+		MessageID: "pixiv-" + strconv.Itoa(h.seq),
+		ChatJID:   userJID,
+		SenderJID: sender,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: cmd, RawArgs: rawArgs, Args: strings.Fields(rawArgs),
+	}
+	return h.dispatcher.Dispatch(context.Background(), env, time.Now())
+}
+
+func (h *pixivConsentHarness) dispatch(t *testing.T, cmd, rawArgs string) dispatch.Result {
+	return h.dispatchFrom(t, userJID, cmd, rawArgs)
+}
+
+func (h *pixivConsentHarness) balance(t *testing.T) int64 {
+	t.Helper()
+	var total int64
+	if err := h.db.QueryRow(`SELECT credits + daily_credits FROM user_profiles WHERE jid = ?`, userJID).Scan(&total); err != nil {
+		t.Fatalf("balance: %v", err)
+	}
+	return total
+}
+
+// TestPixivNsfwConfirmedTapRunsProviderOnce: one Ya tap runs the exact query
+// (amount/page preserved) once, sends the images and charges exactly one
+// 5-credit search; a replay does nothing and charges nothing.
+func TestPixivNsfwConfirmedTapRunsProviderOnce(t *testing.T) {
+	client := &fakeSearchClient{
+		pixivResults: []search.Result{
+			{URL: "https://i.pximg/a.jpg", Source: "https://www.pixiv.net/artworks/1"},
+			{URL: "https://i.pximg/b.jpg", Source: "https://www.pixiv.net/artworks/2"},
+			{URL: "https://i.pximg/c.jpg", Source: "https://www.pixiv.net/artworks/3"},
+		},
+		imageBytes: tinySearchPNG(t),
+	}
+	h := newPixivConsentHarness(t, client)
+	before := h.balance(t)
+
+	if got := h.dispatch(t, "pixiv_nsfw", "sakura --geser 3 --page 2 --confirm"); got != dispatch.ResultOK {
+		t.Fatalf("offer dispatch = %v", got)
+	}
+	if len(h.sent) != 1 {
+		t.Fatalf("offers = %d, want one", len(h.sent))
+	}
+	if client.called("Pixiv:nsfw") {
+		t.Fatal("provider called before the tap")
+	}
+	if afterOffer := h.balance(t); afterOffer < before {
+		t.Fatalf("offer charged %d -> %d", before, afterOffer)
+	} else {
+		before = afterOffer
+	}
+	confirm, _ := confirmButtonIDs(t, h.sent[0])
+
+	if got := h.dispatch(t, "ai_confirm", confirm); got != dispatch.ResultOK {
+		t.Fatalf("Ya dispatch = %v", got)
+	}
+	args := client.argsLog["Pixiv"]
+	if len(args) != 1 || args[0].Text != "sakura" || args[0].Amount != 3 || args[0].Page != 2 {
+		t.Fatalf("provider args = %+v, want sakura/3/page2 exactly once", args)
+	}
+	if len(h.media.images) != 3 {
+		t.Fatalf("images sent = %d, want 3", len(h.media.images))
+	}
+	if got := before - h.balance(t); got != 5 {
+		t.Fatalf("charged %d, want one 5-credit search", got)
+	}
+
+	// Replay: consumed token, no second search or charge.
+	if got := h.dispatch(t, "ai_confirm", confirm); got != dispatch.ResultOK {
+		t.Fatalf("replay dispatch = %v (usage is served as ResultOK)", got)
+	}
+	if len(client.argsLog["Pixiv"]) != 1 || len(h.media.images) != 3 || h.balance(t) != before-5 {
+		t.Fatal("replayed token re-ran the search or charged again")
+	}
+}
+
+// TestPixivNsfwCancelAndForeignNoWork: Batal, a foreign sender and a random
+// token all do zero provider work and cost nothing.
+func TestPixivNsfwCancelAndForeignNoWork(t *testing.T) {
+	client := &fakeSearchClient{
+		pixivResults: []search.Result{{URL: "https://i.pximg/a.jpg", Source: "https://www.pixiv.net/artworks/1"}},
+		imageBytes:   tinySearchPNG(t),
+	}
+	h := newPixivConsentHarness(t, client)
+	before := h.balance(t)
+
+	if got := h.dispatch(t, "pixiv_nsfw", "sakura"); got != dispatch.ResultOK {
+		t.Fatalf("offer = %v", got)
+	}
+	_, cancel := confirmButtonIDs(t, h.sent[0])
+	if got := h.dispatch(t, "ai_confirm", cancel); got != dispatch.ResultOK {
+		t.Fatalf("cancel = %v", got)
+	}
+	if client.called("Pixiv:nsfw") || len(h.media.images) != 0 || h.balance(t) < before {
+		t.Fatal("Batal did work or charged")
+	}
+
+	if got := h.dispatch(t, "pixiv_nsfw", "sakura"); got != dispatch.ResultOK {
+		t.Fatalf("offer 2 = %v", got)
+	}
+	confirm, _ := confirmButtonIDs(t, h.sent[len(h.sent)-1])
+	if got := h.dispatchFrom(t, "628222222222@s.whatsapp.net", "ai_confirm", confirm); got != dispatch.ResultOK {
+		t.Fatalf("foreign tap = %v", got)
+	}
+	if client.called("Pixiv:nsfw") || len(h.media.images) != 0 || h.balance(t) < before {
+		t.Fatal("foreign tap did work or charged")
+	}
+
+	if got := h.dispatch(t, "ai_confirm", "nope"); got != dispatch.ResultOK {
+		t.Fatalf("random token = %v", got)
+	}
+	if client.called("Pixiv:nsfw") || len(h.media.images) != 0 {
+		t.Fatal("random token ran the search")
+	}
+}
+
+// TestPixivNsfwForgedInteractiveTapOnlyOffers: a fresh interactive response that
+// names pixiv_nsfw directly is not consent. It must offer Ya/Batal and never
+// reach the provider, even though the frame type looks like a pager tap.
+func TestPixivNsfwForgedInteractiveTapOnlyOffers(t *testing.T) {
+	client := &fakeSearchClient{}
+	h := newPixivConsentHarness(t, client)
+	before := h.balance(t)
+
+	env, decision, reason := ingest.Normalize(pinTapEvent("PIXIV-FORGED", ".pixiv_nsfw sakura --confirm"), ingest.NormalizeOptions{})
+	if decision != ingest.DecisionNext || env.Command != "pixiv_nsfw" {
+		t.Fatalf("forged tap decision=%v cmd=%q reason=%q", decision, env.Command, reason)
+	}
+	if got := h.dispatcher.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("forged tap dispatch = %v", got)
+	}
+	if client.called("Pixiv:nsfw") || len(h.media.images) != 0 {
+		t.Fatal("forged interactive tap reached the provider without consent")
+	}
+	if len(h.sent) != 1 {
+		t.Fatalf("offers = %d, want one Ya/Batal prompt", len(h.sent))
+	}
+	if after := h.balance(t); after < before {
+		t.Fatalf("forged tap charged %d -> %d", before, after)
+	}
+}
+
+// TestPixivNsfwPagerTapAsksAgainThenRunsPage: a pager tap is a new request, so
+// it asks Ya/Batal again. The offer preserves the page-2 query, and only the
+// actual Ya tap runs page 2 (once).
+func TestPixivNsfwPagerTapAsksAgainThenRunsPage(t *testing.T) {
+	page1, bytes1 := cdnResults(t, "a", "b", "c", "d", "e")
+	page2, bytes2 := cdnResults(t, "f", "g", "h", "i", "j")
+	client := &fakeSearchClient{
+		resultSeq:       [][]search.Result{page1, page2},
+		imageBytesByURL: mergeBytes(bytes1, bytes2),
+	}
+	h := newPixivConsentHarness(t, client)
+
+	// Page 1: offer then Ya.
+	if got := h.dispatch(t, "pixiv_nsfw", "miku --geser 5 --page 1"); got != dispatch.ResultOK {
+		t.Fatalf("page 1 offer = %v", got)
+	}
+	confirm, _ := confirmButtonIDs(t, h.sent[len(h.sent)-1])
+	if got := h.dispatch(t, "ai_confirm", confirm); got != dispatch.ResultOK {
+		t.Fatalf("page 1 Ya = %v", got)
+	}
+	if len(h.media.images) != 5 || len(client.argsLog["Pixiv"]) != 1 {
+		t.Fatalf("page 1 images/calls = %d/%d, want 5/1", len(h.media.images), len(client.argsLog["Pixiv"]))
+	}
+
+	// The batch pager carries the page-2 request; tapping it asks again.
+	pager := pagerButtons(t, h.sent[len(h.sent)-1])["Lagi"]
+	if pager == "" {
+		t.Fatal("page 1 has no Lagi button")
+	}
+	env, decision, reason := ingest.Normalize(pinTapEvent("PIXIV-PAGER", pager), ingest.NormalizeOptions{})
+	if decision != ingest.DecisionNext || env.Command != "pixiv_nsfw" {
+		t.Fatalf("pager tap decision=%v cmd=%q reason=%q", decision, env.Command, reason)
+	}
+	if got := h.dispatcher.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("pager tap dispatch = %v", got)
+	}
+	if len(client.argsLog["Pixiv"]) != 1 || len(h.media.images) != 5 {
+		t.Fatalf("pager tap ran without consent: calls=%d images=%d", len(client.argsLog["Pixiv"]), len(h.media.images))
+	}
+	pageConfirm, _ := confirmButtonIDs(t, h.sent[len(h.sent)-1])
+
+	// The actual Ya tap runs page 2 exactly once, with the preserved request.
+	beforePage2 := h.balance(t)
+	if got := h.dispatch(t, "ai_confirm", pageConfirm); got != dispatch.ResultOK {
+		t.Fatalf("page 2 Ya = %v", got)
+	}
+	args := client.argsLog["Pixiv"]
+	if len(args) != 2 || args[1].Text != "miku" || args[1].Amount != 5 || args[1].Page != 2 {
+		t.Fatalf("page 2 provider args = %+v, want miku/5/page2 exactly once", args)
+	}
+	if len(h.media.images) != 10 {
+		t.Fatalf("images = %d, want 10 (page 1 + page 2)", len(h.media.images))
+	}
+	noOverlap(t, h.media.images[:5], h.media.images[5:], "pixiv nsfw page 2")
+	if got := beforePage2 - h.balance(t); got != 5 {
+		t.Fatalf("page 2 charge = %d, want one 5-credit search", got)
 	}
 }
 
@@ -749,7 +1132,7 @@ func TestPinvidSendsGuardedVideo(t *testing.T) {
 	client := &fakeSearchClient{
 		pins:       []search.Pin{{Link: "https://pin.it/x", Title: "a pin"}},
 		videoURL:   "https://cdn.example/v.mp4",
-		videoBytes: mp4Bytes(),
+		videoBytes: converterVideoBytes(t),
 	}
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
@@ -785,18 +1168,19 @@ func TestPinvidRejectsNonVideoBytes(t *testing.T) {
 	}
 }
 
-// TestPinvidPartialFailureIsErrorWithCounts proves a first video that sends and
-// a next pin that fails to download is a real failure, not a fabricated full
-// success: actual sent/total counts, MediaFailed, no retry.
-func TestPinvidPartialFailureIsErrorWithCounts(t *testing.T) {
+// TestPinvidBatchPrepareFailureSendsNothing proves a batch is all-or-nothing:
+// a pin that cannot be resolved never produces a partial flood of videos.
+func TestPinvidBatchPrepareFailureSendsNothing(t *testing.T) {
 	client := &fakeSearchClient{
 		pins:      []search.Pin{{Link: "https://pin.it/1"}, {Link: "https://pin.it/2"}},
 		videoURLs: []string{"https://cdn.example/1.mp4", ""},
 		videoErrs: []error{nil, errors.New("resolve gagal")},
-		videoSeq:  [][]byte{mp4Bytes()},
+		videoSeq:  [][]byte{converterVideoBytes(t)},
 	}
-	media := &fakeMedia{}
-	reg, _ := newSearchHarness(t, client, media)
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
 	cc, err := runSearch(t, reg, media, "pinvid", "anime --geser 2")
 	if err == nil {
 		t.Fatal("partial pinvid reported full success")
@@ -807,21 +1191,23 @@ func TestPinvidPartialFailureIsErrorWithCounts(t *testing.T) {
 	if !strings.Contains(err.Error(), "1/2") {
 		t.Errorf("error lacks actual counts 1/2: %v", err)
 	}
-	if len(media.videos) != 1 {
-		t.Errorf("videos delivered = %d, want 1 (the one that arrived)", len(media.videos))
+	if len(media.videos) != 0 || len(sent) != 0 {
+		t.Errorf("failed batch sent videos=%d interactive=%d, want none", len(media.videos), len(sent))
 	}
 }
 
-// TestPinvidValidationFailureAfterSendIsError proves a container-guard failure
-// on a later pin is a real failure once an earlier video already went out.
-func TestPinvidValidationFailureAfterSendIsError(t *testing.T) {
+// TestPinvidBatchValidationFailureSendsNothing proves a container-guard failure
+// on a later pin aborts the whole batch before any stanza exists.
+func TestPinvidBatchValidationFailureSendsNothing(t *testing.T) {
 	client := &fakeSearchClient{
 		pins:      []search.Pin{{Link: "https://pin.it/1"}, {Link: "https://pin.it/2"}},
 		videoURLs: []string{"https://cdn.example/1.mp4", "https://cdn.example/2.bin"},
-		videoSeq:  [][]byte{mp4Bytes(), []byte("not a video")},
+		videoSeq:  [][]byte{converterVideoBytes(t), []byte("not a video")},
 	}
-	media := &fakeMedia{}
-	reg, _ := newSearchHarness(t, client, media)
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	reg, deps := newSearchHarness(t, client, media)
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
 	cc, err := runSearch(t, reg, media, "pinvid", "anime --geser 2")
 	if err == nil {
 		t.Fatal("later guard failure reported full success")
@@ -829,8 +1215,11 @@ func TestPinvidValidationFailureAfterSendIsError(t *testing.T) {
 	if !cc.MediaFailed() {
 		t.Error("later guard failure did not mark media failed")
 	}
-	if !strings.Contains(err.Error(), "1/2") {
-		t.Errorf("error lacks actual counts 1/2: %v", err)
+	if !strings.Contains(err.Error(), "2/2") && !strings.Contains(err.Error(), "1/2") {
+		t.Errorf("error lacks the failing index: %v", err)
+	}
+	if len(media.videos) != 0 || len(sent) != 0 {
+		t.Errorf("failed batch sent videos=%d interactive=%d, want none", len(media.videos), len(sent))
 	}
 }
 

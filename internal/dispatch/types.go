@@ -115,6 +115,9 @@ type RouteSpec struct {
 	Category    string
 	Description string
 
+	// Hidden keeps an internal action out of the .menu catalog while leaving it
+	// dispatchable by its canonical name (v1 menu parity: token-only routes).
+	Hidden           bool
 	OwnerOnly        bool
 	AdminOnly        bool
 	BotAdminRequired bool

@@ -152,7 +152,7 @@ func buildCatalog() []Descriptor {
 			msgField(), queryField(true), amountField()),
 		action("waifu", "waifu", "Search waifu.im images; NSFW needs explicit user confirmation.", always, queryArgs(),
 			msgField(), queryField(true), amountField()),
-		action("neko", "neko", "Search safe neko/catgirl images.", always, nekoArgs(),
+		action("neko", "neko", "Search safe anime neko/catgirl art on NekosAPI; not real cats (use googleimage or openimg for real animals).", always, nekoArgs(),
 			msgField(), queryField(false), amountField()),
 		action("openimg", "openimg", "Search open-license images on Openverse.", always, queryArgs(),
 			msgField(), queryField(true), amountField()),
