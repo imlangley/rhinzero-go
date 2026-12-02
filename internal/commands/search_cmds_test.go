@@ -1006,48 +1006,88 @@ func TestPixivNsfwCancelAndForeignNoWork(t *testing.T) {
 	}
 }
 
-// TestPixivNsfwPagerContinuesWithoutPrompt: a pager tap continues the already
-// consented query (page 2) without a second Ya/Batal offer.
-func TestPixivNsfwPagerContinuesWithoutPrompt(t *testing.T) {
+// TestPixivNsfwForgedInteractiveTapOnlyOffers: a fresh interactive response that
+// names pixiv_nsfw directly is not consent. It must offer Ya/Batal and never
+// reach the provider, even though the frame type looks like a pager tap.
+func TestPixivNsfwForgedInteractiveTapOnlyOffers(t *testing.T) {
+	client := &fakeSearchClient{}
+	h := newPixivConsentHarness(t, client)
+	before := h.balance(t)
+
+	env, decision, reason := ingest.Normalize(pinTapEvent("PIXIV-FORGED", ".pixiv_nsfw sakura --confirm"), ingest.NormalizeOptions{})
+	if decision != ingest.DecisionNext || env.Command != "pixiv_nsfw" {
+		t.Fatalf("forged tap decision=%v cmd=%q reason=%q", decision, env.Command, reason)
+	}
+	if got := h.dispatcher.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("forged tap dispatch = %v", got)
+	}
+	if client.called("Pixiv:nsfw") || len(h.media.images) != 0 {
+		t.Fatal("forged interactive tap reached the provider without consent")
+	}
+	if len(h.sent) != 1 {
+		t.Fatalf("offers = %d, want one Ya/Batal prompt", len(h.sent))
+	}
+	if after := h.balance(t); after < before {
+		t.Fatalf("forged tap charged %d -> %d", before, after)
+	}
+}
+
+// TestPixivNsfwPagerTapAsksAgainThenRunsPage: a pager tap is a new request, so
+// it asks Ya/Batal again. The offer preserves the page-2 query, and only the
+// actual Ya tap runs page 2 (once).
+func TestPixivNsfwPagerTapAsksAgainThenRunsPage(t *testing.T) {
 	page1, bytes1 := cdnResults(t, "a", "b", "c", "d", "e")
 	page2, bytes2 := cdnResults(t, "f", "g", "h", "i", "j")
 	client := &fakeSearchClient{
 		resultSeq:       [][]search.Result{page1, page2},
 		imageBytesByURL: mergeBytes(bytes1, bytes2),
 	}
-	media := &fakeMedia{}
-	reg, deps := newSearchHarness(t, client, media)
-	deps.Confirms = NewConfirms(deps)
-	var sent []*waE2E.Message
-	withPagerSender(deps, &sent, nil)
+	h := newPixivConsentHarness(t, client)
 
-	if _, err := runConfirmedSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", pagerOpts); err != nil {
-		t.Fatalf("page 1: %v", err)
+	// Page 1: offer then Ya.
+	if got := h.dispatch(t, "pixiv_nsfw", "miku --geser 5 --page 1"); got != dispatch.ResultOK {
+		t.Fatalf("page 1 offer = %v", got)
 	}
-	if len(media.images) != 5 || len(sent) != 1 {
-		t.Fatalf("page 1 images/sends = %d/%d, want 5/1", len(media.images), len(sent))
+	confirm, _ := confirmButtonIDs(t, h.sent[len(h.sent)-1])
+	if got := h.dispatch(t, "ai_confirm", confirm); got != dispatch.ResultOK {
+		t.Fatalf("page 1 Ya = %v", got)
 	}
-	id := pagerButtons(t, sent[0])["Lagi"]
-	if id == "" {
+	if len(h.media.images) != 5 || len(client.argsLog["Pixiv"]) != 1 {
+		t.Fatalf("page 1 images/calls = %d/%d, want 5/1", len(h.media.images), len(client.argsLog["Pixiv"]))
+	}
+
+	// The batch pager carries the page-2 request; tapping it asks again.
+	pager := pagerButtons(t, h.sent[len(h.sent)-1])["Lagi"]
+	if pager == "" {
 		t.Fatal("page 1 has no Lagi button")
 	}
+	env, decision, reason := ingest.Normalize(pinTapEvent("PIXIV-PAGER", pager), ingest.NormalizeOptions{})
+	if decision != ingest.DecisionNext || env.Command != "pixiv_nsfw" {
+		t.Fatalf("pager tap decision=%v cmd=%q reason=%q", decision, env.Command, reason)
+	}
+	if got := h.dispatcher.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("pager tap dispatch = %v", got)
+	}
+	if len(client.argsLog["Pixiv"]) != 1 || len(h.media.images) != 5 {
+		t.Fatalf("pager tap ran without consent: calls=%d images=%d", len(client.argsLog["Pixiv"]), len(h.media.images))
+	}
+	pageConfirm, _ := confirmButtonIDs(t, h.sent[len(h.sent)-1])
 
-	if err := runTap(t, reg, media, id); err != nil {
-		t.Fatalf("page 2 tap offered or failed instead of continuing: %v", err)
+	// The actual Ya tap runs page 2 exactly once, with the preserved request.
+	beforePage2 := h.balance(t)
+	if got := h.dispatch(t, "ai_confirm", pageConfirm); got != dispatch.ResultOK {
+		t.Fatalf("page 2 Ya = %v", got)
 	}
 	args := client.argsLog["Pixiv"]
-	if len(args) != 2 || args[1].Page != 2 {
-		t.Fatalf("provider args = %+v, want a page 2 continuation", args)
+	if len(args) != 2 || args[1].Text != "miku" || args[1].Amount != 5 || args[1].Page != 2 {
+		t.Fatalf("page 2 provider args = %+v, want miku/5/page2 exactly once", args)
 	}
-	if len(media.images) != 10 {
-		t.Fatalf("images = %d, want 10 (page 1 + page 2)", len(media.images))
+	if len(h.media.images) != 10 {
+		t.Fatalf("images = %d, want 10 (page 1 + page 2)", len(h.media.images))
 	}
-	for _, msg := range sent {
-		for _, b := range msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons() {
-			if strings.Contains(b.GetButtonParamsJSON(), "ai_confirm") {
-				t.Fatal("pager continuation sent a second consent offer")
-			}
-		}
+	noOverlap(t, h.media.images[:5], h.media.images[5:], "pixiv nsfw page 2")
+	if got := beforePage2 - h.balance(t); got != 5 {
+		t.Fatalf("page 2 charge = %d, want one 5-credit search", got)
 	}
 }
 

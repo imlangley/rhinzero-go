@@ -1,10 +1,11 @@
 // payload_relay_cmds.go — v1 .colong/.c + .colongplay/.cp payload relay
-// (helpers/Events/tools.js:82-103,683-734). A replied message's stored proto
+// (helpers/Events/tools.js:82-103,683-734). A replied message's quoted proto
 // is retained RAM-only, sender-bound, one-shot, 10-minute TTL, capped at 20;
 // .cp replays it once into the current chat for the same sender.
 //
-// Go has no message store: the payload source is the ingest-verified
-// env.Quoted.RawQuoted, cloned before retention. Never derive identity from
+// Go has no message store: the payload source is env.Quoted.RawQuoted, the
+// caller-supplied ContextInfo.QuotedMessage (not an authenticated store),
+// cloned and content-validated before retention. Never derive identity from
 // digits; the DM target is env.SenderJID exactly.
 package commands
 
@@ -22,6 +23,7 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const (
@@ -35,6 +37,98 @@ var (
 	errPayloadCodeMissing  = errors.New("payload relay: code missing or expired")
 	errPayloadCodeNotOwner = errors.New("payload relay: code belongs to another sender")
 )
+
+// relayLeafFields are ordinary content kinds safe to retain and replay. Any
+// other top-level field (ProtocolMessage, reaction, pin, payment, status, ...)
+// fails closed, including fields added by a future proto.
+var relayLeafFields = map[string]struct{}{
+	"conversation": {}, "extendedTextMessage": {}, "imageMessage": {},
+	"videoMessage": {}, "audioMessage": {}, "documentMessage": {},
+	"stickerMessage": {}, "contactMessage": {}, "contactsArrayMessage": {},
+	"locationMessage": {}, "liveLocationMessage": {}, "buttonsMessage": {},
+	"buttonsResponseMessage": {}, "listMessage": {}, "listResponseMessage": {},
+	"templateMessage": {}, "templateButtonReplyMessage": {},
+	"interactiveMessage": {}, "interactiveResponseMessage": {},
+	"pollCreationMessage": {}, "pollCreationMessageV2": {}, "pollCreationMessageV3": {},
+	"pollCreationMessageV5": {}, "pollCreationMessageV6": {},
+	"pollResultSnapshotMessage": {}, "pollResultSnapshotMessageV3": {},
+	"productMessage": {}, "ptvMessage": {}, "stickerPackMessage": {},
+	"albumMessage": {}, "musicMessage": {}, "richResponseMessage": {},
+	"instantImageMessage": {}, "instantVideoMessage": {},
+	"groupInviteMessage": {}, "highlyStructuredMessage": {},
+}
+
+// relayWrapperFields are content wrappers that only carry an inner Message.
+// Each is unwrapped and validated recursively; control-bearing wrappers
+// (deviceSent/edited/bot/status) are absent and therefore rejected.
+var relayWrapperFields = map[string]struct{}{
+	"viewOnceMessage": {}, "viewOnceMessageV2": {}, "viewOnceMessageV2Extension": {},
+	"documentWithCaptionMessage": {}, "ephemeralMessage": {},
+	"lottieStickerMessage": {}, "audioStickerMessage": {}, "spoilerMessage": {},
+	"pollCreationMessageV4": {},
+}
+
+const relayMaxDepth = 8
+
+// relayPayloadSupported reports whether msg is exactly one ordinary content
+// leaf, optionally wrapped by content-only wrappers. Mixed fields, unknown
+// fields, protocol/control frames and nested controls fail closed.
+func relayPayloadSupported(m *waE2E.Message) bool {
+	return relaySupportedAt(m, 0)
+}
+
+func relaySupportedAt(m *waE2E.Message, depth int) bool {
+	if m == nil || depth > relayMaxDepth {
+		return false
+	}
+	rm := m.ProtoReflect()
+	if len(rm.GetUnknown()) > 0 {
+		return false
+	}
+	var field protoreflect.FieldDescriptor
+	count := 0
+	rm.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		if fd.Name() == "messageContextInfo" {
+			return true // metadata only; not content and not a control action
+		}
+		count++
+		field = fd
+		return count < 2 // stop on the first mixed field
+	})
+	if count != 1 {
+		return false
+	}
+	name := string(field.Name())
+	if _, ok := relayWrapperFields[name]; ok {
+		return relaySupportedAt(relayWrapperInner(m, name), depth+1)
+	}
+	_, ok := relayLeafFields[name]
+	return ok
+}
+
+func relayWrapperInner(m *waE2E.Message, field string) *waE2E.Message {
+	switch field {
+	case "viewOnceMessage":
+		return m.GetViewOnceMessage().GetMessage()
+	case "viewOnceMessageV2":
+		return m.GetViewOnceMessageV2().GetMessage()
+	case "viewOnceMessageV2Extension":
+		return m.GetViewOnceMessageV2Extension().GetMessage()
+	case "documentWithCaptionMessage":
+		return m.GetDocumentWithCaptionMessage().GetMessage()
+	case "ephemeralMessage":
+		return m.GetEphemeralMessage().GetMessage()
+	case "lottieStickerMessage":
+		return m.GetLottieStickerMessage().GetMessage()
+	case "audioStickerMessage":
+		return m.GetAudioStickerMessage().GetMessage()
+	case "spoilerMessage":
+		return m.GetSpoilerMessage().GetMessage()
+	case "pollCreationMessageV4":
+		return m.GetPollCreationMessageV4().GetMessage()
+	}
+	return nil
+}
 
 type payloadRelayEntry struct {
 	sender  string
@@ -94,6 +188,9 @@ func (p *PayloadRelay) colongHandler() dispatch.HandlerFunc {
 		if proto.Size(raw) > payloadRelayMaxProto {
 			return &dispatch.UsageError{Message: "payload pesan terlalu besar buat di-relay (maks 1 MB)."}
 		}
+		if !relayPayloadSupported(raw) {
+			return &dispatch.UsageError{Message: "payload itu bukan konten pesan biasa (protocol/kontrol), nggak bisa di-colong."}
+		}
 		rendered, err := (protojson.MarshalOptions{Multiline: true, Indent: "  "}).Marshal(raw)
 		if err != nil {
 			return &dispatch.UsageError{Message: "payload pesan tidak bisa dibaca."}
@@ -137,6 +234,9 @@ func (p *PayloadRelay) playHandler() dispatch.HandlerFunc {
 				return &dispatch.UsageError{Message: "kode itu bukan punya lu."}
 			}
 			return &dispatch.UsageError{Message: "kode-nya ga ada atau udah kedaluwarsa (berlaku 10 menit). colong ulang aja."}
+		}
+		if !relayPayloadSupported(msg) {
+			return &dispatch.UsageError{Message: "payload itu bukan konten pesan biasa (protocol/kontrol), nggak bisa dikirim ulang."}
 		}
 		if err := cc.Reply.Send(ctx, env.ChatJID, msg); err != nil {
 			return fmt.Errorf("colongplay send: %w", err)

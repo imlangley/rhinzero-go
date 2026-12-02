@@ -1490,10 +1490,11 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			if cc.Envelope.IsGroup && !sc.actorIsGroupAdmin(ctx, cc) {
 				return &dispatch.UsageError{Message: " Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
 			}
-			// A fresh typed request always needs one Ya/Batal tap, even when the
-			// legacy --confirm flag is present. Only a confirmed child (the tap
-			// itself) or a pager tap continues without a new offer.
-			if !isConfirmedSearch(ctx) && !interactiveTap(cc.Envelope.Raw) {
+			// Every fresh request needs one Ya/Batal tap, even when the legacy
+			// --confirm flag or an interactive frame type is present. Only the
+			// trusted confirmed child (the Ya tap itself) may reach the provider;
+			// a pager tap is a new request and asks again.
+			if !isConfirmedSearch(ctx) {
 				if sc.deps == nil || sc.deps.Confirms == nil || sc.deps.InteractiveSender == nil {
 					return &dispatch.UsageError{Message: "konfirmasi Pixiv NSFW belum tersedia, coba lagi nanti."}
 				}

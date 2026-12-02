@@ -4856,3 +4856,47 @@ retained historical, not rehashed as fake current reads. **Await user approval.*
   nekos.life 200 JPEG but only one image). Committed as `2e7ee34` on
   `fix/integration-20261202`, pushed, PR #43 opened (CI pending). No merge or
   deploy; production remains `cbbe36178b06`.
+
+## Release blocker recovery — 2026-12-02 (fixes in progress; deployment pending)
+
+- Operator authorized completing deployment. Fresh read-only production check:
+  `rhinzero-go` active, PID 103068, `NRestarts=0`, version/commit
+  `cbbe36178b06`, `/readyz` 6/6 pass, Node service inactive and no Node bot
+  process in the two install directories. No deployment has occurred yet.
+- PR #42 merged as `a15c7a1b79cbd1a98baa5dafbb0765ea2772fbc8`; clean root
+  `main` fast-forwarded. Update PowerShell checks: 23 PASS. Python remote
+  engine tests: 38 run, PASS, five Windows capability skips. Remote unit
+  validation returned no errors; `.updates` mode `0711`; disk space available.
+- PR #43 head `122625e7e1799212e83ada036909d935462cd82e` CI PASS:
+  Linux+race, Windows, lint. Copilot quota exhausted, not an approval.
+- Read-only release review found two introduced trust-boundary defects:
+  `.colong` accepted caller-supplied control proto for bot-authored `.cp` send;
+  Pixiv trusted interactive response type as proof of prior consent. Actual
+  deletion and provider exploitation were not executed. Parent acknowledges
+  earlier integration missed semantic validation and trusted an unproven tap.
+- Same original relay and Pixiv sessions resumed with separate write scopes
+  in the integration worktree. Relay must reject control/mixed/wrapped control
+  payloads while retaining ordinary authorized content. Pixiv must require the
+  consumed Ya token; pager requests may ask again and must retain query/page.
+  Parent owns all focused execution and final delivery; no production changes
+  until these corrections are reconciled and verified.
+
+- Both original lanes completed; parent read their actual diffs. Relay now
+  accepts one allowlisted ordinary content leaf or content-only wrapper chain
+  (depth <=8), rejecting unknown/mixed/control fields before retention and
+  replay. Buttons, stickers, documents and view-once content remain supported.
+  Intentional safety deviation from V1: control, edited/device-sent and other
+  unsupported families cannot be replayed. V1 HEAD remains `e368ae356a56`;
+  `tools.js:718-729` loads the stored message, unlike Go's untrusted quote.
+- Pixiv provider access now requires the consumed Ya-token context marker;
+  an interactive response type is never consent. Each pager request asks
+  Ya/Batal again while preserving query/amount/page. Confirmed page costs five
+  credits once; forged tap does no provider work. No consent cache added.
+- Parent serial checks after correction (`GOMAXPROCS=2`): focused
+  `go test -count=1 -p 1 -parallel 1 ./internal/commands -run
+  'TestPayloadRelay|TestPixivNsfw|TestSearchCarouselPixivNSFWNextKeepsConfirm|TestStickerRealUnwrappedViewOnceProcessed|TestStickerUnavailableMediaDispatch' -v`
+  PASS, including real FFmpeg sticker conversion (no skip), forged REVOKE and
+  forged Pixiv tap. `go build -p 1 ./...`, `go vet -p 1 ./internal/commands`,
+  `golangci-lint run ./internal/commands/...` (0 issues), scoped gofmt and
+  `git diff --check` PASS. Earlier full Windows/local and Linux+race CI evidence
+  applies to the previous head; corrected-head CI and live delivery still pending.
