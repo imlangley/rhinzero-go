@@ -266,6 +266,12 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		return fmt.Errorf("app: register ai confirm: %w", err)
 	}
 	cmdDeps.Confirms = confirms
+	// .colong/.cp RAM-only payload relay (v1 tools.js). Pre-freeze; entries are
+	// sender-bound, one-shot and expire after 10 minutes.
+	if err := commands.NewPayloadRelay().Register(registry); err != nil {
+		searchClient.Close()
+		return fmt.Errorf("app: register payload relay: %w", err)
+	}
 	// The v1 offline DM responder reuses the rhin route (history, credits,
 	// typing and AI lane) with a context marker selecting the offline path.
 	// Rebuild the frozen table once at boot; the public catalog is unchanged.

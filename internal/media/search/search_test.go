@@ -216,6 +216,35 @@ func TestWaifuImFallsBackToNekosBest(t *testing.T) {
 	if !strings.Contains(got[0].Title, "Nekos.best waifu") {
 		t.Errorf("title does not name fallback provider: %q", got[0].Title)
 	}
+	if r.called("nekos.life") {
+		t.Errorf("second fallback hit despite nekos.best success: %v", r.calls)
+	}
+}
+
+// nekos.life answers one URL per call; its real v2 shape is a bare object.
+const nekosLifeFixture = `{"url":"https://cdn.nekos.life/waifu/x.jpg"}`
+
+func TestWaifuImFallsBackToNekosLife(t *testing.T) {
+	r := &routeFunc{
+		// nekos.best blocks some ASNs with 403 (seen live from the VPS).
+		status:    map[string]int{"https://nekos.best/api/v2/waifu?amount=5": http.StatusForbidden},
+		responses: map[string]string{"https://nekos.life": nekosLifeFixture},
+	}
+	c := newTestClient(r)
+	got, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false)
+	if err != nil {
+		t.Fatalf("WaifuIm second fallback: %v", err)
+	}
+	// One upstream URL means one honest result, not a padded batch of 5.
+	if len(got) != 1 || got[0].URL != "https://cdn.nekos.life/waifu/x.jpg" {
+		t.Fatalf("nekos.life results = %+v", got)
+	}
+	if !strings.Contains(got[0].Title, "Nekos.life") {
+		t.Errorf("title does not name fallback provider: %q", got[0].Title)
+	}
+	if !r.called("nekos.life/api/v2/img/waifu") {
+		t.Errorf("nekos.life endpoint not called: %v", r.calls)
+	}
 }
 
 func TestWaifuImNSFWDoesNotFallback(t *testing.T) {
@@ -224,8 +253,37 @@ func TestWaifuImNSFWDoesNotFallback(t *testing.T) {
 	if _, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, true); err == nil {
 		t.Fatal("NSFW primary error was swallowed by a fallback")
 	}
-	if r.called("nekos.best") {
+	if r.called("nekos.best") || r.called("nekos.life") {
 		t.Errorf("NSFW path called SFW fallback: %v", r.calls)
+	}
+}
+
+func TestWaifuImNekosLifeRejectsMalformedURL(t *testing.T) {
+	r := &routeFunc{responses: map[string]string{
+		"https://nekos.life": `{"url":"javascript:alert(1)"}`,
+	}}
+	c := newTestClient(r)
+	got, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false)
+	if err == nil || got != nil {
+		t.Fatalf("malformed fallback URL accepted: (%+v, %v)", got, err)
+	}
+	if !strings.Contains(err.Error(), "URL tidak valid") {
+		t.Errorf("error does not name the bad URL: %v", err)
+	}
+}
+
+func TestWaifuImAllFallbacksFailKeepsCause(t *testing.T) {
+	r := &routeFunc{}
+	c := newTestClient(r)
+	if _, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false); err == nil {
+		t.Fatal("all providers failed but no error returned")
+	} else {
+		// errors.Join keeps every cause, so a DNS/403 distinction stays visible.
+		for _, want := range []string{"api.waifu.im", "nekos.best", "nekos.life"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error lost %s cause: %v", want, err)
+			}
+		}
 	}
 }
 

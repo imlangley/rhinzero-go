@@ -6,9 +6,11 @@ package app
 // bot-leave identity matching, and the bounded download path. No live socket.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -579,6 +581,21 @@ func TestMediaWrappersThreadFields(t *testing.T) {
 		}
 		if m.spec.Quote == nil || m.spec.Quote.ID != "CMD1" {
 			t.Fatalf("quote = %+v, want the command quote", m.spec.Quote)
+		}
+	})
+
+	t.Run("audio ptt decode failure still sends", func(t *testing.T) {
+		t.Setenv("FFMPEG_BINARY", filepath.Join(t.TempDir(), "missing-ffmpeg"))
+		m := &mediaCapture{}
+		w := &waAdapter{sendMedia: m.fn}
+		corrupt := append([]byte("OggS\x00"), make([]byte, 32)...)
+		corrupt = append(corrupt, []byte("OpusHead")...)
+		corrupt = append(corrupt, bytes.Repeat([]byte{0xFF}, 64)...)
+		if err := w.SendAudio(ctx, chat, "CMD1", corrupt, true); err != nil {
+			t.Fatal(err)
+		}
+		if !m.spec.PTT || m.spec.Waveform != nil {
+			t.Fatalf("spec = %+v, want PTT without waveform", m.spec)
 		}
 	})
 
