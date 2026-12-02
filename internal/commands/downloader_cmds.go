@@ -262,8 +262,9 @@ const downloaderUnavailableMessage = "downloader lagi offline, coba lagi nanti y
 // taking precedence exactly like ytDlpMode(cmd) after v1's mode mapping.
 func (d *Deps) ytdlpCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		plan := planForCommand(downloadCommandWord(cc.Envelope))
-		return d.runDownload(ctx, cc, d.Queue, plan, usageForPlan(plan))
+		word := downloadCommandWord(cc.Envelope)
+		plan := planForCommand(word)
+		return d.runDownload(ctx, cc, d.Queue, plan, usageForCommand(cc.Envelope.Command, plan))
 	}
 }
 
@@ -297,8 +298,38 @@ func downloadCommandWord(env ingest.Envelope) string {
 // galleryDLCmd drives the gallery-dl queue (pinterest and friends).
 func (d *Deps) galleryDLCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		return d.runDownload(ctx, cc, d.GalleryQueue, planImage, usageForPlan(planImage))
+		return d.runDownload(ctx, cc, d.GalleryQueue, planImage, usageForCommand(cc.Envelope.Command, planImage))
 	}
+}
+
+// downloaderTypedUsage lists the platform triggers whose hint names the word
+// the user typed (v1 usageMap). Generic family aliases stay on the shape hint.
+var downloaderTypedUsage = map[string]struct{}{
+	"yt": {}, "youtube": {},
+	"tt": {}, "tiktok": {}, "tiktokdl": {}, "ttdl": {}, "tikdl": {}, "ttdown": {},
+	"ig": {}, "instagram": {}, "instagramdl": {}, "igdl": {},
+	"fb": {}, "facebook": {}, "facebookdl": {}, "fbdl": {},
+	"x": {}, "xdl": {}, "twdl": {}, "twitdl": {},
+	"vm": {}, "vimeo": {},
+	"dm": {}, "dailymotion": {},
+	"tw": {}, "twitch": {},
+	"rd": {}, "reddit": {},
+	"sc": {}, "soundcloud": {},
+	"bandcamp": {},
+	"mc":       {}, "mixcloud": {},
+	"ytm": {}, "ytmusic": {},
+	"pinterestdl": {}, "pindl": {}, "pinsearch": {},
+}
+
+// usageForCommand prefers the typed trigger over the output shape, so `.tt` or
+// `.ig` never answer with the generic `.yt` hint. Unknown aliases keep the
+// shape hint.
+func usageForCommand(cmd string, plan downloadPlan) string {
+	cmd = strings.ToLower(strings.TrimSpace(cmd))
+	if _, ok := downloaderTypedUsage[cmd]; ok {
+		return fmt.Sprintf(" `.%s <url>` - kasih link yang mau diunduh ya", cmd)
+	}
+	return usageForPlan(plan)
 }
 
 // usageForPlan is the per-shape usage hint (v1 showUsage per command).

@@ -390,6 +390,49 @@ func TestSuccessfulMakerChargeAndShape(t *testing.T) {
 	}
 }
 
+// TestDownloaderUsageHintNamesTypedCommand pins the real registry/envelope
+// path: each platform trigger answers with its own usage line, not the generic
+// `.yt` shape hint. A generic alias keeps the shape fallback.
+func TestDownloaderUsageHintNamesTypedCommand(t *testing.T) {
+	cases := []struct{ cmd, want string }{
+		{"yt", " `.yt <url>` - kasih link yang mau diunduh ya"},
+		{"tt", " `.tt <url>` - kasih link yang mau diunduh ya"},
+		{"tiktok", " `.tiktok <url>` - kasih link yang mau diunduh ya"},
+		{"tiktokdl", " `.tiktokdl <url>` - kasih link yang mau diunduh ya"},
+		{"ig", " `.ig <url>` - kasih link yang mau diunduh ya"},
+		{"instagram", " `.instagram <url>` - kasih link yang mau diunduh ya"},
+		{"igdl", " `.igdl <url>` - kasih link yang mau diunduh ya"},
+		{"fb", " `.fb <url>` - kasih link yang mau diunduh ya"},
+		{"ytdlp", " `.yt <url>` - kasih link yang mau diunduh ya"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.cmd, func(t *testing.T) {
+			h := newUsageHarness(t)
+			h.fund(t, 100)
+			before := h.balance(t)
+
+			if got := h.dispatch(t, "hint-"+tc.cmd, tc.cmd, ingest.MediaNone, ""); got != dispatch.ResultOK {
+				t.Fatalf("dispatch = %v, want OK (usage is a served outcome)", got)
+			}
+			if n := h.msgr.replies.Load(); n != 1 {
+				t.Fatalf("replies = %d (%q), want exactly 1 usage hint", n, h.msgr.texts)
+			}
+			if got := h.msgr.texts[0]; got != tc.want {
+				t.Fatalf("usage hint = %q, want %q", got, tc.want)
+			}
+			if after := h.balance(t); after != before {
+				t.Fatalf("balance = %d, want %d (full refund)", after, before)
+			}
+			if n := h.media.total(); n != 0 {
+				t.Fatalf("media sends = %d, want 0 (no work on a usage outcome)", n)
+			}
+			if h.ledgerRows(t) == 0 {
+				t.Fatal("paid route: no ledger row (reservation/refund never ran)")
+			}
+		})
+	}
+}
+
 // TestYtmp4NoURLIsUsageNotSend guards the downloader shape: `.ytmp4` with no
 // URL is a usage outcome (no charge, no send), proving the video command does
 // not fall through to the voice/audio handler.

@@ -17,10 +17,13 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 	"go.mau.fi/whatsmeow"
 	wabinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -239,6 +242,9 @@ type MediaSpec struct {
 	// PTT marks an audio message as a push-to-talk voice note (v1
 	// audioMessage.PTT). The caller is responsible for the OGG/Opus payload.
 	PTT bool
+	// Waveform is the optional 64-bar voice-note preview (v1 audioMessage
+	// waveform). Serialized only on PTT; nil omits the field.
+	Waveform []byte
 	// GifPlayback marks an MP4 video as WhatsApp's GIF-playback clip (v1
 	// videoMessage.gifPlayback). Only meaningful for a real MP4 payload.
 	GifPlayback bool
@@ -359,6 +365,9 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			return spec, err
 		}
 		spec.MimeType = mimeType
+		if len(spec.Waveform) > 0 && (!spec.PTT || len(spec.Waveform) != waveformBars) {
+			return spec, fmt.Errorf("wa: voice note waveform must be %d bars", waveformBars)
+		}
 	case MediaKindDocument:
 		if len(spec.JPEGThumbnail) > maxDocumentThumbnail {
 			return spec, fmt.Errorf("wa: document thumbnail %d bytes exceeds %d", len(spec.JPEGThumbnail), maxDocumentThumbnail)
@@ -543,6 +552,94 @@ func isOggOpus(data []byte) bool {
 	return bytes.Contains(data[:min(len(data), oggOpusScanBytes)], []byte("OpusHead"))
 }
 
+const (
+	waveformBars = 64
+	// maxWaveformPCM bounds one decoded 16 kHz mono s16 buffer (~4 minutes).
+	maxWaveformPCM = 8 << 20
+)
+
+// WaveformFromOpus returns v1's 64-bar preview for an Ogg/Opus voice note.
+// Best effort: any decode failure yields nil so the send still proceeds.
+func WaveformFromOpus(ctx context.Context, data []byte) []byte {
+	if !isOggOpus(data) {
+		return nil
+	}
+	pcm, err := decodeOpusPCM(ctx, data)
+	if err != nil {
+		return nil
+	}
+	return waveformBarsFromPCM(pcm)
+}
+
+func decodeOpusPCM(ctx context.Context, data []byte) ([]byte, error) {
+	r := ffmpeg.NewRunner()
+	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.Bin, "-hide_banner", "-nostdin", "-loglevel", "error",
+		"-protocol_whitelist", "file,pipe", "-format_whitelist", "ogg",
+		"-i", "pipe:0", "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1")
+	proctree.Configure(cmd, proctree.DefaultGrace)
+	cmd.Stdin = bytes.NewReader(data)
+	out := &cappedBuffer{max: maxWaveformPCM}
+	var stderr bytes.Buffer
+	cmd.Stdout = out
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("wa: waveform ffmpeg: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("wa: waveform ffmpeg: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	if out.overflow {
+		return nil, fmt.Errorf("wa: waveform pcm exceeds %d bytes", maxWaveformPCM)
+	}
+	return out.buf.Bytes(), nil
+}
+
+type cappedBuffer struct {
+	buf      bytes.Buffer
+	max      int
+	overflow bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	room := c.max - c.buf.Len()
+	if len(p) > room {
+		c.overflow = true
+		if room > 0 {
+			c.buf.Write(p[:room])
+		}
+		return len(p), nil
+	}
+	return c.buf.Write(p)
+}
+
+// shortcut: duplicates commands.soundWaveform until that package is in scope.
+func waveformBarsFromPCM(pcm []byte) []byte {
+	bars := make([]byte, waveformBars)
+	samples, block := len(pcm)/2, (len(pcm)/2+waveformBars-1)/waveformBars
+	var levels [waveformBars]float64
+	peak := 0.001
+	for bar := range bars {
+		start, end := bar*block, min((bar+1)*block, samples)
+		for i := start; i < end; i++ {
+			v := int32(int16(binary.LittleEndian.Uint16(pcm[2*i:])))
+			if v < 0 {
+				v = -v
+			}
+			levels[bar] += float64(v) / 32768
+		}
+		if end > start {
+			levels[bar] /= float64(end - start)
+		}
+		peak = max(peak, levels[bar])
+	}
+	for i := range bars {
+		bars[i] = byte(levels[i] / peak * 100)
+	}
+	return bars
+}
+
 func isMPEGAudioFrame(data []byte) bool {
 	if len(data) < 4 {
 		return false
@@ -666,7 +763,7 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 			ContextInfo:   quote,
 		}}
 	case MediaKindAudio:
-		return &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
+		am := &waE2E.AudioMessage{
 			URL:           proto.String(resp.URL),
 			DirectPath:    proto.String(resp.DirectPath),
 			MediaKey:      resp.MediaKey,
@@ -676,7 +773,11 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 			Mimetype:      proto.String(spec.MimeType),
 			PTT:           proto.Bool(spec.PTT),
 			ContextInfo:   quote,
-		}}
+		}
+		if spec.PTT {
+			am.Waveform = spec.Waveform
+		}
+		return &waE2E.Message{AudioMessage: am}
 	case MediaKindDocument:
 		return &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
 			URL:           proto.String(resp.URL),

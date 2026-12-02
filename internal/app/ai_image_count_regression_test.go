@@ -1,10 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -284,9 +288,6 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 			"api.nekosapi.com", "limit", "10", "", "", ""},
 		{"pinterest", "action_pinterest", `{"query":"sakura","amount":10}`, 10, -1,
 			"", "", "", "/api/search/pinterest-image", "query", "sakura"},
-		// Videos, not images: pinvid resolves and sends one video per pin.
-		{"pinterest_video", "action_pinterestvideo", `{"query":"sakura","amount":10}`, -1, 10,
-			"", "", "", "/api/search/pinterest-video", "query", "sakura"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -306,19 +307,101 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 	}
 }
 
-// TestAIImageSearchCountGoogleBlocked is the expected red regression for the
-// owner of internal/commands/search_cmds.go. googleImageCmd ignores Amount and
-// sends one random URL; it also passes RawArgs (now including "--geser 10")
-// as the provider query. Smallest fix: parse with search.ParseArgs and send the
-// bounded batch, like the other image providers.
 func TestAIImageSearchCountGoogleBlocked(t *testing.T) {
 	_, _, media, tr, _ := runSearchCountTurn(t, "count-gis", "action_googleimage", `{"query":"sakura","amount":10}`)
 	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 10 {
-		t.Fatalf("google images sent=%d, want 10 (googleImageCmd sends one random result)", got)
+		t.Fatalf("google images sent=%d, want 10", got)
 	}
 	if got := tr.param("/api/search/google-image", "query"); got != "sakura" {
 		t.Fatalf("google provider query=%q, want clean query", got)
 	}
+}
+
+type bridgeCarouselMedia struct {
+	*bridgeMedia
+	leaves int
+}
+
+func (m *bridgeCarouselMedia) PrepareMediaLeaf(_ context.Context, kind string, _ []byte) (*waE2E.Message, error) {
+	if kind != "video" {
+		return nil, fmt.Errorf("prepare leaf kind=%q, want video", kind)
+	}
+	m.leaves++
+	return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{URL: proto.String("https://cdn.test/card.mp4")}}, nil
+}
+
+type effectInteractive struct{ sent []*waE2E.Message }
+
+func (e *effectInteractive) SendInteractive(ctx context.Context, _ string, msg *waE2E.Message) error {
+	e.sent = append(e.sent, msg)
+	dispatch.RecordEffect(ctx)
+	return nil
+}
+
+func bridgeVideoMP4(t *testing.T) []byte {
+	t.Helper()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("SKIP (ffmpeg unavailable): pinvid normalization not exercised")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("SKIP (ffprobe unavailable): pinvid normalization not exercised")
+	}
+	out := filepath.Join(t.TempDir(), "fixture.mp4")
+	cmd := exec.Command(ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mp4", out)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("generate video fixture: %v: %s", err, stderr.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read video fixture: %v", err)
+	}
+	return data
+}
+
+func TestAIImageSearchPinvidCarousel(t *testing.T) {
+	t.Setenv("RHINZERO_BATCH_STYLE", "carousel")
+	a, replies, base := bridgeApp(t)
+	media := &bridgeCarouselMedia{bridgeMedia: base}
+	a.pending.cmdDeps.Media = media
+	interactive := &effectInteractive{}
+	a.pending.cmdDeps.InteractiveSender = interactive
+	tr := newSearchTransport(t)
+	tr.mp4 = bridgeVideoMP4(t)
+	a.pending.search.Fetch = tr.fetch
+	bridgeWireAction(t, a, bridgeActionCall(t, "action_pinterestvideo", `{"query":"sakura","amount":10}`))
+	event := dmEvent("count-pinvid", passiveUser, passiveUser, "kirim video sakura")
+	bridgeDispatch(t, a, event)
+
+	if got := media.leaves; got != 10 {
+		t.Fatalf("prepared video leaves=%d, want 10", got)
+	}
+	if got := media.count(func(m *bridgeMedia) int { return m.videos }); got != 0 {
+		t.Fatalf("standalone videos sent=%d, want none (one carousel)", got)
+	}
+	if len(interactive.sent) != 1 {
+		t.Fatalf("interactive stanzas=%d, want exactly one carousel", len(interactive.sent))
+	}
+	cards := interactive.sent[0].GetInteractiveMessage().GetCarouselMessage().GetCards()
+	if len(cards) != 10 {
+		t.Fatalf("cards=%d, want 10", len(cards))
+	}
+	for i, card := range cards {
+		if card.GetHeader().GetVideoMessage() == nil {
+			t.Fatalf("card %d has no video header", i)
+		}
+	}
+	if got := tr.param("/api/search/pinterest-video", "query"); got != "sakura" {
+		t.Fatalf("pinvid provider query=%q, want clean query", got)
+	}
+	if len(replies.texts) != 0 {
+		t.Fatalf("text bubbles=%q, want none", replies.texts)
+	}
+	assertSearchCountTurn(t, a, replies, media.bridgeMedia, tr, event, -1, 0)
 }
 
 // TestAIImageSourceChooserPreservesLegacyCount pins V1's chooser behaviour: the

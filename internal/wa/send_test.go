@@ -3,10 +3,12 @@ package wa
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"image"
 	"image/jpeg"
 	"testing"
 
+	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -189,5 +191,87 @@ func TestPrepareMediaDocumentThumbnailValidation(t *testing.T) {
 		JPEGThumbnail: valid,
 	}, up.fn); err == nil {
 		t.Fatal("thumbnail on a non-document kind must be rejected")
+	}
+}
+
+// opusFixture is real FFmpeg libopus output: 200 ms mono silence.
+func opusFixture(t *testing.T) []byte {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString("T2dnUwACAAAAAAAAAAAIAMO1AAAAAH2I3G4BE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAAAgAw7UBAAAAjA56LQE9T3B1c1RhZ3MMAAAATGF2ZjYzLjcuMTAwAQAAAB0AAABlbmNvZGVyPUxhdmM2My4xNS4xMDAgbGlib3B1c09nZ1MABLgmAAAAAAAACADDtQIAAACQDYSTCwMDAwMDAwMDAwMD+P/++P/++P/++P/++P/++P/++P/++P/++P/++P/++P/++P/+")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestWaveformFromOpusProduces64Bars(t *testing.T) {
+	if !ffmpeg.NewRunner().Available() {
+		t.Skip("ffmpeg not available")
+	}
+	if bars := WaveformFromOpus(context.Background(), opusFixture(t)); len(bars) != waveformBars {
+		t.Fatalf("bars = %d, want %d", len(bars), waveformBars)
+	}
+}
+
+func TestWaveformFromOpusBestEffortNil(t *testing.T) {
+	if got := WaveformFromOpus(context.Background(), []byte("not opus")); got != nil {
+		t.Fatalf("non-opus waveform = %x, want nil", got)
+	}
+	corrupt := append([]byte("OggS\x00"), make([]byte, 32)...)
+	corrupt = append(corrupt, []byte("OpusHead")...)
+	corrupt = append(corrupt, bytes.Repeat([]byte{0xFF}, 64)...)
+	if got := WaveformFromOpus(context.Background(), corrupt); got != nil {
+		t.Fatalf("corrupt opus waveform = %x, want nil", got)
+	}
+}
+
+func TestPTTWaveformProtoRoundTrip(t *testing.T) {
+	wf := make([]byte, waveformBars)
+	for i := range wf {
+		wf[i] = byte(i)
+	}
+	msg := buildMediaMessage(MediaSpec{
+		Kind: MediaKindAudio, MimeType: "audio/ogg; codecs=opus", PTT: true, Waveform: wf,
+	}, whatsmeow.UploadResponse{})
+	wire, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded waE2E.Message
+	if err := proto.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	am := decoded.GetAudioMessage()
+	if !am.GetPTT() || !bytes.Equal(am.GetWaveform(), wf) {
+		t.Fatalf("waveform roundtrip = %x, want %x", am.GetWaveform(), wf)
+	}
+}
+
+func TestNonPTTWaveformNotSerialized(t *testing.T) {
+	am := buildMediaMessage(MediaSpec{
+		Kind: MediaKindAudio, MimeType: "audio/mpeg", Waveform: make([]byte, waveformBars),
+	}, whatsmeow.UploadResponse{}).GetAudioMessage()
+	if am.GetPTT() || am.GetWaveform() != nil {
+		t.Fatalf("non-PTT audio ptt=%v waveform=%x", am.GetPTT(), am.GetWaveform())
+	}
+}
+
+func TestPTTWaveformValidation(t *testing.T) {
+	up := &fakeUpload{}
+	_, err := prepareMedia(context.Background(), MediaSpec{
+		Kind: MediaKindAudio, Data: opusFixture(t), MimeType: "audio/ogg; codecs=opus",
+		PTT: true, Waveform: make([]byte, 10),
+	}, up.fn)
+	if err == nil || up.calls != 0 {
+		t.Fatalf("malformed waveform accepted: err=%v uploads=%d", err, up.calls)
+	}
+	msg, err := prepareMedia(context.Background(), MediaSpec{
+		Kind: MediaKindAudio, Data: opusFixture(t), MimeType: "audio/ogg; codecs=opus", PTT: true,
+	}, up.fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.GetAudioMessage().GetWaveform() != nil {
+		t.Fatal("nil waveform was serialized")
 	}
 }
