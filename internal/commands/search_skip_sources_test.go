@@ -148,13 +148,13 @@ func TestSearchAlbumSkipsUnsupportedImage(t *testing.T) {
 	if cc.MediaFailed() {
 		t.Fatal("skip wrongly marked media failed")
 	}
-	if len(media.images) != 4 {
-		t.Fatalf("fallback images = %d, want 4", len(media.images))
+	if media.calls != 1 || len(media.specs) != 4 {
+		t.Fatalf("album calls/specs = %d/%d, want 1/4 (skip the bad image, keep one album)", media.calls, len(media.specs))
 	}
 	if len(media.replies) != 0 {
 		t.Fatalf("replies = %v, want none", media.replies)
 	}
-	first := media.imageCaptions[0]
+	first := media.specs[0].Caption
 	if !strings.Contains(first, "gambar 1-5 dari 5") || strings.Contains(first, boom.Error()) {
 		t.Fatalf("first caption = %q, want the planned range and no raw error", first)
 	}

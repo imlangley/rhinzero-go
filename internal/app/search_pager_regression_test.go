@@ -198,8 +198,11 @@ func TestPinLagiTapServesTheNextPins(t *testing.T) {
 			}
 		}
 	}
-	if got := pagerButtonID(t, interactive.sent[1], "Sebelumnya"); got == "" {
-		t.Fatal("page 2 pager lost the Sebelumnya button")
+	if got := pagerButtonID(t, interactive.sent[1], "Sebelumnya"); got != "" {
+		t.Fatal("page 2 pager still offers a redundant Sebelumnya button")
+	}
+	if got := pagerButtonID(t, interactive.sent[1], "Lagi"); got == "" {
+		t.Fatal("page 2 pager lost the Lagi button")
 	}
 	if len(replies.texts) != 0 {
 		t.Fatalf("paging sent extra text bubbles: %v", replies.texts)
