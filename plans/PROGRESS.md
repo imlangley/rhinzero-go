@@ -4987,3 +4987,13 @@ retained historical, not rehashed as fake current reads. **Await user approval.*
   (commands 34.5s, app 389.2s); `go build ./...`, `go vet ./...`,
   `golangci-lint run` 0 issues, scoped gofmt and `git diff --check` clean.
   No deployment yet.
+- Deployed merged `1f95924efc87` with `deploy/update.ps1 -Apply` (exit 0).
+  Fresh readback: service active, PID 120259, NRestarts=0, WhatsApp connected,
+  readiness 6/6, installed/process SHA-256
+  `03d3846346cdf8fe196e4dbf6aabac015edd58f90e0503d02ba78e81976bc898`;
+  stopped-state backup `.backups/update-20261202T071956Z-5d0b2a06` (655
+  entries, archive SHA-256
+  `e0bfa8a38d980ce6d920ebda06daddb700e43b31ff4389d76507764bc4ead9d2`).
+  DB/session preserved; no import/restore/pairing; Node inactive; cutoff
+  refreshed to `1796196071467`. Device QA for one album, removed Previous
+  button and view-once reply still pending.
