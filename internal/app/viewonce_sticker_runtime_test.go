@@ -90,9 +90,10 @@ func wireViewOnceSticker(t *testing.T, a *App, payload []byte) (*viewOnceCapture
 	}
 	a.mu.Lock()
 	deps := a.pending.cmdDeps
+	cache := a.pending.viewOnce
 	a.mu.Unlock()
 	deps.Media = adapter
-	deps.DownloadMedia = adapter.downloadMedia
+	deps.DownloadMedia = withViewOnceDownload(adapter.downloadMedia, cache)
 	return cap, st
 }
 
@@ -334,6 +335,132 @@ func TestViewOnceWrapperAsMessage(t *testing.T) {
 	spec := cap.sentSticker(t)
 	assertWebP(t, spec)
 	assertDerivativeCaptured(t, st, dm, spec.Data)
+}
+
+// viewOnceMetadataQuote is the upstream quote shape: media metadata with the
+// viewOnce flag but no direct path or keys.
+func viewOnceMetadataQuote() *waE2E.Message {
+	return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Mimetype: proto.String("image/png"),
+		ViewOnce: proto.Bool(true),
+	}}
+}
+
+// TestViewOnceStanzaOnlyStickerHydratesFromStore proves the live chain: an
+// inbound view-once is persisted, then a ".s" reply carrying only the stanza id
+// or an incomplete view-once quote is hydrated before the adapter downloads.
+func TestViewOnceStanzaOnlyStickerHydratesFromStore(t *testing.T) {
+	requireFFmpeg(t)
+	dm := "6281111111111@s.whatsapp.net"
+	cases := map[string]func(target string) *waE2E.ContextInfo{
+		"stanza-only": func(target string) *waE2E.ContextInfo {
+			return &waE2E.ContextInfo{StanzaID: proto.String(target), Participant: proto.String(dm)}
+		},
+		"direct-leaf": func(target string) *waE2E.ContextInfo {
+			return &waE2E.ContextInfo{StanzaID: proto.String(target), Participant: proto.String(dm)}
+		},
+		"metadata-only": func(target string) *waE2E.ContextInfo {
+			return &waE2E.ContextInfo{
+				StanzaID:      proto.String(target),
+				Participant:   proto.String(dm),
+				QuotedMessage: viewOnceMetadataQuote(),
+			}
+		},
+	}
+	for name, quote := range cases {
+		t.Run(name, func(t *testing.T) {
+			a, _ := e2eApp(t)
+			cap, _ := wireViewOnceSticker(t, a, bridgePNG(t))
+			srcID := "VO-SRC-" + name
+			src := viewOnceImageEvent(srcID, dm, dm, "",
+				imageWrappers(&waE2E.Message{ImageMessage: viewOnceLeafImage("/v1/media/stored", "")})["view_once_v2"])
+			if name == "direct-leaf" {
+				src.RawMessage, src.IsViewOnce, src.IsViewOnceV2 = nil, false, false
+				src.Message.ImageMessage.ViewOnce = proto.Bool(true)
+			}
+			if got := a.HandleInboundMessage(probeCtx(), src); got != dispatch.ResultOK {
+				t.Fatalf("capture dispatch = %v, want OK", got)
+			}
+			if len(cap.leaves) != 0 {
+				t.Fatalf("capture downloaded %d leaves, want 0", len(cap.leaves))
+			}
+
+			reply := dmEvent("VO-REPLY-"+name, dm, dm, ".s")
+			reply.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String(".s"),
+				ContextInfo: quote(srcID),
+			}}
+			if got := a.HandleInboundMessage(probeCtx(), reply); got != dispatch.ResultOK {
+				t.Fatalf("reply dispatch = %v, want OK", got)
+			}
+			if len(cap.leaves) != 1 {
+				t.Fatalf("download calls = %d, want 1", len(cap.leaves))
+			}
+			assertImageLeaf(t, cap.leaves[0], "/v1/media/stored")
+			assertWebP(t, cap.sentSticker(t))
+		})
+	}
+}
+
+func TestViewOnceIncompleteDuplicateKeepsFullSourceForSticker(t *testing.T) {
+	requireFFmpeg(t)
+	a, _ := e2eApp(t)
+	cap, _ := wireViewOnceSticker(t, a, bridgePNG(t))
+	dm := "6281111111111@s.whatsapp.net"
+	fullID := "VO-FULL"
+	full := viewOnceImageEvent(fullID, dm, dm, "",
+		imageWrappers(&waE2E.Message{ImageMessage: viewOnceLeafImage("/v1/media/full", "")})["view_once_v2"])
+	if got := a.HandleInboundMessage(probeCtx(), full); got != dispatch.ResultOK {
+		t.Fatalf("capture full = %v, want OK", got)
+	}
+	// Same-stanza redelivery with only metadata: remember must reject it, so the
+	// complete row survives for the later .s reply.
+	inc := viewOnceImageEvent(fullID, dm, dm, "",
+		imageWrappers(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+			Mimetype: proto.String("image/png"),
+			ViewOnce: proto.Bool(true),
+		}})["view_once_v2"])
+	if got := a.HandleInboundMessage(probeCtx(), inc); got != dispatch.ResultOK && got != dispatch.ResultDuplicate {
+		t.Fatalf("incomplete duplicate = %v, want OK or Duplicate", got)
+	}
+
+	reply := dmEvent("VO-REPLY-FULL", dm, dm, ".s")
+	reply.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String(".s"),
+		ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String(fullID)},
+	}}
+	if got := a.HandleInboundMessage(probeCtx(), reply); got != dispatch.ResultOK {
+		t.Fatalf("stanza-only reply = %v, want OK", got)
+	}
+	if len(cap.leaves) != 1 {
+		t.Fatalf("download calls = %d, want 1", len(cap.leaves))
+	}
+	assertImageLeaf(t, cap.leaves[0], "/v1/media/full")
+	assertWebP(t, cap.sentSticker(t))
+}
+
+func TestViewOnceMetadataOnlyNoCacheUnavailable(t *testing.T) {
+	a, replies := e2eApp(t)
+	cap, _ := wireViewOnceSticker(t, a, bridgePNG(t))
+	dm := "6281111111111@s.whatsapp.net"
+	reply := dmEvent("VO-MISS", dm, dm, ".s")
+	reply.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String(".s"),
+		ContextInfo: &waE2E.ContextInfo{
+			StanzaID:      proto.String("VO-MISSING"),
+			Participant:   proto.String(dm),
+			QuotedMessage: viewOnceMetadataQuote(),
+		},
+	}}
+	if got := a.HandleInboundMessage(probeCtx(), reply); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK (no-work)", got)
+	}
+	if len(cap.leaves) != 0 || cap.sendCalls != 0 {
+		t.Fatalf("downloads=%d sends=%d, want none", len(cap.leaves), cap.sendCalls)
+	}
+	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "Kirim ulang media biasa") {
+		t.Fatalf("hint = %q, want the shared re-send hint", replies.texts)
+	}
 }
 
 // TestViewOnceQuotedMatrix covers a ".s" reply quoting a view-once image (V2)

@@ -448,6 +448,18 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	a.Janitor = jan
 	a.mu.Unlock()
 	jan.Register("ingest_dedupe_prune", func(jctx context.Context) { deduper.Prune(time.Now()) })
+	// TTL sweep: expiry is at most TTL + SweepInterval (+ cleanup timeout).
+	a.mu.Lock()
+	var viewOnce *viewOnceCache
+	if a.pending != nil {
+		viewOnce = a.pending.viewOnce
+	}
+	a.mu.Unlock()
+	jan.Register("viewonce_prune", func(jctx context.Context) {
+		if err := viewOnce.prune(jctx); err != nil {
+			a.Logger.Warn("viewonce_prune_failed", "err", err)
+		}
+	})
 	jan.Register("download_cookie_sync", func(jctx context.Context) {
 		if _, err := cookieCache.SyncIfNeeded(); err != nil {
 			a.Logger.Warn("cookie_sync_failed", "err", err.Error())

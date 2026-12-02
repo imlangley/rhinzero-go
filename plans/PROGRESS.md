@@ -1,5 +1,154 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## GIS refill + view-once source recovery — 2026-12-02 (review closed; local gates reconciled; not deployed)
+
+- Operator authorized fixing directly actionable defects first, then tracing
+  working view-once behavior from actual V1, installed Zapo and Baileys source.
+  Disk retention was requested separately; persistence is not evidence that
+  unavailable inbound frames can be recovered.
+- Started from clean `main` `f708ae67b0115fccc67cf852da41c3ef2baddb81`;
+  `git diff --check` passed. V1 source HEAD inspected:
+  `e368ae356a5617e95df90e0504532b4a91b7ea09`, read-only. Working branch:
+  `fix/gis-viewonce-recovery-20261202`. No runtime, configuration or production
+  state changed in this batch.
+- GIS lane `ses_dca1ca476ffeSo1SX2Y9J3pQ5I` owns search command/carousel
+  implementation and focused tests. Required: refill download/upload failures
+  from bounded reserves, retain both styles, accurate delivered counts, and
+  continuation cursor without repeats or fallback after ambiguous sends.
+- Persistent-cache lane `ses_dca1ca472ffeka2bbByP1dY7EQ` owns app cache/runtime
+  wiring and additive store migration/repository/tests. Required: existing
+  SQLite, 15-minute TTL/caps, retained payload across reopen, chat isolation,
+  no media bytes or sensitive logging, and no deletion of valid cache at shutdown.
+- Read-only source lane `ses_dca1ca46cffeRxoMJtzKsCEd9w` traces installed
+  `zapo-js` 1.12.0/V1 through inbound store and media commands, plus Baileys and
+  whatsmeow's actual unavailable-frame/retry paths. Earlier categorical
+  statements that recovery was impossible preceded this trace and are not
+  accepted as completed research evidence.
+- All subprocess verification belongs to parent, serial, `GOMAXPROCS=2`,
+  `go test -p 1 -parallel 1` with focused `-run` after relevant handoffs.
+  Subagents perform read/edit only. Planned gates: GIS refill/exhaustion/tap/
+  cancellation/ambiguous-send tests; persistent-cache reopen/expiry/caps and
+  old-schema ledger preservation; receiving wire fixtures if source proves a
+  supported recovery route. Full gate only after writers reconcile. Device
+  rendering, actual unavailable-frame recovery and deployment remain unverified.
+- First handoffs were read, then parent ran storage focused tests (0.424s),
+  app `TestViewOnce|TestWithViewOnceQuoted` (15.048s), and GIS/search focused
+  tests (0.072s): PASS. Commands used `-count=1 -p 1 -parallel 1` and bounded
+  package timeouts. Formatting was scoped to handed-off files.
+- Review reopened both original sessions before acceptance: GIS cursor deletion
+  lacked locking, stale taps ignored requested page, known exhausted pools still
+  offered Next, and pre-send carousel fallback could re-download; persistent
+  lookup lacked caller-context/error propagation, expiry needed existing-janitor
+  pruning, and stanza-only live hydration/actual schema-10 upgrade needed tests.
+  Earlier PASS results cover the first handoff only, not subsequent corrections.
+- Source report: approved temp `viewonce-evidence-20261202.md`. Oracle reviewed
+  actual pinned library: `UndecryptableMessage` contains metadata, not payload;
+  adding a handler alone cannot fill the cache. Zapo/Baileys/whatsmeow deliberately
+  skip view-once placeholder resend. Manual PDO is an unproven primary-phone
+  experiment, not an accepted automatic fix. No pairing, identity change,
+  dependency repin or automatic PDO was applied. Same research session continues
+  a bounded check of current Baileys and full login/fanout differences.
+- Parent found a shared album ambiguity defect while following the real send
+  path: `SendAlbum` returned empty ACK IDs when parent `SendProto` timed out,
+  and callers treated that as proven pre-send. Lane
+  `ses_dc9f9d1fcffebk7bxoMoEZOgmZ` owns the album transport, downloader fallback
+  and adapter evidence correction; GIS lane was told about the proposed
+  `AlbumResult.SendAttempted` marker. No acknowledged media/IDs may be invented
+  from that marker; it only prevents replay after an uncertain parent attempt.
+- All writer handoffs reconciled. Parent corrected its own mistaken proposal to
+  count an unacknowledged attempt as `RecordEffect`: adapter now records ACKs
+  only as completion and uses existing `MarkNoRetry` for an uncertain attempt.
+  Search/download album fallback checks `SendAttempted`; no fabricated action ID.
+- GIS now prepares from up to 20 distinct candidates per request and refills
+  failed image downloads/normalization; carousel also refills upload failures.
+  Accepted output determines ranges/counts. Suffix cursor includes consumed
+  reserve URLs and next page; stale taps cannot walk a newer page. Explicit
+  `--album`/`--carousel` survives Next. Prepared bytes are reused on pre-send
+  carousel fallback. Parent additionally stopped GIS album upload failures from
+  falling into sequential flood; that failure returns its cause instead (album
+  upload failure does not refill). Existing other-provider fallback is unchanged.
+  If fewer usable images exist within the bounded reserve, output is honestly
+  short; this is not a promise that an unavailable provider can supply five.
+- Cache migration 11 uses existing app-data SQLite, context-first reads with
+  2-second caller-derived deadlines, conditional deletes, 15-minute TTL/caps,
+  boot + existing janitor pruning and no shutdown deletion of valid entries.
+  `.s` now hydrates retained stanza-only and recognized metadata-only quotes
+  before its media gate. Ordinary/complete quotes stay untouched. Parent added
+  direct view-once leaf recognition to `.rvo` and missing-key downloader guard.
+  DB mode/ACL is unchanged; SQL expiry is not secure erasure of WAL/backups.
+- Parent final focused command gate PASS (0.380s; see saved command log), app
+  gate PASS (21.535s), storage gate PASS (0.533s), album transport gate PASS
+  (0.041s). App focused pass includes real local FFmpeg + fake WA download/send,
+  not live media/device proof. An earlier app run failed because the PTV selection
+  fixture lacked newly-required keys; parent inspected source, filled synthetic
+  key/hash fields, kept the missing-key regression and reran successfully.
+- `go build -p 1 ./...`, `go vet -p 1 ./...`,
+  `golangci-lint run --concurrency 2`: PASS, 0 lint issues. Full serial suite
+  `go test -count=1 -p 1 -parallel 1 -shuffle=on -timeout=1800s ./...`
+  finished with one failing package: `cmd/schema-probe` still expected schema 10.
+  All other packages passed, including app (421.504s), commands (37.911s),
+  store (2.692s), WA (2.141s), ingest (1.155s) and real local FFmpeg (4.058s).
+  Parent updated only the probe test to schema 11 plus the new empty table;
+  focused `go test -count=1 -p 1 -parallel 1 -shuffle=on -timeout=60s
+  ./cmd/schema-probe` PASS (0.038s). Full suite was not repeated after that
+  test-only edit; valid evidence for unchanged packages was reused. Logs:
+  `gis-viewonce-full-suite1.log`, `gis-viewonce-schema-probe-focused.log` in
+  approved OpenCode temp. No concurrent verification subprocesses.
+- Final tracked/new Go formatting and `git diff --check` clean. Linux/amd64
+  cross-build with `CGO_ENABLED=0`, `-p 1 -trimpath` PASS; temporary binary
+  was rebuilt after the final privacy correction: SHA-256
+  `ce32e7cc8a94737d693360edb18122cd849789a5d859c3dd6016423ce1745049`.
+  Parent checked ELF64 amd64 with no PT_INTERP/PT_DYNAMIC program headers.
+  Windows tests and cross-build are not a Linux execution/race gate.
+  No commit, push, deployment, live DB migration or pairing performed yet.
+- Final research traced installed Zapo 1.12.0/V1 and Baileys current source
+  `8e2544459b1e3015e278896aacd8f1f47045d82b`. Both default to WEB login/class.
+  Source + reports show view-once withheld from web-class companions; the
+  existing operator log's literal type was `view_once`. Missing Go event handler
+  is not the cause. Baileys issue #2930 reports Android-class re-pair restores
+  receipt; PR #2201 sets ANDROID userAgent, omits webInfo and registers
+  ANDROID_PHONE. This is third-party device evidence, not verified in Go.
+  No supported no-reset route was found, and manual PDO was intentionally removed
+  upstream. No session reset, pairing, platform mutation or automatic PDO added.
+- Source findings preserved in tracked
+  `plans/viewonce-receive-findings-20261202.md`; links identify source commits,
+  reported Android-class success, and the limits of Go/current-device evidence.
+- Final shared-privacy correction: direct Image/Video/PTV/Audio `viewOnce`
+  flags now feed `ChainPrivacyFlags`, rather than duplicated command/adapter
+  checks. This also lets inbound direct leaves enter the durable cache while
+  keeping existing privacy consumers informed. Added normalization and live
+  cached-sticker direct-leaf regression cases. After this runtime change:
+  full ingest (1.216s) and commands (35.031s) packages PASS; app view-once/
+  downloader/album-focused gate PASS (23.002s), including real local FFmpeg.
+  Final build/vet/lint repeated after the change: PASS, 0 lint issues.
+- Read-only final privacy/ambiguity review assigned to
+  `ses_dc9b71526ffeQpFcESyskw0hdD`; no additional execution delegated.
+  CodeScene MCP is not configured/available in this session; no structural
+  score claimed or service installed. PR/publication not performed at this point.
+- Final reviewer found two retained-proto blockers, not deployed: hydration
+  returned a bare leaf and could conceal original view-once provenance from
+  replay guards; incomplete same-stanza duplicate could overwrite a usable
+  descriptor before runtime dedupe. Mixed content could pass first-match media
+  classification. Same storage session resumed for owned wrapper restoration,
+  complete/single-media validation before write and after read, and live replay
+  guard regressions. Prior passing gates predate these corrections. Hold PR.
+- Storage corrections implemented: only one complete direct Image/Video/PTV/
+  Audio leaf can be retained; incomplete or mixed same-stanza input cannot
+  overwrite the valid row or extend its timestamp. Lookup applies the same
+  validator and restores an owned view-once wrapper (not the invoking command's
+  flags). `.upswgc` and `.setrespon` live dispatcher regressions refuse the
+  hydrated source; `.rvo` and cached `.s` keep working. Parent focused gate PASS:
+  app 23.115s, ingest privacy 0.013s, commands privacy 0.299s. Final build/vet/
+  lint PASS, 0 issues. Same reviewer is rechecking the two findings; no new scope.
+  These final privacy corrections supersede the earlier temporary binary hash.
+- Same reviewer closed P1/P2 after reading the corrections and regressions; no
+  remaining blocker in that scoped re-review. Final Linux/amd64 CGO=0 rebuild
+  PASS, checked ELF64 amd64 without PT_INTERP/PT_DYNAMIC; SHA-256
+  `f8507baf6a76677f8fd7ddccd484da4a8c858124052fe855a727208ce116bbe6`.
+  Final `git diff --check` clean. CI/Linux race, actual unavailable-payload
+  reception, live DB/ACL and device rendering remain unverified. No pairing or
+  production operation was performed. Commit/PR preparation follows this entry.
+
 ## Screenshot release — 2026-12-02 (DEPLOYED; device QA pending)
 
 - PR #42 merged as `a15c7a1b79cbd1a98baa5dafbb0765ea2772fbc8`; PR #43

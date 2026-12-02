@@ -72,7 +72,7 @@ func isViewOnceWrapper(kind string) bool { return strings.HasPrefix(kind, "view_
 // every level, so a device-sent or document-with-caption wrapper around a
 // view-once leaf cannot conceal the flag.
 type ChainPrivacy struct {
-	// ViewOnce is true when ANY level of the chain is a view-once wrapper.
+	// ViewOnce is true when any wrapper or direct media leaf is view-once.
 	ViewOnce bool
 	// Ephemeral is true when ANY level is an ephemeral (disappearing) wrapper.
 	Ephemeral bool
@@ -96,6 +96,10 @@ func ChainPrivacyFlags(msg *waE2E.Message) ChainPrivacy {
 	protoExp := msg.GetProtocolMessage().GetEphemeralExpiration()
 	cur := msg
 	for depth := 0; depth <= maxUnwrapDepth; depth++ {
+		if cur.GetImageMessage().GetViewOnce() || cur.GetVideoMessage().GetViewOnce() ||
+			cur.GetPtvMessage().GetViewOnce() || cur.GetAudioMessage().GetViewOnce() {
+			p.ViewOnce = true
+		}
 		if ci := ctxInfoOfLeaf(cur); ci != nil && ci.GetExpiration() != 0 && p.Expiration == 0 {
 			p.Expiration = ci.GetExpiration()
 		}
@@ -181,6 +185,10 @@ func HasPrivateWrapper(msg *waE2E.Message) bool { return hasPrivateWrapper(msg, 
 func hasPrivateWrapper(msg *waE2E.Message, depth int) bool {
 	if msg == nil || depth > maxUnwrapDepth {
 		return false
+	}
+	if msg.GetImageMessage().GetViewOnce() || msg.GetVideoMessage().GetViewOnce() ||
+		msg.GetPtvMessage().GetViewOnce() || msg.GetAudioMessage().GetViewOnce() {
+		return true
 	}
 	switch {
 	case msg.GetEphemeralMessage() != nil,

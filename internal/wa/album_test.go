@@ -104,8 +104,8 @@ func TestSendAlbumParentCountsAssociationAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendAlbum: %v", err)
 	}
-	if result.ParentID != "PARENT-1" || result.Sent != 3 || len(result.IDs) != 3 {
-		t.Fatalf("result = %+v, want parent + 3 children", result)
+	if !result.SendAttempted || result.ParentID != "PARENT-1" || result.Sent != 3 || len(result.IDs) != 3 {
+		t.Fatalf("result = %+v, want attempted parent + 3 children", result)
 	}
 	wantEvents := []string{
 		"upload:1:WhatsApp Image Keys", "upload:2:WhatsApp Image Keys", "upload:3:WhatsApp Video Keys",
@@ -173,13 +173,81 @@ func TestSendAlbumPrepareFailureIsPreSend(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want upload cause", err)
 	}
-	if result.ParentID != "" || result.Sent != 0 {
-		t.Fatalf("result = %+v, want no sent stanzas", result)
+	if result.SendAttempted || result.ParentID != "" || result.Sent != 0 {
+		t.Fatalf("result = %+v, want no send attempt and no sent stanzas", result)
 	}
 	for _, event := range events {
 		if event == "parent" || len(event) >= 6 && event[:6] == "child:" {
 			t.Fatalf("pre-send failure emitted stanza %q", event)
 		}
+	}
+}
+
+func TestSendAlbumUploadFailureIsPreSend(t *testing.T) {
+	var events []string
+	boom := errors.New("upload failed")
+	s := &Sender{
+		upload: func(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+			return whatsmeow.UploadResponse{}, boom
+		},
+		send: func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (SendResult, error) {
+			events = append(events, "stanza")
+			return SendResult{}, errors.New("unexpected stanza")
+		},
+	}
+	sources := []AlbumSource{
+		func(context.Context) (MediaSpec, error) {
+			return MediaSpec{Kind: MediaKindImage, Data: albumTestPNG(t, color.RGBA{A: 255})}, nil
+		},
+		func(context.Context) (MediaSpec, error) {
+			return MediaSpec{Kind: MediaKindImage, Data: albumTestPNG(t, color.RGBA{B: 255})}, nil
+		},
+	}
+	result, err := s.SendAlbum(context.Background(), types.NewJID("120363021212121212", types.GroupServer), sources)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want upload cause", err)
+	}
+	if result.SendAttempted || result.ParentID != "" || result.Sent != 0 {
+		t.Fatalf("result = %+v, want pre-send failure", result)
+	}
+	if len(events) != 0 {
+		t.Fatalf("events = %v, want no stanza", events)
+	}
+}
+
+func TestSendAlbumParentTimeoutIsAttemptedNotPreSend(t *testing.T) {
+	var events []string
+	timeout := errors.New("parent ack timeout")
+	s := &Sender{
+		upload: func(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+			return whatsmeow.UploadResponse{URL: "https://mm", MediaKey: []byte{1}, FileLength: 1}, nil
+		},
+	}
+	s.send = func(_ context.Context, _ types.JID, msg *waE2E.Message, _ *whatsmeow.SendRequestExtra) (SendResult, error) {
+		if msg.GetAlbumMessage() != nil {
+			events = append(events, "parent")
+			return SendResult{}, timeout
+		}
+		events = append(events, "child")
+		return SendResult{ID: "CHILD"}, nil
+	}
+	sources := []AlbumSource{
+		func(context.Context) (MediaSpec, error) {
+			return MediaSpec{Kind: MediaKindImage, Data: albumTestPNG(t, color.RGBA{A: 255})}, nil
+		},
+		func(context.Context) (MediaSpec, error) {
+			return MediaSpec{Kind: MediaKindImage, Data: albumTestPNG(t, color.RGBA{B: 255})}, nil
+		},
+	}
+	result, err := s.SendAlbum(context.Background(), types.NewJID("120363021212121212", types.GroupServer), sources)
+	if !errors.Is(err, timeout) {
+		t.Fatalf("err = %v, want parent cause", err)
+	}
+	if !result.SendAttempted || result.ParentID != "" || result.Sent != 0 || len(result.IDs) != 0 {
+		t.Fatalf("result = %+v, want attempted parent with no ack", result)
+	}
+	if fmt.Sprint(events) != fmt.Sprint([]string{"parent"}) {
+		t.Fatalf("events = %v, want parent only", events)
 	}
 }
 
@@ -198,8 +266,8 @@ func TestSendAlbumFailureAfterParentKeepsPartialResult(t *testing.T) {
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("err = %v, want child cause", err)
 	}
-	if result.ParentID != "PARENT-1" || result.Sent != 1 {
-		t.Fatalf("result = %+v, want parent + one child", result)
+	if !result.SendAttempted || result.ParentID != "PARENT-1" || result.Sent != 1 {
+		t.Fatalf("result = %+v, want attempted parent + one child", result)
 	}
 	if fmt.Sprint(events) != fmt.Sprint([]string{"upload:1:WhatsApp Image Keys", "upload:2:WhatsApp Image Keys", "parent", "child:0", "child:1"}) {
 		t.Fatalf("events = %v, want no replay after failed child", events)
@@ -239,8 +307,8 @@ func TestSendAlbumCancellationAfterParentKeepsPartialResult(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
-	if result.ParentID != "PARENT-1" || result.Sent != 0 {
-		t.Fatalf("result = %+v, want parent only", result)
+	if !result.SendAttempted || result.ParentID != "PARENT-1" || result.Sent != 0 {
+		t.Fatalf("result = %+v, want attempted parent only", result)
 	}
 	if fmt.Sprint(events) != fmt.Sprint([]string{"parent"}) {
 		t.Fatalf("events = %v, want no child send after cancel", events)
@@ -255,7 +323,7 @@ func TestSendAlbumRejectsSingletonBeforeAnySend(t *testing.T) {
 			return MediaSpec{Kind: MediaKindImage, Data: albumTestPNG(t, color.RGBA{A: 255})}, nil
 		},
 	})
-	if err == nil || result.ParentID != "" || result.Sent != 0 {
+	if err == nil || result.SendAttempted || result.ParentID != "" || result.Sent != 0 {
 		t.Fatalf("singleton album = %+v, %v; want rejection with no send", result, err)
 	}
 	if len(events) != 0 {

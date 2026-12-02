@@ -1,188 +1,188 @@
-// viewonce_cache.go — bounded RAM retention for inbound view-once payloads.
-//
-// WhatsApp omits the quoted media from a reply, so a later .rvo/.rvome/.s
-// cannot download it from ContextInfo. V1 kept a message store; this is the
-// bounded equivalent: only view-once media protos (keys/URLs, never bytes),
-// chat-scoped, TTL'd, capped. Entries are never logged or persisted.
+// viewonce_cache.go — store-backed retention for inbound view-once media protos.
 package app
 
 import (
-	"sync"
+	"context"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-const (
-	viewOnceMaxPerChat    = 50
-	viewOnceMaxChats      = 32
-	viewOnceMaxTotalBytes = 8 << 20
-	viewOnceMaxLeafBytes  = 512 << 10
-	viewOnceTTL           = 15 * time.Minute
-)
+// viewOnceOpTimeout bounds every cache SQL operation; a canceled caller wins.
+const viewOnceOpTimeout = 2 * time.Second
 
-type viewOnceEntry struct {
-	leaf    *waE2E.Message
-	size    int
-	stamped time.Time
+func viewOnceCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, viewOnceOpTimeout)
 }
 
 type viewOnceCache struct {
-	mu         sync.Mutex
-	chats      map[string]map[string]*viewOnceEntry
-	chatOrder  []string
-	totalBytes int
+	db *store.DB
 }
 
-func newViewOnceCache() *viewOnceCache {
-	return &viewOnceCache{chats: make(map[string]map[string]*viewOnceEntry)}
+func newViewOnceCache(db *store.DB) *viewOnceCache {
+	return &viewOnceCache{db: db}
 }
 
-// remember clones and retains one inbound view-once leaf. The caller's proto
-// may be mutated later; the clone is owned by this cache.
-func (c *viewOnceCache) remember(chat, id string, leaf *waE2E.Message, now time.Time) {
-	if leaf == nil || chat == "" || id == "" {
-		return
+// remember stores one inbound direct view-once leaf as a marshaled proto.
+func (c *viewOnceCache) remember(ctx context.Context, chat, id string, leaf *waE2E.Message, now time.Time) error {
+	if c == nil || c.db == nil || leaf == nil || chat == "" || id == "" {
+		return nil
 	}
-	size := proto.Size(leaf)
-	if size <= 0 || size > viewOnceMaxLeafBytes {
-		return
+	// Only a usable direct media leaf may enter the cache; an incomplete
+	// metadata-only or mixed frame is no-work and must NOT upsert over a valid
+	// earlier row for the same stanza.
+	if !directViewOnceLeaf(leaf) {
+		return nil
 	}
-	clone := proto.Clone(leaf).(*waE2E.Message)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.pruneLocked(now)
-	entries := c.chats[chat]
-	if entries == nil {
-		for len(c.chats) >= viewOnceMaxChats {
-			c.evictOldestChatLocked()
+	if size := proto.Size(leaf); size <= 0 || size > store.ViewOnceMaxLeafBytes {
+		return nil
+	}
+	payload, err := proto.Marshal(leaf)
+	if err != nil {
+		return err
+	}
+	opCtx, cancel := viewOnceCtx(ctx)
+	defer cancel()
+	return c.db.RememberViewOnce(opCtx, chat, id, payload, now)
+}
+
+// get returns an OWNED view-once wrapper around the validated stored leaf, so
+// every replay consumer (broadcast, custom, sticker, .rvo) sees view-once
+// provenance instead of a bare direct media message.
+func (c *viewOnceCache) get(ctx context.Context, chat, id string) (*waE2E.Message, error) {
+	if c == nil || c.db == nil {
+		return nil, nil
+	}
+	opCtx, cancel := viewOnceCtx(ctx)
+	defer cancel()
+	payload, stampedAt, ok, err := c.db.GetViewOnce(opCtx, chat, id, time.Now())
+	if err != nil || !ok {
+		return nil, err
+	}
+	if len(payload) == 0 || len(payload) > store.ViewOnceMaxLeafBytes {
+		return nil, c.deleteVersion(opCtx, chat, id, stampedAt, payload)
+	}
+	leaf := &waE2E.Message{}
+	if err := proto.Unmarshal(payload, leaf); err != nil {
+		return nil, c.deleteVersion(opCtx, chat, id, stampedAt, payload)
+	}
+	if !directViewOnceLeaf(leaf) {
+		return nil, c.deleteVersion(opCtx, chat, id, stampedAt, payload)
+	}
+	return &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: leaf}}, nil
+}
+
+// directViewOnceLeaf accepts only a usable direct media leaf with exactly one
+// populated Image/Video/PTV/Audio field; any other content (text, protocol,
+// another media field, a view-once wrapper) is rejected before trust.
+func directViewOnceLeaf(msg *waE2E.Message) bool {
+	if msg == nil {
+		return false
+	}
+	mediaFields := 0
+	clean := true
+	msg.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		switch fd.Name() {
+		case "imageMessage", "videoMessage", "ptvMessage", "audioMessage":
+			mediaFields++
+			if mediaFields > 1 {
+				clean = false
+				return false
+			}
+		case "messageContextInfo":
+			// device-list metadata rides alongside the media leaf
+		default:
+			clean = false
+			return false
 		}
-		entries = make(map[string]*viewOnceEntry)
-		c.chats[chat] = entries
-	}
-	c.touchChatLocked(chat)
-	if old, ok := entries[id]; ok {
-		c.totalBytes -= old.size
-		old.leaf, old.size, old.stamped = clone, size, now
-		c.totalBytes += size
-		return
-	}
-	entries[id] = &viewOnceEntry{leaf: clone, size: size, stamped: now}
-	c.totalBytes += size
-	for len(entries) > viewOnceMaxPerChat {
-		c.dropOldestLocked(entries)
-	}
-	for c.totalBytes > viewOnceMaxTotalBytes && len(c.chats) > 0 {
-		c.evictOldestChatLocked()
-	}
+		return true
+	})
+	return clean && mediaFields == 1 && usableMediaLeaf(msg)
 }
 
-// get returns a clone for the quoted stanza id. It does not consume the entry:
-// .rvo, .rvome and .s may each use the same payload until the TTL expires.
-func (c *viewOnceCache) get(chat, id string) *waE2E.Message {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now()
-	c.pruneLocked(now)
-	entries := c.chats[chat]
-	if entries == nil {
-		return nil
-	}
-	entry := entries[id]
-	if entry == nil {
-		return nil
-	}
-	if now.Sub(entry.stamped) > viewOnceTTL {
-		c.dropLocked(chat, entries, id)
-		return nil
-	}
-	return proto.Clone(entry.leaf).(*waE2E.Message)
+func (c *viewOnceCache) deleteVersion(ctx context.Context, chat, id string, stampedAt int64, payload []byte) error {
+	return c.db.DeleteViewOnceVersion(ctx, chat, id, stampedAt, payload)
 }
 
-// withViewOnceQuoted fills a quote that carries only a stanza id with the
-// retained view-once leaf, so the shared downloader and .s/.rvo can use it.
-func withViewOnceQuoted(env ingest.Envelope, lookup func(string, string) *waE2E.Message) ingest.Envelope {
+// prune drops expired rows; called at boot and by the existing janitor.
+func (c *viewOnceCache) prune(ctx context.Context) error {
+	if c == nil || c.db == nil {
+		return nil
+	}
+	opCtx, cancel := viewOnceCtx(ctx)
+	defer cancel()
+	return c.db.PruneViewOnce(opCtx, time.Now())
+}
+
+// withViewOnceQuoted fills a stanza-only or incomplete view-once quote.
+func withViewOnceQuoted(ctx context.Context, env ingest.Envelope, lookup func(context.Context, string, string) (*waE2E.Message, error)) (ingest.Envelope, error) {
 	if lookup == nil || env.Quoted == nil || env.Quoted.StanzaID == "" {
-		return env
+		return env, nil
 	}
-	leaf := lookup(env.ChatJID, env.Quoted.StanzaID)
+	if env.Quoted.RawQuoted != nil && !incompleteViewOnceQuote(env.Quoted.RawQuoted) {
+		return env, nil
+	}
+	leaf, err := lookup(ctx, env.ChatJID, env.Quoted.StanzaID)
+	if err != nil {
+		return env, err
+	}
 	if leaf == nil {
-		return env
+		return env, nil
 	}
 	quoted := *env.Quoted
 	quoted.RawQuoted = leaf
 	quoted.Media = ingest.MediaInfoOf(leaf)
 	env.Quoted = &quoted
-	return env
+	return env, nil
 }
 
-func (c *viewOnceCache) has(chat, id string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.pruneLocked(time.Now())
-	return c.chats[chat][id] != nil
+// incompleteViewOnceQuote is a recognized view-once quote that lacks a usable
+// direct media leaf (e.g. upstream's {imageMessage:{mimetype,viewOnce:true}}).
+func incompleteViewOnceQuote(msg *waE2E.Message) bool {
+	inner, _ := ingest.UnwrapMessage(msg)
+	if inner == nil {
+		return false
+	}
+	if !ingest.ChainPrivacyFlags(msg).ViewOnce {
+		return false
+	}
+	return !usableMediaLeaf(inner)
 }
 
-func (c *viewOnceCache) purgeAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.chats = make(map[string]map[string]*viewOnceEntry)
-	c.chatOrder = nil
-	c.totalBytes = 0
+func usableMediaLeaf(m *waE2E.Message) bool {
+	switch {
+	case m.GetImageMessage() != nil:
+		x := m.GetImageMessage()
+		return x.GetDirectPath() != "" && len(x.GetMediaKey()) > 0 && len(x.GetFileEncSHA256()) > 0
+	case m.GetVideoMessage() != nil:
+		x := m.GetVideoMessage()
+		return x.GetDirectPath() != "" && len(x.GetMediaKey()) > 0 && len(x.GetFileEncSHA256()) > 0
+	case m.GetPtvMessage() != nil:
+		x := m.GetPtvMessage()
+		return x.GetDirectPath() != "" && len(x.GetMediaKey()) > 0 && len(x.GetFileEncSHA256()) > 0
+	case m.GetAudioMessage() != nil:
+		x := m.GetAudioMessage()
+		return x.GetDirectPath() != "" && len(x.GetMediaKey()) > 0 && len(x.GetFileEncSHA256()) > 0
+	default:
+		return false
+	}
 }
 
-func (c *viewOnceCache) pruneLocked(now time.Time) {
-	for chat, entries := range c.chats {
-		for id, entry := range entries {
-			if now.Sub(entry.stamped) > viewOnceTTL {
-				c.dropLocked(chat, entries, id)
+// withViewOnceDownload is the live DownloadMedia wrapper: it hydrates a quote
+// from the cache, then hands the envelope to the real downloader.
+func withViewOnceDownload(base func(context.Context, ingest.Envelope) ([]byte, string, error), cache *viewOnceCache) func(context.Context, ingest.Envelope) ([]byte, string, error) {
+	return func(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
+		if cache != nil {
+			var err error
+			env, err = withViewOnceQuoted(ctx, env, cache.get)
+			if err != nil {
+				return nil, "", err
 			}
 		}
+		return base(ctx, env)
 	}
-}
-
-func (c *viewOnceCache) dropLocked(chat string, entries map[string]*viewOnceEntry, id string) {
-	entry := entries[id]
-	if entry == nil {
-		return
-	}
-	delete(entries, id)
-	c.totalBytes -= entry.size
-	if len(entries) == 0 {
-		delete(c.chats, chat)
-		c.chatOrder = removeMsgID(c.chatOrder, chat)
-	}
-}
-
-func (c *viewOnceCache) dropOldestLocked(entries map[string]*viewOnceEntry) {
-	var oldestID string
-	var oldest time.Time
-	for id, entry := range entries {
-		if oldestID == "" || entry.stamped.Before(oldest) {
-			oldestID, oldest = id, entry.stamped
-		}
-	}
-	if oldestID != "" {
-		c.totalBytes -= entries[oldestID].size
-		delete(entries, oldestID)
-	}
-}
-
-func (c *viewOnceCache) touchChatLocked(chat string) {
-	c.chatOrder = removeMsgID(c.chatOrder, chat)
-	c.chatOrder = append(c.chatOrder, chat)
-}
-
-func (c *viewOnceCache) evictOldestChatLocked() {
-	if len(c.chatOrder) == 0 {
-		return
-	}
-	chat := c.chatOrder[0]
-	for _, entry := range c.chats[chat] {
-		c.totalBytes -= entry.size
-	}
-	delete(c.chats, chat)
-	c.chatOrder = c.chatOrder[1:]
 }
