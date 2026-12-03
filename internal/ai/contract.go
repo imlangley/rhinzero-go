@@ -136,6 +136,7 @@ type ToolSpec struct {
 type ToolContext struct {
 	ChatJID       string
 	SenderJID     string
+	SenderLID     string // verified LID side of the sender, when the frame carried one
 	UserText      string
 	IsGroup       bool
 	IsOwner       bool

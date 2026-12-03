@@ -308,6 +308,7 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			ToolContext: ai.ToolContext{
 				ChatJID:   env.ChatJID,
 				SenderJID: env.SenderJID,
+				SenderLID: env.SenderLID,
 				UserText:  trustedAISourceText(env),
 				IsGroup:   env.IsGroup,
 				IsOwner:   cc.IsOwner,
