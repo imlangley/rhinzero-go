@@ -33,6 +33,11 @@
   from the admitted envelope and accept either namespace form (equal digits
   across PN/LID still never match). Outsider denial retained. Focused tools
   0.056s and commands 0.092s PASS; build/vet/lint 0 issues.
+- Deployed `4ca9e24b7e50`; hash
+  `cd9c0c205f5995bd5a0ebabf3ef73185749b79eee80af55107408587734c9d16`;
+  backup `.backups/update-20261203T031919Z-89f741ce` (664 entries, sha
+  `de0ac11295857f10765e4660d81083c16a1aeeeb0c225d3f7bd3ba04d908ee74`);
+  cutoff `1796268025975`; readiness/WA/sqlite PASS. Device QA: group info now.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)
