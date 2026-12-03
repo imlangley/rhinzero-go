@@ -28,6 +28,15 @@
   a reply containing `@digits` equal to a verified member will tag that member.
   Unit tests do not prove WhatsApp device rendering of mentions or provider
   compliance. No pairing/session/DB change. Deployment of this commit follows.
+- Deployed `76377c63bcff` via `update.ps1 -Apply`, exit 0. Linux/amd64 hash
+  `bd7b5da9b06214c379d8ae21966f18189055cce0e39e0537c6f337afdc3f66af`;
+  backup `.backups/update-20261202T175058Z-072999ee` (664 entries, sha
+  `7ccdd4ec9b59561338893378e6a4ec5a384b98bc515141eafaee3d10f535bfd5`);
+  cutoff `1796233932058`; Android session `android-20261202` and old default
+  session preserved. Independent readback: active PID 131104, NRestarts=0,
+  exact hash, ready+WA connected, Node inactive, 3 DB quick_check PASS.
+  Device QA pending: native mention render, quoting bot's own sticker, and
+  real tool selection/awareness.
 
 
 ## View-once receive follow-up — 2026-12-02 (DEPLOYED; personal-device .rvo verified)
