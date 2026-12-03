@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	"github.com/imlangley/rhinzero-go/internal/media/sticker"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 	"go.mau.fi/whatsmeow"
 	wabinary "go.mau.fi/whatsmeow/binary"
@@ -250,8 +251,9 @@ type MediaSpec struct {
 	GifPlayback bool
 	// Sound attaches independently uploaded Opus to an animated sticker (field 26).
 	Sound *SoundStickerAudio
-	// width/height are resolved from the image payload before upload, so a
-	// mislabeled or absurdly large image cannot be sent as a valid message.
+	// animated/width/height are resolved from the WebP payload before upload, so
+	// the sticker proto always declares its real animation state and canvas.
+	animated      bool
 	width, height uint32
 }
 
@@ -332,21 +334,27 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			spec.width, spec.height = uint32(cfg.Width), uint32(cfg.Height)
 		}
 	case MediaKindSticker:
+		mimeType, err := mediaMime(MediaKindImage, spec.Data, spec.MimeType)
+		if err != nil || mimeType != "image/webp" {
+			return spec, fmt.Errorf("wa: sticker requires WebP bytes")
+		}
+		cfg, err := webp.DecodeConfig(bytes.NewReader(spec.Data))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 ||
+			cfg.Width > sticker.MaxSide || cfg.Height > sticker.MaxSide {
+			return spec, fmt.Errorf("wa: sticker has invalid canvas")
+		}
+		spec.MimeType = mimeType
+		spec.width, spec.height = uint32(cfg.Width), uint32(cfg.Height)
+		spec.animated = webpIsAnimated(spec.Data)
+		limit := ffmpeg.MaxStaticStickerBytes
+		if spec.animated {
+			limit = ffmpeg.MaxStickerBytes
+		}
+		if len(spec.Data) > limit {
+			return spec, fmt.Errorf("wa: sticker %d bytes exceeds %d", len(spec.Data), limit)
+		}
 		if spec.Sound != nil {
-			mimeType, err := mediaMime(MediaKindImage, spec.Data, spec.MimeType)
-			if err != nil || mimeType != "image/webp" {
-				return spec, fmt.Errorf("wa: sound sticker requires WebP bytes")
-			}
-			if len(spec.Data) > 500*1024 {
-				return spec, fmt.Errorf("wa: sound sticker exceeds 500 KiB")
-			}
-			cfg, err := webp.DecodeConfig(bytes.NewReader(spec.Data))
-			if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 512 || cfg.Height > 512 {
-				return spec, fmt.Errorf("wa: sound sticker has invalid canvas")
-			}
-			if err := validateSoundWebP(spec.Data); err != nil {
-				return spec, err
-			}
+			spec.animated = true
 			if spec.Sound.DurationMS == 0 || spec.Sound.DurationMS > 10000 || len(spec.Sound.Waveform) != 64 {
 				return spec, fmt.Errorf("wa: sound sticker requires duration 1..10000 ms and 64 waveform bars")
 			}
@@ -356,8 +364,9 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			if _, err := audioMime(spec.Sound.Data, "audio/ogg; codecs=opus", true); err != nil {
 				return spec, err
 			}
-			spec.MimeType = mimeType
-			spec.width, spec.height = uint32(cfg.Width), uint32(cfg.Height)
+			if err := validateSoundWebP(spec.Data); err != nil {
+				return spec, err
+			}
 		}
 	case MediaKindAudio:
 		mimeType, err := audioMime(spec.Data, spec.MimeType, spec.PTT)
@@ -399,6 +408,32 @@ func validateJPEGThumbnail(thumb []byte) error {
 		return fmt.Errorf("wa: document thumbnail is malformed: %w", err)
 	}
 	return nil
+}
+
+// webpIsAnimated reports whether a WebP container declares or carries
+// animation. The chunk walk mirrors validateSoundWebP without requiring the
+// animation to be complete: ordinary stickers only need the proto flag.
+func webpIsAnimated(data []byte) bool {
+	if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		return false
+	}
+	for off := 12; off+8 <= len(data); {
+		n := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+		end := off + 8 + n + n%2
+		if n < 0 || end > len(data) {
+			return false
+		}
+		switch string(data[off : off+4]) {
+		case "ANIM", "ANMF":
+			return true
+		case "VP8X":
+			if n >= 1 && data[off+8]&0x02 != 0 {
+				return true
+			}
+		}
+		off = end
+	}
+	return false
 }
 
 // validateSoundWebP checks complete animation chunks, not a substring match.
@@ -680,8 +715,6 @@ func prepareMedia(ctx context.Context, spec MediaSpec, upload uploadFunc) (*waE2
 		am.Seconds = proto.Uint32((spec.Sound.DurationMS + 999) / 1000)
 		am.Waveform = spec.Sound.Waveform
 		sm := msg.GetStickerMessage()
-		sm.IsAnimated = proto.Bool(true)
-		sm.Width, sm.Height = proto.Uint32(spec.width), proto.Uint32(spec.height)
 		sm.Audio = &waE2E.StickerMessage_AudioMessage{AudioMessage: am}
 	}
 	return msg, nil
@@ -752,7 +785,7 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 			ContextInfo:      quote,
 		}}
 	case MediaKindSticker:
-		return &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
+		sm := &waE2E.StickerMessage{
 			URL:           proto.String(resp.URL),
 			DirectPath:    proto.String(resp.DirectPath),
 			MediaKey:      resp.MediaKey,
@@ -761,7 +794,15 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 			FileLength:    proto.Uint64(length),
 			Mimetype:      proto.String(spec.MimeType),
 			ContextInfo:   quote,
-		}}
+		}
+		if spec.width > 0 && spec.height > 0 {
+			sm.Width = proto.Uint32(spec.width)
+			sm.Height = proto.Uint32(spec.height)
+		}
+		if spec.animated {
+			sm.IsAnimated = proto.Bool(true)
+		}
+		return &waE2E.Message{StickerMessage: sm}
 	case MediaKindAudio:
 		am := &waE2E.AudioMessage{
 			URL:           proto.String(resp.URL),
