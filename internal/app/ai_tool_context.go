@@ -113,8 +113,8 @@ func collapseViewerForms(list []string, pn, lid string) []string {
 }
 
 // aiGroupInfoBackend maps verified GroupLister metadata into the tools DTO.
-// Missing capabilities (About status, ephemeral timer, join approval) stay
-// empty rather than being invented.
+// The ephemeral timer (seconds) and parsed join-approval state come from the
+// same GroupInfo read; About status has no trusted provider and stays empty.
 func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJID, viewerJID string) (tools.ToolGroupInfo, error) {
 	if deps == nil || deps.GroupLister == nil {
 		return tools.ToolGroupInfo{}, fmt.Errorf("group info unavailable: no trusted lister")
@@ -146,19 +146,21 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 		admins = collapseViewerForms(admins, pn, lid)
 	}
 	dto := tools.ToolGroupInfo{
-		JID:         chatJID,
-		Subject:     info.Subject,
-		Topic:       info.Topic,
-		Description: info.Topic,
-		Owner:       info.Owner,
-		Created:     info.Created.UTC().Format("2006-01-02"),
-		MemberCount: info.Size,
-		AdminCount:  len(admins),
-		Admins:      append([]string(nil), admins...),
-		Members:     members,
-		Announce:    info.Announce,
-		Locked:      info.Locked,
-		BotFeatures: make(map[string]bool),
+		JID:          chatJID,
+		Subject:      info.Subject,
+		Topic:        info.Topic,
+		Description:  info.Topic,
+		Owner:        info.Owner,
+		Created:      info.Created.UTC().Format("2006-01-02"),
+		MemberCount:  info.Size,
+		AdminCount:   len(admins),
+		Admins:       append([]string(nil), admins...),
+		Members:      members,
+		Announce:     info.Announce,
+		Locked:       info.Locked,
+		EphemeralH:   int(info.EphemeralSeconds / 3600),
+		JoinApproval: info.JoinApproval,
+		BotFeatures:  make(map[string]bool),
 	}
 	if dto.MemberCount <= 0 {
 		dto.MemberCount = len(members)

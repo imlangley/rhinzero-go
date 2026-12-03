@@ -239,7 +239,11 @@ type GroupDetail struct {
 	Created                                   time.Time
 	Size                                      int
 	Announce, Locked, IsBotAdmin, IsUserAdmin bool
-	Admins                                    []string
+	// EphemeralSeconds is the live disappearing timer in SECONDS (0 = off);
+	// JoinApproval is the parsed membership-approval state, not mere presence.
+	EphemeralSeconds uint32
+	JoinApproval     bool
+	Admins           []string
 }
 
 // RegisterAll registers the builtin core plus every domain command family

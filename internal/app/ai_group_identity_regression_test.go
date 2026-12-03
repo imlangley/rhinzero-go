@@ -180,26 +180,28 @@ func TestGroupIdentityToolsUseVerifiedStanzaPair(t *testing.T) {
 	}
 }
 
-func TestGroupIdentityToolsFailClosedWithoutTrustedPair(t *testing.T) {
+func TestGroupIdentityToolsAllowCurrentFrameButDenyForeignTargets(t *testing.T) {
 	a, _ := e2eApp(t)
 	const group = "120363000000000778@g.us"
 	const phone = "6281111111111@s.whatsapp.net"
 	const lid = "99000000000078@lid"
 	groupAI(t, a, group, lid)
 
-	// A real member whose stanza carries no LID pair cannot be matched to the
-	// LID-only roster: unverified is denied, never guessed from digits.
+	// The admitted group frame itself is enough for current-group metadata; a
+	// missing cross-namespace pair must not turn a group-wide read into a false
+	// membership denial. No identity is inferred from matching digits.
 	p := &scriptedToolProvider{tool: "get_group_info", args: `{}`, reply: "oke"}
 	a.pending.cmdDeps.AI.Provider = p
 	if got := a.HandleInboundMessage(context.Background(), groupFrame("no-pair", group, phone, "", ".rhin cek")); got != dispatch.ResultOK {
 		t.Fatalf("no-pair inbound = %v", got)
 	}
-	if out := p.toolTexts(); len(out) != 1 || !strings.Contains(out[0], "not verified") {
-		t.Fatalf("no-pair roster must fail closed: %v", out)
+	if out := p.toolTexts(); len(out) != 1 || !strings.Contains(out[0], "Group:") {
+		t.Fatalf("current group metadata should use the admitted chat: %v", out)
 	}
 
-	// An outsider in the same chat is not granted by anyone else's metadata.
-	p = &scriptedToolProvider{tool: "get_group_stats", args: `{}`, reply: "oke"}
+	// Group-wide activity is visible to every admitted participant, but an
+	// explicit foreign profile lookup still requires roster verification.
+	p = &scriptedToolProvider{tool: "get_user_info", args: `{"user_tag":"6289999999999@s.whatsapp.net"}`, reply: "oke"}
 	a.pending.cmdDeps.AI.Provider = p
 	outsider := groupFrame("outsider", group, "6289999999999@s.whatsapp.net", "99000000000099@lid", ".rhin cek")
 	if got := a.HandleInboundMessage(context.Background(), outsider); got != dispatch.ResultOK {
