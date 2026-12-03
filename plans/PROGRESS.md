@@ -1,5 +1,26 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Group member directory tool (2026-12-02, gates PASS; deployment follows)
+
+- Device test after 76377c6: native mention rendering works, but the model
+  tagged itself and said it could not read the member list; no native tool
+  exposes the current group's members. Follow-up lane
+  `ses_dc6223b75ffe6HEuWnknkvsPu3` adds a group-only `get_group_members` tool
+  (trusted current-chat roster, name + mention handle, bounded query/limit,
+  no cross-chat/private profiles) and wires it into the capability guide.
+  Parent keeps gates/deploy; service/session/DB unchanged meanwhile.
+- Implemented: adapter `GroupMemberNames` from one trusted GetGroupInfo
+  (device stripped, PN/LID namespace preserved, dedupe, max 1024, no About or
+  private profile); tools backend and `get_group_members` offered only in the
+  current group, optional query/limit (1-50 default 30), output name + @handle
+  + admin marker. App backend validates chat JID and prefers names, falls back
+  to JIDs. Capability guide reuses the info family to stay within budget.
+- Focused PASS: tools 0.042s, app 0.962s, composer 0.018s. Full tools/composer/
+  commands 0.483s/0.027s/24.774s; build+vet PASS; lint 0 issues; diff-check
+  clean. Limits: DisplayName may be absent; admin marker omitted rather than
+  guessed on mixed JID forms; device behavior not yet tested.
+
+
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)
 
 - Operator reports on the deployed Android session: AI writes `@<digits>` as

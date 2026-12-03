@@ -115,6 +115,38 @@ func (w *waAdapter) GroupMembers(ctx context.Context, groupJID string) ([]string
 	return out, nil
 }
 
+// groupRosterMax bounds one roster read; WhatsApp caps a group well below this.
+const groupRosterMax = 1024
+
+// GroupMemberNames returns one bounded roster with optional display names
+// (whatsmeow GroupParticipant.DisplayName). Device suffixes are stripped and
+// only s.whatsapp.net / lid identities are kept; no About, phone or profile
+// fields are read.
+func (w *waAdapter) GroupMemberNames(ctx context.Context, groupJID string) ([]commands.GroupMemberName, error) {
+	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
+	if err != nil {
+		return nil, fmt.Errorf("wa adapter: group member names: %w", err)
+	}
+	out := make([]commands.GroupMemberName, 0, len(gi.Participants))
+	seen := make(map[string]struct{}, len(gi.Participants))
+	for _, p := range gi.Participants {
+		j := p.JID.ToNonAD()
+		if j.User == "" || (j.Server != types.DefaultUserServer && j.Server != types.HiddenUserServer) {
+			continue
+		}
+		s := j.String()
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, commands.GroupMemberName{JID: s, Name: p.DisplayName})
+		if len(out) >= groupRosterMax {
+			break
+		}
+	}
+	return out, nil
+}
+
 // SendMentions sends text with ContextInfo mentions (v1 sendMessage {text,
 // mentions}); quotedID quotes the invoking command when non-empty. The quote
 // (leaf + participant) is resolved from the dispatch envelope via quoteFor so a
@@ -200,4 +232,5 @@ func (w *waAdapter) GroupSetDescription(ctx context.Context, groupJID, descripti
 }
 
 var _ commands.GroupLister = (*waAdapter)(nil)
+var _ commands.GroupMemberDirectory = (*waAdapter)(nil)
 var _ commands.GroupDetailsTransport = (*waAdapter)(nil)

@@ -430,7 +430,7 @@ func TestAINativeRuntimeCatalogExposure(t *testing.T) {
 		"web_search", "web_fetch", "time_current_time", "get_time_wib",
 		"anime_manga_lookup", "anime_search", "search_lyrics",
 		"get_user_stats", "get_group_info", "get_user_info",
-		"get_group_stats", "get_group_leaderboard", "memory_save", "action_checklist",
+		"get_group_stats", "get_group_leaderboard", "get_group_members", "memory_save", "action_checklist",
 	} {
 		if _, ok := cat.Get(name); !ok {
 			t.Fatalf("boot catalog missing %s", name)

@@ -177,6 +177,9 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		GroupInfoBackend: func(ctx context.Context, groupJID, viewerJID string) (aitools.ToolGroupInfo, error) {
 			return a.aiGroupInfoBackend(ctx, toolDeps, groupJID, viewerJID)
 		},
+		GroupMembersBackend: func(ctx context.Context, groupJID string) ([]aitools.ToolGroupMember, error) {
+			return a.aiGroupMembersBackend(ctx, toolDeps, groupJID)
+		},
 		UserInfoBackend: func(ctx context.Context, chatJID, viewerJID, targetJID string, isGroup bool) (aitools.ToolUserInfo, error) {
 			return a.aiUserInfoBackend(ctx, toolDeps, chatJID, viewerJID, targetJID, isGroup)
 		},

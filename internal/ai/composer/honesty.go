@@ -159,7 +159,7 @@ var capabilityGuideGroups = []capabilityGroup{
 	{[]string{"time_current_time", "get_time_wib"}, "Waktu: time_current_time jam/tanggal WIB sekarang."},
 	{[]string{"anime_manga_lookup", "anime_search"}, "Anime/manga: cari info judul (sinopsis, skor, sumber)."},
 	{[]string{"search_lyrics", "action_lyrics"}, "Lirik: cari lirik dari judul/artis."},
-	{[]string{"get_user_stats", "get_user_info", "get_group_info", "get_group_stats", "get_group_leaderboard"}, "Info & statistik user/grup chat ini (bukan privat orang lain)."},
+	{[]string{"get_user_stats", "get_user_info", "get_group_info", "get_group_stats", "get_group_leaderboard", "get_group_members"}, "Info & statistik user/grup chat ini (bukan privat orang lain)."},
 	{[]string{"memory_save"}, "Memori privat: simpan fakta user hanya dengan izin eksplisit di DM."},
 	{[]string{"action_yt", "action_tt", "action_ig", "action_fb", "action_x", "action_vm", "action_dm", "action_tw", "action_rd", "action_sc", "action_pinterestdl", "action_ytdlp"}, "Unduh media dari URL yang user berikan."},
 	{[]string{"action_pinterest", "action_pinterestvideo", "action_googleimage", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv_safe", "action_pixiv_nsfw"}, "Cari gambar/fanart (Pinterest, Google Images, Safebooru, Danbooru, waifu, neko, Pixiv); NSFW perlu konfirmasi eksplisit."},

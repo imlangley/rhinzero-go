@@ -53,7 +53,7 @@ func runContextTool(t *testing.T, c *Catalog, name string, tc ai.ToolContext, ar
 
 func TestAIParityInfoToolsRegistered(t *testing.T) {
 	c := contextCatalog(t)
-	for _, name := range []string{"get_group_info", "get_user_info", "get_user_stats", "get_group_stats", "get_group_leaderboard"} {
+	for _, name := range []string{"get_group_info", "get_user_info", "get_user_stats", "get_group_stats", "get_group_leaderboard", "get_group_members"} {
 		if _, ok := c.Get(name); !ok {
 			t.Errorf("%s missing from catalog", name)
 		}
@@ -367,6 +367,98 @@ func TestAIParityContextCancelCauseAndBoundedRows(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(res.Content), &parsed); err != nil || !parsed.Data.Limited {
 		t.Fatalf("limit marker missing: %q err %v", res.Content, err)
+	}
+}
+
+func TestAIParityGroupMembersTool(t *testing.T) {
+	c := contextCatalog(t)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+
+	// No trusted roster: honest failure, no fabricated list.
+	if res, _ := runContextTool(t, c, "get_group_members", tc, `{}`); !res.IsError || !strings.Contains(res.Content, "unavailable") {
+		t.Fatalf("missing backend must fail honestly: %+v", res)
+	}
+
+	// Group-only eligibility: offered and executable in a group, denied in a DM.
+	offered := func(want bool, ctx ai.ToolContext) {
+		t.Helper()
+		found := false
+		for _, s := range c.AvailableTools(ctx) {
+			if s.Name == "get_group_members" {
+				found = true
+			}
+		}
+		if found != want {
+			t.Fatalf("get_group_members offered=%v want %v", found, want)
+		}
+	}
+	offered(true, tc)
+	dm := ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net"}
+	offered(false, dm)
+	if res, _ := runContextTool(t, c, "get_group_members", dm, `{}`); !res.IsError {
+		t.Fatalf("DM execution must be denied: %+v", res)
+	}
+
+	var seenChat string
+	roster := []ToolGroupMember{
+		{JID: "62811:3@s.whatsapp.net", Name: "  Budi [admin]\n\x07", Admin: true},
+		{JID: "62812@s.whatsapp.net", Name: "Siti"},
+		{JID: "999000:2@lid", Name: "Lid User"},
+	}
+	c.opts.GroupMembersBackend = func(_ context.Context, groupJID string) ([]ToolGroupMember, error) {
+		seenChat = groupJID
+		return roster, nil
+	}
+
+	res, err := runContextTool(t, c, "get_group_members", tc, `{}`)
+	if err != nil || res.IsError {
+		t.Fatalf("group members = %+v, err %v", res, err)
+	}
+	if seenChat != testGroupJID {
+		t.Fatalf("backend chat = %q, want the trusted context chat", seenChat)
+	}
+	// Device suffix stripped, mention handle from the visible userpart, admin
+	// marker present, untrusted name sanitized (no brackets/controls).
+	for _, want := range []string{"Budi admin (@62811) (admin)", "@62812", "@999000"} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("group members missing %q: %q", want, res.Content)
+		}
+	}
+	for _, leak := range []string{"[", "]", "\x07", "62811:3", "999000:2"} {
+		if strings.Contains(res.Content, leak) {
+			t.Errorf("group members leaked raw form %q: %q", leak, res.Content)
+		}
+	}
+
+	// Model cannot pick another chat; unknown fields are rejected.
+	if bad, _ := runContextTool(t, c, "get_group_members", tc, `{"chat":"999@g.us"}`); !bad.IsError {
+		t.Fatalf("model-supplied chat must be rejected: %+v", bad)
+	}
+
+	// Query filters by name and by userpart, case-insensitively.
+	if q, _ := runContextTool(t, c, "get_group_members", tc, `{"query":"SITI"}`); q.IsError || !strings.Contains(q.Content, "Siti") || strings.Contains(q.Content, "Budi") {
+		t.Fatalf("name query = %+v", q)
+	}
+	if q, _ := runContextTool(t, c, "get_group_members", tc, `{"query":"62812"}`); q.IsError || !strings.Contains(q.Content, "Siti") || strings.Contains(q.Content, "Budi") {
+		t.Fatalf("userpart query = %+v", q)
+	}
+
+	// Limit bounds: 0 clamps to 1, huge clamps to 50, strings are invalid.
+	many := make([]ToolGroupMember, 0, 60)
+	for i := 0; i < 60; i++ {
+		many = append(many, ToolGroupMember{JID: fmt.Sprintf("62%09d@s.whatsapp.net", i), Name: fmt.Sprintf("User %02d", i)})
+	}
+	c.opts.GroupMembersBackend = func(context.Context, string) ([]ToolGroupMember, error) { return many, nil }
+	one, _ := runContextTool(t, c, "get_group_members", tc, `{"limit":0}`)
+	if one.IsError || strings.Count(one.Content, "User ") != 1 {
+		t.Fatalf("limit 0 must clamp to 1: %+v", one)
+	}
+	fifty, _ := runContextTool(t, c, "get_group_members", tc, `{"limit":100}`)
+	if fifty.IsError || strings.Count(fifty.Content, "User ") != groupMemberListMax {
+		t.Fatalf("limit 100 must clamp to %d: count=%d", groupMemberListMax, strings.Count(fifty.Content, "User "))
+	}
+	if bad, _ := runContextTool(t, c, "get_group_members", tc, `{"limit":"5"}`); !bad.IsError || !strings.Contains(bad.Content, "invalid") {
+		t.Fatalf("string limit must be rejected: %+v", bad)
 	}
 }
 
