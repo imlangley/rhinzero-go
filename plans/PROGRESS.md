@@ -27,6 +27,15 @@
   21.90 dB. Keep 48 kbps. Go waveform 0.5 ms vs v1 45.5 ms; sound end-to-end
   1,424 ms. `.qc` image render 18.1 ms, encode 99.4 ms, pipeline 116.0 ms.
   Converters: mp4 585 ms, mp3 96 ms, opus 130 ms, png 293 ms, jpeg 58 ms.
+- Static fast path added after the VPS comparison: an already-512×512 static
+  WebP within the static budget is re-EXIFed without decode/re-encode
+  (`Encoder: webp-fastpath`), matching v1 sharp's fast path for
+  sticker-to-sticker inputs. Photos still encode through ffmpeg and remain
+  ~2× slower than sharp (VPS photo 107 ms vs 42 ms, detail 223 ms vs 91 ms);
+  no `cwebp`/libvips dependency was added because neither is installed on the
+  VPS and CGO would break the static binary. The fast path is unit-tested on
+  the VPS (`TestStaticWebPFastPath`, `TestPureGoStaticPipeline`,
+  `TestConvertImageToStickerMatchesPixels`).
 - VPS (control-furina-sg, AMD EPYC 7763 2 vCPU, ffmpeg 6.1.1, Node 22,
   sharp 0.35.5) full matrix on `19eb0f0`: moderate Go `320/10/q40` 383,302 B,
   2,855 ms, 100 frames, SSIM 0.963 vs v1 506,228 B, 1,706 ms; hard Go

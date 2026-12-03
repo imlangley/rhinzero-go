@@ -52,6 +52,9 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 	}
 
 	if !isVideo {
+		if out, tier, ok := staticWebPFastPath(inputBytes, meta); ok {
+			return out, tier, nil
+		}
 		if shouldTryPureGo(inputBytes) {
 			if out, tier, ok := pureGoStaticSticker(inputBytes, meta); ok {
 				return out, tier, nil
@@ -110,6 +113,30 @@ func pureGoStaticSticker(src []byte, meta sticker.Metadata) ([]byte, TierUsed, b
 		return nil, TierUsed{}, false
 	}
 	return pureGoStaticImage(decoded, meta)
+}
+
+// staticWebPFastPath reuses an already-512x512 static WebP, replacing only the
+// EXIF. v1 sharp has the same fast path; without it a sticker-to-sticker
+// conversion pays a full decode+encode for identical pixels.
+func staticWebPFastPath(src []byte, meta sticker.Metadata) ([]byte, TierUsed, bool) {
+	if len(src) < 12 || string(src[0:4]) != "RIFF" || string(src[8:12]) != "WEBP" {
+		return nil, TierUsed{}, false
+	}
+	if isAnimatedWebP(src) {
+		return nil, TierUsed{}, false
+	}
+	cfg, err := webp.DecodeConfig(bytes.NewReader(src))
+	if err != nil || cfg.Width != sticker.MaxSide || cfg.Height != sticker.MaxSide {
+		return nil, TierUsed{}, false
+	}
+	if len(src) > MaxStaticStickerBytes-EXIFSizeReserveBytes {
+		return nil, TierUsed{}, false
+	}
+	out, err := sticker.InjectEXIF(src, meta)
+	if err != nil || len(out) > MaxStaticStickerBytes {
+		return nil, TierUsed{}, false
+	}
+	return out, TierUsed{Index: 0, Tier: Tier{MaxSide: sticker.MaxSide, Quality: 80}, Encoder: "webp-fastpath"}, true
 }
 
 // shouldTryPureGo skips the lossless VP8L attempt when it is almost certain to
