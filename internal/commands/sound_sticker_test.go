@@ -43,7 +43,7 @@ func TestSoundStickerAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := reg.Freeze()
-	for _, alias := range []string{"soundsticker", "sndsticker", "sndstik", "stikersuara", "ss"} {
+	for _, alias := range []string{"soundsticker", "sndsticker", "sndstik", "stikersuara", "ss", "sa", "stikeraudio", "audiosticker", "soundstiker"} {
 		route, ok := router.Lookup(alias)
 		if !ok || route.Spec.Name != "soundsticker" || route.Spec.Category != "maker" {
 			t.Fatalf("route %s = %+v/%v", alias, route, ok)

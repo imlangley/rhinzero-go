@@ -34,7 +34,7 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "s", Aliases: []string{"sticker", "setiker", "stiker", "stc", "stkr"},
 			Category: "maker", AllowReaction: true, Description: "Sticker; tambah `atas|bawah` untuk meme",
 			Handler: deps.stickerCmd("")},
-		{Name: "soundsticker", Aliases: []string{"sndsticker", "sndstik", "stikersuara", "ss"},
+		{Name: "soundsticker", Aliases: []string{"sndsticker", "sndstik", "stikersuara", "ss", "sa", "stikeraudio", "audiosticker", "soundstiker"},
 			Category: "maker", Description: "Sticker animasi bersuara dari video (maks 10 detik)",
 			Handler: deps.soundStickerCmd()},
 		{Name: "swm", Aliases: []string{"stickerwm", "setikerwm", "colongstiker", "colongstc", "colongsticker"},
@@ -154,7 +154,7 @@ type SoundStickerMessenger interface {
 }
 
 func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach video yang ada audionya: `.ss` atau `.soundsticker` (maks 10 detik)"
+	const usage = "reply/attach video yang ada audionya: `.sa` / `.ss` / `.soundsticker` (maks 10 detik)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		kind := cc.Envelope.Media.Kind
 		if q := cc.Envelope.Quoted; q != nil && q.Media.Kind != ingest.MediaNone {
