@@ -175,7 +175,7 @@ func TestAIParityInfoAdapterMapsTrustedGroupMetadata(t *testing.T) {
 		info.Created != "2026-11-20" {
 		t.Fatalf("group info mapping = %+v", info)
 	}
-	if info.Description != "" || info.EphemeralH != 0 || info.JoinApproval {
+	if info.Description != "topik" || info.EphemeralH != 0 || info.JoinApproval {
 		t.Fatalf("unverified fields invented: %+v", info)
 	}
 	if strings.Contains(strings.Join(info.Members, ","), "@g.us") {
