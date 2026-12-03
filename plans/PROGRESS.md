@@ -36,6 +36,14 @@
   VPS and CGO would break the static binary. The fast path is unit-tested on
   the VPS (`TestStaticWebPFastPath`, `TestPureGoStaticPipeline`,
   `TestConvertImageToStickerMatchesPixels`).
+- Static parity decision (2026-12-03): keep `CGO_ENABLED=0`. libvips via CGO
+  is rejected — it makes the binary dynamically linked to libvips/glib, needs a
+  Linux C toolchain/sysroot, and breaks the single static binary deploy. `cwebp`
+  is a separate executable and does not break the Go binary, but it is not
+  installed on the VPS; only pursue it with an install, a VPS benchmark, and
+  quality proof. Until then, accept that JPEG/PNG photos remain ~2× slower than
+  sharp (107/223 ms vs 42/91 ms on VPS); the 512×512 WebP fast path covers the
+  common sticker-to-sticker case.
 - VPS (control-furina-sg, AMD EPYC 7763 2 vCPU, ffmpeg 6.1.1, Node 22,
   sharp 0.35.5) full matrix on `19eb0f0`: moderate Go `320/10/q40` 383,302 B,
   2,855 ms, 100 frames, SSIM 0.963 vs v1 506,228 B, 1,706 ms; hard Go
