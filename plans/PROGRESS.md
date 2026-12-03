@@ -60,6 +60,10 @@
   backup `.backups/update-20261203T033113Z-07179ecb` (664 entries, sha
   `b378f6cd3a442d7292308a0b1c58477b06db4d5b34d2550b00ee3b4c687b11d5`);
   cutoff `1796268748364`; readiness/WA/sqlite PASS. Device QA: group info.
+- Device confirmed info works; description was blank because the app mapped the
+  trusted group topic to `Topic` while the tool printed `Description`. Set
+  `Description: info.Topic` (same trusted field) and updated the mapping test.
+  Focused app 0.035s; build/vet/lint 0 issues.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)

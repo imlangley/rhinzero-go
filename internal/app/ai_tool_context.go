@@ -149,6 +149,7 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 		JID:         chatJID,
 		Subject:     info.Subject,
 		Topic:       info.Topic,
+		Description: info.Topic,
 		Owner:       info.Owner,
 		Created:     info.Created.UTC().Format("2006-01-02"),
 		MemberCount: info.Size,
