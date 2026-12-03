@@ -19,14 +19,12 @@ import (
 
 // iosQuoteSticker renders and sends one local iOS quote sticker. The caller
 // owns the lease; this function only reports work/no-work and real failures.
+// Empty text is allowed only when the inbound replies to a message: that
+// message becomes the bubble content (sender = quoted speaker), not an inner
+// quote. Text + reply keeps the replied message as the quote block.
 func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext, text, timestamp string) error {
+	env := cc.Envelope
 	text = strings.TrimSpace(text)
-	if text == "" {
-		return &dispatch.UsageError{Message: iqcUsage}
-	}
-	if len([]rune(text)) > maxMediaToolText {
-		return &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
-	}
 	if d.Media == nil {
 		return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 	}
@@ -34,15 +32,34 @@ func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext,
 		return err
 	}
 
-	env := cc.Envelope
-	in := quote.Input{Text: text, SenderName: env.PushName, Group: env.IsGroup, Timestamp: timestamp}
-	if env.Quoted != nil {
-		q := &quote.Quote{Text: env.Quoted.Text}
-		if strings.TrimSpace(q.Text) == "" {
-			q.Text = ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted)
+	in := quote.Input{Group: env.IsGroup, Timestamp: timestamp}
+	if text == "" {
+		if env.Quoted == nil {
+			return &dispatch.UsageError{Message: iqcUsage}
 		}
-		q.SenderName = d.iosQuoteName(ctx, env)
-		in.Quote = q
+		content := strings.TrimSpace(env.Quoted.Text)
+		if content == "" {
+			content = strings.TrimSpace(ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted))
+		}
+		if content == "" {
+			return &dispatch.UsageError{Message: iqcUsage}
+		}
+		in.Text = truncateRunes(content, maxMediaToolText)
+		in.SenderName = d.iosQuoteName(ctx, env)
+	} else {
+		if len([]rune(text)) > maxMediaToolText {
+			return &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
+		}
+		in.Text = text
+		in.SenderName = env.PushName
+		if env.Quoted != nil {
+			q := &quote.Quote{Text: env.Quoted.Text}
+			if strings.TrimSpace(q.Text) == "" {
+				q.Text = ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted)
+			}
+			q.SenderName = d.iosQuoteName(ctx, env)
+			in.Quote = q
+		}
 	}
 
 	pngBytes, err := quote.Render(in)
@@ -59,6 +76,16 @@ func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext,
 		return mediaSendFailed(cc, "qc send", err)
 	}
 	return nil
+}
+
+// truncateRunes bounds reply-sourced text without rejecting it; the quoted
+// message is not user input, so a cut is preferable to a usage error.
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
 }
 
 // iosQuoteName resolves a display name for the quoted speaker. It never shows

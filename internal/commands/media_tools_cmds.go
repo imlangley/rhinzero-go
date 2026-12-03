@@ -1113,7 +1113,7 @@ const iqcUsage = " `.iqc <teks>` atau `.iqc <teks> --timestamp=19:00`"
 
 func (m *mediaToolsRegistry) iqcCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		text, timestamp, err := parseIQCArgs(cc.Envelope.RawArgs, cc.Envelope.Command)
+		text, timestamp, err := splitIQCArgs(cc.Envelope.RawArgs, cc.Envelope.Command)
 		if err != nil {
 			return err
 		}
@@ -1121,17 +1121,12 @@ func (m *mediaToolsRegistry) iqcCmd() dispatch.HandlerFunc {
 	}
 }
 
-// parseIQCArgs splits v1's `text --timestamp=HH:MM` shape for .qc/.iqc. Text
-// must be present and within maxMediaToolText (refused, never truncated); an
-// explicit timestamp must be HH:MM (a bad one is a usage miss), otherwise the
-// WIB clock is used (Asia/Jakarta, a fixed +7 offset — no DST, so no tzdata
-// dependency).
-func parseIQCArgs(raw, cmd string) (text, timestamp string, err error) {
-	usage := " `." + cmd + " <teks>` atau `." + cmd + " <teks> --timestamp=19:00`"
+// splitIQCArgs parses `text --timestamp=HH:MM` without requiring text: an empty
+// text is allowed only so a reply can supply the content (iosQuoteSticker
+// enforces text-or-reply). The timestamp must be HH:MM when given, otherwise
+// the WIB clock is used.
+func splitIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 	text = strings.TrimSpace(strings.SplitN(raw, "--", 2)[0])
-	if text == "" {
-		return "", "", &dispatch.UsageError{Message: usage}
-	}
 	if len(text) > maxMediaToolText {
 		return "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
 	}
@@ -1144,6 +1139,18 @@ func parseIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 	}
 	if timestamp == "" {
 		timestamp = time.Now().In(wibZone()).Format("15:04")
+	}
+	return text, timestamp, nil
+}
+
+// parseIQCArgs keeps the non-reply contract: text is mandatory.
+func parseIQCArgs(raw, cmd string) (text, timestamp string, err error) {
+	text, timestamp, err = splitIQCArgs(raw, cmd)
+	if err != nil {
+		return "", "", err
+	}
+	if text == "" {
+		return "", "", &dispatch.UsageError{Message: " `." + cmd + " <teks>` atau `." + cmd + " <teks> --timestamp=19:00`"}
 	}
 	return text, timestamp, nil
 }
