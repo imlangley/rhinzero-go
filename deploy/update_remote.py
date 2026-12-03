@@ -756,8 +756,19 @@ def verify_running(dir_, service, expected, commit, version, ready_url, cutoff_m
         raise Refusal("MainPID not live after start")
     if sha256_file(os.path.join(dir_, "rhinzero")) != expected:
         raise Refusal("installed hash mismatch after start")
-    if process_exe_hash(pid) != expected:
-        raise Refusal("process exe hash mismatch")
+    # systemd assigns MainPID at fork; /proc/<pid>/exe can still point at
+    # systemd for a few ms before exec. Retry instead of false-failing.
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            running = process_exe_hash(pid)
+        except Refusal:
+            running = None
+        if running == expected:
+            break
+        if time.monotonic() >= deadline:
+            raise Refusal("process exe hash mismatch")
+        sleep(0.2)
     before = show(service, "NRestarts").strip()
     sleep(5)
     after = show(service, "NRestarts").strip()
