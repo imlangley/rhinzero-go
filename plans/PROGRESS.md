@@ -28,9 +28,11 @@
   1,424 ms. `.qc` image render 18.1 ms, encode 99.4 ms, pipeline 116.0 ms.
   Converters: mp4 585 ms, mp3 96 ms, opus 130 ms, png 293 ms, jpeg 58 ms.
 - v1 animated comparison is blocked on this Windows host because its
-  `-vsync 0` is rejected by ffmpeg 2026; the VPS ffmpeg 6.1 accepts it. VPS run
-  and device verification are still pending. Full gates rerun after the ladder
-  change; deploy follows the commit.
+  `-vsync 0` is rejected by ffmpeg 2026; the VPS ffmpeg 6.1 accepts it. The
+  ladder/static/threads changes are deployed as `19eb0f0` (VPS SHA-256
+  `fbe4630e09eaf05399249396c876622c8becf9c1336b8101281f6df1ec76a245`,
+  readiness/WA/SQLite verified). VPS benchmark is running with
+  `-test.timeout=60m` under `nice -n 19`; device verification still pending.
 
 ## Sticker budgets + proto fields (2026-12-03)
 
@@ -49,7 +51,9 @@
 - Tests: `internal/wa/sticker_media_test.go` covers static/animated proto
   fields, over-budget rejection (valid WebP + JUNK chunk), and non-WebP
   rejection; `.qc` static test now asserts the 100 KiB ceiling. Focused
-  `wa`/`ffmpeg`/`commands` suites pass. Full gates and deploy follow.
+  `wa`/`ffmpeg`/`commands` suites pass. Full gates passed; deployed as
+  `1fa61c7` (name fix `543bb13` preceded it; later ladder commit `19eb0f0`
+  includes the same sticker changes).
 - Limitation: the consumer client may accept larger static stickers than the
   published pack limit; this change deliberately targets the published value
   and must be device-checked on `.s`/`.qc` before claiming parity.
@@ -79,7 +83,8 @@
   `go test -count=1 -shuffle=on ./...` exit 0 (GOMAXPROCS=2).
 - Limitation: a member whose LID and PN are not paired in the local store and
   whose row is keyed only under the other namespace still renders blank; a
-  network lookup is not approved. Deploy follows this commit.
+  network lookup is not approved. Deployed as `543bb13` (later commits
+  `1fa61c7`/`19eb0f0` carry it forward).
 
 ## iOS quote follow-up — quoted speaker, iOS 26 details, performance (2026-12-03)
 

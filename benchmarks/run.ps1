@@ -35,10 +35,10 @@ try {
 
     if (-not $SkipGo) {
         Write-Host "== go media matrix =="
-        go test ./internal/media/ffmpeg -run '^TestBenchMatrix$' -count=1 -v 2>&1 |
+        go test -timeout 60m ./internal/media/ffmpeg -run '^TestBenchMatrix$' -count=1 -v 2>&1 |
             Tee-Object -FilePath (Join-Path $results 'go-media.log') | Select-Object -Last 20
         Write-Host "== go sound/qc matrix =="
-        go test ./internal/commands -run '^TestBench(Sound|QC)Matrix$' -count=1 -v 2>&1 |
+        go test -timeout 60m ./internal/commands -run '^TestBench(Sound|QC)Matrix$' -count=1 -v 2>&1 |
             Tee-Object -FilePath (Join-Path $results 'go-commands.log') | Select-Object -Last 20
     }
 

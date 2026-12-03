@@ -12,12 +12,12 @@ export BENCH_RUNS="${BENCH_RUNS:-3}"
 export GOMAXPROCS="${GOMAXPROCS:-2}"
 
 mkdir -p "$BENCH_OUT"
-"$DIR/genfixtures" -out "$BENCH_FIXTURES" ${FORCE_FIXTURES:+-force}
+nice -n 19 "$DIR/genfixtures" -out "$BENCH_FIXTURES" ${FORCE_FIXTURES:+-force}
 
 echo "== go media matrix =="
-nice -n 19 "$DIR/ffmpeg.test" -test.run '^TestBenchMatrix$' -test.v 2>&1 | tee "$BENCH_OUT/go-media.log" | tail -20
+nice -n 19 "$DIR/ffmpeg.test" -test.timeout=60m -test.run '^TestBenchMatrix$' -test.v 2>&1 | tee "$BENCH_OUT/go-media.log" | tail -20
 echo "== go sound/qc matrix =="
-nice -n 19 "$DIR/commands.test" -test.run '^TestBench(Sound|QC)Matrix$' -test.v 2>&1 | tee "$BENCH_OUT/go-commands.log" | tail -20
+nice -n 19 "$DIR/commands.test" -test.timeout=60m -test.run '^TestBench(Sound|QC)Matrix$' -test.v 2>&1 | tee "$BENCH_OUT/go-commands.log" | tail -20
 
 V1="${V1_ROOT:-/opt/rhinzero}"
 if command -v node >/dev/null 2>&1 && [ -d "$V1/node_modules" ]; then

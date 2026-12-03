@@ -96,7 +96,9 @@ SSIM is an 8×8-window luminance score against the source at 512×512. Animated
 SSIM is the mean over frames, mapped by timestamp to a 10 fps source frame
 stream. It is a codec-loss proxy, not a perceptual verdict. Sound SNR aligns
 the decoded Opus to the source PCM before measuring; AAC encoder delay and Opus
-pre-skip make raw sample-by-sample comparison meaningless.
+pre-skip make raw sample-by-sample comparison meaningless. Node rows record
+bytes/time but not SSIM; do not read a Node row as a like-for-like quality
+score, only as the real v1 pipeline's output size and latency.
 
 ## Fairness caveats
 

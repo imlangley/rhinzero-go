@@ -115,6 +115,30 @@ func benchMeta() sticker.Metadata {
 	return sticker.Metadata{PackName: "『 R 』", Publisher: "『 R 』"}
 }
 
+// TestBenchLadderChoice is a fast diagnostic: it runs only the production
+// ladder on the video fixtures and logs the chosen rung, so a ladder edit can
+// be checked in seconds instead of the full matrix.
+func TestBenchLadderChoice(t *testing.T) {
+	if os.Getenv("BENCH_CHOICE") == "" {
+		t.Skip("set BENCH_CHOICE=1 to log the ladder choice")
+	}
+	fixtures := os.Getenv("BENCH_FIXTURES")
+	if fixtures == "" {
+		t.Fatal("BENCH_FIXTURES is required")
+	}
+	ctx := context.Background()
+	for _, name := range []string{"video-moderate.mp4", "video-hard.mp4", "video-smooth.mp4", "video-audio.mp4", "video-short.mp4"} {
+		data, err := os.ReadFile(filepath.Join(fixtures, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		out, tier, err := ConvertToSticker(ctx, data, true, benchMeta())
+		elapsed := time.Since(start)
+		t.Logf("%s -> %s %d bytes %s err=%v", name, tierString(tier.Tier), len(out), elapsed.Round(time.Millisecond), err)
+	}
+}
+
 // TestBenchMatrix measures static/animated sticker encoding, fixed rungs,
 // preset variants and the converter paths.
 func TestBenchMatrix(t *testing.T) {

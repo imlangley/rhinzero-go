@@ -1,0 +1,19 @@
+{
+  "runtime": "node",
+  "node_version": "v22.23.5",
+  "platform": "linux",
+  "arch": "x64",
+  "host": "control-furina-sg",
+  "cpu_model": "AMD EPYC 7763 64-Core Processor",
+  "cpu_count": 2,
+  "total_mem_bytes": 930168832,
+  "v1_root": "/opt/rhinzero",
+  "v1_head": "",
+  "sharp_version": "0.35.5",
+  "ffmpeg_binary": "ffmpeg",
+  "ffprobe_binary": "ffprobe",
+  "ladder": null,
+  "ladder_note": "v1 exif.js does not export VIDEO_WEBP_LADDER",
+  "runs": 3,
+  "only": "all"
+}

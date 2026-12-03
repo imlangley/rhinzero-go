@@ -1,0 +1,10 @@
+{
+  "arch": "amd64",
+  "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+  "generated_at": "2026-12-03T13:23:04Z",
+  "go_version": "go1.27.4",
+  "gomaxprocs": 2,
+  "host": "control-furina-sg",
+  "num_cpu": 2,
+  "os": "linux"
+}
