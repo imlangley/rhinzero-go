@@ -1,5 +1,33 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## DEPLOYED `30bbc11eefa9` — QC crop, meme, group-list cooldown (2026-12-04)
+
+- Release commit `30bbc11eefa9db6ea0d1124e3bf0a6f8ce57d7aa` committed/pushed
+  directly to `main` per operator's hobby-project workflow; clean worktree and
+  HEAD == origin/main verified before `pwsh -NoProfile -File
+  ./deploy/update.ps1 -Apply`. Device testing explicitly follows this deployment.
+- Deploy engine PASS: stopped only Go, backup archive verified (709 entries),
+  swapped the Linux/amd64 CGO0 binary, updated cutoff immediately before one
+  start, verified readiness identity, live process hash and read-only SQLite
+  quick_check for app-data + whatsmeow. No DB restore/import/wipe, pairing,
+  Node start, unrelated service change or automatic rollback.
+- Backup: `.backups/update-20261203T202656Z-c4a98824`, SHA-256
+  `41635f77fdf01929f9e3d9bcf7efdc17b26e9f4aba763718355a3cfe571784d6`.
+  Installed + running binary SHA-256 match local artifact:
+  `6b208bfc4e92e14cab996075cb12c18634d21d8530e8e3cdacbd31a6521068dc`.
+  Effective `WA_PROCESS_AFTER_MS=1796329680775` (old `1796307951843`).
+- Independent fresh readback PASS: active/running, NRestarts 0, Node inactive,
+  `/readyz` ready=true, commit/version `30bbc11eefa9`, WhatsApp connected.
+  ELF64 machine 62 (amd64), no PT_INTERP or PT_DYNAMIC; static binary form
+  checked, not inferred from a successful build. Private full deploy report and
+  postdeploy JSON retained in approved temp `cache-release-gates-20261204/`.
+- Implemented/wired, focused Windows + native Linux checked, full tests/build/
+  vet/lint verified, committed/pushed/deployed. Still NOT device-verified:
+  `.qc`/`.iqc` crop, image `.s teks`, `.s |teks`, `.s atas|bawah`, and
+  `.listgroup`. External WA 429 cannot be bypassed; the shared cache/cooldown
+  reduces redundant requests and preserves the one-hint no-work/refund outcome.
+  Race/live provider latency not run; no new QC timing claimed.
+
 ## Final cache/cooldown reconciliation — gates PASS (2026-12-04)
 
 - Operator explicitly reconfirmed continuing through deployment: device WA
