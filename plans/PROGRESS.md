@@ -48,6 +48,13 @@
   backup `.backups/update-20261203T032421Z-9e3c1302` (664 entries, sha
   `200e3c3fd8b29002d2bf7f8be95170e6bda030be1e8f47ead00267181e3cab0a`);
   cutoff `1796268333115`; readiness/WA/sqlite PASS. Device QA: group info.
+- Third device failure reported "invalid arguments". Root cause: the model sends
+  a chat/group hint to no-arg read-only info tools, and the strict decoder
+  rejected unknown fields before the trusted backend ran. Added
+  `decodeInfoArgs` for `get_group_info`/`get_group_stats`: it accepts a JSON
+  object hint but never uses it; chat remains `ToolContext.ChatJID`, and the
+  DM/wrong-chat backend checks stay. Tests cover an ignored `other@g.us` hint.
+  Focused tools 0.065s, build/vet/lint 0 issues.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)

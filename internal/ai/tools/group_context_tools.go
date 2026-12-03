@@ -61,6 +61,35 @@ func decodeChatArgs(raw json.RawMessage, dst any) error {
 	return nil
 }
 
+// decodeInfoArgs accepts an optional/ignored argument object for read-only
+// info tools whose chat is always the trusted context. Models often add a
+// chat/group hint even when the schema says none; rejecting it produced a
+// false "invalid arguments" failure. The hint never selects a chat.
+func decodeInfoArgs(raw json.RawMessage) error {
+	if len(raw) > chatArgsMaxByte {
+		return fmt.Errorf("invalid arguments: too large")
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] != '{' {
+		return fmt.Errorf("invalid arguments: expected JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var ignored map[string]any
+	if err := dec.Decode(&ignored); err != nil {
+		return fmt.Errorf("invalid arguments")
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return fmt.Errorf("invalid arguments: trailing data")
+	}
+	return nil
+}
+
 func marshalChatResult(data map[string]any, listKey string, max int) (string, error) {
 	for {
 		b, err := json.Marshal(data)
@@ -284,8 +313,7 @@ func newGroupInfoTool(c *Catalog) ai.Tool {
 		description: "Get current-group metadata only: subject/description, creation date, creator, verified admin list, member count, chat settings and bot features. No arguments; never returns invite links or private member profiles.",
 		parameters:  json.RawMessage(`{"type":"object"}`),
 		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
-			var noArgs struct{}
-			if err := decodeChatArgs(rawArgs, &noArgs); err != nil {
+			if err := decodeInfoArgs(rawArgs); err != nil {
 				return "", err
 			}
 			info, err := currentGroupInfo(ctx, c, tc)
@@ -508,8 +536,7 @@ func newGroupStatsTool(c *Catalog) ai.Tool {
 		description: "Current-group summary only: member/admin counts and group-local message/command/sticker counters. Denied outside a group; no plan, credits, history or other-chat data.",
 		parameters:  json.RawMessage(`{"type":"object"}`),
 		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
-			var noArgs struct{}
-			if err := decodeChatArgs(rawArgs, &noArgs); err != nil {
+			if err := decodeInfoArgs(rawArgs); err != nil {
 				return "", err
 			}
 			info, err := currentGroupInfo(ctx, c, tc)
