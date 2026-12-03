@@ -32,7 +32,7 @@ import (
 func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "s", Aliases: []string{"sticker", "setiker", "stiker", "stc", "stkr"},
-			Category: "maker", AllowReaction: true, Description: "Sticker; tambah `atas|bawah` untuk meme",
+			Category: "maker", AllowReaction: true, Description: "Sticker; `teks` bawah, `|teks` atas, atau `atas|bawah`",
 			Handler: deps.stickerCmd("")},
 		{Name: "soundsticker", Aliases: []string{"sndsticker", "sndstik", "stikersuara", "ss", "sa", "stikeraudio", "audiosticker", "soundstiker"},
 			Category: "maker", Description: "Sticker animasi bersuara dari video (maks 10 detik)",
@@ -44,7 +44,7 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 			Category: "maker", AllowReaction: true, Description: "Efek gambar burik/blur",
 			Handler: deps.burikCmd()},
 		{Name: "smeme", Aliases: []string{"stickermeme", "stikermeme"},
-			Category: "maker", Description: "Sticker meme teks atas|bawah",
+			Category: "maker", Description: "Sticker meme; `teks` bawah, `|teks` atas, atau `atas|bawah`",
 			Handler: deps.smemeCmd()},
 		{Name: "qc", Aliases: []string{"quoted"},
 			Category: "maker", Description: "Bubble chat bergaya WA",
@@ -112,22 +112,29 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 		// a missing name is a pure usage outcome with no side effect.
 		var pack string
 		var top, bottom string
-		var meme bool
+		var meme, singleText bool
 		if mode == "wm" {
 			pack = strings.TrimSpace(cc.Envelope.RawArgs)
 			if pack == "" {
 				return &dispatch.UsageError{Message: "bikin sticker dengan watermark teks"}
 			}
-		} else if raw := strings.TrimSpace(cc.Envelope.RawArgs); strings.Contains(raw, "|") {
-			// `.s atas|bawah` is a meme sticker; anything else stays plain.
+		} else if raw := strings.TrimSpace(cc.Envelope.RawArgs); raw != "" {
+			// `.s teks` (bottom text) and `.s atas|bawah` render a meme; empty
+			// args keep the plain sticker path.
 			top, bottom = splitMemeText(raw)
-			meme = true
+			meme = strings.Contains(raw, "|")
+			singleText = !meme
 		}
 		data, mime, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
 		}
 		if meme {
+			return d.renderMemeSticker(ctx, cc, data, quotedID, top, bottom)
+		}
+		// shortcut: v1 also renders video memes; this port has no video meme
+		// renderer, so single text on non-image media stays a plain sticker.
+		if singleText && strings.HasPrefix(mime, "image/") {
 			return d.renderMemeSticker(ctx, cc, data, quotedID, top, bottom)
 		}
 		meta := d.stickerMetadata()
@@ -367,10 +374,18 @@ func burikLevel(args []string) (int, error) {
 // ── .smeme (stickermeme, stikermeme) ───────────────────────────────────────
 
 // splitMemeText splits the raw caption on the first `|`: left is the top text,
-// right the bottom text. A missing pipe leaves the whole text on top.
+// right the bottom text. No pipe means bottom; a leading pipe means top-only
+// (operator shorthand). Two nonempty sides keep their original positions.
 func splitMemeText(raw string) (top, bottom string) {
-	top, bottom, _ = strings.Cut(strings.TrimSpace(raw), "|")
-	return strings.TrimSpace(top), strings.TrimSpace(bottom)
+	left, right, ok := strings.Cut(strings.TrimSpace(raw), "|")
+	if !ok {
+		return "", left
+	}
+	left, right = strings.TrimSpace(left), strings.TrimSpace(right)
+	if left == "" {
+		return right, ""
+	}
+	return left, right
 }
 
 // renderMemeSticker draws the caption on the 512 canvas and sends it through
@@ -401,14 +416,14 @@ func (d *Deps) renderMemeSticker(ctx context.Context, cc *dispatch.CommandContex
 }
 
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach gambar dengan caption `.smeme teks atas | teks bawah`"
+	const usage = " reply/attach gambar dengan caption `.smeme teks` (teks bawah) atau `.smeme teks atas | teks bawah`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		// v1 renderMemeSticker throws "Sertakan teks meme" on empty text;
 		// validate it BEFORE the media fetch so a missing caption is a pure
 		// usage outcome with no side effect.
 		top, bottom := splitMemeText(cc.Envelope.RawArgs)
 		if top == "" && bottom == "" {
-			return &dispatch.UsageError{Message: "sertakan teks meme ya, contoh `.smeme teks atas | teks bawah`"}
+			return &dispatch.UsageError{Message: "sertakan teks meme ya, contoh `.smeme teks bawah` atau `.smeme atas | bawah`"}
 		}
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {

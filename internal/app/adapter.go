@@ -61,6 +61,14 @@ type waAdapter struct {
 	groupListMu   sync.Mutex
 	groupListAt   time.Time
 	groupListData []commands.GroupSummary
+	// groupListErr caches a 429 for one TTL so repeated taps share the
+	// refusal instead of re-hitting the rate-limited IQ. Other errors are
+	// never cached.
+	groupListErr   error
+	groupListErrAt time.Time
+	// groupListInflight coalesces concurrent callers onto one active fetch.
+	// Waiters select on its done channel or their own context.
+	groupListInflight *groupListCall
 	// joinedGroups is the client seam; nil falls back to client.GetJoinedGroups.
 	joinedGroups func(context.Context) ([]*types.GroupInfo, error)
 }
@@ -1109,9 +1117,27 @@ func (w *waAdapter) forgetOnBotLeave(ctx context.Context, evt *events.GroupInfo)
 // group.queryGroupMetadata.
 type pruneInspector struct {
 	client *whatsmeow.Client
+	// listGroups, when set, routes the archive prune through the adapter's
+	// coalesced/TTL cache so a scheduled sweep never bypasses it with a raw
+	// GetJoinedGroups IQ. nil keeps the direct client fallback.
+	listGroups func(context.Context) ([]commands.GroupSummary, error)
 }
 
 func (p pruneInspector) QueryAllGroups(ctx context.Context) ([]string, error) {
+	if p.listGroups != nil {
+		summaries, err := p.listGroups(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(summaries))
+		for _, g := range summaries {
+			out = append(out, g.JID)
+		}
+		return out, nil
+	}
+	if p.client == nil {
+		return nil, fmt.Errorf("prune inspector: no whatsmeow client")
+	}
 	infos, err := p.client.GetJoinedGroups(ctx)
 	if err != nil {
 		return nil, err

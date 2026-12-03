@@ -75,9 +75,10 @@ type fakeLister struct {
 	leaveCalled  string
 	groups       []GroupSummary
 	detail       GroupDetail
+	listErr      error
 }
 
-func (f *fakeLister) ListGroups(context.Context) ([]GroupSummary, error) { return f.groups, nil }
+func (f *fakeLister) ListGroups(context.Context) ([]GroupSummary, error) { return f.groups, f.listErr }
 func (f *fakeLister) GroupInfo(context.Context, string, string) (GroupDetail, error) {
 	return f.detail, nil
 }
@@ -200,6 +201,33 @@ func TestListGroupsNumbered(t *testing.T) {
 	out := msgr.replies[len(msgr.replies)-1]
 	if !strings.Contains(out, "1. Grup Satu") || !strings.Contains(out, "2. 1204@g.us") {
 		t.Fatalf("listgc output = %q", out)
+	}
+}
+
+func TestListGroupsRateLimitIsNoWork(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	lister.listErr = fmt.Errorf("upstream: %w", ErrGroupListRateLimited)
+	err := runHandler(t, deps, msgr, "listgroup", "", false)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "WhatsApp") {
+		t.Fatalf("rate limit = %v, want one WhatsApp no-work hint", err)
+	}
+	if !errors.Is(err, ErrGroupListRateLimited) {
+		t.Fatalf("rate-limit cause lost: %v", err)
+	}
+	if len(msgr.replies) != 0 {
+		t.Fatal("handler sent a hint before the dispatcher finalized no-work")
+	}
+}
+
+func TestListGroupsFailureCausePreserved(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	cause := errors.New("synthetic transport failure")
+	lister.listErr = cause
+	err := runHandler(t, deps, msgr, "listgc", "", false)
+	var usage *dispatch.UsageError
+	if !errors.Is(err, cause) || errors.As(err, &usage) || len(msgr.replies) != 0 {
+		t.Fatalf("real failure must remain a cause-preserving error: %v", err)
 	}
 }
 

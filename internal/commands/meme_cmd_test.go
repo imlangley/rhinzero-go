@@ -1,5 +1,6 @@
 // meme_cmd_test.go — `.s` / `.smeme` routing: `.s` alone is a plain sticker,
-// `.s atas|bawah` renders a meme, and `.smeme` still requires text.
+// `.s teks` and `.s atas|bawah` render a meme (single text at the bottom), and
+// `.smeme` still requires text.
 package commands
 
 import (
@@ -19,9 +20,18 @@ import (
 // runMemeHandler dispatches one maker command against a fresh fake media
 // adapter and returns the sent stickers and the handler error.
 func runMemeHandler(t *testing.T, cmd, args string) (*fakeMedia, error) {
+	return runMemeHandlerMime(t, cmd, args, "image/png")
+}
+
+// runMemeHandlerMime is runMemeHandler with a chosen download MIME so a test can
+// exercise the image-only single-text guard.
+func runMemeHandlerMime(t *testing.T, cmd, args, mime string) (*fakeMedia, error) {
 	t.Helper()
 	media := &fakeMedia{}
-	d := &Deps{Media: media, DownloadMedia: fakeDownloader}
+	d := &Deps{Media: media, DownloadMedia: func(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
+		data, _, err := fakeDownloader(ctx, env)
+		return data, mime, err
+	}}
 	handler := d.stickerCmd("")
 	if cmd == "smeme" {
 		handler = d.smemeCmd()
@@ -30,8 +40,34 @@ func runMemeHandler(t *testing.T, cmd, args string) (*fakeMedia, error) {
 	return media, handler(context.Background(), cc)
 }
 
+func TestSplitMemeText(t *testing.T) {
+	cases := []struct {
+		raw, top, bottom string
+	}{
+		{"", "", ""},
+		{"   ", "", ""},
+		{"atas", "", "atas"},
+		{"  atas  ", "", "atas"},
+		{"atas|bawah", "atas", "bawah"},
+		{" atas | bawah ", "atas", "bawah"},
+		{"atas|", "atas", ""},
+		{"|atas", "atas", ""},
+		{" | atas ", "atas", ""},
+		{"|", "", ""},
+		{"a|b|c", "a", "b|c"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			top, bottom := splitMemeText(tc.raw)
+			if top != tc.top || bottom != tc.bottom {
+				t.Fatalf("splitMemeText(%q) = (%q, %q), want (%q, %q)", tc.raw, top, bottom, tc.top, tc.bottom)
+			}
+		})
+	}
+}
+
 func TestStickerPlainWithoutPipe(t *testing.T) {
-	for _, args := range []string{"", "atas"} {
+	for _, args := range []string{"", "   "} {
 		t.Run("args="+args, func(t *testing.T) {
 			media, err := runMemeHandler(t, "s", args)
 			if err != nil {
@@ -44,17 +80,81 @@ func TestStickerPlainWithoutPipe(t *testing.T) {
 	}
 }
 
-func TestStickerSingleTextIsNotMeme(t *testing.T) {
+// TestStickerSingleTextRendersBottomMeme pins the operator choice: one text
+// without `|` is drawn at the bottom, on both `.s` and `.smeme`.
+func TestStickerSingleTextRendersBottomMeme(t *testing.T) {
 	plain, err := runMemeHandler(t, "s", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	single, err := runMemeHandler(t, "s", "atas")
 	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if len(single.stickers) != 1 {
+		t.Fatalf("stickers = %d, want 1", len(single.stickers))
+	}
+	if bytes.Equal(plain.stickers[0], single.stickers[0]) {
+		t.Fatal("`.s atas` matches the plain sticker; single text was not drawn")
+	}
+	// The leading-pipe shorthand places text at the top, unlike plain text.
+	top, err := runMemeHandler(t, "s", "|atas")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(plain.stickers[0], single.stickers[0]) {
-		t.Fatal("`.s atas` rendered a meme; want the plain sticker path")
+	if bytes.Equal(top.stickers[0], single.stickers[0]) {
+		t.Fatal("`.s atas` matches `.s |atas`; top and bottom text must differ")
+	}
+	explicitTop, err := runMemeHandler(t, "s", "atas|")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(top.stickers[0], explicitTop.stickers[0]) {
+		t.Fatal("`.s |atas` differs from `.s atas|`; leading pipe did not place text at the top")
+	}
+	smeme, err := runMemeHandler(t, "smeme", "atas")
+	if err != nil {
+		t.Fatalf("err = %v, want nil (usage must not fire)", err)
+	}
+	if !bytes.Equal(smeme.stickers[0], single.stickers[0]) {
+		t.Fatal(".smeme and .s single text differ; they must share the meme renderer")
+	}
+}
+
+// TestStickerSingleTextNonImageStaysPlain keeps video/other media on the plain
+// sticker path: this port has no video meme renderer.
+func TestStickerSingleTextNonImageStaysPlain(t *testing.T) {
+	plain, err := runMemeHandler(t, "s", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := runMemeHandlerMime(t, "s", "atas", "application/octet-stream")
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if len(text.stickers) != 1 {
+		t.Fatalf("stickers = %d, want 1", len(text.stickers))
+	}
+	if !bytes.Equal(plain.stickers[0], text.stickers[0]) {
+		t.Fatal("non-image media with single text was drawn; want the plain sticker")
+	}
+}
+
+// TestMemePipeFormsStillRender keeps every explicit pipe form working on both
+// routes: both sides, top only, bottom only and extra pipes.
+func TestMemePipeFormsStillRender(t *testing.T) {
+	for _, cmd := range []string{"s", "smeme"} {
+		for _, args := range []string{"atas|bawah", "atas|", "|bawah", "a|b|c"} {
+			t.Run(cmd+"/"+args, func(t *testing.T) {
+				media, err := runMemeHandler(t, cmd, args)
+				if err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+				if len(media.stickers) != 1 {
+					t.Fatalf("stickers = %d, want 1", len(media.stickers))
+				}
+			})
+		}
 	}
 }
 

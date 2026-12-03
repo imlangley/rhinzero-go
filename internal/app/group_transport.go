@@ -1,8 +1,8 @@
 // group_transport.go — narrow WhatsApp group surfaces the read-only group
 // commands need beyond GroupActionTransport: joined-group listing (.listgc),
 // group metadata (.infogc), member listing (.tagall/.hidetag) and group leave
-// (.leave). Implemented on waAdapter in the same package; adapter.go is a
-// separate lane's file and is never edited here.
+// (.leave). The joined-group cache/coalescing state lives in adapter.go; this
+// file owns the fetch/cache logic that reads it.
 package app
 
 import (
@@ -22,51 +22,123 @@ import (
 
 // groupListCacheTTL bounds how often the joined-group IQ repeats. The query is
 // server-side and answers 429 when tapped repeatedly; one batch already carries
-// every subject, so no per-group info call is needed.
+// every subject, so no per-group info call is needed. The same TTL bounds the
+// 429 cooldown: a rate-limited refusal is cached (as an error) so repeated taps
+// share it instead of re-issuing the IQ.
 const groupListCacheTTL = 10 * time.Minute
 
+// groupListCall is one coalesced joined-group fetch. done closes once the owner
+// has written groups/err under groupListMu, so waiters read them unlocked after
+// <-done (channel close is the happens-before edge).
+type groupListCall struct {
+	done   chan struct{}
+	groups []commands.GroupSummary
+	err    error
+}
+
 // ListGroups returns every group the bot is a participant in
-// (whatsmeow GetJoinedGroups; v1 listgc equivalent).
+// (whatsmeow GetJoinedGroups; v1 listgc equivalent). Concurrent callers share
+// one in-flight fetch; a 429 is cached for one TTL; every other failure (and
+// the caller's own cancellation) is never cached.
 func (w *waAdapter) ListGroups(ctx context.Context) ([]commands.GroupSummary, error) {
-	if cached, ok := w.cachedGroups(); ok {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	w.groupListMu.Lock()
+	if cached, ok := w.cachedGroupsLocked(); ok {
+		w.groupListMu.Unlock()
 		return cached, nil
+	}
+	if err, ok := w.cachedGroupErrorLocked(); ok {
+		w.groupListMu.Unlock()
+		return nil, err
+	}
+	if call := w.groupListInflight; call != nil {
+		w.groupListMu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return nil, call.err
+			}
+			return append([]commands.GroupSummary(nil), call.groups...), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	fetch := w.joinedGroups
 	if fetch == nil {
 		if w.client == nil {
+			w.groupListMu.Unlock()
 			return nil, fmt.Errorf("wa adapter: list groups: no whatsmeow client")
 		}
 		fetch = w.client.GetJoinedGroups
 	}
+	call := &groupListCall{done: make(chan struct{})}
+	w.groupListInflight = call
+	w.groupListMu.Unlock()
+
 	infos, err := fetch(ctx)
 	if err != nil {
 		if errors.Is(err, whatsmeow.ErrIQRateOverLimit) {
-			return nil, fmt.Errorf("%w: wa adapter: list groups: %w", commands.ErrGroupListRateLimited, err)
+			err = fmt.Errorf("%w: wa adapter: list groups: %w", commands.ErrGroupListRateLimited, err)
+		} else {
+			err = fmt.Errorf("wa adapter: list groups: %w", err)
 		}
-		return nil, fmt.Errorf("wa adapter: list groups: %w", err)
+		w.groupListMu.Lock()
+		if errors.Is(err, commands.ErrGroupListRateLimited) {
+			// Cache the refusal for one TTL; drop any expired success.
+			w.groupListErr = err
+			w.groupListErrAt = time.Now()
+			w.groupListAt = time.Time{}
+			w.groupListData = nil
+		}
+		w.finishGroupCallLocked(call, nil, err)
+		w.groupListMu.Unlock()
+		return nil, err
 	}
+
 	out := make([]commands.GroupSummary, 0, len(infos))
 	for _, gi := range infos {
 		out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated})
 	}
-	w.storeGroups(out)
-	return out, nil
+	w.groupListMu.Lock()
+	w.groupListAt = time.Now()
+	w.groupListData = append([]commands.GroupSummary(nil), out...)
+	w.groupListErr = nil
+	w.groupListErrAt = time.Time{}
+	w.finishGroupCallLocked(call, out, nil)
+	w.groupListMu.Unlock()
+	return append([]commands.GroupSummary(nil), out...), nil
+}
+
+// finishGroupCallLocked publishes one fetch outcome to waiters and releases the
+// in-flight slot. Caller holds groupListMu.
+func (w *waAdapter) finishGroupCallLocked(call *groupListCall, groups []commands.GroupSummary, err error) {
+	call.groups = append([]commands.GroupSummary(nil), groups...)
+	call.err = err
+	w.groupListInflight = nil
+	close(call.done)
 }
 
 func (w *waAdapter) cachedGroups() ([]commands.GroupSummary, bool) {
 	w.groupListMu.Lock()
 	defer w.groupListMu.Unlock()
+	return w.cachedGroupsLocked()
+}
+
+func (w *waAdapter) cachedGroupsLocked() ([]commands.GroupSummary, bool) {
 	if w.groupListAt.IsZero() || time.Since(w.groupListAt) > groupListCacheTTL {
 		return nil, false
 	}
 	return append([]commands.GroupSummary(nil), w.groupListData...), true
 }
 
-func (w *waAdapter) storeGroups(groups []commands.GroupSummary) {
-	w.groupListMu.Lock()
-	defer w.groupListMu.Unlock()
-	w.groupListAt = time.Now()
-	w.groupListData = append([]commands.GroupSummary(nil), groups...)
+func (w *waAdapter) cachedGroupErrorLocked() (error, bool) {
+	if w.groupListErr == nil || w.groupListErrAt.IsZero() || time.Since(w.groupListErrAt) > groupListCacheTTL {
+		return nil, false
+	}
+	return w.groupListErr, true
 }
 
 // groupDetailFromInfo is the pure GroupInfo -> GroupDetail mapping: one
