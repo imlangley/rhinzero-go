@@ -25,8 +25,14 @@
   `bc0003fce326a6d093d48b013e61130ed9f7485327b8daa030440eba985a6c4d`);
   cutoff `1796267630102`; Android + old default sessions retained.
   Readback: active PID 138359, NRestarts=0, exact hash, ready+WA connected,
-  Node inactive, 3 DB quick_check PASS. Device QA: ask bot to tag another
-  member; it should call `get_group_members`, not guess itself.
+  Node inactive, 3 DB quick_check PASS. Device QA: member list now works, but
+  `get_group_info` still errored.
+- Device follow-up root cause: `currentGroupInfo` demanded an exact roster
+  match against `SenderJID`; when the roster carried the LID form and the frame
+  the PN form, a valid member was denied. Added verified `ToolContext.SenderLID`
+  from the admitted envelope and accept either namespace form (equal digits
+  across PN/LID still never match). Outsider denial retained. Focused tools
+  0.056s and commands 0.092s PASS; build/vet/lint 0 issues.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)

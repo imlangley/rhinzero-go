@@ -234,17 +234,22 @@ func currentGroupInfo(ctx context.Context, c *Catalog, tc ai.ToolContext) (ToolG
 		return ToolGroupInfo{}, fmt.Errorf("group info mismatch: wrong chat")
 	}
 	if members := canonicalMembers(info.Members); len(members) > 0 {
-		viewer := canonicalJID(tc.SenderJID)
+		// The roster may carry only one namespace form. Accept the sender's
+		// verified PN or LID form; equal digits across namespaces never match.
+		viewers := []string{canonicalJID(tc.SenderJID), canonicalJID(tc.SenderLID)}
 		inGroup := false
 		for _, m := range members {
-			if m == viewer {
-				inGroup = true
+			for _, viewer := range viewers {
+				if viewer != "" && m == viewer {
+					inGroup = true
+					break
+				}
+			}
+			if inGroup {
 				break
 			}
 		}
 		if !inGroup {
-			// Rosters carry one namespace form (PN or LID); an unmatched viewer
-			// is unverified, not proven absent, so the error must not claim that.
 			return ToolGroupInfo{}, fmt.Errorf("group info denied: viewer membership not verified for this roster")
 		}
 	}

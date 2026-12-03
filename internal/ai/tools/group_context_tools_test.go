@@ -85,6 +85,17 @@ func TestAIParityGroupInfoPrivacy(t *testing.T) {
 	if !outsider.IsError || !strings.Contains(outsider.Content, "membership not verified") {
 		t.Fatal("owner being present must not authorize an unrelated viewer")
 	}
+	// The roster may carry the LID form while the sender arrives as PN; the
+	// verified LID side must be accepted without equating digits.
+	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
+		return ToolGroupInfo{JID: testGroupJID, Subject: "Rhin Test", Members: []string{"777@lid"}}, nil
+	}
+	paired, _ := runContextTool(t, c, "get_group_info", ai.ToolContext{
+		ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", SenderLID: "777@lid", IsGroup: true,
+	}, `{}`)
+	if paired.IsError {
+		t.Fatalf("verified PN/LID pair denied: %+v", paired)
+	}
 }
 
 func TestAIParityGroupStatsWhitelist(t *testing.T) {
