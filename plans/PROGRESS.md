@@ -19,6 +19,14 @@
   commands 0.483s/0.027s/24.774s; build+vet PASS; lint 0 issues; diff-check
   clean. Limits: DisplayName may be absent; admin marker omitted rather than
   guessed on mixed JID forms; device behavior not yet tested.
+- Deployed `a72f57eec310` via `update.ps1 -Apply`, exit 0; Linux hash
+  `ea834b097d444466624d6a9936047426239a2487bc78d69157641e3182a2c987`;
+  backup `.backups/update-20261203T031247Z-11971934` (664 entries, sha
+  `bc0003fce326a6d093d48b013e61130ed9f7485327b8daa030440eba985a6c4d`);
+  cutoff `1796267630102`; Android + old default sessions retained.
+  Readback: active PID 138359, NRestarts=0, exact hash, ready+WA connected,
+  Node inactive, 3 DB quick_check PASS. Device QA: ask bot to tag another
+  member; it should call `get_group_members`, not guess itself.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)
