@@ -34,6 +34,7 @@
 - Not deployed; no service/DB/session change. Production needs SF-Pro.ttf
   placed in the binary's data dir or `RHINZERO_IOS_FONT` set. Race, lint and
   device rendering remain unverified.
+- Committed on `main`: `dd380c5` (AI 1–5) and `404d1de` (local quote renderer).
 
 ## AI context parity 1–5 — 2026-12-03 (research → implementation authorized)
 
