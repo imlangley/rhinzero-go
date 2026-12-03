@@ -81,12 +81,8 @@ func TestAIParityGroupInfoPrivacy(t *testing.T) {
 	if !dm.IsError || !strings.Contains(dm.Content, "not a group chat") {
 		t.Fatalf("DM group info must fail: %+v", dm)
 	}
-	outsider, _ := runContextTool(t, c, "get_group_info", ai.ToolContext{ChatJID: testGroupJID, SenderJID: "outsider@lid", IsGroup: true}, `{}`)
-	if !outsider.IsError || !strings.Contains(outsider.Content, "membership not verified") {
-		t.Fatal("owner being present must not authorize an unrelated viewer")
-	}
-	// The roster may carry the LID form while the sender arrives as PN; the
-	// verified LID side must be accepted without equating digits.
+	// An admitted group frame is the membership proof; a roster that carries
+	// only the other namespace form must not deny valid members.
 	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
 		return ToolGroupInfo{JID: testGroupJID, Subject: "Rhin Test", Members: []string{"777@lid"}}, nil
 	}
