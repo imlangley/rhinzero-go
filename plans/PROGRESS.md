@@ -1,5 +1,51 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## AI 1–5 + local quote — DEPLOYED 2026-12-03
+
+- Operator approved deploy, then explicitly requested completion. Source was
+  clean `main`/remote `main` at `33d94f6fd51247473ff03d6f08f7e7caf8d9ecde`,
+  containing `dd380c5` (AI 1–5) and `404d1de` (local quote).
+- Reused verification evidence: `go build ./...`, `go vet ./...`, gofmt clean;
+  `go test -count=1 -p 1 -parallel 1 ./...` exit 0 (44 passing packages; no
+  shuffle flag), `golangci-lint run` exit 0 / 0 issues. Test log is in approved
+  temp `full-test.log`. No additional full suite was run for this deployment.
+- Font: original user source and ignored `data/SF-Pro.ttf` match SHA-256
+  `216c8f70fc35fb8161d03a7f8ddf5fff5760e1879688d70eb20ed9779b8ffee2`.
+  The older ledger hash had a transcription error; the first install command
+  refused locally before upload. Verified the original, then installed without
+  overwrite at `/opt/rhinzero-go/data/SF-Pro.ttf` (6,110,460 bytes, 0644,
+  readable by service user). No font committed or license claim made.
+- `deploy/update.ps1 -Apply` exit 0. Installed + running executable SHA-256
+  `79f5d52a2bac9a49b0ab67619b96ec5df1ec380acbd96e1ad21e86bb52aa7ba8`.
+  Previous binary SHA-256
+  `3ea223e1f3e740795c93d4ac1f3574df834735a1d87db1c2da5240d91829c71e`.
+  Verified stopped-state backup `.backups/update-20261203T073610Z-f5d70574`
+  (665 entries, archive SHA-256
+  `0ceff10808ba8760b810580610e3fd4377f4455cedfa2b6ced59b992c2a953b5`).
+  Cutoff changed from `1796269098913` to `1796283430464` immediately before
+  start; effective process value verified. No DB restore/import, pairing,
+  persona replacement, or Node start.
+- Fresh readback at 07:38:30Z: service active PID 146978, NRestarts=0,
+  ready=true / commit=version `33d94f6fd512`, WA connected, Node inactive.
+  All three existing app/WA SQLite databases pass read-only quick_check.
+  ELF64/amd64 has no PT_INTERP or PT_DYNAMIC. Startup RSS/HWM 34,188 KiB
+  (~33.4 MiB); this is not peak memory under sticker traffic.
+- Startup logs were not clean: five missing-message retry-receipt errors and
+  one untrusted-identity warning (whatsmeow reports clearing that identity and
+  retrying). No panic/fatal or disconnect seen in the bounded 200-entry query;
+  WA remained connected. Did not manually alter identities or replay sends.
+- Benchmark correction: temporary `BenchmarkPipeline` rendered PNG BEFORE
+  `ResetTimer`, so it measured PNG-to-WebP conversion only, not the full
+  pipeline. VPS warm averages (20 iterations): Render 43.37 ms/op,
+  conversion 151.97 ms/op; their sum ~195 ms is an estimate, NOT an observed
+  end-to-end timing. Local values were 28.49 + 92.99 ms (~121.5 ms summed).
+  Allocations 6.60 + 26.34 MB/op are allocation traffic, not peak RSS.
+  Samples used GoBold; no live API comparison, SF-Pro timing, cold-start VPS
+  measurement, concurrent load or WhatsApp upload/device latency measured.
+- Evidence artifacts in approved temp: `deploy-33d94f6.log` and
+  `deploy-33d94f6-readback.json`. Remaining: device/provider QA, race detector,
+  font license and unsupported emoji (currently replaced with spaces).
+
 ## Local iOS quote sticker (.qc/.iqc) — 2026-12-03 (implemented; not deployed)
 
 - Operator direction after the VPS inventory (2 vCPU, 908 MB RAM, no Chromium
@@ -16,24 +62,24 @@
   spaces instead of tofu. Font stays untracked and license-unverified.
 - `.qc`, `.iqc`, `.iqc-wa` now share `iosQuoteSticker`; the Xterm
   `/api/maker/iqc` call, the old placeholder bubble and the duplicate parser
-  were removed. One `parseIQCArgs(raw, cmd)` keeps the 512-rune cap and HH:MM
+  were removed. One `parseIQCArgs(raw, cmd)` keeps the 512-byte cap and HH:MM
   validation, defaults to WIB, and derives the usage hint from the typed name.
   Send failure keeps `mediaSendFailed` (media-failure contract + `%w`).
 - Measured locally (i5-12500H, GOMAXPROCS=2): `quote.Render` 28.5 ms/op,
-  6.6 MB/op after precomputing the backdrop (was 869.9 ms/op); full
-  render→pure-Go 512 WebP pipeline 93.0 ms/op (no ffmpeg process). On the VPS
-  itself (AMD EPYC 7763, 2 vCPU, Linux/amd64 test binary): Render 43.4 ms/op,
-  full pipeline 152.0 ms/op. No live Xterm timing was taken, so "faster" rests
-  on removing the network round trip, not a measured side-by-side.
+  6.6 MB/op after precomputing the backdrop (was 869.9 ms/op); PNG-to-pure-Go
+  512 WebP conversion 93.0 ms/op (no ffmpeg process). On the VPS itself
+  (AMD EPYC 7763, 2 vCPU, Linux/amd64 test binary): Render 43.4 ms/op,
+  conversion 152.0 ms/op. Earlier descriptions calling conversion a full
+  pipeline were incorrect. No live Xterm timing was taken: removing a network
+  round trip does not prove this renderer is faster than the API.
 - Evidence: quote package PASS (1024², non-blank, group+quote+long text, empty
   reject); `./internal/commands` full PASS (33.9 s) including the new local
   `.iqc/.iqc-wa` no-network sticker test and the send-failure contract; full
   `./internal/app` PASS (404.7 s); `go build ./...`, `go vet ./...`, gofmt
   clean. A group sample PNG was rendered and visually inspected (that run used
   the GoBold fallback because the package CWD has no `data/`).
-- Not deployed; no service/DB/session change. Production needs SF-Pro.ttf
-  placed in the binary's data dir or `RHINZERO_IOS_FONT` set. Race, lint and
-  device rendering remain unverified.
+- At this checkpoint not deployed; superseded by the deployment above.
+  Lint subsequently passed. Race and device rendering remain unverified.
 - Committed on `main`: `dd380c5` (AI 1–5) and `404d1de` (local quote renderer).
 
 ## AI context parity 1–5 — 2026-12-03 (research → implementation authorized)
@@ -78,7 +124,7 @@
 - Operator explicitly requested the source `SF-Pro.ttf` be copied to ignored
   `data/` alongside existing runtime fonts. Copied without overwrite to
   `data/SF-Pro.ttf` (6,110,460 bytes); source and destination SHA-256 match
-  `216c8f70fc35fb8161d03a7f8ddf5fff5760e1879688d70eb20ed9779b8ff2e2`.
+  `216c8f70fc35fb8161d03a7f8ddf5fff5760e1879688d70eb20ed9779b8ffee2`.
   The font remains runtime-local/untracked; no license claim, deployment, or
   redistribution made.
 - User confirmed desired layout is real-contextual: private chat uses personal
