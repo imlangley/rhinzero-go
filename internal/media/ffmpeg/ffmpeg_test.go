@@ -511,6 +511,36 @@ func TestPureGoStaticPipeline(t *testing.T) {
 	}
 }
 
+func TestStaticWebPFastPath(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 512, 512))
+	draw.Draw(src, src.Bounds(), &image.Uniform{color.NRGBA{R: 10, G: 20, B: 30, A: 255}}, image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := nativewebp.Encode(&buf, src, &nativewebp.Options{
+		UseExtendedFormat: true,
+		CompressionLevel:  nativewebp.BestCompression,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta := sticker.Metadata{PackName: "pack", Publisher: "auth"}
+	out, tier, err := ConvertToSticker(context.Background(), buf.Bytes(), false, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tier.Encoder != "webp-fastpath" {
+		t.Fatalf("encoder = %s, want webp-fastpath", tier.Encoder)
+	}
+	if len(out) > MaxStaticStickerBytes {
+		t.Fatalf("output %d bytes exceeds budget %d", len(out), MaxStaticStickerBytes)
+	}
+	got, err := sticker.ExtractMetadata(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PackName != "pack" || got.Publisher != "auth" {
+		t.Fatalf("metadata mismatch: %+v", got)
+	}
+}
+
 func TestConvertImageToStickerMatchesPixels(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 512, 512))
 	for y := 0; y < 512; y++ {
