@@ -1,5 +1,32 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Quoted name from full local contact index (2026-12-03)
+
+- Operator reports WhatsApp shows unsaved group members as `~Mayo`/`~Miya`
+  while `.qc` reply-only still omitted the quoted name. Research
+  (`C:\Users\Rhin\AppData\Local\Temp\opencode\whatsapp-unsaved-name-source.md`)
+  identifies those labels as the member's self-chosen profile push name
+  (stanza `notify`, whatsmeow `PushName`), not `@username`, not roster
+  `DisplayName`, not an address-book name; `~` is WhatsApp's unsaved marker.
+- Aggregate read-only VPS check (no names read) found 291 contact rows /
+  169 non-empty `push_name` / 149 LID-PN pairs in the default store, so the
+  data exists locally. Root cause of the miss: `sqlstore.GetContact` is an
+  exact `their_jid` lookup, while historical push names can be stored under a
+  device-suffixed key (`user:12@s.whatsapp.net`) or legacy `@c.us`; it also
+  caches negative misses. `LocalDisplayName` now reads one `GetAllContacts`
+  snapshot and matches only the requested JID or its store-paired form,
+  preferring the canonical row over a stale suffixed/legacy row. Only
+  `PushName` is read; `FirstName`/`FullName`/`BusinessName`/`RedactedPhone`
+  are never used; no network, no digit-derived PN/LID, blank when unknown.
+- Focused tests (`TestLocalDisplayName*`) cover LID-row/PN-row resolution,
+  device-suffixed and `@c.us` rows, canonical-over-stale preference,
+  first/full/redacted leakage, borrowed names, and equal digits across
+  unpaired namespaces. Gates: build, vet, `golangci-lint run` 0 issues,
+  `go test -count=1 -shuffle=on ./...` exit 0 (GOMAXPROCS=2).
+- Limitation: a member whose LID and PN are not paired in the local store and
+  whose row is keyed only under the other namespace still renders blank; a
+  network lookup is not approved. Deploy follows this commit.
+
 ## iOS quote follow-up — quoted speaker, iOS 26 details, performance (2026-12-03)
 
 - Operator's device screenshot confirms the reply-only sticker rendered its

@@ -264,39 +264,38 @@ func (w *waAdapter) ownJIDs() (types.JID, types.JID) {
 }
 
 // LocalDisplayName resolves one participant's display name from local device
-// state only: the exact whatsmeow contact push name, then the LID/PN form the
-// device store itself paired, then that form's stored profile. It never issues
-// a network call, never reads FullName/BusinessName (operator-private labels),
-// and never derives one namespace from the other's digits; "" = unknown (a
-// name this device has never observed stays blank, never a network lookup).
+// state only: the whatsmeow contact push name for the exact JID, then the
+// PN/LID form the device store itself paired, then that form's stored profile.
+// It reads the whole contact table once (GetAllContacts) instead of one exact
+// row, so a name stored under a device-suffixed or legacy @c.us key, or behind
+// a stale negative per-JID cache, is still found; only PushName is ever read.
+// It never issues a network call, never reads FirstName/FullName/BusinessName/
+// RedactedPhone (operator-private labels), and never derives one namespace
+// from the other's digits; "" = unknown (a name this device has never observed
+// stays blank, never a network lookup).
 func (w *waAdapter) LocalDisplayName(ctx context.Context, raw string) string {
 	if w == nil || w.client == nil || w.client.Store == nil {
 		return ""
 	}
-	jid, err := types.ParseJID(strings.TrimSpace(raw))
-	if err != nil || jid.User == "" {
+	jid, ok := localNameJID(raw)
+	if !ok {
 		return ""
-	}
-	if jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer {
-		return ""
-	}
-	jid = jid.ToNonAD()
-	if name := w.contactPushName(ctx, jid); name != "" {
-		return name
 	}
 	// An uninitialized/unpaired device has no LID map; never call through nil.
-	if w.client.Store.LIDs == nil {
-		return ""
+	alt := types.EmptyJID
+	if w.client.Store.LIDs != nil {
+		if paired, err := w.client.Store.GetAltJID(ctx, jid); err == nil && !paired.IsEmpty() {
+			alt, _ = localNameJID(paired.String())
+		}
 	}
-	alt, err := w.client.Store.GetAltJID(ctx, jid)
-	if err != nil || alt.IsEmpty() {
-		return ""
-	}
-	alt = alt.ToNonAD()
-	if name := w.contactPushName(ctx, alt); name != "" {
+	name, altName := w.contactPushNames(ctx, jid, alt)
+	if name != "" {
 		return name
 	}
-	if w.db != nil {
+	if altName != "" {
+		return altName
+	}
+	if !alt.IsEmpty() && w.db != nil {
 		if p, err := w.db.GetProfile(ctx, alt.String()); err == nil && p != nil {
 			return strings.TrimSpace(p.PushName)
 		}
@@ -304,17 +303,72 @@ func (w *waAdapter) LocalDisplayName(ctx context.Context, raw string) string {
 	return ""
 }
 
-// contactPushName reads one stored push name; a missing row or a placeholder
-// value is simply unknown.
-func (w *waAdapter) contactPushName(ctx context.Context, jid types.JID) string {
+// localNameJID parses a personal JID into the key the contact table uses:
+// device suffix stripped and the legacy @c.us phone alias folded into
+// @s.whatsapp.net. LID and phone remain separate namespaces.
+func localNameJID(raw string) (types.JID, bool) {
+	jid, err := types.ParseJID(strings.TrimSpace(raw))
+	if err != nil || jid.User == "" {
+		return types.EmptyJID, false
+	}
+	jid = jid.ToNonAD()
+	switch jid.Server {
+	case types.DefaultUserServer, types.HiddenUserServer:
+	case types.LegacyUserServer:
+		jid.Server = types.DefaultUserServer
+	default:
+		return types.EmptyJID, false
+	}
+	return jid, true
+}
+
+// contactPushNames scans the current contact table once for the requested JID
+// and its store-paired alternative, returning their push names (requested
+// preferred). The scan is one bounded read over the table this device already
+// holds; nothing is cached here. Placeholder values are unknown.
+func (w *waAdapter) contactPushNames(ctx context.Context, jid, alt types.JID) (string, string) {
 	if w.client.Store.Contacts == nil {
-		return ""
+		return "", ""
 	}
-	info, err := w.client.Store.Contacts.GetContact(ctx, jid)
+	all, err := w.client.Store.Contacts.GetAllContacts(ctx)
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	name := strings.TrimSpace(info.PushName)
+	var exactName, exactAlt, looseName, looseAlt string
+	for key, info := range all {
+		push := cleanPushName(info.PushName)
+		if push == "" {
+			continue
+		}
+		canon := key.ToNonAD()
+		if canon.Server == types.LegacyUserServer {
+			canon.Server = types.DefaultUserServer
+		}
+		// A canonical row (the live push name) beats a historical
+		// device-suffixed or @c.us row for the same person.
+		switch {
+		case key == jid:
+			exactName = push
+		case !alt.IsEmpty() && key == alt:
+			exactAlt = push
+		case canon == jid && looseName == "":
+			looseName = push
+		case !alt.IsEmpty() && canon == alt && looseAlt == "":
+			looseAlt = push
+		}
+	}
+	if exactName == "" {
+		exactName = looseName
+	}
+	if exactAlt == "" {
+		exactAlt = looseAlt
+	}
+	return exactName, exactAlt
+}
+
+// cleanPushName trims a stored push name and rejects empty placeholders.
+func cleanPushName(push string) string {
+	name := strings.TrimSpace(push)
 	if name == "" || name == "-" || name == "username" || strings.ContainsRune(name, '@') {
 		return ""
 	}
