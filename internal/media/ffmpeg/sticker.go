@@ -25,8 +25,12 @@ type TierUsed struct {
 	DurationSeconds float64
 }
 
-// MaxStickerBytes is the WhatsApp hard limit for a single sticker WebP.
-const MaxStickerBytes = 500 * 1024
+// MaxStaticStickerBytes is WhatsApp's published static-sticker ceiling
+// (100 KiB); the animated ceiling is MaxStickerBytes.
+const MaxStaticStickerBytes = sticker.MaxStaticBytes
+
+// MaxStickerBytes is the WhatsApp hard limit for one animated sticker WebP.
+const MaxStickerBytes = sticker.MaxAnimatedBytes
 
 // MaxVideoStickerSeconds is WhatsApp's own animated-sticker spec ceiling.
 const MaxVideoStickerSeconds = 10
@@ -121,7 +125,7 @@ func pureGoStaticImage(img image.Image, meta sticker.Metadata) ([]byte, TierUsed
 	if err != nil {
 		return nil, TierUsed{}, false
 	}
-	if len(out) > MaxStickerBytes {
+	if len(out) > MaxStaticStickerBytes {
 		return nil, TierUsed{}, false
 	}
 	return out, TierUsed{Index: 0, Tier: Tier{MaxSide: 512, Quality: 80}, Encoder: "purego"}, true
@@ -166,7 +170,7 @@ func ladderStatic(
 		if err != nil {
 			return nil, TierUsed{}, err
 		}
-		if len(out) <= MaxStickerBytes {
+		if len(out) <= MaxStaticStickerBytes {
 			return out, TierUsed{Index: i, Tier: tier, Encoder: "ffmpeg"}, nil
 		}
 	}

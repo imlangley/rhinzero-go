@@ -1,5 +1,27 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Sticker budgets + proto fields (2026-12-03)
+
+- Research (`C:\Users\Rhin\AppData\Local\Temp\opencode\sticker-constraints-research.md`)
+  confirmed WhatsApp's published limits: 512×512, static ≤100 KiB, animated
+  ≤500 KiB, ≤10 s, ≥8 ms per frame. The encoder applied the 500 KiB animated
+  budget to static stickers, and ordinary `StickerMessage` sends omitted
+  `IsAnimated`/width/height (only sound stickers set them).
+- `internal/media/sticker/limits.go` now owns `MaxSide`, `MaxStaticBytes`,
+  `MaxAnimatedBytes`; `ffmpeg` exposes `MaxStaticStickerBytes` and
+  `MaxStickerBytes`. The pure-Go static gate and the static ffmpeg ladder use
+  the 100 KiB budget; animated keeps 500 KiB. `wa.validateMedia` now sniffs
+  WebP, bounds the canvas, detects animation from RIFF chunks, enforces the
+  matching budget for every sticker (not only sound), and stores
+  `animated`/width/height so `buildMediaMessage` sets the proto fields.
+- Tests: `internal/wa/sticker_media_test.go` covers static/animated proto
+  fields, over-budget rejection (valid WebP + JUNK chunk), and non-WebP
+  rejection; `.qc` static test now asserts the 100 KiB ceiling. Focused
+  `wa`/`ffmpeg`/`commands` suites pass. Full gates and deploy follow.
+- Limitation: the consumer client may accept larger static stickers than the
+  published pack limit; this change deliberately targets the published value
+  and must be device-checked on `.s`/`.qc` before claiming parity.
+
 ## Quoted name from full local contact index (2026-12-03)
 
 - Operator reports WhatsApp shows unsaved group members as `~Mayo`/`~Miya`
