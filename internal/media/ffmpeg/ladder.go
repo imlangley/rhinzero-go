@@ -20,28 +20,34 @@ var staticLadder = []Tier{
 }
 
 // animatedLadder is ordered by the operator's priority: 10s duration first,
-// then the highest resolution that fits, then the highest quality within that
-// resolution. Each resolution group therefore falls through its qualities
-// (q80 -> q20) before the next, smaller resolution is considered. Sizes are
-// from the production testsrc2 720x1280 matrix (2 vCPU): 10s 512/15 never
-// fits, 384/12/q60 is the first rung that does, 320/10 has wide headroom.
+// then the smoothest/highest-quality rung that fits, with a quality floor:
+// q20 is only allowed at the 192 px last resort. The benchmark matrix showed
+// that dropping to q20 at a larger side costs far more SSIM than moving down
+// one resolution at q40+ (e.g. testsrc2: 384/12/q20 0.944 vs 320/10/q60 0.963
+// at the same bytes; mandelbrot: 192/4/q80 0.895 vs 256/8/q40 ~0.89 at 8 fps).
+// The top rung raises fps to 30 for low-complexity content (512/30/q60 fits
+// 10 s testsrc2 gradients at 408 KB, SSIM 0.995), because 15 fps was never a
+// WhatsApp ceiling. Sizes are from the production benchmark matrix.
 var animatedLadder = []Tier{
+	{MaxSide: 512, FPS: 30, Quality: 60},
 	{MaxSide: 512, FPS: 15, Quality: 80},
 	{MaxSide: 512, FPS: 15, Quality: 60},
 	{MaxSide: 512, FPS: 15, Quality: 40},
-	{MaxSide: 512, FPS: 15, Quality: 20},
 	{MaxSide: 384, FPS: 12, Quality: 80},
 	{MaxSide: 384, FPS: 12, Quality: 60},
 	{MaxSide: 384, FPS: 12, Quality: 40},
-	{MaxSide: 384, FPS: 12, Quality: 20},
+	{MaxSide: 384, FPS: 12, Quality: 30},
 	{MaxSide: 320, FPS: 10, Quality: 80},
 	{MaxSide: 320, FPS: 10, Quality: 60},
 	{MaxSide: 320, FPS: 10, Quality: 40},
-	{MaxSide: 320, FPS: 10, Quality: 20},
+	{MaxSide: 320, FPS: 10, Quality: 30},
 	{MaxSide: 256, FPS: 8, Quality: 80},
 	{MaxSide: 256, FPS: 8, Quality: 60},
 	{MaxSide: 256, FPS: 8, Quality: 40},
-	{MaxSide: 256, FPS: 8, Quality: 20},
+	{MaxSide: 256, FPS: 8, Quality: 30},
+	{MaxSide: 224, FPS: 6, Quality: 60},
+	{MaxSide: 224, FPS: 6, Quality: 40},
+	{MaxSide: 224, FPS: 6, Quality: 30},
 	{MaxSide: 192, FPS: 4, Quality: 80},
 	{MaxSide: 192, FPS: 4, Quality: 60},
 	{MaxSide: 192, FPS: 4, Quality: 40},

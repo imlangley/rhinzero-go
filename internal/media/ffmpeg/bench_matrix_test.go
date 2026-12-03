@@ -214,14 +214,29 @@ func TestBenchMatrix(t *testing.T) {
 		{MaxSide: 512, FPS: 24, Quality: 60},
 		{MaxSide: 512, FPS: 30, Quality: 50},
 		{MaxSide: 384, FPS: 12, Quality: 60},
+		{MaxSide: 384, FPS: 12, Quality: 20},
 		{MaxSide: 384, FPS: 15, Quality: 60},
 		{MaxSide: 384, FPS: 24, Quality: 50},
 		{MaxSide: 320, FPS: 10, Quality: 60},
+		{MaxSide: 320, FPS: 10, Quality: 20},
 		{MaxSide: 256, FPS: 8, Quality: 60},
+		{MaxSide: 256, FPS: 8, Quality: 20},
+		{MaxSide: 192, FPS: 4, Quality: 80},
+	}
+	// Targeted candidates around the two interesting trade-offs: low-rung
+	// smoothness for hard content, and high-fps headroom for easy content.
+	extraRungs := map[string][]Tier{
+		"video-hard.mp4":     {{MaxSide: 224, FPS: 6, Quality: 60}, {MaxSide: 224, FPS: 6, Quality: 40}, {MaxSide: 224, FPS: 6, Quality: 20}, {MaxSide: 192, FPS: 4, Quality: 60}, {MaxSide: 160, FPS: 5, Quality: 60}},
+		"video-moderate.mp4": {{MaxSide: 384, FPS: 12, Quality: 40}, {MaxSide: 384, FPS: 12, Quality: 30}, {MaxSide: 320, FPS: 10, Quality: 40}},
+		"video-smooth.mp4":   {{MaxSide: 512, FPS: 30, Quality: 60}},
 	}
 	for _, name := range []string{"video-moderate.mp4", "video-hard.mp4", "video-smooth.mp4"} {
 		data := env.read(t, name)
-		for _, rung := range rungs {
+		src := newSourceFrames(ctx, t, filepath.Join(env.fixtures, name))
+		candidates := make([]Tier, 0, len(rungs)+len(extraRungs[name]))
+		candidates = append(candidates, rungs...)
+		candidates = append(candidates, extraRungs[name]...)
+		for _, rung := range candidates {
 			rung := rung
 			runScenario(t, env, "sticker-animated", name, "go-rung", tierString(rung), env.runs, func(run int) error {
 				start := time.Now()
@@ -236,15 +251,19 @@ func TestBenchMatrix(t *testing.T) {
 				elapsed := time.Since(start)
 				env.writeOutput(fmt.Sprintf("%s.rung-%s.webp", name, strings.ReplaceAll(tierString(rung), "/", "-")), out)
 				frames, duration := webpShape(ctx, out)
+				mean, min := src.ssim(ctx, out)
 				env.emit(t, benchRow{Scenario: "sticker-animated", Fixture: name, Pipeline: "go-rung", Rung: tierString(rung), Run: run,
-					TimeMS: ms(elapsed), Bytes: len(out), Frames: frames, DurationMS: duration})
+					TimeMS: ms(elapsed), Bytes: len(out), Frames: frames, DurationMS: duration, SSIM: mean, SSIMMin: min})
 				return nil
 			})
 		}
+		src.close()
 	}
 
 	// ── preset/method variants (moderate fixture, 384/12/q60) ──────────────
 	data := env.read(t, "video-moderate.mp4")
+	variantSrc := newSourceFrames(ctx, t, filepath.Join(env.fixtures, "video-moderate.mp4"))
+	defer variantSrc.close()
 	variants := []struct {
 		name string
 		args []string
@@ -276,8 +295,9 @@ func TestBenchMatrix(t *testing.T) {
 			elapsed := time.Since(start)
 			env.writeOutput(fmt.Sprintf("video-moderate.mp4.%s.webp", variant.name), out)
 			frames, duration := webpShape(ctx, out)
+			mean, min := variantSrc.ssim(ctx, out)
 			env.emit(t, benchRow{Scenario: "sticker-animated", Fixture: "video-moderate.mp4", Pipeline: "go-variant", Rung: variant.name, Run: run,
-				TimeMS: ms(elapsed), Bytes: len(out), Frames: frames, DurationMS: duration})
+				TimeMS: ms(elapsed), Bytes: len(out), Frames: frames, DurationMS: duration, SSIM: mean, SSIMMin: min})
 			return nil
 		})
 	}

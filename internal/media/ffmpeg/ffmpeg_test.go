@@ -25,31 +25,46 @@ import (
 // --- Ladder constants -------------------------------------------------------
 
 func TestAnimatedLadderShape(t *testing.T) {
-	// Rebuilt from the production testsrc2 measurement matrix: the five
-	// resolutions tried, each at q80 -> q20, so quality drops within a
-	// resolution before the resolution itself drops.
-	wantSides := []int{512, 384, 320, 256, 192}
-	wantFPS := []int{15, 12, 10, 8, 4}
-	wantQ := []int{80, 60, 40, 20}
-	if len(animatedLadder) != len(wantSides)*len(wantQ) {
-		t.Fatalf("animated ladder has %d rungs, want %d", len(animatedLadder), len(wantSides)*len(wantQ))
+	// Evidence-backed ladder: 30 fps headroom for easy content, a q40+ floor
+	// above 192 px, and 224/6 rungs for hard content. The exact table is pinned
+	// so a future edit cannot silently reintroduce 384/q20 or drop 30 fps.
+	want := []Tier{
+		{MaxSide: 512, FPS: 30, Quality: 60},
+		{MaxSide: 512, FPS: 15, Quality: 80},
+		{MaxSide: 512, FPS: 15, Quality: 60},
+		{MaxSide: 512, FPS: 15, Quality: 40},
+		{MaxSide: 384, FPS: 12, Quality: 80},
+		{MaxSide: 384, FPS: 12, Quality: 60},
+		{MaxSide: 384, FPS: 12, Quality: 40},
+		{MaxSide: 384, FPS: 12, Quality: 30},
+		{MaxSide: 320, FPS: 10, Quality: 80},
+		{MaxSide: 320, FPS: 10, Quality: 60},
+		{MaxSide: 320, FPS: 10, Quality: 40},
+		{MaxSide: 320, FPS: 10, Quality: 30},
+		{MaxSide: 256, FPS: 8, Quality: 80},
+		{MaxSide: 256, FPS: 8, Quality: 60},
+		{MaxSide: 256, FPS: 8, Quality: 40},
+		{MaxSide: 256, FPS: 8, Quality: 30},
+		{MaxSide: 224, FPS: 6, Quality: 60},
+		{MaxSide: 224, FPS: 6, Quality: 40},
+		{MaxSide: 224, FPS: 6, Quality: 30},
+		{MaxSide: 192, FPS: 4, Quality: 80},
+		{MaxSide: 192, FPS: 4, Quality: 60},
+		{MaxSide: 192, FPS: 4, Quality: 40},
+		{MaxSide: 192, FPS: 4, Quality: 20},
 	}
-	for i, tier := range animatedLadder {
-		row, col := i/len(wantQ), i%len(wantQ)
-		if tier.MaxSide != wantSides[row] || tier.FPS != wantFPS[row] || tier.Quality != wantQ[col] {
-			t.Fatalf("rung %d = %+v, want {%d %d %d}", i, tier, wantSides[row], wantFPS[row], wantQ[col])
+	if len(animatedLadder) != len(want) {
+		t.Fatalf("animated ladder has %d rungs, want %d", len(animatedLadder), len(want))
+	}
+	for i := range want {
+		if animatedLadder[i] != want[i] {
+			t.Fatalf("rung %d = %+v, want %+v", i, animatedLadder[i], want[i])
 		}
 	}
-	// The production matrix's first rung that fits 10s testsrc2.
-	first := Tier{MaxSide: 384, FPS: 12, Quality: 60}
-	found := false
 	for _, tier := range animatedLadder {
-		if tier == first {
-			found = true
+		if tier.Quality == 20 && tier.MaxSide > 192 {
+			t.Fatalf("q20 above the 192px last resort: %+v", tier)
 		}
-	}
-	if !found {
-		t.Fatalf("animated ladder is missing the 384/12/q60 rung")
 	}
 }
 
@@ -71,8 +86,8 @@ func TestStaticLadderShape(t *testing.T) {
 
 func TestAnimatedLadderStepsDown(t *testing.T) {
 	// The search assumes a lower index is never less work, so predicted sizes
-	// fall monotonically along the ladder. Within a resolution the quality
-	// must drop before the resolution itself does.
+	// fall monotonically along the ladder. Side and fps never increase; within
+	// one side+fps, quality must drop before the next rung.
 	prevWork := 1e18
 	for i, tier := range animatedLadder {
 		work := float64(tier.MaxSide*tier.MaxSide) * float64(tier.FPS) * qualityFactor(tier.Quality)
@@ -90,7 +105,7 @@ func TestAnimatedLadderStepsDown(t *testing.T) {
 		if tier.FPS > prev.FPS {
 			t.Fatalf("rung %d fps %d > rung %d fps %d", i, tier.FPS, i-1, prev.FPS)
 		}
-		if tier.MaxSide == prev.MaxSide && tier.Quality >= prev.Quality {
+		if tier.MaxSide == prev.MaxSide && tier.FPS == prev.FPS && tier.Quality >= prev.Quality {
 			t.Fatalf("rung %d quality %d >= rung %d quality %d", i, tier.Quality, i-1, prev.Quality)
 		}
 	}
@@ -284,8 +299,8 @@ func TestLadderStepsDownWhenOutputTooBig(t *testing.T) {
 	if !strings.Contains(err.Error(), "too complex") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if calls > 5 {
-		t.Fatalf("encoder called %d times, want <= 5 (probe + few jumps + duration fallback)", calls)
+	if calls > 7 {
+		t.Fatalf("encoder called %d times, want <= 7 (probe + few jumps + duration fallback)", calls)
 	}
 	shorter := false
 	for _, seconds := range durations {
@@ -434,7 +449,7 @@ func TestLadderAcceptsFirstRungWhenItFits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tier.Index != 0 || tier.Tier.Quality != 80 {
+	if tier.Index != 0 || tier.Tier != animatedLadder[0] {
 		t.Fatalf("expected rung 0 untouched, got %+v", tier)
 	}
 }
@@ -475,8 +490,8 @@ func TestPureGoStaticPipeline(t *testing.T) {
 	if tier.Encoder != "purego" {
 		t.Fatalf("encoder = %s, want purego", tier.Encoder)
 	}
-	if len(out) > MaxStickerBytes {
-		t.Fatalf("output %d bytes exceeds budget %d", len(out), MaxStickerBytes)
+	if len(out) > MaxStaticStickerBytes {
+		t.Fatalf("output %d bytes exceeds budget %d", len(out), MaxStaticStickerBytes)
 	}
 	// Output must be a valid WebP carrying the pack metadata.
 	got, err := sticker.ExtractMetadata(out)
