@@ -55,6 +55,11 @@
   object hint but never uses it; chat remains `ToolContext.ChatJID`, and the
   DM/wrong-chat backend checks stay. Tests cover an ignored `other@g.us` hint.
   Focused tools 0.065s, build/vet/lint 0 issues.
+- Deployed `d7cf6c358bff`; hash
+  `b06c76c1b58484be3dee3bcdaeecea7a932950e7db8cc571e991ab6e8e9511ad`;
+  backup `.backups/update-20261203T033113Z-07179ecb` (664 entries, sha
+  `b378f6cd3a442d7292308a0b1c58477b06db4d5b34d2550b00ee3b4c687b11d5`);
+  cutoff `1796268748364`; readiness/WA/sqlite PASS. Device QA: group info.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)
