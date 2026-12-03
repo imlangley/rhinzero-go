@@ -421,31 +421,12 @@ func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 // ── .qc (quoted) ────────────────────────────────────────────────────────────
 
 func (d *Deps) qcCmd() dispatch.HandlerFunc {
-	const usage = " `.qc <teks>` buat jadiin teks bubble chat WA"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		env := cc.Envelope
-		text := strings.TrimSpace(env.RawArgs)
-		if text == "" {
-			return &dispatch.UsageError{Message: usage}
-		}
-		if d.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
-		}
-		img := renderChatBubble(text, env.PushName)
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, img); err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("qc encode: %w", err)
-		}
-		webp, _, err := ffmpeg.ConvertToSticker(ctx, buf.Bytes(), false, d.stickerMetadata())
+		text, ts, err := parseIQCArgs(cc.Envelope.RawArgs, "qc")
 		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("qc sticker: %w", err)
+			return err
 		}
-		if err := d.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
-			return fmt.Errorf("qc send: %w", err)
-		}
-		return nil
+		return d.iosQuoteSticker(ctx, cc, text, ts)
 	}
 }
 
