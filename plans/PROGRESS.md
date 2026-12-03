@@ -43,6 +43,11 @@
   the tool; `ToolContext` comes from an admitted frame of the same group, and
   the tool still requires the backend's group JID to equal the current chat.
   DM/wrong-chat checks remain. Focused tools 0.063s, build/vet/lint 0 issues.
+- Deployed `4efbc2dd8527`; hash
+  `3eb09b55ab00640efffee855cffa2b12fdc24d993d3ec35e366d831f40b7995b`;
+  backup `.backups/update-20261203T032421Z-9e3c1302` (664 entries, sha
+  `200e3c3fd8b29002d2bf7f8be95170e6bda030be1e8f47ead00267181e3cab0a`);
+  cutoff `1796268333115`; readiness/WA/sqlite PASS. Device QA: group info.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)
