@@ -54,6 +54,27 @@ func TestRenderEmptyText(t *testing.T) {
 	}
 }
 
+// Unknown names must not be fabricated and must not panic: no group header,
+// no quote-name row.
+func TestRenderUnknownNames(t *testing.T) {
+	out, err := Render(Input{
+		Text:      "halo",
+		Group:     true,
+		Timestamp: "1:00",
+		Quote:     &Quote{Text: "pesan lama"},
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if img.Bounds() != image.Rect(0, 0, 1024, 1024) {
+		t.Fatalf("size = %v", img.Bounds())
+	}
+}
+
 func BenchmarkRender(b *testing.B) {
 	in := Input{Text: "macet parah coy sumpah", SenderName: "Dimas", Group: true, Timestamp: "19.42",
 		Quote: &Quote{SenderName: "Rizky", Text: "katanya otw dari jam 7"}}

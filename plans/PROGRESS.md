@@ -1,5 +1,35 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## iOS quote composition port — 2026-12-03 (correction after first deploy)
+
+- Operator rejected the first local renderer: it drew only a bubble instead of
+  the reference composition, and the incoming bubble read blue. The reference
+  `wa_ios_studio_api_generator.html` was run in a local browser (file:// was
+  blocked; a temporary read-only static server on 127.0.0.1 served it) and
+  exported at 1:1 to `ref-1x1.png`: blurred wallpaper + reaction pill + bubble
+  + context menu.
+- Ported the Canvas2D export (`html:3359-4149`, icons `html:3984-4129`) to pure
+  Go: preset-0 wallpaper with cover-fit and the reference's bleed/zoom blur,
+  22% dim + vignette; liquid-glass pill and menu (adaptive tint, sheen, lens
+  ring, top-lit rim); group header; quote block; rich text with inline Apple
+  emoji; timestamp; Indonesian labels and vector icons.
+- Emoji: 46 PNGs extracted from the generator's `EMBEDDED_EMOJI` into
+  `internal/media/quote/assets/emoji` (280 KB, codepoint filenames) with a
+  README noting Apple artwork is not redistributable.
+- Incoming bubble is neutral dark gray `rgba(38,38,40,0.92)` per operator, not
+  the reference's blue-gray `rgba(32,44,51,0.92)`.
+- `.qc`/`.iqc` with a reply and no text now renders the replied message as the
+  bubble (sender = quoted speaker, no inner quote); text + reply keeps the
+  quote block. Unknown names are omitted, never fabricated.
+- Fixed `fillRounded` double-blending translucent colors (dark capsule inside
+  the quote block) and `176/255` integer division that zeroed the bokeh colors.
+- Perf (local i5-12500H, GOMAXPROCS=2, SF-Pro): `quote.Render` ~200 ms/op warm,
+  ~20 MB allocs/op; background is cached once. Glass blur dominates; no VPS
+  measurement of this version yet.
+- Evidence: build/vet/lint clean; quote + commands tests pass; sample PNGs for
+  group-quote, personal, group and reply-only were rendered and inspected.
+  Full suite and deployment follow this checkpoint.
+
 ## AI 1–5 + local quote — DEPLOYED 2026-12-03
 
 - Operator approved deploy, then explicitly requested completion. Source was

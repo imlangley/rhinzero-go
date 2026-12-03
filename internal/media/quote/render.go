@@ -1,7 +1,8 @@
-// Package quote renders a square, iOS-style WhatsApp chat bubble entirely in
-// Go. It exists so .qc/.iqc can produce a sticker locally: no browser, no
-// provider call and no per-request process. The layout follows the supplied
-// wa_ios_studio reference (1:1 canvas, uniform contain fit), not its DOM.
+// Package quote renders a square, iOS-style WhatsApp chat sticker entirely in
+// Go. It follows the wa_ios_studio Canvas2D export path (renderCompositeToCanvas,
+// 1:1 mode) rather than its preview DOM: blurred wallpaper, liquid-glass
+// reaction pill, incoming chat bubble with quote, and a liquid-glass context
+// menu. No browser, provider call or external process is involved.
 package quote
 
 import (
@@ -17,7 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/disintegration/imaging"
 	"golang.org/x/image/font"
@@ -28,25 +28,50 @@ import (
 
 const (
 	canvasSize = 1024
-	// Bubble typography at 1024px. The final sticker pipeline downscales the
-	// square PNG to 512, so these stay readable after the halving.
-	bodySize   = 46
-	quoteSize  = 38
-	metaSize   = 32
-	headerSize = 36
-	padX       = 44
-	padY       = 34
-	radius     = 42
-	accentBar  = 6
+	// Reference: logical 400 -> 1024, S = 2.56, stickerScale 94.
+	S            = float64(canvasSize) / 400.0
+	stickerScale = 0.94
 )
 
+// Pre-fit pixel dimensions (logical pt * S), mirroring the reference's
+// measurement pass before ctx.scale(fitScale).
 var (
+	pillH     = 54 * S
+	pillEmoji = 31 * S
+	pillGap   = 12 * S
+	plusSize  = 34 * S
+	pillPadL  = 11 * S
+	pillPadR  = 8 * S
+	rightArea = pillEmoji - 10*S + plusSize
+	pillW     = pillPadL + 6*pillEmoji + 5*pillGap + pillGap + rightArea + pillPadR
+
+	padL = 14 * S
+	padR = 12 * S
+	padT = 7 * S
+	padB = 7.5 * S
+
+	menuRowH = 40 * S
+	menuPadV = 9 * S
+	dividerH = 19 * S
+	menuW    = 246 * S
+	menuTop  = 5
+	menuH    = menuPadV*2 + float64(menuTop)*menuRowH + dividerH + menuRowH
+
+	emojis = []string{"👍", "❤️", "😂", "😮", "😢", "🙏", "🧐"}
+
+	cHeader = color.NRGBA{R: 83, G: 189, B: 235, A: 255} // #53bdeb
+	cQuote  = color.NRGBA{R: 48, G: 209, B: 88, A: 255}  // #30d158
+	cBody   = color.NRGBA{R: 245, G: 245, B: 247, A: 255}
+	cMeta   = color.NRGBA{R: 255, G: 255, B: 255, A: 133} // 52% white
+	cMenu   = color.NRGBA{R: 245, G: 245, B: 247, A: 255}
+	cDanger = color.NRGBA{R: 242, G: 85, B: 95, A: 255} // #f2555f
+
 	fontOnce   sync.Once
 	parsedFont *opentype.Font
 	fontErr    error
 
 	// The chat backdrop never changes, so it is drawn and blurred once per
-	// process instead of per sticker (the blur alone costs ~700ms).
+	// process instead of per sticker.
 	backgroundOnce sync.Once
 	background     *image.NRGBA
 )
@@ -67,108 +92,152 @@ type Quote struct {
 	Text       string
 }
 
+// layout maps reference pre-fit pixels to device pixels. Reference sticker
+// mode: translate(18*S, startY); scale(fitScale).
+type layout struct {
+	fit    float64
+	ox, oy float64
+}
+
+func (l layout) X(px float64) int { return int(math.Round(l.ox + px*l.fit)) }
+func (l layout) Y(px float64) int { return int(math.Round(l.oy + px*l.fit)) }
+func (l layout) W(px float64) int { return int(math.Round(px * l.fit)) }
+
+// metrics holds the measured geometry of one composition.
+type metrics struct {
+	bubbleW, bubbleH float64
+	groupH, quoteH   float64
+	hasHeader        bool
+	hasQuote         bool
+	sender, qName    string
+	ts               string
+	bodyLines        []richLine
+	quoteLines       []richLine
+}
+
 // Render returns a 1024x1024 PNG.
 func Render(in Input) ([]byte, error) {
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
 		return nil, errors.New("quote: empty text")
 	}
-	body, err := face(bodySize)
-	if err != nil {
-		return nil, err
-	}
-	quoteFace, err := face(quoteSize)
-	if err != nil {
-		return nil, err
-	}
-	metaFace, err := face(metaSize)
-	if err != nil {
-		return nil, err
-	}
-	headerFace, err := face(headerSize)
-	if err != nil {
-		return nil, err
-	}
 
-	bodyLines := wrap(body, text, 760)
-	var quoteLines []string
-	quoteName := ""
-	if in.Quote != nil {
-		quoteName = sanitize(in.Quote.SenderName)
-		if t := strings.TrimSpace(in.Quote.Text); t != "" {
-			quoteLines = wrap(quoteFace, t, 700)
-			if len(quoteLines) > 2 {
-				quoteLines = append(quoteLines[:2], "…")
+	// Measurement faces, pre-fit, matching the Canvas2D measure pass.
+	mBody := faceAt(17 * S)
+	mQuote := faceAt(13 * S)
+	mQuoteName := faceAt(12.5 * S)
+	mHeader := faceAt(13 * S)
+	mMeta := faceAt(11 * S)
+	defer mBody.Close()
+	defer mQuote.Close()
+	defer mQuoteName.Close()
+	defer mHeader.Close()
+	defer mMeta.Close()
+
+	ts := strings.TrimSpace(in.Timestamp)
+	if ts == "" {
+		ts = "19.42" // reference default
+	}
+	// Incoming direction only: no ticks, no edited or forwarded badge.
+	metaW := measureText(mMeta, ts)
+	spacerW := metaW + 14*S
+
+	m := &metrics{hasHeader: in.Group, hasQuote: in.Quote != nil, ts: ts}
+	maxBubbleW := 300 * S // header or quote present
+	if !m.hasHeader && !m.hasQuote {
+		maxBubbleW = (400 * 0.82) * S
+	}
+	maxInnerW := maxBubbleW - padL - padR
+
+	groupW := 0.0
+	if m.hasHeader {
+		name := sanitize(in.SenderName)
+		if name == "" {
+			// Never invent a display name: an unknown group sender keeps the
+			// bubble headerless instead of showing a fabricated one.
+			m.hasHeader = false
+		} else {
+			m.sender = name
+			groupW = measureText(mHeader, name)
+			if m.hasQuote {
+				m.groupH = 20 * S
+			} else {
+				m.groupH = 18 * S
 			}
 		}
 	}
 
-	textW := 0
-	for _, line := range bodyLines {
-		if w := measure(body, line); w > textW {
-			textW = w
+	qBoxW := 0.0
+	if m.hasQuote {
+		m.qName = sanitize(in.Quote.SenderName)
+		qText := strings.TrimSpace(in.Quote.Text)
+		if qText == "" {
+			qText = " " // reference falls back to a single space
 		}
-	}
-	for _, line := range quoteLines {
-		if w := measure(quoteFace, line) + accentBar + 18; w > textW {
-			textW = w
+		m.quoteLines = wrapRich(qText, maxInnerW-22*S, mQuote, 15*S, 2)
+		qSenderW := measureText(mQuoteName, m.qName)
+		maxQLineW := 0.0
+		for _, ln := range m.quoteLines {
+			if w := measureRich(ln, mQuote, 15*S); w > maxQLineW {
+				maxQLineW = w
+			}
 		}
-	}
-	if quoteName != "" {
-		if w := measure(quoteFace, quoteName) + accentBar + 18; w > textW {
-			textW = w
-		}
-	}
-	if in.Group {
-		if w := measure(headerFace, sanitize(in.SenderName)); w > textW {
-			textW = w
+		qBoxW = math.Max(164*S, math.Min(maxInnerW, math.Max(qSenderW, maxQLineW)+24*S))
+		if m.qName == "" {
+			m.quoteH = (10 + float64(len(m.quoteLines))*17 + 8) * S
+		} else {
+			m.quoteH = (10 + 15 + float64(len(m.quoteLines))*17 + 5) * S
 		}
 	}
 
-	origW := textW + padX*2
-	if origW < 320 {
-		origW = 320
+	m.bodyLines = wrapRich(text, maxInnerW, mBody, 20.5*S, 999)
+	if len(m.bodyLines) > 0 && measureRich(m.bodyLines[len(m.bodyLines)-1], mBody, 20.5*S)+spacerW > maxInnerW {
+		m.bodyLines = append(m.bodyLines, richLine{})
 	}
-	if origW > 860 {
-		origW = 860
-	}
-	lineH := lineHeight(body)
-	origH := padY * 2
-	if in.Group && sanitize(in.SenderName) != "" {
-		origH += lineHeight(headerFace) + 10
-	}
-	if in.Quote != nil {
-		origH += 34
-		if quoteName != "" {
-			origH += lineHeight(quoteFace) + 4
+	maxBodyLineW := 0.0
+	for i, ln := range m.bodyLines {
+		w := measureRich(ln, mBody, 20.5*S)
+		if i == len(m.bodyLines)-1 {
+			w += spacerW
 		}
-		origH += lineHeight(quoteFace) * len(quoteLines)
-		if len(quoteLines) > 0 {
-			origH += 12
+		if w > maxBodyLineW {
+			maxBodyLineW = w
 		}
 	}
-	origH += lineH * len(bodyLines)
-	origH += lineHeight(metaFace) + 18
+
+	contentW := math.Max(groupW, math.Max(qBoxW, maxBodyLineW))
+	m.bubbleW = math.Min(maxBubbleW, math.Max(66*S, padL+contentW+padR))
+	m.bubbleH = padT + m.groupH + m.quoteH + float64(len(m.bodyLines))*22*S + padB
+
+	totalH := pillH + 7*S + m.bubbleH + 7*S + menuH
+	maxClusterW := math.Max(pillW, math.Max(m.bubbleW, menuW))
+	fit := math.Min(stickerScale, math.Min((374*S)/totalH, (368*S)/maxClusterW))
+	l := layout{fit: fit, ox: 18 * S, oy: math.Max(12*S, (float64(canvasSize)-totalH*fit)/2)}
 
 	canvas := image.NewNRGBA(image.Rect(0, 0, canvasSize, canvasSize))
 	backgroundOnce.Do(func() {
-		background = image.NewNRGBA(image.Rect(0, 0, canvasSize, canvasSize))
-		drawBackground(background)
+		background = buildBackground()
 	})
 	draw.Draw(canvas, canvas.Bounds(), background, image.Point{}, draw.Src)
 
-	// Uniform contain fit: the whole bubble cluster scales together, never
-	// stretches or crops (the supplied renderer's 1:1 behavior).
-	scale := math.Min(1, math.Min(880/float64(origW), 880/float64(origH)))
-	cluster := image.NewNRGBA(image.Rect(0, 0, origW, origH))
-	drawBubble(cluster, in, body, quoteFace, metaFace, headerFace, bodyLines, quoteLines, quoteName)
-	if scale < 1 {
-		cluster = imaging.Resize(cluster, int(float64(origW)*scale), int(float64(origH)*scale), imaging.Lanczos)
-	}
-	cb := cluster.Bounds()
-	x := (canvasSize - cb.Dx()) / 2
-	y := (canvasSize - cb.Dy()) / 2
-	draw.Draw(canvas, image.Rect(x, y, x+cb.Dx(), y+cb.Dy()), cluster, image.Point{}, draw.Over)
+	// Drawing faces at the actual device size (reference rasterises glyphs
+	// after ctx.scale, so this is equivalent).
+	dBod := faceAt(17 * S * fit)
+	dQuote := faceAt(13 * S * fit)
+	dQuoteName := faceAt(12.5 * S * fit)
+	dHeader := faceAt(13 * S * fit)
+	dMeta := faceAt(11 * S * fit)
+	dMenu := faceAt(17 * S * fit)
+	defer dBod.Close()
+	defer dQuote.Close()
+	defer dQuoteName.Close()
+	defer dHeader.Close()
+	defer dMeta.Close()
+	defer dMenu.Close()
+
+	drawPill(canvas, background, l)
+	drawBubble(canvas, l, m, dHeader, dQuoteName, dQuote, dBod, dMeta)
+	drawMenuAt(canvas, background, l, m, dMenu)
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, canvas); err != nil {
@@ -177,162 +246,279 @@ func Render(in Input) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func drawBackground(dst *image.NRGBA) {
-	// Dark WhatsApp chat backdrop. A few soft blurred blobs replace the
-	// reference's wallpaper + blur filter without a browser.
-	base := color.NRGBA{R: 11, G: 20, B: 26, A: 255}
-	draw.Draw(dst, dst.Bounds(), &image.Uniform{base}, image.Point{}, draw.Src)
-	layer := image.NewNRGBA(dst.Bounds())
-	blobs := []struct {
-		x, y, r int
-		c       color.NRGBA
+// drawPill ports the reaction tray: glass capsule, six primary emoji, a
+// peeking seventh emoji and the overlapping circular "+" button.
+func drawPill(dst, bg *image.NRGBA, l layout) {
+	drawGlass(dst, bg, l, 0, 0, pillW, pillH, 27*S)
+	clip := image.Rect(l.X(0), l.Y(0), l.X(pillW), l.Y(pillH))
+	emY := (pillH - pillEmoji) / 2
+	sz := l.W(pillEmoji)
+	emX := pillPadL
+	for _, e := range emojis[:6] {
+		drawEmojiClipped(dst, clip, e, l.X(emX), l.Y(emY), sz)
+		emX += pillEmoji + pillGap
+	}
+	// Seventh emoji peeks from behind the plus button.
+	drawEmojiClipped(dst, clip, emojis[6], l.X(emX), l.Y(emY), sz)
+	emX += pillEmoji - 10*S
+
+	plusX := l.X(emX)
+	plusY := l.Y((pillH - plusSize) / 2)
+	plusD := l.W(plusSize)
+	cx := float64(plusX) + float64(plusD)/2
+	cy := float64(plusY) + float64(plusD)/2
+	// Soft left drop shadow blends the peeking emoji.
+	shadow := image.NewNRGBA(image.Rect(0, 0, plusD*2, plusD*2))
+	fillDisc(shadow, float64(plusD)+float64(l.W(-3.5*S)), float64(plusD)+float64(l.W(1.5*S)), float64(plusD)/2, color.NRGBA{R: 14, G: 14, B: 16, A: 190})
+	shadow = imaging.Blur(shadow, 9*S*l.fit)
+	draw.Draw(dst, image.Rect(plusX-plusD, plusY-plusD, plusX+plusD, plusY+plusD), shadow, image.Point{}, draw.Over)
+	fillDisc(dst, cx, cy, float64(plusD)/2, color.NRGBA{R: 72, G: 72, B: 75, A: 255})
+	arm := 5.8 * S * l.fit
+	stroke := 2.1 * S * l.fit
+	strokeLine(dst, cx-arm, cy, cx+arm, cy, stroke, color.NRGBA{R: 180, G: 180, B: 185, A: 255})
+	strokeLine(dst, cx, cy-arm, cx, cy+arm, stroke, color.NRGBA{R: 180, G: 180, B: 185, A: 255})
+}
+
+// drawBubble ports the incoming dark bubble: sender header, reply quote block,
+// rich body text and the flush-right bottom timestamp.
+func drawBubble(dst *image.NRGBA, l layout, m *metrics, dHeader, dQuoteName, dQuote, dBod, dMeta font.Face) {
+	bx, by := l.X(0), l.Y(pillH+7*S)
+	bw, bh := l.W(m.bubbleW), l.W(m.bubbleH)
+	fillRounded(dst, image.Rect(bx, by, bx+bw, by+bh), l.W(22*S), color.NRGBA{R: 38, G: 38, B: 40, A: 235}, draw.Over)
+
+	innerX := l.X(padL)
+	innerY := float64(l.Y(pillH + 7*S + padT))
+	fullInnerW := float64(l.X(m.bubbleW-padR) - innerX)
+
+	if m.hasHeader {
+		drawTextPx(dst, dHeader, m.sender, float64(innerX), innerY+float64(l.W(12*S)), cHeader)
+		innerY += float64(l.W(m.groupH))
+	}
+
+	if m.hasQuote {
+		qh := float64(l.W(m.quoteH - 5*S))
+		qx, qy := innerX, int(math.Round(innerY))
+		qrect := image.Rect(qx, qy, qx+int(fullInnerW), qy+int(qh))
+		fillRounded(dst, qrect, l.W(9*S), color.NRGBA{R: 0, G: 0, B: 0, A: 64}, draw.Over)
+		barW := l.W(3.5 * S)
+		inset := l.W(9*S) / 2
+		draw.Draw(dst, image.Rect(qx, qy+inset, qx+barW, qy+int(qh)-inset), &image.Uniform{C: cQuote}, image.Point{}, draw.Over)
+		qTextColor := color.NRGBA{R: 255, G: 255, B: 255, A: 199}
+		textTop := 10.0
+		if m.qName != "" {
+			drawTextPx(dst, dQuoteName, m.qName, float64(qx)+float64(l.W(11*S)), innerY+float64(l.W(16*S)), cQuote)
+			textTop = 32
+		}
+		for i, ln := range m.quoteLines {
+			drawRichLine(dst, ln, float64(qx)+float64(l.W(11*S)),
+				innerY+float64(l.W((textTop+float64(i)*17)*S)), dQuote, qTextColor, float64(l.W(15*S)))
+		}
+		innerY += float64(l.W(m.quoteH))
+	}
+
+	bodyEmoji := float64(l.W(20.5 * S))
+	for i, ln := range m.bodyLines {
+		drawRichLine(dst, ln, float64(innerX),
+			innerY+float64(l.W(16.9*S))+float64(i)*float64(l.W(22*S)), dBod, cBody, bodyEmoji)
+	}
+
+	metaRight := float64(bx+bw) - float64(l.W(11*S))
+	metaBase := float64(by+bh) - float64(l.W(6.5*S))
+	drawTextPx(dst, dMeta, m.ts, metaRight-measureText(dMeta, m.ts), metaBase, cMeta)
+}
+
+func drawMenuAt(dst, bg *image.NRGBA, l layout, m *metrics, face font.Face) {
+	my := pillH + 7*S + m.bubbleH + 7*S
+	drawGlass(dst, bg, l, 0, my, menuW, menuH, 22*S)
+	rowY := my + menuPadV
+	rows := []struct {
+		label, icon string
+		danger      bool
 	}{
-		{210, 250, 260, color.NRGBA{R: 37, G: 211, B: 102, A: 46}},
-		{820, 760, 300, color.NRGBA{R: 0, G: 92, B: 75, A: 60}},
-		{760, 210, 220, color.NRGBA{R: 83, G: 189, B: 235, A: 30}},
+		{"Balas", "reply", false},
+		{"Teruskan", "forward", false},
+		{"Salin", "copy", false},
+		{"Beri bintang", "star", false},
+		{"Hapus", "delete", true},
+		{"", "divider", false},
+		{"Lainnya...", "more", false},
 	}
-	for _, b := range blobs {
-		for y := b.y - b.r; y < b.y+b.r; y++ {
-			for x := b.x - b.r; x < b.x+b.r; x++ {
-				dx, dy := x-b.x, y-b.y
-				if dx*dx+dy*dy > b.r*b.r || !image.Pt(x, y).In(layer.Bounds()) {
-					continue
-				}
-				layer.SetNRGBA(x, y, b.c)
-			}
+	for _, row := range rows {
+		if row.icon == "divider" {
+			dy := l.Y(rowY + 9*S)
+			draw.Draw(dst, image.Rect(l.X(24*S), dy, l.X(menuW-24*S), l.Y(rowY+9*S+1*S)),
+				&image.Uniform{C: color.NRGBA{R: 255, G: 255, B: 255, A: 28}}, image.Point{}, draw.Over)
+			rowY += dividerH
+			continue
 		}
+		col := cMenu
+		if row.danger {
+			col = cDanger
+		}
+		drawIcon(dst, row.icon, l.X(26*S), l.Y(rowY+(menuRowH-21*S)/2), l.W(21*S), col)
+		drawTextPx(dst, face, row.label, float64(l.X(60*S)), float64(l.Y(rowY+menuRowH/2+6*S)), col)
+		rowY += menuRowH
 	}
-	layer = imaging.Blur(layer, 45)
-	draw.Draw(dst, dst.Bounds(), layer, image.Point{}, draw.Over)
 }
 
-func drawBubble(dst *image.NRGBA, in Input, body, quoteFace, metaFace, headerFace font.Face, bodyLines, quoteLines []string, quoteName string) {
-	b := dst.Bounds()
-	roundedRect(dst, b, radius, color.NRGBA{R: 38, G: 38, B: 40, A: 255})
-
-	y := padY
-	if in.Group && sanitize(in.SenderName) != "" {
-		drawText(dst, headerFace, sanitize(in.SenderName), padX, y+lineHeight(headerFace), color.NRGBA{R: 83, G: 189, B: 235, A: 255})
-		y += lineHeight(headerFace) + 10
+func drawEmojiClipped(dst *image.NRGBA, clip image.Rectangle, g string, x, y, size int) {
+	img, ok := emojiImage(g, size)
+	if !ok {
+		return // unknown emoji: leave a gap, never tofu
 	}
-
-	if in.Quote != nil {
-		qh := 34 + lineHeight(quoteFace)*len(quoteLines)
-		if quoteName != "" {
-			qh += lineHeight(quoteFace) + 4
-		}
-		if len(quoteLines) > 0 {
-			qh += 12
-		}
-		qb := image.Rect(padX, y, b.Dx()-padX, y+qh)
-		roundedRect(dst, qb, 18, color.NRGBA{R: 28, G: 45, B: 51, A: 255})
-		draw.Draw(dst, image.Rect(qb.Min.X, qb.Min.Y, qb.Min.X+accentBar, qb.Max.Y), &image.Uniform{color.NRGBA{R: 37, G: 211, B: 102, A: 255}}, image.Point{}, draw.Src)
-		qy := y + 14
-		if quoteName != "" {
-			drawText(dst, quoteFace, quoteName, padX+accentBar+14, qy+lineHeight(quoteFace), color.NRGBA{R: 37, G: 211, B: 102, A: 255})
-			qy += lineHeight(quoteFace) + 4
-		}
-		for _, line := range quoteLines {
-			drawText(dst, quoteFace, line, padX+accentBar+14, qy+lineHeight(quoteFace), color.NRGBA{R: 190, G: 200, B: 205, A: 255})
-			qy += lineHeight(quoteFace)
-		}
-		y += qh + 18
+	r := image.Rect(x, y, x+size, y+size).Intersect(clip)
+	if r.Empty() {
+		return
 	}
-
-	for _, line := range bodyLines {
-		drawText(dst, body, line, padX, y+lineHeight(body), color.NRGBA{R: 240, G: 242, B: 243, A: 255})
-		y += lineHeight(body)
-	}
-
-	ts := strings.TrimSpace(in.Timestamp)
-	if ts == "" {
-		ts = time.Now().In(time.FixedZone("WIB", 7*60*60)).Format("15:04")
-	}
-	tw := measure(metaFace, ts)
-	drawText(dst, metaFace, ts, b.Dx()-padX-tw, b.Dy()-padY, color.NRGBA{R: 134, G: 150, B: 160, A: 255})
+	draw.Draw(dst, r, img, image.Point{X: r.Min.X - x, Y: r.Min.Y - y}, draw.Over)
 }
 
-func roundedRect(dst *image.NRGBA, r image.Rectangle, radius int, c color.NRGBA) {
+func drawTextPx(dst *image.NRGBA, f font.Face, s string, x, baseline float64, c color.NRGBA) {
+	if s == "" {
+		return
+	}
+	d := &font.Drawer{Dst: dst, Src: &image.Uniform{C: c}, Face: f, Dot: fixed.P(int(math.Round(x)), int(math.Round(baseline)))}
+	d.DrawString(s)
+}
+
+func measureText(f font.Face, s string) float64 {
+	return float64(font.MeasureString(f, supported(f, s))) / 64
+}
+
+// fillRounded paints a rounded rectangle exactly once per pixel. The previous
+// band+corner version double-blended the center for translucent colors, which
+// showed as a darker capsule inside the quote block.
+func fillRounded(dst *image.NRGBA, r image.Rectangle, radius int, c color.NRGBA, op draw.Op) {
+	if r.Empty() {
+		return
+	}
 	if radius*2 > r.Dx() {
 		radius = r.Dx() / 2
 	}
 	if radius*2 > r.Dy() {
 		radius = r.Dy() / 2
 	}
-	u := &image.Uniform{c}
-	draw.Draw(dst, image.Rect(r.Min.X+radius, r.Min.Y, r.Max.X-radius, r.Max.Y), u, image.Point{}, draw.Src)
-	draw.Draw(dst, image.Rect(r.Min.X, r.Min.Y+radius, r.Max.X, r.Max.Y-radius), u, image.Point{}, draw.Src)
-	for i := 0; i < radius; i++ {
-		dy := radius - i
-		dx := int(math.Sqrt(float64(radius*radius - dy*dy)))
-		draw.Draw(dst, image.Rect(r.Min.X+radius-dx, r.Min.Y+i, r.Min.X+radius+dx, r.Min.Y+i+1), u, image.Point{}, draw.Src)
-		draw.Draw(dst, image.Rect(r.Min.X+radius-dx, r.Max.Y-i-1, r.Min.X+radius+dx, r.Max.Y-i), u, image.Point{}, draw.Src)
-		draw.Draw(dst, image.Rect(r.Max.X-radius-dx, r.Min.Y+i, r.Max.X-radius+dx, r.Min.Y+i+1), u, image.Point{}, draw.Src)
-		draw.Draw(dst, image.Rect(r.Max.X-radius-dx, r.Max.Y-i-1, r.Max.X-radius+dx, r.Max.Y-i), u, image.Point{}, draw.Src)
-	}
-}
-
-func drawText(dst *image.NRGBA, face font.Face, text string, x, baseline int, c color.NRGBA) {
-	text = supported(face, text)
-	d := &font.Drawer{Dst: dst, Src: &image.Uniform{c}, Face: face, Dot: fixed.P(x, baseline)}
-	d.DrawString(text)
-}
-
-func measure(face font.Face, text string) int {
-	return font.MeasureString(face, supported(face, text)).Round()
-}
-
-// supported drops runes the face cannot draw (notably color emoji) so the
-// sticker never shows tofu boxes. Missing glyphs become spaces.
-func supported(face font.Face, text string) string {
-	var b strings.Builder
-	for _, r := range text {
-		if _, ok := face.GlyphAdvance(r); ok {
-			b.WriteRune(r)
-		} else {
-			b.WriteRune(' ')
-		}
-	}
-	return b.String()
-}
-
-func wrap(face font.Face, text string, max int) []string {
-	var out []string
-	for _, para := range strings.Split(text, "\n") {
-		words := strings.Fields(para)
-		if len(words) == 0 {
-			out = append(out, "")
-			continue
-		}
-		line := words[0]
-		for _, w := range words[1:] {
-			try := line + " " + w
-			if measure(face, try) <= max {
-				line = try
-				continue
+	u := &image.Uniform{C: c}
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		inset := 0
+		if radius > 0 {
+			var dy float64
+			if y < r.Min.Y+radius {
+				dy = float64(r.Min.Y+radius) - (float64(y) + 0.5)
+			} else if y >= r.Max.Y-radius {
+				dy = (float64(y) + 0.5) - float64(r.Max.Y-radius)
 			}
-			out = append(out, line)
-			line = w
+			if dy > 0 {
+				dx := math.Sqrt(float64(radius*radius) - dy*dy)
+				inset = radius - int(math.Round(dx))
+			}
 		}
-		out = append(out, line)
+		draw.Draw(dst, image.Rect(r.Min.X+inset, y, r.Max.X-inset, y+1), u, image.Point{}, op)
 	}
-	if len(out) == 0 {
-		out = []string{""}
-	}
-	return out
 }
 
-func lineHeight(face font.Face) int {
-	m := face.Metrics()
-	return (m.Ascent + m.Descent).Ceil()
+// insideRoundRect is used for thin glass rims.
+func insideRoundRect(px, py float64, r image.Rectangle, rad float64) bool {
+	if px < float64(r.Min.X) || px >= float64(r.Max.X) || py < float64(r.Min.Y) || py >= float64(r.Max.Y) {
+		return false
+	}
+	x0, y0 := float64(r.Min.X), float64(r.Min.Y)
+	x1, y1 := float64(r.Max.X), float64(r.Max.Y)
+	cx, cy := x0+rad, y0+rad
+	if px < cx && py < cy {
+		return math.Hypot(px-cx, py-cy) <= rad
+	}
+	cx = x1 - rad
+	if px > cx && py < cy {
+		return math.Hypot(px-cx, py-cy) <= rad
+	}
+	cy = y1 - rad
+	if px > cx && py > cy {
+		return math.Hypot(px-cx, py-cy) <= rad
+	}
+	cx = x0 + rad
+	if px < cx && py > cy {
+		return math.Hypot(px-cx, py-cy) <= rad
+	}
+	return true
 }
 
-func face(size int) (font.Face, error) {
+func strokeRounded(dst *image.NRGBA, r image.Rectangle, radius, width int, c color.NRGBA) {
+	if radius <= 0 {
+		radius = 1
+	}
+	inner := image.Rect(r.Min.X+width, r.Min.Y+width, r.Max.X-width, r.Max.Y-width)
+	if inner.Empty() {
+		return
+	}
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			if insideRoundRect(float64(x)+0.5, float64(y)+0.5, r, float64(radius)) &&
+				!insideRoundRect(float64(x)+0.5, float64(y)+0.5, inner, float64(max(1, radius-width))) {
+				dst.SetNRGBA(x, y, overNRGBA(dst.NRGBAAt(x, y), c))
+			}
+		}
+	}
+}
+
+func fillDisc(dst *image.NRGBA, cx, cy, r float64, c color.NRGBA) {
+	if r <= 0 {
+		return
+	}
+	x0, y0 := int(math.Floor(cx-r)), int(math.Floor(cy-r))
+	x1, y1 := int(math.Ceil(cx+r)), int(math.Ceil(cy+r))
+	b := dst.Bounds()
+	if x0 < b.Min.X {
+		x0 = b.Min.X
+	}
+	if y0 < b.Min.Y {
+		y0 = b.Min.Y
+	}
+	if x1 > b.Max.X {
+		x1 = b.Max.X
+	}
+	if y1 > b.Max.Y {
+		y1 = b.Max.Y
+	}
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if math.Hypot(float64(x)+0.5-cx, float64(y)+0.5-cy) <= r {
+				dst.SetNRGBA(x, y, c)
+			}
+		}
+	}
+}
+
+func strokeLine(dst *image.NRGBA, x1, y1, x2, y2, width float64, c color.NRGBA) {
+	steps := int(math.Max(math.Abs(x2-x1), math.Abs(y2-y1))) + 1
+	r := width / 2
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		fillDisc(dst, x1+(x2-x1)*t, y1+(y2-y1)*t, r, c)
+	}
+}
+
+func clampByte(v float64) uint8 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return uint8(math.Round(v))
+}
+
+func faceAt(pt float64) font.Face {
 	f, err := loadFont()
 	if err != nil {
-		return nil, err
+		// loadFont already falls back to GoBold; this is unreachable in practice.
+		return nil
 	}
-	return opentype.NewFace(f, &opentype.FaceOptions{Size: float64(size), DPI: 72, Hinting: font.HintingFull})
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: pt, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		return nil
+	}
+	return face
 }
 
 func loadFont() (*opentype.Font, error) {

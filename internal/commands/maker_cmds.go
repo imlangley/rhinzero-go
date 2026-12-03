@@ -422,7 +422,7 @@ func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 
 func (d *Deps) qcCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		text, ts, err := parseIQCArgs(cc.Envelope.RawArgs, "qc")
+		text, ts, err := splitIQCArgs(cc.Envelope.RawArgs, "qc")
 		if err != nil {
 			return err
 		}
