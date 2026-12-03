@@ -27,12 +27,26 @@
   21.90 dB. Keep 48 kbps. Go waveform 0.5 ms vs v1 45.5 ms; sound end-to-end
   1,424 ms. `.qc` image render 18.1 ms, encode 99.4 ms, pipeline 116.0 ms.
   Converters: mp4 585 ms, mp3 96 ms, opus 130 ms, png 293 ms, jpeg 58 ms.
-- v1 animated comparison is blocked on this Windows host because its
-  `-vsync 0` is rejected by ffmpeg 2026; the VPS ffmpeg 6.1 accepts it. The
-  ladder/static/threads changes are deployed as `19eb0f0` (VPS SHA-256
-  `fbe4630e09eaf05399249396c876622c8becf9c1336b8101281f6df1ec76a245`,
-  readiness/WA/SQLite verified). VPS benchmark is running with
-  `-test.timeout=60m` under `nice -n 19`; device verification still pending.
+- VPS (control-furina-sg, AMD EPYC 7763 2 vCPU, ffmpeg 6.1.1, Node 22,
+  sharp 0.35.5) full matrix on `19eb0f0`: moderate Go `320/10/q40` 383,302 B,
+  2,855 ms, 100 frames, SSIM 0.963 vs v1 506,228 B, 1,706 ms; hard Go
+  `224/6/q60` 356,354 B, 1,784 ms, 0.900 vs v1 342,724 B, 2,221 ms; smooth Go
+  `512/15/q80` 227,848 B, 3,154 ms vs v1 227,848 B, 3,129 ms. Static VPS:
+  photo 107 ms vs v1 42 ms; detail 223 ms vs 91 ms. Sound 48 kbps 69,410 B;
+  Go waveform 0.5 ms vs v1 43 ms; `.qc` pipeline 117 ms. Full data:
+  `benchmarks/results/vps-20261203T131611Z/summary.md`.
+- v1 used the full budget on moderate (506,228 B) while the old Go ladder
+  stopped at 383 KB. Added `448/12/q60` and `352/10/q50`; VPS choice test on
+  the new ladder: moderate/audio `352/10/q50` 506,228 B (2.46/1.8 s), hard
+  `224/6/q60` 356,354 B, smooth `512/15/q80` 227,848 B, short
+  `352/10/q50` 199,728 B. Ladder unit tests pass on VPS. Deployed as `88a3f36`
+  (VPS SHA-256 `4f27064da6dd07eed286b3775a3fb92c3d07d6544596222ac96a2d209edfa146`,
+  readiness/WA/SQLite verified). Device verification still pending.
+- Benchmark workflow correction (operator 2026-12-03): VPS and laptop runs are
+  separate datasets; do not rerun a laptop benchmark to validate a
+  VPS-targeted change. The full VPS matrix remains valid for the rungs/static/
+  sound/QC; the new ladder was validated with a 10 s VPS choice test, not a
+  duplicate laptop run.
 
 ## Sticker budgets + proto fields (2026-12-03)
 

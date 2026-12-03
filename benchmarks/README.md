@@ -82,7 +82,9 @@ BENCH_RUNS=3 nice -n 19 ./run-vps.sh
 
 The VPS run uses `nice -n 19` and `GOMAXPROCS=2` so the live bot keeps
 priority. It still competes for the same two vCPUs; note the load in the report
-and do not treat VPS timings as idle-host numbers.
+and do not treat VPS timings as idle-host numbers. VPS and laptop runs are
+separate datasets: validate a VPS-targeted change on the VPS, not by rerunning
+the laptop.
 
 ## Reading the data
 
