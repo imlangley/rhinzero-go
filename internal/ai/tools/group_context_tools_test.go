@@ -92,6 +92,11 @@ func TestAIParityGroupInfoPrivacy(t *testing.T) {
 	if paired.IsError {
 		t.Fatalf("verified PN/LID pair denied: %+v", paired)
 	}
+	// A model-supplied chat hint is ignored; the answer stays the trusted chat.
+	hinted, _ := runContextTool(t, c, "get_group_info", tc, `{"chat":"other@g.us"}`)
+	if hinted.IsError || !strings.Contains(hinted.Content, "Rhin Test") {
+		t.Fatalf("chat hint changed or rejected info: %+v", hinted)
+	}
 }
 
 func TestAIParityGroupStatsWhitelist(t *testing.T) {
@@ -310,7 +315,6 @@ func TestAIParityContextStrictArgs(t *testing.T) {
 	c := contextCatalog(t)
 	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
 	bad := []struct{ name, args string }{
-		{"get_group_info", `{"chat":"other@g.us"}`},
 		{"get_group_stats", `[]`},
 		{"get_group_leaderboard", `{"metric":"messages","limit":"5"}`},
 		{"get_group_leaderboard", `{"metric":"messages","limit":null}`},
