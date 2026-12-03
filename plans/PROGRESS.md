@@ -27,8 +27,15 @@
   ~20 MB allocs/op; background is cached once. Glass blur dominates; no VPS
   measurement of this version yet.
 - Evidence: build/vet/lint clean; quote + commands tests pass; sample PNGs for
-  group-quote, personal, group and reply-only were rendered and inspected.
-  Full suite and deployment follow this checkpoint.
+  group-quote, personal, group and reply-only were rendered and inspected; full
+  `go test ./...` exit 0 (no failures).
+- Deployed `4893a26` via `update.ps1 -Apply` exit 0; running SHA-256
+  `00a536c6cfacd707bbfc90d4a82fc1b8f44b1718004dff939ee7b63719d3258e`;
+  backup `.backups/update-20261203T093431Z-1d46bc5b` (667 entries, sha
+  `2ab7967a6c0a40b664a85b2ea618cb41bcb41241aca48a27c51881be6126d05f`);
+  cutoff `1796290537425` verified in-process. Readback: ready, WA connected,
+  NRestarts 0, SQLite quick_check ok, SF-Pro present; startup log 14 entries,
+  0 app errors/warnings, no panic/disconnect. Device rendering still untested.
 
 ## AI 1–5 + local quote — DEPLOYED 2026-12-03
 
