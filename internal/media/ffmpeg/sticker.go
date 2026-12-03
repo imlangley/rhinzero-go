@@ -77,6 +77,25 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 	return out, tier, nil
 }
 
+// ConvertImageToSticker encodes an in-memory still image through the same
+// pure-Go resize/WebP/EXIF path as ConvertToSticker, skipping the PNG
+// round-trip. An image that misses the byte budget falls back to the shared
+// static ladder via its PNG encoding, so the rare overflow keeps the existing
+// ffmpeg escape.
+func ConvertImageToSticker(ctx context.Context, img image.Image, meta sticker.Metadata) ([]byte, TierUsed, error) {
+	if img == nil {
+		return nil, TierUsed{}, errors.New("ffmpeg: nil image")
+	}
+	if out, tier, ok := pureGoStaticImage(img, meta); ok {
+		return out, tier, nil
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, TierUsed{}, fmt.Errorf("ffmpeg: encode fallback PNG: %w", err)
+	}
+	return ConvertToSticker(ctx, buf.Bytes(), false, meta)
+}
+
 // pureGoStaticSticker encodes a static image without ffmpeg. Returns ok=false
 // when the image is animated or the encoded output exceeds the budget.
 func pureGoStaticSticker(src []byte, meta sticker.Metadata) ([]byte, TierUsed, bool) {
@@ -84,7 +103,13 @@ func pureGoStaticSticker(src []byte, meta sticker.Metadata) ([]byte, TierUsed, b
 	if err != nil {
 		return nil, TierUsed{}, false
 	}
-	fit := mediaimage.ResizeFit512(decoded)
+	return pureGoStaticImage(decoded, meta)
+}
+
+// pureGoStaticImage is pureGoStaticSticker's core: resize, WebP, EXIF and the
+// byte budget, with no container decode.
+func pureGoStaticImage(img image.Image, meta sticker.Metadata) ([]byte, TierUsed, bool) {
+	fit := mediaimage.ResizeFit512(img)
 	var buf bytes.Buffer
 	if err := nativewebp.Encode(&buf, fit, &nativewebp.Options{
 		UseExtendedFormat: true,

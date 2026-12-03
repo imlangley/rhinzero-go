@@ -57,7 +57,9 @@ var (
 	menuTop  = 5
 	menuH    = menuPadV*2 + float64(menuTop)*menuRowH + dividerH + menuRowH
 
-	emojis = []string{"👍", "❤️", "😂", "😮", "😢", "🙏", "🧐"}
+	// Released iOS reaction tray: six fixed defaults then the "100" most-used
+	// slot that peeks behind the plus (the Canvas mock used 🧐).
+	emojis = []string{"👍", "❤️", "😂", "😮", "😢", "🙏", "💯"}
 
 	cHeader = color.NRGBA{R: 83, G: 189, B: 235, A: 255} // #53bdeb
 	cQuote  = color.NRGBA{R: 48, G: 209, B: 88, A: 255}  // #30d158
@@ -117,6 +119,20 @@ type metrics struct {
 
 // Render returns a 1024x1024 PNG.
 func Render(in Input) ([]byte, error) {
+	img, err := RenderImage(in)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("quote: encode: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderImage returns the same 1024x1024 canvas as Render without the PNG
+// round-trip, for callers that hand the pixels straight to the sticker encoder.
+func RenderImage(in Input) (*image.NRGBA, error) {
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
 		return nil, errors.New("quote: empty text")
@@ -238,12 +254,7 @@ func Render(in Input) ([]byte, error) {
 	drawPill(canvas, background, l)
 	drawBubble(canvas, l, m, dHeader, dQuoteName, dQuote, dBod, dMeta)
 	drawMenuAt(canvas, background, l, m, dMenu)
-
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, canvas); err != nil {
-		return nil, fmt.Errorf("quote: encode: %w", err)
-	}
-	return buf.Bytes(), nil
+	return canvas, nil
 }
 
 // drawPill ports the reaction tray: glass capsule, six primary emoji, a
@@ -331,6 +342,10 @@ func drawMenuAt(dst, bg *image.NRGBA, l layout, m *metrics, face font.Face) {
 	my := pillH + 7*S + m.bubbleH + 7*S
 	drawGlass(dst, bg, l, 0, my, menuW, menuH, 22*S)
 	rowY := my + menuPadV
+	// The released menu shows the first (Reply) row in an inset, lighter focused
+	// capsule. Approximate alpha/radius from the screenshot, not exact tokens.
+	first := image.Rect(l.X(8*S), l.Y(rowY+3*S), l.X(menuW-8*S), l.Y(rowY+menuRowH-3*S))
+	fillRounded(dst, first, l.W(13*S), color.NRGBA{R: 255, G: 255, B: 255, A: 24}, draw.Over)
 	rows := []struct {
 		label, icon string
 		danger      bool

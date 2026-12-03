@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"sync"
 
 	"github.com/disintegration/imaging"
 )
@@ -118,10 +119,61 @@ func mix(a, b, t float64) float64 {
 	return a + (b-a)*t
 }
 
+// Glass surfaces are immutable functions of the shared static background and
+// the exact device geometry. A small bounded cache skips the lens blur and all
+// per-pixel glass passes for repeated layouts. Keys are exact integers and the
+// exact fit bits, so a hit is byte-identical to a fresh draw (no quantization).
+const glassCacheMax = 4
+
+type glassKey struct {
+	dx, dy, dw, dh, dr int
+	fitBits            uint64
+}
+
+type glassSurface struct {
+	shadow *image.NRGBA
+	surf   *image.NRGBA
+}
+
+var (
+	glassMu    sync.Mutex
+	glassCache = map[glassKey]*glassSurface{}
+	glassOrder []glassKey
+)
+
+// resetGlassCache exists for tests that compare a cold draw with a cached one.
+func resetGlassCache() {
+	glassMu.Lock()
+	glassCache = map[glassKey]*glassSurface{}
+	glassOrder = nil
+	glassMu.Unlock()
+}
+
+func glassCached(key glassKey) (*glassSurface, bool) {
+	glassMu.Lock()
+	v, ok := glassCache[key]
+	glassMu.Unlock()
+	return v, ok
+}
+
+func glassStore(key glassKey, v *glassSurface) {
+	glassMu.Lock()
+	defer glassMu.Unlock()
+	if _, exists := glassCache[key]; !exists {
+		if len(glassOrder) >= glassCacheMax {
+			delete(glassCache, glassOrder[0])
+			glassOrder = glassOrder[1:]
+		}
+		glassOrder = append(glassOrder, key)
+	}
+	glassCache[key] = v
+}
+
 // drawGlass ports drawLiquidGlass from html:3482-3588: soft outer shadow,
 // blurred and saturated backdrop, lens edge, adaptive tint, top sheen, inner
 // glow and a specular rim. Exact refraction is approximated by a blurred
-// edge ring rather than a per-pixel displacement map.
+// edge ring rather than a per-pixel displacement map. bg must be the shared
+// static background; the cache is only valid for that one image.
 func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 	dx, dy := l.X(x), l.Y(y)
 	dw, dh := l.W(w), l.W(h)
@@ -130,10 +182,17 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 	}
 	dr := l.W(r)
 	rect := image.Rect(dx, dy, dx+dw, dy+dh)
+	pad := int(math.Round(26 * S * l.fit))
+	shRect := image.Rect(dx-pad, dy-pad, dx+dw+pad, dy+dh+pad)
+	key := glassKey{dx, dy, dw, dh, dr, math.Float64bits(l.fit)}
+	if cached, ok := glassCached(key); ok {
+		draw.Draw(dst, shRect, cached.shadow, image.Point{}, draw.Over)
+		draw.Draw(dst, rect, cached.surf, image.Point{}, draw.Over)
+		return
+	}
 
 	// 1. soft outer shadow: three stacked translucent rounded rects instead of
 	// a large Gaussian blur (the menu-sized blur alone cost ~0.5s/render).
-	pad := int(math.Round(26 * S * l.fit))
 	sh := image.NewNRGBA(image.Rect(0, 0, dw+2*pad, dh+2*pad))
 	oy := int(math.Round(10 * S * l.fit))
 	for _, layer := range []struct {
@@ -145,7 +204,7 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 			image.Rect(pad-g, pad+oy-g, pad+dw+g, pad+dh+oy+g),
 			dr+g, color.NRGBA{R: 0, G: 0, B: 0, A: layer.a}, draw.Src)
 	}
-	draw.Draw(dst, image.Rect(dx-pad, dy-pad, dx-pad+sh.Bounds().Dx(), dy-pad+sh.Bounds().Dy()), sh, image.Point{}, draw.Over)
+	draw.Draw(dst, shRect, sh, image.Point{}, draw.Over)
 
 	// 2. backdrop sample: the wallpaper is already blurred at 63px, so a second
 	// large blur is invisible; sample it directly and lift saturation.
@@ -206,6 +265,7 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 		}
 	}
 
+	glassStore(key, &glassSurface{shadow: sh, surf: surf})
 	draw.Draw(dst, rect, surf, image.Point{}, draw.Over)
 }
 

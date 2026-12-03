@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/HugoSmits86/nativewebp"
 	"github.com/imlangley/rhinzero-go/internal/media/sticker"
+	"golang.org/x/image/webp"
 )
 
 // --- Ladder constants -------------------------------------------------------
@@ -489,6 +491,62 @@ func TestPureGoStaticPipeline(t *testing.T) {
 		t.Fatal("expected a VP8X container for the pure-Go output")
 	} else if vp8x+8 < len(out) && out[vp8x+8]&0x08 == 0 {
 		t.Fatal("EXIF flag not set on VP8X")
+	}
+}
+
+func TestConvertImageToStickerMatchesPixels(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 512, 512))
+	for y := 0; y < 512; y++ {
+		for x := 0; x < 512; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x), G: uint8(y), B: 90, A: 255})
+		}
+	}
+	meta := sticker.Metadata{PackName: "pack", Publisher: "auth", Emojis: []string{"🔥"}}
+	// Opaque NRGBA PNG is lossless, so the byte path decodes the same pixels the
+	// image path is handed directly: equivalent input, same resize/webp/EXIF.
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, src); err != nil {
+		t.Fatal(err)
+	}
+	oldOut, oldTier, err := ConvertToSticker(context.Background(), pngBuf.Bytes(), false, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newOut, newTier, err := ConvertImageToSticker(context.Background(), src, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newTier != oldTier || newTier.Encoder != "purego" {
+		t.Fatalf("tier = %+v, want %+v (purego)", newTier, oldTier)
+	}
+	// Compare the decoded 512x512 pixels, not container metadata: the fast path
+	// must not change a pixel.
+	if oldPix, newPix := stickerPixels(t, oldOut), stickerPixels(t, newOut); !bytes.Equal(oldPix, newPix) {
+		t.Fatal("image fast path differs from the PNG byte path")
+	}
+	if m, err := sticker.ExtractMetadata(newOut); err != nil || m.PackName != "pack" {
+		t.Fatalf("metadata = %+v, err = %v", m, err)
+	}
+}
+
+// stickerPixels decodes a final sticker to its 512x512 NRGBA pixel buffer.
+func stickerPixels(t *testing.T, webpBytes []byte) []byte {
+	t.Helper()
+	img, err := webp.Decode(bytes.NewReader(webpBytes))
+	if err != nil {
+		t.Fatalf("decode sticker: %v", err)
+	}
+	if img.Bounds() != image.Rect(0, 0, 512, 512) {
+		t.Fatalf("sticker size = %v, want 512x512", img.Bounds())
+	}
+	nrgba := image.NewNRGBA(img.Bounds())
+	draw.Draw(nrgba, nrgba.Bounds(), img, image.Point{}, draw.Src)
+	return nrgba.Pix
+}
+
+func TestConvertImageToStickerRejectsNil(t *testing.T) {
+	if _, _, err := ConvertImageToSticker(context.Background(), nil, sticker.Metadata{}); err == nil {
+		t.Fatal("expected error on nil image")
 	}
 }
 

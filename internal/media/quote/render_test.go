@@ -3,7 +3,9 @@ package quote
 import (
 	"bytes"
 	"image"
+	"image/draw"
 	"image/png"
+	"math"
 	"testing"
 )
 
@@ -72,6 +74,119 @@ func TestRenderUnknownNames(t *testing.T) {
 	}
 	if img.Bounds() != image.Rect(0, 0, 1024, 1024) {
 		t.Fatalf("size = %v", img.Bounds())
+	}
+}
+
+// The released reaction tray's seventh slot is the "100" glyph. Guard the
+// constant and its embedded asset so the tray never regresses to 🧐.
+func TestReactionSeventhIsHundred(t *testing.T) {
+	if emojis[6] != "💯" {
+		t.Fatalf("seventh reaction = %q, want 💯", emojis[6])
+	}
+	if _, ok := emojiImage(emojis[6], 64); !ok {
+		t.Fatal("💯 asset missing from embedded emoji set")
+	}
+}
+
+// The glass cache must be byte-identical to a fresh draw: a hit skips work but
+// never changes a pixel. Covers both surface sizes used by Render.
+func TestDrawGlassCacheExact(t *testing.T) {
+	backgroundOnce.Do(func() { background = buildBackground() })
+	l := layout{fit: stickerScale, ox: 18 * S, oy: 12 * S}
+	cases := []struct {
+		name       string
+		x, y, w, h float64
+		r          float64
+	}{
+		{"pill", 0, 0, pillW, pillH, 27 * S},
+		{"menu", 0, pillH + 7*S + 40*S + 7*S, menuW, menuH, 22 * S},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fresh := func() *image.NRGBA {
+				c := image.NewNRGBA(image.Rect(0, 0, canvasSize, canvasSize))
+				draw.Draw(c, c.Bounds(), background, image.Point{}, draw.Src)
+				return c
+			}
+			resetGlassCache()
+			cold := fresh()
+			drawGlass(cold, background, l, tc.x, tc.y, tc.w, tc.h, tc.r)
+			key := glassKey{l.X(tc.x), l.Y(tc.y), l.W(tc.w), l.W(tc.h), l.W(tc.r), math.Float64bits(l.fit)}
+			if _, ok := glassCached(key); !ok {
+				t.Fatal("glass surface was not cached")
+			}
+			hot := fresh()
+			drawGlass(hot, background, l, tc.x, tc.y, tc.w, tc.h, tc.r)
+			if !bytes.Equal(cold.Pix, hot.Pix) {
+				t.Fatal("cached glass draw differs from fresh draw")
+			}
+		})
+	}
+}
+
+// The cache must not grow with the number of distinct layouts.
+func TestGlassCacheBounded(t *testing.T) {
+	resetGlassCache()
+	for i := 0; i < glassCacheMax+6; i++ {
+		glassStore(glassKey{dx: i}, &glassSurface{})
+	}
+	glassMu.Lock()
+	n := len(glassCache)
+	glassMu.Unlock()
+	if n != glassCacheMax {
+		t.Fatalf("cache entries = %d, want %d", n, glassCacheMax)
+	}
+}
+
+// Repeated and interleaved renders stay deterministic; a cached surface from
+// one composition must never leak into another with different geometry.
+func TestRenderRepeatedIdentical(t *testing.T) {
+	a := Input{Text: "halo dunia", SenderName: "Budi", Group: true, Timestamp: "19:42",
+		Quote: &Quote{SenderName: "Rizky", Text: "katanya otw"}}
+	b := Input{Text: "macet parah coy sumpah", SenderName: "Dimas", Timestamp: "19.42"}
+	resetGlassCache()
+	render := func(in Input) []byte {
+		t.Helper()
+		out, err := Render(in)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		return out
+	}
+	a1, b1 := render(a), render(b)
+	a2, b2 := render(a), render(b)
+	if !bytes.Equal(a1, a2) || !bytes.Equal(b1, b2) {
+		t.Fatal("repeated render differs after glass cache reuse")
+	}
+	if bytes.Equal(a1, b1) {
+		t.Fatal("different inputs rendered identically")
+	}
+}
+
+// Render's PNG must be exactly the pixels RenderImage returns: the image fast
+// path is the same canvas, only without the encode/decode round-trip.
+func TestRenderImageMatchesRender(t *testing.T) {
+	in := Input{Text: "halo dunia", SenderName: "Budi", Group: true, Timestamp: "19:42",
+		Quote: &Quote{SenderName: "Rizky", Text: "katanya otw"}}
+	img, err := RenderImage(in)
+	if err != nil {
+		t.Fatalf("RenderImage: %v", err)
+	}
+	if img.Bounds() != image.Rect(0, 0, canvasSize, canvasSize) {
+		t.Fatalf("size = %v", img.Bounds())
+	}
+	out, err := Render(in)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	roundTrip := image.NewNRGBA(decoded.Bounds())
+	draw.Draw(roundTrip, roundTrip.Bounds(), decoded, image.Point{}, draw.Src)
+	if !bytes.Equal(img.Pix, roundTrip.Pix) {
+		t.Fatal("RenderImage pixels differ from Render's PNG")
 	}
 }
 
