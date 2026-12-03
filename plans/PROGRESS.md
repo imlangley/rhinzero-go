@@ -27,6 +27,13 @@
   21.90 dB. Keep 48 kbps. Go waveform 0.5 ms vs v1 45.5 ms; sound end-to-end
   1,424 ms. `.qc` image render 18.1 ms, encode 99.4 ms, pipeline 116.0 ms.
   Converters: mp4 585 ms, mp3 96 ms, opus 130 ms, png 293 ms, jpeg 58 ms.
+- Sound sticker aliases extended (2026-12-03): `.sa`, `.stikeraudio`,
+  `.audiosticker`, `.soundstiker` alongside `.ss`/`.soundsticker`; usage text
+  lists `.sa`/`.ss`/`.soundsticker`. Alias test covers all names. Deploy
+  verifier fixed to retry `/proc/<pid>/exe` while systemd exec settles (a fork
+  race false-failed `c585b8f` although it was healthy); deployed `cef1443`
+  (VPS SHA-256 `d6953e51b285b3c26d4da019a0b5e5cf28a26dc44fb1f8ecb3dcfd6df3fdb57d`,
+  readiness/WA/SQLite verified).
 - Static fast path added after the VPS comparison: an already-512×512 static
   WebP within the static budget is re-EXIFed without decode/re-encode
   (`Encoder: webp-fastpath`), matching v1 sharp's fast path for
