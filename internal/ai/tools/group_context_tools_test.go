@@ -473,6 +473,191 @@ func TestAIParityGroupMembersTool(t *testing.T) {
 	}
 }
 
+func int64Ptr(v int64) *int64 { return &v }
+
+func TestAIParityDMSelfStatsBackendRich(t *testing.T) {
+	c := contextCatalog(t)
+	calls := 0
+	var gotSender string
+	var gotOwner bool
+	c.opts.SelfStatsBackend = func(_ context.Context, sender string, isOwner bool) (ToolSelfStats, error) {
+		calls++
+		gotSender, gotOwner = sender, isOwner
+		return ToolSelfStats{
+			HasProfile: true, JID: sender, Plan: "plus", Affinity: "homie", StoredAffinity: "confidant",
+			XP: 450, AIUsageCount: 9, CommandCount: 7,
+			MemberSince: "2026-11-01T00:00:00Z", ProfileUpdatedAt: "2026-12-01T10:00:00.123Z",
+			TopupCreditBalance: 100, PeriodCreditUsed: int64Ptr(15),
+			PlanRemaining: int64Ptr(25), TotalRemaining: int64Ptr(125),
+			WindowKey: "2026-12-03:00", WindowCurrent: true,
+		}, nil
+	}
+	dm := ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net", IsOwner: true}
+	res, err := runContextTool(t, c, "get_user_stats", dm, `{}`)
+	if err != nil || res.IsError {
+		t.Fatalf("DM self stats = %+v, err %v", res, err)
+	}
+	for _, want := range []string{
+		`"scope":"private_self"`, `"plan":"plus"`, `"affinity":"homie"`, `"storedAffinity":"confidant"`,
+		`"xp":450`, `"commandCount":7`, `"topupCreditBalance":100`, `"periodCreditUsed":15`,
+		`"planRemaining":25`, `"totalRemaining":125`, `"profileUpdatedAt":"2026-12-01T10:00:00.123Z"`,
+		`"windowKey":"2026-12-03:00"`, `"windowCurrent":true`,
+		`"lastActiveApproximate":true`, `"lastActiveSource":"profile_updated_at"`,
+	} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("DM self stats missing %s: %q", want, res.Content)
+		}
+	}
+	if calls != 1 || gotSender != "62811@s.whatsapp.net" || !gotOwner {
+		t.Fatalf("backend args = calls %d sender %q owner %v", calls, gotSender, gotOwner)
+	}
+	// A foreign tag is denied before the authoritative self lookup.
+	if foreign, _ := runContextTool(t, c, "get_user_stats", dm, `{"user_tag":"62899@s.whatsapp.net"}`); !foreign.IsError || calls != 1 {
+		t.Fatalf("foreign DM tag reached backend: %+v calls=%d", foreign, calls)
+	}
+}
+
+func TestAIParityDMSelfStatsBackendIdentityMismatch(t *testing.T) {
+	c := contextCatalog(t)
+	c.opts.SelfStatsBackend = func(context.Context, string, bool) (ToolSelfStats, error) {
+		return ToolSelfStats{HasProfile: true, JID: "62899@s.whatsapp.net", TopupCreditBalance: 999}, nil
+	}
+	dm := ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net"}
+	res, _ := runContextTool(t, c, "get_user_stats", dm, `{}`)
+	if !res.IsError || !strings.Contains(res.Content, "identity mismatch") {
+		t.Fatalf("mismatched self JID accepted: %+v", res)
+	}
+	for _, leak := range []string{"topupCreditBalance", "62899@s.whatsapp.net", `"xp"`} {
+		if strings.Contains(res.Content, leak) {
+			t.Fatalf("mismatch emitted %q: %q", leak, res.Content)
+		}
+	}
+}
+
+func TestAIParityDMSelfStatsGroupNeverCallsBackend(t *testing.T) {
+	c := contextCatalog(t)
+	if _, err := c.opts.DB.GetOrCreateProfile(context.Background(), "62811@s.whatsapp.net", "Rhin"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	calls := 0
+	c.opts.SelfStatsBackend = func(context.Context, string, bool) (ToolSelfStats, error) {
+		calls++
+		return ToolSelfStats{HasProfile: true, TopupCreditBalance: 999, PeriodCreditUsed: int64Ptr(1)}, nil
+	}
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true, IsOwner: true}
+	self, err := runContextTool(t, c, "get_user_stats", tc, `{}`)
+	if err != nil || self.IsError || !strings.Contains(self.Content, `"scope":"group_self"`) {
+		t.Fatalf("group self = %+v, err %v", self, err)
+	}
+	other, err := runContextTool(t, c, "get_user_stats", tc, `{"user_tag":"62812@s.whatsapp.net"}`)
+	if err != nil || other.IsError || !strings.Contains(other.Content, `"scope":"group_local"`) {
+		t.Fatalf("group other = %+v, err %v", other, err)
+	}
+	if calls != 0 {
+		t.Fatalf("group turn called the private self backend %d times", calls)
+	}
+	for _, leak := range []string{"topupCreditBalance", "periodCreditUsed", "planRemaining", "totalRemaining", "unlimited", "storedAffinity", "windowKey", "windowCurrent"} {
+		if strings.Contains(self.Content, leak) || strings.Contains(other.Content, leak) {
+			t.Fatalf("group stats leaked %q: self=%q other=%q", leak, self.Content, other.Content)
+		}
+	}
+}
+
+func TestAIParityDMSelfStatsNoProfileNoZeros(t *testing.T) {
+	c := contextCatalog(t)
+	dm := ai.ToolContext{ChatJID: "62877@s.whatsapp.net", SenderJID: "62877@s.whatsapp.net"}
+	for _, name := range []string{"fallback", "backend"} {
+		if name == "backend" {
+			c.opts.SelfStatsBackend = func(context.Context, string, bool) (ToolSelfStats, error) {
+				return ToolSelfStats{}, nil
+			}
+		}
+		res, err := runContextTool(t, c, "get_user_stats", dm, `{}`)
+		if err != nil || res.IsError {
+			t.Fatalf("%s no-profile = %+v, err %v", name, res, err)
+		}
+		var parsed struct {
+			OK     bool   `json:"ok"`
+			Reason string `json:"reason"`
+			Data   any    `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(res.Content), &parsed); err != nil {
+			t.Fatalf("%s decode: %v", name, err)
+		}
+		if parsed.OK || parsed.Reason != "no_user_profile" || parsed.Data != nil {
+			t.Fatalf("%s no-profile shape = %+v (%q)", name, parsed, res.Content)
+		}
+		for _, invented := range []string{"topupCreditBalance", `"xp"`, `"plan"`} {
+			if strings.Contains(res.Content, invented) {
+				t.Fatalf("%s invented %q: %q", name, invented, res.Content)
+			}
+		}
+	}
+	if _, err := c.opts.DB.GetProfile(context.Background(), "62877@s.whatsapp.net"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("no-profile lookup created a row: %v", err)
+	}
+}
+
+func TestAIParityDMSelfStatsFallbackHasNoMoney(t *testing.T) {
+	c := contextCatalog(t)
+	jid := "62811@s.whatsapp.net"
+	if _, err := c.opts.DB.GetOrCreateProfile(context.Background(), jid, "Rhin"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if err := c.opts.DB.RecordAITurn(context.Background(), jid, 3); err != nil {
+		t.Fatalf("ai turn: %v", err)
+	}
+	dm := ai.ToolContext{ChatJID: jid, SenderJID: jid}
+	res, err := runContextTool(t, c, "get_user_stats", dm, `{}`)
+	if err != nil || res.IsError {
+		t.Fatalf("fallback self stats = %+v, err %v", res, err)
+	}
+	for _, want := range []string{`"scope":"private_self"`, `"plan":"free"`, `"affinity":"stranger"`, `"xp":3`} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("fallback missing %s: %q", want, res.Content)
+		}
+	}
+	for _, leak := range []string{"topupCreditBalance", "periodCreditUsed", "planRemaining", "totalRemaining", `"unlimited"`, "windowKey", "windowCurrent"} {
+		if strings.Contains(res.Content, leak) {
+			t.Fatalf("fallback invented %q: %q", leak, res.Content)
+		}
+	}
+}
+
+func TestAIParityDMSelfStatsUnlimitedUsesNulls(t *testing.T) {
+	c := contextCatalog(t)
+	c.opts.SelfStatsBackend = func(_ context.Context, sender string, _ bool) (ToolSelfStats, error) {
+		return ToolSelfStats{HasProfile: true, JID: sender, Plan: "owner", Affinity: "soulbound",
+			Unlimited: true, TopupCreditBalance: 50, WindowKey: "2026-12-03:00", WindowCurrent: true}, nil
+	}
+	dm := ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net", IsOwner: true}
+	res, err := runContextTool(t, c, "get_user_stats", dm, `{}`)
+	if err != nil || res.IsError {
+		t.Fatalf("unlimited self stats = %+v, err %v", res, err)
+	}
+	for _, want := range []string{`"unlimited":true`, `"topupCreditBalance":50`,
+		`"periodCreditUsed":null`, `"planRemaining":null`, `"totalRemaining":null`} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("unlimited missing %s: %q", want, res.Content)
+		}
+	}
+}
+
+func TestAIParityDMSelfStatsCancel(t *testing.T) {
+	c := contextCatalog(t)
+	tool, ok := c.Get("get_user_stats")
+	if !ok {
+		t.Fatal("get_user_stats missing")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dm := ai.ToolContext{ChatJID: "62811@s.whatsapp.net", SenderJID: "62811@s.whatsapp.net"}
+	res, _ := tool.Execute(ctx, dm, json.RawMessage(`{}`))
+	if !res.IsError || !strings.Contains(res.Content, "context canceled") {
+		t.Fatalf("cancel must win: %+v", res)
+	}
+}
+
 func TestAIParityContextLongCJKStillValidJSON(t *testing.T) {
 	c := contextCatalog(t)
 	long := strings.Repeat("漢", 20000)

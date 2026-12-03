@@ -87,11 +87,17 @@ type TurnRequest struct {
 // Group turns must leave Profile.Plan/Credits empty — the composer's
 // BuildSelfProfileBlock drops them by construction when IsGroup is set.
 type TurnContext struct {
-	Profile       *composer.ProfileBlockInput
-	Affinity      *composer.AffinityBlockInput
-	Actions       []composer.BotActionInput
-	Recent        []composer.ChatLineInput
-	Access        *composer.AccessInput
+	Profile  *composer.ProfileBlockInput
+	Affinity *composer.AffinityBlockInput
+	Actions  []composer.BotActionInput
+	Recent   []composer.ChatLineInput
+	Access   *composer.AccessInput
+	// GroupFacts is the same-chat live group metadata overlay; nil when the
+	// source read failed, was for another chat, or was unavailable.
+	GroupFacts *composer.GroupFactsInput
+	// Mentioned is built only from the current stanza's authoritative mention
+	// list. It is context, never authorization.
+	Mentioned     []composer.MentionedUserInput
 	Facts         []composer.UserFactInput
 	MemoryConsent bool // trusted current-user consent resolved by Context
 	VoiceLimitHit bool // trusted provider-quota state resolved by Context
@@ -847,6 +853,8 @@ func (e *Engine) turnPrompt(req TurnRequest) composer.ComposeInput {
 	prompt.Actions = req.Turn.Actions
 	prompt.Recent = req.Turn.Recent
 	prompt.Access = req.Turn.Access
+	prompt.GroupFacts = req.Turn.GroupFacts
+	prompt.Mentioned = req.Turn.Mentioned
 	prompt.Facts = req.Turn.Facts
 	if !req.Offline && e.Tools != nil {
 		prompt.Tools = e.Tools.AvailableTools(req.ToolContext)

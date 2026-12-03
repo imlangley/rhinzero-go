@@ -183,6 +183,9 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		UserInfoBackend: func(ctx context.Context, chatJID, viewerJID, targetJID string, isGroup bool) (aitools.ToolUserInfo, error) {
 			return a.aiUserInfoBackend(ctx, toolDeps, chatJID, viewerJID, targetJID, isGroup)
 		},
+		SelfStatsBackend: func(ctx context.Context, senderJID string, isOwner bool) (aitools.ToolSelfStats, error) {
+			return a.aiSelfStatsBackend(ctx, toolDeps, senderJID, isOwner)
+		},
 		LyricsBackend: func(ctx context.Context, query string) (string, error) {
 			return commands.LyricsLookupText(ctx, lyricsDeps, query)
 		},
@@ -1207,10 +1210,11 @@ func (a *App) offlineTurn(ctx context.Context, cc *dispatch.CommandContext, deps
 		ToolContext: ai.ToolContext{
 			ChatJID:   env.ChatJID,
 			SenderJID: env.SenderJID,
+			IsGroup:   env.IsGroup,
 			IsOwner:   cc.IsOwner,
 			HasMedia:  hasImage,
 		},
-		Turn: pel.TurnContext{Quoted: a.offlineQuote(env, deps.BotJID)},
+		Turn: pel.TurnContext{Quoted: a.offlineQuote(ctx, env, deps.BotJID)},
 	}
 	result, err := deps.AI.RunTurn(ctx, req)
 	if err != nil {
@@ -1252,24 +1256,35 @@ func (a *App) offlineImages(ctx context.Context, deps *commands.Deps, env ingest
 }
 
 // offlineQuote carries the current quoted bubble as untrusted context; LIDs
-// stay opaque and the phone form is preferred for the visible speaker tag.
-func (a *App) offlineQuote(env ingest.Envelope, botJID string) *pel.QuotedContext {
+// stay opaque and the phone form is preferred for the visible speaker tag. The
+// speaker name is resolved only from the quoted envelope's proven identity.
+func (a *App) offlineQuote(ctx context.Context, env ingest.Envelope, botJID string) *pel.QuotedContext {
 	q := env.Quoted
-	if q == nil || (q.Text == "" && q.Media.Kind == ingest.MediaNone) {
+	if q == nil {
 		return nil
 	}
+	special := ingest.DescribeQuotedSpecialContent(q.RawQuoted)
 	who := q.Participant
 	if env.QuotedParticipantAlt != "" {
 		who = env.QuotedParticipantAlt
 	}
 	tag := jidUserPart(who)
+	name, _ := a.aiDisplayName(ctx, env, who, nil)
+	if name == "" {
+		name = tag
+	}
+	text := q.Text
+	if strings.TrimSpace(text) == "" {
+		text = special
+	}
 	return &pel.QuotedContext{
-		StanzaID:   q.StanzaID,
-		SenderName: tag,
-		SenderTag:  tag,
-		IsBot:      tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(botJID),
-		Text:       ai.SanitizeQuotedText(q.Text),
-		MediaType:  offlineMediaLabel(q.Media.Kind),
+		StanzaID:           q.StanzaID,
+		SenderName:         name,
+		SenderTag:          tag,
+		IsBot:              tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(botJID),
+		ContentUnavailable: text == "" && q.Media.Kind == ingest.MediaNone,
+		Text:               ai.SanitizeQuotedText(text),
+		MediaType:          offlineMediaLabel(q.Media.Kind),
 	}
 }
 

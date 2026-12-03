@@ -525,7 +525,8 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 			}
 		}
 	}
-	if env.Quoted != nil && (env.Quoted.Text != "" || env.Quoted.Media.Kind != ingest.MediaNone) {
+	if env.Quoted != nil {
+		quotedSpecial := ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted)
 		// Attribution: prefer the phone form (LIDs are opaque), and split the
 		// "@server" tail for the tag — v1 buildReplyContext uses
 		// quotedSender.split("@")[0] and marks the bot's own bubbles as YOU.
@@ -534,15 +535,20 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 			who = env.QuotedParticipantAlt
 		}
 		tag := jidUserPart(who)
+		quotedText := env.Quoted.Text
+		if strings.TrimSpace(quotedText) == "" {
+			quotedText = quotedSpecial
+		}
 		tc.Quoted = &pel.QuotedContext{
-			StanzaID:    env.Quoted.StanzaID,
-			SenderName:  tag,
-			SenderTag:   tag,
-			IsBot:       tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(d.BotJID),
-			Text:        ai.SanitizeQuotedText(env.Quoted.Text),
-			MediaType:   mediaTypeLabel(env.Quoted.Media.Kind),
-			MediaOrigin: quotedImageOrigin(env),
-			Forwarded:   quotedForwarded(env.Quoted.RawQuoted),
+			StanzaID:           env.Quoted.StanzaID,
+			SenderName:         tag,
+			SenderTag:          tag,
+			IsBot:              tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(d.BotJID),
+			ContentUnavailable: quotedText == "" && env.Quoted.Media.Kind == ingest.MediaNone,
+			Text:               ai.SanitizeQuotedText(quotedText),
+			MediaType:          mediaTypeLabel(env.Quoted.Media.Kind),
+			MediaOrigin:        quotedImageOrigin(env),
+			Forwarded:          quotedForwarded(env.Quoted.RawQuoted),
 			QuotedMediaMeta: composer.QuotedMediaMeta{
 				MimeType:        env.Quoted.Media.MimeType,
 				SizeBytes:       env.Quoted.Media.Size,

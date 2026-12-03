@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -433,11 +434,91 @@ func selfStatsJSON(p *store.Profile, scope, jid string) (string, error) {
 	}, "members", chatToolOutputMax)
 }
 
+func noProfileStatsJSON() (string, error) {
+	b, err := json.Marshal(map[string]any{"ok": false, "reason": "no_user_profile", "data": nil})
+	if err != nil {
+		return "", fmt.Errorf("result encode failed")
+	}
+	return string(b), nil
+}
+
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// isoDateOrNil renders a full RFC3339Nano timestamp as the legacy date-only
+// lastActive. It is an approximation, never a precise last-seen clock.
+func isoDateOrNil(iso string) any {
+	if iso == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, iso)
+	if err != nil {
+		return nil
+	}
+	return t.UTC().Format("2006-01-02")
+}
+
+func profileTimeISO(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
+}
+
+// selfStatsPrivateJSON is the DM-only shape: the current speaker's own profile
+// plus live credit status. It is never built for a group turn.
+func selfStatsPrivateJSON(s ToolSelfStats) (string, error) {
+	data := map[string]any{
+		"jid": s.JID, "plan": s.Plan, "affinity": s.Affinity,
+		"xp": s.XP, "aiUsageCount": s.AIUsageCount, "commandCount": s.CommandCount,
+		"memberSince": nilIfEmpty(s.MemberSince), "profileUpdatedAt": nilIfEmpty(s.ProfileUpdatedAt),
+		"lastActive": isoDateOrNil(s.ProfileUpdatedAt), "lastActiveApproximate": true,
+		"lastActiveSource": "profile_updated_at",
+		"unlimited":        s.Unlimited,
+		// topup is the permanent top-up bucket only; periodCreditUsed is the
+		// live window usage. nil means unavailable (owner unlimited or stale
+		// profile window), not zero.
+		"topupCreditBalance": s.TopupCreditBalance,
+		"periodCreditUsed":   s.PeriodCreditUsed,
+		"planRemaining":      s.PlanRemaining,
+		"totalRemaining":     s.TotalRemaining,
+		"windowKey":          nilIfEmpty(s.WindowKey),
+		"windowCurrent":      s.WindowCurrent,
+	}
+	if s.StoredAffinity != "" {
+		// Stored override is shown beside the effective tier; the shared
+		// billing path does not apply it, so this is not a bonus claim.
+		data["storedAffinity"] = s.StoredAffinity
+	}
+	return marshalChatResult(map[string]any{"ok": true, "scope": "private_self", "data": data}, "members", chatToolOutputMax)
+}
+
+// selfStatsFallbackJSON is the no-backend DM path: profile only, never money.
+func selfStatsFallbackJSON(p *store.Profile, isOwner bool) (string, error) {
+	affinity := credits.ResolveAffinity(int(p.XP), isOwner, nil)
+	plan := credits.NormalizePlan(p.Plan, isOwner)
+	if isOwner {
+		plan = "owner"
+	}
+	data := map[string]any{
+		"jid": p.JID, "plan": plan, "affinity": string(affinity.Tier),
+		"xp": p.XP, "aiUsageCount": p.AIUsageCount, "commandCount": p.CommandCount,
+		"memberSince": nilIfEmpty(profileTimeISO(p.CreatedAt)), "profileUpdatedAt": nilIfEmpty(profileTimeISO(p.UpdatedAt)),
+		"lastActive": isoDateOrNil(profileTimeISO(p.UpdatedAt)), "lastActiveApproximate": true,
+		"lastActiveSource": "profile_updated_at",
+	}
+	return marshalChatResult(map[string]any{"ok": true, "scope": "private_self", "data": data}, "members", chatToolOutputMax)
+}
+
 func newUserStatsTool(c *Catalog) ai.Tool {
 	return webTool{
 		catalog:     c,
 		name:        "get_user_stats",
-		description: "Usage stats with a strict chat boundary: DM returns only the current speaker's plan/XP/AI usage; group returns the current speaker's own plan/XP/AI usage (no credit) or group-local messages/commands/stickers for a verified same-group member. Other users' private profiles are never exposed.",
+		description: "Usage stats with a strict chat boundary: DM returns only the current speaker's plan/affinity/XP/AI usage plus their own live credit status; group returns the current speaker's own plan/XP/AI usage (no credit) or group-local messages/commands/stickers for a verified same-group member. Other users' private profiles are never exposed.",
 		parameters:  json.RawMessage(`{"type":"object","properties":{"user_tag":{"type":"string"}}}`),
 		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
 			var args struct {
@@ -445,9 +526,6 @@ func newUserStatsTool(c *Catalog) ai.Tool {
 			}
 			if err := decodeChatArgs(rawArgs, &args); err != nil {
 				return "", err
-			}
-			if c.opts.DB == nil {
-				return "", fmt.Errorf("stats unavailable")
 			}
 			if err := ctx.Err(); err != nil {
 				return "", fmt.Errorf("tools: %w", err)
@@ -458,18 +536,43 @@ func newUserStatsTool(c *Catalog) ai.Tool {
 			}
 			tag := strings.TrimSpace(args.UserTag)
 			if !tc.IsGroup {
-				// v1 rule: private chat always resolves to the sender.
+				// v1 rule: private chat always resolves to the sender. A foreign
+				// tag is denied before any profile or credit lookup.
 				if tag != "" {
 					requested, ok := resolveToolTarget(tag, tc.SenderJID, false, nil)
 					if !ok || requested != viewer {
 						return "", fmt.Errorf("only the current user is available in a private chat")
 					}
 				}
-				p, err := c.opts.DB.GetProfile(ctx, viewer)
-				if err != nil {
-					return "", fmt.Errorf("no stats yet for this user: %w", err)
+				if c.opts.SelfStatsBackend != nil {
+					stats, err := c.opts.SelfStatsBackend(ctx, viewer, tc.IsOwner)
+					if err != nil {
+						return "", fmt.Errorf("stats unavailable: %w", err)
+					}
+					if !stats.HasProfile {
+						return noProfileStatsJSON()
+					}
+					// The callback may only answer for the current speaker. A
+					// mismatched JID fails before any field is emitted.
+					if canonicalJID(stats.JID) != viewer {
+						return "", fmt.Errorf("stats unavailable: self identity mismatch")
+					}
+					return selfStatsPrivateJSON(stats)
 				}
-				return selfStatsJSON(p, "private_self", viewer)
+				if c.opts.DB == nil {
+					return "", fmt.Errorf("stats unavailable")
+				}
+				p, err := c.opts.DB.GetProfile(ctx, viewer)
+				if errors.Is(err, store.ErrNotFound) {
+					return noProfileStatsJSON()
+				}
+				if err != nil {
+					return "", fmt.Errorf("stats unavailable: %w", err)
+				}
+				return selfStatsFallbackJSON(p, tc.IsOwner)
+			}
+			if c.opts.DB == nil {
+				return "", fmt.Errorf("stats unavailable")
 			}
 			// Self needs no roster proof: this frame already authenticated the
 			// sender in this chat, and a group roster lists only one namespace

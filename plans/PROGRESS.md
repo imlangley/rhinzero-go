@@ -1,5 +1,93 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Local iOS quote sticker (.qc/.iqc) — 2026-12-03 (implemented; not deployed)
+
+- Operator direction after the VPS inventory (2 vCPU, 908 MB RAM, no Chromium
+  binary but all shared libs): use the light native path. Unify `.qc`/`.iqc`
+  into one local renderer: square 1:1, blurred background default, real context
+  (DM = personal bubble; group = sender header; quote block only when the
+  inbound actually quotes; display names, never phone/LID digits).
+- Implemented `internal/media/quote` in pure Go (no browser, no provider call,
+  no per-request process): 1024×1024 canvas, static blurred backdrop computed
+  once per process, rounded iOS bubble, group sender header, quote block with
+  green accent bar, WIB timestamp; body text wrapped and scaled as one cluster.
+  SF-Pro.ttf resolved at runtime (`RHINZERO_IOS_FONT`, `<exe>/data`, CWD `data`,
+  `/opt/rhinzero/data`), GoBold fallback when absent; unsupported glyphs become
+  spaces instead of tofu. Font stays untracked and license-unverified.
+- `.qc`, `.iqc`, `.iqc-wa` now share `iosQuoteSticker`; the Xterm
+  `/api/maker/iqc` call, the old placeholder bubble and the duplicate parser
+  were removed. One `parseIQCArgs(raw, cmd)` keeps the 512-rune cap and HH:MM
+  validation, defaults to WIB, and derives the usage hint from the typed name.
+  Send failure keeps `mediaSendFailed` (media-failure contract + `%w`).
+- Measured locally (i5-12500H, GOMAXPROCS=2): `quote.Render` 28.5 ms/op,
+  6.6 MB/op after precomputing the backdrop (was 869.9 ms/op); full
+  render→pure-Go 512 WebP pipeline 93.0 ms/op (no ffmpeg process). On the VPS
+  itself (AMD EPYC 7763, 2 vCPU, Linux/amd64 test binary): Render 43.4 ms/op,
+  full pipeline 152.0 ms/op. No live Xterm timing was taken, so "faster" rests
+  on removing the network round trip, not a measured side-by-side.
+- Evidence: quote package PASS (1024², non-blank, group+quote+long text, empty
+  reject); `./internal/commands` full PASS (33.9 s) including the new local
+  `.iqc/.iqc-wa` no-network sticker test and the send-failure contract; full
+  `./internal/app` PASS (404.7 s); `go build ./...`, `go vet ./...`, gofmt
+  clean. A group sample PNG was rendered and visually inspected (that run used
+  the GoBold fallback because the package CWD has no `data/`).
+- Not deployed; no service/DB/session change. Production needs SF-Pro.ttf
+  placed in the binary's data dir or `RHINZERO_IOS_FONT` set. Race, lint and
+  device rendering remain unverified.
+
+## AI context parity 1–5 — 2026-12-03 (research → implementation authorized)
+
+- Operator requests research then implementation of exactly: (1) real group
+  ephemeral/join-approval metadata, (2) compact per-turn group facts, (3) named
+  mentions/quote attribution and special quoted content, (4) complete private
+  self-statistics, (5) source-aware image-query planning. No authorization for
+  extra downloader tools, P2 rewrite, QR repair, persona changes or deploy/restart.
+- Baselines inspected: clean Go `main` at `86d6e8414687a25b03c4204d32fc83156bfde4ab`;
+  V1 HEAD `e368ae356a5617e95df90e0504532b4a91b7ea09`, read-only. V1 dirty
+  operator config/backup and PRODUCT.md are preserved and not read.
+- Research continues in the existing read-only sessions
+  `ses_dc5be4601ffexUAaWvMpOfMSC0` (1–3, pinned whatsmeow contracts/name sources)
+  and `ses_dc5be45ffffe0l2Zj3JSp9X6oK` (4–5, financial meanings/query rules).
+  Implementation lanes start only after the applicable research handoff.
+- Parent evidence path: metadata wire mapping → trusted matched-envelope
+  enrichment → actual provider prompt; exact namespace/no foreign-chat identity;
+  special quote protobuf → bounded untrusted summary; DM financial callback →
+  actual credit status, with no financial fields in group results; filtered
+  image-tool catalog → source-specific planning block. Synthetic regressions
+  must cover these paths and cancellation/unknown-source limits without WA.
+- All child lanes are read/edit only: no formatter/build/test/vet/lint/FFmpeg/
+  benchmark/install. Parent executes serial focused tests with GOMAXPROCS=2,
+  `-p 1 -parallel 1`, then one reconciled core gate. No service/DB/session change.
+- Research accepted; active implementation sessions have disjoint scopes:
+  `ses_dc5a8cf69fferDThfwGwKVLjQ8` (1–3 group/context/quote),
+  `ses_dc5a8cf62ffeJUpLdOjfn3dG4y` (4 private stats projection),
+  `ses_dc5a8cf60ffeWzpLCogCDoR9uS` (5 new image-planning block only).
+  Parent owns CatalogOptions callback and planner call wiring after handoffs.
+- Operator separately asks to understand local iOS quote generator before
+  combining `.qc`/`.iqc` as square local stickers. Designer read-only session
+  `ses_dc5a8cf6effexwxNa6zkSe19id` completed; user-owned generator/font untouched.
+  Source canvas explicitly exports 1024×1024 for aspectMode `1:1`, uniformly
+  contains the composition, and has 46 embedded Apple emoji; other emoji use
+  CDN/system fallback. Chromium is a new runtime prerequisite for faithful
+  Canvas2D reuse. SF-Pro.ttf has no accompanying redistribution license.
+  Playwright `browser_navigate` to the local file was refused (file protocol
+  blocked); no bypass, server/browser installation or pixel-proof claimed.
+  Quote-generator implementation requires separate direction/prerequisite
+  approval; active 1–5 lanes continue without those dependencies.
+- Operator explicitly requested the source `SF-Pro.ttf` be copied to ignored
+  `data/` alongside existing runtime fonts. Copied without overwrite to
+  `data/SF-Pro.ttf` (6,110,460 bytes); source and destination SHA-256 match
+  `216c8f70fc35fb8161d03a7f8ddf5fff5760e1879688d70eb20ed9779b8ff2e2`.
+  The font remains runtime-local/untracked; no license claim, deployment, or
+  redistribution made.
+- User confirmed desired layout is real-contextual: private chat uses personal
+  mode; group uses group header and includes a quote only when one exists; sender
+  name must be used instead of phone number. Renderer must prioritize lower
+  latency than API. Chromium cold-start may violate this; an answerLater page
+  asks whether to use native Go (fast/non-pixel-identical), warm Chromium
+  (measure latency/RAM), or benchmark both first. `.qc/.iqc` implementation
+  waits for this direction; AI 1–5 continues independently.
+
 ## Group member directory tool (2026-12-02, gates PASS; deployment follows)
 
 - Device test after 76377c6: native mention rendering works, but the model

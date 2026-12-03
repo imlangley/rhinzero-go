@@ -69,21 +69,24 @@ func (w *waAdapter) storeGroups(groups []commands.GroupSummary) {
 	w.groupListData = append([]commands.GroupSummary(nil), groups...)
 }
 
-// GroupInfo fetches one group's metadata, tagged with the bot's + viewer's
-// admin status (v1 infogc renders both).
-func (w *waAdapter) GroupInfo(ctx context.Context, groupJID, viewerJID string) (commands.GroupDetail, error) {
-	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
-	if err != nil {
-		return commands.GroupDetail{}, fmt.Errorf("wa adapter: group info: %w", err)
+// groupDetailFromInfo is the pure GroupInfo -> GroupDetail mapping: one
+// GetGroupInfo read already carries the live ephemeral timer (SECONDS) and the
+// parsed join-approval state, so neither is ever inferred. A nil info or empty
+// viewer leaves the corresponding fields unset instead of guessing.
+func groupDetailFromInfo(gi *types.GroupInfo, botJID, viewerJID string) commands.GroupDetail {
+	if gi == nil {
+		return commands.GroupDetail{}
 	}
 	rec := commands.GroupDetail{
-		JID:      gi.JID.String(),
-		Subject:  gi.Name,
-		Topic:    gi.Topic,
-		Created:  gi.GroupCreated,
-		Size:     gi.ParticipantCount,
-		Announce: gi.IsAnnounce,
-		Locked:   gi.IsLocked,
+		JID:              gi.JID.String(),
+		Subject:          gi.Name,
+		Topic:            gi.Topic,
+		Created:          gi.GroupCreated,
+		Size:             gi.ParticipantCount,
+		Announce:         gi.IsAnnounce,
+		Locked:           gi.IsLocked,
+		EphemeralSeconds: gi.DisappearingTimer,
+		JoinApproval:     gi.IsJoinApprovalRequired,
 	}
 	if !gi.OwnerJID.IsZero() {
 		rec.Owner = gi.OwnerJID.String()
@@ -92,14 +95,26 @@ func (w *waAdapter) GroupInfo(ctx context.Context, groupJID, viewerJID string) (
 		if p.IsAdmin || p.IsSuperAdmin {
 			rec.Admins = append(rec.Admins, p.JID.String())
 		}
-		if p.JID.String() == w.botJID {
+		if p.JID.String() == botJID {
 			rec.IsBotAdmin = p.IsAdmin || p.IsSuperAdmin
 		}
 		if viewerJID != "" && p.JID.String() == viewerJID {
 			rec.IsUserAdmin = p.IsAdmin || p.IsSuperAdmin
 		}
 	}
-	return rec, nil
+	return rec
+}
+
+// GroupInfo fetches one group's metadata, tagged with the bot's + viewer's
+// admin status (v1 infogc renders both). whatsmeow's GetGroupInfo always issues
+// the group IQ (no local metadata cache), so the disappearing timer (SECONDS)
+// and parsed join-approval state are live values, not stale defaults.
+func (w *waAdapter) GroupInfo(ctx context.Context, groupJID, viewerJID string) (commands.GroupDetail, error) {
+	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
+	if err != nil {
+		return commands.GroupDetail{}, fmt.Errorf("wa adapter: group info: %w", err)
+	}
+	return groupDetailFromInfo(gi, w.botJID, viewerJID), nil
 }
 
 // GroupMembers returns every participant JID of one group.

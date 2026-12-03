@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -68,6 +69,10 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	turn := req.Turn
 	turn.MemoryConsent = false
 	turn.SourceURLs = nil
+	// Caller-supplied group overlay is never trusted: clear it before the
+	// matched-envelope check so a stale/foreign turn cannot carry it forward.
+	turn.GroupFacts = nil
+	turn.Mentioned = nil
 	a.mu.Lock()
 	wiring := a.pending
 	a.mu.Unlock()
@@ -97,6 +102,11 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	}
 	if req.ToolContext.IsGroup {
 		turn.Recent = wiring.aiGroup.recent(req.ChatJID, time.Now())
+		mentioned, err := a.aiMentionedUsers(ctx, env, wiring.cmdDeps.BotJID, wiring.botLID, turn.Recent)
+		if err != nil {
+			return pel.TurnContext{}, err
+		}
+		turn.Mentioned = mentioned
 	}
 	turn.Access = &composer.AccessInput{IsOwner: req.ToolContext.IsOwner,
 		MentionedBot: mentionsBot(env, wiring.cmdDeps.BotJID, wiring.botLID)}
@@ -110,6 +120,18 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 			turn.Access.AdminKnown = true
 			turn.Access.IsAdmin = info.IsUserAdmin
 			turn.Access.IsBotAdmin = info.IsBotAdmin
+			// Same read, no extra network call: inline only stable facts.
+			turn.GroupFacts = &composer.GroupFactsInput{
+				ChatJID:          info.JID,
+				Subject:          info.Subject,
+				Description:      info.Topic,
+				MemberCount:      info.Size,
+				AdminCount:       len(info.Admins),
+				Announce:         info.Announce,
+				Locked:           info.Locked,
+				EphemeralSeconds: info.EphemeralSeconds,
+				BotAdmin:         info.IsBotAdmin,
+			}
 		}
 	}
 	turn.Actions = nil
@@ -145,7 +167,22 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	quoted.IsBot = quotedOwnBot(env, wiring.cmdDeps.BotJID, wiring.botLID)
 	quoted.IsCurrentSpeaker = !quoted.IsBot && (sameJID(env.Quoted.Participant, req.SenderJID) ||
 		sameJID(env.QuotedParticipantAlt, req.SenderJID) || sameJID(env.Quoted.Participant, env.SenderLID))
-	quoted.ContentUnavailable = env.Quoted.Text == "" && env.Quoted.Media.Kind == ingest.MediaNone
+	// Special payloads (poll/contact/location) have no text but are real
+	// quoted content, so they must not be reported as unavailable.
+	if strings.TrimSpace(quoted.Text) == "" {
+		quoted.Text = ai.SanitizeQuotedText(ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted))
+	}
+	quoted.ContentUnavailable = quoted.Text == "" && env.Quoted.Media.Kind == ingest.MediaNone
+	if who := quotedParticipantJID(env); who != "" {
+		quoted.SenderTag = jidUserPart(who)
+		name, err := a.aiDisplayName(ctx, env, who, turn.Recent)
+		if err != nil {
+			return pel.TurnContext{}, err
+		}
+		if name != "" {
+			quoted.SenderName = name
+		}
+	}
 	if quoted.IsBot && env.Quoted.StanzaID != "" && a.Store != nil {
 		action, found, err := a.Store.GetBotAction(ctx, env.ChatJID, env.Quoted.StanzaID)
 		if err != nil {

@@ -76,10 +76,22 @@ func (s *Service) PeekStatus(ctx context.Context, jid, pushName string, isOwner 
 	if err != nil {
 		return UserCreditStatus{}, err
 	}
-	return s.statusFromProfile(p, isOwner, customTiers), nil
+	return statusFromProfile(p, isOwner, customTiers), nil
 }
 
-func (s *Service) statusFromProfile(p *store.Profile, isOwner bool, customTiers map[string]int) UserCreditStatus {
+// StatusFromProfile projects an EXISTING profile snapshot into credit status.
+// It is pure: it never reads or writes the store and never resets a window.
+// It keeps statusFromProfile's existing semantics, including the unlimited
+// PeriodUsed anomaly (the remaining allowance); projection callers must treat
+// unlimited usage as unavailable rather than a used number.
+func StatusFromProfile(p *store.Profile, isOwner bool, customTiers map[string]int) UserCreditStatus {
+	if p == nil {
+		return UserCreditStatus{}
+	}
+	return statusFromProfile(p, isOwner, customTiers)
+}
+
+func statusFromProfile(p *store.Profile, isOwner bool, customTiers map[string]int) UserCreditStatus {
 	status := UserCreditStatus{
 		JID:          p.JID,
 		Name:         p.PushName,

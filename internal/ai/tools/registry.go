@@ -73,6 +73,10 @@ type CatalogOptions struct {
 	// chatJID is authoritative and never model-controlled; the backend must
 	// return Allowed=false for unverified digit/PN/LID guesses or outsiders.
 	UserInfoBackend func(ctx context.Context, chatJID, viewerJID, targetJID string, isGroup bool) (ToolUserInfo, error)
+	// SelfStatsBackend loads the CURRENT private speaker's profile plus live
+	// credit status. senderJID/isOwner are authoritative; the model never picks
+	// a target. Group turns must not call it (group output carries no money).
+	SelfStatsBackend func(ctx context.Context, senderJID string, isOwner bool) (ToolSelfStats, error)
 }
 
 // ToolGroupInfo is the privacy whitelist the parent may pass to group tools.
@@ -102,6 +106,32 @@ type ToolGroupMember struct {
 	JID   string
 	Name  string
 	Admin bool
+}
+
+// ToolSelfStats is the current private speaker's own profile plus live credit
+// status. HasProfile=false means no row exists (the tool reports no-data, not
+// invented zeros). Credit pointers are nil when a number is not meaningful
+// (owner unlimited, the unlimited PeriodUsed anomaly, or a stale profile
+// window) so the model cannot present a fabricated value. WindowCurrent says
+// whether the profile snapshot belongs to WindowKey.
+type ToolSelfStats struct {
+	HasProfile         bool
+	JID                string
+	Plan               string
+	Affinity           string // effective/computed tier
+	StoredAffinity     string // explicit valid override, reported separately
+	XP                 int64
+	AIUsageCount       int64
+	CommandCount       int64
+	MemberSince        string // RFC3339Nano, empty when unknown
+	ProfileUpdatedAt   string // RFC3339Nano; approximate activity, not exact last-seen
+	TopupCreditBalance int64
+	PeriodCreditUsed   *int64
+	PlanRemaining      *int64
+	TotalRemaining     *int64
+	Unlimited          bool
+	WindowKey          string // current WIB window the profile must match
+	WindowCurrent      bool   // profile snapshot belongs to WindowKey
 }
 
 // ToolUserInfo is the allow/deny view for get_user_info. About is the
