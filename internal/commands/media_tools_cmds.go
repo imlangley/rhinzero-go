@@ -1113,53 +1113,24 @@ const iqcUsage = " `.iqc <teks>` atau `.iqc <teks> --timestamp=19:00`"
 
 func (m *mediaToolsRegistry) iqcCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		env := cc.Envelope
-		// Local validation first: no adapter, no key, no download needed to
-		// reject bad text or a bad timestamp.
-		text, timestamp, err := parseIQCArgs(env.RawArgs, env.Command)
+		text, timestamp, err := parseIQCArgs(cc.Envelope.RawArgs, cc.Envelope.Command)
 		if err != nil {
 			return err
 		}
-		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		emoji := "ios"
-		if strings.Contains(strings.ToLower(env.Command), "wa") {
-			emoji = "whatsapp"
-		}
-		if _, _, configured := m.u.xterm(); !configured {
-			return &dispatch.UsageError{Message: "XTERM_API_KEY belum dikonfigurasi"}
-		}
-		body, err := m.xtermGet(ctx, "/api/maker/iqc", url.Values{
-			"text": {text}, "emojiType": {emoji}, "timestamp": {timestamp},
-		}, maxMediaToolImageBytes)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("iqc: %w", err)
-		}
-		if err := validateImageBytes(body); err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("iqc: %w", err)
-		}
-		if err := m.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "", body); err != nil {
-			return mediaSendFailed(cc, "iqc send", err)
-		}
-		return nil
+		return m.deps.iosQuoteSticker(ctx, cc, text, timestamp)
 	}
 }
 
-// parseIQCArgs splits v1's `text --timestamp=HH:MM` shape. Text must be present
-// and within maxMediaToolText (refused, never truncated); an explicit timestamp
-// must be HH:MM (a bad one is a usage miss), otherwise the WIB clock is used
-// (Asia/Jakarta, a fixed +7 offset — no DST, so no tzdata dependency).
+// parseIQCArgs splits v1's `text --timestamp=HH:MM` shape for .qc/.iqc. Text
+// must be present and within maxMediaToolText (refused, never truncated); an
+// explicit timestamp must be HH:MM (a bad one is a usage miss), otherwise the
+// WIB clock is used (Asia/Jakarta, a fixed +7 offset — no DST, so no tzdata
+// dependency).
 func parseIQCArgs(raw, cmd string) (text, timestamp string, err error) {
-	_ = cmd
+	usage := " `." + cmd + " <teks>` atau `." + cmd + " <teks> --timestamp=19:00`"
 	text = strings.TrimSpace(strings.SplitN(raw, "--", 2)[0])
 	if text == "" {
-		return "", "", &dispatch.UsageError{Message: iqcUsage}
+		return "", "", &dispatch.UsageError{Message: usage}
 	}
 	if len(text) > maxMediaToolText {
 		return "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
@@ -1169,7 +1140,7 @@ func parseIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 		timestamp = strings.TrimSpace(strings.SplitN(after, "--", 2)[0])
 	}
 	if timestamp != "" && !hhmmRe.MatchString(timestamp) {
-		return "", "", &dispatch.UsageError{Message: "format timestamp harus HH:MM, contoh `.iqc halo --timestamp=19:00`"}
+		return "", "", &dispatch.UsageError{Message: "format timestamp harus HH:MM, contoh `." + cmd + " halo --timestamp=19:00`"}
 	}
 	if timestamp == "" {
 		timestamp = time.Now().In(wibZone()).Format("15:04")

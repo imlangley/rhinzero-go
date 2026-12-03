@@ -8,7 +8,6 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"image/draw"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -170,22 +169,6 @@ func drawMemeCaption(dst *image.NRGBA, text string, top bool) {
 		d.Dot = fixed.P(x, baseline)
 		d.DrawString(line)
 	}
-}
-
-// renderChatBubble draws a green WhatsApp-style bubble on a dark background.
-// The bubble height scales with the text length; the sticker pipeline does
-// the 512 fit + WebP encode afterwards.
-func renderChatBubble(text, sender string) *image.NRGBA {
-	const w, lineH = 512, 28
-	lines := len(text)/38 + 1
-	h := 96 + lines*lineH
-	canvas := imaging.New(w, h, color.NRGBA{R: 12, G: 27, B: 20})
-	bubble := color.NRGBA{R: 0, G: 11, B: 24} // v1 dark-mode bubble green
-	draw.Draw(canvas, image.Rect(16, 16, w-16, h-16), &image.Uniform{bubble}, image.Point{}, draw.Src)
-	// A pale strip as the "sender" row keeps the template readable even
-	// without a font renderer.
-	draw.Draw(canvas, image.Rect(28, 28, w-28, 40), &image.Uniform{color.NRGBA{R: 120, G: 200, B: 140}}, image.Point{}, draw.Src)
-	return canvas
 }
 
 // renderTriggered flattens the input through the classic v1 "triggered"

@@ -1232,27 +1232,30 @@ func TestParseIQCArgs(t *testing.T) {
 	}
 }
 
-func TestIQCEmojiTypeFromTypedCommand(t *testing.T) {
-	for _, tc := range []struct{ cmd, want string }{
-		{"iqc", "ios"},
-		{"iqc-wa", "whatsapp"},
-	} {
-		h := newMediaToolsHarness(t)
-		var seen string
-		h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-			if strings.Contains(rawURL, "/api/maker/iqc") {
-				u, _ := url.Parse(rawURL)
-				seen = u.Query().Get("emojiType")
+// TestIQCLocalSticker: .iqc and .iqc-wa both render the same square local
+// sticker now — no provider call, no key, no image send. The old Xterm
+// emojiType split is gone with the remote renderer.
+func TestIQCLocalSticker(t *testing.T) {
+	for _, cmd := range []string{"iqc", "iqc-wa"} {
+		t.Run(cmd, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			cc := h.cc(cmd, ingest.MediaNone, "halo")
+			if err := h.m.iqcCmd()(context.Background(), cc); err != nil {
+				t.Fatalf("%s: %v", cmd, err)
 			}
-			return h.routeGet(rawURL)
-		}
-		cc := h.cc(tc.cmd, ingest.MediaNone, "halo")
-		if err := h.m.iqcCmd()(context.Background(), cc); err != nil {
-			t.Fatalf("%s: %v", tc.cmd, err)
-		}
-		if seen != tc.want {
-			t.Errorf("%s emojiType = %q, want %q", tc.cmd, seen, tc.want)
-		}
+			if h.gets != 0 || len(h.postBodies) != 0 {
+				t.Fatalf("%s touched the network: gets=%d posts=%d", cmd, h.gets, len(h.postBodies))
+			}
+			if len(h.media.images) != 0 {
+				t.Fatalf("%s sent %d images, want none", cmd, len(h.media.images))
+			}
+			if len(h.media.stickers) != 1 {
+				t.Fatalf("%s stickers = %d, want 1", cmd, len(h.media.stickers))
+			}
+			if !bytes.HasPrefix(h.media.stickers[0], []byte("RIFF")) {
+				t.Fatal("local sticker output is not WebP")
+			}
+		})
 	}
 }
 
