@@ -226,29 +226,70 @@ func alignedSNR(ref, test []byte, rate int) float64 {
 		probe = 8000
 	}
 	bestLag, bestCorr := 0, math.Inf(-1)
-	maxLag := rate / 20 // ±50 ms
+	// Both sides are ffmpeg-decoded to the same rate, so the remaining codec
+	// delay is only a few samples; a wide search would lock onto a periodic
+	// peak of the sweep instead. Start past the largest lag so negative lags
+	// have valid samples on both sides.
+	maxLag := rate / 800
+	if maxLag < 8 {
+		maxLag = 8
+	}
+	start0 := maxLag
+	if start0+probe+maxLag > len(r) {
+		start0 = 0
+	}
 	for lag := -maxLag; lag <= maxLag; lag++ {
-		startT := lag
-		if startT < 0 || startT+probe > len(t) {
+		startT := start0 + lag
+		if startT < 0 || startT+probe+1 > len(t) || start0+probe > len(r) {
 			continue
 		}
 		var corr float64
 		for i := 0; i < probe; i++ {
-			corr += float64(r[i]) * float64(t[startT+i])
+			corr += float64(r[start0+i]) * float64(t[startT+i])
 		}
 		if corr > bestCorr {
 			bestCorr, bestLag = corr, lag
 		}
 	}
+	// Refine per window below; a single global sub-sample delay would still
+	// drift across ten seconds.
+	// Codec delay drifts by a few samples over ten seconds (AAC priming and
+	// resampler phase), so a single global lag cannot align the whole file.
+	// Re-align each 0.5 s window around the previous lag before accumulating.
+	win := rate / 2
+	if win > len(r) {
+		win = len(r)
+	}
 	var sig, noise float64
-	for i := 0; i < len(r); i++ {
-		j := i + bestLag
-		if j < 0 || j >= len(t) {
-			continue
+	lag := bestLag
+	for start := start0; start+win <= len(r); start += win {
+		localLag, localCorr := lag, math.Inf(-1)
+		for l := lag - 5; l <= lag+5; l++ {
+			j := start + l
+			if j < 0 || j+win+1 > len(t) {
+				continue
+			}
+			var corr float64
+			for i := 0; i < win; i++ {
+				corr += float64(r[start+i]) * float64(t[j+i])
+			}
+			if corr > localCorr {
+				localCorr, localLag = corr, l
+			}
 		}
-		sig += float64(r[i]) * float64(r[i])
-		d := float64(r[i] - t[j])
-		noise += d * d
+		// Integer alignment is enough here: both sides are decoded by the same
+		// ffmpeg resampler, and linear fractional interpolation distorts the
+		// sweep more than the sub-sample delay it recovers.
+		for i := 0; i < win; i++ {
+			j := start + localLag + i
+			if j < 0 || j >= len(t) {
+				continue
+			}
+			sig += float64(r[start+i]) * float64(r[start+i])
+			d := float64(r[start+i]) - float64(t[j])
+			noise += d * d
+		}
+		lag = localLag
 	}
 	if noise == 0 {
 		return 99

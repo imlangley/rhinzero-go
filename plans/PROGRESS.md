@@ -1,5 +1,37 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Local media benchmark + ladder tuning (2026-12-03)
+
+- Added `benchmarks/` (fixtures, Go matrix, real v1 Node script, report). Scope:
+  static/animated/sound stickers, Opus bitrates, `.qc` render/encode, and
+  converters. Network/provider commands and device rendering are explicitly out
+  of scope. Fixtures are synthetic; no operator media, names, config or secrets.
+- Local Windows i5-12500H, Go 1.27.4, GOMAXPROCS=2, ffmpeg N-127054; Node
+  v26.13.1 + sharp 0.35.5. Full report:
+  `benchmarks/results/windows-i5-12500h-20261203T125718Z/summary.md`.
+- Static: skipping the doomed VP8L attempt for large JPEG/PNG cut photo
+  `ConvertToSticker` from 198.1 to 77.1 ms and detail from 295.2 to 145.5 ms.
+  ffmpeg static `-threads 1` beats auto (141 vs 159 ms detail). v1 sharp is
+  still faster (34.3/58.5 ms) and smaller (2,600/44,500 B vs 2,928/62,988 B);
+  Go wins on lossless text/flat quality but is slower (79.8/90.2 ms vs
+  22.5/22.8 ms). Do not claim static speed parity with sharp.
+- Animated ladder now has a quality floor (q20 only at the 192 px last resort)
+  and a 30 fps top rung. Measured end-to-end: moderate `320/10/q40` 384,368 B,
+  100 frames, SSIM 0.962 (old `384/12/q20`: 439,128 B, 120 frames, 0.944);
+  hard `224/6/q60` 356,394 B, 60 frames, 0.900 (old `192/4/q80`: 255,984 B,
+  40 frames, 0.895); smooth `512/30/q60` 408,064 B, 300 frames, 0.995 (old
+  `512/15/q80`: 246,336 B, 150 frames, 0.995). All stay at 10 s under 500 KiB.
+  This deliberately trades the old resolution-first rule for quality/fluidity;
+  SSIM and frame counts above are the evidence.
+- Sound: 48 kbps Opus 69,410 B / 17.68 dB aligned SNR; 96 kbps 150,757 B /
+  21.90 dB. Keep 48 kbps. Go waveform 0.5 ms vs v1 45.5 ms; sound end-to-end
+  1,424 ms. `.qc` image render 18.1 ms, encode 99.4 ms, pipeline 116.0 ms.
+  Converters: mp4 585 ms, mp3 96 ms, opus 130 ms, png 293 ms, jpeg 58 ms.
+- v1 animated comparison is blocked on this Windows host because its
+  `-vsync 0` is rejected by ffmpeg 2026; the VPS ffmpeg 6.1 accepts it. VPS run
+  and device verification are still pending. Full gates rerun after the ladder
+  change; deploy follows the commit.
+
 ## Sticker budgets + proto fields (2026-12-03)
 
 - Research (`C:\Users\Rhin\AppData\Local\Temp\opencode\sticker-constraints-research.md`)

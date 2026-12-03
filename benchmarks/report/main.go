@@ -152,7 +152,7 @@ func main() {
 	if err := os.WriteFile(filepath.Join(*dir, "summary.json"), append(raw, '\n'), 0o644); err != nil {
 		fatal(err)
 	}
-	md := renderMarkdown(list, *dir)
+	md := renderMarkdown(list, rows, *dir)
 	if err := os.WriteFile(filepath.Join(*dir, "summary.md"), []byte(md), 0o644); err != nil {
 		fatal(err)
 	}
@@ -235,7 +235,7 @@ func buildSummary(list []*agg, dir string) map[string]any {
 	return map[string]any{"groups": out, "meta": meta}
 }
 
-func renderMarkdown(list []*agg, dir string) string {
+func renderMarkdown(list []*agg, rows []row, dir string) string {
 	var b strings.Builder
 	b.WriteString("# Local media benchmark\n\n")
 	b.WriteString("Synthetic fixtures; Go vs the real v1 Node pipeline. ")
@@ -250,7 +250,7 @@ func renderMarkdown(list []*agg, dir string) string {
 			continue
 		}
 		b.WriteString("## " + name + "\n\n")
-		for _, key := range []string{"host", "os", "arch", "go_version", "gomaxprocs", "ffmpeg", "node_version", "sharp_version", "v1_head", "cpu_model", "cpu_count"} {
+		for _, key := range []string{"host", "os", "arch", "go_version", "gomaxprocs", "ffmpeg", "node_version", "platform", "sharp_version", "v1_head", "cpu_model", "cpu_count"} {
 			if v, ok := m[key]; ok && fmt.Sprint(v) != "" {
 				fmt.Fprintf(&b, "- %s: %v\n", key, v)
 			}
@@ -265,7 +265,7 @@ func renderMarkdown(list []*agg, dir string) string {
 			continue
 		}
 		fmt.Fprintf(&b, "| %s | %s | %d | %s | %.1f | %.1f | %s | %s |\n",
-			g.Fixture, g.Pipeline, g.N, fmtOpt(g.Bytes), median(g.Times), minOf(g.Times), fmtOpt(g.SSIM), g.Encoder)
+			g.Fixture, g.Pipeline, g.N, fmtOpt(g.Bytes), median(g.Times), minOf(g.Times), fmtSSIM(g.SSIM), g.Encoder)
 	}
 
 	b.WriteString("\n## Animated stickers (end-to-end)\n\n")
@@ -275,25 +275,25 @@ func renderMarkdown(list []*agg, dir string) string {
 			continue
 		}
 		fmt.Fprintf(&b, "| %s | %s | %d | %s | %.1f | %d | %d | %s | %s | %s |\n",
-			g.Fixture, g.Pipeline, g.N, fmtOpt(g.Bytes), median(g.Times), g.Frames, g.Duration, fmtOpt(g.SSIM), fmtOpt(g.SSIMMin), g.Tier)
+			g.Fixture, g.Pipeline, g.N, fmtOpt(g.Bytes), median(g.Times), g.Frames, g.Duration, fmtSSIM(g.SSIM), fmtSSIM(g.SSIMMin), g.Tier)
 	}
 
 	b.WriteString("\n## Fixed rungs (10 s)\n\n")
-	b.WriteString("| fixture | rung | bytes | median ms |\n|---|---|---:|---:|\n")
+	b.WriteString("| fixture | rung | bytes | median ms | SSIM | SSIM min |\n|---|---|---:|---:|---:|---:|\n")
 	for _, g := range list {
 		if g.Scenario != "sticker-animated" || g.Pipeline != "go-rung" {
 			continue
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %.1f |\n", g.Fixture, g.Rung, fmtOpt(g.Bytes), median(g.Times))
+		fmt.Fprintf(&b, "| %s | %s | %s | %.1f | %s | %s |\n", g.Fixture, g.Rung, fmtOpt(g.Bytes), median(g.Times), fmtSSIM(g.SSIM), fmtSSIM(g.SSIMMin))
 	}
 
 	b.WriteString("\n## Encoder variants (video-moderate, 384/12/q60)\n\n")
-	b.WriteString("| variant | bytes | median ms |\n|---|---:|---:|\n")
+	b.WriteString("| variant | bytes | median ms | SSIM |\n|---|---:|---:|---:|\n")
 	for _, g := range list {
 		if g.Pipeline != "go-variant" {
 			continue
 		}
-		fmt.Fprintf(&b, "| %s | %s | %.1f |\n", g.Rung, fmtOpt(g.Bytes), median(g.Times))
+		fmt.Fprintf(&b, "| %s | %s | %.1f | %s |\n", g.Rung, fmtOpt(g.Bytes), median(g.Times), fmtSSIM(g.SSIM))
 	}
 
 	b.WriteString("\n## Sound sticker\n\n")
@@ -322,6 +322,28 @@ func renderMarkdown(list []*agg, dir string) string {
 			continue
 		}
 		fmt.Fprintf(&b, "| %s | %d | %s | %.1f |\n", g.Pipeline, g.N, fmtOpt(g.Bytes), median(g.Times))
+	}
+
+	b.WriteString("\n## Blocked / failed rows\n\n")
+	failures := map[string]int{}
+	for _, r := range rows {
+		if r.Error == "" {
+			continue
+		}
+		key := fmt.Sprintf("%s %s/%s: %s", r.Runtime, r.Scenario, r.Pipeline, r.Error)
+		failures[key]++
+	}
+	if len(failures) == 0 {
+		b.WriteString("- none\n")
+	} else {
+		keys := make([]string, 0, len(failures))
+		for key := range failures {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			fmt.Fprintf(&b, "- %d× %s\n", failures[key], key)
+		}
 	}
 
 	b.WriteString("\n## Notes\n\n")
@@ -375,6 +397,13 @@ func fmtOpt(values []float64) string {
 		return "-"
 	}
 	return fmt.Sprintf("%.0f", median(values))
+}
+
+func fmtSSIM(values []float64) string {
+	if len(values) == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.3f", median(values))
 }
 
 func fatal(err any) {

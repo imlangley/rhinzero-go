@@ -1,0 +1,10 @@
+{
+  "arch": "amd64",
+  "ffmpeg": "ffmpeg version N-127054-g9d3f0f2c58-20261001 Copyright (c) 2000-2026 the FFmpeg developers\r",
+  "generated_at": "2026-12-03T12:57:19Z",
+  "go_version": "go1.27.4",
+  "gomaxprocs": 2,
+  "host": "Langley",
+  "num_cpu": 16,
+  "os": "windows"
+}

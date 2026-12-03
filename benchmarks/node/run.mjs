@@ -162,6 +162,12 @@ async function main() {
   const fixturesDir = path.resolve(args.fixtures);
   const outDir = path.resolve(args.out);
 
+  // v1 prefers the ffmpeg-static package path even when its binary was not
+  // downloaded; force the same system ffmpeg the Go harness uses so both
+  // pipelines run on one binary. Must happen before importing v1 modules.
+  if (!process.env.FFMPEG_BINARY) process.env.FFMPEG_BINARY = "ffmpeg";
+  if (!process.env.FFPROBE_BINARY) process.env.FFPROBE_BINARY = "ffprobe";
+
   if (!(await exists(v1Root))) die(`v1 root does not exist: ${v1Root}`);
   await fsp.mkdir(path.join(outDir, "v1"), { recursive: true });
 

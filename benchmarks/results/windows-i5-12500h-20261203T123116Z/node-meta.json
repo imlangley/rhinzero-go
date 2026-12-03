@@ -1,0 +1,19 @@
+{
+  "runtime": "node",
+  "node_version": "v26.13.1",
+  "platform": "win32",
+  "arch": "x64",
+  "host": "Langley",
+  "cpu_model": "12th Gen Intel(R) Core(TM) i5-12500H",
+  "cpu_count": 16,
+  "total_mem_bytes": 16831721472,
+  "v1_root": "C:\\Users\\Rhin\\Documents\\GitHub\\rhinzero",
+  "v1_head": "e368ae356a5617e95df90e0504532b4a91b7ea09",
+  "sharp_version": "0.35.5",
+  "ffmpeg_binary": "ffmpeg",
+  "ffprobe_binary": "ffprobe",
+  "ladder": null,
+  "ladder_note": "v1 exif.js does not export VIDEO_WEBP_LADDER",
+  "runs": 3,
+  "only": "all"
+}

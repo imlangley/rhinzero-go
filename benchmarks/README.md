@@ -109,6 +109,10 @@ pre-skip make raw sample-by-sample comparison meaningless.
   ffmpeg. Process spawn is part of the measured wall-clock time for both.
 - Node's `writeExifImg`/`writeExifVid` write a temp file and the harness reads
   it back; that I/O is outside the timed call, matching how v1 returns a path.
+- v1's animated path passes `-vsync 0`; ffmpeg 7+ removed that alias, so on a
+  host with a very new ffmpeg the v1 animated rows fail with
+  `Unrecognized option 'vsync'`. The VPS ffmpeg 6.1 accepts it. Use the VPS run
+  for the animated v1 comparison and keep the local failure rows visible.
 - Median of 3 runs is the default. A single run is not evidence; keep the raw
   JSONL when changing the ladder.
 

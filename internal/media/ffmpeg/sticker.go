@@ -52,8 +52,10 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 	}
 
 	if !isVideo {
-		if out, tier, ok := pureGoStaticSticker(inputBytes, meta); ok {
-			return out, tier, nil
+		if shouldTryPureGo(inputBytes) {
+			if out, tier, ok := pureGoStaticSticker(inputBytes, meta); ok {
+				return out, tier, nil
+			}
 		}
 		r := NewRunner()
 		if !r.Available() {
@@ -108,6 +110,21 @@ func pureGoStaticSticker(src []byte, meta sticker.Metadata) ([]byte, TierUsed, b
 		return nil, TierUsed{}, false
 	}
 	return pureGoStaticImage(decoded, meta)
+}
+
+// shouldTryPureGo skips the lossless VP8L attempt when it is almost certain to
+// miss the 100 KiB static budget: a 512px lossless photo/detailed PNG is
+// hundreds of KiB, so the attempt only adds a full decode+encode before the
+// ffmpeg ladder runs. JPEG and large PNG inputs go straight to the ladder;
+// flat/text/alpha PNGs keep the lossless quality win.
+func shouldTryPureGo(src []byte) bool {
+	if len(src) >= 2 && src[0] == 0xFF && src[1] == 0xD8 && len(src) > 128*1024 {
+		return false // large JPEG: photo-like, lossless will not fit 100 KiB
+	}
+	if len(src) > 256*1024 {
+		return false // large PNG (or other still container)
+	}
+	return true
 }
 
 // pureGoStaticImage is pureGoStaticSticker's core: resize, WebP, EXIF and the

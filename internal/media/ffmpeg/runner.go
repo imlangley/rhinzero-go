@@ -115,7 +115,9 @@ func (r *Runner) EncodeImageToWebP(ctx context.Context, src []byte, tier Tier) (
 		"-q:v", fmt.Sprintf("%d", tier.Quality),
 		"-compression_level", "2",
 		"-preset", "icon",
-		"-threads", "0",
+		// One thread beats auto on a 512px still: the thread pool costs more
+		// than it saves at this size (benchmark: 141ms vs 159ms detail).
+		"-threads", "1",
 		"-loop", "0",
 		"-f", "webp",
 	}
@@ -137,7 +139,9 @@ func (r *Runner) EncodeVideoToWebP(ctx context.Context, src []byte, t Tier, dura
 		"-loop", "0",
 		"-preset", "icon",
 		"-q:v", fmt.Sprintf("%d", t.Quality),
-		"-threads", "0",
+		// One thread beats auto on 512px animation too (benchmark: 1.68s vs
+		// 1.76s for 10s smooth at 512/15/q80); it also leaves a VPS core free.
+		"-threads", "1",
 		"-an",
 		"-fps_mode", "passthrough",
 		"-f", "webp",
