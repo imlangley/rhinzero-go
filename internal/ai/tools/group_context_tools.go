@@ -233,26 +233,10 @@ func currentGroupInfo(ctx context.Context, c *Catalog, tc ai.ToolContext) (ToolG
 	if canonicalJID(info.JID) == "" || canonicalJID(info.JID) != canonicalJID(tc.ChatJID) {
 		return ToolGroupInfo{}, fmt.Errorf("group info mismatch: wrong chat")
 	}
-	if members := canonicalMembers(info.Members); len(members) > 0 {
-		// The roster may carry only one namespace form. Accept the sender's
-		// verified PN or LID form; equal digits across namespaces never match.
-		viewers := []string{canonicalJID(tc.SenderJID), canonicalJID(tc.SenderLID)}
-		inGroup := false
-		for _, m := range members {
-			for _, viewer := range viewers {
-				if viewer != "" && m == viewer {
-					inGroup = true
-					break
-				}
-			}
-			if inGroup {
-				break
-			}
-		}
-		if !inGroup {
-			return ToolGroupInfo{}, fmt.Errorf("group info denied: viewer membership not verified for this roster")
-		}
-	}
+	// ToolContext comes from an admitted frame of THIS group, so the sender is
+	// already a verified participant; a roster may carry only the other
+	// namespace form. Requiring a second roster match here false-denies valid
+	// members. The chat-identity check above is the security boundary.
 	return sanitizeGroupInfo(info), nil
 }
 

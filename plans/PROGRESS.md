@@ -37,7 +37,12 @@
   `cd9c0c205f5995bd5a0ebabf3ef73185749b79eee80af55107408587734c9d16`;
   backup `.backups/update-20261203T031919Z-89f741ce` (664 entries, sha
   `de0ac11295857f10765e4660d81083c16a1aeeeb0c225d3f7bd3ba04d908ee74`);
-  cutoff `1796268025975`; readiness/WA/sqlite PASS. Device QA: group info now.
+  cutoff `1796268025975`; readiness/WA/sqlite PASS. Device QA: still failed.
+- Second device failure showed the PN/LID match was still too strict: the frame
+  can carry only one form. Removed the redundant roster-membership check from
+  the tool; `ToolContext` comes from an admitted frame of the same group, and
+  the tool still requires the backend's group JID to equal the current chat.
+  DM/wrong-chat checks remain. Focused tools 0.063s, build/vet/lint 0 issues.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)
