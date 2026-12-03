@@ -209,6 +209,22 @@ type GroupLister interface {
 	SendMentions(ctx context.Context, chatJID, quotedID, quotedSender, text string, mentions []string) error
 }
 
+// GroupMemberName is one verified participant of a group as the AI roster tool
+// may show it: a canonical JID plus an optional display name. No About, phone
+// or private profile fields.
+type GroupMemberName struct {
+	JID  string
+	Name string
+}
+
+// GroupMemberDirectory is the OPTIONAL richer roster surface the AI member
+// tool uses. It stays separate from GroupLister so existing fakes/adapters
+// remain valid; the WhatsApp adapter implements it from one bounded
+// GetGroupInfo read.
+type GroupMemberDirectory interface {
+	GroupMemberNames(ctx context.Context, groupJID string) ([]GroupMemberName, error)
+}
+
 // ErrGroupListRateLimited marks a joined-group listing that WhatsApp refused
 // with a 429. Callers turn it into an operator hint; it is never retried.
 var ErrGroupListRateLimited = errors.New("commands: whatsapp rate-limited the group list")

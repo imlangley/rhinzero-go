@@ -33,6 +33,7 @@ func (c *Catalog) injectBuiltins() {
 		newUserInfoTool(c),
 		newGroupStatsTool(c),
 		newGroupLeaderboardTool(c),
+		newGroupMembersTool(c),
 		newUserFactsTool(c),
 		newAnimeSearchTool(c),
 	}

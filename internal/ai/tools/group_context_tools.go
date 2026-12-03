@@ -33,6 +33,10 @@ const (
 	chatAdminListMax  = 25
 	chatLeaderMax     = 25
 	chatArgsMaxByte   = 8 << 10
+
+	groupMemberListMax     = 50
+	groupMemberListDefault = 30
+	groupMemberNameMax     = 80
 )
 
 func decodeChatArgs(raw json.RawMessage, dst any) error {
@@ -539,6 +543,98 @@ func newGroupStatsTool(c *Catalog) ai.Tool {
 			return marshalChatResult(map[string]any{"ok": true, "data": data}, "members", chatToolOutputMax)
 		},
 	}
+}
+
+// groupMembersTool offers the current-group roster only inside a group chat.
+// The chat JID always comes from the trusted ToolContext, never model args.
+type groupMembersTool struct {
+	webTool
+}
+
+func (t groupMembersTool) Eligible(tc ai.ToolContext) bool { return tc.IsGroup }
+
+func newGroupMembersTool(c *Catalog) ai.Tool {
+	return groupMembersTool{webTool{
+		catalog:     c,
+		name:        "get_group_members",
+		description: "List members of the CURRENT group chat so you can mention/tag them: display name (when known) plus @userpart mention handle and an (admin) marker. Optional query filters by name or userpart; limit 1-50 (default 30). Never another chat, invite links, phone digits beyond the visible JID userpart, or private profiles.",
+		parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"number"}}}`),
+		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
+			var args struct {
+				Query string          `json:"query"`
+				Limit json.RawMessage `json:"limit"`
+			}
+			if err := decodeChatArgs(rawArgs, &args); err != nil {
+				return "", err
+			}
+			if !tc.IsGroup || !strings.HasSuffix(tc.ChatJID, "@g.us") {
+				return "", fmt.Errorf("not a group chat")
+			}
+			if c.opts.GroupMembersBackend == nil {
+				return "", fmt.Errorf("group members unavailable: no trusted source")
+			}
+			if len(args.Limit) > 0 {
+				t := bytes.TrimSpace(args.Limit)
+				if len(t) == 0 || (t[0] < '0' || t[0] > '9') {
+					return "", fmt.Errorf("invalid member limit")
+				}
+			}
+			limit := groupMemberListDefault
+			if n, ok := flexibleNumber(args.Limit); ok {
+				limit = clampFloatToInt(n, 1, groupMemberListMax)
+			}
+			query := strings.ToLower(strings.TrimSpace(args.Query))
+			if err := ctx.Err(); err != nil {
+				return "", fmt.Errorf("tools: %w", err)
+			}
+			members, err := c.opts.GroupMembersBackend(ctx, tc.ChatJID)
+			if err != nil {
+				return "", fmt.Errorf("group members unavailable: %w", err)
+			}
+			lines := make([]string, 0, limit)
+			total := 0
+			for _, m := range members {
+				jid := canonicalJID(m.JID)
+				if jid == "" {
+					continue
+				}
+				local, ns := jidNamespace(jid)
+				if ns != "s.whatsapp.net" && ns != "lid" {
+					continue
+				}
+				name := sanitizeChatField(m.Name, groupMemberNameMax)
+				if query != "" && !strings.Contains(strings.ToLower(name), query) && !strings.Contains(strings.ToLower(local), query) {
+					continue
+				}
+				total++
+				if len(lines) >= limit {
+					continue
+				}
+				line := "@" + local
+				if name != "" {
+					line = fmt.Sprintf("%s (@%s)", name, local)
+				}
+				if m.Admin {
+					line += " (admin)"
+				}
+				lines = append(lines, line)
+			}
+			if len(lines) == 0 {
+				return "No matching members in this group.", nil
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "Members of this group (%d shown", len(lines))
+			if total > len(lines) {
+				fmt.Fprintf(&sb, ", %d matching", total)
+			}
+			sb.WriteString("):\n")
+			for _, line := range lines {
+				sb.WriteString(line)
+				sb.WriteByte('\n')
+			}
+			return truncateRunes(sb.String(), chatToolOutputMax), nil
+		},
+	}}
 }
 
 func newGroupLeaderboardTool(c *Catalog) ai.Tool {

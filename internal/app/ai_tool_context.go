@@ -192,6 +192,58 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 	return dto, nil
 }
 
+// aiGroupMembersBackend maps the trusted roster into the tools DTO for
+// get_group_members. Names come from the optional GroupMemberDirectory; a
+// lister without it still yields JIDs (no invented names). Admins come from
+// GroupInfo. Device suffixes are normalized by canonicalToolJID; the PN/LID
+// namespace is preserved, never derived from matching digits.
+func (a *App) aiGroupMembersBackend(ctx context.Context, deps *commands.Deps, groupJID string) ([]tools.ToolGroupMember, error) {
+	if deps == nil || deps.GroupLister == nil {
+		return nil, fmt.Errorf("group members unavailable: no trusted lister")
+	}
+	info, err := deps.GroupLister.GroupInfo(ctx, groupJID, "")
+	if err != nil {
+		return nil, fmt.Errorf("group members unavailable: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("tools: %w", err)
+	}
+	if canonicalToolJID(info.JID) != canonicalToolJID(groupJID) {
+		return nil, fmt.Errorf("group members mismatch: wrong chat")
+	}
+	admins := make(map[string]bool, len(info.Admins))
+	for _, raw := range info.Admins {
+		if c := canonicalToolJID(raw); c != "" {
+			admins[c] = true
+		}
+	}
+	var names []commands.GroupMemberName
+	if dir, ok := deps.GroupLister.(commands.GroupMemberDirectory); ok {
+		names, err = dir.GroupMemberNames(ctx, groupJID)
+	} else {
+		var jids []string
+		jids, err = deps.GroupLister.GroupMembers(ctx, groupJID)
+		for _, j := range jids {
+			names = append(names, commands.GroupMemberName{JID: j})
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("group members unavailable: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("tools: %w", err)
+	}
+	out := make([]tools.ToolGroupMember, 0, len(names))
+	for _, m := range names {
+		jid := canonicalToolJID(m.JID)
+		if jid == "" {
+			continue
+		}
+		out = append(out, tools.ToolGroupMember{JID: jid, Name: m.Name, Admin: admins[jid]})
+	}
+	return out, nil
+}
+
 // aiUserInfoBackend returns only chat-local, verified profile fields. Group
 // targets must be current members; DM lookups are self-only. About has no
 // trusted provider, so it stays empty.

@@ -65,6 +65,10 @@ type CatalogOptions struct {
 	// GroupInfoBackend supplies verified, chat-scoped group metadata from the
 	// parent's trusted GroupLister. Group tools never read WA metadata directly.
 	GroupInfoBackend func(ctx context.Context, groupJID, viewerJID string) (ToolGroupInfo, error)
+	// GroupMembersBackend supplies the current group's verified roster (names
+	// optional) for get_group_members. groupJID is authoritative and never
+	// model-controlled.
+	GroupMembersBackend func(ctx context.Context, groupJID string) ([]ToolGroupMember, error)
 	// UserInfoBackend resolves a chat-scoped member to a verified profile view.
 	// chatJID is authoritative and never model-controlled; the backend must
 	// return Allowed=false for unverified digit/PN/LID guesses or outsiders.
@@ -89,6 +93,15 @@ type ToolGroupInfo struct {
 	EphemeralH   int
 	JoinApproval bool
 	BotFeatures  map[string]bool
+}
+
+// ToolGroupMember is one roster entry for get_group_members: a canonical JID,
+// an optional display name and a chat-local admin flag. No About, phone or
+// private profile fields.
+type ToolGroupMember struct {
+	JID   string
+	Name  string
+	Admin bool
 }
 
 // ToolUserInfo is the allow/deny view for get_user_info. About is the
