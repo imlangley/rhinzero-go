@@ -64,6 +64,11 @@
   trusted group topic to `Topic` while the tool printed `Description`. Set
   `Description: info.Topic` (same trusted field) and updated the mapping test.
   Focused app 0.035s; build/vet/lint 0 issues.
+- Deployed `6d8dbb32a903`; hash
+  `3ea223e1f3e740795c93d4ac1f3574df834735a1d87db1c2da5240d91829c71e`;
+  backup `.backups/update-20261203T033714Z-fe723199` (664 entries, sha
+  `99942667ec609d304d3a30d7762d2d4c28dd73033c6e2b3e9394cd159fa85815`);
+  cutoff `1796269098913`; readiness/WA/sqlite PASS.
 
 
 ## AI context fixes — mentions, self-attribution, tool awareness (2026-12-02, core gates PASS)
