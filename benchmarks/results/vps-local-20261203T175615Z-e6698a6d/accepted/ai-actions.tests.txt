@@ -1,0 +1,3 @@
+=== RUN   TestLocalActionBenchFixtureCoverage
+--- PASS: TestLocalActionBenchFixtureCoverage (0.00s)
+PASS

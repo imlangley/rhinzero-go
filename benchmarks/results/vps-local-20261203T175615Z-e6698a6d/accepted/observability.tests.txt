@@ -1,0 +1,3 @@
+=== RUN   TestLocalObservabilityFixture
+--- PASS: TestLocalObservabilityFixture (0.00s)
+PASS

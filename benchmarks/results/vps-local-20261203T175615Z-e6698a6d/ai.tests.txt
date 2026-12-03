@@ -1,0 +1,3 @@
+=== RUN   TestLooksLikeDraftOnlyRequestSharedNegations
+--- PASS: TestLooksLikeDraftOnlyRequestSharedNegations (0.00s)
+PASS

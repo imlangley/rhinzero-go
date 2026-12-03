@@ -1,0 +1,3 @@
+=== RUN   TestLocalCreditsFixtureBalance
+--- PASS: TestLocalCreditsFixtureBalance (0.05s)
+PASS

@@ -1,0 +1,35 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/ai
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalSanitizeInputText-2           	    1070	    104483 ns/op	   46470 B/op	      17 allocs/op
+BenchmarkLocalSanitizeInputText-2           	    1155	    101016 ns/op	   46460 B/op	      17 allocs/op
+BenchmarkLocalSanitizeInputText-2           	    1114	    103984 ns/op	   46464 B/op	      17 allocs/op
+BenchmarkLocalSanitizeQuotedText-2          	   40302	      2599 ns/op	    2834 B/op	       6 allocs/op
+BenchmarkLocalSanitizeQuotedText-2          	   39726	      2920 ns/op	    2830 B/op	       6 allocs/op
+BenchmarkLocalSanitizeQuotedText-2          	   41149	      2920 ns/op	    2831 B/op	       6 allocs/op
+BenchmarkLocalLooksLikeDraftOnlyRequest-2   	   15367	      7595 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalLooksLikeDraftOnlyRequest-2   	   14775	      6769 ns/op	       2 B/op	       0 allocs/op
+BenchmarkLocalLooksLikeDraftOnlyRequest-2   	   17370	      6830 ns/op	       2 B/op	       0 allocs/op
+BenchmarkLocalSanitizeFakeSuccessFinal-2    	  101106	      1183 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalSanitizeFakeSuccessFinal-2    	  101542	      1183 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalSanitizeFakeSuccessFinal-2    	  101284	      1276 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalPersonalDraftMessage-2        	  207576	       564.4 ns/op	     352 B/op	       8 allocs/op
+BenchmarkLocalPersonalDraftMessage-2        	  179313	       623.2 ns/op	     352 B/op	       8 allocs/op
+BenchmarkLocalPersonalDraftMessage-2        	  200702	       670.2 ns/op	     352 B/op	       8 allocs/op
+BenchmarkLocalNormalizeImageGeneration-2    	   22212	      4974 ns/op	    3728 B/op	      10 allocs/op
+BenchmarkLocalNormalizeImageGeneration-2    	   26281	      4398 ns/op	    3728 B/op	      10 allocs/op
+BenchmarkLocalNormalizeImageGeneration-2    	   26828	      4351 ns/op	    3728 B/op	      10 allocs/op
+BenchmarkLocalImageGenerationContext-2      	 1766227	        70.58 ns/op	     112 B/op	       2 allocs/op
+BenchmarkLocalImageGenerationContext-2      	 1816849	        65.54 ns/op	     112 B/op	       2 allocs/op
+BenchmarkLocalImageGenerationContext-2      	 1697720	        65.89 ns/op	     112 B/op	       2 allocs/op
+BenchmarkLocalPromptPathString-2            	22080026	         7.493 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalPromptPathString-2            	14970618	         7.749 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalPromptPathString-2            	21174552	         7.148 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalToolSpecJSON-2                	54456343	         1.888 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalToolSpecJSON-2                	54454366	         1.879 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalToolSpecJSON-2                	64010343	         1.875 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalNow-2                         	1000000000	         0.0000002 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalNow-2                         	1000000000	         0.0000003 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalNow-2                         	1000000000	         0.0000003 ns/op	       0 B/op	       0 allocs/op
+PASS

@@ -1,0 +1,33 @@
+{
+  "base_run": "/tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d",
+  "started_at": "2026-12-03T19:09:42.332649+00:00",
+  "sources": {
+    "internal-ai-pel.test": "732053c2d4bde642c8ebbc14aeb977695a66e992ba26ba32f2ef60e4f92adc32",
+    "nonmedia.mjs": "e0037da068d4040b0626f8833b01afa39f8fcd8741ef100d9ede73eb9c47b2d4"
+  },
+  "filter": "store-checklist-create,store-checklist-tick,store-checklist-archive,store-reminder-create,store-reminder-done,store-reminder-cancel,store-reminder-claim,store-reminder-sent,store-reminder-retry",
+  "steps": [
+    {
+      "log": "ai-pel.tests.txt",
+      "exit": 0
+    },
+    {
+      "log": "ai-pel.bench.txt",
+      "exit": 0
+    },
+    {
+      "log": "node-check.log",
+      "exit": 0
+    },
+    {
+      "log": "node-selftest.log",
+      "exit": 0
+    },
+    {
+      "log": "node-local.log",
+      "exit": 0
+    }
+  ],
+  "ok": true,
+  "finished_at": "2026-12-03T19:09:47.979090+00:00"
+}

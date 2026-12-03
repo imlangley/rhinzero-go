@@ -1,0 +1,14 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/media/pack
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalPackValidateWebP-2         	    1428	     85250 ns/op	   70944 B/op	      58 allocs/op
+BenchmarkLocalPackValidateWebP-2         	    1491	     78735 ns/op	   70944 B/op	      58 allocs/op
+BenchmarkLocalPackValidateWebP-2         	    1375	     85145 ns/op	   70944 B/op	      58 allocs/op
+BenchmarkLocalPackCaptureListPerChat-2   	       8	  13159825 ns/op	 6716516 B/op	     975 allocs/op
+BenchmarkLocalPackCaptureListPerChat-2   	       9	  12603498 ns/op	 6715624 B/op	     975 allocs/op
+BenchmarkLocalPackCaptureListPerChat-2   	      10	  12035621 ns/op	 6716673 B/op	     975 allocs/op
+BenchmarkLocalPackBuildBundleZIP-2       	       8	  14856265 ns/op	 4542186 B/op	   65936 allocs/op
+BenchmarkLocalPackBuildBundleZIP-2       	       8	  17794810 ns/op	 4543217 B/op	   65937 allocs/op
+BenchmarkLocalPackBuildBundleZIP-2       	       8	  13529824 ns/op	 4543448 B/op	   65938 allocs/op
+PASS

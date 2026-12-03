@@ -1,0 +1,36 @@
+{
+  "ok": true,
+  "steps": [
+    {
+      "command": "go.exe test -count=1 -p 1 -parallel 1 -timeout 3m -v -run ^(TestListGroups|TestPruneInspector) ./internal/app",
+      "exit": 0,
+      "name": "focused-final"
+    },
+    {
+      "command": "go.exe build -p 1 ./...",
+      "exit": 0,
+      "name": "build-final"
+    },
+    {
+      "command": "go.exe vet -p 1 ./...",
+      "exit": 0,
+      "name": "vet-final"
+    },
+    {
+      "command": "go.exe test -count=1 -shuffle=on -p 1 -parallel 1 -timeout 15m ./...",
+      "exit": 0,
+      "name": "test-final-complete"
+    },
+    {
+      "command": "golangci-lint.exe run --concurrency 2 --timeout 15m",
+      "exit": 0,
+      "name": "lint-final"
+    },
+    {
+      "command": "git diff --check",
+      "exit": 0,
+      "name": "diff-check-final"
+    }
+  ],
+  "interruption": "First full-suite attempt terminated by parent shell 120s budget (exit 143); partial test-final.txt retained. Build/vet/focused evidence valid; no Go test failure observed."
+}

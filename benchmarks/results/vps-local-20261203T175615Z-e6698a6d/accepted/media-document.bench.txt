@@ -1,0 +1,26 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/media/document
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalDocumentValidatePDF-2               	100000000	         1.256 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalDocumentValidatePDF-2               	100000000	         1.086 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalDocumentValidatePDF-2               	107927493	         1.140 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalDocumentParsePageRange-2            	   51318	      2324 ns/op	     545 B/op	      12 allocs/op
+BenchmarkLocalDocumentParsePageRange-2            	   52545	      2454 ns/op	     546 B/op	      12 allocs/op
+BenchmarkLocalDocumentParsePageRange-2            	   53565	      2112 ns/op	     544 B/op	      12 allocs/op
+BenchmarkLocalDocumentSanitizeMeta-2              	   46520	      2399 ns/op	     464 B/op	      11 allocs/op
+BenchmarkLocalDocumentSanitizeMeta-2              	   47056	      2471 ns/op	     465 B/op	      11 allocs/op
+BenchmarkLocalDocumentSanitizeMeta-2              	   41904	      2614 ns/op	     464 B/op	      11 allocs/op
+BenchmarkLocalDocumentBuildPageMarkedText-2       	   13920	      8525 ns/op	    2424 B/op	      93 allocs/op
+BenchmarkLocalDocumentBuildPageMarkedText-2       	   13632	      9344 ns/op	    2419 B/op	      93 allocs/op
+BenchmarkLocalDocumentBuildPageMarkedText-2       	   12163	     10035 ns/op	    2422 B/op	      93 allocs/op
+BenchmarkLocalDocumentFormatInfoAndTextOutput-2   	   33292	      3336 ns/op	     722 B/op	      30 allocs/op
+BenchmarkLocalDocumentFormatInfoAndTextOutput-2   	   34975	      3593 ns/op	     723 B/op	      30 allocs/op
+BenchmarkLocalDocumentFormatInfoAndTextOutput-2   	   39433	      3000 ns/op	     722 B/op	      30 allocs/op
+BenchmarkLocalDocumentExtractFakeRunner-2         	     865	    138015 ns/op	   35697 B/op	      75 allocs/op
+BenchmarkLocalDocumentExtractFakeRunner-2         	     766	    143868 ns/op	   35671 B/op	      75 allocs/op
+BenchmarkLocalDocumentExtractFakeRunner-2         	     814	    159685 ns/op	   35653 B/op	      75 allocs/op
+BenchmarkLocalDocumentExtractRealPoppler-2        	       6	  17440872 ns/op	   0.07 MB/s	  177600 B/op	     208 allocs/op
+BenchmarkLocalDocumentExtractRealPoppler-2        	       6	  17180068 ns/op	   0.07 MB/s	  178558 B/op	     207 allocs/op
+BenchmarkLocalDocumentExtractRealPoppler-2        	       7	  17417784 ns/op	   0.07 MB/s	  184638 B/op	     208 allocs/op
+PASS

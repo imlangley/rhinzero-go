@@ -485,7 +485,10 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 			if err != nil || len(known) == 0 {
 				return
 			}
-			report, err := groups.PruneStaleGroups(jctx, a.Store, known, pruneInspector{client: waSvc.Client()})
+			report, err := groups.PruneStaleGroups(jctx, a.Store, known, pruneInspector{
+				client:     waSvc.Client(),
+				listGroups: a.pending.cmdDeps.GroupLister.ListGroups,
+			})
 			if err != nil {
 				a.Logger.Warn("groups_archive_prune_failed", "err", err.Error())
 				return

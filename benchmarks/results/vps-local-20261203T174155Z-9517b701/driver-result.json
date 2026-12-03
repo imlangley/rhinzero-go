@@ -1,0 +1,16 @@
+{
+  "ok": false,
+  "status": "failed",
+  "stage": "native-run",
+  "remote_dir": "/tmp/rhinzero-local-bench-20261203T174155Z-9517b701",
+  "local_stage": "<approved-temp>/rhinzero-local-bench-20261203T174155Z-9517b701",
+  "results_dir": "<repo>/benchmarks/results/vps-local-20261203T174155Z-9517b701",
+  "downloaded": true,
+  "remote_result": {
+    "ok": false,
+    "stage": "run",
+    "remote_dir": "/tmp/rhinzero-local-bench-20261203T174155Z-9517b701",
+    "error": "unexpected payload path: node/reviewed-hashes.json"
+  },
+  "error": "native runner failed; remote stage /tmp/rhinzero-local-bench-20261203T174155Z-9517b701; inspect raw status/logs"
+}

@@ -1,0 +1,17 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/commands
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalOwnerAdminHandlers/contact-vcard-2         	    5323	     23249 ns/op	    3436 B/op	      34 allocs/op
+BenchmarkLocalOwnerAdminHandlers/contact-vcard-2         	    5160	     26061 ns/op	    3438 B/op	      34 allocs/op
+BenchmarkLocalOwnerAdminHandlers/contact-vcard-2         	    5263	     27239 ns/op	    3440 B/op	      34 allocs/op
+BenchmarkLocalOwnerAdminHandlers/ban-store-2             	     651	    221826 ns/op	    3565 B/op	      93 allocs/op
+BenchmarkLocalOwnerAdminHandlers/ban-store-2             	     661	    209223 ns/op	    3568 B/op	      94 allocs/op
+BenchmarkLocalOwnerAdminHandlers/ban-store-2             	     579	    196703 ns/op	    3566 B/op	      94 allocs/op
+BenchmarkLocalOwnerAdminHandlers/unban-store-2           	     678	    192422 ns/op	    3658 B/op	      87 allocs/op
+BenchmarkLocalOwnerAdminHandlers/unban-store-2           	     482	    253116 ns/op	    3648 B/op	      87 allocs/op
+BenchmarkLocalOwnerAdminHandlers/unban-store-2           	     589	    196136 ns/op	    3649 B/op	      87 allocs/op
+BenchmarkLocalOwnerAdminHandlers/setthumb-store-2        	      12	   9276406 ns/op	  125112 B/op	     361 allocs/op
+BenchmarkLocalOwnerAdminHandlers/setthumb-store-2        	      12	  11035668 ns/op	  125135 B/op	     361 allocs/op
+BenchmarkLocalOwnerAdminHandlers/setthumb-store-2        	      12	   9942279 ns/op	  125108 B/op	     361 allocs/op
+PASS

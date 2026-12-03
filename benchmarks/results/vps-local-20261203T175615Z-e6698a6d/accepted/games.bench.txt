@@ -1,0 +1,11 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/games
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalGamesResolve-2   	  185673	       544.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkLocalGamesResolve-2   	  244815	       476.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkLocalGamesResolve-2   	  242625	       473.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkLocalGamesHTMLAll-2   	   22941	      5170 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalGamesHTMLAll-2   	   23149	      5223 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalGamesHTMLAll-2   	   23024	      5186 ns/op	       0 B/op	       0 allocs/op
+PASS

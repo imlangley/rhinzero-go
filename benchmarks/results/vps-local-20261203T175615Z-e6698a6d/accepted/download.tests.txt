@@ -1,0 +1,17 @@
+=== RUN   TestAPIClientPlatformShapes
+=== RUN   TestAPIClientPlatformShapes/youtube_mp4
+=== RUN   TestAPIClientPlatformShapes/youtube_mp3
+=== RUN   TestAPIClientPlatformShapes/tiktok_image
+=== RUN   TestAPIClientPlatformShapes/tiktok_video_+_audio
+=== RUN   TestAPIClientPlatformShapes/facebook
+=== RUN   TestAPIClientPlatformShapes/instagram_mixed
+=== RUN   TestAPIClientPlatformShapes/pinterest
+--- PASS: TestAPIClientPlatformShapes (0.00s)
+    --- PASS: TestAPIClientPlatformShapes/youtube_mp4 (0.00s)
+    --- PASS: TestAPIClientPlatformShapes/youtube_mp3 (0.00s)
+    --- PASS: TestAPIClientPlatformShapes/tiktok_image (0.00s)
+    --- PASS: TestAPIClientPlatformShapes/tiktok_video_+_audio (0.00s)
+    --- PASS: TestAPIClientPlatformShapes/facebook (0.00s)
+    --- PASS: TestAPIClientPlatformShapes/instagram_mixed (0.00s)
+    --- PASS: TestAPIClientPlatformShapes/pinterest (0.00s)
+PASS

@@ -1,0 +1,5 @@
+=== RUN   TestLocalStoreProfileFixture
+--- PASS: TestLocalStoreProfileFixture (0.04s)
+=== RUN   TestLocalStoreUnknownFieldsFixture
+--- PASS: TestLocalStoreUnknownFieldsFixture (0.04s)
+PASS

@@ -1,0 +1,41 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/download
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalDownloadPlanForURL-2                   	   13377	      8412 ns/op	    1440 B/op	      10 allocs/op
+BenchmarkLocalDownloadPlanForURL-2                   	   14599	      7871 ns/op	    1440 B/op	      10 allocs/op
+BenchmarkLocalDownloadPlanForURL-2                   	   13791	      9233 ns/op	    1440 B/op	      10 allocs/op
+BenchmarkLocalDownloadBuildYTDLPArgs-2               	   10000	     11014 ns/op	    2568 B/op	      21 allocs/op
+BenchmarkLocalDownloadBuildYTDLPArgs-2               	   12962	      9002 ns/op	    2568 B/op	      21 allocs/op
+BenchmarkLocalDownloadBuildYTDLPArgs-2               	   10000	     10067 ns/op	    2568 B/op	      21 allocs/op
+BenchmarkLocalDownloadBuildYTDLPArgsAudio-2          	   10000	     11033 ns/op	    2316 B/op	      17 allocs/op
+BenchmarkLocalDownloadBuildYTDLPArgsAudio-2          	   10000	     10499 ns/op	    2316 B/op	      17 allocs/op
+BenchmarkLocalDownloadBuildYTDLPArgsAudio-2          	   12354	      8927 ns/op	    2316 B/op	      17 allocs/op
+BenchmarkLocalDownloadBuildGalleryDLArgs-2           	   81698	      1415 ns/op	    1192 B/op	       5 allocs/op
+BenchmarkLocalDownloadBuildGalleryDLArgs-2           	   72228	      1468 ns/op	    1192 B/op	       5 allocs/op
+BenchmarkLocalDownloadBuildGalleryDLArgs-2           	   68514	      1484 ns/op	    1192 B/op	       5 allocs/op
+BenchmarkLocalDownloadParseMetadata-2                	   19545	      6515 ns/op	    1840 B/op	      38 allocs/op
+BenchmarkLocalDownloadParseMetadata-2                	   18206	      6172 ns/op	    1840 B/op	      38 allocs/op
+BenchmarkLocalDownloadParseMetadata-2                	   20073	      6380 ns/op	    1840 B/op	      38 allocs/op
+BenchmarkLocalDownloadReadMediaMetadata-2            	    7399	     17982 ns/op	    2786 B/op	      28 allocs/op
+BenchmarkLocalDownloadReadMediaMetadata-2            	    6920	     18233 ns/op	    2786 B/op	      28 allocs/op
+BenchmarkLocalDownloadReadMediaMetadata-2            	    6082	     17978 ns/op	    2785 B/op	      28 allocs/op
+BenchmarkLocalDownloadParseMediaFireHTML-2           	    4396	     39690 ns/op	   11067 B/op	     101 allocs/op
+BenchmarkLocalDownloadParseMediaFireHTML-2           	    4587	     37640 ns/op	   11090 B/op	     101 allocs/op
+BenchmarkLocalDownloadParseMediaFireHTML-2           	    3108	     36935 ns/op	   11069 B/op	     101 allocs/op
+BenchmarkLocalDownloadParseMediaFireSize-2           	   41370	      2867 ns/op	     465 B/op	      10 allocs/op
+BenchmarkLocalDownloadParseMediaFireSize-2           	   40195	      2916 ns/op	     467 B/op	      10 allocs/op
+BenchmarkLocalDownloadParseMediaFireSize-2           	   40776	      2885 ns/op	     465 B/op	      10 allocs/op
+BenchmarkLocalDownloadValidateURLGuards-2            	   41823	      2831 ns/op	    1016 B/op	      19 allocs/op
+BenchmarkLocalDownloadValidateURLGuards-2            	   42147	      2828 ns/op	    1016 B/op	      19 allocs/op
+BenchmarkLocalDownloadValidateURLGuards-2            	   42314	      2822 ns/op	    1016 B/op	      19 allocs/op
+BenchmarkLocalDownloadResolveTargetFakeTransport-2   	   10000	     10284 ns/op	    6464 B/op	      63 allocs/op
+BenchmarkLocalDownloadResolveTargetFakeTransport-2   	   10000	     10218 ns/op	    6464 B/op	      63 allocs/op
+BenchmarkLocalDownloadResolveTargetFakeTransport-2   	   10000	     10333 ns/op	    6464 B/op	      63 allocs/op
+BenchmarkLocalDownloadFakeExecRunnerPipeline-2       	   13510	      8758 ns/op	    1864 B/op	      21 allocs/op
+BenchmarkLocalDownloadFakeExecRunnerPipeline-2       	   14062	      8586 ns/op	    1864 B/op	      21 allocs/op
+BenchmarkLocalDownloadFakeExecRunnerPipeline-2       	   13980	      8645 ns/op	    1864 B/op	      21 allocs/op
+BenchmarkLocalDownloadGalleryRunnerFakeExec-2        	    8601	     12801 ns/op	    2211 B/op	      20 allocs/op
+BenchmarkLocalDownloadGalleryRunnerFakeExec-2        	    9273	     12736 ns/op	    2212 B/op	      20 allocs/op
+BenchmarkLocalDownloadGalleryRunnerFakeExec-2        	    9723	     12988 ns/op	    2210 B/op	      20 allocs/op
+PASS

@@ -1,0 +1,23 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/wa/interactive
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalInteractiveBuildNativeFlowMenu-2           	   23685	      6832 ns/op	    2821 B/op	      31 allocs/op
+BenchmarkLocalInteractiveBuildNativeFlowMenu-2           	   30163	      4984 ns/op	    2821 B/op	      31 allocs/op
+BenchmarkLocalInteractiveBuildNativeFlowMenu-2           	   25522	      4645 ns/op	    2821 B/op	      31 allocs/op
+BenchmarkLocalInteractiveBuildNativeFlowQuickReplies-2   	   30886	      3843 ns/op	    2620 B/op	      34 allocs/op
+BenchmarkLocalInteractiveBuildNativeFlowQuickReplies-2   	   32566	      3825 ns/op	    2621 B/op	      34 allocs/op
+BenchmarkLocalInteractiveBuildNativeFlowQuickReplies-2   	   27076	      3957 ns/op	    2620 B/op	      34 allocs/op
+BenchmarkLocalInteractiveBuildListMessage-2              	   20064	      5122 ns/op	    3921 B/op	      30 allocs/op
+BenchmarkLocalInteractiveBuildListMessage-2              	   25326	      4947 ns/op	    3921 B/op	      30 allocs/op
+BenchmarkLocalInteractiveBuildListMessage-2              	   27276	      4332 ns/op	    3921 B/op	      30 allocs/op
+BenchmarkLocalInteractiveBuildListMessageWithActions-2   	   12482	      9888 ns/op	    6348 B/op	      80 allocs/op
+BenchmarkLocalInteractiveBuildListMessageWithActions-2   	   10000	     10820 ns/op	    6348 B/op	      80 allocs/op
+BenchmarkLocalInteractiveBuildListMessageWithActions-2   	   10000	     11218 ns/op	    6349 B/op	      80 allocs/op
+BenchmarkLocalInteractiveBuildRichHTML-2                 	   24348	      4955 ns/op	    5233 B/op	      24 allocs/op
+BenchmarkLocalInteractiveBuildRichHTML-2                 	   24722	      4557 ns/op	    5233 B/op	      24 allocs/op
+BenchmarkLocalInteractiveBuildRichHTML-2                 	   28560	      4117 ns/op	    5233 B/op	      24 allocs/op
+BenchmarkLocalInteractiveBuildCarousel-2                 	   20486	      5367 ns/op	    4165 B/op	      65 allocs/op
+BenchmarkLocalInteractiveBuildCarousel-2                 	   21632	      5952 ns/op	    4165 B/op	      65 allocs/op
+BenchmarkLocalInteractiveBuildCarousel-2                 	   21913	      5408 ns/op	    4165 B/op	      65 allocs/op
+PASS

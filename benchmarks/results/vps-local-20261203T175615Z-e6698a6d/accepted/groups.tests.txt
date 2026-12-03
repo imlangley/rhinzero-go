@@ -1,0 +1,3 @@
+=== RUN   TestAntitagswVerdict
+--- PASS: TestAntitagswVerdict (0.00s)
+PASS

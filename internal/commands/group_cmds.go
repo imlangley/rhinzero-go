@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/jpeg"
 	"net/url"
@@ -1146,10 +1147,13 @@ func (d *Deps) listGroupsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.GroupLister == nil {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "adapter grup belum siap - butuh koneksi WA aktif")
+			return &dispatch.UsageError{Message: "adapter grup belum siap - butuh koneksi WA aktif"}
 		}
 		groups, err := d.GroupLister.ListGroups(ctx)
 		if err != nil {
+			if errors.Is(err, ErrGroupListRateLimited) {
+				return errors.Join(&dispatch.UsageError{Message: "WhatsApp sedang membatasi pengambilan daftar grup. Coba lagi beberapa menit."}, err)
+			}
 			return fmt.Errorf("listgc: %w", err)
 		}
 		g := "*LIST GROUP*\n"

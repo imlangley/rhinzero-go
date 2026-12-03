@@ -1,0 +1,23 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/ai/vision
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalVisionValidateImage-2          	    4212	     28205 ns/op	   59956 B/op	      27 allocs/op
+BenchmarkLocalVisionValidateImage-2          	    3475	     31166 ns/op	   59956 B/op	      27 allocs/op
+BenchmarkLocalVisionValidateImage-2          	    4045	     32485 ns/op	   59956 B/op	      27 allocs/op
+BenchmarkLocalVisionValidateImageRejects-2   	   22312	      5603 ns/op	   15706 B/op	      27 allocs/op
+BenchmarkLocalVisionValidateImageRejects-2   	   18591	      6434 ns/op	   15705 B/op	      27 allocs/op
+BenchmarkLocalVisionValidateImageRejects-2   	   23941	      4839 ns/op	   15705 B/op	      27 allocs/op
+BenchmarkLocalVisionFindPreset-2             	  548679	       215.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalVisionFindPreset-2             	  623266	       195.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalVisionFindPreset-2             	  619911	       198.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalVisionFindEdit-2               	  282354	       425.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalVisionFindEdit-2               	  287032	       425.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalVisionFindEdit-2               	  282548	       425.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalVisionPresetList-2             	   75620	      1426 ns/op	    1024 B/op	       6 allocs/op
+BenchmarkLocalVisionPresetList-2             	   77214	      1410 ns/op	    1024 B/op	       6 allocs/op
+BenchmarkLocalVisionPresetList-2             	   74593	      1463 ns/op	    1024 B/op	       6 allocs/op
+BenchmarkLocalVisionEditList-2               	   27336	      4318 ns/op	    1024 B/op	       6 allocs/op
+BenchmarkLocalVisionEditList-2               	   30208	      3761 ns/op	    1024 B/op	       6 allocs/op
+BenchmarkLocalVisionEditList-2               	   34618	      3578 ns/op	    1024 B/op	       6 allocs/op
+PASS

@@ -1,0 +1,59 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/ai/composer
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalComposePaths/direct_default-2 	    1141	     92281 ns/op	   50209 B/op	     282 allocs/op
+BenchmarkLocalComposePaths/direct_default-2 	    1192	    100345 ns/op	   50134 B/op	     282 allocs/op
+BenchmarkLocalComposePaths/direct_default-2 	    1069	     97408 ns/op	   50121 B/op	     282 allocs/op
+BenchmarkLocalComposePaths/direct_offline-2 	    1279	     96291 ns/op	   50607 B/op	     287 allocs/op
+BenchmarkLocalComposePaths/direct_offline-2 	    1314	    100567 ns/op	   50425 B/op	     287 allocs/op
+BenchmarkLocalComposePaths/direct_offline-2 	    1167	    102991 ns/op	   50408 B/op	     287 allocs/op
+BenchmarkLocalComposePaths/tool_planning-2  	     926	    122771 ns/op	   80598 B/op	     318 allocs/op
+BenchmarkLocalComposePaths/tool_planning-2  	     991	    108509 ns/op	   80540 B/op	     318 allocs/op
+BenchmarkLocalComposePaths/tool_planning-2  	    1161	     99760 ns/op	   80504 B/op	     318 allocs/op
+BenchmarkLocalComposePaths/final_synthesis-2         	    1406	     83266 ns/op	   55319 B/op	     281 allocs/op
+BenchmarkLocalComposePaths/final_synthesis-2         	    1411	     82383 ns/op	   55557 B/op	     281 allocs/op
+BenchmarkLocalComposePaths/final_synthesis-2         	    1356	     82754 ns/op	   55624 B/op	     281 allocs/op
+BenchmarkLocalComposeBlockBuilders/self_profile-2    	  147522	       789.3 ns/op	     456 B/op	       7 allocs/op
+BenchmarkLocalComposeBlockBuilders/self_profile-2    	  138633	       971.2 ns/op	     456 B/op	       7 allocs/op
+BenchmarkLocalComposeBlockBuilders/self_profile-2    	  122760	       840.9 ns/op	     456 B/op	       7 allocs/op
+BenchmarkLocalComposeBlockBuilders/affinity-2        	  128239	       957.7 ns/op	     504 B/op	       6 allocs/op
+BenchmarkLocalComposeBlockBuilders/affinity-2        	  114535	      1052 ns/op	     504 B/op	       6 allocs/op
+BenchmarkLocalComposeBlockBuilders/affinity-2        	  111159	      1053 ns/op	     504 B/op	       6 allocs/op
+BenchmarkLocalComposeBlockBuilders/reply_context-2   	   44460	      2740 ns/op	    2688 B/op	      19 allocs/op
+BenchmarkLocalComposeBlockBuilders/reply_context-2   	   36724	      2741 ns/op	    2688 B/op	      19 allocs/op
+BenchmarkLocalComposeBlockBuilders/reply_context-2   	   42098	      2929 ns/op	    2688 B/op	      19 allocs/op
+BenchmarkLocalComposeBlockBuilders/quoted_media-2    	   78764	      1680 ns/op	     928 B/op	      11 allocs/op
+BenchmarkLocalComposeBlockBuilders/quoted_media-2    	   73022	      1452 ns/op	     928 B/op	      11 allocs/op
+BenchmarkLocalComposeBlockBuilders/quoted_media-2    	   83719	      1352 ns/op	     928 B/op	      11 allocs/op
+BenchmarkLocalComposeBlockBuilders/time-2            	  165386	       656.2 ns/op	     552 B/op	       5 allocs/op
+BenchmarkLocalComposeBlockBuilders/time-2            	  166958	       675.3 ns/op	     552 B/op	       5 allocs/op
+BenchmarkLocalComposeBlockBuilders/time-2            	  179282	       656.7 ns/op	     552 B/op	       5 allocs/op
+BenchmarkLocalComposeBlockBuilders/bot_actions-2     	   92966	      1238 ns/op	     736 B/op	       8 allocs/op
+BenchmarkLocalComposeBlockBuilders/bot_actions-2     	   93487	      1244 ns/op	     736 B/op	       8 allocs/op
+BenchmarkLocalComposeBlockBuilders/bot_actions-2     	   93127	      1233 ns/op	     736 B/op	       8 allocs/op
+BenchmarkLocalComposeBlockBuilders/recent_chat-2     	    3386	     37601 ns/op	   13395 B/op	     165 allocs/op
+BenchmarkLocalComposeBlockBuilders/recent_chat-2     	    3217	     36916 ns/op	   13395 B/op	     165 allocs/op
+BenchmarkLocalComposeBlockBuilders/recent_chat-2     	    3832	     37533 ns/op	   13395 B/op	     165 allocs/op
+BenchmarkLocalComposeBlockBuilders/group_facts-2     	   66633	      1706 ns/op	     763 B/op	      16 allocs/op
+BenchmarkLocalComposeBlockBuilders/group_facts-2     	   67701	      1756 ns/op	     763 B/op	      16 allocs/op
+BenchmarkLocalComposeBlockBuilders/group_facts-2     	   67461	      1677 ns/op	     763 B/op	      16 allocs/op
+BenchmarkLocalComposeBlockBuilders/mentioned_users-2 	   85864	      1373 ns/op	     792 B/op	       8 allocs/op
+BenchmarkLocalComposeBlockBuilders/mentioned_users-2 	   82377	      1345 ns/op	     792 B/op	       8 allocs/op
+BenchmarkLocalComposeBlockBuilders/mentioned_users-2 	   84754	      1351 ns/op	     792 B/op	       8 allocs/op
+BenchmarkLocalComposeRenderTokens-2                  	    2745	     46275 ns/op	    7204 B/op	      12 allocs/op
+BenchmarkLocalComposeRenderTokens-2                  	    2818	     45811 ns/op	    7203 B/op	      12 allocs/op
+BenchmarkLocalComposeRenderTokens-2                  	    2890	     45765 ns/op	    7228 B/op	      12 allocs/op
+BenchmarkLocalComposeExtractCoreSection-2            	   10000	     11277 ns/op	   11776 B/op	       3 allocs/op
+BenchmarkLocalComposeExtractCoreSection-2            	   10000	     11288 ns/op	   11776 B/op	       3 allocs/op
+BenchmarkLocalComposeExtractCoreSection-2            	    9726	     12370 ns/op	   11776 B/op	       3 allocs/op
+BenchmarkLocalComposeEvidenceStatus-2                	   19617	      6353 ns/op	    5939 B/op	       6 allocs/op
+BenchmarkLocalComposeEvidenceStatus-2                	   19438	      6389 ns/op	    5939 B/op	       6 allocs/op
+BenchmarkLocalComposeEvidenceStatus-2                	   17629	      6602 ns/op	    5938 B/op	       6 allocs/op
+BenchmarkLocalComposeToolGuide-2                     	   34924	      3534 ns/op	    2064 B/op	      10 allocs/op
+BenchmarkLocalComposeToolGuide-2                     	   36397	      3127 ns/op	    2064 B/op	      10 allocs/op
+BenchmarkLocalComposeToolGuide-2                     	   34728	      3637 ns/op	    2064 B/op	      10 allocs/op
+BenchmarkLocalComposeImageQueryPlanner-2             	   55215	      2169 ns/op	    1936 B/op	       6 allocs/op
+BenchmarkLocalComposeImageQueryPlanner-2             	   72598	      1771 ns/op	    1936 B/op	       6 allocs/op
+BenchmarkLocalComposeImageQueryPlanner-2             	   59112	      1889 ns/op	    1936 B/op	       6 allocs/op
+PASS

@@ -1,0 +1,102 @@
+=== RUN   TestListGroupsBatchIsCached
+--- PASS: TestListGroupsBatchIsCached (0.00s)
+=== RUN   TestListGroupsRateLimitIsClassified
+--- PASS: TestListGroupsRateLimitIsClassified (0.00s)
+=== RUN   TestListGroupsWithoutClientFails
+--- PASS: TestListGroupsWithoutClientFails (0.00s)
+=== RUN   TestListGroupsRateLimitCooldown
+--- PASS: TestListGroupsRateLimitCooldown (0.00s)
+=== RUN   TestListGroupsCacheReturnsCopy
+--- PASS: TestListGroupsCacheReturnsCopy (0.00s)
+=== RUN   TestListGroupsConcurrentCallersCoalesce
+--- PASS: TestListGroupsConcurrentCallersCoalesce (0.00s)
+=== RUN   TestListGroupsWaiterCancellationReturnsOwnContext
+--- PASS: TestListGroupsWaiterCancellationReturnsOwnContext (0.00s)
+=== RUN   TestPruneInspectorSharesGroupListCache
+--- PASS: TestPruneInspectorSharesGroupListCache (0.00s)
+=== RUN   TestPruneInspectorErrorContract
+--- PASS: TestPruneInspectorErrorContract (0.02s)
+PASS
+ok  	github.com/imlangley/rhinzero-go/internal/app	0.042s
+=== RUN   TestPruneStaleGroupsRaw400and403NeverPrune
+--- PASS: TestPruneStaleGroupsRaw400and403NeverPrune (0.01s)
+=== RUN   TestPruneStaleGroupsUnreadableListPrunesNothing
+--- PASS: TestPruneStaleGroupsUnreadableListPrunesNothing (0.01s)
+=== RUN   TestPruneStaleGroupsMetadataStillAnswersKeeps
+--- PASS: TestPruneStaleGroupsMetadataStillAnswersKeeps (0.01s)
+PASS
+ok  	github.com/imlangley/rhinzero-go/internal/groups	0.045s
+=== RUN   TestSplitMemeText
+=== RUN   TestSplitMemeText/#00
+=== RUN   TestSplitMemeText/___
+=== RUN   TestSplitMemeText/atas
+=== RUN   TestSplitMemeText/__atas__
+=== RUN   TestSplitMemeText/atas|bawah
+=== RUN   TestSplitMemeText/_atas_|_bawah_
+=== RUN   TestSplitMemeText/atas|
+=== RUN   TestSplitMemeText/|atas
+=== RUN   TestSplitMemeText/_|_atas_
+=== RUN   TestSplitMemeText/|
+=== RUN   TestSplitMemeText/a|b|c
+--- PASS: TestSplitMemeText (0.00s)
+    --- PASS: TestSplitMemeText/#00 (0.00s)
+    --- PASS: TestSplitMemeText/___ (0.00s)
+    --- PASS: TestSplitMemeText/atas (0.00s)
+    --- PASS: TestSplitMemeText/__atas__ (0.00s)
+    --- PASS: TestSplitMemeText/atas|bawah (0.00s)
+    --- PASS: TestSplitMemeText/_atas_|_bawah_ (0.00s)
+    --- PASS: TestSplitMemeText/atas| (0.00s)
+    --- PASS: TestSplitMemeText/|atas (0.00s)
+    --- PASS: TestSplitMemeText/_|_atas_ (0.00s)
+    --- PASS: TestSplitMemeText/| (0.00s)
+    --- PASS: TestSplitMemeText/a|b|c (0.00s)
+=== RUN   TestStickerSingleTextRendersBottomMeme
+--- PASS: TestStickerSingleTextRendersBottomMeme (0.37s)
+=== RUN   TestStickerSingleTextNonImageStaysPlain
+--- PASS: TestStickerSingleTextNonImageStaysPlain (0.15s)
+=== RUN   TestMemePipeFormsStillRender
+=== RUN   TestMemePipeFormsStillRender/s/atas|bawah
+=== RUN   TestMemePipeFormsStillRender/s/atas|
+=== RUN   TestMemePipeFormsStillRender/s/|bawah
+=== RUN   TestMemePipeFormsStillRender/s/a|b|c
+=== RUN   TestMemePipeFormsStillRender/smeme/atas|bawah
+=== RUN   TestMemePipeFormsStillRender/smeme/atas|
+=== RUN   TestMemePipeFormsStillRender/smeme/|bawah
+=== RUN   TestMemePipeFormsStillRender/smeme/a|b|c
+--- PASS: TestMemePipeFormsStillRender (0.57s)
+    --- PASS: TestMemePipeFormsStillRender/s/atas|bawah (0.07s)
+    --- PASS: TestMemePipeFormsStillRender/s/atas| (0.07s)
+    --- PASS: TestMemePipeFormsStillRender/s/|bawah (0.07s)
+    --- PASS: TestMemePipeFormsStillRender/s/a|b|c (0.07s)
+    --- PASS: TestMemePipeFormsStillRender/smeme/atas|bawah (0.07s)
+    --- PASS: TestMemePipeFormsStillRender/smeme/atas| (0.07s)
+    --- PASS: TestMemePipeFormsStillRender/smeme/|bawah (0.07s)
+    --- PASS: TestMemePipeFormsStillRender/smeme/a|b|c (0.07s)
+=== RUN   TestSmemeRequiresText
+--- PASS: TestSmemeRequiresText (0.00s)
+=== RUN   TestSmemePipeStillWorks
+--- PASS: TestSmemePipeStillWorks (0.14s)
+=== RUN   TestListGroupsNumbered
+--- PASS: TestListGroupsNumbered (0.03s)
+=== RUN   TestListGroupsRateLimitIsNoWork
+--- PASS: TestListGroupsRateLimitIsNoWork (0.01s)
+=== RUN   TestListGroupsFailureCausePreserved
+--- PASS: TestListGroupsFailureCausePreserved (0.01s)
+PASS
+ok  	github.com/imlangley/rhinzero-go/internal/commands	1.294s
+=== RUN   TestUsageErrorFullRefundOneMessageNoCounterNoRetry
+--- PASS: TestUsageErrorFullRefundOneMessageNoCounterNoRetry (0.01s)
+=== RUN   TestUsageErrorEmptyMessageSendsNothing
+--- PASS: TestUsageErrorEmptyMessageSendsNothing (0.01s)
+=== RUN   TestUsageErrorWrappedIsRecognized
+--- PASS: TestUsageErrorWrappedIsRecognized (0.01s)
+=== RUN   TestUsageErrorOwnerCost0NoFakeAmount
+--- PASS: TestUsageErrorOwnerCost0NoFakeAmount (0.01s)
+=== RUN   TestUsageErrorCancellationStillRefundsOnce
+--- PASS: TestUsageErrorCancellationStillRefundsOnce (0.01s)
+=== RUN   TestUsageErrorReplySendFailureStillRefunds
+--- PASS: TestUsageErrorReplySendFailureStillRefunds (0.01s)
+=== RUN   TestUsageErrorRefundFailureIsTruthfulAndFailed
+--- PASS: TestUsageErrorRefundFailureIsTruthfulAndFailed (0.01s)
+PASS
+ok  	github.com/imlangley/rhinzero-go/internal/dispatch	0.092s

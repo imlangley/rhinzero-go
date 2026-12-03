@@ -1,0 +1,1801 @@
+{
+  "generated_at": "2026-12-03T19:57:47.796112161Z",
+  "host": "benchmark-vps",
+  "go_version": "go1.27.4",
+  "route_count": 153,
+  "lookup_keys": 454,
+  "alias_count": 301,
+  "default_menu_type": "default",
+  "default_prefix": ".",
+  "dynamic_aliases": {
+    "aipreset": 11,
+    "voice": 20
+  },
+  "default_menu_alias_source": "menu category list from Router.Categories()",
+  "fixture": "synthetic: tiny PNG, synthetic command args, temp SQLite; no downloads/WA/provider calls",
+  "routes": [
+    {
+      "name": "about",
+      "aliases": [
+        "info",
+        "ping",
+        "runtime"
+      ],
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).about.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers (real handler + temp SQLite/config)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Info bot, versi \u0026 latensi"
+    },
+    {
+      "name": "addcredit",
+      "aliases": [
+        "topupcredit"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).addCreditCmd.func1",
+      "coverage": "BenchmarkLocalOwnerCommandHandlers (real owner guards + SQLite)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Tambah credit permanen user (owner)"
+    },
+    {
+      "name": "addlinkgc",
+      "aliases": [
+        "dellinkgc"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).linkGCCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Tambah/hapus link grup wajib (owner)"
+    },
+    {
+      "name": "addowner",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).ownerListCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Tambah owner dari mention/nomor (owner)"
+    },
+    {
+      "name": "affinity",
+      "aliases": [
+        "tier",
+        "tiers",
+        "level",
+        "xp",
+        "aff",
+        "cekaffinity"
+      ],
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).affinity.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers (real handler + temp SQLite/config)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Ladder affinity \u0026 XP"
+    },
+    {
+      "name": "affinitylist",
+      "aliases": [
+        "afflist"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).affinityListCmd.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers/affinitylist|listuser (real owner handler + temp SQLite)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Daftar user per tier affinity (owner, DM)"
+    },
+    {
+      "name": "afk",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).afkCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Tandai sedang AFK dengan alasan"
+    },
+    {
+      "name": "ai_choice",
+      "category": "ai",
+      "hidden": true,
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*AIOutputs).choiceHandler.func1",
+      "coverage": "component: BenchmarkLocalStoreBulkAIInteractive + BenchmarkLocalActionLookup (stored interactive choice state + action catalog seam); provider continuation boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Lanjut pilihan AI (token sekali pakai)"
+    },
+    {
+      "name": "ai_confirm",
+      "category": "ai",
+      "hidden": true,
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Confirms).confirmHandler.func1",
+      "coverage": "component: BenchmarkLocalStoreBulkAIInteractive + BenchmarkLocalActionBuildRejects (confirm/action guard seam); no real group mutation",
+      "boundary": true,
+      "component": true,
+      "description": "Konfirmasi tombol sekali pakai (bulk reset / aksi grup / pencarian NSFW)"
+    },
+    {
+      "name": "ai_continue",
+      "category": "ai",
+      "hidden": true,
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*AIOutputs).choiceHandler.func1",
+      "coverage": "component: BenchmarkLocalStoreBulkAIInteractive + BenchmarkLocalActionLookup (stored interactive choice state + action catalog seam); provider continuation boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Lanjut percakapan AI"
+    },
+    {
+      "name": "aiedit",
+      "aliases": [
+        "hitamkan",
+        "irengkan",
+        "irengin",
+        "putihkan",
+        "putihin",
+        "merahkan",
+        "merahin",
+        "orenkan",
+        "orenin",
+        "kuningkan",
+        "kuningin",
+        "hijaukan",
+        "hijauin",
+        "birukan",
+        "boruin",
+        "ungukan",
+        "unguin",
+        "gelapkan",
+        "gelapin",
+        "jadibiru",
+        "ironman",
+        "chibi",
+        "ghibli",
+        "tofigur",
+        "jadifigur"
+      ],
+      "category": "ai",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).aiEdit.func1",
+      "coverage": "component: BenchmarkLocalVisionFindPreset|PresetList|FindEdit|EditList (real preset/edit catalog); provider boundary",
+      "boundary": true,
+      "component": true,
+      "description": "AI edit gaya/warna (ironman/chibi...)"
+    },
+    {
+      "name": "aipreset",
+      "aliases": [
+        "naruto",
+        "statue",
+        "jadipatung",
+        "disney3d",
+        "disney3d_ip",
+        "disneypixar",
+        "disney",
+        "luffy",
+        "cyberpunk",
+        "wangdong",
+        "cartoon"
+      ],
+      "category": "ai",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).aiPreset.func1",
+      "coverage": "component: BenchmarkLocalVisionFindPreset|PresetList|FindEdit|EditList (real preset/edit catalog); provider boundary",
+      "boundary": true,
+      "component": true,
+      "description": "AI preset style (naruto/ghibli/disney...)"
+    },
+    {
+      "name": "allmenu",
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).menuAll.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers/menu|allmenu (real catalog render)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Daftar semua perintah (teks)"
+    },
+    {
+      "name": "animesearch",
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).animeSearchCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Cari anime dari gambar (trace.moe)"
+    },
+    {
+      "name": "antibot",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).antibotCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Deteksi akun bot on/off"
+    },
+    {
+      "name": "antilink",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).antilinkCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Anti-link on/off/kick"
+    },
+    {
+      "name": "antitoxic",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).antitoxicCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Filter kata toxic on/off/add/del/list"
+    },
+    {
+      "name": "badword",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).badwordCmd.func1",
+      "coverage": "BenchmarkLocalCommandParsers/badword-list (local parser/render; group WA mutation is boundary)",
+      "component": true,
+      "description": "Kelola kata terlarang global (add/delete/list)"
+    },
+    {
+      "name": "bancmd",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).banCmdCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Blokir command di grup"
+    },
+    {
+      "name": "banned",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).banCmd.func1",
+      "coverage": "BenchmarkLocalOwnerAdminHandlers/ban-store|unban-store (real ExtendBan/ClearBanned SQL + reply; OwnerOnly guard asserted in TestLocalOwnerAdminBenchScenarios)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Ban user sementara (owner)"
+    },
+    {
+      "name": "blacklist",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).blacklistCmd.func1",
+      "coverage": "BenchmarkLocalCommandParsers/badword-list (local parser/render; group WA mutation is boundary)",
+      "component": true,
+      "description": "Blacklist member (pesannya dihapus otomatis)"
+    },
+    {
+      "name": "brat",
+      "aliases": [
+        "brathd",
+        "bart",
+        "bratgenerator"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).bratCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Teks brat-style jadi sticker"
+    },
+    {
+      "name": "bratv",
+      "aliases": [
+        "bratvid",
+        "bratvidhd",
+        "bartvideo",
+        "bratvideogenerator",
+        "bratvideo",
+        "bartv",
+        "bartvideogenerator"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).bratvCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Bikin sticker brat video"
+    },
+    {
+      "name": "broadcast",
+      "aliases": [
+        "bc"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*broadcastState).handler.func1",
+      "coverage": "BenchmarkLocalCommandParsers/broadcast-selection (local target/selection parser; WA fan-out boundary)",
+      "boundary": true,
+      "component": true,
+      "description": "Broadcast ke grup yang bot ikuti (owner)"
+    },
+    {
+      "name": "burik",
+      "aliases": [
+        "burikan",
+        "blur"
+      ],
+      "category": "maker",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).burikCmd.func1",
+      "coverage": "BenchmarkLocalImageTransforms (512px real pixel transforms; ffmpeg encode is boundary)",
+      "component": true,
+      "description": "Efek gambar burik/blur"
+    },
+    {
+      "name": "catbox",
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*utilRegistry).uploadCmd.func1",
+      "coverage": "provider/network/host-tool boundary; HTTP/media provider not invoked",
+      "boundary": true,
+      "description": "Upload media ke catbox"
+    },
+    {
+      "name": "cekapikey",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).apiKeyCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Cek pemakaian API key xterm (owner)"
+    },
+    {
+      "name": "checklist",
+      "aliases": [
+        "todo"
+      ],
+      "category": "personal",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).checklistCmd.func1",
+      "coverage": "BenchmarkLocalPersonalCommandHandlers (real SQLite add/list)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Checklist/todo personal (add/list/done/delete)"
+    },
+    {
+      "name": "closetime",
+      "aliases": [
+        "opentime"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).scheduledOpenCloseCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Jadwal tutup/buka grup (durasi)"
+    },
+    {
+      "name": "colong",
+      "aliases": [
+        "c"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*PayloadRelay).colongHandler.func1",
+      "coverage": "component: BenchmarkLocalCommandParsers/payload-validation (real relayPayloadSupported validation; WA send boundary); one-shot quote handler not measured",
+      "boundary": true,
+      "component": true,
+      "description": "Salin payload lengkap pesan yang di-reply (via DM)"
+    },
+    {
+      "name": "colongplay",
+      "aliases": [
+        "cp"
+      ],
+      "category": "utility",
+      "hidden": true,
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*PayloadRelay).playHandler.func1",
+      "coverage": "component: BenchmarkLocalCommandParsers/payload-validation (real relayPayloadSupported validation; WA send boundary); one-shot quote handler not measured",
+      "boundary": true,
+      "component": true,
+      "description": "Tampilkan ulang payload .colong sekali pakai"
+    },
+    {
+      "name": "d",
+      "aliases": [
+        "del",
+        "delete"
+      ],
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).del.func1",
+      "coverage": "WA boundary: revoke/delete of the replied bot message is not invoked; quoted-target parse is local but unmeasured",
+      "boundary": true,
+      "description": "Hapus pesan bot yang di-reply"
+    },
+    {
+      "name": "danbooru",
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).danbooruCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Cari gambar Danbooru (safe default)"
+    },
+    {
+      "name": "delcmd",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*customCommands).delCmdCmd.func1",
+      "coverage": "component: BenchmarkLocalStoreCustomMediaCommand (real custom-media map SQL); quoted-media replay/send boundary; command handler not measured",
+      "boundary": true,
+      "component": true,
+      "description": "Hapus peta media-\u003ecommand (owner, reply media)"
+    },
+    {
+      "name": "deldata",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*audioDataRegistry).delDataCmd.func1",
+      "coverage": "component: BenchmarkLocalStoreOwnerLists/audio_append_list_delete (real audio store SQL); WA download/send boundary; command handler not measured",
+      "boundary": true,
+      "component": true,
+      "description": "Hapus audio dari daftar welcome/leave (owner)"
+    },
+    {
+      "name": "delowner",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).ownerListCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Hapus owner dari mention/nomor (owner)"
+    },
+    {
+      "name": "delrespon",
+      "aliases": [
+        "delresponse"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*customCommands).delResponseCmd.func1",
+      "coverage": "BenchmarkLocalCustomCommandHandlers (real SQLite write/list/delete)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Hapus custom response (owner)"
+    },
+    {
+      "name": "docask",
+      "aliases": [
+        "askpdf"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*documentCommands).docAsk.func1",
+      "coverage": "component: BenchmarkLocalDocumentValidatePDF|ExtractRealPoppler|ParsePageRange|FormatInfoAndTextOutput (real Poppler/pdf metadata); docask model inference boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Tanya isi dokumen PDF (AI)"
+    },
+    {
+      "name": "docinfo",
+      "aliases": [
+        "fileinfo"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*documentCommands).docInfo.func1",
+      "coverage": "component: BenchmarkLocalDocumentValidatePDF|ExtractRealPoppler|ParsePageRange|FormatInfoAndTextOutput (real Poppler/pdf metadata); docask model inference boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Metadata dokumen (reply dokumen)"
+    },
+    {
+      "name": "elevenlabs",
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*voiceCommands).elevenLabsCmd.func1",
+      "coverage": "provider/network/host-tool boundary; TTS/ffmpeg not invoked",
+      "boundary": true,
+      "description": "TTS ElevenLabs voice|text"
+    },
+    {
+      "name": "emojimix",
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*utilRegistry).emojiMixCmd.func1",
+      "coverage": "provider/network/host-tool boundary; HTTP/media provider not invoked",
+      "boundary": true,
+      "description": "Gabungin dua emoji jadi sticker"
+    },
+    {
+      "name": "enhance",
+      "aliases": [
+        "upscale"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).enhanceCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Enhance gambar dengan mode pilihan"
+    },
+    {
+      "name": "facebookdl",
+      "aliases": [
+        "fbdl",
+        "facebook"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ytdlpCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Facebook video"
+    },
+    {
+      "name": "game",
+      "aliases": [
+        "games"
+      ],
+      "category": "game",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).gameCmd.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers/game-help (real help render)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Main game HTML interaktif di chat"
+    },
+    {
+      "name": "getchid",
+      "aliases": [
+        "getchannelid",
+        "getsaluranid",
+        "getidsaluran"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).newsletterInfoCmd.func1",
+      "coverage": "BenchmarkLocalCommandParsers/hex-rgba|channel-url",
+      "component": true,
+      "description": "Info channel dari link undangan"
+    },
+    {
+      "name": "getcmd",
+      "aliases": [
+        "getevents"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).getCmdCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Metadata registry command (owner)"
+    },
+    {
+      "name": "getdata",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*audioDataRegistry).getDataCmd.func1",
+      "coverage": "component: BenchmarkLocalStoreOwnerLists/audio_append_list_delete (real audio store SQL); WA download/send boundary; command handler not measured",
+      "boundary": true,
+      "component": true,
+      "description": "Lihat daftar audio welcome/leave (owner)"
+    },
+    {
+      "name": "getpp",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).getProfilePhotoCmd.func1",
+      "coverage": "provider/network/host-tool boundary; WA profile/invite fetch not invoked",
+      "boundary": true,
+      "description": "Ambil foto profil orang (tag atau reply)"
+    },
+    {
+      "name": "getppgc",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).getGroupProfilePhotoCmd.func1",
+      "coverage": "provider/network/host-tool boundary; WA profile/invite fetch not invoked",
+      "boundary": true,
+      "description": "Ambil foto profil grup"
+    },
+    {
+      "name": "getviewonce",
+      "aliases": [
+        "rvo",
+        "rvome"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*utilRegistry).viewOnceCmd.func1",
+      "coverage": "provider/network/host-tool boundary; HTTP/media provider not invoked",
+      "boundary": true,
+      "description": "Buka foto/video sekali lihat"
+    },
+    {
+      "name": "gis",
+      "aliases": [
+        "image",
+        "gimage",
+        "googleimage",
+        "gimg",
+        "googleimg"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).googleImageCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Cari gambar di Google"
+    },
+    {
+      "name": "gitclone",
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*extraDownloader).gitCloneCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Unduh arsip repo GitHub (zip)"
+    },
+    {
+      "name": "group",
+      "aliases": [
+        "resetlink",
+        "open",
+        "close",
+        "linkgc"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).groupCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Managemen grup (link/open/close)"
+    },
+    {
+      "name": "gtts",
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*utilRegistry).ttsCmd.func1",
+      "coverage": "provider/network/host-tool boundary; HTTP/media provider not invoked",
+      "boundary": true,
+      "description": "Teks jadi suara (Google TTS)"
+    },
+    {
+      "name": "hextorgba",
+      "aliases": [
+        "rgbatohex",
+        "change"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).hexColorCmd.func1",
+      "coverage": "BenchmarkLocalCommandParsers/hex-rgba|channel-url",
+      "component": true,
+      "description": "Konversi hex \u003c-\u003e rgba"
+    },
+    {
+      "name": "imageedit",
+      "aliases": [
+        "edit",
+        "i2i",
+        "img2img",
+        "image2image",
+        "sdimg2img"
+      ],
+      "category": "ai",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).imageEdit.func1",
+      "coverage": "component: BenchmarkLocalNormalizeImageGeneration|ImageGenerationContext + BenchmarkLocalVisionValidateImage (prompt/image validation seams); provider image call boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Edit gambar (reply gambar + prompt)"
+    },
+    {
+      "name": "img2prompt",
+      "aliases": [
+        "tomprompt",
+        "imgtoprompt",
+        "imagetoprompt",
+        "image2prompt"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).img2PromptCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Bikin deskripsi dari gambar"
+    },
+    {
+      "name": "infogc",
+      "aliases": [
+        "infogroup"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).infoGroupCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Info grup (member, admin, pengaturan)"
+    },
+    {
+      "name": "instagramdl",
+      "aliases": [
+        "igdl",
+        "instagram"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ytdlpCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Instagram post/reels"
+    },
+    {
+      "name": "inviteinfo",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).inviteInfoCmd.func1",
+      "coverage": "provider/network/host-tool boundary; WA profile/invite fetch not invoked",
+      "boundary": true,
+      "description": "Info grup dari link undangan"
+    },
+    {
+      "name": "iqc",
+      "aliases": [
+        "iqc-wa"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).iqcCmd.func1",
+      "coverage": "shared quote.RenderImage + image-to-sticker; previous qc media timing predates dynamic crop; focused framing tests pass, new timing not measured; WA send boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Bikin fake iMessage quote"
+    },
+    {
+      "name": "kick",
+      "aliases": [
+        "add"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).kickCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Kick/tambah member"
+    },
+    {
+      "name": "leave",
+      "aliases": [
+        "keluar"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).leaveCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Bot keluar dari grup"
+    },
+    {
+      "name": "listgc",
+      "aliases": [
+        "listgroup"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).listGroupsCmd.func1",
+      "coverage": "BenchmarkLocalGroupLocalHandlers (bounded GroupLister fake, no WA)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Daftar grup yang bot ikuti"
+    },
+    {
+      "name": "listlinkgc",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).listLinkGCCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Daftar link grup wajib (owner)"
+    },
+    {
+      "name": "listrespon",
+      "aliases": [
+        "listresponse"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*customCommands).listResponseCmd.func1",
+      "coverage": "BenchmarkLocalCustomCommandHandlers (real SQLite write/list/delete)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Daftar key custom response (owner)"
+    },
+    {
+      "name": "listuser",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).listUserCmd.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers/affinitylist|listuser (real owner handler + temp SQLite)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Daftar user per halaman (owner, DM)"
+    },
+    {
+      "name": "lyrics",
+      "aliases": [
+        "lirik",
+        "liriksearch"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*utilRegistry).lyricsCmd.func1",
+      "coverage": "provider/network/host-tool boundary; HTTP/media provider not invoked",
+      "boundary": true,
+      "description": "Cari lirik lagu"
+    },
+    {
+      "name": "masuk",
+      "aliases": [
+        "join"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).joinCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Join grup dari link undangan (owner)"
+    },
+    {
+      "name": "mediafire",
+      "aliases": [
+        "mediafiredl"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*extraDownloader).mediaFireCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Unduh file dari MediaFire"
+    },
+    {
+      "name": "memory",
+      "category": "personal",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).memoryCmd.func1",
+      "coverage": "BenchmarkLocalMemoryCommandHandlers/memory-list (real SQLite private fact list)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Lihat/lupakan fakta pribadi yang kamu simpan (DM saja)"
+    },
+    {
+      "name": "menu",
+      "aliases": [
+        "m",
+        "commands",
+        "help",
+        "guide",
+        "panduan",
+        "cara"
+      ],
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).menu.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers/menu|allmenu (real catalog render)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Daftar semua perintah"
+    },
+    {
+      "name": "menuall",
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).menuAll.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers/menu|allmenu (real catalog render)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Daftar semua perintah (teks)"
+    },
+    {
+      "name": "neko",
+      "aliases": [
+        "nekos"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).nekoCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Gambar neko safe"
+    },
+    {
+      "name": "ngl",
+      "aliases": [
+        "fake-ngl"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).nglCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Bikin fake NGL image"
+    },
+    {
+      "name": "objectdetection",
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).objectDetectionCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Deteksi objek dari gambar"
+    },
+    {
+      "name": "offline",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).offlineCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Set bot mode offline DM (owner)"
+    },
+    {
+      "name": "on",
+      "aliases": [
+        "off"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).onOffCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Aktif/aktif-kan fitur grup (welcome/antilink/...) atau .on/.off ai di DM"
+    },
+    {
+      "name": "online",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).onlineCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Balikin bot online (owner)"
+    },
+    {
+      "name": "openimg",
+      "aliases": [
+        "openverse"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).openverseCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Gambar open-license (Openverse)"
+    },
+    {
+      "name": "owner",
+      "aliases": [
+        "ownercontact",
+        "kontakowner",
+        "contactowner",
+        "ownercontacts"
+      ],
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ownerContacts.func1",
+      "coverage": "BenchmarkLocalOwnerAdminHandlers/contact-vcard (real buildOwnerContacts vCard via captured Send)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Kontak owner bot"
+    },
+    {
+      "name": "pack",
+      "aliases": [
+        "spack",
+        "stikerpack",
+        "stickerpack",
+        "packstiker",
+        "packsticker",
+        "paketstiker",
+        "paketsticker"
+      ],
+      "category": "maker",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.packCmd.func1",
+      "coverage": "component: BenchmarkLocalPackValidateWebP|CaptureListPerChat|BuildBundleZIP (real pack store/list/ZIP); provider upload/native send boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Daftar \u0026 kirim sticker pack"
+    },
+    {
+      "name": "packmeta",
+      "aliases": [
+        "setpack",
+        "packidentity"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.packMetaCmd.func1",
+      "coverage": "component: BenchmarkLocalPackValidateWebP|CaptureListPerChat|BuildBundleZIP (real pack store/list/ZIP); provider upload/native send boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Atur nama/publisher pack (owner)"
+    },
+    {
+      "name": "pdftext",
+      "aliases": [
+        "readpdf"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*documentCommands).pdfText.func1",
+      "coverage": "component: BenchmarkLocalDocumentValidatePDF|ExtractRealPoppler|ParsePageRange|FormatInfoAndTextOutput (real Poppler/pdf metadata); docask model inference boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Ekstrak teks dari PDF (reply PDF)"
+    },
+    {
+      "name": "pin",
+      "aliases": [
+        "pinterest",
+        "pinterestsearch"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).pinterestCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Cari gambar Pinterest"
+    },
+    {
+      "name": "pinkgreen",
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).pinkGreenCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Kasih efek pink green ke gambar"
+    },
+    {
+      "name": "pinstik",
+      "aliases": [
+        "pinstick",
+        "pinstiker",
+        "pinsticker"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).pinstikCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Pinterest image jadi sticker"
+    },
+    {
+      "name": "pinterestdl",
+      "aliases": [
+        "pindl",
+        "pinsearch"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).galleryDLCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Pinterest media (gallery-dl)"
+    },
+    {
+      "name": "pinvid",
+      "aliases": [
+        "pinterestvid",
+        "pinterestvideo"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).pinterestVideoCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Cari video Pinterest"
+    },
+    {
+      "name": "pixiv",
+      "aliases": [
+        "pixiv_safe"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).pixivCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Artwork safe dari Pixiv"
+    },
+    {
+      "name": "pixiv_nsfw",
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).pixivCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Artwork R-18 Pixiv (perlu --confirm)"
+    },
+    {
+      "name": "playvn",
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ytdlpCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "YouTube jadi voice note"
+    },
+    {
+      "name": "pricing",
+      "aliases": [
+        "plan",
+        "plans",
+        "topup",
+        "buycredit"
+      ],
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).pricing.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers (real handler + temp SQLite/config)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Daftar harga plan \u0026 topup"
+    },
+    {
+      "name": "profile",
+      "aliases": [
+        "limit",
+        "credit",
+        "credits",
+        "me",
+        "status",
+        "myplan",
+        "balance",
+        "cek",
+        "whoami",
+        "prof",
+        "saldo"
+      ],
+      "category": "umum",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).profile.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers (real handler + temp SQLite/config)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Status credit \u0026 affinity kamu"
+    },
+    {
+      "name": "promote",
+      "aliases": [
+        "demote"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).promoteCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Promote/demote admin"
+    },
+    {
+      "name": "qc",
+      "aliases": [
+        "quoted"
+      ],
+      "category": "maker",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).qcCmd.func1",
+      "coverage": "shared quote.RenderImage + image-to-sticker; previous qc media timing predates dynamic crop; focused framing tests pass, new timing not measured; WA send boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Bubble chat bergaya WA"
+    },
+    {
+      "name": "rch",
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).newsletterReactCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "React ke pesan channel"
+    },
+    {
+      "name": "reaction",
+      "aliases": [
+        "menureaction",
+        "reactionmenu"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).reactionMenuCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Panduan reaction command"
+    },
+    {
+      "name": "reloadevents",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).reloadEventsCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Tidak ada hot-reload di build Go"
+    },
+    {
+      "name": "remind",
+      "aliases": [
+        "reminder",
+        "ingatkan"
+      ],
+      "category": "personal",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).remindCmd.func1",
+      "coverage": "BenchmarkLocalPersonalCommandHandlers (real SQLite add/list)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Reminder personal (add/list/done/delete)"
+    },
+    {
+      "name": "remini",
+      "aliases": [
+        "hd"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).reminiCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Naikin kualitas gambar (remini)"
+    },
+    {
+      "name": "removebg",
+      "aliases": [
+        "rbg",
+        "rmbg"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).removeBgCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Hapus background gambar"
+    },
+    {
+      "name": "resetaichat",
+      "aliases": [
+        "clearsesichat"
+      ],
+      "category": "ai",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).resetAIChat.func1",
+      "coverage": "component: BenchmarkLocalStoreResetAIAllChatsResetExcluded (real cross-chat reset SQL); command wrapper not measured",
+      "component": true,
+      "description": "Reset sesi AI chat ini"
+    },
+    {
+      "name": "resetcredit",
+      "aliases": [
+        "resetlimit",
+        "resetrate"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).resetCreditCmd.func1",
+      "coverage": "BenchmarkLocalOwnerCommandHandlers (real owner guards + SQLite)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Reset jatah harian \u0026 rate limit user (owner)"
+    },
+    {
+      "name": "rhin",
+      "aliases": [
+        "autoai",
+        "aichat",
+        "ai_interactive"
+      ],
+      "category": "ai",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).rhinCommand.func1",
+      "coverage": "component: BenchmarkLocalProviderComplete|ComposePaths (provider wire + composer seams); live model inference boundary",
+      "boundary": true,
+      "component": true,
+      "description": "AI chat (PEL tool loop)"
+    },
+    {
+      "name": "s",
+      "aliases": [
+        "sticker",
+        "setiker",
+        "stiker",
+        "stc",
+        "stkr"
+      ],
+      "category": "maker",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).stickerCmd.func1",
+      "coverage": "separate VPS media dataset: sticker-static|sticker-animated|sound-sticker; WebP fast path and ladder revisions documented separately; WA send boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Sticker; `teks` bawah, `|teks` atas, atau `atas|bawah`"
+    },
+    {
+      "name": "safebooru",
+      "aliases": [
+        "booru"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).safebooruCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Cari fanart safe di Safebooru"
+    },
+    {
+      "name": "schedule",
+      "aliases": [
+        "schedules"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).scheduleCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Jadwal pesan \u0026 buka/tutup grup (add/list/delete/info)"
+    },
+    {
+      "name": "set",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).set.func1",
+      "coverage": "BenchmarkLocalCoreCommandHandlers/set-hub|set-mutation (real set hub/config mutation)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Pengaturan runtime bot (owner)"
+    },
+    {
+      "name": "setaffinity",
+      "aliases": [
+        "setaff"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).setAffinityCmd.func1",
+      "coverage": "BenchmarkLocalOwnerCommandHandlers (real owner guards + SQLite)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Set tier affinity user (owner)"
+    },
+    {
+      "name": "setcmd",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*customCommands).setCmdCmd.func1",
+      "coverage": "component: BenchmarkLocalStoreCustomMediaCommand (real custom-media map SQL); quoted-media replay/send boundary; command handler not measured",
+      "boundary": true,
+      "component": true,
+      "description": "Peta media ke command (owner, reply media)"
+    },
+    {
+      "name": "setdata",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*audioDataRegistry).setDataCmd.func1",
+      "coverage": "component: BenchmarkLocalStoreOwnerLists/audio_append_list_delete (real audio store SQL); WA download/send boundary; command handler not measured",
+      "boundary": true,
+      "component": true,
+      "description": "Tambah audio welcome/leave (owner)"
+    },
+    {
+      "name": "setdesc",
+      "aliases": [
+        "setdescription"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).setGroupDetailsCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Ubah deskripsi grup"
+    },
+    {
+      "name": "setname",
+      "aliases": [
+        "setsubject"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).setGroupDetailsCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Ubah nama grup"
+    },
+    {
+      "name": "setplan",
+      "aliases": [
+        "userplan"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).setPlanCmd.func1",
+      "coverage": "BenchmarkLocalOwnerCommandHandlers (real owner guards + SQLite)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Set plan user (owner)"
+    },
+    {
+      "name": "setpp",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).setProfilePhotoCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Set foto profil bot dari gambar (owner)"
+    },
+    {
+      "name": "setppgc",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).setGroupProfilePhotoCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Set foto profil grup dari gambar yang di-reply/dilampirkan"
+    },
+    {
+      "name": "setrespon",
+      "aliases": [
+        "addrespon",
+        "setresponse",
+        "adresponse"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*customCommands).setResponseCmd.func1",
+      "coverage": "BenchmarkLocalCustomCommandHandlers (real SQLite write/list/delete)",
+      "description": "Simpan custom response (owner, reply pesan)"
+    },
+    {
+      "name": "setthumb",
+      "aliases": [
+        "setvideo"
+      ],
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).setMenuMedia.func1",
+      "coverage": "BenchmarkLocalOwnerAdminHandlers/setthumb-store (fake DownloadMedia seam, real JPEG re-encode + atomic menu-media.bin persistence; WA boundary)",
+      "boundary": true,
+      "component": true,
+      "handler_measured": true,
+      "description": "Atur media menu (owner)"
+    },
+    {
+      "name": "setwelcome",
+      "aliases": [
+        "setleave"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).setWelcomeCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Template welcome/leave (type+text)"
+    },
+    {
+      "name": "smeme",
+      "aliases": [
+        "stickermeme",
+        "stikermeme"
+      ],
+      "category": "maker",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).smemeCmd.func1",
+      "coverage": "BenchmarkLocalImageTransforms (512px real pixel transforms; ffmpeg encode is boundary)",
+      "component": true,
+      "description": "Sticker meme; `teks` bawah, `|teks` atas, atau `atas|bawah`"
+    },
+    {
+      "name": "soundsticker",
+      "aliases": [
+        "sndsticker",
+        "sndstik",
+        "stikersuara",
+        "ss",
+        "sa",
+        "stikeraudio",
+        "audiosticker",
+        "soundstiker"
+      ],
+      "category": "maker",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).soundStickerCmd.func1",
+      "coverage": "separate VPS media dataset: sticker-static|sticker-animated|sound-sticker; WebP fast path and ladder revisions documented separately; WA send boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Sticker animasi bersuara dari video (maks 10 detik)"
+    },
+    {
+      "name": "spotify",
+      "aliases": [
+        "spotdl",
+        "spodl",
+        "spdl"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*extraDownloader).spotifyCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Unduh lagu dari Spotify"
+    },
+    {
+      "name": "ssweb",
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*utilRegistry).ssCmd.func1",
+      "coverage": "provider/network/host-tool boundary; HTTP/media provider not invoked",
+      "boundary": true,
+      "description": "Screenshot halaman web"
+    },
+    {
+      "name": "statistic",
+      "aliases": [
+        "stats"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).statsCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Memori \u0026 uptime runtime bot"
+    },
+    {
+      "name": "swm",
+      "aliases": [
+        "stickerwm",
+        "setikerwm",
+        "colongstiker",
+        "colongstc",
+        "colongsticker"
+      ],
+      "category": "maker",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).stickerCmd.func1",
+      "coverage": "separate VPS media dataset: sticker-static|sticker-animated|sound-sticker; WebP fast path and ladder revisions documented separately; WA send boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Sticker dengan pack|author kustom"
+    },
+    {
+      "name": "tagall",
+      "aliases": [
+        "tag",
+        "hidetag",
+        "h"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).tagAllCmd.func1",
+      "coverage": "BenchmarkLocalGroupLocalHandlers (bounded GroupLister fake, no WA)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Tag semua member (hidetag: tanpa list nama)"
+    },
+    {
+      "name": "textdoc",
+      "aliases": [
+        "todoc"
+      ],
+      "category": "converter",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).textDocCmd.func1",
+      "coverage": "BenchmarkLocalTextPDFBuild (actual PDF bytes)",
+      "component": true,
+      "description": "Teks jadi dokumen PDF"
+    },
+    {
+      "name": "tiktok",
+      "aliases": [
+        "tiktokdl",
+        "tt",
+        "ttdl",
+        "tikdl",
+        "ttdown"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ytdlpCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "TikTok video"
+    },
+    {
+      "name": "tmpfile",
+      "aliases": [
+        "tmpfiles"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*utilRegistry).uploadCmd.func1",
+      "coverage": "provider/network/host-tool boundary; HTTP/media provider not invoked",
+      "boundary": true,
+      "description": "Upload media ke temporary link"
+    },
+    {
+      "name": "toimage",
+      "aliases": [
+        "toimg"
+      ],
+      "category": "converter",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).toImageCmd.func1",
+      "coverage": "provider/network/host-tool boundary; ffmpeg conversion not invoked",
+      "boundary": true,
+      "description": "Sticker jadi gambar (JPEG)"
+    },
+    {
+      "name": "tomp3",
+      "aliases": [
+        "toaudio",
+        "tovn",
+        "mp3"
+      ],
+      "category": "converter",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).toAudioCmd.func1",
+      "coverage": "provider/network/host-tool boundary; ffmpeg conversion not invoked",
+      "boundary": true,
+      "description": "Video/audio jadi MP3 (tovn = voice note)"
+    },
+    {
+      "name": "tomp4",
+      "aliases": [
+        "tovideo",
+        "togif",
+        "mp4"
+      ],
+      "category": "converter",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).toVideoCmd.func1",
+      "coverage": "provider/network/host-tool boundary; ffmpeg conversion not invoked",
+      "boundary": true,
+      "description": "Sticker/video jadi MP4 (togif = GIF-play)"
+    },
+    {
+      "name": "tourl",
+      "aliases": [
+        "termaicdn",
+        "upload",
+        "cdn"
+      ],
+      "category": "utility",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*utilRegistry).uploadCmd.func1",
+      "coverage": "provider/network/host-tool boundary; HTTP/media provider not invoked",
+      "boundary": true,
+      "description": "Upload media jadi link (Termai CDN)"
+    },
+    {
+      "name": "transcribe",
+      "aliases": [
+        "audio2text",
+        "audio2txt"
+      ],
+      "category": "ai",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).transcribeCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Ubah audio jadi teks"
+    },
+    {
+      "name": "triggered",
+      "aliases": [
+        "triggered-image",
+        "triggered-video"
+      ],
+      "category": "maker",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).triggeredCmd.func1",
+      "coverage": "BenchmarkLocalImageTransforms covers local pixels; ffmpeg/provider media encode is boundary",
+      "component": true,
+      "description": "Efek triggered GIF"
+    },
+    {
+      "name": "txt2img",
+      "aliases": [
+        "text2img",
+        "stablediffusion"
+      ],
+      "category": "ai",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).txt2img.func1",
+      "coverage": "component: BenchmarkLocalNormalizeImageGeneration|ImageGenerationContext + BenchmarkLocalVisionValidateImage (prompt/image validation seams); provider image call boundary",
+      "boundary": true,
+      "component": true,
+      "description": "Generate gambar dari teks"
+    },
+    {
+      "name": "unbancmd",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).banCmdCmd.func1",
+      "coverage": "provider/network/host-tool boundary; group WA mutation/list requires adapter",
+      "boundary": true,
+      "description": "Buka blokir command"
+    },
+    {
+      "name": "unbanned",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).banCmd.func1",
+      "coverage": "BenchmarkLocalOwnerAdminHandlers/ban-store|unban-store (real ExtendBan/ClearBanned SQL + reply; OwnerOnly guard asserted in TestLocalOwnerAdminBenchScenarios)",
+      "component": true,
+      "handler_measured": true,
+      "description": "Cabut ban user (owner)"
+    },
+    {
+      "name": "unblacklist",
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).blacklistCmd.func1",
+      "coverage": "BenchmarkLocalCommandParsers/badword-list (local parser/render; group WA mutation is boundary)",
+      "component": true,
+      "description": "Cabut member dari blacklist"
+    },
+    {
+      "name": "update",
+      "category": "owner",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*operatorExtra).updateCmd.func1",
+      "coverage": "provider/network/host-tool boundary; operator host/WA action not invoked",
+      "boundary": true,
+      "description": "Update remote sudah dimatikan permanen"
+    },
+    {
+      "name": "upswgc",
+      "aliases": [
+        "swgroup",
+        "swgc"
+      ],
+      "category": "group",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).groupStatusCmd.func1",
+      "coverage": "provider/network/host-tool boundary; WA profile/invite fetch not invoked",
+      "boundary": true,
+      "description": "Kirim status/story ke grup (teks/media)"
+    },
+    {
+      "name": "vhd",
+      "aliases": [
+        "videoenhance",
+        "videohd",
+        "enhancevideo"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).videoEnhanceCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Enhance video ke Ultra HD"
+    },
+    {
+      "name": "voice",
+      "aliases": [
+        "tts",
+        "vn",
+        "prabowo",
+        "yanzgpt",
+        "bella",
+        "megawati",
+        "echilling",
+        "adam",
+        "thomas_shelby",
+        "michi_jkt48",
+        "nokotan",
+        "jokowi",
+        "boboiboy",
+        "keqing",
+        "anya",
+        "yanami_anna",
+        "maskhanid",
+        "myka",
+        "raiden",
+        "celzoid"
+      ],
+      "category": "media",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*voiceCommands).voiceCmd.func1",
+      "coverage": "provider/network/host-tool boundary; TTS/ffmpeg not invoked",
+      "boundary": true,
+      "description": "Teks jadi suara (multi voice ElevenLabs)"
+    },
+    {
+      "name": "waifu",
+      "aliases": [
+        "waifuim"
+      ],
+      "category": "search",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*searchCmds).waifuCmd.func1",
+      "coverage": "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)",
+      "component": true,
+      "description": "Gambar waifu (waifu.im)"
+    },
+    {
+      "name": "webp2jpg",
+      "aliases": [
+        "webptojpg",
+        "webp2png",
+        "webptopng"
+      ],
+      "category": "converter",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).webpRasterCmd.func1",
+      "coverage": "provider/network/host-tool boundary; ffmpeg conversion not invoked",
+      "boundary": true,
+      "description": "WebP jadi JPG atau PNG"
+    },
+    {
+      "name": "whatmusic",
+      "aliases": [
+        "musixsearch",
+        "searchmusic",
+        "searchsong",
+        "musicrecognition"
+      ],
+      "category": "ai",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*mediaToolsRegistry).whatMusicCmd.func1",
+      "coverage": "provider/network/host-tool boundary; provider/ffmpeg media call not invoked",
+      "boundary": true,
+      "description": "Tebak lagu dari audio"
+    },
+    {
+      "name": "ytdl",
+      "aliases": [
+        "youtubedl",
+        "youtubedownloader"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*extraDownloader).ytdlPickerCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Pilih format unduhan YouTube"
+    },
+    {
+      "name": "ytdlp",
+      "aliases": [
+        "yt-dlp",
+        "dl",
+        "download",
+        "unduh",
+        "yt",
+        "youtube",
+        "ig",
+        "fb",
+        "x",
+        "xdl",
+        "twdl",
+        "twitdl",
+        "vimeo",
+        "vm",
+        "dailymotion",
+        "dm",
+        "twitch",
+        "tw",
+        "reddit",
+        "rd",
+        "soundcloud",
+        "sc",
+        "bandcamp",
+        "mixcloud",
+        "mc",
+        "ytmusic",
+        "ytm"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ytdlpCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Unduh media dari URL (yt-dlp)"
+    },
+    {
+      "name": "ytdlpstatus",
+      "aliases": [
+        "ytdlpcek"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*extraDownloader).ytdlpStatusCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "Status downloader yt-dlp (owner)"
+    },
+    {
+      "name": "ytm4a",
+      "aliases": [
+        "play"
+      ],
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ytdlpCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "YouTube jadi audio M4A"
+    },
+    {
+      "name": "ytmp3",
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ytdlpCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "YouTube jadi MP3 (dokumen)"
+    },
+    {
+      "name": "ytmp4",
+      "category": "download",
+      "handler": "github.com/imlangley/rhinzero-go/internal/commands.(*Deps).ytdlpCmd.func1",
+      "coverage": "provider/network/host-tool boundary; downloader/yt-dlp/git not invoked",
+      "boundary": true,
+      "description": "YouTube jadi video MP4"
+    }
+  ]
+}

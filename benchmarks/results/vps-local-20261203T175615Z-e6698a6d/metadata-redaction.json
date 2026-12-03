@@ -1,0 +1,332 @@
+{
+  "files": [
+    {
+      "original_sha256": "01c11549ccfebd10a16fd44f06b41dbc44c8a9a94b97f1a188d7d99ca10fe41f",
+      "public_sha256": "634a7a1698d9b29ff7e4d3515b7370347c0ad65f76fac5e8adf3a501b7e6afe5",
+      "path": "benchmarks/results/vps-local-20261203T174155Z-9517b701/driver-result.json"
+    },
+    {
+      "original_sha256": "fd92eeee8c054dedc81e928a674b5262a6b3c4b386062981964728a3b964a857",
+      "public_sha256": "68691d1a08f705223d343aacffba6ce3ce6b25330d8c9e728bb4b2a0756d9560",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/command-inventory.json"
+    },
+    {
+      "original_sha256": "20c71574a096c0ed13fbaf509bd2e723606cc70331b2903a11ad85f7c9566c6c",
+      "public_sha256": "b3461cc05667bb61800610a07e28eb76a55ea9125effca6abd5593b06d1161bd",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/node-local-meta.json"
+    },
+    {
+      "original_sha256": "33199f5b6c504be595ecde1a00299f94a573d550e0f80ab8fee6f8477884ed09",
+      "public_sha256": "c496d1ca88380ff91ecd51fb4101849db787a7a58d824537397ea4c0bc566a6c",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/node-local.jsonl"
+    },
+    {
+      "original_sha256": "ede7e4396a3d055b313845bacde8330e5853f1ad0d61cfc651071a568ba8d6f9",
+      "public_sha256": "094e7dab30d0e05e73051db195b3fd9295c5a29153b45879c547ce45f9ee6919",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/node-original-meta.json"
+    },
+    {
+      "original_sha256": "f02fc59cd767ad0ab86f21efd1799618dfb719d28b2baa2ecd7050a487b544df",
+      "public_sha256": "fa83df8c4b71e473bcea9769d9f787d9ca54ca912704d2d96f81fe62c60cb2b0",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/summary.json"
+    },
+    {
+      "original_sha256": "9ae2d9cd7e1bc52cb1dcd242043d156bf781bcbf3e2d3e24650f10e88b113707",
+      "public_sha256": "df2f7fee55aa0477c3f051bca3abaad0849d486956b07282b7243ff36e88fcd6",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/summary.md"
+    },
+    {
+      "original_sha256": "1b6cc40c6a36524d4639b319918a985671f77fe77249a3341add36201a3325e2",
+      "public_sha256": "2106e3444be4dd928bd0d8ff5d4e9c4163fdeec791262709b48f5e46c39cc4e6",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/command-inventory.json"
+    },
+    {
+      "original_sha256": "1fa8bcced9c73236f5d130342f800043f435f0778584339393a8251cfb5659f6",
+      "public_sha256": "d50b3514fb866a4e68be1ed14e36040eeac22794eecd780257e16efe612b116a",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/driver-result.json"
+    },
+    {
+      "original_sha256": "ede7e4396a3d055b313845bacde8330e5853f1ad0d61cfc651071a568ba8d6f9",
+      "public_sha256": "094e7dab30d0e05e73051db195b3fd9295c5a29153b45879c547ce45f9ee6919",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/node-local-meta.json"
+    },
+    {
+      "original_sha256": "058201be8d9530bdde275b9371793cd4bc51a7c5296638b91c39458c6a10edea",
+      "public_sha256": "ea04d4db9bf87ecec2f12309593b081698a170eadec0bf2606d5293f482c12be",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/node-local.jsonl"
+    },
+    {
+      "original_sha256": "fd92eeee8c054dedc81e928a674b5262a6b3c4b386062981964728a3b964a857",
+      "public_sha256": "68691d1a08f705223d343aacffba6ce3ce6b25330d8c9e728bb4b2a0756d9560",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/owner-admin-final/command-inventory.json"
+    },
+    {
+      "original_sha256": "20c71574a096c0ed13fbaf509bd2e723606cc70331b2903a11ad85f7c9566c6c",
+      "public_sha256": "b3461cc05667bb61800610a07e28eb76a55ea9125effca6abd5593b06d1161bd",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/recovery-20261203T190207Z/node-local-meta.json"
+    },
+    {
+      "original_sha256": "6cfdaf9d77ca0601f3aafb051135370830855ecafd7132a2a94681d7e30f4ee7",
+      "public_sha256": "14e6bc696615085e84cd5d3a6daf48150d945a90f130d489f5394ff184e963f4",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/recovery-20261203T190207Z/node-local.jsonl"
+    },
+    {
+      "original_sha256": "e22eba5c2813f968076aa9333ee09171b069e8b00513b4872387fe0678de42cc",
+      "public_sha256": "512afb25a7ae4fa19b634cb3cd4d620038233a6ab2728098dec3cf06558acb68",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/run-status.json"
+    },
+    {
+      "original_sha256": "7adb7b4c6bbc7891c2e9d937fde3813c1a7bbd964a58d32667284e486cd5b34b",
+      "public_sha256": "c2792dad1f1408059beb2a7a7f705f9860c6beeabbd6d250a8a34ec28bb9c7b7",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/summary.json"
+    },
+    {
+      "original_sha256": "3ae0500c585c0051d19f4174e76cc573c87688f71e4fde8f76bac1007a40ff85",
+      "public_sha256": "7a8aa4bbca86c544ea1eaeb3de2e0a09be683edde3a2ab6fd3db10fcf9cba115",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/summary.md"
+    },
+    {
+      "original_sha256": "9fe7547572bccdd2081363ca6d49ad9751640f16c6ca9d9bfc814cb9e8984a86",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/ai-actions.bench.txt",
+      "public_sha256": "a0a1f133b7e28d9652d6418565d8258f2ecbd59a369c14ceed1808467840e587"
+    },
+    {
+      "original_sha256": "5cabe0def63e94c66433be585824c79f3471c96993e51b886e367c31b03f47b7",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/ai-composer.bench.txt",
+      "public_sha256": "188b2ff4068c5993d68153e787a1ed92da1341b49ade121f69d758542b1a669b"
+    },
+    {
+      "original_sha256": "6f222f8f85d3d6b52713640f1a764b359e2f9064970ddb3d6ff0813f8461c6c8",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/ai-pel.bench.txt",
+      "public_sha256": "a8be8e25465074d678c39f905c1f532f9a96fdd512c0c2e48fb313ef06cbeead"
+    },
+    {
+      "original_sha256": "cc5a8d434e703b0ac5b5cc7b79f20ac278587dfc43c5e773a1af8f9ae3c8c89e",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/ai-provider.bench.txt",
+      "public_sha256": "65758045ce93ced6388b6267754ac69965e9d0e76ed22525e7922cffc72341a9"
+    },
+    {
+      "original_sha256": "2d4911fa0affdc08c65f6fd0d2ace50e9f7c4e75a60244f375abedd15e2844bb",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/ai-tools.bench.txt",
+      "public_sha256": "ab1fc35886f62d42c5e9d6e20b28195bccb1322dccd4e9601344910ab64b5df0"
+    },
+    {
+      "original_sha256": "24a485179e571c824e641b0163f83ca98e60ce07f6f5ec93b354bbadae482338",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/ai-vision.bench.txt",
+      "public_sha256": "d49973495f84c5a2a693d37f5b63f11bc208762754249565af8bad181a26f00c"
+    },
+    {
+      "original_sha256": "19e740f5c4987758fac7ecc1e0402d13ec80d61f19a9b2b2c5d5c04435c3e468",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/ai.bench.txt",
+      "public_sha256": "a5bd8110a6263c2666f2dc803559627f2e25bed5452d903f0e0f9c4589eb7f83"
+    },
+    {
+      "original_sha256": "5100b2f3c84ff61dfdc890e7c38e7552a0859dc9e8f8465d080788056f989426",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/app.bench.txt",
+      "public_sha256": "982130761856d23efbda014d360bcdbc615a86b0aba7ceeab4fb7b84ba22715e"
+    },
+    {
+      "original_sha256": "9600d9e051364c06e03f4344d3da7fdf1507d0c49b7ed268eae022075c63013d",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/commands.bench.txt",
+      "public_sha256": "c56ed256fc22c6b1ccd95666caa3478c0b2216b3dca12940e4ca90f44f50aa44"
+    },
+    {
+      "original_sha256": "09943d61b3fbf9cb279978c8729749a6253fde7099108cba6d0c078952b506f0",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/config.bench.txt",
+      "public_sha256": "b6605e07f581426e7911ba6bbc9a33d8b8e9c88c7c189271d0ac09fb7c15b902"
+    },
+    {
+      "original_sha256": "b30e1bdbd95e8ea7293590c7646e4cee378258265b42e5487c711865e17ce235",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/credits.bench.txt",
+      "public_sha256": "1296383ea739947420e8b8cbda6972f939b8e137e15cd8455bbc202446a40535"
+    },
+    {
+      "original_sha256": "a9bb7218739e8622d280ce6aa730d76c9f2b097555544730352213c7877e6c66",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/dispatch.bench.txt",
+      "public_sha256": "69a4f2705147bbe3fb2189b8d7b7034ac8a01e9b314f212b06d7ecfcb07d5ae7"
+    },
+    {
+      "original_sha256": "5795a9118d87dbd18e77214f46145a9f4025609705ed0059a00d352932f76e97",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/download.bench.txt",
+      "public_sha256": "6b69d7d575f9ec2c5125d47db8c374408df14281b0a8b4483d91a8ce51e62943"
+    },
+    {
+      "original_sha256": "30e95882f74dafd07cfec4c7c71a0e9d313f6df8a6f97e8901ac9f89b93eeafe",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/games.bench.txt",
+      "public_sha256": "6c6f5b871512b8b916ea9208a0b5a6f368d39478be654e24594c0f057114dabc"
+    },
+    {
+      "original_sha256": "b818ad797e009e3294e7927643cd87dbfa72ded388631702e60ff0aa5cd52932",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/groups.bench.txt",
+      "public_sha256": "359cea7c3c086c448a4f8f485439be3e1eae7d646c4d0a1ee1842eb66ac746b2"
+    },
+    {
+      "original_sha256": "5a73b03a2c1560c6d130d79a98ea25bce642ed0faf0a81a5191940561b4c11b6",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/health.bench.txt",
+      "public_sha256": "eb1692d2d8de2075c89b180411984aa46c3c734a1e6e07c133b131ee9242b939"
+    },
+    {
+      "original_sha256": "16d27d0324a49af6006db3412c77a1a1fd5005111d9caddc5f4aaa079d8f6147",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/jobs.bench.txt",
+      "public_sha256": "72581ce9e3b340e55e5c61fde8aabb2c668940977e174e626936c24c975b0b3c"
+    },
+    {
+      "original_sha256": "9e64a618a869839f90e70f860ca4bf1fcfe0338b75fbc85a4ec8128889c432c3",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/media-document.bench.txt",
+      "public_sha256": "f205e535be0d568485b1c0bd8b377696c965a7874352a630a95746896369afe4"
+    },
+    {
+      "original_sha256": "d100c8e99330ba5c06732b42ce81fc8175bbec2724c42908f3be5df1a119f679",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/media-pack.bench.txt",
+      "public_sha256": "53c3c06c24403bbecb039042b0965f0cb0cda51604a721a46d6c761b475a4a06"
+    },
+    {
+      "original_sha256": "8024b997235a03c53ddc37900d2be4b1325e7bb82720281e3311a950e30028cd",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/observability.bench.txt",
+      "public_sha256": "825258325dd1e62cde8a7152233002b209011cc0f7cc9e747e89b06baaee987e"
+    },
+    {
+      "original_sha256": "09bf3b9b834c2c2e3cfd3419ec6039a220b9ae667916c4112ea452ed7bd7ac3b",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/owner-admin.bench.txt",
+      "public_sha256": "a41ba5672e3e882da5b380bb55db480e1499daa1b6752f26039d2aadd2c51565"
+    },
+    {
+      "original_sha256": "38ac922bb7bdce054dc2eea0755a38b7cf33c1b5a3472d20407544147d381323",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/store.bench.txt",
+      "public_sha256": "71dd29c7f1b07d6a9d9665f59ed1f156b134c6812404283971675303557e2fbb"
+    },
+    {
+      "original_sha256": "634c91f793a088724642bf1502329bf0636f6504e8fce00a9b8a24c16c627439",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/wa-ingest.bench.txt",
+      "public_sha256": "a73165842790c4ad87169d7adb552106700cbfece1c18bfe5c5eccd497722248"
+    },
+    {
+      "original_sha256": "b3ea9be6c893d10f80cca10df3824a1e69e280c294235b49c4c43d9d7b3e809f",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/accepted/wa-interactive.bench.txt",
+      "public_sha256": "d8443303311a2b54734c5b1a7bacc7daae6cb19e92e615963bbb7de28a654e9a"
+    },
+    {
+      "original_sha256": "9fe7547572bccdd2081363ca6d49ad9751640f16c6ca9d9bfc814cb9e8984a86",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/ai-actions.bench.txt",
+      "public_sha256": "a0a1f133b7e28d9652d6418565d8258f2ecbd59a369c14ceed1808467840e587"
+    },
+    {
+      "original_sha256": "5cabe0def63e94c66433be585824c79f3471c96993e51b886e367c31b03f47b7",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/ai-composer.bench.txt",
+      "public_sha256": "188b2ff4068c5993d68153e787a1ed92da1341b49ade121f69d758542b1a669b"
+    },
+    {
+      "original_sha256": "cc5a8d434e703b0ac5b5cc7b79f20ac278587dfc43c5e773a1af8f9ae3c8c89e",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/ai-provider.bench.txt",
+      "public_sha256": "65758045ce93ced6388b6267754ac69965e9d0e76ed22525e7922cffc72341a9"
+    },
+    {
+      "original_sha256": "2d4911fa0affdc08c65f6fd0d2ace50e9f7c4e75a60244f375abedd15e2844bb",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/ai-tools.bench.txt",
+      "public_sha256": "ab1fc35886f62d42c5e9d6e20b28195bccb1322dccd4e9601344910ab64b5df0"
+    },
+    {
+      "original_sha256": "24a485179e571c824e641b0163f83ca98e60ce07f6f5ec93b354bbadae482338",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/ai-vision.bench.txt",
+      "public_sha256": "d49973495f84c5a2a693d37f5b63f11bc208762754249565af8bad181a26f00c"
+    },
+    {
+      "original_sha256": "19e740f5c4987758fac7ecc1e0402d13ec80d61f19a9b2b2c5d5c04435c3e468",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/ai.bench.txt",
+      "public_sha256": "a5bd8110a6263c2666f2dc803559627f2e25bed5452d903f0e0f9c4589eb7f83"
+    },
+    {
+      "original_sha256": "5100b2f3c84ff61dfdc890e7c38e7552a0859dc9e8f8465d080788056f989426",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/app.bench.txt",
+      "public_sha256": "982130761856d23efbda014d360bcdbc615a86b0aba7ceeab4fb7b84ba22715e"
+    },
+    {
+      "original_sha256": "9600d9e051364c06e03f4344d3da7fdf1507d0c49b7ed268eae022075c63013d",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/commands.bench.txt",
+      "public_sha256": "c56ed256fc22c6b1ccd95666caa3478c0b2216b3dca12940e4ca90f44f50aa44"
+    },
+    {
+      "original_sha256": "09943d61b3fbf9cb279978c8729749a6253fde7099108cba6d0c078952b506f0",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/config.bench.txt",
+      "public_sha256": "b6605e07f581426e7911ba6bbc9a33d8b8e9c88c7c189271d0ac09fb7c15b902"
+    },
+    {
+      "original_sha256": "b30e1bdbd95e8ea7293590c7646e4cee378258265b42e5487c711865e17ce235",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/credits.bench.txt",
+      "public_sha256": "1296383ea739947420e8b8cbda6972f939b8e137e15cd8455bbc202446a40535"
+    },
+    {
+      "original_sha256": "a9bb7218739e8622d280ce6aa730d76c9f2b097555544730352213c7877e6c66",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/dispatch.bench.txt",
+      "public_sha256": "69a4f2705147bbe3fb2189b8d7b7034ac8a01e9b314f212b06d7ecfcb07d5ae7"
+    },
+    {
+      "original_sha256": "5795a9118d87dbd18e77214f46145a9f4025609705ed0059a00d352932f76e97",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/download.bench.txt",
+      "public_sha256": "6b69d7d575f9ec2c5125d47db8c374408df14281b0a8b4483d91a8ce51e62943"
+    },
+    {
+      "original_sha256": "30e95882f74dafd07cfec4c7c71a0e9d313f6df8a6f97e8901ac9f89b93eeafe",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/games.bench.txt",
+      "public_sha256": "6c6f5b871512b8b916ea9208a0b5a6f368d39478be654e24594c0f057114dabc"
+    },
+    {
+      "original_sha256": "b818ad797e009e3294e7927643cd87dbfa72ded388631702e60ff0aa5cd52932",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/groups.bench.txt",
+      "public_sha256": "359cea7c3c086c448a4f8f485439be3e1eae7d646c4d0a1ee1842eb66ac746b2"
+    },
+    {
+      "original_sha256": "5a73b03a2c1560c6d130d79a98ea25bce642ed0faf0a81a5191940561b4c11b6",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/health.bench.txt",
+      "public_sha256": "eb1692d2d8de2075c89b180411984aa46c3c734a1e6e07c133b131ee9242b939"
+    },
+    {
+      "original_sha256": "16d27d0324a49af6006db3412c77a1a1fd5005111d9caddc5f4aaa079d8f6147",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/jobs.bench.txt",
+      "public_sha256": "72581ce9e3b340e55e5c61fde8aabb2c668940977e174e626936c24c975b0b3c"
+    },
+    {
+      "original_sha256": "9e64a618a869839f90e70f860ca4bf1fcfe0338b75fbc85a4ec8128889c432c3",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/media-document.bench.txt",
+      "public_sha256": "f205e535be0d568485b1c0bd8b377696c965a7874352a630a95746896369afe4"
+    },
+    {
+      "original_sha256": "d100c8e99330ba5c06732b42ce81fc8175bbec2724c42908f3be5df1a119f679",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/media-pack.bench.txt",
+      "public_sha256": "53c3c06c24403bbecb039042b0965f0cb0cda51604a721a46d6c761b475a4a06"
+    },
+    {
+      "original_sha256": "8024b997235a03c53ddc37900d2be4b1325e7bb82720281e3311a950e30028cd",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/observability.bench.txt",
+      "public_sha256": "825258325dd1e62cde8a7152233002b209011cc0f7cc9e747e89b06baaee987e"
+    },
+    {
+      "original_sha256": "09bf3b9b834c2c2e3cfd3419ec6039a220b9ae667916c4112ea452ed7bd7ac3b",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/owner-admin-final/owner-admin.bench.txt",
+      "public_sha256": "a41ba5672e3e882da5b380bb55db480e1499daa1b6752f26039d2aadd2c51565"
+    },
+    {
+      "original_sha256": "6f222f8f85d3d6b52713640f1a764b359e2f9064970ddb3d6ff0813f8461c6c8",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/recovery-20261203T190207Z/ai-pel.bench.txt",
+      "public_sha256": "a8be8e25465074d678c39f905c1f532f9a96fdd512c0c2e48fb313ef06cbeead"
+    },
+    {
+      "original_sha256": "38ac922bb7bdce054dc2eea0755a38b7cf33c1b5a3472d20407544147d381323",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/store.bench.txt",
+      "public_sha256": "71dd29c7f1b07d6a9d9665f59ed1f156b134c6812404283971675303557e2fbb"
+    },
+    {
+      "original_sha256": "634c91f793a088724642bf1502329bf0636f6504e8fce00a9b8a24c16c627439",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/wa-ingest.bench.txt",
+      "public_sha256": "a73165842790c4ad87169d7adb552106700cbfece1c18bfe5c5eccd497722248"
+    },
+    {
+      "original_sha256": "b3ea9be6c893d10f80cca10df3824a1e69e280c294235b49c4c43d9d7b3e809f",
+      "path": "benchmarks/results/vps-local-20261203T175615Z-e6698a6d/wa-interactive.bench.txt",
+      "public_sha256": "d8443303311a2b54734c5b1a7bacc7daae6cb19e92e615963bbb7de28a654e9a"
+    }
+  ],
+  "host_label": "benchmark-vps",
+  "note": "Original bytes preserved in approved private temp outside Git. Hostname/Windows operator paths redacted; only CPU metadata trailing spaces and Git LF endings normalized. Numeric measurements, status and failures unchanged. Prior reconciliation hashes identify original unredacted bytes.",
+  "kind": "metadata-redaction-only"
+}

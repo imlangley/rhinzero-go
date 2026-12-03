@@ -1,0 +1,7 @@
+{
+  "ok": true,
+  "exit": 0,
+  "test_pattern": "^(TestListGroups|TestPruneInspector)",
+  "binary_sha256": "a5ad22855103a9b4743569a4d25eb2833192269752933df59d720950cbfb2b17",
+  "boundary": "synthetic/offline focused tests; no production state or WA socket; not performance samples"
+}

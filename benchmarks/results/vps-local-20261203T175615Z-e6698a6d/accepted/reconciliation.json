@@ -1,0 +1,82 @@
+{
+  "ok": true,
+  "kind": "reconciled-local-components-not-live-commands",
+  "original_status": "failed-preserved",
+  "original_rows": 264,
+  "retained_rows": 237,
+  "excluded_rows": 27,
+  "replacement_rows": 27,
+  "accepted_rows": 264,
+  "scenarios": 88,
+  "excluded_scenarios": [
+    "store-checklist-archive",
+    "store-checklist-create",
+    "store-checklist-tick",
+    "store-reminder-cancel",
+    "store-reminder-claim",
+    "store-reminder-create",
+    "store-reminder-done",
+    "store-reminder-retry",
+    "store-reminder-sent"
+  ],
+  "go_packages": 23,
+  "go_package_original_passes": 22,
+  "pel_recovery_pass": true,
+  "inventory_refresh": {
+    "artifact": "command-inventory.json",
+    "host": "Linux VPS targeted final run",
+    "test": "TestBenchCommandInventory",
+    "routes": 153,
+    "note": "Final coverage labels refreshed after four owner/admin handler measurements, meme shorthand and QC framing; original VPS inventory retained in parent directory. Earlier timing samples not rerun."
+  },
+  "owner_admin_addition": {
+    "artifact": "owner-admin.bench.txt",
+    "status": "../owner-admin-final/status.json",
+    "cases": 4,
+    "samples": 12,
+    "go_cases_total": 331,
+    "go_samples_total": 993,
+    "binary_sha256": "e21e0b7de1a1855e1d44c68a267f4e6b6414934e68ec7203b63c938b48b0f5dc"
+  },
+  "recovery": {
+    "base_run": "/tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d",
+    "started_at": "2026-12-03T19:09:42.332649+00:00",
+    "sources": {
+      "internal-ai-pel.test": "732053c2d4bde642c8ebbc14aeb977695a66e992ba26ba32f2ef60e4f92adc32",
+      "nonmedia.mjs": "e0037da068d4040b0626f8833b01afa39f8fcd8741ef100d9ede73eb9c47b2d4"
+    },
+    "filter": "store-checklist-create,store-checklist-tick,store-checklist-archive,store-reminder-create,store-reminder-done,store-reminder-cancel,store-reminder-claim,store-reminder-sent,store-reminder-retry",
+    "steps": [
+      {
+        "log": "ai-pel.tests.txt",
+        "exit": 0
+      },
+      {
+        "log": "ai-pel.bench.txt",
+        "exit": 0
+      },
+      {
+        "log": "node-check.log",
+        "exit": 0
+      },
+      {
+        "log": "node-selftest.log",
+        "exit": 0
+      },
+      {
+        "log": "node-local.log",
+        "exit": 0
+      }
+    ],
+    "ok": true,
+    "finished_at": "2026-12-03T19:09:47.979090+00:00"
+  },
+  "original_file_sha256": "058201be8d9530bdde275b9371793cd4bc51a7c5296638b91c39458c6a10edea",
+  "recovery_file_sha256": "6cfdaf9d77ca0601f3aafb051135370830855ecafd7132a2a94681d7e30f4ee7",
+  "limits": [
+    "fake provider/WA/host-tool boundaries are not live latency",
+    "single-operation mutation samples are noisy; do not infer microsecond rankings",
+    "original and replacement metadata are separate; original run-status remains failed",
+    "QC framing after these measurements invalidates prior QC-only media timings, not this nonmedia data"
+  ]
+}

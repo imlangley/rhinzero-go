@@ -1,0 +1,3 @@
+=== RUN   TestLocalHealthSyntheticFixture
+--- PASS: TestLocalHealthSyntheticFixture (0.00s)
+PASS

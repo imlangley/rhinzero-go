@@ -2,3 +2,6 @@
 fixtures/
 results/**/go/
 results/**/v1/
+# Node comparator stages byte-identical reviewed v1 source files and synthetic DBs;
+# raw evidence stays local, only JSONL/summary/inventory/log files are committed.
+results/**/stage-*/

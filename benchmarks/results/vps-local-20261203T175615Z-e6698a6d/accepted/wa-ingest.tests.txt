@@ -1,0 +1,3 @@
+=== RUN   TestAltForParticipantRejectsCraftedLIDSuffix
+--- PASS: TestAltForParticipantRejectsCraftedLIDSuffix (0.00s)
+PASS

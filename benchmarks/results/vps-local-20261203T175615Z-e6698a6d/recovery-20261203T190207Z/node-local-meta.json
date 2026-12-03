@@ -1,0 +1,560 @@
+{
+  "runtime": "node",
+  "node_version": "v22.23.5",
+  "platform": "linux",
+  "arch": "x64",
+  "host": "benchmark-vps",
+  "cpu_model": "AMD EPYC 7763 64-Core Processor",
+  "cpu_count": 2,
+  "total_mem_bytes": 930168832,
+  "generated_at": "2026-12-03T19:09:47.765Z",
+  "v1_root": "/opt/rhinzero",
+  "v1_head": "",
+  "reviewed_hashes": "/tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d/node/reviewed-hashes.json",
+  "runs": 3,
+  "only": "store-checklist-create,store-checklist-tick,store-checklist-archive,store-reminder-create,store-reminder-done,store-reminder-cancel,store-reminder-claim,store-reminder-sent,store-reminder-retry",
+  "isolation": {
+    "cwd": "/tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d/recovery-20261203T190207Z/node/stage-3C8kYL",
+    "stage_dir": "/tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d/recovery-20261203T190207Z/node/stage-3C8kYL",
+    "outside_v1_root": true,
+    "env_files_read": false,
+    "network_guard": {
+      "installed": true,
+      "partial": [],
+      "attempts": []
+    }
+  },
+  "imports_reviewed": [
+    {
+      "path": "services/games/gameCatalog.js",
+      "safe": true,
+      "reason": "pure catalog lookup + HTML template lookup; its only imports are HTML string modules"
+    },
+    {
+      "path": "services/personal/checklists.js",
+      "safe": true,
+      "reason": "parser/validator are pure; persistence functions are not called"
+    },
+    {
+      "path": "services/personal/reminders.js",
+      "safe": true,
+      "reason": "parser/validator are pure; persistence functions are not called"
+    },
+    {
+      "path": "services/personal/shared.js",
+      "safe": true,
+      "reason": "uses node:crypto randomUUID only, no I/O or config"
+    },
+    {
+      "path": "services/ai/toolCallDedupe.js",
+      "safe": true,
+      "reason": "pure normalization + in-memory dedupe state; imports safeJson only"
+    },
+    {
+      "path": "toolkit/utils/safeJson.js",
+      "safe": true,
+      "reason": "pure parse/fallback helper, no I/O"
+    },
+    {
+      "path": "services/ai/timeContext.js",
+      "safe": true,
+      "reason": "Intl/Date formatting only, no I/O"
+    },
+    {
+      "path": "services/ai/aiRuntimeCommands.js",
+      "safe": true,
+      "reason": "frozen declaration tables only"
+    },
+    {
+      "path": "services/ai/aiToolRegistry.js",
+      "safe": true,
+      "reason": "pure declarations/eligibility; imports only the two AI declaration modules"
+    },
+    {
+      "path": "services/ai/aiCommandPolicy.js",
+      "safe": true,
+      "reason": "frozen command sets only"
+    },
+    {
+      "path": "toolkit/ai/actionMemory.js",
+      "safe": true,
+      "reason": "pure normalization/TTL/ring helpers; fake memory passed by this harness"
+    },
+    {
+      "path": "helpers/Events/downloader/formatting.js",
+      "safe": true,
+      "reason": "pure formatting helpers; imports only toolkit/downloaders/shared.js"
+    },
+    {
+      "path": "toolkit/downloaders/shared.js",
+      "safe": true,
+      "reason": "pure byte/queue formatting helpers, no I/O"
+    },
+    {
+      "path": "toolkit/db/sqliteClient.js",
+      "safe": true,
+      "reason": "REAL v1 SqliteDocumentStore source; instantiated only with explicit synthetic dbPath; defaultDbPath is never called"
+    },
+    {
+      "path": "connection/nodeSqlite.js",
+      "safe": true,
+      "reason": "REAL v1 node:sqlite driver adapter; imports only node:sqlite"
+    },
+    {
+      "path": "toolkit/instancePaths.js",
+      "safe": true,
+      "reason": "REAL v1 path helpers imported by sqliteClient; appDataPath/ensureInstanceData are never called"
+    },
+    {
+      "path": "services/games/html/chess.js",
+      "safe": true,
+      "reason": "pure HTML template literal, no imports"
+    },
+    {
+      "path": "services/games/html/g2048.js",
+      "safe": true,
+      "reason": "pure HTML template literal, no imports"
+    },
+    {
+      "path": "services/games/html/mario.js",
+      "safe": true,
+      "reason": "pure HTML template literal, no imports"
+    },
+    {
+      "path": "services/games/html/snake.js",
+      "safe": true,
+      "reason": "pure HTML template literal, no imports"
+    },
+    {
+      "path": "services/games/html/tetris.js",
+      "safe": true,
+      "reason": "pure HTML template literal, no imports"
+    },
+    {
+      "path": "services/games/html/tictactoe.js",
+      "safe": true,
+      "reason": "pure HTML template literal, no imports"
+    }
+  ],
+  "logger_boundary": {
+    "mode": "stub",
+    "package": "@rhinzero/observability/panelLogger.js",
+    "staged_path": "/tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d/recovery-20261203T190207Z/node/stage-3C8kYL/source/node_modules/@rhinzero/observability/panelLogger.js",
+    "reason": "no real logger import; no env/fs logging or panel state; store/driver source files are REAL and hash-checked"
+  },
+  "modules_before": [
+    {
+      "path": "services/games/gameCatalog.js",
+      "sha256": "3b3b04adef850beb8203b366238d49047bd962d988826c97a7f83817e3c84139",
+      "bytes": 1759,
+      "available": true
+    },
+    {
+      "path": "services/personal/checklists.js",
+      "sha256": "77bb7f3761dbb1be92c71b4bea1174c3e5979efb629c3338d8b7c1a2482e007e",
+      "bytes": 5274,
+      "available": true
+    },
+    {
+      "path": "services/personal/reminders.js",
+      "sha256": "fe08297641c266e72ee6454346610cf3c2d8e1e4cd5c3a424ce675bda8879be5",
+      "bytes": 6893,
+      "available": true
+    },
+    {
+      "path": "services/personal/shared.js",
+      "sha256": "058ea2ed896cb5780baed8e22a4ffca92a1d0491fd53c1c9d0e81f5139fbd457",
+      "bytes": 154,
+      "available": true
+    },
+    {
+      "path": "services/ai/toolCallDedupe.js",
+      "sha256": "3e5360879910e5637aa1aad3716f175c1ed1ac52ea9b2373bb7116ff0cd7041e",
+      "bytes": 1751,
+      "available": true
+    },
+    {
+      "path": "toolkit/utils/safeJson.js",
+      "sha256": "57d9d5c1111c039ab37714ac57add8de7f7a42b2d8125f00f1bcf888f077bf15",
+      "bytes": 813,
+      "available": true
+    },
+    {
+      "path": "services/ai/timeContext.js",
+      "sha256": "f9ae2cd268b9b143334902dec5f0b8c1f333187e81d62c7af725043b4bb40b20",
+      "bytes": 2709,
+      "available": true
+    },
+    {
+      "path": "services/ai/aiRuntimeCommands.js",
+      "sha256": "b3356da36481997e13184cf91563c89b43566995249c56076059d7dcce582715",
+      "bytes": 6160,
+      "available": true
+    },
+    {
+      "path": "services/ai/aiToolRegistry.js",
+      "sha256": "2880780410d8011e24a16cfb54f1d66d62774d0c5a506192fdd571133e0e4e2b",
+      "bytes": 48392,
+      "available": true
+    },
+    {
+      "path": "services/ai/aiCommandPolicy.js",
+      "sha256": "c27c598760a92a38a8fc9a8acbcfba117dedaa5f741bda2e97171462fb9c26a6",
+      "bytes": 1791,
+      "available": true
+    },
+    {
+      "path": "toolkit/ai/actionMemory.js",
+      "sha256": "052189ecdc1b6f7bfc838188b10cdda9354c6d670b2755850d1d59f79a5b49e2",
+      "bytes": 3466,
+      "available": true
+    },
+    {
+      "path": "helpers/Events/downloader/formatting.js",
+      "sha256": "c86d1e0460bb23c492bfdbdf2bcce0ffda5ae229719412627fc8b2a40b7c413b",
+      "bytes": 9523,
+      "available": true
+    },
+    {
+      "path": "toolkit/downloaders/shared.js",
+      "sha256": "8c1a824004e13fe86d1d9cabccb63b2b7de4311c653d2b38a8b337fa36c8c066",
+      "bytes": 2039,
+      "available": true
+    },
+    {
+      "path": "toolkit/db/sqliteClient.js",
+      "sha256": "57e7b9e90ac49367e43b470412c49324a3be10539c46f4d6fa0cdc93d99332ac",
+      "bytes": 23035,
+      "available": true
+    },
+    {
+      "path": "connection/nodeSqlite.js",
+      "sha256": "2f79511409e95e540ec01ef1b617e9d34599a11090e5b3e8a9341f53e56a6711",
+      "bytes": 3996,
+      "available": true
+    },
+    {
+      "path": "toolkit/instancePaths.js",
+      "sha256": "03801e07afbcaf1aea875241ad981e7f41b3f350c337091cadf8987029245a55",
+      "bytes": 3905,
+      "available": true
+    },
+    {
+      "path": "services/games/html/chess.js",
+      "sha256": "b5889eba60bd577a73bd754879487575a26e518dc66629a749af16b6c2d98826",
+      "bytes": 19851,
+      "available": true
+    },
+    {
+      "path": "services/games/html/g2048.js",
+      "sha256": "abe7ebaaa21ecc0803a3c5ce6f484c0488e578325da0b3898dc9bd50e3b3dd64",
+      "bytes": 14232,
+      "available": true
+    },
+    {
+      "path": "services/games/html/mario.js",
+      "sha256": "1cb9fd24e92cabdedd1174282737768605f598649054f201ae5971e3ca0d2399",
+      "bytes": 17656,
+      "available": true
+    },
+    {
+      "path": "services/games/html/snake.js",
+      "sha256": "023bc5142cac5785310adffd8bfdd1c0f788a86bc449ef7c11bcde50ed8c74aa",
+      "bytes": 13038,
+      "available": true
+    },
+    {
+      "path": "services/games/html/tetris.js",
+      "sha256": "47e3d7db69dd8ee75a767c1299dfce66e3f4de98846dcd956c1c783c388dd045",
+      "bytes": 15757,
+      "available": true
+    },
+    {
+      "path": "services/games/html/tictactoe.js",
+      "sha256": "715373f057ca6a53b8308220a6b194c88602d09423914f7f000d343d08438e7d",
+      "bytes": 12611,
+      "available": true
+    }
+  ],
+  "modules_after": [
+    {
+      "path": "services/games/gameCatalog.js",
+      "sha256": "3b3b04adef850beb8203b366238d49047bd962d988826c97a7f83817e3c84139",
+      "bytes": 1759,
+      "available": true
+    },
+    {
+      "path": "services/personal/checklists.js",
+      "sha256": "77bb7f3761dbb1be92c71b4bea1174c3e5979efb629c3338d8b7c1a2482e007e",
+      "bytes": 5274,
+      "available": true
+    },
+    {
+      "path": "services/personal/reminders.js",
+      "sha256": "fe08297641c266e72ee6454346610cf3c2d8e1e4cd5c3a424ce675bda8879be5",
+      "bytes": 6893,
+      "available": true
+    },
+    {
+      "path": "services/personal/shared.js",
+      "sha256": "058ea2ed896cb5780baed8e22a4ffca92a1d0491fd53c1c9d0e81f5139fbd457",
+      "bytes": 154,
+      "available": true
+    },
+    {
+      "path": "services/ai/toolCallDedupe.js",
+      "sha256": "3e5360879910e5637aa1aad3716f175c1ed1ac52ea9b2373bb7116ff0cd7041e",
+      "bytes": 1751,
+      "available": true
+    },
+    {
+      "path": "toolkit/utils/safeJson.js",
+      "sha256": "57d9d5c1111c039ab37714ac57add8de7f7a42b2d8125f00f1bcf888f077bf15",
+      "bytes": 813,
+      "available": true
+    },
+    {
+      "path": "services/ai/timeContext.js",
+      "sha256": "f9ae2cd268b9b143334902dec5f0b8c1f333187e81d62c7af725043b4bb40b20",
+      "bytes": 2709,
+      "available": true
+    },
+    {
+      "path": "services/ai/aiRuntimeCommands.js",
+      "sha256": "b3356da36481997e13184cf91563c89b43566995249c56076059d7dcce582715",
+      "bytes": 6160,
+      "available": true
+    },
+    {
+      "path": "services/ai/aiToolRegistry.js",
+      "sha256": "2880780410d8011e24a16cfb54f1d66d62774d0c5a506192fdd571133e0e4e2b",
+      "bytes": 48392,
+      "available": true
+    },
+    {
+      "path": "services/ai/aiCommandPolicy.js",
+      "sha256": "c27c598760a92a38a8fc9a8acbcfba117dedaa5f741bda2e97171462fb9c26a6",
+      "bytes": 1791,
+      "available": true
+    },
+    {
+      "path": "toolkit/ai/actionMemory.js",
+      "sha256": "052189ecdc1b6f7bfc838188b10cdda9354c6d670b2755850d1d59f79a5b49e2",
+      "bytes": 3466,
+      "available": true
+    },
+    {
+      "path": "helpers/Events/downloader/formatting.js",
+      "sha256": "c86d1e0460bb23c492bfdbdf2bcce0ffda5ae229719412627fc8b2a40b7c413b",
+      "bytes": 9523,
+      "available": true
+    },
+    {
+      "path": "toolkit/downloaders/shared.js",
+      "sha256": "8c1a824004e13fe86d1d9cabccb63b2b7de4311c653d2b38a8b337fa36c8c066",
+      "bytes": 2039,
+      "available": true
+    },
+    {
+      "path": "toolkit/db/sqliteClient.js",
+      "sha256": "57e7b9e90ac49367e43b470412c49324a3be10539c46f4d6fa0cdc93d99332ac",
+      "bytes": 23035,
+      "available": true
+    },
+    {
+      "path": "connection/nodeSqlite.js",
+      "sha256": "2f79511409e95e540ec01ef1b617e9d34599a11090e5b3e8a9341f53e56a6711",
+      "bytes": 3996,
+      "available": true
+    },
+    {
+      "path": "toolkit/instancePaths.js",
+      "sha256": "03801e07afbcaf1aea875241ad981e7f41b3f350c337091cadf8987029245a55",
+      "bytes": 3905,
+      "available": true
+    },
+    {
+      "path": "services/games/html/chess.js",
+      "sha256": "b5889eba60bd577a73bd754879487575a26e518dc66629a749af16b6c2d98826",
+      "bytes": 19851,
+      "available": true
+    },
+    {
+      "path": "services/games/html/g2048.js",
+      "sha256": "abe7ebaaa21ecc0803a3c5ce6f484c0488e578325da0b3898dc9bd50e3b3dd64",
+      "bytes": 14232,
+      "available": true
+    },
+    {
+      "path": "services/games/html/mario.js",
+      "sha256": "1cb9fd24e92cabdedd1174282737768605f598649054f201ae5971e3ca0d2399",
+      "bytes": 17656,
+      "available": true
+    },
+    {
+      "path": "services/games/html/snake.js",
+      "sha256": "023bc5142cac5785310adffd8bfdd1c0f788a86bc449ef7c11bcde50ed8c74aa",
+      "bytes": 13038,
+      "available": true
+    },
+    {
+      "path": "services/games/html/tetris.js",
+      "sha256": "47e3d7db69dd8ee75a767c1299dfce66e3f4de98846dcd956c1c783c388dd045",
+      "bytes": 15757,
+      "available": true
+    },
+    {
+      "path": "services/games/html/tictactoe.js",
+      "sha256": "715373f057ca6a53b8308220a6b194c88602d09423914f7f000d343d08438e7d",
+      "bytes": 12611,
+      "available": true
+    }
+  ],
+  "mutation": {
+    "changed": [],
+    "ok": true
+  },
+  "module_status": {
+    "gameCatalog": "",
+    "checklists": "",
+    "reminders": "",
+    "personalShared": "",
+    "toolCallDedupe": "",
+    "safeJson": "",
+    "timeContext": "",
+    "aiRuntimeCommands": "",
+    "aiToolRegistry": "",
+    "aiCommandPolicy": "",
+    "actionMemory": "",
+    "downloaderFormatting": "",
+    "downloaderShared": "",
+    "sqliteClient": "",
+    "nodeSqlite": "",
+    "instancePaths": "",
+    "gameHtmlChess": "",
+    "gameHtmlG2048": "",
+    "gameHtmlMario": "",
+    "gameHtmlSnake": "",
+    "gameHtmlTetris": "",
+    "gameHtmlTictactoe": ""
+  },
+  "fixtures": [
+    {
+      "scenario": "store-checklist-create",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-createChecklist",
+      "bytes": 52,
+      "sha256": "7ce11ef56190841c7ae8083e9c2d22c7c7a3c3f46c7dd81386916e978b2e880f"
+    },
+    {
+      "scenario": "store-checklist-tick",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-markChecklistItemDone",
+      "bytes": 51,
+      "sha256": "7c7182de557d85951e91330530fd7be288537213d46c3e3b731556d81a87fc12"
+    },
+    {
+      "scenario": "store-checklist-archive",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-archiveChecklist",
+      "bytes": 56,
+      "sha256": "45ecb663559a1bdd6d9d20abf9c4fe0bcecb14f56374ab2ecc6b7f48c4836dd5"
+    },
+    {
+      "scenario": "store-reminder-create",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-createReminder",
+      "bytes": 51,
+      "sha256": "6dceef9205ead32d498878ee0c1caaff70900982a43e11b8723097bf085785ec"
+    },
+    {
+      "scenario": "store-reminder-done",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-markReminderDone",
+      "bytes": 55,
+      "sha256": "fe25f4185899045c279a14b4cff5953b95be5da9f20de50410609415a8596179"
+    },
+    {
+      "scenario": "store-reminder-cancel",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-cancelReminder",
+      "bytes": 55,
+      "sha256": "fe25f4185899045c279a14b4cff5953b95be5da9f20de50410609415a8596179"
+    },
+    {
+      "scenario": "store-reminder-claim",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-claimReminderForSending",
+      "bytes": 55,
+      "sha256": "fe25f4185899045c279a14b4cff5953b95be5da9f20de50410609415a8596179"
+    },
+    {
+      "scenario": "store-reminder-sent",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-markReminderSent",
+      "bytes": 55,
+      "sha256": "fe25f4185899045c279a14b4cff5953b95be5da9f20de50410609415a8596179"
+    },
+    {
+      "scenario": "store-reminder-retry",
+      "fixture": "wal-real-store",
+      "pipeline": "v1-releaseReminderAfterSendFailure",
+      "bytes": 87,
+      "sha256": "26909641bed3f893a63b0c8ad1cbd448cf5185037b5317e193770b60f4c0d47e"
+    }
+  ],
+  "game_html": [
+    {
+      "game": "2048",
+      "local": "g2048",
+      "bytes": 13864,
+      "sha256": "eaa836bb0e05d9851bec7a5a6ea291f29d6904d92774c3a18ecc84dc3e9c5d59"
+    },
+    {
+      "game": "tetris",
+      "local": "tetris",
+      "bytes": 15356,
+      "sha256": "175c3a1f68911bfe730ea9ca0db73067019c8e37c39a186ab5d5d1f4660fbb6a"
+    },
+    {
+      "game": "ular",
+      "local": "snake",
+      "bytes": 12687,
+      "sha256": "92e2cfd8217839727b15366a2fc2a7f65ec23bc737fa6e4aa0873a166e70d388"
+    },
+    {
+      "game": "tictactoe",
+      "local": "tictactoe",
+      "bytes": 12261,
+      "sha256": "79784dce4ad6a829ffca8bdbb528134a655f25aedc8fd07edd94d5214893e940"
+    },
+    {
+      "game": "catur",
+      "local": "chess",
+      "bytes": 19324,
+      "sha256": "8cacf261c3c0787495f5a40d8785fb31d9d7b6e18b7894994fafcc01a952748c"
+    },
+    {
+      "game": "mario",
+      "local": "mario",
+      "bytes": 17195,
+      "sha256": "7c150a56e4d0c635d96bcf13b5d92f80171d02ad1b463da85dfc44567c050422"
+    }
+  ],
+  "blocked_scenarios": [],
+  "measurement": {
+    "measured_rows": 27,
+    "failed_rows": 0,
+    "skipped_scenarios": 0,
+    "ok": true
+  },
+  "notes": [
+    "time_ms and ns_op are batch means per operation, not percentiles and not live command latency.",
+    "All fixtures are anonymous synthetic values; no operator media, chat, config, env, cookies, DB or session data is read.",
+    "Only allowlisted pure v1 modules are imported; fetch/http/https/net/tls/dns are trapped before import.",
+    "Personal persistence uses the REAL v1 SqliteDocumentStore with explicit synthetic dbPath in the isolated stage; defaultDbPath, appDataPath, and ensureInstanceData are never called.",
+    "v1 profile lookups are JSON document scans through CollectionFacade; memory/WAL fixtures at 100/10000 rows are separated and are not SQL point-lookup claims.",
+    "The @rhinzero/observability/panelLogger.js boundary is a staged no-op stub; the store and node:sqlite driver sources are REAL, hash-checked, and unmodified.",
+    "maxDownloaderBytes uses a controlled clean YTDLP_MAX_MB fixture (unset/10/150/2000); the previous process.env value is restored after every timed batch."
+  ]
+}

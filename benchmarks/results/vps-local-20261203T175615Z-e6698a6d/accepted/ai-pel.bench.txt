@@ -1,0 +1,26 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/ai/pel
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalPELDirectTurn-2            	     234	    583895 ns/op	   13965 B/op	     225 allocs/op
+BenchmarkLocalPELDirectTurn-2            	     280	    515162 ns/op	   13937 B/op	     225 allocs/op
+BenchmarkLocalPELDirectTurn-2            	     228	    545213 ns/op	   13965 B/op	     225 allocs/op
+BenchmarkLocalPELToolRound-2             	     202	    587960 ns/op	   63795 B/op	     354 allocs/op
+BenchmarkLocalPELToolRound-2             	     198	    582004 ns/op	   64029 B/op	     354 allocs/op
+BenchmarkLocalPELToolRound-2             	     214	    584106 ns/op	   63953 B/op	     354 allocs/op
+BenchmarkLocalPELPrunedRoundView-2       	  105570	      1032 ns/op	     832 B/op	       3 allocs/op
+BenchmarkLocalPELPrunedRoundView-2       	  114279	      1012 ns/op	     832 B/op	       3 allocs/op
+BenchmarkLocalPELPrunedRoundView-2       	  116581	       938.1 ns/op	     832 B/op	       3 allocs/op
+BenchmarkLocalPELSynthesisTail-2         	   23479	      4415 ns/op	    8320 B/op	       3 allocs/op
+BenchmarkLocalPELSynthesisTail-2         	   27040	      4455 ns/op	    8320 B/op	       3 allocs/op
+BenchmarkLocalPELSynthesisTail-2         	   25482	      5733 ns/op	    8320 B/op	       3 allocs/op
+BenchmarkLocalPELSanitizeFinalReply-2    	     343	    348243 ns/op	   66036 B/op	      61 allocs/op
+BenchmarkLocalPELSanitizeFinalReply-2    	     351	    349460 ns/op	   65950 B/op	      60 allocs/op
+BenchmarkLocalPELSanitizeFinalReply-2    	     331	    344892 ns/op	   66028 B/op	      61 allocs/op
+BenchmarkLocalPELFormatEvidence-2        	   44816	      2880 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkLocalPELFormatEvidence-2        	   49065	      2549 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkLocalPELFormatEvidence-2        	   47191	      2470 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkLocalPELNormalizeStoredRole-2   	 1619648	        76.17 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalPELNormalizeStoredRole-2   	 1589142	        75.99 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalPELNormalizeStoredRole-2   	 1587729	        76.15 ns/op	       0 B/op	       0 allocs/op
+PASS

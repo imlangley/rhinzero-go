@@ -1,0 +1,23 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/config
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalConfigSnapshot-2           	53033000	         2.362 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalConfigSnapshot-2           	59703838	         1.981 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalConfigSnapshot-2           	59386507	         2.014 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalConfigParse-2              	    8908	     13487 ns/op	    5539 B/op	      69 allocs/op
+BenchmarkLocalConfigParse-2              	    9484	     14591 ns/op	    5538 B/op	      69 allocs/op
+BenchmarkLocalConfigParse-2              	    8110	     12961 ns/op	    5538 B/op	      69 allocs/op
+BenchmarkLocalConfigLoadWithRecovery-2   	    5204	     24468 ns/op	    5611 B/op	      52 allocs/op
+BenchmarkLocalConfigLoadWithRecovery-2   	    4878	     24758 ns/op	    5613 B/op	      52 allocs/op
+BenchmarkLocalConfigLoadWithRecovery-2   	    5568	     24333 ns/op	    5625 B/op	      52 allocs/op
+BenchmarkLocalConfigSaveAtomic-2         	      10	  13281384 ns/op	   22747 B/op	     128 allocs/op
+BenchmarkLocalConfigSaveAtomic-2         	      10	  12525812 ns/op	   22326 B/op	     128 allocs/op
+BenchmarkLocalConfigSaveAtomic-2         	      10	  13470041 ns/op	   21648 B/op	     123 allocs/op
+BenchmarkLocalConfigManagerUpdate-2      	       9	  11912725 ns/op	   48792 B/op	     333 allocs/op
+BenchmarkLocalConfigManagerUpdate-2      	      10	  11886402 ns/op	   48575 B/op	     332 allocs/op
+BenchmarkLocalConfigManagerUpdate-2      	      10	  11644572 ns/op	   48002 B/op	     331 allocs/op
+BenchmarkLocalConfigPublicAccessMode-2   	100000000	         1.028 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalConfigPublicAccessMode-2   	127680860	         0.9372 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalConfigPublicAccessMode-2   	127734058	         0.9519 ns/op	       0 B/op	       0 allocs/op
+PASS

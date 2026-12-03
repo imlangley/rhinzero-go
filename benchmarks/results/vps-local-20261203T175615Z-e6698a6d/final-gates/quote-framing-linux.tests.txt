@@ -1,0 +1,43 @@
+=== RUN   TestRenderSquarePNG
+--- PASS: TestRenderSquarePNG (2.78s)
+=== RUN   TestRenderGroupQuoteAndLongText
+--- PASS: TestRenderGroupQuoteAndLongText (0.26s)
+=== RUN   TestRenderEmptyText
+--- PASS: TestRenderEmptyText (0.00s)
+=== RUN   TestRenderUnknownNames
+--- PASS: TestRenderUnknownNames (0.36s)
+=== RUN   TestReactionSeventhIsHundred
+--- PASS: TestReactionSeventhIsHundred (0.00s)
+=== RUN   TestDrawGlassCacheExact
+=== RUN   TestDrawGlassCacheExact/pill
+=== RUN   TestDrawGlassCacheExact/menu
+--- PASS: TestDrawGlassCacheExact (0.24s)
+    --- PASS: TestDrawGlassCacheExact/pill (0.06s)
+    --- PASS: TestDrawGlassCacheExact/menu (0.18s)
+=== RUN   TestGlassCacheBounded
+--- PASS: TestGlassCacheBounded (0.00s)
+=== RUN   TestRenderRepeatedIdentical
+--- PASS: TestRenderRepeatedIdentical (0.87s)
+=== RUN   TestRenderImageMatchesRender
+--- PASS: TestRenderImageMatchesRender (0.15s)
+=== RUN   TestFrameLayoutBounds
+=== RUN   TestFrameLayoutBounds/short_group
+=== RUN   TestFrameLayoutBounds/short_dm
+=== RUN   TestFrameLayoutBounds/two_lines
+=== RUN   TestFrameLayoutBounds/inner_quote
+=== RUN   TestFrameLayoutBounds/medium
+=== RUN   TestFrameLayoutBounds/newlines
+=== RUN   TestFrameLayoutBounds/emoji
+=== RUN   TestFrameLayoutBounds/unbroken
+=== RUN   TestFrameLayoutBounds/long_quote
+--- PASS: TestFrameLayoutBounds (0.00s)
+    --- PASS: TestFrameLayoutBounds/short_group (0.00s)
+    --- PASS: TestFrameLayoutBounds/short_dm (0.00s)
+    --- PASS: TestFrameLayoutBounds/two_lines (0.00s)
+    --- PASS: TestFrameLayoutBounds/inner_quote (0.00s)
+    --- PASS: TestFrameLayoutBounds/medium (0.00s)
+    --- PASS: TestFrameLayoutBounds/newlines (0.00s)
+    --- PASS: TestFrameLayoutBounds/emoji (0.00s)
+    --- PASS: TestFrameLayoutBounds/unbroken (0.00s)
+    --- PASS: TestFrameLayoutBounds/long_quote (0.00s)
+PASS

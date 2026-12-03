@@ -133,6 +133,44 @@ func Render(in Input) ([]byte, error) {
 // RenderImage returns the same 1024x1024 canvas as Render without the PNG
 // round-trip, for callers that hand the pixels straight to the sticker encoder.
 func RenderImage(in Input) (*image.NRGBA, error) {
+	m, err := measure(in)
+	if err != nil {
+		return nil, err
+	}
+	l := frameLayout(m)
+
+	canvas := image.NewNRGBA(image.Rect(0, 0, canvasSize, canvasSize))
+	backgroundOnce.Do(func() {
+		background = buildBackground()
+	})
+	draw.Draw(canvas, canvas.Bounds(), background, image.Point{}, draw.Src)
+
+	// Drawing faces at the actual device size (reference rasterises glyphs
+	// after ctx.scale, so this is equivalent).
+	dBod := faceAt(17 * S * l.fit)
+	dQuote := faceAt(13 * S * l.fit)
+	dQuoteName := faceAt(12.5 * S * l.fit)
+	dHeader := faceAt(13 * S * l.fit)
+	dMeta := faceAt(11 * S * l.fit)
+	dMenu := faceAt(17 * S * l.fit)
+	defer dBod.Close()
+	defer dQuote.Close()
+	defer dQuoteName.Close()
+	defer dHeader.Close()
+	defer dMeta.Close()
+	defer dMenu.Close()
+
+	drawPill(canvas, background, l)
+	drawBubble(canvas, l, m, dHeader, dQuoteName, dQuote, dBod, dMeta)
+	drawMenuAt(canvas, background, l, m, dMenu)
+	return canvas, nil
+}
+
+// measure computes the composition geometry without drawing: wrapped body and
+// quote lines, the group/quote blocks and the resulting bubble size. Its faces
+// are measurement-only; the chosen layout reuses the same sizes for drawing so
+// wrapping and the render agree.
+func measure(in Input) (*metrics, error) {
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
 		return nil, errors.New("quote: empty text")
@@ -224,37 +262,37 @@ func RenderImage(in Input) (*image.NRGBA, error) {
 	contentW := math.Max(groupW, math.Max(qBoxW, maxBodyLineW))
 	m.bubbleW = math.Min(maxBubbleW, math.Max(66*S, padL+contentW+padR))
 	m.bubbleH = padT + m.groupH + m.quoteH + float64(len(m.bodyLines))*22*S + padB
+	return m, nil
+}
 
+// frameZoomCap bounds the crop/zoom to a restrained amount over the
+// whole-composition fit, so long text never balloons.
+const frameZoomCap = 1.2
+
+// focusHeight is the part of the stack that must stay inside the frame: the
+// reaction tray, the incoming bubble and the full "Balas" capsule. The lower
+// menu rows are still drawn; a tall menu may run past the bottom edge, like a
+// cropped phone screenshot.
+func focusHeight(bubbleH float64) float64 {
+	return pillH + 7*S + bubbleH + 7*S + menuPadV + menuRowH - 3*S
+}
+
+// frameLayout chooses the crop/zoom for a measured composition. It starts from
+// the whole-composition fit (base), fits the focus region and clamps zoom to
+// frameZoomCap*base and to the width that keeps the whole reaction tray inside
+// the safe margins, so the tray never bleeds off-frame. Short text gains up to
+// the safe width ceiling (~1.1x); long text stays close to base.
+func frameLayout(m *metrics) layout {
 	totalH := pillH + 7*S + m.bubbleH + 7*S + menuH
 	maxClusterW := math.Max(pillW, math.Max(m.bubbleW, menuW))
-	fit := math.Min(stickerScale, math.Min((374*S)/totalH, (368*S)/maxClusterW))
-	l := layout{fit: fit, ox: 18 * S, oy: math.Max(12*S, (float64(canvasSize)-totalH*fit)/2)}
-
-	canvas := image.NewNRGBA(image.Rect(0, 0, canvasSize, canvasSize))
-	backgroundOnce.Do(func() {
-		background = buildBackground()
-	})
-	draw.Draw(canvas, canvas.Bounds(), background, image.Point{}, draw.Src)
-
-	// Drawing faces at the actual device size (reference rasterises glyphs
-	// after ctx.scale, so this is equivalent).
-	dBod := faceAt(17 * S * fit)
-	dQuote := faceAt(13 * S * fit)
-	dQuoteName := faceAt(12.5 * S * fit)
-	dHeader := faceAt(13 * S * fit)
-	dMeta := faceAt(11 * S * fit)
-	dMenu := faceAt(17 * S * fit)
-	defer dBod.Close()
-	defer dQuote.Close()
-	defer dQuoteName.Close()
-	defer dHeader.Close()
-	defer dMeta.Close()
-	defer dMenu.Close()
-
-	drawPill(canvas, background, l)
-	drawBubble(canvas, l, m, dHeader, dQuoteName, dQuote, dBod, dMeta)
-	drawMenuAt(canvas, background, l, m, dMenu)
-	return canvas, nil
+	availH := 374 * S
+	availW := 368 * S
+	base := math.Min(stickerScale, math.Min(availH/totalH, availW/maxClusterW))
+	focusFit := math.Min(availH/focusHeight(m.bubbleH), availW/maxClusterW)
+	fit := math.Min(focusFit, frameZoomCap*base)
+	ox := (float64(canvasSize) - maxClusterW*fit) / 2
+	oy := math.Max(12*S, (float64(canvasSize)-totalH*fit)/2)
+	return layout{fit: fit, ox: ox, oy: oy}
 }
 
 // drawPill ports the reaction tray: glass capsule, six primary emoji, a

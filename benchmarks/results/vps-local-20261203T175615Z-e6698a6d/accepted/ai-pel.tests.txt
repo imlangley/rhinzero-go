@@ -1,0 +1,9 @@
+=== RUN   TestLocalPELBenchmarkFixture
+=== RUN   TestLocalPELBenchmarkFixture/direct
+=== RUN   TestLocalPELBenchmarkFixture/tool_round
+=== RUN   TestLocalPELBenchmarkFixture/turn_context_overlay
+--- PASS: TestLocalPELBenchmarkFixture (0.02s)
+    --- PASS: TestLocalPELBenchmarkFixture/direct (0.01s)
+    --- PASS: TestLocalPELBenchmarkFixture/tool_round (0.00s)
+    --- PASS: TestLocalPELBenchmarkFixture/turn_context_overlay (0.01s)
+PASS

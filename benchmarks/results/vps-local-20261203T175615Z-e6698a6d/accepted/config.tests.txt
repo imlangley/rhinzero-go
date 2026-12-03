@@ -1,0 +1,3 @@
+=== RUN   TestLocalConfigUnknownFieldsFixture
+--- PASS: TestLocalConfigUnknownFieldsFixture (0.01s)
+PASS

@@ -1,0 +1,3234 @@
+{
+  "env": "PATH=/usr/bin:/bin HOME/TMPDIR isolated GOMAXPROCS=2 GOMEMLIMIT=160MiB BENCH_LOCAL=1 BENCH_RUNS=3 nice -n 19",
+  "events": [
+    {
+      "at": "2026-12-03T18:09:33+00:00",
+      "event": "begin",
+      "packages": [
+        "ai",
+        "ai-actions",
+        "ai-composer",
+        "ai-pel",
+        "ai-provider",
+        "ai-tools",
+        "ai-vision",
+        "app",
+        "commands",
+        "config",
+        "credits",
+        "dispatch",
+        "download",
+        "games",
+        "groups",
+        "health",
+        "jobs",
+        "media-document",
+        "media-pack",
+        "observability",
+        "report",
+        "store",
+        "wa-ingest",
+        "wa-interactive"
+      ]
+    },
+    {
+      "at": "2026-12-03T18:09:34+00:00",
+      "event": "package-begin",
+      "package": "./internal/ai/actions"
+    },
+    {
+      "at": "2026-12-03T18:10:10+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/ai/actions"
+    },
+    {
+      "at": "2026-12-03T18:10:10+00:00",
+      "event": "package-begin",
+      "package": "./internal/ai/composer"
+    },
+    {
+      "at": "2026-12-03T18:10:18+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/ai/composer"
+    },
+    {
+      "at": "2026-12-03T18:10:19+00:00",
+      "event": "package-begin",
+      "package": "./internal/ai/pel"
+    },
+    {
+      "at": "2026-12-03T18:10:19+00:00",
+      "event": "package-end",
+      "ok": false,
+      "package": "./internal/ai/pel"
+    },
+    {
+      "at": "2026-12-03T18:10:19+00:00",
+      "event": "package-begin",
+      "package": "./internal/ai/provider"
+    },
+    {
+      "at": "2026-12-03T18:10:25+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/ai/provider"
+    },
+    {
+      "at": "2026-12-03T18:10:25+00:00",
+      "event": "package-begin",
+      "package": "./internal/ai/tools"
+    },
+    {
+      "at": "2026-12-03T18:10:37+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/ai/tools"
+    },
+    {
+      "at": "2026-12-03T18:10:37+00:00",
+      "event": "package-begin",
+      "package": "./internal/ai/vision"
+    },
+    {
+      "at": "2026-12-03T18:10:40+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/ai/vision"
+    },
+    {
+      "at": "2026-12-03T18:10:40+00:00",
+      "event": "package-begin",
+      "package": "./internal/ai"
+    },
+    {
+      "at": "2026-12-03T18:10:45+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/ai"
+    },
+    {
+      "at": "2026-12-03T18:10:45+00:00",
+      "event": "package-begin",
+      "package": "./internal/app"
+    },
+    {
+      "at": "2026-12-03T18:10:49+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/app"
+    },
+    {
+      "at": "2026-12-03T18:10:49+00:00",
+      "event": "package-begin",
+      "package": "./internal/commands"
+    },
+    {
+      "at": "2026-12-03T18:11:22+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/commands"
+    },
+    {
+      "at": "2026-12-03T18:11:23+00:00",
+      "event": "package-begin",
+      "package": "./internal/config"
+    },
+    {
+      "at": "2026-12-03T18:11:26+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/config"
+    },
+    {
+      "at": "2026-12-03T18:11:26+00:00",
+      "event": "package-begin",
+      "package": "./internal/credits"
+    },
+    {
+      "at": "2026-12-03T18:11:35+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/credits"
+    },
+    {
+      "at": "2026-12-03T18:11:36+00:00",
+      "event": "package-begin",
+      "package": "./internal/dispatch"
+    },
+    {
+      "at": "2026-12-03T18:11:40+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/dispatch"
+    },
+    {
+      "at": "2026-12-03T18:11:40+00:00",
+      "event": "package-begin",
+      "package": "./internal/download"
+    },
+    {
+      "at": "2026-12-03T18:11:46+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/download"
+    },
+    {
+      "at": "2026-12-03T18:11:46+00:00",
+      "event": "package-begin",
+      "package": "./internal/games"
+    },
+    {
+      "at": "2026-12-03T18:11:47+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/games"
+    },
+    {
+      "at": "2026-12-03T18:11:47+00:00",
+      "event": "package-begin",
+      "package": "./internal/groups"
+    },
+    {
+      "at": "2026-12-03T18:11:49+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/groups"
+    },
+    {
+      "at": "2026-12-03T18:11:49+00:00",
+      "event": "package-begin",
+      "package": "./internal/health"
+    },
+    {
+      "at": "2026-12-03T18:11:53+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/health"
+    },
+    {
+      "at": "2026-12-03T18:11:53+00:00",
+      "event": "package-begin",
+      "package": "./internal/jobs"
+    },
+    {
+      "at": "2026-12-03T18:11:58+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/jobs"
+    },
+    {
+      "at": "2026-12-03T18:11:58+00:00",
+      "event": "package-begin",
+      "package": "./internal/media/document"
+    },
+    {
+      "at": "2026-12-03T18:12:01+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/media/document"
+    },
+    {
+      "at": "2026-12-03T18:12:02+00:00",
+      "event": "package-begin",
+      "package": "./internal/media/pack"
+    },
+    {
+      "at": "2026-12-03T18:12:13+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/media/pack"
+    },
+    {
+      "at": "2026-12-03T18:12:13+00:00",
+      "event": "package-begin",
+      "package": "./internal/observability"
+    },
+    {
+      "at": "2026-12-03T18:12:21+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/observability"
+    },
+    {
+      "at": "2026-12-03T18:12:21+00:00",
+      "event": "package-begin",
+      "package": "./internal/store"
+    },
+    {
+      "at": "2026-12-03T18:12:59+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/store"
+    },
+    {
+      "at": "2026-12-03T18:13:00+00:00",
+      "event": "package-begin",
+      "package": "./internal/wa/ingest"
+    },
+    {
+      "at": "2026-12-03T18:13:03+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/wa/ingest"
+    },
+    {
+      "at": "2026-12-03T18:13:03+00:00",
+      "event": "package-begin",
+      "package": "./internal/wa/interactive"
+    },
+    {
+      "at": "2026-12-03T18:13:07+00:00",
+      "event": "package-end",
+      "ok": true,
+      "package": "./internal/wa/interactive"
+    },
+    {
+      "at": "2026-12-03T18:13:07+00:00",
+      "event": "report-tests",
+      "exit": 0
+    },
+    {
+      "at": "2026-12-03T18:13:16+00:00",
+      "event": "node",
+      "exit": 1,
+      "log": "node-local.log",
+      "ok": false,
+      "reviewed_hashes": "a8b1c69697c5a5e2c729da5f73838e04770f74a9aba0f9a8c0fd7a614c6ae339",
+      "skipped": ""
+    },
+    {
+      "at": "2026-12-03T18:13:16+00:00",
+      "event": "report",
+      "exit": 0
+    }
+  ],
+  "finished_at": "2026-12-03T18:13:16+00:00",
+  "go_head": "5c0d62b0de23ae2cd794e6659a2e7259c1115d61",
+  "host_begin": {
+    "at": "2026-12-03T18:09:33+00:00",
+    "cpu_count": 2,
+    "hostname": "benchmark-vps",
+    "kernel": "7.0.0-1020-azure",
+    "loadavg": "0.27 0.22 0.19 1/344 171024",
+    "machine": "x86_64",
+    "mem_available": "488340 kB",
+    "mem_total": "908368 kB",
+    "registry": {
+      "ai": {
+        "bench_run": [
+          "^BenchmarkLocalImageGenerationContext$",
+          "^BenchmarkLocalLooksLikeDraftOnlyRequest$",
+          "^BenchmarkLocalNormalizeImageGeneration$",
+          "^BenchmarkLocalNow$",
+          "^BenchmarkLocalPersonalDraftMessage$",
+          "^BenchmarkLocalPromptPathString$",
+          "^BenchmarkLocalSanitizeFakeSuccessFinal$",
+          "^BenchmarkLocalSanitizeInputText$",
+          "^BenchmarkLocalSanitizeQuotedText$",
+          "^BenchmarkLocalToolSpecJSON$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai",
+        "test_run": [
+          "^TestLooksLikeDraftOnlyRequestSharedNegations$"
+        ]
+      },
+      "ai-actions": {
+        "bench_run": [
+          "^BenchmarkLocalActionBuild$",
+          "^BenchmarkLocalActionBuildRejects$",
+          "^BenchmarkLocalActionCatalogAll$",
+          "^BenchmarkLocalActionEligibility$",
+          "^BenchmarkLocalActionLookup$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/actions",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "ai-composer": {
+        "bench_run": [
+          "^BenchmarkLocalComposeBlockBuilders$",
+          "^BenchmarkLocalComposeEvidenceStatus$",
+          "^BenchmarkLocalComposeExtractCoreSection$",
+          "^BenchmarkLocalComposeImageQueryPlanner$",
+          "^BenchmarkLocalComposePaths$",
+          "^BenchmarkLocalComposeRenderTokens$",
+          "^BenchmarkLocalComposeToolGuide$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/composer",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "ai-pel": {
+        "bench_run": [
+          "^BenchmarkLocalPELDirectTurn$",
+          "^BenchmarkLocalPELFormatEvidence$",
+          "^BenchmarkLocalPELNormalizeStoredRole$",
+          "^BenchmarkLocalPELPrunedRoundView$",
+          "^BenchmarkLocalPELSanitizeFinalReply$",
+          "^BenchmarkLocalPELSynthesisTail$",
+          "^BenchmarkLocalPELToolRound$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/pel",
+        "test_run": [
+          "^TestRunTurnCarriesTurnContext$"
+        ]
+      },
+      "ai-provider": {
+        "bench_run": [
+          "^BenchmarkLocalProviderBodyRejectsReasoning$",
+          "^BenchmarkLocalProviderComplete$",
+          "^BenchmarkLocalProviderDecodeImagePayload$",
+          "^BenchmarkLocalProviderImageRequest$",
+          "^BenchmarkLocalProviderReasoningEffort$",
+          "^BenchmarkLocalProviderSupportsReasoningEffort$",
+          "^BenchmarkLocalProviderTextOrParts$",
+          "^BenchmarkLocalProviderToWireMessages$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/provider",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "ai-tools": {
+        "bench_run": [
+          "^BenchmarkLocalToolAvailableTools$",
+          "^BenchmarkLocalToolCapFetchContent$",
+          "^BenchmarkLocalToolContextTools$",
+          "^BenchmarkLocalToolDecodeChatArgs$",
+          "^BenchmarkLocalToolExecuteCallNormalizeDedupeTruncate$",
+          "^BenchmarkLocalToolExtractHTMLText$",
+          "^BenchmarkLocalToolFormatAnimeResults$",
+          "^BenchmarkLocalToolLyricsBackend$",
+          "^BenchmarkLocalToolMemorySaveNative$",
+          "^BenchmarkLocalToolNormalizeSearchArgs$",
+          "^BenchmarkLocalToolNormalizeWebFetchArgs$",
+          "^BenchmarkLocalToolNormalizeWebFetchURL$",
+          "^BenchmarkLocalToolReadableHTML$",
+          "^BenchmarkLocalToolSanitizeGroupInfo$",
+          "^BenchmarkLocalToolTimeTool$",
+          "^BenchmarkLocalToolUserStatsBackend$",
+          "^BenchmarkLocalToolValidatePublicURL$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/tools",
+        "test_run": [
+          "^TestBenchToolInventory$"
+        ]
+      },
+      "ai-vision": {
+        "bench_run": [
+          "^BenchmarkLocalVisionEditList$",
+          "^BenchmarkLocalVisionFindEdit$",
+          "^BenchmarkLocalVisionFindPreset$",
+          "^BenchmarkLocalVisionPresetList$",
+          "^BenchmarkLocalVisionValidateImage$",
+          "^BenchmarkLocalVisionValidateImageRejects$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/vision",
+        "test_run": [
+          "^TestCatalogListsOnlyExecutableEntries$"
+        ]
+      },
+      "app": {
+        "bench_run": [
+          "^BenchmarkLocalBotActionBlock$",
+          "^BenchmarkLocalSchedulerAIFIFO$",
+          "^BenchmarkLocalSchedulerDrainQueued$",
+          "^BenchmarkLocalSchedulerSubmitRun$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/app",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "commands": {
+        "bench_run": [
+          "^BenchmarkLocalCommandParsers$",
+          "^BenchmarkLocalCoreCommandHandlers$",
+          "^BenchmarkLocalCustomCommandHandlers$",
+          "^BenchmarkLocalGroupLocalHandlers$",
+          "^BenchmarkLocalImageTransforms$",
+          "^BenchmarkLocalMemoryCommandHandlers$",
+          "^BenchmarkLocalOwnerCommandHandlers$",
+          "^BenchmarkLocalPersonalCommandHandlers$",
+          "^BenchmarkLocalRegistryBuildAndLookup$",
+          "^BenchmarkLocalSearchMemoryPagination$",
+          "^BenchmarkLocalTextPDFBuild$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/commands",
+        "test_run": [
+          "^TestBenchCommandInventory$",
+          "^TestLocal",
+          "^TestMemePipeFormsStillRender$",
+          "^TestSmemePipeStillWorks$",
+          "^TestSmemeRequiresText$",
+          "^TestSplitMemeText$",
+          "^TestStickerPipeRendersMeme$",
+          "^TestStickerPlainWithoutPipe$",
+          "^TestStickerSingleTextNonImageStaysPlain$",
+          "^TestStickerSingleTextRendersBottomMeme$"
+        ]
+      },
+      "config": {
+        "bench_run": [
+          "^BenchmarkLocalConfigLoadWithRecovery$",
+          "^BenchmarkLocalConfigManagerUpdate$",
+          "^BenchmarkLocalConfigParse$",
+          "^BenchmarkLocalConfigPublicAccessMode$",
+          "^BenchmarkLocalConfigSaveAtomic$",
+          "^BenchmarkLocalConfigSnapshot$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/config",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "credits": {
+        "bench_run": [
+          "^BenchmarkLocalCreditsCommandCost$",
+          "^BenchmarkLocalCreditsLeaseReserveCommit$",
+          "^BenchmarkLocalCreditsLeaseReserveRefund$",
+          "^BenchmarkLocalCreditsOwnerLeaseNoop$",
+          "^BenchmarkLocalCreditsOwnerMatcher$",
+          "^BenchmarkLocalCreditsPeekStatusProjection$",
+          "^BenchmarkLocalCreditsPublicGroupSummary$",
+          "^BenchmarkLocalCreditsResolveAffinity$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/credits",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "dispatch": {
+        "bench_run": [
+          "^BenchmarkLocalDispatchGuardRejected$",
+          "^BenchmarkLocalDispatchNoopSuccess$",
+          "^BenchmarkLocalDispatchRefundOnce$",
+          "^BenchmarkLocalDispatchReserveCommit$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/dispatch",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "download": {
+        "bench_run": [
+          "^BenchmarkLocalDownloadBuildGalleryDLArgs$",
+          "^BenchmarkLocalDownloadBuildYTDLPArgs$",
+          "^BenchmarkLocalDownloadBuildYTDLPArgsAudio$",
+          "^BenchmarkLocalDownloadFakeExecRunnerPipeline$",
+          "^BenchmarkLocalDownloadGalleryRunnerFakeExec$",
+          "^BenchmarkLocalDownloadParseMediaFireHTML$",
+          "^BenchmarkLocalDownloadParseMediaFireSize$",
+          "^BenchmarkLocalDownloadParseMetadata$",
+          "^BenchmarkLocalDownloadPlanForURL$",
+          "^BenchmarkLocalDownloadReadMediaMetadata$",
+          "^BenchmarkLocalDownloadResolveTargetFakeTransport$",
+          "^BenchmarkLocalDownloadValidateURLGuards$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/download",
+        "test_run": [
+          "^TestAPIClientPlatformShapes$"
+        ]
+      },
+      "games": {
+        "bench_run": [
+          "^BenchmarkLocalGamesHTMLAll$",
+          "^BenchmarkLocalGamesResolve$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/games",
+        "test_run": [
+          "^TestHTMLAssets$"
+        ]
+      },
+      "groups": {
+        "bench_run": [
+          "^BenchmarkLocalGroupsApplyFeature$",
+          "^BenchmarkLocalGroupsFeatureParsers$",
+          "^BenchmarkLocalGroupsPersistedFeatureRead$",
+          "^BenchmarkLocalGroupsShouldModerate$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/groups",
+        "test_run": [
+          "^TestAntitagswVerdict$"
+        ]
+      },
+      "health": {
+        "bench_run": [
+          "^BenchmarkLocalHealthHandlers$",
+          "^BenchmarkLocalHealthPreflightSynthetic$",
+          "^BenchmarkLocalHealthReadinessDegraded$",
+          "^BenchmarkLocalHealthReadySnapshotCached$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/health",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "jobs": {
+        "bench_run": [
+          "^BenchmarkLocalJobsDispatchDueGroupSchedules$",
+          "^BenchmarkLocalJobsDispatchDueReminders$",
+          "^BenchmarkLocalJobsGroupScheduleFailureRetry$",
+          "^BenchmarkLocalJobsNextGroupScheduleRun$",
+          "^BenchmarkLocalJobsReminderFailureRetry$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/jobs",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "media-document": {
+        "bench_run": [
+          "^BenchmarkLocalDocumentBuildPageMarkedText$",
+          "^BenchmarkLocalDocumentExtractFakeRunner$",
+          "^BenchmarkLocalDocumentExtractRealPoppler$",
+          "^BenchmarkLocalDocumentFormatInfoAndTextOutput$",
+          "^BenchmarkLocalDocumentParsePageRange$",
+          "^BenchmarkLocalDocumentSanitizeMeta$",
+          "^BenchmarkLocalDocumentValidatePDF$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/media/document",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "media-pack": {
+        "bench_run": [
+          "^BenchmarkLocalPackBuildBundleZIP$",
+          "^BenchmarkLocalPackCaptureListPerChat$",
+          "^BenchmarkLocalPackValidateWebP$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/media/pack",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "observability": {
+        "bench_run": [
+          "^BenchmarkLocalObservabilityCommandTimer$",
+          "^BenchmarkLocalObservabilityHashSender$",
+          "^BenchmarkLocalObservabilityLogger$",
+          "^BenchmarkLocalObservabilityLoggerRedactedSink$",
+          "^BenchmarkLocalObservabilityParseLevel$",
+          "^BenchmarkLocalObservabilityRedactString$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/observability",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "report": {
+        "bench_run": [],
+        "has_local_benches": false,
+        "has_local_tests": true,
+        "package": "./benchmarks/report",
+        "test_run": [
+          "^Test"
+        ]
+      },
+      "store": {
+        "bench_run": [
+          "^BenchmarkLocalStoreAFKTags$",
+          "^BenchmarkLocalStoreBotActionsAppendGetListResetExcluded$",
+          "^BenchmarkLocalStoreBulkAIInteractive$",
+          "^BenchmarkLocalStoreChecklistCreateTickListResetExcluded$",
+          "^BenchmarkLocalStoreCompactPrefixResetExcluded$",
+          "^BenchmarkLocalStoreCustomMediaCommand$",
+          "^BenchmarkLocalStoreCustomResponse$",
+          "^BenchmarkLocalStoreGroupScheduleUpsertDue$",
+          "^BenchmarkLocalStoreGroupSettingsFeatures$",
+          "^BenchmarkLocalStoreGroupStatsBatch$",
+          "^BenchmarkLocalStoreHistoryAppendReadResetExcluded$",
+          "^BenchmarkLocalStoreHistoryPrefixAIChatIDs$",
+          "^BenchmarkLocalStoreHistoryRecent$",
+          "^BenchmarkLocalStoreHistoryReplaceRead$",
+          "^BenchmarkLocalStoreModerationState$",
+          "^BenchmarkLocalStoreOwnerLists$",
+          "^BenchmarkLocalStoreOwnerMutationRead$",
+          "^BenchmarkLocalStoreOwnerProfilePage$",
+          "^BenchmarkLocalStorePointLookup$",
+          "^BenchmarkLocalStoreProfilePreference$",
+          "^BenchmarkLocalStoreProfileUpdateRead$",
+          "^BenchmarkLocalStoreRateLimitDenied$",
+          "^BenchmarkLocalStoreReminderCreateClaimSentResetExcluded$",
+          "^BenchmarkLocalStoreReservationExpiry$",
+          "^BenchmarkLocalStoreResetAIAllChatsResetExcluded$",
+          "^BenchmarkLocalStoreUserFacts$",
+          "^BenchmarkLocalStoreViewOnceRetention$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/store",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "wa-ingest": {
+        "bench_run": [
+          "^BenchmarkLocalIngestShapes$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/wa/ingest",
+        "test_run": [
+          "^TestAltForParticipantRejectsCraftedLIDSuffix$"
+        ]
+      },
+      "wa-interactive": {
+        "bench_run": [
+          "^BenchmarkLocalInteractiveBuildCarousel$",
+          "^BenchmarkLocalInteractiveBuildListMessage$",
+          "^BenchmarkLocalInteractiveBuildListMessageWithActions$",
+          "^BenchmarkLocalInteractiveBuildNativeFlowMenu$",
+          "^BenchmarkLocalInteractiveBuildNativeFlowQuickReplies$",
+          "^BenchmarkLocalInteractiveBuildRichHTML$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/wa/interactive",
+        "test_run": [
+          "^TestBuildNativeFlowQuickReplies$"
+        ]
+      }
+    },
+    "tools": {
+      "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+      "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+      "go": "",
+      "nice": "nice (GNU coreutils) 9.4",
+      "node": "v22.23.5",
+      "poppler": "pdftoppm version 24.02.0"
+    }
+  },
+  "host_end": {
+    "at": "2026-12-03T18:13:18+00:00",
+    "cpu_count": 2,
+    "hostname": "benchmark-vps",
+    "kernel": "7.0.0-1020-azure",
+    "loadavg": "1.56 0.89 0.47 2/344 171571",
+    "machine": "x86_64",
+    "mem_available": "547884 kB",
+    "mem_total": "908368 kB",
+    "registry": {
+      "ai": {
+        "bench_run": [
+          "^BenchmarkLocalImageGenerationContext$",
+          "^BenchmarkLocalLooksLikeDraftOnlyRequest$",
+          "^BenchmarkLocalNormalizeImageGeneration$",
+          "^BenchmarkLocalNow$",
+          "^BenchmarkLocalPersonalDraftMessage$",
+          "^BenchmarkLocalPromptPathString$",
+          "^BenchmarkLocalSanitizeFakeSuccessFinal$",
+          "^BenchmarkLocalSanitizeInputText$",
+          "^BenchmarkLocalSanitizeQuotedText$",
+          "^BenchmarkLocalToolSpecJSON$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai",
+        "test_run": [
+          "^TestLooksLikeDraftOnlyRequestSharedNegations$"
+        ]
+      },
+      "ai-actions": {
+        "bench_run": [
+          "^BenchmarkLocalActionBuild$",
+          "^BenchmarkLocalActionBuildRejects$",
+          "^BenchmarkLocalActionCatalogAll$",
+          "^BenchmarkLocalActionEligibility$",
+          "^BenchmarkLocalActionLookup$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/actions",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "ai-composer": {
+        "bench_run": [
+          "^BenchmarkLocalComposeBlockBuilders$",
+          "^BenchmarkLocalComposeEvidenceStatus$",
+          "^BenchmarkLocalComposeExtractCoreSection$",
+          "^BenchmarkLocalComposeImageQueryPlanner$",
+          "^BenchmarkLocalComposePaths$",
+          "^BenchmarkLocalComposeRenderTokens$",
+          "^BenchmarkLocalComposeToolGuide$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/composer",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "ai-pel": {
+        "bench_run": [
+          "^BenchmarkLocalPELDirectTurn$",
+          "^BenchmarkLocalPELFormatEvidence$",
+          "^BenchmarkLocalPELNormalizeStoredRole$",
+          "^BenchmarkLocalPELPrunedRoundView$",
+          "^BenchmarkLocalPELSanitizeFinalReply$",
+          "^BenchmarkLocalPELSynthesisTail$",
+          "^BenchmarkLocalPELToolRound$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/pel",
+        "test_run": [
+          "^TestRunTurnCarriesTurnContext$"
+        ]
+      },
+      "ai-provider": {
+        "bench_run": [
+          "^BenchmarkLocalProviderBodyRejectsReasoning$",
+          "^BenchmarkLocalProviderComplete$",
+          "^BenchmarkLocalProviderDecodeImagePayload$",
+          "^BenchmarkLocalProviderImageRequest$",
+          "^BenchmarkLocalProviderReasoningEffort$",
+          "^BenchmarkLocalProviderSupportsReasoningEffort$",
+          "^BenchmarkLocalProviderTextOrParts$",
+          "^BenchmarkLocalProviderToWireMessages$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/provider",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "ai-tools": {
+        "bench_run": [
+          "^BenchmarkLocalToolAvailableTools$",
+          "^BenchmarkLocalToolCapFetchContent$",
+          "^BenchmarkLocalToolContextTools$",
+          "^BenchmarkLocalToolDecodeChatArgs$",
+          "^BenchmarkLocalToolExecuteCallNormalizeDedupeTruncate$",
+          "^BenchmarkLocalToolExtractHTMLText$",
+          "^BenchmarkLocalToolFormatAnimeResults$",
+          "^BenchmarkLocalToolLyricsBackend$",
+          "^BenchmarkLocalToolMemorySaveNative$",
+          "^BenchmarkLocalToolNormalizeSearchArgs$",
+          "^BenchmarkLocalToolNormalizeWebFetchArgs$",
+          "^BenchmarkLocalToolNormalizeWebFetchURL$",
+          "^BenchmarkLocalToolReadableHTML$",
+          "^BenchmarkLocalToolSanitizeGroupInfo$",
+          "^BenchmarkLocalToolTimeTool$",
+          "^BenchmarkLocalToolUserStatsBackend$",
+          "^BenchmarkLocalToolValidatePublicURL$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/tools",
+        "test_run": [
+          "^TestBenchToolInventory$"
+        ]
+      },
+      "ai-vision": {
+        "bench_run": [
+          "^BenchmarkLocalVisionEditList$",
+          "^BenchmarkLocalVisionFindEdit$",
+          "^BenchmarkLocalVisionFindPreset$",
+          "^BenchmarkLocalVisionPresetList$",
+          "^BenchmarkLocalVisionValidateImage$",
+          "^BenchmarkLocalVisionValidateImageRejects$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/ai/vision",
+        "test_run": [
+          "^TestCatalogListsOnlyExecutableEntries$"
+        ]
+      },
+      "app": {
+        "bench_run": [
+          "^BenchmarkLocalBotActionBlock$",
+          "^BenchmarkLocalSchedulerAIFIFO$",
+          "^BenchmarkLocalSchedulerDrainQueued$",
+          "^BenchmarkLocalSchedulerSubmitRun$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/app",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "commands": {
+        "bench_run": [
+          "^BenchmarkLocalCommandParsers$",
+          "^BenchmarkLocalCoreCommandHandlers$",
+          "^BenchmarkLocalCustomCommandHandlers$",
+          "^BenchmarkLocalGroupLocalHandlers$",
+          "^BenchmarkLocalImageTransforms$",
+          "^BenchmarkLocalMemoryCommandHandlers$",
+          "^BenchmarkLocalOwnerCommandHandlers$",
+          "^BenchmarkLocalPersonalCommandHandlers$",
+          "^BenchmarkLocalRegistryBuildAndLookup$",
+          "^BenchmarkLocalSearchMemoryPagination$",
+          "^BenchmarkLocalTextPDFBuild$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/commands",
+        "test_run": [
+          "^TestBenchCommandInventory$",
+          "^TestLocal",
+          "^TestMemePipeFormsStillRender$",
+          "^TestSmemePipeStillWorks$",
+          "^TestSmemeRequiresText$",
+          "^TestSplitMemeText$",
+          "^TestStickerPipeRendersMeme$",
+          "^TestStickerPlainWithoutPipe$",
+          "^TestStickerSingleTextNonImageStaysPlain$",
+          "^TestStickerSingleTextRendersBottomMeme$"
+        ]
+      },
+      "config": {
+        "bench_run": [
+          "^BenchmarkLocalConfigLoadWithRecovery$",
+          "^BenchmarkLocalConfigManagerUpdate$",
+          "^BenchmarkLocalConfigParse$",
+          "^BenchmarkLocalConfigPublicAccessMode$",
+          "^BenchmarkLocalConfigSaveAtomic$",
+          "^BenchmarkLocalConfigSnapshot$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/config",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "credits": {
+        "bench_run": [
+          "^BenchmarkLocalCreditsCommandCost$",
+          "^BenchmarkLocalCreditsLeaseReserveCommit$",
+          "^BenchmarkLocalCreditsLeaseReserveRefund$",
+          "^BenchmarkLocalCreditsOwnerLeaseNoop$",
+          "^BenchmarkLocalCreditsOwnerMatcher$",
+          "^BenchmarkLocalCreditsPeekStatusProjection$",
+          "^BenchmarkLocalCreditsPublicGroupSummary$",
+          "^BenchmarkLocalCreditsResolveAffinity$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/credits",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "dispatch": {
+        "bench_run": [
+          "^BenchmarkLocalDispatchGuardRejected$",
+          "^BenchmarkLocalDispatchNoopSuccess$",
+          "^BenchmarkLocalDispatchRefundOnce$",
+          "^BenchmarkLocalDispatchReserveCommit$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/dispatch",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "download": {
+        "bench_run": [
+          "^BenchmarkLocalDownloadBuildGalleryDLArgs$",
+          "^BenchmarkLocalDownloadBuildYTDLPArgs$",
+          "^BenchmarkLocalDownloadBuildYTDLPArgsAudio$",
+          "^BenchmarkLocalDownloadFakeExecRunnerPipeline$",
+          "^BenchmarkLocalDownloadGalleryRunnerFakeExec$",
+          "^BenchmarkLocalDownloadParseMediaFireHTML$",
+          "^BenchmarkLocalDownloadParseMediaFireSize$",
+          "^BenchmarkLocalDownloadParseMetadata$",
+          "^BenchmarkLocalDownloadPlanForURL$",
+          "^BenchmarkLocalDownloadReadMediaMetadata$",
+          "^BenchmarkLocalDownloadResolveTargetFakeTransport$",
+          "^BenchmarkLocalDownloadValidateURLGuards$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/download",
+        "test_run": [
+          "^TestAPIClientPlatformShapes$"
+        ]
+      },
+      "games": {
+        "bench_run": [
+          "^BenchmarkLocalGamesHTMLAll$",
+          "^BenchmarkLocalGamesResolve$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/games",
+        "test_run": [
+          "^TestHTMLAssets$"
+        ]
+      },
+      "groups": {
+        "bench_run": [
+          "^BenchmarkLocalGroupsApplyFeature$",
+          "^BenchmarkLocalGroupsFeatureParsers$",
+          "^BenchmarkLocalGroupsPersistedFeatureRead$",
+          "^BenchmarkLocalGroupsShouldModerate$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/groups",
+        "test_run": [
+          "^TestAntitagswVerdict$"
+        ]
+      },
+      "health": {
+        "bench_run": [
+          "^BenchmarkLocalHealthHandlers$",
+          "^BenchmarkLocalHealthPreflightSynthetic$",
+          "^BenchmarkLocalHealthReadinessDegraded$",
+          "^BenchmarkLocalHealthReadySnapshotCached$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/health",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "jobs": {
+        "bench_run": [
+          "^BenchmarkLocalJobsDispatchDueGroupSchedules$",
+          "^BenchmarkLocalJobsDispatchDueReminders$",
+          "^BenchmarkLocalJobsGroupScheduleFailureRetry$",
+          "^BenchmarkLocalJobsNextGroupScheduleRun$",
+          "^BenchmarkLocalJobsReminderFailureRetry$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/jobs",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "media-document": {
+        "bench_run": [
+          "^BenchmarkLocalDocumentBuildPageMarkedText$",
+          "^BenchmarkLocalDocumentExtractFakeRunner$",
+          "^BenchmarkLocalDocumentExtractRealPoppler$",
+          "^BenchmarkLocalDocumentFormatInfoAndTextOutput$",
+          "^BenchmarkLocalDocumentParsePageRange$",
+          "^BenchmarkLocalDocumentSanitizeMeta$",
+          "^BenchmarkLocalDocumentValidatePDF$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/media/document",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "media-pack": {
+        "bench_run": [
+          "^BenchmarkLocalPackBuildBundleZIP$",
+          "^BenchmarkLocalPackCaptureListPerChat$",
+          "^BenchmarkLocalPackValidateWebP$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/media/pack",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "observability": {
+        "bench_run": [
+          "^BenchmarkLocalObservabilityCommandTimer$",
+          "^BenchmarkLocalObservabilityHashSender$",
+          "^BenchmarkLocalObservabilityLogger$",
+          "^BenchmarkLocalObservabilityLoggerRedactedSink$",
+          "^BenchmarkLocalObservabilityParseLevel$",
+          "^BenchmarkLocalObservabilityRedactString$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/observability",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "report": {
+        "bench_run": [],
+        "has_local_benches": false,
+        "has_local_tests": true,
+        "package": "./benchmarks/report",
+        "test_run": [
+          "^Test"
+        ]
+      },
+      "store": {
+        "bench_run": [
+          "^BenchmarkLocalStoreAFKTags$",
+          "^BenchmarkLocalStoreBotActionsAppendGetListResetExcluded$",
+          "^BenchmarkLocalStoreBulkAIInteractive$",
+          "^BenchmarkLocalStoreChecklistCreateTickListResetExcluded$",
+          "^BenchmarkLocalStoreCompactPrefixResetExcluded$",
+          "^BenchmarkLocalStoreCustomMediaCommand$",
+          "^BenchmarkLocalStoreCustomResponse$",
+          "^BenchmarkLocalStoreGroupScheduleUpsertDue$",
+          "^BenchmarkLocalStoreGroupSettingsFeatures$",
+          "^BenchmarkLocalStoreGroupStatsBatch$",
+          "^BenchmarkLocalStoreHistoryAppendReadResetExcluded$",
+          "^BenchmarkLocalStoreHistoryPrefixAIChatIDs$",
+          "^BenchmarkLocalStoreHistoryRecent$",
+          "^BenchmarkLocalStoreHistoryReplaceRead$",
+          "^BenchmarkLocalStoreModerationState$",
+          "^BenchmarkLocalStoreOwnerLists$",
+          "^BenchmarkLocalStoreOwnerMutationRead$",
+          "^BenchmarkLocalStoreOwnerProfilePage$",
+          "^BenchmarkLocalStorePointLookup$",
+          "^BenchmarkLocalStoreProfilePreference$",
+          "^BenchmarkLocalStoreProfileUpdateRead$",
+          "^BenchmarkLocalStoreRateLimitDenied$",
+          "^BenchmarkLocalStoreReminderCreateClaimSentResetExcluded$",
+          "^BenchmarkLocalStoreReservationExpiry$",
+          "^BenchmarkLocalStoreResetAIAllChatsResetExcluded$",
+          "^BenchmarkLocalStoreUserFacts$",
+          "^BenchmarkLocalStoreViewOnceRetention$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/store",
+        "test_run": [
+          "^TestLocal"
+        ]
+      },
+      "wa-ingest": {
+        "bench_run": [
+          "^BenchmarkLocalIngestShapes$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/wa/ingest",
+        "test_run": [
+          "^TestAltForParticipantRejectsCraftedLIDSuffix$"
+        ]
+      },
+      "wa-interactive": {
+        "bench_run": [
+          "^BenchmarkLocalInteractiveBuildCarousel$",
+          "^BenchmarkLocalInteractiveBuildListMessage$",
+          "^BenchmarkLocalInteractiveBuildListMessageWithActions$",
+          "^BenchmarkLocalInteractiveBuildNativeFlowMenu$",
+          "^BenchmarkLocalInteractiveBuildNativeFlowQuickReplies$",
+          "^BenchmarkLocalInteractiveBuildRichHTML$"
+        ],
+        "has_local_benches": true,
+        "has_local_tests": true,
+        "package": "./internal/wa/interactive",
+        "test_run": [
+          "^TestBuildNativeFlowQuickReplies$"
+        ]
+      }
+    },
+    "tools": {
+      "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+      "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+      "go": "",
+      "nice": "nice (GNU coreutils) 9.4",
+      "node": "v22.23.5",
+      "poppler": "pdftoppm version 24.02.0"
+    }
+  },
+  "limits": {
+    "GOMAXPROCS": 2,
+    "GOMEMLIMIT": "160MiB",
+    "benchtime": "100ms",
+    "nice": 19,
+    "runs": 3
+  },
+  "node": {
+    "exit": 1,
+    "log": "node-local.log",
+    "ok": false,
+    "reviewed_hashes": "a8b1c69697c5a5e2c729da5f73838e04770f74a9aba0f9a8c0fd7a614c6ae339",
+    "skipped": ""
+  },
+  "node_sha256": "754457465a0db33db8a4f08372ead44a0a917415cc83499a6a8760dde0ae2825",
+  "ok": false,
+  "packages": [
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "ai-actions.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "8086f2342f5f73ae49688569e84670f40aa5a3242e3668eb4e80ca4ca2ce595f",
+      "host_begin": {
+        "at": "2026-12-03T18:09:34+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "0.27 0.22 0.19 1/344 171029",
+        "machine": "x86_64",
+        "mem_available": "494024 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalActionBuild$",
+            "^BenchmarkLocalActionBuildRejects$",
+            "^BenchmarkLocalActionCatalogAll$",
+            "^BenchmarkLocalActionEligibility$",
+            "^BenchmarkLocalActionLookup$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/actions",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:10:10+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "0.80 0.35 0.23 1/344 171047",
+        "machine": "x86_64",
+        "mem_available": "506672 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalActionBuild$",
+            "^BenchmarkLocalActionBuildRejects$",
+            "^BenchmarkLocalActionCatalogAll$",
+            "^BenchmarkLocalActionEligibility$",
+            "^BenchmarkLocalActionLookup$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/actions",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "ai-actions",
+      "ok": true,
+      "package": "./internal/ai/actions",
+      "tests": {
+        "exit": 0,
+        "log": "ai-actions.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "ai-composer.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "9d3f3d695e0e7d6c64d0f94850a1cf06211e1dbe6de4f6eb748a8dc7299452d8",
+      "host_begin": {
+        "at": "2026-12-03T18:10:10+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "0.80 0.35 0.23 1/344 171052",
+        "machine": "x86_64",
+        "mem_available": "511300 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalComposeBlockBuilders$",
+            "^BenchmarkLocalComposeEvidenceStatus$",
+            "^BenchmarkLocalComposeExtractCoreSection$",
+            "^BenchmarkLocalComposeImageQueryPlanner$",
+            "^BenchmarkLocalComposePaths$",
+            "^BenchmarkLocalComposeRenderTokens$",
+            "^BenchmarkLocalComposeToolGuide$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/composer",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:10:18+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "0.98 0.41 0.25 1/344 171066",
+        "machine": "x86_64",
+        "mem_available": "515128 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalComposeBlockBuilders$",
+            "^BenchmarkLocalComposeEvidenceStatus$",
+            "^BenchmarkLocalComposeExtractCoreSection$",
+            "^BenchmarkLocalComposeImageQueryPlanner$",
+            "^BenchmarkLocalComposePaths$",
+            "^BenchmarkLocalComposeRenderTokens$",
+            "^BenchmarkLocalComposeToolGuide$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/composer",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "ai-composer",
+      "ok": true,
+      "package": "./internal/ai/composer",
+      "tests": {
+        "exit": 0,
+        "log": "ai-composer.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "blocked": "tests failed",
+        "exit": null,
+        "log": "ai-pel.bench.txt",
+        "ok": null
+      },
+      "binary_sha256": "04082c4645edb97185a68f38df11aee5829e54b76bb0beb587c4528f0a3895c8",
+      "host_begin": {
+        "at": "2026-12-03T18:10:19+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "0.98 0.41 0.25 1/344 171071",
+        "machine": "x86_64",
+        "mem_available": "516388 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalPELDirectTurn$",
+            "^BenchmarkLocalPELFormatEvidence$",
+            "^BenchmarkLocalPELNormalizeStoredRole$",
+            "^BenchmarkLocalPELPrunedRoundView$",
+            "^BenchmarkLocalPELSanitizeFinalReply$",
+            "^BenchmarkLocalPELSynthesisTail$",
+            "^BenchmarkLocalPELToolRound$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/pel",
+          "test_run": [
+            "^TestRunTurnCarriesTurnContext$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:10:19+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "0.98 0.41 0.25 1/344 171080",
+        "machine": "x86_64",
+        "mem_available": "515344 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalPELDirectTurn$",
+            "^BenchmarkLocalPELFormatEvidence$",
+            "^BenchmarkLocalPELNormalizeStoredRole$",
+            "^BenchmarkLocalPELPrunedRoundView$",
+            "^BenchmarkLocalPELSanitizeFinalReply$",
+            "^BenchmarkLocalPELSynthesisTail$",
+            "^BenchmarkLocalPELToolRound$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/pel",
+          "test_run": [
+            "^TestRunTurnCarriesTurnContext$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "ai-pel",
+      "ok": false,
+      "package": "./internal/ai/pel",
+      "tests": {
+        "exit": 1,
+        "log": "ai-pel.tests.txt",
+        "ok": false
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "ai-provider.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "d4586dbf65f6bd6bdcc9a3566d7bfd08e45b498595280ade8c60b7a141dc041e",
+      "host_begin": {
+        "at": "2026-12-03T18:10:19+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "0.98 0.41 0.25 1/344 171085",
+        "machine": "x86_64",
+        "mem_available": "515212 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalProviderBodyRejectsReasoning$",
+            "^BenchmarkLocalProviderComplete$",
+            "^BenchmarkLocalProviderDecodeImagePayload$",
+            "^BenchmarkLocalProviderImageRequest$",
+            "^BenchmarkLocalProviderReasoningEffort$",
+            "^BenchmarkLocalProviderSupportsReasoningEffort$",
+            "^BenchmarkLocalProviderTextOrParts$",
+            "^BenchmarkLocalProviderToWireMessages$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/provider",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:10:25+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.07 0.44 0.26 1/344 171103",
+        "machine": "x86_64",
+        "mem_available": "512396 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalProviderBodyRejectsReasoning$",
+            "^BenchmarkLocalProviderComplete$",
+            "^BenchmarkLocalProviderDecodeImagePayload$",
+            "^BenchmarkLocalProviderImageRequest$",
+            "^BenchmarkLocalProviderReasoningEffort$",
+            "^BenchmarkLocalProviderSupportsReasoningEffort$",
+            "^BenchmarkLocalProviderTextOrParts$",
+            "^BenchmarkLocalProviderToWireMessages$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/provider",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "ai-provider",
+      "ok": true,
+      "package": "./internal/ai/provider",
+      "tests": {
+        "exit": 0,
+        "log": "ai-provider.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "ai-tools.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "c3669dc3e90a7c8309e19080f79ee6d44bb50dc1f8a0a9a071ae13abf2f03438",
+      "host_begin": {
+        "at": "2026-12-03T18:10:25+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.07 0.44 0.26 1/344 171108",
+        "machine": "x86_64",
+        "mem_available": "510248 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalToolAvailableTools$",
+            "^BenchmarkLocalToolCapFetchContent$",
+            "^BenchmarkLocalToolContextTools$",
+            "^BenchmarkLocalToolDecodeChatArgs$",
+            "^BenchmarkLocalToolExecuteCallNormalizeDedupeTruncate$",
+            "^BenchmarkLocalToolExtractHTMLText$",
+            "^BenchmarkLocalToolFormatAnimeResults$",
+            "^BenchmarkLocalToolLyricsBackend$",
+            "^BenchmarkLocalToolMemorySaveNative$",
+            "^BenchmarkLocalToolNormalizeSearchArgs$",
+            "^BenchmarkLocalToolNormalizeWebFetchArgs$",
+            "^BenchmarkLocalToolNormalizeWebFetchURL$",
+            "^BenchmarkLocalToolReadableHTML$",
+            "^BenchmarkLocalToolSanitizeGroupInfo$",
+            "^BenchmarkLocalToolTimeTool$",
+            "^BenchmarkLocalToolUserStatsBackend$",
+            "^BenchmarkLocalToolValidatePublicURL$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/tools",
+          "test_run": [
+            "^TestBenchToolInventory$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:10:37+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.46 0.28 1/344 171124",
+        "machine": "x86_64",
+        "mem_available": "514700 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalToolAvailableTools$",
+            "^BenchmarkLocalToolCapFetchContent$",
+            "^BenchmarkLocalToolContextTools$",
+            "^BenchmarkLocalToolDecodeChatArgs$",
+            "^BenchmarkLocalToolExecuteCallNormalizeDedupeTruncate$",
+            "^BenchmarkLocalToolExtractHTMLText$",
+            "^BenchmarkLocalToolFormatAnimeResults$",
+            "^BenchmarkLocalToolLyricsBackend$",
+            "^BenchmarkLocalToolMemorySaveNative$",
+            "^BenchmarkLocalToolNormalizeSearchArgs$",
+            "^BenchmarkLocalToolNormalizeWebFetchArgs$",
+            "^BenchmarkLocalToolNormalizeWebFetchURL$",
+            "^BenchmarkLocalToolReadableHTML$",
+            "^BenchmarkLocalToolSanitizeGroupInfo$",
+            "^BenchmarkLocalToolTimeTool$",
+            "^BenchmarkLocalToolUserStatsBackend$",
+            "^BenchmarkLocalToolValidatePublicURL$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/tools",
+          "test_run": [
+            "^TestBenchToolInventory$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "ai-tools",
+      "ok": true,
+      "package": "./internal/ai/tools",
+      "tests": {
+        "exit": 0,
+        "log": "ai-tools.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "ai-vision.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "8612048fe6a0551ed5c135f28ef4a04de642d9eb1a8bbe26f5e069fdc4840630",
+      "host_begin": {
+        "at": "2026-12-03T18:10:37+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.46 0.28 1/344 171129",
+        "machine": "x86_64",
+        "mem_available": "514720 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalVisionEditList$",
+            "^BenchmarkLocalVisionFindEdit$",
+            "^BenchmarkLocalVisionFindPreset$",
+            "^BenchmarkLocalVisionPresetList$",
+            "^BenchmarkLocalVisionValidateImage$",
+            "^BenchmarkLocalVisionValidateImageRejects$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/vision",
+          "test_run": [
+            "^TestCatalogListsOnlyExecutableEntries$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:10:40+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.46 0.28 1/344 171143",
+        "machine": "x86_64",
+        "mem_available": "508656 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalVisionEditList$",
+            "^BenchmarkLocalVisionFindEdit$",
+            "^BenchmarkLocalVisionFindPreset$",
+            "^BenchmarkLocalVisionPresetList$",
+            "^BenchmarkLocalVisionValidateImage$",
+            "^BenchmarkLocalVisionValidateImageRejects$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai/vision",
+          "test_run": [
+            "^TestCatalogListsOnlyExecutableEntries$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "ai-vision",
+      "ok": true,
+      "package": "./internal/ai/vision",
+      "tests": {
+        "exit": 0,
+        "log": "ai-vision.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "ai.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "f71e545ebbd10624244d050f3659113230f9ff99e1d6029a6f683435230796d6",
+      "host_begin": {
+        "at": "2026-12-03T18:10:40+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.46 0.28 1/344 171148",
+        "machine": "x86_64",
+        "mem_available": "507528 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalImageGenerationContext$",
+            "^BenchmarkLocalLooksLikeDraftOnlyRequest$",
+            "^BenchmarkLocalNormalizeImageGeneration$",
+            "^BenchmarkLocalNow$",
+            "^BenchmarkLocalPersonalDraftMessage$",
+            "^BenchmarkLocalPromptPathString$",
+            "^BenchmarkLocalSanitizeFakeSuccessFinal$",
+            "^BenchmarkLocalSanitizeInputText$",
+            "^BenchmarkLocalSanitizeQuotedText$",
+            "^BenchmarkLocalToolSpecJSON$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai",
+          "test_run": [
+            "^TestLooksLikeDraftOnlyRequestSharedNegations$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:10:45+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.47 0.28 1/344 171162",
+        "machine": "x86_64",
+        "mem_available": "504228 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalImageGenerationContext$",
+            "^BenchmarkLocalLooksLikeDraftOnlyRequest$",
+            "^BenchmarkLocalNormalizeImageGeneration$",
+            "^BenchmarkLocalNow$",
+            "^BenchmarkLocalPersonalDraftMessage$",
+            "^BenchmarkLocalPromptPathString$",
+            "^BenchmarkLocalSanitizeFakeSuccessFinal$",
+            "^BenchmarkLocalSanitizeInputText$",
+            "^BenchmarkLocalSanitizeQuotedText$",
+            "^BenchmarkLocalToolSpecJSON$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/ai",
+          "test_run": [
+            "^TestLooksLikeDraftOnlyRequestSharedNegations$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "ai",
+      "ok": true,
+      "package": "./internal/ai",
+      "tests": {
+        "exit": 0,
+        "log": "ai.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "app.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "b2b4686715a5c6bcc63391962c78261033b0cc8d3d32484ea5b91b83397561c6",
+      "host_begin": {
+        "at": "2026-12-03T18:10:45+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.47 0.28 1/344 171167",
+        "machine": "x86_64",
+        "mem_available": "506816 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalBotActionBlock$",
+            "^BenchmarkLocalSchedulerAIFIFO$",
+            "^BenchmarkLocalSchedulerDrainQueued$",
+            "^BenchmarkLocalSchedulerSubmitRun$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/app",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:10:49+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.12 0.50 0.29 1/344 171182",
+        "machine": "x86_64",
+        "mem_available": "499440 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalBotActionBlock$",
+            "^BenchmarkLocalSchedulerAIFIFO$",
+            "^BenchmarkLocalSchedulerDrainQueued$",
+            "^BenchmarkLocalSchedulerSubmitRun$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/app",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "app",
+      "ok": true,
+      "package": "./internal/app",
+      "tests": {
+        "exit": 0,
+        "log": "app.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "commands.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "b8b4c740ac61e0f75e7fc730d19db44007cf228a9956a52b1713577b8b712a5f",
+      "host_begin": {
+        "at": "2026-12-03T18:10:49+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.12 0.50 0.29 1/344 171187",
+        "machine": "x86_64",
+        "mem_available": "510464 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalCommandParsers$",
+            "^BenchmarkLocalCoreCommandHandlers$",
+            "^BenchmarkLocalCustomCommandHandlers$",
+            "^BenchmarkLocalGroupLocalHandlers$",
+            "^BenchmarkLocalImageTransforms$",
+            "^BenchmarkLocalMemoryCommandHandlers$",
+            "^BenchmarkLocalOwnerCommandHandlers$",
+            "^BenchmarkLocalPersonalCommandHandlers$",
+            "^BenchmarkLocalRegistryBuildAndLookup$",
+            "^BenchmarkLocalSearchMemoryPagination$",
+            "^BenchmarkLocalTextPDFBuild$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/commands",
+          "test_run": [
+            "^TestBenchCommandInventory$",
+            "^TestLocal",
+            "^TestMemePipeFormsStillRender$",
+            "^TestSmemePipeStillWorks$",
+            "^TestSmemeRequiresText$",
+            "^TestSplitMemeText$",
+            "^TestStickerPipeRendersMeme$",
+            "^TestStickerPlainWithoutPipe$",
+            "^TestStickerSingleTextNonImageStaysPlain$",
+            "^TestStickerSingleTextRendersBottomMeme$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:22+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.08 0.56 0.32 1/344 171208",
+        "machine": "x86_64",
+        "mem_available": "505468 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalCommandParsers$",
+            "^BenchmarkLocalCoreCommandHandlers$",
+            "^BenchmarkLocalCustomCommandHandlers$",
+            "^BenchmarkLocalGroupLocalHandlers$",
+            "^BenchmarkLocalImageTransforms$",
+            "^BenchmarkLocalMemoryCommandHandlers$",
+            "^BenchmarkLocalOwnerCommandHandlers$",
+            "^BenchmarkLocalPersonalCommandHandlers$",
+            "^BenchmarkLocalRegistryBuildAndLookup$",
+            "^BenchmarkLocalSearchMemoryPagination$",
+            "^BenchmarkLocalTextPDFBuild$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/commands",
+          "test_run": [
+            "^TestBenchCommandInventory$",
+            "^TestLocal",
+            "^TestMemePipeFormsStillRender$",
+            "^TestSmemePipeStillWorks$",
+            "^TestSmemeRequiresText$",
+            "^TestSplitMemeText$",
+            "^TestStickerPipeRendersMeme$",
+            "^TestStickerPlainWithoutPipe$",
+            "^TestStickerSingleTextNonImageStaysPlain$",
+            "^TestStickerSingleTextRendersBottomMeme$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "commands",
+      "ok": true,
+      "package": "./internal/commands",
+      "tests": {
+        "exit": 0,
+        "log": "commands.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "config.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "3a6661317f7eaa640c5844b897c8815ac41d923a05e44903778cb2a936bcf033",
+      "host_begin": {
+        "at": "2026-12-03T18:11:23+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.08 0.56 0.32 1/344 171213",
+        "machine": "x86_64",
+        "mem_available": "512644 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalConfigLoadWithRecovery$",
+            "^BenchmarkLocalConfigManagerUpdate$",
+            "^BenchmarkLocalConfigParse$",
+            "^BenchmarkLocalConfigPublicAccessMode$",
+            "^BenchmarkLocalConfigSaveAtomic$",
+            "^BenchmarkLocalConfigSnapshot$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/config",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:26+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.08 0.56 0.32 1/344 171229",
+        "machine": "x86_64",
+        "mem_available": "517992 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalConfigLoadWithRecovery$",
+            "^BenchmarkLocalConfigManagerUpdate$",
+            "^BenchmarkLocalConfigParse$",
+            "^BenchmarkLocalConfigPublicAccessMode$",
+            "^BenchmarkLocalConfigSaveAtomic$",
+            "^BenchmarkLocalConfigSnapshot$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/config",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "config",
+      "ok": true,
+      "package": "./internal/config",
+      "tests": {
+        "exit": 0,
+        "log": "config.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "credits.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "af23117d491241b8244799c6c8a4c65783d130d5a926a0fed5f031bf7ab2dda9",
+      "host_begin": {
+        "at": "2026-12-03T18:11:26+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.08 0.56 0.32 1/344 171236",
+        "machine": "x86_64",
+        "mem_available": "525568 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalCreditsCommandCost$",
+            "^BenchmarkLocalCreditsLeaseReserveCommit$",
+            "^BenchmarkLocalCreditsLeaseReserveRefund$",
+            "^BenchmarkLocalCreditsOwnerLeaseNoop$",
+            "^BenchmarkLocalCreditsOwnerMatcher$",
+            "^BenchmarkLocalCreditsPeekStatusProjection$",
+            "^BenchmarkLocalCreditsPublicGroupSummary$",
+            "^BenchmarkLocalCreditsResolveAffinity$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/credits",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:35+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.07 0.57 0.32 1/344 171250",
+        "machine": "x86_64",
+        "mem_available": "528820 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalCreditsCommandCost$",
+            "^BenchmarkLocalCreditsLeaseReserveCommit$",
+            "^BenchmarkLocalCreditsLeaseReserveRefund$",
+            "^BenchmarkLocalCreditsOwnerLeaseNoop$",
+            "^BenchmarkLocalCreditsOwnerMatcher$",
+            "^BenchmarkLocalCreditsPeekStatusProjection$",
+            "^BenchmarkLocalCreditsPublicGroupSummary$",
+            "^BenchmarkLocalCreditsResolveAffinity$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/credits",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "credits",
+      "ok": true,
+      "package": "./internal/credits",
+      "tests": {
+        "exit": 0,
+        "log": "credits.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "dispatch.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "8320c7d90486aece79c20ba88a601820395f3a3ec30f0a36083dcb43e015fff8",
+      "host_begin": {
+        "at": "2026-12-03T18:11:36+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.07 0.57 0.32 1/344 171255",
+        "machine": "x86_64",
+        "mem_available": "526028 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalDispatchGuardRejected$",
+            "^BenchmarkLocalDispatchNoopSuccess$",
+            "^BenchmarkLocalDispatchRefundOnce$",
+            "^BenchmarkLocalDispatchReserveCommit$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/dispatch",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:40+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.06 0.58 0.33 1/344 171270",
+        "machine": "x86_64",
+        "mem_available": "535420 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalDispatchGuardRejected$",
+            "^BenchmarkLocalDispatchNoopSuccess$",
+            "^BenchmarkLocalDispatchRefundOnce$",
+            "^BenchmarkLocalDispatchReserveCommit$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/dispatch",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "dispatch",
+      "ok": true,
+      "package": "./internal/dispatch",
+      "tests": {
+        "exit": 0,
+        "log": "dispatch.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "download.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "49aa211e173caefb4a9f01d2b09d422080e553d5d364e2529e5da4506a229744",
+      "host_begin": {
+        "at": "2026-12-03T18:11:40+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.06 0.58 0.33 1/344 171275",
+        "machine": "x86_64",
+        "mem_available": "534304 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalDownloadBuildGalleryDLArgs$",
+            "^BenchmarkLocalDownloadBuildYTDLPArgs$",
+            "^BenchmarkLocalDownloadBuildYTDLPArgsAudio$",
+            "^BenchmarkLocalDownloadFakeExecRunnerPipeline$",
+            "^BenchmarkLocalDownloadGalleryRunnerFakeExec$",
+            "^BenchmarkLocalDownloadParseMediaFireHTML$",
+            "^BenchmarkLocalDownloadParseMediaFireSize$",
+            "^BenchmarkLocalDownloadParseMetadata$",
+            "^BenchmarkLocalDownloadPlanForURL$",
+            "^BenchmarkLocalDownloadReadMediaMetadata$",
+            "^BenchmarkLocalDownloadResolveTargetFakeTransport$",
+            "^BenchmarkLocalDownloadValidateURLGuards$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/download",
+          "test_run": [
+            "^TestAPIClientPlatformShapes$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:46+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.06 0.59 0.33 1/344 171289",
+        "machine": "x86_64",
+        "mem_available": "534556 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalDownloadBuildGalleryDLArgs$",
+            "^BenchmarkLocalDownloadBuildYTDLPArgs$",
+            "^BenchmarkLocalDownloadBuildYTDLPArgsAudio$",
+            "^BenchmarkLocalDownloadFakeExecRunnerPipeline$",
+            "^BenchmarkLocalDownloadGalleryRunnerFakeExec$",
+            "^BenchmarkLocalDownloadParseMediaFireHTML$",
+            "^BenchmarkLocalDownloadParseMediaFireSize$",
+            "^BenchmarkLocalDownloadParseMetadata$",
+            "^BenchmarkLocalDownloadPlanForURL$",
+            "^BenchmarkLocalDownloadReadMediaMetadata$",
+            "^BenchmarkLocalDownloadResolveTargetFakeTransport$",
+            "^BenchmarkLocalDownloadValidateURLGuards$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/download",
+          "test_run": [
+            "^TestAPIClientPlatformShapes$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "download",
+      "ok": true,
+      "package": "./internal/download",
+      "tests": {
+        "exit": 0,
+        "log": "download.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "games.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "0d68f71b4b949fc5396e36ac6be4b0c14257eee2684397d5cef24044166fe108",
+      "host_begin": {
+        "at": "2026-12-03T18:11:46+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.06 0.59 0.33 1/344 171294",
+        "machine": "x86_64",
+        "mem_available": "532600 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalGamesHTMLAll$",
+            "^BenchmarkLocalGamesResolve$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/games",
+          "test_run": [
+            "^TestHTMLAssets$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:47+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.59 0.34 1/344 171307",
+        "machine": "x86_64",
+        "mem_available": "534064 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalGamesHTMLAll$",
+            "^BenchmarkLocalGamesResolve$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/games",
+          "test_run": [
+            "^TestHTMLAssets$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "games",
+      "ok": true,
+      "package": "./internal/games",
+      "tests": {
+        "exit": 0,
+        "log": "games.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "groups.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "0a5940547dc97ae6cacbf59cf6d18dd0fbfee1605a058e876e5f3801d138cc2b",
+      "host_begin": {
+        "at": "2026-12-03T18:11:47+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.59 0.34 1/344 171312",
+        "machine": "x86_64",
+        "mem_available": "536632 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalGroupsApplyFeature$",
+            "^BenchmarkLocalGroupsFeatureParsers$",
+            "^BenchmarkLocalGroupsPersistedFeatureRead$",
+            "^BenchmarkLocalGroupsShouldModerate$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/groups",
+          "test_run": [
+            "^TestAntitagswVerdict$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:49+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.59 0.34 1/344 171326",
+        "machine": "x86_64",
+        "mem_available": "531212 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalGroupsApplyFeature$",
+            "^BenchmarkLocalGroupsFeatureParsers$",
+            "^BenchmarkLocalGroupsPersistedFeatureRead$",
+            "^BenchmarkLocalGroupsShouldModerate$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/groups",
+          "test_run": [
+            "^TestAntitagswVerdict$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "groups",
+      "ok": true,
+      "package": "./internal/groups",
+      "tests": {
+        "exit": 0,
+        "log": "groups.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "health.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "c3bd8eb298bb99afdf4b4ecf4cb9f680f2b1867d026acd31c589fa21c44e60e0",
+      "host_begin": {
+        "at": "2026-12-03T18:11:49+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.59 0.34 1/344 171331",
+        "machine": "x86_64",
+        "mem_available": "531164 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalHealthHandlers$",
+            "^BenchmarkLocalHealthPreflightSynthetic$",
+            "^BenchmarkLocalHealthReadinessDegraded$",
+            "^BenchmarkLocalHealthReadySnapshotCached$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/health",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:53+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.60 0.34 2/344 171345",
+        "machine": "x86_64",
+        "mem_available": "533080 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalHealthHandlers$",
+            "^BenchmarkLocalHealthPreflightSynthetic$",
+            "^BenchmarkLocalHealthReadinessDegraded$",
+            "^BenchmarkLocalHealthReadySnapshotCached$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/health",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "health",
+      "ok": true,
+      "package": "./internal/health",
+      "tests": {
+        "exit": 0,
+        "log": "health.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "jobs.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "7cc8f4a92f02d82b798475960cbd02ac4555e5b82682bb19401a1031500fa239",
+      "host_begin": {
+        "at": "2026-12-03T18:11:53+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.05 0.60 0.34 1/344 171350",
+        "machine": "x86_64",
+        "mem_available": "539208 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalJobsDispatchDueGroupSchedules$",
+            "^BenchmarkLocalJobsDispatchDueReminders$",
+            "^BenchmarkLocalJobsGroupScheduleFailureRetry$",
+            "^BenchmarkLocalJobsNextGroupScheduleRun$",
+            "^BenchmarkLocalJobsReminderFailureRetry$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/jobs",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:11:58+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.12 0.62 0.35 1/344 171368",
+        "machine": "x86_64",
+        "mem_available": "536660 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalJobsDispatchDueGroupSchedules$",
+            "^BenchmarkLocalJobsDispatchDueReminders$",
+            "^BenchmarkLocalJobsGroupScheduleFailureRetry$",
+            "^BenchmarkLocalJobsNextGroupScheduleRun$",
+            "^BenchmarkLocalJobsReminderFailureRetry$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/jobs",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "jobs",
+      "ok": true,
+      "package": "./internal/jobs",
+      "tests": {
+        "exit": 0,
+        "log": "jobs.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "media-document.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "1bd4944cd1ce7b31423f600ffdd10f402dc0c26df759788d1dfcc463de2c6173",
+      "host_begin": {
+        "at": "2026-12-03T18:11:58+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.12 0.62 0.35 1/344 171373",
+        "machine": "x86_64",
+        "mem_available": "538336 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalDocumentBuildPageMarkedText$",
+            "^BenchmarkLocalDocumentExtractFakeRunner$",
+            "^BenchmarkLocalDocumentExtractRealPoppler$",
+            "^BenchmarkLocalDocumentFormatInfoAndTextOutput$",
+            "^BenchmarkLocalDocumentParsePageRange$",
+            "^BenchmarkLocalDocumentSanitizeMeta$",
+            "^BenchmarkLocalDocumentValidatePDF$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/media/document",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:12:01+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.12 0.62 0.35 1/344 171440",
+        "machine": "x86_64",
+        "mem_available": "539748 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalDocumentBuildPageMarkedText$",
+            "^BenchmarkLocalDocumentExtractFakeRunner$",
+            "^BenchmarkLocalDocumentExtractRealPoppler$",
+            "^BenchmarkLocalDocumentFormatInfoAndTextOutput$",
+            "^BenchmarkLocalDocumentParsePageRange$",
+            "^BenchmarkLocalDocumentSanitizeMeta$",
+            "^BenchmarkLocalDocumentValidatePDF$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/media/document",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "media-document",
+      "ok": true,
+      "package": "./internal/media/document",
+      "tests": {
+        "exit": 0,
+        "log": "media-document.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "media-pack.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "5b8ed9956cd786bdc9f47bdff2933ef8963e00bd1c71f200b70efaf3384e6d0e",
+      "host_begin": {
+        "at": "2026-12-03T18:12:02+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.12 0.62 0.35 1/344 171445",
+        "machine": "x86_64",
+        "mem_available": "538844 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalPackBuildBundleZIP$",
+            "^BenchmarkLocalPackCaptureListPerChat$",
+            "^BenchmarkLocalPackValidateWebP$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/media/pack",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:12:13+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.39 0.71 0.38 2/344 171459",
+        "machine": "x86_64",
+        "mem_available": "535828 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalPackBuildBundleZIP$",
+            "^BenchmarkLocalPackCaptureListPerChat$",
+            "^BenchmarkLocalPackValidateWebP$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/media/pack",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "media-pack",
+      "ok": true,
+      "package": "./internal/media/pack",
+      "tests": {
+        "exit": 0,
+        "log": "media-pack.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "observability.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "a92c12638fe36d7e4fddb79da25830bded8ab0376be1741a115868ebdb583548",
+      "host_begin": {
+        "at": "2026-12-03T18:12:13+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.39 0.71 0.38 1/344 171464",
+        "machine": "x86_64",
+        "mem_available": "526508 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalObservabilityCommandTimer$",
+            "^BenchmarkLocalObservabilityHashSender$",
+            "^BenchmarkLocalObservabilityLogger$",
+            "^BenchmarkLocalObservabilityLoggerRedactedSink$",
+            "^BenchmarkLocalObservabilityParseLevel$",
+            "^BenchmarkLocalObservabilityRedactString$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/observability",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:12:21+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.35 0.71 0.38 1/344 171478",
+        "machine": "x86_64",
+        "mem_available": "531972 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalObservabilityCommandTimer$",
+            "^BenchmarkLocalObservabilityHashSender$",
+            "^BenchmarkLocalObservabilityLogger$",
+            "^BenchmarkLocalObservabilityLoggerRedactedSink$",
+            "^BenchmarkLocalObservabilityParseLevel$",
+            "^BenchmarkLocalObservabilityRedactString$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/observability",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "observability",
+      "ok": true,
+      "package": "./internal/observability",
+      "tests": {
+        "exit": 0,
+        "log": "observability.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "store.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "646bcde05d6b98b06004c930e9d8204d2920711a2a57d409ceab0307c70680f0",
+      "host_begin": {
+        "at": "2026-12-03T18:12:21+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.35 0.71 0.38 1/344 171483",
+        "machine": "x86_64",
+        "mem_available": "539612 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalStoreAFKTags$",
+            "^BenchmarkLocalStoreBotActionsAppendGetListResetExcluded$",
+            "^BenchmarkLocalStoreBulkAIInteractive$",
+            "^BenchmarkLocalStoreChecklistCreateTickListResetExcluded$",
+            "^BenchmarkLocalStoreCompactPrefixResetExcluded$",
+            "^BenchmarkLocalStoreCustomMediaCommand$",
+            "^BenchmarkLocalStoreCustomResponse$",
+            "^BenchmarkLocalStoreGroupScheduleUpsertDue$",
+            "^BenchmarkLocalStoreGroupSettingsFeatures$",
+            "^BenchmarkLocalStoreGroupStatsBatch$",
+            "^BenchmarkLocalStoreHistoryAppendReadResetExcluded$",
+            "^BenchmarkLocalStoreHistoryPrefixAIChatIDs$",
+            "^BenchmarkLocalStoreHistoryRecent$",
+            "^BenchmarkLocalStoreHistoryReplaceRead$",
+            "^BenchmarkLocalStoreModerationState$",
+            "^BenchmarkLocalStoreOwnerLists$",
+            "^BenchmarkLocalStoreOwnerMutationRead$",
+            "^BenchmarkLocalStoreOwnerProfilePage$",
+            "^BenchmarkLocalStorePointLookup$",
+            "^BenchmarkLocalStoreProfilePreference$",
+            "^BenchmarkLocalStoreProfileUpdateRead$",
+            "^BenchmarkLocalStoreRateLimitDenied$",
+            "^BenchmarkLocalStoreReminderCreateClaimSentResetExcluded$",
+            "^BenchmarkLocalStoreReservationExpiry$",
+            "^BenchmarkLocalStoreResetAIAllChatsResetExcluded$",
+            "^BenchmarkLocalStoreUserFacts$",
+            "^BenchmarkLocalStoreViewOnceRetention$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/store",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:12:59+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.57 0.85 0.44 1/344 171509",
+        "machine": "x86_64",
+        "mem_available": "543556 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalStoreAFKTags$",
+            "^BenchmarkLocalStoreBotActionsAppendGetListResetExcluded$",
+            "^BenchmarkLocalStoreBulkAIInteractive$",
+            "^BenchmarkLocalStoreChecklistCreateTickListResetExcluded$",
+            "^BenchmarkLocalStoreCompactPrefixResetExcluded$",
+            "^BenchmarkLocalStoreCustomMediaCommand$",
+            "^BenchmarkLocalStoreCustomResponse$",
+            "^BenchmarkLocalStoreGroupScheduleUpsertDue$",
+            "^BenchmarkLocalStoreGroupSettingsFeatures$",
+            "^BenchmarkLocalStoreGroupStatsBatch$",
+            "^BenchmarkLocalStoreHistoryAppendReadResetExcluded$",
+            "^BenchmarkLocalStoreHistoryPrefixAIChatIDs$",
+            "^BenchmarkLocalStoreHistoryRecent$",
+            "^BenchmarkLocalStoreHistoryReplaceRead$",
+            "^BenchmarkLocalStoreModerationState$",
+            "^BenchmarkLocalStoreOwnerLists$",
+            "^BenchmarkLocalStoreOwnerMutationRead$",
+            "^BenchmarkLocalStoreOwnerProfilePage$",
+            "^BenchmarkLocalStorePointLookup$",
+            "^BenchmarkLocalStoreProfilePreference$",
+            "^BenchmarkLocalStoreProfileUpdateRead$",
+            "^BenchmarkLocalStoreRateLimitDenied$",
+            "^BenchmarkLocalStoreReminderCreateClaimSentResetExcluded$",
+            "^BenchmarkLocalStoreReservationExpiry$",
+            "^BenchmarkLocalStoreResetAIAllChatsResetExcluded$",
+            "^BenchmarkLocalStoreUserFacts$",
+            "^BenchmarkLocalStoreViewOnceRetention$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/store",
+          "test_run": [
+            "^TestLocal"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "store",
+      "ok": true,
+      "package": "./internal/store",
+      "tests": {
+        "exit": 0,
+        "log": "store.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "wa-ingest.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "4ecb3173644418730f5337c9f7b90009b18d588d5135ebb61155c2f316f56cfa",
+      "host_begin": {
+        "at": "2026-12-03T18:13:00+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.57 0.85 0.44 1/344 171514",
+        "machine": "x86_64",
+        "mem_available": "542220 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalIngestShapes$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/wa/ingest",
+          "test_run": [
+            "^TestAltForParticipantRejectsCraftedLIDSuffix$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:13:03+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.52 0.85 0.45 1/344 171527",
+        "machine": "x86_64",
+        "mem_available": "551716 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalIngestShapes$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/wa/ingest",
+          "test_run": [
+            "^TestAltForParticipantRejectsCraftedLIDSuffix$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "wa-ingest",
+      "ok": true,
+      "package": "./internal/wa/ingest",
+      "tests": {
+        "exit": 0,
+        "log": "wa-ingest.tests.txt",
+        "ok": true
+      }
+    },
+    {
+      "benchmarks": {
+        "exit": 0,
+        "log": "wa-interactive.bench.txt",
+        "ok": true
+      },
+      "binary_sha256": "58b8fae09ce9765ff3d694add58e04de61cab37b424a0d712a5c14aa8f3e69ff",
+      "host_begin": {
+        "at": "2026-12-03T18:13:03+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.52 0.85 0.45 1/344 171532",
+        "machine": "x86_64",
+        "mem_available": "546628 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalInteractiveBuildCarousel$",
+            "^BenchmarkLocalInteractiveBuildListMessage$",
+            "^BenchmarkLocalInteractiveBuildListMessageWithActions$",
+            "^BenchmarkLocalInteractiveBuildNativeFlowMenu$",
+            "^BenchmarkLocalInteractiveBuildNativeFlowQuickReplies$",
+            "^BenchmarkLocalInteractiveBuildRichHTML$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/wa/interactive",
+          "test_run": [
+            "^TestBuildNativeFlowQuickReplies$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "host_end": {
+        "at": "2026-12-03T18:13:07+00:00",
+        "cpu_count": 2,
+        "hostname": "benchmark-vps",
+        "kernel": "7.0.0-1020-azure",
+        "loadavg": "1.52 0.85 0.45 1/344 171546",
+        "machine": "x86_64",
+        "mem_available": "543964 kB",
+        "mem_total": "908368 kB",
+        "registry": {
+          "bench_run": [
+            "^BenchmarkLocalInteractiveBuildCarousel$",
+            "^BenchmarkLocalInteractiveBuildListMessage$",
+            "^BenchmarkLocalInteractiveBuildListMessageWithActions$",
+            "^BenchmarkLocalInteractiveBuildNativeFlowMenu$",
+            "^BenchmarkLocalInteractiveBuildNativeFlowQuickReplies$",
+            "^BenchmarkLocalInteractiveBuildRichHTML$"
+          ],
+          "has_local_benches": true,
+          "has_local_tests": true,
+          "package": "./internal/wa/interactive",
+          "test_run": [
+            "^TestBuildNativeFlowQuickReplies$"
+          ]
+        },
+        "tools": {
+          "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+          "ffprobe": "ffprobe version 6.1.1-3ubuntu5 Copyright (c) 2007-2023 the FFmpeg developers",
+          "go": "",
+          "nice": "nice (GNU coreutils) 9.4",
+          "node": "v22.23.5",
+          "poppler": "pdftoppm version 24.02.0"
+        }
+      },
+      "key": "wa-interactive",
+      "ok": true,
+      "package": "./internal/wa/interactive",
+      "tests": {
+        "exit": 0,
+        "log": "wa-interactive.tests.txt",
+        "ok": true
+      }
+    }
+  ],
+  "report_tests": {
+    "exit": 0,
+    "log": "report.tests.txt",
+    "ok": true
+  },
+  "reporter": {
+    "exit": 0,
+    "log": "report.log",
+    "ok": true
+  },
+  "schema": 1,
+  "script_sha256": "e021aa59c44d452290e1d2166b1b8f038b459205b5a17c1b5ca600fce7978419",
+  "source_snapshot_sha256": "e29127db197aa8d2dcd93d1de975d42b977e5d9cdd1b02af8a742f5c2125fc21",
+  "started_at": "2026-12-03T18:09:32+00:00",
+  "status": "failed",
+  "timeout_note": "on timeout or SSH-UNKNOWN, child state is UNKNOWN; inspect this stage; do not replay"
+}

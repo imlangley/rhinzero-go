@@ -1,0 +1,16 @@
+?   	github.com/imlangley/rhinzero-go/benchmarks/genfixtures	[no test files]
+ok  	github.com/imlangley/rhinzero-go/benchmarks/report	0.016s
+?   	github.com/imlangley/rhinzero-go/cmd/docs-probe	[no test files]
+ok  	github.com/imlangley/rhinzero-go/cmd/rhinzero	3.623s
+ok  	github.com/imlangley/rhinzero-go/cmd/rhinzero-migrate	0.024s
+ok  	github.com/imlangley/rhinzero-go/cmd/rhinzero-packimport	0.029s
+ok  	github.com/imlangley/rhinzero-go/cmd/rhinzero-r2stickers	0.397s
+ok  	github.com/imlangley/rhinzero-go/cmd/schema-probe	0.032s
+ok  	github.com/imlangley/rhinzero-go/internal/ai	0.010s
+ok  	github.com/imlangley/rhinzero-go/internal/ai/actions	0.015s
+ok  	github.com/imlangley/rhinzero-go/internal/ai/compaction	0.015s
+ok  	github.com/imlangley/rhinzero-go/internal/ai/composer	0.033s
+ok  	github.com/imlangley/rhinzero-go/internal/ai/pel	4.696s
+ok  	github.com/imlangley/rhinzero-go/internal/ai/provider	35.352s
+ok  	github.com/imlangley/rhinzero-go/internal/ai/tools	0.385s
+ok  	github.com/imlangley/rhinzero-go/internal/ai/vision	0.016s

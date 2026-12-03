@@ -1,0 +1,59 @@
+=== RUN   TestBenchCommandInventory
+--- PASS: TestBenchCommandInventory (0.05s)
+=== RUN   TestLocalBenchHarnessSafety
+--- PASS: TestLocalBenchHarnessSafety (0.04s)
+=== RUN   TestSplitMemeText
+=== RUN   TestSplitMemeText/#00
+=== RUN   TestSplitMemeText/___
+=== RUN   TestSplitMemeText/atas
+=== RUN   TestSplitMemeText/__atas__
+=== RUN   TestSplitMemeText/atas|bawah
+=== RUN   TestSplitMemeText/_atas_|_bawah_
+=== RUN   TestSplitMemeText/atas|
+=== RUN   TestSplitMemeText/|bawah
+=== RUN   TestSplitMemeText/a|b|c
+--- PASS: TestSplitMemeText (0.00s)
+    --- PASS: TestSplitMemeText/#00 (0.00s)
+    --- PASS: TestSplitMemeText/___ (0.00s)
+    --- PASS: TestSplitMemeText/atas (0.00s)
+    --- PASS: TestSplitMemeText/__atas__ (0.00s)
+    --- PASS: TestSplitMemeText/atas|bawah (0.00s)
+    --- PASS: TestSplitMemeText/_atas_|_bawah_ (0.00s)
+    --- PASS: TestSplitMemeText/atas| (0.00s)
+    --- PASS: TestSplitMemeText/|bawah (0.00s)
+    --- PASS: TestSplitMemeText/a|b|c (0.00s)
+=== RUN   TestStickerPlainWithoutPipe
+=== RUN   TestStickerPlainWithoutPipe/args=
+=== RUN   TestStickerPlainWithoutPipe/args=___
+--- PASS: TestStickerPlainWithoutPipe (0.25s)
+    --- PASS: TestStickerPlainWithoutPipe/args= (0.12s)
+    --- PASS: TestStickerPlainWithoutPipe/args=___ (0.13s)
+=== RUN   TestStickerSingleTextRendersBottomMeme
+--- PASS: TestStickerSingleTextRendersBottomMeme (0.48s)
+=== RUN   TestStickerSingleTextNonImageStaysPlain
+--- PASS: TestStickerSingleTextNonImageStaysPlain (0.22s)
+=== RUN   TestMemePipeFormsStillRender
+=== RUN   TestMemePipeFormsStillRender/s/atas|bawah
+=== RUN   TestMemePipeFormsStillRender/s/atas|
+=== RUN   TestMemePipeFormsStillRender/s/|bawah
+=== RUN   TestMemePipeFormsStillRender/s/a|b|c
+=== RUN   TestMemePipeFormsStillRender/smeme/atas|bawah
+=== RUN   TestMemePipeFormsStillRender/smeme/atas|
+=== RUN   TestMemePipeFormsStillRender/smeme/|bawah
+=== RUN   TestMemePipeFormsStillRender/smeme/a|b|c
+--- PASS: TestMemePipeFormsStillRender (0.95s)
+    --- PASS: TestMemePipeFormsStillRender/s/atas|bawah (0.13s)
+    --- PASS: TestMemePipeFormsStillRender/s/atas| (0.12s)
+    --- PASS: TestMemePipeFormsStillRender/s/|bawah (0.12s)
+    --- PASS: TestMemePipeFormsStillRender/s/a|b|c (0.12s)
+    --- PASS: TestMemePipeFormsStillRender/smeme/atas|bawah (0.12s)
+    --- PASS: TestMemePipeFormsStillRender/smeme/atas| (0.12s)
+    --- PASS: TestMemePipeFormsStillRender/smeme/|bawah (0.12s)
+    --- PASS: TestMemePipeFormsStillRender/smeme/a|b|c (0.12s)
+=== RUN   TestStickerPipeRendersMeme
+--- PASS: TestStickerPipeRendersMeme (0.27s)
+=== RUN   TestSmemeRequiresText
+--- PASS: TestSmemeRequiresText (0.00s)
+=== RUN   TestSmemePipeStillWorks
+--- PASS: TestSmemePipeStillWorks (0.24s)
+PASS

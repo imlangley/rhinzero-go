@@ -1,0 +1,3 @@
+=== RUN   TestCatalogListsOnlyExecutableEntries
+--- PASS: TestCatalogListsOnlyExecutableEntries (0.00s)
+PASS

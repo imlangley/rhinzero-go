@@ -1,0 +1,26 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/jobs
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalJobsDispatchDueReminders-2        	      12	  12245004 ns/op	  132502 B/op	    3375 allocs/op
+BenchmarkLocalJobsDispatchDueReminders-2        	      12	  12495805 ns/op	  132500 B/op	    3375 allocs/op
+BenchmarkLocalJobsDispatchDueReminders-2        	      10	  12720109 ns/op	  132428 B/op	    3374 allocs/op
+BenchmarkLocalJobsDispatchDueGroupSchedules-2   	      14	   9690199 ns/op	  161828 B/op	    3756 allocs/op
+BenchmarkLocalJobsDispatchDueGroupSchedules-2   	      12	   9631478 ns/op	  161352 B/op	    3755 allocs/op
+BenchmarkLocalJobsDispatchDueGroupSchedules-2   	      12	  10243714 ns/op	  161408 B/op	    3755 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/daily-2  	   17332	      6504 ns/op	    1008 B/op	      15 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/daily-2  	   20410	      5751 ns/op	    1008 B/op	      15 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/daily-2  	   20646	      5682 ns/op	    1008 B/op	      15 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/weekly-2 	   18244	      7622 ns/op	    1064 B/op	      18 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/weekly-2 	   17808	      6538 ns/op	    1064 B/op	      18 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/weekly-2 	   18084	      6523 ns/op	    1064 B/op	      18 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/once-2   	   20426	      5610 ns/op	    1008 B/op	      15 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/once-2   	   20943	      5963 ns/op	    1008 B/op	      15 allocs/op
+BenchmarkLocalJobsNextGroupScheduleRun/once-2   	   16692	      6841 ns/op	    1008 B/op	      15 allocs/op
+BenchmarkLocalJobsReminderFailureRetry-2        	       9	  13161094 ns/op	  137904 B/op	    3368 allocs/op
+BenchmarkLocalJobsReminderFailureRetry-2        	       9	  13919413 ns/op	  137880 B/op	    3367 allocs/op
+BenchmarkLocalJobsReminderFailureRetry-2        	      12	  12482227 ns/op	  137921 B/op	    3368 allocs/op
+BenchmarkLocalJobsGroupScheduleFailureRetry-2   	      15	   9256477 ns/op	  146050 B/op	    3474 allocs/op
+BenchmarkLocalJobsGroupScheduleFailureRetry-2   	      14	   9212202 ns/op	  146040 B/op	    3474 allocs/op
+BenchmarkLocalJobsGroupScheduleFailureRetry-2   	      14	  10171122 ns/op	  146018 B/op	    3474 allocs/op
+PASS

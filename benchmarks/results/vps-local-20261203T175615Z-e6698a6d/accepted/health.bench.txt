@@ -1,0 +1,26 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/health
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalHealthHandlers/health-2       	   25660	      4333 ns/op	    6404 B/op	      22 allocs/op
+BenchmarkLocalHealthHandlers/health-2       	   25074	      4378 ns/op	    6405 B/op	      22 allocs/op
+BenchmarkLocalHealthHandlers/health-2       	   29703	      4618 ns/op	    6405 B/op	      22 allocs/op
+BenchmarkLocalHealthHandlers/health_details-2         	    2043	     62106 ns/op	   11135 B/op	      85 allocs/op
+BenchmarkLocalHealthHandlers/health_details-2         	    1902	     63109 ns/op	   11138 B/op	      85 allocs/op
+BenchmarkLocalHealthHandlers/health_details-2         	    2011	     55066 ns/op	   11138 B/op	      85 allocs/op
+BenchmarkLocalHealthHandlers/livez-2                  	   14727	      8587 ns/op	    7040 B/op	      38 allocs/op
+BenchmarkLocalHealthHandlers/livez-2                  	   13713	      8978 ns/op	    7039 B/op	      38 allocs/op
+BenchmarkLocalHealthHandlers/livez-2                  	   13929	      8772 ns/op	    7038 B/op	      38 allocs/op
+BenchmarkLocalHealthHandlers/readyz-2                 	    4392	     24467 ns/op	   13131 B/op	      81 allocs/op
+BenchmarkLocalHealthHandlers/readyz-2                 	    6790	     17779 ns/op	   13129 B/op	      81 allocs/op
+BenchmarkLocalHealthHandlers/readyz-2                 	    7034	     17269 ns/op	   13127 B/op	      81 allocs/op
+BenchmarkLocalHealthReadySnapshotCached-2             	 2839719	        42.52 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalHealthReadySnapshotCached-2             	 2406453	        46.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalHealthReadySnapshotCached-2             	 2847835	        38.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalHealthPreflightSynthetic-2              	    3615	     32629 ns/op	    3267 B/op	      35 allocs/op
+BenchmarkLocalHealthPreflightSynthetic-2              	    3172	     32557 ns/op	    3267 B/op	      35 allocs/op
+BenchmarkLocalHealthPreflightSynthetic-2              	    3844	     33464 ns/op	    3248 B/op	      35 allocs/op
+BenchmarkLocalHealthReadinessDegraded-2               	   73407	      1639 ns/op	    3056 B/op	      21 allocs/op
+BenchmarkLocalHealthReadinessDegraded-2               	   60410	      1721 ns/op	    3056 B/op	      21 allocs/op
+BenchmarkLocalHealthReadinessDegraded-2               	   64083	      1797 ns/op	    3056 B/op	      21 allocs/op
+PASS

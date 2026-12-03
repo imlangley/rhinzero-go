@@ -1,0 +1,38 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/ai/provider
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalProviderToWireMessages-2            	    5582	     22290 ns/op	    8498 B/op	      40 allocs/op
+BenchmarkLocalProviderToWireMessages-2            	    6447	     22042 ns/op	    8499 B/op	      40 allocs/op
+BenchmarkLocalProviderToWireMessages-2            	    6452	     20742 ns/op	    8499 B/op	      40 allocs/op
+BenchmarkLocalProviderTextOrParts-2               	   14066	      7984 ns/op	    4441 B/op	      32 allocs/op
+BenchmarkLocalProviderTextOrParts-2               	   14791	      7809 ns/op	    4441 B/op	      32 allocs/op
+BenchmarkLocalProviderTextOrParts-2               	   15480	      8582 ns/op	    4441 B/op	      32 allocs/op
+BenchmarkLocalProviderComplete/main-2             	    1956	     57609 ns/op	   41772 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/main-2             	    2080	     58044 ns/op	   41733 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/main-2             	    2109	     57023 ns/op	   41732 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/fast-2             	    2077	     62608 ns/op	   41760 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/fast-2             	    2118	     57704 ns/op	   41784 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/fast-2             	    1797	     57001 ns/op	   41747 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/fallback-2         	    1737	     57928 ns/op	   41726 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/fallback-2         	    1792	     57403 ns/op	   41700 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/fallback-2         	    1783	     56687 ns/op	   41696 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/vision-2           	    1789	     57886 ns/op	   41766 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/vision-2           	    2118	     57883 ns/op	   41771 B/op	      95 allocs/op
+BenchmarkLocalProviderComplete/vision-2           	    1736	     67647 ns/op	   41814 B/op	      95 allocs/op
+BenchmarkLocalProviderImageRequest-2              	  273315	       442.8 ns/op	     608 B/op	       4 allocs/op
+BenchmarkLocalProviderImageRequest-2              	  235101	       538.7 ns/op	     608 B/op	       4 allocs/op
+BenchmarkLocalProviderImageRequest-2              	  177565	       609.7 ns/op	     608 B/op	       4 allocs/op
+BenchmarkLocalProviderDecodeImagePayload-2        	    5587	     19675 ns/op	   55924 B/op	      28 allocs/op
+BenchmarkLocalProviderDecodeImagePayload-2        	    5007	     24368 ns/op	   55924 B/op	      28 allocs/op
+BenchmarkLocalProviderDecodeImagePayload-2        	    5198	     22754 ns/op	   55924 B/op	      28 allocs/op
+BenchmarkLocalProviderSupportsReasoningEffort-2   	  757674	       150.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalProviderSupportsReasoningEffort-2   	  871251	       137.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalProviderSupportsReasoningEffort-2   	  867873	       137.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalProviderReasoningEffort-2           	 4934763	        25.62 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalProviderReasoningEffort-2           	 5005669	        24.66 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalProviderReasoningEffort-2           	 4835436	        24.56 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalProviderBodyRejectsReasoning-2      	 1000000	       109.7 ns/op	      64 B/op	       1 allocs/op
+BenchmarkLocalProviderBodyRejectsReasoning-2      	 1000000	       109.9 ns/op	      64 B/op	       1 allocs/op
+BenchmarkLocalProviderBodyRejectsReasoning-2      	 1000000	       109.1 ns/op	      64 B/op	       1 allocs/op
+PASS

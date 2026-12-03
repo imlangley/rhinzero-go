@@ -1,0 +1,17 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/dispatch
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalDispatchNoopSuccess-2     	     608	    214405 ns/op	    5362 B/op	      92 allocs/op
+BenchmarkLocalDispatchNoopSuccess-2     	     631	    210721 ns/op	    5357 B/op	      92 allocs/op
+BenchmarkLocalDispatchNoopSuccess-2     	     592	    215433 ns/op	    5355 B/op	      92 allocs/op
+BenchmarkLocalDispatchReserveCommit-2   	     100	   1196281 ns/op	   11049 B/op	     251 allocs/op
+BenchmarkLocalDispatchReserveCommit-2   	     100	   1085758 ns/op	   11060 B/op	     251 allocs/op
+BenchmarkLocalDispatchReserveCommit-2   	     100	   1033522 ns/op	   11046 B/op	     251 allocs/op
+BenchmarkLocalDispatchRefundOnce-2      	     121	   1129491 ns/op	   12136 B/op	     289 allocs/op
+BenchmarkLocalDispatchRefundOnce-2      	     120	    947443 ns/op	   12126 B/op	     289 allocs/op
+BenchmarkLocalDispatchRefundOnce-2      	     100	   1037051 ns/op	   12131 B/op	     289 allocs/op
+BenchmarkLocalDispatchGuardRejected-2   	    4087	     30657 ns/op	    3473 B/op	      51 allocs/op
+BenchmarkLocalDispatchGuardRejected-2   	    4149	     28637 ns/op	    3473 B/op	      51 allocs/op
+BenchmarkLocalDispatchGuardRejected-2   	    4122	     28259 ns/op	    3473 B/op	      51 allocs/op
+PASS

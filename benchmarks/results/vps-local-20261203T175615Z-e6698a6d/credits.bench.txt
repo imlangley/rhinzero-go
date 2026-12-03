@@ -1,0 +1,53 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/credits
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalCreditsCommandCost/explicit_ai-2         	 2237905	        50.22 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/explicit_ai-2         	 2342798	        47.62 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/explicit_ai-2         	 2696502	        44.51 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/voice_alias-2         	 2691910	        43.04 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/voice_alias-2         	 2794028	        43.08 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/voice_alias-2         	 2758034	        43.37 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/sound_alias-2         	 2930193	        38.21 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/sound_alias-2         	 3133459	        38.34 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/sound_alias-2         	 3112562	        38.44 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/unknown_default-2     	 2610223	        47.38 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/unknown_default-2     	 2502115	        45.43 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/unknown_default-2     	 2624188	        45.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/zero_readonly-2       	 4768327	        25.58 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/zero_readonly-2       	 4628720	        25.18 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsCommandCost/zero_readonly-2       	 4673626	        25.46 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsResolveAffinity/stranger-2        	  345512	       292.4 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/stranger-2        	  378548	       285.9 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/stranger-2        	  359667	       313.2 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/acquaintance-2    	  357445	       327.1 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/acquaintance-2    	  320889	       331.9 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/acquaintance-2    	  305520	       334.1 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/homie-2           	  347344	       342.7 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/homie-2           	  365127	       299.9 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/homie-2           	  409897	       297.8 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/inseparable-2     	  349363	       312.2 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/inseparable-2     	  345682	       307.7 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/inseparable-2     	  348823	       307.7 ns/op	     224 B/op	       4 allocs/op
+BenchmarkLocalCreditsResolveAffinity/owner_is_soulbound-2         	 3369109	        34.93 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsResolveAffinity/owner_is_soulbound-2         	 3382017	        35.62 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsResolveAffinity/owner_is_soulbound-2         	 3280857	        35.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsOwnerMatcher-2                               	  200196	       571.6 ns/op	     128 B/op	       6 allocs/op
+BenchmarkLocalCreditsOwnerMatcher-2                               	  186876	       561.2 ns/op	     128 B/op	       6 allocs/op
+BenchmarkLocalCreditsOwnerMatcher-2                               	  207316	       574.8 ns/op	     128 B/op	       6 allocs/op
+BenchmarkLocalCreditsLeaseReserveCommit-2                         	     184	    753411 ns/op	    5331 B/op	     152 allocs/op
+BenchmarkLocalCreditsLeaseReserveCommit-2                         	     148	    728336 ns/op	    5331 B/op	     152 allocs/op
+BenchmarkLocalCreditsLeaseReserveCommit-2                         	     156	    672552 ns/op	    5326 B/op	     151 allocs/op
+BenchmarkLocalCreditsLeaseReserveRefund-2                         	     144	    834106 ns/op	    7044 B/op	     207 allocs/op
+BenchmarkLocalCreditsLeaseReserveRefund-2                         	     128	    894692 ns/op	    7042 B/op	     207 allocs/op
+BenchmarkLocalCreditsLeaseReserveRefund-2                         	     145	    786440 ns/op	    7044 B/op	     207 allocs/op
+BenchmarkLocalCreditsOwnerLeaseNoop-2                             	  464791	       240.7 ns/op	     160 B/op	       3 allocs/op
+BenchmarkLocalCreditsOwnerLeaseNoop-2                             	  456423	       249.3 ns/op	     160 B/op	       3 allocs/op
+BenchmarkLocalCreditsOwnerLeaseNoop-2                             	  493894	       244.4 ns/op	     160 B/op	       3 allocs/op
+BenchmarkLocalCreditsPeekStatusProjection-2                       	     825	    161492 ns/op	    3568 B/op	     102 allocs/op
+BenchmarkLocalCreditsPeekStatusProjection-2                       	     696	    167242 ns/op	    3568 B/op	     102 allocs/op
+BenchmarkLocalCreditsPeekStatusProjection-2                       	     805	    161351 ns/op	    3568 B/op	     102 allocs/op
+BenchmarkLocalCreditsPublicGroupSummary-2                         	 5956504	        18.28 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsPublicGroupSummary-2                         	 6414326	        17.64 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalCreditsPublicGroupSummary-2                         	 7036490	        17.02 ns/op	       0 B/op	       0 allocs/op
+PASS

@@ -1,0 +1,3 @@
+=== RUN   TestLocalJobsFixtureShapes
+--- PASS: TestLocalJobsFixtureShapes (0.05s)
+PASS

@@ -1,0 +1,4 @@
+=== RUN   TestRunTurnCarriesTurnContext
+    engine_context_test.go:65: persona cache: composer: open persona root "../../../persona": open ../../../persona: no such file or directory
+--- FAIL: TestRunTurnCarriesTurnContext (0.04s)
+FAIL

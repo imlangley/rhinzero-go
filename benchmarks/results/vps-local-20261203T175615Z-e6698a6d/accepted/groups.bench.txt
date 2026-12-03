@@ -1,0 +1,17 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/groups
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalGroupsShouldModerate-2         	   73484	      1574 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalGroupsShouldModerate-2         	   77768	      1566 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalGroupsShouldModerate-2         	   77199	      1789 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalGroupsApplyFeature-2           	 1000000	       104.9 ns/op	       1 B/op	       1 allocs/op
+BenchmarkLocalGroupsApplyFeature-2           	 1000000	       104.6 ns/op	       1 B/op	       1 allocs/op
+BenchmarkLocalGroupsApplyFeature-2           	 1000000	       113.7 ns/op	       1 B/op	       1 allocs/op
+BenchmarkLocalGroupsFeatureParsers-2         	   10000	     10343 ns/op	    3234 B/op	      46 allocs/op
+BenchmarkLocalGroupsFeatureParsers-2         	   10000	     10350 ns/op	    3235 B/op	      46 allocs/op
+BenchmarkLocalGroupsFeatureParsers-2         	   10000	     10377 ns/op	    3236 B/op	      46 allocs/op
+BenchmarkLocalGroupsPersistedFeatureRead-2   	    5772	     17579 ns/op	    1522 B/op	      30 allocs/op
+BenchmarkLocalGroupsPersistedFeatureRead-2   	    6438	     18150 ns/op	    1521 B/op	      30 allocs/op
+BenchmarkLocalGroupsPersistedFeatureRead-2   	    6453	     18284 ns/op	    1522 B/op	      30 allocs/op
+PASS

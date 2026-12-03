@@ -6,6 +6,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -198,5 +199,66 @@ func BenchmarkRender(b *testing.B) {
 		if _, err := Render(in); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// TestFrameLayoutBounds guards the crop/zoom framing: it never zooms below the
+// whole-composition fit or past frameZoomCap*base, keeps the whole reaction tray
+// plus the bubble and Balas capsule inside the frame, stays deterministic, and
+// gives short text a real zoom over the previous whole-composition fit.
+func TestFrameLayoutBounds(t *testing.T) {
+	long := strings.Repeat("kata ", 40)
+	unbroken := strings.Repeat("a", 512)
+	cases := []struct {
+		name       string
+		in         Input
+		wantZoomUp bool
+	}{
+		{"short group", Input{Text: "halo", SenderName: "Budi", Group: true, Timestamp: "19.42"}, true},
+		{"short dm", Input{Text: "halo", Timestamp: "19.42"}, true},
+		{"two lines", Input{Text: "halo semua ya", SenderName: "Budi", Group: true, Timestamp: "19.42"}, true},
+		{"inner quote", Input{Text: "macet parah coy", SenderName: "Dimas", Group: true, Timestamp: "19.42",
+			Quote: &Quote{SenderName: "Rizky", Text: "katanya otw dari jam 7"}}, true},
+		{"medium", Input{Text: "sumpah macet parah banget coy dari tadi pagi", SenderName: "Dimas", Group: true,
+			Timestamp: "19.42", Quote: &Quote{Text: "katanya otw"}}, true},
+		{"newlines", Input{Text: "baris satu\nbaris dua\nbaris tiga", SenderName: "Budi", Group: true, Timestamp: "19.42"}, true},
+		{"emoji", Input{Text: "🔥🎉😭🙏💯🔥🎉😭🙏💯 lanjut", SenderName: "Budi", Group: true, Timestamp: "19.42"}, true},
+		{"unbroken", Input{Text: unbroken, SenderName: "Dimas", Group: true, Timestamp: "19.42"}, true},
+		{"long quote", Input{Text: long, SenderName: "Dimas", Group: true, Timestamp: "19.42",
+			Quote: &Quote{SenderName: "Rizky", Text: "katanya otw dari jam 7"}}, true},
+	}
+	const (
+		availH = 374 * S
+		availW = 368 * S
+	)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := measure(tc.in)
+			if err != nil {
+				t.Fatalf("measure: %v", err)
+			}
+			l := frameLayout(m)
+			totalH := pillH + 7*S + m.bubbleH + 7*S + menuH
+			maxClusterW := math.Max(pillW, math.Max(m.bubbleW, menuW))
+			base := math.Min(stickerScale, math.Min(availH/totalH, availW/maxClusterW))
+
+			if l.fit < base-1e-9 || l.fit > frameZoomCap*base+1e-9 {
+				t.Fatalf("fit %.5f outside [%.5f, %.5f]", l.fit, base, frameZoomCap*base)
+			}
+			if tc.wantZoomUp && l.fit <= base+1e-9 {
+				t.Fatalf("short case did not zoom up: fit %.5f base %.5f", l.fit, base)
+			}
+			// Whole reaction tray (widest element) inside the frame with margin.
+			if l.ox < (float64(canvasSize)-availW)/2-0.5 || l.ox+pillW*l.fit > float64(canvasSize) {
+				t.Fatalf("tray not framed: ox=%.3f right=%.3f", l.ox, l.ox+pillW*l.fit)
+			}
+			// Tray, bubble and the full Balas capsule stay on canvas.
+			if l.oy < 0 || l.oy+focusHeight(m.bubbleH)*l.fit > float64(canvasSize) {
+				t.Fatalf("focus region clipped: oy=%.3f bottom=%.3f", l.oy, l.oy+focusHeight(m.bubbleH)*l.fit)
+			}
+			if l2 := frameLayout(m); l2 != l {
+				t.Fatalf("frameLayout not deterministic: %+v vs %+v", l, l2)
+			}
+		})
 	}
 }

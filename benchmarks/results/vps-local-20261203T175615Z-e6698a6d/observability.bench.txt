@@ -1,0 +1,50 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/observability
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalObservabilityRedactString/jid-2     	   14418	      7610 ns/op	     904 B/op	      25 allocs/op
+BenchmarkLocalObservabilityRedactString/jid-2     	   15290	      7657 ns/op	     908 B/op	      25 allocs/op
+BenchmarkLocalObservabilityRedactString/jid-2     	   15595	      7567 ns/op	     904 B/op	      25 allocs/op
+BenchmarkLocalObservabilityRedactString/group-2   	    9634	     12353 ns/op	     872 B/op	      27 allocs/op
+BenchmarkLocalObservabilityRedactString/group-2   	    9584	     12245 ns/op	     872 B/op	      27 allocs/op
+BenchmarkLocalObservabilityRedactString/group-2   	    9673	     12374 ns/op	     875 B/op	      27 allocs/op
+BenchmarkLocalObservabilityRedactString/phone-2   	   25437	      4590 ns/op	     465 B/op	      24 allocs/op
+BenchmarkLocalObservabilityRedactString/phone-2   	   25287	      4679 ns/op	     465 B/op	      24 allocs/op
+BenchmarkLocalObservabilityRedactString/phone-2   	   25807	      4591 ns/op	     465 B/op	      24 allocs/op
+BenchmarkLocalObservabilityRedactString/openai-2  	   34077	      3558 ns/op	     409 B/op	      22 allocs/op
+BenchmarkLocalObservabilityRedactString/openai-2  	   33884	      3878 ns/op	     409 B/op	      22 allocs/op
+BenchmarkLocalObservabilityRedactString/openai-2  	   28345	      4468 ns/op	     411 B/op	      22 allocs/op
+BenchmarkLocalObservabilityRedactString/bearer-2  	   15685	      7100 ns/op	     688 B/op	      23 allocs/op
+BenchmarkLocalObservabilityRedactString/bearer-2  	   16838	      6918 ns/op	     694 B/op	      23 allocs/op
+BenchmarkLocalObservabilityRedactString/bearer-2  	   16770	      7024 ns/op	     692 B/op	      23 allocs/op
+BenchmarkLocalObservabilityRedactString/plain-2   	  959301	       123.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityRedactString/plain-2   	  967898	       122.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityRedactString/plain-2   	  969441	       123.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityHashSender-2           	  900812	       128.9 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLocalObservabilityHashSender-2           	  800810	       127.8 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLocalObservabilityHashSender-2           	  856641	       128.3 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLocalObservabilityLogger-2               	   14299	      8344 ns/op	     634 B/op	      27 allocs/op
+BenchmarkLocalObservabilityLogger-2               	   14414	      8302 ns/op	     637 B/op	      27 allocs/op
+BenchmarkLocalObservabilityLogger-2               	   14317	      8228 ns/op	     637 B/op	      27 allocs/op
+BenchmarkLocalObservabilityLoggerRedactedSink-2   	   13633	      9464 ns/op	     808 B/op	      28 allocs/op
+BenchmarkLocalObservabilityLoggerRedactedSink-2   	   14012	      8666 ns/op	     814 B/op	      28 allocs/op
+BenchmarkLocalObservabilityLoggerRedactedSink-2   	   14308	      8797 ns/op	     811 B/op	      28 allocs/op
+BenchmarkLocalObservabilityCommandTimer/dm-2      	  168874	       737.1 ns/op	     592 B/op	       5 allocs/op
+BenchmarkLocalObservabilityCommandTimer/dm-2      	  173408	       621.3 ns/op	     592 B/op	       5 allocs/op
+BenchmarkLocalObservabilityCommandTimer/dm-2      	  168066	       644.6 ns/op	     592 B/op	       5 allocs/op
+BenchmarkLocalObservabilityCommandTimer/group-2   	  170949	       694.9 ns/op	     592 B/op	       5 allocs/op
+BenchmarkLocalObservabilityCommandTimer/group-2   	  182415	       640.1 ns/op	     592 B/op	       5 allocs/op
+BenchmarkLocalObservabilityCommandTimer/group-2   	  169713	       633.1 ns/op	     592 B/op	       5 allocs/op
+BenchmarkLocalObservabilityParseLevel/debug-2     	 5347041	        21.76 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/debug-2     	 5721468	        22.87 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/debug-2     	 5312335	        23.43 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/info-2      	 6181446	        20.73 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/info-2      	 5696946	        19.00 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/info-2      	 6582619	        18.27 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/warn-2      	 6380053	        18.78 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/warn-2      	 6304737	        18.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/warn-2      	 6258160	        18.82 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/error-2     	 5716879	        20.97 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/error-2     	 5694432	        21.09 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLocalObservabilityParseLevel/error-2     	 5697567	        21.02 ns/op	       0 B/op	       0 allocs/op
+PASS

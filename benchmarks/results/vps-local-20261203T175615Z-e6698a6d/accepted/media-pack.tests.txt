@@ -1,0 +1,5 @@
+=== RUN   TestLocalBenchWebPFixture
+--- PASS: TestLocalBenchWebPFixture (0.13s)
+=== RUN   TestLocalBenchPackGroupingNoEXIF
+--- PASS: TestLocalBenchPackGroupingNoEXIF (0.70s)
+PASS

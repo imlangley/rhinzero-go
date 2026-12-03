@@ -1,5 +1,297 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Final cache/cooldown reconciliation — gates PASS (2026-12-04)
+
+- Operator explicitly reconfirmed continuing through deployment: device WA
+  verification follows the new release and is not a prerequisite to deploying
+  it. Keep backup/cutoff/hash/readiness/SQLite gates; no unrelated service/data
+  mutation or pairing.
+- Resumed on `main`, HEAD `5c0d62b0de23ae2cd794e6659a2e7259c1115d61`;
+  all prior benchmark/QC/meme work preserved. Fresh fetch: HEAD/origin main
+  have zero divergence; read-only v1 remains `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+- Read back terminal cache lane `ses_dc2827411ffeNC6PxjpW18XLU0`: janitor
+  now uses the same adapter as `.listgroup`, rather than the old direct IQ
+  at HEAD `internal/app/app.go:488`. Success cache and 429 cooldown each use
+  the existing ten-minute TTL; concurrent misses share one request. Other
+  errors/cancellation are not cached. No detached work/retry/dependency added;
+  the unchanged pruner still refuses deletion on unreadable/empty group lists
+  and requires per-group absence confirmation. This mitigates Go's redundant
+  queries, not a claim of new v1 parity or a guaranteed WhatsApp response.
+- Parent focused tests PASS with `GOMAXPROCS=2`, `-p 1 -parallel 1 -count=1`:
+  ListGroups, PruneInspector, PruneStaleGroups, shared UsageError refund,
+  meme parser/image handlers. Raw log: approved temp
+  `cache-release-gates-20261204/focused.tests.txt`. The concurrency tests passed,
+  but parent found their scheduling allowed cache/entry-cancel-only paths.
+  Same terminal lane corrected both with `doneSignalContext` handshakes before
+  release/cancel, and added a transient-error/cancellation non-cache table.
+  Parent read the actual test artifact; final serial gates launched after
+  terminal handoff. No production code changed during this proof tightening.
+- Four final owner/admin VPS cases PASS with twelve samples: vCard median
+  0.0261 ms, ban SQL 0.2092 ms, unban SQL 0.1961 ms, thumbnail JPEG persistence
+  9.9423 ms. Accepted report has 331 Go cases / 993 samples and 88 v1 scenarios /
+  264 samples. Earlier accepted measurements were not rerun; original failures
+  remain preserved. Fake download/send boundaries are not live latency.
+- Fresh read-only predeploy: Go active/running, Node inactive, NRestarts 0,
+  `/readyz` ready=true, WhatsApp connected, deployed `cef1443f5dd7`; installed
+  SHA-256 `d6953e51b285b3c26d4da019a0b5e5cf28a26dc44fb1f8ecb3dcfd6df3fdb57d`.
+  Parent first looked for identity under nonexistent `build` and used a `wa`
+  substring filter that missed `whatsapp`; null identity/empty checks were a
+  parser mistake, not a service failure. Corrected `/readyz` readback confirmed
+  identity/connection. Old process cutoff
+  `1796307951843` must change during the authorized update. No service changed.
+- Evidence JSON syntax PASS (22 files), scoped sensitive-pattern scan has no
+  hits, `git diff --check` PASS. Final gates/commit/push/deploy pending;
+  race/live providers/device rendering remain unverified.
+- Follow-up privacy scan found machine hostname and operator Windows paths in
+  benchmark metadata (the earlier narrow key/token scan did not cover these).
+  Preserved all 17 affected original files outside Git in approved private
+  temp `benchmark-private-metadata-20261204/`; commit copies use a neutral host
+  label/path placeholders only. `metadata-redaction.json` records before/after
+  hashes. No samples/status/failures changed; original reconciliation hashes
+  continue identifying unredacted evidence. JSON syntax PASS (37 result files).
+- Final formatter check PASS (618 tracked/new Go files); strengthened focused
+  cache/prune tests, build and vet PASS. Parent mistakenly gave the background
+  shell only 120 seconds, so it terminated the first full-suite attempt with
+  exit 143 before completion (no test failure observed). Partial log preserved;
+  no orphan Go/lint process remained. Only full tests/lint/diff-check resumed
+  with a 20-minute shell budget, serial; previous build/vet evidence reused.
+- Final full shuffled suite completed PASS; `golangci-lint run --concurrency 2
+  --timeout 15m` reports `0 issues`; diff-check PASS. All six focused/build/vet/
+  full-test/lint/diff gates now exit 0. Read back full logs/status, copied to
+  benchmark result `cache-final-gates/`; first interrupted log retained rather
+  than recast as a successful run. Native Linux/amd64 cache/prune focused check
+  PASS with synthetic temp state, no production session/data; raw log/status
+  also in `cache-final-gates/`. Commit/push/deploy now follows; device tests
+  intentionally follow deploy. No new benchmark samples or performance claim.
+- Staging exposed CPU-header trailing spaces in 48 previously untracked
+  benchmark logs (ordinary unstaged diff-check could not inspect those files).
+  Preserved raw originals outside Git and normalized only that header padding
+  plus Git LF endings; numeric samples/status remain untouched. Added their
+  before/after hashes to the metadata manifest. Staged diff-check now PASS;
+  no unsafe secret/session/binary/staging paths in the 186-file candidate.
+
+## Leading-pipe meme + listgroup 429 recovery (2026-12-04)
+
+- Operator authorized finishing pending work and changed the shorthand:
+  `.s teks` = bottom, `.s |teks` = top, `.s atas|bawah` unchanged. Shared
+  `.smeme` parser follows the same rule. This supersedes the earlier preserved
+  leading-pipe-bottom deviation. Parser regression RED reproduced on `|atas`
+  and whitespace form, then minimum shared-parser change made; focused parser/
+  image handler tests GREEN. No video-meme renderer added.
+- User's `.listgroup` failure at 02:46 WIB matched sanitized VPS journal
+  `2026-12-03T19:46:27Z`: WhatsApp IQ 429 rate-overlimit, preserved through
+  `ErrGroupListRateLimited`, but `.listgc` handler returned a generic failure.
+  New rate-limit regression RED reproduced; handler now returns shared no-work
+  UsageError with cause retained via errors.Join, one dispatcher hint/full
+  refund instead of sending a hint then claiming success. Other transport
+  failures still preserve cause and remain failures. Cache behavior under review;
+  no claim to bypass an actual WhatsApp rate limit.
+- Four remaining local owner/admin cases authored in the original command
+  lane: contact card, ban/unban SQL, and menu-media JPEG persistence. Parent
+  read back source and preflight; targeted native VPS tests/three-sample
+  measurements launched, no rerun of accepted data. All prior dirty work kept;
+  main still `5c0d62b`, no commit/deploy yet.
+
+## QC framing — modest dynamic crop authorized (2026-12-04)
+
+- Operator's WhatsApp screenshot shows short quote text too small inside the
+  full iOS composition; requested dynamic crop/zoom according to text length.
+  Operator selected crop/zoom focus and explicitly requested a natural iOS WA
+  screenshot, restrained rather than excessive zoom. Implement framing only:
+  preserve native text/chrome proportions, keep tray/bubble/Reply visible;
+  lower context-menu rows may be outside the crop. At this checkpoint not yet
+  deployed; prior release-delivery authorization is carried forward after gates.
+- Go HEAD remains `5c0d62b`; existing uncommitted meme/benchmark work is
+  preserved. `git diff --check` PASS at resume. Shared live path is
+  `commands.iosQuoteSticker` → `quote.RenderImage` → `ConvertImageToSticker`.
+- Source diagnosis: `internal/media/quote/render.go:228-231` fits the entire
+  reaction/bubble/full-menu stack to 1024 square with a fixed left offset;
+  the tall menu dominates short messages. Text already has measured rich-line
+  widths and grapheme-aware wrapping; raw character counts are not a reliable
+  layout input. Preserve sender privacy/quote semantics and all required iOS
+  elements; do not silently drop lower menu rows to claim a zoom improvement.
+- Read-only v1 comparison remains `e368ae3`: `.qc` is an external quote API
+  (`helpers/Events/maker.js:684-718`), `.iqc` an Xterm endpoint (`:802-813`),
+  not a local iOS layout implementation. This is a requested Go presentation
+  change, not evidence of an improved local v1 renderer.
+- Designer review session `ses_dc2d2f803ffe5QXuJMl9UrYNvR`; parent owns all
+  execution and visual/device verification. Layout choice resolved by the
+  operator; no performance claim from source-derived framing estimates.
+- Designer implementation now authorized only in `quote/render.go` and
+  `render_test.go`, parent owns actual rendering/tests. Adaptive font enlargement
+  was offered but NOT chosen; do not change typography as a substitute for crop.
+- Implemented measured-geometry framing: uniform zoom ≤1.2× previous full-stack
+  fit, further limited by tray width and the tray/bubble/full Reply focus bounds;
+  horizontally centered, original fonts/line wrapping/privacy unchanged. Lower
+  menu still drawn and naturally clipped at canvas bottom. This deliberately
+  changes the old full-menu framing with the operator's explicit consent.
+- Parent focused quote tests PASS (`go test -count=1 -p 1 -parallel 1 -timeout
+  3m -run 'TestFrameLayoutBounds|TestRender|TestReaction|TestDrawGlass|TestGlassCache'
+  ./internal/media/quote`), plus `gofmt` scope and `git diff --check` PASS.
+  Actual 512×512 synthetic previews (SF-Pro) rendered/read back at approved temp
+  `qc-dynamic-framing-20261204/{short,medium,quote,long}.png`: tray/bubble/Reply
+  remain visible; lower menu cropped; very long text necessarily still smaller.
+  No new performance timing claimed; device send/render and deploy pending.
+- Same focused quote suite also executed natively on Linux/amd64 VPS with the
+  existing SF-Pro asset and synthetic inputs: PASS (geometry, Unicode/newline/
+  long-text bounds, cache equality/bounds, determinism, render/image equality).
+  Raw log in approved temp `qc-dynamic-framing-20261204/quote-framing-linux.tests.txt`.
+- All read/edit lanes reconciled and terminal; parent serial final build/vet/
+  full shuffled tests/lint started with `GOMAXPROCS=2`, package/test concurrency
+  1. No laptop benchmarks, installs, or parallel heavy processes.
+- Final serial gates PASS: own-scope/tracked Go formatting; focused quote/meme/
+  inventory command tests; `go build -p 1 ./...`; `go vet -p 1 ./...`;
+  `go test -count=1 -shuffle=on -p 1 -parallel 1 -timeout 15m ./...`;
+  `golangci-lint run --concurrency 2 --timeout 15m` (0 issues);
+  `git diff --check`. Raw final logs read back under approved temp
+  `qc-release-gates-20261204/`. Race and live provider/device tests not run.
+- Accepted inventory refreshed by the focused test on Windows: 153 routes,
+  zero pending/unmapped descriptions and four explicit local measurement gaps.
+  Original VPS inventory remains untouched; this refresh changes coverage
+  references, not benchmark timing data. Commit/push/deploy still pending.
+- Final gate logs copied into the benchmark run's tracked `final-gates/`;
+  evidence JSON syntax PASS (20 files). Fresh fetch: HEAD/origin main both
+  `5c0d62b`, no divergence before commit. VPS predeploy readback: Go service
+  active/running, Node inactive, ready=true and WhatsApp connected. Parent's
+  first readiness probe treated `checks` as an object, caught its own parser
+  error as false; corrected readback shows the actual array and healthy state.
+  Effective old cutoff `1796307951843`; update must replace it immediately
+  before the authorized restart and verify the new process value.
+
+## Bottom-default meme + complete local benchmark — WIP (2026-12-03)
+
+- Operator request: `.s teks` / `.smeme teks` without `|` defaults to bottom
+  text; explicit `atas|bawah` remains unchanged. Complete the benchmark beyond
+  media: inventory every canonical command/tool and map its actual local work,
+  including non-media storage, dispatch, config, jobs, AI preparation and
+  document/pack paths. Provider-only work must be explicit, not timed with a
+  zero-latency fake and advertised as live command performance.
+- Starting Go HEAD `5c0d62b0de23ae2cd794e6659a2e7259c1115d61`, clean worktree,
+  `git diff --check` PASS. Local read-only v1 HEAD
+  `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+- Read/edit-only lanes: meme change (`maker_cmds.go`, `meme_cmd_test.go`) and
+  exhaustive read-only benchmark inventory. Parent owns formatting, compilation
+  and all execution, serial. No subagent builds/tests/FFmpeg/installs.
+- Reuse `benchmarks/results/vps-20261203T131611Z/` where relevant code/input is
+  unchanged. Benchmark execution remains VPS-only in isolated synthetic state;
+  no production DB/config/session/env/cookies and no bot/service restart for a
+  benchmark. Local Linux test-binary cross-compilation is preparation, not a
+  laptop benchmark. Do not repeat the old full media matrix.
+- Fresh prerequisite probe: 2 vCPU, about 503 MiB MemAvailable, FFmpeg 6.1.1,
+  Poppler 24.02.0, Node 22.23.5; no Go compiler on VPS. Readiness returned
+  ready/WA pass for deployed `cef1443f5dd7`. VPS v1 has node_modules but no
+  readable Git HEAD; record hashes of imported modules instead of inventing
+  provenance from the sibling checkout.
+- Correction of earlier prose: actual VPS final summary + raw JSONL show
+  `.qc` pipeline median 206.763 ms, Opus 48k 68,583 B / 185.665 ms, waveform
+  Go 0.610 ms vs v1 134.448 ms. The old 117 ms / 69,410 B / 43 ms prose must
+  not be used as this dataset's result. Existing raw data is preserved.
+- Inventory accepted as a source denominator, pending runtime reconciliation:
+  153 canonical routes (123 RegisterAll + 30 runtime extras), 66 bridge tools
+  plus 14 native tools with lyrics backend. `benchmarks/COVERAGE.md` lists all
+  families/routes/tool names and real vs fake/external boundaries. Dynamic
+  aliases use documented fixture defaults; live operator config is not read.
+- Meme lane terminal/readback: default-bottom parser and image `.s teks`
+  routing match v1 `helpers/Events/maker.js:27-43,347`. Explicit pipe forms are
+  preserved. Existing video-meme gap stays explicit: no false claim that video
+  text was rendered. Regression tests authored; no execution yet.
+- Active read/edit-only lanes: command/runtime/ingest, transforms/download/
+  groups/games/document/pack, AI-local, state/credits/config/jobs/health, safe
+  Node comparator, benchmark report and isolated VPS runner. Exact write scopes
+  are disjoint new benchmark files; parent owns all verification and artifacts.
+- Recovery handles (continue the same terminal session for corrections):
+  command/runtime `ses_dc35b80a3ffe73Q0YXVg4QNtrt`; transforms
+  `ses_dc35b809cffen2eeEDTYFeyqGc`; AI `ses_dc35b8096ffeDUul5yDk7tiQQE`;
+  state `ses_dc35b8093ffea1ik8VV8spMFqA`; Node
+  `ses_dc35b8090fferKodQCdQxbss8u`; report
+  `ses_dc360e3dbffePo6IwpEQFCdQQm`; runner
+  `ses_dc3567504ffeLaWeUBv8sGT1Fc`. Parent must read terminal handoffs before
+  execution; never replace a partial lane with a second writer.
+- Report readback found ambiguous cross-package benchmark grouping; correction
+  sent to the same terminal lane to key samples/groups by log file + name and
+  reject negative/non-finite/duplicate metrics. Runner readback found missing
+  script copies, inconsistent binary prefixes and missing downloaded metadata;
+  same terminal lane is correcting those before any execution. PowerShell
+  parser syntax check PASS, not evidence of runnable workflow.
+- AI readback found repo-relative persona fixture incompatible with isolated
+  staging; same terminal lane is replacing it with a synthetic temp fixture
+  and checking actual PEL/provider output paths. Document readback found xref
+  offsets indexed by write order rather than PDF object number; same terminal
+  lane is correcting the fixture and adding offset assertions. No benchmark
+  measurements have run during these fixture corrections.
+- Parent verification now started, serial only. Windows PATH resolves Go1.27.3
+  so `GOTOOLCHAIN=local` initially refused compilation; no install occurred.
+  Explicit installed `C:\Users\Rhin\Tools\go1.27.4\bin\go.exe` compiled the
+  Linux/amd64 CGO0 test binaries with `-p 1 -vet=off -mod=readonly`. New harness
+  compile mistakes were corrected in their original lanes; production code was
+  not changed for fixture expectations.
+- Isolated VPS fixture/single-iteration checks at
+  `/tmp/rhinzero-local-check-20261203T165457Z` (raw logs retained, not final
+  performance samples): AI/actions/composer/PEL/provider/tools/vision,
+  downloader, games, pack, interactive, document real Poppler, groups, app,
+  ingest, health and jobs smoke PASS; reporter tests PASS. Meme regression
+  tests + full command inventory PASS. State/credits/config/observability and
+  two command parser/dispatch fixture expectations are being reconciled from
+  native failures before final sampling. Single-iteration timings are NOT
+  benchmark conclusions.
+- Node helper self-test PASS (9 checks, 68 scenarios); reviewed import preflight
+  PASS (13 modules + 6 HTML assets). Three VPS modules are LF while corresponding
+  local files are CRLF (`aiToolRegistry.js`, `aiCommandPolicy.js`, downloader
+  `formatting.js`); downloaded safe-source comparison proves text identical
+  after CRLF normalization. Other 16 modules match exact original bytes.
+  Manifest must use ONLY those three reviewed LF exceptions, not blanket LF
+  normalization. VPS v1 remains read-only; no boot/config/session imported.
+- Safe Node measurement pass saved under the isolated check stage
+  `node-measured/`: 216 raw rows, 180 successful samples (60 scenarios × 3),
+  24 failed samples in 8 game fixtures and 12 explicit persistence harness-gap
+  rows. Game failures were harness expectations (JS numeric-key enumeration
+  puts 2048 first; TextDecoder passed a string). Fix/rerun ONLY failed game
+  scenarios, retaining the valid 180 samples and original failure evidence.
+- Final validation of all benchmark fixtures on the VPS serial smoke pass:
+  every Go package compiles Linux/amd64 CGO0, focused tests pass (meme default
+  bottom, full 153-route inventory, dispatcher paid/refund/duplicate/rate-limit
+  contract, config/stores/AI/host-tool fixtures), and each `BenchmarkLocal`
+  passes one 1x `-benchmem` iteration. Node module preflight passes,
+  including three real v1 SQL-store modules and a no-op logger boundary;
+  no v1 boot, config, session, live DB or production path is touched.
+- Mixed-line-ending reviewed-source exceptions now number four: three earlier
+  AI/downloader modules plus `toolkit/db/sqliteClient.js` (local CRLF, VPS LF,
+  byte-identical after normalization). `connection/nodeSqlite.js` and
+  `toolkit/instancePaths.js` match local bytes exactly. All others exact too.
+- First end-to-end driver attempt failed closed at remote stage with
+  `unexpected payload path: node/reviewed-hashes.json` because the embedded PS
+  wrapper whitelist omitted the manifest; .sh already had it. Fixed the PS
+  wrapper, re-ran syntax check, and started the full driver again. Raw failure
+  evidence retained in `benchmarks/results/vps-local-20261203T174155Z-*`.
+  No final timings accepted from this failed attempt.
+- Second driver completed with failures, evidence downloaded at
+  `benchmarks/results/vps-local-20261203T175615Z-e6698a6d/`: 22 of 23 Go
+  packages passed focused tests and measurement; PEL was blocked by an existing
+  test's repo-relative persona path, not by a production engine failure.
+  Reporter and reporter tests passed. Node emitted 264 rows, 243 marked OK and
+  21 failed, but 6 OK mutation rows are also invalid: repeated tick/sent batches
+  measured changed state. Keep all original evidence; exclude 27 mutation rows
+  from accepted comparisons pending replacement (9 scenarios × 3).
+- Same AI and Node sessions delivered focused fixture corrections: standalone
+  `TestLocalPELBenchmarkFixture` (no persona path); reset before warmup calls,
+  one operation per batch for non-idempotent store fixtures, and unmeasured
+  fresh-state assertions. Parent read back both files. Targeted serial VPS
+  recovery launched; outcome not yet accepted. No full media/nonmedia rerun,
+  no production service/config/DB/session changes.
+- Recovery verified from raw readback: PEL direct/tool/turn-context tests PASS,
+  7 PEL benchmarks × 3 samples PASS; Node syntax/self-test PASS and 9 corrected
+  mutation scenarios × 3 = 27 valid rows, each `iterations=1`, no skipped/failed
+  rows. V1 module before/after hashes unchanged. Accepted derived evidence in
+  the run's `accepted/` keeps 237 valid original rows plus those 27 replacements;
+  `reconciliation.json` preserves exclusions, provenance and original failed
+  status (not rewritten to success). Reporter regenerated on VPS, no benchmark
+  replay. Parent's first upload transport failure was inspected by hash before
+  continuing; a later local helper variable collision failed before execution.
+  Both were staging errors, not production changes or repeated measurements.
+- Remaining: reconcile all writer artifacts and source coverage, compile
+  serially, verify meme behavior/harness and measure on VPS, save raw results
+  and comparison/limitations. No claim of complete optimization.
+
 ## Local media benchmark + ladder tuning (2026-12-03)
 
 - Added `benchmarks/` (fixtures, Go matrix, real v1 Node script, report). Scope:

@@ -1,0 +1,3 @@
+=== RUN   TestBuildNativeFlowQuickReplies
+--- PASS: TestBuildNativeFlowQuickReplies (0.00s)
+PASS

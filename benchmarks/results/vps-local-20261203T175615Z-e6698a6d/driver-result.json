@@ -1,0 +1,17 @@
+{
+  "ok": false,
+  "status": "failed",
+  "stage": "native-run",
+  "remote_dir": "/tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d",
+  "local_stage": "<approved-temp>/rhinzero-local-bench-20261203T175615Z-e6698a6d",
+  "results_dir": "<repo>/benchmarks/results/vps-local-20261203T175615Z-e6698a6d",
+  "downloaded": true,
+  "remote_result": {
+    "ok": false,
+    "stage": "run",
+    "remote_dir": "/tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d",
+    "exit_code": 1,
+    "status": "failed"
+  },
+  "error": "native runner failed; remote stage /tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d; inspect raw status/logs"
+}

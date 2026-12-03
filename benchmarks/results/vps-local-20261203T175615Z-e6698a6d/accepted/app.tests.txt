@@ -1,0 +1,5 @@
+=== RUN   TestLocalDisplayNameReadsLocalContactAndPairing
+--- PASS: TestLocalDisplayNameReadsLocalContactAndPairing (0.08s)
+=== RUN   TestLocalDisplayNameContactTableScan
+--- PASS: TestLocalDisplayNameContactTableScan (0.07s)
+PASS

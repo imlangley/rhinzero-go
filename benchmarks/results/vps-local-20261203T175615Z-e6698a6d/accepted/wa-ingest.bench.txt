@@ -1,0 +1,26 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/wa/ingest
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalIngestShapes/command-2         	  115718	      1035 ns/op	     208 B/op	       9 allocs/op
+BenchmarkLocalIngestShapes/command-2         	  125712	       929.7 ns/op	     208 B/op	       9 allocs/op
+BenchmarkLocalIngestShapes/command-2         	  124221	       925.0 ns/op	     208 B/op	       9 allocs/op
+BenchmarkLocalIngestShapes/alias-2           	  133588	       892.4 ns/op	     192 B/op	       8 allocs/op
+BenchmarkLocalIngestShapes/alias-2           	  132928	       879.5 ns/op	     192 B/op	       8 allocs/op
+BenchmarkLocalIngestShapes/alias-2           	  132825	       885.1 ns/op	     192 B/op	       8 allocs/op
+BenchmarkLocalIngestShapes/plain-text-2      	  201093	       627.8 ns/op	     112 B/op	       6 allocs/op
+BenchmarkLocalIngestShapes/plain-text-2      	  183459	       598.8 ns/op	     112 B/op	       6 allocs/op
+BenchmarkLocalIngestShapes/plain-text-2      	  203737	       592.9 ns/op	     112 B/op	       6 allocs/op
+BenchmarkLocalIngestShapes/text-urls-2       	   52284	      2290 ns/op	     296 B/op	      13 allocs/op
+BenchmarkLocalIngestShapes/text-urls-2       	   51106	      2292 ns/op	     296 B/op	      13 allocs/op
+BenchmarkLocalIngestShapes/text-urls-2       	   50966	      2218 ns/op	     298 B/op	      13 allocs/op
+BenchmarkLocalIngestShapes/quote-2           	   79857	      1266 ns/op	     368 B/op	      10 allocs/op
+BenchmarkLocalIngestShapes/quote-2           	   81937	      1332 ns/op	     368 B/op	      10 allocs/op
+BenchmarkLocalIngestShapes/quote-2           	  101326	      1178 ns/op	     368 B/op	      10 allocs/op
+BenchmarkLocalIngestShapes/viewonce-2        	  122049	       963.2 ns/op	     192 B/op	       8 allocs/op
+BenchmarkLocalIngestShapes/viewonce-2        	  120408	       967.3 ns/op	     192 B/op	       8 allocs/op
+BenchmarkLocalIngestShapes/viewonce-2        	  121983	       966.2 ns/op	     192 B/op	       8 allocs/op
+BenchmarkLocalIngestShapes/reaction-2        	  262915	       440.7 ns/op	     112 B/op	       6 allocs/op
+BenchmarkLocalIngestShapes/reaction-2        	  261758	       438.0 ns/op	     112 B/op	       6 allocs/op
+BenchmarkLocalIngestShapes/reaction-2        	  262459	       438.2 ns/op	     112 B/op	       6 allocs/op
+PASS

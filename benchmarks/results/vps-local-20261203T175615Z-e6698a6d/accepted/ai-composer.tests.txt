@@ -1,0 +1,3 @@
+=== RUN   TestLocalComposeSyntheticFixture
+--- PASS: TestLocalComposeSyntheticFixture (0.00s)
+PASS

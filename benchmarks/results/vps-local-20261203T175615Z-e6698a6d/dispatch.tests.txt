@@ -1,0 +1,3 @@
+=== RUN   TestLocalDispatchBenchSafety
+--- PASS: TestLocalDispatchBenchSafety (0.12s)
+PASS

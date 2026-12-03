@@ -1,0 +1,25 @@
+=== RUN   TestListGroupsBatchIsCached
+--- PASS: TestListGroupsBatchIsCached (0.00s)
+=== RUN   TestListGroupsRateLimitIsClassified
+--- PASS: TestListGroupsRateLimitIsClassified (0.00s)
+=== RUN   TestListGroupsWithoutClientFails
+--- PASS: TestListGroupsWithoutClientFails (0.00s)
+=== RUN   TestListGroupsRateLimitCooldown
+--- PASS: TestListGroupsRateLimitCooldown (0.00s)
+=== RUN   TestListGroupsCacheReturnsCopy
+--- PASS: TestListGroupsCacheReturnsCopy (0.00s)
+=== RUN   TestListGroupsConcurrentCallersCoalesce
+--- PASS: TestListGroupsConcurrentCallersCoalesce (0.00s)
+=== RUN   TestListGroupsWaiterCancellationReturnsOwnContext
+--- PASS: TestListGroupsWaiterCancellationReturnsOwnContext (0.00s)
+=== RUN   TestListGroupsTransientFailuresAreNotCached
+=== RUN   TestListGroupsTransientFailuresAreNotCached/generic_error
+=== RUN   TestListGroupsTransientFailuresAreNotCached/context_cancellation
+--- PASS: TestListGroupsTransientFailuresAreNotCached (0.00s)
+    --- PASS: TestListGroupsTransientFailuresAreNotCached/generic_error (0.00s)
+    --- PASS: TestListGroupsTransientFailuresAreNotCached/context_cancellation (0.00s)
+=== RUN   TestPruneInspectorSharesGroupListCache
+--- PASS: TestPruneInspectorSharesGroupListCache (0.00s)
+=== RUN   TestPruneInspectorErrorContract
+--- PASS: TestPruneInspectorErrorContract (0.07s)
+PASS

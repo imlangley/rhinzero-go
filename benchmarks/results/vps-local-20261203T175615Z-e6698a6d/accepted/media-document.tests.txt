@@ -1,0 +1,3 @@
+=== RUN   TestLocalBenchMultipagePDFFixture
+--- PASS: TestLocalBenchMultipagePDFFixture (0.00s)
+PASS

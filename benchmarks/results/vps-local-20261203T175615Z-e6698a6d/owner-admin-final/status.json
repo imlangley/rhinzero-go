@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "binary_sha256": "e21e0b7de1a1855e1d44c68a267f4e6b6414934e68ec7203b63c938b48b0f5dc",
+  "steps": [
+    {
+      "log": "owner-admin.tests.txt",
+      "exit": 0
+    },
+    {
+      "log": "owner-admin.bench.txt",
+      "exit": 0
+    }
+  ]
+}

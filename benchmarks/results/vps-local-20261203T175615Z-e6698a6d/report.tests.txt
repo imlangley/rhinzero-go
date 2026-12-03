@@ -1,0 +1,45 @@
+=== RUN   TestParseBenchLine
+=== RUN   TestParseBenchLine/valid
+=== RUN   TestParseBenchLine/subbench
+=== RUN   TestParseBenchLine/milliseconds
+=== RUN   TestParseBenchLine/non-candidate
+=== RUN   TestParseBenchLine/malformed_iterations
+=== RUN   TestParseBenchLine/incomplete
+=== RUN   TestParseBenchLine/truncated_metric_pair
+=== RUN   TestParseBenchLine/nonfinite_metric
+=== RUN   TestParseBenchLine/infinite_metric
+=== RUN   TestParseBenchLine/negative_metric
+=== RUN   TestParseBenchLine/duplicate_standard_metric
+=== RUN   TestParseBenchLine/ambiguous_time_units
+--- PASS: TestParseBenchLine (0.00s)
+    --- PASS: TestParseBenchLine/valid (0.00s)
+    --- PASS: TestParseBenchLine/subbench (0.00s)
+    --- PASS: TestParseBenchLine/milliseconds (0.00s)
+    --- PASS: TestParseBenchLine/non-candidate (0.00s)
+    --- PASS: TestParseBenchLine/malformed_iterations (0.00s)
+    --- PASS: TestParseBenchLine/incomplete (0.00s)
+    --- PASS: TestParseBenchLine/truncated_metric_pair (0.00s)
+    --- PASS: TestParseBenchLine/nonfinite_metric (0.00s)
+    --- PASS: TestParseBenchLine/infinite_metric (0.00s)
+    --- PASS: TestParseBenchLine/negative_metric (0.00s)
+    --- PASS: TestParseBenchLine/duplicate_standard_metric (0.00s)
+    --- PASS: TestParseBenchLine/ambiguous_time_units (0.00s)
+=== RUN   TestLoadBenchAndAggregate
+--- PASS: TestLoadBenchAndAggregate (0.00s)
+=== RUN   TestLoadBenchMalformedReportsFileLine
+--- PASS: TestLoadBenchMalformedReportsFileLine (0.00s)
+=== RUN   TestBuildSummaryBackwardCompatible
+--- PASS: TestBuildSummaryBackwardCompatible (0.00s)
+=== RUN   TestBuildSummaryBenchOnly
+--- PASS: TestBuildSummaryBenchOnly (0.00s)
+=== RUN   TestLocalMetaProvenance
+--- PASS: TestLocalMetaProvenance (0.00s)
+=== RUN   TestBuildSummaryGenericNSOPWithBench
+--- PASS: TestBuildSummaryGenericNSOPWithBench (0.00s)
+=== RUN   TestGenericRowNSOPDerivation
+--- PASS: TestGenericRowNSOPDerivation (0.00s)
+=== RUN   TestRenderMarkdownBenchOnly
+--- PASS: TestRenderMarkdownBenchOnly (0.00s)
+=== RUN   TestRenderMarkdownOtherScenario
+--- PASS: TestRenderMarkdownOtherScenario (0.00s)
+PASS

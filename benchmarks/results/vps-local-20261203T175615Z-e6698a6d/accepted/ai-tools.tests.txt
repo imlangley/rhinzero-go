@@ -1,0 +1,4 @@
+=== RUN   TestBenchToolInventory
+    local_bench_test.go:556: wrote /tmp/rhinzero-local-bench-20261203T175615Z-e6698a6d/results/tool-inventory.json (80 tools)
+--- PASS: TestBenchToolInventory (0.00s)
+PASS

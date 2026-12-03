@@ -1,4 +1,50 @@
-# Local media benchmark
+# Local benchmarks
+
+The original media matrix below remains a separate, reusable dataset. The
+complete-local expansion covers non-media command/tool components and isolated
+state operations; see [COVERAGE.md](COVERAGE.md) for the canonical command/tool
+denominator, measurement boundaries and current gates. New raw Go benchmark
+logs use `*.bench.txt` (`-benchmem`), with independent safe Node local-component
+comparisons. Do not merge old/new algorithms or different hosts into one timing
+aggregate, or call a fake provider/WhatsApp boundary a live command measurement.
+
+## Complete-local driver
+
+`run-local-vps.ps1` (Windows parent) cross-compiles only packages with
+`local_bench_test.go`, stages the Linux runner plus the reporter, uploads to a
+fresh `/tmp/rhinzero-local-bench-*`, runs everything serially with `nice -n 19`
+and `GOMAXPROCS=2`, collects focused tests before any benchmark, then downloads
+raw logs, inventories, Node comparisons and `summary.json`/`summary.md`.
+Prepend the pinned toolchain because `GOTOOLCHAIN=local` is enforced:
+
+```powershell
+$env:PATH = 'C:\Users\Rhin\Tools\go1.27.4\bin;' + $env:PATH
+pwsh -NoProfile -File benchmarks/run-local-vps.ps1
+```
+
+The reviewed v1 comparison manifest is generated from exact allowlisted files
+in the read-only sibling checkout. Four reviewed modules are CRLF locally but
+LF on the VPS; only those four use a documented LF-equivalent hash. All other
+modules must match exact bytes. The Node harness traps network calls, opens no
+v1 bot entry point, and uses a no-op logger boundary while importing the real
+SQLite store/driver for isolated synthetic DB fixtures. Provider, WhatsApp,
+live DB/config/session and device rendering stay outside measurements.
+
+Latest reconciled component evidence:
+[`results/vps-local-20261203T175615Z-e6698a6d/accepted/summary.md`](results/vps-local-20261203T175615Z-e6698a6d/accepted/summary.md).
+The original driver failed; its raw logs remain intact. `accepted/reconciliation.json`
+explains the focused PEL recovery and replacement of 27 invalid Node mutation
+rows, without replaying the 237 valid rows or the media matrix. It contains 331
+Go benchmark cases (three samples each) and 88 real-v1 component scenarios
+(three samples each); fake provider/WA/host-tool seams are not live performance.
+See [COMPONENT-RESULTS.md](COMPONENT-RESULTS.md) for a short interpretation.
+Published evidence replaces the machine hostname with `benchmark-vps` and
+operator-local Windows paths with placeholders. `metadata-redaction.json`
+records original/public hashes; raw originals remain outside Git. CPU header
+padding and Git line endings are normalized. Numeric measurements and original
+failed statuses are unchanged; reconciliation hashes refer to original bytes.
+
+## Original media matrix
 
 This directory measures the CPU-bound media features that the Go rewrite
 replaced: sticker creation (static, animated, sound), the quote renderer, and

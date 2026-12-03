@@ -1,0 +1,1394 @@
+{
+  "generated_by": "TestBenchToolInventory",
+  "mode": "production_style_catalog",
+  "counts": {
+    "total": 80,
+    "bridge": 66,
+    "base": 13,
+    "lyrics": 1
+  },
+  "tools": [
+    {
+      "name": "action_add",
+      "source": "add",
+      "kind": "bridge",
+      "description": "Add a mentioned member to the group; admin/owner and bot admin only.",
+      "command": "add",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/add"
+    },
+    {
+      "name": "action_animesearch",
+      "source": "animesearch",
+      "kind": "bridge",
+      "description": "Find the anime source of an attached/quoted screenshot.",
+      "command": "animesearch",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/animesearch"
+    },
+    {
+      "name": "action_checklist",
+      "source": "checklist",
+      "kind": "bridge",
+      "description": "Create a persistent checklist with a title and concrete items.",
+      "command": "checklist",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/checklist"
+    },
+    {
+      "name": "action_closegroup",
+      "source": "closegroup",
+      "kind": "bridge",
+      "description": "Close the current group; admin/owner and bot admin only.",
+      "command": "group",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/closegroup"
+    },
+    {
+      "name": "action_convert_media",
+      "source": "convert_media",
+      "kind": "bridge",
+      "description": "Convert attached/quoted media to another format.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/convert_media"
+    },
+    {
+      "name": "action_danbooru",
+      "source": "danbooru",
+      "kind": "bridge",
+      "description": "Search Danbooru; NSFW needs explicit user confirmation.",
+      "command": "danbooru",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/danbooru"
+    },
+    {
+      "name": "action_demote",
+      "source": "demote",
+      "kind": "bridge",
+      "description": "Demote a mentioned/quoted admin.",
+      "command": "demote",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/demote"
+    },
+    {
+      "name": "action_dm",
+      "source": "dm",
+      "kind": "bridge",
+      "description": "Download media from a Dailymotion link present in the message.",
+      "command": "dm",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/dm"
+    },
+    {
+      "name": "action_docask",
+      "source": "docask",
+      "kind": "bridge",
+      "description": "Answer a question grounded in an attached/quoted PDF.",
+      "command": "docask",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/docask"
+    },
+    {
+      "name": "action_docinfo",
+      "source": "docinfo",
+      "kind": "bridge",
+      "description": "Read metadata of an attached/quoted document.",
+      "command": "docinfo",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/docinfo"
+    },
+    {
+      "name": "action_download_choice",
+      "source": "download_choice",
+      "kind": "bridge",
+      "description": "Offer a short download format choice with buttons.",
+      "output": true,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/download_choice"
+    },
+    {
+      "name": "action_download_platform_list",
+      "source": "download_platform_list",
+      "kind": "bridge",
+      "description": "Offer a categorized downloader platform list.",
+      "output": true,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/download_platform_list"
+    },
+    {
+      "name": "action_fb",
+      "source": "fb",
+      "kind": "bridge",
+      "description": "Download video from a Facebook link present in the message.",
+      "command": "facebookdl",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/fb"
+    },
+    {
+      "name": "action_googleimage",
+      "source": "googleimage",
+      "kind": "bridge",
+      "description": "Search Google Images for a descriptive query.",
+      "command": "gis",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/googleimage"
+    },
+    {
+      "name": "action_grouplink",
+      "source": "grouplink",
+      "kind": "bridge",
+      "description": "Get the current group invite link; bot admin only.",
+      "command": "group",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/grouplink"
+    },
+    {
+      "name": "action_hidetag",
+      "source": "hidetag",
+      "kind": "bridge",
+      "description": "Mention all members without listing names; admin/owner and bot admin only.",
+      "command": "hidetag",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/hidetag"
+    },
+    {
+      "name": "action_ig",
+      "source": "ig",
+      "kind": "bridge",
+      "description": "Download media from an Instagram link present in the message.",
+      "command": "instagramdl",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/ig"
+    },
+    {
+      "name": "action_image_source_chooser",
+      "source": "image_source_chooser",
+      "kind": "bridge",
+      "description": "Ask which image source to use for a visual request.",
+      "output": true,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/image_source_chooser"
+    },
+    {
+      "name": "action_imageedit",
+      "source": "imageedit",
+      "kind": "bridge",
+      "description": "Edit an attached/quoted image according to the user's visual request.",
+      "command": "imageedit",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/imageedit"
+    },
+    {
+      "name": "action_img2prompt",
+      "source": "img2prompt",
+      "kind": "bridge",
+      "description": "Turn an attached/quoted image into a generation prompt.",
+      "command": "img2prompt",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/img2prompt"
+    },
+    {
+      "name": "action_kick",
+      "source": "kick",
+      "kind": "bridge",
+      "description": "Kick a mentioned/quoted member; admin/owner and bot admin only.",
+      "command": "kick",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/kick"
+    },
+    {
+      "name": "action_long_answer_delivery",
+      "source": "long_answer_delivery",
+      "kind": "bridge",
+      "description": "Deliver a long answer with an optional Chat/File offer.",
+      "output": true,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/long_answer_delivery"
+    },
+    {
+      "name": "action_lyrics",
+      "source": "lyrics",
+      "kind": "bridge",
+      "description": "Look up song lyrics by title and artist.",
+      "command": "lyrics",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/lyrics"
+    },
+    {
+      "name": "action_menu",
+      "source": "menu",
+      "kind": "bridge",
+      "description": "Show the bot menu.",
+      "command": "menu",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/menu"
+    },
+    {
+      "name": "action_neko",
+      "source": "neko",
+      "kind": "bridge",
+      "description": "Search safe anime neko/catgirl art on NekosAPI; not real cats (use googleimage or openimg for real animals).",
+      "command": "neko",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/neko"
+    },
+    {
+      "name": "action_objectdetection",
+      "source": "objectdetection",
+      "kind": "bridge",
+      "description": "Detect objects/bounding boxes in an attached/quoted image.",
+      "command": "objectdetection",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/objectdetection"
+    },
+    {
+      "name": "action_opengroup",
+      "source": "opengroup",
+      "kind": "bridge",
+      "description": "Open the current group; admin/owner and bot admin only.",
+      "command": "group",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/opengroup"
+    },
+    {
+      "name": "action_openimg",
+      "source": "openimg",
+      "kind": "bridge",
+      "description": "Search open-license images on Openverse.",
+      "command": "openimg",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/openimg"
+    },
+    {
+      "name": "action_pdftext",
+      "source": "pdftext",
+      "kind": "bridge",
+      "description": "Extract raw text from an attached/quoted PDF.",
+      "command": "pdftext",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/pdftext"
+    },
+    {
+      "name": "action_pinterest",
+      "source": "pinterest",
+      "kind": "bridge",
+      "description": "Search Pinterest images for a clean query.",
+      "command": "pin",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/pinterest"
+    },
+    {
+      "name": "action_pinterestdl",
+      "source": "pinterestdl",
+      "kind": "bridge",
+      "description": "Download media from an exact Pinterest link in the message.",
+      "command": "pinterestdl",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/pinterestdl"
+    },
+    {
+      "name": "action_pinterestvideo",
+      "source": "pinterestvideo",
+      "kind": "bridge",
+      "description": "Search Pinterest videos for a clean query.",
+      "command": "pinvid",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/pinterestvideo"
+    },
+    {
+      "name": "action_pixiv_nsfw",
+      "source": "pixiv_nsfw",
+      "kind": "bridge",
+      "description": "Search Pixiv NSFW art; requires explicit user confirmation.",
+      "command": "pixiv_nsfw",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/pixiv_nsfw"
+    },
+    {
+      "name": "action_pixiv_safe",
+      "source": "pixiv_safe",
+      "kind": "bridge",
+      "description": "Search safe Pixiv fanart.",
+      "command": "pixiv",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/pixiv_safe"
+    },
+    {
+      "name": "action_promote",
+      "source": "promote",
+      "kind": "bridge",
+      "description": "Promote a mentioned/quoted member to admin.",
+      "command": "promote",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/promote"
+    },
+    {
+      "name": "action_rd",
+      "source": "rd",
+      "kind": "bridge",
+      "description": "Download media from a Reddit link present in the message.",
+      "command": "rd",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/rd"
+    },
+    {
+      "name": "action_remind",
+      "source": "remind",
+      "kind": "bridge",
+      "description": "Create a personal reminder from a relative duration.",
+      "command": "remind",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/remind"
+    },
+    {
+      "name": "action_remini",
+      "source": "remini",
+      "kind": "bridge",
+      "description": "Upscale/HD an attached/quoted image without changing its content.",
+      "command": "remini",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/remini"
+    },
+    {
+      "name": "action_removebg",
+      "source": "removebg",
+      "kind": "bridge",
+      "description": "Remove the background from an attached/quoted image.",
+      "command": "removebg",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/removebg"
+    },
+    {
+      "name": "action_resetlink",
+      "source": "resetlink",
+      "kind": "bridge",
+      "description": "Reset the group invite link; admin/owner and bot admin only.",
+      "command": "group",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/resetlink"
+    },
+    {
+      "name": "action_safebooru",
+      "source": "safebooru",
+      "kind": "bridge",
+      "description": "Search safe-rated anime fanart on Safebooru.",
+      "command": "safebooru",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/safebooru"
+    },
+    {
+      "name": "action_sc",
+      "source": "sc",
+      "kind": "bridge",
+      "description": "Download audio from a SoundCloud link present in the message.",
+      "command": "soundcloud",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/sc"
+    },
+    {
+      "name": "action_send_button",
+      "source": "send_button",
+      "kind": "bridge",
+      "description": "Offer 2-3 short predicted answers as interactive buttons.",
+      "output": true,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/send_button"
+    },
+    {
+      "name": "action_send_list",
+      "source": "send_list",
+      "kind": "bridge",
+      "description": "Offer a categorized list when 4+ choices or categories are needed.",
+      "output": true,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/send_list"
+    },
+    {
+      "name": "action_setdesc",
+      "source": "setdesc",
+      "kind": "bridge",
+      "description": "Change the group description; admin/owner and bot admin only.",
+      "command": "setdesc",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/setdesc"
+    },
+    {
+      "name": "action_setname",
+      "source": "setname",
+      "kind": "bridge",
+      "description": "Change the group name; admin/owner and bot admin only.",
+      "command": "setname",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/setname"
+    },
+    {
+      "name": "action_smeme",
+      "source": "smeme",
+      "kind": "bridge",
+      "description": "Create a sticker meme with top|bottom text.",
+      "command": "smeme",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/smeme"
+    },
+    {
+      "name": "action_soundsticker",
+      "source": "soundsticker",
+      "kind": "bridge",
+      "description": "Create a sound sticker from an attached/quoted video.",
+      "command": "soundsticker",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/soundsticker"
+    },
+    {
+      "name": "action_ssweb",
+      "source": "ssweb",
+      "kind": "bridge",
+      "description": "Screenshot a public URL already present in the message.",
+      "command": "ssweb",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/ssweb"
+    },
+    {
+      "name": "action_sticker",
+      "source": "sticker",
+      "kind": "bridge",
+      "description": "Create a plain sticker from attached/quoted media.",
+      "command": "s",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/sticker"
+    },
+    {
+      "name": "action_text2img",
+      "source": "text2img",
+      "kind": "bridge",
+      "description": "Generate a new image from a text prompt.",
+      "command": "txt2img",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/text2img"
+    },
+    {
+      "name": "action_textdoc",
+      "source": "textdoc",
+      "kind": "bridge",
+      "description": "Turn user-provided text into a PDF document.",
+      "command": "textdoc",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/textdoc"
+    },
+    {
+      "name": "action_toggle",
+      "source": "toggle",
+      "kind": "bridge",
+      "description": "Enable or disable a group feature; admin/owner and bot admin only.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/toggle"
+    },
+    {
+      "name": "action_tourl",
+      "source": "tourl",
+      "kind": "bridge",
+      "description": "Upload attached/quoted media and return a URL.",
+      "command": "tourl",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/tourl"
+    },
+    {
+      "name": "action_transcribe",
+      "source": "transcribe",
+      "kind": "bridge",
+      "description": "Transcribe attached/quoted audio or voice note.",
+      "command": "transcribe",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/transcribe"
+    },
+    {
+      "name": "action_tt",
+      "source": "tt",
+      "kind": "bridge",
+      "description": "Download video/audio from a TikTok link present in the message.",
+      "command": "tiktok",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/tt"
+    },
+    {
+      "name": "action_tw",
+      "source": "tw",
+      "kind": "bridge",
+      "description": "Download media from a Twitch link present in the message.",
+      "command": "tw",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/tw"
+    },
+    {
+      "name": "action_videoenhance",
+      "source": "videoenhance",
+      "kind": "bridge",
+      "description": "Enhance/upscale an attached/quoted video.",
+      "command": "vhd",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/videoenhance"
+    },
+    {
+      "name": "action_vm",
+      "source": "vm",
+      "kind": "bridge",
+      "description": "Download media from a Vimeo link present in the message.",
+      "command": "vm",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/vm"
+    },
+    {
+      "name": "action_voice",
+      "source": "voice",
+      "kind": "bridge",
+      "description": "Reply with a voice note when the trusted voice quota is available; msg is the spoken script.",
+      "command": "voice",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/voice"
+    },
+    {
+      "name": "action_voice_limit",
+      "source": "voice_limit",
+      "kind": "bridge",
+      "description": "The trusted voice quota is exhausted. Reply honestly that voice notes are temporarily unavailable or over the limit and offer text; never invent jokes or excuses.",
+      "output": true,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/voice_limit"
+    },
+    {
+      "name": "action_waifu",
+      "source": "waifu",
+      "kind": "bridge",
+      "description": "Search waifu.im images; NSFW needs explicit user confirmation.",
+      "command": "waifu",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/waifu"
+    },
+    {
+      "name": "action_whatmusic",
+      "source": "whatmusic",
+      "kind": "bridge",
+      "description": "Identify the song in attached/quoted audio.",
+      "command": "whatmusic",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/whatmusic"
+    },
+    {
+      "name": "action_x",
+      "source": "x",
+      "kind": "bridge",
+      "description": "Download video from an X/Twitter link present in the message.",
+      "command": "x",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/x"
+    },
+    {
+      "name": "action_yt",
+      "source": "yt",
+      "kind": "bridge",
+      "description": "Download media from a YouTube link present in the message.",
+      "command": "yt",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/yt"
+    },
+    {
+      "name": "action_ytdlp",
+      "source": "ytdlp",
+      "kind": "bridge",
+      "description": "Download media from a real URL with yt-dlp.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": false,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 1
+      },
+      "benchmark": "BenchmarkLocalActionBuild/ytdlp"
+    },
+    {
+      "name": "anime_manga_lookup",
+      "source": "anime_manga_lookup",
+      "kind": "base",
+      "description": "Look up anime/manga/manhwa/manhua/donghua/light-novel data from AniList (primary) with automatic MyAnimeList/Jikan fallback: score/rank/popularity, synopsis, status, episode/chapter counts, genres, studios, authors, characters + seiyuu, top charts, current season, and recommendations. Use origin: jp=Japan, kr=manhwa, cn=manhua/donghua. Never invent absent scores/statistics.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 2
+      },
+      "benchmark": "BenchmarkLocalToolFormatAnimeResults"
+    },
+    {
+      "name": "anime_search",
+      "source": "anime_search",
+      "kind": "base",
+      "description": "Search anime or manga using AniList, with Kitsu fallback. Input: {\"query\": string}.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 2
+      },
+      "benchmark": "BenchmarkLocalToolFormatAnimeResults"
+    },
+    {
+      "name": "get_group_info",
+      "source": "get_group_info",
+      "kind": "base",
+      "description": "Get current-group metadata only: subject/description, creation date, creator, verified admin list, member count, chat settings and bot features. No arguments; never returns invite links or private member profiles.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolContextTools/get_group_info"
+    },
+    {
+      "name": "get_group_leaderboard",
+      "source": "get_group_leaderboard",
+      "kind": "base",
+      "description": "Rank current-group members by messages, commands or stickers (limit 1-25). Uses only group-local counters from the current chat; no private profile fields.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolContextTools/get_group_leaderboard"
+    },
+    {
+      "name": "get_group_members",
+      "source": "get_group_members",
+      "kind": "base",
+      "description": "List members of the CURRENT group chat so you can mention/tag them: display name (when known) plus @userpart mention handle and an (admin) marker. Optional query filters by name or userpart; limit 1-50 (default 30). Never another chat, invite links, phone digits beyond the visible JID userpart, or private profiles.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolContextTools/get_group_members"
+    },
+    {
+      "name": "get_group_stats",
+      "source": "get_group_stats",
+      "kind": "base",
+      "description": "Current-group summary only: member/admin counts and group-local message/command/sticker counters. Denied outside a group; no plan, credits, history or other-chat data.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolContextTools/get_group_stats"
+    },
+    {
+      "name": "get_time_wib",
+      "source": "get_time_wib",
+      "kind": "base",
+      "description": "Get the current date and time in WIB (Asia/Jakarta). Input: {} (no arguments).",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolTimeTool"
+    },
+    {
+      "name": "get_user_info",
+      "source": "get_user_info",
+      "kind": "base",
+      "description": "Get a chat-local user's verified name, role and WhatsApp About/status. Requires an explicit user_tag; unverified PN/LID guesses are denied. No contacts, history or private profile fields.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolContextTools/get_user_info"
+    },
+    {
+      "name": "get_user_stats",
+      "source": "get_user_stats",
+      "kind": "base",
+      "description": "Usage stats with a strict chat boundary: DM returns only the current speaker's plan/affinity/XP/AI usage plus their own live credit status; group returns the current speaker's own plan/XP/AI usage (no credit) or group-local messages/commands/stickers for a verified same-group member. Other users' private profiles are never exposed.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolUserStatsBackend"
+    },
+    {
+      "name": "memory_save",
+      "source": "memory_save",
+      "kind": "base",
+      "description": "Save or remove explicit personal facts the CURRENT user just stated in direct chat, e.g. preferred nickname, hobby, city, work, food/drink preference. Input: {\"facts\":[{\"key\":string,\"value\":string}]}. Empty value removes that key. Never store phone numbers, addresses, secrets or third-party/inferred facts; do not call without the user's explicit request to remember.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolMemorySaveNative"
+    },
+    {
+      "name": "search_lyrics",
+      "source": "search_lyrics",
+      "kind": "lyrics",
+      "description": "Look up song lyrics from a lyrics database. Input a song title (append the artist when known). Returns lyrics plus title/artist/album/release/duration/source URL, or NOT FOUND. If NOT FOUND, use web_search/web_fetch to identify the title or find lyrics; never invent lyrics.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 2
+      },
+      "benchmark": "BenchmarkLocalToolLyricsBackend"
+    },
+    {
+      "name": "time_current_time",
+      "source": "time_current_time",
+      "kind": "base",
+      "description": "Get the current date, day, and time. Use before answering questions about now, today, tomorrow, weekday, current hour, or when the user corrects your date/time. Default timezone is Asia/Jakarta (WIB).",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolTimeTool"
+    },
+    {
+      "name": "web_fetch",
+      "source": "web_fetch",
+      "kind": "base",
+      "description": "Fetch and extract readable content from one URL or a small list of URLs (max 5) after web_search (or user-provided links). Prefer candidates matching the user's entity/intent. Input: {\"url\": string} or {\"urls\": [string, ...]}.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolNormalizeWebFetchArgs"
+    },
+    {
+      "name": "web_search",
+      "source": "web_search",
+      "kind": "base",
+      "description": "Search the internet for current information, news, finance/prices, weather, schedules, people, regulations, or real-time data. Craft investigator keywords, not chat sentences. After weak results, rewrite then web_fetch the best page.",
+      "output": false,
+      "native": false,
+      "permissions": {
+        "safe_broadly": true,
+        "owner_only": false,
+        "admin_only": false,
+        "requires_media": false,
+        "max_success_per_turn": 0
+      },
+      "benchmark": "BenchmarkLocalToolNormalizeSearchArgs"
+    }
+  ],
+  "excluded": [
+    {
+      "source": "afk",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "checklist",
+      "reason": "native fallback omitted because action_checklist bridge is present"
+    },
+    {
+      "source": "getchid",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "hextorgba",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "infogc",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "pinsticker",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "profile",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "reactionmenu",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "rgbatohex",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "stats",
+      "reason": "inventory-only declaration; not in the v1 offered union"
+    },
+    {
+      "source": "web_crawl",
+      "reason": "no crawl capability; operator excluded crawl"
+    }
+  ]
+}

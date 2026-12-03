@@ -1,0 +1,101 @@
+goos: linux
+goarch: amd64
+pkg: github.com/imlangley/rhinzero-go/internal/store
+cpu: AMD EPYC 7763 64-Core Processor
+BenchmarkLocalStorePointLookup/memory/users100-2            	    5373	     24442 ns/op	       100.0 users	    2096 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/memory/users100-2            	    4426	     26716 ns/op	       100.0 users	    2096 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/memory/users100-2            	    5636	     28798 ns/op	       100.0 users	    2096 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/memory/users10000-2          	    4834	     26554 ns/op	     10000 users	    2111 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/memory/users10000-2          	    5038	     25333 ns/op	     10000 users	    2111 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/memory/users10000-2          	    5709	     25057 ns/op	     10000 users	    2111 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/wal/users100-2               	    4561	     31614 ns/op	       100.0 users	    2096 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/wal/users100-2               	    4345	     31330 ns/op	       100.0 users	    2096 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/wal/users100-2               	    3511	     28546 ns/op	       100.0 users	    2097 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/wal/users10000-2             	    4501	     31394 ns/op	     10000 users	    2111 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/wal/users10000-2             	    4125	     33476 ns/op	     10000 users	    2110 B/op	      56 allocs/op
+BenchmarkLocalStorePointLookup/wal/users10000-2             	    4198	     28359 ns/op	     10000 users	    2111 B/op	      56 allocs/op
+BenchmarkLocalStoreProfileUpdateRead-2                      	     526	    220590 ns/op	    2877 B/op	      77 allocs/op
+BenchmarkLocalStoreProfileUpdateRead-2                      	     602	    236623 ns/op	    2878 B/op	      77 allocs/op
+BenchmarkLocalStoreProfileUpdateRead-2                      	     648	    215226 ns/op	    2878 B/op	      77 allocs/op
+BenchmarkLocalStoreProfilePreference-2                      	     568	    229025 ns/op	    3770 B/op	     100 allocs/op
+BenchmarkLocalStoreProfilePreference-2                      	     517	    215657 ns/op	    3760 B/op	     100 allocs/op
+BenchmarkLocalStoreProfilePreference-2                      	     571	    246257 ns/op	    3772 B/op	     100 allocs/op
+BenchmarkLocalStoreHistoryRecent/history24/recent24-2       	     949	    121005 ns/op	        24.00 turns	   12761 B/op	     250 allocs/op
+BenchmarkLocalStoreHistoryRecent/history24/recent24-2       	    1040	    119497 ns/op	        24.00 turns	   12744 B/op	     250 allocs/op
+BenchmarkLocalStoreHistoryRecent/history24/recent24-2       	    1042	    109895 ns/op	        24.00 turns	   12744 B/op	     250 allocs/op
+BenchmarkLocalStoreHistoryRecent/history256/recent24-2      	     882	    140423 ns/op	       256.0 turns	   12840 B/op	     252 allocs/op
+BenchmarkLocalStoreHistoryRecent/history256/recent24-2      	     848	    120082 ns/op	       256.0 turns	   12840 B/op	     252 allocs/op
+BenchmarkLocalStoreHistoryRecent/history256/recent24-2      	     840	    123267 ns/op	       256.0 turns	   12840 B/op	     252 allocs/op
+BenchmarkLocalStoreHistoryAppendReadResetExcluded-2         	     585	    269470 ns/op	    1824 B/op	      48 allocs/op
+BenchmarkLocalStoreHistoryAppendReadResetExcluded-2         	     591	    379883 ns/op	    1824 B/op	      48 allocs/op
+BenchmarkLocalStoreHistoryAppendReadResetExcluded-2         	     496	    243870 ns/op	    1824 B/op	      48 allocs/op
+BenchmarkLocalStoreHistoryReplaceRead-2                     	     187	    616619 ns/op	   26439 B/op	     608 allocs/op
+BenchmarkLocalStoreHistoryReplaceRead-2                     	     180	    641537 ns/op	   26442 B/op	     608 allocs/op
+BenchmarkLocalStoreHistoryReplaceRead-2                     	     199	    590379 ns/op	   26440 B/op	     608 allocs/op
+BenchmarkLocalStoreUserFacts-2                              	     277	    387961 ns/op	    5303 B/op	     164 allocs/op
+BenchmarkLocalStoreUserFacts-2                              	     288	    403917 ns/op	    5168 B/op	     164 allocs/op
+BenchmarkLocalStoreUserFacts-2                              	     316	    403484 ns/op	    5168 B/op	     164 allocs/op
+BenchmarkLocalStoreChecklistCreateTickListResetExcluded-2   	     146	    773990 ns/op	   11449 B/op	     298 allocs/op
+BenchmarkLocalStoreChecklistCreateTickListResetExcluded-2   	     183	    746516 ns/op	   11442 B/op	     298 allocs/op
+BenchmarkLocalStoreChecklistCreateTickListResetExcluded-2   	     157	    841944 ns/op	   11449 B/op	     298 allocs/op
+BenchmarkLocalStoreReminderCreateClaimSentResetExcluded-2   	     140	    857061 ns/op	   14513 B/op	     252 allocs/op
+BenchmarkLocalStoreReminderCreateClaimSentResetExcluded-2   	     141	    922776 ns/op	   14516 B/op	     252 allocs/op
+BenchmarkLocalStoreReminderCreateClaimSentResetExcluded-2   	     146	    860737 ns/op	   14517 B/op	     253 allocs/op
+BenchmarkLocalStoreCustomResponse-2                         	     627	    169727 ns/op	        20.00 payload_bytes	    6304 B/op	     100 allocs/op
+BenchmarkLocalStoreCustomResponse-2                         	     639	    203147 ns/op	        20.00 payload_bytes	    6303 B/op	     100 allocs/op
+BenchmarkLocalStoreCustomResponse-2                         	     680	    183993 ns/op	        20.00 payload_bytes	    6304 B/op	     100 allocs/op
+BenchmarkLocalStoreCustomMediaCommand-2                     	     776	    152188 ns/op	    3425 B/op	      96 allocs/op
+BenchmarkLocalStoreCustomMediaCommand-2                     	     744	    141993 ns/op	    3425 B/op	      96 allocs/op
+BenchmarkLocalStoreCustomMediaCommand-2                     	     706	    142422 ns/op	    3425 B/op	      96 allocs/op
+BenchmarkLocalStoreGroupSettingsFeatures-2                  	     301	    390079 ns/op	    9030 B/op	     172 allocs/op
+BenchmarkLocalStoreGroupSettingsFeatures-2                  	     285	    393222 ns/op	    9029 B/op	     172 allocs/op
+BenchmarkLocalStoreGroupSettingsFeatures-2                  	     315	    365589 ns/op	    9029 B/op	     172 allocs/op
+BenchmarkLocalStoreGroupScheduleUpsertDue-2                 	     399	    338695 ns/op	    4252 B/op	      97 allocs/op
+BenchmarkLocalStoreGroupScheduleUpsertDue-2                 	     382	    319981 ns/op	    4252 B/op	      97 allocs/op
+BenchmarkLocalStoreGroupScheduleUpsertDue-2                 	     373	    325042 ns/op	    4252 B/op	      97 allocs/op
+BenchmarkLocalStoreBotActionsAppendGetListResetExcluded-2   	     159	    840703 ns/op	    9354 B/op	     262 allocs/op
+BenchmarkLocalStoreBotActionsAppendGetListResetExcluded-2   	     177	    798441 ns/op	    9352 B/op	     262 allocs/op
+BenchmarkLocalStoreBotActionsAppendGetListResetExcluded-2   	     156	    849699 ns/op	    9352 B/op	     262 allocs/op
+BenchmarkLocalStoreOwnerMutationRead-2                      	     492	    284023 ns/op	    3737 B/op	     102 allocs/op
+BenchmarkLocalStoreOwnerMutationRead-2                      	     439	    266207 ns/op	    3736 B/op	     102 allocs/op
+BenchmarkLocalStoreOwnerMutationRead-2                      	     428	    266784 ns/op	    3735 B/op	     102 allocs/op
+BenchmarkLocalStoreOwnerProfilePage-2                       	    1086	    104320 ns/op	   17264 B/op	     263 allocs/op
+BenchmarkLocalStoreOwnerProfilePage-2                       	    1057	    111870 ns/op	   17264 B/op	     263 allocs/op
+BenchmarkLocalStoreOwnerProfilePage-2                       	    1140	    117512 ns/op	   17264 B/op	     263 allocs/op
+BenchmarkLocalStoreModerationState-2                        	     277	    491604 ns/op	    5656 B/op	     152 allocs/op
+BenchmarkLocalStoreModerationState-2                        	     260	    503945 ns/op	    5656 B/op	     152 allocs/op
+BenchmarkLocalStoreModerationState-2                        	     314	    477150 ns/op	    5655 B/op	     152 allocs/op
+BenchmarkLocalStoreGroupStatsBatch-2                        	     651	    195807 ns/op	        20.00 members	    8728 B/op	     214 allocs/op
+BenchmarkLocalStoreGroupStatsBatch-2                        	     618	    198110 ns/op	        20.00 members	    8728 B/op	     214 allocs/op
+BenchmarkLocalStoreGroupStatsBatch-2                        	     556	    206461 ns/op	        20.00 members	    8728 B/op	     214 allocs/op
+BenchmarkLocalStoreViewOnceRetention-2                      	     230	    502017 ns/op	      1408 payload_bytes	    5352 B/op	      82 allocs/op
+BenchmarkLocalStoreViewOnceRetention-2                      	     270	    452151 ns/op	      1408 payload_bytes	    5352 B/op	      82 allocs/op
+BenchmarkLocalStoreViewOnceRetention-2                      	     277	    464400 ns/op	      1408 payload_bytes	    5352 B/op	      82 allocs/op
+BenchmarkLocalStoreOwnerLists/badword_add_list_delete-2     	     406	    399562 ns/op	    5789 B/op	     174 allocs/op
+BenchmarkLocalStoreOwnerLists/badword_add_list_delete-2     	     330	    374613 ns/op	    5807 B/op	     174 allocs/op
+BenchmarkLocalStoreOwnerLists/badword_add_list_delete-2     	     328	    398739 ns/op	    5784 B/op	     174 allocs/op
+BenchmarkLocalStoreOwnerLists/audio_append_list_delete-2    	     412	    396053 ns/op	    3129 B/op	      81 allocs/op
+BenchmarkLocalStoreOwnerLists/audio_append_list_delete-2    	     363	    367661 ns/op	    3127 B/op	      81 allocs/op
+BenchmarkLocalStoreOwnerLists/audio_append_list_delete-2    	     368	    342158 ns/op	    3128 B/op	      81 allocs/op
+BenchmarkLocalStoreHistoryPrefixAIChatIDs-2                 	     543	    247467 ns/op	   13744 B/op	     377 allocs/op
+BenchmarkLocalStoreHistoryPrefixAIChatIDs-2                 	     372	    285825 ns/op	   13744 B/op	     377 allocs/op
+BenchmarkLocalStoreHistoryPrefixAIChatIDs-2                 	     530	    212449 ns/op	   13744 B/op	     377 allocs/op
+BenchmarkLocalStoreCompactPrefixResetExcluded-2             	     357	    321809 ns/op	    3463 B/op	     101 allocs/op
+BenchmarkLocalStoreCompactPrefixResetExcluded-2             	     327	    337144 ns/op	    3463 B/op	     101 allocs/op
+BenchmarkLocalStoreCompactPrefixResetExcluded-2             	     378	    325699 ns/op	    3464 B/op	     101 allocs/op
+BenchmarkLocalStoreBulkAIInteractive-2                      	     198	    646235 ns/op	   26356 B/op	     660 allocs/op
+BenchmarkLocalStoreBulkAIInteractive-2                      	     169	    659252 ns/op	   26362 B/op	     660 allocs/op
+BenchmarkLocalStoreBulkAIInteractive-2                      	     182	    677874 ns/op	   26392 B/op	     660 allocs/op
+BenchmarkLocalStoreResetAIAllChatsResetExcluded-2           	     414	    339355 ns/op	    1536 B/op	      35 allocs/op
+BenchmarkLocalStoreResetAIAllChatsResetExcluded-2           	     386	    349454 ns/op	    1536 B/op	      35 allocs/op
+BenchmarkLocalStoreResetAIAllChatsResetExcluded-2           	     434	    371529 ns/op	    1536 B/op	      35 allocs/op
+BenchmarkLocalStoreAFKTags-2                                	     270	    432711 ns/op	    3899 B/op	     103 allocs/op
+BenchmarkLocalStoreAFKTags-2                                	     393	    452093 ns/op	    3897 B/op	     103 allocs/op
+BenchmarkLocalStoreAFKTags-2                                	     343	    375456 ns/op	    3898 B/op	     103 allocs/op
+BenchmarkLocalStoreRateLimitDenied-2                        	     711	    196009 ns/op	    2834 B/op	      75 allocs/op
+BenchmarkLocalStoreRateLimitDenied-2                        	     615	    229259 ns/op	    2836 B/op	      75 allocs/op
+BenchmarkLocalStoreRateLimitDenied-2                        	     588	    214461 ns/op	    2836 B/op	      75 allocs/op
+BenchmarkLocalStoreReservationExpiry-2                      	     403	    361695 ns/op	    1017 B/op	      30 allocs/op
+BenchmarkLocalStoreReservationExpiry-2                      	     355	    313999 ns/op	    1017 B/op	      30 allocs/op
+BenchmarkLocalStoreReservationExpiry-2                      	     390	    323216 ns/op	    1018 B/op	      30 allocs/op
+PASS
