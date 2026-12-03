@@ -49,9 +49,10 @@
   `go test -count=1 -shuffle=on -p 1 -parallel 1 ./...` all exit 0. Full suite
   output: `C:\Users\Rhin\AppData\Local\Temp\opencode\quote-final-full-test.log`.
   Local preview `qc-reply-only-preview.png` visually confirms `GGG` header,
-  neutral gray bubble, updated reaction and focused Reply capsule. Pending:
-  latest renderer is not deployed yet; device + VPS perf verification and
-  image-size/pixel equivalence on real WhatsApp remain unverified.
+  neutral gray bubble, updated reaction and focused Reply capsule. Commit
+  `c510a87d583e6e62ae0766bcfefd2717bfad39b7` pushed to `main`; local/remote
+  refs match and worktree is clean. Not deployed: device + VPS perf verification
+  and final image appearance on real WhatsApp remain pending operator approval.
 
 ## iOS quote composition port — 2026-12-03 (correction after first deploy)
 
