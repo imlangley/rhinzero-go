@@ -1,5 +1,58 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## iOS quote follow-up — quoted speaker, iOS 26 details, performance (2026-12-03)
+
+- Operator's device screenshot confirms the reply-only sticker rendered its
+  quoted text but omitted the quoted group member name; typed `.qc <text>`
+  already showed the command sender. Read-only VPS `journalctl` query covering
+  the prior deployment found successful `.qc` command latencies 3,989, 1,349,
+  and 1,355 ms. Those are whole-dispatch timings, not render measurements; the
+  newest bounded log window had 66 records but no new `.qc/.iqc` timing entries.
+  No log records the omitted display name, which is intentionally not logged.
+- Root cause: reply-only `iosQuoteName` depended on `app-data` profile rows.
+  Passive group members often have no named profile; quoted LIDs may be
+  stanza-unpaired and cannot key the phone profile. The typed path instead
+  uses current envelope `PushName`, hence the difference. Fix now tries at most
+  two stanza-proven candidates (paired PN, then raw participant), current
+  sender push name for exact-namespace self matches, existing named profile,
+  and WhatsApp's local contact push name / store-paired alternate. It never
+  guesses across PN/LID digit strings, scans group rosters, or prints a JID;
+  unknown stays blank, network untouched. Also fixed the headless sqlstore test
+  fixture so it initializes real local contact/LID stores before use.
+- External references researched and source/version scoped in
+  `C:\Users\Rhin\AppData\Local\Temp\opencode\wa-ios26-reference-research.md`.
+  WABetaInfo reports the released iOS 26.35.10.16 beta message menu (2026-09-03)
+  and wider App Store 26.35.72 Liquid Glass rollout (2026-09-10); Apple's HIG
+  says Liquid Glass belongs in the functional/control layer, not message
+  content. Updated only two supported screenshot details: the reaction's
+  seventh visible “most-used” slot is 💯 (asset already embedded), and Reply
+  has the lighter inset capsule in the message menu. Preserve the operator's
+  direct WhatsApp screenshot color for group name and the explicit neutral
+  dark-gray incoming bubble `rgba(38,38,40,0.92)`. Exact tint/radius tokens are
+  not published; menu actions/language and quote-bar appearance remain the
+  private Canvas reference, not proven universal WA/iOS 26 values. Assets,
+  dates, direct source excerpts, qualifications and visual limits are in the
+  research artifact; no claim of native private-token/device parity.
+- Latency: exact-geometry glass panel cache is bounded to four immutable
+  surfaces and cold-vs-hot pixels are regression-tested. Added `RenderImage`
+  + image-to-sticker path so `.qc/.iqc` skips 1024 PNG encode/decode, retaining
+  the existing resize, native-WebP, EXIF, byte limit and overflow fallback.
+  Local Windows i5-12500H, Go 1.27.4, GOMAXPROCS=2, SF-Pro, warm 8-iteration
+  same-input pipeline sample: old PNG path 179.56 ms/op, 33.16 MB/op,
+  6,251 allocs; new image path 152.29 ms/op, 27.09 MB/op, 4,934 allocs
+  (about 15% faster, 18% less allocation traffic for this short sample). An
+  earlier 6-iteration run included a cold cache miss (341.94 vs 119.82 ms/op);
+  do not compare that cold/warm-mixed run to the warm values. No VPS, concurrent
+  load, upload or device latency measured.
+- Gates after changes: `go build ./...`, `go vet ./...`, `golangci-lint run`
+  (0 issues), focused quote/ffmpeg/commands/adapter-name tests and
+  `go test -count=1 -shuffle=on -p 1 -parallel 1 ./...` all exit 0. Full suite
+  output: `C:\Users\Rhin\AppData\Local\Temp\opencode\quote-final-full-test.log`.
+  Local preview `qc-reply-only-preview.png` visually confirms `GGG` header,
+  neutral gray bubble, updated reaction and focused Reply capsule. Pending:
+  latest renderer is not deployed yet; device + VPS perf verification and
+  image-size/pixel equivalence on real WhatsApp remain unverified.
+
 ## iOS quote composition port — 2026-12-03 (correction after first deploy)
 
 - Operator rejected the first local renderer: it drew only a bubble instead of

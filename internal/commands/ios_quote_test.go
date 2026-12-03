@@ -2,14 +2,44 @@ package commands
 
 // ios_quote_test.go — reply-sourced .qc/.iqc: an empty text with a quoted
 // message renders that message as the bubble content; no text and no quote is
-// still a usage miss.
+// still a usage miss. The quoted speaker's name comes from trusted local state
+// (stanza-proven self pair, stored profile, live contact/LID store), never from
+// the requester's name or JID digits.
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"path/filepath"
 	"testing"
 
+	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
+
+// localNameMedia is the live-adapter seam for tests: the same fakeMedia plus a
+// per-JID local display-name table.
+type localNameMedia struct {
+	*fakeMedia
+	names map[string]string
+}
+
+func (m *localNameMedia) LocalDisplayName(_ context.Context, jid string) string {
+	return m.names[jid]
+}
+
+// cancelingNameMedia cancels the command context while the resolver reads,
+// proving a canceled resolution never reaches render/send.
+type cancelingNameMedia struct {
+	*fakeMedia
+	cancel context.CancelFunc
+}
+
+func (m *cancelingNameMedia) LocalDisplayName(context.Context, string) string {
+	m.cancel()
+	return "Dimas"
+}
 
 func TestIQCReplyWithoutTextUsesQuotedContent(t *testing.T) {
 	h := newMediaToolsHarness(t)
@@ -25,6 +55,10 @@ func TestIQCReplyWithoutTextUsesQuotedContent(t *testing.T) {
 	}
 	if len(h.media.stickers) != 1 {
 		t.Fatalf("stickers = %d, want 1", len(h.media.stickers))
+	}
+	st := h.media.stickers[0]
+	if !bytes.HasPrefix(st, []byte("RIFF")) || len(st) > ffmpeg.MaxStickerBytes {
+		t.Fatalf("sticker = %d bytes, not a bounded WebP", len(st))
 	}
 	if h.gets != 0 || len(h.postBodies) != 0 {
 		t.Fatalf("reply path touched the network: gets=%d posts=%d", h.gets, len(h.postBodies))
@@ -50,5 +84,237 @@ func TestQCReplyWithoutContentIsUsage(t *testing.T) {
 	_ = requireUsage(t, h.m.deps.qcCmd()(context.Background(), cc))
 	if len(h.media.stickers) != 0 {
 		t.Fatal("empty reply content must not render a sticker")
+	}
+}
+
+// TestQCReplyOtherSpeakerResolvesQuotedName is the device regression: an empty
+// .qc reply to another group member renders their text with THEIR name, read
+// from the live adapter's local contact/LID store, not the requester's name.
+func TestQCReplyOtherSpeakerResolvesQuotedName(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.deps.Media = &localNameMedia{fakeMedia: h.media, names: map[string]string{"998877@lid": "Dimas"}}
+	cc := h.cc("qc", ingest.MediaNone, "")
+	cc.Envelope.IsGroup = true
+	cc.Envelope.SenderJID = "628111@s.whatsapp.net"
+	cc.Envelope.SenderLID = "111@lid"
+	cc.Envelope.PushName = "Raka"
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "info mabar malam ini ges", Participant: "998877@lid"}
+
+	in, err := h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.SenderName != "Dimas" {
+		t.Fatalf("bubble name = %q, want Dimas", in.SenderName)
+	}
+	if in.Text != "info mabar malam ini ges" || in.Quote != nil {
+		t.Fatalf("reply-sourced bubble = %q quote=%v", in.Text, in.Quote)
+	}
+
+	if err := h.m.deps.qcCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("qc reply: %v", err)
+	}
+	if len(h.media.stickers) != 1 {
+		t.Fatalf("stickers = %d, want 1", len(h.media.stickers))
+	}
+}
+
+// TestQCReplySelfQuoteUsesSenderPushName covers the stanza-proven self pair in
+// both directions: the quote participant may be the sender's LID or its phone
+// form; neither may be matched by digit similarity.
+func TestQCReplySelfQuoteUsesSenderPushName(t *testing.T) {
+	for _, tc := range []struct{ name, participant, alt string }{
+		{"lid form", "111@lid", ""},
+		{"paired phone form", "111@lid", "628111@s.whatsapp.net"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			cc := h.cc("qc", ingest.MediaNone, "")
+			cc.Envelope.SenderJID = "628111@s.whatsapp.net"
+			cc.Envelope.SenderLID = "111@lid"
+			cc.Envelope.PushName = "Raka"
+			cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "pesan sendiri", Participant: tc.participant}
+			cc.Envelope.QuotedParticipantAlt = tc.alt
+
+			in, err := h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "", "")
+			if err != nil {
+				t.Fatalf("input: %v", err)
+			}
+			if in.SenderName != "Raka" {
+				t.Fatalf("bubble name = %q, want Raka", in.SenderName)
+			}
+		})
+	}
+}
+
+// TestQCReplyPrefersPairedPhoneCandidate proves the stanza-verified phone form
+// wins when present, and an unknown phone form must not hide the usable raw
+// participant name. An unpaired LID still resolves through its own namespace.
+func TestQCReplyPrefersPairedPhoneCandidate(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	names := map[string]string{}
+	names["998877@lid"] = "Dimas LID"
+	names["628998877@s.whatsapp.net"] = "Dimas"
+	h.m.deps.Media = &localNameMedia{fakeMedia: h.media, names: names}
+	cc := h.cc("qc", ingest.MediaNone, "")
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "halo", Participant: "998877@lid"}
+	cc.Envelope.QuotedParticipantAlt = "628998877@s.whatsapp.net"
+
+	in, err := h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.SenderName != "Dimas" {
+		t.Fatalf("paired form name = %q, want Dimas", in.SenderName)
+	}
+
+	// The paired phone form is unknown here: fall through to the raw LID name
+	// instead of dropping a name the stanza already proved.
+	delete(names, "628998877@s.whatsapp.net")
+	in, err = h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.SenderName != "Dimas LID" {
+		t.Fatalf("raw fallback after unknown alt = %q, want Dimas LID", in.SenderName)
+	}
+
+	cc.Envelope.QuotedParticipantAlt = ""
+	in, err = h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.SenderName != "Dimas LID" {
+		t.Fatalf("raw LID fallback = %q, want Dimas LID", in.SenderName)
+	}
+}
+
+// TestQCReplySelfQuoteFallsBackWhenPushNameEmpty: a stanza-proven self quote
+// with no current push name still tries the stored/local name instead of
+// stopping at the empty requester name.
+func TestQCReplySelfQuoteFallsBackWhenPushNameEmpty(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.deps.Media = &localNameMedia{fakeMedia: h.media, names: map[string]string{"111@lid": "Raka Lama"}}
+	cc := h.cc("qc", ingest.MediaNone, "")
+	cc.Envelope.SenderJID = "628111@s.whatsapp.net"
+	cc.Envelope.SenderLID = "111@lid"
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "pesan sendiri", Participant: "111@lid"}
+
+	in, err := h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.SenderName != "Raka Lama" {
+		t.Fatalf("self fallback name = %q, want Raka Lama", in.SenderName)
+	}
+}
+
+// TestQCReplySameDigitsLIDIsNotSender: equal digits in different namespaces
+// are different people; the requester's push name must not leak onto them.
+func TestQCReplySameDigitsLIDIsNotSender(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("qc", ingest.MediaNone, "")
+	cc.Envelope.SenderJID = "628111@s.whatsapp.net"
+	cc.Envelope.SenderLID = "999@lid"
+	cc.Envelope.PushName = "Raka"
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "halo", Participant: "628111@lid"}
+
+	in, err := h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.SenderName != "" {
+		t.Fatalf("same-digit LID matched sender: %q", in.SenderName)
+	}
+}
+
+// TestQCReplyCanceledDuringNameResolutionDoesNotSend: cancellation observed by
+// the name source aborts before render/send.
+func TestQCReplyCanceledDuringNameResolutionDoesNotSend(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.m.deps.Media = &cancelingNameMedia{fakeMedia: h.media, cancel: cancel}
+	cc := h.cc("qc", ingest.MediaNone, "")
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "halo", Participant: "998877@lid"}
+
+	err := h.m.deps.qcCmd()(ctx, cc)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(h.media.stickers) != 0 {
+		t.Fatalf("stickers = %d, want 0 after cancellation", len(h.media.stickers))
+	}
+}
+
+// TestQCReplyMissingNameStaysBlank: an unknown speaker omits the name row; the
+// requester's push name is never substituted, and the sticker still sends.
+func TestQCReplyMissingNameStaysBlank(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("qc", ingest.MediaNone, "")
+	cc.Envelope.PushName = "Raka"
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "halo", Participant: "998877@lid"}
+
+	in, err := h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.SenderName != "" {
+		t.Fatalf("unknown speaker name = %q, want blank", in.SenderName)
+	}
+	if err := h.m.deps.qcCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("qc reply: %v", err)
+	}
+	if len(h.media.stickers) != 1 {
+		t.Fatalf("stickers = %d, want 1", len(h.media.stickers))
+	}
+}
+
+// TestQCTextKeepsSenderAndResolvesQuotedName proves the typed path is
+// unchanged (bubble = requester) and its inner quote uses the same corrected
+// quoted-speaker source.
+func TestQCTextKeepsSenderAndResolvesQuotedName(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.m.deps.Media = &localNameMedia{fakeMedia: h.media, names: map[string]string{"998877@lid": "Dimas"}}
+	cc := h.cc("qc", ingest.MediaNone, "halo semua")
+	cc.Envelope.PushName = "Raka"
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "info mabar", Participant: "998877@lid"}
+
+	in, err := h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "halo semua", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.Text != "halo semua" || in.SenderName != "Raka" {
+		t.Fatalf("typed bubble = %q by %q", in.Text, in.SenderName)
+	}
+	if in.Quote == nil || in.Quote.SenderName != "Dimas" || in.Quote.Text != "info mabar" {
+		t.Fatalf("inner quote = %+v", in.Quote)
+	}
+}
+
+// TestQCReplyUsesStoredProfileName keeps the existing hydration path: a stored
+// profile push name is enough even when the live adapter has no contact row.
+func TestQCReplyUsesStoredProfileName(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	ctx := context.Background()
+	db, err := store.Open(ctx, store.Options{AppDataPath: filepath.Join(t.TempDir(), "qc.sqlite")})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer db.Close()
+	const who = "628998877@s.whatsapp.net"
+	if _, err := db.GetOrCreateProfile(ctx, who, "Dimas"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	h.m.deps.DB = db
+	cc := h.cc("qc", ingest.MediaNone, "")
+	cc.Envelope.Quoted = &ingest.QuotedMessage{Text: "halo", Participant: who}
+
+	in, err := h.m.deps.iosQuoteInput(ctx, cc.Envelope, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.SenderName != "Dimas" {
+		t.Fatalf("profile name = %q, want Dimas", in.SenderName)
 	}
 }

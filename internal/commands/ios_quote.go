@@ -17,6 +17,14 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
+// localNameSource is the optional live-WhatsApp surface behind Deps.Media. It
+// resolves one exact participant's display name from local device state only
+// (whatsmeow contact push names and its verified LID/PN pairing); it never
+// queries the network and never equates LID and PN digits. "" = unknown.
+type localNameSource interface {
+	LocalDisplayName(ctx context.Context, jid string) string
+}
+
 // iosQuoteSticker renders and sends one local iOS quote sticker. The caller
 // owns the lease; this function only reports work/no-work and real failures.
 // Empty text is allowed only when the inbound replies to a message: that
@@ -24,7 +32,6 @@ import (
 // quote. Text + reply keeps the replied message as the quote block.
 func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext, text, timestamp string) error {
 	env := cc.Envelope
-	text = strings.TrimSpace(text)
 	if d.Media == nil {
 		return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
 	}
@@ -32,42 +39,21 @@ func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext,
 		return err
 	}
 
-	in := quote.Input{Group: env.IsGroup, Timestamp: timestamp}
-	if text == "" {
-		if env.Quoted == nil {
-			return &dispatch.UsageError{Message: iqcUsage}
-		}
-		content := strings.TrimSpace(env.Quoted.Text)
-		if content == "" {
-			content = strings.TrimSpace(ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted))
-		}
-		if content == "" {
-			return &dispatch.UsageError{Message: iqcUsage}
-		}
-		in.Text = truncateRunes(content, maxMediaToolText)
-		in.SenderName = d.iosQuoteName(ctx, env)
-	} else {
-		if len([]rune(text)) > maxMediaToolText {
-			return &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
-		}
-		in.Text = text
-		in.SenderName = env.PushName
-		if env.Quoted != nil {
-			q := &quote.Quote{Text: env.Quoted.Text}
-			if strings.TrimSpace(q.Text) == "" {
-				q.Text = ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted)
-			}
-			q.SenderName = d.iosQuoteName(ctx, env)
-			in.Quote = q
-		}
+	in, err := d.iosQuoteInput(ctx, env, text, timestamp)
+	if err != nil {
+		return err
 	}
-
-	pngBytes, err := quote.Render(in)
+	// A resolver read may observe cancellation mid-build; never render or send
+	// after that.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	img, err := quote.RenderImage(in)
 	if err != nil {
 		cc.MarkMediaFailed()
 		return fmt.Errorf("qc render: %w", err)
 	}
-	webp, _, err := ffmpeg.ConvertToSticker(ctx, pngBytes, false, d.stickerMetadata())
+	webp, _, err := ffmpeg.ConvertImageToSticker(ctx, img, d.stickerMetadata())
 	if err != nil {
 		cc.MarkMediaFailed()
 		return fmt.Errorf("qc sticker: %w", err)
@@ -76,6 +62,42 @@ func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext,
 		return mediaSendFailed(cc, "qc send", err)
 	}
 	return nil
+}
+
+// iosQuoteInput builds the exact render input. It is separate so tests prove
+// the command-to-render names/text instead of only counting sent stickers.
+func (d *Deps) iosQuoteInput(ctx context.Context, env ingest.Envelope, text, timestamp string) (quote.Input, error) {
+	in := quote.Input{Group: env.IsGroup, Timestamp: timestamp}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		if env.Quoted == nil {
+			return quote.Input{}, &dispatch.UsageError{Message: iqcUsage}
+		}
+		content := strings.TrimSpace(env.Quoted.Text)
+		if content == "" {
+			content = strings.TrimSpace(ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted))
+		}
+		if content == "" {
+			return quote.Input{}, &dispatch.UsageError{Message: iqcUsage}
+		}
+		in.Text = truncateRunes(content, maxMediaToolText)
+		in.SenderName = d.iosQuoteName(ctx, env)
+		return in, nil
+	}
+	if len([]rune(text)) > maxMediaToolText {
+		return quote.Input{}, &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
+	}
+	in.Text = text
+	in.SenderName = env.PushName
+	if env.Quoted != nil {
+		q := &quote.Quote{Text: env.Quoted.Text}
+		if strings.TrimSpace(q.Text) == "" {
+			q.Text = ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted)
+		}
+		q.SenderName = d.iosQuoteName(ctx, env)
+		in.Quote = q
+	}
+	return in, nil
 }
 
 // truncateRunes bounds reply-sourced text without rejecting it; the quoted
@@ -88,26 +110,61 @@ func truncateRunes(s string, max int) string {
 	return string(r[:max]) + "…"
 }
 
-// iosQuoteName resolves a display name for the quoted speaker. It never shows
-// a phone/LID userpart: an unknown name stays empty and the quote block simply
-// omits the name row.
+// iosQuoteName resolves the quoted speaker's own display name from trusted
+// local state. It tries at most two stanza-proved candidates (the paired phone
+// form, then the raw participant): the current push name when that candidate
+// is the sender, then the stored profile, then the live adapter's local
+// contact/LID store. It never shows a phone/LID userpart and never derives one
+// namespace from the other's digits: an unknown name stays empty and the quote
+// block omits the name row.
 func (d *Deps) iosQuoteName(ctx context.Context, env ingest.Envelope) string {
-	who := env.Quoted.Participant
-	if env.QuotedParticipantAlt != "" {
-		who = env.QuotedParticipantAlt
-	}
-	if who == "" {
+	if env.Quoted == nil {
 		return ""
 	}
-	if credits.CanonicalUserJID(who) == credits.CanonicalUserJID(env.SenderJID) {
-		return strings.TrimSpace(env.PushName)
+	candidates := make([]string, 0, 2)
+	add := func(raw string) {
+		jid := credits.CanonicalUserJID(raw)
+		if jid == "" {
+			return
+		}
+		for _, seen := range candidates {
+			if seen == jid {
+				return
+			}
+		}
+		candidates = append(candidates, jid)
 	}
-	if d.DB == nil {
-		return ""
+	add(env.QuotedParticipantAlt)
+	add(env.Quoted.Participant)
+
+	for _, who := range candidates {
+		if ctx.Err() != nil {
+			return ""
+		}
+		if sameQuoteUser(who, env.SenderJID) || sameQuoteUser(who, env.SenderLID) {
+			if name := strings.TrimSpace(env.PushName); name != "" {
+				return name
+			}
+		}
+		if d.DB != nil {
+			if p, err := d.DB.GetProfile(ctx, who); err == nil && p != nil {
+				if name := strings.TrimSpace(p.PushName); name != "" {
+					return name
+				}
+			}
+		}
+		if src, ok := d.Media.(localNameSource); ok {
+			if name := strings.TrimSpace(src.LocalDisplayName(ctx, who)); name != "" {
+				return name
+			}
+		}
 	}
-	p, err := d.DB.GetProfile(ctx, credits.CanonicalUserJID(who))
-	if err != nil || p == nil {
-		return ""
-	}
-	return strings.TrimSpace(p.PushName)
+	return ""
+}
+
+// sameQuoteUser compares two personal JIDs in their canonical namespaces; an
+// empty side never matches.
+func sameQuoteUser(a, b string) bool {
+	ca := credits.CanonicalUserJID(a)
+	return ca != "" && ca == credits.CanonicalUserJID(b)
 }

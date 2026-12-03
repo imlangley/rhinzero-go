@@ -263,6 +263,64 @@ func (w *waAdapter) ownJIDs() (types.JID, types.JID) {
 	return w.client.Store.GetJID(), w.client.Store.GetLID()
 }
 
+// LocalDisplayName resolves one participant's display name from local device
+// state only: the exact whatsmeow contact push name, then the LID/PN form the
+// device store itself paired, then that form's stored profile. It never issues
+// a network call, never reads FullName/BusinessName (operator-private labels),
+// and never derives one namespace from the other's digits; "" = unknown (a
+// name this device has never observed stays blank, never a network lookup).
+func (w *waAdapter) LocalDisplayName(ctx context.Context, raw string) string {
+	if w == nil || w.client == nil || w.client.Store == nil {
+		return ""
+	}
+	jid, err := types.ParseJID(strings.TrimSpace(raw))
+	if err != nil || jid.User == "" {
+		return ""
+	}
+	if jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer {
+		return ""
+	}
+	jid = jid.ToNonAD()
+	if name := w.contactPushName(ctx, jid); name != "" {
+		return name
+	}
+	// An uninitialized/unpaired device has no LID map; never call through nil.
+	if w.client.Store.LIDs == nil {
+		return ""
+	}
+	alt, err := w.client.Store.GetAltJID(ctx, jid)
+	if err != nil || alt.IsEmpty() {
+		return ""
+	}
+	alt = alt.ToNonAD()
+	if name := w.contactPushName(ctx, alt); name != "" {
+		return name
+	}
+	if w.db != nil {
+		if p, err := w.db.GetProfile(ctx, alt.String()); err == nil && p != nil {
+			return strings.TrimSpace(p.PushName)
+		}
+	}
+	return ""
+}
+
+// contactPushName reads one stored push name; a missing row or a placeholder
+// value is simply unknown.
+func (w *waAdapter) contactPushName(ctx context.Context, jid types.JID) string {
+	if w.client.Store.Contacts == nil {
+		return ""
+	}
+	info, err := w.client.Store.Contacts.GetContact(ctx, jid)
+	if err != nil {
+		return ""
+	}
+	name := strings.TrimSpace(info.PushName)
+	if name == "" || name == "-" || name == "username" || strings.ContainsRune(name, '@') {
+		return ""
+	}
+	return name
+}
+
 // Send delivers a waE2E.Message proto to chatJID via SendProto with the
 // required interactive nodes (v1 sendContent for ContactsArrayMessage etc.).
 func (w *waAdapter) Send(ctx context.Context, chatJID string, msg *waE2E.Message) error {
