@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -211,6 +212,22 @@ func TestAPIClientRejectsBadEnvelopeAndMedia(t *testing.T) {
 	}
 }
 
+// A media-fetch failure must keep its transport cause: a 429 during
+// materialization is still a rate limit, not an opaque "media rejected".
+func TestAPIClientMediaFetchKeepsCause(t *testing.T) {
+	client := apiClient(t, nil, nil)
+	client.Fetch = func(_ context.Context, raw string, _ int64) ([]byte, error) {
+		if strings.Contains(raw, "/api/") {
+			return apiJSON(t, map[string]any{"data": map[string]any{"dlink": "https://cdn.example/x.mp4"}}), nil
+		}
+		return nil, fmt.Errorf("%w: HTTP 429", ErrRateLimited)
+	}
+	_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, t.TempDir())
+	if !errors.Is(err, ErrAPIMediaRejected) || !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("err = %v, want ErrAPIMediaRejected + ErrRateLimited", err)
+	}
+}
+
 func TestAPIClientRejectsPrivateMediaURLBeforeFetch(t *testing.T) {
 	calls := []apiFetchCall{}
 	client := apiClient(t, nil, &calls)
@@ -262,8 +279,8 @@ func TestAPIPlatformSupportMatrix(t *testing.T) {
 	}{
 		{PlatformYouTube, true}, {PlatformTikTok, true}, {PlatformFacebook, true},
 		{PlatformInstagram, true}, {PlatformPinterest, true},
-		{PlatformVimeo, false}, {PlatformTwitch, false}, {PlatformSoundCloud, false},
-		{PlatformBandcamp, false}, {PlatformMixcloud, false}, {PlatformReddit, false}, {PlatformX, false},
+		{PlatformSoundCloud, false},
+		{PlatformBandcamp, false}, {PlatformMixcloud, false}, {PlatformReddit, false}, {PlatformX, false}, {PlatformSpotify, false},
 	} {
 		if got := APIPlatformSupported(tc.platform); got != tc.want {
 			t.Errorf("APIPlatformSupported(%s) = %v, want %v", tc.platform, got, tc.want)

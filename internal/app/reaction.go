@@ -165,12 +165,6 @@ func reactionDownloadRoute(raw string) (string, bool) {
 		return "ytdlp", true
 	case host == "mixcloud.com" || strings.HasSuffix(host, ".mixcloud.com"):
 		return "ytdlp", true
-	case host == "vimeo.com" || strings.HasSuffix(host, ".vimeo.com"):
-		return "ytdlp", true
-	case host == "dailymotion.com" || strings.HasSuffix(host, ".dailymotion.com"):
-		return "ytdlp", true
-	case host == "twitch.tv" || strings.HasSuffix(host, ".twitch.tv"):
-		return "ytdlp", true
 	case host == "reddit.com" || strings.HasSuffix(host, ".reddit.com"):
 		return "ytdlp", true
 	case host == "mediafire.com" || strings.HasSuffix(host, ".mediafire.com"):

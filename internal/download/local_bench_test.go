@@ -55,7 +55,6 @@ func BenchmarkLocalDownloadPlanForURL(b *testing.B) {
 		{"https://www.facebook.com/share/p/1/", PlatformFacebook, StatusSupported, ModeGallery, ResolverGalleryDL, ResolverYTDLP, true},
 		{"https://www.instagram.com/reel/x/", PlatformInstagram, StatusSupported, ModeMixed, ResolverYTDLP, ResolverGalleryDL, false},
 		{"https://x.com/a/status/1/photo/1", PlatformX, StatusSupported, ModeGallery, ResolverGalleryDL, ResolverYTDLP, true},
-		{"https://vimeo.com/1", PlatformVimeo, StatusSupported, ModeVideo, ResolverYTDLP, ResolverNone, false},
 		{"https://open.spotify.com/track/x", PlatformSpotify, StatusCustomOnly, ModeAudio, ResolverNone, ResolverNone, false},
 		{"https://mediafire.com/x", PlatformMediaFire, StatusCustomOnly, ModeUnknown, ResolverNone, ResolverNone, false},
 		{"https://example.com/x", PlatformUnknown, StatusUnknown, ModeUnknown, ResolverNone, ResolverNone, false},
@@ -92,7 +91,7 @@ func BenchmarkLocalDownloadBuildYTDLPArgs(b *testing.B) {
 }
 
 func BenchmarkLocalDownloadBuildYTDLPArgsAudio(b *testing.B) {
-	input, dir := "https://vimeo.com/123", b.TempDir()
+	input, dir := "https://soundcloud.com/bench/track", b.TempDir()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

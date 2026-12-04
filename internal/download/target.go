@@ -17,24 +17,21 @@ import (
 type Platform string
 
 const (
-	PlatformUnknown     Platform = ""
-	PlatformYouTube     Platform = "youtube"
-	PlatformTikTok      Platform = "tiktok"
-	PlatformFacebook    Platform = "facebook"
-	PlatformVimeo       Platform = "vimeo"
-	PlatformDailymotion Platform = "dailymotion"
-	PlatformTwitch      Platform = "twitch"
-	PlatformSoundCloud  Platform = "soundcloud"
-	PlatformBandcamp    Platform = "bandcamp"
-	PlatformMixcloud    Platform = "mixcloud"
-	PlatformInstagram   Platform = "instagram"
-	PlatformX           Platform = "x"
-	PlatformReddit      Platform = "reddit"
-	PlatformPinterest   Platform = "pinterest"
-	PlatformSpotify     Platform = "spotify"
-	PlatformMediaFire   Platform = "mediafire"
-	PlatformGitHub      Platform = "github"
-	PlatformRednote     Platform = "rednote"
+	PlatformUnknown    Platform = ""
+	PlatformYouTube    Platform = "youtube"
+	PlatformTikTok     Platform = "tiktok"
+	PlatformFacebook   Platform = "facebook"
+	PlatformSoundCloud Platform = "soundcloud"
+	PlatformBandcamp   Platform = "bandcamp"
+	PlatformMixcloud   Platform = "mixcloud"
+	PlatformInstagram  Platform = "instagram"
+	PlatformX          Platform = "x"
+	PlatformReddit     Platform = "reddit"
+	PlatformPinterest  Platform = "pinterest"
+	PlatformSpotify    Platform = "spotify"
+	PlatformMediaFire  Platform = "mediafire"
+	PlatformGitHub     Platform = "github"
+	PlatformRednote    Platform = "rednote"
 )
 
 // Resolver names the local downloader a plan may select. ResolverNone means
@@ -167,7 +164,6 @@ var shortlinkHosts = map[string]struct{}{
 	"t.co":              {},
 	"on.soundcloud.com": {},
 	"redd.it":           {},
-	"dai.ly":            {},
 	"ig.me":             {}, // extension
 }
 
@@ -314,12 +310,6 @@ func platformForHost(host string) Platform {
 		return PlatformTikTok
 	case hostMatches(host, []string{"facebook.com", "fb.watch", "fb.com"}):
 		return PlatformFacebook
-	case hostMatches(host, []string{"vimeo.com"}):
-		return PlatformVimeo
-	case hostMatches(host, []string{"dailymotion.com", "dai.ly"}):
-		return PlatformDailymotion
-	case hostMatches(host, []string{"twitch.tv"}):
-		return PlatformTwitch
 	case hostMatches(host, []string{"soundcloud.com"}):
 		return PlatformSoundCloud
 	case hostMatches(host, []string{"bandcamp.com"}):

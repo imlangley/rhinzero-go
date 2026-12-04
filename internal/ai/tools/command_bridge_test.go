@@ -34,9 +34,10 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 	tools := NewCommandTools(func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error) {
 		return ai.ToolResult{Content: "ok"}, nil
 	})
-	// 76 source actions minus native memory_save and 9 inventory-only rows.
-	if len(tools) != 66 {
-		t.Fatalf("tools = %d, want 66", len(tools))
+	// 73 source actions (76 minus the removed Vimeo/Dailymotion/Twitch URL
+	// rules) minus native memory_save and 9 inventory-only rows.
+	if len(tools) != 63 {
+		t.Fatalf("tools = %d, want 63", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {

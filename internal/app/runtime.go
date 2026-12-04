@@ -222,6 +222,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		ImageEditP:   aiProvider,
 		Queue:        ytQueue,
 		GalleryQueue: galQueue,
+		Logger:       a.Logger,
 	}
 	lyricsDeps = cmdDeps
 	toolDeps = cmdDeps

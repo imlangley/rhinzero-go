@@ -27,6 +27,9 @@ type fakeDownloadExec struct {
 	// size, when > 0, makes the fabricated output file exactly this many bytes
 	// (used to exercise the caller's RAM cap).
 	size int
+	// failNext makes the next N download calls fail like a generic subprocess
+	// error, so a test can exercise the one transport recovery.
+	failNext int
 	// metadata, when set, is returned by the metadata-only yt-dlp invocation.
 	// It is not a download call and must not pollute recorded args.
 	metadata string
@@ -43,7 +46,14 @@ func (f *fakeDownloadExec) Run(_ context.Context, opts download.ExecOptions) (st
 	f.calls = append(f.calls, append([]string{}, opts.Args...))
 	f.bins = append(f.bins, opts.Binary)
 	size := f.size
+	fail := f.failNext > 0
+	if fail {
+		f.failNext--
+	}
 	f.mu.Unlock()
+	if fail {
+		return "", "", download.ErrSubprocessFailed
+	}
 
 	if opts.Dir == "" {
 		return "", "", errors.New("download test fake requires an isolated output directory")

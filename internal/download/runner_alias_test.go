@@ -26,20 +26,20 @@ func mkCookieDir(t *testing.T, names ...string) string {
 func TestCookieCandidatesURLSpecific(t *testing.T) {
 	dir := mkCookieDir(t, "instagram-cookies.txt", "reddit-cookies.txt")
 
-	ig := resolveCookieFile("https://www.instagram.com/p/x", YTDLPOptions{CookiesDir: dir}, true)
+	ig := ResolveCookieFile("https://www.instagram.com/p/x", YTDLPOptions{CookiesDir: dir}, true)
 	if filepath.Base(ig) != "instagram-cookies.txt" {
 		t.Errorf("instagram URL picked %q, want instagram-cookies.txt", filepath.Base(ig))
 	}
-	rd := resolveCookieFile("https://www.reddit.com/r/x", YTDLPOptions{CookiesDir: dir}, true)
+	rd := ResolveCookieFile("https://www.reddit.com/r/x", YTDLPOptions{CookiesDir: dir}, true)
 	if filepath.Base(rd) != "reddit-cookies.txt" {
 		t.Errorf("reddit URL picked %q, want reddit-cookies.txt", filepath.Base(rd))
 	}
 	// A provider with no file of its own falls through to the generic exports,
 	// not to an unrelated provider's file.
 	writeFile(t, filepath.Join(dir, "cookies.txt"), "# merged\n")
-	other := resolveCookieFile("https://vimeo.com/1", YTDLPOptions{CookiesDir: dir}, true)
+	other := ResolveCookieFile("https://bandcamp.com/1", YTDLPOptions{CookiesDir: dir}, true)
 	if filepath.Base(other) != "cookies.txt" {
-		t.Errorf("vimeo URL picked %q, want the generic cookies.txt fallback", filepath.Base(other))
+		t.Errorf("bandcamp URL picked %q, want the generic cookies.txt fallback", filepath.Base(other))
 	}
 }
 
@@ -47,13 +47,14 @@ func TestCookieCandidatesURLSpecific(t *testing.T) {
 // (YouTube/Facebook) even when a provider/generic file exists, while gallery-dl
 // (respectIPBound=false) may still use them.
 func TestCookieRespectsIPBoundHosts(t *testing.T) {
-	dir := mkCookieDir(t, "cookies-active.txt")
+	dir := mkCookieDir(t, "youtube-cookies.txt", "cookies-active.txt")
 
-	if got := resolveCookieFile("https://www.youtube.com/watch?v=1", YTDLPOptions{CookiesDir: dir}, true); got != "" {
+	if got := ResolveCookieFile("https://www.youtube.com/watch?v=1", YTDLPOptions{CookiesDir: dir}, true); got != "" {
 		t.Errorf("yt-dlp on YouTube must skip cookies, got %q", got)
 	}
-	if got := resolveCookieFile("https://www.youtube.com/watch?v=1", YTDLPOptions{CookiesDir: dir}, false); got == "" {
-		t.Error("gallery-dl on YouTube may still use cookies; got none")
+	got := ResolveCookieFile("https://www.youtube.com/watch?v=1", YTDLPOptions{CookiesDir: dir}, false)
+	if filepath.Base(got) != "youtube-cookies.txt" {
+		t.Errorf("gallery-dl on YouTube picked %q, want youtube-cookies.txt", filepath.Base(got))
 	}
 }
 
@@ -62,7 +63,7 @@ func TestCookieRespectsIPBoundHosts(t *testing.T) {
 // under the temp dir instead of the bot root.
 func TestCookiePathIsAbsolute(t *testing.T) {
 	dir := mkCookieDir(t, "instagram-cookies.txt")
-	got := resolveCookieFile("https://www.instagram.com/p/x", YTDLPOptions{CookiesDir: dir}, true)
+	got := ResolveCookieFile("https://www.instagram.com/p/x", YTDLPOptions{CookiesDir: dir}, true)
 	if !filepath.IsAbs(got) {
 		t.Errorf("cookie path %q is not absolute", got)
 	}
@@ -72,7 +73,7 @@ func TestCookiePathIsAbsolute(t *testing.T) {
 func TestCookieExplicitFileWins(t *testing.T) {
 	dir := mkCookieDir(t, "instagram-cookies.txt")
 	explicit := filepath.Join(dir, "instagram-cookies.txt")
-	got := resolveCookieFile("https://example.com/x", YTDLPOptions{CookiesDir: dir, CookieFile: explicit}, true)
+	got := ResolveCookieFile("https://example.com/x", YTDLPOptions{CookiesDir: dir, CookieFile: explicit}, true)
 	if got != explicit {
 		t.Errorf("explicit CookieFile = %q, want %q", got, explicit)
 	}
@@ -84,7 +85,7 @@ func TestCookieExplicitFileWins(t *testing.T) {
 func TestCookieMissingExplicitFallsBack(t *testing.T) {
 	dir := mkCookieDir(t, "cookies.txt")
 	missing := filepath.Join(dir, "overrides", "ytdlp.txt")
-	got := resolveCookieFile("https://example.com/x", YTDLPOptions{CookiesDir: dir, CookieFile: missing}, true)
+	got := ResolveCookieFile("https://example.com/x", YTDLPOptions{CookiesDir: dir, CookieFile: missing}, true)
 	want := filepath.Join(dir, "cookies.txt")
 	if got != want {
 		t.Errorf("cookie path = %q, want existing fallback %q", got, want)
@@ -131,6 +132,15 @@ func TestSystemExecHelper(t *testing.T) {
 			if _, err := os.Stdout.Write(chunk); err != nil {
 				return
 			}
+		}
+	case "env":
+		// Print the proxy variables the child actually received so the parent
+		// can prove DisableProxy stripped inherited values.
+		for _, k := range []string{
+			"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+			"http_proxy", "https_proxy", "all_proxy", "no_proxy",
+		} {
+			_, _ = os.Stdout.WriteString(k + "=" + os.Getenv(k) + "\n")
 		}
 	}
 	os.Exit(0)

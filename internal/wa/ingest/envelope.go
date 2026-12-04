@@ -114,9 +114,8 @@ var urlPattern = regexp.MustCompile(`https?://[^\s)]+`)
 const maxURLTokenLength = 2048
 
 // bareURLTLDs is v1 URL_REGEX_FALLBACK's public TLD list. The source's list
-// excludes be/tv/ly, so youtu.be/twitch.tv/dai.ly are handled explicitly below
-// rather than by widening the TLD list (which would auto-upgrade unrelated
-// hosts).
+// excludes .be, so youtu.be is handled explicitly below rather than by widening
+// the TLD list (which would auto-upgrade unrelated hosts).
 var bareURLTLDs = map[string]struct{}{
 	"com": {}, "watch": {}, "net": {}, "org": {}, "it": {}, "xyz": {},
 	"id": {}, "co": {}, "io": {}, "ru": {}, "uk": {}, "kg": {}, "gov": {},
@@ -127,8 +126,9 @@ var bareURLTLDs = map[string]struct{}{
 
 // bareURLDownloaderHosts covers the supported downloader hosts whose TLD is
 // missing from v1's fallback list. This is a known-host exception, not a claim
-// that v1's regex supports every .be/.tv/.ly host.
-var bareURLDownloaderHosts = []string{"youtu.be", "twitch.tv", "dai.ly"}
+// that v1's regex supports every .be host. Removed downloader platforms
+// (twitch.tv, dai.ly) are intentionally absent so bare mentions stay text.
+var bareURLDownloaderHosts = []string{"youtu.be"}
 
 // ExtractURLs is the shared bounded URL scanner used by ingest and downstream
 // context consumers. It accepts absolute http(s) URLs and v1-style bare

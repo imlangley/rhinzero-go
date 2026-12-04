@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/wa"
@@ -106,11 +105,8 @@ func withRoutingExec(t *testing.T, exec download.ExecRunner) {
 	t.Helper()
 	prev := downloadExec
 	downloadExec = func() download.ExecRunner { return exec }
-	prevRetry := downloadRetry
-	downloadRetry = download.RetryConfig{Attempts: 1}
 	t.Cleanup(func() {
 		downloadExec = prev
-		downloadRetry = prevRetry
 	})
 }
 
@@ -556,7 +552,7 @@ func TestAPINotCalledForPlatformWithoutEndpoint(t *testing.T) {
 	api := &fakeAPIResolver{t: t}
 	withFakeAPI(t, api)
 	media := &captionRecordingMedia{fakeMedia: &fakeMedia{}}
-	err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://vimeo.com/123", planVideo)
+	err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://soundcloud.com/track/abc", planVideo)
 	if !errors.Is(err, download.ErrNoMedia) || len(api.calls) != 0 {
 		t.Fatalf("err=%v API calls=%d", err, len(api.calls))
 	}
@@ -584,45 +580,18 @@ func TestAPIMultiItemCaptionOnlyOnFirst(t *testing.T) {
 	}
 }
 
-func withRetryConfig(t *testing.T, cfg download.RetryConfig) {
-	t.Helper()
-	prev := downloadRetry
-	downloadRetry = cfg
-	t.Cleanup(func() { downloadRetry = prev })
-}
-
-func TestAPIRetriesTransientResolve(t *testing.T) {
+func TestAPITransientResolveSingleAttempt(t *testing.T) {
 	withRoutingExec(t, &routingExec{ytErr: download.ErrNoMedia})
 	withTargetPlan(t)
 	api := &fakeAPIResolver{
-		t: t,
-		errs: []error{
-			fmt.Errorf("download: API fetch: %w", download.ErrAPITransient),
-			fmt.Errorf("download: API fetch: %w", download.ErrAPITransient),
-			nil,
-		},
-		result: apiResult(
-			download.MediaMetadata{Title: "API Retry"},
-			download.APIItem{Mode: download.ModeVideo},
-		),
+		t:    t,
+		errs: []error{fmt.Errorf("download: API fetch: %w", download.ErrAPITransient)},
 	}
-	var sleeps []int
-	withRetryConfig(t, download.RetryConfig{Attempts: 3, Backoff: func(attempt int) time.Duration {
-		if len(api.calls) > 0 {
-			sleeps = append(sleeps, attempt)
-		}
-		return 0
-	}})
 	withFakeAPI(t, api)
 	media := &captionRecordingMedia{fakeMedia: &fakeMedia{}}
-	if err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planVideo); err != nil {
-		t.Fatal(err)
-	}
-	if len(api.calls) != 3 || len(media.videoCaptions) != 1 || !strings.Contains(media.videoCaptions[0], "API Retry") {
-		t.Fatalf("API calls=%d captions=%q", len(api.calls), media.videoCaptions)
-	}
-	if len(sleeps) != 2 || sleeps[0] != 1 || sleeps[1] != 2 {
-		t.Fatalf("API backoff calls = %v, want only between attempts", sleeps)
+	err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planVideo)
+	if !errors.Is(err, download.ErrAPITransient) || len(api.calls) != 1 || len(media.videos) != 0 {
+		t.Fatalf("API transient err=%v calls=%d videos=%d, want one call and no send", err, len(api.calls), len(media.videos))
 	}
 }
 
@@ -631,18 +600,11 @@ func TestAPIFailFastOnRateLimitAndPermanentResolve(t *testing.T) {
 		withRoutingExec(t, &routingExec{ytErr: download.ErrNoMedia})
 		withTargetPlan(t)
 		api := &fakeAPIResolver{t: t, errs: []error{cause}}
-		var apiSleeps []int
-		withRetryConfig(t, download.RetryConfig{Attempts: 3, Backoff: func(attempt int) time.Duration {
-			if len(api.calls) > 0 {
-				apiSleeps = append(apiSleeps, attempt)
-			}
-			return 0
-		}})
 		withFakeAPI(t, api)
 		media := &captionRecordingMedia{fakeMedia: &fakeMedia{}}
 		err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planVideo)
-		if !errors.Is(err, cause) || len(api.calls) != 1 || len(apiSleeps) != 0 {
-			t.Fatalf("cause=%v err=%v API calls=%d backoff=%v, want one call and no backoff", cause, err, len(api.calls), apiSleeps)
+		if !errors.Is(err, cause) || len(api.calls) != 1 {
+			t.Fatalf("cause=%v err=%v API calls=%d, want one call", cause, err, len(api.calls))
 		}
 	}
 }

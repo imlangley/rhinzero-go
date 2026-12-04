@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
@@ -110,6 +111,13 @@ type Deps struct {
 	// ResolveDownloadTarget optionally overrides URL→resolver planning. nil ⇒
 	// download.ResolveTarget (public-URL/shortlink guards unchanged).
 	ResolveDownloadTarget func(ctx context.Context, raw string) (download.Target, error)
+	// Logger carries safe downloader attempt/send telemetry (no URLs, cookie
+	// values, stderr or identities). nil ⇒ logging disabled.
+	Logger *slog.Logger
+	// downloadModes is the per-instance RAM memory of a winning proxy/cookie
+	// recovery mode. Lazy, bounded and nil-safe; never persisted.
+	downloadModes     *downloadModeCache
+	downloadModesOnce sync.Once
 
 	// EphemeralToggle drives one `.set ephemeral` change out to WhatsApp
 	// (account default + group sweep, v1 ephemeralPolicy). nil ⇒ config-only.

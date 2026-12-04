@@ -753,7 +753,7 @@ func TestAIParityDownloadActionMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("url10 real plan and typed cost", func(t *testing.T) {
+	t.Run("url7 real plan and typed cost", func(t *testing.T) {
 		cases := []struct {
 			source, url, command, cli, kind string
 			cost                            int64
@@ -764,9 +764,6 @@ func TestAIParityDownloadActionMatrix(t *testing.T) {
 			{"ig", "https://www.instagram.com/p/abc", "instagramdl", download.GalleryDLBinary, "image", 3, fx.png},
 			{"fb", "https://www.facebook.com/watch/?v=1", "facebookdl", download.YTDLPBinary, "video", 3, fx.video},
 			{"x", "https://x.com/a/status/1", "x", download.YTDLPBinary, "video", 3, fx.video},
-			{"vm", "https://vimeo.com/1", "vm", download.YTDLPBinary, "video", 4, fx.video},
-			{"dm", "https://www.dailymotion.com/video/x1", "dm", download.YTDLPBinary, "video", 4, fx.video},
-			{"tw", "https://www.twitch.tv/videos/1", "tw", download.YTDLPBinary, "video", 4, fx.video},
 			{"rd", "https://www.reddit.com/r/a/comments/x/y/", "rd", download.YTDLPBinary, "video", 4, fx.video},
 			{"sc", "https://soundcloud.com/a/b", "soundcloud", download.YTDLPBinary, "audio", 4, fx.m4a},
 		}

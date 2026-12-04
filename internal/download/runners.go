@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -33,6 +34,10 @@ type ExecOptions struct {
 	OutputCap int // max bytes of stdout/stderr to keep (default 128 KiB)
 	// Env appends extra "KEY=value" entries to the inherited environment.
 	Env []string
+	// DisableProxy strips every inherited HTTP(S)/ALL/NO proxy variable from
+	// the child environment and pins NO_PROXY=* instead. The parent environment
+	// is never modified.
+	DisableProxy bool
 }
 
 // Sentinel kinds for errors.Is-style classification. Every runner failure is
@@ -111,6 +116,14 @@ type YTDLPOptions struct {
 	// yt-dlp rejects an oversized file instead of writing it to disk first.
 	// <= 0 falls back to ytdlpMaxFileMB (v1 YTDLP_MAX_MB=150).
 	MaxFileMB int
+	// DisableCookies drops every cookie source, including an explicit
+	// CookieFile, for callers that need a cookie-less run.
+	DisableCookies bool
+	// DisableProxy forces a direct run: no proxy environment is inherited and
+	// yt-dlp gets --proxy "" to override any ambient setting.
+	DisableProxy bool
+	// NoRetry pins --retries 0 --fragment-retries 0 for a bounded one-shot run.
+	NoRetry bool
 }
 
 // GalleryDLOptions tunes one gallery-dl invocation.
@@ -121,6 +134,12 @@ type GalleryDLOptions struct {
 	ProxyURL   string
 	MaxItems   int
 	MaxFileMB  int
+	// DisableCookies drops every cookie source, including an explicit CookieFile.
+	DisableCookies bool
+	// DisableProxy forces a direct run and disables gallery-dl's proxy env lookup.
+	DisableProxy bool
+	// NoRetry pins --retries 0 for a bounded one-shot run.
+	NoRetry bool
 }
 
 // ytdlpLookPath is a test seam for runtime/ffmpeg discovery.
@@ -178,20 +197,28 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 	isYouTube := strings.Contains(strings.ToLower(input), "youtube.com") ||
 		strings.Contains(strings.ToLower(input), "youtu.be")
 
+	retries := "2"
+	if opts.NoRetry {
+		retries = "0"
+	}
 	args := []string{
 		"--ignore-config",
 		"--no-playlist",
 		"--no-warnings",
 		"--newline",
 		"--socket-timeout", "20",
-		"--retries", "2",
-		"--fragment-retries", "2",
+		"--retries", retries,
+		"--fragment-retries", retries,
 		"--max-filesize", fmt.Sprintf("%dM", maxFileMB),
 		"--match-filter", fmt.Sprintf("!is_live & duration <= %d", ytdlpMaxDurationSec),
 		"--paths", tempDir,
 		"-o", ytdlpOutputTemplate,
 		"--write-info-json",
 		"--print", "after_move:" + ytdlpFilePrefix + "%(filepath)s",
+	}
+	if opts.NoRetry {
+		// Extractor retries default to 3 and would outlive the zero CLI retries.
+		args = append(args, "--extractor-retries", "0")
 	}
 
 	// YouTube extraction needs an external JS runtime plus EJS scripts; v1
@@ -209,10 +236,14 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		args = append(args, "--ffmpeg-location", dir)
 	}
 
-	if cookiePath := resolveCookieFile(input, opts, true); cookiePath != "" {
+	if cookiePath := ResolveCookieFile(input, opts, true); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
-	if opts.ProxyURL != "" {
+	switch {
+	case opts.DisableProxy:
+		// An explicit empty value overrides any proxy inherited via env.
+		args = append(args, "--proxy", "")
+	case opts.ProxyURL != "":
 		args = append(args, "--proxy", opts.ProxyURL)
 	}
 	if isYouTube {
@@ -257,22 +288,29 @@ func BuildGalleryDLArgs(input, tempDir string, opts GalleryDLOptions) []string {
 	if maxFileMB <= 0 {
 		maxFileMB = galleryDLMaxFileMB
 	}
+	retries := "1"
+	if opts.NoRetry {
+		retries = "0"
+	}
 	args := []string{
 		"--ignore-config",
 		"--no-mtime",
 		"--sleep", "0",
 		"--sleep-request", "0",
-		"--retries", "1",
+		"--retries", retries,
 		"--filesize-max", fmt.Sprintf("%dM", maxFileMB),
 		"--range", fmt.Sprintf("1-%d", maxItems),
 		"--directory", tempDir,
 		"--filename", galleryDLOutputTemplate,
 		"--write-metadata",
 	}
-	if cookiePath := resolveCookieFile(input, opts.toCookieOpts(), false); cookiePath != "" {
+	if cookiePath := ResolveCookieFile(input, opts.toCookieOpts(), false); cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
-	if opts.ProxyURL != "" {
+	switch {
+	case opts.DisableProxy:
+		args = append(args, "-o", "extractor.proxy-env=false")
+	case opts.ProxyURL != "":
 		args = append(args, "--proxy", opts.ProxyURL)
 	}
 	args = append(args, input)
@@ -280,18 +318,24 @@ func BuildGalleryDLArgs(input, tempDir string, opts GalleryDLOptions) []string {
 }
 
 func (o GalleryDLOptions) toCookieOpts() YTDLPOptions {
-	return YTDLPOptions{CookiesDir: o.CookiesDir, CookieFile: o.CookieFile}
+	return YTDLPOptions{CookiesDir: o.CookiesDir, CookieFile: o.CookieFile, DisableCookies: o.DisableCookies}
 }
 
-// resolveCookieFile picks the cookie file for one invocation: an explicit
+// ResolveCookieFile picks the cookie file for one invocation: an explicit
 // path wins, otherwise the provider file for the download URL, then the merged
 // exports (v1 cookieRegistry#cookieCandidatesFor: provider-specific first,
 // generic last — never a blanket first-instagram file for an unrelated host).
 // Only file existence is consulted; cookie contents are never read.
 //
-// respectIPBound mirrors v1's per-resolver opt-out: yt-dlp drops cookies for
-// IP-bound hosts, gallery-dl keeps them as a last resort (different transport).
-func resolveCookieFile(input string, opts YTDLPOptions, respectIPBound bool) string {
+// DisableCookies drops every candidate, including an explicit CookieFile.
+//
+// respectIPBound is this deployment's local policy, not a universal provider
+// fact: yt-dlp opts out of replaying IP-bound sessions, while gallery-dl keeps
+// them as a last resort (different transport).
+func ResolveCookieFile(input string, opts YTDLPOptions, respectIPBound bool) string {
+	if opts.DisableCookies {
+		return ""
+	}
 	var candidates []string
 	// v1 filters every candidate by existsSync: a configured-but-missing jar
 	// falls through instead of making --cookies point at a nonexistent path.
@@ -326,10 +370,10 @@ func resolveCookieFile(input string, opts YTDLPOptions, respectIPBound bool) str
 
 // cookieCandidatesFor lists the cookie file names to try for a URL, ordered
 // provider-specific first then the merged exports (v1 PROVIDER_COOKIE_FILES +
-// GENERIC_COOKIE_FILES). With respectIPBound set, IP-bound hosts (YouTube,
-// Facebook) get NO candidates: replaying a session bound to the exporter's IP
-// makes extraction fail on content that downloads fine cookie-less (v1
-// IP_BOUND_HOSTS / respectIpBound).
+// GENERIC_COOKIE_FILES). With respectIPBound set, this deployment skips
+// IP-bound hosts (YouTube, Facebook): replaying a session bound to the
+// exporter's IP makes extraction fail on content that downloads fine
+// cookie-less. That skip is a local policy, not a universal provider rule.
 func cookieCandidatesFor(input string, respectIPBound bool) []string {
 	if respectIPBound && isIPBoundCookieHost(input) {
 		return nil
@@ -354,7 +398,7 @@ func providerCookieFileFor(input string) string {
 		{"reddit-cookies.txt", []string{"reddit.com", "redd.it"}},
 		{"x-cookies.txt", []string{"x.com", "twitter.com"}},
 		{"pinterest-cookies.txt", []string{"pinterest.com", "pin.it"}},
-		{"vimeo-cookies.txt", []string{"vimeo.com"}},
+		{"youtube-cookies.txt", []string{"youtube.com", "youtu.be", "music.youtube.com"}},
 		{"facebook-cookies.txt", []string{"facebook.com", "fb.watch", "fb.com"}},
 	} {
 		if hostMatches(host, entry.suffix) {
@@ -364,9 +408,9 @@ func providerCookieFileFor(input string) string {
 	return ""
 }
 
-// isIPBoundCookieHost reports whether a URL's host is in the IP-bound set
-// (v1 IP_BOUND_HOSTS). A bare non-URL input falls back to a substring check,
-// matching v1's hostnameOf-empty branch.
+// isIPBoundCookieHost reports whether a URL's host is in this deployment's
+// IP-bound set (v1 IP_BOUND_HOSTS, kept as a local policy). A bare non-URL input
+// falls back to a substring check, matching v1's hostnameOf-empty branch.
 func isIPBoundCookieHost(input string) bool {
 	host := hostnameOf(input)
 	if host != "" {
@@ -396,17 +440,87 @@ func hostMatches(host string, suffixes []string) bool {
 	return false
 }
 
+// maxCookieJarBytes caps the opaque jar copied into a job temp dir.
+const maxCookieJarBytes = 1 << 20
+
+// errCookieNotRegular rejects a symlink/device/directory cookie source.
+var errCookieNotRegular = errors.New("download: cookie file is not a regular file")
+
+// prepareCookies resolves the source jar for one invocation and copies it into
+// tempDir so the CLI can rewrite its own copy without touching the master jar.
+func prepareCookies(input, tempDir string, opts YTDLPOptions, respectIPBound bool) (string, error) {
+	return copyCookieJar(ResolveCookieFile(input, opts, respectIPBound), tempDir)
+}
+
+// copyCookieJar copies src (opaque bytes, never inspected) to a fresh 0600 file
+// in tempDir. An empty src means "no cookie". Invalid sources are rejected
+// rather than silently dropped, and the size cap is checked before writing.
+func copyCookieJar(src, tempDir string) (string, error) {
+	if src == "" {
+		return "", nil
+	}
+	info, err := os.Lstat(src)
+	if err != nil {
+		return "", fmt.Errorf("download: cookie file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %s", errCookieNotRegular, filepath.Base(src))
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		return "", fmt.Errorf("download: cookie file: %w", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxCookieJarBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("download: cookie file: %w", err)
+	}
+	if len(data) > maxCookieJarBytes {
+		return "", fmt.Errorf("%w: cookie file exceeds %d bytes", ErrFileTooLarge, maxCookieJarBytes)
+	}
+	out, err := os.CreateTemp(tempDir, ".rhin-cookies-*")
+	if err != nil {
+		return "", fmt.Errorf("download: cookie copy: %w", err)
+	}
+	name := out.Name()
+	if _, err := out.Write(data); err != nil {
+		_ = out.Close()
+		_ = os.Remove(name)
+		return "", fmt.Errorf("download: cookie copy: %w", err)
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("download: cookie copy: %w", err)
+	}
+	if err := os.Chmod(name, 0o600); err != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("download: cookie copy: %w", err)
+	}
+	return name, nil
+}
+
 // Run executes one yt-dlp download. input must already be SSRF-validated by
 // the caller (Queue.Submit does this); tempDir is the confined output dir.
 func (YTDLPRunner) Run(ctx context.Context, exec ExecRunner, input, tempDir string, opts YTDLPOptions) (string, error) {
+	cookiePath, err := prepareCookies(input, tempDir, opts, true)
+	if err != nil {
+		return "", err
+	}
+	// Point at the private copy only: clearing CookiesDir prevents the arg
+	// builder from resolving a different fallback candidate.
+	opts.CookieFile, opts.CookiesDir = cookiePath, ""
 	args := BuildYTDLPArgs(input, tempDir, opts)
-	out, _, err := exec.Run(ctx, ExecOptions{
-		Binary:   YTDLPBinary,
-		Args:     args,
-		Dir:      tempDir,
-		Timeout:  ytdlpTimeoutMs,
-		ProxyURL: opts.ProxyURL,
-	})
+	execOpts := ExecOptions{
+		Binary:       YTDLPBinary,
+		Args:         args,
+		Dir:          tempDir,
+		Timeout:      ytdlpTimeoutMs,
+		DisableProxy: opts.DisableProxy,
+	}
+	if !opts.DisableProxy {
+		execOpts.ProxyURL = opts.ProxyURL
+	}
+	out, _, err := exec.Run(ctx, execOpts)
 	if err != nil {
 		return "", classifyYTDLPError(err)
 	}
@@ -429,18 +543,29 @@ func (GalleryDLRunner) Run(ctx context.Context, exec ExecRunner, input, tempDir 
 // RunAll reads finished files, not stdout: gallery-dl --print disables actual
 // downloading. Keep .part files enabled so interrupted bytes cannot look done.
 func (GalleryDLRunner) RunAll(ctx context.Context, runner ExecRunner, input, tempDir string, opts GalleryDLOptions) ([]string, error) {
+	cookiePath, prepErr := prepareCookies(input, tempDir, opts.toCookieOpts(), false)
+	if prepErr != nil {
+		return nil, prepErr
+	}
+	// Point at the private copy only: clearing CookiesDir prevents the arg
+	// builder from resolving a different fallback candidate.
+	opts.CookieFile, opts.CookiesDir = cookiePath, ""
 	args := BuildGalleryDLArgs(input, tempDir, opts)
 	bin := opts.Binary
 	if bin == "" {
 		bin = GalleryDLBinary
 	}
-	_, _, runErr := runner.Run(ctx, ExecOptions{
-		Binary:   bin,
-		Args:     args,
-		Dir:      tempDir,
-		Timeout:  galleryDLTimeoutMs,
-		ProxyURL: opts.ProxyURL,
-	})
+	execOpts := ExecOptions{
+		Binary:       bin,
+		Args:         args,
+		Dir:          tempDir,
+		Timeout:      galleryDLTimeoutMs,
+		DisableProxy: opts.DisableProxy,
+	}
+	if !opts.DisableProxy {
+		execOpts.ProxyURL = opts.ProxyURL
+	}
+	_, _, runErr := runner.Run(ctx, execOpts)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -652,6 +777,24 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 
 func (w *cappedWriter) String() string { return w.buf.String() }
 
+// stripProxyEnv removes every HTTP(S)/ALL/NO proxy entry (any case) so a child
+// started with DisableProxy cannot pick up an ambient proxy.
+func stripProxyEnv(env []string) []string {
+	out := env[:0]
+	for _, kv := range env {
+		key := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			key = kv[:i]
+		}
+		if strings.EqualFold(key, "http_proxy") || strings.EqualFold(key, "https_proxy") ||
+			strings.EqualFold(key, "all_proxy") || strings.EqualFold(key, "no_proxy") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // Run executes opts via os/exec. opts.Timeout (ms) bounds the run in addition
 // to ctx; when it elapses the child is killed and the returned error wraps the
 // context error so callers classify it as a timeout.
@@ -678,13 +821,24 @@ func (SystemExec) Run(ctx context.Context, opts ExecOptions) (string, string, er
 	stderr := &cappedWriter{limit: limit}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	if opts.ProxyURL != "" || len(opts.Env) > 0 {
-		env := os.Environ()
-		if opts.ProxyURL != "" {
-			env = append(env, "HTTP_PROXY="+opts.ProxyURL, "HTTPS_PROXY="+opts.ProxyURL,
-				"http_proxy="+opts.ProxyURL, "https_proxy="+opts.ProxyURL)
+	if opts.DisableProxy || opts.ProxyURL != "" || len(opts.Env) > 0 {
+		env := append(os.Environ(), opts.Env...)
+		switch {
+		case opts.DisableProxy:
+			// Direct mode: no inherited proxy may reach the child, and the
+			// wildcard NO_PROXY keeps any tool from finding a bypass. The
+			// parent environment stays untouched because os.Environ returns a copy.
+			env = stripProxyEnv(env)
+			env = append(env, "NO_PROXY=*", "no_proxy=*")
+		case opts.ProxyURL != "":
+			// Explicit proxy: strip every ambient proxy first so an inherited
+			// ALL_PROXY/NO_PROXY cannot bypass or override the configured one.
+			env = stripProxyEnv(env)
+			env = append(env,
+				"HTTP_PROXY="+opts.ProxyURL, "HTTPS_PROXY="+opts.ProxyURL, "ALL_PROXY="+opts.ProxyURL,
+				"http_proxy="+opts.ProxyURL, "https_proxy="+opts.ProxyURL, "all_proxy="+opts.ProxyURL,
+				"NO_PROXY=", "no_proxy=")
 		}
-		env = append(env, opts.Env...)
 		cmd.Env = env
 	}
 	err := cmd.Run()

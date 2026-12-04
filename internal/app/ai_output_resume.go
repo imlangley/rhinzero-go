@@ -73,7 +73,7 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 		}
 		if platform, found := strings.CutPrefix(kind, "download_platform:"); found {
 			switch platform {
-			case "youtube", "tiktok", "instagram", "facebook", "x", "vimeo", "dailymotion", "twitch", "reddit", "soundcloud", "bandcamp", "mixcloud", "ytmusic", "spotify", "mediafire", "pinterest":
+			case "youtube", "tiktok", "instagram", "facebook", "x", "reddit", "soundcloud", "bandcamp", "mixcloud", "ytmusic", "spotify", "mediafire", "pinterest":
 			default:
 				return &dispatch.UsageError{Message: "platform download tidak dikenal."}
 			}
