@@ -1,6 +1,21 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## Audio `.burik`/`.blur` >15s — operator correction WIP (2026-12-04)
+## DEPLOYED `abf44249cbb8` — uniform audio safety, no reply15s (2026-12-04)
+
+- Runtime `abf44249cbb8` committed/pushed directly main and deployed via
+  `deploy/update.ps1 -Apply` after gates below. Guard reply15s is now absent
+  in production. Go active, ready=true correct commit/version, WA connected,
+  NRestarts0, Node inactive; native Linux real16s reply MP3 test PASS.
+- Backup `.backups/update-20261204T042009Z-3e12cb12`, 713 entries, SHA256
+  `adbc9c89cd18e88d8db1425d090a5343ef3402cd4749a8af33d61343b11cecf5`.
+  Artifact/installed/running SHA256
+  `65007e32b8ae7bc72341fd9cef0c7ba8c8dc5e2c40bf3f9683581523e6087c98`;
+  effective cutoff1796358075685, SQLite read-only quick_check PASS. Independent
+  fresh ready/WA/hash/staticELF check PASS in `postdeploy.json`; no data restore/
+  pairing/Node start/unrelated service change. Device audio behavior and race
+  remain unverified. Ledger-only follow-up needs no further runtime restart.
+
+### Correction and verification trail
 
 - Operator rejected the copied v1 guard. Parent's decision to restore that
   legacy inconsistency was wrong: actual v1 `dispatcher.js:233-241` checks
