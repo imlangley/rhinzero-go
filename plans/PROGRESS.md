@@ -29,11 +29,16 @@
 - GoReleaser2.20.4 local `release --snapshot --clean` PASS (linux amd64/arm64,
   windows amd64, archives+checksums). CI run47303887021 PASS all jobs on the new
   pins: Lint2m25s, Linux+race10m27s (race with updated modules), Windows11m14s.
-- Release workflow v5 action parsed commits and created branch/commit but failed
-  at PR creation because the repository setting "GitHub Actions may
-  create/approve pull requests" is disabled (pre-existing, same class as earlier
-  run43422191795; setting NOT changed). Owner action required to enable it or
-  supply a token; not a stack regression.
+- Release workflow initially failed at PR creation because the repository
+  setting "GitHub Actions may create/approve pull requests" was disabled
+  (pre-existing, same class as earlier run43422191795). Owner explicitly
+  approved enabling it; form-encoded PUT echoed unchanged, JSON PUT returned
+  HTTP204 and GET confirmed `can_approve_pull_request_reviews=true` with
+  `default_workflow_permissions` kept `read`. Release rerun47303887081 PASS and
+  dispatch47306335613 PASS (release-please3m8s, goreleaser skipped), creating
+  PR#48 `chore(main): release 0.1.1` (open/mergeable). PR not merged: no
+  tag/release cut and remote goreleaser publish not exercised; local2.20.4
+  snapshot PASS.
 - Poppler stays Ubuntu24.04 security branch24.02: upstream26.12 has no official
   Linux binary; source build needs compiler/CMake install and C++23 build on the
   2vCPU/887MiB host, deliberately deferred. System Python/Node and Node v1
