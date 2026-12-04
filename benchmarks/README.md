@@ -38,6 +38,9 @@ rows, without replaying the 237 valid rows or the media matrix. It contains 331
 Go benchmark cases (three samples each) and 88 real-v1 component scenarios
 (three samples each); fake provider/WA/host-tool seams are not live performance.
 See [COMPONENT-RESULTS.md](COMPONENT-RESULTS.md) for a short interpretation.
+The later `.burik` v1 port supersedes the old `burik-level` and full-resolution
+`burik-512` code paths. Their recorded samples remain historical, not timings
+for the corrected image/video/audio command.
 Published evidence replaces the machine hostname with `benchmark-vps` and
 operator-local Windows paths with placeholders. `metadata-redaction.json`
 records original/public hashes; raw originals remain outside Git. CPU header

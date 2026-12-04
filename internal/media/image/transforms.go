@@ -22,26 +22,6 @@ func ResizeFit512(img image.Image) *image.NRGBA {
 	return imaging.Resize(img, StickerSide, StickerSide, imaging.Lanczos)
 }
 
-// ApplyBurik is the v1 deepfry look (task brief params: saturation boost,
-// sharpen, high-quality encode): fry the image at FULL resolution — no
-// downscale, output dimensions always equal the input's. Level (clamped
-// 1..10) scales the fry intensity only.
-func ApplyBurik(img image.Image, level int) *image.NRGBA {
-	if level < 1 {
-		level = 1
-	}
-	if level > 10 {
-		level = 10
-	}
-	if img.Bounds().Empty() {
-		return imaging.New(1, 1, color.NRGBA{})
-	}
-	out := imaging.AdjustSaturation(img, float64(100+level*15))
-	out = imaging.Sharpen(out, 0.5+float64(level)*0.25)
-	out = imaging.AdjustContrast(out, float64(level*4))
-	return out
-}
-
 // DecodeBounded decodes a single image only after validating its dimensions.
 // The input read is capped at maxBytes. DecodeConfig checks width and height
 // BEFORE image.Decode allocates the pixel buffer, so a crafted 50,000x50,000

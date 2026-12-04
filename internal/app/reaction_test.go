@@ -111,6 +111,19 @@ func TestPrepareReactionTranslate(t *testing.T) {
 	}
 }
 
+func TestPrepareReactionBurikAndBlurStayDistinct(t *testing.T) {
+	for _, tc := range []struct{ emoji, command string }{{"🧱", "burik"}, {"🌫", "blur"}} {
+		env, cache := reactionFixture(t, tc.emoji, "")
+		got, ok := (&App{}).prepareReaction(env, cache, time.Unix(reactionFixtureTime, 0))
+		if !ok || got.Command != tc.command {
+			t.Fatalf("%s resolved to %q, admitted=%v; want %q", tc.emoji, got.Command, ok, tc.command)
+		}
+		if got.Quoted == nil || got.Quoted.StanzaID != "target-1" || got.Quoted.Participant != reactionFixtureAuthor {
+			t.Fatalf("%s lost its trusted target: %+v", tc.emoji, got.Quoted)
+		}
+	}
+}
+
 func TestPrepareReactionKickUsesReactor(t *testing.T) {
 	for _, text := range []string{"target text", ""} {
 		env, cache := reactionFixture(t, "🦵🏽", text)

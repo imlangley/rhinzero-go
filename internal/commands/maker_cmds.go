@@ -1,6 +1,6 @@
 // maker_cmds.go — Milestone M4: sticker & image-maker command family
 // (.s/.swm/.burik/.smeme/.qc/.brat/.triggered). No-work paths (missing media,
-// missing text, missing .swm pack name, no media adapter, out-of-range level)
+// missing text, missing .swm pack name, no media adapter, unsupported media)
 // return a shared *dispatch.UsageError so the dispatcher owns the single hint
 // and the full refund; genuine processing/send failures return normally.
 package commands
@@ -11,7 +11,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
@@ -41,7 +40,7 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 			Category: "maker", Description: "Sticker dengan pack|author kustom",
 			Handler: deps.stickerCmd("wm")},
 		{Name: "burik", Aliases: []string{"burikan", "blur"},
-			Category: "maker", AllowReaction: true, Description: "Efek gambar burik/blur",
+			Category: "maker", AllowReaction: true, Description: "Gambar/video/audio jadi burik; `.blur` untuk blur",
 			Handler: deps.burikCmd()},
 		{Name: "smeme", Aliases: []string{"stickermeme", "stikermeme"},
 			Category: "maker", Description: "Sticker meme; `teks` bawah, `|teks` atas, atau `atas|bawah`",
@@ -320,55 +319,117 @@ func soundWaveform(pcm []byte) []byte {
 
 // ── .burik (burikan, blur) ─────────────────────────────────────────────────
 
+const (
+	// burikQuotedAudioSeconds is v1 maker.js:959 `etc.seconds: 15`; the v1
+	// dispatcher rejects a *replied* audio longer than this before download.
+	burikQuotedAudioSeconds = 15
+)
+
+var (
+	// burikQuotedAudioHint mirrors v1 messages.isExceedsAudio for `.burik`.
+	burikQuotedAudioHint = fmt.Sprintf("audio lu kegedean, usahain maksimal %d detik", burikQuotedAudioSeconds)
+	// burikInputHint is the no-work message when ffmpeg.Burik rejects the source
+	// itself (unreadable, over the INPUT byte/dimension/duration bound). OUTPUT
+	// cap failures keep their own cause and are reported as pipeline failures,
+	// never as this INPUT hint. The MiB figure is ffmpeg.MaxConvertInputBytes —
+	// the same bound Burik enforces, not an extra invented limit.
+	burikInputHint = fmt.Sprintf(
+		"media `.burik`/`.blur` ditolak: INPUT tidak terbaca atau melebihi batas (file %d MiB, sisi 8192 px, area 32 Mi piksel, durasi video/audio 600 detik); coba file lebih kecil",
+		ffmpeg.MaxConvertInputBytes>>20,
+	)
+	// burikAudioAdapterHint is the full-refund copy when the adapter lacks the
+	// explicit-MIME audio verb. It applies to EVERY burik audio/voice route
+	// (all MP3 non-PTT), so it must not suggest a voice-note workaround.
+	burikAudioAdapterHint = "adapter WhatsApp belum bisa kirim audio MP3 berlabel; `.burik` gambar/video masih bisa"
+)
+
+// burikQuotedAudioTooLong is the v1 quoted-audio guard. Only a real reply quote
+// is `is.quoted` (helpers/events.js:34-42); a reaction target is normalized into
+// env.Quoted by the Go bridge but v1 reads it through `is.reaction`, so v1
+// dispatcher.js:233-241 never fires for a reaction. Attached audio has no guard,
+// and a stale/text quote is not selected, so neither may reject attached media.
+func burikQuotedAudioTooLong(env ingest.Envelope) bool {
+	if env.Kind == ingest.KindReaction || env.Quoted == nil {
+		return false
+	}
+	info := env.Quoted.Media
+	if info.Kind != ingest.MediaAudio && info.Kind != ingest.MediaVoiceNote {
+		return false
+	}
+	return info.Seconds > burikQuotedAudioSeconds
+}
+
+// burikPlan maps the resolved input kind to the ffmpeg target. v1
+// maker.js:953-1047: image/sticker/animated -> JPEG (animated uses its first
+// frame), video/gif -> MP4, audio/voice -> MP3. Reaction never changes the
+// codec: reaction `mtype` is normalized audio, never "ptt", so every audio route
+// stays MP3 non-PTT (no Opus/PTT branch).
+func burikPlan(env ingest.Envelope) (target ffmpeg.Format, ok bool) {
+	switch converterMediaKind(env) {
+	case ingest.MediaImage, ingest.MediaSticker, ingest.MediaAnimatedSticker:
+		return ffmpeg.FormatJPEG, true
+	case ingest.MediaVideo, ingest.MediaGif:
+		return ffmpeg.FormatMP4, true
+	case ingest.MediaAudio, ingest.MediaVoiceNote:
+		return ffmpeg.FormatMP3, true
+	default:
+		return "", false
+	}
+}
+
 func (d *Deps) burikCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach gambar dengan caption `.burik [level 1-10]`"
+	const usage = " reply/attach gambar, video, atau audio dengan caption `.burik` (`.blur` buat blur)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		level, levelErr := burikLevel(cc.Envelope.Args)
-		if levelErr != nil {
-			return levelErr
+		env := cc.Envelope
+		target, ok := burikPlan(env)
+		if !ok {
+			return &dispatch.UsageError{Message: usage}
+		}
+		// v1 rejects a replied audio over 15s before downloading it.
+		if burikQuotedAudioTooLong(env) {
+			return &dispatch.UsageError{Message: burikQuotedAudioHint}
+		}
+		// v1 maker.js:993-997 sends audio with explicit mimetype "audio/mpeg"
+		// (non-PTT), so the adapter must expose that verb. Check it BEFORE the
+		// download: a missing verb is a cheap full refund, never wasted work.
+		var mimeSender AudioMimeSender
+		if target == ffmpeg.FormatMP3 {
+			cap, okCap := d.Media.(AudioMimeSender)
+			if !okCap {
+				return &dispatch.UsageError{Message: burikAudioAdapterHint}
+			}
+			mimeSender = cap
 		}
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
 		}
-		img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
+		out, err := ffmpeg.Burik(ctx, data, target, env.Command == "blur")
 		if err != nil {
+			if errors.Is(err, ffmpeg.ErrBurikInput) {
+				// INPUT policy, not a pipeline failure: keep the cause joined for
+				// logs while the dispatcher refunds in full and says one hint.
+				return errors.Join(&dispatch.UsageError{Message: burikInputHint}, err)
+			}
 			cc.MarkMediaFailed()
-			return fmt.Errorf("burik decode: %w", err)
+			return fmt.Errorf("burik: %w", err)
 		}
-		out := mediaimage.ApplyBurik(img, level)
-		var buf bytes.Buffer
-		// v1 re-encodes the fried image (ffmpeg -q:v 22 jpg). JPEG at quality
-		// 90 keeps the full-res result sharp without the PNG cloud cost.
-		if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: 90}); err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("burik encode: %w", err)
-		}
-		if err := d.Media.SendImage(ctx, cc.Envelope.ChatJID, quotedID, "", buf.Bytes()); err != nil {
-			return fmt.Errorf("burik send: %w", err)
+		switch target {
+		case ffmpeg.FormatJPEG:
+			if err := d.Media.SendImage(ctx, env.ChatJID, quotedID, "", out); err != nil {
+				return fmt.Errorf("burik send: %w", err)
+			}
+		case ffmpeg.FormatMP4:
+			if err := d.Media.SendVideo(ctx, env.ChatJID, quotedID, "", out); err != nil {
+				return fmt.Errorf("burik send: %w", err)
+			}
+		case ffmpeg.FormatMP3:
+			if err := mimeSender.SendAudioMime(ctx, env.ChatJID, quotedID, "audio/mpeg", out); err != nil {
+				return fmt.Errorf("burik send: %w", err)
+			}
 		}
 		return nil
 	}
-}
-
-// burikLevel reads the optional amplitude level for `.burik`. No argument uses
-// the v1 default (2); a present argument must be an integer in 1..10 — anything
-// else (non-numeric, overflow, out of range) is reported as a usage outcome
-// instead of silently falling back to the default. strconv.Atoi rejects
-// overflow rather than wrapping the way a hand-rolled digit loop would.
-func burikLevel(args []string) (int, error) {
-	const def, min, max = 2, 1, 10
-	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
-		return def, nil
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(args[0]))
-	if err != nil {
-		return 0, &dispatch.UsageError{Message: "level burik harus angka 1-10 ya (contoh `.burik 4`)"}
-	}
-	if n < min || n > max {
-		return 0, &dispatch.UsageError{Message: "level burik cuma 1-10 ya"}
-	}
-	return n, nil
 }
 
 // ── .smeme (stickermeme, stikermeme) ───────────────────────────────────────

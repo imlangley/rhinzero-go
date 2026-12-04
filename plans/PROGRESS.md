@@ -1,5 +1,108 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## `.burik` / `.blur` actual v1 port — WIP (2026-12-04)
+
+- Operator authorized immediate correction after device `.burik` failed at
+  03:37 WIB. Sanitized live log confirms `burik decode: media image: dimensions
+  exceed limit` on deployed `30bbc11eefa9`. Limit was INPUT width/height >4096,
+  before effect; current full-res saturation/sharpen/JPEG90 implementation was
+  a wrong port, not the requested low-quality image/video/audio behavior.
+- Starting clean `main` `c1c048949548b6336b79a795174d82107380cef0`; fresh read-only
+  v1 HEAD `e368ae356a5617e95df90e0504532b4a91b7ea09`. Source anchors:
+  `helpers/Events/maker.js:951-1047`, `helpers/eventHub/dispatcher.js:215-286`,
+  `toolkit/media/ffmpeg.js:110-198`, `helpers/reaction.js:201-206`.
+- Actual v1: no numeric level; fixed JPEG scale width 300/240/192/144 by source
+  width, noise16 and q22; video fps10/noise14/low bitrate with AAC; audio resample
+  8k->44.1k/MP3 24k. `.blur` uses boxblur12:2/q8 instead of burik downscale/noise.
+  Animated stickers yield a still JPEG. These are parity corrections, not an
+  unmeasured optimization/improvement claim.
+- Source-trace correction to parent's initial implementation brief: v1's
+  `trimVideo:true` only bypasses the >15s rejection; no video trim is applied.
+  Reaction audio mtype normalizes to `audio`, so v1 output is ordinary MP3,
+  not PTT. Both active writer lanes received the correction before handoff.
+  Shared Go byte/duration/pixel/timeout/resource bounds remain explicit safety
+  deviations; do not silently cut a whole video or claim unlimited inputs.
+- Read/edit-only lanes: media API `ffmpeg.Burik` + regressions, command routing +
+  usage/obsolete bench cases; parent owns all execution, image-helper removal,
+  reaction preservation, docs and deployment. No parallel tests/FFmpeg/builds;
+  GOMAXPROCS2, Go package/test concurrency1. Preserve unrelated code/state.
+- Parent found reaction `🌫` was forcibly remapped from `blur` to `burik`.
+  Regression RED reproduced (`TestPrepareReactionBurikAndBlurStayDistinct`),
+  then removed that remap, retaining target provenance. Removed obsolete
+  full-res ApplyBurik helper/tests; new real pipeline tests will prove parity.
+  Old burik benchmark timings remain historical, not current-pipeline evidence.
+- Verification plan: focused safety/usage/routing tests; real FFmpeg synthetic
+  JPEG over4096, video/audio/blur/static+animated sticker on native Linux VPS;
+  inspect actual dimensions/duration/codecs; serial full build/vet/test/lint;
+  commit/push clean main then authorized deploy with backup/cutoff/identity/
+  SQLite/WA checks. Device QA after deployment, not a prerequisite for it.
+- Resumed after operator's renewed instruction. Both original writer sessions
+  were confirmed idle before continuing the same sessions: media owns only
+  `burik.go`/`burik_test.go`; command owns only the burik handler/tests. Prior
+  media handoffs stopped mid-work and still had the incorrect 15s/Opus paths;
+  those are not accepted as complete. Parent rechecked source HEAD and dirty
+  scope, and reread maker/dispatcher/FFmpeg v1 paths. Parent's prior claims that
+  tools were unavailable were incorrect; repository and VPS access work.
+- Fresh read-only predeploy probe: Go active, Node inactive, NRestarts 0,
+  ready=true, WA connected, running commit still `30bbc11eefa9`; host FFmpeg
+  and FFprobe available. No service/data change. Evidence: approved temp
+  `burik-v1-final-20261204/predeploy.json`. New correction gates/deploy pending.
+- Command lane terminal handoff read back: v1 `helpers/events.js:34-42` selects
+  quoted media before reaction/attached; dispatcher only reads `is.quoted` for
+  the audio >15s guard. Go reaction synthesizes `env.Quoted`, so the new guard
+  explicitly excludes KindReaction. Nine small cases cover 15/16s, voice,
+  attached/text quote, quoted-vs-attached selection, video and reaction; input
+  policy retains UsageError + ErrBurikInput causes. Tests not yet executed.
+- Parent reconciliation: removed functional-test-as-benchmark wording from
+  route coverage; old `burik-level`/`burik-512` samples remain historical.
+  Added real dispatcher/ledger regression for quoted-audio refusal (full refund,
+  one hint, command count zero, duplicate not replayed). Scoped gofmt and
+  focused Windows tests PASS: ffmpeg, commands, app; GOMAXPROCS2/-p1/-parallel1.
+- Native Linux first gate used CGO0 cross-built package test binaries, private
+  `/var/tmp` fixture/home/tmp tree, clean environment and serial execution.
+  Scale ladder, 6000px PNG, dimensions/area/600s policy, manifest whitelist and
+  cancellation PASS. Four failures retained in `native-first.json`: three test
+  expectations used wrong ffprobe CSV field order (actual codec then type);
+  animated WebP failed before first-frame extraction because this host ffprobe
+  could not measure it. Same media session correcting these, not accepted yet.
+  Command native gate was not run after the media failure. No production change.
+- Parent scratch mistake: dot-sourcing deploy library overwrote a local `$root`
+  variable, writing two private scratch files under deploy/ and making the first
+  SCP source invalid. Inspected remote stage (no binary present), moved only
+  those two own scratch files to approved temp, then uploaded exact test binary
+  hashes. No service call, operator data access, or unknown remote test replay.
+- Media correction reconciled: bounded demuxer whitelist applies BEFORE input
+  opening in both probe and encode; animated WebP is canvas/RIFF checked then
+  first-frame normalized before probe, with the inherited 2048px pure-Go cap.
+  Actual ffprobe CSV codec/type order fixed in tests. Added MP4/MP3 post-encode
+  duration readback: size-capped short output is an operational failure, not a
+  successful truncated send or INPUT hint (0.25s codec rounding tolerance).
+- Final focused Windows gate PASS; final native Linux media + command gates
+  PASS (all `TestBurik*`, no skip). Includes actual 6000px JPEG and PNG ->300x50,
+  exact width thresholds, static/animated WebP, full16s video with H264/yuv420p
+  +AAC mono24kHz, MP3 stereo44.1kHz, distinct blur retaining source AAC, padded
+  manifest refusal, cancellation, byte/pixel/duration policy, MIME/non-PTT send,
+  quote16s/reaction guards and real SQL refund/dedupe. Logs and exact binary
+  hashes in approved temp `burik-v1-final-20261204/native-final.json`;
+  initial failures remain preserved. No new performance/latency claim.
+- Explicit remaining limits: source INPUT16MiB, side8192/area32Mi pixels,
+  video/audio600s, output16MiB; animated first-frame decode2048px. Go bounds
+  are deliberate safety deviations from v1, not proof v1 had equivalent caps.
+  Odd-sized `.blur` video retains exact v1 filter/encoder behavior and can be
+  refused by libx264; MP3 extraction from mismatched mixed tracks can be
+  conservatively refused by longest-source duration readback. No device/race/
+  live WA latency proof. Serial full gates launched; commit/push/deploy pending.
+- Final repo gates: `go build -p 1 ./...`, `go vet -p 1 ./...`,
+  `go test -p 1 -parallel 1 -count=1 -shuffle=on -timeout 10m ./...` PASS with
+  GOMAXPROCS2. First lint found one gocritic argOrder false-positive in the
+  whitelist test; replaced delimiter-string lookup with slices.Contains of
+  split entries, reran that exact test PASS, lint `--concurrency 2` now 0 issues.
+  All tracked/new Go gofmt check + `git diff --check` PASS. Runtime/native test
+  evidence remains valid (only test expression changed after the full suite).
+  Evidence under approved temp `burik-v1-final-20261204/`. Fresh fetch shows
+  HEAD == origin/main `c1c0489`, no divergence before release commit. No PR/
+  branch ceremony, dependency, persona, pricing, provider or production data edit.
+
 ## DEPLOYED `30bbc11eefa9` — QC crop, meme, group-list cooldown (2026-12-04)
 
 - Release commit `30bbc11eefa9db6ea0d1124e3bf0a6f8ce57d7aa` committed/pushed

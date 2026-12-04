@@ -48,7 +48,7 @@ Status: P=PARITY, M=MOCKED_UP, D=DEFERRED, R=REJECTED. Milestone = target; M7 = 
 | ngl | fake-ngl | maker.js:788 | Gambar fake NGL anonymous message | D | M7 | - |
 | emojimix | - | maker.js:870 | Gabung 2 emoji jadi 1 gambar | D | M7 | - |
 | pinkgreen | - | maker.js:903 | Efek pink/green pada gambar | D | M7 | - |
-| burik | burikan, blur | maker.js:922 | Efek burik/blur pada media | M | M4.3 | imaging |
+| burik | burikan, blur | maker.js:953-1047 | Degradasi JPEG/video/MP3 tetap; blur terpisah | M | M4.3 | Profil v1 FFmpeg + guard audio reply diuji terarah Windows/Linux; bukan level/deepfry full-res. Bounds/deviation di PROGRESS; device belum dicek. |
 | triggered | triggered-image, triggered-video | maker.js:1021 | Efek triggered GIF/video | M | M4.3 | ffmpeg |
 
 ### downloader.js - Milestone M5

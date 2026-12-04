@@ -55,6 +55,10 @@ fake boundaries. Raw samples and preflight are in `owner-admin-final/`.
   support microsecond rankings. Fixture resets are outside the timed interval.
 - The earlier media matrix is a separate dataset. Later QC crop changes its
   measured geometry; old QC timing is not evidence for the new framing.
+- The December 4 `.burik` v1 correction replaces the old level parser and
+  full-resolution `ApplyBurik` transform with the actual image/video/audio
+  FFmpeg profiles. Historical `burik-level`/`burik-512` rows are retained, but
+  do not measure or validate the corrected command. No new latency claim.
 - This is measurement and coverage evidence, not proof that every command is
   faster, all local helper functions were exercised, or all device behavior is
   correct. No performance optimization was inferred from missing tests.
