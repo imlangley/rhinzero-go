@@ -2,8 +2,17 @@
 
 Read-only version audit of the Go bot source, the running Linux artifact,
 effective host tools, downloader Python packages, and development/release tools.
-This is not an upgrade, compatibility test, vulnerability scan, or claim of
-feature parity. The separately authorized cwebp implementation is still WIP.
+The audit itself performed no upgrade, compatibility test, vulnerability scan,
+or claim of feature parity.
+
+> **Update status (2026-12-04, later the same day):** the follow-up batch was
+> applied. All 34 Go requirements match `@latest`; FFmpeg/ffprobe 9.1,
+> Node 26.14.0, private Python 3.15.2 + gallery-dl 1.32.21, cwebp 1.6.0,
+> GoReleaser 2.20.4 and the five CI action pins are committed/deployed.
+> Runtime `7031d20` passed readiness/WA/SQLite and native media gates.
+> Poppler stays on the Ubuntu 24.04 security branch (no official Linux binary
+> for 26.12; source build deferred). System Python/Node and the legacy Node v1
+> installation were not replaced. See `plans/PROGRESS.md` for evidence.
 
 ## Result
 

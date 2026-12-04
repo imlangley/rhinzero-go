@@ -1,5 +1,44 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## DEPLOYED 7031d20 — full bot stack refresh (2026-12-04)
+
+- All34 Go requirements now match Go proxy `@latest` (whatsmeow f9f3b1a,
+  sqlite1.64, goid, x/exp, pprof, go-strftime, modernc libc/memory). CI action
+  pins v7.0.1/v7.1.0/v9.3.0/v5.0.0/v7.3.0 and goreleaser2.20.4 committed.
+  FFmpeg9.1 small-plane `.blur` compatibility clamp included (shared filter only;
+  burik scale/noise/audio profiles unchanged).
+- One controlled apply through the existing stop/backup/cutoff/start/verify
+  engine plus reviewed activation hook. Backup
+  `.backups/update-20261204T090959Z-e85fbcfc`,714entries,
+  SHAafbced40e84031cdb7fce2bf2ddbdc96c04ef38c19f366beda8c4aea97554986;
+  `tool-paths/manifest.json` records3 tool entries (no prior `.bin` media tools).
+- Artifact/installed/running SHA
+  8df01190a73b25e57b186267ecc6626f724936aa5690d471d04013c0c5b46fb1;
+  cutoff1796375505000; SQLite quick_check PASS; ready6/6 commit7031d20; WA
+  connected; Go active/NRestarts0; Node v1 inactive; static ELF64 amd64.
+- Effective tools verified from the running process environment and as service
+  user: FFmpeg/probe n9.1 (`.bin`, hashes c969/c7a2), Node26.14.0
+  (`60d8c15f…`), cwebp1.6.0, yt-dlp2026.11.23, gallery-dl1.32.21 via private
+  wrapper, Python3.15.2. `GALLERY_DL_BINARY`/`YTDLP_JS_RUNTIME` overrides read
+  back in `/proc/<pid>/environ`; gallery updater logs `not_managed` (manual
+  updates), yt-dlp `up_to_date`; boot preflight pass.
+- Native media+commands test binaries rebuilt against updated modules PASS0skips
+  with FFmpeg9.1/cwebp1.6; public no-cookie gallery download9022B PASS; YouTube
+  Node26 smoke reached extractor but sign-in/bot challenge blocked success
+  (Node execution/version proven, YouTube extraction UNVERIFIED).
+- GoReleaser2.20.4 local `release --snapshot --clean` PASS (linux amd64/arm64,
+  windows amd64, archives+checksums). CI run47303887021 PASS all jobs on the new
+  pins: Lint2m25s, Linux+race10m27s (race with updated modules), Windows11m14s.
+- Release workflow v5 action parsed commits and created branch/commit but failed
+  at PR creation because the repository setting "GitHub Actions may
+  create/approve pull requests" is disabled (pre-existing, same class as earlier
+  run43422191795; setting NOT changed). Owner action required to enable it or
+  supply a token; not a stack regression.
+- Poppler stays Ubuntu24.04 security branch24.02: upstream26.12 has no official
+  Linux binary; source build needs compiler/CMake install and C++23 build on the
+  2vCPU/887MiB host, deliberately deferred. System Python/Node and Node v1
+  untouched. Device sticker/QC/alpha and SOCKS downloader paths remain unverified.
+
 ## Stack updates — staged/native PASS, final repo gate running (2026-12-04)
 
 - After verified cwebp deployment, parent updated all8 newer Go requirements
