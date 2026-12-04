@@ -48,8 +48,9 @@ const (
 	// burikNoiseImage and burikNoiseVideo are v1's distinct noise strengths.
 	burikNoiseImage = "noise=alls=16:allf=t+u"
 	burikNoiseVideo = "noise=alls=14:allf=t+u"
-	// burikBlurFilter is v1's `.blur` route: no burik scale/noise/fps.
-	burikBlurFilter = "boxblur=12:2,format=yuv420p"
+	// FFmpeg 9.1 requires radius < half each plane's size; keep v1's 12 otherwise.
+	burikBlurFilter = `boxblur=lr=min(12\,max(0\,min(w\,h)/2-1)):lp=2:` +
+		`cr=min(12\,max(0\,min(cw\,ch)/2-1)):ar=min(12\,max(0\,min(w\,h)/2-1)),format=yuv420p`
 	// burikAudioFilter is v1's audio crush before MP3 encoding.
 	burikAudioFilter = "aresample=8000,aresample=44100"
 )

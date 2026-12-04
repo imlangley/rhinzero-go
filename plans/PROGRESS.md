@@ -1,5 +1,65 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Stack updates — staged/native PASS, final repo gate running (2026-12-04)
+
+- After verified cwebp deployment, parent updated all8 newer Go requirements
+  with exact pins, go mod tidy/verify PASS. x/text correctly becomes direct;
+  no Go toolchain change. Focused WA/ingest/interactive/store/credits/config/media
+  PASS. Separate bounded CI lane terminal diff inspected: five action pins and
+  goreleaser2.20.4 only; local binary publisher SHA verified, version/check PASS.
+- Private Python3.15.2 Astral prebuilt+gallery1.32.21 and all seven wheel hashes
+  verified/staged; imports incl socks/ssl/sqlite PASS. No system Python/v1 edit.
+  FFmpeg/probe9.1 and Node26.14 already-staged archives publisher hashes verified;
+  no live PATH/env/tool swap yet.
+- Native media first run was parent's staging error: omitted fixture files and
+  BURIK_INTEGRATION flag. Corrected run then exposed REAL FFmpeg9.1 small-plane
+  boxblur radius constraint: old6.1.1 accepted radius12 at chroma48px height/2,
+  new9.1 rejects radius>=12. Raw old/new diagnostics preserved. Minimal shared
+  filter clamps each luma/chroma/alpha radius to min(12,max(0,planeSide/2-1));
+  normal images retain radius12, no audio/scale/noise profile changes. This is
+  update compatibility, not a fabricated speed improvement or V1 bug claim.
+  Unit exact-args and existing real64x48 video regression exercise clamp.
+- Parent's temporary `$stage` variable was overwritten by dot-sourced deploy
+  library; one read-only native invocation lacked structured output and one
+  SCP failed before upload. Corrected to `$nativeStage`, preserved existing
+  stage/results; no production operation replayed. Old command test executable
+  still held old blur constant; rebuilt only commands after fix, not expectations.
+- Final native ffmpeg and fresh commands binaries PASS with0skips, cwebp1.6,
+  FFmpeg/probe9.1: static/animated/MP4/MP3/Opus, full16s burik/audio non-PTT,
+  blur/video audio, decode caps, manifests/cancellation and credit refund/dedupe.
+  Evidence `stack-update-20261204/native-final.json` (media PASS, stale command
+  fail retained), `native-commands-final.json` (fresh command PASS), diagnostics.
+- Serial final build/vet/full shuffled15m-per-package tests/lint started after
+  changes reconciled. No stack commit/push/deploy yet. Remaining private tool
+  activation must back up old paths/unit config, verify effective selected tools
+  as service user, update cutoff and readiness/WA/SQLite; no v1/system swap.
+- Durable non-active tool stage `.tools/stack-20261204` now installed root-owned
+  with service-readable public code, FFmpeg/probe9.1 + Node26.14 exact executable
+  hashes, Python3.15.2/gallery1.32.21 wrapper version/import smoke PASS as service
+  user. No production PATH/selected wrapper changed yet; system Python/Node stay.
+- Public no-cookie/no-proxy gallery smoke downloaded Wikimedia Example.jpg9022B
+  with new wrapper PASS. Initial parent CLI flag used --timeout (invalid),
+  corrected to official --http-timeout; raw failure preserved. yt-dlp Node26.14
+  public YouTube smoke reached extractor but blocked by sign-in/bot challenge
+  (first fixture video unavailable); no live cookies read/copied or protection
+  bypass attempted. Node execution/version proven, YouTube success UNVERIFIED.
+
+## DEPLOYED 8c58e4b943dd — cwebp primary static encoder (2026-12-04)
+
+- Commit8c58e4b943dd cwebp change pushed main (HEAD==origin/main), reusable
+  deploy/update.ps1 -Apply succeeded with state preserved and one controlled
+  Go restart. Backup `.backups/update-20261204T080512Z-17354997`,714entries,
+  SHAa35730b5890749082ff842e403536e86443a42bdc9a226c16760c6ddc1f65a06.
+- Installed/running/local Linux artifact SHA256
+  c9596c79ed06e5bd648f11feaef1f824781eb53558c69b1376c8ff98fbe3ad96,
+  effective cutoff1796371598719, SQLite app-data+WA read-only quick_check PASS.
+  Independent postdeploy: ready6/6 correct commit/version, WA connected,
+  Go active/NRestarts0, Node inactive, static ELF64 amd64 no PT_INTERP/DYNAMIC,
+  cwebp1.6.0 on host. Evidence `cwebp-integration-20261204/deploy.log` and
+  postdeploy.json. Device sticker/QC/alpha appearance and race still unverified.
+- Cwebp completion condition met; begin separately authorized remaining stack
+  update batch now. No other runtime tool/module updated yet at this checkpoint.
+
 ## Cwebp integration — gates PASS, delivery pending (2026-12-04)
 
 - Same writer final handoff read and reconciled. Shared Runner dispatch now
