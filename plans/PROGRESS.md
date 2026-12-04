@@ -34,11 +34,11 @@
 - Correction: the earlier Python `urllib` Termai 403 was not the production
   client. The Go API client sets its own User-Agent and works for all four
   YouTube samples. Docs updated.
-- State: uncommitted, unpushed, no deploy/restart/config change. Production
-  still runs the old engine. Limits: HEVC TikTok playback on WhatsApp remains
-  device-unverified; YouTube local extraction still challenged on this host;
-  X photo posts pay one `unsupported` attempt; live cache-hit path not
-  exercised (unit coverage only).
+- State: commit `6226255`, pushed to `origin/main`; no deploy/restart/config
+  change. Production still runs the old engine. Limits: HEVC TikTok playback on
+  WhatsApp remains device-unverified; YouTube local extraction still challenged
+  on this host; X photo posts pay one `unsupported` attempt; live cache-hit path
+  not exercised (unit coverage only).
 
 ## RESEARCHED — per-platform proxy/cookie patterns, not a global rule (2026-12-04)
 
