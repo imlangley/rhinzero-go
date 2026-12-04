@@ -1,5 +1,31 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Proxy/cookie verification + activation (2026-12-04)
+
+- Operator corrected the earlier "no proxy/cookies" wording: SOCKS listener is
+  the persistent `warplb.service` WARP load balancer at127.0.0.1:1080, and five
+  provider cookie files exist under `.cookies` (facebook/instagram/reddit/
+  tiktok/x). Parent had not read cookie contents; no contents were printed.
+- Enabled `DOWNLOADER_PROXY=socks5://127.0.0.1:1080` (key was absent) with a
+  separate opaque `.env` backup `.backups/env-proxy-20261204T100945Z`, mode/
+  owner preserved. Controlled `deploy/update.ps1 -Apply` at `68d558ff912a`
+  succeeded: backup `update-20261204T100956Z-de28e083` (716 entries), cutoff
+  `1796379083904`, ready6/6, WA connected, installed/running hash match;
+  running env reads back proxy, gallery wrapper, Node26 JS runtime and FFmpeg9.1.
+- Service-user extraction matrix (public URLs, simulate/print only; temporary
+  YouTube cookie copy deleted afterwards):
+  X + Instagram PASS both direct and SOCKS; YouTube PASS with the bot's exact
+  args (Node26 JS runtime + extractor args) with/without proxy/cookie for a
+  normal video; one legacy fixture video returned "No video formats".
+  Reddit returned "blocked by network security" BOTH direct and SOCKS; TikTok
+  returned403 BOTH direct and SOCKS. Facebook posts remain unsupported by
+  gallery-dl. Therefore SOCKS is not the cause of Reddit/TikTok failures; those
+  are platform/datacenter or stale-session blocks. YouTube cookies stay unused
+  by yt-dlp by design (IP-bound host policy); no YouTube cookie was uploaded.
+- Remaining verification is device-side: static/lossless/alpha sticker, meme
+  text, `.swm`, `.qc`/`.iqc`, `.burik` image/video/audio, `.blur`, reactions, and
+  the usual downloader commands from WhatsApp.
+
 ## RELEASED v0.1.1 — release pipeline verified (2026-12-04)
 
 - Owner approved enabling the repo PR setting and continuing; PR#48
