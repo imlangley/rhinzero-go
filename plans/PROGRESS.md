@@ -1,6 +1,32 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## `.burik` / `.blur` actual v1 port — WIP (2026-12-04)
+## DEPLOYED `eea38346e5cd` — `.burik` / `.blur` actual v1 port (2026-12-04)
+
+- Runtime release `eea38346e5cd8ca3a5257cd945f2cbd3a81a7f22` committed/pushed
+  directly to clean `main` after gates below; HEAD == origin/main confirmed.
+  `pwsh -NoProfile -File ./deploy/update.ps1 -Apply` PASS, one controlled Go
+  stop/backup/swap/start with opaque operator state preserved. No restore,
+  migration, pairing, Node start or unrelated service changes.
+- Backup `.backups/update-20261204T032821Z-a51550e5`, 712 entries, SHA-256
+  `89323257eab9cd71fe8f797e498569dd66048bbe7854fc4d666d6f12161a69aa`.
+  Installed/running binary SHA-256 both match local Linux/amd64 CGO0 artifact:
+  `0fb29ff5b906a11f1c05c6217a36813e3940f1f7703279cf9bc2eecafbe3158c`.
+  Effective cutoff `WA_PROCESS_AFTER_MS=1796354965131` updated before start.
+- Independent readback PASS: Go active/running, NRestarts0, Node inactive,
+  ready=true commit/version `eea38346e5cd`, WA connected; read-only quick_check
+  app-data + both whatsmeow DBs ok. ELF64 amd64 machine62 with no PT_INTERP/
+  PT_DYNAMIC confirmed (static form, not inferred only from build exit code).
+  Raw private logs `burik-v1-final-20261204/deploy.log` and `postdeploy.json`.
+  First independent readback assumed the wrong whatsmeow basename and exited;
+  corrected to existing deploy-script DB discovery, then read-only rerun PASS.
+  No deployment/service mutation was replayed after that diagnostic error.
+- Implemented, wired, focused-tested Windows/native Linux, full build/vet/test/
+  lint verified, committed/pushed/deployed. Device `.burik`/`.blur` and reaction
+  🧱/🌫 still unverified; no race or live media/provider latency claim. Remaining
+  safety deviations are documented below. Final ledger-only commit does not
+  change the deployed runtime and does not require another restart.
+
+### Implementation and verification trail
 
 - Operator authorized immediate correction after device `.burik` failed at
   03:37 WIB. Sanitized live log confirms `burik decode: media image: dimensions
