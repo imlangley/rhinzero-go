@@ -105,9 +105,14 @@ func squareFilter(side, fps int) string {
 }
 
 // EncodeImageToWebP encodes src (PNG/JPEG/etc.) as a still WebP at tier.
+// Supported stills use cwebp when installed; operational errors are not retried.
+// Other formats and hosts without cwebp keep the existing ffmpeg route.
 func (r *Runner) EncodeImageToWebP(ctx context.Context, src []byte, tier Tier) ([]byte, error) {
 	if len(src) == 0 {
 		return nil, errors.New("ffmpeg: empty image input")
+	}
+	if cwebpAvailable() && cwebpSupportsInput(src) {
+		return encodeImageToWebP(ctx, r, src, tier)
 	}
 	args := []string{
 		"-vcodec", "libwebp",

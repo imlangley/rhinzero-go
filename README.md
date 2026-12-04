@@ -55,6 +55,13 @@ Project-local tool binaries live in `.bin/` (git-ignored). Prepend it to PATH so
 versions; the production unit does the same via `deploy/rhinzero-go.service`.
 `GALLERY_DL_BINARY` can override only the gallery-dl path (see `.env.example`).
 
+Static sticker encoding prefers the host's `cwebp` (validated with 1.6.0), or
+`CWEBP_BINARY` when set. Small stills and rendered quotes try lossless WebP
+before the byte-budget ladder; an existing 512px sticker can reuse its pixels.
+Without cwebp, the pure-Go/FFmpeg fallback remains. Animated/video/audio paths
+still use FFmpeg. The cwebp input safety cap is 16 MiB, 8192px per side and
+32 Mi pixels; static stickers must fit 100 KiB including EXIF. No CGO is needed.
+
 CI runs these gates on every PR. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the one-PR-per-blueprint-step workflow, Conventional Commits rules, and secret hygiene. Security issues go through [`SECURITY.md`](SECURITY.md) — never a public issue.
 
 ## Update an existing server

@@ -198,6 +198,9 @@ func TestBenchMatrix(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if cwebpAvailable() {
+				tier.Encoder = "cwebp" // EncodeImageToWebP dispatched to cwebp
+			}
 			env.writeOutput(fmt.Sprintf("%s.ladder.webp", name), out)
 			env.emit(t, benchRow{Scenario: "sticker-static", Fixture: name, Pipeline: "go-ladder", Run: run,
 				TimeMS: ms(elapsed), Bytes: len(out), Encoder: tier.Encoder, Tier: tierString(tier.Tier),

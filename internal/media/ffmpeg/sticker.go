@@ -19,7 +19,7 @@ import (
 type TierUsed struct {
 	Index   int
 	Tier    Tier
-	Encoder string // "ffmpeg" or "purego"
+	Encoder string // "cwebp", "cwebp-lossless", "ffmpeg", "purego" or "webp-fastpath"
 	// DurationSeconds is the animation length actually encoded (0 for stills).
 	// The sound-sticker path trims its Opus track to this same length.
 	DurationSeconds float64
@@ -43,9 +43,10 @@ const EXIFSizeReserveBytes = 2048
 // injected EXIF fits within the WhatsApp byte budget.
 //
 // For video/gif input (isVideo) it uses the animated ladder via ffmpeg.
-// For static images it first tries the pure-Go fast path (sub-50ms, no
-// external process) and falls back to ffmpeg's static ladder only when the
-// pure-Go result does not fit.
+// For static images it reuses an already-512 WebP as-is; otherwise, when cwebp
+// is installed, it tries a lossless 512 pass for small compressible stills and
+// then cwebp's static ladder. Without cwebp it tries the pure-Go fast path and
+// falls back to ffmpeg's static ladder.
 func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta sticker.Metadata) ([]byte, TierUsed, error) {
 	if len(inputBytes) == 0 {
 		return nil, TierUsed{}, errors.New("ffmpeg: empty input")
@@ -55,12 +56,30 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 		if out, tier, ok := staticWebPFastPath(inputBytes, meta); ok {
 			return out, tier, nil
 		}
+		r := NewRunner()
+		if cwebpAvailable() && cwebpSupportsInput(inputBytes) {
+			// cwebp is the preferred still encoder for formats it can decode.
+			// Small compressible inputs keep the old pure-Go lossless quality by
+			// using cwebp lossless first; only an over-budget lossless result
+			// falls to the lossy ladder. A cwebp failure is returned, never
+			// silently retried through pure-Go or ffmpeg. Unsupported/animated
+			// inputs keep the existing pure-Go -> ffmpeg route below.
+			if shouldTryPureGo(inputBytes) {
+				out, tier, ok, err := cwebpLosslessStatic(ctx, r, inputBytes, sticker.MaxSide, meta)
+				if err != nil {
+					return nil, TierUsed{}, err
+				}
+				if ok {
+					return out, tier, nil
+				}
+			}
+			return cwebpLossyLadder(ctx, r, inputBytes, meta)
+		}
 		if shouldTryPureGo(inputBytes) {
 			if out, tier, ok := pureGoStaticSticker(inputBytes, meta); ok {
 				return out, tier, nil
 			}
 		}
-		r := NewRunner()
 		if !r.Available() {
 			return nil, TierUsed{}, errors.New("ffmpeg: static image exceeded pure-Go budget and ffmpeg is unavailable")
 		}
@@ -86,23 +105,96 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 	return out, tier, nil
 }
 
-// ConvertImageToSticker encodes an in-memory still image through the same
-// pure-Go resize/WebP/EXIF path as ConvertToSticker, skipping the PNG
-// round-trip. An image that misses the byte budget falls back to the shared
-// static ladder via its PNG encoding, so the rare overflow keeps the existing
-// ffmpeg escape.
+// ConvertImageToSticker encodes an in-memory still image. It validates the
+// image bounds first, then when cwebp is available stages one bounded PNG and
+// tries a lossless 512 encode first (preserving rendered text/alpha), falling
+// to the lossy ladder only when the lossless result misses the sticker budget.
+// Without cwebp it keeps the pure-Go resize/WebP/EXIF path.
 func ConvertImageToSticker(ctx context.Context, img image.Image, meta sticker.Metadata) ([]byte, TierUsed, error) {
 	if img == nil {
 		return nil, TierUsed{}, errors.New("ffmpeg: nil image")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, TierUsed{}, fmt.Errorf("ffmpeg: image sticker canceled before staging: %w", err)
+	}
+	bounds := img.Bounds()
+	if err := cwebpValidateBounds(bounds.Dx(), bounds.Dy()); err != nil {
+		return nil, TierUsed{}, err
+	}
+	if cwebpAvailable() {
+		pngBytes, err := encodeStickerPNG(img)
+		if err != nil {
+			return nil, TierUsed{}, err
+		}
+		side := sticker.MaxSide
+		if bounds.Dx() == side && bounds.Dy() == side {
+			side = 0 // already 512: keep the pixels exact
+		}
+		r := NewRunner()
+		out, tier, ok, err := cwebpLosslessStatic(ctx, r, pngBytes, side, meta)
+		if err != nil {
+			return nil, TierUsed{}, err
+		}
+		if ok {
+			return out, tier, nil
+		}
+		// Lossless already missed the budget for these exact pixels; go straight
+		// to the lossy rungs instead of retrying lossless inside ConvertToSticker.
+		return cwebpLossyLadder(ctx, r, pngBytes, meta)
+	}
 	if out, tier, ok := pureGoStaticImage(img, meta); ok {
 		return out, tier, nil
 	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil, TierUsed{}, fmt.Errorf("ffmpeg: encode fallback PNG: %w", err)
+	pngBytes, err := encodeStickerPNG(img)
+	if err != nil {
+		return nil, TierUsed{}, err
 	}
-	return ConvertToSticker(ctx, buf.Bytes(), false, meta)
+	return ConvertToSticker(ctx, pngBytes, false, meta)
+}
+
+// encodeStickerPNG encodes img through the shared bounded writer so a crafted
+// in-memory image cannot allocate an unbounded staging buffer.
+func encodeStickerPNG(img image.Image) ([]byte, error) {
+	w := &limitWriter{limit: cwebpMaxInputBytes}
+	if err := png.Encode(w, img); err != nil {
+		if errors.Is(err, errOutputCap) {
+			return nil, fmt.Errorf("ffmpeg: image PNG exceeds the %d byte cap", cwebpMaxInputBytes)
+		}
+		return nil, fmt.Errorf("ffmpeg: encode fallback PNG: %w", err)
+	}
+	return w.buf.Bytes(), nil
+}
+
+// cwebpLosslessStatic encodes a staged still losslessly at 512 (side==0 keeps
+// the source pixels exact) and reports ok=false only when the result exceeds the
+// sticker budget, so the caller can fall to the lossy ladder. Operational
+// errors are returned, never hidden.
+func cwebpLosslessStatic(ctx context.Context, r *Runner, src []byte, side int, meta sticker.Metadata) ([]byte, TierUsed, bool, error) {
+	raw, err := encodeImageToWebPLossless(ctx, r, src, side)
+	if err != nil {
+		return nil, TierUsed{}, false, err
+	}
+	out, err := sticker.InjectEXIF(raw, meta)
+	if err != nil {
+		return nil, TierUsed{}, false, fmt.Errorf("ffmpeg: inject lossless EXIF: %w", err)
+	}
+	if len(out) > MaxStaticStickerBytes {
+		return nil, TierUsed{}, false, nil
+	}
+	return out, TierUsed{Index: 0, Tier: Tier{MaxSide: sticker.MaxSide, Quality: 80}, Encoder: "cwebp-lossless"}, true, nil
+}
+
+// cwebpLossyLadder walks the static rungs through cwebp and labels the result.
+// Callers only reach it for inputs cwebp supports, so the label is accurate.
+func cwebpLossyLadder(ctx context.Context, r *Runner, src []byte, meta sticker.Metadata) ([]byte, TierUsed, error) {
+	out, tier, err := ladderStatic(ctx, func(c context.Context, tier Tier) ([]byte, error) {
+		return r.EncodeImageToWebP(c, src, tier)
+	}, src, meta)
+	if err != nil {
+		return nil, TierUsed{}, err
+	}
+	tier.Encoder = "cwebp"
+	return out, tier, nil
 }
 
 // pureGoStaticSticker encodes a static image without ffmpeg. Returns ok=false

@@ -1,5 +1,119 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Cwebp integration — gates PASS, delivery pending (2026-12-04)
+
+- Same writer final handoff read and reconciled. Shared Runner dispatch now
+  checks availability AND supported still format (PNG/JPEG/TIFF/static WebP);
+  unsupported/animated input selects old route before execution. No retry of
+  cwebp operational errors. ConvertToSticker and in-memory ConvertImageToSticker
+  both wired, preserving existing512 WebP fastpath, small-image/rendered lossless
+  first and lossy ladder only on budget overflow. EXIF/static100KiB unchanged.
+- Actual V1 reference read-only HEAD e368ae356a5617e95df90e0504532b4a91b7ea09:
+  toolkit/media/exif.js:132-153 uses Sharp resize+lossy WebP with animation gate.
+  Actual Go base d5baad3 sticker.go:49-105 was pureGo-first then FFmpeg, including
+  in-memory quote caller ios_quote.go:56. This is a chosen encoder replacement,
+  not new parity or a new measured speed claim. Existing benchmark supports
+  tool selection only; rendered-resampler/device quality still needs QA.
+- Bounded cwebp stage16MiB in/out, header-only dimensions side8192/area32Mi,
+  Runner timeout/temp-root, proctree cancellation and capped stderr. In-memory
+  PNG staging bounded using existing limitWriter. Source caps are deliberate
+  safety limits (48MP can exceed area), not claimed V1 limits. Unsupported TIFF
+  headers fail closed; fallback pureGo byte path retains pre-existing decode
+  bounds gap on hosts without cwebp (not expanded in this batch).
+- Parent scoped gofmt; focused Windows test PASS; CGO0 Linux ffmpeg test binary
+  SHA25676a5b4cbfea9c6f48296d62cb435971f907c5063b9bfa4ea8717d8044bcc542d.
+  Native run as service user in isolated fixture/home/tmp PASS,0 skips:
+  real cwebp1.6 lossy/lossless, both callers, visible RGBA exact512/resize,
+  high-entropy overflow, EXIF/budget, absent fallback realFFmpeg6.1.1, unsupported
+  fake dispatch, operational-error no replay, pre-cancel and dimension guards.
+- Evidence approved temp `cwebp-integration-20261204/` focused-windows.log and
+  native-first.json. Serial GOMAXPROCS2 build/vet/full shuffled tests/lint gate
+  started; outcome pending. No commit/push/deploy yet; running binary remains
+  abf44249cbb8. Subsequent authorized stack updates not yet applied.
+- Full serial build/vet succeeded; shuffled test run passed every package except
+  app, whose 5-minute package-wide alarm fired while the current subtest was0s
+  old in optional dependency probe. This is evidence of cumulative budget
+  exhaustion, not a demonstrated cwebp deadlock. Parent rerunning ONLY app with
+  same shuffle1796370567754734600 and15m budget, followed by previously-unrun
+  lint/gofmt/diff. All prior package/native results remain valid. No test/code
+  expectations changed and no redundant full-suite/benchmark launched.
+- App-only retry with identical shuffle and15m cap PASS420.258s; lint0,
+  all tracked+new Go format check and diff-check PASS. Combined evidence closes
+  full package gate: failed initial5m budget retained, not reported as green.
+  Runtime patch ready for commit/push and authorized backup/cutoff deploy.
+
+## Authorized continuation — cwebp first, then bot stack updates (2026-12-04)
+
+- Operator: "kalo udah selesai cwebp, langsung update semuanya yg bisa diupdate
+  stack bot ini". This supersedes the audit-only boundary for subsequent bot
+  stack work, not the historical audit results. Finish/verify cwebp first, then
+  update Go modules, bot-private media/download/PDF tools, supporting runtimes
+  and CI/release pins where compatible. No Node-v1 mutation, data reset or
+  wholesale core OS/system-Python replacement. Preserve state and rollback
+  copies; parent owns serial low-load execution and authorized delivery.
+- Cwebp CP4 readback caught unsupported inputs re-entering cwebp at the shared
+  Runner dispatch despite outer format gate. Parent fixed that predicate while
+  lane terminal, then returned same session for bounded closure: preserve
+  small-PNG lossless quality, header-only input pixel bounds and routing/error
+  regressions. No second writer, no child commands. Final handoff/gates pending.
+- Same audit explorer resumed read-only for safe private tool distribution and
+  action-major migration research. No stack updates/install/restarts applied
+  yet. Later delivery must verify effective wrapper/version (not just PATH),
+  FFmpeg/probe together, WA/store compatibility and backup/cutoff/hash/readiness.
+- Research handoff reconciled against actual publisher assets: staged FFmpeg
+  n9.1 archive SHA084244330bb6cf86345a9e9706c95c5dc76a96b8377407ad84c2d7e589d6a803
+  equals release asset digest AND checksums.sha256; Node26.14 archive
+  SHA9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1 matches
+  nodejs.org SHASUMS256. Already-staged executables re-probed, no live swap.
+  CI five action.yml inputs/Node24 runtime read directly; hosted runners are
+  configured, no self-hosted migration assumed. Whatsmeow13 upstream commits
+  reviewed: send/receive unwrapping/media metadata and download integrity change,
+  so wire/ingest/media gates are required, not only dependency compile.
+- Poppler26.12 official distribution is source+signature; VPS lacks cmake/g++/
+  ninja and had~519MiB available. No build or OS tool installation attempted.
+  Python3.15.2 private prebuilt exists via Astral python-build-standalone (third
+  party, not python.org), API release asset SHA verified in metadata; actual
+  download/compatibility pending. Core system Python stays untouched.
+
+## Stack audit — read-only, updates NOT applied (2026-12-04)
+
+- User requested checking all stack versions, not a mass upgrade. Base main
+  `d5baad325fe0f1addf91db83aa1421fdf8eeac23`; separate authorized cwebp writer
+  scope remains dirty/WIP and preserved. No audit build/test/install/restart/
+  deploy or benchmark rerun. Parent owns all execution, low-load serial probes.
+- All34 `go.mod` requirements compared with Go proxy `@latest`:26 equal,8 newer.
+  Running SHA equals local deployed abf44249cbb8 artifact; `go version -m`
+  confirms Go1.27.4/CGO0 and30 embedded dependencies,6 of them behind. Updates:
+  whatsmeow494ae5d→f9f3b1a, sqlite1.63→1.64, goid, x/exp, modernc libc/memory;
+  pprof/go-strftime also newer but not linked. No manifest changes performed.
+- Important fresh correction: PATH gallery-dl1.32.21 is NOT the effective bot
+  version. Explicit GALLERY_DL_BINARY resolves a legacy wrapper; real version
+  under service user/cwd is1.32.18. Go app-local wheel1.32.21/PySocks1.7.1 exist
+  but are not selected by that script. Its path is outside managed Go `.bin`,
+  so source updater policy skips it; no actual update log/failure claimed.
+  Python idna/charset-normalizer/certifi also behind latest PyPI.
+- VPS FFmpeg/ffprobe6.1.1 (latest9.1), Poppler24.02 (latest26.12), Node22.23.5
+  supported LTS branch (newest LTS26.14), Python3.12.3 Ubuntu branch (upstream
+  3.15.2). cwebp1.6.0 freshly verified current on service PATH; current runtime
+  does not include WIP cwebp integration. yt-dlp2026.11.23 is current. Cached
+  apt installed=candidate is NOT fresh security evidence; no apt update run.
+- Local golangci2.15 current; GoReleaser2.20.3→2.20.4 and five action majors
+  behind. Local FFmpeg9.1 is current, unlike VPS; Sharp/libvips latest versions
+  belong to benchmark only. No broad OS or Node-v1 change authorized/applied.
+- Artifact readback and all probe outputs reviewed; Go active/NRestarts0 and
+  Node inactive unchanged during inventory. Report `docs/stack-audit-20261204.md`;
+  private evidence approved temp `stack-audit-20261204/`. No secrets/.env/DB/
+  cookies read. Report/doc edits uncommitted; prior cwebp delivery continues
+  separately. Limits: no functional upgrade tests, CVEs, device/race, complete
+  OS shared-library or provider/model version audit. Next mass updates require
+  operator scope/approval, especially wrapper, FFmpeg and Go module changes.
+- Parallel cwebp continuation: initial terminal handoff was incomplete (missed
+  ConvertImageToSticker caller, unsupported-container routing, legacy test
+  isolation and Runner options). Parent read actual four-file patch and sent
+  corrections to the SAME session after terminal; no replacement writer or
+  child execution. Corrected handoff/native gates/deploy still pending; current
+  installed cwebp version alone is not implementation/delivery evidence.
+
 ## Encoder comparison — measured with latest tools (2026-12-04)
 
 - Completed twice: original installed set (cwebp1.3.2/FFmpeg6.1.1/Sharp0.35.5/
