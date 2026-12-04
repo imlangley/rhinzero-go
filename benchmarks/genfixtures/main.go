@@ -51,6 +51,7 @@ type manifest struct {
 func main() {
 	out := flag.String("out", "benchmarks/fixtures", "output directory")
 	force := flag.Bool("force", false, "regenerate existing files")
+	stillsOnly := flag.Bool("stills-only", false, "generate only the five static encoder fixtures")
 	flag.Parse()
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		fatal(err)
@@ -59,8 +60,10 @@ func main() {
 	if err := writeStills(*out, *force); err != nil {
 		fatal(err)
 	}
-	if err := writeVideos(*out, *force); err != nil {
-		fatal(err)
+	if !*stillsOnly {
+		if err := writeVideos(*out, *force); err != nil {
+			fatal(err)
+		}
 	}
 
 	files := []fixture{
@@ -75,6 +78,9 @@ func main() {
 		{Name: "video-short.mp4", Kind: "video", Width: 720, Height: 1280, DurationS: 4},
 		{Name: "video-audio.mp4", Kind: "video", Width: 720, Height: 1280, DurationS: 10},
 		{Name: "audio-sweep.wav", Kind: "audio", DurationS: 10},
+	}
+	if *stillsOnly {
+		files = files[:5]
 	}
 	for i := range files {
 		path := filepath.Join(*out, files[i].Name)

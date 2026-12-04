@@ -1,5 +1,47 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Encoder comparison — measured (2026-12-04)
+
+- Completed 550 rows / 0 failures on VPS: 5 synthetic stills × full/encode-only
+  × 11 configurations × 5 rotated samples after warmup. Go1.27.4, FFmpeg6.1.1,
+  cwebp1.3.2, Sharp0.35.5/libvips8.18.7/libwebp1.6.0, Node22.23.5; commit
+  `5ea0a3f1dbf6`, `nice -n 19`, GOMAXPROCS2, serial. Timed window includes
+  decode/staging, resize, encode, read and common EXIF; scoring outside.
+- Result: **cwebp is the fastest usable drop-in** (wins full-pipeline detail
+  and alpha; within ~10% of Sharp on photo/text; ~1.4–2.5× faster than current
+  FFmpeg icon). Sharp wins photo/flat/text but needs a resident Node worker.
+  FFmpeg/libwebp icon is slowest on all five. nativewebp is not a speed win.
+  Lossless z0 is fast but exceeds the 100 KiB budget on photo/detail; z6 fits.
+- Evidence committed as `benchmarks/ENCODER-COMPARE.md`; raw JSONL/meta/log
+  remain in approved private temp `encoder-compare-20261204/` (public-safe host
+  label only). Installed pinned Ubuntu webp1.3.2 with no-upgrade/no-remove;
+  Go/Node service state unchanged before/after. No production encoder, ladder,
+  DB/config/session or service was changed; no deploy needed for this evidence.
+- Not claimed: q80 quality parity (SSIM differs), device rendering, cwebp
+  production adoption. Next step if adopted: optional cwebp encoder with FFmpeg
+  fallback + ladder recalibration + VPS re-benchmark + device check.
+
+- Operator authorized installing tools and continuing the comparison, not
+  merely discussing candidates. Parent's previous claims that execution was
+  unavailable were wrong. Starting clean main5ea0a3f; v1 sibling read-only
+  e368ae. Scope is benchmark/recommendation only, not changing production
+  encoders, DB/config/session, or restarting services.
+- Preflight: live Go abf44249cbb8 active/WA connected/ready, Node service
+  inactive, 2vCPU and low recorded load. Sharp0.35.5/libvips8.18.7/libwebp1.6.0
+  already available via existing v1 node_modules. FFmpeg6.1.1 available; cwebp
+  initially missing. Apt simulation reviewed: 5new packages,0upgrade/0remove.
+- Parent installed pinned Ubuntu webp1.3.2-0.4build3 + only required dependencies
+  with no-upgrade/no-remove and NEEDRESTART_MODE=l. cwebp1.3.2 verified; Go/Node
+  ActiveState/MainPID/NRestarts identical before/after, no requested restarts.
+  Tool versions differ from Sharp's bundled libwebp; record this, not hide it.
+  Private install/preflight evidence in approved temp encoder-compare-20261204.
+- Bounded writer owns only new gated encoder compare test + resident Sharp
+  worker. Parent owns fixture-only generation option, reporter/driver/docs and
+  all serial execution. Four tools, five fixtures, full pipeline vs common512
+  encode-only, lossless vs lossy separated, warmups and five rotated samples,
+  bytes after common EXIF/SSIM/alpha and output bounds. No laptop benchmarks;
+  cross-compilation only, native VPS low-priority run. Results pending.
+
 ## DEPLOYED `abf44249cbb8` — uniform audio safety, no reply15s (2026-12-04)
 
 - Runtime `abf44249cbb8` committed/pushed directly main and deployed via

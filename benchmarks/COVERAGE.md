@@ -130,6 +130,9 @@ These require their own result identities and checked state transitions.
   full-res `burik-512` components. Their raw rows are preserved as old behavior,
   not current command coverage/performance; new native functional tests cover
   the corrected FFmpeg routing/filter/output contract without timing claims.
+- The 2026-12-04 static-encoder comparison (`ENCODER-COMPARE.md`) measures
+  Sharp/libvips, cwebp, FFmpeg/libwebp and nativewebp on five stills. It is a
+  component comparison, not a `.burik`, WhatsApp, or end-to-end command result.
 - Node v1 VPS snapshot has no usable Git HEAD. Record hashes of the modules
   imported from that snapshot; local sibling HEAD is not its provenance.
 - Complete means every inventory row has an actual local result reference or

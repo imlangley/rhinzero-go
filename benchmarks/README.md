@@ -38,6 +38,9 @@ rows, without replaying the 237 valid rows or the media matrix. It contains 331
 Go benchmark cases (three samples each) and 88 real-v1 component scenarios
 (three samples each); fake provider/WA/host-tool seams are not live performance.
 See [COMPONENT-RESULTS.md](COMPONENT-RESULTS.md) for a short interpretation.
+Static-encoder tool comparison (Sharp, cwebp, FFmpeg/libwebp, nativewebp):
+[ENCODER-COMPARE.md](ENCODER-COMPARE.md). Five fixtures, two phases, five
+samples, VPS-only; raw rows stay outside Git.
 The later `.burik` v1 port supersedes the old `burik-level` and full-resolution
 `burik-512` code paths. Their recorded samples remain historical, not timings
 for the corrected image/video/audio command.
