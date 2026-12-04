@@ -90,6 +90,7 @@ func TestEncoderErrorOnRungSurfacesWrapped(t *testing.T) {
 // TestStretchFillsSquareCorners: a 16:9 source is stretched to a 512 square
 // canvas, so the corners are fully opaque (operator asked for a distorted fill).
 func TestStretchFillsSquareCorners(t *testing.T) {
+	cwebpAbsent(t)
 	r := realRunner(t)
 	img := image.NewNRGBA(image.Rect(0, 0, 640, 360))
 	for i := range img.Pix {
@@ -118,6 +119,7 @@ func TestStretchFillsSquareCorners(t *testing.T) {
 // TestLargeStaticPhotoFits: a 3000x2000 photo must converge to a 512 square
 // under the byte budget instead of erroring permanently.
 func TestLargeStaticPhotoFits(t *testing.T) {
+	cwebpAbsent(t)
 	realRunner(t) // skip when ffmpeg is absent
 	img := image.NewNRGBA(image.Rect(0, 0, 3000, 2000))
 	for y := 0; y < 2000; y++ {

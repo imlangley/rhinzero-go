@@ -137,6 +137,7 @@ func fakeArgvEcho(t *testing.T, dir string) string {
 }
 
 func TestEncodeImageArgsConstruction(t *testing.T) {
+	cwebpAbsent(t)
 	// Fake binary: echoes argv to stderr (which run() folds into the error).
 	dir := t.TempDir()
 	fake := fakeArgvEcho(t, dir)
@@ -173,6 +174,7 @@ func TestEncodeVideoArgsConstruction(t *testing.T) {
 }
 
 func TestRunnerTimeoutAndMissingBinary(t *testing.T) {
+	cwebpAbsent(t)
 	r := NewRunner()
 	r.Bin = "definitely-not-a-real-ffmpeg-binary-xyz"
 	r.Timeout = 2 * time.Second
@@ -483,6 +485,7 @@ func solidJPEG(t *testing.T, w, h int) []byte {
 }
 
 func TestPureGoStaticPipeline(t *testing.T) {
+	cwebpAbsent(t)
 	src := solidJPEG(t, 1024, 768)
 	meta := sticker.Metadata{PackName: "pack", Publisher: "auth", Emojis: []string{"🔥"}}
 	out, tier, err := ConvertToSticker(context.Background(), src, false, meta)
@@ -542,6 +545,7 @@ func TestStaticWebPFastPath(t *testing.T) {
 }
 
 func TestConvertImageToStickerMatchesPixels(t *testing.T) {
+	cwebpAbsent(t)
 	src := image.NewNRGBA(image.Rect(0, 0, 512, 512))
 	for y := 0; y < 512; y++ {
 		for x := 0; x < 512; x++ {
@@ -598,6 +602,7 @@ func TestConvertImageToStickerRejectsNil(t *testing.T) {
 }
 
 func TestPureGoAnimatedInputRejected(t *testing.T) {
+	cwebpAbsent(t)
 	// "GIF8..." header must NOT go through the pure-Go still path.
 	_, _, err := ConvertToSticker(context.Background(), []byte("GIF89a妙的"), false, sticker.Metadata{})
 	if err == nil {
@@ -615,6 +620,7 @@ func TestConvertToStickerRejectsEmptyInput(t *testing.T) {
 }
 
 func TestPNGSolidHelper(t *testing.T) {
+	cwebpAbsent(t)
 	var buf bytes.Buffer
 	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
 	if err := png.Encode(&buf, img); err != nil {
