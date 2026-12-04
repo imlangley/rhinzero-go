@@ -1,5 +1,27 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## RELEASED v0.1.1 — release pipeline verified (2026-12-04)
+
+- Owner approved enabling the repo PR setting and continuing; PR#48
+  `chore(main): release 0.1.1` (CHANGELOG+manifest only) merged as `ddd065e7`.
+  Release run47311497427 PASS: release-please13s + goreleaser-action v7.3.0 /
+  GoReleaser2.20.4 3m25s. Published v0.1.1 assets: checksums.txt,
+  linux_amd64.tar.gz, linux_arm64.tar.gz, windows_amd64.zip.
+- Downloaded release linux asset SHA256
+  `6dd1af365448edfc90b5b87c17dbbd28ceaab021fbed6d8c25de6c0b6523b618` matches
+  checksums.txt; `go version -m` shows Go1.27.4, CGO0, linux/amd64,
+  whatsmeow f9f3b1a, sqlite1.64, libc1.82.14, vcs.revision ddd065e7 and
+  vcs.modified=false. Evidence approved temp `release-v011-20261204/`.
+- Deployed runtime remains `7031d20`; the release commit changes only
+  CHANGELOG/manifest, so no restart is needed. Cwebp-primary re-confirmed on the
+  running binary: cwebp markers present, service PATH resolves
+  `/usr/local/bin/cwebp`1.6.0, no `.bin/cwebp` shadow.
+- Remaining unverified items need operator environment, not code: device
+  sticker/QC/alpha rendering, SOCKS gallery (no proxy configured), YouTube
+  extraction (anti-bot/login; operator cookies not read). Poppler intentionally
+  stays on Ubuntu24.04 security branch24.02 (no official Linux26.12 binary;
+  source build deferred on 2vCPU/887MiB host).
+
 ## DEPLOYED 7031d20 — full bot stack refresh (2026-12-04)
 
 - All34 Go requirements now match Go proxy `@latest` (whatsmeow f9f3b1a,
