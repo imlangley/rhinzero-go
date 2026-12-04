@@ -1,5 +1,40 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## Audio `.burik`/`.blur` >15s — operator correction WIP (2026-12-04)
+
+- Operator rejected the copied v1 guard. Parent's decision to restore that
+  legacy inconsistency was wrong: actual v1 `dispatcher.js:233-241` checks
+  quoted audio metadata against maker `seconds:15` but attached/reaction bypass
+  it (`events.js:34-42`). This is not an MP3/FFmpeg limit. v1 remains read-only
+  HEAD `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+- Starting clean main `6aec498e78bc51c4272f89e8ef1ba12c6b17c78a`, deployed
+  runtime `eea38346e5cd`: Go maker_cmds.go:323-359,388-391 had the same >15s
+  quoted-only rejection. Intended improvement: delete that command metadata
+  gate; all audio uses the already implemented actual input16MiB/duration600s
+  safety policy, independent of reply/attached/reaction. MP3/MIME/credit/send
+  semantics and video/image/blur filters must not change.
+- Original command session continued only after confirmed idle; exact scope
+  handler + burik command tests + media_usage_test. Parent owns docs and all
+  serial execution. Verification: unit routing beyond15s, genuine16s quoted
+  audio ->MP3 non-PTT on native Linux, over-byte INPUT refund/dedupe; then
+  proportionate repo gates, commit/push and authorized backup/cutoff deploy.
+  Nothing is claimed fixed or deployed by this WIP entry; old ledger below is
+  historical and the operator correction supersedes its guard requirement.
+- Actual patch read back: deleted reply15s constant/hint/helper/guard (net
+  deletion in handler), keeping MP3/non-PTT, quote precedence and media policy.
+  Regression now proves >15s quoted/attached/reaction routes reach download,
+  `.blur` included; native real16s quoted WAV ->MP3 audio/mpeg/non-PTT PASS.
+  Input16MiB+1 SQL test proves one full refund/hint with dedupe and no count.
+- Parent focused Windows + native Linux `TestBurik*` PASS; native command test
+  ran in existing isolated fixture/home/tmp, no live data/session/service use.
+  `go build -p 1 ./...`, `go vet -p 1 ./...`, full commands shuffled suite
+  `go test -p 1 -parallel 1 -count=1 -shuffle=on -timeout 5m ./internal/commands`,
+  lint0, tracked gofmt and diff-check PASS with GOMAXPROCS2, serial. Prior full
+  repository/media-native gates remain valid for unchanged packages; not
+  rerun for this guard deletion. Evidence `burik-audio-uniform-20261204/`.
+  Lane's handoff media-warning was stale: parent verified no15s trim/Opus and
+  post-output duration checks already in released media; no media edit needed.
+
 ## DEPLOYED `eea38346e5cd` — `.burik` / `.blur` actual v1 port (2026-12-04)
 
 - Runtime release `eea38346e5cd8ca3a5257cd945f2cbd3a81a7f22` committed/pushed

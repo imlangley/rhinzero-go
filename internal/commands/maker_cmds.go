@@ -319,15 +319,7 @@ func soundWaveform(pcm []byte) []byte {
 
 // ── .burik (burikan, blur) ─────────────────────────────────────────────────
 
-const (
-	// burikQuotedAudioSeconds is v1 maker.js:959 `etc.seconds: 15`; the v1
-	// dispatcher rejects a *replied* audio longer than this before download.
-	burikQuotedAudioSeconds = 15
-)
-
 var (
-	// burikQuotedAudioHint mirrors v1 messages.isExceedsAudio for `.burik`.
-	burikQuotedAudioHint = fmt.Sprintf("audio lu kegedean, usahain maksimal %d detik", burikQuotedAudioSeconds)
 	// burikInputHint is the no-work message when ffmpeg.Burik rejects the source
 	// itself (unreadable, over the INPUT byte/dimension/duration bound). OUTPUT
 	// cap failures keep their own cause and are reported as pipeline failures,
@@ -343,27 +335,13 @@ var (
 	burikAudioAdapterHint = "adapter WhatsApp belum bisa kirim audio MP3 berlabel; `.burik` gambar/video masih bisa"
 )
 
-// burikQuotedAudioTooLong is the v1 quoted-audio guard. Only a real reply quote
-// is `is.quoted` (helpers/events.js:34-42); a reaction target is normalized into
-// env.Quoted by the Go bridge but v1 reads it through `is.reaction`, so v1
-// dispatcher.js:233-241 never fires for a reaction. Attached audio has no guard,
-// and a stale/text quote is not selected, so neither may reject attached media.
-func burikQuotedAudioTooLong(env ingest.Envelope) bool {
-	if env.Kind == ingest.KindReaction || env.Quoted == nil {
-		return false
-	}
-	info := env.Quoted.Media
-	if info.Kind != ingest.MediaAudio && info.Kind != ingest.MediaVoiceNote {
-		return false
-	}
-	return info.Seconds > burikQuotedAudioSeconds
-}
-
 // burikPlan maps the resolved input kind to the ffmpeg target. v1
 // maker.js:953-1047: image/sticker/animated -> JPEG (animated uses its first
 // frame), video/gif -> MP4, audio/voice -> MP3. Reaction never changes the
 // codec: reaction `mtype` is normalized audio, never "ptt", so every audio route
-// stays MP3 non-PTT (no Opus/PTT branch).
+// stays MP3 non-PTT (no Opus/PTT branch). All audio paths rely on the shared
+// ffmpeg.Burik byte/duration safety (16MiB/600s); there is no reply-only 15s
+// guard because it was inconsistent with attached/reaction and not a real limit.
 func burikPlan(env ingest.Envelope) (target ffmpeg.Format, ok bool) {
 	switch converterMediaKind(env) {
 	case ingest.MediaImage, ingest.MediaSticker, ingest.MediaAnimatedSticker:
@@ -384,10 +362,6 @@ func (d *Deps) burikCmd() dispatch.HandlerFunc {
 		target, ok := burikPlan(env)
 		if !ok {
 			return &dispatch.UsageError{Message: usage}
-		}
-		// v1 rejects a replied audio over 15s before downloading it.
-		if burikQuotedAudioTooLong(env) {
-			return &dispatch.UsageError{Message: burikQuotedAudioHint}
 		}
 		// v1 maker.js:993-997 sends audio with explicit mimetype "audio/mpeg"
 		// (non-PTT), so the adapter must expose that verb. Check it BEFORE the

@@ -139,40 +139,42 @@ func TestBurikNoWorkOutcomes(t *testing.T) {
 	}
 }
 
-// TestBurikQuotedAudioDurationGuard pins v1's quoted-audio guard
-// (dispatcher.js:233-241 + maker.js:959 `seconds: 15`): only a real reply quote
-// is `is.quoted`; attached audio, a stale/text quote, and a video quote are not
-// rejected. A reaction target is normalized into env.Quoted by the Go bridge but
-// v1 routes it through `is.reaction` (helpers/events.js:34-42), so reaction
-// audio follows the attached path, not the quoted guard.
-func TestBurikQuotedAudioDurationGuard(t *testing.T) {
+// TestBurikLongAudioReachesDownload proves the operator correction: there is no
+// reply-only 15s metadata guard. Audio/voice over 15s reaches the shared
+// ffmpeg.Burik safety path (16MiB/600s actual bounds) whether attached, quoted,
+// or a reaction target, and quote priority still selects the quoted media. The
+// downloader seam records the envelope so selection is asserted, not assumed.
+func TestBurikLongAudioReachesDownload(t *testing.T) {
 	reached := errors.New("download reached")
 	cases := []struct {
 		name     string
+		cmd      string
 		attached ingest.MediaInfo
 		quoted   *ingest.QuotedMessage
 		reaction bool
-		reject   bool
+		wantKind ingest.MediaKind
 	}{
-		{"quoted-audio-15-accepted", ingest.MediaInfo{}, quoteMedia(ingest.MediaAudio, 15), false, false},
-		{"quoted-audio-16-rejected", ingest.MediaInfo{}, quoteMedia(ingest.MediaAudio, 16), false, true},
-		{"quoted-voice-16-rejected", ingest.MediaInfo{}, quoteMedia(ingest.MediaVoiceNote, 16), false, true},
-		{"attached-audio-16-accepted", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}, nil, false, false},
-		{"attached-audio-16-text-quote-accepted", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}, quoteMedia(ingest.MediaNone, 0), false, false},
-		{"quoted-video-16-not-audio-rejected", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}, quoteMedia(ingest.MediaVideo, 16), false, false},
-		{"quoted-audio-16-wins-over-attached-10", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 10}, quoteMedia(ingest.MediaAudio, 16), false, true},
-		{"quoted-audio-10-wins-over-attached-16", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}, quoteMedia(ingest.MediaAudio, 10), false, false},
-		{"reaction-voice-16-accepted", ingest.MediaInfo{Kind: ingest.MediaVoiceNote, Seconds: 16}, quoteMedia(ingest.MediaVoiceNote, 16), true, false},
+		{"quoted-audio-16", "burik", ingest.MediaInfo{}, quoteMedia(ingest.MediaAudio, 16), false, ingest.MediaAudio},
+		{"quoted-voice-16", "burik", ingest.MediaInfo{}, quoteMedia(ingest.MediaVoiceNote, 16), false, ingest.MediaVoiceNote},
+		{"attached-audio-16", "burik", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}, nil, false, ingest.MediaAudio},
+		{"attached-voice-16-blur", "blur", ingest.MediaInfo{Kind: ingest.MediaVoiceNote, Seconds: 16}, nil, false, ingest.MediaVoiceNote},
+		{"reaction-voice-16", "burik", ingest.MediaInfo{Kind: ingest.MediaVoiceNote, Seconds: 16}, quoteMedia(ingest.MediaVoiceNote, 16), true, ingest.MediaVoiceNote},
+		{"quoted-audio-16-wins", "burik", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 10}, quoteMedia(ingest.MediaAudio, 16), false, ingest.MediaAudio},
+		{"quoted-audio-10-wins-blur", "blur", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}, quoteMedia(ingest.MediaAudio, 10), false, ingest.MediaAudio},
+		{"quoted-video-16-wins", "burik", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}, quoteMedia(ingest.MediaVideo, 16), false, ingest.MediaVideo},
+		{"attached-audio-16-text-quote", "burik", ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}, quoteMedia(ingest.MediaNone, 0), false, ingest.MediaAudio},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			downloads := 0
+			var got ingest.Envelope
 			media := &converterMediaFake{}
-			d := &Deps{Media: media, DownloadMedia: func(context.Context, ingest.Envelope) ([]byte, string, error) {
+			d := &Deps{Media: media, DownloadMedia: func(_ context.Context, env ingest.Envelope) ([]byte, string, error) {
 				downloads++
+				got = env
 				return nil, "", reached
 			}}
-			env := burikEnvelope("burik", tc.attached.Kind)
+			env := burikEnvelope(tc.cmd, tc.attached.Kind)
 			env.Media = tc.attached
 			env.Quoted = tc.quoted
 			if tc.reaction {
@@ -182,29 +184,20 @@ func TestBurikQuotedAudioDurationGuard(t *testing.T) {
 
 			err := d.burikCmd()(context.Background(), cc)
 			var ue *dispatch.UsageError
-			if tc.reject {
-				if !errors.As(err, &ue) {
-					t.Fatalf("err = %v, want *dispatch.UsageError", err)
-				}
-				if ue.Message != burikQuotedAudioHint {
-					t.Fatalf("hint = %q, want %q", ue.Message, burikQuotedAudioHint)
-				}
-				if downloads != 0 {
-					t.Fatalf("downloads = %d, want 0 (guard runs before work)", downloads)
-				}
-				if cc.MediaFailed() {
-					t.Fatal("quoted-audio guard must not MarkMediaFailed")
-				}
-			} else {
-				if errors.As(err, &ue) {
-					t.Fatalf("err = %v (usage %q), want the handler to reach download", err, ue.Message)
-				}
-				if !errors.Is(err, reached) {
-					t.Fatalf("err = %v, want it to reach DownloadMedia", err)
-				}
-				if downloads != 1 {
-					t.Fatalf("downloads = %d, want 1", downloads)
-				}
+			if errors.As(err, &ue) {
+				t.Fatalf("err = %v (usage %q), long audio must not be a usage outcome", err, ue.Message)
+			}
+			if !errors.Is(err, reached) {
+				t.Fatalf("err = %v, want it to reach DownloadMedia", err)
+			}
+			if downloads != 1 {
+				t.Fatalf("downloads = %d, want 1", downloads)
+			}
+			if gotKind := converterMediaKind(got); gotKind != tc.wantKind {
+				t.Fatalf("selected kind = %v, want %v (quote priority)", gotKind, tc.wantKind)
+			}
+			if got.Command != tc.cmd {
+				t.Fatalf("download command = %q, want %q", got.Command, tc.cmd)
 			}
 			if n := sentMediaCount(media); n != 0 {
 				t.Fatalf("media sends = %d, want 0", n)
@@ -354,6 +347,28 @@ func TestBurikIntegration(t *testing.T) {
 			t.Fatalf("ptts = %v, want [false] (no PTT path)", media.ptts)
 		}
 	})
+
+	t.Run("quoted-audio-16-mp3-mime", func(t *testing.T) {
+		// Real >15s reply audio must be processed (no metadata-only guard); the
+		// shared ffmpeg.Burik 16MiB/600s safety is the only audio bound.
+		media := &converterMediaFake{}
+		d := &Deps{Media: media, DownloadMedia: fixtureDownloader(burikWAVSeconds(t, 16), "audio/wav")}
+		env := burikEnvelope("burik", ingest.MediaNone)
+		env.Quoted = quoteMedia(ingest.MediaAudio, 16)
+		cc := &dispatch.CommandContext{Envelope: env}
+		if err := d.burikCmd()(context.Background(), cc); err != nil {
+			t.Fatalf("burik long quoted audio: %v", err)
+		}
+		if len(media.audioMimes) != 1 || media.audioMimes[0] != "audio/mpeg" {
+			t.Fatalf("audio mimes = %v, want [audio/mpeg]", media.audioMimes)
+		}
+		if len(media.audios) != 1 || !isMP3(media.audios[0]) {
+			t.Fatalf("audios = %d, want one MP3 payload", len(media.audios))
+		}
+		if len(media.ptts) != 1 || media.ptts[0] {
+			t.Fatalf("ptts = %v, want [false]", media.ptts)
+		}
+	})
 }
 
 // ── fixtures / helpers ─────────────────────────────────────────────────────
@@ -394,9 +409,13 @@ func burikGradientPNG(t *testing.T, w, h int) []byte {
 }
 
 // burikWAV builds a tiny 8kHz mono PCM WAV the ffmpeg audio route can decode.
-func burikWAV(t *testing.T) []byte {
+func burikWAV(t *testing.T) []byte { return burikWAVSeconds(t, 0.2) }
+
+// burikWAVSeconds builds a mono 8kHz PCM WAV of the requested duration.
+func burikWAVSeconds(t *testing.T, seconds float64) []byte {
 	t.Helper()
-	const rate, samples = 8000, 1600 // 0.2s
+	const rate = 8000
+	samples := int(seconds * rate)
 	data := make([]byte, samples*2)
 	for i := 0; i < samples; i++ {
 		v := int16(6000 * math.Sin(2*math.Pi*440*float64(i)/rate))
