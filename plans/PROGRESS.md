@@ -1,5 +1,21 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## DEPLOYED — downloader engine 2ba2454 (2026-12-04)
+
+- Live update via `deploy/update.ps1 -Apply`: commit `2ba24549e7c1`, installed
+  SHA-256 `23423c2be9b083d73b71d59f7c3186b2612390f48d337c035c3a435085acc33a`.
+  Backup `/opt/rhinzero-go/.backups/update-20261204T132858Z-487f7cb0`.
+- Service active/running, started once, `NRestarts=0`; readiness `ready=true`
+  with 6/6 checks, WhatsApp `connected`; SQLite `quick_check ok` for app-data
+  and whatsmeow; `WA_PROCESS_AFTER_MS` updated and verified.
+- Cleanup after deploy: removed the 110MB downloader test stage (including
+  private cookie copies), 31 old `diag-*`/carousel dirs and a stale
+  `rhinzero.new` (~294MB), plus 42 orphaned PyInstaller `_MEI*` dirs (~3.3GB).
+  Kept deploy backups, `.updates`, `platform-bench-20261129` and small JSON
+  evidence. Service health re-checked after cleanup.
+- Still unverified: WhatsApp device playback/rendering, especially HEVC TikTok
+  outputs; live cache-hit path. No DB/import/pairing change.
+
 ## IMPLEMENTED — bounded downloader engine + platform removal (2026-12-04)
 
 - Removed Vimeo/Dailymotion/Twitch from resolver plans, command aliases,
@@ -34,11 +50,11 @@
 - Correction: the earlier Python `urllib` Termai 403 was not the production
   client. The Go API client sets its own User-Agent and works for all four
   YouTube samples. Docs updated.
-- State: commit `6226255`, pushed to `origin/main`; no deploy/restart/config
-  change. Production still runs the old engine. Limits: HEVC TikTok playback on
-  WhatsApp remains device-unverified; YouTube local extraction still challenged
-  on this host; X photo posts pay one `unsupported` attempt; live cache-hit path
-  not exercised (unit coverage only).
+- State: code commit `6226255` plus ledger `2ba2454`, pushed to `origin/main`
+  and deployed as `2ba2454` (see DEPLOYED entry). Limits: HEVC TikTok playback
+  on WhatsApp remains device-unverified; YouTube local extraction still
+  challenged on this host; X photo posts pay one `unsupported` attempt; live
+  cache-hit path not exercised (unit coverage only).
 
 ## RESEARCHED — per-platform proxy/cookie patterns, not a global rule (2026-12-04)
 
