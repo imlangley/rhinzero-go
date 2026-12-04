@@ -309,7 +309,7 @@ func TestBuildYTDLPArgsYouTube(t *testing.T) {
 }
 
 func TestBuildYTDLPArgsNonYouTubeVideo(t *testing.T) {
-	args := BuildYTDLPArgs("https://vimeo.com/123", t.TempDir(), YTDLPOptions{MaxHeight: 480})
+	args := BuildYTDLPArgs("https://example.com/v/123", t.TempDir(), YTDLPOptions{MaxHeight: 480})
 	if contains(args, "--extractor-args") {
 		t.Errorf("non-YouTube must not carry --extractor-args: %v", args)
 	}

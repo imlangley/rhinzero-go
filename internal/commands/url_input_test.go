@@ -14,7 +14,8 @@ func TestResolveDownloadURLBareURL(t *testing.T) {
 		want   string
 	}{
 		{"bare arg", []string{"youtu.be/abc"}, "", "https://youtu.be/abc"},
-		{"bare quoted", nil, "cek twitch.tv/x", "https://twitch.tv/x"},
+		{"bare quoted", nil, "cek youtu.be/x", "https://youtu.be/x"},
+		{"removed bare host", nil, "cek twitch.tv/x", ""},
 		{"mixed arg", []string{"example.com/a", "extra"}, "", "https://example.com/a"},
 		{"explicit arg", []string{"https://example.com/a"}, "", "https://example.com/a"},
 		{"pseudo quoted", nil, "user@example.com", ""},

@@ -38,7 +38,9 @@ func TestClassifyTarget(t *testing.T) {
 }
 
 // TestResolverPlanMatrix pins every v1 platform host, the photo-like path
-// rules, and fail-closed custom/unknown routes.
+// rules, and fail-closed custom/unknown routes. Vimeo, Dailymotion and Twitch
+// support was removed by operator request: their hosts must stay unknown with
+// no resolver, so a stale alias or raw URL cannot reach a subprocess.
 func TestResolverPlanMatrix(t *testing.T) {
 	for _, tc := range []struct {
 		raw      string
@@ -58,9 +60,9 @@ func TestResolverPlanMatrix(t *testing.T) {
 		{"https://www.facebook.com/watch/?v=1", PlatformFacebook, StatusSupported, ModeVideo, ResolverYTDLP, ResolverGalleryDL, false},
 		{"https://www.facebook.com/share/p/1/", PlatformFacebook, StatusSupported, ModeGallery, ResolverGalleryDL, ResolverYTDLP, true},
 		{"https://fb.watch/x/", PlatformFacebook, StatusSupported, ModeMixed, ResolverYTDLP, ResolverGalleryDL, false},
-		{"https://vimeo.com/1", PlatformVimeo, StatusSupported, ModeVideo, ResolverYTDLP, ResolverNone, false},
-		{"https://dai.ly/x", PlatformDailymotion, StatusSupported, ModeVideo, ResolverYTDLP, ResolverNone, false},
-		{"https://twitch.tv/videos/1", PlatformTwitch, StatusSupported, ModeVideo, ResolverYTDLP, ResolverNone, false},
+		{"https://vimeo.com/1", PlatformUnknown, StatusUnknown, ModeUnknown, ResolverNone, ResolverNone, false},
+		{"https://dai.ly/x", PlatformUnknown, StatusUnknown, ModeUnknown, ResolverNone, ResolverNone, false},
+		{"https://twitch.tv/videos/1", PlatformUnknown, StatusUnknown, ModeUnknown, ResolverNone, ResolverNone, false},
 		{"https://on.soundcloud.com/x", PlatformSoundCloud, StatusSupported, ModeAudio, ResolverYTDLP, ResolverNone, false},
 		{"https://bandcamp.com/x", PlatformBandcamp, StatusSupported, ModeAudio, ResolverYTDLP, ResolverNone, false},
 		{"https://mixcloud.com/x", PlatformMixcloud, StatusSupported, ModeAudio, ResolverYTDLP, ResolverNone, false},
@@ -81,6 +83,19 @@ func TestResolverPlanMatrix(t *testing.T) {
 			got.Primary != tc.primary || got.Fallback != tc.fallback || got.PreferGallery != tc.prefer {
 			t.Errorf("PlanForURL(%q) = %+v, want %s/%s/%s primary=%s fallback=%s prefer=%v",
 				tc.raw, got, tc.platform, tc.status, tc.mode, tc.primary, tc.fallback, tc.prefer)
+		}
+	}
+}
+
+func TestRemovedPlatformsFailClosedWithoutNetwork(t *testing.T) {
+	client := &http.Client{Transport: targetTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("removed platform URL was fetched")
+		return nil, nil
+	})}
+	for _, raw := range []string{"https://vimeo.com/1", "https://dai.ly/x", "https://twitch.tv/videos/1"} {
+		got, err := resolveTargetWithLookup(context.Background(), client, publicTargetLookup, raw)
+		if err != nil || got.Plan.Status != StatusUnknown || got.Plan.Primary != ResolverNone || got.Gallery {
+			t.Fatalf("removed platform %q = %+v, err=%v", raw, got, err)
 		}
 	}
 }

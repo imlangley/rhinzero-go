@@ -10,11 +10,12 @@ import (
 
 // TestAIParityBareURLTrustedAndReaction proves a bare downloader link in the
 // current or quoted bubble reaches the trusted source list and reaction
-// routing, not only explicit http(s) URLs.
+// routing, not only explicit http(s) URLs. A removed platform (Twitch) stays
+// extractable but must not route to a downloader.
 func TestAIParityBareURLTrustedAndReaction(t *testing.T) {
 	env := ingest.Envelope{
 		URLs:   []string{"https://youtu.be/current"},
-		Quoted: &ingest.QuotedMessage{Text: "lihat twitch.tv/quoted dan example.com/path"},
+		Quoted: &ingest.QuotedMessage{Text: "lihat https://twitch.tv/quoted dan example.com/path"},
 	}
 	got := trustedSourceURLs(env)
 	want := []string{"https://youtu.be/current", "https://twitch.tv/quoted", "https://example.com/path"}
@@ -27,11 +28,16 @@ func TestAIParityBareURLTrustedAndReaction(t *testing.T) {
 		}
 	}
 
-	for _, raw := range got[:2] {
+	for _, raw := range got[:1] {
 		cmd, ok := reactionDownloadRoute(raw)
 		if !ok || cmd == "" {
 			t.Fatalf("reactionDownloadRoute(%q) = %q,%v", raw, cmd, ok)
 		}
+	}
+	// Twitch support was removed: the URL is still extracted generically, but
+	// the reaction must not route it to a downloader.
+	if cmd, ok := reactionDownloadRoute(got[1]); ok || cmd != "" {
+		t.Fatalf("removed platform routed: %q -> %q,%v", got[1], cmd, ok)
 	}
 }
 

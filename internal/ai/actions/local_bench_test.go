@@ -2,7 +2,7 @@ package actions
 
 // Local-only benchmarks for the finite AI action catalog. These exercise the
 // REAL Build validators and eligibility closures; no dispatcher, provider,
-// network, store or model is involved. Every offered source (66 of the 76
+// network, store or model is involved. Every offered source (63 of the 73
 // declarations) has one valid request fixture.
 
 import (
@@ -18,15 +18,12 @@ import (
 // credentials or private data.
 func localBenchActionFixtures() map[string]string {
 	return map[string]string{
-		// URL tools (10).
+		// URL tools (7).
 		"yt": `{"url":"https://youtu.be/bench","msg":"ok"}`,
 		"tt": `{"url":"https://www.tiktok.com/@bench/video/1"}`,
 		"ig": `{"url":"https://instagram.com/p/bench"}`,
 		"fb": `{"url":"https://facebook.com/watch/bench"}`,
 		"x":  `{"url":"https://x.com/bench/status/1"}`,
-		"vm": `{"url":"https://vimeo.com/1"}`,
-		"dm": `{"url":"https://dai.ly/bench"}`,
-		"tw": `{"url":"https://twitch.tv/bench"}`,
 		"rd": `{"url":"https://reddit.com/r/bench/1"}`,
 		"sc": `{"url":"https://soundcloud.com/bench/track","type":"audio"}`,
 
@@ -113,8 +110,8 @@ func localBenchOfferedDescriptors() []Descriptor {
 func TestLocalActionBenchFixtureCoverage(t *testing.T) {
 	fixtures := localBenchActionFixtures()
 	offered := localBenchOfferedDescriptors()
-	if len(offered) != 66 {
-		t.Fatalf("offered descriptors = %d, want 66", len(offered))
+	if len(offered) != 63 {
+		t.Fatalf("offered descriptors = %d, want 63", len(offered))
 	}
 	if len(fixtures) != len(offered) {
 		t.Fatalf("fixture count = %d, offered = %d", len(fixtures), len(offered))
@@ -135,7 +132,7 @@ func BenchmarkLocalActionCatalogAll(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if len(All()) != 76 {
+		if len(All()) != 73 {
 			b.Fatalf("manifest size changed: %d", len(All()))
 		}
 	}

@@ -54,7 +54,7 @@ Status: P=PARITY, M=MOCKED_UP, D=DEFERRED, R=REJECTED. Milestone = target; M7 = 
 ### downloader.js - Milestone M5
 | command | aliases | file:line | behavior | st | M | notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| ytdlp | yt-dlp, dl, download, unduh, yt, youtube, ig, fb, x, xdl, twdl, twitdl, vimeo, vm, dailymotion, dm, twitch, tw, reddit, rd, soundcloud, sc, bandcamp, mixcloud, mc, ytmusic, ytm | downloader.js:451 | Queue yt-dlp/generic per-platform; audio-first utk sc/bc/mc/ytm | M | M5.1 | inti downloader |
+| ytdlp | yt-dlp, dl, download, unduh, yt, youtube, ig, fb, x, xdl, twdl, twitdl, vimeo, vm, dailymotion, dm, twitch, tw, reddit, rd, soundcloud, sc, bandcamp, mixcloud, mc, ytmusic, ytm | downloader.js:451 | Queue yt-dlp/generic per-platform; audio-first utk sc/bc/mc/ytm | M | M5.1 | inti downloader; Go: vimeo/dm/twitch dihapus 2026-12-04 (URL ditolak sebelum subprocess; alias dicabut di lane engine) |
 | ytmp3 | ytm4a, play, ytmp4, playvn | downloader.js:927 | YouTube ke mp3/m4a (doc) / mp4 / VN | M | M5.1 | badword guard |
 | tiktok | tiktokdl, tt, ttdl, tikdl, ttdown | downloader.js:752 | TikTok/douyin video (wm/no-wm) | M | M5.1 | via yt-dlp |
 | facebookdl | fbdl, facebook | downloader.js:1103 | FB video via yt-dlp | M | M5.1 | - |

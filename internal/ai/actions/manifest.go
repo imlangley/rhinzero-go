@@ -8,12 +8,14 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 )
 
-// buildCatalog is the finite v1 union: 10 URL rules, 22 runtime tools,
+// buildCatalog is the finite v1 union: 7 URL rules, 22 runtime tools,
 // 39 static tools, imageedit, videoenhance and docask. It is not the offered
-// per-turn set; Eligible + the parent callback decide that.
+// per-turn set; Eligible + the parent callback decide that. Vimeo, Dailymotion
+// and Twitch URL rules were removed with their downloader support (operator
+// request 2026-12-04).
 func buildCatalog() []Descriptor {
 	list := []Descriptor{
-		// ── URL_TOOL_RULES (10) ────────────────────────────────────────────
+		// ── URL_TOOL_RULES (7) ─────────────────────────────────────────────
 		action("yt", "yt", "Download media from a YouTube link present in the message.", hasURL, urlOnly(),
 			msgField(), urlField(true)),
 		action("tt", "tiktok", "Download video/audio from a TikTok link present in the message.", hasURL, urlOnly(),
@@ -23,12 +25,6 @@ func buildCatalog() []Descriptor {
 		action("fb", "facebookdl", "Download video from a Facebook link present in the message.", hasURL, urlOnly(),
 			msgField(), urlField(true)),
 		action("x", "x", "Download video from an X/Twitter link present in the message.", hasURL, urlOnly(),
-			msgField(), urlField(true)),
-		action("vm", "vm", "Download media from a Vimeo link present in the message.", hasURL, urlOnly(),
-			msgField(), urlField(true)),
-		action("dm", "dm", "Download media from a Dailymotion link present in the message.", hasURL, urlOnly(),
-			msgField(), urlField(true)),
-		action("tw", "tw", "Download media from a Twitch link present in the message.", hasURL, urlOnly(),
 			msgField(), urlField(true)),
 		action("rd", "rd", "Download media from a Reddit link present in the message.", hasURL, urlOnly(),
 			msgField(), urlField(true)),

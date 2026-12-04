@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -150,10 +151,6 @@ var (
 	// Once any stanza went out, a retry would duplicate acknowledged media.
 	errAlbumPartial = download.ErrAlbumPartial
 	errMediaPartial = download.ErrMediaPartial
-
-	// Production uses v1's 3 attempts / 1s / 2s seam; tests inject a bounded
-	// no-sleep config so hermetic cases never wait.
-	downloadRetry = download.DefaultRetryConfig()
 )
 
 // downloadAPIResolver is the command-side seam; download.APIClient owns the
@@ -193,11 +190,13 @@ func (d *Deps) resolveDownloadTarget(ctx context.Context, raw string) (download.
 }
 
 func registerDownloaderCommands(reg *dispatch.Registry, deps *Deps) error {
+	if deps != nil {
+		deps.downloadModeCache()
+	}
 	specs := []dispatch.RouteSpec{
 		{Name: "ytdlp", Aliases: []string{
 			"yt-dlp", "dl", "download", "unduh", "yt", "youtube",
-			"ig", "fb", "x", "xdl", "twdl", "twitdl", "vimeo", "vm",
-			"dailymotion", "dm", "twitch", "tw", "reddit", "rd",
+			"ig", "fb", "x", "xdl", "twdl", "twitdl", "reddit", "rd",
 			"soundcloud", "sc", "bandcamp", "mixcloud", "mc",
 			"ytmusic", "ytm",
 		}, Category: "download", AllowReaction: true, Description: "Unduh media dari URL (yt-dlp)",
@@ -309,9 +308,6 @@ var downloaderTypedUsage = map[string]struct{}{
 	"ig": {}, "instagram": {}, "instagramdl": {}, "igdl": {},
 	"fb": {}, "facebook": {}, "facebookdl": {}, "fbdl": {},
 	"x": {}, "xdl": {}, "twdl": {}, "twitdl": {},
-	"vm": {}, "vimeo": {},
-	"dm": {}, "dailymotion": {},
-	"tw": {}, "twitch": {},
 	"rd": {}, "reddit": {},
 	"sc": {}, "soundcloud": {},
 	"bandcamp": {},
@@ -433,10 +429,9 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	return nil
 }
 
-// downloadAndSend runs the right runner and sends the result to the chat in
-// the shape the plan asks for. A context that is already canceled (handler gave
-// up, or the queue shut down while this job waited) returns immediately instead
-// of starting a subprocess or sending into a dead chat.
+// downloadAndSend resolves one URL through the bounded engine, cancels the
+// download chain, then sends the winner exactly once with the original job
+// context. A canceled job never starts a subprocess or a send.
 func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url string, plan downloadPlan) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("download: %w", err)
@@ -463,150 +458,41 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	}
 	defer os.RemoveAll(dir)
 
-	// One deadline for the whole resolver chain (local resolvers + API): a
-	// single slow attempt keeps its own subprocess timeout, but stacked
-	// retries and fallbacks cannot run past it.
-	ctx, cancel := download.WithChainBudget(ctx)
+	engine := d.newDownloadEngine(dir, url, quotedID, route, plan, platform)
+	chainCtx, cancel := download.WithChainBudget(ctx)
 	defer cancel()
-
-	exec := d.downloadRunner()
-	maxFileMB := int((plan.maxBytes + (1 << 20) - 1) >> 20)
-	var cookieFile, galleryCookieFile, proxy, galleryBinary string
-	if d.Env != nil {
-		cookieFile, galleryCookieFile, proxy = d.Env.YTDLPCookies, d.Env.GalleryDLCookies, d.Env.DownloaderProxy
-		galleryBinary = d.Env.GalleryDLBinary
-	}
-	ytOpts := download.YTDLPOptions{
-		Kind: ytdlpKind(plan), AudioFmt: plan.audioFmt,
-		CookiesDir: downloadCookiesDir, CookieFile: cookieFile,
-		ProxyURL: proxy, MaxFileMB: maxFileMB,
-	}
-	galleryOpts := download.GalleryDLOptions{
-		Binary: galleryBinary, CookiesDir: downloadCookiesDir, CookieFile: galleryCookieFile,
-		ProxyURL: proxy, MaxFileMB: maxFileMB,
+	res, err := engine.resolve(chainCtx)
+	// The chain deadline must never ride along with the upload/send.
+	cancel()
+	if err != nil {
+		return err
 	}
 
-	var causes []error
-	runYT := func(useProxy bool) error {
-		opts := ytOpts
-		if !useProxy {
-			opts.ProxyURL = ""
-		}
-		path, runErr := (download.YTDLPRunner{}).Run(ctx, exec, url, dir, opts)
-		if runErr != nil {
-			return runErr
-		}
-		return d.sendYtResult(ctx, chatJID, quotedID, path, plan, platform)
+	start := time.Now()
+	err = d.sendDownloadResolution(ctx, chatJID, quotedID, res)
+	if err != nil {
+		engine.dropPendingCache()
+	} else {
+		engine.commitPendingCache()
 	}
-	runGallery := func(useProxy bool) error {
-		opts := galleryOpts
-		if !useProxy {
-			opts.ProxyURL = ""
-		}
-		return d.sendGalleryDownloadWithCaption(ctx, exec, chatJID, quotedID, url, dir, platform, opts)
-	}
-
-	if plan.kind == dlImage {
-		err = download.RunStage(ctx, downloadRetry, proxy, func(ctx context.Context, _ int, useProxy bool) error { return runGallery(useProxy) })
-		if err == nil {
-			return nil
-		}
-		causes = append(causes, fmt.Errorf("download: gallery: %w", err))
-		if !resolverAlternativeAllowed(err) {
-			return errors.Join(causes...)
-		}
-		if route.Fallback == download.ResolverYTDLP {
-			fallback := planVideo
-			err = download.RunStage(ctx, downloadRetry, proxy, func(ctx context.Context, _ int, useProxy bool) error {
-				opts := ytOpts
-				opts.Kind = "video"
-				opts.AudioFmt = ""
-				opts.MaxFileMB = maxDownloadVideoBytes >> 20
-				if !useProxy {
-					opts.ProxyURL = ""
-				}
-				path, runErr := (download.YTDLPRunner{}).Run(ctx, exec, url, dir, opts)
-				if runErr != nil {
-					return runErr
-				}
-				return d.sendYtResult(ctx, chatJID, quotedID, path, fallback, platform)
-			})
-			if err == nil {
-				return nil
-			}
-			causes = append(causes, fmt.Errorf("download: yt-dlp fallback: %w", err))
-			if !resolverFallbackAllowed(err) {
-				return errors.Join(causes...)
-			}
-		}
-		if !resolverFallbackAllowed(err) {
-			return errors.Join(causes...)
-		}
-		return d.tryAPIDownload(ctx, chatJID, quotedID, url, dir, platform, plan, causes)
-	}
-
-	err = download.RunStage(ctx, downloadRetry, proxy, func(ctx context.Context, _ int, useProxy bool) error { return runYT(useProxy) })
-	if err == nil {
-		return nil
-	}
-	causes = append(causes, fmt.Errorf("download: yt-dlp: %w", err))
-	if !resolverAlternativeAllowed(err) {
-		return errors.Join(causes...)
-	}
-	if route.Fallback == download.ResolverGalleryDL {
-		err = download.RunStage(ctx, downloadRetry, proxy, func(ctx context.Context, _ int, useProxy bool) error {
-			opts := galleryOpts
-			opts.MaxFileMB = maxDownloadVideoBytes >> 20
-			if !useProxy {
-				opts.ProxyURL = ""
-			}
-			return d.sendGalleryDownloadWithCaption(ctx, exec, chatJID, quotedID, url, dir, platform, opts)
-		})
-		if err == nil {
-			return nil
-		}
-		causes = append(causes, fmt.Errorf("download: gallery fallback: %w", err))
-		if !resolverFallbackAllowed(err) {
-			return errors.Join(causes...)
-		}
-	}
-	if !resolverFallbackAllowed(err) {
-		return errors.Join(causes...)
-	}
-	return d.tryAPIDownload(ctx, chatJID, quotedID, url, dir, platform, plan, causes)
+	d.logDownloadSend(ctx, quotedID, res, platform, err, start)
+	return err
 }
 
-// tryAPIDownload is the final stage only after both local resolvers failed on
-// a retryable/transient cause. Permanent errors and partial sends return from
-// downloadAndSend before reaching here.
-func (d *Deps) tryAPIDownload(ctx context.Context, chatJID, quotedID, raw, dir string, platform download.Platform, plan downloadPlan, causes []error) error {
-	if !download.APIPlatformSupported(platform) {
-		return errors.Join(causes...)
+// sendDownloadResolution is the single send point. Once a result exists, a
+// send failure is final: no resolver/API fallback can replay acknowledged or
+// ambiguous media.
+func (d *Deps) sendDownloadResolution(ctx context.Context, chatJID, quotedID string, res downloadResolution) error {
+	switch {
+	case res.apiResult != nil:
+		return d.sendAPIResult(ctx, chatJID, quotedID, *res.apiResult, res.plan, res.platform)
+	case res.ytPath != "":
+		return d.sendYtResult(ctx, chatJID, quotedID, res.ytPath, res.plan, res.platform)
+	case len(res.galleryPaths) > 0:
+		return d.sendPreparedGallery(ctx, chatJID, quotedID, res.galleryPaths, res.galleryRunErr, res.meta, res.platform)
+	default:
+		return errors.New("download: resolver returned no media")
 	}
-	base, key, ok := (&utilRegistry{deps: d}).xterm()
-	if !ok {
-		causes = append(causes, fmt.Errorf("download: API: %w", download.ErrAPINoEndpoint))
-		return errors.Join(causes...)
-	}
-	api := newDownloadAPI(base, key)
-	var result download.APIResult
-	// API resolution/materialization is the final local stage: same bounded
-	// attempts, no sends until a complete typed result exists. 429/no-media/
-	// bad-response stay fail-fast via IsRetryableError.
-	err := download.RunAttempts(ctx, downloadRetry, "", func(ctx context.Context, _ int, _ bool) error {
-		var resolveErr error
-		result, resolveErr = api.Resolve(ctx, raw, platform, apiRequestedMode(plan), dir)
-		return resolveErr
-	})
-	if err != nil {
-		causes = append(causes, fmt.Errorf("download: API: %w", err))
-		return errors.Join(causes...)
-	}
-	if err := d.sendAPIResult(ctx, chatJID, quotedID, result, plan, platform); err != nil {
-		causes = append(causes, fmt.Errorf("download: API send: %w", err))
-		return errors.Join(causes...)
-	}
-	return nil
 }
 
 func apiRequestedMode(plan downloadPlan) download.MediaMode {
@@ -786,14 +672,13 @@ func (d *Deps) sendGalleryDownload(ctx context.Context, runner download.ExecRunn
 // only: album sources carry it in the first prepared leaf, sequential sends
 // carry it on item one. Later items stay caption-free.
 func (d *Deps) sendGalleryDownloadWithCaption(ctx context.Context, runner download.ExecRunner, chatJID, quotedID, url, dir string, platform download.Platform, opts download.GalleryDLOptions) error {
-	paths, runErr := (download.GalleryDLRunner{}).RunAll(ctx, runner, url, dir, opts)
+	paths, meta, runErr := d.downloadGallery(ctx, runner, url, dir, opts)
 	if len(paths) == 0 {
 		if runErr == nil {
 			return fmt.Errorf("download: no gallery media found")
 		}
 		return runErr
 	}
-	meta, _ := download.ReadGalleryMetadata(dir)
 	return d.sendPreparedGallery(ctx, chatJID, quotedID, paths, runErr, meta, platform)
 }
 

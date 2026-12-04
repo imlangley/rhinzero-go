@@ -15,10 +15,10 @@ func TestAIParityBareURLScan(t *testing.T) {
 	}{
 		{"v1 tld", "lihat example.com/path?Token=Foo", []string{"https://example.com/path?Token=Foo"}},
 		{"youtu.be", "youtu.be/dQw4w9WgXcQ", []string{"https://youtu.be/dQw4w9WgXcQ"}},
-		{"twitch", "twitch.tv/someone", []string{"https://twitch.tv/someone"}},
-		{"dailymotion", "dai.ly/x1", []string{"https://dai.ly/x1"}},
+		{"removed twitch host", "twitch.tv/someone", nil},
+		{"removed dailymotion host", "dai.ly/x1", nil},
 		{"mixed order", "example.com/a https://explicit.example/b twitch.tv/c", []string{
-			"https://example.com/a", "https://explicit.example/b", "https://twitch.tv/c",
+			"https://example.com/a", "https://explicit.example/b",
 		}},
 		{"duplicate", "example.com/a example.com/a", []string{"https://example.com/a"}},
 		{"punctuation", "(example.com/a),", []string{"https://example.com/a"}},
@@ -54,7 +54,7 @@ func TestNormalizeBareURLsCurrentAndQuote(t *testing.T) {
 		ContextInfo: &waE2E.ContextInfo{
 			StanzaID: ptrStr("q1"),
 			QuotedMessage: &waE2E.Message{
-				Conversation: ptrStr("lihat twitch.tv/quoted"),
+				Conversation: ptrStr("lihat youtu.be/quoted"),
 			},
 		},
 	}}
@@ -65,7 +65,7 @@ func TestNormalizeBareURLsCurrentAndQuote(t *testing.T) {
 	if len(env.URLs) != 1 || env.URLs[0] != "https://youtu.be/current" {
 		t.Fatalf("current URLs = %v", env.URLs)
 	}
-	if env.Quoted == nil || len(env.Quoted.URLs) != 1 || env.Quoted.URLs[0] != "https://twitch.tv/quoted" {
+	if env.Quoted == nil || len(env.Quoted.URLs) != 1 || env.Quoted.URLs[0] != "https://youtu.be/quoted" {
 		t.Fatalf("quoted URLs = %+v", env.Quoted)
 	}
 }

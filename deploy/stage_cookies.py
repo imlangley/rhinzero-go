@@ -45,7 +45,6 @@ PROVIDER_COOKIES = (
     "reddit-cookies.txt",
     "x-cookies.txt",
     "pinterest-cookies.txt",
-    "vimeo-cookies.txt",
     "facebook-cookies.txt",
     "cookies-active.txt",
     "cookies.txt",

@@ -226,7 +226,7 @@ contract (from `internal/download/cookies.go` and `internal/app/app.go`):
 - Hand-maintained per-provider files, joined by host (Netscape format, mode
   `0600`):
   `tiktok-cookies.txt`, `instagram-cookies.txt`, `reddit-cookies.txt`,
-  `x-cookies.txt`, `pinterest-cookies.txt`, `vimeo-cookies.txt`,
+  `x-cookies.txt`, `pinterest-cookies.txt`,
   `facebook-cookies.txt`.
 - Merged yt-dlp exports read for the provider sync: `cookies-active.txt`,
   `cookies.txt` (newest mtime first).

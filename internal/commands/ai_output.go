@@ -173,7 +173,7 @@ func (o *AIOutputs) ConsumePlatformDownload(env ingest.Envelope) {
 
 func aiPlatformCommand(platform string) string {
 	switch platform {
-	case "youtube", "tiktok", "instagram", "facebook", "x", "vimeo", "dailymotion", "twitch", "reddit", "soundcloud", "bandcamp", "mixcloud", "spotify", "mediafire":
+	case "youtube", "tiktok", "instagram", "facebook", "x", "reddit", "soundcloud", "bandcamp", "mixcloud", "spotify", "mediafire":
 		return platform
 	case "ytmusic":
 		return "ytm4a"
@@ -689,9 +689,6 @@ func downloadPlatformSections() []aiOutputSection {
 		{Title: "Instagram", ID: "platform_instagram"},
 		{Title: "Facebook", ID: "platform_facebook"},
 		{Title: "X / Twitter", ID: "platform_x"},
-		{Title: "Vimeo", ID: "platform_vimeo"},
-		{Title: "Dailymotion", ID: "platform_dailymotion"},
-		{Title: "Twitch", ID: "platform_twitch"},
 		{Title: "Reddit", ID: "platform_reddit"},
 	}}, {Title: "Audio / File / Other", Rows: []aiOutputRow{
 		{Title: "SoundCloud", ID: "platform_soundcloud"},

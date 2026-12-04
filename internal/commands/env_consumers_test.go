@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
@@ -65,6 +66,9 @@ func TestDownloaderEnvironmentCookieAndProxyConsumers(t *testing.T) {
 		if tc.plan.kind == dlImage {
 			raw = "https://www.pinterest.com/pin/fixture"
 		}
+		// The first direct attempt fails, so the one recovery proves both the
+		// configured proxy and the private cookie copy reach the runner.
+		fake.failNext = 1
 		if err := deps.downloadAndSend(context.Background(), userJID, "fixture", raw, tc.plan); err != nil {
 			t.Fatal(err)
 		}
@@ -72,13 +76,17 @@ func TestDownloaderEnvironmentCookieAndProxyConsumers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if argValue(fake.lastArgs(), "--cookies") != abs || argValue(fake.lastArgs(), "--proxy") != deps.Env.DownloaderProxy {
-			t.Fatal("downloader ignored configured cookie/proxy")
+		cookies := argValue(fake.lastArgs(), "--cookies")
+		if cookies == "" || cookies == abs || !strings.HasPrefix(filepath.Base(cookies), ".rhin-cookies-") {
+			t.Fatalf("cookies arg = %q, want a private copy of %q", cookies, abs)
+		}
+		if argValue(fake.lastArgs(), "--proxy") != deps.Env.DownloaderProxy {
+			t.Fatal("downloader recovery ignored the configured proxy")
 		}
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.bins) != 2 || fake.bins[1] != deps.Env.GalleryDLBinary {
+	if len(fake.bins) != 4 || fake.bins[3] != deps.Env.GalleryDLBinary {
 		t.Fatal("gallery downloader ignored the configured binary")
 	}
 }

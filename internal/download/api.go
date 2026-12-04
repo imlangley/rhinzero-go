@@ -77,8 +77,8 @@ type apiRawItem struct {
 }
 
 // APIPlatformSupported reports whether v1 has a Termai downloader endpoint for
-// this platform. YouTube/Vimeo/Twitch/SoundCloud do NOT share one: only
-// YouTube has /api/downloader/youtube.
+// this platform. YouTube/SoundCloud/Reddit/X do NOT share one: only YouTube has
+// /api/downloader/youtube.
 func APIPlatformSupported(platform Platform) bool {
 	switch platform {
 	case PlatformYouTube, PlatformTikTok, PlatformFacebook, PlatformInstagram, PlatformPinterest:
@@ -169,6 +169,17 @@ func (c APIClient) endpoint(path string, params url.Values) (string, error) {
 	return u.String(), nil
 }
 
+// apiDirectClient keeps Termai traffic off any ambient HTTP proxy. Downloader
+// proxy configuration is for yt-dlp/gallery-dl, not an implicit API route.
+var apiDirectClient = &http.Client{
+	Timeout: apiFetchTimeout,
+	Transport: func() *http.Transport {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		return transport
+	}(),
+}
+
 // fetchBytes is the production GET: public-URL validation per hop, 60s timeout
 // like v1 apiMediaMaterialize.js:4, and cap+1 detection (no truncation).
 func (c APIClient) fetchBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
@@ -181,7 +192,7 @@ func (c APIClient) fetchBytes(ctx context.Context, rawURL string, maxBytes int64
 	}
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: apiFetchTimeout}
+		client = apiDirectClient
 	}
 	clientCopy := *client
 	if clientCopy.Timeout <= 0 {
@@ -454,7 +465,7 @@ func (c APIClient) materialize(ctx context.Context, platform Platform, rawItems 
 		cap := apiByteCap(rawItem.mode)
 		data, err := fetch(ctx, urlString, cap)
 		if err != nil {
-			return APIResult{}, fmt.Errorf("%w: media: %v", ErrAPIMediaRejected, err)
+			return APIResult{}, fmt.Errorf("%w: media: %w", ErrAPIMediaRejected, err)
 		}
 		if len(data) == 0 || int64(len(data)) > cap || !apiKindMatches(rawItem.mode, data) {
 			return APIResult{}, fmt.Errorf("%w: %s bytes rejected", ErrAPIMediaRejected, rawItem.mode)

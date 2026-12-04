@@ -405,7 +405,8 @@ func containsToxic(text string, extras []string) bool {
 // the command v1 resolves them to (downloadFlow.js:48-87). custom-only
 // platforms (spotify/mediafire/github) and unsupported ones are deliberately
 // absent: this build has no resolver for them, so auto-routing one would be a
-// promise it cannot keep.
+// promise it cannot keep. Vimeo/Dailymotion/Twitch support was removed
+// (operator request 2026-12-04), so their hosts are absent too.
 var autoDownloadHosts = []struct {
 	host string
 	cmd  string
@@ -419,10 +420,6 @@ var autoDownloadHosts = []struct {
 	{"fb.watch", "fb"},
 	{"fb.com", "fb"},
 	{"m.facebook.com", "fb"},
-	{"vimeo.com", "vm"},
-	{"dailymotion.com", "dm"},
-	{"dai.ly", "dm"},
-	{"twitch.tv", "tw"},
 	{"soundcloud.com", "sc"},
 	{"on.soundcloud.com", "sc"},
 	// v1's autodownload maps bandcamp to the `bandcamp` command name, NOT the

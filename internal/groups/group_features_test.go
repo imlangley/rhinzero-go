@@ -166,6 +166,10 @@ func TestAutoDownloadCommand(t *testing.T) {
 		"https://open.spotify.com/track/1":    "",         // custom-only
 		"https://www.mediafire.com/file/1":    "",         // custom-only
 		"https://github.com/a/b":              "",         // custom-only
+		"https://vimeo.com/1":                 "",         // support removed
+		"https://www.dailymotion.com/video/x": "",         // support removed
+		"https://dai.ly/x":                    "",         // support removed
+		"https://www.twitch.tv/videos/1":      "",         // support removed
 		"https://notyoutube.com/watch?v=x":    "",         // lookalike
 		"https://evil.com/youtube.com/watch":  "",         // host is evil.com
 		"not a url":                           "",

@@ -27,7 +27,7 @@ func descriptor(t *testing.T, source string) Descriptor {
 }
 
 func TestAIParityActionManifestComplete(t *testing.T) {
-	urlTools := []string{"yt", "tt", "ig", "fb", "x", "vm", "dm", "tw", "rd", "sc"}
+	urlTools := []string{"yt", "tt", "ig", "fb", "x", "rd", "sc"}
 	runtimeTools := []string{
 		"text2img", "removebg", "tourl", "transcribe", "whatmusic", "ssweb",
 		"objectdetection", "docinfo", "pdftext", "img2prompt", "remini",
@@ -48,10 +48,10 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 	interactive := []string{"send_button", "send_list"}
 	want := append(append(append(append(urlTools, runtimeTools...), staticTools...), special...), interactive...)
 
-	if len(All()) != 76 {
-		t.Fatalf("manifest size = %d, want 76", len(All()))
+	if len(All()) != 73 {
+		t.Fatalf("manifest size = %d, want 73", len(All()))
 	}
-	if len(urlTools) != 10 || len(runtimeTools) != 22 || len(staticTools) != 39 || len(special) != 3 || len(interactive) != 2 {
+	if len(urlTools) != 7 || len(runtimeTools) != 22 || len(staticTools) != 39 || len(special) != 3 || len(interactive) != 2 {
 		t.Fatalf("source family counts changed: %d/%d/%d/%d/%d", len(urlTools), len(runtimeTools), len(staticTools), len(special), len(interactive))
 	}
 	seen := map[string]bool{}
@@ -80,6 +80,12 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 	for _, source := range want {
 		if _, ok := Lookup(source); !ok {
 			t.Errorf("manifest missing source %q", source)
+		}
+	}
+	// Removed download platforms must not come back as callable URL tools.
+	for _, removed := range []string{"vm", "dm", "tw"} {
+		if _, ok := Lookup(removed); ok {
+			t.Errorf("removed platform action %q is still in the catalog", removed)
 		}
 	}
 	for _, forbidden := range []string{"rhin", "autoai", "aichat", "ai_interactive", "resetaichat", "clearsesichat"} {
@@ -228,9 +234,6 @@ func TestAIParityActionBuildRemainingFamilies(t *testing.T) {
 		{"ig", `{"url":"https://instagram.com/p/abc"}`, "instagramdl", "https://instagram.com/p/abc"},
 		{"fb", `{"url":"https://facebook.com/watch/1"}`, "facebookdl", "https://facebook.com/watch/1"},
 		{"x", `{"url":"https://x.com/a/status/1"}`, "x", "https://x.com/a/status/1"},
-		{"vm", `{"url":"https://vimeo.com/1"}`, "vm", "https://vimeo.com/1"},
-		{"dm", `{"url":"https://dai.ly/x"}`, "dm", "https://dai.ly/x"},
-		{"tw", `{"url":"https://twitch.tv/a"}`, "tw", "https://twitch.tv/a"},
 		{"rd", `{"url":"https://reddit.com/r/a/1"}`, "rd", "https://reddit.com/r/a/1"},
 		{"removebg", `{}`, "removebg", ""},
 		{"tourl", `{}`, "tourl", ""},

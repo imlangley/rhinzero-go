@@ -1,5 +1,114 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — bounded downloader engine + platform removal (2026-12-04)
+
+- Removed Vimeo/Dailymotion/Twitch from resolver plans, command aliases,
+  credits, AI catalog/picker/resume, reaction routing, autodownload hosts and
+  bare-host extraction. Historical benchmark artifacts untouched.
+- New command engine: one initial local attempt, one typed recovery (auth,
+  transport or alternate resolver), then at most one Termai resolve. Each
+  attempt runs in a fresh private dir; send happens once after the chain, with
+  the original job context; no resolver/API replay after a send failure.
+- Recovery rules: direct cold start; explicit jar wins; scoped jars for
+  TikTok/Instagram/X; YouTube/Facebook anonymous initially; challenge toggles
+  auth then proxy; transport failure flips transport once; unsupported/no-media
+  tries the alternate resolver; rate limit/permanent/truncation/partial cancel.
+- RAM-only preference cache (10 min, 64 entries) learned only from a successful
+  same-resolver recovery, committed only after a successful send.
+- `NoRetry` now includes `--extractor-retries 0`; explicit proxy mode strips
+  ambient proxy vars and pins the configured route; direct mode pins
+  `NO_PROXY=*`. Termai HTTP uses its own direct transport and materialization
+  preserves transport causes (`%w`).
+- Focused tests + full repo gate PASS: `go build ./...`, `go vet ./...`,
+  `go test -p 1 -count=1 ./...`, `gofmt`/`git diff --check` clean. Removed the
+  obsolete `RetryConfig`/`RunAttempts`/`RunStage` machinery after confirming no
+  callers; kept `ChainBudget`/`WithChainBudget` and `IsRetryableError`.
+- Live engine validation on the VPS (linux/amd64 test binary, service user,
+  fake media adapter, no WhatsApp send, private cookie copies): all nine
+  operator URLs succeeded with `ffprobe`-valid media. TikTok 1-3 yt-dlp
+  direct+jar in one attempt (3.2-3.6s); TikTok 4 gallery-dl in one attempt
+  (3.9s) because canonicalization selected the photo route; X used yt-dlp
+  `unsupported` then gallery (5.7s, two attempts); all four YouTube links used
+  two local challenges then Termai (22-39s, H.264/AAC). Master cookie jars
+  byte-identical afterwards.
+- Correction: the earlier Python `urllib` Termai 403 was not the production
+  client. The Go API client sets its own User-Agent and works for all four
+  YouTube samples. Docs updated.
+- State: uncommitted, unpushed, no deploy/restart/config change. Production
+  still runs the old engine. Limits: HEVC TikTok playback on WhatsApp remains
+  device-unverified; YouTube local extraction still challenged on this host;
+  X photo posts pay one `unsupported` attempt; live cache-hit path not
+  exercised (unit coverage only).
+
+## RESEARCHED — per-platform proxy/cookie patterns, not a global rule (2026-12-04)
+
+- Operator corrected that direct/proxy with/without cookies varies by platform,
+  content, resolver and time. Parent recovered29Nov same-URL TikTok matrix:
+  direct+cookie succeeded~4.3s; neither/proxy-only/proxy+cookie failed. Earlier
+  YouTube benchmark showed cookie jar yielding storyboard-only vs successful
+  no-cookie download. This contradicts the reasoning behind parent's4Dec
+  global-proxy activation; no config reversal/mutation was made in this pass.
+- Counted retained command spellings27Nov–4Dec: TikTok68, Instagram13,
+  YouTube-labelled10, Facebook5, X1, Reddit0. Counts include help/usage and
+  cannot establish downloads, actual target domains or mode success rates.
+  Read existing sanitized4Dec matrix; excluded missing-URL test invocations.
+- One completed Exa run plus direct primary docs verification: yt-dlp FAQ,
+  YouTube Extractors/PO-token guide, gallery-dl1.32.21 config+supported sites,
+  maintainer TikTok/Reddit/Facebook evidence. Account cookies are not universally
+  IP-bound or universally forbidden for YouTube/Facebook; gallery-dl supports
+  Facebook photo/album URL families despite the failed tested share/post routes.
+  Current Go automatically reuses a jar and tries configured proxy first, with
+  narrow direct fallback; no four-mode adaptive policy implemented.
+- Added `docs/downloader-proxy-cookie-patterns-20261204.md`, updated git-ignored
+  rootAGENTS.md with operator correction. Runtime audit follow-up reconciles two
+  terminal read-only explorer handoffs: raw device-part recipient path and log
+  privacy/diagnostics remain gaps; `.x` payload/orphan cause unproven; staging,
+  Waifu, group429 and burik were already addressed in deployed ancestors.
+- BaseHEADb650813; docs/ledger only, uncommitted/unpushed; preserved prior dirty
+  work. No live matrix/probe/download/cookie access, code/config change, restart,
+  dependency install or test process in this research. `git diff --check` and
+  local evidence count self-check PASS; unresolved mode behavior needs a bounded
+  same-URL experiment and safe per-attempt telemetry, not platform-wide claims.
+
+## INSPECTED — retained journal + rotated syslog audit (2026-12-04)
+
+- User requested full Go bot logs, not just recent `.tt`. Parent read all unit
+  journal records without `-n`/`-b`/`--since`, then all five syslog rotations
+  including gzip. Reconciliation at10:42:18Z scanned1,139,210 syslog lines and
+  12,042 journal records; deduplicated13,648 retained records (plain-line dedup
+  heuristic, not all-time count). Earliest Go/unit record11Nov15:43:06Z;
+  no matching bot entries19–26Nov, cause unknown. Journal alone starts27Nov.
+- 99 dispatch failure records (42 early syslog-only +57 newer journal),47 error
+  variants. Newer command_latency only:799 =668ok/57failed/68unknown/6rejected;
+  usage/help can be ok, older archive has no equivalent completion tally.
+  No media type/resolver/cookie/proxy inference from `.tt ok`; two latest `.tt`
+  completions agree with operator,14.740s/12.168s. Explorer read-only logging
+  handoff reconciled with parent source reads; no implementation/fixes delegated.
+- Current runtime68d558ff912a separately checked10:45:52Z: active/running,
+  NRestarts0, ready6/6, current invocation25 structured INFO/no WARN/ERROR and
+  five ok command completions. Historical process/WA/provider errors remain
+  historical, not claimed fixed or current. Report
+  `docs/runtime-log-audit-20261204.md`; sanitized JSON+scripts in approved temp
+  `rhinzero-log-*-20261204.*`/`rhinzero-*-audit-20261204.*`.
+- Read-only VPS work: no restart/config/deploy/DB/cookie/key access, no probes
+  replaying user commands. Only local report/ledger changed; baseHEADb650813,
+  uncommitted/unpushed, earlier dirty ledger preserved. Remote journal commands
+  exit0; final `git diff --check` PASS. Log retention/cross-source dedup and
+  client rendering/resolver visibility limits are explicit in report.
+
+## Correction — `.tt` confirmed working by operator (2026-12-04)
+
+- Operator reports `.tt` succeeds directly from WhatsApp. Record this as
+  device-confirmed for that request, not a platform-wide TikTok failure.
+- Parent's earlier probe used gallery-dl on the profile URL
+  `https://www.tiktok.com/@nasa`, not `.tt` on a video/post. `.tt` aliases
+  `tiktok` and uses the shared downloader; video routing starts with yt-dlp,
+  with conditional gallery-dl/API fallbacks. The successful request's resolver,
+  proxy path and cookie use have not been traced; do not infer them from success.
+- This correction changes documentation only; no runtime/config/restart or
+  additional download probe was needed. Base HEAD `b650813`; correction remains
+  uncommitted. `git diff --check` PASS; no code tests run for this docs-only edit.
+
 ## Proxy/cookie verification + activation (2026-12-04)
 
 - Operator corrected the earlier "no proxy/cookies" wording: SOCKS listener is
@@ -17,10 +126,11 @@
   X + Instagram PASS both direct and SOCKS; YouTube PASS with the bot's exact
   args (Node26 JS runtime + extractor args) with/without proxy/cookie for a
   normal video; one legacy fixture video returned "No video formats".
-  Reddit returned "blocked by network security" BOTH direct and SOCKS; TikTok
-  returned403 BOTH direct and SOCKS. Facebook posts remain unsupported by
-  gallery-dl. Therefore SOCKS is not the cause of Reddit/TikTok failures; those
-  are platform/datacenter or stale-session blocks. YouTube cookies stay unused
+  Reddit subreddit probe returned "blocked by network security" BOTH direct
+  and SOCKS; the TikTok profile probe returned403 BOTH direct and SOCKS.
+  These results do not establish `.reddit`/`.tt` command failures or identify
+  the cause; `.tt` was subsequently confirmed working by the operator above.
+  Facebook posts remain unsupported by gallery-dl. YouTube cookies stay unused
   by yt-dlp by design (IP-bound host policy); no YouTube cookie was uploaded.
 - Remaining verification is device-side: static/lossless/alpha sticker, meme
   text, `.swm`, `.qc`/`.iqc`, `.burik` image/video/audio, `.blur`, reactions, and
