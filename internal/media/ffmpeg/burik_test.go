@@ -102,7 +102,8 @@ func TestBurikFilterRoutes(t *testing.T) {
 	if got, want := burikVideoFilter(false), "fps=10,"+wantScale+",noise=alls=14:allf=t+u,format=yuv420p"; got != want {
 		t.Fatalf("burikVideoFilter(false) = %q, want %q", got, want)
 	}
-	const wantBlur = "boxblur=12:2,format=yuv420p"
+	const wantBlur = `boxblur=lr=min(12\,max(0\,min(w\,h)/2-1)):lp=2:` +
+		`cr=min(12\,max(0\,min(cw\,ch)/2-1)):ar=min(12\,max(0\,min(w\,h)/2-1)),format=yuv420p`
 	if got := burikStillFilter(true); got != wantBlur {
 		t.Fatalf("burikStillFilter(true) = %q, want %q", got, wantBlur)
 	}
