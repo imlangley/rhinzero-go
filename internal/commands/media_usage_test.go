@@ -4,7 +4,7 @@
 // the ledger, not just the handler return value:
 //
 //   - no-work (missing media/link/text, no adapter/queue, .swm without a pack
-//     name, out-of-range .burik level): the handler returns a
+//     name, unsupported .burik media): the handler returns a
 //     *dispatch.UsageError, so the dispatcher refunds in FULL exactly once,
 //     sends exactly ONE reply, records ZERO provider/send calls, and leaves the
 //     command counter at 0.
@@ -243,8 +243,9 @@ func TestMakerDownloaderNoWorkIsFullRefundOneReplyNoWork(t *testing.T) {
 		{name: "swm-missing-pack", cmd: "swm", media: ingest.MediaImage, wantSub: "watermark"},
 		{name: "qc-missing-text", cmd: "qc", media: ingest.MediaNone, wantSub: "qc"},
 		{name: "brat-missing-text", cmd: "brat", media: ingest.MediaNone, wantSub: "brat"},
-		{name: "burik-bad-level", cmd: "burik", media: ingest.MediaImage, args: "abc", wantSub: "level"},
-		{name: "burik-level-out-of-range", cmd: "burik", media: ingest.MediaImage, args: "99", wantSub: "1-10"},
+		{name: "burik-unsupported-document", cmd: "burik", media: ingest.MediaDocument, wantSub: "gambar"},
+		{name: "burik-nil-adapter", cmd: "burik", media: ingest.MediaImage,
+			prep: func(h *usageHarness) { h.deps.Media = nil }, wantSub: "reply/attach"},
 		{name: "ytdlp-no-url", cmd: "ytdlp", media: ingest.MediaNone, wantSub: "kasih link"},
 		{name: "ytmp3-no-url", cmd: "ytmp3", media: ingest.MediaNone, wantSub: "kasih link"},
 		{name: "playvn-no-url", cmd: "playvn", media: ingest.MediaNone, wantSub: "playvn"},
@@ -308,6 +309,34 @@ func TestUsageOutcomeDoesNotCountCommand(t *testing.T) {
 	h.dispatch(t, "nocount-brat", "brat", ingest.MediaNone, "")
 	if n := h.commandCount(t); n != 0 {
 		t.Fatalf("command counter = %d, want 0 (usage must not count)", n)
+	}
+}
+
+func TestBurikQuotedAudioUsageRefund(t *testing.T) {
+	h := newUsageHarness(t)
+	h.fund(t, 100)
+	before := h.balance(t)
+	downloads := 0
+	h.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		downloads++
+		return nil, "", errors.New("unexpected download")
+	}
+	env := ingest.Envelope{
+		MessageID: "burik-long-audio", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: ".", Command: "burik",
+		Quoted: &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}},
+	}
+	if got := h.d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want served usage", got)
+	}
+	if h.balance(t) != before || h.ledgerStatus(t) != "refunded" || h.commandCount(t) != 0 {
+		t.Fatal("audio input rejection must fully refund once without counting a command")
+	}
+	if downloads != 0 || h.media.total() != 0 || h.msgr.replies.Load() != 1 {
+		t.Fatalf("downloads=%d sends=%d replies=%d, want 0/0/1", downloads, h.media.total(), h.msgr.replies.Load())
+	}
+	if got := h.d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate || h.msgr.replies.Load() != 1 {
+		t.Fatal("redelivery must not repeat the refund or reply")
 	}
 }
 

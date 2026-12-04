@@ -764,14 +764,6 @@ func BenchmarkLocalCommandParsers(b *testing.B) {
 			}
 		}
 	})
-	b.Run("burik-level", func(b *testing.B) {
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			if n, err := burikLevel([]string{"4"}); err != nil || n != 4 {
-				b.Fatalf("burikLevel = %d %v", n, err)
-			}
-		}
-	})
 	b.Run("broadcast-selection", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
@@ -849,14 +841,6 @@ func BenchmarkLocalImageTransforms(b *testing.B) {
 			decoded, _, err := image.Decode(bytes.NewReader(out))
 			if err != nil || decoded.Bounds().Dx() < 512 || decoded.Bounds().Dy() < 512 {
 				b.Fatalf("renderTriggered bounds invalid: %v %v", decoded, err)
-			}
-		}
-	})
-	b.Run("burik-512", func(b *testing.B) {
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			if out := mediaimage.ApplyBurik(img, 4); out == nil || out.Bounds().Dx() != 512 || out.Bounds().Dy() != 512 {
-				b.Fatal("ApplyBurik bad 512 output")
 			}
 		}
 	})
@@ -1031,7 +1015,7 @@ func localRouteKind(name string) (component, handlerMeasured bool) {
 	switch name {
 	case "menu", "allmenu", "menuall", "about", "profile", "pricing", "affinity", "set", "game", "remind", "checklist", "memory", "listrespon", "delrespon", "setplan", "addcredit", "setaffinity", "resetcredit", "tagall", "listgc", "affinitylist", "listuser", "owner", "banned", "unbanned", "setthumb":
 		return true, true
-	case "hextorgba", "getchid", "textdoc", "burik", "smeme", "s", "soundsticker", "swm", "qc", "iqc", "triggered", "broadcast", "colong", "colongplay", "blacklist", "unblacklist", "badword", "pack", "packmeta", "docinfo", "pdftext", "docask", "setcmd", "delcmd", "setdata", "getdata", "deldata", "rhin", "resetaichat", "txt2img", "imageedit", "aipreset", "aiedit", "ai_choice", "ai_continue", "ai_confirm", "pin", "pinstik", "gis", "pinvid", "animesearch", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv", "pixiv_nsfw":
+	case "hextorgba", "getchid", "textdoc", "smeme", "s", "soundsticker", "swm", "qc", "iqc", "triggered", "broadcast", "colong", "colongplay", "blacklist", "unblacklist", "badword", "pack", "packmeta", "docinfo", "pdftext", "docask", "setcmd", "delcmd", "setdata", "getdata", "deldata", "rhin", "resetaichat", "txt2img", "imageedit", "aipreset", "aiedit", "ai_choice", "ai_continue", "ai_confirm", "pin", "pinstik", "gis", "pinvid", "animesearch", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv", "pixiv_nsfw":
 		return true, false
 	}
 	return false, false
@@ -1064,8 +1048,10 @@ func localRouteCoverage(name string) (string, bool) {
 		return "BenchmarkLocalCommandParsers/hex-rgba|channel-url", false
 	case "textdoc":
 		return "BenchmarkLocalTextPDFBuild (actual PDF bytes)", false
-	case "burik", "smeme":
+	case "smeme":
 		return "BenchmarkLocalImageTransforms (512px real pixel transforms; ffmpeg encode is boundary)", false
+	case "burik":
+		return "unmeasured: corrected v1 FFmpeg pipeline supersedes old burik-level/burik-512 samples; TestBurikIntegration is functional, not latency evidence", true
 	case "gis", "pin", "pinstik", "pinvid", "animesearch", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv", "pixiv_nsfw":
 		return "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)", false
 	case "blacklist", "unblacklist", "badword":

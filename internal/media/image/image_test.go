@@ -45,27 +45,6 @@ func TestResizeFit512(t *testing.T) {
 	}
 }
 
-func TestApplyBurik(t *testing.T) {
-	src := solidPNG(t, 200, 200)
-	for _, level := range []int{0, 5, 10, 11} {
-		out := ApplyBurik(pngDecode(t, src), level)
-		if out.Bounds().Dx() != 200 || out.Bounds().Dy() != 200 {
-			t.Fatalf("level %d: got %v, want 200x200", level, out.Bounds())
-		}
-	}
-}
-
-// TestApplyBurikFullRes proves a big photo keeps its exact dimensions — the
-// live regression this fixes: .burik answered a 1200px photo with a ~120px
-// image because the old path never upscaled the temp downscale back.
-func TestApplyBurikFullRes(t *testing.T) {
-	src := solidPNG(t, 1200, 900)
-	out := ApplyBurik(pngDecode(t, src), 2)
-	if out.Bounds().Dx() != 1200 || out.Bounds().Dy() != 900 {
-		t.Fatalf("got %v, want 1200x900 (no dimension loss)", out.Bounds())
-	}
-}
-
 // TestDecodeBoundedRejectsHugeHeader proves the bomb guard trips on a
 // 50,000x50,000 header BEFORE any pixel allocation happens. The crafted PNG
 // declares the huge dimensions but truncates immediately after the IHDR, so a

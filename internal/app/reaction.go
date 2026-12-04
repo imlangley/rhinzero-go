@@ -204,9 +204,6 @@ func (a *App) prepareReaction(env ingest.Envelope, cache *reactionTargetCache, n
 			cmd = "s"
 		}
 	}
-	if cmd == "blur" {
-		cmd = "burik"
-	}
 	rawReaction := env.Raw
 	if rawReaction == nil || rawReaction.GetReactionMessage() == nil {
 		return env, false
@@ -276,7 +273,7 @@ func (a *App) prepareReaction(env ingest.Envelope, cache *reactionTargetCache, n
 		// reactor, while the quoted target only supplies the reaction leaf.
 		args = env.SenderJID
 	}
-	if (cmd == "rhin" || cmd == "ytm4a" || cmd == "voice" || cmd == "burik" || cmd == "ssweb") && text == "" && media.Kind == ingest.MediaNone {
+	if (cmd == "rhin" || cmd == "ytm4a" || cmd == "voice" || cmd == "burik" || cmd == "blur" || cmd == "ssweb") && text == "" && media.Kind == ingest.MediaNone {
 		return env, false
 	}
 	env.Command = cmd
