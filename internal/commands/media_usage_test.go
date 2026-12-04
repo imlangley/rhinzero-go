@@ -33,6 +33,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -312,31 +313,44 @@ func TestUsageOutcomeDoesNotCountCommand(t *testing.T) {
 	}
 }
 
-func TestBurikQuotedAudioUsageRefund(t *testing.T) {
+// TestBurikInputByteLimitRefundAndDedupe proves the shared INPUT byte bound is a
+// served usage outcome on the REAL dispatcher: an over-cap payload returns a
+// UsageError (from ffmpeg.ErrBurikInput, before any external process), so the
+// lease is refunded in full exactly once, one hint is sent, the command counter
+// stays 0, and a same-id redelivery is a duplicate that never re-downloads.
+// There is no reply-only 15s metadata guard: audio safety is the same
+// ffmpeg.Burik 16MiB/600s bound for every source.
+func TestBurikInputByteLimitRefundAndDedupe(t *testing.T) {
 	h := newUsageHarness(t)
 	h.fund(t, 100)
 	before := h.balance(t)
 	downloads := 0
 	h.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
 		downloads++
-		return nil, "", errors.New("unexpected download")
+		return make([]byte, ffmpeg.MaxConvertInputBytes+1), "image/png", nil
 	}
 	env := ingest.Envelope{
-		MessageID: "burik-long-audio", ChatJID: userJID, SenderJID: userJID,
+		MessageID: "burik-over-input", ChatJID: userJID, SenderJID: userJID,
 		Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: ".", Command: "burik",
-		Quoted: &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaAudio, Seconds: 16}},
+		Media: ingest.MediaInfo{Kind: ingest.MediaImage},
 	}
 	if got := h.d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
 		t.Fatalf("dispatch = %v, want served usage", got)
 	}
 	if h.balance(t) != before || h.ledgerStatus(t) != "refunded" || h.commandCount(t) != 0 {
-		t.Fatal("audio input rejection must fully refund once without counting a command")
+		t.Fatal("input limit must fully refund once without counting a command")
 	}
-	if downloads != 0 || h.media.total() != 0 || h.msgr.replies.Load() != 1 {
-		t.Fatalf("downloads=%d sends=%d replies=%d, want 0/0/1", downloads, h.media.total(), h.msgr.replies.Load())
+	if downloads != 1 || h.media.total() != 0 || h.msgr.replies.Load() != 1 {
+		t.Fatalf("downloads=%d sends=%d replies=%d, want 1/0/1", downloads, h.media.total(), h.msgr.replies.Load())
 	}
-	if got := h.d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate || h.msgr.replies.Load() != 1 {
-		t.Fatal("redelivery must not repeat the refund or reply")
+	if msg := h.msgr.texts[0]; !strings.Contains(strings.ToLower(msg), "input") {
+		t.Fatalf("hint = %q, want it to name INPUT", msg)
+	}
+	if got := h.d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
+		t.Fatalf("redelivery = %v, want Duplicate", got)
+	}
+	if downloads != 1 || h.msgr.replies.Load() != 1 {
+		t.Fatalf("redelivery re-ran work: downloads=%d replies=%d", downloads, h.msgr.replies.Load())
 	}
 }
 
