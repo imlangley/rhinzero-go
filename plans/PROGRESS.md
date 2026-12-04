@@ -1,25 +1,27 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## Encoder comparison — measured (2026-12-04)
+## Encoder comparison — measured with latest tools (2026-12-04)
 
-- Completed 550 rows / 0 failures on VPS: 5 synthetic stills × full/encode-only
-  × 11 configurations × 5 rotated samples after warmup. Go1.27.4, FFmpeg6.1.1,
-  cwebp1.3.2, Sharp0.35.5/libvips8.18.7/libwebp1.6.0, Node22.23.5; commit
-  `5ea0a3f1dbf6`, `nice -n 19`, GOMAXPROCS2, serial. Timed window includes
-  decode/staging, resize, encode, read and common EXIF; scoring outside.
-- Result: **cwebp is the fastest usable drop-in** (wins full-pipeline detail
-  and alpha; within ~10% of Sharp on photo/text; ~1.4–2.5× faster than current
-  FFmpeg icon). Sharp wins photo/flat/text but needs a resident Node worker.
-  FFmpeg/libwebp icon is slowest on all five. nativewebp is not a speed win.
-  Lossless z0 is fast but exceeds the 100 KiB budget on photo/detail; z6 fits.
-- Evidence committed as `benchmarks/ENCODER-COMPARE.md`; raw JSONL/meta/log
-  remain in approved private temp `encoder-compare-20261204/` (public-safe host
-  label only). Installed pinned Ubuntu webp1.3.2 with no-upgrade/no-remove;
-  Go/Node service state unchanged before/after. No production encoder, ladder,
-  DB/config/session or service was changed; no deploy needed for this evidence.
-- Not claimed: q80 quality parity (SSIM differs), device rendering, cwebp
-  production adoption. Next step if adopted: optional cwebp encoder with FFmpeg
-  fallback + ladder recalibration + VPS re-benchmark + device check.
+- Completed twice: original installed set (cwebp1.3.2/FFmpeg6.1.1/Sharp0.35.5/
+  Node22) and **latest** set (cwebp1.6.0/FFmpeg n9.1/Sharp0.35.6/libvips8.18.8/
+  Node26.14.0). Both 550 rows / 0 failures; 5 stills × full/encode-only × 11
+  configs × 5 rotated samples after warmup, `nice -n 19`, GOMAXPROCS2, serial.
+  Latest tools installed isolated under private `/var/tmp`; no v1 or service
+  change. Meta: commit `fd53a15eae55`.
+- Latest result: **cwebp wins full pipeline on photo/detail/text and alpha**
+  (46.8/94.3/25.4/81.8 ms), Sharp wins flat (25.3 ms), cwebp within 4 ms there.
+  Encode-only: cwebp wins 4/5. FFmpeg9.1 icon is 24–45% faster than installed
+  6.1.1 on the same Go args (photo126.8→74.4, detail216→157.6, flat85.5→51.3,
+  text87.7→48.1, alpha149.5→114.1). nativewebp remains slower/larger.
+- **Cheapest immediate win: upgrade host FFmpeg 6.1.1→9.1** (no Go code change,
+  ~24–45% faster static path), but 9.1 was a private static tarball and must be
+  installed/re-verified before production. **Best drop-in: cwebp 1.6.0** (host
+  binary, CGO0 preserved) after ladder recalibration; Sharp wins flat but needs
+  a resident Node worker. q80 is not quality parity; SSIM differs up to ~0.05.
+- Evidence committed as `benchmarks/ENCODER-COMPARE.md`; raw JSONL/meta/log in
+  approved private temp `encoder-compare-20261204/` (public-safe host label).
+  No production encoder, ladder, DB/config/session or service changed; no deploy.
+
 
 - Operator authorized installing tools and continuing the comparison, not
   merely discussing candidates. Parent's previous claims that execution was
