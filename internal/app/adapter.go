@@ -902,9 +902,9 @@ const (
 	// <=32 MiB). It stays out of mediaAudioVideoCap so no other send is widened.
 	menuMediaCap     = 32 << 20
 	mediaDocumentCap = 32 << 20
-	// maxSendVideoBytes matches the downloader's video plan; the file is
-	// streamed, never held in RAM.
-	maxSendVideoBytes = 512 << 20
+	// maxSendVideoBytes matches ffmpeg.MaxWhatsAppVideoBytes: the observed
+	// safe inline-video ceiling (93.7 MiB accepted, 255 MB got HTTP 413).
+	maxSendVideoBytes = 95 << 20
 )
 
 // mediaSizeCap returns the byte cap for one downloadable media kind. Kinds

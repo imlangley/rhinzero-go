@@ -54,9 +54,10 @@ const (
 	maxDownloadDocBytes   = 64 << 20 // operator-selected document/audio export cap
 	maxDownloadImageBytes = 64 << 20 // download cap; gallery compresses to WA's send cap
 	maxSendImageBytes     = 16 << 20 // WA image cap after compression
-	// maxDownloadVideoBytes matches app.maxSendVideoBytes and
-	// ffmpeg.MaxConvertFileBytes: one 512 MiB video limit from download to send.
-	maxDownloadVideoBytes = 512 << 20
+	// maxDownloadVideoBytes is the one server-safe video cap: 93.7 MiB was
+	// accepted, while 255 MB returned HTTP 413. It matches the streaming
+	// sender and ffmpeg's MaxWhatsAppVideoBytes.
+	maxDownloadVideoBytes = mediaffmpeg.MaxWhatsAppVideoBytes
 	// maxInMemoryVideoBytes keeps small videos on the existing in-memory
 	// repair/normalize path; above it the file is streamed.
 	maxInMemoryVideoBytes = 64 << 20
