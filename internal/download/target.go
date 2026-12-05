@@ -444,7 +444,13 @@ func pathMode(platform Platform, path string) (MediaMode, bool, string) {
 		if hasSharePath(path, "/video/", "/videos/", "/watch/", "/reel/", "/share/v/") {
 			return ModeVideo, false, ""
 		}
-		if hasSharePath(path, "/post/", "/posts/", "/photo/", "/photos/", "/share/p/") || strings.Contains(path, "story_fbid=") || strings.Contains(path, "fbid=") {
+		// Canonical share targets use /groups/<g>/posts/<id>,
+		// /<user>/posts/<id> or /groups/<g>/permalink/<id>; treat them like
+		// other photo/post paths so gallery-dl (and its cookie jar) starts
+		// first instead of a video-only yt-dlp attempt.
+		if hasSharePath(path, "/post/", "/posts/", "/photo/", "/photos/", "/share/p/") ||
+			strings.Contains(path, "/posts/") || strings.Contains(path, "/permalink/") ||
+			strings.Contains(path, "story_fbid=") || strings.Contains(path, "fbid=") {
 			return ModeGallery, true, "photo-like-url"
 		}
 		return ModeMixed, false, ""

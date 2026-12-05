@@ -179,6 +179,45 @@ func TestDownloadEngineChallengeTogglesCookies(t *testing.T) {
 	}
 }
 
+func TestDownloadEngineFacebookPostStartsGalleryAndUsesJar(t *testing.T) {
+	dir := t.TempDir()
+	jar := filepath.Join(dir, "facebook-cookies.txt")
+	if err := os.WriteFile(jar, []byte("# Netscape HTTP Cookie File\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withDownloadCookieDir(t, dir)
+	exec := &engineExec{run: func(call int, _ download.ExecOptions) error {
+		if call == 0 {
+			return download.ErrAccessChallenge
+		}
+		return nil
+	}}
+	media := &fakeMedia{}
+	d := engineDeps(t, exec, nil, media, nil)
+	if err := d.downloadAndSend(context.Background(), "chat", "m1",
+		"https://www.facebook.com/groups/fixture/posts/42/", planImage); err != nil {
+		t.Fatal(err)
+	}
+	calls := exec.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("CLI calls = %d, want two (gallery then jar recovery)", len(calls))
+	}
+	for i, call := range calls {
+		if !hasArg(call.Args, "--filename") {
+			t.Fatalf("call %d was not gallery-dl: %v", i, call.Args)
+		}
+	}
+	if hasArg(calls[0].Args, "--cookies") {
+		t.Fatal("Facebook post started with a jar despite the anonymous policy")
+	}
+	if argValue(calls[1].Args, "--cookies") == "" {
+		t.Fatal("challenge recovery did not attach the Facebook jar")
+	}
+	if len(media.images) != 2 {
+		t.Fatalf("images sent = %d, want 2", len(media.images))
+	}
+}
+
 func TestDownloadEngineChallengeCachedProxyFallsBackDirect(t *testing.T) {
 	raw := "https://www.youtube.com/watch?v=abc"
 	env := &config.Env{DownloaderProxy: "socks5://proxy.example:1080"}
