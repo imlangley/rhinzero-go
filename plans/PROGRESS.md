@@ -29,9 +29,9 @@
 - Commit `54479ed` pushed ke `origin/main`. Deployment belum dilakukan; tunggu
   izin operasional baru sebelum stop/start service. Tidak ada media yang dikirim
   ke WA saat verifikasi lokal/VPS.
-- Belum deploy / device-verified: harus jalankan full gate, lalu operator perlu
-  coba URL di HP setelah rilis. HEVC bisa diputar oleh sebagian device, namun
-  kegagalan aktual membuktikan format saat ini tidak aman untuk klien operator.
+- Belum deploy / device-verified: setelah deploy, operator perlu coba URL di HP.
+  HEVC bisa diputar oleh sebagian device, namun kegagalan aktual membuktikan
+  format sebelumnya tidak aman untuk klien operator.
 
 ## IMPLEMENTED — downloader caps aligned with WhatsApp/v1 (2026-12-05)
 
