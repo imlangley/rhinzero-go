@@ -555,6 +555,10 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	prefix := "proses media gagal."
 	if handlerErr != nil {
 		prefix = fmt.Sprintf("command *%s* gagal diproses.", displayName)
+		var note *FailureNote
+		if errors.As(handlerErr, &note) && strings.TrimSpace(note.Note) != "" {
+			prefix = note.Note
+		}
 	}
 	if cc.effectDone.Load() {
 		prefix = fmt.Sprintf("ada aksi atau kiriman *%s* yang sudah diterima, tetapi penyelesaiannya gagal. jangan ulang otomatis.", displayName)

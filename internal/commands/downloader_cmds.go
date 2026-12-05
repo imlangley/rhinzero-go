@@ -44,17 +44,17 @@ const downloadCookiesDir = ".cookies"
 
 // Byte caps for one downloaded file read into RAM.
 //
-// WhatsApp caps audio/voice at 16 MB, images at 16 MB and video at 64 MB;
-// documents follow v1's 150 MB YTDLP_MAX_MB default. Gallery images above the
-// 16 MB send cap are downloaded up to 64 MB and compressed before sending. The
-// service unit's cgroup/GOMEMLIMIT are sized for a 64 MB video plus its upload
-// copy; a 150 MB document is the rare upper bound.
+// WhatsApp video is 64 MB; documents follow the operator's 64 MB limit (the
+// 150 MB v1 default was rarely used and pressured the 512 MB service ceiling).
+// Audio/voice stays at WhatsApp's 16 MB, images download up to 64 MB and are
+// compressed to the 16 MB send cap. The service unit is sized for a 64 MB video
+// plus its upload copy.
 const (
-	maxDownloadAudioBytes = 16 << 20  // WA audio + voice-note cap
-	maxDownloadDocBytes   = 150 << 20 // v1 YTDLP_MAX_MB default for document/audio export
-	maxDownloadImageBytes = 64 << 20  // download cap; gallery compresses to WA's send cap
-	maxSendImageBytes     = 16 << 20  // WA image cap after compression
-	maxDownloadVideoBytes = 64 << 20  // WA video cap
+	maxDownloadAudioBytes = 16 << 20 // WA audio + voice-note cap
+	maxDownloadDocBytes   = 64 << 20 // operator-selected document/audio export cap
+	maxDownloadImageBytes = 64 << 20 // download cap; gallery compresses to WA's send cap
+	maxSendImageBytes     = 16 << 20 // WA image cap after compression
+	maxDownloadVideoBytes = 64 << 20 // WA video cap
 )
 
 // downloadPlan is the output shape one command must produce. It is resolved

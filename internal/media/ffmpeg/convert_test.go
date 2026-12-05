@@ -12,9 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testdataDir holds the shared WebP fixtures used by the sticker package.
@@ -1000,4 +1002,49 @@ func TestCompressImageToFit(t *testing.T) {
 	if err := verifySignature(FormatJPEG, got); err != nil {
 		t.Fatalf("compressed image is not JPEG: %v", err)
 	}
+}
+
+// TestConvertWatchdogTracksProgress pins the stall detector: a fake encoder
+// that never reports progress is canceled, while one that keeps reporting
+// out_time runs past the no-progress window and finishes.
+func TestConvertWatchdogTracksProgress(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as a fake ffmpeg")
+	}
+	old := convertNoProgressTimeout
+	convertNoProgressTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { convertNoProgressTimeout = old })
+
+	writeScript := func(t *testing.T, body string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "fake-ffmpeg")
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("stall", func(t *testing.T) {
+		t.Setenv("FFMPEG_BINARY", writeScript(t, "printf 'out_time_us=0\\n'\nsleep 5\n"))
+		start := time.Now()
+		_, err := transcode(context.Background(), []byte("x"), nil, []string{"-f", "mp4"})
+		if err == nil || !strings.Contains(err.Error(), "stalled") {
+			t.Fatalf("err = %v, want stalled", err)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("watchdog did not cancel promptly")
+		}
+	})
+
+	t.Run("progress", func(t *testing.T) {
+		t.Setenv("FFMPEG_BINARY", writeScript(t,
+			"i=0\nwhile [ $i -lt 10 ]; do printf 'out_time_us=%s\\n' \"$i\"; i=$((i+1)); sleep 0.05; done\nfor a in \"$@\"; do last=\"$a\"; done\nprintf payload > \"$last\"\n"))
+		out, err := transcode(context.Background(), []byte("x"), nil, []string{"-f", "mp4"})
+		if err != nil {
+			t.Fatalf("progress-emitting fake ffmpeg: %v", err)
+		}
+		if string(out) != "payload" {
+			t.Fatalf("out = %q", out)
+		}
+	})
 }

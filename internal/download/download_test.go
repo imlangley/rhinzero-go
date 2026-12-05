@@ -464,6 +464,18 @@ func TestClassifyGalleryDLError(t *testing.T) {
 	if got := classifyGalleryDLError(fmt.Errorf("gallery-dl timeout after 60s")); !errors.Is(got, ErrTimeout) {
 		t.Errorf("timeout must classify timeout, got %v", got)
 	}
+	for _, tc := range []struct {
+		msg  string
+		want error
+	}{
+		{"[facebook][error] AuthRequired: You must be logged in to continue viewing images.", ErrAccessChallenge},
+		{"[reddit][error] You've been blocked by network security.", ErrAccessChallenge},
+		{"[gallery-dl][error] No extractor for URL", ErrUnsupportedURL},
+	} {
+		if got := classifyGalleryDLError(fmt.Errorf("%s", tc.msg)); !errors.Is(got, tc.want) {
+			t.Errorf("classify(%q) = %v, want %v", tc.msg, got, tc.want)
+		}
+	}
 }
 
 // TestQueueCloseIdempotentAndDrains was removed with the queue lifecycle fix:

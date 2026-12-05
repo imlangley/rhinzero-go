@@ -108,6 +108,33 @@ func (e *UsageError) Error() string {
 	return "dispatch: usage: " + e.Message
 }
 
+// FailureNote replaces the generic "command X gagal diproses" prefix with a
+// handler-authored line while the dispatcher keeps the truthful refund
+// sentence. Err stays wrapped for errors.Is/As and the failure log.
+type FailureNote struct {
+	Note string
+	Err  error
+}
+
+// Error implements error.
+func (e *FailureNote) Error() string {
+	if e == nil {
+		return "dispatch: failure"
+	}
+	if e.Err == nil {
+		return e.Note
+	}
+	return e.Note + ": " + e.Err.Error()
+}
+
+// Unwrap exposes the underlying cause.
+func (e *FailureNote) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // RouteSpec is the declarative registration for one command.
 type RouteSpec struct {
 	Name        string // canonical command word, e.g. "menu"

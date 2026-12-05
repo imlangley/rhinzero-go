@@ -22,6 +22,7 @@
 package ffmpeg
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -39,9 +40,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
 // Format selects one converter output container/codec.
@@ -98,7 +101,15 @@ const (
 	// convertThreads caps encoder/decoder threads so one conversion cannot
 	// saturate a 150 MB host.
 	convertThreads = 4
+	// convertHardCap only stops a pathological runaway; 600s is the longest
+	// accepted source, so a real encode has ample headroom.
+	convertHardCap = 30 * time.Minute
 )
+
+// convertNoProgressTimeout is a stall detector, not a work limit: a legitimate
+// long encode keeps emitting out_time and is never cut off. A var so the
+// watchdog test does not wait a real minute.
+var convertNoProgressTimeout = 60 * time.Second
 
 // Convert transcodes src into target, enforcing the byte and pixel budgets in
 // this file. The returned bytes are signature-checked against target.
@@ -799,42 +810,111 @@ func transcode(ctx context.Context, src []byte, inArgs, outArgs []string) ([]byt
 }
 
 // runConvert executes ffmpeg with discrete argv and returns the output bytes.
-// The context deadline, stderr cap and output cap are all enforced here.
+// A stalled encoder is detected by progress, not by a fixed wall-clock limit:
+// ffmpeg reports -progress on stdout and the watchdog cancels only when no
+// output time advances for convertNoProgressTimeout. A generous hard cap still
+// stops a pathological runaway without limiting a legitimate long encode.
 func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ffmpeg: conversion canceled before ffmpeg: %w", err)
 	}
 	r := NewRunner()
-	timeout := r.Timeout
-	if timeout > 0 {
-		// Respect a caller-supplied deadline when it is longer: .ss gives its
-		// re-encode phase 180s, which a hard 60s override was cutting short.
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) > timeout {
-			timeout = time.Until(deadline)
-		}
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var hardCapHit atomic.Bool
+	hardTimer := time.AfterFunc(convertHardCap, func() {
+		hardCapHit.Store(true)
+		cancel()
+	})
+	defer hardTimer.Stop()
+
 	outPath := filepath.Join(dir, "output.bin")
 	argv := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error",
+		"-progress", "pipe:1", "-nostats",
 		"-protocol_whitelist", "file,pipe", "-threads", strconv.Itoa(convertThreads)}
 	argv = append(argv, inArgs...)
 	argv = append(argv, "-i", inputArg)
 	argv = append(argv, outArgs...)
 	argv = append(argv, outPath)
 
-	cmd := exec.CommandContext(ctx, r.Bin, argv...)
+	cmd := exec.CommandContext(runCtx, r.Bin, argv...)
+	proctree.Configure(cmd, 0)
 	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			if errors.Is(ctxErr, context.DeadlineExceeded) {
-				return nil, fmt.Errorf("ffmpeg: conversion timed out after %s: %w", timeout, ctxErr)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg: progress pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: start conversion: %w", err)
+	}
+
+	progress := make(chan struct{}, 1)
+	scanDone := make(chan struct{})
+	go func() {
+		defer close(scanDone)
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 0, 4096), 64*1024)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "out_time") || line == "progress=end" {
+				select {
+				case progress <- struct{}{}:
+				default:
+				}
 			}
-			return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", ctxErr)
 		}
-		return nil, fmt.Errorf("ffmpeg: conversion failed: %w%s", err, stderr.suffix())
+	}()
+
+	var stalled atomic.Bool
+	watchdogDone := make(chan struct{})
+	go func() {
+		defer close(watchdogDone)
+		timer := time.NewTimer(convertNoProgressTimeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-progress:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(convertNoProgressTimeout)
+			case <-timer.C:
+				stalled.Store(true)
+				cancel()
+				return
+			case <-runCtx.Done():
+				return
+			}
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	cancel()
+	// A killed process can leave a grandchild holding the write end of the
+	// progress pipe; closing the read end unblocks the scanner instead of
+	// waiting for that grandchild to exit.
+	_ = stdout.Close()
+	<-scanDone
+	<-watchdogDone
+
+	if waitErr != nil {
+		switch {
+		case stalled.Load():
+			return nil, fmt.Errorf("ffmpeg: conversion stalled (no progress for %s)", convertNoProgressTimeout)
+		case hardCapHit.Load():
+			return nil, fmt.Errorf("ffmpeg: conversion exceeded the %s hard cap", convertHardCap)
+		case ctx.Err() != nil:
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("ffmpeg: conversion timed out: %w", ctx.Err())
+			}
+			return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", ctx.Err())
+		}
+		return nil, fmt.Errorf("ffmpeg: conversion failed: %w%s", waitErr, stderr.suffix())
 	}
 	// Open+fstat+LimitReader max+1 closes the stat-then-read TOCTOU window and
 	// rejects an output that grows past the cap between the two syscalls.
