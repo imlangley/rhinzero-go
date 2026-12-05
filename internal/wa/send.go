@@ -311,8 +311,8 @@ const (
 	// carry, so a caller cannot embed an arbitrarily large blob.
 	maxDocumentThumbnail = 64 << 10
 	// maxStreamMediaBytes bounds one streamed video file. The payload never
-	// enters RAM; the cap matches the downloader's video plan.
-	maxStreamMediaBytes = 512 << 20
+	// enters RAM; the cap matches the observed WhatsApp server ceiling.
+	maxStreamMediaBytes = ffmpeg.MaxWhatsAppVideoBytes
 )
 
 // validateMedia resolves the MIME type from the actual bytes before upload.

@@ -68,8 +68,12 @@ const (
 	// remains the final bound.
 	MaxConvertOutputBytes = 64 << 20
 	// MaxConvertFileBytes is the file-output cap for large videos. The payload
-	// stays on disk; the downloader/send cap is the same 512 MiB.
+	// stays on disk; the bitrate target is MaxWhatsAppVideoBytes.
 	MaxConvertFileBytes = 512 << 20
+	// MaxWhatsAppVideoBytes is the observed safe inline-video ceiling: 93.7 MiB
+	// was accepted, while 255 MB returned HTTP 413. 95 MiB keeps a margin below
+	// the FAQ's 100 MB and is the one cap used from download to send.
+	MaxWhatsAppVideoBytes = 95 << 20
 	// MaxNormalizeInputBytes caps what NormalizeVideoForWhatsApp will stage to
 	// probe. It is larger than MaxConvertInputBytes on purpose: an already
 	// compatible video above the conversion cap is still passed through, while
@@ -259,18 +263,51 @@ func ConvertVideoForWhatsApp(ctx context.Context, src []byte, info sourceMetadat
 }
 
 // ConvertVideoFileForWhatsApp is the file-to-file form for videos too large to
-// hold in RAM. Same codec/resolution/fps policy; the output stays on disk.
+// hold in RAM. Same codec/resolution/fps policy; the output stays on disk and
+// the bitrate is capped so the result fits the WhatsApp server ceiling.
 func ConvertVideoFileForWhatsApp(ctx context.Context, inputPath, outputPath string, info sourceMetadata) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("ffmpeg: conversion canceled: %w", err)
 	}
-	if err := runConvertTo(ctx, inputPath, outputPath, nil, videoConvertArgs(info, MaxConvertFileBytes), int64(MaxConvertFileBytes)); err != nil {
+	if err := runConvertTo(ctx, inputPath, outputPath, nil, videoConvertFileArgs(info), int64(MaxConvertFileBytes)); err != nil {
 		return err
 	}
 	if !isMP4VideoContainerFile(outputPath) {
 		return errors.New("ffmpeg: converted video is not an MP4 container")
 	}
 	return nil
+}
+
+// videoConvertFileArgs caps the video bitrate to MaxWhatsAppVideoBytes so a
+// 4K source does not transcode into a file the server rejects with 413.
+func videoConvertFileArgs(info sourceMetadata) []string {
+	outArgs := []string{
+		"-map", "0:v:0", "-map", "0:a?",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-pix_fmt", "yuv420p",
+		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+		"-movflags", "+faststart",
+		"-t", strconv.Itoa(MaxConvertSeconds),
+		"-f", "mp4",
+		"-fs", strconv.Itoa(MaxConvertFileBytes),
+	}
+	if info.DurationSec > 0 {
+		// Reserve 5% for mux/container overhead and the audio track.
+		vbps := int(float64(MaxWhatsAppVideoBytes)*8*0.95/info.DurationSec) - 128000
+		if vbps > 0 {
+			outArgs = append(outArgs,
+				"-b:v", fmt.Sprintf("%dk", vbps/1000),
+				"-maxrate", fmt.Sprintf("%dk", vbps/1000),
+				"-bufsize", fmt.Sprintf("%dk", vbps/500),
+			)
+		}
+	}
+	if allAudioAAC(info.AudioCodecs) {
+		outArgs = append(outArgs, "-c:a", "copy")
+	} else {
+		outArgs = append(outArgs, "-c:a", "aac", "-b:a", "128k")
+	}
+	return outArgs
 }
 
 func videoConvertArgs(info sourceMetadata, outputCap int) []string {
