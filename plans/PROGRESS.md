@@ -1,38 +1,39 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## IMPLEMENTED — fast H.264 rendition after HEVC repair failed on device (2026-12-05)
+## IMPLEMENTED — fast H.264 at source resolution/fps (2026-12-05)
 
 - Operator tested the HEVC metadata-repair build: WhatsApp on the HP still
   reports “file video bermasalah”. This is device evidence that HEVC pass-through
   is not usable for this client; the H.264 fallback remains the working path.
+- Operator requirement (correction): keep the **source resolution and frame
+  rate**; do not downscale or cap fps. Earlier 720p30 experiment was wrong and
+  was reverted. The only change allowed is the codec needed for device playback.
 - No H.264 rendition exists upstream for this URL: yt-dlp exposes only
   `play mp4 1080x1080` labelled h264, but the downloaded bytes are HEVC; without
   cookies extraction fails10231; gallery-dl also returns HEVC. Direct H.264
-  download is not available, so a fast transcode is the fastest reliable route.
+  download is not available, so a codec-only transcode is the minimal route.
 - Benchmark on the VPS with the exact repaired source (2 vCPU, 13.3s
-  1080×1080@60): ultrafast 720p30 **4.8s / 6.2MB**; ultrafast 720p60 5.7s;
-  ultrafast 1080p30 5.3s; superfast 720p30 6.3s; veryfast 720p30 8.1s. Old
-  veryfast 1080p60 path was ~19.2s. All controls full-decode PASS.
+  1080×1080@60): ultrafast 1080p60 **7.1s / 14.8MB**; veryfast 1080p60 ~19.2s.
+  All controls full-decode PASS. The even-dimension filter only rounds odd
+  dimensions; it does not resize.
 - Production send path now: probe once → repair malformed AAC (only when the
   audio does not decode) → H.264 pass-through when compatible, else
-  `ConvertVideoForWhatsApp` (libx264 ultrafast, CRF23, max720p, max30fps,
-  faststart). HEVC metadata repair removed; it is not a working device path.
-- Live harness against the exact URL as service user: **pipeline15.721s**,
-  sent payload **H.264/yuv420p 720×720 30fps + AAC**, 6,208,225 bytes, full
-  decode PASS, one video. Download alone was ~7–8s in that run; transcode4.8s;
+  `ConvertVideoForWhatsApp` (libx264 ultrafast, CRF23, **source resolution and
+  fps preserved**, AAC copied when already AAC, faststart). HEVC metadata repair
+  removed; it is not a working device path.
+- Live harness against the exact URL as service user: **pipeline18.144s**,
+  sent payload **H.264/yuv420p 1080×1080 60fps + AAC**, 14,797,311 bytes, full
+  decode PASS, one video. Download alone was ~8–9s in that run; transcode7.1s;
   the rest probe/repair/send.
 - Converter input/output caps stay64MiB so a WhatsApp-sized video reaches the
   fast path instead of the old16MiB converter refusal.
-- Gates: focused HEVC→H264 send test, gallery codec test, engine tests,
-  ffmpeg tests, build/vet/lint PASS. Full suite/deploy recorded below after the
-  run. Device playback of the fast H.264 rendition still needs the operator's
-  retry; no send was performed by the harness.
-- Full suite PASS (app397.566s, commands42.407s, ffmpeg5.157s). Commit `cc73fb6`
-  pushed to `origin/main`; deployed binary-only with backup
-  `/opt/rhinzero-go/.backups/update-20261205T105644Z-54bffe3f`. Running version
-  `cc73fb67b79a`; service active/running, `NRestarts=0`, readiness6/6, SQLite
-  quick_check ok. Own benchmark/harness staging files removed; no DB/session/
-  config change.
+- Gates: focused HEVC→H264 send test (asserts source160x90@24 preserved),
+  gallery codec test, engine tests, ffmpeg tests, build/vet/lint PASS. Full
+  suite/deploy recorded below after the run. Device playback of this H.264
+  rendition still needs the operator's retry; no send was performed by the
+  harness.
+- Full suite PASS (app397.566s, commands42.407s, ffmpeg5.157s). Commit pending
+  push/deploy; previous 720p30 deploy `cc73fb6` is superseded by this correction.
 
 ## REJECTED ON DEVICE — HEVC metadata repair preserved pictures but did not play (2026-12-05)
 
