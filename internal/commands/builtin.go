@@ -114,6 +114,9 @@ type Deps struct {
 	// Logger carries safe downloader attempt/send telemetry (no URLs, cookie
 	// values, stderr or identities). nil ⇒ logging disabled.
 	Logger *slog.Logger
+	// NormalizeDownloadVideo enables native FFmpeg probing/transcoding of a
+	// yt-dlp video result. Synthetic downloader fakes leave it false.
+	NormalizeDownloadVideo bool
 	// downloadModes is the per-instance RAM memory of a winning proxy/cookie
 	// recovery mode. Lazy, bounded and nil-safe; never persisted.
 	downloadModes     *downloadModeCache
