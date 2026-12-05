@@ -14,8 +14,19 @@
   explicitly instead of sending an oversized imageMessage.
 - Service unit ceiling raised from `MemoryHigh=120M/MemoryMax=150M/
   GOMEMLIMIT=120MiB` to `400M/512M/300MiB` so a 64 MB video plus its encrypted
-  upload copy fits; a 150 MB document is the rare upper bound.
-- Gates and deploy pending in this checkpoint.
+  upload copy fits; a 150 MB document is the rare upper bound. The deployed unit
+  was backed up to `.backups/unit-20261205T075137Z-pre-memraise.service` and
+  `daemon-reload`ed before the code deploy.
+- Gates PASS (full serial suite on the cap code, plus targeted `-p 4 -parallel
+  4` after the unit change). Commit `cfde007`, deployed with backup
+  `/opt/rhinzero-go/.backups/update-20261205T075650Z-7f3f6756`; readiness 6/6,
+  NRestarts 0, running unit now shows `MemoryMax=512M`, `MemoryHigh=400M`,
+  `GOMEMLIMIT=300MiB`.
+- Speed after the operator mandate (2026-12-05): warm `go build ./...` 3.52s;
+  targeted `go test -p 4 -parallel 4` on commands/download/ffmpeg 33.0s. Full
+  suite still runs one at a time, now with `GOMAXPROCS=8`.
+- Limits: image compression is unit-tested; a real >16MB gallery image was not
+  device-verified. HEVC playback remains device-dependent.
 
 ## FIXED + DEPLOYED — malformed TikTok AAC layout (2026-12-05)
 
