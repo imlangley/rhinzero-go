@@ -498,7 +498,7 @@ func apiByteCap(mode MediaMode) int64 {
 	case ModeAudio:
 		return 16 << 20
 	default:
-		return 32 << 20
+		return 64 << 20
 	}
 }
 

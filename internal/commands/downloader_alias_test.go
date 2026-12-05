@@ -238,8 +238,8 @@ func TestDownloadAndSendVideoPlan(t *testing.T) {
 	if strings.Contains(strings.Join(args, " "), "--audio-format") {
 		t.Errorf("video plan must not carry --audio-format: %v", args)
 	}
-	if got := argValue(args, "--max-filesize"); got != "32M" {
-		t.Errorf("video --max-filesize = %q, want 32M (RAM-bounded cap)", got)
+	if got := argValue(args, "--max-filesize"); got != "64M" {
+		t.Errorf("video --max-filesize = %q, want 64M (WhatsApp video cap)", got)
 	}
 }
 

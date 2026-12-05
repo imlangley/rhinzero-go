@@ -201,6 +201,68 @@ func RepairMalformedVideoAudio(ctx context.Context, src []byte) ([]byte, error) 
 	return out, nil
 }
 
+// CompressImageToFit re-encodes a still as JPEG and scales it down until it
+// fits maxBytes. Gallery images may be larger than WhatsApp's image cap; a
+// failed compression is explicit, never a silent oversized send.
+func CompressImageToFit(ctx context.Context, src []byte, maxBytes int64) ([]byte, error) {
+	if int64(len(src)) <= maxBytes {
+		return src, nil
+	}
+	if maxBytes <= 0 {
+		return nil, errors.New("ffmpeg: image compression needs a positive cap")
+	}
+	if len(src) > MaxNormalizeInputBytes {
+		return nil, fmt.Errorf("ffmpeg: image is %d bytes, over the %d byte compression cap", len(src), MaxNormalizeInputBytes)
+	}
+	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-image-")
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg: image temp dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	inPath := filepath.Join(dir, "input.bin")
+	if err := os.WriteFile(inPath, src, 0o600); err != nil {
+		return nil, fmt.Errorf("ffmpeg: image stage input: %w", err)
+	}
+	compressCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	var lastErr error
+	for _, attempt := range []struct{ side, quality int }{
+		{2048, 3}, {1600, 5}, {1280, 7}, {1024, 9},
+	} {
+		outPath := filepath.Join(dir, "output.jpg")
+		filter := fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease", attempt.side, attempt.side)
+		argv := []string{
+			"-hide_banner", "-nostdin", "-y", "-v", "error",
+			"-protocol_whitelist", "file,pipe",
+			"-i", inPath, "-vf", filter, "-frames:v", "1",
+			"-c:v", "mjpeg", "-q:v", strconv.Itoa(attempt.quality),
+			"-f", "image2", outPath,
+		}
+		cmd := exec.CommandContext(compressCtx, NewRunner().Bin, argv...)
+		stderr := &cappedBuffer{limit: maxConvertStderrBytes}
+		cmd.Stderr = stderr
+		if err := cmd.Run(); err != nil {
+			if compressCtx.Err() != nil {
+				return nil, fmt.Errorf("ffmpeg: image compression aborted: %w", compressCtx.Err())
+			}
+			lastErr = fmt.Errorf("ffmpeg: image compression failed: %w%s", err, stderr.suffix())
+			continue
+		}
+		out, err := os.ReadFile(outPath)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if int64(len(out)) <= maxBytes && verifySignature(FormatJPEG, out) == nil {
+			return out, nil
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("output stayed over the cap")
+	}
+	return nil, fmt.Errorf("ffmpeg: image cannot fit %d bytes: %w", maxBytes, lastErr)
+}
+
 // repairAudioArgs copies the video and re-encodes audio through channelmap,
 // which maps channels by index without swresample's layout negotiation.
 func repairAudioArgs() []string {
