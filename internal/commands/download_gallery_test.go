@@ -109,12 +109,32 @@ func TestYTDLPVideoResultConvertsHEVCBeforeSend(t *testing.T) {
 	if probe == "" {
 		probe = "ffprobe"
 	}
-	codec, err := exec.Command(probe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", output).Output()
+	raw, err := exec.Command(probe, "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "stream=codec_name,width,height,avg_frame_rate",
+		"-of", "json", output).Output()
 	if err != nil {
 		t.Fatalf("probe sent video: %v", err)
 	}
-	if got := strings.TrimSpace(string(codec)); got != "h264" {
-		t.Fatalf("sent video codec = %q, want h264 (fast WhatsApp rendition)", got)
+	var info struct {
+		Streams []struct {
+			Codec   string `json:"codec_name"`
+			Width   int    `json:"width"`
+			Height  int    `json:"height"`
+			AvgRate string `json:"avg_frame_rate"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		t.Fatalf("parse sent probe: %v", err)
+	}
+	if len(info.Streams) != 1 {
+		t.Fatalf("sent video streams = %d, want 1", len(info.Streams))
+	}
+	got := info.Streams[0]
+	if got.Codec != "h264" {
+		t.Fatalf("sent video codec = %q, want h264", got.Codec)
+	}
+	if got.Width != 160 || got.Height != 90 || got.AvgRate != "24/1" {
+		t.Fatalf("sent video = %dx%d@%s, want source 160x90@24/1 (no resize or fps cap)", got.Width, got.Height, got.AvgRate)
 	}
 	if out, err := exec.Command(r.Bin, "-hide_banner", "-nostdin", "-v", "error", "-i", output, "-f", "null", "-").CombinedOutput(); err != nil {
 		t.Fatalf("sent video does not fully decode: %v: %s", err, out)

@@ -222,8 +222,10 @@ func RepairMalformedVideoAudioProbed(ctx context.Context, src []byte, info sourc
 }
 
 // ConvertVideoForWhatsApp transcodes a bounded, already-audio-repaired source
-// into the fast WhatsApp-safe rendition: H.264/yuv420p, max 720p, max 30fps,
-// ultrafast preset. The caller already validated the source bounds and the
+// to H.264 while preserving the source resolution and frame rate. Only the
+// codec changes (the phone rejects the original HEVC); the even-dimension
+// filter is the only geometry adjustment libx264/yuv420p requires. Ultrafast
+// keeps the pass fast. The caller already validated the source bounds and the
 // send path still enforces its own byte cap.
 func ConvertVideoForWhatsApp(ctx context.Context, src []byte, info sourceMetadata) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
@@ -236,15 +238,16 @@ func ConvertVideoForWhatsApp(ctx context.Context, src []byte, info sourceMetadat
 		"-map", "0:v:0", "-map", "0:a?",
 		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
 		"-pix_fmt", "yuv420p",
-		"-vf", "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
-		"-c:a", "aac", "-b:a", "128k",
+		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
 		"-movflags", "+faststart",
 		"-t", strconv.Itoa(MaxConvertSeconds),
 		"-f", "mp4",
 		"-fs", strconv.Itoa(MaxConvertOutputBytes),
 	}
-	if info.FrameRate > 30 {
-		outArgs = append(outArgs, "-r", "30")
+	if allAudioAAC(info.AudioCodecs) {
+		outArgs = append(outArgs, "-c:a", "copy")
+	} else {
+		outArgs = append(outArgs, "-c:a", "aac", "-b:a", "128k")
 	}
 	out, err := transcode(ctx, src, nil, outArgs)
 	if err != nil {
@@ -254,6 +257,17 @@ func ConvertVideoForWhatsApp(ctx context.Context, src []byte, info sourceMetadat
 		return nil, errors.New("ffmpeg: converted video is not an MP4 container")
 	}
 	return out, nil
+}
+
+// allAudioAAC reports whether every audio stream can be copied into MP4
+// without re-encoding. No audio also counts: there is nothing to convert.
+func allAudioAAC(codecs []string) bool {
+	for _, codec := range codecs {
+		if !strings.EqualFold(codec, "aac") {
+			return false
+		}
+	}
+	return true
 }
 
 // ProbeVideo measures a bounded video source for a send-path compatibility
@@ -576,7 +590,6 @@ type sourceMetadata struct {
 	HasAudio    bool
 	Width       int
 	Height      int
-	FrameRate   float64 // first video stream's average frame rate
 	FormatName  string
 	VideoCodec  string   // first video stream's codec_name
 	PixelFormat string   // first video stream's pix_fmt
@@ -648,7 +661,7 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 	argv := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file,pipe",
-		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration,avg_frame_rate:format=duration,format_name",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration:format=duration,format_name",
 		"-of", "json", path,
 	}
 	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), argv...)
@@ -671,13 +684,12 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 // probeJSON mirrors the ffprobe JSON fields this package reads.
 type probeJSON struct {
 	Streams []struct {
-		CodecType    string `json:"codec_type"`
-		CodecName    string `json:"codec_name"`
-		PixelFmt     string `json:"pix_fmt"`
-		Width        int    `json:"width"`
-		Height       int    `json:"height"`
-		Duration     string `json:"duration"`
-		AvgFrameRate string `json:"avg_frame_rate"`
+		CodecType string `json:"codec_type"`
+		CodecName string `json:"codec_name"`
+		PixelFmt  string `json:"pix_fmt"`
+		Width     int    `json:"width"`
+		Height    int    `json:"height"`
+		Duration  string `json:"duration"`
 	} `json:"streams"`
 	Format struct {
 		Duration   string `json:"duration"`
@@ -710,7 +722,6 @@ func parseProbe(out []byte) (sourceMetadata, error) {
 			if !info.HasVideo {
 				info.VideoCodec = s.CodecName
 				info.PixelFormat = s.PixelFmt
-				info.FrameRate = parseProbeRate(s.AvgFrameRate)
 			}
 			info.HasVideo = true
 			if s.Width > info.Width {
@@ -726,23 +737,6 @@ func parseProbe(out []byte) (sourceMetadata, error) {
 		track(s.Duration)
 	}
 	return info, nil
-}
-
-// parseProbeRate parses ffprobe's "num/den" frame-rate value; 0/0 is absent.
-func parseProbeRate(v string) float64 {
-	num, den, ok := strings.Cut(v, "/")
-	if !ok {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
-			return f
-		}
-		return 0
-	}
-	n, err1 := strconv.ParseFloat(num, 64)
-	d, err2 := strconv.ParseFloat(den, 64)
-	if err1 != nil || err2 != nil || n <= 0 || d <= 0 {
-		return 0
-	}
-	return n / d
 }
 
 // parseProbeSeconds parses an ffprobe duration, treating "N/A" as absent.

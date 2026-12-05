@@ -858,8 +858,8 @@ func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.Me
 }
 
 // normalizeDownloadVideo prepares one finished video for the WhatsApp send:
-// probe once, repair malformed AAC, then pass H.264 through or convert other
-// codecs with the fast WhatsApp rendition (720p max, 30fps max, ultrafast).
+// probe once, repair malformed AAC, then pass H.264 through or change only the
+// codec with the fast rendition (source resolution and fps preserved).
 func (d *Deps) normalizeDownloadVideo(ctx context.Context, data []byte) ([]byte, error) {
 	info, err := mediaffmpeg.ProbeVideo(ctx, data)
 	if err != nil {

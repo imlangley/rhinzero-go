@@ -141,12 +141,14 @@ anomalies remain real and documented above, but they were not sufficient.
 
 No H.264 rendition is available upstream for this URL: yt-dlp exposes only
 `play mp4 1080x1080` labelled h264 while the actual bytes are HEVC; no-cookie
-extraction fails10231; gallery-dl also returns HEVC. Production therefore uses
-the fastest reliable H.264 rendition, benchmarked on the VPS with the repaired
-source: **ultrafast 720p30 = 4.8s / 6.2MB**, versus the old veryfast 1080p60
-~19.2s. The live harness captured H.264 720×720 30fps + AAC, full decode PASS,
-pipeline15.7s including ~7–8s download. Device playback of this rendition still
-needs the operator's retry.
+extraction fails10231; gallery-dl also returns HEVC. Production therefore
+changes only the codec, preserving the **source 1080×1080 60fps** and the
+original AAC audio when it is already valid. Benchmark with the repaired source:
+**ultrafast 1080p60 = 7.1s / 14.8MB**, versus the old veryfast 1080p60 ~19.2s.
+The live harness captured H.264 1080×1080 60fps + AAC, full decode PASS,
+pipeline18.1s including ~8–9s download. No downscale or fps cap is applied;
+only odd dimensions are rounded to even for libx264. Device playback of this
+rendition still needs the operator's retry.
 
 ## Boundary and remaining proof
 
