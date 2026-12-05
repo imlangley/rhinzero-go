@@ -550,6 +550,13 @@ func sniffAudioType(data []byte) string {
 		case "M4A ", "M4B ", "M4P ", "F4A ":
 			return "audio/mp4"
 		default:
+			// HLS remuxes often carry a generic isom/mp42 brand even when
+			// the file has only an audio track. The track handlers decide;
+			// an unparseable file stays video/mp4 (conservative).
+			video, audio := mp4TrackKinds(data)
+			if !video && audio {
+				return "audio/mp4"
+			}
 			return "video/mp4"
 		}
 	}
@@ -563,6 +570,60 @@ func sniffAudioType(data []byte) string {
 		return "audio/mpeg"
 	}
 	return ""
+}
+
+// mp4TrackKinds walks the ISO-BMFF container boxes and reports the track
+// handlers present. Only moov/trak/mdia are descended, so a bounded read
+// cannot be tricked into scanning media payloads.
+func mp4TrackKinds(data []byte) (video, audio bool) {
+	return walkMP4Boxes(data, 0, len(data), 0)
+}
+
+func walkMP4Boxes(data []byte, start, end, depth int) (video, audio bool) {
+	if depth > 4 {
+		return false, false
+	}
+	for off := start; off+8 <= end; {
+		size := int(binary.BigEndian.Uint32(data[off : off+4]))
+		typ := string(data[off+4 : off+8])
+		header := 8
+		if size == 1 {
+			if off+16 > end {
+				return video, audio
+			}
+			large := binary.BigEndian.Uint64(data[off+8 : off+16])
+			if large > uint64(end-off) {
+				return video, audio
+			}
+			size = int(large)
+			header = 16
+		}
+		if size == 0 {
+			size = end - off
+		}
+		if size < header || off+size > end {
+			return video, audio
+		}
+		payload := off + header
+		switch typ {
+		case "moov", "trak", "mdia":
+			v, a := walkMP4Boxes(data, payload, off+size, depth+1)
+			video = video || v
+			audio = audio || a
+		case "hdlr":
+			// version/flags (4) + pre_defined (4) + handler_type (4).
+			if payload+12 <= off+size {
+				switch string(data[payload+8 : payload+12]) {
+				case "vide":
+					video = true
+				case "soun":
+					audio = true
+				}
+			}
+		}
+		off += size
+	}
+	return video, audio
 }
 
 func normalizeAudioMime(s string) string {
