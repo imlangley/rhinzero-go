@@ -1,5 +1,36 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — 512 MiB streamed video path (2026-12-05)
+
+- Operator supplied a 4K TikTok (`@izuru.01/video/7678554244458368277`,
+  2160×3840 H.264/AAC, ~255 MB) to test the real ceiling. The old 64 MiB
+  download cap and the in-memory send path could not handle it.
+- Video now has one 512 MiB cap from yt-dlp (`--max-filesize 512M`) through
+  conversion and send: `maxDownloadVideoBytes`, `app.maxSendVideoBytes`,
+  `ffmpeg.MaxConvertFileBytes`, `wa.maxStreamMediaBytes`. Documents stay 64 MiB.
+- Files above 64 MiB stay on disk. `sendYtVideoFile` probes the file, passes
+  H.264/yuv420p/AAC through, converts an incompatible codec file-to-file
+  (source resolution/fps preserved), repairs malformed audio with a video copy,
+  then sends via `MediaSpec.FilePath` → `whatsmeow.Client.UploadReader`.
+  `wa` validates regular file/size/MP4 header without reading the payload.
+  Small videos keep the old in-memory repair path.
+- Live harness as the service user against the exact URL: **255,220,084 bytes**
+  streamed, H.264/yuv420p 2160×3840 120fps + AAC, pipeline **19.8 s**,
+  pass-through (no transcode), first 5 s full decode PASS.
+- Real `.tt` on the deployed bot: yt-dlp downloaded in 31.6 s, then WhatsApp
+  rejected the upload with **HTTP 413**. The server ceiling is below 255 MB;
+  the exact threshold is unmeasured. The 512 MiB local cap is therefore not a
+  delivery guarantee.
+- `.ss` boundary bug fixed in `0e2ec7c`: Opus padding decoded 16 bytes past
+  the 320,000-byte 10 s window; PCM is now clamped to exactly 320,000 bytes
+  after a small decode tolerance. Regression covers over/exact/short PCM.
+- Gates: build/vet/lint PASS; focused wa/ffmpeg/download/commands tests PASS;
+  full suite PASS for `6a503c1` (app401.501s, commands28.556s). Commit
+  `6a503c1` deployed with backup
+  `/opt/rhinzero-go/.backups/update-20261205T132416Z-923e3d20`; running version
+  `6a503c131417` before the `.ss` fix. The `.ss` fix `0e2ec7c` is deployed
+  separately after this ledger entry.
+
 ## IMPLEMENTED — second round: audio-only MP4 and Facebook post plan (2026-12-05)
 
 - Operator retested all four FB/Reddit links plus one SoundCloud link: every

@@ -138,6 +138,33 @@ device checks are recorded in `plans/PROGRESS.md`.
   `otak gua lagi ga nyambung ke provider, coba lagi bentar ya.`
   Config errors keep the existing "API belum di set" usage hint.
 
+## Large-video streaming (follow-up)
+
+- The operator supplied a 4K TikTok (`@izuru.01/video/7678554244458368277`):
+  2160×3840, H.264/AAC, ~255 MB. The old 64 MiB download cap and the
+  `[]byte` send path could not handle it.
+- One cap now applies from yt-dlp to send: **512 MiB** for video
+  (`maxDownloadVideoBytes`, `app.maxSendVideoBytes`, `MaxConvertFileBytes`,
+  `wa.maxStreamMediaBytes`). Documents stay at 64 MiB.
+- Files above 64 MiB stay on disk. The send path probes the file, passes
+  H.264/yuv420p/AAC through, converts only an incompatible codec file-to-file,
+  repairs malformed audio by copying the video stream, then streams the result
+  through `whatsmeow.Client.UploadReader`. `MediaSpec.FilePath` carries the
+  path; `wa` validates regular file/size/MP4 header without reading the payload.
+  `UploadReader` encrypts to a temp file and generates the video streaming
+  sidecar; no 255 MB byte slice is held in RAM.
+- Live harness against the exact URL as the service user: **255,220,084 bytes**,
+  H.264/yuv420p 2160×3840 120 fps + AAC, pipeline **19.8 s**, pass-through (no
+  transcode), first 5 s full decode PASS. The 512 MiB cap accepted it.
+- Real `.tt` on the deployed bot: yt-dlp downloaded in 31.6 s, then WhatsApp
+  rejected the upload with **HTTP 413** (`upload failed with status code 413`).
+  The server ceiling is therefore below 255 MB; the FAQ's 100 MB figure is the
+  likely bound but the exact threshold is still unmeasured.
+- `.ss` follow-up: the same period showed
+  `320016 bytes exceeds the 320000 byte cap` — Opus pre-skip/padding decoded
+  16 bytes past the 10 s window. The PCM is now clamped to exactly 320,000
+  bytes after a small decode tolerance; no re-encode.
+
 ## Remaining, unverified
 
 - Device playback of the source-resolution H.264 TikTok rendition.
