@@ -11,8 +11,26 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
+
+// A device-suffixed recipient (common for inbound DM senders) must reach the
+// wire as a plain user JID; whatsmeow rejects the AD form for messages.
+func TestSendProtoStripsDeviceFromRecipient(t *testing.T) {
+	var got types.JID
+	s := &Sender{send: func(_ context.Context, to types.JID, _ *waE2E.Message, _ *whatsmeow.SendRequestExtra) (SendResult, error) {
+		got = to
+		return SendResult{ID: "msg"}, nil
+	}}
+	to := types.JID{User: "62811", Server: types.DefaultUserServer, Device: 7}
+	if _, err := s.SendProto(context.Background(), to, &waE2E.Message{Conversation: proto.String("hi")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.Device != 0 || got.User != to.User || got.Server != to.Server {
+		t.Fatalf("seam recipient = %+v, want non-AD %s", got, to.ToNonAD())
+	}
+}
 
 // SendReply must build a quotable ContextInfo: stanzaId + participant (v1
 // messageBuilders.js buildContextInfo). A missing participant makes WhatsApp
