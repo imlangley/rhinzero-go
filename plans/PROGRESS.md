@@ -23,9 +23,14 @@
 - Gates PASS: `go build ./...`, `go vet ./...` (+`-tags livedl`),
   `golangci-lint run --concurrency 4`, focused HEVC/gallery/engine tests,
   commands/media/ffmpeg/download/app package tests, `git diff --check`.
-- Commit/deploy/device status recorded below after the run. HEVC playback on the
-  operator's device remains unproven until they retry `.tt`; if it still fails,
-  H.264 remains the fallback rather than a claimed root cause.
+- Commit `570d350` pushed to `origin/main`; deployed binary-only with backup
+  `/opt/rhinzero-go/.backups/update-20261205T103453Z-27c4d71c`. Running version
+  `570d350de062`; service active/running, `NRestarts=0`, readiness6/6, SQLite
+  quick_check app-data+whatsmeow ok. No DB/session/config change.
+- Device status: HEVC playback on the operator's HP is **not yet proven**; the
+  operator's next `.tt` retry is the evidence needed. H.264 remains the fallback
+  if a video is not compatible or HEVC repair fails. The live harness was not
+  sent to WhatsApp; it only captured the prepared payload.
 
 ## FORENSICS — exact TikTok MP4; HEVC is not the proven cause (2026-12-05)
 
