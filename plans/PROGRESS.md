@@ -1,5 +1,30 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## FIXED + DEPLOYED — malformed TikTok AAC layout (2026-12-05)
+
+- User report: `.tt` downloaded a 7.7MB video but WhatsApp showed “file video
+  bermasalah”; other videos played. Probe of
+  `https://vt.tiktok.com/ZSsbd431Q/`: HEVC Main/hvc1 1080×1080 60fps with AAC
+  LC. ffprobe calls the audio stereo, but ffmpeg’s decoder sees a PCE layout
+  `2 channels (LFE+LFE2)` that swresample rejects. Video decodes cleanly;
+  audio does not; a remux does not fix it.
+- Fix: `media/ffmpeg.RepairMalformedVideoAudio` probes the source, null-decodes
+  the audio, and only when that decode fails copies the video and re-encodes
+  audio through `channelmap=map=0|1:channel_layout=stereo` to AAC 128k; the
+  output must decode cleanly before it is returned. Clean or absent audio
+  passes through byte-identical. Wired into the yt-dlp single-video send path.
+- Live check on the failing URL: repair changed the file (7.63MB), preserved
+  HEVC, produced AAC stereo, and the repaired file decodes end-to-end with
+  exit 0 (2.7s including probe/decode/repair).
+- Gates PASS (`go build`, `go vet`, `golangci-lint`, full serial suite).
+  Commit `47e1389`. First deploy attempt timed out during upload (partial 14MB
+  stage; service untouched and still on `a436ff3`); after inspection the retry
+  installed `47e1389` with backup
+  `/opt/rhinzero-go/.backups/update-20261205T070903Z-2768b534`, readiness 6/6,
+  NRestarts 0, SQLite quick_check ok. Partial upload removed.
+- HEVC remains the video codec; playback still depends on the device, but the
+  malformed-audio defect that made this file unplayable is removed.
+
 ## FIXED + DEPLOYED — non-AD WA recipients (2026-12-05)
 
 - Post-deploy log check found three `.rhin` failures with `wa: send to …:
