@@ -1,5 +1,21 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## FIXED + DEPLOYED — non-AD WA recipients (2026-12-05)
+
+- Post-deploy log check found three `.rhin` failures with `wa: send to …:
+  message recipient must be a user JID with no device part` (pre-existing send
+  bug, not the downloader engine). Inbound DM sender JIDs can carry a device
+  suffix and `SendProto` passed them straight to whatsmeow.
+- Fix: `SendProto` now normalizes `to = to.ToNonAD()` once for every text,
+  reply, reaction and media send, before hooks and the wire; regression test
+  covers a device-suffixed recipient.
+- Full repo gate PASS; commit `a436ff3`, deployed with backup
+  `/opt/rhinzero-go/.backups/update-20261205T060636Z-ede48211`; readiness 6/6,
+  NRestarts 0, SQLite quick_check ok.
+- Engine usage observed on the new release: three TikTok downloads, each one
+  yt-dlp attempt (direct + cookie), 3.7–4.8s download and 1.1–1.2s send, all
+  `cause=ok`. No downloader failures, panics or restarts in the retained logs.
+
 ## DEPLOYED — downloader engine 2ba2454 (2026-12-04)
 
 - Live update via `deploy/update.ps1 -Apply`: commit `2ba24549e7c1`, installed
