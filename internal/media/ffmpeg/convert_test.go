@@ -941,3 +941,31 @@ func ffprobeBin() string {
 	}
 	return "ffprobe"
 }
+
+// A clean H.264/AAC clip must pass through byte-identical: the repair only
+// touches audio that actually fails to decode.
+func TestRepairMalformedVideoAudioKeepsCleanSource(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	path := filepath.Join(t.TempDir(), "clean.mp4")
+	argv := []string{
+		"-hide_banner", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=64x64:rate=10",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", path,
+	}
+	if out, err := exec.Command(r.Bin, argv...).CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v: %s", err, out)
+	}
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := RepairMalformedVideoAudio(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, src) {
+		t.Fatal("clean clip was rewritten")
+	}
+}
