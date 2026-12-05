@@ -247,7 +247,13 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		args = append(args, "--proxy", opts.ProxyURL)
 	}
 	if isYouTube {
-		args = append(args, "--extractor-args", "youtube:player_client=android,web,web_safari")
+		// v1 exposes YTDLP_YOUTUBE_CLIENT as the full extractor-args value;
+		// the default keeps the v1 client list.
+		clientArgs := strings.TrimSpace(os.Getenv("YTDLP_YOUTUBE_CLIENT"))
+		if clientArgs == "" {
+			clientArgs = "youtube:player_client=android,web,web_safari"
+		}
+		args = append(args, "--extractor-args", clientArgs)
 	}
 
 	switch {
@@ -729,7 +735,7 @@ func classifyGalleryDLError(err error) error {
 		return fmt.Errorf("%w: %w", ErrRateLimited, err)
 	case strings.Contains(msg, "filesize-max") || strings.Contains(msg, "file too large"):
 		return fmt.Errorf("%w: %w", ErrFileTooLarge, err)
-	case strings.Contains(msg, "unsupported url"):
+	case strings.Contains(msg, "unsupported url") || strings.Contains(msg, "no extractor"):
 		return fmt.Errorf("%w: %w", ErrUnsupportedURL, err)
 	case strings.Contains(msg, "private") || strings.Contains(msg, "deleted") ||
 		strings.Contains(msg, "no longer available"):
@@ -738,7 +744,9 @@ func classifyGalleryDLError(err error) error {
 		strings.Contains(msg, "static") || strings.Contains(msg, "photo post"):
 		return fmt.Errorf("%w: %w", ErrNoMedia, err)
 	case strings.Contains(msg, "challenge") || strings.Contains(msg, "rehydration") ||
-		strings.Contains(msg, "captcha") || strings.Contains(msg, "403 forbidden"):
+		strings.Contains(msg, "captcha") || strings.Contains(msg, "403 forbidden") ||
+		strings.Contains(msg, "authrequired") || strings.Contains(msg, "must be logged in") ||
+		strings.Contains(msg, "blocked by network security"):
 		return fmt.Errorf("%w: %w", ErrAccessChallenge, err)
 	case strings.Contains(msg, "enoent") || strings.Contains(msg, "executable file not found"):
 		return fmt.Errorf("%w: %w", ErrDependencyMissing, err)
@@ -850,7 +858,7 @@ func (SystemExec) Run(ctx context.Context, opts ExecOptions) (string, string, er
 		// private URLs or cookies. Preserve the process cause for errors.As.
 		diagnostic := strings.ToLower(stderr.String())
 		switch {
-		case strings.Contains(diagnostic, "unsupported url"):
+		case strings.Contains(diagnostic, "unsupported url") || strings.Contains(diagnostic, "no extractor"):
 			err = errors.Join(err, ErrUnsupportedURL)
 		case strings.Contains(diagnostic, "429") || strings.Contains(diagnostic, "rate limit"):
 			err = errors.Join(err, ErrRateLimited)
@@ -863,7 +871,8 @@ func (SystemExec) Run(ctx context.Context, opts ExecOptions) (string, string, er
 		case strings.Contains(diagnostic, "challenge") || strings.Contains(diagnostic, "rehydration") ||
 			strings.Contains(diagnostic, "captcha") || strings.Contains(diagnostic, "403 forbidden") ||
 			strings.Contains(diagnostic, "sign in to confirm") || strings.Contains(diagnostic, "not a bot") ||
-			strings.Contains(diagnostic, "cookies"):
+			strings.Contains(diagnostic, "cookies") || strings.Contains(diagnostic, "authrequired") ||
+			strings.Contains(diagnostic, "must be logged in") || strings.Contains(diagnostic, "blocked by network security"):
 			err = errors.Join(err, ErrAccessChallenge)
 		}
 	}

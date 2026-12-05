@@ -1,5 +1,47 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — downloader audit fixes: watchdog, FB/Reddit expansion, doc cap, AI failure note (2026-12-05)
+
+- Operator correction accepted: the 60 s FFmpeg limit was a wall clock that cut
+  legitimate long encodes. `runConvert` now uses `-progress pipe:1`; it cancels
+  only after 60 s without `out_time`, with a 30 min pathological hard cap and
+  `proctree.Configure` tree-kill/WaitDelay. Source H.264/AAC still passes
+  through without decoding. Linux test binary on the VPS: stall canceled in
+  **0.30 s**; a progress-emitting fake encoder ran 0.52 s (past the 0.30 s test
+  window) and succeeded.
+- Document/audio export cap lowered to **64 MB** (operator choice); yt-dlp and
+  gallery-dl receive the same cap, so oversized files fail before download.
+- WhatsApp limits research (docs/downloader-audit-20261205.md): the FAQ
+  100 MB/720p, 64 MB/480p and 2 GB document numbers are app/entry-point
+  defaults; Cloud API limits are a different product; whatsmeow enforces no
+  byte cap and the server is the only rejector. No inline video/image bypass
+  exists; the document route preserves bytes but shows a file. No cap change
+  was made from this.
+- Facebook: expand every `/share/` path, and for a 200 share page read at most
+  256 KiB to extract `rel=canonical`/`og:url` (Facebook host only, revalidated).
+  Classify gallery-dl `AuthRequired`/`must be logged in`/`blocked by network
+  security` as challenge, and `No extractor` as unsupported. VPS evidence:
+  gallery-dl + `facebook-cookies.txt` lists the media for the canonical group
+  post; without the jar it returns AuthRequired. Bare `share/1EC...` 302s to a
+  canonical `/posts/` URL on the VPS.
+- Reddit: expand `/r/<sub>/s/<token>` to the canonical `/comments/` URL when
+  HEAD succeeds; classify the network-security block as challenge. When Reddit
+  itself answers 403 to the HEAD, the block is external and remains unfixed.
+- YouTube: control video extracts on the VPS with the bot's client list and
+  with node solving JS challenges; `ejs:github` changed nothing. Added the v1
+  parity `YTDLP_YOUTUBE_CLIENT` override; no default client change without a
+  reproduced failing link. Per-video/IP challenges remain external.
+- X: the three supplied links all succeeded. Photos still spend one yt-dlp
+  attempt (`unsupported`/`no_media`) before gallery-dl; video used yt-dlp
+  `240x320`. Not reordered without caption/quality proof.
+- `.ss/.sa`: 24 h logs show 3/3, 1/1, 1/1 success; no defect reproduced.
+- AI provider failure: new `dispatch.FailureNote` keeps the truthful refund
+  sentence but uses one persona line for the provider outage; the cause stays
+  in errors.Is/As and the failure log. `.rhin` uses
+  `otak gua lagi ga nyambung ke provider, coba lagi bentar ya.`
+- Gates: build/vet/lint PASS; focused download/dispatch/ffmpeg/commands tests
+  PASS; full suite and deployment recorded below after the run.
+
 ## IMPLEMENTED — fast H.264 at source resolution/fps (2026-12-05)
 
 - Operator tested the HEVC metadata-repair build: WhatsApp on the HP still

@@ -246,6 +246,34 @@ func TestDispatchHandlerErrorSendsOneMessage(t *testing.T) {
 	}
 }
 
+// TestDispatchFailureNoteKeepsRefund proves a handler-authored note replaces
+// the generic prefix while the refund sentence stays truthful and the wrapped
+// provider cause never reaches the user.
+func TestDispatchFailureNoteKeepsRefund(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+		return &FailureNote{
+			Note: "otak gua lagi ga nyambung ke provider, coba lagi bentar ya.",
+			Err:  errors.New("dial tcp: dns leak https://provider.example/secret"),
+		}
+	}))
+	p.grantCredits(t, 100)
+	if got := p.d.Dispatch(context.Background(), dmEnv("note-err", "paid"), time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed", got)
+	}
+	if len(p.msgr.replies) != 1 {
+		t.Fatalf("replies = %q, want exactly one failure message", p.msgr.replies)
+	}
+	reply := p.msgr.replies[0]
+	if !strings.Contains(reply, "otak gua") || !strings.Contains(reply, "refund") {
+		t.Fatalf("failure reply = %q, want note plus refund", reply)
+	}
+	for _, leak := range []string{"dial tcp", "provider.example", "https://"} {
+		if strings.Contains(reply, leak) {
+			t.Fatalf("failure reply leaked %q: %q", leak, reply)
+		}
+	}
+}
+
 // TestUserFacingFeedbackUsesTypedAlias proves refund, credit and rate-limit
 // text names the command the user actually typed, not the canonical route.
 func TestUserFacingFeedbackUsesTypedAlias(t *testing.T) {

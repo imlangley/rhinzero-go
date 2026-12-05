@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -224,6 +226,19 @@ func resolveTargetWithLookup(ctx context.Context, client *http.Client, lookup fu
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return classifyTarget(raw), nil
 		}
+		if isFacebookShareURL(current) {
+			// Facebook sometimes answers a share link with a 200 page instead
+			// of a redirect. That page carries the canonical post URL, which is
+			// the only form the local extractors understand.
+			if canonical := facebookCanonical(ctx, client, current); canonical != "" {
+				if cu, err := url.Parse(canonical); err == nil &&
+					hostMatches(strings.ToLower(strings.TrimSuffix(cu.Hostname(), ".")), []string{"facebook.com", "fb.com"}) {
+					if cleaned, err := validateHopURL(ctx, canonical, lookup); err == nil {
+						return classifyTarget(cleaned.String()), nil
+					}
+				}
+			}
+		}
 		return classifyTarget(current), nil
 	}
 	return classifyTarget(raw), nil
@@ -238,12 +253,72 @@ func shouldExpandRedirect(u *url.URL) bool {
 	switch {
 	case hostMatches(host, []string{"tiktok.com"}) && strings.HasPrefix(path, "/t/"):
 		return true
-	case hostMatches(host, []string{"facebook.com"}) && hasSharePath(path, "/share/p/", "/share/v/", "/share/r/"):
+	case hostMatches(host, []string{"facebook.com"}) && strings.HasPrefix(path, "/share/"):
+		return true
+	case hostMatches(host, []string{"reddit.com"}) && isRedditSharePath(path):
 		return true
 	case hostMatches(host, []string{"instagram.com"}) && strings.HasPrefix(path, "/share/"):
 		return true
 	}
 	return false
+}
+
+// isRedditSharePath matches the /r/<sub>/s/<token> share form that only
+// gallery-dl understands; resolving it first gives yt-dlp a canonical URL.
+func isRedditSharePath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) == 4 && parts[0] == "r" && parts[2] == "s"
+}
+
+func isFacebookShareURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return hostMatches(strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")), []string{"facebook.com"}) &&
+		strings.HasPrefix(strings.ToLower(u.EscapedPath()), "/share/")
+}
+
+var (
+	canonicalLinkTag = regexp.MustCompile(`(?i)<link[^>]*\brel=["']canonical["'][^>]*>`)
+	ogURLMetaTag     = regexp.MustCompile(`(?i)<meta[^>]*\bproperty=["']og:url["'][^>]*>`)
+	hrefAttr         = regexp.MustCompile(`(?i)\bhref=["']([^"']+)["']`)
+	contentAttr      = regexp.MustCompile(`(?i)\bcontent=["']([^"']+)["']`)
+)
+
+// facebookCanonical reads one bounded share page and returns its canonical
+// post URL. The caller re-validates the result before use.
+func facebookCanonical(ctx context.Context, client *http.Client, shareURL string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, shareURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return ""
+	}
+	for _, probe := range []struct {
+		tag  *regexp.Regexp
+		attr *regexp.Regexp
+	}{{canonicalLinkTag, hrefAttr}, {ogURLMetaTag, contentAttr}} {
+		tag := probe.tag.Find(body)
+		if tag == nil {
+			continue
+		}
+		if m := probe.attr.FindSubmatch(tag); len(m) == 2 {
+			return string(m[1])
+		}
+	}
+	return ""
 }
 
 func hasSharePath(path string, prefixes ...string) bool {

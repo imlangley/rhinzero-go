@@ -189,3 +189,70 @@ func TestCanonicalTargetDoesNotFetch(t *testing.T) {
 		t.Fatalf("canonical target: %+v %v", target, err)
 	}
 }
+
+func TestFacebookShareUsesCanonicalPage(t *testing.T) {
+	const canonical = "https://www.facebook.com/groups/fixture/posts/42/"
+	page := `<html><head><link rel="canonical" href="` + canonical + `" /></head></html>`
+	client := &http.Client{Transport: targetTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(page)), Request: r}, nil
+	})}
+	got, err := resolveTargetWithLookup(context.Background(), client, publicTargetLookup,
+		"https://www.facebook.com/share/p/fixture/")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if got.URL != canonical {
+		t.Fatalf("target = %q, want canonical %q", got.URL, canonical)
+	}
+}
+
+func TestBareFacebookShareExpands(t *testing.T) {
+	const canonical = "https://www.facebook.com/fixture/posts/42/"
+	methods := []string{}
+	client := &http.Client{Transport: targetTransport(func(r *http.Request) (*http.Response, error) {
+		methods = append(methods, r.Method)
+		if r.URL.String() == canonical {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		}
+		return &http.Response{
+			StatusCode: 302,
+			Header:     http.Header{"Location": []string{canonical}},
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    r,
+		}, nil
+	})}
+	got, err := resolveTargetWithLookup(context.Background(), client, publicTargetLookup,
+		"https://www.facebook.com/share/1ECqxhS86b/")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if got.URL != canonical {
+		t.Fatalf("target = %q, want %q", got.URL, canonical)
+	}
+	if len(methods) == 0 || methods[0] != http.MethodHead {
+		t.Fatalf("bare share used %v, want a validated HEAD hop", methods)
+	}
+}
+
+func TestRedditShareExpands(t *testing.T) {
+	const canonical = "https://www.reddit.com/r/fixture/comments/abc/post/"
+	client := &http.Client{Transport: targetTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == canonical {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		}
+		return &http.Response{
+			StatusCode: 302,
+			Header:     http.Header{"Location": []string{canonical}},
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    r,
+		}, nil
+	})}
+	got, err := resolveTargetWithLookup(context.Background(), client, publicTargetLookup,
+		"https://www.reddit.com/r/fixture/s/token")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if got.URL != canonical {
+		t.Fatalf("target = %q, want %q", got.URL, canonical)
+	}
+}

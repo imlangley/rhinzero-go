@@ -54,6 +54,18 @@ func aiConfigError(err error) error {
 	return err
 }
 
+// aiProviderFailure keeps the config hint and otherwise gives the provider
+// outage a persona line; the dispatcher still reports the actual refund.
+func aiProviderFailure(err error) error {
+	if mapped := aiConfigError(err); mapped != err {
+		return mapped
+	}
+	return &dispatch.FailureNote{
+		Note: "otak gua lagi ga nyambung ke provider, coba lagi bentar ya.",
+		Err:  err,
+	}
+}
+
 // registerAICommands registers the AI command family.
 func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
@@ -329,7 +341,7 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 				// dispatcher's failure line on top of the hint.
 				return &dispatch.UsageError{Message: "hm? coba ulang / sebut lebih jelas yang mau dicari."}
 			}
-			return aiConfigError(fmt.Errorf("rhin: %w", err))
+			return aiProviderFailure(fmt.Errorf("rhin: %w", err))
 		}
 		if result.Terminal {
 			if result.NoWork {

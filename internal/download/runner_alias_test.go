@@ -114,6 +114,22 @@ func TestMaxFileMBOverride(t *testing.T) {
 	}
 }
 
+// TestYouTubeClientOverride pins the v1 YTDLP_YOUTUBE_CLIENT override: the
+// value is the full extractor-args string, and the default stays v1's list.
+func TestYouTubeClientOverride(t *testing.T) {
+	const url = "https://www.youtube.com/watch?v=fixture"
+	t.Setenv("YTDLP_YOUTUBE_CLIENT", "youtube:player_client=default,-web")
+	args := strings.Join(BuildYTDLPArgs(url, t.TempDir(), YTDLPOptions{}), " ")
+	if !strings.Contains(args, "--extractor-args youtube:player_client=default,-web") {
+		t.Fatalf("override not applied: %s", args)
+	}
+	t.Setenv("YTDLP_YOUTUBE_CLIENT", "")
+	args = strings.Join(BuildYTDLPArgs(url, t.TempDir(), YTDLPOptions{}), " ")
+	if !strings.Contains(args, "--extractor-args youtube:player_client=android,web,web_safari") {
+		t.Fatalf("default client list missing: %s", args)
+	}
+}
+
 // TestSystemExecHelper is not a test: it is the body of the local helper
 // subprocess the SystemExec tests re-exec into (see systemExecHelper). It only
 // runs when the env flag is set, so the normal test process never blocks here.
