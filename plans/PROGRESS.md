@@ -1,6 +1,34 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## IMPLEMENTED — HEVC repair preserves pictures, no H.264 transcode (2026-12-05)
+## IMPLEMENTED — fast H.264 rendition after HEVC repair failed on device (2026-12-05)
+
+- Operator tested the HEVC metadata-repair build: WhatsApp on the HP still
+  reports “file video bermasalah”. This is device evidence that HEVC pass-through
+  is not usable for this client; the H.264 fallback remains the working path.
+- No H.264 rendition exists upstream for this URL: yt-dlp exposes only
+  `play mp4 1080x1080` labelled h264, but the downloaded bytes are HEVC; without
+  cookies extraction fails10231; gallery-dl also returns HEVC. Direct H.264
+  download is not available, so a fast transcode is the fastest reliable route.
+- Benchmark on the VPS with the exact repaired source (2 vCPU, 13.3s
+  1080×1080@60): ultrafast 720p30 **4.8s / 6.2MB**; ultrafast 720p60 5.7s;
+  ultrafast 1080p30 5.3s; superfast 720p30 6.3s; veryfast 720p30 8.1s. Old
+  veryfast 1080p60 path was ~19.2s. All controls full-decode PASS.
+- Production send path now: probe once → repair malformed AAC (only when the
+  audio does not decode) → H.264 pass-through when compatible, else
+  `ConvertVideoForWhatsApp` (libx264 ultrafast, CRF23, max720p, max30fps,
+  faststart). HEVC metadata repair removed; it is not a working device path.
+- Live harness against the exact URL as service user: **pipeline15.721s**,
+  sent payload **H.264/yuv420p 720×720 30fps + AAC**, 6,208,225 bytes, full
+  decode PASS, one video. Download alone was ~7–8s in that run; transcode4.8s;
+  the rest probe/repair/send.
+- Converter input/output caps stay64MiB so a WhatsApp-sized video reaches the
+  fast path instead of the old16MiB converter refusal.
+- Gates: focused HEVC→H264 send test, gallery codec test, engine tests,
+  ffmpeg tests, build/vet/lint PASS. Full suite/deploy recorded below after the
+  run. Device playback of the fast H.264 rendition still needs the operator's
+  retry; no send was performed by the harness.
+
+## REJECTED ON DEVICE — HEVC metadata repair preserved pictures but did not play (2026-12-05)
 
 - Operator asked to keep HEVC and test the actual video on WhatsApp instead of
   always paying the ~19s H.264 transcode. Production send path now:

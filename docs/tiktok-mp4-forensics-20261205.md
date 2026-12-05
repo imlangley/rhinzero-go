@@ -132,6 +132,22 @@ no second110-byte mdat, no Haze tag, and movie timescale57600 rather than1000.
 It is **not that same structural signature**. TikTok/CDN may serve a processed
 rendition; without the pre-upload original, its upload history remains unknown.
 
+## Device result and final production choice
+
+The operator tested the HEVC metadata-repair build on the actual phone:
+WhatsApp still reported “Video ini tidak tersedia karena file video bermasalah.”
+That rejects HEVC pass-through as a working path for this client. The metadata
+anomalies remain real and documented above, but they were not sufficient.
+
+No H.264 rendition is available upstream for this URL: yt-dlp exposes only
+`play mp4 1080x1080` labelled h264 while the actual bytes are HEVC; no-cookie
+extraction fails10231; gallery-dl also returns HEVC. Production therefore uses
+the fastest reliable H.264 rendition, benchmarked on the VPS with the repaired
+source: **ultrafast 720p30 = 4.8s / 6.2MB**, versus the old veryfast 1080p60
+~19.2s. The live harness captured H.264 720×720 30fps + AAC, full decode PASS,
+pipeline15.7s including ~7–8s download. Device playback of this rendition still
+needs the operator's retry.
+
 ## Boundary and remaining proof
 
 The Go sender uploads the supplied bytes and sets video/mp4 plus media hashes;

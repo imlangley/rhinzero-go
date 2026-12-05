@@ -89,8 +89,8 @@ func TestLiveDownloaderURL(t *testing.T) {
 		kind, _ := stream["codec_type"].(string)
 		if kind == "video" {
 			t.Logf("sent video: codec=%v pix_fmt=%v %vx%v fps=%v", stream["codec_name"], stream["pix_fmt"], stream["width"], stream["height"], stream["avg_frame_rate"])
-			if codec, _ := stream["codec_name"].(string); codec != "hevc" {
-				t.Fatalf("sent video codec = %q, want HEVC preservation", codec)
+			if codec, _ := stream["codec_name"].(string); codec != "h264" {
+				t.Fatalf("sent video codec = %q, want h264 (fast WhatsApp rendition)", codec)
 			}
 		}
 		if kind == "audio" {
