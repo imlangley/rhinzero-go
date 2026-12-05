@@ -44,10 +44,13 @@
   watchdog test binary on the VPS: stall canceled **0.30s**, progress path
   **0.52s** PASS. Commit `45a6a22` pushed to `origin/main`; deployed
   binary-only with backup
-  `/opt/rhinzero-go/.backups/update-20261205T121908Z-8cd45b8c`. Running version
-  `45a6a2207a7f`; service active/running, `NRestarts=0`, readiness6/6, SQLite
-  quick_check ok. No DB/session/config change. Live WhatsApp sends and device
-  rendering remain the operator's check.
+  `/opt/rhinzero-go/.backups/update-20261205T121908Z-8cd45b8c`. Follow-up
+  `c150350` keeps a canceled `.rhin` turn out of the provider-outage note; it
+  is the running version `c150350af2a0` (backup
+  `/opt/rhinzero-go/.backups/update-20261205T122136Z-7baac902`). Service
+  active/running, `NRestarts=0`, readiness6/6, SQLite quick_check ok. No
+  DB/session/config change. Live WhatsApp sends and device rendering remain the
+  operator's check.
 
 ## IMPLEMENTED — fast H.264 at source resolution/fps (2026-12-05)
 
