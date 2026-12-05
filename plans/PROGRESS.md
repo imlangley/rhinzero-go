@@ -40,7 +40,14 @@
   in errors.Is/As and the failure log. `.rhin` uses
   `otak gua lagi ga nyambung ke provider, coba lagi bentar ya.`
 - Gates: build/vet/lint PASS; focused download/dispatch/ffmpeg/commands tests
-  PASS; full suite and deployment recorded below after the run.
+  PASS; full suite PASS (app443.392s, commands55.474s, ffmpeg5.016s). Linux
+  watchdog test binary on the VPS: stall canceled **0.30s**, progress path
+  **0.52s** PASS. Commit `45a6a22` pushed to `origin/main`; deployed
+  binary-only with backup
+  `/opt/rhinzero-go/.backups/update-20261205T121908Z-8cd45b8c`. Running version
+  `45a6a2207a7f`; service active/running, `NRestarts=0`, readiness6/6, SQLite
+  quick_check ok. No DB/session/config change. Live WhatsApp sends and device
+  rendering remain the operator's check.
 
 ## IMPLEMENTED — fast H.264 at source resolution/fps (2026-12-05)
 
