@@ -69,7 +69,7 @@ func TestGalleryVideoSpecNormalizesCodec(t *testing.T) {
 	}
 }
 
-func TestYTDLPVideoResultNormalizesHEVCBeforeSend(t *testing.T) {
+func TestYTDLPVideoResultConvertsHEVCBeforeSend(t *testing.T) {
 	converterVideoBytes(t) // Require the pinned native tools and ffprobe.
 	r := mediaffmpeg.NewRunner()
 	dir := t.TempDir()
@@ -113,8 +113,8 @@ func TestYTDLPVideoResultNormalizesHEVCBeforeSend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe sent video: %v", err)
 	}
-	if got := strings.TrimSpace(string(codec)); got != "hevc" {
-		t.Fatalf("sent video codec = %q, want hevc (metadata repair must not re-encode pictures)", got)
+	if got := strings.TrimSpace(string(codec)); got != "h264" {
+		t.Fatalf("sent video codec = %q, want h264 (fast WhatsApp rendition)", got)
 	}
 	if out, err := exec.Command(r.Bin, "-hide_banner", "-nostdin", "-v", "error", "-i", output, "-f", "null", "-").CombinedOutput(); err != nil {
 		t.Fatalf("sent video does not fully decode: %v: %s", err, out)

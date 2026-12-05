@@ -181,7 +181,25 @@ func RepairMalformedVideoAudio(ctx context.Context, src []byte) ([]byte, error) 
 		return src, nil // too large to stage for a cheap repair; keep old behavior
 	}
 	info, err := probeSource(ctx, src)
-	if err != nil || !info.HasVideo || !info.HasAudio {
+	if err != nil {
+		return src, nil
+	}
+	return RepairMalformedVideoAudioProbed(ctx, src, info)
+}
+
+// RepairMalformedVideoAudioProbed is the same repair with an existing probe,
+// so the send path measures the source once instead of twice.
+func RepairMalformedVideoAudioProbed(ctx context.Context, src []byte, info sourceMetadata) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: audio repair canceled: %w", err)
+	}
+	if len(src) == 0 {
+		return nil, errors.New("ffmpeg: empty video input")
+	}
+	if len(src) > MaxNormalizeInputBytes {
+		return src, nil
+	}
+	if !info.HasVideo || !info.HasAudio {
 		return src, nil
 	}
 	if !NewRunner().Available() {
@@ -203,55 +221,39 @@ func RepairMalformedVideoAudio(ctx context.Context, src []byte) ([]byte, error) 
 	return out, nil
 }
 
-// RepairHEVCForWhatsApp copies every HEVC picture and fixes only the metadata
-// that can make a player reject an otherwise decodable file: HEVC VPS/SPS tick
-// rate vs the MP4 frame timing, and optional SEI that some players mishandle.
-// The caller must have proven the audio already decodes.
-func RepairHEVCForWhatsApp(ctx context.Context, src []byte, info sourceMetadata) ([]byte, error) {
+// ConvertVideoForWhatsApp transcodes a bounded, already-audio-repaired source
+// into the fast WhatsApp-safe rendition: H.264/yuv420p, max 720p, max 30fps,
+// ultrafast preset. The caller already validated the source bounds and the
+// send path still enforces its own byte cap.
+func ConvertVideoForWhatsApp(ctx context.Context, src []byte, info sourceMetadata) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", err)
+	}
 	if len(src) == 0 {
-		return nil, errors.New("ffmpeg: empty HEVC input")
-	}
-	if !isMP4VideoContainer(src) {
-		return nil, errors.New("ffmpeg: HEVC repair needs an MP4 container")
-	}
-	if !NewRunner().Available() {
-		return nil, errors.New("ffmpeg: HEVC repair needs ffmpeg")
-	}
-	if !info.HasVideo || !strings.EqualFold(info.VideoCodec, "hevc") {
-		return nil, errors.New("ffmpeg: HEVC repair needs a HEVC video stream")
+		return nil, errors.New("ffmpeg: empty video input")
 	}
 	outArgs := []string{
 		"-map", "0:v:0", "-map", "0:a?",
-		"-c", "copy",
-		"-tag:v", "hvc1",
-		"-bsf:v", "hevc_metadata=tick_rate=" + hevcTickRate(info) + ":num_ticks_poc_diff_one=1,filter_units=remove_types=39|40",
-		"-map_metadata", "-1",
-		"-movie_timescale", "1000",
+		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+		"-pix_fmt", "yuv420p",
+		"-vf", "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+		"-c:a", "aac", "-b:a", "128k",
 		"-movflags", "+faststart",
 		"-t", strconv.Itoa(MaxConvertSeconds),
 		"-f", "mp4",
+		"-fs", strconv.Itoa(MaxConvertOutputBytes),
+	}
+	if info.FrameRate > 30 {
+		outArgs = append(outArgs, "-r", "30")
 	}
 	out, err := transcode(ctx, src, nil, outArgs)
 	if err != nil {
 		return nil, err
 	}
 	if !isMP4VideoContainer(out) {
-		return nil, errors.New("ffmpeg: HEVC repair output is not an MP4 container")
+		return nil, errors.New("ffmpeg: converted video is not an MP4 container")
 	}
 	return out, nil
-}
-
-// hevcTickRate returns the frame rate encoded in the container, as a positive
-// integer string; ffmpeg's HEVC metadata filter accepts a rational tick rate.
-func hevcTickRate(info sourceMetadata) string {
-	rate := info.FrameRate
-	if rate <= 0 {
-		rate = 30
-	}
-	if rate > 240 {
-		rate = 240
-	}
-	return strconv.Itoa(int(rate + 0.5))
 }
 
 // ProbeVideo measures a bounded video source for a send-path compatibility
@@ -271,25 +273,6 @@ func ProbeVideo(ctx context.Context, src []byte) (sourceMetadata, error) {
 // no audio, in an actual MP4 container.
 func H264Playable(info sourceMetadata, src []byte) bool {
 	return whatsAppVideoCompatible(info) && isMP4VideoContainer(src)
-}
-
-// HEVCPlayable reports an HEVC source that can be sent as HEVC once the audio
-// and container metadata have been repaired. It requires 8-bit 4:2:0 and an MP4
-// container, which is what the HEVC metadata repair preserves without
-// re-encoding pictures.
-func HEVCPlayable(info sourceMetadata, src []byte) bool {
-	if !isMP4VideoContainer(src) {
-		return false
-	}
-	if !info.HasVideo || !strings.EqualFold(info.VideoCodec, "hevc") || !strings.EqualFold(info.PixelFormat, "yuv420p") {
-		return false
-	}
-	for _, codec := range info.AudioCodecs {
-		if !strings.EqualFold(codec, "aac") {
-			return false
-		}
-	}
-	return true
 }
 
 // CompressImageToFit re-encodes a still as JPEG and scales it down until it
