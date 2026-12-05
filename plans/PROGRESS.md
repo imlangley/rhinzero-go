@@ -26,12 +26,14 @@
   `go build ./...`, `go vet ./...`, `golangci-lint run --concurrency 4`, dan full
   `go test -p 4 -parallel 4 -count=1 -shuffle=on ./...` PASS (app 389,470 ms);
   `gofmt` dan `git diff --check` bersih.
-- Commit `54479ed` pushed ke `origin/main`. Deployment belum dilakukan; tunggu
-  izin operasional baru sebelum stop/start service. Tidak ada media yang dikirim
-  ke WA saat verifikasi lokal/VPS.
-- Belum deploy / device-verified: setelah deploy, operator perlu coba URL di HP.
-  HEVC bisa diputar oleh sebagian device, namun kegagalan aktual membuktikan
-  format sebelumnya tidak aman untuk klien operator.
+- Commit kode `54479ed` dan ledger `cd581a8`/`410b1ef` pushed ke `origin/main`.
+  Operator menyetujui deploy melalui kartu; binary-only update selesai, backup
+  `/opt/rhinzero-go/.backups/update-20261205T091934Z-05cec7b3`. Running version
+  `410b1efaf946` includes fix; service active/running, NRestarts 0, readiness
+  6/6, SQLite quick_check app-data+whatsmeow ok, MemoryHigh=400M/Max=512M.
+- Tidak ada media dikirim saat validasi server. Belum device-verified: operator
+  perlu coba URL di HP. HEVC bisa diputar sebagian device, namun kegagalan aktual
+  membuktikan format sebelumnya tidak aman untuk klien operator.
 
 ## IMPLEMENTED — downloader caps aligned with WhatsApp/v1 (2026-12-05)
 
