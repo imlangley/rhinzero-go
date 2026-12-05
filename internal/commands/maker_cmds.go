@@ -201,6 +201,18 @@ const stickerPhaseBudget = 120 * time.Second
 // failed with "context deadline exceeded" before the sticker ladder could run.
 const soundTranscodeBudget = 180 * time.Second
 
+// maxSoundStickerPCM is exactly 10 s of 16 kHz mono s16le. Opus padding can
+// decode a few samples past the trim point, so the raw PCM is clamped here
+// instead of rejecting the whole sticker for being 16 bytes over.
+const maxSoundStickerPCM = 10 * 16000 * 2
+
+func clampSoundStickerPCM(pcm []byte) []byte {
+	if len(pcm) > maxSoundStickerPCM {
+		return pcm[:maxSoundStickerPCM]
+	}
+	return pcm
+}
+
 func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) ([]byte, []byte, uint32, []byte, error) {
 	if len(video) == 0 || len(video) > ffmpeg.MaxConvertInputBytes {
 		return nil, nil, 0, nil, fmt.Errorf("video must contain 1..%d bytes", ffmpeg.MaxConvertInputBytes)
@@ -236,10 +248,13 @@ func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) 
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
-	pcm, err := soundTranscode(jobCtx, opus, []string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, 10*16000*2)
+	pcm, err := soundTranscode(jobCtx, opus, []string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, maxSoundStickerPCM+2*16000)
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
+	// Opus pre-skip/padding can add a few samples past the 10 s trim; keep the
+	// sticker valid instead of failing on a 16-byte overflow.
+	pcm = clampSoundStickerPCM(pcm)
 	if len(pcm)%2 != 0 {
 		return nil, nil, 0, nil, fmt.Errorf("invalid PCM sample length")
 	}

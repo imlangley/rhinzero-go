@@ -246,3 +246,18 @@ func TestSoundWaveform(t *testing.T) {
 		t.Fatalf("silence=%v", bars)
 	}
 }
+
+func TestClampSoundStickerPCM(t *testing.T) {
+	over := make([]byte, maxSoundStickerPCM+16)
+	if got := clampSoundStickerPCM(over); len(got) != maxSoundStickerPCM {
+		t.Fatalf("over-length PCM = %d, want %d", len(got), maxSoundStickerPCM)
+	}
+	exact := make([]byte, maxSoundStickerPCM)
+	if got := clampSoundStickerPCM(exact); len(got) != maxSoundStickerPCM {
+		t.Fatalf("exact-length PCM = %d, want %d", len(got), maxSoundStickerPCM)
+	}
+	short := make([]byte, 16000)
+	if got := clampSoundStickerPCM(short); len(got) != len(short) {
+		t.Fatalf("short PCM = %d, want %d", len(got), len(short))
+	}
+}
