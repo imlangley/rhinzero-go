@@ -27,6 +27,12 @@
   ffmpeg tests, build/vet/lint PASS. Full suite/deploy recorded below after the
   run. Device playback of the fast H.264 rendition still needs the operator's
   retry; no send was performed by the harness.
+- Full suite PASS (app397.566s, commands42.407s, ffmpeg5.157s). Commit `cc73fb6`
+  pushed to `origin/main`; deployed binary-only with backup
+  `/opt/rhinzero-go/.backups/update-20261205T105644Z-54bffe3f`. Running version
+  `cc73fb67b79a`; service active/running, `NRestarts=0`, readiness6/6, SQLite
+  quick_check ok. Own benchmark/harness staging files removed; no DB/session/
+  config change.
 
 ## REJECTED ON DEVICE — HEVC metadata repair preserved pictures but did not play (2026-12-05)
 
