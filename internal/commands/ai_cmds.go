@@ -60,6 +60,9 @@ func aiProviderFailure(err error) error {
 	if mapped := aiConfigError(err); mapped != err {
 		return mapped
 	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
 	return &dispatch.FailureNote{
 		Note: "otak gua lagi ga nyambung ke provider, coba lagi bentar ya.",
 		Err:  err,
