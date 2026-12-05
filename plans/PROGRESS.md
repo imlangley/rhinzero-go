@@ -25,18 +25,28 @@
   repair: `Input channel layout '2 channels (LFE+LFE2)' is not supported`.
   `RepairMalformedVideoAudioFile` now applies the same
   `channelmap=map=0|1:channel_layout=stereo` filter as the in-memory repair
-  (`a694267`). Live harness on that link: **98,224,977 bytes**, 1440×1080
-  60fps H.264/AAC, audio repaired, pipeline **37.3 s**, streamed PASS.
+  (`a694267`). The operator retried it: **success**, 93.7 MiB
+  (98,224,977 bytes), 1440×1080 60fps, 48.2 s command.
+- The 80 MB 4K link is HEVC 10-bit 2160×3840 60fps. CRF23 conversion was
+  already 108 MB and growing, so it would also 413. File conversion now uses a
+  duration-derived bitrate cap with a 5% mux/audio reserve and targets
+  **95 MiB** (`e5d01a5`). Live harness: **97,659,625 bytes (93.1 MiB)**,
+  H.264/yuv420p 2160×3840 60fps + AAC, pipeline **94.1 s**, streamed PASS.
+- The 95 MiB cap is now the one value from yt-dlp (`--max-filesize 95M`) to
+  send: `ffmpeg.MaxWhatsAppVideoBytes`, `commands.maxDownloadVideoBytes`,
+  `app.maxSendVideoBytes`, `wa.maxStreamMediaBytes`. The 255 MB source is
+  rejected before download instead of after a 30 s fetch and 413.
 - `.ss` boundary bug fixed in `0e2ec7c`: Opus padding decoded 16 bytes past
   the 320,000-byte 10 s window; PCM is now clamped to exactly 320,000 bytes
   after a small decode tolerance. Regression covers over/exact/short PCM.
 - Gates: build/vet/lint PASS; focused wa/ffmpeg/download/commands tests PASS;
-  full suite PASS for `6a503c1` (app401.501s, commands28.556s). Commits
-  `0e2ec7c` (`.ss`), `a694267` (audio repair), and docs are deployed; running
-  version after the repair deploy is `a69426747ddd` with backup
-  `/opt/rhinzero-go/.backups/update-20261205T135338Z-c7c38899`. Remaining
-  unknowns: WhatsApp server threshold between 98 MB and 255 MB, and the 80 MB
-  4K upload interrupted by the service restart.
+  full suite PASS for `6a503c1` (app401.501s, commands28.556s). Deployed
+  versions: `0e37675` (`.ss` + repair), `a694267` (audio channelmap),
+  `e5d01a5` (95 MiB cap) with backup
+  `/opt/rhinzero-go/.backups/update-20261205T143045Z-6a9e0386`; running
+  `e5d01a5f624b`, readiness6/6, `NRestarts=0`. Remaining: operator retry of
+  the 80 MB 4K link; actual upload of the 93.1 MiB rendition is not yet
+  device-verified.
 
 ## IMPLEMENTED — second round: audio-only MP4 and Facebook post plan (2026-12-05)
 
