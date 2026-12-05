@@ -577,7 +577,7 @@ func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string,
 	if plan.kind == dlVideo {
 		// A valid video with a malformed AAC layout (seen on TikTok) is
 		// reported by WhatsApp as a broken file; repair only the audio and
-		// keep the video bytes untouched.
+		// preserve the video until WhatsApp compatibility is checked below.
 		repaired, rerr := mediaffmpeg.RepairMalformedVideoAudio(ctx, data)
 		if rerr != nil {
 			return fmt.Errorf("download: repair video audio: %w", rerr)
@@ -585,7 +585,17 @@ func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string,
 		if int64(len(repaired)) > plan.maxBytes {
 			return download.ErrFileTooLarge
 		}
-		data = repaired
+		if d.NormalizeDownloadVideo {
+			data, rerr = mediaffmpeg.NormalizeVideoForWhatsApp(ctx, repaired)
+			if rerr != nil {
+				return fmt.Errorf("download: normalize video for WhatsApp: %w", rerr)
+			}
+			if int64(len(data)) > plan.maxBytes {
+				return download.ErrFileTooLarge
+			}
+		} else {
+			data = repaired
+		}
 	}
 	// One yt-dlp process wrote both the media and its .info.json sidecar.
 	// Bad or oversized metadata is ignored; the verified bytes still ship.

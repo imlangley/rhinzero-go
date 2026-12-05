@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/download"
@@ -65,6 +66,58 @@ func TestGalleryVideoSpecNormalizesCodec(t *testing.T) {
 	cancel()
 	if _, err := d.galleryItemSpec(ctx, path, "caption"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("normalization lost cancellation: %v", err)
+	}
+}
+
+func TestYTDLPVideoResultNormalizesHEVCBeforeSend(t *testing.T) {
+	converterVideoBytes(t) // Require the pinned native tools and ffprobe.
+	r := mediaffmpeg.NewRunner()
+	dir := t.TempDir()
+	input := filepath.Join(dir, "hevc.mp4")
+	cmd := exec.Command(r.Bin, "-hide_banner", "-nostdin", "-y", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=1",
+		"-c:v", "libx265", "-threads", "1", "-x265-params", "log-level=error:pools=1:frame-threads=1",
+		"-pix_fmt", "yuv420p", "-an", "-f", "mp4", input)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if strings.Contains(string(out), "Unknown encoder") || strings.Contains(string(out), "not found") {
+			t.Skipf("ffmpeg lacks libx265 fixture encoder: %v: %s", err, out)
+		}
+		t.Fatalf("HEVC fixture: %v: %s", err, out)
+	}
+
+	data, err := os.ReadFile(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "download.mp4")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	media := &fakeMedia{}
+	deps := &Deps{Media: media, NormalizeDownloadVideo: true}
+	if err := deps.sendYtResult(context.Background(), "chat", "", path, planVideo, download.PlatformTikTok); err != nil {
+		t.Fatalf("sendYtResult: %v", err)
+	}
+	if len(media.videos) != 1 {
+		t.Fatalf("video sends = %d, want 1", len(media.videos))
+	}
+	output := filepath.Join(dir, "sent.mp4")
+	if err := os.WriteFile(output, media.videos[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probe := os.Getenv("FFPROBE_BINARY")
+	if probe == "" {
+		probe = "ffprobe"
+	}
+	codec, err := exec.Command(probe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", output).Output()
+	if err != nil {
+		t.Fatalf("probe sent video: %v", err)
+	}
+	if got := strings.TrimSpace(string(codec)); got != "h264" {
+		t.Fatalf("sent video codec = %q, want h264", got)
+	}
+	if out, err := exec.Command(r.Bin, "-hide_banner", "-nostdin", "-v", "error", "-i", output, "-f", "null", "-").CombinedOutput(); err != nil {
+		t.Fatalf("sent video does not fully decode: %v: %s", err, out)
 	}
 }
 

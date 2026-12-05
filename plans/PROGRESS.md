@@ -1,5 +1,35 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## FIXED LOCALLY — TikTok HEVC ditranscode sebelum dikirim (2026-12-05)
+
+- Operator mengonfirmasi `.tt https://vt.tiktok.com/ZSsbd431Q/` tetap tidak bisa
+  diputar di HP meski menerima bubble 7,5 MB; screenshot WhatsApp menampilkan
+  “Video ini tidak tersedia karena file video bermasalah.”
+- Log terbaru untuk `.tt` target: `download_attempt` TikTok/yt-dlp/direct/cookie,
+  `cause=ok`, 1 item; `command_latency` `ok` 7,481 ms pada 15:25 WIB. Itu bukti
+  resolver selesai, bukan bukti decoder HP menerima media.
+- Parent mengulang URL yang sama di VPS sebagai service user dengan cookie salinan
+  privat; tidak ada WA send. Output 7,737,727 byte, HEVC 1080×1080 yuv420p + AAC,
+  13,3 s. Audio repair menghasilkan 7,633,395 byte dan tetap HEVC. H.264/yuv420p
+  + AAC transcode menghasilkan 7,708,596 byte; full ffmpeg decode PASS. File kerja
+  privat dihapus; cookie master tidak disentuh.
+- Root cause di kode: `sendYtResult` hanya melakukan audio repair; normalisasi
+  H.264 yang sudah dipakai video gallery tidak pernah dijalankan untuk yt-dlp
+  `.tt`. Production runtime sekarang mengaktifkan normalisasi untuk video yt-dlp
+  setelah audio repair, lalu memeriksa lagi output cap 64 MiB sebelum satu send.
+  Unit/API transcode output tetap memakai cap konversi 16 MiB yang ada; jika
+  output tak muat atau ffmpeg gagal, gagal tertutup tanpa mengirim video HEVC.
+- Regression `TestYTDLPVideoResultNormalizesHEVCBeforeSend`: ffmpeg menghasilkan
+  fixture HEVC, jalur send menyimpan satu video H.264 yang lolos full decode.
+  RED terbukti sebelum fix (kodec yang hendak dikirim masih HEVC), GREEN setelah.
+- Gates lokal: fokus HEVC/gallery PASS; semua `TestDownloadEngine` PASS; build
+  `go build ./...`, `go vet ./...`, `golangci-lint run --concurrency 4`, dan full
+  `go test -p 4 -parallel 4 -count=1 -shuffle=on ./...` PASS (app 389,470 ms);
+  `gofmt` dan `git diff --check` bersih.
+- Belum deploy / device-verified: harus jalankan full gate, lalu operator perlu
+  coba URL di HP setelah rilis. HEVC bisa diputar oleh sebagian device, namun
+  kegagalan aktual membuktikan format saat ini tidak aman untuk klien operator.
+
 ## IMPLEMENTED — downloader caps aligned with WhatsApp/v1 (2026-12-05)
 
 - Operator challenged the 32 MB video / 16 MB image-doc caps. They came from
