@@ -44,18 +44,17 @@ const downloadCookiesDir = ".cookies"
 
 // Byte caps for one downloaded file read into RAM.
 //
-// Why these numbers: WhatsApp caps audio/voice at 16 MB, images at 16 MB and
-// video at 64 MB, while this process runs under a 150 MB hard budget
-// (GOMEMLIMIT 120 MiB) and the send path holds the bytes plus an encrypted
-// upload copy (~2× the file). A 16 MiB audio/MP3 document read therefore peaks
-// around 32-40 MiB and a 32 MiB video around 65-80 MiB, both inside the
-// budget; v1's --max-filesize of 150 MB cannot be materialized in RAM at all,
-// so the runner is told the same tighter cap it will be checked against.
+// WhatsApp caps audio/voice at 16 MB, images at 16 MB and video at 64 MB;
+// documents follow v1's 150 MB YTDLP_MAX_MB default. Gallery images above the
+// 16 MB send cap are downloaded up to 64 MB and compressed before sending. The
+// service unit's cgroup/GOMEMLIMIT are sized for a 64 MB video plus its upload
+// copy; a 150 MB document is the rare upper bound.
 const (
-	maxDownloadAudioBytes = 16 << 20 // WA audio + voice-note cap
-	maxDownloadDocBytes   = 16 << 20 // WA document/audio cap for the MP3 export
-	maxDownloadImageBytes = 16 << 20 // WA image cap
-	maxDownloadVideoBytes = 32 << 20 // below WA's 64 MB video cap: RAM-bounded
+	maxDownloadAudioBytes = 16 << 20  // WA audio + voice-note cap
+	maxDownloadDocBytes   = 150 << 20 // v1 YTDLP_MAX_MB default for document/audio export
+	maxDownloadImageBytes = 64 << 20  // download cap; gallery compresses to WA's send cap
+	maxSendImageBytes     = 16 << 20  // WA image cap after compression
+	maxDownloadVideoBytes = 64 << 20  // WA video cap
 )
 
 // downloadPlan is the output shape one command must produce. It is resolved
@@ -830,18 +829,21 @@ func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.Me
 	}
 	switch {
 	case strings.HasPrefix(mime, "image/"):
-		if len(data) > maxDownloadImageBytes {
-			return wa.MediaSpec{}, download.ErrFileTooLarge
-		}
 		if mime != "image/jpeg" && mime != "image/png" {
 			data, err = mediaffmpeg.Convert(ctx, data, mediaffmpeg.FormatJPEG)
 			if err != nil {
 				return wa.MediaSpec{}, err
 			}
-			if len(data) > maxDownloadImageBytes {
-				return wa.MediaSpec{}, download.ErrFileTooLarge
-			}
 			mime = "image/jpeg"
+		}
+		if len(data) > maxSendImageBytes {
+			data, err = mediaffmpeg.CompressImageToFit(ctx, data, maxSendImageBytes)
+			if err != nil {
+				return wa.MediaSpec{}, fmt.Errorf("download: compress gallery image: %w", err)
+			}
+		}
+		if len(data) > maxSendImageBytes {
+			return wa.MediaSpec{}, download.ErrFileTooLarge
 		}
 		return wa.MediaSpec{Kind: wa.MediaKindImage, Data: data, MimeType: mime, Caption: caption}, nil
 	default:

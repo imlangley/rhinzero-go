@@ -1,5 +1,22 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — downloader caps aligned with WhatsApp/v1 (2026-12-05)
+
+- Operator challenged the 32 MB video / 16 MB image-doc caps. They came from
+  commit `af7890b` (12 Nov 2026, “RAM-bounded”), not from an operator request;
+  v1 defaults to `YTDLP_MAX_MB=150`.
+- New caps: video 64 MB (WhatsApp video cap), document/MP3 150 MB (v1 default),
+  audio/voice 16 MB (WhatsApp audio cap), image download 64 MB with automatic
+  compression to WhatsApp’s 16 MB send cap. Termai video materialization also
+  accepts 64 MB.
+- Added `media/ffmpeg.CompressImageToFit` (JPEG, scale/quality ladder, signature
+  verified) and wired it into `galleryItemSpec`; images that cannot fit fail
+  explicitly instead of sending an oversized imageMessage.
+- Service unit ceiling raised from `MemoryHigh=120M/MemoryMax=150M/
+  GOMEMLIMIT=120MiB` to `400M/512M/300MiB` so a 64 MB video plus its encrypted
+  upload copy fits; a 150 MB document is the rare upper bound.
+- Gates and deploy pending in this checkpoint.
+
 ## FIXED + DEPLOYED — malformed TikTok AAC layout (2026-12-05)
 
 - User report: `.tt` downloaded a 7.7MB video but WhatsApp showed “file video

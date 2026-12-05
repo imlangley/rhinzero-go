@@ -969,3 +969,35 @@ func TestRepairMalformedVideoAudioKeepsCleanSource(t *testing.T) {
 		t.Fatal("clean clip was rewritten")
 	}
 }
+
+// An oversized still must come back as a valid JPEG under the requested cap.
+func TestCompressImageToFit(t *testing.T) {
+	r := requireFFmpeg(t)
+	path := filepath.Join(t.TempDir(), "big.jpg")
+	argv := []string{
+		"-hide_banner", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=1600x1600:rate=1",
+		"-frames:v", "1", "-q:v", "2", path,
+	}
+	if out, err := exec.Command(r.Bin, argv...).CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v: %s", err, out)
+	}
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := int64(len(src) / 4)
+	if limit <= 0 {
+		t.Fatal("fixture too small")
+	}
+	got, err := CompressImageToFit(context.Background(), src, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(got)) > limit {
+		t.Fatalf("compressed image is %d bytes, over the %d cap", len(got), limit)
+	}
+	if err := verifySignature(FormatJPEG, got); err != nil {
+		t.Fatalf("compressed image is not JPEG: %v", err)
+	}
+}

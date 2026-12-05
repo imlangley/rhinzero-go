@@ -20,7 +20,7 @@ Group=rhinzero
 WorkingDirectory=/opt/rhinzero-go
 EnvironmentFile=/opt/rhinzero-go/.env
 Environment="HOME=/opt/rhinzero-go"
-Environment="GOMEMLIMIT=120MiB"
+Environment="GOMEMLIMIT=300MiB"
 Environment="PATH=/opt/rhinzero-go/.bin:/usr/local/bin:/usr/bin:/bin"
 ExecStartPre=/opt/rhinzero-go/rhinzero -check
 ExecStart=/opt/rhinzero-go/rhinzero
@@ -28,9 +28,10 @@ Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s
 
-# Resource ceiling (Blueprint §7b performance budget)
-MemoryMax=150M
-MemoryHigh=120M
+# Resource ceiling (Blueprint §7b performance budget; sized for a 64 MB video
+# plus its upload copy, with a 150 MB document as the rare upper bound)
+MemoryMax=512M
+MemoryHigh=400M
 
 # Hardening
 NoNewPrivileges=true
