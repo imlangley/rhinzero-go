@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -510,6 +511,27 @@ func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption st
 	return err
 }
 
+// SendVideoFile streams a large video from disk. The payload never enters RAM;
+// the wa sender validates the container/size and uses whatsmeow UploadReader.
+func (w *waAdapter) SendVideoFile(ctx context.Context, chatJID, quotedID, caption, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("wa adapter: send video file: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 {
+		return errors.New("wa adapter: send video file: not a regular non-empty file")
+	}
+	if info.Size() > maxSendVideoBytes {
+		return fmt.Errorf("wa adapter: send video file: %d bytes exceeds %d", info.Size(), maxSendVideoBytes)
+	}
+	_, err = w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
+		Kind: wapkg.MediaKindVideo, FilePath: path, Caption: caption,
+		MimeType: "video/mp4",
+		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
+	})
+	return err
+}
+
 func (w *waAdapter) SendAudio(ctx context.Context, chatJID, quotedID string, audio []byte, ptt bool) error {
 	spec := wapkg.MediaSpec{Kind: wapkg.MediaKindAudio, Data: audio, PTT: ptt, Quote: w.quoteFor(ctx, chatJID, quotedID, "")}
 	if ptt {
@@ -880,6 +902,9 @@ const (
 	// <=32 MiB). It stays out of mediaAudioVideoCap so no other send is widened.
 	menuMediaCap     = 32 << 20
 	mediaDocumentCap = 32 << 20
+	// maxSendVideoBytes matches the downloader's video plan; the file is
+	// streamed, never held in RAM.
+	maxSendVideoBytes = 512 << 20
 )
 
 // mediaSizeCap returns the byte cap for one downloadable media kind. Kinds

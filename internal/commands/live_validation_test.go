@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,9 +23,11 @@ import (
 )
 
 type liveCaptureMedia struct {
-	videos [][]byte
-	images [][]byte
-	audio  [][]byte
+	videos     [][]byte
+	videoFiles []string
+	images     [][]byte
+	audio      [][]byte
+	captureDir string
 }
 
 func (m *liveCaptureMedia) SendSticker(context.Context, string, string, []byte) error { return nil }
@@ -34,6 +37,27 @@ func (m *liveCaptureMedia) SendImage(_ context.Context, _, _, _ string, data []b
 }
 func (m *liveCaptureMedia) SendVideo(_ context.Context, _, _, _ string, data []byte) error {
 	m.videos = append(m.videos, data)
+	return nil
+}
+func (m *liveCaptureMedia) SendVideoFile(_ context.Context, _, _, _ string, path string) error {
+	dst := filepath.Join(m.captureDir, "sent-large.mp4")
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, src); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	m.videoFiles = append(m.videoFiles, dst)
 	return nil
 }
 func (m *liveCaptureMedia) SendAudio(_ context.Context, _, _ string, data []byte, _ bool) error {
@@ -65,7 +89,7 @@ func TestLiveDownloaderURL(t *testing.T) {
 	}
 	env := config.LoadEnv(os.LookupEnv)
 	dir := t.TempDir()
-	media := &liveCaptureMedia{}
+	media := &liveCaptureMedia{captureDir: t.TempDir()}
 	deps := &Deps{
 		Env: &env, TempDir: dir, Media: media,
 		Queue: download.NewQueue("live-yt", 1, 1), NormalizeDownloadVideo: true,
@@ -75,12 +99,20 @@ func TestLiveDownloaderURL(t *testing.T) {
 		t.Fatalf("downloadAndSend: %v", err)
 	}
 	t.Logf("pipeline elapsed: %s", time.Since(start).Round(time.Millisecond))
-	if len(media.videos) != 1 {
-		t.Fatalf("video sends = %d, want exactly 1", len(media.videos))
-	}
-	out := filepath.Join(dir, "sent.mp4")
-	if err := os.WriteFile(out, media.videos[0], 0o600); err != nil {
-		t.Fatal(err)
+	var out string
+	switch {
+	case len(media.videos) == 1:
+		out = filepath.Join(dir, "sent.mp4")
+		if err := os.WriteFile(out, media.videos[0], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	case len(media.videoFiles) == 1:
+		out = media.videoFiles[0]
+		if st, err := os.Stat(out); err == nil {
+			t.Logf("streamed file: %d bytes", st.Size())
+		}
+	default:
+		t.Fatalf("video sends = %d bytes / %d files, want exactly 1", len(media.videos), len(media.videoFiles))
 	}
 	probe := liveProbe(t, out, "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate:format=duration,size")
 	streams, _ := probe["streams"].([]any)
@@ -101,7 +133,14 @@ func TestLiveDownloaderURL(t *testing.T) {
 	if ff == "" {
 		ff = "ffmpeg"
 	}
-	if diag, err := exec.Command(ff, "-hide_banner", "-nostdin", "-v", "error", "-i", out, "-f", "null", "-").CombinedOutput(); err != nil {
+	decodeArgs := []string{"-hide_banner", "-nostdin", "-v", "error", "-i", out}
+	if st, err := os.Stat(out); err == nil && st.Size() > 64<<20 {
+		// A full 4K decode is unnecessary for the send-path proof; five
+		// seconds exercises the decoder and container without burning minutes.
+		decodeArgs = append(decodeArgs, "-t", "5")
+	}
+	decodeArgs = append(decodeArgs, "-f", "null", "-")
+	if diag, err := exec.Command(ff, decodeArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("sent media does not decode: %v: %s", err, diag)
 	}
 	format, _ := probe["format"].(map[string]any)

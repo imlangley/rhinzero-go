@@ -14,9 +14,11 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -46,6 +48,8 @@ type Sender struct {
 	client   *whatsmeow.Client
 	// upload is an offline test seam; production resolves the active client.
 	upload uploadFunc
+	// uploadReader is the streaming test seam; production uses UploadReader.
+	uploadReader uploadReaderFunc
 	// send is an offline test seam; production calls client.SendMessage.
 	send sendFunc
 
@@ -229,8 +233,13 @@ const (
 
 // MediaSpec is one outbound media message.
 type MediaSpec struct {
-	Kind     MediaKind
-	Data     []byte
+	Kind MediaKind
+	Data []byte
+	// FilePath streams the payload from disk instead of Data. Used for large
+	// videos that must not be read into RAM; Data must stay empty.
+	FilePath string
+	// FileSize is filled from FilePath during validation.
+	FileSize int64
 	MimeType string
 	Caption  string // image/video/document only
 	FileName string // document only
@@ -285,6 +294,9 @@ func mediaAppInfo(kind MediaKind) (whatsmeow.MediaType, error) {
 // prepare+build contract is unit-testable entirely offline.
 type uploadFunc func(ctx context.Context, plaintext []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 
+// uploadReaderFunc is the streaming upload seam of *whatsmeow.Client.UploadReader.
+type uploadReaderFunc func(ctx context.Context, plaintext io.Reader, tempFile io.ReadWriteSeeker, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
+
 // sendFunc is the send seam of *whatsmeow.Client.SendMessage. Hooks and the
 // marshal check still run before it, so protocol tests see the exact proto.
 type sendFunc func(ctx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (SendResult, error)
@@ -298,12 +310,18 @@ const (
 	// maxDocumentThumbnail bounds the raw JPEG preview a document message may
 	// carry, so a caller cannot embed an arbitrarily large blob.
 	maxDocumentThumbnail = 64 << 10
+	// maxStreamMediaBytes bounds one streamed video file. The payload never
+	// enters RAM; the cap matches the downloader's video plan.
+	maxStreamMediaBytes = 512 << 20
 )
 
 // validateMedia resolves the MIME type from the actual bytes before upload.
 // Sticker/document keep their explicit semantics (their callers already build
 // the payload and name), image/video/audio must agree with their bytes.
 func validateMedia(spec MediaSpec) (MediaSpec, error) {
+	if spec.FilePath != "" {
+		return validateMediaFile(spec)
+	}
 	if len(spec.Data) == 0 {
 		return spec, fmt.Errorf("wa: empty %s payload", spec.Kind)
 	}
@@ -386,6 +404,49 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 		}
 	}
 	return spec, nil
+}
+
+// validateMediaFile checks a streamed video file without reading its payload:
+// regular file, bounded size, real MP4 container. The upload then streams it.
+func validateMediaFile(spec MediaSpec) (MediaSpec, error) {
+	if len(spec.Data) != 0 {
+		return spec, fmt.Errorf("wa: file payload must not also carry Data")
+	}
+	if spec.Kind != MediaKindVideo {
+		return spec, fmt.Errorf("wa: file streaming supports video only")
+	}
+	info, err := os.Stat(spec.FilePath)
+	if err != nil {
+		return spec, fmt.Errorf("wa: video file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return spec, fmt.Errorf("wa: video file is not a regular file")
+	}
+	if info.Size() <= 0 {
+		return spec, fmt.Errorf("wa: video file is empty")
+	}
+	if info.Size() > maxStreamMediaBytes {
+		return spec, fmt.Errorf("wa: video file %d bytes exceeds %d", info.Size(), maxStreamMediaBytes)
+	}
+	f, err := os.Open(spec.FilePath)
+	if err != nil {
+		return spec, fmt.Errorf("wa: video file: %w", err)
+	}
+	defer f.Close()
+	head := make([]byte, 12)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return spec, fmt.Errorf("wa: video file header: %w", err)
+	}
+	if !isMP4Container(head) {
+		return spec, fmt.Errorf("wa: video file is not an MP4 container")
+	}
+	spec.FileSize = info.Size()
+	spec.MimeType = "video/mp4"
+	return spec, nil
+}
+
+func isMP4Container(head []byte) bool {
+	return len(head) >= 12 && string(head[4:8]) == "ftyp" && string(head[8:12]) != "qt  "
 }
 
 // validateJPEGThumbnail decodes the bounded document preview so a truncated or
@@ -787,6 +848,16 @@ func prepareMedia(ctx context.Context, spec MediaSpec, upload uploadFunc) (*waE2
 // the upload/build step. Returns whatsmeow.ErrNotConnected (a provably pre-send
 // failure) when no client is bound.
 func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Message, error) {
+	if spec.FilePath != "" {
+		if s.uploadReader != nil {
+			return prepareMediaFile(ctx, spec, s.uploadReader)
+		}
+		client := s.activeClient()
+		if client == nil {
+			return nil, whatsmeow.ErrNotConnected
+		}
+		return prepareMediaFile(ctx, spec, client.UploadReader)
+	}
 	if s.upload != nil {
 		return prepareMedia(ctx, spec, s.upload)
 	}
@@ -795,6 +866,30 @@ func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Messa
 		return nil, whatsmeow.ErrNotConnected
 	}
 	return prepareMedia(ctx, spec, client.Upload)
+}
+
+// prepareMediaFile streams a validated video file through UploadReader, which
+// encrypts to a temp file and generates the video streaming sidecar without
+// loading the payload into memory.
+func prepareMediaFile(ctx context.Context, spec MediaSpec, upload uploadReaderFunc) (*waE2E.Message, error) {
+	spec, err := validateMedia(spec)
+	if err != nil {
+		return nil, err
+	}
+	appInfo, err := mediaAppInfo(spec.Kind)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(spec.FilePath)
+	if err != nil {
+		return nil, fmt.Errorf("wa: open %s: %w", spec.Kind, err)
+	}
+	defer f.Close()
+	resp, err := upload(ctx, f, nil, appInfo)
+	if err != nil {
+		return nil, fmt.Errorf("wa: upload %s: %w", spec.Kind, err)
+	}
+	return buildMediaMessage(spec, resp), nil
 }
 
 // SendMedia uploads the media to WhatsApp servers and sends the typed message.

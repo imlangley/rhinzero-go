@@ -47,14 +47,19 @@ const downloadCookiesDir = ".cookies"
 // WhatsApp video is 64 MB; documents follow the operator's 64 MB limit (the
 // 150 MB v1 default was rarely used and pressured the 512 MB service ceiling).
 // Audio/voice stays at WhatsApp's 16 MB, images download up to 64 MB and are
-// compressed to the 16 MB send cap. The service unit is sized for a 64 MB video
-// plus its upload copy.
+// compressed to the 16 MB send cap. Large videos are streamed from disk rather
+// than read into RAM; the 512 MB cap matches the streaming sender.
 const (
 	maxDownloadAudioBytes = 16 << 20 // WA audio + voice-note cap
 	maxDownloadDocBytes   = 64 << 20 // operator-selected document/audio export cap
 	maxDownloadImageBytes = 64 << 20 // download cap; gallery compresses to WA's send cap
 	maxSendImageBytes     = 16 << 20 // WA image cap after compression
-	maxDownloadVideoBytes = 64 << 20 // WA video cap
+	// maxDownloadVideoBytes matches app.maxSendVideoBytes and
+	// ffmpeg.MaxConvertFileBytes: one 512 MiB video limit from download to send.
+	maxDownloadVideoBytes = 512 << 20
+	// maxInMemoryVideoBytes keeps small videos on the existing in-memory
+	// repair/normalize path; above it the file is streamed.
+	maxInMemoryVideoBytes = 64 << 20
 )
 
 // downloadPlan is the output shape one command must produce. It is resolved
@@ -140,6 +145,12 @@ type CaptionedDocumentMessenger interface {
 
 type CaptionedAudioMessenger interface {
 	SendAudioCaption(ctx context.Context, chatJID, quotedID, caption string, audio []byte, ptt bool) error
+}
+
+// VideoFileMessenger streams a large video from disk instead of []byte. The
+// adapter validates the container and uses whatsmeow UploadReader.
+type VideoFileMessenger interface {
+	SendVideoFile(ctx context.Context, chatJID, quotedID, caption, path string) error
 }
 
 type captionTextMessenger interface {
@@ -570,6 +581,11 @@ func (d *Deps) sendAPIAudio(ctx context.Context, chatJID, quotedID, path string,
 // sendYtResult reads one finished file, attaches a bounded metadata caption,
 // and marks the media failed only on an actual send/validation failure.
 func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform) error {
+	if plan.kind == dlVideo {
+		if info, statErr := os.Stat(path); statErr == nil && info.Size() > maxInMemoryVideoBytes {
+			return d.sendYtVideoFile(ctx, chatJID, quotedID, path, plan, platform, info.Size())
+		}
+	}
 	data, err := readMediaFile(path, plan.maxBytes)
 	if err != nil {
 		return err
@@ -628,6 +644,71 @@ func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string,
 	default:
 		return d.Media.SendVideo(ctx, chatJID, quotedID, caption, data)
 	}
+}
+
+// sendYtVideoFile handles videos above the in-memory threshold: probe the file,
+// change only what the device requires, and stream the result from disk.
+func (d *Deps) sendYtVideoFile(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform, size int64) error {
+	sender, ok := d.Media.(VideoFileMessenger)
+	if !ok {
+		return errors.New("downloader: adapter belum bisa kirim video besar (butuh SendVideoFile)")
+	}
+	if size > plan.maxBytes {
+		return download.ErrFileTooLarge
+	}
+	info, err := mediaffmpeg.ProbeVideoFile(ctx, path)
+	if err != nil {
+		return fmt.Errorf("download: probe large video: %w", err)
+	}
+	var tempDirs []string
+	defer func() {
+		for _, dir := range tempDirs {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	sendPath := path
+	if !mediaffmpeg.H264PlayableFile(info, sendPath) {
+		dir, err := os.MkdirTemp(d.tempRoot(), "rhin-video-")
+		if err != nil {
+			return err
+		}
+		tempDirs = append(tempDirs, dir)
+		out := filepath.Join(dir, "video.mp4")
+		if err := mediaffmpeg.ConvertVideoFileForWhatsApp(ctx, sendPath, out, info); err != nil {
+			return err
+		}
+		sendPath = out
+	}
+	if info.HasAudio {
+		if err := mediaffmpeg.AudioDecodesFile(ctx, sendPath); err != nil {
+			dir, err := os.MkdirTemp(d.tempRoot(), "rhin-video-audio-")
+			if err != nil {
+				return err
+			}
+			tempDirs = append(tempDirs, dir)
+			repaired := filepath.Join(dir, "repaired.mp4")
+			if err := mediaffmpeg.RepairMalformedVideoAudioFile(ctx, sendPath, repaired); err != nil {
+				return err
+			}
+			sendPath = repaired
+		}
+	}
+	outInfo, err := os.Stat(sendPath)
+	if err != nil {
+		return err
+	}
+	if outInfo.Size() > plan.maxBytes {
+		return download.ErrFileTooLarge
+	}
+	meta, metaErr := download.ReadMediaMetadata(path)
+	if metaErr != nil {
+		meta = download.MediaMetadata{}
+	}
+	name := filepath.Base(path)
+	meta.Platform, meta.FileName = platform, name
+	meta.FileSize = outInfo.Size()
+	caption := buildDownloadCaption(meta, platform, outInfo.Size(), name)
+	return sender.SendVideoFile(ctx, chatJID, quotedID, caption, sendPath)
 }
 
 func (d *Deps) sendCaptionText(ctx context.Context, chatJID, quotedID, caption string) error {

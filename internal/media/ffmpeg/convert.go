@@ -67,6 +67,9 @@ const (
 	// can legitimately transcode to more than 16 MB; the caller's send cap
 	// remains the final bound.
 	MaxConvertOutputBytes = 64 << 20
+	// MaxConvertFileBytes is the file-output cap for large videos. The payload
+	// stays on disk; the downloader/send cap is the same 512 MiB.
+	MaxConvertFileBytes = 512 << 20
 	// MaxNormalizeInputBytes caps what NormalizeVideoForWhatsApp will stage to
 	// probe. It is larger than MaxConvertInputBytes on purpose: an already
 	// compatible video above the conversion cap is still passed through, while
@@ -245,6 +248,32 @@ func ConvertVideoForWhatsApp(ctx context.Context, src []byte, info sourceMetadat
 	if len(src) == 0 {
 		return nil, errors.New("ffmpeg: empty video input")
 	}
+	out, err := transcode(ctx, src, nil, videoConvertArgs(info, MaxConvertOutputBytes))
+	if err != nil {
+		return nil, err
+	}
+	if !isMP4VideoContainer(out) {
+		return nil, errors.New("ffmpeg: converted video is not an MP4 container")
+	}
+	return out, nil
+}
+
+// ConvertVideoFileForWhatsApp is the file-to-file form for videos too large to
+// hold in RAM. Same codec/resolution/fps policy; the output stays on disk.
+func ConvertVideoFileForWhatsApp(ctx context.Context, inputPath, outputPath string, info sourceMetadata) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("ffmpeg: conversion canceled: %w", err)
+	}
+	if err := runConvertTo(ctx, inputPath, outputPath, nil, videoConvertArgs(info, MaxConvertFileBytes), int64(MaxConvertFileBytes)); err != nil {
+		return err
+	}
+	if !isMP4VideoContainerFile(outputPath) {
+		return errors.New("ffmpeg: converted video is not an MP4 container")
+	}
+	return nil
+}
+
+func videoConvertArgs(info sourceMetadata, outputCap int) []string {
 	outArgs := []string{
 		"-map", "0:v:0", "-map", "0:a?",
 		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
@@ -253,21 +282,37 @@ func ConvertVideoForWhatsApp(ctx context.Context, src []byte, info sourceMetadat
 		"-movflags", "+faststart",
 		"-t", strconv.Itoa(MaxConvertSeconds),
 		"-f", "mp4",
-		"-fs", strconv.Itoa(MaxConvertOutputBytes),
+		"-fs", strconv.Itoa(outputCap),
 	}
 	if allAudioAAC(info.AudioCodecs) {
 		outArgs = append(outArgs, "-c:a", "copy")
 	} else {
 		outArgs = append(outArgs, "-c:a", "aac", "-b:a", "128k")
 	}
-	out, err := transcode(ctx, src, nil, outArgs)
-	if err != nil {
-		return nil, err
+	return outArgs
+}
+
+// RepairMalformedVideoAudioFile re-encodes only the audio track of a large
+// video, copying the video stream. The output is a new file on disk.
+func RepairMalformedVideoAudioFile(ctx context.Context, inputPath, outputPath string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("ffmpeg: audio repair canceled: %w", err)
 	}
-	if !isMP4VideoContainer(out) {
-		return nil, errors.New("ffmpeg: converted video is not an MP4 container")
+	outArgs := []string{
+		"-map", "0:v:0", "-map", "0:a:0?",
+		"-c:v", "copy",
+		"-c:a", "aac", "-b:a", "128k",
+		"-movflags", "+faststart",
+		"-f", "mp4",
+		"-fs", strconv.Itoa(MaxConvertFileBytes),
 	}
-	return out, nil
+	if err := runConvertTo(ctx, inputPath, outputPath, nil, outArgs, int64(MaxConvertFileBytes)); err != nil {
+		return err
+	}
+	if !isMP4VideoContainerFile(outputPath) {
+		return errors.New("ffmpeg: repaired video is not an MP4 container")
+	}
+	return nil
 }
 
 // allAudioAAC reports whether every audio stream can be copied into MP4
@@ -298,6 +343,54 @@ func ProbeVideo(ctx context.Context, src []byte) (sourceMetadata, error) {
 // no audio, in an actual MP4 container.
 func H264Playable(info sourceMetadata, src []byte) bool {
 	return whatsAppVideoCompatible(info) && isMP4VideoContainer(src)
+}
+
+// ProbeVideoFile measures a video file without staging its bytes into RAM.
+func ProbeVideoFile(ctx context.Context, path string) (sourceMetadata, error) {
+	info, err := probeMedia(ctx, path)
+	if err != nil {
+		return sourceMetadata{}, err
+	}
+	if err := validateSource(info, sourceVideo); err != nil {
+		return sourceMetadata{}, err
+	}
+	return info, nil
+}
+
+// H264PlayableFile is the file form of H264Playable: same codec rules plus a
+// real MP4 header read from the first bytes.
+func H264PlayableFile(info sourceMetadata, path string) bool {
+	if !whatsAppVideoCompatible(info) {
+		return false
+	}
+	return isMP4VideoContainerFile(path)
+}
+
+// AudioDecodesFile decodes only the audio track to null, so a malformed AAC
+// layout is detected without touching the video frames.
+func AudioDecodesFile(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("ffmpeg: audio decode canceled: %w", err)
+	}
+	if !NewRunner().Available() {
+		return nil // cannot check without ffmpeg; keep the source bytes
+	}
+	decodeCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	argv := []string{"-hide_banner", "-nostdin", "-v", "error",
+		"-protocol_whitelist", "file,pipe", "-i", path,
+		"-map", "0:a:0?", "-f", "null", "-"}
+	cmd := exec.CommandContext(decodeCtx, NewRunner().Bin, argv...)
+	proctree.Configure(cmd, 0)
+	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		if decodeCtx.Err() != nil {
+			return fmt.Errorf("ffmpeg: audio decode: %w", decodeCtx.Err())
+		}
+		return fmt.Errorf("ffmpeg: audio decode failed: %w%s", err, stderr.suffix())
+	}
+	return nil
 }
 
 // CompressImageToFit re-encodes a still as JPEG and scales it down until it
@@ -415,6 +508,19 @@ func isMP4VideoContainer(src []byte) bool {
 		return false
 	}
 	return string(src[8:12]) != "qt  "
+}
+
+func isMP4VideoContainerFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 12)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return false
+	}
+	return isMP4VideoContainer(head)
 }
 
 // whatsAppVideoCompatible reports whether a probed source needs no transcode.
@@ -815,8 +921,18 @@ func transcode(ctx context.Context, src []byte, inArgs, outArgs []string) ([]byt
 // output time advances for convertNoProgressTimeout. A generous hard cap still
 // stops a pathological runaway without limiting a legitimate long encode.
 func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []string) ([]byte, error) {
+	outPath := filepath.Join(dir, "output.bin")
+	if err := runConvertTo(ctx, inputArg, outPath, inArgs, outArgs, int64(MaxConvertOutputBytes)); err != nil {
+		return nil, err
+	}
+	return readBoundedFile(outPath, MaxConvertOutputBytes)
+}
+
+// runConvertTo is the file-output form: ffmpeg writes outPath and the caller
+// decides whether to read it (bytes) or stream it (large video).
+func runConvertTo(ctx context.Context, inputArg, outPath string, inArgs, outArgs []string, outputCap int64) error {
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: conversion canceled before ffmpeg: %w", err)
+		return fmt.Errorf("ffmpeg: conversion canceled before ffmpeg: %w", err)
 	}
 	r := NewRunner()
 	runCtx, cancel := context.WithCancel(ctx)
@@ -829,7 +945,6 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 	})
 	defer hardTimer.Stop()
 
-	outPath := filepath.Join(dir, "output.bin")
 	argv := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error",
 		"-progress", "pipe:1", "-nostats",
 		"-protocol_whitelist", "file,pipe", "-threads", strconv.Itoa(convertThreads)}
@@ -844,10 +959,10 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg: progress pipe: %w", err)
+		return fmt.Errorf("ffmpeg: progress pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: start conversion: %w", err)
+		return fmt.Errorf("ffmpeg: start conversion: %w", err)
 	}
 
 	progress := make(chan struct{}, 1)
@@ -905,24 +1020,28 @@ func runConvert(ctx context.Context, dir, inputArg string, inArgs, outArgs []str
 	if waitErr != nil {
 		switch {
 		case stalled.Load():
-			return nil, fmt.Errorf("ffmpeg: conversion stalled (no progress for %s)", convertNoProgressTimeout)
+			return fmt.Errorf("ffmpeg: conversion stalled (no progress for %s)", convertNoProgressTimeout)
 		case hardCapHit.Load():
-			return nil, fmt.Errorf("ffmpeg: conversion exceeded the %s hard cap", convertHardCap)
+			return fmt.Errorf("ffmpeg: conversion exceeded the %s hard cap", convertHardCap)
 		case ctx.Err() != nil:
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return nil, fmt.Errorf("ffmpeg: conversion timed out: %w", ctx.Err())
+				return fmt.Errorf("ffmpeg: conversion timed out: %w", ctx.Err())
 			}
-			return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", ctx.Err())
+			return fmt.Errorf("ffmpeg: conversion canceled: %w", ctx.Err())
 		}
-		return nil, fmt.Errorf("ffmpeg: conversion failed: %w%s", waitErr, stderr.suffix())
+		return fmt.Errorf("ffmpeg: conversion failed: %w%s", waitErr, stderr.suffix())
 	}
-	// Open+fstat+LimitReader max+1 closes the stat-then-read TOCTOU window and
-	// rejects an output that grows past the cap between the two syscalls.
-	out, err := readBoundedFile(outPath, MaxConvertOutputBytes)
+	info, err := os.Stat(outPath)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("ffmpeg: stat output: %w", err)
 	}
-	return out, nil
+	if !info.Mode().IsRegular() || info.Size() <= 0 {
+		return fmt.Errorf("ffmpeg: output is not a regular non-empty file")
+	}
+	if info.Size() > outputCap {
+		return fmt.Errorf("ffmpeg: output %d bytes exceeds the %d byte cap", info.Size(), outputCap)
+	}
+	return nil
 }
 
 // readBoundedFile opens path, confirms its current size is within cap, then
