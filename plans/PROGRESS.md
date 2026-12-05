@@ -32,8 +32,13 @@
   suite/deploy recorded below after the run. Device playback of this H.264
   rendition still needs the operator's retry; no send was performed by the
   harness.
-- Full suite PASS (app397.566s, commands42.407s, ffmpeg5.157s). Commit pending
-  push/deploy; previous 720p30 deploy `cc73fb6` is superseded by this correction.
+- Full suite PASS (app383.602s, commands26.819s, ffmpeg4.207s). Commit `3b6be02`
+  pushed to `origin/main`; deployed binary-only with backup
+  `/opt/rhinzero-go/.backups/update-20261205T111535Z-4e635dae`. Running version
+  `3b6be02d194d`; service active/running, `NRestarts=0`, readiness6/6, SQLite
+  quick_check ok. Own live-validation staging file removed; no DB/session/config
+  change. Device playback of the source-res/fps H.264 rendition still needs the
+  operator's retry.
 
 ## REJECTED ON DEVICE — HEVC metadata repair preserved pictures but did not play (2026-12-05)
 
