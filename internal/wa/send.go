@@ -845,6 +845,10 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 	if msg == nil {
 		return SendResult{}, fmt.Errorf("wa: nil message")
 	}
+	// whatsmeow rejects user recipients that carry a device part. Inbound
+	// sender JIDs can include one, so normalize once for every send shape.
+	to = to.ToNonAD()
+
 	// Hooks run before the connection check: they rewrite the payload
 	// (ephemeral policy), which is independent of socket state and must stay
 	// observable even when the client is not connected yet.
@@ -878,7 +882,7 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 	}
 	resp, err := client.SendMessage(ctx, to, msg, extraArg...)
 	if err != nil {
-		return SendResult{}, fmt.Errorf("wa: send to %s: %w", to.ToNonAD().String(), err)
+		return SendResult{}, fmt.Errorf("wa: send to %s: %w", to.String(), err)
 	}
 	return SendResult{ID: resp.ID}, nil
 }
