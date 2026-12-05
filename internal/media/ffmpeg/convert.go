@@ -163,6 +163,89 @@ func NormalizeVideoForWhatsApp(ctx context.Context, src []byte) ([]byte, error) 
 	return Convert(ctx, src, FormatMP4)
 }
 
+// RepairMalformedVideoAudio re-encodes only the audio track when the video
+// decodes but its audio does not. Some TikTok AAC streams carry a PCE layout
+// swresample rejects ("2 channels (LFE+LFE2)"); WhatsApp then reports the whole
+// file as broken. The video is copied, so the repair stays cheap. A clean,
+// absent or unmeasurable audio track returns src unchanged.
+func RepairMalformedVideoAudio(ctx context.Context, src []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: audio repair canceled: %w", err)
+	}
+	if len(src) == 0 {
+		return nil, errors.New("ffmpeg: empty video input")
+	}
+	if len(src) > MaxNormalizeInputBytes {
+		return src, nil // too large to stage for a cheap repair; keep old behavior
+	}
+	info, err := probeSource(ctx, src)
+	if err != nil || !info.HasVideo || !info.HasAudio {
+		return src, nil
+	}
+	if !NewRunner().Available() {
+		return src, nil // cannot repair without ffmpeg; keep old behavior
+	}
+	if err := decodeAudio(ctx, src); err == nil {
+		return src, nil
+	}
+	out, err := transcode(ctx, src, nil, repairAudioArgs())
+	if err != nil {
+		return nil, err
+	}
+	if !isMP4VideoContainer(out) {
+		return nil, errors.New("ffmpeg: repaired video is not an MP4 container")
+	}
+	if err := decodeAudio(ctx, out); err != nil {
+		return nil, fmt.Errorf("ffmpeg: repaired audio still does not decode: %w", err)
+	}
+	return out, nil
+}
+
+// repairAudioArgs copies the video and re-encodes audio through channelmap,
+// which maps channels by index without swresample's layout negotiation.
+func repairAudioArgs() []string {
+	return []string{
+		"-map", "0:v:0", "-map", "0:a:0",
+		"-c:v", "copy",
+		"-af", "channelmap=map=0|1:channel_layout=stereo",
+		"-c:a", "aac", "-b:a", "128k",
+		"-movflags", "+faststart",
+		"-t", strconv.Itoa(MaxConvertSeconds),
+		"-fs", strconv.Itoa(MaxNormalizeInputBytes),
+		"-f", "mp4",
+	}
+}
+
+// decodeAudio runs a null decode of the first audio stream. A non-nil error
+// means the audio cannot be decoded (malformed layout/codec); binary absence
+// is reported separately so callers can keep the original bytes.
+func decodeAudio(ctx context.Context, src []byte) error {
+	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-audio-")
+	if err != nil {
+		return fmt.Errorf("ffmpeg: audio probe temp dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "probe.bin")
+	if err := os.WriteFile(path, src, 0o600); err != nil {
+		return fmt.Errorf("ffmpeg: audio probe stage input: %w", err)
+	}
+	decodeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	argv := []string{"-hide_banner", "-nostdin", "-v", "error",
+		"-protocol_whitelist", "file,pipe",
+		"-i", path, "-map", "0:a:0", "-f", "null", "-"}
+	cmd := exec.CommandContext(decodeCtx, NewRunner().Bin, argv...)
+	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		if decodeCtx.Err() != nil {
+			return fmt.Errorf("ffmpeg: audio probe aborted: %w", decodeCtx.Err())
+		}
+		return fmt.Errorf("ffmpeg: audio decode failed: %w%s", err, stderr.suffix())
+	}
+	return nil
+}
+
 // isMP4VideoContainer reports whether src opens with an ISO-BMFF ftyp box and
 // not the QuickTime brand that ffprobe groups with MP4. Matroska, AVI and raw
 // H.264 have no ftyp box, so they never earn the pass-through.
