@@ -164,8 +164,18 @@ device checks are recorded in `plans/PROGRESS.md`.
   repair: `Input channel layout '2 channels (LFE+LFE2)' is not supported`. The
   file repair now uses the same
   `channelmap=map=0|1:channel_layout=stereo` filter as the in-memory repair.
-  Live harness on that link: **98,224,977 bytes**, 1440×1080 60 fps H.264/AAC,
-  audio repaired, pipeline **37.3 s**, streamed file PASS.
+  The operator retried it: **success**, 93.7 MiB (98,224,977 bytes),
+  1440×1080 60 fps, 48.2 s command.
+- The 80 MB 4K link is HEVC 10-bit 2160×3840 60 fps. The old CRF23 file
+  conversion was already 108 MB and growing, so it would also have hit 413.
+  File conversion now derives a bitrate cap from the duration with a 5% mux/
+  audio reserve and targets **95 MiB**. Live harness on that link:
+  **97,659,625 bytes (93.1 MiB)**, H.264/yuv420p 2160×3840 60 fps + AAC,
+  pipeline **94.1 s**, streamed PASS.
+- The 95 MiB cap is now the one value from yt-dlp (`--max-filesize 95M`) to
+  send (`ffmpeg.MaxWhatsAppVideoBytes`, `commands.maxDownloadVideoBytes`,
+  `app.maxSendVideoBytes`, `wa.maxStreamMediaBytes`). The 255 MB source is
+  rejected before download instead of after a 30 s fetch and 413.
 - `.ss` follow-up: the same period showed
   `320016 bytes exceeds the 320000 byte cap` — Opus pre-skip/padding decoded
   16 bytes past the 10 s window. The PCM is now clamped to exactly 320,000
