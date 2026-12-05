@@ -59,7 +59,13 @@ device checks are recorded in `plans/PROGRESS.md`.
     through the existing public-URL guard, then classify that canonical URL;
   - classify gallery-dl `AuthRequired`, `must be logged in` and
     `blocked by network security` as `ErrAccessChallenge` (and
-    `No extractor` as `ErrUnsupportedURL`).
+    `No extractor` as `ErrUnsupportedURL`);
+  - treat canonical `/groups/.../posts/...`, `/<id>/posts/...` and
+    `/groups/.../permalink/...` URLs as gallery-primary, so the first local
+    attempt is gallery-dl and the existing one-step challenge recovery can
+    attach `facebook-cookies.txt`. Before this, the chain started on yt-dlp,
+    switched to anonymous gallery-dl, and never evaluated the jar recovery for
+    that second resolver.
 - VPS evidence: gallery-dl with `facebook-cookies.txt` lists the media for
   both `/groups/.../posts/...` and `/groups/.../permalink/...`; without the jar
   it returns `AuthRequired`. The engine now retries gallery-dl once with that
@@ -90,6 +96,19 @@ device checks are recorded in `plans/PROGRESS.md`.
   video as MP4. Reordering X to gallery-first could remove the wasted attempt
   and improve video quality, but it changes caption metadata and has not been
   proven end-to-end; no reorder was made.
+
+## SoundCloud and generic-brand M4A (follow-up)
+
+- A SoundCloud HLS download produced a valid audio-only MP4/AAC with the
+  generic `isom` brand. `sniffAudioType` treated every generic-brand `ftyp` as
+  `video/mp4`, so the audio send was rejected with
+  `wa: audio payload is "video/mp4", not audio`.
+- `sniffAudioType` now walks `moov/trak/mdia/hdlr`: a file with an audio
+  handler and no video handler is `audio/mp4`; a real `vide` track stays
+  `video/mp4`; an unparseable file stays conservative. The real downloaded file
+  has `moov/trak/mdia/hdlr:soun` and no `vide`, and a synthetic regression test
+  covers both shapes.
+- This is a container-label fix only: no re-encode, no quality loss.
 
 ## Sound stickers (point 8)
 

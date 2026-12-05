@@ -1,5 +1,38 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — second round: audio-only MP4 and Facebook post plan (2026-12-05)
+
+- Operator retested all four FB/Reddit links plus one SoundCloud link: every
+  one still failed. Runtime logs showed two distinct defects, not the earlier
+  guesses.
+- **SoundCloud:** yt-dlp succeeded in 4.6s, then the send failed with
+  `download: wa: audio payload is "video/mp4", not audio`. The HLS remux is a
+  valid audio-only MP4/AAC carrying the generic `isom` brand; `sniffAudioType`
+  treated every generic brand as video. It now walks `moov/trak/mdia/hdlr`:
+  `soun`-only → `audio/mp4`, a real `vide` track → `video/mp4`, unparseable →
+  conservative `video/mp4`. No re-encode. Synthetic regression covers both.
+- **Facebook:** both share links reached yt-dlp (no_media), then anonymous
+  gallery-dl (`challenge`), then API (transient) without ever trying the
+  Facebook jar. Cause: the chain has one recovery step based on the first
+  resolver; the canonical post URL was classified `mixed` (yt-dlp first), so
+  the second resolver's challenge was never evaluated for a jar toggle. Fix:
+  canonical `/groups/.../posts/...`, `/<id>/posts/...` and
+  `/groups/.../permalink/...` are now gallery-primary, so attempt 1 is
+  gallery-dl (anonymous by policy), attempt 2 is gallery-dl + the Facebook jar.
+  A focused engine test proves the two-call flow and jar attachment.
+- **Reddit:** still external. The exact `/s/` URL answers `403 Blocked` to a
+  HEAD from the VPS; yt-dlp does not support the share form and gallery-dl is
+  blocked by network security. No local URL or cookie change can bypass an IP
+  block; the code now expands the form when HEAD succeeds and classifies the
+  block as a challenge.
+- Gates: build/vet/lint PASS; focused wa/download/commands tests PASS; full
+  suite PASS (app407.173s, commands48.891s, wa1.598s). Commit `6fe7457` pushed
+  to `origin/main`; deployed binary-only with backup
+  `/opt/rhinzero-go/.backups/update-20261205T124335Z-297939dd`. Running version
+  `6fe74574f971`; service active/running, `NRestarts=0`, readiness6/6, SQLite
+  quick_check ok. No DB/session/config change. Live sends/device rendering
+  remain the operator's check.
+
 ## IMPLEMENTED — downloader audit fixes: watchdog, FB/Reddit expansion, doc cap, AI failure note (2026-12-05)
 
 - Operator correction accepted: the 60 s FFmpeg limit was a wall clock that cut
