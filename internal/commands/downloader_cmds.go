@@ -578,23 +578,19 @@ func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string,
 		// A valid video with a malformed AAC layout (seen on TikTok) is
 		// reported by WhatsApp as a broken file; repair only the audio and
 		// preserve the video until WhatsApp compatibility is checked below.
-		repaired, rerr := mediaffmpeg.RepairMalformedVideoAudio(ctx, data)
-		if rerr != nil {
-			return fmt.Errorf("download: repair video audio: %w", rerr)
-		}
-		if int64(len(repaired)) > plan.maxBytes {
-			return download.ErrFileTooLarge
-		}
 		if d.NormalizeDownloadVideo {
-			data, rerr = mediaffmpeg.NormalizeVideoForWhatsApp(ctx, repaired)
-			if rerr != nil {
-				return fmt.Errorf("download: normalize video for WhatsApp: %w", rerr)
-			}
-			if int64(len(data)) > plan.maxBytes {
-				return download.ErrFileTooLarge
+			data, err = d.normalizeDownloadVideo(ctx, data)
+			if err != nil {
+				return err
 			}
 		} else {
-			data = repaired
+			data, err = mediaffmpeg.RepairMalformedVideoAudio(ctx, data)
+			if err != nil {
+				return fmt.Errorf("download: repair video audio: %w", err)
+			}
+		}
+		if int64(len(data)) > plan.maxBytes {
+			return download.ErrFileTooLarge
 		}
 	}
 	// One yt-dlp process wrote both the media and its .info.json sidecar.
@@ -831,7 +827,7 @@ func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.Me
 	mime := http.DetectContentType(data[:min(len(data), 512)])
 	isMP4 := len(data) >= 12 && string(data[4:8]) == "ftyp"
 	if isMP4 || strings.HasPrefix(mime, "video/") {
-		data, err = mediaffmpeg.NormalizeVideoForWhatsApp(ctx, data)
+		data, err = d.normalizeDownloadVideo(ctx, data)
 		if err != nil {
 			return wa.MediaSpec{}, fmt.Errorf("download: normalize gallery video: %w", err)
 		}
@@ -858,6 +854,28 @@ func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.Me
 		return wa.MediaSpec{Kind: wa.MediaKindImage, Data: data, MimeType: mime, Caption: caption}, nil
 	default:
 		return wa.MediaSpec{}, fmt.Errorf("download: gallery item is not image or video")
+	}
+}
+
+// normalizeDownloadVideo prepares one finished video for the WhatsApp send:
+// repair malformed AAC, then preserve HEVC when its video metadata can be
+// fixed without re-encoding, otherwise use the existing H.264 path.
+func (d *Deps) normalizeDownloadVideo(ctx context.Context, data []byte) ([]byte, error) {
+	repaired, err := mediaffmpeg.RepairMalformedVideoAudio(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("download: repair video audio: %w", err)
+	}
+	info, err := mediaffmpeg.ProbeVideo(ctx, repaired)
+	if err != nil {
+		return nil, fmt.Errorf("download: probe video for WhatsApp: %w", err)
+	}
+	switch {
+	case mediaffmpeg.HEVCPlayable(info, repaired):
+		return mediaffmpeg.RepairHEVCForWhatsApp(ctx, repaired, info)
+	case mediaffmpeg.H264Playable(info, repaired):
+		return repaired, nil
+	default:
+		return mediaffmpeg.Convert(ctx, repaired, mediaffmpeg.FormatMP4)
 	}
 }
 

@@ -1,5 +1,56 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — HEVC repair preserves pictures, no H.264 transcode (2026-12-05)
+
+- Operator asked to keep HEVC and test the actual video on WhatsApp instead of
+  always paying the ~19s H.264 transcode. Production send path now:
+  audio repair → probe → HEVC metadata-only repair (HEVC stays HEVC), H.264
+  pass-through, or H.264 conversion only for non-compatible codecs.
+- `media/ffmpeg.RepairHEVCForWhatsApp` copies every picture (`-c copy`), rewrites
+  VPS/SPS tick rate to the container frame rate, removes optional SEI39/40,
+  sets movie timescale1000/faststart. It requires 8-bit 4:2:0 HEVC + AAC in MP4;
+  anything else still uses the proven H.264 path. Converter caps raised to64MiB
+  so a 64MiB WhatsApp video is not refused before the caller's own cap.
+- Both yt-dlp and gallery video sends share `normalizeDownloadVideo`; the live
+  gallery path previously could fail on the same malformed AAC, now repaired
+  first. `TestYTDLPVideoResultNormalizesHEVCBeforeSend` asserts the sent payload
+  stays HEVC and fully decodes.
+- Live harness (`//go:build livedl`, `internal/commands/live_validation_test.go`,
+  no WhatsApp socket/send) against the exact URL as service user on VPS:
+  **pipeline 11.606s**, sent payload **HEVC 1080×1080 60fps + AAC**, 7,620,380
+  bytes, full decode PASS, one video. Prior H.264 live transcode measured ~19.2s
+  just for FFmpeg. Harness source size/outcome only; no URL/cookie in logs.
+- Gates PASS: `go build ./...`, `go vet ./...` (+`-tags livedl`),
+  `golangci-lint run --concurrency 4`, focused HEVC/gallery/engine tests,
+  commands/media/ffmpeg/download/app package tests, `git diff --check`.
+- Commit/deploy/device status recorded below after the run. HEVC playback on the
+  operator's device remains unproven until they retry `.tt`; if it still fails,
+  H.264 remains the fallback rather than a claimed root cause.
+
+## FORENSICS — exact TikTok MP4; HEVC is not the proven cause (2026-12-05)
+
+- Operator confirms deployed H.264 output **plays on the HP**. This supersedes
+  the device-unverified status below; it proves the fallback, not a general
+  HEVC incompatibility. Earlier “root cause” wording was too strong.
+- Fresh exact-URL download matches prior size7,737,727 bytes, SHA256
+  `a2ca081c6f0a379b7d8c61874bbfbe8971985045a33acfab0b718a3ffdd2bcb4`.
+  Detailed boxes/sample tables/packet hashes, AAC PCE parsing and Linux+Windows
+  strict decodes: `docs/tiktok-mp4-forensics-20261205.md`.
+- Confirmed: final4/623 AAC packets have PCE num_lfe2 contradicting stereo
+  ASC1190; source video decodes, source audio fails. MP4 says60fps while VPS/
+  SPS timing/HRD says30ticks/s, another anomaly but WhatsApp causality unproven.
+  No active duplicate audio, appended17 silence packets,110byte mdat or Haze tag
+  described in the operator's example. Source free box contains inactive old
+  movie/track metadata, not extra active tracks.
+- Existing audio repair preserves798/798 video packets; a metadata-only HEVC
+  timing/SEI control preserves798/798 VCL pictures and repaired AAC and decodes
+  on both OSes. No HEVC control has been sent to WhatsApp/device-tested.
+- State: HEAD94b683d clean before this docs-only checkpoint, forensic script
+  self-checks PASS, cookie master byte-identical, no code/service/deploy change.
+  H.264 remains a device-proven fallback, not a proven minimal fix. New HEVC
+  device tests need separate send approval; retained local media/report paths
+  are in the forensic document. No full suite needed/run for docs-only work.
+
 ## FIXED LOCALLY — TikTok HEVC ditranscode sebelum dikirim (2026-12-05)
 
 - Operator mengonfirmasi `.tt https://vt.tiktok.com/ZSsbd431Q/` tetap tidak bisa

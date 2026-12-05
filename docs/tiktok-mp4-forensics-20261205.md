@@ -1,0 +1,158 @@
+# TikTok MP4 forensic check — 5 December 2026
+
+## Scope and conclusion
+
+Operator URL: `https://vt.tiktok.com/ZSsbd431Q/`.
+Source checkout `main` at `94b683d`; production was not changed in this pass.
+The operator confirmed the deployed H.264 fallback plays. That demonstrates a
+working fallback, **not** that HEVC is inherently unsupported by WhatsApp.
+
+The exact downloaded file has demonstrable AAC configuration anomalies and
+inconsistent video timing declarations. It does **not** have the supplied Haze
+example's duplicate audio tracks, appended silent frames, timescale or mdat
+layout. Attribution to an intentional upload trick is not established.
+
+## Acquisition and evidence
+
+- Downloaded through the installed VPS yt-dlp, service user, same format selector
+  as the bot: `b[height<=720]/bv*[height<=720]+ba/best[height<=720]/best`.
+  Direct transport, private copy of the scoped TikTok jar, no retry/playlist.
+  A fallback selector can exceed 720px; actual source is 1080×1080.
+- Cookie master SHA-256 equal before/after; private copy removed. No cookie,
+  signed URL, chat ID, message body, or credentials in this report.
+- Source: **7,737,727 bytes**, SHA-256
+  `a2ca081c6f0a379b7d8c61874bbfbe8971985045a33acfab0b718a3ffdd2bcb4`.
+- ffprobe packet SHA-256, MP4 box/sample tables, HEVC trace_headers, AAC bit
+  parsing, strict per-stream FFmpeg decode (`-xerror`) and controlled remuxes.
+  Parser self-checks: valid free box, truncated extent rejection, AAC ASC1190.
+- Linux/VPS and local Windows FFmpeg both decode source video, both fail source
+  audio with `Input channel layout '2 channels (LFE+LFE2)' is not supported`.
+  Both decode audio-repaired HEVC and the timing-clean HEVC controls.
+- VPS FFmpeg: `n9.1-7-gb19b76de55-20261203`; local Windows FFmpeg9.1 essentials.
+  Eight source/control MP4s were copied locally and SHA-256 verified; nine
+  reports/script files archived to `reports.tar.gz` with matching remote/local
+  SHA-256. The invocation-owned VPS forensic directory was then removed.
+- Local retained media:
+  `C:\Users\Rhin\AppData\Local\Temp\opencode\tiktok-forensics-20261205\`.
+  Structured reports/script are under the approved OpenCode temp directory as
+  `tt-mp4-*-result.json` and `tiktok_mp4_forensics.py`. No WA test sends.
+
+## Actual MP4 and elementary streams
+
+Top-level boxes (offset/size in bytes):
+
+| Box | Offset | Size |
+| --- | ---: | ---: |
+| ftyp | 0 | 24 |
+| free | 24 | 7,280 |
+| mdat | 7,304 | 7,723,043 |
+| moov | 7,730,347 | 7,380 |
+
+- Brands `isom`/`mp41`; active movie timescale **57,600**, duration766080/57600
+  = **13.3 s**. No active edit lists (`elst`).
+- Video: HEVC Main, `hvc1`, level_idc123 (Level4.1), 8-bit yuv420p,
+  **1080×1080**, **798 packets**, 7 keyframes, MP4 timestamps **60fps**.
+  `stts`: 798 ×960 ticks with track timescale57600.
+- Audio: AAC-LC, 48kHz, **623 packets** ×1024 samples = **13.290667 s**.
+  MP4 sample description and ASC `11 90` declare stereo/channel_configuration2.
+- No packet outside mdat, no overlapping packet ranges within either track, no
+  decreasing DTS or zero-duration packets. All HEVC packet NAL extents valid.
+- Video NALs: 798 prefix-SEI (type39), 7 IDR (type19), 791 TRAIL_R (type1).
+  SEI contains buffering period (7) and picture timing (798), not a Haze/x264
+  user-data marker. All 798 VCL frame hashes are distinct, not duplicate pairs.
+- Handler/encoder tags: `MediabunnyVideoHandler`, `MediabunnySoundHandler`,
+  video encoder `Mediabunny`. A tag does not establish who edited the file.
+
+The `free` payload contains an inactive old movie header and two track boxes.
+Its sample tables (`stsd/stts/stsz/stsc/stco/stss` where present) are byte-identical
+to the active moov tables. These are ignored bytes, **not two additional active
+audio tracks**. This suggests container rewriting, but neither intent nor the
+program responsible is proven.
+
+## Defect 1 — AAC changes layout in the final four packets
+
+Audio packet ordinals **619–622 zero-based** (620–623 one-based), at
+**13.205333–13.269333 s**, begin with an in-band Program Config Element (PCE).
+The first619 packets instead begin with a Channel Pair Element.
+
+Repeated PCE prefix: `a0 98 00 40 01 28 00`:
+
+- AAC-LC / 48kHz;
+- num_front=0, num_side=0, num_back=0;
+- **num_lfe=2**, tags2 and5;
+- zero comment bytes; next element ID3 (LFE).
+
+Thus the stream changes from stereo to two LFE channels at its tail, contradicting
+the MP4/ASC stereo declaration. FFmpeg's layout error is reproducible and is not
+a HEVC video decode failure. More precisely, FFmpeg fails its automatic audio
+layout conversion/filter setup; this is not proof the AAC compressed samples
+cannot decode. Explicit index-based stereo channel mapping decodes the entire
+audio track. Whether the unusual PCE was intentional is unknown.
+
+Diagnostic-only control replaced **only** those four AAC payloads with the
+known six-byte stereo silence `21 10 04 60 8c 1c` and remuxed HEVC unchanged:
+**798/798 video packets and first619/623 audio packets remained identical**;
+both tracks decode. No new audio packets were appended. This is a controlled
+proof of the failing AAC tail, not a production fix (it discards ~85ms of tail
+audio), and no WhatsApp playback claim is made for it.
+
+## Anomaly 2 — container vs HEVC timing declarations
+
+MP4 assigns 798 distinct frames over13.3s (**60fps**). HEVC VPS and SPS/VUI
+instead contain num_units_in_tick=1, time_scale=30; HRD fixed_pic_rate_general=1,
+elemental_duration_in_tc_minus1=0. These headers describe a different timing
+cadence from the MP4. FFmpeg follows the container and decodes successfully.
+This is a concrete metadata inconsistency and a candidate for stricter decoder
+problems, **not proof of the remaining WhatsApp playback cause**.
+
+## Controlled comparisons — no video re-encode
+
+| Control | Bytes | Packet evidence | Decode |
+| --- | ---: | --- | --- |
+| Source | 7,737,727 | 798 video /623 audio | Video PASS; audio FAIL |
+| Faststart remux/copy | 7,739,543 | 798/798 video +623/623 audio hashes/timing identical | Same audio FAIL |
+| Existing audio repair | 7,633,395 | 798/798 video identical; AAC re-encoded to624 packets | Both PASS |
+| Repair + timing-only | 7,633,395 | 798/798 video packet payloads +624/624 repaired audio identical; VPS/SPS extradata rewritten | Both PASS |
+| Repair + clean timing/SEI/container | 7,620,380 | **798/798 VCL pictures identical**, repaired AAC identical | Both PASS |
+
+The last control sets VPS/VUI tick_rate60, num_ticks_poc_diff_one1, removes SEI39/40,
+sets movie timescale1000 and faststart. HEVC remains HEVC: no picture encoding.
+It changes several metadata variables, so a successful future device test would
+not by itself distinguish them. Separate timing-only/SEI-only controls retained.
+
+Retained `hevc-timing-clean.mp4` SHA-256:
+`20f10a8591097ce0a013ea34131bc578e392f6f64c5f9b8b8bd161d6ed65ba51`.
+
+## Supplied Haze example vs this download
+
+The example described a ~63MB, ~21s file with385 video packets, duplicated audio
+track and17 appended silent AAC packets. This download is7.74MB/13.3s with798
+video and623 audio packets, one active audio track, no six-byte silence packets,
+no second110-byte mdat, no Haze tag, and movie timescale57600 rather than1000.
+It is **not that same structural signature**. TikTok/CDN may serve a processed
+rendition; without the pre-upload original, its upload history remains unknown.
+
+## Boundary and remaining proof
+
+The Go sender uploads the supplied bytes and sets video/mp4 plus media hashes;
+it does not set a codec field (`internal/wa/send.go:773-786`). Missing video
+dimensions/duration/thumbnail is a separate implementation observation, not
+proven responsible here. H.264 worked through the same outbound path.
+
+No app source, dependencies, config, DB/session, service state or deployment
+changed. No media sent to WhatsApp. Next evidence needed: operator-approved
+same-device HEVC control playback, ideally timing-only and/or SEI-only versus
+existing repaired HEVC. Current H.264 fallback remains deployed until a narrower
+repair is actually device-proven.
+
+### Evidence quality self-check
+
+Accuracy4/5: exact hashes, packet counts and dual-host decodes support the file
+claims; hardware/WhatsApp decoder cause is still unknown. Completeness4/5: all
+supplied structural markers checked, but no pre-upload63MB original exists for
+comparison. Clarity4/5: summary separates proven AAC error from timing hypothesis;
+full packet/bit details retained here rather than in chat. Actionability4/5:
+HEVC controls retained, but same-device/raw-bot playback needs approval.
+Conciseness4/5: detailed tables necessary for reproducibility; chat can stay short.
+Overall4.0/5; next highest-value evidence is a same-device test, not more
+unrelated format research. No production fix is claimed from static decoding.
