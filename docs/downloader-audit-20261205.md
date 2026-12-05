@@ -160,6 +160,12 @@ device checks are recorded in `plans/PROGRESS.md`.
   rejected the upload with **HTTP 413** (`upload failed with status code 413`).
   The server ceiling is therefore below 255 MB; the FAQ's 100 MB figure is the
   likely bound but the exact threshold is still unmeasured.
+- A second 90 MB 1080p link reached the large-file path but failed in the audio
+  repair: `Input channel layout '2 channels (LFE+LFE2)' is not supported`. The
+  file repair now uses the same
+  `channelmap=map=0|1:channel_layout=stereo` filter as the in-memory repair.
+  Live harness on that link: **98,224,977 bytes**, 1440×1080 60 fps H.264/AAC,
+  audio repaired, pipeline **37.3 s**, streamed file PASS.
 - `.ss` follow-up: the same period showed
   `320016 bytes exceeds the 320000 byte cap` — Opus pre-skip/padding decoded
   16 bytes past the 10 s window. The PCM is now clamped to exactly 320,000

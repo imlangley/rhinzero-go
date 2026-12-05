@@ -21,15 +21,22 @@
   rejected the upload with **HTTP 413**. The server ceiling is below 255 MB;
   the exact threshold is unmeasured. The 512 MiB local cap is therefore not a
   delivery guarantee.
+- A 90 MB 1080p link reached the large-file path but failed in the file audio
+  repair: `Input channel layout '2 channels (LFE+LFE2)' is not supported`.
+  `RepairMalformedVideoAudioFile` now applies the same
+  `channelmap=map=0|1:channel_layout=stereo` filter as the in-memory repair
+  (`a694267`). Live harness on that link: **98,224,977 bytes**, 1440×1080
+  60fps H.264/AAC, audio repaired, pipeline **37.3 s**, streamed PASS.
 - `.ss` boundary bug fixed in `0e2ec7c`: Opus padding decoded 16 bytes past
   the 320,000-byte 10 s window; PCM is now clamped to exactly 320,000 bytes
   after a small decode tolerance. Regression covers over/exact/short PCM.
 - Gates: build/vet/lint PASS; focused wa/ffmpeg/download/commands tests PASS;
-  full suite PASS for `6a503c1` (app401.501s, commands28.556s). Commit
-  `6a503c1` deployed with backup
-  `/opt/rhinzero-go/.backups/update-20261205T132416Z-923e3d20`; running version
-  `6a503c131417` before the `.ss` fix. The `.ss` fix `0e2ec7c` is deployed
-  separately after this ledger entry.
+  full suite PASS for `6a503c1` (app401.501s, commands28.556s). Commits
+  `0e2ec7c` (`.ss`), `a694267` (audio repair), and docs are deployed; running
+  version after the repair deploy is `a69426747ddd` with backup
+  `/opt/rhinzero-go/.backups/update-20261205T135338Z-c7c38899`. Remaining
+  unknowns: WhatsApp server threshold between 98 MB and 255 MB, and the 80 MB
+  4K upload interrupted by the service restart.
 
 ## IMPLEMENTED — second round: audio-only MP4 and Facebook post plan (2026-12-05)
 
