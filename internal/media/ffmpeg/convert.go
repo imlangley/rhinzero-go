@@ -301,8 +301,10 @@ func RepairMalformedVideoAudioFile(ctx context.Context, inputPath, outputPath st
 	outArgs := []string{
 		"-map", "0:v:0", "-map", "0:a:0?",
 		"-c:v", "copy",
+		"-af", "channelmap=map=0|1:channel_layout=stereo",
 		"-c:a", "aac", "-b:a", "128k",
 		"-movflags", "+faststart",
+		"-t", strconv.Itoa(MaxConvertSeconds),
 		"-f", "mp4",
 		"-fs", strconv.Itoa(MaxConvertFileBytes),
 	}
