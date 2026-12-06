@@ -726,6 +726,12 @@ func (d *Deps) classifyDownloadVideo(ctx context.Context, path, name, mime strin
 		cleanup()
 		return downloadItem{}, fmt.Errorf("download: prepare video: %w", err)
 	}
+	if d.Logger != nil {
+		// Diagnostic only: no URL, media bytes or chat identifiers. A false
+		// passthrough means a copy remux/audio repair/timing rewrite ran.
+		d.Logger.InfoContext(ctx, "download_video_prepare",
+			"inline", inline, "passthrough", inline && prepared == path, "source_bytes", size)
+	}
 	if !inline || prepared == "" {
 		cleanup()
 		return doc, nil

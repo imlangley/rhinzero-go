@@ -459,6 +459,7 @@ type sourceMetadata struct {
 	FormatName  string
 	VideoCodec  string   // first video stream's codec_name
 	PixelFormat string   // first video stream's pix_fmt
+	FrameRate   string   // first video stream's avg_frame_rate (r_frame_rate fallback)
 	AudioCodecs []string // one codec_name per audio stream
 }
 
@@ -527,7 +528,7 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 	argv := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file,pipe",
-		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration:format=duration,format_name",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration,avg_frame_rate,r_frame_rate:format=duration,format_name",
 		"-of", "json", path,
 	}
 	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), argv...)
@@ -550,12 +551,14 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 // probeJSON mirrors the ffprobe JSON fields this package reads.
 type probeJSON struct {
 	Streams []struct {
-		CodecType string `json:"codec_type"`
-		CodecName string `json:"codec_name"`
-		PixelFmt  string `json:"pix_fmt"`
-		Width     int    `json:"width"`
-		Height    int    `json:"height"`
-		Duration  string `json:"duration"`
+		CodecType    string `json:"codec_type"`
+		CodecName    string `json:"codec_name"`
+		PixelFmt     string `json:"pix_fmt"`
+		Width        int    `json:"width"`
+		Height       int    `json:"height"`
+		Duration     string `json:"duration"`
+		AvgFrameRate string `json:"avg_frame_rate"`
+		RFrameRate   string `json:"r_frame_rate"`
 	} `json:"streams"`
 	Format struct {
 		Duration   string `json:"duration"`
@@ -588,6 +591,7 @@ func parseProbe(out []byte) (sourceMetadata, error) {
 			if !info.HasVideo {
 				info.VideoCodec = s.CodecName
 				info.PixelFormat = s.PixelFmt
+				info.FrameRate = firstValidFrameRate(s.AvgFrameRate, s.RFrameRate)
 			}
 			info.HasVideo = true
 			if s.Width > info.Width {

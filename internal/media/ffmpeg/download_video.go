@@ -70,21 +70,36 @@ func PrepareDownloadVideoFile(ctx context.Context, inputPath, outputPath string)
 	}
 	// Audio MP4 cannot carry, or AAC that does not decode, is fixed by an
 	// audio-only pass; the video packets are copied.
+	var audioArgs []string
 	if info.HasAudio && !allAudioAAC(info.AudioCodecs) {
-		return prepareDownloadTransform(ctx, inputPath, outputPath, info, audioRepairArgs())
-	}
-	if info.HasAudio {
+		audioArgs = audioRepairArgs()
+	} else if info.HasAudio {
 		if err := audioDecodesDownload(ctx, inputPath); err != nil {
 			if ctx.Err() != nil {
 				return false, inputPath, fmt.Errorf("ffmpeg: video preparation canceled: %w", ctx.Err())
 			}
-			return prepareDownloadTransform(ctx, inputPath, outputPath, info, malformedAudioRepairArgs())
+			audioArgs = malformedAudioRepairArgs()
 		}
 	}
-	if isMP4VideoContainerFile(inputPath) {
+	// A HEVC bitstream whose VPS/VUI rate disagrees with the container is
+	// normalized to the container rate. This is metadata-only: hevc_metadata
+	// rewrites parameter sets and every VCL picture packet stays identical.
+	timingMismatch := hevcTimingMismatch(ctx, inputPath, info)
+	// A Haze-style rebuild (large free placeholder, second silent mdat, moov
+	// after mdat) is cleaned by a copy remux. A normal faststart MP4 is passed
+	// through unchanged.
+	containerNeedsClean := !isMP4VideoContainerFile(inputPath) || mp4NeedsCleanRemux(inputPath)
+	if audioArgs == nil && !containerNeedsClean && !timingMismatch {
 		return true, inputPath, nil
 	}
-	return prepareDownloadTransform(ctx, inputPath, outputPath, info, remuxMP4Args())
+	outArgs := remuxMP4Args()
+	if audioArgs != nil {
+		outArgs = audioArgs
+	}
+	if timingMismatch {
+		outArgs = append(outArgs, hevcTimingArgs(info.FrameRate)...)
+	}
+	return prepareDownloadTransform(ctx, inputPath, outputPath, info, outArgs)
 }
 
 // downloadSafeInArgs is the input-side demuxer scope for every download
@@ -108,7 +123,7 @@ func prepareDownloadTransform(ctx context.Context, inputPath, outputPath string,
 // because a size cut can exit 0 with a partial file.
 func remuxMP4Args() []string {
 	return []string{
-		"-map", "0:v:0", "-map", "0:a?",
+		"-map", "0:v:0", "-map", "0:a:0?",
 		"-c", "copy",
 		"-movflags", "+faststart",
 		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),

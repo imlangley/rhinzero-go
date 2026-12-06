@@ -136,13 +136,15 @@ rendition; without the pre-upload original, its upload history remains unknown.
 
 The operator tested the HEVC metadata-repair build on the actual phone:
 WhatsApp still reported “Video ini tidak tersedia karena file video bermasalah.”
-That rejects HEVC pass-through as a working path for this client. The metadata
-anomalies remain real and documented above, but they were not sufficient.
+That rejects that repaired rendition as a working path for this client. It
+does not establish that the client rejects HEVC generally; the two successful
+HEVC controls confirmed on 6 December below disprove that broader conclusion.
+The metadata anomalies remain real, but those changes were not sufficient.
 
 No H.264 rendition is available upstream for this URL: yt-dlp exposes only
 `play mp4 1080x1080` labelled h264 while the actual bytes are HEVC; no-cookie
-extraction fails10231; gallery-dl also returns HEVC. Production therefore
-changes only the codec, preserving the **source 1080×1080 60fps** and the
+extraction fails10231; gallery-dl also returns HEVC. The 5 December workaround
+changed only the codec, preserving the **source 1080×1080 60fps** and the
 original AAC audio when it is already valid. Benchmark with the repaired source:
 **ultrafast 1080p60 = 7.1s / 14.8MB**, versus the old veryfast 1080p60 ~19.2s.
 The live harness captured H.264 1080×1080 60fps + AAC, full decode PASS,
@@ -160,8 +162,9 @@ proven responsible here. H.264 worked through the same outbound path.
 No app source, dependencies, config, DB/session, service state or deployment
 changed. No media sent to WhatsApp. Next evidence needed: operator-approved
 same-device HEVC control playback, ideally timing-only and/or SEI-only versus
-existing repaired HEVC. Current H.264 fallback remains deployed until a narrower
-repair is actually device-proven.
+existing repaired HEVC. That H.264 fallback was the production choice at the
+time. The 6 December no-video-transcode policy and HEVC-inline update supersede
+it; see `plans/PROGRESS.md` and the comparison below for current evidence.
 
 ### Evidence quality self-check
 
@@ -174,3 +177,104 @@ HEVC controls retained, but same-device/raw-bot playback needs approval.
 Conciseness4/5: detailed tables necessary for reproducibility; chat can stay short.
 Overall4.0/5; next highest-value evidence is a same-device test, not more
 unrelated format research. No production fix is claimed from static decoding.
+
+## 6 December: two working HEVC controls versus the failing URL
+
+The operator confirmed playback in WhatsApp for `ZSs7ksVJT` and `ZSsvj6X8x`
+at 20:51-20:52, then reported `ZSsbd431Q` failing at 22:16. Runtime logs for
+the corresponding three requests show the same deployed code `5470ac5`,
+yt-dlp/direct/scoped-cookie route and successful sends. Logs do not retain
+outbound payload hashes, codecs or preparation decisions, so an ACK is not
+independent evidence of phone playback or the exact uploaded bytes.
+
+All three URLs were downloaded again using the caption's exact format IDs,
+direct transport and a temporary private copy of the scoped cookie jar (removed
+afterwards). Installed yt-dlp reported `2026.12.06`; no tool was installed or
+updated. Only media files were copied locally, with matching SHA-256:
+
+| Case | Source bytes | Actual video | Audio | Container/header timing |
+| --- | ---: | --- | --- | --- |
+| `ZSs7ksVJT`, `bytevc1_1080p_500723-1` | 959,761 | HEVC Main `hvc1`, 1080x1920, 8-bit 4:2:0, Level5, 460 frames | HE-AACv2 44.1kHz; decode PASS | MP4 30fps; HEVC VUI30, VPS timing absent |
+| `ZSsvj6X8x`, `bytevc1_720p_506255-1` | 797,352 | HEVC Main `hvc1`, 720x1280, 8-bit 4:2:0, Level4, 378 frames | HE-AACv2 44.1kHz; decode PASS | MP4 30fps; HEVC VUI30, VPS timing absent |
+| `ZSsbd431Q`, `play` | 7,737,727 | HEVC Main `hvc1`, 1080x1080, 8-bit 4:2:0, Level4.1, 798 frames | AAC-LC 48kHz; automatic layout decode FAIL | MP4 60fps; HEVC VPS/VUI30 with fixed-rate HRD |
+
+The extractor calls `play` H.264, but probing the bytes proves HEVC. The failing
+source hash is unchanged from the 5 December investigation, so its previously
+measured four-packet AAC PCE tail and other structural observations still apply.
+Working-source hashes:
+
+- 1080p: `573d5eb3067a6f107de9af14e0f758ff62fd561fa6b91590d2f8335ff99d51ba`.
+- 720p: `b5d162193954c3d5948cad3092238fe0c1fc748b5b66183f2a64ac9068bc1d35`.
+- Failing source: `a2ca081c6f0a379b7d8c61874bbfbe8971985045a33acfab0b718a3ffdd2bcb4`.
+
+Both working sources have `moov` before `mdat`, movie timescale1000, normal
+edit lists and Lavf58.76.100 metadata. The failing source has `moov` at the end,
+timescale57600, a 7,280-byte `free` box containing inactive old headers, no edit
+lists and Mediabunny track tags. These differences establish different muxing;
+they do not prove that any one difference causes the phone failure. A higher
+HEVC level is not an obvious universal blocker: the working 1080p clip is
+Level5 while the failing one is Level4.1.
+
+### Replaying the actual current preparation function
+
+A temporary assert-based Go harness called `PrepareDownloadVideoFile` from the
+current checkout with pinned local FFmpeg/ffprobe, without a WhatsApp connection:
+
+- Both working inputs return inline=true and the original byte-identical path.
+- The failing input triggers the existing audio repair. The resulting
+  7,633,415-byte HEVC MP4 retains **798/798 video packet payload hashes**, has
+  624 valid stereo AAC packets, and full video+audio strict decode exits0.
+- The repaired file still declares MP4 60fps versus VPS/VUI30. Source video
+  decode alone also exits0, so FFmpeg accepts timing that a phone may treat
+  differently. This mismatch is a concrete candidate, not a proven root cause.
+- The source audio fails both strict decode and the bot-style non-`-xerror`
+  decode with the same `LFE+LFE2` layout error. Thus omission of `-xerror` did
+  not hide this defect in the tested toolchain.
+
+The original caption's 7.4MiB is the source size, not a hash/size receipt for the
+prepared upload. Production's historical outbound file was not retained; the
+harness proves current preparation behavior, not byte identity with that send.
+Audio alone therefore cannot honestly explain the remaining WhatsApp failure.
+The earlier combined timing/SEI/container repair also failed the operator's
+device test; do not promise that reapplying it will fix playback. No video
+transcode, policy change, production restart or test message was performed.
+
+Evidence retained under
+`C:\Users\Rhin\AppData\Local\Temp\opencode\tiktok-compare-20261206\`:
+three source MP4s, repaired MP4, source/prepared packet reports, decode logs,
+header traces, structure summary and preparation receipt. MP4 parser checks
+accepted a valid box and rejected a truncated extent. Additional sanitized
+download/probe/runtime summaries are in the parent approved temp directory.
+
+### Haze upload patch vs playback repair
+
+The operator's `haze-patch/patch2.js` is an upload-side trick: it remuxes with
+two mapped audio tracks, appends a separate `mdat` containing 17 six-byte silent
+AAC frames, rebuilds `ftyp + free + mdat + haze-mdat + moov`, and rescales the
+movie timescale to 1000. The failing source carries a related but not identical
+layout: one audio track, a 7,280-byte `free` box containing an inactive old
+movie header, `moov` after `mdat`, and a malformed AAC tail. It is not the exact
+Haze signature, so the source's upload history is still unknown.
+
+The download path now cleans both signatures without touching pictures:
+
+- A Haze-style top-level layout is remuxed with `-c copy` and faststart when it
+  has a large `free`/`skip` box, more than one `mdat`, a duplicate `moov`, or
+  `moov` after `mdat` with a non-trivial free box. A normal faststart file and a
+  plain moov-at-end file with only a tiny free box pass through unchanged.
+- HEVC whose VPS/VUI timing disagrees with the container is rewritten with
+  `hevc_metadata=tick_rate=<container fps>`. This is parameter-set metadata only;
+  every VCL picture packet is copied. VFR sources and files without timing
+  declarations are skipped.
+- Non-AAC and non-decodable AAC keep the existing audio-only repair. HEVC 8-bit
+  4:2:0 remains inline; no video transcode, resolution change or fps change.
+
+On the three fresh downloads, the two working controls still pass through
+byte-identically. The failing source becomes 7,633,415 bytes, SHA-256
+`1e1cb96b97ae9a13c332936d2b84317fa607158245af9909a57e52e85caf7e08`;
+798/798 video packet payloads are identical, VPS/VUI report 60fps, audio has
+624 valid AAC packets, and strict video+audio decode exits0. This is a repaired
+candidate, not a device-proven fix: the exact historical upload bytes were not
+retained. If the phone still rejects it, the remaining correlation is HEVC
+60fps (the two working HEVC controls are 30fps), which audio/container repair
+cannot settle.
