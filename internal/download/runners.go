@@ -111,11 +111,13 @@ type YTDLPOptions struct {
 	ProxyURL   string
 	MaxHeight  int    // video height cap (default 720)
 	AudioFmt   string // audio only: m4a (default) | mp3 | opus
-	// MaxFileMB caps the download (--max-filesize). Callers that must read the
-	// file into RAM pass the same (tighter) byte cap they enforce there, so
-	// yt-dlp rejects an oversized file instead of writing it to disk first.
-	// <= 0 falls back to ytdlpMaxFileMB (v1 YTDLP_MAX_MB=150).
+	// MaxFileMB caps the download (--max-filesize) in whole megabytes. <= 0
+	// falls back to ytdlpMaxFileMB (v1 YTDLP_MAX_MB=150).
 	MaxFileMB int
+	// MaxFileBytes is an exact byte cap that takes precedence over MaxFileMB
+	// when > 0, so a caller enforcing a shared byte budget rejects the same
+	// file yt-dlp would. Emitted as a plain decimal --max-filesize value.
+	MaxFileBytes int64
 	// DisableCookies drops every cookie source, including an explicit
 	// CookieFile, for callers that need a cookie-less run.
 	DisableCookies bool
@@ -134,6 +136,9 @@ type GalleryDLOptions struct {
 	ProxyURL   string
 	MaxItems   int
 	MaxFileMB  int
+	// MaxFileBytes takes precedence over MaxFileMB when > 0 (exact bytes for
+	// --filesize-max); MaxFileMB keeps the v1 "<n>M" behaviour otherwise.
+	MaxFileBytes int64
 	// DisableCookies drops every cookie source, including an explicit CookieFile.
 	DisableCookies bool
 	// DisableProxy forces a direct run and disables gallery-dl's proxy env lookup.
@@ -190,6 +195,10 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 	if maxFileMB <= 0 {
 		maxFileMB = ytdlpMaxFileMB
 	}
+	maxFileSize := fmt.Sprintf("%dM", maxFileMB)
+	if opts.MaxFileBytes > 0 {
+		maxFileSize = strconv.FormatInt(opts.MaxFileBytes, 10)
+	}
 	audioFmt := opts.AudioFmt
 	if audioFmt == "" {
 		audioFmt = "m4a"
@@ -209,7 +218,7 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		"--socket-timeout", "20",
 		"--retries", retries,
 		"--fragment-retries", retries,
-		"--max-filesize", fmt.Sprintf("%dM", maxFileMB),
+		"--max-filesize", maxFileSize,
 		"--match-filter", fmt.Sprintf("!is_live & duration <= %d", ytdlpMaxDurationSec),
 		"--paths", tempDir,
 		"-o", ytdlpOutputTemplate,
@@ -294,6 +303,10 @@ func BuildGalleryDLArgs(input, tempDir string, opts GalleryDLOptions) []string {
 	if maxFileMB <= 0 {
 		maxFileMB = galleryDLMaxFileMB
 	}
+	maxFileSize := fmt.Sprintf("%dM", maxFileMB)
+	if opts.MaxFileBytes > 0 {
+		maxFileSize = strconv.FormatInt(opts.MaxFileBytes, 10)
+	}
 	retries := "1"
 	if opts.NoRetry {
 		retries = "0"
@@ -304,7 +317,7 @@ func BuildGalleryDLArgs(input, tempDir string, opts GalleryDLOptions) []string {
 		"--sleep", "0",
 		"--sleep-request", "0",
 		"--retries", retries,
-		"--filesize-max", fmt.Sprintf("%dM", maxFileMB),
+		"--filesize-max", maxFileSize,
 		"--range", fmt.Sprintf("1-%d", maxItems),
 		"--directory", tempDir,
 		"--filename", galleryDLOutputTemplate,

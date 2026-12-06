@@ -212,18 +212,17 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	// once at boot, then frozen into the immutable O(1) Router.
 	registry := dispatch.NewRegistry()
 	cmdDeps := &commands.Deps{
-		Credits:                creditSvc,
-		DB:                     db,
-		Config:                 a.ConfigMgr,
-		Env:                    &a.Env,
-		Tiers:                  tiers,
-		StartedAt:              time.Now(),
-		AI:                     engine,
-		ImageEditP:             aiProvider,
-		Queue:                  ytQueue,
-		GalleryQueue:           galQueue,
-		Logger:                 a.Logger,
-		NormalizeDownloadVideo: true,
+		Credits:      creditSvc,
+		DB:           db,
+		Config:       a.ConfigMgr,
+		Env:          &a.Env,
+		Tiers:        tiers,
+		StartedAt:    time.Now(),
+		AI:           engine,
+		ImageEditP:   aiProvider,
+		Queue:        ytQueue,
+		GalleryQueue: galQueue,
+		Logger:       a.Logger,
 	}
 	lyricsDeps = cmdDeps
 	toolDeps = cmdDeps

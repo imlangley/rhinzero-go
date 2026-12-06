@@ -2,10 +2,11 @@
 // handlers: MediaFire (.mediafire), Spotify (.spotify), GitHub archive
 // (.gitclone), the YouTube format picker (.ytdl) and the owner yt-dlp status
 // card (.ytdlpstatus). New-file scope only: the parent patch owns registration
-// ordering/costs. Every network read goes through the package's SSRF-safe GET
-// seam (SafeFetch: public-URL validation, per-hop redirect re-validation,
-// dial-time IP pin, bounded body) and nothing is executed except a discrete,
-// bounded `yt-dlp --version` when the owner asks for it.
+// ordering/costs. Every network read goes through the package's SSRF-safe seams
+// (public-URL validation, per-hop redirect re-validation, dial-time IP pin);
+// payloads are read into a bounded RAM buffer (<=200 MB) and sent from it, and
+// nothing is executed except a discrete, bounded `yt-dlp --version` when the
+// owner asks for it.
 package commands
 
 import (
@@ -15,22 +16,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/media/tts"
+	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
-
-// maxExtraDownloadBytes is the largest single file this family materializes in
-// RAM. It reuses the video cap (32 MiB): a document send holds the bytes plus
-// an encrypted upload copy, so this stays inside the same budget as yt-dlp.
-const maxExtraDownloadBytes = maxDownloadVideoBytes
 
 // maxSpotifyInfoBytes bounds the provider JSON reply.
 const maxSpotifyInfoBytes = 1 << 20
@@ -144,8 +144,7 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 		if e.deps.Media == nil {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
-		doc, ok := e.deps.Media.(DocumentMessenger)
-		if !ok {
+		if _, ok := e.deps.Media.(DocumentMessenger); !ok {
 			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen"}
 		}
 		if !urlHostIs(raw, "mediafire.com") || extraURLValid(raw) != nil {
@@ -161,15 +160,20 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
 		}
-		if file.SizeBytes > maxExtraDownloadBytes {
+		if file.SizeBytes > media.MaxDownloadBytes {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", download.ErrFileTooLarge))
 		}
 		if extraURLValid(file.Link) != nil {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", download.ErrURLRejected))
 		}
-		// Bounded real fetch replaces v1's HEAD probe: the cap is enforced at
+		// Bounded RAM fetch replaces v1's HEAD probe: the cap is enforced at
 		// read time, so an oversized direct link fails before it is sent.
-		data, err := extraFetchBounded(ctx, file.Link, maxExtraDownloadBytes, nil)
+		release, err := media.AcquireDownloadRAM(ctx)
+		if err != nil {
+			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
+		}
+		defer release()
+		data, err := extraFetchBounded(ctx, file.Link, media.MaxDownloadBytes, nil)
 		if err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
 		}
@@ -177,7 +181,7 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 			return extraFail(ctx, cc, errors.New("mediafire: file kosong"))
 		}
 		name := document.SanitizeMeta(file.Title, "mediafire-file")
-		if err := doc.SendDocument(ctx, env.ChatJID, env.MessageID, name, documentMime(file.Mime), data); err != nil {
+		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, name, documentMime(file.Mime), "", data); err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire send: %w", err))
 		}
 		extraReact(ctx, cc, download.ReactSuccess)
@@ -253,25 +257,182 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		if extraURLValid(payload.Data.DownloadURL) != nil {
 			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", download.ErrURLRejected))
 		}
-		// The audio is validated by container magic BEFORE anything is sent: a
-		// 200 JSON/HTML body (e.g. a limiter payload) must never be shipped as
-		// audio, and the info card waits until a real audio body exists.
-		audio, err := extraFetchBounded(ctx, payload.Data.DownloadURL, maxDownloadAudioBytes, nil)
+		// Bounded RAM fetch: 200 MB max for the file, with the full body kept
+		// for the send. Only a 512-byte header is used for sniffing; a 200
+		// JSON/HTML limiter body must never be shipped as audio/document.
+		release, err := media.AcquireDownloadRAM(ctx)
 		if err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", err))
 		}
-		if !tts.IsAudio(audio) {
+		defer release()
+		audio, err := extraFetchBounded(ctx, payload.Data.DownloadURL, media.MaxDownloadBytes, nil)
+		if err != nil {
+			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", err))
+		}
+		if len(audio) == 0 {
 			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", errNotAudio))
 		}
-		if err := extraReplyText(ctx, cc, formatSpotifyTrack(payload.Data)); err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("spotify info: %w", err))
+		head := audio
+		if len(head) > 512 {
+			head = head[:512]
 		}
-		if err := e.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, false); err != nil {
+		if spotifyBodyIsText(head) {
+			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", errNotAudio))
+		}
+		info := formatSpotifyTrack(payload.Data)
+		probe := head
+		if len(audio) <= media.MaxInlineImageAudioBytes {
+			// The full body is required: wa.ValidateInlineAudio is the exact
+			// send-path parser (MPEG/WAV/OGG/MP4, including a moov box at the
+			// end of a generic MP4). Only its success may reach the info card
+			// and SendAudio; any error falls back to one document.
+			if _, err := wa.ValidateInlineAudio(audio, false); err == nil {
+				if err := extraReplyText(ctx, cc, info); err != nil {
+					return extraFail(ctx, cc, fmt.Errorf("spotify info: %w", err))
+				}
+				if err := e.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, false); err != nil {
+					return extraFail(ctx, cc, fmt.Errorf("spotify send: %w", err))
+				}
+				extraReact(ctx, cc, download.ReactSuccess)
+				return nil
+			}
+			probe = audio
+		}
+		// Above 16 MiB the capped parser is not proof of playability. Document
+		// metadata comes from the known magic or a cautious URL extension.
+		mime := spotifyDocMime(payload.Data, probe)
+		name := spotifyFileName(payload.Data, mime)
+		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, name, mime, info, audio); err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("spotify send: %w", err))
 		}
 		extraReact(ctx, cc, download.ReactSuccess)
 		return nil
 	}
+}
+
+// spotifyBodyIsText rejects an HTML/JSON/text body so it is never shipped as a
+// document. tts.IsAudio covers the common audio magic; an unknown binary audio
+// container (FLAC, for example) is not textual and stays a document candidate.
+func spotifyBodyIsText(head []byte) bool {
+	if tts.IsAudio(head) {
+		return false
+	}
+	ct := http.DetectContentType(head)
+	if strings.HasPrefix(ct, "text/") {
+		return true
+	}
+	switch ct {
+	case "application/json", "application/xml", "application/javascript":
+		return true
+	}
+	trimmed := bytes.TrimSpace(head)
+	return len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')
+}
+
+// spotifyAudioMime names a known audio container from magic/sniff for document
+// metadata only; it is never proof that wa.ValidateInlineAudio would accept it.
+func spotifyAudioMime(data []byte) string {
+	switch {
+	case len(data) >= 3 && string(data[:3]) == "ID3":
+		return "audio/mpeg"
+	case len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0:
+		return "audio/mpeg"
+	case len(data) >= 4 && string(data[:4]) == "OggS":
+		return "audio/ogg"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE":
+		return "audio/wave"
+	case len(data) >= 12 && string(data[4:8]) == "ftyp":
+		return "audio/mp4"
+	case len(data) >= 4 && string(data[:4]) == "fLaC":
+		return "audio/flac"
+	}
+	if ct := http.DetectContentType(data); strings.HasPrefix(ct, "audio/") {
+		return ct
+	}
+	return ""
+}
+
+// spotifyDocMime prefers sniffed container magic, then a known URL extension,
+// then the generic document type. It never claims an unverified audio codec.
+func spotifyDocMime(t *spotifyTrack, data []byte) string {
+	if m := spotifyAudioMime(data); m != "" {
+		return m
+	}
+	if m := spotifyURLMime(t.DownloadURL); m != "" {
+		return m
+	}
+	return "application/octet-stream"
+}
+
+func spotifyURLMime(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(filepath.Ext(u.Path)) {
+	case ".mp3":
+		return "audio/mpeg"
+	case ".m4a", ".mp4":
+		return "audio/mp4"
+	case ".ogg", ".opus":
+		return "audio/ogg"
+	case ".flac":
+		return "audio/flac"
+	case ".wav":
+		return "audio/wave"
+	}
+	return ""
+}
+
+// spotifyFileName names the original audio from the provider URL stem when it
+// carries a known audio extension, else from the track title, always using the
+// real container extension (an Ogg body is never labelled .mp3).
+func spotifyFileName(t *spotifyTrack, mime string) string {
+	ext := spotifyAudioExt(mime)
+	if u, err := url.Parse(t.DownloadURL); err == nil {
+		base := filepath.Base(u.Path)
+		if base != "." && base != "/" {
+			if stem, ok := spotifyAudioStem(base); ok {
+				return document.SanitizeMeta(stem, "spotify") + ext
+			}
+		}
+	}
+	name := document.SanitizeMeta(t.TrackName, "spotify")
+	if stem, ok := spotifyAudioStem(name); ok {
+		name = stem
+	}
+	return name + ext
+}
+
+func spotifyAudioExt(mime string) string {
+	switch mime {
+	case "audio/mpeg":
+		return ".mp3"
+	case "audio/ogg":
+		return ".ogg"
+	case "audio/flac":
+		return ".flac"
+	case "audio/wave", "audio/wav":
+		return ".wav"
+	case "audio/mp4":
+		return ".m4a"
+	default:
+		if sub := strings.TrimPrefix(mime, "audio/"); sub != mime && sub != "" {
+			return "." + sub
+		}
+		return ".bin"
+	}
+}
+
+// spotifyAudioStem strips one known audio extension so the real container
+// extension can be appended exactly once.
+func spotifyAudioStem(name string) (string, bool) {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".mp3", ".m4a", ".mp4", ".ogg", ".opus", ".flac", ".wav":
+		return strings.TrimSuffix(name, filepath.Ext(name)), true
+	}
+	return name, false
 }
 
 // errNotAudio is the sentinel for a provider body that opens as neither a
@@ -347,8 +508,7 @@ func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 		if e.deps.Media == nil {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
-		doc, ok := e.deps.Media.(DocumentMessenger)
-		if !ok {
+		if _, ok := e.deps.Media.(DocumentMessenger); !ok {
 			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen"}
 		}
 		extraReact(ctx, cc, download.ReactPending)
@@ -368,15 +528,20 @@ func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 			return extraFail(ctx, cc, errors.New("gitclone: default branch repository tidak ditemukan"))
 		}
 		archiveURL := "https://codeload.github.com/" + owner + "/" + repo + "/zip/refs/heads/" + url.PathEscape(branch)
-		archive, err := extraFetchBounded(ctx, archiveURL, maxExtraDownloadBytes, nil)
+		release, err := media.AcquireDownloadRAM(ctx)
+		if err != nil {
+			return extraFail(ctx, cc, fmt.Errorf("gitclone: %w", err))
+		}
+		defer release()
+		archive, err := extraFetchBounded(ctx, archiveURL, media.MaxDownloadBytes, nil)
 		if err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("gitclone: %w", err))
 		}
 		if !validZipArchive(archive) {
 			return extraFail(ctx, cc, errors.New("gitclone: respons bukan arsip zip utuh"))
 		}
-		// The archive is sent as bytes; it is never exec'd/extracted locally.
-		if err := doc.SendDocument(ctx, env.ChatJID, env.MessageID, repo+".zip", "application/zip", archive); err != nil {
+		// The bounded RAM archive is validated, never extracted locally.
+		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, repo+".zip", "application/zip", "", archive); err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("gitclone send: %w", err))
 		}
 		extraReact(ctx, cc, download.ReactSuccess)
@@ -423,10 +588,10 @@ func validGitBranch(branch string) bool {
 	return gitBranchRe.MatchString(branch)
 }
 
-// validZipArchive parses the zip central directory with archive/zip (bounded
-// bytes, no entry is ever decompressed/extracted). A 4-byte "PK\x03\x04" header
-// followed by garbage is not a valid archive and is rejected; a real archive —
-// including an empty one — passes.
+// validZipArchive parses the zip central directory with archive/zip. Nothing
+// is decompressed or extracted: a 4-byte "PK\x03\x04" header followed by
+// garbage is not a valid archive and is rejected; a real archive — including
+// an empty one — passes.
 func validZipArchive(data []byte) bool {
 	if len(data) == 0 {
 		return false
@@ -583,7 +748,8 @@ func (e *extraDownloader) ytdlpStatusCmd() dispatch.HandlerFunc {
 		}
 		lines = append(lines,
 			"ffmpeg: "+ffmpeg,
-			fmt.Sprintf("limit: %dMB video / %dMB audio", maxDownloadVideoBytes>>20, maxDownloadAudioBytes>>20),
+			fmt.Sprintf("limit: %dMB download / %dMB video inline / %dMiB audio",
+				media.MaxDownloadBytes/1_000_000, media.MaxInlineVideoBytes/1_000_000, media.MaxInlineImageAudioBytes>>20),
 			fmt.Sprintf("worker: %d", concurrency),
 			"queue: "+queue,
 		)

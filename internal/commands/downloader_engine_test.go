@@ -55,7 +55,8 @@ func (e *engineExec) snapshot() []download.ExecOptions {
 
 func writeEngineVideo(dir string) (string, string, error) {
 	path := filepath.Join(dir, "video.mp4")
-	if err := os.WriteFile(path, []byte("video-bytes"), 0o600); err != nil {
+	payload := append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, []byte("video-bytes")...)
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		return "", "", err
 	}
 	return "__RHIN_YTDLP_FILE__:" + path + "\n", "", nil
@@ -76,6 +77,7 @@ func writeEngineGallery(dir string) error {
 
 func engineDeps(t *testing.T, exec download.ExecRunner, env *config.Env, media MediaMessenger, logger *slog.Logger) *Deps {
 	t.Helper()
+	withPassthroughPrepare(t)
 	d := &Deps{
 		Media: media, TempDir: t.TempDir(), Env: env,
 		DownloadExec: exec, Logger: logger,

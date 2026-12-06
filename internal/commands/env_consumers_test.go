@@ -44,6 +44,10 @@ func TestXTermEnvironmentPriorityIsIndependent(t *testing.T) {
 
 func TestDownloaderEnvironmentCookieAndProxyConsumers(t *testing.T) {
 	fake := withFakeExec(t)
+	// Header-only fixture: this test proves cookie/proxy wiring, not probing.
+	withFakePrepareVideo(t, func(_ context.Context, in, _ string) (bool, string, error) {
+		return true, in, nil
+	})
 	deps, _, _ := newGroupTestDeps(t)
 	deps.Media = &fakeMedia{}
 	// Overrides must exist on disk: v1 checks existsSync, so a configured but

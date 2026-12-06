@@ -3,6 +3,46 @@
 Read-only research plus the fixes that evidence supported. Deployment and
 device checks are recorded in `plans/PROGRESS.md`.
 
+## Approved replacement policy — 2026-12-06 (implementation under validation)
+
+This section supersedes the historical 64/95/512 MiB policy below. These are
+operator-selected safety/routing limits, not newly measured WhatsApp limits.
+
+- Each downloaded file/document: **200,000,000 bytes (200 MB)** maximum.
+  A 255,220,084-byte source remains rejected; no implicit 300 MB exception.
+- Video: inline only up to **100,000,000 bytes (100 MB)** when the actual
+  H.264/8-bit 4:2:0 video can be preserved. Larger files or unsupported codecs
+  (including the operator's HEVC source) go as the original document.
+- No full-video transcode, resolution reduction, or frame-rate reduction in
+  the downloader. A compatible stream in another container can be remuxed;
+  incompatible/malformed audio can be repaired without encoding video.
+- Images/audio: preserve the existing **16 MiB (16,777,216 bytes)** inline
+  safety cap. PNG stays PNG, including transparency; larger PNG is the original
+  document, never JPEG. Bounded JPEG compression may fit a larger JPEG; failed
+  or unavailable preparation sends the original document. Larger audio is a
+  document, not a mislabeled voice note.
+- Choose inline versus document **before sending**. A failed/ambiguous upload
+  or send is not permission to replay the file as a document.
+- Operator superseded streamed sending with **RAM payload sending**. Final
+  video/documents use `Data`/whatsmeow `Upload`; CLI/FFmpeg temporary files and
+  API staging may still exist. Batch galleries determine document eligibility
+  before attempting an image/video carousel or album. The shared RAM admission
+  bounds concurrent payloads; a 200 MB upload also has an encrypted copy.
+- Fresh service readback before this change: MemoryMax 512 MiB, MemoryHigh
+  400 MiB, MemoryCurrent 92,946,432 bytes; host MemAvailable 479,600 KiB.
+  These are point-in-time values, not an RSS benchmark or a delivery guarantee.
+  Service memory limits remain unchanged. RAM-vs-disk speed is unmeasured.
+- MB is decimal for the new 200/100 MB limits; the unchanged image/audio limit
+  is explicitly MiB. Exact byte limits are passed to downloader CLIs.
+
+Baseline distinction: v1 `e368ae356a56` uses the default 150 MB in
+`toolkit/downloaders/ytDlp.js:29` and
+`helpers/Events/downloader/formatting.js:19-22`; its
+`helpers/Events/downloader.js:393-430` dispatches the resolver's kind/document
+choice. Go `7c78588` used a 95 MiB video cap and converted incompatible video
+to H.264 before send. The replacement is a newly approved routing policy,
+not a claim that every v1 feature or WhatsApp codec has been verified.
+
 ## WhatsApp media limits (points 3 and 6)
 
 - The FAQ `453914586839706` numbers (video 100 MB/720p on fast connections,

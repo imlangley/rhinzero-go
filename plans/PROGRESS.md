@@ -1,5 +1,49 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — RAM downloader, 200 MB documents / 100 MB inline video (2026-12-06)
+
+- Operator approved the proposed fast path: one downloaded file <=200,000,000
+  bytes; compatible video <=100,000,000 bytes inline; unsupported/larger video
+  as original document, no full-video transcode. Images/audio retain the
+  existing 16 MiB inline safety cap, with bounded image compression then
+  document fallback and large audio as document. The 255 MB source stays over
+  the download cap. Exact MB/MiB distinction documented in the audit.
+- Clean starting state: `main`, HEAD `7c78588e510281bf3aa8e7441d591f0a11c5d2be`;
+  v1 read-only HEAD `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+- Separate write scopes: command routing; copy-only FFmpeg preparation;
+  WA/adapter document streaming and outbound guards; downloader CLI/API disk
+  streaming; affected Spotify/MediaFire/GitHub archive callers. All executable
+  verification remains with the parent, using `GOMAXPROCS=8`, `-p 4 -parallel 4`.
+- Implementation: `internal/media/limits.go` (200 MB/100 MB/16 MiB shared
+  constants + one-slot cancellable RAM admission), `media.ReadPayload` (single
+  preallocated buffer, content-length/truncation checks) reused by SafeFetch and
+  the API, `ffmpeg.PrepareDownloadVideoFile` (H.264 pass-through, copy remux,
+  audio-only repair; safe demuxer whitelist; packet-count completeness; no video
+  encode), downloader routing (video/image/audio/document chosen before send),
+  RAM document/audio/image/video delivery, and API media fetched into bounded
+  RAM. PNG stays native; larger PNG is the original document.
+- Gates on the final tree: `go build ./...` PASS, `go vet ./...` PASS,
+  `golangci-lint run --concurrency 4` 0 issues, gofmt clean, `git diff --check`
+  clean. Focused downloader/media/WA tests PASS. Full suite PASS
+  (app 379.024s, commands 44.659s, download 1.535s, ffmpeg 6.305s, wa 1.524s;
+  log `%TEMP%\opencode\full-final-20261206.log`). Linux/amd64 focused FFmpeg
+  binary on the VPS with pinned tools: 13 PASS, 0 SKIP.
+- Limits/risks: one 200 MB upload still holds plaintext + whatsmeow ciphertext
+  (~400 MB) under the unchanged 512 MiB service limit; only one payload phase is
+  admitted at a time. Unknown-length HTTP bodies reserve the full cap. No live
+  WhatsApp send or device playback test was performed; RAM-vs-disk speed is
+  unmeasured. Commit/deploy evidence is appended below after delivery.
+- Operator correction: final download payloads must use RAM, not file-stream
+  sending; preserve native PNG (<=16 MiB inline, larger original document),
+  never PNG-to-JPEG compression. `.removebg` remains untouched. Same original
+  lanes resumed with separated scopes; discarded unreleased document-streaming
+  infrastructure is removed, not retained as speculative options.
+- Fresh read-only host check: service active/running, NRestarts=0,
+  MemoryCurrent=92,946,432 bytes, MemoryHigh=419,430,400,
+  MemoryMax=536,870,912; host MemTotal=908,368 KiB, MemAvailable=479,600 KiB,
+  2 CPUs. Shared cancellable RAM admission is required because Upload keeps
+  plaintext+ciphertext; no service memory-limit changes authorized/applied.
+
 ## IMPLEMENTED — 512 MiB streamed video path (2026-12-05)
 
 - Operator supplied a 4K TikTok (`@izuru.01/video/7678554244458368277`,

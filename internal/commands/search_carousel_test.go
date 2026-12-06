@@ -18,6 +18,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -271,9 +272,10 @@ func TestSearchCarouselSendFailureIsFinal(t *testing.T) {
 	}
 }
 
-// mixedGalleryExec writes one PNG and one MP4 so the all-image pre-check fails.
-// The MP4 must be a real ffmpeg fixture: galleryItemSpec normalizes videos, so
-// a header-only fake is rejected before any card is built.
+// mixedGalleryExec writes one PNG and one MP4 so the mixed batch keeps a real
+// video leaf. The MP4 must be a real ffmpeg fixture: classification prepares
+// videos through the mediaffmpeg seam, so a header-only fake is treated as a
+// document before any card is built.
 type mixedGalleryExec struct{ video []byte }
 
 func (f *mixedGalleryExec) Run(ctx context.Context, opts download.ExecOptions) (string, string, error) {
@@ -401,7 +403,12 @@ func TestGalleryCarouselPlatformLabels(t *testing.T) {
 			var sent []*waE2E.Message
 			withPagerSender(d, &sent, nil)
 
-			handled, err := d.sendGalleryAsCarousel(context.Background(), galleryAlbumChat, "cmd-1", []string{pngPath, mp4Path}, "Judul\nUploader", tc.platform)
+			items, err := d.classifyDownloadFiles(context.Background(), []string{pngPath, mp4Path})
+			if err != nil {
+				t.Fatalf("classify: %v", err)
+			}
+			defer releaseDownloadItems(items)
+			handled, err := d.sendGalleryItemsAsCarousel(context.Background(), galleryAlbumChat, "cmd-1", items, "Judul\nUploader", tc.platform)
 			if err != nil || !handled {
 				t.Fatalf("handled/err = %v/%v", handled, err)
 			}
@@ -474,7 +481,14 @@ func dispatchGalleryQuote(t *testing.T, msgID, envChat, quotedIDArg, chatArg str
 	if err := reg.Register(dispatch.RouteSpec{
 		Name: "galleryquote",
 		Handler: func(ctx context.Context, cc *dispatch.CommandContext) error {
-			handled, err := deps.sendGalleryAsCarousel(ctx, chatArg, quotedIDArg, paths, "caption", download.PlatformInstagram)
+			items, err := deps.classifyDownloadFiles(ctx, paths)
+			if err != nil {
+				handlerErr = err
+				returnErr = err
+				return err
+			}
+			defer releaseDownloadItems(items)
+			handled, err := deps.sendGalleryItemsAsCarousel(ctx, chatArg, quotedIDArg, items, "caption", download.PlatformInstagram)
 			handlerErr = err
 			if err != nil || !handled {
 				returnErr = fmt.Errorf("gallery carousel not handled: handled=%v err=%v", handled, err)
@@ -598,11 +612,11 @@ func TestGalleryOverTenSlidesKeepsExistingPath(t *testing.T) {
 	var sent []*waE2E.Message
 	withPagerSender(d, &sent, nil)
 
-	paths := make([]string, 11)
-	for i := range paths {
-		paths[i] = fmt.Sprintf("%d.png", i)
+	items := make([]downloadItem, 11)
+	for i := range items {
+		items[i] = downloadItem{kind: wa.MediaKindImage, data: []byte{1}}
 	}
-	handled, err := d.sendGalleryAsCarousel(context.Background(), galleryAlbumChat, "", paths, "caption", download.Platform("test"))
+	handled, err := d.sendGalleryItemsAsCarousel(context.Background(), galleryAlbumChat, "", items, "caption", download.Platform("test"))
 	if handled || err != nil {
 		t.Fatalf("handled/err = %v/%v, want false/nil", handled, err)
 	}

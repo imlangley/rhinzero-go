@@ -103,6 +103,7 @@ func (m *captionRecordingMedia) SendDocumentCaption(ctx context.Context, chat, q
 
 func withRoutingExec(t *testing.T, exec download.ExecRunner) {
 	t.Helper()
+	withPassthroughPrepare(t)
 	prev := downloadExec
 	downloadExec = func() download.ExecRunner { return exec }
 	t.Cleanup(func() {
@@ -166,7 +167,23 @@ func (e *routingExec) Run(ctx context.Context, opts download.ExecOptions) (strin
 		return "", "", e.ytErr
 	}
 	path := filepath.Join(opts.Dir, "video.mp4")
-	if err := os.WriteFile(path, []byte("video-bytes"), 0o600); err != nil {
+	payload := append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, []byte("video-bytes")...)
+	// The fake must emit bytes whose sniffed type matches the plan, because
+	// wa.ValidateInlineAudio rejects a video container sent as audio.
+	if audioFmt := argValue(opts.Args, "--audio-format"); audioFmt != "" {
+		switch audioFmt {
+		case "opus":
+			path = filepath.Join(opts.Dir, "audio.opus")
+			payload = append([]byte("OggS\x00"), append([]byte("OpusHead"), []byte("audio-bytes")...)...)
+		case "mp3":
+			path = filepath.Join(opts.Dir, "audio.mp3")
+			payload = append([]byte("ID3"), []byte("audio-bytes")...)
+		default: // m4a
+			path = filepath.Join(opts.Dir, "audio.m4a")
+			payload = append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}, []byte("audio-bytes")...)
+		}
+	}
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		return "", "", err
 	}
 	if e.metadata != "" {
