@@ -22,9 +22,12 @@
   `-ConfigPath` (resolved against the script dir); the script reported
   `service untouched`. Re-run with the absolute config path succeeded; the
   failed run changed nothing.
-- Device proof still operator-owned: retest the original `ZSsbd431Q` URL and
-  confirm the re-encoded output plays inline. No ACK/`/readyz` substitutes for
-  that result.
+- Device proof (operator, 2026-12-07): after deploying `be3d88cdb8a1`, the
+  original `ZSsbd431Q` URL was retested and the re-encoded output **plays
+  inline on the phone**. This closes the chain for this specimen:
+  implemented → wired → focused-tested → full-verified → committed → pushed →
+  deployed → device-verified. It does not prove every HEVC anomaly, every
+  device, or the heuristic detector's false-positive/false-negative rate.
 
 - Operator approved **re-encode only anomalous HEVC**, not every HEVC file.
   This is an exception to the 6 December no-video-transcode policy. The
