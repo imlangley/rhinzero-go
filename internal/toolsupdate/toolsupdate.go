@@ -23,7 +23,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -66,16 +65,6 @@ type Result struct {
 	Updated bool
 	Skipped bool
 	Reason  string // skip or failure reason (snake_case, non-secret)
-}
-
-// Status is the per-tool snapshot a later owner command can print.
-type Status struct {
-	Tool       string
-	Path       string
-	Managed    bool
-	Version    string
-	LastCheck  time.Time
-	LastResult string
 }
 
 // Schedule is one tool's periodic check. A tool absent from the schedules is
@@ -130,7 +119,7 @@ var defaultAllowHosts = []string{
 	"codeberg.org",
 }
 
-// Failure reasons surfaced in logs and Status.
+// Failure reasons surfaced in logs.
 var (
 	ErrVersionProbe     = errors.New("version_probe_failed")
 	ErrReleaseFetch     = errors.New("release_fetch_failed")
@@ -151,17 +140,16 @@ type Options struct {
 	// GalleryDLBinary mirrors config.Env.GalleryDLBinary so the updater
 	// resolves the exact binary the downloaders execute.
 	GalleryDLBinary string
-	HTTPClient      *http.Client  // base client (tests use httptest's TLS client)
-	AllowHosts      []string      // extra allowed hosts (tests use loopback)
-	Arch            string        // runtime.GOARCH override (tests)
-	AssetCap        int64         // hard download cap (tests)
-	Budget          time.Duration // per-update ceiling (default updateBudget)
-	Now             func() time.Time
+	HTTPClient      *http.Client                         // base client (tests use httptest's TLS client)
+	AllowHosts      []string                             // extra allowed hosts (tests use loopback)
+	Arch            string                               // runtime.GOARCH override (tests)
+	AssetCap        int64                                // hard download cap (tests)
+	Budget          time.Duration                        // per-update ceiling (default updateBudget)
 	After           func(time.Duration) <-chan time.Time // delays (tests)
 	Rename          func(old, new string) error          // rotation seam (tests)
 }
 
-// Updater owns the per-tool guards, status and schedule.
+// Updater owns the per-tool guards and schedule.
 type Updater struct {
 	binDir    string
 	logger    *slog.Logger
@@ -170,7 +158,6 @@ type Updater struct {
 	arch      string
 	assetCap  int64
 	budget    time.Duration
-	now       func() time.Time
 	after     func(time.Duration) <-chan time.Time
 	rename    func(old, new string) error
 	tools     map[string]Tool
@@ -178,7 +165,6 @@ type Updater struct {
 
 	mu       sync.Mutex
 	inflight map[string]bool
-	status   map[string]Status
 	cancel   context.CancelFunc
 	done     chan struct{}
 	wg       sync.WaitGroup
@@ -216,22 +202,17 @@ func New(opts Options) *Updater {
 		arch:      arch,
 		assetCap:  opts.AssetCap,
 		budget:    opts.Budget,
-		now:       opts.Now,
 		after:     opts.After,
 		rename:    opts.Rename,
 		tools:     make(map[string]Tool, len(tools)),
 		schedules: opts.Schedules,
 		inflight:  make(map[string]bool, len(tools)),
-		status:    make(map[string]Status, len(tools)),
 	}
 	if u.assetCap <= 0 {
 		u.assetCap = maxAssetBytes
 	}
 	if u.budget <= 0 {
 		u.budget = updateBudget
-	}
-	if u.now == nil {
-		u.now = time.Now
 	}
 	if u.after == nil {
 		u.after = time.After
@@ -244,7 +225,6 @@ func New(opts Options) *Updater {
 			t.Binary = opts.GalleryDLBinary
 		}
 		u.tools[t.Name] = t
-		u.status[t.Name] = Status{Tool: t.Name}
 	}
 	u.client = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxRedirects {
@@ -382,7 +362,6 @@ func (u *Updater) Update(ctx context.Context, name string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, u.budget)
 	defer cancel()
 	res, err := u.run(ctx, tool)
-	u.finish(tool, res, err)
 	if err != nil {
 		u.logger.Warn("tool_update_failed", "tool", name, "reason", reasonOf(err))
 	}
@@ -442,50 +421,6 @@ func (u *Updater) release(name string) {
 	u.mu.Lock()
 	delete(u.inflight, name)
 	u.mu.Unlock()
-}
-
-// finish records the observable state for Status and never panics on a
-// partial Result.
-func (u *Updater) finish(tool Tool, res Result, err error) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	s := u.status[tool.Name]
-	s.Tool = tool.Name
-	if res.Path != "" {
-		s.Path = res.Path
-		s.Managed = u.managed(res.Path)
-	}
-	s.LastCheck = u.now()
-	switch {
-	case err != nil:
-		s.LastResult = "failed: " + reasonOf(err)
-	case res.Updated:
-		s.Version, s.LastResult = res.To, "updated"
-	case res.Reason == "up_to_date":
-		s.Version, s.LastResult = res.From, "up_to_date"
-	default:
-		s.LastResult = "skipped: " + res.Reason
-	}
-	u.status[tool.Name] = s
-}
-
-// Status returns a snapshot sorted by tool name.
-func (u *Updater) Status() []Status {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	out := make([]Status, 0, len(u.tools))
-	for _, t := range u.tools {
-		s := u.status[t.Name]
-		if s.Path == "" {
-			if p, err := u.resolve(t); err == nil {
-				s.Path = p
-				s.Managed = u.managed(p)
-			}
-		}
-		out = append(out, s)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Tool < out[j].Tool })
-	return out
 }
 
 // install downloads, verifies and promotes one release into place. The staged

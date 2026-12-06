@@ -16,7 +16,7 @@ func usageText(desc string, examples, alts []string) string {
 	b.WriteString(desc)
 	b.WriteString("\n\ncara pake:\n")
 	for _, u := range examples {
-		fmt.Fprintf(&b, "- %s\n", u)
+		fmt.Fprintf(&b, "- %s\n", uiCommand(u))
 	}
 	if len(alts) > 0 {
 		fmt.Fprintf(&b, "\nalternatif: %s", strings.Join(alts, ", "))

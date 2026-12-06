@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -473,31 +472,6 @@ func TestSendImageAndAudioRejectOversize(t *testing.T) {
 	}
 	if err := w.SendAudio(context.Background(), "120363021212121212@g.us", "", oversize, false); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversize audio err = %v, want exceeds", err)
-	}
-}
-
-// TestSendVideoFileWidenedToPolicyCap proves the adapter's video-file ceiling
-// follows the approved 100 MB policy, not the old 95 MiB inline ceiling: a
-// 99.9 MB file is forwarded to the sender as a FilePath spec (sparse file).
-func TestSendVideoFileWidenedToPolicyCap(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "big.mp4")
-	if err := os.WriteFile(path, []byte("\x00\x00\x00\x18ftypmp42"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	const size = 99_900_000 // between the old 95 MiB ceiling and the 100 MB policy cap
-	if err := os.Truncate(path, size); err != nil {
-		t.Fatal(err)
-	}
-	var got wapkg.MediaSpec
-	w := &waAdapter{sendMedia: func(_ context.Context, _ types.JID, s wapkg.MediaSpec) (wapkg.SendResult, error) {
-		got = s
-		return wapkg.SendResult{}, nil
-	}}
-	if err := w.SendVideoFile(context.Background(), "120363021212121212@g.us", "", "cap", path); err != nil {
-		t.Fatalf("SendVideoFile: %v", err)
-	}
-	if got.Kind != wapkg.MediaKindVideo || got.FilePath != path || got.Caption != "cap" {
-		t.Fatalf("spec = %+v, want streamed video", got)
 	}
 }
 

@@ -295,7 +295,8 @@ func (c *customCommands) setResponseCmd() dispatch.HandlerFunc {
 		}
 		trigger := store.NormalizeCustomTrigger(cc.Envelope.RawArgs)
 		if trigger == "" {
-			return &dispatch.UsageError{Message: "reply pesan yang mau dijadikan response, caption: .setrespon <teks pemicu>"}
+			return &dispatch.UsageError{Message: "Reply pesan targetnya dulu, lalu tulis caption: " +
+				uiCommand(menuPrefix(cc.Envelope.Prefix)+"setrespon <teks pemicu>")}
 		}
 		// Byte bound on the normalized trigger, checked before any copy.
 		if len(trigger) > store.MaxCustomTriggerBytes {
@@ -319,7 +320,12 @@ func (c *customCommands) setResponseCmd() dispatch.HandlerFunc {
 			}
 			return fmt.Errorf("setrespon: %w", err)
 		}
-		return replyCustom(ctx, cc, fmt.Sprintf("respon diset!\n- Type: %s\n\n_Pesan dengan teks \"*%s*\" akan direspon dengan pesan tersebut!_\n\n> Untuk lihat list: .listrespon\n> Untuk hapus: .delrespon <teks>", kind, cc.Envelope.RawArgs))
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		return replyCustom(ctx, cc, uiJoin(
+			uiCard("RESPON DISET", uiFact("Jenis", kind)),
+			uiNote(fmt.Sprintf("Pesan dengan teks \"%s\" akan direspon dengan pesan itu.", cc.Envelope.RawArgs)),
+			uiNote("Lihat: "+uiCommand(prefix+"listrespon")+" · Hapus: "+uiCommand(prefix+"delrespon <teks>")),
+		))
 	}
 }
 
@@ -336,18 +342,23 @@ func (c *customCommands) delResponseCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("delrespon: %w", err)
 			}
 			if len(keys) == 0 {
-				return replyCustom(ctx, cc, "Belum ada response tersimpan.")
+				return replyCustom(ctx, cc, "Belum ada respon tersimpan.")
 			}
-			return replyCustom(ctx, cc, "Hapus dengan: .delrespon <teks>\n\n"+strings.Join(keys, "\n"))
+			rows := make([]string, 0, len(keys))
+			for _, k := range keys {
+				rows = append(rows, uiItem(uiCommand(k)))
+			}
+			rows = append(rows, "", uiNote("Hapus: "+uiCommand(menuPrefix(cc.Envelope.Prefix)+"delrespon <teks>")))
+			return replyCustom(ctx, cc, uiCard("DAFTAR RESPON", rows...))
 		}
 		key := store.NormalizeCustomTrigger(raw)
 		if err := c.deps.DB.DeleteCustomResponse(ctx, cc.Envelope.ChatJID, key); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return &dispatch.UsageError{Message: fmt.Sprintf("Response \"%s\" tidak ditemukan.", raw)}
+				return &dispatch.UsageError{Message: fmt.Sprintf("Respon \"%s\" tidak ditemukan.", raw)}
 			}
 			return fmt.Errorf("delrespon: %w", err)
 		}
-		return replyCustom(ctx, cc, fmt.Sprintf("respon dihapus \"%s\"", raw))
+		return replyCustom(ctx, cc, fmt.Sprintf("Respon \"%s\" dihapus.", raw))
 	}
 }
 
@@ -362,14 +373,14 @@ func (c *customCommands) listResponseCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("listrespon: %w", err)
 		}
 		if len(keys) == 0 {
-			return replyCustom(ctx, cc, "Belum ada response tersimpan.")
+			return replyCustom(ctx, cc, "Belum ada respon tersimpan.")
 		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "Total: %d response\n\n", len(keys))
+		rows := make([]string, 0, len(keys)+1)
+		rows = append(rows, uiNote(fmt.Sprintf("Total: %d respon", len(keys))), "")
 		for _, k := range keys {
-			fmt.Fprintf(&b, "- `%s`\n", k)
+			rows = append(rows, uiItem(uiCommand(k)))
 		}
-		return replyCustom(ctx, cc, b.String())
+		return replyCustom(ctx, cc, uiCard("DAFTAR RESPON", rows...))
 	}
 }
 
@@ -397,13 +408,14 @@ func (c *customCommands) setCmdCmd() dispatch.HandlerFunc {
 		}
 		command, args := mediaCommandParts(cc.Envelope.RawArgs)
 		if command == "" {
-			return &dispatch.UsageError{Message: "reply media dengan caption: .setcmd <command>"}
+			return &dispatch.UsageError{Message: "Reply media dengan caption: " +
+				uiCommand(menuPrefix(cc.Envelope.Prefix)+"setcmd <command>")}
 		}
 		if c.deps.Router == nil {
-			return &dispatch.UsageError{Message: "router belum siap, ga bisa validasi command."}
+			return &dispatch.UsageError{Message: "Router belum siap, command belum bisa divalidasi."}
 		}
 		if _, ok := c.deps.Router.Lookup(command); !ok {
-			return &dispatch.UsageError{Message: fmt.Sprintf("command *%s* ga dikenal.", command)}
+			return &dispatch.UsageError{Message: fmt.Sprintf("Command *%s* ga dikenal.", command)}
 		}
 		kind, leaf, err := customQuotedLeaf(cc.Envelope)
 		if err != nil {
@@ -428,7 +440,7 @@ func (c *customCommands) setCmdCmd() dispatch.HandlerFunc {
 			}
 			return fmt.Errorf("setcmd: %w", err)
 		}
-		return replyCustom(ctx, cc, fmt.Sprintf("cmd diset!\n- Type: %s\n- Command: %s", kind, cc.Envelope.RawArgs))
+		return replyCustom(ctx, cc, uiCard("CMD DISET", uiFact("Jenis", kind), uiFact("Perintah", cc.Envelope.RawArgs)))
 	}
 }
 
@@ -460,6 +472,6 @@ func (c *customCommands) delCmdCmd() dispatch.HandlerFunc {
 		if err := c.deps.DB.DeleteCustomMediaCommand(ctx, cc.Envelope.ChatJID, hash); err != nil {
 			return fmt.Errorf("delcmd: %w", err)
 		}
-		return replyCustom(ctx, cc, fmt.Sprintf("cmd dihapus!\n- Type: %s\n- Command: %s", rec.Command, label))
+		return replyCustom(ctx, cc, uiCard("CMD DIHAPUS", uiFact("Perintah", label)))
 	}
 }

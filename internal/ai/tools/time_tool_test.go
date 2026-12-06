@@ -44,16 +44,21 @@ func TestTimeCurrentTimeDefaultWIB(t *testing.T) {
 func TestTimeCurrentTimeZoneAndFormats(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 5, 6, 0, time.UTC)
 	c := fixedTimeCatalog(now)
-	cases := map[string]string{
-		`{"timezone":"Asia/Tokyo"}`:                      "2026-11-30 19:05:06 (Senin, Asia/Tokyo)",
-		`{"format":"YYYY-MM-DD"}`:                        "2026-11-30",
-		`{"format":"h:mm A"}`:                            "5:05 PM",
-		`{"timezone":"Asia/Jayapura","format":"h:mm A"}`: "7:05 PM",
+	cases := []struct {
+		args string
+		want string
+	}{
+		{`{"timezone":"Asia/Tokyo"}`, "2026-11-30 19:05:06 (Senin, Asia/Tokyo)"},
+		{`{"format":"YYYY-MM-DD HH:mm:ss"}`, "2026-11-30 17:05:06"},
+		{`{"format":"YYYY-MM-DD"}`, "2026-11-30"},
+		{`{"format":"h:mm A"}`, "5:05 PM"},
+		{`{"timezone":"Asia/Jayapura","format":"h:mm A"}`, "7:05 PM"},
+		{`{"timezone":"Asia/Tokyo","format":"YYYY-MM-DD HH:mm:ss"}`, "2026-11-30 19:05:06"},
 	}
-	for args, want := range cases {
-		got, _ := runTimeTool(t, c, args)
-		if got != want {
-			t.Errorf("%s = %q, want %q", args, got, want)
+	for _, tc := range cases {
+		got, _ := runTimeTool(t, c, tc.args)
+		if got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.args, got, tc.want)
 		}
 	}
 }
@@ -69,7 +74,9 @@ func TestTimeCurrentTimeInvalidZoneFails(t *testing.T) {
 func TestTimeWIBBackwardCompatible(t *testing.T) {
 	c := fixedTimeCatalog(time.Date(2026, 11, 30, 10, 5, 6, 0, time.UTC))
 	got, _ := runWeb(t, c, "get_time_wib", `{}`)
-	if !strings.Contains(got, "WIB / Asia/Jakarta") {
+	// The alias keeps the English weekday contract and the Jakarta zone, and
+	// now reads the same clock seam as time_current_time.
+	if !strings.Contains(got, "WIB / Asia/Jakarta") || !strings.Contains(got, "2026-11-30 17:05:06 Monday") {
 		t.Fatalf("get_time_wib alias changed: %q", got)
 	}
 }

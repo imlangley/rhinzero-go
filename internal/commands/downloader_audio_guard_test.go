@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 )
 
@@ -30,5 +31,22 @@ func TestAudioDownloadRejectsUnknownHostBeforeExec(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRunDownloadUnknownHostIsNoWork(t *testing.T) {
+	exec := withFakeExec(t)
+	media := &fakeMedia{}
+	d := newDownloadDeps(t, media)
+	q := download.NewQueue("unsupported", 1, 1)
+	t.Cleanup(q.Close)
+	cc, _ := extraCommandContext("ytmp4", "", "https://example.com/media")
+	err := d.runDownload(context.Background(), cc, q, planVideo, "usage")
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || usage.Message == "" || cc.MediaFailed() {
+		t.Fatalf("unsupported URL: err=%v mediaFailed=%t", err, cc.MediaFailed())
+	}
+	if len(exec.calls) != 0 || len(media.videos) != 0 {
+		t.Fatal("unsupported URL reached execution or delivery")
 	}
 }

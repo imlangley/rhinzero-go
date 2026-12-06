@@ -655,6 +655,37 @@ func TestDispatchCommandLatencyLoggedOnceOnHandlerError(t *testing.T) {
 	}
 }
 
+// TestDispatchFailedLogsCorrelation pins the safe correlation fields on
+// dispatch_failed: msg_id and the hashed sender, never the raw JID.
+func TestDispatchFailedLogsCorrelation(t *testing.T) {
+	var buf bytes.Buffer
+	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return errors.New("boom") }))
+	p.grantCredits(t, 100)
+	p.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	if got := p.d.Dispatch(context.Background(), dmEnv("msg-fail-corr", "paid"), time.Now()); got != ResultFailed {
+		t.Fatalf("dispatch = %v, want Failed", got)
+	}
+	out := buf.String()
+	var line string
+	for l := range strings.SplitSeq(out, "\n") {
+		if strings.Contains(l, "dispatch_failed") {
+			line = l
+			break
+		}
+	}
+	if line == "" {
+		t.Fatalf("no dispatch_failed line:\n%s", out)
+	}
+	for _, want := range []string{"msg_id=msg-fail-corr", "sender_hash=", "reason=command_failed"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("dispatch_failed missing %q:\n%s", want, line)
+		}
+	}
+	if strings.Contains(line, userJID) {
+		t.Fatalf("dispatch_failed leaked the raw sender JID:\n%s", line)
+	}
+}
+
 func TestDispatchUnknownCommandLogsLatency(t *testing.T) {
 	var buf bytes.Buffer
 	p := newPipeline(t)

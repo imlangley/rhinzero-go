@@ -656,3 +656,76 @@ func TestPersonalSchemaIndexesPresent(t *testing.T) {
 		}
 	}
 }
+
+// TestListRemindersPageCoversEveryRow proves the offset page is the reachability
+// fix for failed reminders: the active cap never counts them, so a widened LIMIT
+// could strand rows past it. Identical due_at/created_at rows also exercise the
+// reminder_id tie-break so pages cannot overlap or skip a row.
+func TestListRemindersPageCoversEveryRow(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	const owner = "6281@s.whatsapp.net"
+
+	for i := 0; i < 4; i++ {
+		mustCreateReminder(t, db, owner, fmt.Sprintf("tie-%d", i), 1_000, 1)
+	}
+	for i := 0; i < 2; i++ {
+		mustCreateReminder(t, db, owner, fmt.Sprintf("later-%d", i), 2_000, 1)
+	}
+	// Drive one row to 'failed' through the real claim/release path.
+	failed := mustCreateReminder(t, db, owner, "failed", 3_000, 1)
+	for i := 1; i <= MaxReminderSendAttempts; i++ {
+		if _, ok, err := db.ClaimReminder(ctx, failed.ReminderID, int64(10*i)); err != nil || !ok {
+			t.Fatalf("claim %d: ok=%v err=%v", i, ok, err)
+		}
+		if err := db.ReleaseReminderFailure(ctx, failed.ReminderID, "blocked", int64(10*i+1), int64(10*i)); err != nil {
+			t.Fatalf("release %d: %v", i, err)
+		}
+	}
+
+	full, err := db.ListReminders(ctx, owner, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full) != 7 {
+		t.Fatalf("full list = %d rows, want 7", len(full))
+	}
+	if full[len(full)-1].Status != ReminderFailed {
+		t.Fatalf("last row status = %q, want failed", full[len(full)-1].Status)
+	}
+
+	var paged []string
+	for offset := 0; offset <= len(full); offset += 3 {
+		page, err := db.ListRemindersPage(ctx, owner, 3, offset)
+		if err != nil {
+			t.Fatalf("page offset %d: %v", offset, err)
+		}
+		for _, r := range page {
+			paged = append(paged, r.ReminderID)
+		}
+	}
+	want := make([]string, len(full))
+	for i, r := range full {
+		want[i] = r.ReminderID
+	}
+	if strings.Join(paged, ",") != strings.Join(want, ",") {
+		t.Fatalf("paged order = %v, want %v", paged, want)
+	}
+
+	// Backward compatibility: ListReminders is the zero-offset page.
+	head, err := db.ListReminders(ctx, owner, 3)
+	if err != nil || len(head) != 3 || head[0].ReminderID != want[0] || head[2].ReminderID != want[2] {
+		t.Fatalf("ListReminders head mismatch: %+v err=%v", head, err)
+	}
+	// An offset past the end is an empty page, not a repeated one.
+	if page, err := db.ListRemindersPage(ctx, owner, 3, len(full)); err != nil || len(page) != 0 {
+		t.Fatalf("offset past end: %d rows, err=%v", len(page), err)
+	}
+	// Non-positive bounds fall back to the same defaults ListReminders uses.
+	if def, err := db.ListRemindersPage(ctx, owner, 0, 0); err != nil || len(def) != len(full) {
+		t.Fatalf("default limit page = %d rows, err=%v", len(def), err)
+	}
+	if neg, err := db.ListRemindersPage(ctx, owner, 3, -5); err != nil || len(neg) != 3 || neg[0].ReminderID != want[0] {
+		t.Fatalf("negative offset not clamped: %+v err=%v", neg, err)
+	}
+}

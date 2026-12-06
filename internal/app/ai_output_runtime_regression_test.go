@@ -461,7 +461,7 @@ func TestAIOutputRuntimeVoiceActionReachesTTSFamily(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_voice") {
 		t.Fatalf("voice action not offered: reqs=%d", len(p.reqs))
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "belum dikonfigurasi operator") {
+	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "fitur suara belum aktif") {
 		t.Fatalf("voice usage hint = %q", replies.texts)
 	}
 	if media.count(func(m *bridgeMedia) int { return m.audios }) != 0 {

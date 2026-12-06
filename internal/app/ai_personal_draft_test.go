@@ -112,12 +112,12 @@ func TestAIParityPersonalDraft(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid action still fails", func(t *testing.T) {
+	t.Run("invalid action is corrected, not executed", func(t *testing.T) {
 		a, replies, _ := personalActionApp(t, "checklist",
 			`{"action":"delete","title":"Belanja","items":["beras"]}`,
 			".rhin bikin checklist belanja")
-		if !strings.Contains(strings.Join(replies.texts, "\n"), "ga valid") {
-			t.Fatalf("invalid action reply=%q", replies.texts)
+		if !strings.Contains(strings.Join(replies.texts, "\n"), "oke") {
+			t.Fatalf("corrected action reply=%q", replies.texts)
 		}
 		if lists, _ := a.Store.ListChecklists(context.Background(), personalUser, 10); len(lists) != 0 {
 			t.Fatalf("invalid action persisted %d lists", len(lists))

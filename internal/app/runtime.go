@@ -151,6 +151,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		cache = nil // composer falls back to the identity stub
 	}
 	aiProvider := provider.New(a.Env)
+	aiProvider.Logger = a.Logger
 	// Lyrics service: the AI search_lyrics tool reuses the exact .lyrics
 	// lookup. cmdDeps is created below (it needs the engine), so the tool reads
 	// this once-boot-assigned reference; no dispatch happens before wiring.
@@ -1616,7 +1617,7 @@ func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope, evt *event
 	}
 	a.Logger.Warn("moderation_hit",
 		"chat", env.ChatJID, "action", string(verdict.Action),
-		"reason", verdict.Reason, "matched", verdict.Matched,
+		"reason", verdict.Reason,
 		"msg_id", env.MessageID)
 	// Enforcement needs the live adapter (wired with WhatsApp). A REAL failure
 	// here is an honest failed outcome (retry-once), never a fake success: a

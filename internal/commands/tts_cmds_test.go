@@ -213,7 +213,7 @@ func TestVoiceCatalogIsUsageNoReply(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
 	for _, args := range []string{"", "list", "LIST"} {
 		h.media.replies = nil
-		h.wantUsage(t, "voice", args, "3 available")
+		h.wantUsage(t, "voice", args, "3 tersedia")
 	}
 }
 
@@ -222,7 +222,7 @@ func TestVoiceCatalogIsUsageNoReply(t *testing.T) {
 // provider's original casing.
 func TestVoiceDefaultCatalogListingLowercases(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{})
-	h.wantUsage(t, "voice", "list", "18 available")
+	h.wantUsage(t, "voice", "list", "18 tersedia")
 	// Re-run to capture the full card via a fresh UsageError.
 	var ue *dispatch.UsageError
 	if err := h.run(t, "voice", "list"); !errors.As(err, &ue) {
@@ -241,14 +241,14 @@ func TestVoiceDefaultCatalogListingLowercases(t *testing.T) {
 func TestVoiceUnknownVoiceAndMissingTextAreUsage(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
 	h.wantUsage(t, "voice", "nobody halo", "voice ga ada")
-	h.wantUsage(t, "voice", "prabowo", "Voice Models") // no text -> catalog
+	h.wantUsage(t, "voice", "prabowo", "VOICE") // no text -> catalog
 	h.wantUsage(t, "prabowo", "", "Harap sertakan teks")
 }
 
 func TestElevenLabsMissingArgsIsUsage(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
-	h.wantUsage(t, "elevenlabs", "", "Voice Models")
-	h.wantUsage(t, "elevenlabs", "nobody|halo", "Voice Models")
+	h.wantUsage(t, "elevenlabs", "", "VOICE")
+	h.wantUsage(t, "elevenlabs", "nobody|halo", "VOICE")
 }
 
 // TestVoiceDefaultKeyStillConfigured proves the public default key (v1
@@ -567,5 +567,20 @@ func runVoice(t *testing.T, router *dispatch.Router, media *fakeMedia, cmd, args
 	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming(env.Command, observability.ChatDM), Reply: media}
 	if err := route.Spec.Handler(context.Background(), cc); err != nil {
 		t.Fatalf("handler %q: %v", cmd, err)
+	}
+}
+
+func TestVoiceCatalogUsesIndonesianPrefixText(t *testing.T) {
+	v := &voiceCommands{voices: []string{"Prabowo", "Myka"}}
+	card := v.catalog("!")
+	for _, want := range []string{"VOICE", "2 tersedia", "`prabowo`", "!voice", "!prabowo"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("catalog missing %q:\n%s", want, card)
+		}
+	}
+	for _, banned := range []string{"Voice Models", "available"} {
+		if strings.Contains(card, banned) {
+			t.Errorf("catalog still carries %q:\n%s", banned, card)
+		}
 	}
 }

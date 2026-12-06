@@ -1608,3 +1608,24 @@ func TestMediaToolsNoWorkFullRefundThroughDispatcher(t *testing.T) {
 		t.Fatalf("command counter = %d, want 0 (usage must not count)", after.CommandCount)
 	}
 }
+
+func TestSplitIQCArgsTooLongKeepsSpace(t *testing.T) {
+	_, _, err := splitIQCArgs(strings.Repeat("a", maxMediaToolText+1), "iqc")
+	ue := requireUsage(t, err)
+	if !strings.Contains(ue.Message, "maks 512 karakter") || strings.Contains(ue.Message, "maks512") {
+		t.Fatalf("too-long copy = %q, want spaced limit", ue.Message)
+	}
+}
+
+// TestMediaToolsRedactKeyDelegates proves the method keeps the existing raw and
+// URL-escaped redaction after moving the body into the shared free function.
+func TestMediaToolsRedactKeyDelegates(t *testing.T) {
+	m := &mediaToolsRegistry{u: &utilRegistry{deps: &Deps{Env: &config.Env{XTermAPIKey: "k&y"}}}}
+	got := m.redactKey("raw k&y esc k%26y")
+	if strings.Contains(got, "k&y") || strings.Contains(got, "k%26y") {
+		t.Fatalf("redactKey leaked the key: %q", got)
+	}
+	if strings.Count(got, "[redacted]") != 2 {
+		t.Fatalf("redactKey = %q, want raw and escaped both redacted", got)
+	}
+}

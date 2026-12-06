@@ -101,6 +101,11 @@ type TurnContext struct {
 	Facts         []composer.UserFactInput
 	MemoryConsent bool // trusted current-user consent resolved by Context
 	VoiceLimitHit bool // trusted provider-quota state resolved by Context
+	// CapabilityGuide is the runtime feature index the caller builds for this
+	// turn (registered commands, never model-supplied). The engine passes it to
+	// the composer's Capabilities block so "bisa ga X / cara X" answers stay
+	// grounded in the real feature set.
+	CapabilityGuide string
 	// UserText is the trusted current typed text resolved by the app Context
 	// callback from the matched reply envelope. UserTextSet marks it
 	// authoritative even when empty (captionless audio/document), so req.Text
@@ -369,6 +374,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	toolRounds, toolsInvoked := 0, 0
 	recoveryUsed := false
 	recoverNext := false
+	schemaRetryUsed := false
 	var lastText string
 	// Initial planning uses the turn model; only post-tool text handoffs use
 	// Fast. The vision role defaults to Main, not the image-edit model.
@@ -492,7 +498,26 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				return out, nil
 			}
 			if execErr != nil {
-				result = ai.ToolResult{Content: execErr.Error(), IsError: true}
+				result = applyExecError(result, execErr)
+			}
+			// A malformed command-action call is a non-terminal IsError with
+			// NoWork set (command_bridge is the only producer). Give the model
+			// exactly ONE corrected attempt; a second malformed result ends the
+			// turn with a single safe no-work hint instead of an invalid loop.
+			if result.IsError && !result.Terminal && result.NoWork {
+				toolsInvoked++
+				if schemaRetryUsed {
+					return TurnResult{
+						Terminal: true, NoWork: true, Text: result.Content,
+						ToolRounds: toolRounds, ToolsInvoked: toolsInvoked,
+						Usage: totals, Path: ai.PathToolPlanning,
+					}, nil
+				}
+				schemaRetryUsed = true
+				messages = append(messages, toolMessage(call, result))
+				runs = append(runs, composer.ToolRun{Name: call.Name, OK: false, ResponseChar: len(result.Content)})
+				evidenceParts = append(evidenceParts, formatEvidence(call.Name, result))
+				continue
 			}
 			messages = append(messages, toolMessage(call, result))
 			toolsInvoked++
@@ -541,7 +566,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				}
 				result, execErr := e.Tools.ExecuteCall(ctx, req.ToolContext, state, call)
 				if execErr != nil {
-					result = ai.ToolResult{Content: execErr.Error(), IsError: true}
+					result = applyExecError(result, execErr)
 				}
 				toolsInvoked++
 				runs = append(runs, composer.ToolRun{
@@ -856,6 +881,7 @@ func (e *Engine) turnPrompt(req TurnRequest) composer.ComposeInput {
 	prompt.GroupFacts = req.Turn.GroupFacts
 	prompt.Mentioned = req.Turn.Mentioned
 	prompt.Facts = req.Turn.Facts
+	prompt.Capabilities = req.Turn.CapabilityGuide
 	if !req.Offline && e.Tools != nil {
 		prompt.Tools = e.Tools.AvailableTools(req.ToolContext)
 		if prompt.Tools == nil {
@@ -941,6 +967,21 @@ func formatEvidence(name string, result ai.ToolResult) string {
 		return "[TOOL FAILED: " + name + "]\n" + result.Content
 	}
 	return "[TOOL RESULT: " + name + "]\n" + result.Content
+}
+
+// applyExecError folds a tool execution error into its result without losing a
+// safe failure message the tool already produced (e.g. a permission reason or
+// an authored hint). Only an empty result falls back to a generic line; the raw
+// error cause never becomes model evidence because it may carry SQL or keys.
+func applyExecError(result ai.ToolResult, execErr error) ai.ToolResult {
+	if execErr == nil {
+		return result
+	}
+	if strings.TrimSpace(result.Content) == "" {
+		result.Content = "tool execution failed"
+	}
+	result.IsError = true
+	return result
 }
 
 // webFetchUnreadNote makes a skipped/partial forced fetch explicit instead of

@@ -164,20 +164,20 @@ func (d *Deps) getProfilePhotoCmd() dispatch.HandlerFunc {
 		}
 		target := groupPhotoTarget(cc)
 		if target == "" {
-			return &dispatch.UsageError{Message: "tag atau reply orangnya dulu ya"}
+			return &dispatch.UsageError{Message: "Tag atau reply orangnya dulu ya."}
 		}
 		canonical, _, ok := personalTarget(target)
 		if !ok {
-			return &dispatch.UsageError{Message: "cuma bisa ambil foto profil orang (bukan grup/saluran)"}
+			return &dispatch.UsageError{Message: "Cuma bisa ambil foto profil orang (bukan grup/saluran)."}
 		}
 		// Everything below this line may reach the network, so every
 		// configuration gap is answered BEFORE the fetch.
 		if d.Media == nil {
-			return &dispatch.UsageError{Message: "pengiriman media belum siap"}
+			return &dispatch.UsageError{Message: "Pengiriman media belum siap, coba lagi nanti."}
 		}
 		native := groupNativeOf(d)
 		if native == nil {
-			return &dispatch.UsageError{Message: "fitur foto profil belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "Fitur foto profil belum siap, coba lagi nanti."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -187,7 +187,7 @@ func (d *Deps) getProfilePhotoCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("getpp: %w", err)
 		}
 		if !ok || len(data) == 0 {
-			return &dispatch.UsageError{Message: "gabisa, dia ga pake foto profil"}
+			return &dispatch.UsageError{Message: "Gabisa, dia ga pakai foto profil."}
 		}
 		env := cc.Envelope
 		if err := d.Media.SendImage(ctx, env.ChatJID, "", "", data); err != nil {
@@ -209,11 +209,11 @@ func (d *Deps) getGroupProfilePhotoCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "command ini cuma buat di grup"}
 		}
 		if d.Media == nil {
-			return &dispatch.UsageError{Message: "pengiriman media belum siap"}
+			return &dispatch.UsageError{Message: "Pengiriman media belum siap, coba lagi nanti."}
 		}
 		native := groupNativeOf(d)
 		if native == nil {
-			return &dispatch.UsageError{Message: "fitur foto profil belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "Fitur foto profil belum siap, coba lagi nanti."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -223,7 +223,7 @@ func (d *Deps) getGroupProfilePhotoCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("getppgc: %w", err)
 		}
 		if !ok || len(data) == 0 {
-			return &dispatch.UsageError{Message: "gabisa, group ga punya foto profil"}
+			return &dispatch.UsageError{Message: "Gabisa, grup ga punya foto profil."}
 		}
 		if err := d.Media.SendImage(ctx, env.ChatJID, "", "", data); err != nil {
 			return fmt.Errorf("getppgc send: %w", err)
@@ -243,20 +243,20 @@ func (d *Deps) inviteInfoCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		m := inviteLinkRe.FindStringSubmatch(strings.TrimSpace(env.RawArgs))
 		if m == nil {
-			return &dispatch.UsageError{Message: "kirim link grup yang valid: https://chat.whatsapp.com/..."}
+			return &dispatch.UsageError{Message: "Kirim link grup yang valid: https://chat.whatsapp.com/..."}
 		}
 		code := m[1]
 		if len(code) > maxInviteCodeLen {
-			return &dispatch.UsageError{Message: "kode link grup kepanjangan, cek lagi ya"}
+			return &dispatch.UsageError{Message: "Kode link grup kepanjangan, cek lagi ya."}
 		}
 		// Cancelled / unreplyable / unconfigured are all answered before the
 		// client call.
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "info grup belum siap - balasan belum terpasang"}
+			return &dispatch.UsageError{Message: "Info grup belum siap, coba lagi nanti."}
 		}
 		native := groupNativeOf(d)
 		if native == nil {
-			return &dispatch.UsageError{Message: "info grup belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "Info grup belum siap, coba lagi nanti."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -316,16 +316,16 @@ func renderInviteInfo(det GroupInviteDetail, code string) string {
 	if desc == "" {
 		desc = "Tidak ada deskripsi"
 	}
-	var b strings.Builder
-	b.WriteString("*Info Grup (undangan)*\n")
-	fmt.Fprintf(&b, "- Nama: %s\n", boundRunes(subjectOr(det.Subject, "Tanpa Subjek"), inviteSubjectRuneCap))
-	fmt.Fprintf(&b, "- ID: %s\n", det.JID)
-	fmt.Fprintf(&b, "- Dibuat: %s\n", created)
-	fmt.Fprintf(&b, "- Pembuat: %s\n", inviteOwnerLabel(det.Owner))
-	fmt.Fprintf(&b, "- Anggota: %d\n", det.Size)
-	fmt.Fprintf(&b, "- Pengumuman: %s\n", yesNo(det.Announce))
-	fmt.Fprintf(&b, "- Terkunci: %s\n", yesNo(det.Locked))
-	fmt.Fprintf(&b, "- Deskripsi: %s\n", boundRunes(desc, inviteTopicRuneCap))
-	fmt.Fprintf(&b, "- Link: https://chat.whatsapp.com/%s", code)
-	return boundRunes(b.String(), waTextCapRunes)
+	text := uiCard("INFO GRUP",
+		uiFact("Nama", boundRunes(subjectOr(det.Subject, "Tanpa Subjek"), inviteSubjectRuneCap)),
+		uiFact("ID", det.JID),
+		uiFact("Dibuat", created),
+		uiFact("Pembuat", inviteOwnerLabel(det.Owner)),
+		uiFact("Anggota", fmt.Sprintf("%d", det.Size)),
+		uiFact("Pengumuman", yesNo(det.Announce)),
+		uiFact("Terkunci", yesNo(det.Locked)),
+		uiFact("Deskripsi", boundRunes(desc, inviteTopicRuneCap)),
+		uiFact("Link", "https://chat.whatsapp.com/"+code),
+	)
+	return boundRunes(text, waTextCapRunes)
 }

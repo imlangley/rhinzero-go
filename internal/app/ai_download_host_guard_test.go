@@ -14,8 +14,8 @@ func TestAIAudioDownloadUnknownHostNeverExecutes(t *testing.T) {
 			a, _, media, exec := matrixDownloadApp(t, matrixFixture{})
 			bridgeWireAction(t, a, bridgeActionCall(t, "action_ytdlp", `{"url":"`+raw+`","type":"`+shape+`","msg":"download"}`))
 			event := dmEvent("unapproved-audio-"+shape, passiveChat, passiveUser, ".rhin unduh "+raw)
-			if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultFailed {
-				t.Fatalf("rejected download=%v, want failed", got)
+			if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultOK {
+				t.Fatalf("rejected download=%v, want the no-work usage outcome", got)
 			}
 			if exec.count() != 0 || len(media.sends) != 0 {
 				t.Fatalf("unapproved host executed: cli=%d media=%d", exec.count(), len(media.sends))

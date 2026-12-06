@@ -50,7 +50,7 @@ func newTimeCurrentTimeTool(c *Catalog) ai.Tool {
 			"Default timezone is Asia/Jakarta (WIB).",
 		parameters: json.RawMessage(`{"type":"object","properties":{
 			"timezone":{"type":"string","description":"IANA timezone. Default Asia/Jakarta for WIB."},
-			"format":{"type":"string","enum":["YYYY-MM-DD HH:mm:ss","YYYY-MM-DD","h:mm A"],"description":"Output format. Default YYYY-MM-DD HH:mm:ss."}
+			"format":{"type":"string","enum":["YYYY-MM-DD HH:mm:ss","YYYY-MM-DD","h:mm A"],"description":"Output format. Omit for the readable default with weekday and zone; an explicit format is returned exactly with no weekday/zone suffix."}
 		}}`),
 		run: func(ctx context.Context, c *Catalog, _ ai.ToolContext, rawArgs json.RawMessage) (string, error) {
 			if len(rawArgs) > timeArgsMaxByte {
@@ -78,12 +78,15 @@ func newTimeCurrentTimeTool(c *Catalog) ai.Tool {
 			}
 			now := c.now().In(loc)
 			format := strings.TrimSpace(args.Format)
-			if format == "" {
-				format = "YYYY-MM-DD HH:mm:ss"
+			if format != "" {
+				if layout, ok := timeFormatLayouts[format]; ok {
+					// An explicit format is returned exactly, with no weekday
+					// or zone suffix appended.
+					return now.Format(layout), nil
+				}
 			}
-			if layout, ok := timeFormatLayouts[format]; ok && format != "YYYY-MM-DD HH:mm:ss" {
-				return now.Format(layout), nil
-			}
+			// Omitted (or unknown) format keeps the readable default that
+			// carries the Indonesian weekday and the resolved zone.
 			return now.Format("2006-01-02 15:04:05") +
 				" (" + indonesianWeekday[now.Weekday()] + ", " + loc.String() + ")", nil
 		},

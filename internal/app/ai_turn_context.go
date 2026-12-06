@@ -73,6 +73,9 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	// matched-envelope check so a stale/foreign turn cannot carry it forward.
 	turn.GroupFacts = nil
 	turn.Mentioned = nil
+	// Caller-supplied capability index is never trusted: clear it before the
+	// matched-envelope check, then rebuild it only from the live router.
+	turn.CapabilityGuide = ""
 	a.mu.Lock()
 	wiring := a.pending
 	a.mu.Unlock()
@@ -134,6 +137,10 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 			}
 		}
 	}
+	// Registered-feature knowledge is separate from the per-turn executable
+	// tools: build it from the frozen router after the trusted access facts are
+	// resolved, so guard filtering matches what the dispatcher would allow.
+	turn.CapabilityGuide = a.aiCapabilityGuide(wiring, env, turn)
 	turn.Actions = nil
 	if a.Store != nil {
 		actions, err := a.Store.ListBotActions(ctx, env.ChatJID, req.SenderJID)

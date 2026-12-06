@@ -373,7 +373,7 @@ func TestGetppgcNoPhotoIsUsageError(t *testing.T) {
 	err := d.getGroupProfilePhotoCmd()(context.Background(), grpCC(
 		ingest.Envelope{MessageID: "g4", ChatJID: grpGroupJID, IsGroup: true}, &captureMessenger{}))
 	var ue *dispatch.UsageError
-	if !errors.As(err, &ue) || !strings.Contains(ue.Message, "group ga punya foto profil") {
+	if !errors.As(err, &ue) || !strings.Contains(ue.Message, "grup ga punya foto profil") {
 		t.Fatalf("want group no-photo UsageError, got %v", err)
 	}
 }
@@ -493,7 +493,7 @@ func TestRenderInviteInfoFallbacks(t *testing.T) {
 	if !strings.Contains(out, "Tanpa Subjek") || !strings.Contains(out, "Tidak ada deskripsi") {
 		t.Fatalf("missing fallbacks:\n%s", out)
 	}
-	if !strings.Contains(out, "- Pembuat: -") {
+	if !strings.Contains(out, "Pembuat: -") {
 		t.Fatalf("unknown owner not rendered as '-':\n%s", out)
 	}
 }

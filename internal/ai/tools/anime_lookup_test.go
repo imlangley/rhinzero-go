@@ -158,6 +158,37 @@ func TestAnimeLookupNon2xxCancelUnknownAndCap(t *testing.T) {
 	}
 }
 
+func TestAnimeNoResultIsNotSuccess(t *testing.T) {
+	// A provider answer with no entries is reported as a failed tool, not a
+	// successful one: every no-result formatter returns "Anime failed: ..." with
+	// a nil error, so the wrapper must still mark IsError and skip the counter.
+	c := animeHTTP(t, func(r *http.Request) (int, string) {
+		if r.URL.Hostname() == "graphql.anilist.co" {
+			return 200, `{"data":{"Page":{"media":[]}}}`
+		}
+		return 200, `{"data":[]}` // Jikan: empty result set
+	})
+	for _, args := range []string{
+		`{"action":"search","query":"judul yang tidak ada xyz"}`,
+		`{"action":"top"}`,
+		`{"action":"seasonal"}`,
+	} {
+		state := NewTurnState()
+		res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, state, ai.ToolCall{
+			Name: "anime_manga_lookup", Arguments: json.RawMessage(args),
+		})
+		if err != nil {
+			t.Fatalf("%s: execute err %v", args, err)
+		}
+		if !res.IsError || !strings.Contains(strings.ToLower(res.Content), "anime failed") {
+			t.Fatalf("%s: no-result must be IsError with safe text, got %+v", args, res)
+		}
+		if n := state.Successes("anime_manga_lookup"); n != 0 {
+			t.Fatalf("%s: no-result counted as %d successes", args, n)
+		}
+	}
+}
+
 func TestWebFetchJikanURLBridge(t *testing.T) {
 	c := animeHTTP(t, func(r *http.Request) (int, string) {
 		if r.URL.Path != "/v4/anime/1/full" {

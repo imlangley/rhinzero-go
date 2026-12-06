@@ -190,20 +190,19 @@ func TestUpdateHappyPath(t *testing.T) {
 	}
 	assertNoLeftovers(t, cur)
 
-	st := u.Status()[0]
 	// resolve() canonicalizes the binary (long path, real case), while the temp
 	// path here can be the 8.3 short form on Windows. Resolve both sides the
-	// same way; the intent is "the status names the same managed file".
+	// same way; the intent is "the result names the same managed file".
 	wantPath := cur
 	if real, err := filepath.EvalSymlinks(cur); err == nil {
 		wantPath = real
 	}
-	gotPath := st.Path
-	if real, err := filepath.EvalSymlinks(st.Path); err == nil {
+	gotPath := res.Path
+	if real, err := filepath.EvalSymlinks(res.Path); err == nil {
 		gotPath = real
 	}
-	if !st.Managed || st.Version != "2.0.0" || st.LastResult != "updated" || filepath.Clean(gotPath) != filepath.Clean(wantPath) {
-		t.Fatalf("unexpected status: %+v (cur=%q)", st, cur)
+	if filepath.Clean(gotPath) != filepath.Clean(wantPath) {
+		t.Fatalf("result path %q, want %q", res.Path, cur)
 	}
 }
 
@@ -256,12 +255,8 @@ func TestUpdateMissingBinaryFails(t *testing.T) {
 	u := newTestUpdater(binDir, srv, testTool(srv, filepath.Join(binDir, "absent")))
 
 	_, err := u.Update(context.Background(), ToolYTDLP)
-	if err == nil {
-		t.Fatal("want error for a missing binary")
-	}
-	st := u.Status()[0]
-	if !strings.HasPrefix(st.LastResult, "failed:") {
-		t.Fatalf("status should record failure, got %+v", st)
+	if !errors.Is(err, ErrVersionProbe) {
+		t.Fatalf("want ErrVersionProbe for a missing binary, got %v", err)
 	}
 }
 

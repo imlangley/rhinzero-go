@@ -30,7 +30,7 @@ func RegisterMemoryCommands(reg *dispatch.Registry, deps *Deps) error {
 		Name:        "memory",
 		Category:    "personal",
 		PrivateOnly: true,
-		Description: "Lihat/lupakan fakta pribadi yang kamu simpan (DM saja)",
+		Description: "Lihat/lupakan fakta pribadi yang lu simpan (DM saja)",
 		Handler:     deps.memoryCmd(),
 	})
 }
@@ -38,7 +38,7 @@ func RegisterMemoryCommands(reg *dispatch.Registry, deps *Deps) error {
 func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
+			return &dispatch.UsageError{Message: "Balasan belum siap, coba lagi nanti."}
 		}
 		env := cc.Envelope
 		chat := strings.TrimSpace(env.ChatJID)
@@ -46,10 +46,10 @@ func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 		// Group and foreign-scope access is denied even for an owner: facts are
 		// the current user's own private memory only.
 		if env.IsGroup || chat == "" || owner == "" || chat != owner || strings.HasSuffix(owner, "@g.us") {
-			return &dispatch.UsageError{Message: "memory pribadi cuma bisa diakses dari DM kamu sendiri."}
+			return &dispatch.UsageError{Message: "Memory pribadi cuma bisa diakses dari DM lu sendiri."}
 		}
 		if d == nil || d.DB == nil {
-			return &dispatch.UsageError{Message: "memory belum tersedia."}
+			return &dispatch.UsageError{Message: "Memory belum tersedia."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -66,18 +66,18 @@ func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 		case strings.EqualFold(fields[0], "forget"):
 			key := strings.TrimSpace(args[len(fields[0]):])
 			if key == "" {
-				return &dispatch.UsageError{Message: fmt.Sprintf("pakai `%smemory forget <key>`.", prefix)}
+				return &dispatch.UsageError{Message: fmt.Sprintf("Pakai `%smemory forget <key>`.", prefix)}
 			}
 			return d.memoryForget(ctx, cc, chat, owner, key)
 		case strings.EqualFold(fields[0], "forget-all"):
 			if len(fields) != 2 || !strings.EqualFold(fields[1], "confirm") {
 				return &dispatch.UsageError{Message: fmt.Sprintf(
-					"hapus semua fakta: `%smemory forget-all confirm` (tanpa kata confirm tidak ada yang dihapus).", prefix)}
+					"Hapus semua fakta: `%smemory forget-all confirm` (tanpa kata confirm tidak ada yang dihapus).", prefix)}
 			}
 			return d.memoryForgetAll(ctx, cc, chat, owner)
 		default:
 			return &dispatch.UsageError{Message: fmt.Sprintf(
-				"pakai `%smemory`, `%smemory forget <key>`, atau `%smemory forget-all confirm`.", prefix, prefix, prefix)}
+				"Pakai `%smemory`, `%smemory forget <key>`, atau `%smemory forget-all confirm`.", prefix, prefix, prefix)}
 		}
 	}
 }
@@ -88,11 +88,11 @@ func (d *Deps) memoryList(ctx context.Context, cc *dispatch.CommandContext, chat
 		return fmt.Errorf("memory list: %w", err)
 	}
 	if len(facts) == 0 {
-		return memoryReply(ctx, cc, "belum ada fakta pribadi yang tersimpan.")
+		return memoryReply(ctx, cc, "Belum ada fakta pribadi yang tersimpan.")
 	}
 	sort.Slice(facts, func(i, j int) bool { return facts[i].Key < facts[j].Key })
 	var b strings.Builder
-	b.WriteString("fakta pribadi yang kamu simpan (hanya untuk chat ini):\n")
+	b.WriteString("Fakta pribadi yang lu simpan (hanya untuk chat ini):\n")
 	for _, fact := range facts {
 		key := memorySafeField(fact.Key, store.MaxUserFactKeyRunes)
 		value := memorySafeField(fact.Value, store.MaxUserFactValueRunes)
@@ -101,7 +101,7 @@ func (d *Deps) memoryList(ctx context.Context, cc *dispatch.CommandContext, chat
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", key, value)
 	}
-	fmt.Fprintf(&b, "\nketik `%smemory forget <key>` untuk hapus satu, atau `%smemory forget-all confirm` untuk hapus semua.", prefix, prefix)
+	fmt.Fprintf(&b, "\nKetik `%smemory forget <key>` untuk hapus satu, atau `%smemory forget-all confirm` untuk hapus semua.", prefix, prefix)
 	return memoryReply(ctx, cc, b.String())
 }
 
@@ -118,19 +118,19 @@ func (d *Deps) memoryForget(ctx context.Context, cc *dispatch.CommandContext, ch
 		}
 	}
 	if match == "" {
-		return memoryReply(ctx, cc, "tidak ada fakta dengan key itu.")
+		return &dispatch.UsageError{Message: "Tidak ada fakta dengan key itu."}
 	}
 	update, err := d.DB.UpsertUserFacts(ctx, chat, owner, []store.UserFact{{Key: match, Value: ""}})
 	if err != nil {
 		return fmt.Errorf("memory forget: %w", err)
 	}
 	if update.Removed == 0 {
-		return memoryReply(ctx, cc, "tidak ada fakta dengan key itu.")
+		return &dispatch.UsageError{Message: "Tidak ada fakta dengan key itu."}
 	}
 	// Mutation confirmed before the reply: a later send failure must not replay
 	// the delete.
 	cc.MarkEffect()
-	return memoryReply(ctx, cc, fmt.Sprintf("fakta `%s` dihapus.", memorySafeField(match, store.MaxUserFactKeyRunes)))
+	return memoryReply(ctx, cc, fmt.Sprintf("Fakta `%s` dihapus.", memorySafeField(match, store.MaxUserFactKeyRunes)))
 }
 
 func (d *Deps) memoryForgetAll(ctx context.Context, cc *dispatch.CommandContext, chat, owner string) error {
@@ -139,7 +139,7 @@ func (d *Deps) memoryForgetAll(ctx context.Context, cc *dispatch.CommandContext,
 		return fmt.Errorf("memory forget-all: %w", err)
 	}
 	if removed == 0 {
-		return memoryReply(ctx, cc, "tidak ada fakta yang tersimpan.")
+		return &dispatch.UsageError{Message: "Tidak ada fakta yang tersimpan."}
 	}
 	cc.MarkEffect()
 	return memoryReply(ctx, cc, fmt.Sprintf("%d fakta dihapus.", removed))

@@ -1,5 +1,79 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — audit fixes, AI feature context, HEVC inline (2026-12-06)
+
+- Start: clean `main` at `d528a2facf3014197820da266427d519208698b9`;
+  read-only v1 HEAD `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+- Outcome/replay: owner top-up, ban extension, audio append, group settings and
+  personal mutations call `MarkEffect` before the receipt, so a failed reply
+  cannot replay a durable write. Bad-input/not-found personal paths return
+  `dispatch.UsageError` (full refund, no command count, one hint). Personal
+  lists page by SQL offset with stable ordering; the DM failure keeps its cause
+  and never promises an unsent future delivery.
+- Send boundary: `wa.SendProto` classifies only errors from the actual send
+  attempt. Unknown outcome (`SendAmbiguousError`) becomes no-retry at the
+  adapter; provable pre-send failures and `ErrServerReturnedError` stay
+  retryable. Dead file-stream video path removed; protocol nodes are logged by
+  tag only and pass through central redaction.
+- Logging/health/jobs: error attributes are redacted as text, URLs masked,
+  `dispatch_failed` carries `msg_id`/`sender_hash`; `/readyz` computes one
+  snapshot; expired rate limits are pruned; reminder/schedule passes use one
+  90s delivery budget with stable IDs and stale-claim recovery.
+- AI: all four prompt paths receive a runtime `[BOT CAPABILITIES]` index built
+  from the frozen router, filtered by the dispatcher's access rules and live
+  prefix. How-to questions are informational; no media/provider filter hides a
+  registered feature. Malformed action arguments are a recoverable schema error
+  with one correction attempt; a repeated failure becomes one safe Indonesian
+  no-work hint with no backend call. `action_menu` accepts the optional `msg`
+  field. Provider diagnostics log one safe record per model attempt.
+- Downloader/stickers: HEVC 8-bit `yuv420p` MP4 is now inline-eligible (H.264
+  unchanged); 10-bit/other pixel formats remain documents. The screenshot file
+  (349,467 bytes, HEVC Main `hvc1`, AAC HE-AACv2) probed `ftyp/isom`, decoded
+  audio cleanly and takes the byte-identical pass-through path. `.s`, `.swm`,
+  `.smeme`, `.triggered` and sound sticker accept documents by sniffed content
+  (not extension/MIME); sound sticker still requires a real video with audio.
+  Text/PDF spoofs are usage outcomes; RAM delivery, native PNG and
+  200 MB/100 MB/16 MiB caps are unchanged.
+- Copy/lean: fixed command copy now uses the invoking prefix, existing
+  `uiCard`/`uiFact`/`uiCommand` helpers, Indonesian labels, honest KiB/MiB
+  units, and no decorative arrows or leaked env names in regular-member hints.
+  Removed the FFmpeg legacy video cluster, updater status bookkeeping, cookie
+  hand-rolled split/join, unused broadcast constructor, duplicate AI scope and
+  write-only trace metadata.
+- Gates on the final tree: `go build ./...` PASS, `go vet ./...` PASS,
+  `golangci-lint run --concurrency 4` 0 issues, gofmt clean,
+  `git diff --check` clean, Linux/amd64 `CGO_ENABLED=0` build PASS
+  (37,746,820-byte binary in the approved temp dir). Full shuffled suite PASS
+  (`go test -p 4 -parallel 4 -count=1 -shuffle=on ./...`; final run app 383.7s,
+  commands 47.2s; log `%TEMP%\opencode\audit-final-gate3-20261206.log`). Focused repro/regression
+  tests cover replay, refunds, pagination, DM failure, send ambiguity, redaction,
+  readiness, rate-limit prune, delivery budget, AI schema recovery, capability
+  gating and sticker document input.
+- Not verified: device rendering/playback (including HEVC), real WhatsApp sends,
+  live provider behavior, race detector (no C compiler on this host), and the
+  full VPS deployment at implementation close. That phase made no
+  commit/push/deploy, service restart, data change, dependency update, persona
+  edit or downloader policy change.
+- Residual risk: HEVC pass-through is source- and file-probed but still needs
+  the operator's phone check; the capability block adds roughly 1–1.5k prompt
+  tokens per AI turn (bounded at 5,000 chars content); content sniffing is
+  intentionally stricter than the old MIME path for unsupported containers.
+- Delivery authorized by the operator on 2026-12-06: finish any remaining
+  confirmed audit findings, then commit/push/deploy. Fresh pre-delivery check:
+  local `main` and fetched `origin/main` both at `d528a2f`; 132 audit paths;
+  gofmt check across 660 existing/new Go files and `git diff --check` clean.
+  Prior final shuffled-test log has its PASS marker and no failure lines.
+  Production before update: binary `219df0010c1b`, ready 6/6, WA connected,
+  service active/running, NRestarts=0, Node inactive; memory limits unchanged.
+  The existing `deploy/update.ps1 -Apply` will perform the stopped backup,
+  atomic binary swap, cutoff update immediately before start, and verification.
+- Read-only closure review reconciled the original audit report with the final
+  diff and regression tests: no deployment blocker found in the examined
+  outcome/refund, send ambiguity, AI recovery, redaction, health and logging
+  scope. Lower-risk copy changes were not independently line-audited again;
+  prior regression/full-suite evidence remains applicable. Device/live-provider
+  behavior is still unverified, and capability token overhead is an estimate.
+
 ## IMPLEMENTED — RAM downloader, 200 MB documents / 100 MB inline video (2026-12-06)
 
 - Operator approved the proposed fast path: one downloaded file <=200,000,000

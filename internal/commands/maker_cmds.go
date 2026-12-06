@@ -124,16 +124,23 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 			meme = strings.Contains(raw, "|")
 			singleText = !meme
 		}
-		data, mime, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
+		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
+		}
+		// Content decides the sticker class: a document's declared MIME/filename
+		// is user-chosen, so a PNG/MP4 sent "as document" is still an image/video
+		// and a text file labelled image/png is refused.
+		kind := sniffStickerInput(data)
+		if kind == stickerInputNone {
+			return &dispatch.UsageError{Message: usage}
 		}
 		if meme {
 			return d.renderMemeSticker(ctx, cc, data, quotedID, top, bottom)
 		}
 		// shortcut: v1 also renders video memes; this port has no video meme
-		// renderer, so single text on non-image media stays a plain sticker.
-		if singleText && strings.HasPrefix(mime, "image/") {
+		// renderer, so single text on a real video stays a plain sticker.
+		if singleText && kind.image() {
 			return d.renderMemeSticker(ctx, cc, data, quotedID, top, bottom)
 		}
 		meta := d.stickerMetadata()
@@ -141,8 +148,7 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 			// v1 maker.js:462-506: the whole args text is the packname.
 			meta.PackName = pack
 		}
-		isVideo := strings.HasPrefix(mime, "video/") || mime == "image/gif"
-		webp, _, err := ffmpeg.ConvertToSticker(ctx, data, isVideo, meta)
+		webp, _, err := ffmpeg.ConvertToSticker(ctx, data, kind.animated(), meta)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("sticker: %w", err)
@@ -167,14 +173,17 @@ func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 			kind = q.Media.Kind
 		}
 		sender, ready := d.Media.(SoundStickerMessenger)
-		if kind != ingest.MediaVideo || !ready || d.DownloadMedia == nil {
+		// A document is a candidate too: the WhatsApp document kind says nothing
+		// about the payload (a video can be sent "as document"), so the real
+		// container is decided from the downloaded bytes below.
+		if (kind != ingest.MediaVideo && kind != ingest.MediaDocument) || !ready || d.DownloadMedia == nil {
 			return &dispatch.UsageError{Message: usage}
 		}
-		data, mime, quotedID, ok, err := d.requireMedia(ctx, cc, usage)
+		data, _, quotedID, ok, err := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return err
 		}
-		if !strings.HasPrefix(mime, "video/") {
+		if sniffStickerInput(data) != stickerInputVideo {
 			return &dispatch.UsageError{Message: usage}
 		}
 		webp, opus, durationMS, waveform, err := makeSoundSticker(ctx, data, d.stickerMetadata())
@@ -371,7 +380,7 @@ func burikPlan(env ingest.Envelope) (target ffmpeg.Format, ok bool) {
 }
 
 func (d *Deps) burikCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach gambar, video, atau audio dengan caption `.burik` (`.blur` buat blur)"
+	const usage = "reply/attach gambar, video, atau audio dengan caption `.burik` (`.blur` buat blur)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		target, ok := burikPlan(env)
@@ -466,7 +475,7 @@ func (d *Deps) renderMemeSticker(ctx context.Context, cc *dispatch.CommandContex
 }
 
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach gambar dengan caption `.smeme teks` (teks bawah) atau `.smeme teks atas | teks bawah`"
+	const usage = "reply/attach gambar dengan caption `.smeme teks` (teks bawah) atau `.smeme teks atas | teks bawah`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		// v1 renderMemeSticker throws "Sertakan teks meme" on empty text;
 		// validate it BEFORE the media fetch so a missing caption is a pure
@@ -478,6 +487,9 @@ func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
+		}
+		if !sniffStickerInput(data).image() {
+			return &dispatch.UsageError{Message: usage}
 		}
 		return d.renderMemeSticker(ctx, cc, data, quotedID, top, bottom)
 	}
@@ -498,11 +510,14 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 // ── .triggered (triggered-image, triggered-video) ──────────────────────────
 
 func (d *Deps) triggeredCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach gambar dengan caption `.triggered`"
+	const usage = "reply/attach gambar dengan caption `.triggered`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr
+		}
+		if !sniffStickerInput(data).image() {
+			return &dispatch.UsageError{Message: usage}
 		}
 		img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
 		if err != nil {

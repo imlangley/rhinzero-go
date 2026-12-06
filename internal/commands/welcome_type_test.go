@@ -40,7 +40,7 @@ func TestSetWelcomeTypeRoutesKeepV1Guards(t *testing.T) {
 // the features document and optional text in the settings row.
 func TestSetWelcomeTypeAndTextPersist(t *testing.T) {
 	h := newGIHarness(t)
-	if out := h.reply("setwelcome", "text Hai <members>"); !strings.Contains(out, "template tersimpan") {
+	if out := h.reply("setwelcome", "text Hai <members>"); !strings.Contains(out, "Template tersimpan") {
 		t.Fatalf("text reply = %q", out)
 	}
 	if f := welcomeFeatures(t, h); f.WelcomeType != "text" {

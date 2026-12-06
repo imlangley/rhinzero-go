@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
@@ -316,5 +317,17 @@ func TestQCReplyUsesStoredProfileName(t *testing.T) {
 	}
 	if in.SenderName != "Dimas" {
 		t.Fatalf("profile name = %q, want Dimas", in.SenderName)
+	}
+}
+
+// TestQCTooLongTextUsesSpacedLimit guards the old "maks512" concat: the limit
+// copy must keep its space between the word and the number.
+func TestQCTooLongTextUsesSpacedLimit(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	long := strings.Repeat("a", maxMediaToolText+1)
+	_, err := h.m.deps.iosQuoteInput(context.Background(), ingest.Envelope{}, long, "")
+	ue := requireUsage(t, err)
+	if !strings.Contains(ue.Message, "maks 512 karakter") || strings.Contains(ue.Message, "maks512") {
+		t.Fatalf("too-long copy = %q, want spaced limit", ue.Message)
 	}
 }

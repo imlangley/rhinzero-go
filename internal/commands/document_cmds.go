@@ -118,9 +118,9 @@ func classifyExtractErr(err error) error {
 	case errors.Is(err, document.ErrEmpty):
 		return &dispatch.UsageError{Message: "file PDF-nya kosong atau ga kebaca."}
 	case errors.Is(err, document.ErrTooLarge):
-		return &dispatch.UsageError{Message: "PDF kegedean. maksimal 15 MB."}
+		return &dispatch.UsageError{Message: "PDF kegedean. maksimal 15 MiB."}
 	case errors.Is(err, document.ErrDependencyMissing):
-		return &dispatch.UsageError{Message: "fitur PDF belum tersedia di server ini (pdftotext belum dipasang)."}
+		return &dispatch.UsageError{Message: "fitur baca PDF belum tersedia. hubungi owner buat mengaktifkannya."}
 	case errors.Is(err, document.ErrRange):
 		return &dispatch.UsageError{Message: "range halaman PDF ga valid."}
 	default:
@@ -169,7 +169,7 @@ func (d *documentCommands) sendText(ctx context.Context, cc *dispatch.CommandCon
 	}
 	doc, ok := d.deps.Media.(DocumentMessenger)
 	if !ok {
-		return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen (butuh SendDocument) "}
+		return &dispatch.UsageError{Message: "hasilnya kepanjangan buat dikirim sebagai pesan, dan fitur kirim dokumen belum aktif di chat ini."}
 	}
 	fileName := document.SanitizeMeta(baseName, "pdf") + ".txt"
 	if err := doc.SendDocument(ctx, env.ChatJID, env.MessageID, fileName, "text/plain", []byte(text)); err != nil {

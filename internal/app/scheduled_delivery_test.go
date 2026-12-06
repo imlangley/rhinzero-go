@@ -27,8 +27,11 @@ func TestReminderDeliveryPassesStableIDAcrossRetry(t *testing.T) {
 	}
 	var ids []string
 	send := reminderDelivery(func(sendCtx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (wa.SendResult, error) {
-		if sendCtx != ctx || to.String() != owner || msg.GetConversation() != jobs.ReminderMessagePrefix+r.Text || extra == nil {
+		if sendCtx == nil || to.String() != owner || msg.GetConversation() != jobs.ReminderMessagePrefix+r.Text || extra == nil {
 			t.Fatal("reminder transport lost context, target or payload")
+		}
+		if _, ok := sendCtx.Deadline(); !ok {
+			t.Fatal("reminder transport lost the delivery pass budget")
 		}
 		ids = append(ids, extra.ID)
 		if len(ids) == 1 {
@@ -91,8 +94,11 @@ func TestGroupScheduleDeliveryFailureRetriesBeforeAdvance(t *testing.T) {
 	sends := 0
 	deliver := groupScheduleDelivery(transport, func(sendCtx context.Context, to types.JID, text string) (wa.SendResult, error) {
 		sends++
-		if sendCtx != ctx || to.String() != s.GroupJID || text != s.Message {
+		if sendCtx == nil || to.String() != s.GroupJID || text != s.Message {
 			t.Fatal("schedule transport lost context or payload")
+		}
+		if _, ok := sendCtx.Deadline(); !ok {
+			t.Fatal("schedule transport lost the delivery pass budget")
 		}
 		return wa.SendResult{}, nil
 	})

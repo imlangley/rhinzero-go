@@ -2,8 +2,8 @@ package observability
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -171,13 +171,70 @@ func TestCommandTimerConcurrentMarks(t *testing.T) {
 	}
 }
 
-func TestContextTrace(t *testing.T) {
-	meta := TraceMeta{MessageID: "M1", Command: "ping", ChatKind: ChatDM, SenderHash: HashSender("6281234567890@s.whatsapp.net")}
-	if len(meta.SenderHash) != 12 {
-		t.Fatalf("sender hash length = %d, want 12", len(meta.SenderHash))
+func TestHashSenderAndChatKind(t *testing.T) {
+	hash := HashSender("6281234567890@s.whatsapp.net")
+	if len(hash) != 12 {
+		t.Fatalf("sender hash length = %d, want 12", len(hash))
 	}
-	if strings.Contains(meta.SenderHash, "62812") {
+	if strings.Contains(hash, "62812") {
 		t.Fatal("sender hash must not contain raw phone digits")
+	}
+	if ChatKind(true) != ChatGroup || ChatKind(false) != ChatDM {
+		t.Fatalf("ChatKind mapping wrong: group=%q dm=%q", ChatKind(true), ChatKind(false))
+	}
+}
+
+func TestRedactStringURLs(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"invite https://chat.whatsapp.com/SyntheticCode123 now", "invite [REDACTED_URL] now"},
+		{"see https://example.com/path?token=synthetic now", "see [REDACTED_URL] now"},
+		{"bare chat.whatsapp.com/SyntheticCode123", "bare [REDACTED_URL]"},
+		{"link wa.me/6281234567890", "link [REDACTED_URL]"},
+		{"plain text stays, 42 items", "plain text stays, 42 items"},
+	}
+	for _, tc := range cases {
+		if got := RedactString(tc.in); got != tc.want {
+			t.Errorf("RedactString(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestRedactStringNodeIDs covers the defensive part of the WA slow-node leak:
+// JIDs inside a raw protocol node are masked here. Arbitrary node attribute
+// names are not distinguishable from ordinary text, so the WA adapter must
+// still strip protocol nodes before logging them.
+func TestRedactStringNodeIDs(t *testing.T) {
+	node := `<message from="6281234567890@s.whatsapp.net" name="Synthetic Person"/>`
+	if got := RedactString(node); strings.Contains(got, "6281234567890") {
+		t.Fatalf("raw node JID survived redaction: %q", got)
+	}
+}
+
+func TestRedactAttrError(t *testing.T) {
+	lg, buf := newTestLogger(t, Options{})
+	err := errors.New("send failed for 6281234567890@s.whatsapp.net token sk-syntheticSynthetic1234")
+	lg.Error("dispatch_failed", "err", err)
+
+	m := mustJSON(t, buf)
+	got, ok := m["err"].(string)
+	if !ok {
+		t.Fatalf("error attr must be a scrubbed string, got %T: %v", m["err"], m["err"])
+	}
+	if !strings.Contains(got, "send failed for") {
+		t.Errorf("error text lost: %q", got)
+	}
+	if strings.Contains(got, "6281234567890") || strings.Contains(got, "sk-syntheticSynthetic1234") {
+		t.Errorf("error text bypassed redaction: %q", got)
+	}
+}
+
+func TestRedactAttrErrorSensitiveKey(t *testing.T) {
+	lg, buf := newTestLogger(t, Options{})
+	lg.Info("login", "token", errors.New("secret sk-syntheticSynthetic1234"))
+
+	m := mustJSON(t, buf)
+	if m["token"] != Redacted {
+		t.Errorf("sensitive key with error value = %v, want %q", m["token"], Redacted)
 	}
 }
 
@@ -186,13 +243,12 @@ func BenchmarkLoggerRedacted(b *testing.B) {
 	sink.Grow(1 << 20)
 	yes := true
 	lg := NewLogger(Options{Out: &sink, RedactionEnabled: &yes})
-	ctx := WithTrace(context.Background(), TraceMeta{MessageID: "X", Command: "ping", ChatKind: ChatDM, SenderHash: "abcdef012345"})
 	timer := StartTiming("ping", ChatDM)
 	timer.Mark(StageHandler)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		lg.InfoContext(ctx, "command_complete",
+		lg.Info("command_complete",
 			"chatKind", ChatDM,
 			"jid", "6281234567890@s.whatsapp.net",
 			"timing", repToAny(timer.Snapshot()),

@@ -157,6 +157,11 @@ func runAnimeLookup(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs 
 // model as failures but must never trip the provider breaker.
 var errAnimeUsage = errors.New("anime: usage")
 
+// errAnimeNoResult marks a provider answer that carried no usable entry ("Anime
+// failed: tidak ada hasil..."). The safe text is kept as the result content but
+// the call must not be counted as a success.
+var errAnimeNoResult = errors.New("anime: no result")
+
 type animeUsageErr struct{ msg string }
 
 func (e *animeUsageErr) Error() string { return e.msg }
@@ -267,6 +272,9 @@ func runAnimeLookupRuntime(ctx context.Context, c *Catalog, _ ai.ToolContext, ra
 	case err == nil:
 		if animeFailureText(out) {
 			rt.breaker.recordFailure(rt.now())
+			// No-result/failure text is never a successful tool answer: keep the
+			// safe message but signal IsError so it is not counted as success.
+			err = errAnimeNoResult
 		} else {
 			rt.breaker.recordSuccess()
 		}

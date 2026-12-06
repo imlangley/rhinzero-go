@@ -49,7 +49,7 @@ import (
 // generic failure when the gateway base URL is missing (v1 had a default).
 func aiConfigError(err error) error {
 	if errors.Is(err, provider.ErrAPINotConfigured) {
-		return &dispatch.UsageError{Message: "API belom di set - isi RHIN_API_BASE_URL dan RHIN_API_KEY dulu ya"}
+		return &dispatch.UsageError{Message: "fitur AI belum aktif karena API gateway belum diatur. hubungi owner bot ya."}
 	}
 	return err
 }
@@ -662,7 +662,7 @@ func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope) ([]ai.Med
 		return nil, false, nil
 	}
 	if d.DownloadMedia == nil {
-		return nil, true, &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return nil, true, &dispatch.UsageError{Message: "butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
 	data, mime, err := d.DownloadMedia(ctx, target)
 	if err != nil {
@@ -693,7 +693,7 @@ func (d *Deps) extractAIDocument(ctx context.Context, env ingest.Envelope) (stri
 		return "", nil
 	}
 	if d.DownloadMedia == nil {
-		return "", &dispatch.UsageError{Message: " butuh dokumen dari pesan / reply, tapi adapter media belum siap."}
+		return "", &dispatch.UsageError{Message: "butuh dokumen dari pesan / reply, tapi adapter media belum siap."}
 	}
 	data, _, err := d.DownloadMedia(ctx, target)
 	if err != nil {
@@ -723,7 +723,7 @@ func (d *Deps) transcribeCurrentAudio(ctx context.Context, env ingest.Envelope) 
 		return "", nil
 	}
 	if d.DownloadMedia == nil {
-		return "", &dispatch.UsageError{Message: " butuh audio dari pesan, tapi adapter media belum siap."}
+		return "", &dispatch.UsageError{Message: "butuh audio dari pesan, tapi adapter media belum siap."}
 	}
 	data, _, err := d.DownloadMedia(ctx, clearQuoted(env))
 	if err != nil {
@@ -751,7 +751,7 @@ func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (
 		return "", nil
 	}
 	if d.DownloadMedia == nil {
-		return "", &dispatch.UsageError{Message: " butuh audio dari reply, tapi adapter media belum siap."}
+		return "", &dispatch.UsageError{Message: "butuh audio dari reply, tapi adapter media belum siap."}
 	}
 	// Download the quoted leaf itself. The shared adapter is quote-first, but
 	// clearing the current leaf makes the target explicit and avoids any live
@@ -1089,7 +1089,7 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 		env := cc.Envelope
 		if env.Media.Kind == ingest.MediaNone && (env.Quoted == nil || env.Quoted.Media.Kind == ingest.MediaNone) {
 			// Missing required input: not a media failure, just a usage miss.
-			return &dispatch.UsageError{Message: " reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`"}
+			return &dispatch.UsageError{Message: "reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`"}
 		}
 		prompt := env.RawArgs
 		if prompt == "" {
@@ -1113,7 +1113,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		return &dispatch.UsageError{Message: "image editor lagi ga aktif, coba lagi nanti."}
 	}
 	if d.Media == nil {
-		return &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return &dispatch.UsageError{Message: "butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
 	// v1 ai.js:350-385: the imageedit family turns a sticker source back into a
 	// real sticker with EXIF; animated stickers are rejected (isNoAnimated).
@@ -1128,7 +1128,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 	var image []byte
 	if env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone) {
 		if d.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: " butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+			return &dispatch.UsageError{Message: "butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 		}
 		data, mime, err := d.DownloadMedia(ctx, env)
 		if err != nil {

@@ -47,6 +47,8 @@ type Store interface {
 	// ExpireStaleReservations sweeps expired credit reservations; returns the
 	// number of expired transactions.
 	ExpireStaleReservations(ctx context.Context, nowMS int64) (int64, error)
+	// PruneExpiredRateLimits deletes ended per-route rate-limit windows.
+	PruneExpiredRateLimits(ctx context.Context, nowMS int64) (int64, error)
 }
 
 // Options configures New.
@@ -161,6 +163,7 @@ func (j *Janitor) loop(ctx context.Context, done chan struct{}) {
 			return
 		case <-sweepTick.C:
 			j.sweepReservations(ctx)
+			j.pruneRateLimits(ctx)
 			j.runCleanups(ctx)
 		case <-memTick.C:
 			j.memLog.tick(ctx, j.logger, false)
@@ -186,6 +189,27 @@ func (j *Janitor) sweepReservations(ctx context.Context) {
 	}
 	if expired > 0 {
 		j.logger.Info("janitor_swept_reservations", "expired", expired)
+	}
+}
+
+// pruneRateLimits removes ended rate-limit windows so idle sender+route scopes
+// do not accumulate rows forever.
+func (j *Janitor) pruneRateLimits(ctx context.Context) {
+	if j.store == nil {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	deleted, err := j.store.PruneExpiredRateLimits(sctx, time.Now().UnixMilli())
+	if err != nil {
+		if ctx.Err() != nil {
+			return // shutting down
+		}
+		j.logger.Error("janitor_rate_limit_prune_failed", "err", err)
+		return
+	}
+	if deleted > 0 {
+		j.logger.Info("janitor_pruned_rate_limits", "deleted", deleted)
 	}
 }
 

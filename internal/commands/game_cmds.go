@@ -24,13 +24,12 @@ type RichHTMLSender interface {
 }
 
 // gameHelp renders v1 buildHelp: one line per catalog entry.
-func gameHelp() string {
-	var b strings.Builder
-	b.WriteString("*game*\n")
+func gameHelp(prefix string) string {
+	rows := make([]string, 0, len(games.Games))
 	for _, g := range games.Games {
-		fmt.Fprintf(&b, "`.game %s` - %s (%s)\n", g.Name, g.Title, g.Note)
+		rows = append(rows, uiItem(uiCommand(prefix+"game "+g.Name)+" - "+g.Title+" ("+g.Note+")"))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return uiCard("GAME", rows...)
 }
 
 func registerGameCommands(reg *dispatch.Registry, deps *Deps) error {
@@ -48,13 +47,14 @@ func registerGameCommands(reg *dispatch.Registry, deps *Deps) error {
 
 func (dp *Deps) gameCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
 		arg := ""
 		if len(cc.Envelope.Args) > 0 {
 			arg = strings.ToLower(strings.TrimSpace(cc.Envelope.Args[0]))
 		}
 		// No arg, "list" or "menu" -> help text (v1 parity).
 		if arg == "" || arg == "list" || arg == "menu" {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, gameHelp())
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, gameHelp(prefix))
 		}
 		entry, ok := games.Resolve(arg)
 		if !ok {
@@ -64,14 +64,14 @@ func (dp *Deps) gameCmd() dispatch.HandlerFunc {
 			if r := []rune(shown); len(r) > 30 {
 				shown = string(r[:30])
 			}
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				fmt.Sprintf("game tidak dikenal: %q. ketik `.game` untuk daftar.", shown))
+			return &dispatch.UsageError{Message: fmt.Sprintf("Game tidak dikenal: %q. Ketik %s untuk daftar.",
+				shown, uiCommand(prefix+"game"))}
 		}
 		if dp.GameRenderer == nil {
 			// No rich-HTML adapter wired: nothing was delivered, so this is the
 			// shared usage outcome (full refund, one help message). Returning nil
 			// here would commit the lease for a game that was never sent.
-			return &dispatch.UsageError{Message: gameHelp()}
+			return &dispatch.UsageError{Message: gameHelp(prefix)}
 		}
 		sender := dp.GameRenderer
 		html, err := games.HTML(entry)

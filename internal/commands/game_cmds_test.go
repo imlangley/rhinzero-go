@@ -132,7 +132,7 @@ func TestGameHelpIsDefaultReply(t *testing.T) {
 	h := newGameHarness(t)
 	for _, args := range [][]string{nil, {"list"}, {"menu"}} {
 		got := h.reply(t, "g1", userJID, "game", args...)
-		if !strings.HasPrefix(got, "*game*") {
+		if !strings.Contains(got, "*GAME*") {
 			t.Fatalf("game %v reply = %q, want help text", args, got)
 		}
 		for _, g := range []string{"tetris", "2048", "ular", "tictactoe", "catur", "mario"} {
@@ -146,7 +146,7 @@ func TestGameHelpIsDefaultReply(t *testing.T) {
 func TestGameUnknownNameSaysSo(t *testing.T) {
 	h := newGameHarness(t)
 	got := h.reply(t, "g2", userJID, "game", "pong")
-	if !strings.Contains(got, "game tidak dikenal") || !strings.Contains(got, "pong") {
+	if !strings.Contains(got, "Game tidak dikenal") || !strings.Contains(got, "pong") {
 		t.Fatalf("unknown-game reply = %q", got)
 	}
 }
@@ -166,7 +166,7 @@ func TestGameWithoutRendererIsUsageOutcome(t *testing.T) {
 	if usage == nil {
 		t.Fatal("game without renderer must be a usage outcome (refund), not a success")
 	}
-	if len(h.msgr.replies) != 1 || !strings.HasPrefix(h.msgr.replies[0], "*game*") {
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "*GAME*") {
 		t.Fatalf("usage hint count=%d, want exactly one help text", len(h.msgr.replies))
 	}
 }

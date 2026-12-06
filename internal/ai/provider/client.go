@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +47,10 @@ type Client struct {
 	// getXtermApi: env first, then the public defaults).
 	xtermURL string
 	xtermKey string
+	// Logger, when set, gets one "completion_attempt" record per real c.call
+	// attempt. It never carries message bodies, keys, URLs, error text, names or
+	// JIDs; nil disables diagnostic logging.
+	Logger *slog.Logger
 }
 
 // New builds a Client from env; an unset RHIN_API_BASE_URL fails closed.
@@ -277,7 +283,9 @@ func (c *Client) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatRespo
 			if err := ctx.Err(); err != nil {
 				return ai.ChatResponse{}, err
 			}
+			start := time.Now()
 			resp, err := c.call(ctx, candidate, req)
+			c.logAttempt(ctx, req.Tier, candidate, attempt, time.Since(start), err)
 			if err == nil {
 				if err := ctx.Err(); err != nil {
 					return ai.ChatResponse{}, err
@@ -311,6 +319,38 @@ func (c *Client) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatRespo
 		}
 	}
 	return ai.ChatResponse{}, lastErr
+}
+
+// logAttempt emits one safe completion_attempt diagnostic for a finished
+// c.call. It never logs request/response bodies, credentials, raw provider
+// error text, names or JIDs; status is a numeric HTTP code when one is known,
+// "ok" / "timeout" / "canceled" / "error" otherwise.
+func (c *Client) logAttempt(ctx context.Context, tier ai.ModelTier, model string, attempt int, elapsed time.Duration, err error) {
+	if c.Logger == nil {
+		return
+	}
+	status := "ok"
+	switch {
+	case err == nil:
+	case errors.Is(err, context.Canceled):
+		status = "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		status = "timeout"
+	default:
+		var transient *TransientError
+		if errors.As(err, &transient) && transient.Status != 0 {
+			status = strconv.Itoa(transient.Status)
+		} else {
+			status = "error"
+		}
+	}
+	c.Logger.InfoContext(ctx, "completion_attempt",
+		slog.Int("tier", int(tier)),
+		slog.String("model", model),
+		slog.Int("attempt", attempt),
+		slog.Int64("duration_ms", elapsed.Milliseconds()),
+		slog.String("status", status),
+	)
 }
 
 // EditImage implements ai.ImageEditProvider via the real v1 image endpoint:

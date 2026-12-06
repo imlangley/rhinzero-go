@@ -145,12 +145,6 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 		chatKind = observability.ChatGroup
 	}
 	timer := observability.StartTiming(env.Command, chatKind)
-	ctx = observability.WithTrace(ctx, observability.TraceMeta{
-		MessageID:  env.MessageID,
-		Command:    env.Command,
-		ChatKind:   chatKind,
-		SenderHash: observability.HashSender(env.SenderJID),
-	})
 	// Outbound quote seam: the transport reads the original normalized
 	// envelope off the handler ctx to quote the inbound command leaf.
 	ctx = withReplyEnvelope(ctx, env)
@@ -607,7 +601,10 @@ func (d *Dispatcher) admins(ctx context.Context, env ingest.Envelope, logger *sl
 // fail logs and journals a failed dispatch.
 func (d *Dispatcher) fail(logger *slog.Logger, fin func(Result) Result, env ingest.Envelope, err error, reason string) Result {
 	logger.Error("dispatch_failed",
-		slog.String("reason", reason), slog.String("cmd", env.Command), slog.Any("err", err))
+		slog.String("reason", reason), slog.String("cmd", env.Command),
+		slog.String("msg_id", env.MessageID),
+		slog.String("sender_hash", observability.HashSender(env.SenderJID)),
+		slog.Any("err", err))
 	return fin(ResultFailed)
 }
 

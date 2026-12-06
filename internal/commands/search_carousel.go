@@ -170,7 +170,7 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		if bounded {
 			number = indexBase + len(built) + 1
 		}
-		cardBody := fmt.Sprintf("Result #%d", number)
+		cardBody := fmt.Sprintf("Hasil #%d", number)
 		if result.Body != "" {
 			cardBody += "\n" + result.Body
 		}
@@ -195,13 +195,13 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		body = fmt.Sprintf("Hasil %q (%d-%d)", query, first, last)
 	}
 	if bounded && boundedShortNote(len(built), limit, morePool) != "" {
-		body += " · coba Lagi"
+		body += " · coba lagi"
 	}
 	if skipped > 0 {
 		slog.Warn("search_carousel_partial", "skipped", skipped, "sent", len(built))
 	}
 	if nextID != "" && (!bounded || morePool || consumed < len(results)) {
-		built[len(built)-1].Buttons = []interactive.QuickReply{{Title: "Next", ID: nextID}}
+		built[len(built)-1].Buttons = []interactive.QuickReply{{Title: "Lagi", ID: nextID}}
 	}
 	msg, err := interactive.BuildCarousel(title, body, "", built)
 	if err != nil {

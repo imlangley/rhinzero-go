@@ -87,12 +87,12 @@ func TestPayloadRelayRequiresQuote(t *testing.T) {
 	if !errors.As(err, &usage) {
 		t.Fatalf("want UsageError, got %v", err)
 	}
-	// A present quote without a stored payload gets the v1 missing-store hint.
+	// A present quote without a retained payload gets the honest missing hint.
 	env := ingest.Envelope{ChatJID: relayGroup, SenderJID: userJID, Command: "colong",
 		Quoted: &ingest.QuotedMessage{}}
 	err = relayCommand(t, p, env, &relayCapture{})
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "store") {
-		t.Fatalf("missing payload = %v, want store hint", err)
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "penyimpanan") {
+		t.Fatalf("missing payload = %v, want missing hint", err)
 	}
 }
 

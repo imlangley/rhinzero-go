@@ -194,14 +194,21 @@ func TestSoundStickerRealFailures(t *testing.T) {
 	if err := d.soundStickerCmd()(context.Background(), cc); !errors.Is(err, cause) || !cc.MediaFailed() {
 		t.Fatalf("download=%v failed=%v", err, cc.MediaFailed())
 	}
-	for _, input := range [][]byte{[]byte("malformed video"), soundVideoFixture(t, 1, false)} {
-		d.DownloadMedia = fixtureDownloader(input, "video/mp4")
-		cc := &dispatch.CommandContext{Envelope: converterEnvelope("ss", ingest.MediaVideo, nil, "")}
-		err := d.soundStickerCmd()(context.Background(), cc)
-		var usage *dispatch.UsageError
-		if err == nil || errors.As(err, &usage) || !cc.MediaFailed() || media.calls != 0 {
-			t.Fatalf("process=%v failed=%v calls=%d", err, cc.MediaFailed(), media.calls)
-		}
+	// A spoofed/non-media payload is bad input now: content is sniffed, so the
+	// declared video MIME cannot push garbage into the encoder. One usage
+	// outcome, no charge, no send.
+	d.DownloadMedia = fixtureDownloader([]byte("malformed video"), "video/mp4")
+	cc = &dispatch.CommandContext{Envelope: converterEnvelope("ss", ingest.MediaVideo, nil, "")}
+	var usage *dispatch.UsageError
+	if err := d.soundStickerCmd()(context.Background(), cc); !errors.As(err, &usage) || cc.MediaFailed() || media.calls != 0 {
+		t.Fatalf("spoofed video=%v failed=%v calls=%d", err, cc.MediaFailed(), media.calls)
+	}
+	// A real video container with no audio is genuine processing failure, not a
+	// usage outcome: the bytes are real, the audio stage is what fails.
+	d.DownloadMedia = fixtureDownloader(soundVideoFixture(t, 1, false), "video/mp4")
+	cc = &dispatch.CommandContext{Envelope: converterEnvelope("ss", ingest.MediaVideo, nil, "")}
+	if err := d.soundStickerCmd()(context.Background(), cc); err == nil || errors.As(err, &usage) || !cc.MediaFailed() || media.calls != 0 {
+		t.Fatalf("no-audio video=%v failed=%v calls=%d", err, cc.MediaFailed(), media.calls)
 	}
 	media.err = errors.New("send failed")
 	d.DownloadMedia = fixtureDownloader(soundVideoFixture(t, 1, true), "video/mp4")

@@ -105,21 +105,29 @@ func TestAIParityMemorySensitiveOversizeAndForget(t *testing.T) {
 	c := memoryCatalog(t)
 	tc := memoryTC(true)
 	args := `{"facts":[{"key":"password","value":"rahasia-sangat-pribadi"},{"key":"nomor hp","value":"081234567890"}]}`
-	out, failed := runMemory(t, c, tc, args)
-	if failed {
-		t.Fatalf("sensitive batch failed: %q", out)
+	res, err := c.ExecuteCall(context.Background(), tc, NewTurnState(), ai.ToolCall{
+		Name: "memory_save", Arguments: json.RawMessage(args),
+	})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	// A batch where every fact is refused must not be reported as success.
+	if !res.IsError {
+		t.Fatalf("all-rejected batch must be an error tool result: %+v", res)
 	}
 	var counters struct {
-		Rejected int `json:"rejected"`
-		Added    int `json:"added"`
-		Removed  int `json:"removed"`
+		OK       bool   `json:"ok"`
+		Status   string `json:"status"`
+		Rejected int    `json:"rejected"`
+		Added    int    `json:"added"`
+		Removed  int    `json:"removed"`
 	}
-	if err := json.Unmarshal([]byte(out), &counters); err != nil || counters.Rejected != 2 || counters.Added != 0 {
-		t.Fatalf("sensitive counters = %q err %v", out, err)
+	if err := json.Unmarshal([]byte(res.Content), &counters); err != nil || counters.Rejected != 2 || counters.Added != 0 || counters.OK || counters.Status != "rejected" {
+		t.Fatalf("sensitive counters = %q err %v", res.Content, err)
 	}
 	for _, leak := range []string{"rahasia-sangat-pribadi", "081234567890", "password", "hp"} {
-		if strings.Contains(out, leak) {
-			t.Fatalf("sensitive value leaked: %q", out)
+		if strings.Contains(res.Content, leak) {
+			t.Fatalf("sensitive value leaked: %q", res.Content)
 		}
 	}
 	facts, _ := c.opts.DB.ListUserFacts(context.Background(), tc.ChatJID, tc.SenderJID)
@@ -130,16 +138,60 @@ func TestAIParityMemorySensitiveOversizeAndForget(t *testing.T) {
 	if _, failed := runMemory(t, c, tc, `{"facts":[{"key":"hobi","value":"membaca"}]}`); failed {
 		t.Fatal("save failed")
 	}
-	out, failed = runMemory(t, c, tc, `{"facts":[{"key":"hobi","value":""}]}`)
+	out, failed := runMemory(t, c, tc, `{"facts":[{"key":"hobi","value":""}]}`)
 	if failed {
 		t.Fatalf("forget failed: %q", out)
 	}
-	if err := json.Unmarshal([]byte(out), &counters); err != nil || counters.Removed != 1 {
+	if err := json.Unmarshal([]byte(out), &counters); err != nil || counters.Removed != 1 || counters.Status != "removed" {
 		t.Fatalf("forget counters = %q err %v", out, err)
 	}
 	facts, _ = c.opts.DB.ListUserFacts(context.Background(), tc.ChatJID, tc.SenderJID)
 	if len(facts) != 0 {
 		t.Fatalf("forget did not remove fact: %+v", facts)
+	}
+}
+
+func TestAIParityMemoryTruthfulStatus(t *testing.T) {
+	c := memoryCatalog(t)
+	tc := memoryTC(true)
+
+	// Removing a key that does not exist is a truthful no-op, not "saved".
+	out, failed := runMemory(t, c, tc, `{"facts":[{"key":"tidak-ada","value":""}]}`)
+	if failed {
+		t.Fatalf("absent-key remove failed: %q", out)
+	}
+	var s struct {
+		OK       bool   `json:"ok"`
+		Status   string `json:"status"`
+		Removed  int    `json:"removed"`
+		Rejected int    `json:"rejected"`
+	}
+	if err := json.Unmarshal([]byte(out), &s); err != nil || s.Status != "noop" || s.Removed != 0 || !s.OK {
+		t.Fatalf("absent-key remove = %q err %v", out, err)
+	}
+
+	// A mixed batch is partial: one saved, one refused, and not a full success.
+	res, err := c.ExecuteCall(context.Background(), tc, NewTurnState(), ai.ToolCall{
+		Name:      "memory_save",
+		Arguments: json.RawMessage(`{"facts":[{"key":"hobi","value":"membaca"},{"key":"password","value":"rahasia"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("partial batch must not be a hard error: %+v", res)
+	}
+	var p struct {
+		OK       bool   `json:"ok"`
+		Status   string `json:"status"`
+		Saved    int    `json:"saved"`
+		Rejected int    `json:"rejected"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &p); err != nil || p.Status != "partial" || p.Saved != 1 || p.Rejected != 1 || p.OK {
+		t.Fatalf("partial batch = %q err %v", res.Content, err)
+	}
+	if strings.Contains(res.Content, "rahasia") || strings.Contains(res.Content, "membaca") {
+		t.Fatalf("fact values leaked in status: %q", res.Content)
 	}
 }
 

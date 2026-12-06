@@ -186,7 +186,9 @@ ai:
 	s.aiQ = make(map[string][]func(context.Context))
 	s.aiBusy = make(map[string]bool)
 	s.aiQueued = 0
-	s.logger.Warn("scheduler_jobs_dropped", "reason", "cancelled", "dropped_total", s.dropped)
+	if s.dropped > 0 {
+		s.logger.Warn("scheduler_jobs_dropped", "reason", "cancelled", "dropped_total", s.dropped)
+	}
 }
 
 // runLane drains a bounded lane until the context ends. runJobTimed applies the

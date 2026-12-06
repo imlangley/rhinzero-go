@@ -151,6 +151,9 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 			}
 			return fmt.Errorf("setdata audio: %w", err)
 		}
+		// The append is durable: a failed receipt below must not replay this
+		// frame into a duplicate entry.
+		cc.MarkEffect()
 		env := cc.Envelope
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 			fmt.Sprintf("audio udah disimpen ke %s\n\naudio: %s", list, audioURL))

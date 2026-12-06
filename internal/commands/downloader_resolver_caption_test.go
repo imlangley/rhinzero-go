@@ -29,7 +29,7 @@ func TestDownloadCaptionFieldsClampAndControlStrip(t *testing.T) {
 	for _, want := range []string{
 		"*TIKTOK*", "File: Judul bersih", "Uploader: @akun",
 		"Views: 1.5K", "Likes: 2.0M", "Duration: 1:01:01",
-		"Uploaded: 2026-11-25", "Format: mp4", "Size: 2.0 KB",
+		"Uploaded: 2026-11-25", "Format: mp4", "Size: 2.0 KiB",
 	} {
 		if !strings.Contains(caption, want) {
 			t.Errorf("caption missing %q: %s", want, caption)

@@ -1105,3 +1105,20 @@ func contains(xs []string, want string) bool {
 	}
 	return false
 }
+
+func TestDownloadExtraCopyHidesEnvAndLeadingSpaces(t *testing.T) {
+	if strings.Contains(spotifyUnavailableHint, "XTERM") || strings.Contains(spotifyUnavailableHint, "API_KEY") {
+		t.Fatalf("spotify unavailable copy leaks an env name: %q", spotifyUnavailableHint)
+	}
+	for name, s := range map[string]string{
+		"mediaFireUsage": mediaFireUsage,
+		"spotifyUsage":   spotifyUsage,
+		"gitCloneUsage":  gitCloneUsage,
+		"ytdlUsage":      ytdlUsage,
+		"ytdlPickerText": ytdlPickerText("https://youtu.be/x"),
+	} {
+		if strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") {
+			t.Errorf("%s has a leading/trailing space: %q", name, s)
+		}
+	}
+}

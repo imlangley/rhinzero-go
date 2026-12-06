@@ -372,3 +372,73 @@ func TestPackMetaOwnerRouteSetsGlobalIdentity(t *testing.T) {
 		t.Fatalf("after reset name = %q", meta.Name)
 	}
 }
+
+func TestPackCopyUsesInvokingPrefixAndExplicitCounts(t *testing.T) {
+	all := []pack.PackInfo{{Number: 1, Name: "Tim", Total: 3, Animated: 1}}
+	msg := buildPackPicker("!", all, packListBody(all, 1, "!"), 1)
+	if msg == nil {
+		t.Fatal("picker built nothing")
+	}
+	_, rows := packPickerRows(t, msg)
+	if len(rows) != 1 || rows[0].ID != "!pack send 1" {
+		t.Fatalf("rows = %+v, want id !pack send 1", rows)
+	}
+	for _, want := range []string{"3 stiker", "1 animasi"} {
+		if !strings.Contains(rows[0].Title, want) {
+			t.Errorf("row title %q missing %q", rows[0].Title, want)
+		}
+	}
+	if strings.ContainsAny(rows[0].Title, "◀▶") {
+		t.Errorf("row title %q still carries a decorative arrow", rows[0].Title)
+	}
+
+	list := renderPackList(all, "!")
+	if !strings.Contains(list, "!pack send 1") || strings.Contains(list, ".pack send") {
+		t.Errorf("text list prefix wrong:\n%s", list)
+	}
+	hint := packEmptyHint("!")
+	for _, want := range []string{"!s", "!smeme", "!pinstik"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("empty hint %q missing %q", hint, want)
+		}
+	}
+}
+
+func TestPackPickerNavigationHasNoArrows(t *testing.T) {
+	all := make([]pack.PackInfo, 0, 10)
+	for i := 1; i <= 10; i++ {
+		all = append(all, pack.PackInfo{Number: i, Name: "pack", Total: i, Animated: 0})
+	}
+	msg := buildPackPicker("!", all, packListBody(all, 1, "!"), 1)
+	_, rows := packPickerRows(t, msg)
+	foundNav := false
+	for _, row := range rows {
+		if strings.ContainsAny(row.Title, "◀▶") {
+			t.Errorf("navigation title %q still carries a decorative arrow", row.Title)
+		}
+		if row.ID == "!pack list 2" {
+			foundNav = true
+		}
+	}
+	if !foundNav {
+		t.Fatal("first page has no next-page row")
+	}
+}
+
+func TestPackMetaHelpUsesInvokingPrefix(t *testing.T) {
+	h := newPackHarness(t, &fakePackTransport{})
+	route, _ := h.router.Lookup("packmeta")
+	env := ingest.Envelope{
+		MessageID: "pm1", ChatJID: userJID, SenderJID: userJID,
+		Prefix: "!", Command: "packmeta",
+	}
+	if err := route.Spec.Handler(context.Background(), &dispatch.CommandContext{
+		Envelope: env, Reply: h.msgr, IsOwner: true,
+	}); err != nil {
+		t.Fatalf("packmeta help: %v", err)
+	}
+	reply := h.lastReply(t)
+	if !strings.Contains(reply, "!packmeta name") || strings.Contains(reply, ".packmeta") {
+		t.Fatalf("packmeta help prefix wrong:\n%s", reply)
+	}
+}

@@ -121,9 +121,11 @@ func TestStickerSingleTextRendersBottomMeme(t *testing.T) {
 	}
 }
 
-// TestStickerSingleTextNonImageStaysPlain keeps video/other media on the plain
-// sticker path: this port has no video meme renderer.
-func TestStickerSingleTextNonImageStaysPlain(t *testing.T) {
+// TestStickerSingleTextUsesContentNotDeclaredMime pins the document policy: a
+// real PNG declared application/octet-stream (the WhatsApp "document" shape) is
+// still an image, so single text draws the meme. The declared MIME no longer
+// decides.
+func TestStickerSingleTextUsesContentNotDeclaredMime(t *testing.T) {
 	plain, err := runMemeHandler(t, "s", "")
 	if err != nil {
 		t.Fatal(err)
@@ -135,8 +137,8 @@ func TestStickerSingleTextNonImageStaysPlain(t *testing.T) {
 	if len(text.stickers) != 1 {
 		t.Fatalf("stickers = %d, want 1", len(text.stickers))
 	}
-	if !bytes.Equal(plain.stickers[0], text.stickers[0]) {
-		t.Fatal("non-image media with single text was drawn; want the plain sticker")
+	if bytes.Equal(plain.stickers[0], text.stickers[0]) {
+		t.Fatal("document PNG with single text was not drawn as a meme")
 	}
 }
 

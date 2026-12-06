@@ -115,6 +115,16 @@ func TestSearchCarouselEnvReplacesAlbumAndPager(t *testing.T) {
 	if !strings.Contains(last["quick_reply"], ".safebooru miku --geser 5 --page 2") {
 		t.Fatalf("Next id = %s", last["quick_reply"])
 	}
+	var quickReply struct {
+		DisplayText string `json:"display_text"`
+		ID          string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(last["quick_reply"]), &quickReply); err != nil {
+		t.Fatalf("quick reply params: %v", err)
+	}
+	if quickReply.DisplayText != "Lagi" {
+		t.Fatalf("carousel next label = %q, want the pager's Lagi", quickReply.DisplayText)
+	}
 	if !strings.Contains(last["cta_url"], "https://src") {
 		t.Fatalf("Source cta = %s", last["cta_url"])
 	}
@@ -243,10 +253,10 @@ func TestSearchCarouselGlobalNumberingAndProviderBody(t *testing.T) {
 		t.Fatalf("cards = %d, want %d", cardsSent, len(results))
 	}
 	cards := carouselCards(t, sent[0])
-	if got := cards[0].GetBody().GetText(); got != "Result #6\nby artist" {
+	if got := cards[0].GetBody().GetText(); got != "Hasil #6\nby artist" {
 		t.Fatalf("card 0 body = %q", got)
 	}
-	if got := cards[1].GetBody().GetText(); got != "Result #7" {
+	if got := cards[1].GetBody().GetText(); got != "Hasil #7" {
 		t.Fatalf("card 1 body = %q", got)
 	}
 }
@@ -694,10 +704,10 @@ func TestSearchCarouselSkipsFailedCandidate(t *testing.T) {
 	if len(cards) != 2 {
 		t.Fatalf("cards = %d, want 2 (one candidate skipped)", len(cards))
 	}
-	if got := cards[0].GetBody().GetText(); got != "Result #1" {
+	if got := cards[0].GetBody().GetText(); got != "Hasil #1" {
 		t.Fatalf("card 0 body = %q", got)
 	}
-	if got := cards[1].GetBody().GetText(); got != "Result #3" {
+	if got := cards[1].GetBody().GetText(); got != "Hasil #3" {
 		t.Fatalf("card 1 body = %q, want the original index", got)
 	}
 	if got := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(got, "(1-3)") {
@@ -767,7 +777,7 @@ func TestSearchCarouselPrefetchKeepsIndexOrder(t *testing.T) {
 	if len(cards) != 3 {
 		t.Fatalf("cards = %d, want 3 (two candidates skipped)", len(cards))
 	}
-	for i, want := range []string{"Result #1", "Result #3", "Result #5"} {
+	for i, want := range []string{"Hasil #1", "Hasil #3", "Hasil #5"} {
 		if got := cards[i].GetBody().GetText(); got != want {
 			t.Fatalf("card %d body = %q, want %q", i, got, want)
 		}
@@ -821,7 +831,7 @@ func TestSearchCarouselPinPagination(t *testing.T) {
 		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
 	}
 	cards := carouselCards(t, sent[0])
-	if got := cards[0].GetBody().GetText(); got != "Result #3" {
+	if got := cards[0].GetBody().GetText(); got != "Hasil #3" {
 		t.Fatalf("card 0 body = %q, want the page offset", got)
 	}
 	if got := carouselNextIDOf(t, cards); got != ".pin kucing --geser 2 --page 3" {

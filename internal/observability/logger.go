@@ -1,5 +1,5 @@
-// Package observability provides structured logging with panel/PII redaction,
-// command timing instrumentation, and typed trace context propagation.
+// Package observability provides structured logging with panel/PII redaction
+// and command timing instrumentation.
 package observability
 
 import (
@@ -93,7 +93,10 @@ func NewLogger(opts Options) *slog.Logger {
 }
 
 // redactAttrFn returns the ReplaceAttr hook applied to every handler record.
-// Sensitive keys become [REDACTED]; string values are scrubbed.
+// Sensitive keys become [REDACTED]; string values are scrubbed. Errors logged
+// via slog.Any keep their text but are normalized to a scrubbed string, so the
+// text handler and JSON handler both see redacted content instead of bypassing
+// the string-only path.
 func redactAttrFn(enabled bool) func(groups []string, a slog.Attr) slog.Attr {
 	if !enabled {
 		return nil
@@ -102,9 +105,13 @@ func redactAttrFn(enabled bool) func(groups []string, a slog.Attr) slog.Attr {
 		if isSensitiveKey(a.Key) {
 			return slog.Attr{Key: a.Key, Value: slog.StringValue(Redacted)}
 		}
-		if a.Value.Kind() == slog.KindString {
-			scrubbed := RedactString(a.Value.String())
-			return slog.Attr{Key: a.Key, Value: slog.StringValue(scrubbed)}
+		switch a.Value.Kind() {
+		case slog.KindString:
+			return slog.Attr{Key: a.Key, Value: slog.StringValue(RedactString(a.Value.String()))}
+		case slog.KindAny:
+			if err, ok := a.Value.Any().(error); ok && err != nil {
+				return slog.Attr{Key: a.Key, Value: slog.StringValue(RedactString(err.Error()))}
+			}
 		}
 		return a
 	}
@@ -153,7 +160,15 @@ var (
 	ghpRe    = regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{16,}\b`)
 	jwtRe    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b`)
 	bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
+	// urlRe masks whole URLs, including invite links and query tokens. Logs must
+	// not carry user-supplied URLs; caller-side stripping of WhatsApp protocol
+	// nodes remains the WA lane's job because arbitrary attribute names are not
+	// distinguishable from ordinary text here.
+	urlRe = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s"'<>]+|\b(?:chat\.whatsapp\.com|wa\.me)/[^\s"'<>]+`)
 )
+
+// urlRedacted is the placeholder written for a masked URL.
+const urlRedacted = "[REDACTED_URL]"
 
 // needsScrub is the fast ASCII pre-scan: if the string lacks the digits or
 // prefix characters any pattern requires, skip all regex work on the hot path.
@@ -172,6 +187,7 @@ func needsScrub(s string) bool {
 		}
 	}
 	// Token patterns have no digits requirement: probe their fixed prefixes.
+	lower := strings.ToLower(s)
 	return strings.Contains(s, "sk-") ||
 		strings.Contains(s, "eyJ") ||
 		strings.Contains(s, "ghp_") ||
@@ -179,16 +195,22 @@ func needsScrub(s string) bool {
 		strings.Contains(s, "gho_") ||
 		strings.Contains(s, "ghs_") ||
 		strings.Contains(s, "ghr_") ||
-		// case-insensitive "bearer"
-		strings.Contains(strings.ToLower(s), "bearer")
+		strings.Contains(lower, "bearer") ||
+		strings.Contains(lower, "://") ||
+		strings.Contains(lower, "www.") ||
+		strings.Contains(lower, "chat.whatsapp.com") ||
+		strings.Contains(lower, "wa.me/")
 }
 
-// RedactString masks WhatsApp JIDs, phone numbers, bearer/API tokens and JWTs
-// in free text. JIDs and phones keep their first/last three digits.
+// RedactString masks WhatsApp JIDs, phone numbers, bearer/API tokens, JWTs and
+// whole URLs in free text. JIDs and phones keep their first/last three digits.
+// URLs are replaced entirely because invite codes and query values are opaque
+// secrets; ordinary non-URL text is left untouched.
 func RedactString(s string) string {
 	if !needsScrub(s) {
 		return s
 	}
+	s = urlRe.ReplaceAllLiteralString(s, urlRedacted)
 	s = jwtRe.ReplaceAllLiteralString(s, Redacted)
 	s = skRe.ReplaceAllLiteralString(s, Redacted)
 	s = ghpRe.ReplaceAllLiteralString(s, Redacted)
