@@ -152,7 +152,7 @@ func burikProbeArgs(path string) []string {
 		"-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file,pipe",
 		"-format_whitelist", burikFormatWhitelist,
-		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration:format=duration,format_name",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration,avg_frame_rate,r_frame_rate:format=duration,format_name",
 		"-of", "json", path,
 	}
 }

@@ -85,6 +85,57 @@ func TestPrepareDownloadVideoFilePassesCompatibleThrough(t *testing.T) {
 	}
 }
 
+// TestPrepareDownloadVideoFileNormalizesHEVCTiming proves a HEVC bitstream
+// whose VPS/VUI rate disagrees with the container is rewritten to the container
+// rate while every picture packet is copied. The fixture is a clean 10fps HEVC
+// MP4 relabelled to 30fps in the bitstream; the repair must make it 10fps again.
+func TestPrepareDownloadVideoFileNormalizesHEVCTiming(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	src := optionalFFmpegForTest(t, r,
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libx265", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		"-movflags", "+faststart", "-f", "mp4")
+	in := filepath.Join(t.TempDir(), "in.mp4")
+	if err := os.WriteFile(in, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mismatch := filepath.Join(t.TempDir(), "mismatch.mp4")
+	renderVideoFile(t, r, mismatch,
+		"-i", in, "-c", "copy", "-bsf:v", "hevc_metadata=tick_rate=30",
+		"-movflags", "+faststart", "-f", "mp4")
+
+	info, err := probeDownloadVideo(context.Background(), mismatch)
+	if err != nil {
+		t.Fatalf("probe mismatch: %v", err)
+	}
+	if !hevcTimingMismatch(context.Background(), mismatch, info) {
+		t.Fatalf("fixture did not produce a timing mismatch: %+v", info)
+	}
+
+	out := filepath.Join(t.TempDir(), "prepared.mp4")
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), mismatch, out)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if !inline || prepared != out {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, out)
+	}
+	before := probeVideoPacketHashes(t, mismatch)
+	after := probeVideoPacketHashes(t, out)
+	if len(before) != len(after) {
+		t.Fatalf("video packet count changed: %d -> %d", len(before), len(after))
+	}
+	outInfo, err := probeDownloadVideo(context.Background(), out)
+	if err != nil {
+		t.Fatalf("probe output: %v", err)
+	}
+	if hevcTimingMismatch(context.Background(), out, outInfo) {
+		t.Fatal("output still declares a different bitstream frame rate")
+	}
+}
+
 // TestPrepareDownloadVideoFileLeavesUnsupportedCodecAsDocument proves a
 // decodable but non-inline codec stays a document and writes no output.
 func TestPrepareDownloadVideoFileLeavesUnsupportedCodecAsDocument(t *testing.T) {

@@ -1,5 +1,49 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IMPLEMENTED — TikTok Haze-style HEVC repair, no document fallback (2026-12-06)
+
+- Operator supplied `D:\!EDITING\Videos\haze-patch\patch2.js`: a Haze upload
+  trick that duplicates the audio track, appends a small `mdat` of 17 silent AAC
+  frames, moves `moov` behind `mdat`, and rescales the movie timescale to 1000.
+  That is an upload-avoidance layout, not a WhatsApp playback format.
+- The failing `ZSsbd431Q` source has the Haze-like signature without the exact
+  duplicate track/silent block: a 7,280-byte `free` box holding an inactive old
+  movie header, `moov` after `mdat`, AAC whose final four packets switch to an
+  `LFE+LFE2` layout, and MP4 60fps versus HEVC VPS/VUI 30fps. The two working
+  controls are HEVC 30fps with valid AAC and faststart `moov`.
+- Download preparation now:
+  - keeps HEVC 8-bit 4:2:0 inline (no document fallback for HEVC);
+  - repairs non-AAC or non-decodable AAC as before;
+  - clean-remuxes a Haze-style MP4 layout (large `free`/`skip` placeholder,
+    second `mdat`, duplicate `moov`, or `moov` after `mdat` with a non-trivial
+    free box) with `-c copy` and faststart;
+  - when HEVC VPS/VUI timing disagrees with the container frame rate, rewrites
+    only the parameter-set timing with `hevc_metadata=tick_rate=<container fps>`.
+    VFR sources (avg/r disagreement) and absent timing are left untouched.
+  - logs `download_video_prepare` with `inline`, `passthrough` and
+    `source_bytes` only; no URL, media bytes or chat identifiers.
+- Replayed the actual preparation function on the three fresh downloads:
+  working 1080p/720p pass through byte-identically; the failing source becomes
+  7,633,415 bytes, SHA-256
+  `1e1cb96b97ae9a13c332936d2b84317fa607158245af9909a57e52e85caf7e08`.
+  **798/798 video packet payload hashes remain identical**, VPS/VUI are 60fps,
+  audio is 624 valid AAC packets, and full video+audio strict decode exits 0.
+  No video re-encode, resolution change or fps change. The exact historical
+  WhatsApp upload bytes were not retained, so this is a repaired candidate, not
+  a device-proven fix.
+- Focused gates: build, ffmpeg/download/commands tests, vet and the new
+  MP4-layout/timing unit plus synthetic HEVC timing tests PASS. Full gate PASS:
+  `go build ./...`, `go vet ./...`, shuffled `go test -p 4 -parallel 4
+  -count=1 ./...` (app 397.078s, commands 48.534s, ffmpeg 8.035s),
+  `golangci-lint --concurrency 4` 0 issues, `git diff --check` clean,
+  Linux/amd64 `CGO_ENABLED=0` build PASS (37,765,323 bytes; log
+  `%TEMP%\opencode\tiktok-fix-full-gate-20261206.log`).
+- Commit/push and deployment are recorded below after completion.
+- Remaining device proof: operator retries the same URL on WhatsApp. If it still
+  fails, the remaining correlation is HEVC 60fps (the two working HEVC controls
+  are 30fps); audio/container repair would then be ruled out for that specimen.
+  No document fallback or policy change is claimed without that test.
+
 ## DEPLOYED — audit fixes, AI feature context, HEVC inline (2026-12-06)
 
 - Start: clean `main` at `d528a2facf3014197820da266427d519208698b9`;
@@ -94,8 +138,31 @@
   MemoryHigh 419,430,400 / MemoryMax 536,870,912 unchanged. Startup journal
   summary (19 structured entries): 15 INFO, 4 WARN, no ERROR; all four WARN
   were `inbound_older_than_cutoff`, consistent with the anti-backlog policy.
-  Remaining: operator phone QA (HEVC playback, menu tap, sticker documents),
-  real feature sends/live-provider behavior; readiness does not prove these.
+  Remaining at deploy verification: operator phone QA (HEVC playback, menu tap,
+  sticker documents), real feature sends/live-provider behavior; readiness
+  does not prove these. Subsequent device evidence is recorded below.
+- Operator device confirmation, 2026-12-06 at 20:51-20:52 (timezone not stated):
+  two `.tt` results were delivered as inline video and played successfully in
+  the operator's WhatsApp. Short-link IDs: `ZSs7ksVJT` (caption format
+  `bytevc1_1080p_500723-1`, 1080x1920, 15s, 937.3 KiB) and `ZSsvj6X8x`
+  (`bytevc1_720p_506255-1`, 720x1280, 12s, 778.7 KiB). This is real
+  end-to-end/device evidence for those two outputs, not just readiness or a
+  send ACK. The exact delivered files were not captured/probed in this check;
+  source format labels alone do not independently verify their codec bytes or
+  establish compatibility for all HEVC profiles/devices. No policy/code change
+  or service restart was needed. Menu taps and sticker-document QA remain open.
+- Same-day playback comparison: operator reports `ZSsbd431Q` still fails while
+  the two controls play. Fresh same-format downloads prove all three are HEVC
+  Main/hvc1/yuv420p; the failing `play` format is mislabeled H.264 upstream.
+  Its source SHA-256 is identical to the 5 December specimen. The working clips
+  are MP4/VUI30fps with valid audio; the failing one is MP4 60fps vs VPS/VUI30
+  plus malformed AAC tail. Replaying the real current preparation function
+  passes the controls through unchanged and repairs the failing audio, preserving
+  all 798 video packet payloads; repaired full decode PASS, timing mismatch
+  remains. This does not establish the phone's exact rejection reason or the
+  historical sent payload hash. Full evidence and correction of the old broad
+  HEVC claim: `docs/tiktok-mp4-forensics-20261205.md` (6 December comparison).
+  No application/policy/deployment change or WhatsApp test send in this pass.
 
 ## IMPLEMENTED — RAM downloader, 200 MB documents / 100 MB inline video (2026-12-06)
 
@@ -292,8 +359,10 @@
 ## IMPLEMENTED — fast H.264 at source resolution/fps (2026-12-05)
 
 - Operator tested the HEVC metadata-repair build: WhatsApp on the HP still
-  reports “file video bermasalah”. This is device evidence that HEVC pass-through
-  is not usable for this client; the H.264 fallback remains the working path.
+  reports “file video bermasalah”. This rejected that particular rendition;
+  the original broader inference against all HEVC was incorrect. Two other
+  HEVC clips played on 6 December (comparison above). H.264 was the working
+  fallback at this historical checkpoint, superseded by the no-transcode policy.
 - Operator requirement (correction): keep the **source resolution and frame
   rate**; do not downscale or cap fps. Earlier 720p30 experiment was wrong and
   was reverted. The only change allowed is the codec needed for device playback.
