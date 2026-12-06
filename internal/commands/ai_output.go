@@ -120,7 +120,7 @@ func NewAIOutputs(deps *Deps) *AIOutputs {
 // RememberDownloadPlatform stores only the user's successful scoped selection,
 // never a URL/body. A restart discards this waiting-link state safely.
 func (o *AIOutputs) RememberDownloadPlatform(env ingest.Envelope, platform string) error {
-	if scope := aiOutputScope(env); scope != "" && aiPlatformCommand(platform) != "" {
+	if scope := confirmScope(env); scope != "" && aiPlatformCommand(platform) != "" {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		now := time.Now()
@@ -145,7 +145,7 @@ func (o *AIOutputs) PreparePlatformDownload(env ingest.Envelope) (ingest.Envelop
 		return env, false
 	}
 	o.mu.Lock()
-	choice, exists := o.platforms[aiOutputScope(env)]
+	choice, exists := o.platforms[confirmScope(env)]
 	o.mu.Unlock()
 	if !exists || !time.Now().Before(choice.expires) {
 		return env, false
@@ -167,7 +167,7 @@ func (o *AIOutputs) PreparePlatformDownload(env ingest.Envelope) (ingest.Envelop
 
 func (o *AIOutputs) ConsumePlatformDownload(env ingest.Envelope) {
 	o.mu.Lock()
-	delete(o.platforms, aiOutputScope(env))
+	delete(o.platforms, confirmScope(env))
 	o.mu.Unlock()
 }
 
@@ -204,14 +204,6 @@ func (o *AIOutputs) Register(reg *dispatch.Registry) error {
 	return reg.Register(dispatch.RouteSpec{Name: "ai_continue", Category: "ai", Hidden: true, Description: "Lanjut percakapan AI", Handler: o.choiceHandler()})
 }
 
-func aiOutputScope(env ingest.Envelope) string {
-	chat, sender := strings.TrimSpace(env.ChatJID), strings.TrimSpace(env.SenderJID)
-	if chat == "" || sender == "" {
-		return ""
-	}
-	return chat + ":" + sender
-}
-
 func newOpaqueToken() (string, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
@@ -232,7 +224,7 @@ func (o *AIOutputs) choiceActionID(env ingest.Envelope, token string) string {
 }
 
 func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query string, text, fileName string, files []aiOutputFile) (string, error) {
-	scope := aiOutputScope(env)
+	scope := confirmScope(env)
 	if scope == "" {
 		return "", &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap, pilihan AI tidak bisa dibuat."}
 	}
@@ -262,7 +254,7 @@ func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query st
 // takePending validates chat+actor+expiry BEFORE consuming, then consumes the
 // whole sibling group so another button of the same prompt can never replay.
 func (o *AIOutputs) takePending(env ingest.Envelope, token string) (*aiPendingChoice, error) {
-	scope := aiOutputScope(env)
+	scope := confirmScope(env)
 	if scope == "" || strings.TrimSpace(token) == "" {
 		return nil, &dispatch.UsageError{Message: "pilihan AI tidak dikenal atau sudah kadaluarsa."}
 	}

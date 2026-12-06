@@ -18,6 +18,7 @@ import (
 
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
+	wabinary "go.mau.fi/whatsmeow/binary"
 	waCompanionReg "go.mau.fi/whatsmeow/proto/waCompanionReg"
 	waWa6 "go.mau.fi/whatsmeow/proto/waWa6"
 	"go.mau.fi/whatsmeow/store"
@@ -27,6 +28,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/observability"
 	appstore "github.com/imlangley/rhinzero-go/internal/store"
 )
 
@@ -66,14 +68,37 @@ type Options struct {
 	CallPolicy func() (block, reject bool)
 }
 
+// waLogNode renders a protocol node as its tag only. whatsmeow logs whole
+// stanzas at Warn/Error; their attributes carry names, URLs and bodies that
+// pattern redaction cannot mask, so the raw stanza never reaches the sink.
+type waLogNode struct{ tag string }
+
+func (n waLogNode) String() string { return "<" + n.tag + ">" }
+
+// waLogf formats one whatsmeow log line: stanza arguments collapse to their tag
+// and the shared redactor masks JIDs, phone numbers and tokens.
+func waLogf(format string, args ...any) string {
+	for i, arg := range args {
+		switch node := arg.(type) {
+		case wabinary.Node:
+			args[i] = waLogNode{tag: node.Tag}
+		case *wabinary.Node:
+			if node != nil {
+				args[i] = waLogNode{tag: node.Tag}
+			}
+		}
+	}
+	return observability.RedactString(fmt.Sprintf(format, args...))
+}
+
 // waLogger adapts *slog.Logger onto whatsmeow's waLog interface.
 type waLogger struct{ log *slog.Logger }
 
 func (l *waLogger) Sub(string) waLog.Logger   { return l }
-func (l *waLogger) Warnf(f string, a ...any)  { l.log.Warn(fmt.Sprintf(f, a...)) }
-func (l *waLogger) Errorf(f string, a ...any) { l.log.Error(fmt.Sprintf(f, a...)) }
-func (l *waLogger) Infof(f string, a ...any)  { l.log.Info(fmt.Sprintf(f, a...)) }
-func (l *waLogger) Debugf(f string, a ...any) { l.log.Debug(fmt.Sprintf(f, a...)) }
+func (l *waLogger) Warnf(f string, a ...any)  { l.log.Warn(waLogf(f, a...)) }
+func (l *waLogger) Errorf(f string, a ...any) { l.log.Error(waLogf(f, a...)) }
+func (l *waLogger) Infof(f string, a ...any)  { l.log.Info(waLogf(f, a...)) }
+func (l *waLogger) Debugf(f string, a ...any) { l.log.Debug(waLogf(f, a...)) }
 
 // Service wraps *whatsmeow.Client with the v1 close-supervisor invariants.
 // All exported methods are safe for concurrent use.

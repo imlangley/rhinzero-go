@@ -75,6 +75,14 @@ func (h *personalHarness) run(t *testing.T, cmd, rawArgs string, group bool) {
 // runAs is run with an explicit raw sender JID (e.g. a device-suffixed form).
 func (h *personalHarness) runAs(t *testing.T, cmd, rawArgs string, group bool, sender string) {
 	t.Helper()
+	if err := h.call(cmd, rawArgs, group, sender); err != nil {
+		t.Fatalf("%s handler: %v", cmd, err)
+	}
+}
+
+// call invokes the handler and returns its error so no-work branches can be
+// asserted as *dispatch.UsageError (the dispatcher owns their one hint).
+func (h *personalHarness) call(cmd, rawArgs string, group bool, sender string) error {
 	chat := userJID
 	if group {
 		chat = "120363000000000000@g.us"
@@ -91,15 +99,26 @@ func (h *personalHarness) runAs(t *testing.T, cmd, rawArgs string, group bool, s
 	case "checklist":
 		handler = h.deps.checklistCmd()
 	default:
-		t.Fatalf("unknown cmd %q", cmd)
+		return fmt.Errorf("unknown cmd %q", cmd)
 	}
 	cc := &dispatch.CommandContext{
 		Envelope: env,
 		Timer:    observability.StartTiming(cmd, observability.ChatDM),
 		Reply:    h.msgr,
 	}
-	if err := handler(context.Background(), cc); err != nil {
-		t.Fatalf("%s handler: %v", cmd, err)
+	return handler(context.Background(), cc)
+}
+
+// requirePersonalUsage asserts a no-work branch returns the one dispatcher-owned
+// hint instead of replying itself.
+func requirePersonalUsage(t *testing.T, err error, want string) {
+	t.Helper()
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("error = %v, want *dispatch.UsageError", err)
+	}
+	if !strings.Contains(usage.Message, want) {
+		t.Fatalf("usage message = %q, want %q", usage.Message, want)
 	}
 }
 
@@ -230,10 +249,10 @@ func TestRemindAddArgumentErrors(t *testing.T) {
 		{"add 400 hari|minum", "maksimal reminder 365 hari"},
 	}
 	for _, tc := range cases {
-		h.run(t, "remind", tc.args, false)
-		if got := h.msgr.last().Text; !strings.Contains(got, tc.want) {
-			t.Fatalf("args %q: reply %q, want %q", tc.args, got, tc.want)
-		}
+		requirePersonalUsage(t, h.call("remind", tc.args, false, userJID), tc.want)
+	}
+	if len(h.msgr.sent) != 0 {
+		t.Fatalf("invalid adds sent %d replies; dispatcher owns usage reply", len(h.msgr.sent))
 	}
 	if list, err := h.db.ListReminders(context.Background(), userJID, 20); err != nil || len(list) != 0 {
 		t.Fatalf("invalid adds persisted rows: %v %v", list, err)
@@ -242,10 +261,7 @@ func TestRemindAddArgumentErrors(t *testing.T) {
 
 func TestRemindAddRejectsOverlongText(t *testing.T) {
 	h := newPersonalHarness(t)
-	h.run(t, "remind", "add 10 menit|"+strings.Repeat("a", 501), false)
-	if got := h.msgr.last().Text; !strings.Contains(got, "kepanjangan") {
-		t.Fatalf("reply = %q, want length error", got)
-	}
+	requirePersonalUsage(t, h.call("remind", "add 10 menit|"+strings.Repeat("a", 501), false, userJID), "kepanjangan")
 }
 
 func TestParsePersonalDurationV1Parity(t *testing.T) {
@@ -374,10 +390,7 @@ func TestRemindDoneRejectsForeignAndMalformedIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h.run(t, "remind", "done "+other.ReminderID, false)
-	if got := h.msgr.last().Text; !strings.Contains(got, "ga ketemu") {
-		t.Fatalf("foreign done reply = %q", got)
-	}
+	requirePersonalUsage(t, h.call("remind", "done "+other.ReminderID, false, userJID), "ga ketemu")
 	// The row must be untouched.
 	list, err := h.db.ListReminders(context.Background(), "628222222222@s.whatsapp.net", 20)
 	if err != nil {
@@ -397,10 +410,7 @@ func TestRemindDoneRejectsForeignAndMalformedIDs(t *testing.T) {
 		{"1", "id reminder ga valid."},
 		{"rmd_deadbeef", "ga ketemu"},
 	} {
-		h.run(t, "remind", "delete "+tc.id, false)
-		if got := h.msgr.last().Text; !strings.Contains(got, tc.want) {
-			t.Fatalf("id %q reply = %q, want %q", tc.id, got, tc.want)
-		}
+		requirePersonalUsage(t, h.call("remind", "delete "+tc.id, false, userJID), tc.want)
 	}
 	// Table still intact.
 	if _, err := h.db.ListReminders(context.Background(), "628222222222@s.whatsapp.net", 20); err != nil {
@@ -423,10 +433,7 @@ func TestRemindCapMessage(t *testing.T) {
 	for i := 0; i < store.MaxActiveReminders; i++ {
 		h.run(t, "remind", "add 10 menit|r", false)
 	}
-	h.run(t, "remind", "add 10 menit|over", false)
-	if got := h.msgr.last().Text; !strings.Contains(got, "mentok") {
-		t.Fatalf("cap reply = %q", got)
-	}
+	requirePersonalUsage(t, h.call("remind", "add 10 menit|over", false, userJID), "mentok")
 }
 
 // ── .checklist ─────────────────────────────────────────────────────────────
@@ -496,7 +503,7 @@ func TestChecklistAddGroupDMsPreview(t *testing.T) {
 	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "*Belanja*\n- [ ] 1. beras") {
 		t.Fatalf("creation preview not DM'd: %+v", detail)
 	}
-	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "checklist lu udah jadi. detail-nya gua kirim ke DM lu ya." {
+	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "checklist lu udah jadi. detail-nya udah gua kirim ke DM lu." {
 		t.Fatalf("group ack = %+v", ack)
 	}
 }
@@ -623,10 +630,7 @@ func TestChecklistDoneRejectsBadSelectors(t *testing.T) {
 		{"chk_deadbeef", "1", "checklist ga ketemu."},
 		{"nope", "1", "id checklist ga valid."},
 	} {
-		h.run(t, "checklist", "done "+tc.id+" "+tc.sel, false)
-		if got := h.msgr.last().Text; !strings.Contains(got, tc.want) {
-			t.Fatalf("done %q %q reply = %q, want %q", tc.id, tc.sel, got, tc.want)
-		}
+		requirePersonalUsage(t, h.call("checklist", "done "+tc.id+" "+tc.sel, false, userJID), tc.want)
 	}
 	// The item stayed unchecked.
 	lists, err = h.db.ListChecklists(context.Background(), userJID, 10)

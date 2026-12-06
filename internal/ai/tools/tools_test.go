@@ -1,11 +1,13 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -441,6 +443,107 @@ func TestToolResultBudgetTruncation(t *testing.T) {
 	}
 	if len(res.Content) != 100 {
 		t.Fatalf("content len = %d, want 100", len(res.Content))
+	}
+}
+
+func TestToolResultTruncationMarked(t *testing.T) {
+	const budget = 100
+	c := newTestCatalog(t, []ai.Tool{fakeTool{
+		spec: ai.ToolSpec{Name: "big"},
+		exec: func(context.Context, ai.ToolContext, json.RawMessage) (ai.ToolResult, error) {
+			return ai.ToolResult{Content: strings.Repeat("x", 50000)}, nil
+		},
+	}}, CatalogOptions{ResultBudget: budget})
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{Name: "big"})
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if !strings.HasSuffix(res.Content, resultTruncMarker) {
+		t.Fatalf("truncated result missing marker")
+	}
+	if n := utf16Len(res.Content); n > budget {
+		t.Fatalf("marked result %d units exceeds budget %d", n, budget)
+	}
+
+	// A result that fits is returned untouched, so small structured output
+	// (e.g. a memory_save status line) never grows a marker.
+	doc := `{"ok":true,"status":"saved"}`
+	c2 := newTestCatalog(t, []ai.Tool{fakeTool{
+		spec: ai.ToolSpec{Name: "small"},
+		exec: func(context.Context, ai.ToolContext, json.RawMessage) (ai.ToolResult, error) {
+			return ai.ToolResult{Content: doc}, nil
+		},
+	}}, CatalogOptions{ResultBudget: budget})
+	res2, _ := c2.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{Name: "small"})
+	if res2.Content != doc {
+		t.Fatalf("fitting JSON altered: %q", res2.Content)
+	}
+}
+
+func TestWebToolPreservesSafeContentOnError(t *testing.T) {
+	c := NewCatalog(nil, CatalogOptions{})
+	tool := webTool{catalog: c, name: "probe", run: func(context.Context, *Catalog, ai.ToolContext, json.RawMessage) (string, error) {
+		return "safe tool message", errors.New("RAW_INTERNAL")
+	}}
+	res, err := tool.Execute(context.Background(), ai.ToolContext{}, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !res.IsError || res.Content != "safe tool message" {
+		t.Fatalf("safe content discarded: %+v", res)
+	}
+	if strings.Contains(res.Content, "RAW_INTERNAL") {
+		t.Fatalf("raw error leaked: %q", res.Content)
+	}
+	// Empty out still surfaces the authored error text the model needs.
+	hint := webTool{catalog: c, name: "probe2", run: func(context.Context, *Catalog, ai.ToolContext, json.RawMessage) (string, error) {
+		return "", errors.New("API belum di set")
+	}}
+	res2, _ := hint.Execute(context.Background(), ai.ToolContext{}, json.RawMessage(`{}`))
+	if !res2.IsError || !strings.Contains(res2.Content, "API belum di set") {
+		t.Fatalf("authored hint lost: %+v", res2)
+	}
+}
+
+func TestToolCallDiagnosticsSingleRecord(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	c := newTestCatalog(t, []ai.Tool{fakeTool{
+		spec: ai.ToolSpec{Name: "diag"},
+		exec: func(context.Context, ai.ToolContext, json.RawMessage) (ai.ToolResult, error) {
+			return ai.ToolResult{Content: "CONTENT_SHOULD_NOT_LEAK"}, nil
+		},
+	}}, CatalogOptions{Logger: logger})
+	state := NewTurnState()
+	call := ai.ToolCall{Name: "diag", Arguments: json.RawMessage(`{"q":"secret-arg"}`)}
+	if _, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, state, call); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	if _, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, state, call); !errors.Is(err, ErrDuplicateToolCall) {
+		t.Fatalf("second call: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want one diagnostic record per invocation, got %d: %s", len(lines), buf.String())
+	}
+	if strings.Contains(buf.String(), "secret-arg") || strings.Contains(buf.String(), "CONTENT_SHOULD_NOT_LEAK") {
+		t.Fatalf("diagnostics leaked args/content: %s", buf.String())
+	}
+	wantStatus := []string{"ok", "duplicate"}
+	for i, ln := range lines {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(ln), &m); err != nil {
+			t.Fatalf("record %d invalid: %v", i, err)
+		}
+		if m["msg"] != "ai_tool_call" || m["tool"] != "diag" || m["status"] != wantStatus[i] {
+			t.Fatalf("record %d fields = %v", i, m)
+		}
+		if _, ok := m["duration_ms"]; !ok {
+			t.Fatalf("record %d missing duration_ms", i)
+		}
+		if _, ok := m["truncated"]; !ok {
+			t.Fatalf("record %d missing truncated", i)
+		}
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -87,8 +86,8 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 
 func (w *waAdapter) sendProtoEffect(ctx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
 	result, err := w.sendProto(ctx, to, msg, extra)
+	markSendBoundary(ctx, err)
 	if err == nil {
-		dispatch.RecordEffect(ctx)
 		if kind, ok := botActionSendKind(msg); ok {
 			w.recordBotActions(ctx, to, []string{string(result.ID)}, kind)
 		}
@@ -98,11 +97,25 @@ func (w *waAdapter) sendProtoEffect(ctx context.Context, to types.JID, msg *waE2
 
 func (w *waAdapter) sendMediaEffect(ctx context.Context, to types.JID, spec wapkg.MediaSpec) (wapkg.SendResult, error) {
 	result, err := w.sendMedia(ctx, to, spec)
+	markSendBoundary(ctx, err)
 	if err == nil {
-		dispatch.RecordEffect(ctx)
 		w.recordBotActions(ctx, to, []string{string(result.ID)}, botActionMediaKind(spec))
 	}
 	return result, err
+}
+
+// markSendBoundary records the dispatcher outcome of ONE send attempt. An
+// acknowledged send is an effect; a possibly-delivered but unacked send
+// (wa.IsSendAmbiguous: timeout, disconnect, send-frame failure) is no-retry so
+// the deduper cannot replay it. A provably pre-send failure or a proven server
+// rejection stays retryable. A progress preamble is never replay evidence, so
+// its ambiguous delivery does not block the real attempt.
+func markSendBoundary(ctx context.Context, err error) {
+	if err == nil {
+		dispatch.RecordEffect(ctx)
+	} else if wapkg.IsSendAmbiguous(err) && !dispatch.IsProgress(ctx) {
+		dispatch.MarkNoRetry(ctx)
+	}
 }
 
 // ── dispatch.ReplyMessenger ────────────────────────────────────────────────
@@ -510,27 +523,6 @@ func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption st
 	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindVideo, Data: video, Caption: caption,
 		MimeType: videoMime(video),
-		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
-	})
-	return err
-}
-
-// SendVideoFile streams a large video from disk. The payload never enters RAM;
-// the wa sender validates the container/size and uses whatsmeow UploadReader.
-func (w *waAdapter) SendVideoFile(ctx context.Context, chatJID, quotedID, caption, path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("wa adapter: send video file: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 {
-		return errors.New("wa adapter: send video file: not a regular non-empty file")
-	}
-	if info.Size() > int64(media.MaxInlineVideoBytes) {
-		return fmt.Errorf("wa adapter: send video file: %d bytes exceeds %d", info.Size(), int64(media.MaxInlineVideoBytes))
-	}
-	_, err = w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
-		Kind: wapkg.MediaKindVideo, FilePath: path, Caption: caption,
-		MimeType: "video/mp4",
 		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
 	return err

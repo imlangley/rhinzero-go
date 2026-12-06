@@ -9,12 +9,19 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
+
+// errMemoryAllRejected marks a batch in which every requested fact was refused
+// (sensitive). The tool reports it as a failed tool so the model does not claim
+// the facts were saved; it is not persisted anywhere.
+var errMemoryAllRejected = errors.New("memory_save: all facts rejected")
 
 const memoryArgsMaxByte = 16 << 10
 
@@ -31,7 +38,7 @@ func newUserFactsTool(c *Catalog) ai.Tool {
 	return webTool{
 		catalog:     c,
 		name:        "memory_save",
-		description: "Save or remove explicit personal facts the CURRENT user just stated in direct chat, e.g. preferred nickname, hobby, city, work, food/drink preference. Input: {\"facts\":[{\"key\":string,\"value\":string}]}. Empty value removes that key. Never store phone numbers, addresses, secrets or third-party/inferred facts; do not call without the user's explicit request to remember.",
+		description: "Save or remove explicit personal facts the CURRENT user just stated in direct chat, e.g. preferred nickname, hobby, city, work, food/drink preference. Input: {\"facts\":[{\"key\":string,\"value\":string}]}. Empty value removes that key. Never store phone numbers, addresses, secrets or third-party/inferred facts; do not call without the user's explicit request to remember. The result reports status (saved|removed|partial|noop|rejected) and counters only; fact values are never echoed.",
 		parameters: json.RawMessage(`{"type":"object","properties":{
 			"facts":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}}
 		},"required":["facts"]}`),
@@ -67,13 +74,38 @@ func newUserFactsTool(c *Catalog) ai.Tool {
 			}
 			update, err := c.opts.DB.UpsertUserFacts(ctx, tc.ChatJID, tc.SenderJID, facts)
 			if err != nil {
-				return "", fmt.Errorf("memory save failed: %w", err)
+				// Safe, bounded message only; the wrapped cause may name SQL
+				// internals and must never become model evidence.
+				return "memory save failed", fmt.Errorf("memory save failed: %w", err)
+			}
+			saved := update.Added + update.Updated
+			removed := update.Removed
+			rejected := update.Rejected
+			status := "noop"
+			switch {
+			case rejected > 0 && saved == 0 && removed == 0:
+				status = "rejected" // nothing applied
+			case rejected > 0:
+				status = "partial"
+			case saved > 0:
+				status = "saved"
+			case removed > 0:
+				status = "removed"
+			}
+			// A completed write/remove must not replay after an ambiguous send.
+			if saved > 0 || removed > 0 {
+				dispatch.RecordEffect(ctx)
+				dispatch.MarkNoRetry(ctx)
 			}
 			out, _ := json.Marshal(map[string]any{
-				"ok": true, "saved": update.Added + update.Updated, "added": update.Added,
-				"updated": update.Updated, "removed": update.Removed, "rejected": update.Rejected,
-				"total": len(facts),
+				"ok": rejected == 0, "status": status,
+				"saved": saved, "added": update.Added, "updated": update.Updated,
+				"removed": removed, "rejected": rejected, "total": len(facts),
 			})
+			if status == "rejected" {
+				// Truthful failure: the model must not report these as saved.
+				return string(out), errMemoryAllRejected
+			}
 			return string(out), nil
 		},
 	}

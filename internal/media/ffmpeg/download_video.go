@@ -145,7 +145,7 @@ func malformedAudioRepairArgs() []string {
 	}
 }
 
-// probeDownloadVideo mirrors ProbeVideoFile with the safe demuxer whitelist, so
+// probeDownloadVideo uses the safe demuxer whitelist, so
 // a playlist cannot make the probe read another local file.
 func probeDownloadVideo(ctx context.Context, path string) (sourceMetadata, error) {
 	info, err := burikProbeMedia(ctx, path)
@@ -284,12 +284,12 @@ func docFallback(ctx context.Context, inputPath string) (bool, string, error) {
 }
 
 // inlineVideoCodec reports whether the video stream needs no frame decode to
-// ship inline: H.264 in 8-bit 4:2:0. yuvj420p is excluded because the previous
-// path always converted it, so it stays a document until device-verified.
+// ship inline: H.264 or HEVC in 8-bit 4:2:0. yuvj420p is excluded because the
+// previous path always converted it, so it stays a document until device-verified.
 func inlineVideoCodec(info sourceMetadata) bool {
 	return info.HasVideo &&
-		strings.EqualFold(info.VideoCodec, "h264") &&
-		strings.EqualFold(info.PixelFormat, "yuv420p")
+		strings.EqualFold(info.PixelFormat, "yuv420p") &&
+		(strings.EqualFold(info.VideoCodec, "h264") || strings.EqualFold(info.VideoCodec, "hevc"))
 }
 
 // videoPacketsComplete requires every source video packet in the prepared

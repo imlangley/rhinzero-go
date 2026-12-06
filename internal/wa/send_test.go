@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"image"
 	"image/jpeg"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"go.mau.fi/whatsmeow"
+	wabinary "go.mau.fi/whatsmeow/binary"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -291,5 +294,25 @@ func TestPTTWaveformValidation(t *testing.T) {
 	}
 	if msg.GetAudioMessage().GetWaveform() != nil {
 		t.Fatal("nil waveform was serialized")
+	}
+}
+
+// TestWALoggerOmitsRawNodeContents proves a whatsmeow warning that formats a
+// protocol node cannot leak its attributes (names, URLs, ids) into the sink.
+func TestWALoggerOmitsRawNodeContents(t *testing.T) {
+	var buf bytes.Buffer
+	l := &waLogger{log: slog.New(slog.NewTextHandler(&buf, nil))}
+	node := &wabinary.Node{Tag: "message", Attrs: wabinary.Attrs{
+		"name": "alice secret", "url": "https://example.test/private", "id": "ABCDEF123",
+	}}
+	l.Warnf("Node handling took 9s for %s", node)
+	out := buf.String()
+	for _, leaked := range []string{"alice secret", "example.test", "ABCDEF123"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("raw node leaked %q in %q", leaked, out)
+		}
+	}
+	if !strings.Contains(out, "<message>") {
+		t.Fatalf("node tag missing: %q", out)
 	}
 }

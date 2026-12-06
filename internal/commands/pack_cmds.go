@@ -44,10 +44,15 @@ import (
 
 // Sentinel usage hints. The command returns them wrapped in *dispatch.UsageError
 // so the dispatcher owns the single send + full refund.
-const (
-	packEmptyHint = "pack masih kosong - bikin sticker dulu pake .s / .smeme / .pinstik"
-	packNotReady  = "pack belum aktif "
-)
+// packNotReady is the operator-facing empty-state copy when the pack store is
+// not wired. It carries no user-fixable step, so it stays a bare status.
+const packNotReady = "pack belum aktif, coba lagi nanti"
+
+// packEmptyHint tells the user how to seed the chat's pool. The hint is a
+// function so the command prefix matches the invoking one, not a hardcoded dot.
+func packEmptyHint(prefix string) string {
+	return fmt.Sprintf("pack masih kosong - bikin sticker dulu pake %ss / %ssmeme / %spinstik", prefix, prefix, prefix)
+}
 
 // PackTransport delivers one built pack to a chat. The command layer builds the
 // pack.Bundle (ZIP + cover/tray + ordered sticker list) and hands it over; the
@@ -146,9 +151,15 @@ func packMetaCmd(pd *PackDeps) dispatch.HandlerFunc {
 			if err != nil {
 				return fmt.Errorf("pack meta: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, fmt.Sprintf(
-				"pack: *%s* by %s\n.packmeta name <teks>  .packmeta publisher <teks>  .packmeta reset",
-				meta.Name, meta.Publisher))
+			prefix := menuPrefix(env.Prefix)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiCard(
+				"PACK META",
+				uiFact("Nama", meta.Name),
+				uiFact("Publisher", meta.Publisher),
+				uiItem(uiCommand(prefix+"packmeta name <teks>")),
+				uiItem(uiCommand(prefix+"packmeta publisher <teks>")),
+				uiItem(uiCommand(prefix+"packmeta reset")),
+			))
 		}
 	}
 }
@@ -165,8 +176,9 @@ func packMetaApply(ctx context.Context, cc *dispatch.CommandContext, pd *PackDep
 	if len(env.Args) >= 2 {
 		val = strings.TrimSpace(strings.Join(env.Args[1:], " "))
 	}
+	prefix := menuPrefix(env.Prefix)
 	if val == "" || len(val) > pack.MaxPackMetaLen {
-		return &dispatch.UsageError{Message: fmt.Sprintf("pakai: .packmeta %s <teks> (maks %d)", field, pack.MaxPackMetaLen)}
+		return &dispatch.UsageError{Message: fmt.Sprintf("pakai: %spackmeta %s <teks> (maks %d karakter)", prefix, field, pack.MaxPackMetaLen)}
 	}
 	meta, err := pd.Store.Meta(ctx)
 	if err != nil {
@@ -181,7 +193,7 @@ func packMetaApply(ctx context.Context, cc *dispatch.CommandContext, pd *PackDep
 		return fmt.Errorf("pack meta set: %w", err)
 	}
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-		fmt.Sprintf(" pack %s = *%s*", field, val))
+		uiCard("PACK META", uiFact(strings.ToUpper(field), val)))
 }
 
 // packInfo prints the chat's pool aggregate (v1 pack.js getPackStats shape).
@@ -191,11 +203,16 @@ func packInfo(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 		return fmt.Errorf("pack info: %w", err)
 	}
 	if stats.Total == 0 {
-		return &dispatch.UsageError{Message: packEmptyHint}
+		return &dispatch.UsageError{Message: packEmptyHint(menuPrefix(cc.Envelope.Prefix))}
 	}
-	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, fmt.Sprintf(
-		"*%s* by %s\n%d sticker, %d animated, %d pack\nMaksimal %d sticker per pack, dibagi berurutan tanpa duplikat.",
-		stats.Name, stats.Publisher, stats.Total, stats.Animated, stats.PackCount, stats.StickersPerPack))
+	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, uiJoin(
+		uiCard("STICKER PACK",
+			uiFact("Nama", stats.Name),
+			uiFact("Publisher", stats.Publisher),
+			uiFact("Isi", fmt.Sprintf("%d sticker · %d animated · %d pack", stats.Total, stats.Animated, stats.PackCount)),
+		),
+		uiNote(fmt.Sprintf("maksimal %d sticker per pack, dibagi berurutan tanpa duplikat", stats.StickersPerPack)),
+	))
 }
 
 // packList shows the chat's packs as the native single-select picker. The text
@@ -210,7 +227,7 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps, pa
 		return fmt.Errorf("pack list: %w", err)
 	}
 	if len(packs) == 0 {
-		return &dispatch.UsageError{Message: packEmptyHint}
+		return &dispatch.UsageError{Message: packEmptyHint(menuPrefix(env.Prefix))}
 	}
 	page = clampPackPage(page, packPageCount(len(packs)))
 	if sender, ok := pd.Transport.(packInteractiveSender); ok {
@@ -225,7 +242,7 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps, pa
 			return fmt.Errorf("pack list interactive: %w", sendErr)
 		}
 	}
-	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, renderPackList(packs))
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, renderPackList(packs, menuPrefix(env.Prefix)))
 }
 
 // packInteractiveSender is forwarded by the live NewPackTransport wrapper.
@@ -296,7 +313,7 @@ func buildPackPicker(prefix string, packs []pack.PackInfo, body string, page int
 		Rows:           make([]interactive.ListRow, 0, end-start),
 	}
 	for _, p := range packs[start:end] {
-		suffix := fmt.Sprintf(" · %dst %da", p.Total, p.Animated)
+		suffix := fmt.Sprintf(" · %d stiker/%d animasi", p.Total, p.Animated)
 		section.Rows = append(section.Rows, interactive.ListRow{
 			Title: clampRunes(p.Name, max(1, 24-len([]rune(suffix)))) + suffix,
 			RowID: fmt.Sprintf("%spack send %d", prefix, p.Number),
@@ -306,13 +323,13 @@ func buildPackPicker(prefix string, packs []pack.PackInfo, body string, page int
 	nav := interactive.ListSection{Title: "Navigasi"}
 	if page > 1 {
 		nav.Rows = append(nav.Rows, interactive.ListRow{
-			Title: "◀ Halaman sebelumnya",
+			Title: "Halaman sebelumnya",
 			RowID: fmt.Sprintf("%spack list %d", prefix, page-1),
 		})
 	}
 	if page < packPageCount(len(packs)) {
 		nav.Rows = append(nav.Rows, interactive.ListRow{
-			Title: "Halaman berikutnya ▶",
+			Title: "Halaman berikutnya",
 			RowID: fmt.Sprintf("%spack list %d", prefix, page+1),
 		})
 	}
@@ -328,11 +345,11 @@ func buildPackPicker(prefix string, packs []pack.PackInfo, body string, page int
 }
 
 // renderPackList builds the text picker body from the chat's packs.
-func renderPackList(packs []pack.PackInfo) string {
+func renderPackList(packs []pack.PackInfo, prefix string) string {
 	rows := make([]string, 0, len(packs))
 	for _, p := range packs {
-		rows = append(rows, fmt.Sprintf("- %s · %d sticker (%d animated) · .pack send %d",
-			p.Name, p.Total, p.Animated, p.Number))
+		rows = append(rows, uiItem(fmt.Sprintf("%s · %d sticker (%d animated) · %s",
+			p.Name, p.Total, p.Animated, uiCommand(fmt.Sprintf("%spack send %d", prefix, p.Number)))))
 	}
 	return uiCard("STICKER PACK", rows...)
 }
@@ -358,7 +375,7 @@ func packSend(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 	bundle, err := pd.Store.BuildBundle(ctx, env.ChatJID, packNumber)
 	if err != nil {
 		if errors.Is(err, pack.ErrPackNotFound) || errors.Is(err, pack.ErrPackEmpty) {
-			return &dispatch.UsageError{Message: fmt.Sprintf("pack %d ga ada. pilih dari .pack send", packNumber)}
+			return &dispatch.UsageError{Message: fmt.Sprintf("pack %d ga ada. ketik %spack list buat lihat pilihan", packNumber, menuPrefix(env.Prefix))}
 		}
 		cc.MarkMediaFailed()
 		return fmt.Errorf("pack send: %w", err)
@@ -386,7 +403,7 @@ func packUsageList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDep
 		return fmt.Errorf("pack list: %w", err)
 	}
 	if len(packs) == 0 {
-		return &dispatch.UsageError{Message: packEmptyHint}
+		return &dispatch.UsageError{Message: packEmptyHint(menuPrefix(cc.Envelope.Prefix))}
 	}
-	return &dispatch.UsageError{Message: renderPackList(packs)}
+	return &dispatch.UsageError{Message: renderPackList(packs, menuPrefix(cc.Envelope.Prefix))}
 }

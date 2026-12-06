@@ -23,16 +23,15 @@ const (
 
 // Readiness codes (v1 health/readiness codes).
 const (
-	CodeShutdownActive    = "SHUTDOWN_ACTIVE"
-	CodePreflightFailed   = "PREFLIGHT_FAILED"
-	CodePreflightWarn     = "PREFLIGHT_WARN"
-	CodePreflightNotRun   = "PREFLIGHT_NOT_RUN"
-	CodeDependencyMissing = "DEPENDENCY_UNAVAILABLE"
-	CodeQueueNear         = "QUEUE_NEAR_CAPACITY"
-	CodeQueueSaturated    = "QUEUE_SATURATED"
-	CodeWhatsAppPairing   = "WHATSAPP_PAIRING"
-	CodeWhatsAppDown      = "WHATSAPP_DISCONNECTED"
-	CodeStoreUnavailable  = "STORE_UNAVAILABLE"
+	CodeShutdownActive   = "SHUTDOWN_ACTIVE"
+	CodePreflightFailed  = "PREFLIGHT_FAILED"
+	CodePreflightWarn    = "PREFLIGHT_WARN"
+	CodePreflightNotRun  = "PREFLIGHT_NOT_RUN"
+	CodeQueueNear        = "QUEUE_NEAR_CAPACITY"
+	CodeQueueSaturated   = "QUEUE_SATURATED"
+	CodeWhatsAppPairing  = "WHATSAPP_PAIRING"
+	CodeWhatsAppDown     = "WHATSAPP_DISCONNECTED"
+	CodeStoreUnavailable = "STORE_UNAVAILABLE"
 )
 
 // WhatsApp connection states reported by the provider hook.
@@ -57,19 +56,10 @@ type Dependencies struct {
 	StorePing func() error
 	// PreflightSnapshot returns the last preflight report (nil = not run).
 	PreflightSnapshot func() *PreflightReport
-	// DependencyStatuses reports external tool availability.
-	DependencyStatuses func() []DependencyStatus
 	// QueueStatuses reports per-queue load.
 	QueueStatuses func() []QueueStatus
 	// ReadinessTTL overrides DefaultReadinessTTL.
 	ReadinessTTL time.Duration
-}
-
-// DependencyStatus is one external tool's availability.
-type DependencyStatus struct {
-	Name     string
-	OK       bool
-	Required bool // required deps fail /readyz; optional ones only warn
 }
 
 // QueueStatus is one queue's load snapshot.
@@ -175,7 +165,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/livez":
 		h.serveLivez(w, r)
 	case "/readyz":
-		writeJSONStatus(w, h.readyzStatus(), h.readyz())
+		// Compute once: the status code and body must describe the same snapshot.
+		body := h.readyz()
+		status := http.StatusServiceUnavailable
+		if body.Ready {
+			status = http.StatusOK
+		}
+		writeJSONStatus(w, status, body)
 	default:
 		writeJSONStatus(w, http.StatusNotFound, map[string]string{"status": StatusNotFound})
 	}
@@ -214,14 +210,6 @@ func (h *Handler) serveLivez(w http.ResponseWriter, _ *http.Request) {
 		}},
 	}
 	writeJSONStatus(w, http.StatusOK, resp)
-}
-
-func (h *Handler) readyzStatus() int {
-	body := h.readyz()
-	if body.Ready {
-		return http.StatusOK
-	}
-	return http.StatusServiceUnavailable
 }
 
 func (h *Handler) readyz() *ReadinessSnapshot {
@@ -280,13 +268,6 @@ func (h *Handler) computeReadiness() *ReadinessSnapshot {
 			})
 		} else {
 			checks = append(checks, ReadinessCheck{Name: "store", Status: StatusPass, OK: true})
-		}
-	}
-
-	// dependencies
-	if h.deps.DependencyStatuses != nil {
-		for _, d := range h.deps.DependencyStatuses() {
-			checks = append(checks, dependencyCheck(d))
 		}
 	}
 
@@ -396,24 +377,6 @@ func whatsAppCheck(state string) ReadinessCheck {
 			Code: CodeWhatsAppDown, Message: "WhatsApp is disconnected.",
 			Details: map[string]any{"state": state},
 		}
-	}
-}
-
-func dependencyCheck(d DependencyStatus) ReadinessCheck {
-	if d.OK {
-		return ReadinessCheck{Name: d.Name, Status: StatusPass, OK: true}
-	}
-	if d.Required {
-		return ReadinessCheck{
-			Name: d.Name, Status: StatusFail, OK: false,
-			Code:    CodeDependencyMissing,
-			Message: d.Name + " dependency is unavailable (required).",
-		}
-	}
-	return ReadinessCheck{
-		Name: d.Name, Status: StatusWarn, OK: true,
-		Code:    CodeDependencyMissing,
-		Message: d.Name + " dependency is unavailable.",
 	}
 }
 

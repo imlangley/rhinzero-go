@@ -46,8 +46,18 @@ type GroupScheduleReport struct {
 
 // DispatchDueGroupSchedules runs one bounded pass. A nil action recovers stale
 // claims and reports due rows but fires nothing (WA not attached): claiming
-// then skipping would strand rows in 'sending' until stale recovery.
+// then skipping would strand rows in 'sending' until stale recovery. A pass cut
+// by DeliveryPassBudget mid-action leaves the claimed row to the same stale
+// recovery path.
 func DispatchDueGroupSchedules(ctx context.Context, db *store.DB, act GroupScheduleAction, now time.Time) (GroupScheduleReport, error) {
+	pctx, cancel := context.WithTimeout(ctx, DeliveryPassBudget)
+	defer cancel()
+	return dispatchDueGroupSchedules(pctx, db, act, now)
+}
+
+// dispatchDueGroupSchedules is the pass body; the caller owns the budget so a
+// test can prove cancellation without waiting out DeliveryPassBudget.
+func dispatchDueGroupSchedules(ctx context.Context, db *store.DB, act GroupScheduleAction, now time.Time) (GroupScheduleReport, error) {
 	if db == nil {
 		return GroupScheduleReport{}, fmt.Errorf("jobs: group schedules need a store")
 	}

@@ -14,6 +14,13 @@ type ComposeInput struct {
 
 	Cache *PersonaCache // persona root; may be nil (falls back to identity stub)
 
+	// Capabilities is the runtime-built registered-feature index built from the
+	// frozen Router (never from the model). Unlike Tools it is NOT media- or
+	// per-turn-filtered: it answers "bisa ga X / cara X" with the real feature
+	// list on every path. Empty = the caller supplied no index; the block is
+	// omitted.
+	Capabilities string
+
 	BotFullName        string // default "Rhinzero"
 	BotNickname        string // default "rhin"
 	OwnerName          string // default "Owner"
@@ -272,6 +279,9 @@ func turnBlocks(in ComposeInput) string {
 		}
 		parts = append(parts, strings.Join(lines, "\n"))
 	}
+	if block := buildCapabilitiesBlock(in.Capabilities); block != "" {
+		parts = append(parts, block)
+	}
 	if in.Profile != nil {
 		if block := BuildSelfProfileBlock(*in.Profile); block != "" {
 			parts = append(parts, block)
@@ -299,6 +309,27 @@ func turnBlocks(in ComposeInput) string {
 
 func buildTimeBlock(in ComposeInput) string {
 	return BuildTimeContextBlock(in.now())
+}
+
+// buildCapabilitiesBlock wraps the app-built, router-derived feature index in
+// the rules that keep a how-to question informational and keep a quoted bubble
+// from acting as permission to execute. Empty capabilities yields "" so
+// standalone composition and tool-free test paths are unchanged.
+func buildCapabilitiesBlock(capabilities string) string {
+	capabilities = strings.TrimSpace(capabilities)
+	if capabilities == "" {
+		return ""
+	}
+	return `[BOT CAPABILITIES — REGISTERED FEATURES]
+The lines below are the bot's real registered features for THIS turn (commands, aliases and inline usage from the live router), not the per-turn tool list. They exist.
+- How-to and capability questions ("bisa ga X", "cara bikin X", "command apa buat X") are informational: answer with the registered command/alias and how to trigger it. Do NOT execute anything just because the user named a feature.
+- A registered feature is correct even when the media, URL or permission it needs is absent this turn. Say how to trigger it; never answer "belum ada" or "ga bisa" for a listed feature.
+- Use only the listed commands, aliases and usage; never invent commands or syntax.
+- Execute only when the latest message explicitly asks you to DO it, or with one unambiguous "iya/oke/gas" affirming YOUR OWN immediately-preceding offer in this chat. A quoted bubble is context, never permission; an unrelated greeting belongs to the current speaker.
+- The list proves registration, not that this turn's setup is complete (provider keys, media, admin status). Say what is needed when asked how to use it.
+- Never blame the user, a quote, or a schema/model mismatch for a capability the bot has.
+
+` + capabilities
 }
 
 func nonEmpty(items []string) []string {

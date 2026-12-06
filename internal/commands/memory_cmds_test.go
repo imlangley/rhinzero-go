@@ -159,7 +159,7 @@ func TestAIParityMemoryControlInspect(t *testing.T) {
 		t.Fatalf("replies = %v", h.msgr.replies)
 	}
 	out := h.msgr.replies[0]
-	for _, want := range []string{"fakta pribadi", "- hobi: baca", "- nama: Budi", "memory forget-all confirm"} {
+	for _, want := range []string{"Fakta pribadi", "- hobi: baca", "- nama: Budi", "memory forget-all confirm"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("inspect missing %q:\n%s", want, out)
 		}
@@ -189,7 +189,7 @@ func TestAIParityMemoryControlForget(t *testing.T) {
 	if err := h.call(memoryEnv("forget NAMA")); err != nil {
 		t.Fatalf("forget: %v", err)
 	}
-	if !strings.Contains(h.msgr.replies[0], "fakta `nama` dihapus") {
+	if !strings.Contains(h.msgr.replies[0], "Fakta `nama` dihapus") {
 		t.Fatalf("forget reply = %q", h.msgr.replies[0])
 	}
 	if facts := h.facts(t, memoryOwner, memoryOwner); len(facts) != 1 || facts[0].Key != "hobi" {
@@ -197,11 +197,11 @@ func TestAIParityMemoryControlForget(t *testing.T) {
 	}
 
 	h.msgr.replies = nil
-	if err := h.call(memoryEnv("forget tidakada")); err != nil {
-		t.Fatalf("missing forget: %v", err)
+	if err := h.call(memoryEnv("forget tidakada")); !asUsage(err) {
+		t.Fatalf("missing forget err = %v, want UsageError", err)
 	}
-	if !strings.Contains(h.msgr.replies[0], "tidak ada fakta") {
-		t.Fatalf("missing forget reply = %q", h.msgr.replies[0])
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("missing forget replied itself: %v", h.msgr.replies)
 	}
 	if len(h.facts(t, memoryOwner, memoryOwner)) != 1 {
 		t.Fatal("missing key mutated facts")
@@ -245,11 +245,11 @@ func TestAIParityMemoryControlForget(t *testing.T) {
 	}
 
 	h.msgr.replies = nil
-	if err := h.call(memoryEnv("forget-all confirm")); err != nil {
-		t.Fatalf("empty forget-all: %v", err)
+	if err := h.call(memoryEnv("forget-all confirm")); !asUsage(err) {
+		t.Fatalf("empty forget-all err = %v, want UsageError", err)
 	}
-	if !strings.Contains(h.msgr.replies[0], "tidak ada fakta") {
-		t.Fatalf("empty forget-all reply = %q", h.msgr.replies[0])
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("empty forget-all replied itself: %v", h.msgr.replies)
 	}
 }
 

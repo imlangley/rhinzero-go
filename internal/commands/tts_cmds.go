@@ -156,16 +156,24 @@ func (v *voiceCommands) fetchFn() tts.FetchFunc {
 	return nil
 }
 
-// catalog renders the v1 `.voice list` card, lowercasing each entry the way v1
-// does (Data.voices.map(v => v.toLowerCase())).
-func (v *voiceCommands) catalog() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "*Voice Models* _(%d available)_\n\n", len(v.voices))
+// voiceUnavailableHint is the regular-member copy when the provider credential
+// is absent. It names the feature status, never the env variable behind it.
+const voiceUnavailableHint = "fitur suara belum aktif. hubungi owner buat mengaktifkannya."
+
+// catalog renders the `.voice list` card, lowercasing each entry the way v1 does
+// (Data.voices.map(v => v.toLowerCase())). The title and count are Indonesian
+// and the example commands use the invoking prefix.
+func (v *voiceCommands) catalog(prefix string) string {
+	rows := []string{uiFact("Model", fmt.Sprintf("%d tersedia", len(v.voices)))}
 	for _, name := range v.voices {
-		fmt.Fprintf(&b, "- `%s`\n", strings.ToLower(name))
+		rows = append(rows, uiItem(uiCommand(strings.ToLower(name))))
 	}
-	b.WriteString("\n_ketik_ `.voice [nama] halo` _atau langsung_ `.prabowo halo`")
-	return b.String()
+	example := "nama"
+	if len(v.voices) > 0 {
+		example = strings.ToLower(v.voices[0])
+	}
+	hint := fmt.Sprintf("ketik %svoice [nama] halo, atau langsung %s%s halo", prefix, prefix, example)
+	return uiJoin(uiCard("VOICE", rows...), uiNote(hint))
 }
 
 // synthesizeAndSend is the shared tail: clean the text, call the relay, then
@@ -188,13 +196,13 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 	}
 	client := v.client()
 	if !client.Configured() {
-		return &dispatch.UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) "}
+		return &dispatch.UsageError{Message: voiceUnavailableHint}
 	}
 	audio, err := client.ElevenLabs(ctx, voice, clean, tts.DefaultSpeed)
 	if err != nil {
 		if errors.Is(err, tts.ErrUsage) {
 			// Config-shaped, not a transient failure: no charge, one hint.
-			return &dispatch.UsageError{Message: "voice belum dikonfigurasi operator (XTERM_API_KEY) "}
+			return &dispatch.UsageError{Message: voiceUnavailableHint}
 		}
 		// Provider limit / malformed body / timeout: a real failure. The
 		// dispatcher owns the single failure line and the refund.
@@ -228,6 +236,7 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		cmd := strings.ToLower(strings.TrimSpace(env.Command))
 		args := strings.TrimSpace(env.RawArgs)
+		prefix := menuPrefix(env.Prefix)
 		if isAIVoice(ctx) && cmd == "voice" {
 			voice := "bella"
 			if v.deps.Config != nil {
@@ -245,25 +254,25 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 		switch cmd {
 		case "voice", "tts", "vn":
 			if args == "" || strings.EqualFold(args, "list") {
-				return &dispatch.UsageError{Message: v.catalog()}
+				return &dispatch.UsageError{Message: v.catalog(prefix)}
 			}
 			fields := strings.Fields(args)
 			voice := tts.ResolveVoice(fields[0], v.voices)
 			if voice == "" {
-				return &dispatch.UsageError{Message: "voice ga ada, ketik `.voice list`"}
+				return &dispatch.UsageError{Message: fmt.Sprintf("voice ga ada, ketik %svoice list", prefix)}
 			}
 			text := strings.TrimSpace(strings.TrimPrefix(args, fields[0]))
 			if text == "" {
 				// v1 delegates `voice <name>` with no text to the elevenlabs
 				// handler, whose empty-text branch shows the catalog.
-				return &dispatch.UsageError{Message: v.catalog()}
+				return &dispatch.UsageError{Message: v.catalog(prefix)}
 			}
 			return v.synthesizeAndSend(ctx, cc, voice, text)
 		default:
 			// Alias invocation: the command word itself is the voice name.
 			voice := tts.ResolveVoice(cmd, v.voices)
 			if voice == "" {
-				return &dispatch.UsageError{Message: "voice ga ada, ketik `.voice list`"}
+				return &dispatch.UsageError{Message: fmt.Sprintf("voice ga ada, ketik %svoice list", prefix)}
 			}
 			if args == "" {
 				return &dispatch.UsageError{Message: "Harap sertakan teks untuk diucapkan!"}
@@ -282,7 +291,7 @@ func (v *voiceCommands) elevenLabsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		voice, text := tts.ParseVoiceText(cc.Envelope.RawArgs, v.voices)
 		if voice == "" || text == "" {
-			return &dispatch.UsageError{Message: v.catalog()}
+			return &dispatch.UsageError{Message: v.catalog(menuPrefix(cc.Envelope.Prefix))}
 		}
 		return v.synthesizeAndSend(ctx, cc, voice, text)
 	}

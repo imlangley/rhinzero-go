@@ -2,7 +2,6 @@ package observability
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"strings"
 	"testing"
@@ -19,6 +18,7 @@ func BenchmarkLocalObservabilityRedactString(b *testing.B) {
 		{"phone", "call +62 812-3456-7890", "call +628***890"},
 		{"openai", "key sk-syntheticSyntheticSynthetic", "key [REDACTED]"},
 		{"bearer", "Authorization: Bearer synthetic-token-value", "Authorization: Bearer ***"},
+		{"url", "invite https://chat.whatsapp.com/SyntheticCode123 now", "invite [REDACTED_URL] now"},
 		{"plain", "synthetic text with no secrets", "synthetic text with no secrets"},
 	}
 	for _, tc := range cases {
@@ -125,9 +125,5 @@ func TestLocalObservabilityFixture(t *testing.T) {
 	}
 	if got := RedactString("100000000001@s.whatsapp.net"); strings.Contains(got, "100000000001") {
 		t.Fatalf("jid redaction: %q", got)
-	}
-	ctx := WithTrace(context.Background(), TraceMeta{MessageID: "synthetic", Command: "bench", ChatKind: ChatDM, SenderHash: HashSender("100000000001")})
-	if ctx == nil {
-		t.Fatal("trace context lost")
 	}
 }

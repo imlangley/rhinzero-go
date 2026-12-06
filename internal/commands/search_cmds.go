@@ -542,7 +542,7 @@ func batchCaption(title, query string, result search.Result, first, last, total 
 // while more pool remains; exhausted pools stay silent (no dead Next).
 func boundedShortNote(accepted, requested int, morePool bool) string {
 	if morePool && accepted < requested {
-		return "sebagian URL gagal, coba Lagi"
+		return "sebagian URL gagal, coba lagi"
 	}
 	return ""
 }
@@ -1517,7 +1517,7 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 			return failProvider(cc, "animesearch", "", err)
 		}
 		if len(matches) == 0 {
-			return &dispatch.UsageError{Message: " Tidak ditemukan informasi anime untuk gambar yang diberikan."}
+			return &dispatch.UsageError{Message: "Tidak ditemukan informasi anime untuk gambar yang diberikan."}
 		}
 		best := matches[0]
 		caption := search.AnimeCaption(best)
@@ -1579,10 +1579,10 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 			// AdminOnly, so cc.IsGroupAdmin is never filled here; resolve the
 			// trusted roster state instead (re-checked on every tap replay).
 			if !sc.actorIsGroupAdmin(ctx, cc) {
-				return &dispatch.UsageError{Message: " Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup."}
+				return &dispatch.UsageError{Message: "Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup."}
 			}
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: " Danbooru bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: "Danbooru bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
@@ -1619,7 +1619,7 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 		allowNSFW := false
 		if q.NSFW {
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: " Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: "Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
@@ -1693,7 +1693,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			// AdminOnly route, so the dispatcher does not fill cc.IsGroupAdmin;
 			// resolve the trusted roster state (again on every pager tap replay).
 			if cc.Envelope.IsGroup && !sc.actorIsGroupAdmin(ctx, cc) {
-				return &dispatch.UsageError{Message: " Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
+				return &dispatch.UsageError{Message: "Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
 			}
 			// Every fresh request needs one Ya/Batal tap, even when the legacy
 			// --confirm flag or an interactive frame type is present. Only the

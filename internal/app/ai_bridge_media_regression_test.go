@@ -132,7 +132,7 @@ func TestAIBridgeMediaToolsInboundNoWork(t *testing.T) {
 			if rows[1].Command != tc.child || rows[1].Cost != tc.cost || rows[1].Status != "refunded" || rows[1].Refunded != tc.cost {
 				t.Fatalf("child lease = %+v, want %s refunded %d", rows[1], tc.child, tc.cost)
 			}
-			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "TERMAI_CDN_KEY") {
+			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "fitur upload ini belum aktif") {
 				t.Fatalf("replies = %q, want one unconfigured-uploader hint", replies.texts)
 			}
 			if passiveCommandCount(t, a, passiveUser) != 0 {

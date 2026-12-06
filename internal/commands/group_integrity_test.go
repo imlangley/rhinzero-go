@@ -362,9 +362,8 @@ func TestScheduleAddRejectsBadInput(t *testing.T) {
 func TestScheduleDuplicateTimeRejected(t *testing.T) {
 	h := newGIHarness(t)
 	_ = h.reply("schedule", "add A|tutup|22:00,Asia/Jakarta")
-	out := h.reply("schedule", "add B|tutup|22:00,Asia/Jakarta")
-	if !strings.Contains(out, "sudah ada") {
-		t.Fatalf("duplicate-time reply = %q", out)
+	if _, err := h.call("schedule", "add B|tutup|22:00,Asia/Jakarta"); !asUsage(err) {
+		t.Fatalf("duplicate-time err = %v, want UsageError", err)
 	}
 }
 
@@ -391,7 +390,7 @@ func TestOpenCloseSchedulesWeeklyAndDefaultToday(t *testing.T) {
 				if out := h.reply("schedule", "info"); !strings.Contains(out, "Senin") || !strings.Contains(out, "22:30") {
 					t.Fatalf("weekly schedule info = %q", out)
 				}
-				if out := h.reply("schedule", "list"); !strings.Contains(out, "Tidak ada schedule") {
+				if out := h.reply("schedule", "list"); !strings.Contains(out, "Tidak ada jadwal") {
 					t.Fatalf("message schedule list = %q", out)
 				}
 			}

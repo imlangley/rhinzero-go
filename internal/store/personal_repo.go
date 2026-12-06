@@ -182,13 +182,25 @@ func (db *DB) CreateReminder(ctx context.Context, in CreateReminderInput, now in
 // ListReminders returns the owner's pending/sending/failed reminders, soonest
 // due first (v1 listPendingReminders).
 func (db *DB) ListReminders(ctx context.Context, ownerJID string, limit int) ([]Reminder, error) {
+	return db.ListRemindersPage(ctx, ownerJID, limit, 0)
+}
+
+// ListRemindersPage returns one page of the same rows ListReminders exposes.
+// Failed rows are not counted by MaxActiveReminders, so an offset (not a
+// widened LIMIT) is what keeps every one reachable. The order is stable across
+// pages: due_at, then created_at, then the unique reminder_id.
+func (db *DB) ListRemindersPage(ctx context.Context, ownerJID string, limit, offset int) ([]Reminder, error) {
 	if limit <= 0 {
 		limit = 20
 	}
+	if offset < 0 {
+		offset = 0
+	}
 	rows, err := db.QueryContext(ctx, `SELECT `+reminderColumns+` FROM personal_reminders
 		WHERE owner_jid = ? AND status IN (?, ?, ?)
-		ORDER BY due_at ASC LIMIT ?`,
-		ownerJID, ReminderPending, ReminderSending, ReminderFailed, limit)
+		ORDER BY due_at ASC, created_at ASC, reminder_id ASC
+		LIMIT ? OFFSET ?`,
+		ownerJID, ReminderPending, ReminderSending, ReminderFailed, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("store: list reminders: %w", err)
 	}

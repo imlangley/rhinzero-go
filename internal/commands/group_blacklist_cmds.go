@@ -24,36 +24,37 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 	if remove {
 		verb = "unblacklist"
 	}
-	usage := "Format: `.blacklist @user` - blacklist member & hapus pesan otomatis."
-	if remove {
-		usage = "Format: `.unblacklist @user` - cabut member dari blacklist."
-	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
+		usage := "Format: " + uiCommand(prefix+"blacklist @user") + " - blacklist member & hapus pesan otomatis."
+		if remove {
+			usage = "Format: " + uiCommand(prefix+"unblacklist @user") + " - cabut member dari blacklist."
+		}
 		// v1 `isMention: true`: an explicit mention is required (not a quote).
 		if len(env.MentionedJIDs) == 0 {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "pengaturan grup belum tersedia."}
+			return &dispatch.UsageError{Message: "Pengaturan grup belum tersedia."}
 		}
 		if d.GroupLister == nil {
-			return &dispatch.UsageError{Message: "adapter grup belum siap, butuh koneksi WA aktif."}
+			return &dispatch.UsageError{Message: "Fitur grup belum siap, coba lagi nanti."}
 		}
 		// Adding needs the owner verifier to exclude configured owners; with it
 		// unavailable we fail closed (never silently add an owner).
 		if !remove && isOwnerJID == nil {
-			return &dispatch.UsageError{Message: "verifikasi owner tidak tersedia, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "Verifikasi owner tidak tersedia, coba lagi nanti."}
 		}
 		// Trust comes from live group metadata. The route guard lets an owner
 		// bypass BotAdminRequired, but a delete cannot happen without bot admin,
 		// so the mutation itself requires it regardless of sender.
 		detail, err := d.GroupLister.GroupInfo(ctx, env.ChatJID, env.SenderJID)
 		if err != nil {
-			return &dispatch.UsageError{Message: "gagal baca data grup, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "Gagal baca data grup, coba lagi nanti."}
 		}
 		if !detail.IsBotAdmin {
-			return &dispatch.UsageError{Message: "jadikan bot admin dulu di grup ini."}
+			return &dispatch.UsageError{Message: "Jadikan bot admin dulu di grup ini."}
 		}
 
 		// ADD validates membership; unblacklist intentionally accepts stale
@@ -97,7 +98,7 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 			// Only real 1:1 identities (phone or LID) can be blacklisted; a group
 			// JID or other server is refused, never derived from digits.
 			if !isPersonalJIDKey(key) {
-				notes = append(notes, fmt.Sprintf("· @%s bukan JID pengguna", jidUser(m)))
+				notes = append(notes, uiItem("@"+jidUser(m)+" bukan JID pengguna"))
 				continue
 			}
 			seen[key] = true
@@ -118,15 +119,15 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 				roles = append(roles, "bot")
 			}
 			if senderKey != "" && key == senderKey {
-				roles = append(roles, "kamu sendiri")
+				roles = append(roles, "lu sendiri")
 			}
 			if len(roles) > 0 {
-				notes = append(notes, fmt.Sprintf("· @%s tidak di-%s karena dia adalah %s",
-					jidUser(m), verb, strings.Join(roles, " & ")))
+				notes = append(notes, uiItem(fmt.Sprintf("@%s tidak di-%s karena dia adalah %s",
+					jidUser(m), verb, strings.Join(roles, " & "))))
 				continue
 			}
 			if !members[key] {
-				notes = append(notes, fmt.Sprintf("· @%s bukan member grup", jidUser(m)))
+				notes = append(notes, uiItem("@"+jidUser(m)+" bukan member grup"))
 				continue
 			}
 			if cur[key] {

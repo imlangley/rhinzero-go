@@ -160,6 +160,25 @@ func (db *DB) ListKnownGroupJIDs(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
+// PruneExpiredRateLimits deletes rate-limit windows that have already ended.
+// The dispatcher resets an expired window on next use, so an idle sender+route
+// would otherwise keep its row forever. Returns the number of rows removed.
+func (db *DB) PruneExpiredRateLimits(ctx context.Context, nowMS int64) (int64, error) {
+	if nowMS == 0 {
+		nowMS = nowMillis()
+	}
+	var deleted int64
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM rate_limits WHERE window_end_ms <= ?`, nowMS)
+		if err != nil {
+			return fmt.Errorf("store: prune rate limits: %w", err)
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	return deleted, err
+}
+
 // CheckAndIncrementRateLimit atomically increments the counter for scopeKey
 // within a sliding fixed window (v1 rate-limit defaults: count + timestamp).
 // When the window has ended the counter resets before incrementing.

@@ -291,49 +291,35 @@ func TestBroadcastRegistrationRejectsNilDeps(t *testing.T) {
 	}
 }
 
-// TestBroadcastTeardownSeamIsPerInstanceAndIdempotent proves the exact terminal
-// shape: the instance handle registers exactly ONE route; Close drops in-memory
-// state, is nil-safe and is idempotent (a repeat shutdown is a no-op), and there
-// is no goroutine or timer to join.
-func TestBroadcastTeardownSeamIsPerInstanceAndIdempotent(t *testing.T) {
+// TestBroadcastRegistrationCollisionFailsClosed proves a duplicate registration
+// returns the registry error after the half-built state is dropped (st.close),
+// never a second writer behind the same route.
+func TestBroadcastRegistrationCollisionFailsClosed(t *testing.T) {
 	reg := dispatch.NewRegistry()
-	handle, err := NewBroadcastCommands(reg, &Deps{})
-	if err != nil {
-		t.Fatalf("NewBroadcastCommands: %v", err)
+	if err := RegisterBroadcastCommands(reg, &Deps{}); err != nil {
+		t.Fatalf("first register: %v", err)
+	}
+	if err := RegisterBroadcastCommands(reg, &Deps{}); err == nil {
+		t.Fatal("duplicate broadcast registration must fail, not silently register")
 	}
 	if got := len(reg.Freeze().Routes()); got != 1 {
-		t.Fatalf("registered routes = %d, want exactly 1 (no extra registration)", got)
+		t.Fatalf("registered routes = %d, want exactly 1 (no half-registration left)", got)
 	}
-	handle.state.sessions["x"] = &broadcastSession{}
-	if _, ok := handle.state.take(time.Now()); !ok {
-		t.Fatal("rate slot reservation failed")
-	}
-	handle.Close()
-	if len(handle.state.sessions) != 0 {
-		t.Fatal("Close must drop pending drafts")
-	}
-	if used, _ := handle.state.usage(time.Now()); used != 0 {
-		t.Fatal("Close must clear the send window")
-	}
-	handle.Close() // idempotent
-	var nilHandle *BroadcastCommands
-	nilHandle.Close() // nil-safe
 }
 
-// TestBroadcastRegisterAndNewRegisterSameSingleRoute proves the two entry points
-// are the same one registration, so a host can pick either without a second
-// route or a doubled alias.
-func TestBroadcastRegisterAndNewRegisterSameSingleRoute(t *testing.T) {
-	plain := dispatch.NewRegistry()
-	if err := RegisterBroadcastCommands(plain, &Deps{}); err != nil {
+// TestBroadcastRegistersExactlyOneRoute proves the single terminal entry point
+// adds exactly one route with the v1 `bc` alias.
+func TestBroadcastRegistersExactlyOneRoute(t *testing.T) {
+	reg := dispatch.NewRegistry()
+	if err := RegisterBroadcastCommands(reg, &Deps{}); err != nil {
 		t.Fatalf("RegisterBroadcastCommands: %v", err)
 	}
-	handled := dispatch.NewRegistry()
-	if _, err := NewBroadcastCommands(handled, &Deps{}); err != nil {
-		t.Fatalf("NewBroadcastCommands: %v", err)
+	router := reg.Freeze()
+	if got := len(router.Routes()); got != 1 {
+		t.Fatalf("registered routes = %d, want exactly 1", got)
 	}
-	if len(plain.Freeze().Routes()) != 1 || len(handled.Freeze().Routes()) != 1 {
-		t.Fatal("both entry points must register exactly one route")
+	if alias, ok := router.Lookup("bc"); !ok || alias.Name() != "broadcast" {
+		t.Fatalf("bc must resolve to broadcast, got %v", alias)
 	}
 }
 

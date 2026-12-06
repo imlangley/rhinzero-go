@@ -85,7 +85,7 @@ func (d *Deps) iosQuoteInput(ctx context.Context, env ingest.Envelope, text, tim
 		return in, nil
 	}
 	if len([]rune(text)) > maxMediaToolText {
-		return quote.Input{}, &dispatch.UsageError{Message: "teksnya kepanjangan, maks" + strconv.Itoa(maxMediaToolText) + " karakter"}
+		return quote.Input{}, &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(maxMediaToolText) + " karakter"}
 	}
 	in.Text = text
 	in.SenderName = env.PushName

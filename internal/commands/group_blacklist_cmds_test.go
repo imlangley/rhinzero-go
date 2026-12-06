@@ -101,7 +101,7 @@ func TestBlacklistExclusions(t *testing.T) {
 	if len(got) != 1 || got[0] != "628111@s.whatsapp.net" {
 		t.Fatalf("stored = %v, want only the plain member", got)
 	}
-	for _, want := range []string{"tidak di-blacklist", "admin", "owner", "bot", "kamu sendiri"} {
+	for _, want := range []string{"tidak di-blacklist", "admin", "owner", "bot", "lu sendiri"} {
 		if !strings.Contains(l.sentText, want) {
 			t.Fatalf("exclusion note missing %q: %q", want, l.sentText)
 		}

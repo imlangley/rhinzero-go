@@ -134,7 +134,7 @@ func captionBytes(bytes int64) string {
 	if bytes <= 0 {
 		return "0 B"
 	}
-	units := []string{"B", "KB", "MB", "GB"}
+	units := []string{"B", "KiB", "MiB", "GiB"}
 	index := int(math.Log(float64(bytes)) / math.Log(1024))
 	if index >= len(units) {
 		index = len(units) - 1

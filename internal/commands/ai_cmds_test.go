@@ -11,6 +11,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
+	"github.com/imlangley/rhinzero-go/internal/ai/provider"
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
@@ -308,5 +309,24 @@ func TestRhinQuotedAttribution(t *testing.T) {
 		if !strings.Contains(sys, wantOwner) {
 			t.Errorf("%s: want %q, got:\n%s", tc.name, wantOwner, sys)
 		}
+	}
+}
+
+// TestAIConfigErrorHidesImplementationNames proves the unavailable hint names
+// the feature status and the owner next step, never an env var or pipeline
+// detail, while staying a full-refund UsageError.
+func TestAIConfigErrorHidesImplementationNames(t *testing.T) {
+	err := aiConfigError(provider.ErrAPINotConfigured)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("aiConfigError must stay a UsageError, got %T", err)
+	}
+	for _, leak := range []string{"RHIN_", "BASE_URL", "_KEY"} {
+		if strings.Contains(usage.Message, leak) {
+			t.Fatalf("hint leaks implementation detail %q: %q", leak, usage.Message)
+		}
+	}
+	if !strings.Contains(usage.Message, "owner") {
+		t.Fatalf("hint should point the user at the owner: %q", usage.Message)
 	}
 }

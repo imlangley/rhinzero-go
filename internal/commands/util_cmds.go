@@ -25,6 +25,10 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
+// uploadUnavailableHint is the regular-member copy when the upload provider
+// credential is absent. It names the feature, never the env variable.
+const uploadUnavailableHint = "fitur upload ini belum aktif. hubungi owner buat mengaktifkannya."
+
 // utilDeps is the per-handler fetch seam: tests override the func fields,
 // production uses the default HTTP implementations.
 type utilDeps struct {
@@ -174,7 +178,7 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usages[provider]}
 		}
 		if provider == "termaicdn" && u.termaiCDNKey() == "" {
-			return &dispatch.UsageError{Message: "Upload belum dikonfigurasi operator (TERMAI_CDN_KEY)."}
+			return &dispatch.UsageError{Message: uploadUnavailableHint}
 		}
 		data, mimeType, err := u.deps.DownloadMedia(ctx, env)
 		if err != nil {
@@ -259,7 +263,7 @@ func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte,
 		// response JSON has a path field (the URL).
 		cdnKey := u.termaiCDNKey()
 		if cdnKey == "" {
-			return "", &dispatch.UsageError{Message: "Upload belum dikonfigurasi operator (TERMAI_CDN_KEY)."}
+			return "", &dispatch.UsageError{Message: uploadUnavailableHint}
 		}
 		form := &formBody{Fields: []formField{
 			{Name: "file", FileName: filetName, MimeType: partMime, Data: data},
@@ -646,8 +650,9 @@ type lyricsTrack struct {
 // transport/credential failure so the AI tool can stay honest.
 var errLyricsNotFound = errors.New("lyrics: not found")
 
-// errLyricsUnconfigured marks a missing xterm credential.
-var errLyricsUnconfigured = errors.New("lyrics: XTERM_API_KEY belum dikonfigurasi")
+// errLyricsUnconfigured marks a missing xterm credential. The user-facing copy
+// names the feature, not the env variable.
+var errLyricsUnconfigured = errors.New("lyrics: layanan lirik belum dikonfigurasi")
 
 // fetchLyrics is one bounded Termai lyrics lookup (v1 search.js:792). The
 // envelope is {status, data}; anything without status:true and data is a miss.
@@ -711,7 +716,7 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 		t, err := u.fetchLyrics(ctx, query)
 		if err != nil {
 			if errors.Is(err, errLyricsUnconfigured) {
-				return &dispatch.UsageError{Message: "XTERM_API_KEY belum dikonfigurasi"}
+				return &dispatch.UsageError{Message: "fitur lirik belum aktif. hubungi owner buat mengaktifkannya."}
 			}
 			// A cancellation/deadline is not "no lyrics found": propagate the
 			// ctx error (%w at the caller) instead of masking it as a miss.

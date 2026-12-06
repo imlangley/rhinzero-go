@@ -43,7 +43,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
@@ -68,12 +67,6 @@ const (
 	// can legitimately transcode to more than 16 MB; the caller's send cap
 	// remains the final bound.
 	MaxConvertOutputBytes = 64 << 20
-	// MaxConvertFileBytes is the file-output cap for large videos. The payload
-	// stays on disk; the bitrate target is MaxWhatsAppVideoBytes.
-	MaxConvertFileBytes = 512 << 20
-	// MaxWhatsAppVideoBytes is the operator-selected 100 MB inline policy,
-	// not a measured WhatsApp server ceiling.
-	MaxWhatsAppVideoBytes = media.MaxInlineVideoBytes
 	// MaxNormalizeInputBytes caps what NormalizeVideoForWhatsApp will stage to
 	// probe. It is larger than MaxConvertInputBytes on purpose: an already
 	// compatible video above the conversion cap is still passed through, while
@@ -183,177 +176,6 @@ func NormalizeVideoForWhatsApp(ctx context.Context, src []byte) ([]byte, error) 
 	return Convert(ctx, src, FormatMP4)
 }
 
-// RepairMalformedVideoAudio re-encodes only the audio track when the video
-// decodes but its audio does not. Some TikTok AAC streams carry a PCE layout
-// swresample rejects ("2 channels (LFE+LFE2)"); WhatsApp then reports the whole
-// file as broken. The video is copied, so the repair stays cheap. A clean,
-// absent or unmeasurable audio track returns src unchanged.
-func RepairMalformedVideoAudio(ctx context.Context, src []byte) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: audio repair canceled: %w", err)
-	}
-	if len(src) == 0 {
-		return nil, errors.New("ffmpeg: empty video input")
-	}
-	if len(src) > MaxNormalizeInputBytes {
-		return src, nil // too large to stage for a cheap repair; keep old behavior
-	}
-	info, err := probeSource(ctx, src)
-	if err != nil {
-		return src, nil
-	}
-	return RepairMalformedVideoAudioProbed(ctx, src, info)
-}
-
-// RepairMalformedVideoAudioProbed is the same repair with an existing probe,
-// so the send path measures the source once instead of twice.
-func RepairMalformedVideoAudioProbed(ctx context.Context, src []byte, info sourceMetadata) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: audio repair canceled: %w", err)
-	}
-	if len(src) == 0 {
-		return nil, errors.New("ffmpeg: empty video input")
-	}
-	if len(src) > MaxNormalizeInputBytes {
-		return src, nil
-	}
-	if !info.HasVideo || !info.HasAudio {
-		return src, nil
-	}
-	if !NewRunner().Available() {
-		return src, nil // cannot repair without ffmpeg; keep old behavior
-	}
-	if err := decodeAudio(ctx, src); err == nil {
-		return src, nil
-	}
-	out, err := transcode(ctx, src, nil, repairAudioArgs())
-	if err != nil {
-		return nil, err
-	}
-	if !isMP4VideoContainer(out) {
-		return nil, errors.New("ffmpeg: repaired video is not an MP4 container")
-	}
-	if err := decodeAudio(ctx, out); err != nil {
-		return nil, fmt.Errorf("ffmpeg: repaired audio still does not decode: %w", err)
-	}
-	return out, nil
-}
-
-// ConvertVideoForWhatsApp transcodes a bounded, already-audio-repaired source
-// to H.264 while preserving the source resolution and frame rate. Only the
-// codec changes (the phone rejects the original HEVC); the even-dimension
-// filter is the only geometry adjustment libx264/yuv420p requires. Ultrafast
-// keeps the pass fast. The caller already validated the source bounds and the
-// send path still enforces its own byte cap.
-func ConvertVideoForWhatsApp(ctx context.Context, src []byte, info sourceMetadata) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", err)
-	}
-	if len(src) == 0 {
-		return nil, errors.New("ffmpeg: empty video input")
-	}
-	out, err := transcode(ctx, src, nil, videoConvertArgs(info, MaxConvertOutputBytes))
-	if err != nil {
-		return nil, err
-	}
-	if !isMP4VideoContainer(out) {
-		return nil, errors.New("ffmpeg: converted video is not an MP4 container")
-	}
-	return out, nil
-}
-
-// ConvertVideoFileForWhatsApp is the file-to-file form for videos too large to
-// hold in RAM. Same codec/resolution/fps policy; the output stays on disk and
-// the bitrate is capped so the result fits the WhatsApp server ceiling.
-func ConvertVideoFileForWhatsApp(ctx context.Context, inputPath, outputPath string, info sourceMetadata) error {
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("ffmpeg: conversion canceled: %w", err)
-	}
-	if err := runConvertTo(ctx, inputPath, outputPath, nil, videoConvertFileArgs(info), int64(MaxConvertFileBytes)); err != nil {
-		return err
-	}
-	if !isMP4VideoContainerFile(outputPath) {
-		return errors.New("ffmpeg: converted video is not an MP4 container")
-	}
-	return nil
-}
-
-// videoConvertFileArgs caps the video bitrate to MaxWhatsAppVideoBytes so a
-// 4K source does not transcode into a file the server rejects with 413.
-func videoConvertFileArgs(info sourceMetadata) []string {
-	outArgs := []string{
-		"-map", "0:v:0", "-map", "0:a?",
-		"-c:v", "libx264", "-preset", "ultrafast",
-		"-pix_fmt", "yuv420p",
-		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-		"-movflags", "+faststart",
-		"-t", strconv.Itoa(MaxConvertSeconds),
-		"-f", "mp4",
-		"-fs", strconv.Itoa(MaxConvertFileBytes),
-	}
-	if info.DurationSec > 0 {
-		// Reserve 5% for mux/container overhead and the audio track.
-		vbps := int(float64(MaxWhatsAppVideoBytes)*8*0.95/info.DurationSec) - 128000
-		if vbps > 0 {
-			outArgs = append(outArgs,
-				"-b:v", fmt.Sprintf("%dk", vbps/1000),
-				"-maxrate", fmt.Sprintf("%dk", vbps/1000),
-				"-bufsize", fmt.Sprintf("%dk", vbps/500),
-			)
-		}
-	}
-	if allAudioAAC(info.AudioCodecs) {
-		outArgs = append(outArgs, "-c:a", "copy")
-	} else {
-		outArgs = append(outArgs, "-c:a", "aac", "-b:a", "128k")
-	}
-	return outArgs
-}
-
-func videoConvertArgs(info sourceMetadata, outputCap int) []string {
-	outArgs := []string{
-		"-map", "0:v:0", "-map", "0:a?",
-		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-		"-pix_fmt", "yuv420p",
-		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-		"-movflags", "+faststart",
-		"-t", strconv.Itoa(MaxConvertSeconds),
-		"-f", "mp4",
-		"-fs", strconv.Itoa(outputCap),
-	}
-	if allAudioAAC(info.AudioCodecs) {
-		outArgs = append(outArgs, "-c:a", "copy")
-	} else {
-		outArgs = append(outArgs, "-c:a", "aac", "-b:a", "128k")
-	}
-	return outArgs
-}
-
-// RepairMalformedVideoAudioFile re-encodes only the audio track of a large
-// video, copying the video stream. The output is a new file on disk.
-func RepairMalformedVideoAudioFile(ctx context.Context, inputPath, outputPath string) error {
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("ffmpeg: audio repair canceled: %w", err)
-	}
-	outArgs := []string{
-		"-map", "0:v:0", "-map", "0:a:0?",
-		"-c:v", "copy",
-		"-af", "channelmap=map=0|1:channel_layout=stereo",
-		"-c:a", "aac", "-b:a", "128k",
-		"-movflags", "+faststart",
-		"-t", strconv.Itoa(MaxConvertSeconds),
-		"-f", "mp4",
-		"-fs", strconv.Itoa(MaxConvertFileBytes),
-	}
-	if err := runConvertTo(ctx, inputPath, outputPath, nil, outArgs, int64(MaxConvertFileBytes)); err != nil {
-		return err
-	}
-	if !isMP4VideoContainerFile(outputPath) {
-		return errors.New("ffmpeg: repaired video is not an MP4 container")
-	}
-	return nil
-}
-
 // allAudioAAC reports whether every audio stream can be copied into MP4
 // without re-encoding. No audio also counts: there is nothing to convert.
 func allAudioAAC(codecs []string) bool {
@@ -363,73 +185,6 @@ func allAudioAAC(codecs []string) bool {
 		}
 	}
 	return true
-}
-
-// ProbeVideo measures a bounded video source for a send-path compatibility
-// decision. It applies the same duration/dimension guards as normalization.
-func ProbeVideo(ctx context.Context, src []byte) (sourceMetadata, error) {
-	info, err := probeSource(ctx, src)
-	if err != nil {
-		return sourceMetadata{}, err
-	}
-	if err := validateSource(info, sourceVideo); err != nil {
-		return sourceMetadata{}, err
-	}
-	return info, nil
-}
-
-// H264Playable reports the existing zero-copy path: H.264/yuv420p with AAC or
-// no audio, in an actual MP4 container.
-func H264Playable(info sourceMetadata, src []byte) bool {
-	return whatsAppVideoCompatible(info) && isMP4VideoContainer(src)
-}
-
-// ProbeVideoFile measures a video file without staging its bytes into RAM.
-func ProbeVideoFile(ctx context.Context, path string) (sourceMetadata, error) {
-	info, err := probeMedia(ctx, path)
-	if err != nil {
-		return sourceMetadata{}, err
-	}
-	if err := validateSource(info, sourceVideo); err != nil {
-		return sourceMetadata{}, err
-	}
-	return info, nil
-}
-
-// H264PlayableFile is the file form of H264Playable: same codec rules plus a
-// real MP4 header read from the first bytes.
-func H264PlayableFile(info sourceMetadata, path string) bool {
-	if !whatsAppVideoCompatible(info) {
-		return false
-	}
-	return isMP4VideoContainerFile(path)
-}
-
-// AudioDecodesFile decodes only the audio track to null, so a malformed AAC
-// layout is detected without touching the video frames.
-func AudioDecodesFile(ctx context.Context, path string) error {
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("ffmpeg: audio decode canceled: %w", err)
-	}
-	if !NewRunner().Available() {
-		return nil // cannot check without ffmpeg; keep the source bytes
-	}
-	decodeCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	argv := []string{"-hide_banner", "-nostdin", "-v", "error",
-		"-protocol_whitelist", "file,pipe", "-i", path,
-		"-map", "0:a:0?", "-f", "null", "-"}
-	cmd := exec.CommandContext(decodeCtx, NewRunner().Bin, argv...)
-	proctree.Configure(cmd, 0)
-	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
-	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		if decodeCtx.Err() != nil {
-			return fmt.Errorf("ffmpeg: audio decode: %w", decodeCtx.Err())
-		}
-		return fmt.Errorf("ffmpeg: audio decode failed: %w%s", err, stderr.suffix())
-	}
-	return nil
 }
 
 // CompressImageToFit re-encodes a still as JPEG and scales it down until it
@@ -492,51 +247,6 @@ func CompressImageToFit(ctx context.Context, src []byte, maxBytes int64) ([]byte
 		lastErr = errors.New("output stayed over the cap")
 	}
 	return nil, fmt.Errorf("ffmpeg: image cannot fit %d bytes: %w", maxBytes, lastErr)
-}
-
-// repairAudioArgs copies the video and re-encodes audio through channelmap,
-// which maps channels by index without swresample's layout negotiation.
-func repairAudioArgs() []string {
-	return []string{
-		"-map", "0:v:0", "-map", "0:a:0",
-		"-c:v", "copy",
-		"-af", "channelmap=map=0|1:channel_layout=stereo",
-		"-c:a", "aac", "-b:a", "128k",
-		"-movflags", "+faststart",
-		"-t", strconv.Itoa(MaxConvertSeconds),
-		"-fs", strconv.Itoa(MaxNormalizeInputBytes),
-		"-f", "mp4",
-	}
-}
-
-// decodeAudio runs a null decode of the first audio stream. A non-nil error
-// means the audio cannot be decoded (malformed layout/codec); binary absence
-// is reported separately so callers can keep the original bytes.
-func decodeAudio(ctx context.Context, src []byte) error {
-	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-audio-")
-	if err != nil {
-		return fmt.Errorf("ffmpeg: audio probe temp dir: %w", err)
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "probe.bin")
-	if err := os.WriteFile(path, src, 0o600); err != nil {
-		return fmt.Errorf("ffmpeg: audio probe stage input: %w", err)
-	}
-	decodeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	argv := []string{"-hide_banner", "-nostdin", "-v", "error",
-		"-protocol_whitelist", "file,pipe",
-		"-i", path, "-map", "0:a:0", "-f", "null", "-"}
-	cmd := exec.CommandContext(decodeCtx, NewRunner().Bin, argv...)
-	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
-	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		if decodeCtx.Err() != nil {
-			return fmt.Errorf("ffmpeg: audio probe aborted: %w", decodeCtx.Err())
-		}
-		return fmt.Errorf("ffmpeg: audio decode failed: %w%s", err, stderr.suffix())
-	}
-	return nil
 }
 
 // isMP4VideoContainer reports whether src opens with an ISO-BMFF ftyp box and

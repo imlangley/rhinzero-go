@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 )
 
@@ -180,26 +181,14 @@ func isCommentLine(line string) bool {
 
 // splitLines splits on \n, trimming \r for Windows-edited exports.
 func splitLines(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			line := s[start:i]
-			if len(line) > 0 && line[len(line)-1] == '\r' {
-				line = line[:len(line)-1]
-			}
-			out = append(out, line)
-			start = i + 1
-		}
+	if s == "" {
+		return nil
 	}
-	if start < len(s) {
-		line := s[start:]
-		if len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
-		}
-		out = append(out, line)
+	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimSuffix(line, "\r")
 	}
-	return out
+	return lines
 }
 
 // providerBody builds one provider file's Netscape body from the merged rows,
@@ -253,25 +242,9 @@ func containsLoginCookieRow(text string) bool {
 }
 
 func splitTabs(line string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(line); i++ {
-		if line[i] == '\t' {
-			out = append(out, line[start:i])
-			start = i + 1
-		}
-	}
-	out = append(out, line[start:])
-	return out
+	return strings.Split(line, "\t")
 }
 
 func joinLines(rows []string) string {
-	out := ""
-	for i, r := range rows {
-		if i > 0 {
-			out += "\n"
-		}
-		out += r
-	}
-	return out
+	return strings.Join(rows, "\n")
 }

@@ -442,6 +442,9 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	// and temp cleanup. The completed result wins even if ctx was canceled.
 	if err := <-done; err != nil {
 		extraReact(ctx, cc, download.ReactError)
+		if errors.Is(err, download.ErrNoResolver) {
+			return &dispatch.UsageError{Message: "link ini belum didukung untuk download. Coba link media dari platform lain."}
+		}
 		cc.MarkMediaFailed()
 		return fmt.Errorf("download: %w", err)
 	}

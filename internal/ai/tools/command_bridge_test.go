@@ -188,7 +188,10 @@ func TestAIParityCommandBridgeStrictArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("invalid args must return nil error, got %v", err)
 	}
-	if !result.IsError || !result.Terminal || !result.NoWork {
+	// Malformed args are a recoverable, NON-terminal schema error so PEL can
+	// offer one corrected call. NoWork marks the case; it is only refunded on a
+	// Terminal result.
+	if !result.IsError || result.Terminal || !result.NoWork {
 		t.Fatalf("unknown field result = %+v", result)
 	}
 	if calls != 0 {
@@ -201,6 +204,40 @@ func TestAIParityCommandBridgeStrictArgs(t *testing.T) {
 		if strings.Contains(result.Content, leaked) {
 			t.Errorf("content leaked %q: %q", leaked, result.Content)
 		}
+	}
+}
+
+func TestAIParityCommandBridgeCorrectedArgsNotDeduped(t *testing.T) {
+	calls := 0
+	c := newActionCatalog(t, func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error) {
+		calls++
+		return ai.ToolResult{Content: "ok"}, nil
+	})
+	tc := ai.ToolContext{ChatJID: "6281@s.whatsapp.net", SenderJID: "6281@s.whatsapp.net"}
+	state := NewTurnState()
+
+	// Malformed args (unknown field) must not be cached as a successful call and
+	// must not reach the backend.
+	bad, err := c.ExecuteCall(context.Background(), tc, state, ai.ToolCall{
+		Name: "action_pinterest", Arguments: json.RawMessage(`{"query":"x","jid":"6281@s.whatsapp.net"}`),
+	})
+	if err != nil || !bad.IsError || bad.Terminal {
+		t.Fatalf("malformed = %+v, %v", bad, err)
+	}
+	if calls != 0 {
+		t.Fatalf("backend called %d times for malformed args", calls)
+	}
+
+	// The corrected call with the SAME tool and query but valid fields must be
+	// allowed (dedupe key differs, malformed never marked seen).
+	good, err := c.ExecuteCall(context.Background(), tc, state, ai.ToolCall{
+		Name: "action_pinterest", Arguments: json.RawMessage(`{"query":"x"}`),
+	})
+	if err != nil || good.IsError {
+		t.Fatalf("corrected = %+v, %v", good, err)
+	}
+	if calls != 1 {
+		t.Fatalf("backend calls = %d, want 1", calls)
 	}
 }
 

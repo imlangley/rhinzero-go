@@ -13,10 +13,13 @@ import (
 )
 
 type fakeStore struct {
-	mu      sync.Mutex
-	sweeps  int
-	expired int64
-	err     error
+	mu       sync.Mutex
+	sweeps   int
+	expired  int64
+	err      error
+	prunes   int
+	pruned   int64
+	pruneErr error
 }
 
 func (f *fakeStore) ExpireStaleReservations(_ context.Context, _ int64) (int64, error) {
@@ -24,6 +27,13 @@ func (f *fakeStore) ExpireStaleReservations(_ context.Context, _ int64) (int64, 
 	defer f.mu.Unlock()
 	f.sweeps++
 	return f.expired, f.err
+}
+
+func (f *fakeStore) PruneExpiredRateLimits(_ context.Context, _ int64) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prunes++
+	return f.pruned, f.pruneErr
 }
 
 func testLogger(buf *bytes.Buffer) *slog.Logger {
@@ -60,6 +70,36 @@ func TestSweepErrorLoggedNotFatal(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "janitor_sweep_failed") {
 		t.Fatalf("expected sweep failure logged, got: %s", buf.String())
+	}
+}
+
+func TestPruneExpiredRateLimitsRuns(t *testing.T) {
+	var buf bytes.Buffer
+	fs := &fakeStore{pruned: 2}
+	j := New(Options{Store: fs, Logger: testLogger(&buf)})
+
+	j.pruneRateLimits(context.Background())
+
+	fs.mu.Lock()
+	prunes := fs.prunes
+	fs.mu.Unlock()
+	if prunes != 1 {
+		t.Fatalf("prunes = %d, want 1", prunes)
+	}
+	if !strings.Contains(buf.String(), "janitor_pruned_rate_limits") || !strings.Contains(buf.String(), `"deleted":2`) {
+		t.Fatalf("expected prune log, got: %s", buf.String())
+	}
+}
+
+func TestPruneExpiredRateLimitsErrorLogged(t *testing.T) {
+	var buf bytes.Buffer
+	fs := &fakeStore{pruneErr: errors.New("db gone")}
+	j := New(Options{Store: fs, Logger: testLogger(&buf)})
+
+	j.pruneRateLimits(context.Background())
+
+	if !strings.Contains(buf.String(), "janitor_rate_limit_prune_failed") {
+		t.Fatalf("expected prune failure logged, got: %s", buf.String())
 	}
 }
 

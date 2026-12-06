@@ -328,6 +328,68 @@ func TestDispatchNilStoreIsAnError(t *testing.T) {
 	}
 }
 
+// TestDispatchPassCarriesDeadline proves the exported pass bounds the send
+// context at DeliveryPassBudget instead of leaving it open-ended.
+func TestDispatchPassCarriesDeadline(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	seedReminder(t, db, ownerA, "bounded", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+
+	var deadline time.Time
+	send := func(ctx context.Context, _, _, _ string) error {
+		d, ok := ctx.Deadline()
+		if !ok {
+			return errors.New("send ctx has no deadline")
+		}
+		deadline = d
+		return nil
+	}
+	rep, err := DispatchDueReminders(context.Background(), db, send, now)
+	if err != nil || rep.Sent != 1 {
+		t.Fatalf("report = %+v err = %v", rep, err)
+	}
+	if rem := time.Until(deadline); rem <= 0 || rem > DeliveryPassBudget {
+		t.Fatalf("send deadline %v out of budget (remaining %v)", deadline, rem)
+	}
+}
+
+// TestDispatchPassBudgetCancelsBlockedSend documents the cutoff: the fake send
+// observes ctx cancellation, the claim stays 'sending', and the existing stale
+// recovery path still returns it to pending.
+func TestDispatchPassBudgetCancelsBlockedSend(t *testing.T) {
+	db := newPersonalDB(t)
+	now := time.UnixMilli(1_000_000)
+	seedReminder(t, db, ownerA, "blocked", now.UnixMilli()-1_000, now.UnixMilli()-10_000)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	send := func(sctx context.Context, _, _, _ string) error {
+		cancel() // stand in for the pass budget expiring mid-send
+		<-sctx.Done()
+		return sctx.Err()
+	}
+	if _, err := dispatchDueReminders(ctx, db, send, now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("dispatch err = %v, want context.Canceled", err)
+	}
+
+	list, err := db.ListReminders(context.Background(), ownerA, 20)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v err = %v", list, err)
+	}
+	if list[0].Status != store.ReminderSending {
+		t.Fatalf("cut send row status = %q, want sending until recovery", list[0].Status)
+	}
+
+	recovered, err := db.RecoverStaleReminders(context.Background(), now.UnixMilli(), now.UnixMilli()+1)
+	if err != nil || recovered != 1 {
+		t.Fatalf("stale recovery = %d, %v; want 1", recovered, err)
+	}
+	list, err = db.ListReminders(context.Background(), ownerA, 20)
+	if err != nil || len(list) != 1 || list[0].Status != store.ReminderPending {
+		t.Fatalf("post-recovery list = %+v err = %v", list, err)
+	}
+}
+
 func TestDispatchNilSenderClaimsNothing(t *testing.T) {
 	db := newPersonalDB(t)
 	now := time.UnixMilli(1_000_000)

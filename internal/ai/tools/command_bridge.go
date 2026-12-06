@@ -9,9 +9,10 @@ import (
 )
 
 // invalidActionHint is the only text a malformed model action may surface.
-// Raw field values and decoder errors stay out of the user path; the parent
-// maps Terminal+NoWork Content to a UsageError message.
-const invalidActionHint = "perintah AI-nya ga valid, coba ulang dengan format yang bener."
+// Raw field values and decoder errors stay out of the user path. The result is
+// a recoverable, non-terminal schema error so PEL can offer ONE corrected call;
+// a second malformed result becomes a single safe no-work hint.
+const invalidActionHint = "format aksi AI-nya ga valid. coba sekali lagi dengan format yang bener, atau jawab pertanyaannya langsung; belum ada aksi yang dijalankan."
 
 // NewCommandTools builds the F7a action tools over the finite actions
 // manifest. backend is the trusted parent seam (typically dispatch
@@ -55,16 +56,13 @@ func (t *commandTool) Eligible(tc ai.ToolContext) bool {
 func (t *commandTool) Execute(ctx context.Context, tc ai.ToolContext, raw json.RawMessage) (ai.ToolResult, error) {
 	req, err := t.desc.Build(raw)
 	if err != nil {
-		// Bad model arguments are a no-work outcome: nothing was dispatched.
-		// Deliberately return nil error so PEL does not classify this as a
-		// genuine financial/provider failure; the parent turns Terminal+NoWork
-		// Content into the single usage hint.
-		return ai.ToolResult{
-			Content:  invalidActionHint,
-			IsError:  true,
-			Terminal: true,
-			NoWork:   true,
-		}, nil
+		// Bad model arguments are a recoverable schema error, not a dispatched
+		// action. Return a non-terminal IsError with a nil error so PEL can
+		// offer one corrected call; the engine turns a second malformed result
+		// into a single safe no-work hint. Nothing was dispatched, so no effect
+		// is recorded. NoWork marks the malformed-args case; the parent reads it
+		// only on Terminal results, so a non-terminal NoWork never refunds.
+		return ai.ToolResult{Content: invalidActionHint, IsError: true, NoWork: true}, nil
 	}
 	result, err := t.backend(ctx, tc, req)
 	// One action per turn: delivery/feedback belongs to the action, so the PEL

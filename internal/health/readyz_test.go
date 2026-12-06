@@ -42,9 +42,6 @@ func TestReadyzDegraded(t *testing.T) {
 	deps, _ := readyzDeps()
 	preflightWarn := &PreflightReport{Status: StatusWarn}
 	deps.PreflightSnapshot = func() *PreflightReport { return preflightWarn }
-	deps.DependencyStatuses = func() []DependencyStatus {
-		return []DependencyStatus{{Name: "yt_dlp", OK: false, Required: false}}
-	}
 	h := NewHandler(time.Now(), deps)
 	rec, body := doGet(t, h, "/readyz")
 	if rec.Code != http.StatusOK {
@@ -54,8 +51,8 @@ func TestReadyzDegraded(t *testing.T) {
 		t.Errorf("status = %v want degraded", body["status"])
 	}
 	summary := body["summary"].(map[string]any)
-	if summary["warnings"].(float64) < 2 { // preflight warn + dep warn
-		t.Errorf("expected >=2 warnings, got %v", summary)
+	if summary["warnings"].(float64) < 1 { // preflight warn
+		t.Errorf("expected >=1 warning, got %v", summary)
 	}
 }
 
@@ -164,6 +161,28 @@ func TestReadyzStorePingFails503(t *testing.T) {
 	}
 	if body["status"] != StatusNotReady {
 		t.Errorf("status = %v", body["status"])
+	}
+}
+
+// TestReadyzComputesSnapshotOnce pins the status/body consistency contract: a
+// second probe that flips the result must never change the code while the body
+// still says ready (the old code computed the status and the body separately).
+func TestReadyzComputesSnapshotOnce(t *testing.T) {
+	deps, _ := readyzDeps()
+	var pings atomic.Int64
+	deps.StorePing = func() error {
+		if pings.Add(1) == 1 {
+			return nil
+		}
+		return errors.New("db down on second probe")
+	}
+	h := NewHandler(time.Now(), deps)
+	rec, body := doGet(t, h, "/readyz")
+	if got := pings.Load(); got != 1 {
+		t.Fatalf("store pinged %d times, want 1", got)
+	}
+	if rec.Code != http.StatusOK || body["ready"] != true || body["status"] != StatusReady {
+		t.Fatalf("code/body disagree: code=%d ready=%v status=%v", rec.Code, body["ready"], body["status"])
 	}
 }
 

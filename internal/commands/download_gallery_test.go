@@ -66,9 +66,10 @@ func TestGalleryVideoClassifyRemuxesWrongContainer(t *testing.T) {
 	}
 }
 
-// TestYTDLPVideoHEVCShipsDocument pins the approved policy: an incompatible
-// codec is never transcoded, the original file ships as a document instead.
-func TestYTDLPVideoHEVCShipsDocument(t *testing.T) {
+// TestYTDLPVideoPrepareRejectsShipsDocument pins the seam contract: when the
+// preparation step declines a file (unsupported codec/pixel format), the
+// original ships as a document instead of being transcoded.
+func TestYTDLPVideoPrepareRejectsShipsDocument(t *testing.T) {
 	dir := t.TempDir()
 	input := filepath.Join(dir, "hevc.mp4")
 	data := make([]byte, 4096)

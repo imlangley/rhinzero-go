@@ -26,7 +26,7 @@ func (c *Catalog) injectBuiltins() {
 		newWebSearchTool(c),
 		newWebFetchTool(c),
 		newTimeCurrentTimeTool(c),
-		newTimeWIBTool(),
+		newTimeWIBTool(c),
 		newAnimeLookupTool(c),
 		newUserStatsTool(c),
 		newGroupInfoTool(c),
@@ -161,13 +161,17 @@ func first(vals ...string) string {
 
 // ── get_time_wib ───────────────────────────────────────────────────────────
 
-func newTimeWIBTool() ai.Tool {
+// get_time_wib shares the catalog clock seam so alias and time_current_time
+// never disagree on "now". Output keeps the English weekday contract and the
+// Jakarta zone for backward compatibility (older prompts key off it).
+func newTimeWIBTool(c *Catalog) ai.Tool {
 	return webTool{
+		catalog:     c,
 		name:        "get_time_wib",
 		description: "Get the current date and time in WIB (Asia/Jakarta). Input: {} (no arguments).",
 		parameters:  json.RawMessage(`{"type":"object"}`),
 		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
-			now := time.Now().In(composer.JakartaLocation)
+			now := c.now().In(composer.JakartaLocation)
 			return fmt.Sprintf("Current time: %s (WIB / Asia/Jakarta)", now.Format("2006-01-02 15:04:05 Monday")), nil
 		},
 	}
@@ -285,7 +289,8 @@ func newAnimeSearchTool(c *Catalog) ai.Tool {
 			if len(errs) > 0 {
 				return "", errors.Join(errs...)
 			}
-			return "No results found.", nil
+			// Zero results from both providers is not a successful answer.
+			return "No results found.", errAnimeNoResult
 		},
 	}
 }
@@ -607,11 +612,17 @@ func (w webTool) Spec() ai.ToolSpec {
 }
 
 // Execute implements ai.Tool. Errors become IsError tool results (the model
-// sees the failure; the PEL loop keeps running).
+// sees the failure; the PEL loop keeps running). A tool that authored a safe
+// failure message in out keeps it instead of discarding it for a coarser line;
+// only an empty out falls back to the bounded error text.
 func (w webTool) Execute(ctx context.Context, tc ai.ToolContext, rawArgs json.RawMessage) (ai.ToolResult, error) {
 	out, err := w.run(ctx, w.catalog, tc, rawArgs)
 	if err != nil {
-		return ai.ToolResult{Content: "Tool failed: " + err.Error(), IsError: true}, nil
+		content := strings.TrimSpace(out)
+		if content == "" {
+			content = "Tool failed: " + err.Error()
+		}
+		return ai.ToolResult{Content: content, IsError: true}, nil
 	}
 	return ai.ToolResult{Content: out}, nil
 }

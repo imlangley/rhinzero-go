@@ -51,11 +51,28 @@ type DispatchReport struct {
 	Recovered int64 // stale 'sending' rows returned to pending
 }
 
+// DeliveryPassBudget bounds one reminder or group-schedule pass so a slow
+// transport cannot hold the shared janitor for the whole batch. It sits above
+// whatsmeow's 75s default request timeout (one slow send can finish) but below
+// two, capping the worst case at roughly one provider timeout per pass.
+const DeliveryPassBudget = 90 * time.Second
+
 // DispatchDueReminders runs one pass: recover crash-stale claims, then claim
 // and send up to ReminderBatchLimit due reminders. A send error bumps the
 // attempt and backdates the retry; after MaxReminderSendAttempts the reminder
-// is marked failed. The transaction is never held across a send.
+// is marked failed. The transaction is never held across a send. A pass cut by
+// DeliveryPassBudget mid-send leaves that claimed row to stale-claim recovery,
+// exactly like shutdown cancellation does today; the stable message ID keeps
+// the retry on the documented at-least-once boundary.
 func DispatchDueReminders(ctx context.Context, db *store.DB, send SendFunc, now time.Time) (DispatchReport, error) {
+	pctx, cancel := context.WithTimeout(ctx, DeliveryPassBudget)
+	defer cancel()
+	return dispatchDueReminders(pctx, db, send, now)
+}
+
+// dispatchDueReminders is the pass body; the caller owns the budget so a test
+// can prove cancellation without waiting out DeliveryPassBudget.
+func dispatchDueReminders(ctx context.Context, db *store.DB, send SendFunc, now time.Time) (DispatchReport, error) {
 	if db == nil {
 		return DispatchReport{}, fmt.Errorf("jobs: reminders need a store")
 	}

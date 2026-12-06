@@ -103,6 +103,61 @@ func TestSchedulePassRecoversStaleClaim(t *testing.T) {
 	}
 }
 
+func TestSchedulePassCarriesDeadline(t *testing.T) {
+	db := openSchedDB(t)
+	now := time.UnixMilli(3_000_000)
+	seedSchedule(t, db, "sch_deadline", now.UnixMilli()-1000, "once")
+
+	var deadline time.Time
+	act := func(ctx context.Context, _ store.GroupSchedule) error {
+		d, ok := ctx.Deadline()
+		if !ok {
+			return errors.New("action ctx has no deadline")
+		}
+		deadline = d
+		return nil
+	}
+	rep, err := DispatchDueGroupSchedules(context.Background(), db, act, now)
+	if err != nil || rep.Fired != 1 {
+		t.Fatalf("report = %+v err = %v", rep, err)
+	}
+	if rem := time.Until(deadline); rem <= 0 || rem > DeliveryPassBudget {
+		t.Fatalf("action deadline %v out of budget (remaining %v)", deadline, rem)
+	}
+}
+
+func TestSchedulePassBudgetCancelsBlockedAction(t *testing.T) {
+	db := openSchedDB(t)
+	now := time.UnixMilli(3_000_000)
+	seedSchedule(t, db, "sch_blocked", now.UnixMilli()-1000, "once")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	act := func(actx context.Context, _ store.GroupSchedule) error {
+		cancel() // stand in for the pass budget expiring mid-action
+		<-actx.Done()
+		return actx.Err()
+	}
+	if _, err := dispatchDueGroupSchedules(ctx, db, act, now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("dispatch err = %v, want context.Canceled", err)
+	}
+
+	// Cancellation cannot release using the canceled context; preserve the
+	// existing claim/recovery contract instead of declaring the send unsent.
+	due, err := db.DueGroupSchedules(context.Background(), now.UnixMilli(), 10)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("cut action row must remain claimed: due=%+v err=%v", due, err)
+	}
+	recovered, err := db.RecoverStaleGroupSchedules(context.Background(), now.UnixMilli(), now.UnixMilli()+1)
+	if err != nil || recovered != 1 {
+		t.Fatalf("stale recovery = %d, %v; want 1", recovered, err)
+	}
+	due, err = db.DueGroupSchedules(context.Background(), now.UnixMilli(), 10)
+	if err != nil || len(due) != 1 || due[0].ScheduleID != "sch_blocked" {
+		t.Fatalf("post-recovery due=%+v err=%v", due, err)
+	}
+}
+
 func TestNextGroupScheduleRunWeekly(t *testing.T) {
 	s := store.GroupSchedule{Kind: "weekly", TimeHHMM: "09:00", TimeZone: "Asia/Jakarta", DaysJSON: `["senin"]`}
 	now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC) // Thursday

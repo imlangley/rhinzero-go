@@ -299,6 +299,35 @@ func TestAudioListRoutesOwnerOnlyAndGetDataOrder(t *testing.T) {
 	}
 }
 
+func TestSetDataAudioAppendNotReplayedAfterFailedReply(t *testing.T) {
+	h := newAudioDataHarness(t)
+	msgr := &auditMessenger{}
+	msgr.failOnce(1)
+	disp := &dispatch.Dispatcher{
+		Router:        h.router,
+		Credits:       h.deps.Credits,
+		DB:            h.db,
+		Deduper:       ingest.NewDeduper(0, 0, 0),
+		Reply:         msgr,
+		Owner:         func(jid, _ string) bool { return jid == ownerJID },
+		AbortReaction: func(context.Context, *dispatch.CommandContext, string) {},
+	}
+	env := audioEnv("audio welcome https://cdn.example/welcome.mp3", nil)
+	env.MessageID = "audio-replay"
+	const url = "https://cdn.example/welcome.mp3"
+
+	if got := disp.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultFailed {
+		t.Fatalf("first dispatch = %v, want ResultFailed", got)
+	}
+	if got := disp.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
+		t.Fatalf("redelivery = %v, want ResultDuplicate", got)
+	}
+	got, err := h.db.ListAudioURLs(context.Background(), store.WelcomeAudioList)
+	if err != nil || len(got) != 1 || got[0] != url {
+		t.Fatalf("stored = %v, err = %v, want one %s", got, err, url)
+	}
+}
+
 func TestDelDataAudioExactDuplicatesAllAndGuards(t *testing.T) {
 	h := newAudioDataHarness(t)
 	ctx := context.Background()

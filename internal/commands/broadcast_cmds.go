@@ -330,31 +330,17 @@ func newBroadcastState() *broadcastState {
 // `bc`, v1 broadcastCommand.js:38-43). The parent calls it during boot wiring;
 // RegisterAll does not, so the command layer never reaches for global state.
 //
-// This is the terminal entry point and its signature is frozen. It registers
-// exactly ONE route and adds no other command. The returned error is non-nil
-// only for a nil registry/deps or a registry collision — never because the
-// adapter or a status sender is absent (those degrade to usage hints).
+// It registers exactly ONE route and adds no other command. The returned error
+// is non-nil only for a nil registry/deps or a registry collision — never
+// because the adapter or a status sender is absent (those degrade to usage
+// hints). The handler state lives inside this registration's closure; Go
+// reclaims it with the registry, so there is no teardown handle.
 func RegisterBroadcastCommands(reg *dispatch.Registry, deps *Deps) error {
-	_, err := NewBroadcastCommands(reg, deps)
-	return err
-}
-
-// BroadcastCommands is the per-instance handle for one registration. The route
-// handler and all mutable state (pending drafts, the hourly send window) live
-// behind this handle; nothing is process-global. A host that wants an explicit
-// teardown uses NewBroadcastCommands + Close; a host that does not can call
-// RegisterBroadcastCommands and let Go reclaim the state.
-type BroadcastCommands struct{ state *broadcastState }
-
-// NewBroadcastCommands performs the SAME single registration as
-// RegisterBroadcastCommands and returns the instance handle so a host can Close
-// it explicitly. It adds no extra route.
-func NewBroadcastCommands(reg *dispatch.Registry, deps *Deps) (*BroadcastCommands, error) {
 	if reg == nil {
-		return nil, errors.New("broadcast: nil registry")
+		return errors.New("broadcast: nil registry")
 	}
 	if deps == nil {
-		return nil, errors.New("broadcast: nil deps")
+		return errors.New("broadcast: nil deps")
 	}
 	st := newBroadcastState()
 	if err := reg.Register(dispatch.RouteSpec{
@@ -366,28 +352,9 @@ func NewBroadcastCommands(reg *dispatch.Registry, deps *Deps) (*BroadcastCommand
 		Handler:     st.handler(deps),
 	}); err != nil {
 		st.close()
-		return nil, err
+		return err
 	}
-	return &BroadcastCommands{state: st}, nil
-}
-
-// Close releases this instance's in-memory state: every pending draft and the
-// hourly send window. It is nil-safe and idempotent, so a repeat shutdown is a
-// no-op rather than a double free.
-//
-// Close does NOT establish any join. The batch runs INLINE on the caller's
-// context (no goroutine per target, no detached network) and each wait uses one
-// timer stopped before the wait returns, so this instance owns no goroutine or
-// timer to wait for. But a host must still drain and join the scheduler worker
-// that is currently executing a broadcast (if any) BEFORE calling Close: a
-// still-running handler may read or write this state, and Close racing it would
-// be a data race, not a clean shutdown. Close is memory cleanup, not a lifecycle
-// join.
-func (b *BroadcastCommands) Close() {
-	if b == nil || b.state == nil {
-		return
-	}
-	b.state.close()
+	return nil
 }
 
 // handler is the whole command. It fails closed on a non-owner, on a
@@ -2140,9 +2107,8 @@ func (st *broadcastState) drop(owner string) {
 	delete(st.sessions, owner)
 }
 
-// close clears all instance state. Idempotent and safe to call from any
-// goroutine; there are no goroutines or timers owned here to join (see
-// BroadcastCommands.Close).
+// close clears all instance state. Called only on the registration failure
+// path; there are no goroutines or timers owned here to join.
 func (st *broadcastState) close() {
 	st.mu.Lock()
 	defer st.mu.Unlock()

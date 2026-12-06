@@ -423,7 +423,8 @@ func TestInlineVideoCodec(t *testing.T) {
 		{"h264 yuv420p", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv420p"}, true},
 		{"h264 yuvj420p", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuvj420p"}, false},
 		{"h264 yuv444p", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv444p"}, false},
-		{"hevc yuv420p", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv420p"}, false},
+		{"hevc yuv420p", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv420p"}, true},
+		{"hevc yuv420p10le", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv420p10le"}, false},
 		{"no video", sourceMetadata{HasAudio: true}, false},
 	}
 	for _, tc := range cases {

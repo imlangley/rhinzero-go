@@ -486,6 +486,9 @@ func (d *Deps) addCreditCmd() dispatch.HandlerFunc {
 			}
 			return fmt.Errorf("addcredit: %w", err)
 		}
+		// The top-up is durable: a failed receipt below must not replay this
+		// frame into a second credit write.
+		cc.MarkEffect()
 		return replyText(ctx, cc, fmt.Sprintf(" +%d credit permanen buat %s\ntotal topup sekarang: %d",
 			amount, displayNumber(target.JID), balance))
 	}
@@ -772,6 +775,9 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 				}
 				return fmt.Errorf("unbanned: %w", err)
 			}
+			// The lift is durable: a replay after a failed receipt would report
+			// "no ban" and contradict what already happened.
+			cc.MarkEffect()
 			return replyText(ctx, cc, fmt.Sprintf(" ban %s dicabut.", displayNumber(target.JID)))
 		}
 
@@ -786,6 +792,9 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("banned: %w", err)
 		}
+		// The extension is durable: a failed receipt below must not replay this
+		// frame into a second extension.
+		cc.MarkEffect()
 		return replyText(ctx, cc, fmt.Sprintf(
 			" %s dibanned %s\njadwal sampai: %s WIB",
 			displayNumber(target.JID), formatDuration(dur),

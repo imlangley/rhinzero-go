@@ -16,9 +16,6 @@ func localHealthDeps() Dependencies {
 		PreflightSnapshot: func() *PreflightReport {
 			return &PreflightReport{Status: StatusPass, Checks: []Check{{Name: "synthetic", Status: StatusPass, Required: true}}}
 		},
-		DependencyStatuses: func() []DependencyStatus {
-			return []DependencyStatus{{Name: "synthetic-tool", OK: true, Required: true}}
-		},
 		QueueStatuses: func() []QueueStatus {
 			return []QueueStatus{{Name: "synthetic-ai", Active: 1, Queued: 0, Max: 4}}
 		},
@@ -66,7 +63,7 @@ func BenchmarkLocalHealthReadySnapshotCached(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		snap := h.readinessSnapshot(false)
-		if snap == nil || !snap.Ready || snap.Status != StatusReady || snap.Summary.Checks != 5 || snap.Summary.Failed != 0 {
+		if snap == nil || !snap.Ready || snap.Status != StatusReady || snap.Summary.Checks != 4 || snap.Summary.Failed != 0 {
 			b.Fatalf("readiness snapshot: %+v", snap)
 		}
 	}
@@ -121,7 +118,7 @@ func TestLocalHealthSyntheticFixture(t *testing.T) {
 		t.Fatalf("readyz status: %d", rec.Code)
 	}
 	var snap ReadinessSnapshot
-	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil || !snap.Ready || snap.Summary.Checks != 5 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil || !snap.Ready || snap.Summary.Checks != 4 {
 		t.Fatalf("readyz fixture: %+v, %v", snap, err)
 	}
 }

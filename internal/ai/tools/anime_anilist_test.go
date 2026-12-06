@@ -387,8 +387,8 @@ func TestAnimeOriginMismatchNotLabelled(t *testing.T) {
 		return 500, `{}`
 	})
 	out, err := runAnimeLookup(context.Background(), c, ai.ToolContext{}, json.RawMessage(`{"action":"search","query":"x","origin":"cn"}`))
-	if err != nil {
-		t.Fatalf("lookup: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "no result") {
+		t.Fatalf("filtered lookup must be an explicit no-result, got out=%q err=%v", out, err)
 	}
 	if strings.Contains(out, "Donghua") || strings.Contains(out, "Japanese Show") {
 		t.Fatalf("wrong-origin result leaked/labelled:\n%s", out)

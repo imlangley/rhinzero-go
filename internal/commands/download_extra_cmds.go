@@ -129,7 +129,7 @@ func extraFetchBounded(ctx context.Context, rawURL string, cap int64, acceptRe *
 
 // ── .mediafire ──────────────────────────────────────────────────────────────
 
-const mediaFireUsage = " `.mediafire <url>` - kasih link MediaFire yang mau diunduh ya"
+const mediaFireUsage = "`.mediafire <url>` - kasih link MediaFire yang mau diunduh ya"
 
 func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -200,7 +200,11 @@ func extraFail(ctx context.Context, cc *dispatch.CommandContext, err error) erro
 
 // ── .spotify ────────────────────────────────────────────────────────────────
 
-const spotifyUsage = " `.spotify <url>` - kasih link lagu Spotify yang mau diunduh ya"
+const spotifyUsage = "`.spotify <url>` - kasih link lagu Spotify yang mau diunduh ya"
+
+// spotifyUnavailableHint is the regular-member copy when the provider
+// credential is absent. It names the feature, never the env variable.
+const spotifyUnavailableHint = "fitur Spotify belum aktif. hubungi owner buat mengaktifkannya."
 
 // spotifyTrack mirrors the v1 provider payload (downloader.js:852): `data`
 // carries downloadUrl, trackName, artists (array or string), albumName,
@@ -230,7 +234,7 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		}
 		base, key, ok := (&utilRegistry{deps: e.deps}).xterm()
 		if !ok {
-			return &dispatch.UsageError{Message: "spotify belum dikonfigurasi (butuh XTERM_API_KEY) "}
+			return &dispatch.UsageError{Message: spotifyUnavailableHint}
 		}
 		if e.deps.Media == nil {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
@@ -448,7 +452,7 @@ func formatSpotifyTrack(t *spotifyTrack) string {
 	}
 	minutes := (duration % 3600) / 60
 	seconds := duration % 60
-	return fmt.Sprintf(" *SPOTIFY*\n track: %s\n artists: %s\n album: %s\n released: %s\n duration: %d:%02d\n popularity: %s\n url: %s",
+	return fmt.Sprintf("*SPOTIFY*\ntrack: %s\nartists: %s\nalbum: %s\nreleased: %s\nduration: %d:%02d\npopularity: %s\nurl: %s",
 		dash(t.TrackName), spotifyArtists(t.Artists), dash(t.AlbumName), dash(t.AlbumReleaseDate),
 		minutes, seconds, dash(spotifyScalar(t.TrackPopularity)), dash(t.TrackURL))
 }
@@ -489,7 +493,7 @@ func dash(s string) string {
 
 // ── .gitclone ───────────────────────────────────────────────────────────────
 
-const gitCloneUsage = " `.gitclone https://github.com/owner/repo` - kasih link repo GitHub ya"
+const gitCloneUsage = "`.gitclone https://github.com/owner/repo` - kasih link repo GitHub ya"
 
 func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -606,7 +610,7 @@ func validZipArchive(data []byte) bool {
 
 // ── .ytdl picker ────────────────────────────────────────────────────────────
 
-const ytdlUsage = " `.ytdl <url> [mp3|m4a|mp4|vn]` - kasih link YouTube + format ya"
+const ytdlUsage = "`.ytdl <url> [mp3|m4a|mp4|vn]` - kasih link YouTube + format ya"
 
 // ytdlPickerCmd is the text-first port of v1's interactive picker: the bare
 // URL replies with explicit follow-up commands (UsageError: no work yet, so the
@@ -692,11 +696,11 @@ func planForYTDLMode(mode string) (downloadPlan, bool) {
 }
 
 func ytdlPickerText(raw string) string {
-	return " *YouTube Download*\nURL: " + raw + "\n\nPilih format:\n" +
-		" `.ytdl " + raw + " mp3` - audio MP3 (dokumen)\n" +
-		" `.ytdl " + raw + " m4a` - audio M4A\n" +
-		" `.ytdl " + raw + " mp4` - video MP4\n" +
-		" `.ytdl " + raw + " vn` - voice note"
+	return "*YouTube Download*\nURL: " + raw + "\n\nPilih format:\n" +
+		"`.ytdl " + raw + " mp3` - audio MP3 (dokumen)\n" +
+		"`.ytdl " + raw + " m4a` - audio M4A\n" +
+		"`.ytdl " + raw + " mp4` - video MP4\n" +
+		"`.ytdl " + raw + " vn` - voice note"
 }
 
 // ── .ytdlpstatus (owner) ────────────────────────────────────────────────────

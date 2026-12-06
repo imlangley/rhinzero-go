@@ -75,7 +75,7 @@ type AudioMimeSender interface {
 
 // converterAdapterNotReady is the no-work hint when the live WhatsApp adapter is
 // absent, matching the shared phrasing used across the media families.
-const converterAdapterNotReady = "adapter media belum siap, butuh koneksi WA aktif "
+const converterAdapterNotReady = "adapter media belum siap, butuh koneksi WA aktif"
 
 // ── registration ───────────────────────────────────────────────────────────
 
@@ -158,7 +158,7 @@ func (d *Deps) converterMedia(ctx context.Context, cc *dispatch.CommandContext, 
 // ── .toimage / .toimg ──────────────────────────────────────────────────────
 
 func (d *Deps) toImageCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach sticker dengan caption `.toimg`"
+	const usage = "reply/attach sticker dengan caption `.toimg`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, quotedID, err := d.converterMedia(ctx, cc, usage,
 			ingest.MediaSticker, ingest.MediaAnimatedSticker)
@@ -180,7 +180,7 @@ func (d *Deps) toImageCmd() dispatch.HandlerFunc {
 // ── .tomp4 / .tovideo / .togif / .mp4 ──────────────────────────────────────
 
 func (d *Deps) toVideoCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach sticker atau video dengan caption `.tomp4` (`.togif` untuk mode GIF)"
+	const usage = "reply/attach sticker atau video dengan caption `.tomp4` (`.togif` untuk mode GIF)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		// .togif is a GIF-play MP4 (v1 gifPlayback intent), never a real .gif
 		// labelled as video. The verb is checked BEFORE the encode: a missing
@@ -221,7 +221,7 @@ func (d *Deps) toVideoCmd() dispatch.HandlerFunc {
 // ── .webp2jpg / .webp2png (+ aliases) ──────────────────────────────────────
 
 func (d *Deps) webpRasterCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach sticker/image dengan caption `.webp2jpg` atau `.webp2png`"
+	const usage = "reply/attach sticker/image dengan caption `.webp2jpg` atau `.webp2png`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, quotedID, err := d.converterMedia(ctx, cc, usage,
 			ingest.MediaSticker, ingest.MediaAnimatedSticker, ingest.MediaImage)
@@ -247,7 +247,7 @@ func (d *Deps) webpRasterCmd() dispatch.HandlerFunc {
 // ── .tomp3 / .toaudio / .tovn / .mp3 ───────────────────────────────────────
 
 func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
-	const usage = " reply/attach video atau audio dengan caption `.tomp3` (`.tovn` untuk voice note)"
+	const usage = "reply/attach video atau audio dengan caption `.tomp3` (`.tovn` untuk voice note)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		// .tovn rides the core SendAudio(pctt) verb. .tomp3 needs the explicit
 		// audio/mpeg label, so its capability is checked BEFORE the download and
@@ -295,7 +295,7 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 // ── .textdoc / .todoc ──────────────────────────────────────────────────────
 
 func (d *Deps) textDocCmd() dispatch.HandlerFunc {
-	const usage = " `.textdoc <teks>` - tulis teks setelah command"
+	const usage = "`.textdoc <teks>` - tulis teks setelah command"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
@@ -309,7 +309,7 @@ func (d *Deps) textDocCmd() dispatch.HandlerFunc {
 		if runes := []rune(text); len(runes) > textDocMaxChars {
 			// Reject rather than silently truncate (v1 sliced to 50k).
 			return &dispatch.UsageError{Message: fmt.Sprintf(
-				"teks kepanjangan (%d karakter, maks %d). potong dulu ya ", len(runes), textDocMaxChars)}
+				"teks kepanjangan (%d karakter, maks %d). potong dulu ya", len(runes), textDocMaxChars)}
 		}
 		sender, okCap := d.Media.(DocumentMessenger)
 		if !okCap {
@@ -320,7 +320,7 @@ func (d *Deps) textDocCmd() dispatch.HandlerFunc {
 		// silently swapping user text for '?'.
 		if r, bad := unsupportedPDFRune(text); bad {
 			return &dispatch.UsageError{Message: fmt.Sprintf(
-				"karakter %q ga bisa dirender PDF Helvetica. ganti ke huruf latin/umum ya, atau kirim sebagai teks biasa ", string(r))}
+				"karakter %q ga bisa dirender PDF Helvetica. ganti ke huruf latin/umum ya, atau kirim sebagai teks biasa", string(r))}
 		}
 		buf := buildTextPDF(text)
 		if err := sender.SendDocument(ctx, env.ChatJID, env.MessageID, "text.pdf", "application/pdf", buf); err != nil {

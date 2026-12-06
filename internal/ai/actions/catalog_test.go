@@ -506,3 +506,44 @@ func TestAIParityImageSearchAmountField(t *testing.T) {
 		}
 	}
 }
+
+// TestAIParityActionMenuOptionalMsg locks the fixed no-arg menu action's
+// optional acknowledgement field: a model may include msg (the command ignores
+// it), but no args/query or arbitrary field may reach the route, and the schema
+// stays closed (additionalProperties=false).
+func TestAIParityActionMenuOptionalMsg(t *testing.T) {
+	req := mustBuild(t, "menu", `{}`)
+	if req.Command != "menu" || req.RawArgs != "" || req.Message != "" {
+		t.Fatalf("menu empty = %+v", req)
+	}
+	req = mustBuild(t, "menu", `{"msg":"ini menu ya"}`)
+	if req.Command != "menu" || req.RawArgs != "" || req.Message != "ini menu ya" {
+		t.Fatalf("menu msg = %+v", req)
+	}
+	for _, raw := range []string{
+		`{"args":"x"}`,
+		`{"query":"x"}`,
+		`{"msg":"x","unknown":true}`,
+	} {
+		if _, err := Build("menu", json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+			t.Errorf("menu %s err = %v, want unknown field", raw, err)
+		}
+	}
+	var schema struct {
+		Type                 string `json:"type"`
+		AdditionalProperties bool   `json:"additionalProperties"`
+		Properties           map[string]struct {
+			Type      string `json:"type"`
+			MaxLength int    `json:"maxLength"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(descriptor(t, "menu").Parameters, &schema); err != nil {
+		t.Fatalf("menu schema: %v", err)
+	}
+	if schema.Type != "object" || schema.AdditionalProperties {
+		t.Errorf("menu schema not closed object: %+v", schema)
+	}
+	if len(schema.Properties) != 1 || schema.Properties["msg"].Type != "string" {
+		t.Errorf("menu schema properties = %+v", schema.Properties)
+	}
+}

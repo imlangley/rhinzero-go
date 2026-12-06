@@ -9,16 +9,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"io"
 	"log/slog"
 	"mime"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -49,8 +48,6 @@ type Sender struct {
 	client   *whatsmeow.Client
 	// upload is an offline test seam; production resolves the active client.
 	upload uploadFunc
-	// uploadReader is the streaming test seam; production uses UploadReader.
-	uploadReader uploadReaderFunc
 	// send is an offline test seam; production calls client.SendMessage.
 	send sendFunc
 
@@ -234,13 +231,8 @@ const (
 
 // MediaSpec is one outbound media message.
 type MediaSpec struct {
-	Kind MediaKind
-	Data []byte
-	// FilePath streams the payload from disk instead of Data. Used for large
-	// videos that must not be read into RAM; Data must stay empty.
-	FilePath string
-	// FileSize is filled from FilePath during validation.
-	FileSize int64
+	Kind     MediaKind
+	Data     []byte
 	MimeType string
 	Caption  string // image/video/document only
 	FileName string // document only
@@ -295,9 +287,6 @@ func mediaAppInfo(kind MediaKind) (whatsmeow.MediaType, error) {
 // prepare+build contract is unit-testable entirely offline.
 type uploadFunc func(ctx context.Context, plaintext []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 
-// uploadReaderFunc is the streaming upload seam of *whatsmeow.Client.UploadReader.
-type uploadReaderFunc func(ctx context.Context, plaintext io.Reader, tempFile io.ReadWriteSeeker, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
-
 // sendFunc is the send seam of *whatsmeow.Client.SendMessage. Hooks and the
 // marshal check still run before it, so protocol tests see the exact proto.
 type sendFunc func(ctx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (SendResult, error)
@@ -312,23 +301,18 @@ const (
 	// carry, so a caller cannot embed an arbitrarily large blob.
 	maxDocumentThumbnail = 64 << 10
 	// Outbound caps follow the approved download-to-chat policy: a document
-	// (in memory or streamed) may reach 200 MB, an inline video 100 MB, and an
+	// (in memory) may reach 200 MB, an inline video 100 MB, and an
 	// image/audio 16 MiB. This shared validation is the last gate before an
 	// upload, so every send path stays bounded even when a caller forgets.
 	maxInlineVideoBytes      = int64(media.MaxInlineVideoBytes)
 	maxInlineImageAudioBytes = int64(media.MaxInlineImageAudioBytes)
 	maxDocumentBytes         = int64(media.MaxDownloadBytes)
-	// maxStreamMediaBytes bounds one streamed video file (same 100 MB cap).
-	maxStreamMediaBytes = maxInlineVideoBytes
 )
 
 // validateMedia resolves the MIME type from the actual bytes before upload.
 // Sticker/document keep their explicit semantics (their callers already build
 // the payload and name), image/video/audio must agree with their bytes.
 func validateMedia(spec MediaSpec) (MediaSpec, error) {
-	if spec.FilePath != "" {
-		return validateMediaFile(spec)
-	}
 	if len(spec.Data) == 0 {
 		return spec, fmt.Errorf("wa: empty %s payload", spec.Kind)
 	}
@@ -431,49 +415,6 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 		}
 	}
 	return spec, nil
-}
-
-// validateMediaFile checks a streamed video file without reading its payload:
-// regular file, bounded size, real MP4 container. The upload then streams it.
-func validateMediaFile(spec MediaSpec) (MediaSpec, error) {
-	if len(spec.Data) != 0 {
-		return spec, fmt.Errorf("wa: file payload must not also carry Data")
-	}
-	if spec.Kind != MediaKindVideo {
-		return spec, fmt.Errorf("wa: file streaming supports video only")
-	}
-	info, err := os.Stat(spec.FilePath)
-	if err != nil {
-		return spec, fmt.Errorf("wa: video file: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return spec, fmt.Errorf("wa: video file is not a regular file")
-	}
-	if info.Size() <= 0 {
-		return spec, fmt.Errorf("wa: video file is empty")
-	}
-	if info.Size() > maxStreamMediaBytes {
-		return spec, fmt.Errorf("wa: video file %d bytes exceeds %d", info.Size(), maxStreamMediaBytes)
-	}
-	f, err := os.Open(spec.FilePath)
-	if err != nil {
-		return spec, fmt.Errorf("wa: video file: %w", err)
-	}
-	defer f.Close()
-	head := make([]byte, 12)
-	if _, err := io.ReadFull(f, head); err != nil {
-		return spec, fmt.Errorf("wa: video file header: %w", err)
-	}
-	if !isMP4Container(head) {
-		return spec, fmt.Errorf("wa: video file is not an MP4 container")
-	}
-	spec.FileSize = info.Size()
-	spec.MimeType = "video/mp4"
-	return spec, nil
-}
-
-func isMP4Container(head []byte) bool {
-	return len(head) >= 12 && string(head[4:8]) == "ftyp" && string(head[8:12]) != "qt  "
 }
 
 // validateJPEGThumbnail decodes the bounded document preview so a truncated or
@@ -890,16 +831,6 @@ func prepareMedia(ctx context.Context, spec MediaSpec, upload uploadFunc) (*waE2
 // the upload/build step. Returns whatsmeow.ErrNotConnected (a provably pre-send
 // failure) when no client is bound.
 func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Message, error) {
-	if spec.FilePath != "" {
-		if s.uploadReader != nil {
-			return prepareMediaFile(ctx, spec, s.uploadReader)
-		}
-		client := s.activeClient()
-		if client == nil {
-			return nil, whatsmeow.ErrNotConnected
-		}
-		return prepareMediaFile(ctx, spec, client.UploadReader)
-	}
 	if s.upload != nil {
 		return prepareMedia(ctx, spec, s.upload)
 	}
@@ -908,30 +839,6 @@ func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Messa
 		return nil, whatsmeow.ErrNotConnected
 	}
 	return prepareMedia(ctx, spec, client.Upload)
-}
-
-// prepareMediaFile streams a validated video file through UploadReader, which
-// encrypts to a temp file and generates the video streaming sidecar without
-// loading the payload into memory.
-func prepareMediaFile(ctx context.Context, spec MediaSpec, upload uploadReaderFunc) (*waE2E.Message, error) {
-	spec, err := validateMedia(spec)
-	if err != nil {
-		return nil, err
-	}
-	appInfo, err := mediaAppInfo(spec.Kind)
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.Open(spec.FilePath)
-	if err != nil {
-		return nil, fmt.Errorf("wa: open %s: %w", spec.Kind, err)
-	}
-	defer f.Close()
-	resp, err := upload(ctx, f, nil, appInfo)
-	if err != nil {
-		return nil, fmt.Errorf("wa: upload %s: %w", spec.Kind, err)
-	}
-	return buildMediaMessage(spec, resp), nil
 }
 
 // SendMedia uploads the media to WhatsApp servers and sends the typed message.
@@ -1036,6 +943,59 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 	return nil
 }
 
+// SendAmbiguousError marks a send that reached the socket boundary but whose
+// outcome is unknown: the stanza may have been delivered even though the server
+// acknowledgement timed out, disconnected or failed. Replaying it could deliver
+// a duplicate, so dispatchers must journal the frame as no-retry. A provably
+// pre-send failure or an explicit server rejection is NOT wrapped in this type
+// and stays retryable.
+type SendAmbiguousError struct{ Err error }
+
+func (e *SendAmbiguousError) Error() string { return "wa: ambiguous send: " + e.Err.Error() }
+func (e *SendAmbiguousError) Unwrap() error { return e.Err }
+
+// IsSendAmbiguous reports whether err came from a send whose delivery is
+// unknown. Callers use it to mark a no-retry boundary while keeping the cause.
+func IsSendAmbiguous(err error) bool {
+	var target *SendAmbiguousError
+	return errors.As(err, &target)
+}
+
+// preSendSentinel are the whatsmeow errors returned before the message node is
+// written to the socket, so retrying them cannot duplicate a delivered message.
+// ErrNotConnected is deliberately absent: SendProto/PrepareMedia return it
+// directly before any attempt, but the same sentinel surfacing from SendMessage
+// itself can follow a send (reconnect recovery), so it stays ambiguous there.
+var preSendSentinel = []error{
+	whatsmeow.ErrClientIsNil,
+	whatsmeow.ErrNotLoggedIn,
+	whatsmeow.ErrRecipientADJID,
+	whatsmeow.ErrNoSession,
+	whatsmeow.ErrNoPermissionInGroup,
+	whatsmeow.ErrRecipientNotOnWhatsApp,
+	whatsmeow.ErrUnknownServer,
+	whatsmeow.ErrInvalidInlineBotID,
+	whatsmeow.ErrBroadcastListUnsupported,
+}
+
+// classifySendError separates a send attempt from a safe-to-retry failure. Only
+// an unknown outcome is ambiguous; a proven server rejection or a pre-send
+// sentinel keeps the cause and stays replayable.
+func classifySendError(err error) error {
+	if err == nil || IsSendAmbiguous(err) {
+		return err
+	}
+	if errors.Is(err, whatsmeow.ErrServerReturnedError) {
+		return err
+	}
+	for _, sentinel := range preSendSentinel {
+		if errors.Is(err, sentinel) {
+			return err
+		}
+	}
+	return &SendAmbiguousError{Err: err}
+}
+
 // SendProto is the single funnel: hooks run, AdditionalNodes ride along, then
 // the message goes out via whatsmeow. Interactive sends pass extra from
 // interactive.InteractiveAdditionalNodes.
@@ -1065,7 +1025,8 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 		if _, err := proto.Marshal(msg); err != nil {
 			return SendResult{}, fmt.Errorf("wa: marshal message: %w", err)
 		}
-		return s.send(ctx, to, msg, extra)
+		result, err := s.send(ctx, to, msg, extra)
+		return result, classifySendError(err)
 	}
 	client := s.activeClient()
 	if client == nil {
@@ -1080,7 +1041,7 @@ func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message
 	}
 	resp, err := client.SendMessage(ctx, to, msg, extraArg...)
 	if err != nil {
-		return SendResult{}, fmt.Errorf("wa: send to %s: %w", to.String(), err)
+		return SendResult{}, classifySendError(fmt.Errorf("wa: send to %s: %w", to.String(), err))
 	}
 	return SendResult{ID: resp.ID}, nil
 }

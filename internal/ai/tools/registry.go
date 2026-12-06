@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,6 +30,10 @@ var ErrToolNotAllowed = errors.New("tools: tool not allowed for this context")
 
 // DefaultResultBudget is the per-tool output cap (v1 AI_TOOL_RESULT_CHAR_BUDGET).
 const DefaultResultBudget = 12000
+
+// resultTruncMarker makes a budget cut explicit instead of silently dropping the
+// tail, so the model never treats a clipped tool result as complete.
+const resultTruncMarker = "\n\n[result truncated]"
 
 // CatalogOptions configures the catalog.
 type CatalogOptions struct {
@@ -77,6 +82,10 @@ type CatalogOptions struct {
 	// credit status. senderJID/isOwner are authoritative; the model never picks
 	// a target. Group turns must not call it (group output carries no money).
 	SelfStatsBackend func(ctx context.Context, senderJID string, isOwner bool) (ToolSelfStats, error)
+	// Logger, when set, receives one bounded diagnostic record per tool
+	// invocation (name/status/duration/truncated). It never logs arguments,
+	// result content, URLs or JIDs. Nil disables diagnostics.
+	Logger *slog.Logger
 }
 
 // ToolGroupInfo is the privacy whitelist the parent may pass to group tools.
@@ -255,7 +264,23 @@ func NewTurnState() *TurnState {
 // dedupe + MaxSuccessPerTurn. Returns the result to feed back to the
 // model; ErrDuplicateToolCall and ErrToolNotAllowed are surfaced directly
 // so the PEL engine can report them.
-func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *TurnState, call ai.ToolCall) (ai.ToolResult, error) {
+func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *TurnState, call ai.ToolCall) (result ai.ToolResult, err error) {
+	start := time.Now()
+	status := ""
+	var truncated bool
+	defer func() {
+		if c.opts.Logger == nil {
+			return
+		}
+		s := status
+		if s == "" {
+			s = classifyToolResult(result, err)
+		}
+		c.opts.Logger.Info("ai_tool_call",
+			"tool", call.Name, "status", s,
+			"duration_ms", time.Since(start).Milliseconds(), "truncated", truncated)
+	}()
+
 	t, ok := c.tools[call.Name]
 	if !ok {
 		return ai.ToolResult{Content: fmt.Sprintf("unknown tool: %s", call.Name), IsError: true}, ErrUnknownTool
@@ -282,6 +307,7 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 
 	// Validate JSON args (v1 toolCallDedupe: must be valid JSON object).
 	if len(call.Arguments) > 0 && !json.Valid(call.Arguments) {
+		status = "invalid_args"
 		return ai.ToolResult{Content: "invalid JSON arguments", IsError: true}, fmt.Errorf("tools: invalid JSON args")
 	}
 
@@ -293,16 +319,20 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 
 	// MaxSuccessPerTurn cap.
 	if spec.MaxSuccessPerTurn > 0 && state.counts[call.Name] >= spec.MaxSuccessPerTurn {
+		status = "capped"
 		msg := fmt.Sprintf("%s capped at %d successes per turn", call.Name, spec.MaxSuccessPerTurn)
 		return ai.ToolResult{Content: msg, IsError: true}, nil
 	}
 
-	result, err := t.Execute(withTurnState(ctx, state), tc, call.Arguments)
+	result, err = t.Execute(withTurnState(ctx, state), tc, call.Arguments)
 	budget := c.opts.ResultBudget
 	if budget <= 0 {
 		budget = DefaultResultBudget
 	}
-	result.Content = truncateRunes(result.Content, budget)
+	if trimmed, cut := truncateResult(result.Content, budget); cut {
+		result.Content = trimmed
+		truncated = true
+	}
 
 	// Record success for dedupe and per-tool count only on non-error result.
 	if !result.IsError && err == nil {
@@ -310,6 +340,25 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 		state.counts[call.Name]++
 	}
 	return result, err
+}
+
+// classifyToolResult maps an invocation outcome to one bounded diagnostic
+// status. It never inspects argument or content text.
+func classifyToolResult(res ai.ToolResult, err error) string {
+	switch {
+	case errors.Is(err, ErrUnknownTool):
+		return "unknown"
+	case errors.Is(err, ErrToolNotAllowed):
+		return "denied"
+	case errors.Is(err, ErrDuplicateToolCall):
+		return "duplicate"
+	case err != nil:
+		return "error"
+	case res.IsError:
+		return "error"
+	default:
+		return "ok"
+	}
 }
 
 // canonicalKey produces a stable, whitespace-collapsed key for dedup.
@@ -398,6 +447,22 @@ func truncateRunes(s string, max int) string {
 		used += n
 	}
 	return string(out)
+}
+
+// truncateResult bounds a tool result to max UTF-16 units and reports whether a
+// cut happened. A cut always leaves an explicit marker that fits the budget, so
+// a clipped result is never mistaken for a complete one. Callers that emit
+// structured JSON should already fit their output at the source.
+func truncateResult(s string, max int) (string, bool) {
+	if max <= 0 || utf16Len(s) <= max {
+		return s, false
+	}
+	marker := utf16Len(resultTruncMarker)
+	if max <= marker {
+		// Budget too small to hold the marker; the cut itself is the only signal.
+		return truncateRunes(s, max), true
+	}
+	return truncateRunes(s, max-marker) + resultTruncMarker, true
 }
 
 // utf16Len mirrors JavaScript String.length for budget/reserve arithmetic.
