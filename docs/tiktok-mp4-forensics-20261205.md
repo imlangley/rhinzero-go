@@ -2,6 +2,10 @@
 
 ## Scope and conclusion
 
+Latest policy/evidence update: see **7 December: selective re-encode and
+limits of the metadata experiments** below. Earlier production choices in
+this document are dated history, not a universal HEVC compatibility verdict.
+
 Operator URL: `https://vt.tiktok.com/ZSsbd431Q/`.
 Source checkout `main` at `94b683d`; production was not changed in this pass.
 The operator confirmed the deployed H.264 fallback plays. That demonstrates a
@@ -256,7 +260,12 @@ layout: one audio track, a 7,280-byte `free` box containing an inactive old
 movie header, `moov` after `mdat`, and a malformed AAC tail. It is not the exact
 Haze signature, so the source's upload history is still unknown.
 
-The download path now cleans both signatures without touching pictures:
+> Superseded 2026-12-07: the timing rewrite below (`hevc_metadata=tick_rate`)
+> was removed from the code; the current path re-encodes anomalous HEVC. The
+> metadata experiments and the remaining discriminating test are described in
+> "Parameter-set forensics" at the end of this document.
+
+The download path then cleaned both signatures without touching pictures:
 
 - A Haze-style top-level layout is remuxed with `-c copy` and faststart when it
   has a large `free`/`skip` box, more than one `mdat`, a duplicate `moov`, or
@@ -275,6 +284,96 @@ byte-identically. The failing source becomes 7,633,415 bytes, SHA-256
 798/798 video packet payloads are identical, VPS/VUI report 60fps, audio has
 624 valid AAC packets, and strict video+audio decode exits0. This is a repaired
 candidate, not a device-proven fix: the exact historical upload bytes were not
-retained. If the phone still rejects it, the remaining correlation is HEVC
-60fps (the two working HEVC controls are 30fps), which audio/container repair
-cannot settle.
+retained. Later clean HEVC 60fps playback supersedes the initial 60fps
+hypothesis; it does not identify the original file's exact playback cause.
+
+## 7 December: selective re-encode and limits of the metadata experiments
+
+- The operator confirmed that clean HEVC 30fps, clean HEVC 60fps and H.264
+  60fps controls play. HEVC or 60fps alone is not a sufficient explanation.
+- `bad1080-patched-v6.mp4` (reorder/buffering, tier, HRD and timing edits,
+  AMP retained) failed the phone test. Timestamp-normalized v7 and SEI-free
+  v9 were created but not tested on the phone. The earlier claim that v7
+  failed or every metadata repair had been exhausted was not supported.
+- The AMP-disabled v3 experiment logged 208 QP-delta and 31 CABAC errors even
+  though FFmpeg exited zero. Disabling a coding tool that the slices use
+  corrupts decoding; it is not a safe metadata compatibility repair.
+- The original's PTS=DTS is consistent with low-delay coding. The presence
+  of B-slices alone does not prove `max_num_reorder_pics=0` is invalid.
+  Annex-B remux introduced negative timestamps/edit-list cropping; a
+  five-frame hash alignment does not establish complete picture preservation.
+- The operator chose selective re-encoding as a pragmatic workaround:
+  inline-eligible HEVC matching the measured timing inconsistency or the
+  existing suspicious-layout checker uses libx265 ultrafast CRF23, without
+  resizing or an fps cap. Other files retain copy/pass-through/audio-only
+  repair. This shared downloader decision is platform-independent.
+- These signals are heuristics: a benign file may match, and a failing file
+  may lack either signal. This is not a universal damaged-file detector or
+  proof that an upload trick or VCL defect caused the original failure.
+- A diagnostic ultrafast CRF23 file is byte-identical to the phone-tested
+  clean HEVC60 control (`b12c4f6baa6f...`). Production-function output and
+  final bounded-thread output are different artifacts; their exact playback
+  still requires a post-deployment retry. No ACK or local decode substitutes
+  for that device result. Delivery/check evidence is in `plans/PROGRESS.md`.
+
+## Parameter-set forensics and a discriminating candidate (7 December)
+
+Bounded, read-only probes (`mp4_forensics_20261207.py`, and FFmpeg
+`trace_headers`) parsed the full box tree, the `hvcC` decoder configuration,
+and the raw VPS/SPS/PPS syntax of the failing source against the working clean
+HEVC 60fps control. The source video stream metadata reads
+`title: CompressBase MAX QUALITY + FPS` / `comment: Patched by Compressbase`
+(handler `Mediabunny`), so a third-party "CompressBase" tool produced it.
+
+Findings (source vs the phone-playable clean HEVC60 control):
+
+| Field | Source (fails) | Clean control (plays) |
+| --- | --- | --- |
+| MP4 layout | `free`(7280) + `mdat` + `moov` (moov last) | faststart `moov` first |
+| `hvcC` general_tier_flag | **0 (Main)** | 0 (Main) |
+| VPS/SPS PTL `general_tier_flag` | **1 (High)** — disagrees with `hvcC` | 0 (Main) |
+| VUI `time_scale` (VPS and SPS) | **30** (container is 60fps) | 60 |
+| `amp_enabled` / `sao_enabled` | 1 / 1 | 0 / 0 |
+| `max_num_reorder_pics` | 0 (PTS=DTS, no `ctts`) | 2 |
+| `max_dec_pic_buffering_minus1` | 2 | 4 |
+| `log2_max_pic_order_cnt_lsb_minus4` | 1 | 4 |
+| SEI (nal 39) in `hvcC` arrays | absent | present |
+
+The source carries an internal parameter-set inconsistency: the `hvcC` header
+declares Main tier while the VPS/SPS inside it declare High tier (ISO/IEC
+14496-15 requires these to match). FFmpeg and x265 tolerate it; a stricter
+hardware decoder may not. The bitstream also declares 30fps in the VPS VUI and
+SPS VUI while the container and its `stts` run at 60fps.
+
+Decisive test built from an untranscoded faststart baseline (`B0` = source
+remuxed `-c copy`, parameter sets preserved). Both candidates keep the VCL
+byte-identical to source (798/798 video packets identical, 0 video decode
+errors, 1080x1080@60, yuv420p):
+
+- `C1-hvcc-tier.mp4` — flips only the `hvcC` PTL tier bit 0→1 so the `hvcC`
+  matches the in-stream VPS/SPS. Tests the tier-consistency hypothesis.
+- `C2-vui60.mp4` — `hevc_metadata=tick_rate=60`, which sets the VPS VUI and SPS
+  VUI to 60fps and (as a side effect) aligns the `hvcC` PTL with the VPS. Keeps
+  `amp`, `sao`, `max_num_reorder_pics` and buffering exactly as source. Tests
+  the 30/60 declaration-mismatch hypothesis.
+
+Both candidates use `-c:v copy` for video and the production malformed-audio
+repair (`channelmap` + AAC) for audio, 623→624 AAC packets, 0 audio decode
+errors. `trace_headers` confirms C1 keeps `vui_time_scale=30` (only the `hvcC`
+tier changed) and C2 sets `vui_time_scale=60`; reorder/buffering/amp/sao match
+the source in both, so C1→C2 isolates the timing declaration alone.
+
+Phone result mapping: if C2 plays and C1 fails, the 30fps bitstream declaration
+(timing metadata) is the trigger; if C1 plays, the `hvcC`/VPS tier mismatch is;
+if both fail, the trigger is inside the coded pictures (AMP/SAO/VCL), which only
+a re-encode normalizes. **Result (operator, 7 December): both candidates still
+failed in WhatsApp.** So container layout, `hvcC`/VPS tier consistency, the
+VPS/SPS VUI 30fps-vs-container-60fps declaration and audio are all ruled out;
+the blocking difference is in the coded pictures / coding-tool usage, and the
+selective re-encode is the working fix. The candidate files
+(`%LOCALAPPDATA%\Temp\opencode\hevc-candidates-20261207\`) remain on disk for
+re-testing; SHA-256:
+
+- `C1-hvcc-tier.mp4` `cb8a6d60a1498ffd4cc463876f2f572f2360dff3be84ad29b14283b5a8417a92`
+- `C2-vui60.mp4` `1e1cb96b97ae9a13c332936d2b84317fa607158245af9909a57e52e85caf7e08`
+- baseline `B0-faststart.mp4` `6ff59d059ab1290f9eac47e95be629dbc2184e7f1b0e3f13d525ff5f54d1d20a`

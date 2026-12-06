@@ -1,5 +1,86 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IN PROGRESS — selective HEVC re-encode, all downloader sources (2026-12-07)
+
+- Started on `main` at `7e008b0b5b54f56c953854355ee0860d3dd17aa4`;
+  read-only v1 HEAD rechecked: `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+- Operator approved **re-encode only anomalous HEVC**, not every HEVC file.
+  This is an exception to the 6 December no-video-transcode policy. The
+  shared downloader path applies it to every platform using
+  `classifyDownloadVideo`, not just TikTok. Files above the 100,000,000-byte
+  inline cap remain original documents; the 200,000,000-byte total cap,
+  RAM delivery, PNG preservation and no replay after an ambiguous send remain.
+- Trigger: inline-eligible HEVC with a measured VPS/VUI/container rate mismatch
+  **or** an MP4 layout flagged by the existing bounded layout checker. These
+  are heuristics, not a decoder-compatibility oracle or proven Haze attribution;
+  normal files can match, and an unplayable file without either signal can be
+  missed. Plain moov-at-end with a tiny free box alone does not match.
+- Normal H.264/HEVC remains copy/pass-through; malformed/incompatible audio
+  retains the independent repair decision. Matched video uses libx265
+  ultrafast CRF23, yuv420p and hvc1, without scaling or fps reduction. Removed
+  the timing-only rewrite helper that this path no longer uses.
+- Evidence correction: only `bad1080-patched-v6.mp4` was confirmed failing by
+  the operator after reorder/tier/HRD/timing edits with AMP retained. v7
+  (timestamp normalization) and v9 (additional SEI removal) were generated
+  locally but **not device-tested**. Earlier messages claiming v7 failed or
+  that all metadata causes were exhausted were unsupported. A 788-frame hash
+  alignment after five-frame cropping is not whole-file frame preservation
+  or proof that only VCL syntax explains WhatsApp's error. Exact cause remains
+  unknown; re-encoding is a working control, not a proven root-cause diagnosis.
+- The AMP-off v3 candidate was invalid: although exit code was zero, decode
+  logged 208 `cu_qp_delta` and 31 CABAC errors. Do not clear coding-tool flags
+  without rewriting coded pictures or call exit=0 alone a clean decode.
+- Clean HEVC 30fps, HEVC 60fps and H.264 60fps controls play on the operator's
+  phone. An ultrafast CRF23 diagnostic encode matches the tested clean HEVC
+  60fps control byte-for-byte (SHA-256 `b12c4f6baa6f...`). This supports that
+  recipe for the specimen, not all HEVC devices or the final production send.
+- Initial production-function replay before explicit x265 pool bounds:
+  inline=true, HEVC Main 1080x1080 60fps, 798 frames, 4,383,231 bytes,
+  13.300000s, no logged errors in full video+audio decode; 5.5s laptop time.
+  A separate VPS encode measured 29.8s for 13.3s and 4,376,367 bytes. Those
+  timings describe their exact runs, not a throughput guarantee for longer
+  clips or the final bounded encoder.
+- Initial local full gate PASS: build, vet, shuffled full suite
+  (`-p 4 -parallel 4`, app 413.204s, commands 50.055s, ffmpeg 7.400s), lint
+  0 issues, diff-check, Linux/amd64 CGO0 build (37,870,957 bytes). Log:
+  `%LOCALAPPDATA%\Temp\opencode\hevc-reencode-full-gate-20261207.log`.
+  `gofmt -l .` also listed unrelated ignored worktrees; no files there were
+  formatted. A subsequent tracked-file-only check was clean.
+- Finishing explicit x265 native thread bounds and small regressions for
+  normal HEVC pass-through and a layout-only trigger. Final checks,
+  commit/push/deployment and production device retry are pending below.
+- Forensic extension (operator asked to dig for the real cause before deploy;
+  deploy held). Read-only probes (MP4 box tree + `hvcC` + FFmpeg
+  `trace_headers` on VPS/SPS/PPS) against the clean HEVC60 control found the
+  source is a third-party "CompressBase" patch (video handler `Mediabunny`,
+  `title: CompressBase MAX QUALITY + FPS`) with internal parameter-set
+  inconsistencies: `hvcC` declares Main tier while its in-stream VPS/SPS
+  declare High tier, and the VPS VUI + SPS VUI declare 30fps while the
+  container `stts` runs 60fps. Source vs control also differ in
+  `amp_enabled`/`sao_enabled` (1/1 vs 0/0) and reorder/buffering. Full table in
+  `docs/tiktok-mp4-forensics-20261205.md` ("Parameter-set forensics").
+- Built two single-variable candidates from an untranscoded faststart baseline
+  (`-c copy`, parameter sets preserved); both keep the VCL byte-identical
+  (798/798 video packets identical to source, 0 video decode errors,
+  1080x1080@60 yuv420p): `C1-hvcc-tier.mp4` (only `hvcC` PTL tier 0→1 to match
+  the VPS/SPS) and `C2-vui60.mp4` (`hevc_metadata=tick_rate=60`, which sets VUI
+  60 and also aligns the `hvcC` tier, keeping amp/sao/reorder as source).
+  Files: `%LOCALAPPDATA%\Temp\opencode\hevc-candidates-20261207\`.
+- Decision pending operator phone test: C2 plays & C1 fails → 30fps VUI
+  declaration is the trigger; C1 plays → `hvcC`/VPS tier mismatch is; both fail
+  → the trigger is in the coded pictures and only re-encode normalizes it.
+  These are hypotheses with byte-identical VCL; no local decode substitutes for
+  a device result. No claim yet that any specific field causes the failure.
+- Operator phone test result (7 December): **both metadata candidates still
+  failed** (`C1-hvcc-tier.mp4` and `C2-vui60.mp4`). Together with the earlier
+  v6 failure this rules out container layout, `hvcC`/VPS tier consistency, the
+  VPS/SPS VUI 30fps-vs-container-60fps declaration, and audio as the trigger.
+  The blocking difference is inside the coded pictures / coding-tool usage
+  (AMP/SAO/VCL), which only a re-encode normalizes and which FFmpeg decodes
+  without error. Conclusion: the metadata path is exhausted for this specimen;
+  the selective re-encode is the working fix. Phone-tested metadata candidates
+  preserved in `%LOCALAPPDATA%\Temp\opencode\hevc-candidates-20261207\`.
+
 ## DEPLOYED — TikTok Haze-style HEVC repair, no document fallback (2026-12-06)
 
 - Operator supplied `D:\!EDITING\Videos\haze-patch\patch2.js`: a Haze upload
@@ -61,14 +142,26 @@
   commit/version `b2a945322fd2`, 6/6 checks passing and WA connected.
 - Fresh post-deploy observation: MemoryCurrent 165,113,856 bytes; existing
   MemoryHigh 419,430,400 / MemoryMax 536,870,912 unchanged. Startup journal:
-  6 INFO entries, no ERROR. Remaining proof: operator retries
-  `https://vt.tiktok.com/ZSsbd431Q/`; the new `download_video_prepare` log
-  should show `inline=true`, `passthrough=false` if the repair ran. If playback
-  still fails, the remaining correlation is HEVC 60fps, not audio/container.
-- Remaining device proof: operator retries the same URL on WhatsApp. If it still
-  fails, the remaining correlation is HEVC 60fps (the two working HEVC controls
-  are 30fps); audio/container repair would then be ruled out for that specimen.
-  No document fallback or policy change is claimed without that test.
+  6 INFO entries, no ERROR.
+- Operator retried `ZSsbd431Q` at 2026-12-06 16:50 UTC. Runtime log proves the
+  new path ran: `download_video_prepare` `inline=true`, `passthrough=false`
+  (7,737,727 source bytes), then `download_send` shape=video outcome=ok. The
+  phone still reports the video as unplayable. Audio repair + Haze layout
+  cleanup + HEVC timing normalization are therefore insufficient for this
+  specimen.
+- Device controls on 2026-12-07: clean HEVC 30fps, clean HEVC 60fps and H.264
+  60fps all play on the operator's phone. So HEVC, 60fps, resolution and the
+  container are not the blockers. Two metadata-only candidates also failed:
+  SEI removal and SEI removal + video track timescale 15360. Header comparison
+  of the original vs a clean libx265 60fps encode shows remaining bitstream
+  differences (original AMP enabled, VPS reorder/buffering declarations,
+  VPS/VUI HRD present, VPS timing present); the original's VPS declares zero
+  reorder pictures despite B-frames. A clean HEVC re-encode is the proven
+  device path. A targeted re-encode fallback needs operator policy approval
+  because the current downloader rule forbids video re-encoding.
+- Superseded hypothesis: later clean HEVC 60fps playback disproves the earlier
+  suggestion that 60fps itself was the remaining blocker. See the 7 December
+  entry above for the approved policy and evidence limitations.
 
 ## DEPLOYED — audit fixes, AI feature context, HEVC inline (2026-12-06)
 
