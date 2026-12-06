@@ -66,15 +66,34 @@ func (f *fakeDownloadExec) Run(_ context.Context, opts download.ExecOptions) (st
 	}
 	path := filepath.Join(opts.Dir, "media"+ext)
 	payload := []byte("media-bytes")
-	if ext == ".jpg" {
+	switch ext {
+	case ".jpg":
 		var encoded bytes.Buffer
 		if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 			return "", "", err
 		}
 		payload = encoded.Bytes()
+	case ".mp4":
+		payload = append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, payload...)
+	case ".m4a":
+		// The M4A brand sniffs as audio/mp4 so wa.ValidateInlineAudio accepts it.
+		payload = append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}, payload...)
+	case ".opus":
+		// PTT preflight needs real Ogg Opus framing, not a bare Ogg header.
+		payload = append([]byte("OggS\x00"), append([]byte("OpusHead"), payload...)...)
+	case ".mp3":
+		payload = append([]byte("ID3"), payload...)
 	}
 	if size > 0 {
-		payload = make([]byte, size)
+		// Sparse: exercise the cap without allocating the file in RAM.
+		head := payload[:min(len(payload), 16)]
+		if err := os.WriteFile(path, head, 0o600); err != nil {
+			return "", "", err
+		}
+		if err := os.Truncate(path, int64(size)); err != nil {
+			return "", "", err
+		}
+		return prefix + path + "\n", "", nil
 	}
 	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		return "", "", err
@@ -214,6 +233,7 @@ func TestYtmp4IsNotVoiceNote(t *testing.T) {
 
 func newDownloadDeps(t *testing.T, media MediaMessenger) *Deps {
 	t.Helper()
+	withPassthroughPrepare(t)
 	return &Deps{Media: media, TempDir: t.TempDir()}
 }
 
@@ -238,8 +258,8 @@ func TestDownloadAndSendVideoPlan(t *testing.T) {
 	if strings.Contains(strings.Join(args, " "), "--audio-format") {
 		t.Errorf("video plan must not carry --audio-format: %v", args)
 	}
-	if got := argValue(args, "--max-filesize"); got != "95M" {
-		t.Errorf("video --max-filesize = %q, want 95M (server-safe video cap)", got)
+	if got := argValue(args, "--max-filesize"); got != "200000000" {
+		t.Errorf("video --max-filesize = %q, want the exact 200000000-byte policy cap", got)
 	}
 }
 
@@ -371,11 +391,11 @@ func TestDownloadAndSendCanceledContextSkipsWork(t *testing.T) {
 	}
 }
 
-// TestDownloadRejectsOversizedFile proves the RAM cap fails clearly instead of
-// reading an over-budget file into memory.
+// TestDownloadRejectsOversizedFile proves the per-file 200 MB cap fails clearly
+// instead of reading an over-budget file into memory or sending it.
 func TestDownloadRejectsOversizedFile(t *testing.T) {
 	fake := withFakeExec(t)
-	fake.size = maxDownloadAudioBytes + 1 // just over the audio cap
+	fake.size = maxDownloadBytes + 1 // just over the 200 MB per-file cap
 
 	m := &fakeMedia{}
 	d := newDownloadDeps(t, m)

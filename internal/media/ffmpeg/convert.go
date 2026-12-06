@@ -43,6 +43,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
@@ -70,10 +71,9 @@ const (
 	// MaxConvertFileBytes is the file-output cap for large videos. The payload
 	// stays on disk; the bitrate target is MaxWhatsAppVideoBytes.
 	MaxConvertFileBytes = 512 << 20
-	// MaxWhatsAppVideoBytes is the observed safe inline-video ceiling: 93.7 MiB
-	// was accepted, while 255 MB returned HTTP 413. 95 MiB keeps a margin below
-	// the FAQ's 100 MB and is the one cap used from download to send.
-	MaxWhatsAppVideoBytes = 95 << 20
+	// MaxWhatsAppVideoBytes is the operator-selected 100 MB inline policy,
+	// not a measured WhatsApp server ceiling.
+	MaxWhatsAppVideoBytes = media.MaxInlineVideoBytes
 	// MaxNormalizeInputBytes caps what NormalizeVideoForWhatsApp will stage to
 	// probe. It is larger than MaxConvertInputBytes on purpose: an already
 	// compatible video above the conversion cap is still passed through, while

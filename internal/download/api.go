@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // Typed API-stage failures. Bad/no-media/rejected bytes are permanent for the
@@ -180,12 +182,10 @@ var apiDirectClient = &http.Client{
 	}(),
 }
 
-// fetchBytes is the production GET: public-URL validation per hop, 60s timeout
-// like v1 apiMediaMaterialize.js:4, and cap+1 detection (no truncation).
-func (c APIClient) fetchBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
-	if maxBytes <= 0 {
-		return nil, fmt.Errorf("%w: non-positive cap", ErrAPIMediaRejected)
-	}
+// openAPIGet is the shared production GET: public-URL validation per hop, 60s
+// timeout like v1 apiMediaMaterialize.js:4, and status-to-error classification.
+// The caller owns resp.Body.
+func (c APIClient) openAPIGet(ctx context.Context, rawURL string) (*http.Response, error) {
 	cleaned, err := validateHopURL(ctx, rawURL, c.LookupIP)
 	if err != nil {
 		return nil, err
@@ -216,27 +216,77 @@ func (c APIClient) fetchBytes(ctx context.Context, rawURL string, maxBytes int64
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("%w: %w", ctxErr, context.Cause(ctx))
 		}
-		return nil, fmt.Errorf("%w: transport: %v", ErrAPITransient, sanitizeAPIError(err))
+		return nil, fmt.Errorf("%w: transport: %w", ErrAPITransient, sanitizeAPIError(err))
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%w: HTTP %d", ErrRateLimited, resp.StatusCode)
 	}
 	if resp.StatusCode >= 500 {
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%w: HTTP %d", ErrAPITransient, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%w: HTTP %d", ErrAPIBadResponse, resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	return resp, nil
+}
+
+// fetchBytes is the bounded in-memory GET for the JSON envelope and injected
+// APIFetchFunc tests. It delegates the preallocation/content-length/truncation
+// policy to the shared media.ReadPayload and maps its typed failures onto the
+// API-stage causes; fetchMediaBytes shares the same policy for media bodies.
+func (c APIClient) fetchBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, fmt.Errorf("%w: non-positive cap", ErrAPIMediaRejected)
+	}
+	resp, err := c.openAPIGet(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := media.ReadPayload(ctx, resp.Body, resp.ContentLength, maxBytes)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("%w: %w", ctxErr, context.Cause(ctx))
 		}
-		return nil, fmt.Errorf("%w: read: %v", ErrAPITransient, err)
+		if errors.Is(err, media.ErrPayloadTooLarge) {
+			return nil, fmt.Errorf("%w: response exceeds cap", ErrFileTooLarge)
+		}
+		return nil, fmt.Errorf("%w: read: %w", ErrAPITransient, sanitizeAPIError(err))
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: response exceeds cap", ErrFileTooLarge)
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: empty response", ErrAPIBadResponse)
+	}
+	return data, nil
+}
+
+// fetchMediaBytes is the bounded in-memory GET for one API media item. It
+// delegates the preallocation/content-length/truncation policy to the shared
+// media.ReadPayload and maps its typed failures onto the API-stage causes.
+func (c APIClient) fetchMediaBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, fmt.Errorf("%w: non-positive cap", ErrAPIMediaRejected)
+	}
+	resp, err := c.openAPIGet(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := media.ReadPayload(ctx, resp.Body, resp.ContentLength, maxBytes)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		switch {
+		case errors.Is(err, media.ErrPayloadTooLarge):
+			return nil, fmt.Errorf("%w: %s", ErrFileTooLarge, err)
+		case errors.Is(err, io.ErrUnexpectedEOF):
+			return nil, fmt.Errorf("download: API read: %w", err)
+		default:
+			return nil, fmt.Errorf("%w: read: %w", ErrAPITransient, sanitizeAPIError(err))
+		}
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: empty response", ErrAPIBadResponse)
@@ -442,10 +492,6 @@ func mediaURLIsVideo(raw string) bool {
 }
 
 func (c APIClient) materialize(ctx context.Context, platform Platform, rawItems []apiRawItem, meta MediaMetadata, dir string) (APIResult, error) {
-	fetch := c.Fetch
-	if fetch == nil {
-		fetch = c.fetchBytes
-	}
 	seen := make(map[string]struct{})
 	var items []APIItem
 	var total int64
@@ -462,24 +508,12 @@ func (c APIClient) materialize(ctx context.Context, platform Platform, rawItems 
 			continue
 		}
 		seen[urlString] = struct{}{}
-		cap := apiByteCap(rawItem.mode)
-		data, err := fetch(ctx, urlString, cap)
+		item, size, err := c.materializeOne(ctx, platform, rawItem, urlString, len(items)+1, dir)
 		if err != nil {
-			return APIResult{}, fmt.Errorf("%w: media: %w", ErrAPIMediaRejected, err)
+			return APIResult{}, err
 		}
-		if len(data) == 0 || int64(len(data)) > cap || !apiKindMatches(rawItem.mode, data) {
-			return APIResult{}, fmt.Errorf("%w: %s bytes rejected", ErrAPIMediaRejected, rawItem.mode)
-		}
-		name := fmt.Sprintf("api-%s-%02d%s", platform, len(items)+1, apiExtension(data, rawItem.mode))
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			return APIResult{}, fmt.Errorf("download: API write: %w", err)
-		}
-		total += int64(len(data))
-		items = append(items, APIItem{
-			Mode: rawItem.mode, URL: urlString, Path: path,
-			MimeType: apiMime(rawItem.mode), FileName: name,
-		})
+		total += size
+		items = append(items, item)
 	}
 	if len(items) == 0 {
 		return APIResult{}, fmt.Errorf("%w: no public API media", ErrAPINoMedia)
@@ -491,16 +525,53 @@ func (c APIClient) materialize(ctx context.Context, platform Platform, rawItems 
 	return APIResult{Platform: platform, Items: items, Metadata: meta}, nil
 }
 
-func apiByteCap(mode MediaMode) int64 {
-	switch mode {
-	case ModeImage:
-		return 16 << 20
-	case ModeAudio:
-		return 16 << 20
-	default:
-		return 64 << 20
+// materializeOne fetches one API media item into bounded RAM, validates its
+// kind, and writes it to its staging file. It holds the shared RAM admission for
+// exactly that fetch+write, so a batch keeps at most one item's bytes in RAM and
+// never overlaps a concurrent upload. A staging file is intentionally produced:
+// the shared gallery/FFmpeg path is file-based, and the final WhatsApp upload
+// reads the file back into RAM. Returns the item and its byte count.
+func (c APIClient) materializeOne(ctx context.Context, platform Platform, rawItem apiRawItem, urlString string, index int, dir string) (APIItem, int64, error) {
+	release, err := media.AcquireDownloadRAM(ctx)
+	if err != nil {
+		return APIItem{}, 0, err
 	}
+	defer release()
+
+	cap := apiByteCap(rawItem.mode)
+	var data []byte
+	if c.Fetch != nil {
+		data, err = c.Fetch(ctx, urlString, cap)
+		if err != nil {
+			return APIItem{}, 0, fmt.Errorf("%w: media: %w", ErrAPIMediaRejected, err)
+		}
+		if len(data) == 0 || int64(len(data)) > cap {
+			return APIItem{}, 0, fmt.Errorf("%w: %s bytes rejected", ErrAPIMediaRejected, rawItem.mode)
+		}
+	} else {
+		data, err = c.fetchMediaBytes(ctx, urlString, cap)
+		if err != nil {
+			return APIItem{}, 0, fmt.Errorf("%w: media: %w", ErrAPIMediaRejected, err)
+		}
+	}
+	if !apiKindMatches(rawItem.mode, data) {
+		return APIItem{}, 0, fmt.Errorf("%w: %s bytes rejected", ErrAPIMediaRejected, rawItem.mode)
+	}
+	name := fmt.Sprintf("api-%s-%02d%s", platform, index, apiExtension(data, rawItem.mode))
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		_ = os.Remove(path)
+		return APIItem{}, 0, fmt.Errorf("download: API write: %w", err)
+	}
+	return APIItem{
+		Mode: rawItem.mode, URL: urlString, Path: path,
+		MimeType: apiMime(rawItem.mode), FileName: name,
+	}, int64(len(data)), nil
 }
+
+// apiByteCap is the shared download budget for every API media kind: one
+// bounded RAM fetch up to the 200 MB per-file cap.
+func apiByteCap(MediaMode) int64 { return int64(media.MaxDownloadBytes) }
 
 func apiMime(mode MediaMode) string {
 	switch mode {

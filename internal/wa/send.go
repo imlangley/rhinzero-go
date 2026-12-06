@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/media/sticker"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
@@ -310,9 +311,15 @@ const (
 	// maxDocumentThumbnail bounds the raw JPEG preview a document message may
 	// carry, so a caller cannot embed an arbitrarily large blob.
 	maxDocumentThumbnail = 64 << 10
-	// maxStreamMediaBytes bounds one streamed video file. The payload never
-	// enters RAM; the cap matches the observed WhatsApp server ceiling.
-	maxStreamMediaBytes = ffmpeg.MaxWhatsAppVideoBytes
+	// Outbound caps follow the approved download-to-chat policy: a document
+	// (in memory or streamed) may reach 200 MB, an inline video 100 MB, and an
+	// image/audio 16 MiB. This shared validation is the last gate before an
+	// upload, so every send path stays bounded even when a caller forgets.
+	maxInlineVideoBytes      = int64(media.MaxInlineVideoBytes)
+	maxInlineImageAudioBytes = int64(media.MaxInlineImageAudioBytes)
+	maxDocumentBytes         = int64(media.MaxDownloadBytes)
+	// maxStreamMediaBytes bounds one streamed video file (same 100 MB cap).
+	maxStreamMediaBytes = maxInlineVideoBytes
 )
 
 // validateMedia resolves the MIME type from the actual bytes before upload.
@@ -333,6 +340,13 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 	}
 	switch spec.Kind {
 	case MediaKindImage, MediaKindVideo:
+		limit := maxInlineImageAudioBytes
+		if spec.Kind == MediaKindVideo {
+			limit = maxInlineVideoBytes
+		}
+		if int64(len(spec.Data)) > limit {
+			return spec, fmt.Errorf("wa: %s payload %d bytes exceeds %d", spec.Kind, len(spec.Data), limit)
+		}
 		mimeType, err := mediaMime(spec.Kind, spec.Data, spec.MimeType)
 		if err != nil {
 			return spec, err
@@ -387,15 +401,28 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			}
 		}
 	case MediaKindAudio:
-		mimeType, err := audioMime(spec.Data, spec.MimeType, spec.PTT)
+		mimeType, err := ValidateInlineAudio(spec.Data, spec.PTT)
 		if err != nil {
 			return spec, err
+		}
+		// A declared MIME must still agree with the bytes; an empty declaration
+		// reuses the preflight result instead of sniffing twice.
+		if spec.MimeType != "" {
+			if mimeType, err = audioMime(spec.Data, spec.MimeType, spec.PTT); err != nil {
+				return spec, err
+			}
 		}
 		spec.MimeType = mimeType
 		if len(spec.Waveform) > 0 && (!spec.PTT || len(spec.Waveform) != waveformBars) {
 			return spec, fmt.Errorf("wa: voice note waveform must be %d bars", waveformBars)
 		}
 	case MediaKindDocument:
+		if strings.TrimSpace(spec.FileName) == "" {
+			return spec, fmt.Errorf("wa: document requires a file name")
+		}
+		if int64(len(spec.Data)) > maxDocumentBytes {
+			return spec, fmt.Errorf("wa: document payload %d bytes exceeds %d", len(spec.Data), maxDocumentBytes)
+		}
 		if len(spec.JPEGThumbnail) > maxDocumentThumbnail {
 			return spec, fmt.Errorf("wa: document thumbnail %d bytes exceeds %d", len(spec.JPEGThumbnail), maxDocumentThumbnail)
 		}
@@ -568,6 +595,21 @@ func mediaMime(kind MediaKind, data []byte, declared string) (string, error) {
 		return "", fmt.Errorf("wa: %s payload has no valid mime type (sniffed %q)", kind, sniffed)
 	}
 	return sniffed, nil
+}
+
+// ValidateInlineAudio is the exported preflight commands use to decide whether
+// audio bytes may be sent inline or must fall back to a document BEFORE any
+// upload. It returns the resolved MIME (audio/ogg; codecs=opus for PTT) and
+// rejects empty, oversized (>16 MiB), non-audio and non-Opus voice payloads
+// through the same audioMime parser the send path uses.
+func ValidateInlineAudio(data []byte, ptt bool) (string, error) {
+	if len(data) == 0 {
+		return "", fmt.Errorf("wa: empty audio payload")
+	}
+	if int64(len(data)) > maxInlineImageAudioBytes {
+		return "", fmt.Errorf("wa: audio payload %d bytes exceeds %d", len(data), maxInlineImageAudioBytes)
+	}
+	return audioMime(data, "", ptt)
 }
 
 // audioMime requires PTT payloads to really be Ogg Opus, not relabelled audio.

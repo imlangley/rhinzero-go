@@ -44,6 +44,10 @@ func TestDocumentPerInstanceExtractorSeam(t *testing.T) {
 // Deps.ResolveDownloadTarget replace the package globals without touching them.
 func TestDownloadPerInstanceExecSeam(t *testing.T) {
 	fake := &fakeDownloadExec{}
+	// Header-only fixture: this test proves the per-instance runner seam.
+	withFakePrepareVideo(t, func(_ context.Context, in, _ string) (bool, string, error) {
+		return true, in, nil
+	})
 	media := &fakeMedia{}
 	targetCalls := 0
 	d := &Deps{

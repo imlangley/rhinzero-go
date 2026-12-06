@@ -10,12 +10,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -417,7 +419,9 @@ func TestSendDocumentSeam(t *testing.T) {
 }
 
 // TestSendDocumentValidation proves bad input is rejected before any upload:
-// empty payload, oversize body, and a blank file name never reach the sender.
+// empty payload and a blank file name never reach the sender. The 200 MB byte
+// cap is a single length comparison enforced identically in the shared wa
+// boundary, so it is not exercised here (a 200 MB allocation per test).
 func TestSendDocumentValidation(t *testing.T) {
 	const chat = "120363021212121212@g.us"
 	cases := []struct {
@@ -427,7 +431,6 @@ func TestSendDocumentValidation(t *testing.T) {
 		wantSub  string
 	}{
 		{"empty payload", "a.mp3", nil, "empty payload"},
-		{"oversize", "a.mp3", make([]byte, (32<<20)+1), "exceeds"},
 		{"blank name", "   ", []byte("ID3\x04\x00\x00"), "empty file name"},
 	}
 	for _, tc := range cases {
@@ -454,6 +457,47 @@ func TestSendDocumentRoutesToSender(t *testing.T) {
 	}
 	if got.Kind != wapkg.MediaKindDocument || got.FileName != "song.mp3" || got.MimeType != "audio/mpeg" {
 		t.Fatalf("spec = %+v, want document song.mp3 audio/mpeg", got)
+	}
+}
+
+// TestSendImageAndAudioRejectOversize proves both inline kinds share the 16 MiB
+// cap at the adapter boundary (shared wa validation enforces it again).
+func TestSendImageAndAudioRejectOversize(t *testing.T) {
+	oversize := make([]byte, int64(media.MaxInlineImageAudioBytes)+1)
+	w := &waAdapter{sendMedia: func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error) {
+		t.Fatal("oversize payload reached the sender")
+		return wapkg.SendResult{}, nil
+	}}
+	if err := w.SendImage(context.Background(), "120363021212121212@g.us", "", "", oversize); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize image err = %v, want exceeds", err)
+	}
+	if err := w.SendAudio(context.Background(), "120363021212121212@g.us", "", oversize, false); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize audio err = %v, want exceeds", err)
+	}
+}
+
+// TestSendVideoFileWidenedToPolicyCap proves the adapter's video-file ceiling
+// follows the approved 100 MB policy, not the old 95 MiB inline ceiling: a
+// 99.9 MB file is forwarded to the sender as a FilePath spec (sparse file).
+func TestSendVideoFileWidenedToPolicyCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big.mp4")
+	if err := os.WriteFile(path, []byte("\x00\x00\x00\x18ftypmp42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const size = 99_900_000 // between the old 95 MiB ceiling and the 100 MB policy cap
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatal(err)
+	}
+	var got wapkg.MediaSpec
+	w := &waAdapter{sendMedia: func(_ context.Context, _ types.JID, s wapkg.MediaSpec) (wapkg.SendResult, error) {
+		got = s
+		return wapkg.SendResult{}, nil
+	}}
+	if err := w.SendVideoFile(context.Background(), "120363021212121212@g.us", "", "cap", path); err != nil {
+		t.Fatalf("SendVideoFile: %v", err)
+	}
+	if got.Kind != wapkg.MediaKindVideo || got.FilePath != path || got.Caption != "cap" {
+		t.Fatalf("spec = %+v, want streamed video", got)
 	}
 }
 

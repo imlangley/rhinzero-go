@@ -19,6 +19,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
@@ -465,6 +466,9 @@ func (w *waAdapter) SendMenuMedia(ctx context.Context, chatJID, caption, kind st
 
 // SendImage sends one image message.
 func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption string, img []byte) error {
+	if int64(len(img)) > int64(media.MaxInlineImageAudioBytes) {
+		return fmt.Errorf("wa adapter: send image: %d bytes exceeds the %d byte cap", len(img), int64(media.MaxInlineImageAudioBytes))
+	}
 	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindImage, Data: img, Caption: caption,
 		MimeType: imageMime(img),
@@ -521,8 +525,8 @@ func (w *waAdapter) SendVideoFile(ctx context.Context, chatJID, quotedID, captio
 	if !info.Mode().IsRegular() || info.Size() <= 0 {
 		return errors.New("wa adapter: send video file: not a regular non-empty file")
 	}
-	if info.Size() > maxSendVideoBytes {
-		return fmt.Errorf("wa adapter: send video file: %d bytes exceeds %d", info.Size(), maxSendVideoBytes)
+	if info.Size() > int64(media.MaxInlineVideoBytes) {
+		return fmt.Errorf("wa adapter: send video file: %d bytes exceeds %d", info.Size(), int64(media.MaxInlineVideoBytes))
 	}
 	_, err = w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
 		Kind: wapkg.MediaKindVideo, FilePath: path, Caption: caption,
@@ -533,6 +537,9 @@ func (w *waAdapter) SendVideoFile(ctx context.Context, chatJID, quotedID, captio
 }
 
 func (w *waAdapter) SendAudio(ctx context.Context, chatJID, quotedID string, audio []byte, ptt bool) error {
+	if int64(len(audio)) > int64(media.MaxInlineImageAudioBytes) {
+		return fmt.Errorf("wa adapter: send audio: %d bytes exceeds the %d byte cap", len(audio), int64(media.MaxInlineImageAudioBytes))
+	}
 	spec := wapkg.MediaSpec{Kind: wapkg.MediaKindAudio, Data: audio, PTT: ptt, Quote: w.quoteFor(ctx, chatJID, quotedID, "")}
 	if ptt {
 		// A voice note is OGG/Opus only; labelling anything else as a PTT would
@@ -607,8 +614,8 @@ func (w *waAdapter) SendDocument(ctx context.Context, chatJID, quotedID, fileNam
 	if len(data) == 0 {
 		return errors.New("wa adapter: send document: empty payload")
 	}
-	if int64(len(data)) > mediaDocumentCap {
-		return fmt.Errorf("wa adapter: send document: %d bytes exceeds the %d byte cap", len(data), mediaDocumentCap)
+	if int64(len(data)) > int64(media.MaxDownloadBytes) {
+		return fmt.Errorf("wa adapter: send document: %d bytes exceeds the %d byte cap", len(data), int64(media.MaxDownloadBytes))
 	}
 	name := strings.TrimSpace(fileName)
 	if name == "" {
@@ -631,8 +638,8 @@ func (w *waAdapter) SendDocumentCaption(ctx context.Context, chatJID, quotedID, 
 	if len(data) == 0 {
 		return errors.New("wa adapter: send document: empty payload")
 	}
-	if int64(len(data)) > mediaDocumentCap {
-		return fmt.Errorf("wa adapter: send document: %d bytes exceeds the %d byte cap", len(data), mediaDocumentCap)
+	if int64(len(data)) > int64(media.MaxDownloadBytes) {
+		return fmt.Errorf("wa adapter: send document: %d bytes exceeds the %d byte cap", len(data), int64(media.MaxDownloadBytes))
 	}
 	name := strings.TrimSpace(fileName)
 	if name == "" {
@@ -893,18 +900,16 @@ func (w *waAdapter) GroupDemote(ctx context.Context, groupJID, userJID string) e
 // conservative fixed cap instead.
 const mediaFetchTimeout = 80 * time.Second
 
-// Media download caps by structural kind: images stay under the vision budget
-// (8 MiB), audio/video under 16 MiB, documents under 32 MiB. WA media can
-// exceed these and must be rejected before the bytes inflate memory.
+// Media caps by structural kind for inbound downloads, plus the special menu
+// and GIF/audio send limits: images stay under the vision budget (8 MiB),
+// audio/video under 16 MiB, documents under 32 MiB. The generic outbound caps
+// live in internal/media (200 MB document, 100 MB video, 16 MiB image/audio).
 const (
 	mediaAudioVideoCap = 16 << 20
 	// menuMediaCap is the menu-only bound (operator spec: image <=8 MiB, video
 	// <=32 MiB). It stays out of mediaAudioVideoCap so no other send is widened.
 	menuMediaCap     = 32 << 20
 	mediaDocumentCap = 32 << 20
-	// maxSendVideoBytes matches ffmpeg.MaxWhatsAppVideoBytes: the observed
-	// safe inline-video ceiling (93.7 MiB accepted, 255 MB got HTTP 413).
-	maxSendVideoBytes = 95 << 20
 )
 
 // mediaSizeCap returns the byte cap for one downloadable media kind. Kinds

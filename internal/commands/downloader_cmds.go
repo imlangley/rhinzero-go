@@ -6,9 +6,13 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"os"
@@ -19,6 +23,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -42,26 +47,36 @@ const (
 // never read here.
 const downloadCookiesDir = ".cookies"
 
-// Byte caps for one downloaded file read into RAM.
-//
-// WhatsApp video is 64 MB; documents follow the operator's 64 MB limit (the
-// 150 MB v1 default was rarely used and pressured the 512 MB service ceiling).
-// Audio/voice stays at WhatsApp's 16 MB, images download up to 64 MB and are
-// compressed to the 16 MB send cap. Large videos are streamed from disk rather
-// than read into RAM; the 512 MB cap matches the streaming sender.
+// Approved download routing policy (operator 2026-12-06): every per-file fetch
+// may reach 200 MB decimal. A supported video at or below 100 MB ships inline
+// (resolution/fps preserved, copy/remux only); anything larger or unsupported
+// ships as the original document before any upload. Audio and images stay inline
+// at 16 MiB and become documents above that; PNG is never re-encoded.
 const (
-	maxDownloadAudioBytes = 16 << 20 // WA audio + voice-note cap
-	maxDownloadDocBytes   = 64 << 20 // operator-selected document/audio export cap
-	maxDownloadImageBytes = 64 << 20 // download cap; gallery compresses to WA's send cap
-	maxSendImageBytes     = 16 << 20 // WA image cap after compression
-	// maxDownloadVideoBytes is the one server-safe video cap: 93.7 MiB was
-	// accepted, while 255 MB returned HTTP 413. It matches the streaming
-	// sender and ffmpeg's MaxWhatsAppVideoBytes.
-	maxDownloadVideoBytes = mediaffmpeg.MaxWhatsAppVideoBytes
-	// maxInMemoryVideoBytes keeps small videos on the existing in-memory
-	// repair/normalize path; above it the file is streamed.
-	maxInMemoryVideoBytes = 64 << 20
+	maxSendImageBytes = 16 << 20 // WA image cap after compression
+
+	maxDownloadBytes      = media.MaxDownloadBytes             // per-file fetch/send cap (200 MB)
+	maxInlineVideoBytes   = media.MaxInlineVideoBytes          // inline video cap (100 MB)
+	maxInlineAudioBytes   = media.MaxInlineImageAudioBytes     // inline audio/image cap (16 MiB)
+	maxImageCompressBytes = mediaffmpeg.MaxNormalizeInputBytes // compression input safety (64 MiB)
+	// Inline image guards mirror wa's send validation so an invalid or huge
+	// still becomes a document here instead of failing inside the upload.
+	maxInlineImageDimension = 8192
+	maxInlineImagePixels    = 32 << 20
 )
+
+// prepareDownloadVideoFile is the mediaffmpeg file-to-file seam: copy,
+// remux a wrong container, or repair malformed audio only. It never
+// transcodes video; inline=false means the original file must ship as a
+// document. A variable so tests can fake the decision without ffmpeg.
+var prepareDownloadVideoFile = mediaffmpeg.PrepareDownloadVideoFile
+
+// compressDownloadImage is the bounded-compression seam for JPEG (and converted
+// WebP/GIF) stills above the inline cap. CompressImageToFit always re-encodes to
+// JPEG, so the caller relabels the result image/jpeg. PNG never reaches this
+// seam (operator 2026-12-06). A variable so a focused test can avoid a real
+// multi-megabyte FFmpeg run.
+var compressDownloadImage = mediaffmpeg.CompressImageToFit
 
 // downloadPlan is the output shape one command must produce. It is resolved
 // from the *actual* command word that fired (v1 sendYtDlpDownload's
@@ -71,19 +86,19 @@ const (
 type downloadPlan struct {
 	kind     dlKind
 	audioFmt string // yt-dlp --audio-format for audio kinds ( "" for video)
-	maxBytes int64  // hard cap on the bytes this job may read into RAM
+	maxBytes int64  // per-file fetch cap handed to the runner (200 MB)
 	mime     string // mime the send path should label the document with
 }
 
 var (
 	planVideo = downloadPlan{
-		kind: dlVideo, maxBytes: maxDownloadVideoBytes,
+		kind: dlVideo, maxBytes: maxDownloadBytes,
 	}
 	planAudioM4A = downloadPlan{
-		kind: dlAudio, audioFmt: "m4a", maxBytes: maxDownloadAudioBytes,
+		kind: dlAudio, audioFmt: "m4a", maxBytes: maxDownloadBytes,
 	}
 	planAudioMP3Doc = downloadPlan{
-		kind: dlAudioDoc, audioFmt: "mp3", maxBytes: maxDownloadDocBytes,
+		kind: dlAudioDoc, audioFmt: "mp3", maxBytes: maxDownloadBytes,
 		mime: "audio/mpeg",
 	}
 	planAudioVoice = downloadPlan{
@@ -91,10 +106,10 @@ var (
 		// export with ptt=true, which is not codec-compatible; asking yt-dlp
 		// for opus (an existing runner option) yields bytes the adapter's
 		// audio/ogg; codecs=opus label actually describes.
-		kind: dlAudioVN, audioFmt: "opus", maxBytes: maxDownloadAudioBytes,
+		kind: dlAudioVN, audioFmt: "opus", maxBytes: maxDownloadBytes,
 	}
 	planImage = downloadPlan{
-		kind: dlImage, maxBytes: maxDownloadImageBytes,
+		kind: dlImage, maxBytes: maxDownloadBytes,
 	}
 )
 
@@ -146,12 +161,6 @@ type CaptionedDocumentMessenger interface {
 
 type CaptionedAudioMessenger interface {
 	SendAudioCaption(ctx context.Context, chatJID, quotedID, caption string, audio []byte, ptt bool) error
-}
-
-// VideoFileMessenger streams a large video from disk instead of []byte. The
-// adapter validates the container and uses whatsmeow UploadReader.
-type VideoFileMessenger interface {
-	SendVideoFile(ctx context.Context, chatJID, quotedID, caption, path string) error
 }
 
 type captionTextMessenger interface {
@@ -402,7 +411,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 		return &dispatch.UsageError{Message: "URL download tidak valid atau tidak aman."}
 	}
 	if plan.kind == dlAudioDoc {
-		if _, ok := d.Media.(DocumentMessenger); !ok {
+		if _, doc := d.Media.(DocumentMessenger); !doc {
 			return &dispatch.UsageError{Message: "Adapter belum bisa kirim dokumen."}
 		}
 	}
@@ -479,6 +488,18 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 		return err
 	}
 
+	// One download payload may occupy RAM at a time: whatsmeow keeps the
+	// plaintext and the ciphertext copy during upload, so a batch payload must
+	// never overlap a concurrent one. The CLI/API resolve above already wrote its
+	// staging files (API fetch is gated per-file), so the admission is held only
+	// across the final RAM classify/send. Acquired once here — never nested.
+	release, err := media.AcquireDownloadRAM(ctx)
+	if err != nil {
+		engine.dropPendingCache()
+		return err
+	}
+	defer release()
+
 	start := time.Now()
 	err = d.sendDownloadResolution(ctx, chatJID, quotedID, res)
 	if err != nil {
@@ -544,31 +565,328 @@ func (d *Deps) sendAPIResult(ctx context.Context, chatJID, quotedID string, resu
 }
 
 func (d *Deps) sendAPIAudio(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform, withCaption bool, meta download.MediaMetadata) error {
-	limit := plan.maxBytes
-	if plan.kind == dlVideo || plan.kind == dlImage {
-		limit = maxDownloadAudioBytes // TikTok audio extra after the main media
-	}
-	data, err := readMediaFile(path, limit)
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 	name := filepath.Base(path)
 	caption := ""
 	if withCaption {
-		caption = buildDownloadCaption(meta, platform, int64(len(data)), name)
+		caption = buildDownloadCaption(meta, platform, info.Size(), name)
 	}
+	if plan.kind == dlVideo || plan.kind == dlImage {
+		plan = planAudioM4A // TikTok audio extra after the main media
+	}
+	return d.sendDownloadAudio(ctx, chatJID, quotedID, path, plan, caption)
+}
+
+// downloadItem is one classified finished file: inline RAM media bytes or a
+// document/video still backed by a local path until send. Classification never
+// uploads.
+type downloadItem struct {
+	kind     wa.MediaKind
+	data     []byte
+	path     string
+	mime     string
+	fileName string
+	cleanup  func()
+}
+
+func (it downloadItem) release() {
+	if it.cleanup != nil {
+		it.cleanup()
+	}
+}
+
+// sendYtResult attaches the bounded metadata caption to one finished yt-dlp
+// file and routes it by the approved policy: audio inline/document, everything
+// else image/video/document after a local suitability decision.
+func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	// One yt-dlp process wrote both the media and its .info.json sidecar.
+	// Bad or oversized metadata is ignored; the verified file still ships.
+	meta, metaErr := download.ReadMediaMetadata(path)
+	if metaErr != nil {
+		meta = download.MediaMetadata{}
+	}
+	name := filepath.Base(path)
+	meta.Platform, meta.FileName = platform, name
+	if meta.FileSize <= 0 {
+		meta.FileSize = info.Size()
+	}
+	caption := buildDownloadCaption(meta, platform, info.Size(), name)
+	switch plan.kind {
+	case dlAudioDoc, dlAudio, dlAudioVN:
+		return d.sendDownloadAudio(ctx, chatJID, quotedID, path, plan, caption)
+	default:
+		return d.sendDownloadMediaFile(ctx, chatJID, quotedID, path, caption)
+	}
+}
+
+// sendDownloadMediaFile classifies one finished image/video file and sends it.
+func (d *Deps) sendDownloadMediaFile(ctx context.Context, chatJID, quotedID, path, caption string) error {
+	item, err := d.classifyDownloadFile(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer item.release()
+	return d.sendDownloadItem(ctx, chatJID, quotedID, item, caption)
+}
+
+// classifyDownloadFile decides one local image/video file: inline media when
+// supported and within cap, otherwise the original document. Only an actual
+// local bounded regular downloaded file reaches this point.
+func (d *Deps) classifyDownloadFile(ctx context.Context, path string) (downloadItem, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return downloadItem{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return downloadItem{}, errors.New("download: output is not a regular file")
+	}
+	if info.Size() == 0 {
+		return downloadItem{}, errors.New("download: output file is empty")
+	}
+	if info.Size() > maxDownloadBytes {
+		return downloadItem{}, fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, info.Size(), int64(maxDownloadBytes))
+	}
+	name := filepath.Base(path)
+	head, err := readFileHead(path, 512)
+	if err != nil {
+		return downloadItem{}, err
+	}
+	mime := http.DetectContentType(head)
+	if isVideoFile(name, head, mime) {
+		return d.classifyDownloadVideo(ctx, path, name, videoMime(name, mime), info.Size())
+	}
+	if strings.HasPrefix(mime, "image/") {
+		return d.classifyDownloadImage(ctx, path, name, mime, info.Size())
+	}
+	return downloadItem{kind: wa.MediaKindDocument, path: path, mime: mime, fileName: name}, nil
+}
+
+// isVideoFile recognizes a video by sniffed type, MP4 brand or a container
+// extension the Go sniffer does not know (Matroska, WebM, TS).
+func isVideoFile(name string, head []byte, mime string) bool {
+	if strings.HasPrefix(mime, "video/") {
+		return true
+	}
+	if len(head) >= 12 && string(head[4:8]) == "ftyp" {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".ts", ".flv", ".avi", ".wmv", ".3gp":
+		return true
+	}
+	return false
+}
+
+// videoMime keeps a detected video type, else names the container so a document
+// fallback is not mislabeled as MP4.
+func videoMime(name, detected string) string {
+	if strings.HasPrefix(detected, "video/") {
+		return detected
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".mkv":
+		return "video/x-matroska"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	default:
+		return "video/mp4"
+	}
+}
+
+// classifyDownloadVideo asks the mediaffmpeg seam for a copy/remux/audio-repair
+// preparation. inline=false, an oversized result, or an unsupported source all
+// mean the original file ships as a document; no video is ever transcoded.
+func (d *Deps) classifyDownloadVideo(ctx context.Context, path, name, mime string, size int64) (downloadItem, error) {
+	if !strings.HasPrefix(mime, "video/") {
+		mime = "video/mp4"
+	}
+	doc := downloadItem{kind: wa.MediaKindDocument, path: path, mime: mime, fileName: name}
+	if size > maxInlineVideoBytes {
+		return doc, nil
+	}
+	dir, err := os.MkdirTemp(d.tempRoot(), "rhin-dl-video-")
+	if err != nil {
+		return downloadItem{}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	inline, prepared, err := prepareDownloadVideoFile(ctx, path, filepath.Join(dir, "prepared.mp4"))
+	if err != nil {
+		cleanup()
+		return downloadItem{}, fmt.Errorf("download: prepare video: %w", err)
+	}
+	if !inline || prepared == "" {
+		cleanup()
+		return doc, nil
+	}
+	pinfo, err := os.Stat(prepared)
+	if err != nil {
+		cleanup()
+		return downloadItem{}, err
+	}
+	if pinfo.Size() > maxInlineVideoBytes {
+		cleanup()
+		return doc, nil
+	}
+	return downloadItem{kind: wa.MediaKindVideo, path: prepared, mime: "video/mp4", fileName: name, cleanup: cleanup}, nil
+}
+
+// classifyDownloadImage keeps a JPEG/PNG inline after the existing WebP/GIF
+// conversion and bounded compression. A failed or oversized preparation, an
+// unreadable still, or a file above the compression safety cap ships the
+// original document instead of failing inside the upload.
+//
+// Every item stays path-backed so a gallery batch never retains all images in
+// RAM: an untouched JPEG/PNG keeps its original file, a converted/compressed
+// still is staged to a temp file, and the send path reads one item into RAM
+// just-in-time. This bounds live memory when the batch also carries a 200 MB
+// document (10×16 MiB images + doc + ciphertext would otherwise exceed 512 MiB).
+func (d *Deps) classifyDownloadImage(ctx context.Context, path, name, mime string, size int64) (downloadItem, error) {
+	doc := downloadItem{kind: wa.MediaKindDocument, path: path, mime: mime, fileName: name}
+	if size > maxImageCompressBytes {
+		return doc, nil
+	}
+	// An untouched JPEG/PNG within the inline cap ships from its original file
+	// and is not read here (its byte count is the stat size). PNG over the cap
+	// ships as the original document, never a JPEG re-encode (operator
+	// 2026-12-06: transparency preserved).
+	if mime == "image/png" {
+		if size > maxSendImageBytes {
+			return doc, nil
+		}
+		if err := validateInlineImageFile(path); err != nil {
+			return doc, nil
+		}
+		return downloadItem{kind: wa.MediaKindImage, path: path, mime: mime, fileName: name}, nil
+	}
+	if mime == "image/jpeg" && size <= maxSendImageBytes {
+		if err := validateInlineImageFile(path); err != nil {
+			return doc, nil
+		}
+		return downloadItem{kind: wa.MediaKindImage, path: path, mime: mime, fileName: name}, nil
+	}
+	// WebP/GIF conversion or an over-cap JPEG compression: read the bounded
+	// source, transform, then stage the result to a temp file.
+	data, err := readMediaFile(path, maxImageCompressBytes)
+	if err != nil {
+		return downloadItem{}, err
+	}
+	if mime != "image/jpeg" && mime != "image/png" {
+		converted, cerr := mediaffmpeg.Convert(ctx, data, mediaffmpeg.FormatJPEG)
+		if cerr != nil {
+			if ctx.Err() != nil {
+				return downloadItem{}, ctx.Err()
+			}
+			return doc, nil
+		}
+		data, mime = converted, "image/jpeg"
+	}
+	if int64(len(data)) > maxSendImageBytes {
+		compressed, cerr := compressDownloadImage(ctx, data, maxSendImageBytes)
+		if cerr != nil || int64(len(compressed)) > maxSendImageBytes {
+			if ctx.Err() != nil {
+				return downloadItem{}, ctx.Err()
+			}
+			return doc, nil
+		}
+		data, mime = compressed, "image/jpeg" // CompressImageToFit always encodes JPEG
+	}
+	if err := validInlineImage(data); err != nil {
+		return doc, nil
+	}
+	staged, cleanup, werr := d.stageInlineImage(data)
+	if werr != nil {
+		return downloadItem{}, werr
+	}
+	return downloadItem{kind: wa.MediaKindImage, path: staged, mime: mime, fileName: name, cleanup: cleanup}, nil
+}
+
+// stageInlineImage writes a converted or compressed still to a temp file so the
+// classified item stays path-backed; the send path reads it back into RAM
+// just-in-time. The returned cleanup removes the file when the item is released.
+func (d *Deps) stageInlineImage(data []byte) (string, func(), error) {
+	f, err := os.CreateTemp(d.tempRoot(), "rhin-dl-img-*.jpg")
+	if err != nil {
+		return "", nil, err
+	}
+	path := f.Name()
+	cleanup := func() { _ = os.Remove(path) }
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		cleanup()
+		return "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return path, cleanup, nil
+}
+
+// validInlineImage mirrors wa's send-time image guard so a decode or dimension
+// failure becomes a document before the upload starts.
+func validInlineImage(data []byte) error {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	return validateInlineImageConfig(cfg)
+}
+
+// validateInlineImageFile runs the same guard on an untouched image by decoding
+// only its header, so classification never loads the whole file into RAM.
+func validateInlineImageFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return err
+	}
+	return validateInlineImageConfig(cfg)
+}
+
+func validateInlineImageConfig(cfg image.Config) error {
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxInlineImageDimension || cfg.Height > maxInlineImageDimension {
+		return errors.New("download: image dimensions out of range")
+	}
+	if cfg.Width*cfg.Height > maxInlineImagePixels {
+		return errors.New("download: image pixel count out of range")
+	}
+	return nil
+}
+
+// sendDownloadAudio sends supported audio inline up to 16 MiB and the original
+// document above it. .ytmp3 is always a document.
+func (d *Deps) sendDownloadAudio(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, caption string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(path)
 	if plan.kind == dlAudioDoc {
-		doc, ok := d.Media.(DocumentMessenger)
-		if !ok {
-			return errors.New("downloader: adapter belum bisa kirim dokumen (butuh SendDocument untuk .ytmp3)")
-		}
-		if captioned, ok := d.Media.(CaptionedDocumentMessenger); ok && caption != "" {
-			return captioned.SendDocumentCaption(ctx, chatJID, quotedID, name, "audio/mpeg", caption, data)
-		}
-		if err := d.sendCaptionText(ctx, chatJID, quotedID, caption); err != nil {
-			return err
-		}
-		return doc.SendDocument(ctx, chatJID, quotedID, name, "audio/mpeg", data)
+		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, plan.mime, caption)
+	}
+	if info.Size() > maxInlineAudioBytes {
+		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, audioMime(name), caption)
+	}
+	data, err := readMediaFile(path, maxInlineAudioBytes)
+	if err != nil {
+		return err
+	}
+	if _, err := wa.ValidateInlineAudio(data, plan.kind == dlAudioVN); err != nil {
+		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, audioMime(name), caption)
 	}
 	if captioned, ok := d.Media.(CaptionedAudioMessenger); ok {
 		return captioned.SendAudioCaption(ctx, chatJID, quotedID, caption, data, plan.kind == dlAudioVN)
@@ -579,137 +897,135 @@ func (d *Deps) sendAPIAudio(ctx context.Context, chatJID, quotedID, path string,
 	return d.Media.SendAudio(ctx, chatJID, quotedID, data, plan.kind == dlAudioVN)
 }
 
-// sendYtResult reads one finished file, attaches a bounded metadata caption,
-// and marks the media failed only on an actual send/validation failure.
-func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform) error {
-	if plan.kind == dlVideo {
-		if info, statErr := os.Stat(path); statErr == nil && info.Size() > maxInMemoryVideoBytes {
-			return d.sendYtVideoFile(ctx, chatJID, quotedID, path, plan, platform, info.Size())
-		}
-	}
-	data, err := readMediaFile(path, plan.maxBytes)
+// sendDownloadDocumentFile reads one bounded local document into RAM (approved
+// operator policy: ≤200 MB) and delegates to sendDownloadDocumentData. Only an
+// irregular, empty, or over-cap file fails before any send.
+func (d *Deps) sendDownloadDocumentFile(ctx context.Context, chatJID, quotedID, path, fileName, mime, caption string) error {
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	if plan.kind == dlVideo {
-		// A valid video with a malformed AAC layout (seen on TikTok) is
-		// reported by WhatsApp as a broken file; repair only the audio and
-		// preserve the video until WhatsApp compatibility is checked below.
-		if d.NormalizeDownloadVideo {
-			data, err = d.normalizeDownloadVideo(ctx, data)
-			if err != nil {
-				return err
-			}
-		} else {
-			data, err = mediaffmpeg.RepairMalformedVideoAudio(ctx, data)
-			if err != nil {
-				return fmt.Errorf("download: repair video audio: %w", err)
-			}
-		}
-		if int64(len(data)) > plan.maxBytes {
-			return download.ErrFileTooLarge
-		}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.New("download: document output is not a non-empty regular file")
 	}
-	// One yt-dlp process wrote both the media and its .info.json sidecar.
-	// Bad or oversized metadata is ignored; the verified bytes still ship.
-	meta, metaErr := download.ReadMediaMetadata(path)
-	if metaErr != nil {
-		meta = download.MediaMetadata{}
+	if info.Size() > maxDownloadBytes {
+		return fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, info.Size(), int64(maxDownloadBytes))
 	}
-	meta.Platform, meta.FileName = platform, filepath.Base(path)
-	if meta.FileSize <= 0 {
-		meta.FileSize = int64(len(data))
+	data, err := readMediaFile(path, maxDownloadBytes)
+	if err != nil {
+		return err
 	}
-	caption := buildDownloadCaption(meta, platform, int64(len(data)), filepath.Base(path))
-	switch plan.kind {
-	case dlAudioDoc:
-		doc, ok := d.Media.(DocumentMessenger)
-		if !ok {
-			return errors.New("downloader: adapter belum bisa kirim dokumen (butuh SendDocument untuk .ytmp3)")
-		}
-		if captioned, ok := d.Media.(CaptionedDocumentMessenger); ok && caption != "" {
-			return captioned.SendDocumentCaption(ctx, chatJID, quotedID, filepath.Base(path), plan.mime, caption, data)
-		}
-		if err := d.sendCaptionText(ctx, chatJID, quotedID, caption); err != nil {
-			return err
-		}
-		return doc.SendDocument(ctx, chatJID, quotedID, filepath.Base(path), plan.mime, data)
-	case dlAudio, dlAudioVN:
-		if captioned, ok := d.Media.(CaptionedAudioMessenger); ok && caption != "" {
-			return captioned.SendAudioCaption(ctx, chatJID, quotedID, caption, data, plan.kind == dlAudioVN)
-		}
-		if err := d.sendCaptionText(ctx, chatJID, quotedID, caption); err != nil {
-			return err
-		}
-		return d.Media.SendAudio(ctx, chatJID, quotedID, data, plan.kind == dlAudioVN)
-	default:
-		return d.Media.SendVideo(ctx, chatJID, quotedID, caption, data)
+	if strings.TrimSpace(fileName) == "" {
+		fileName = filepath.Base(path)
 	}
+	return d.sendDownloadDocumentData(ctx, chatJID, quotedID, fileName, mime, caption, data)
 }
 
-// sendYtVideoFile handles videos above the in-memory threshold: probe the file,
-// change only what the device requires, and stream the result from disk.
-func (d *Deps) sendYtVideoFile(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform, size int64) error {
-	sender, ok := d.Media.(VideoFileMessenger)
+// sendDownloadDocumentData delivers one bounded RAM document. A captioned
+// transport carries the metadata card on the same stanza; otherwise the card is
+// sent as one text stanza BEFORE the document (never after, so an ambiguous
+// document send is not followed by a stray caption). Shared with the extra
+// download lane.
+func (d *Deps) sendDownloadDocumentData(ctx context.Context, chatJID, quotedID, fileName, mime, caption string, data []byte) error {
+	if len(data) == 0 {
+		return errors.New("download: document payload is empty")
+	}
+	if int64(len(data)) > maxDownloadBytes {
+		return fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, len(data), int64(maxDownloadBytes))
+	}
+	if strings.TrimSpace(fileName) == "" {
+		fileName = "download"
+	}
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	if captioned, ok := d.Media.(CaptionedDocumentMessenger); ok && caption != "" {
+		return captioned.SendDocumentCaption(ctx, chatJID, quotedID, fileName, mime, caption, data)
+	}
+	doc, ok := d.Media.(DocumentMessenger)
 	if !ok {
-		return errors.New("downloader: adapter belum bisa kirim video besar (butuh SendVideoFile)")
+		return errors.New("downloader: adapter belum bisa kirim dokumen (butuh SendDocument)")
 	}
-	if size > plan.maxBytes {
-		return download.ErrFileTooLarge
-	}
-	info, err := mediaffmpeg.ProbeVideoFile(ctx, path)
-	if err != nil {
-		return fmt.Errorf("download: probe large video: %w", err)
-	}
-	var tempDirs []string
-	defer func() {
-		for _, dir := range tempDirs {
-			_ = os.RemoveAll(dir)
+	if caption != "" {
+		if err := d.sendCaptionText(ctx, chatJID, quotedID, caption); err != nil {
+			return err
 		}
-	}()
-	sendPath := path
-	if !mediaffmpeg.H264PlayableFile(info, sendPath) {
-		dir, err := os.MkdirTemp(d.tempRoot(), "rhin-video-")
+	}
+	return doc.SendDocument(ctx, chatJID, quotedID, fileName, mime, data)
+}
+
+// sendDownloadItem sends one classified item exactly once.
+func (d *Deps) sendDownloadItem(ctx context.Context, chatJID, quotedID string, item downloadItem, caption string) error {
+	switch item.kind {
+	case wa.MediaKindDocument:
+		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, item.path, item.fileName, item.mime, caption)
+	case wa.MediaKindImage:
+		data, err := downloadItemImageData(item)
 		if err != nil {
 			return err
 		}
-		tempDirs = append(tempDirs, dir)
-		out := filepath.Join(dir, "video.mp4")
-		if err := mediaffmpeg.ConvertVideoFileForWhatsApp(ctx, sendPath, out, info); err != nil {
+		return d.Media.SendImage(ctx, chatJID, quotedID, caption, data)
+	case wa.MediaKindVideo:
+		data, err := downloadItemVideoData(item)
+		if err != nil {
 			return err
 		}
-		sendPath = out
+		return d.Media.SendVideo(ctx, chatJID, quotedID, caption, data)
+	default:
+		return fmt.Errorf("download: unsupported media kind %q", item.kind)
 	}
-	if info.HasAudio {
-		if err := mediaffmpeg.AudioDecodesFile(ctx, sendPath); err != nil {
-			dir, err := os.MkdirTemp(d.tempRoot(), "rhin-video-audio-")
-			if err != nil {
-				return err
-			}
-			tempDirs = append(tempDirs, dir)
-			repaired := filepath.Join(dir, "repaired.mp4")
-			if err := mediaffmpeg.RepairMalformedVideoAudioFile(ctx, sendPath, repaired); err != nil {
-				return err
-			}
-			sendPath = repaired
-		}
+}
+
+// downloadItemImageData reads one classified image's bytes into RAM just-in-time
+// (≤16 MiB) so a gallery batch holds at most one item's pixels while it sends; an
+// in-RAM payload (a search result built before classification) is reused.
+func downloadItemImageData(item downloadItem) ([]byte, error) {
+	if len(item.data) > 0 {
+		return item.data, nil
 	}
-	outInfo, err := os.Stat(sendPath)
+	return readMediaFile(item.path, maxSendImageBytes)
+}
+
+// downloadItemVideoData returns one inline video's bytes. A prepared video is
+// read from its bounded temp file at send time (≤100 MB) so a gallery batch does
+// not hold every video at once; an already-classified RAM payload is reused.
+func downloadItemVideoData(item downloadItem) ([]byte, error) {
+	if len(item.data) > 0 {
+		return item.data, nil
+	}
+	return readMediaFile(item.path, maxInlineVideoBytes)
+}
+
+// audioMime labels an audio document by its original file extension.
+func audioMime(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".m4a", ".mp4":
+		return "audio/mp4"
+	case ".ogg", ".opus":
+		return "audio/ogg"
+	case ".flac":
+		return "audio/flac"
+	case ".wav":
+		return "audio/wav"
+	default:
+		return "audio/mpeg"
+	}
+}
+
+// readFileHead reads at most limit bytes for MIME sniffing without loading the
+// whole file.
+func readFileHead(path string, limit int) ([]byte, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if outInfo.Size() > plan.maxBytes {
-		return download.ErrFileTooLarge
+	defer f.Close()
+	head := make([]byte, limit)
+	n, err := io.ReadFull(f, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
 	}
-	meta, metaErr := download.ReadMediaMetadata(path)
-	if metaErr != nil {
-		meta = download.MediaMetadata{}
-	}
-	name := filepath.Base(path)
-	meta.Platform, meta.FileName = platform, name
-	meta.FileSize = outInfo.Size()
-	caption := buildDownloadCaption(meta, platform, outInfo.Size(), name)
-	return sender.SendVideoFile(ctx, chatJID, quotedID, caption, sendPath)
+	return head[:n], nil
 }
 
 func (d *Deps) sendCaptionText(ctx context.Context, chatJID, quotedID, caption string) error {
@@ -758,8 +1074,8 @@ func resolverAlternativeAllowed(err error) bool {
 
 // Fan out gallery items sequentially by default. A trusted album capability
 // replaces the fanout for multi-item results only; single items never become an
-// album. A hard per-item cap keeps any one file out of RAM at a time: album
-// sources hand off one uploaded leaf before the next file is read.
+// album. Each leaf is prepared (and its bounded payload read) one item at a time,
+// so the album never holds every video's bytes at once.
 //
 // Pre-send album failures may fall back to sequential sends because no stanza
 // went out. After a parent or child ACK, the partial result is returned as-is —
@@ -779,13 +1095,26 @@ func (d *Deps) sendGalleryDownloadWithCaption(ctx context.Context, runner downlo
 		}
 		return runErr
 	}
+	// Hold the shared RAM admission across the classify/send of this batch; the
+	// CLI download above only wrote files. Separate entry from downloadAndSend,
+	// so this never nests with the job gate.
+	release, err := media.AcquireDownloadRAM(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return d.sendPreparedGallery(ctx, chatJID, quotedID, paths, runErr, meta, platform)
 }
 
-// sendPreparedGallery shares the album/sequential fanout between local
-// gallery-dl files and materialized API files. runErr is non-nil when a local
-// resolver delivered a partial set; once those files were acknowledged the
-// error is marked partial so no retry or API stage can duplicate the send.
+// sendPreparedGallery shares the delivery fanout between local gallery-dl files
+// and materialized API files. Every file is classified BEFORE any stanza: one
+// document item makes the whole batch sequential (a native album/carousel only
+// carries image/video leaves), and the preparation runs once so a
+// carousel→album fallback never re-probes or re-transcodes a file.
+//
+// runErr is non-nil when a local resolver delivered a partial set; once those
+// files were acknowledged the error is marked partial so no retry or API stage
+// can duplicate the send.
 func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string, paths []string, runErr error, meta download.MediaMetadata, platform download.Platform) error {
 	if len(paths) == 0 {
 		if runErr != nil {
@@ -793,6 +1122,12 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 		}
 		return fmt.Errorf("download: no gallery media found")
 	}
+	items, err := d.classifyDownloadFiles(ctx, paths)
+	if err != nil {
+		return err
+	}
+	defer releaseDownloadItems(items)
+
 	meta.Platform = platform
 	if meta.FileName == "" {
 		meta.FileName = filepath.Base(paths[0])
@@ -808,12 +1143,16 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 	}
 	caption := buildDownloadCaption(meta, platform, total, filepath.Base(paths[0]))
 
+	if hasDocumentItem(items) {
+		return d.sendGalleryItemsSequential(ctx, chatJID, quotedID, items, caption, runErr)
+	}
+
 	// Carousel (default for multi-item galleries) needs the upload seam and 2-10
 	// image/video slides. The metadata caption is the carousel's own outer body,
 	// so the batch stays one bubble; a pre-send failure falls through to the
 	// existing album/sequential path.
-	if len(paths) > 1 && !d.batchAlbumRequested("") {
-		handled, cerr := d.sendGalleryAsCarousel(ctx, chatJID, quotedID, paths, caption, platform)
+	if len(items) > 1 && !d.batchAlbumRequested("") {
+		handled, cerr := d.sendGalleryItemsAsCarousel(ctx, chatJID, quotedID, items, caption, platform)
 		if handled {
 			if cerr != nil {
 				if runErr != nil {
@@ -828,18 +1167,18 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 		}
 	}
 
-	if len(paths) > 1 {
+	if len(items) > 1 {
 		if album, ok := d.Media.(GalleryAlbumMessenger); ok {
 			if to, err := types.ParseJID(chatJID); err == nil {
-				sources := make([]wa.AlbumSource, len(paths))
-				for i, path := range paths {
-					target := path
+				sources := make([]wa.AlbumSource, len(items))
+				for i, item := range items {
+					target := item
 					itemCaption := ""
 					if i == 0 {
 						itemCaption = caption
 					}
 					sources[i] = func(ctx context.Context) (wa.MediaSpec, error) {
-						return d.galleryItemSpec(ctx, target, itemCaption)
+						return d.galleryItemMediaSpec(ctx, target, itemCaption)
 					}
 				}
 				result, albumErr := album.SendAlbum(ctx, to, sources)
@@ -860,8 +1199,44 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 			}
 		}
 	}
+	return d.sendGalleryItemsSequential(ctx, chatJID, quotedID, items, caption, runErr)
+}
+
+// classifyDownloadFiles classifies a batch once; the caller owns cleanup.
+func (d *Deps) classifyDownloadFiles(ctx context.Context, paths []string) ([]downloadItem, error) {
+	items := make([]downloadItem, 0, len(paths))
+	for _, path := range paths {
+		item, err := d.classifyDownloadFile(ctx, path)
+		if err != nil {
+			releaseDownloadItems(items)
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func hasDocumentItem(items []downloadItem) bool {
+	for _, item := range items {
+		if item.kind == wa.MediaKindDocument {
+			return true
+		}
+	}
+	return false
+}
+
+func releaseDownloadItems(items []downloadItem) {
+	for _, item := range items {
+		item.release()
+	}
+}
+
+// sendGalleryItemsSequential sends media and document items in order; only the
+// first item carries the metadata caption. A failure after the first ACK is
+// marked partial and never retried.
+func (d *Deps) sendGalleryItemsSequential(ctx context.Context, chatJID, quotedID string, items []downloadItem, caption string, runErr error) error {
 	sent := false
-	for i, path := range paths {
+	for i, item := range items {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -869,22 +1244,7 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 		if i == 0 {
 			itemCaption = caption
 		}
-		spec, err := d.galleryItemSpec(ctx, path, itemCaption)
-		if err != nil {
-			if sent {
-				return errors.Join(errMediaPartial, err)
-			}
-			return err
-		}
-		switch spec.Kind {
-		case wa.MediaKindImage:
-			err = d.Media.SendImage(ctx, chatJID, quotedID, spec.Caption, spec.Data)
-		case wa.MediaKindVideo:
-			err = d.Media.SendVideo(ctx, chatJID, quotedID, spec.Caption, spec.Data)
-		default:
-			return fmt.Errorf("download: gallery item is not image or video")
-		}
-		if err != nil {
+		if err := d.sendDownloadItem(ctx, chatJID, quotedID, item, itemCaption); err != nil {
 			if sent {
 				return errors.Join(errMediaPartial, err)
 			}
@@ -898,63 +1258,26 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 	return nil
 }
 
-// galleryItemSpec reads and verifies one finished gallery file. WebP/GIF are
-// converted to JPEG because an imageMessage carrying them may ACK without
-// rendering; a conversion failure stays explicit instead of sending raw bytes.
-func (d *Deps) galleryItemSpec(ctx context.Context, path, caption string) (wa.MediaSpec, error) {
-	data, err := readMediaFile(path, maxDownloadVideoBytes)
-	if err != nil {
-		return wa.MediaSpec{}, err
-	}
-	mime := http.DetectContentType(data[:min(len(data), 512)])
-	isMP4 := len(data) >= 12 && string(data[4:8]) == "ftyp"
-	if isMP4 || strings.HasPrefix(mime, "video/") {
-		data, err = d.normalizeDownloadVideo(ctx, data)
+// galleryItemMediaSpec prepares one album leaf from a classified item: its bytes
+// are read into RAM just-in-time (≤16 MiB image / ≤100 MB video) at leaf build
+// time so the album send never streams from disk.
+func (d *Deps) galleryItemMediaSpec(ctx context.Context, item downloadItem, caption string) (wa.MediaSpec, error) {
+	switch item.kind {
+	case wa.MediaKindImage:
+		data, err := downloadItemImageData(item)
 		if err != nil {
-			return wa.MediaSpec{}, fmt.Errorf("download: normalize gallery video: %w", err)
+			return wa.MediaSpec{}, err
+		}
+		return wa.MediaSpec{Kind: wa.MediaKindImage, Data: data, MimeType: item.mime, Caption: caption}, nil
+	case wa.MediaKindVideo:
+		data, err := downloadItemVideoData(item)
+		if err != nil {
+			return wa.MediaSpec{}, err
 		}
 		return wa.MediaSpec{Kind: wa.MediaKindVideo, Data: data, MimeType: "video/mp4", Caption: caption}, nil
-	}
-	switch {
-	case strings.HasPrefix(mime, "image/"):
-		if mime != "image/jpeg" && mime != "image/png" {
-			data, err = mediaffmpeg.Convert(ctx, data, mediaffmpeg.FormatJPEG)
-			if err != nil {
-				return wa.MediaSpec{}, err
-			}
-			mime = "image/jpeg"
-		}
-		if len(data) > maxSendImageBytes {
-			data, err = mediaffmpeg.CompressImageToFit(ctx, data, maxSendImageBytes)
-			if err != nil {
-				return wa.MediaSpec{}, fmt.Errorf("download: compress gallery image: %w", err)
-			}
-		}
-		if len(data) > maxSendImageBytes {
-			return wa.MediaSpec{}, download.ErrFileTooLarge
-		}
-		return wa.MediaSpec{Kind: wa.MediaKindImage, Data: data, MimeType: mime, Caption: caption}, nil
 	default:
-		return wa.MediaSpec{}, fmt.Errorf("download: gallery item is not image or video")
+		return wa.MediaSpec{}, errors.New("download: document cannot join an image/video album")
 	}
-}
-
-// normalizeDownloadVideo prepares one finished video for the WhatsApp send:
-// probe once, repair malformed AAC, then pass H.264 through or change only the
-// codec with the fast rendition (source resolution and fps preserved).
-func (d *Deps) normalizeDownloadVideo(ctx context.Context, data []byte) ([]byte, error) {
-	info, err := mediaffmpeg.ProbeVideo(ctx, data)
-	if err != nil {
-		return nil, fmt.Errorf("download: probe video for WhatsApp: %w", err)
-	}
-	repaired, err := mediaffmpeg.RepairMalformedVideoAudioProbed(ctx, data, info)
-	if err != nil {
-		return nil, fmt.Errorf("download: repair video audio: %w", err)
-	}
-	if mediaffmpeg.H264Playable(info, repaired) {
-		return repaired, nil
-	}
-	return mediaffmpeg.ConvertVideoForWhatsApp(ctx, repaired, info)
 }
 
 // ytdlpKind maps a plan onto the runner's Kind switch.
@@ -967,10 +1290,11 @@ func ytdlpKind(plan downloadPlan) string {
 	}
 }
 
-// readMediaFile reads one downloaded file with a hard byte cap: the size is
-// checked before the read and the read itself is bounded, so an oversized or
-// growing file fails clearly with download.ErrFileTooLarge instead of being
-// silently truncated or blowing the process memory budget.
+// readMediaFile reads one downloaded file with a hard byte cap. The regular-file
+// size is checked first, the buffer is allocated to that exact size, and one
+// extra byte is probed afterwards so a file that grew while reading is rejected
+// instead of silently truncated. An oversize or growing file fails with
+// download.ErrFileTooLarge.
 func readMediaFile(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -984,18 +1308,23 @@ func readMediaFile(path string, limit int64) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("download: output is not a regular file")
 	}
-	if info.Size() > limit {
-		return nil, fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, info.Size(), limit)
+	size := info.Size()
+	if size > limit {
+		return nil, fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, size, limit)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
+	if size == 0 {
+		return nil, errors.New("download: output file is empty")
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(f, data); err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%w: file grew past the %d byte cap", download.ErrFileTooLarge, limit)
-	}
-	if len(data) == 0 {
-		return nil, errors.New("download: output file is empty")
+	var extra [1]byte
+	switch n, err := f.Read(extra[:]); {
+	case n > 0:
+		return nil, fmt.Errorf("%w: file grew while reading past the %d byte cap", download.ErrFileTooLarge, limit)
+	case err != nil && !errors.Is(err, io.EOF):
+		return nil, err
 	}
 	return data, nil
 }

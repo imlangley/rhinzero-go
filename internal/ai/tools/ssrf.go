@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // ErrPrivateAddress is returned for URLs that are not public (loopback,
@@ -371,12 +373,19 @@ func SafeFetchWithLookup(ctx context.Context, client *http.Client, rawURL string
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16)) //nolint:errcheck // drain for connection reuse
 		return nil, "", fmt.Errorf("tools: HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
-	if err != nil {
-		return nil, "", fmt.Errorf("tools: read: %w", err)
+	// A zero ContentLength from an in-memory fake (no Content-Length header) is
+	// indistinguishable from an absent length, so treat it as unknown; only a
+	// positive declared length is trusted for preallocation.
+	contentLength := resp.ContentLength
+	if contentLength <= 0 {
+		contentLength = -1
 	}
-	if len(body) > maxBytes {
-		return nil, "", fmt.Errorf("tools: response exceeded %d bytes", maxBytes)
+	body, err := media.ReadPayload(ctx, resp.Body, contentLength, int64(maxBytes))
+	if err != nil {
+		if errors.Is(err, media.ErrPayloadTooLarge) {
+			return nil, "", fmt.Errorf("tools: response exceeded %d bytes: %w", maxBytes, err)
+		}
+		return nil, "", fmt.Errorf("tools: read: %w", err)
 	}
 	finalURL := cleaned.String()
 	if resp.Request != nil && resp.Request.URL != nil {

@@ -238,15 +238,6 @@ func (e *downloadEngine) planForResolver(resolver download.Resolver) downloadPla
 	return e.plan
 }
 
-func (e *downloadEngine) maxFileMBFor(resolver download.Resolver) int {
-	maxBytes := e.planForResolver(resolver).maxBytes
-	if resolver == download.ResolverGalleryDL && e.plan.kind != dlImage {
-		// Preserve the existing yt→gallery fallback cap for video galleries.
-		maxBytes = maxDownloadVideoBytes
-	}
-	return int((maxBytes + (1 << 20) - 1) >> 20)
-}
-
 // urlClass is the coarse cache/log class: media mode + photo-like preference.
 // It deliberately excludes the URL, path values, chat and account.
 func (e *downloadEngine) urlClass() string {
@@ -325,7 +316,7 @@ func (e *downloadEngine) runLocal(ctx context.Context, mode downloadMode) (downl
 	case download.ResolverYTDLP:
 		opts := download.YTDLPOptions{
 			Kind: ytdlpKind(plan), AudioFmt: plan.audioFmt,
-			CookieFile: mode.jar, MaxFileMB: e.maxFileMBFor(mode.resolver),
+			CookieFile: mode.jar, MaxFileBytes: plan.maxBytes,
 			NoRetry: true, DisableProxy: !mode.proxy, DisableCookies: mode.jar == "",
 		}
 		if mode.proxy {
@@ -341,7 +332,7 @@ func (e *downloadEngine) runLocal(ctx context.Context, mode downloadMode) (downl
 	case download.ResolverGalleryDL:
 		opts := download.GalleryDLOptions{
 			Binary: e.galleryBinary, CookieFile: mode.jar,
-			MaxFileMB: e.maxFileMBFor(mode.resolver), NoRetry: true,
+			MaxFileBytes: plan.maxBytes, NoRetry: true,
 			DisableProxy: !mode.proxy, DisableCookies: mode.jar == "",
 		}
 		if mode.proxy {

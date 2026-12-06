@@ -213,37 +213,45 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 	return len(built), consumed, true, nil
 }
 
-// sendGalleryAsCarousel sends ONE stanza for a finished gallery: the metadata
-// caption rides the outer body, and each card gets a kind/position label
-// (v1 downloader.js sendGalleryCarousel: 2-10 slides). handled=false means
+// sendGalleryItemsAsCarousel sends ONE stanza for a classified gallery: the
+// metadata caption rides the outer body, and each card gets a kind/position
+// label (v1 downloader.js sendGalleryCarousel: 2-10 slides). handled=false means
 // nothing was sent and the caller keeps the existing album/sequential path.
-func (d *Deps) sendGalleryAsCarousel(ctx context.Context, chatJID, quotedID string, paths []string, caption string, platform download.Platform) (bool, error) {
-	if len(paths) < 2 || len(paths) > 10 || d.Media == nil || d.InteractiveSender == nil {
+// Documents never enter a native carousel.
+func (d *Deps) sendGalleryItemsAsCarousel(ctx context.Context, chatJID, quotedID string, items []downloadItem, caption string, platform download.Platform) (bool, error) {
+	if len(items) < 2 || len(items) > 10 || d.Media == nil || d.InteractiveSender == nil {
 		return false, nil
 	}
 	prep, ok := d.Media.(menuHeaderPreparer)
 	if !ok {
 		return false, nil
 	}
-	cards := make([]interactive.CarouselCard, 0, len(paths))
-	for i, path := range paths {
-		spec, err := d.galleryItemSpec(ctx, path, "")
-		if err != nil {
-			return false, nil
-		}
+	cards := make([]interactive.CarouselCard, 0, len(items))
+	for i, item := range items {
 		card := interactive.CarouselCard{
-			Body:   fmt.Sprintf("%s %d/%d", galleryKindLabel(spec.Kind), i+1, len(paths)),
+			Body:   fmt.Sprintf("%s %d/%d", galleryKindLabel(item.kind), i+1, len(items)),
 			Footer: galleryPlatformLabel(platform),
 		}
-		switch spec.Kind {
+		switch item.kind {
 		case wa.MediaKindImage:
-			leaf, err := prep.PrepareMediaLeaf(ctx, "image", spec.Data)
+			data, err := downloadItemImageData(item)
+			if err != nil {
+				return false, nil
+			}
+			leaf, err := prep.PrepareMediaLeaf(ctx, "image", data)
 			if err != nil || leaf.GetImageMessage() == nil {
 				return false, nil
 			}
 			card.ImageLeaf = leaf.GetImageMessage()
 		case wa.MediaKindVideo:
-			leaf, err := prep.PrepareMediaLeaf(ctx, "video", spec.Data)
+			data, err := downloadItemVideoData(item)
+			if err != nil {
+				return false, nil
+			}
+			// No data cache here: PrepareMediaLeaf already uploaded the leaf, so
+			// the bytes drop; a pre-send fallback re-reads one path at a time
+			// instead of pinning the whole batch (10 videos ≈ 1 GB in RAM).
+			leaf, err := prep.PrepareMediaLeaf(ctx, "video", data)
 			if err != nil || leaf.GetVideoMessage() == nil {
 				return false, nil
 			}

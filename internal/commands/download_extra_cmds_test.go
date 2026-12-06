@@ -18,16 +18,19 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 // ── focused seams ───────────────────────────────────────────────────────────
 
+// withExtraFetch swaps the single SSRF-safe GET seam used for both JSON/HTML
+// and the payload, so every case stays offline.
 func withExtraFetch(t *testing.T, fn func(ctx context.Context, rawURL string, maxBytes int64, acceptRe *regexp.Regexp) ([]byte, error)) {
 	t.Helper()
-	prev := extraFetchGet
+	prevGet := extraFetchGet
 	extraFetchGet = fn
-	t.Cleanup(func() { extraFetchGet = prev })
+	t.Cleanup(func() { extraFetchGet = prevGet })
 }
 
 func withExtraLookPath(t *testing.T, fn func(string) (string, error)) {
@@ -90,6 +93,39 @@ func (m *docReactMedia) lastDoc() (sentDoc, bool) {
 		return sentDoc{}, false
 	}
 	return m.docs[len(m.docs)-1], true
+}
+
+// captionDocMedia records a document whose metadata caption rode on the same
+// RAM send (CaptionedDocumentMessenger).
+type captionDocMedia struct {
+	*docReactMedia
+	mu         sync.Mutex
+	captions   []sentDocCaption
+	captionErr error
+}
+
+type sentDocCaption struct {
+	fileName string
+	mime     string
+	caption  string
+	size     int64
+}
+
+func (m *captionDocMedia) SendDocumentCaption(_ context.Context, _, _, fileName, mime, caption string, data []byte) error {
+	m.mu.Lock()
+	m.captions = append(m.captions, sentDocCaption{fileName: fileName, mime: mime, caption: caption, size: int64(len(data))})
+	err := m.captionErr
+	m.mu.Unlock()
+	return err
+}
+
+func (m *captionDocMedia) lastCaption() (sentDocCaption, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.captions) == 0 {
+		return sentDocCaption{}, false
+	}
+	return m.captions[len(m.captions)-1], true
 }
 
 func extraDeps(t *testing.T, media MediaMessenger) *Deps {
@@ -400,6 +436,195 @@ func TestSpotifyCanceledContextStopsBeforeFetch(t *testing.T) {
 	}
 }
 
+// Above 16 MiB the original audio ships as one document whose caption is the
+// metadata card: no audio stanza, no prefatory text, no duplicate send.
+func TestSpotifyLargeAudioShipsOneDocumentWithCaption(t *testing.T) {
+	inlineCap := media.MaxInlineImageAudioBytes
+	media := &captionDocMedia{docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}}}
+	deps := extraDeps(t, media)
+	track := map[string]any{
+		"downloadUrl": "https://cdn.example/stream", "trackName": "Lagu Besar",
+		"artists": []string{"A"}, "albumName": "Album", "trackDuration": 125.0,
+	}
+	big := make([]byte, inlineCap+1)
+	copy(big, "ID3")
+	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "api/downloader/spotify") {
+			return spotifyJSON(track), nil
+		}
+		return big, nil
+	})
+
+	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	if err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("spotify large: %v", err)
+	}
+	file, ok := media.lastCaption()
+	if !ok {
+		t.Fatal("large audio was not sent as a document")
+	}
+	if file.fileName != "Lagu Besar.mp3" || file.mime != "audio/mpeg" {
+		t.Fatalf("doc = %+v, want Lagu Besar.mp3 audio/mpeg", file)
+	}
+	for _, want := range []string{"SPOTIFY", "Lagu Besar", "2:05"} {
+		if !strings.Contains(file.caption, want) {
+			t.Fatalf("document caption missing %q:\n%s", want, file.caption)
+		}
+	}
+	if file.size != int64(len(big)) {
+		t.Fatalf("document size = %d, want %d", file.size, len(big))
+	}
+	if len(media.audios) != 0 || len(media.docs) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("duplicate/prefatory sends: audio=%d doc=%d replies=%d", len(media.audios), len(media.docs), len(msgr.replies))
+	}
+	if got := msgr.lastReact(); got != download.ReactSuccess {
+		t.Fatalf("final reaction = %q, want success", got)
+	}
+}
+
+// A failed document send is final: no second attempt and no success reaction.
+func TestSpotifyLargeAudioDocumentFailureNoRetry(t *testing.T) {
+	inlineCap := media.MaxInlineImageAudioBytes
+	media := &captionDocMedia{
+		docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}},
+		captionErr:    errors.New("doc send down"),
+	}
+	deps := extraDeps(t, media)
+	big := make([]byte, inlineCap+1)
+	copy(big, "ID3")
+	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "api/downloader/spotify") {
+			return spotifyJSON(map[string]any{"downloadUrl": "https://cdn.example/a.mp3", "trackName": "x"}), nil
+		}
+		return big, nil
+	})
+
+	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
+	if err == nil {
+		t.Fatal("document send failure must return an error")
+	}
+	if len(media.captions) != 1 {
+		t.Fatalf("document send attempts = %d, want exactly 1", len(media.captions))
+	}
+	if got := msgr.lastReact(); got != download.ReactError {
+		t.Fatalf("reaction = %q, want error", got)
+	}
+	if contains(msgr.reacts, download.ReactSuccess) {
+		t.Fatalf("success reaction leaked: %v", msgr.reacts)
+	}
+	if !cc.MediaFailed() {
+		t.Fatal("media failure not marked for refund")
+	}
+}
+
+// A large Ogg body must keep its real container name/MIME, not .mp3.
+func TestSpotifyLargeOggShipsDocumentWithOggName(t *testing.T) {
+	inlineCap := media.MaxInlineImageAudioBytes
+	media := &captionDocMedia{docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}}}
+	deps := extraDeps(t, media)
+	track := map[string]any{
+		"downloadUrl": "https://cdn.example/stream", "trackName": "Lagu Ogg",
+		"artists": []string{"A"}, "trackDuration": 125.0,
+	}
+	big := make([]byte, inlineCap+1)
+	copy(big, "OggS")
+	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "api/downloader/spotify") {
+			return spotifyJSON(track), nil
+		}
+		return big, nil
+	})
+
+	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	if err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("spotify large ogg: %v", err)
+	}
+	file, ok := media.lastCaption()
+	if !ok {
+		t.Fatal("large ogg was not sent as a document")
+	}
+	if file.fileName != "Lagu Ogg.ogg" || file.mime != "audio/ogg" {
+		t.Fatalf("doc = %+v, want Lagu Ogg.ogg audio/ogg", file)
+	}
+	if !strings.Contains(file.caption, "SPOTIFY") {
+		t.Fatalf("document caption missing metadata:\n%s", file.caption)
+	}
+	if len(media.audios) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("inline/prefatory sends leaked: audio=%d replies=%d", len(media.audios), len(msgr.replies))
+	}
+}
+
+// A small FLAC body is audio, but WhatsApp's audio sniffer does not accept it:
+// it must ship as a captioned document before any info text or SendAudio.
+func TestSpotifyUnsupportedSmallAudioShipsDocumentBeforeSend(t *testing.T) {
+	media := &captionDocMedia{docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}}}
+	deps := extraDeps(t, media)
+	track := map[string]any{
+		"downloadUrl": "https://cdn.example/stream", "trackName": "Lagu Flac",
+		"artists": []string{"A"}, "trackDuration": 125.0,
+	}
+	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "api/downloader/spotify") {
+			return spotifyJSON(track), nil
+		}
+		return []byte("fLaC\x00\x00fixture"), nil
+	})
+
+	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	if err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("spotify flac: %v", err)
+	}
+	file, ok := media.lastCaption()
+	if !ok {
+		t.Fatal("small flac was not sent as a document")
+	}
+	if file.fileName != "Lagu Flac.flac" || file.mime != "audio/flac" {
+		t.Fatalf("doc = %+v, want Lagu Flac.flac audio/flac", file)
+	}
+	if !strings.Contains(file.caption, "SPOTIFY") {
+		t.Fatalf("document caption missing metadata:\n%s", file.caption)
+	}
+	if len(media.audios) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("audio/prefatory sends leaked before document: audio=%d replies=%d", len(media.audios), len(msgr.replies))
+	}
+	if got := msgr.lastReact(); got != download.ReactSuccess {
+		t.Fatalf("final reaction = %q, want success", got)
+	}
+}
+
+// A small generic-brand MP4 that wa cannot validate as audio falls back to a
+// document before any info text, carrying the sniffed container metadata.
+func TestSpotifySmallUnsupportedMp4ShipsDocumentBeforeSend(t *testing.T) {
+	media := &captionDocMedia{docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}}}
+	deps := extraDeps(t, media)
+	track := map[string]any{
+		"downloadUrl": "https://cdn.example/stream", "trackName": "Lagu Mp4",
+		"artists": []string{"A"}, "trackDuration": 125.0,
+	}
+	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		if strings.Contains(rawURL, "api/downloader/spotify") {
+			return spotifyJSON(track), nil
+		}
+		return []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, nil
+	})
+
+	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	if err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("spotify generic mp4: %v", err)
+	}
+	file, ok := media.lastCaption()
+	if !ok {
+		t.Fatal("unvalidated generic mp4 was not sent as a document")
+	}
+	if file.fileName != "Lagu Mp4.m4a" || file.mime != "audio/mp4" {
+		t.Fatalf("doc = %+v, want Lagu Mp4.m4a audio/mp4", file)
+	}
+	if len(media.audios) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("audio/prefatory sends leaked: audio=%d replies=%d", len(media.audios), len(msgr.replies))
+	}
+}
+
 // TestSpotifyUnreachableProviderIsRealFailure proves the public default key
 // (v1 config.json api.xterm.key) means a bare install is configured; an
 // unreachable provider is a REAL failure (media ratio), never a fake
@@ -509,6 +734,63 @@ func TestGitCloneBranchWithSlashEncodedInArchiveURL(t *testing.T) {
 	}
 }
 
+// The complete central directory must be present in the RAM buffer: a
+// truncated real archive is rejected without extracting anything.
+func TestValidZipArchiveRequiresCompleteArchive(t *testing.T) {
+	archive := validZip(t)
+	if !validZipArchive(archive) {
+		t.Fatal("complete archive rejected")
+	}
+	if validZipArchive(archive[:len(archive)-6]) {
+		t.Fatal("truncated central directory accepted")
+	}
+	if validZipArchive(nil) || validZipArchive([]byte("PK\x03\x04garbage")) {
+		t.Fatal("non-archive bytes accepted")
+	}
+}
+
+func TestSpotifyAudioMime(t *testing.T) {
+	cases := []struct {
+		name string
+		head []byte
+		mime string
+	}{
+		{"mp3-id3", []byte("ID3audio"), "audio/mpeg"},
+		{"mp3-sync", []byte{0xFF, 0xFB, 0x90, 0x64}, "audio/mpeg"},
+		{"ogg", []byte("OggS\x00\x02"), "audio/ogg"},
+		{"wav", []byte("RIFF\x24\x00\x00\x00WAVEfmt "), "audio/wave"},
+		{"m4a", []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}, "audio/mp4"},
+		{"generic-mp4", []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, "audio/mp4"},
+		{"flac", []byte("fLaC\x00\x00"), "audio/flac"},
+		{"json", rateLimitedJSON, ""},
+	}
+	for _, tc := range cases {
+		if got := spotifyAudioMime(tc.head); got != tc.mime {
+			t.Errorf("%s: spotifyAudioMime = %q, want %q", tc.name, got, tc.mime)
+		}
+	}
+}
+
+func TestSpotifyBodyIsText(t *testing.T) {
+	cases := []struct {
+		name string
+		head []byte
+		text bool
+	}{
+		{"html", []byte("<!DOCTYPE html><html>"), true},
+		{"json", rateLimitedJSON, true},
+		{"json-array", []byte(`[{"x":1}]`), true},
+		{"mp3", []byte("ID3audio"), false},
+		{"ogg", []byte("OggS\x00\x02"), false},
+		{"flac", []byte("fLaC\x00\x00"), false},
+	}
+	for _, tc := range cases {
+		if got := spotifyBodyIsText(tc.head); got != tc.text {
+			t.Errorf("%s: spotifyBodyIsText = %v, want %v", tc.name, got, tc.text)
+		}
+	}
+}
+
 // ── .ytdl picker ────────────────────────────────────────────────────────────
 
 func TestYTDLPickerMappings(t *testing.T) {
@@ -567,6 +849,11 @@ func TestYTDLPickerBareURLShowsChoices(t *testing.T) {
 
 func TestYTDLPickerRoutesTypedFormatThroughQueue(t *testing.T) {
 	fake := withFakeExec(t)
+	// The fixture MP4 is a header-only placeholder; routing, not probing, is
+	// under test here, so the FFmpeg preparation seam accepts it as inline.
+	withFakePrepareVideo(t, func(_ context.Context, in, _ string) (bool, string, error) {
+		return true, in, nil
+	})
 	media := &fakeMedia{}
 	deps := extraDeps(t, media)
 	q := download.NewQueue("extra-ytdl", 1, 4)
@@ -615,6 +902,12 @@ func TestYTDLPStatusReportsLocalState(t *testing.T) {
 	}
 	if !strings.Contains(out, "binary: C:\\tools\\yt-dlp.exe") || !strings.Contains(out, "queue:") {
 		t.Fatalf("status card incomplete:\n%s", out)
+	}
+	// Decimal 200 MB download, 100 MB inline video, 16 MiB inline audio.
+	for _, want := range []string{"200MB download", "100MB video inline", "16MiB audio"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("status limit missing %q:\n%s", want, out)
+		}
 	}
 }
 
