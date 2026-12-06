@@ -1,6 +1,6 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## IMPLEMENTED — audit fixes, AI feature context, HEVC inline (2026-12-06)
+## DEPLOYED — audit fixes, AI feature context, HEVC inline (2026-12-06)
 
 - Start: clean `main` at `d528a2facf3014197820da266427d519208698b9`;
   read-only v1 HEAD `e368ae356a5617e95df90e0504532b4a91b7ea09`.
@@ -65,14 +65,37 @@
   Prior final shuffled-test log has its PASS marker and no failure lines.
   Production before update: binary `219df0010c1b`, ready 6/6, WA connected,
   service active/running, NRestarts=0, Node inactive; memory limits unchanged.
-  The existing `deploy/update.ps1 -Apply` will perform the stopped backup,
-  atomic binary swap, cutoff update immediately before start, and verification.
+  Delivery used the existing updater functions/remote engine: stage and verify
+  the upload first, then apply that exact binary after CI passed.
 - Read-only closure review reconciled the original audit report with the final
   diff and regression tests: no deployment blocker found in the examined
   outcome/refund, send ambiguity, AI recovery, redaction, health and logging
   scope. Lower-risk copy changes were not independently line-audited again;
   prior regression/full-suite evidence remains applicable. Device/live-provider
   behavior is still unverified, and capability token overhead is an estimate.
+- Delivery: code commit `5470ac5af85cfbb22292427eea2b9482fd2580c9` pushed
+  to `origin/main`; CI run `47655137702` PASS (Linux race/full tests, Windows
+  tests, lint and cross-builds). Release workflow `47655137675` PASS
+  (`release-please`; `goreleaser` skipped, no tagged release claimed).
+- Deployed the verified 26,398,880-byte ELF64 x86-64 binary; installed and
+  running-process SHA-256 both
+  `eb98187b4e4099e1fece6f4846411315317ff12a448a18adfc8e4fd6f6a4538c`.
+  Stopped-service backup: `/opt/rhinzero-go/.backups/update-20261206T134115Z-24e4795c`,
+  760 entries, archive SHA-256
+  `ab4d3087919d8c0f396bc9b8242af12945ba709943d4305b0619bdfbb47df1b5`.
+  No DB/session restore, re-pairing, Node start or dependency/persona changes.
+- Cutoff `WA_PROCESS_AFTER_MS`: `1796549186216` -> `1796564491177`, updated
+  in `.env` and `.runtime-temp.env` immediately before the single start;
+  effective process value verified. App-data and WhatsApp SQLite quick_check
+  passed in the updater. Service active/running since 2026-12-06 13:41:34 UTC,
+  PID 265325, NRestarts=0, Node inactive, `/readyz` HTTP 200 with ready=true,
+  commit/version `5470ac5af85c`, 6/6 checks passing and WA connected.
+- Fresh post-deploy observation: MemoryCurrent 156,864,512 bytes; existing
+  MemoryHigh 419,430,400 / MemoryMax 536,870,912 unchanged. Startup journal
+  summary (19 structured entries): 15 INFO, 4 WARN, no ERROR; all four WARN
+  were `inbound_older_than_cutoff`, consistent with the anti-backlog policy.
+  Remaining: operator phone QA (HEVC playback, menu tap, sticker documents),
+  real feature sends/live-provider behavior; readiness does not prove these.
 
 ## IMPLEMENTED — RAM downloader, 200 MB documents / 100 MB inline video (2026-12-06)
 
