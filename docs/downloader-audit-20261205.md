@@ -3,7 +3,7 @@
 Read-only research plus the fixes that evidence supported. Deployment and
 device checks are recorded in `plans/PROGRESS.md`.
 
-## Approved replacement policy — 2026-12-06 (implementation under validation)
+## Approved replacement policy — 2026-12-06 (implemented, deployed, device QA pending)
 
 This section supersedes the historical 64/95/512 MiB policy below. These are
 operator-selected safety/routing limits, not newly measured WhatsApp limits.

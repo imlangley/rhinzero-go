@@ -32,7 +32,22 @@
   (~400 MB) under the unchanged 512 MiB service limit; only one payload phase is
   admitted at a time. Unknown-length HTTP bodies reserve the full cap. No live
   WhatsApp send or device playback test was performed; RAM-vs-disk speed is
-  unmeasured. Commit/deploy evidence is appended below after delivery.
+  unmeasured.
+- Delivery: commit `219df0010c1b586932b9af3f3e1dfb2856586e83` pushed to
+  `origin/main`; GitHub CI run `47631787585` PASS. First `-Apply` upload hit the
+  600s scp timeout at 6,684,672 staged bytes; service was verified active before
+  retrying (apply had not started). Retry succeeded via `deploy/update.ps1
+  -Apply`: installed SHA-256
+  `f2e6b977f56dbd0d4ed39159f2fde5f149591a29d69d18cb2aa815cde762ddb0`,
+  backup `/opt/rhinzero-go/.backups/update-20261206T092514Z-b9dff1cb`
+  (741 entries, archive SHA-256
+  `56912e789070ebf3b57e72ff01faee35d1daf895ac70873987845ca40972ca2b`),
+  cutoff `1796549186216`, service active once, `NRestarts=0`, readiness 6/6
+  with WhatsApp connected, SQLite quick_check ok. Fresh `MemoryCurrent`
+  173,899,776 bytes after startup; limits unchanged (400/512 MiB).
+- Remaining device QA: real inline 90 MB 1080p, HEVC/4K document delivery,
+  large document (up to 200 MB), PNG transparency, and RAM-vs-disk timing. The
+  service was not sent test messages by this work.
 - Operator correction: final download payloads must use RAM, not file-stream
   sending; preserve native PNG (<=16 MiB inline, larger original document),
   never PNG-to-JPEG compression. `.removebg` remains untouched. Same original
