@@ -1,9 +1,31 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## IN PROGRESS — selective HEVC re-encode, all downloader sources (2026-12-07)
+## DEPLOYED — selective HEVC re-encode, all downloader sources (2026-12-07)
 
-- Started on `main` at `7e008b0b5b54f56c953854355ee0860d3dd17aa4`;
+- Start point: `main` at `7e008b0b5b54f56c953854355ee0860d3dd17aa4`;
   read-only v1 HEAD rechecked: `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+- Delivery: commit `be3d88cdb8a14601f4a6b195eb5546804104c9f0` pushed to `main`
+  (version `be3d88cdb8a1`). Full gate beforehand: tracked `gofmt` clean,
+  `go build ./...`, `go vet ./...`, `go test -count=1 -shuffle=on -p 4
+  -parallel 4 ./...` (all packages ok; app 423.640s, commands 50.482s, ffmpeg
+  7.372s), `golangci-lint run --concurrency 4` 0 issues, `git diff --check`,
+  Linux/amd64 CGO0 build 37,870,605 bytes.
+- VPS deploy via `deploy/update.ps1 -Apply`: installed SHA-256
+  `02025c17cdf5ba302a01246c4dd5b34e65cdf721ffd67d2f41a20fa5b28f863c`,
+  backup `/opt/rhinzero-go/.backups/update-20261206T190856Z-646e6bb5`
+  (sha256 `2c6926b232914c0707c919988636822ff3f025f0a7b3e5fbc0359d80c33cfd68`,
+  761 entries). `WA_PROCESS_AFTER_MS` 1796575255869 → **1796584214737**
+  (effective process value verified). Post-start: service active, started once,
+  NRestarts stable; readiness ready=true commit=be3d88cdb8a1;
+  sqlite quick_check ok (app-data + whatsmeow, mode=ro).
+- Deploy caveat: first attempt failed at stage `init` from a relative
+  `-ConfigPath` (resolved against the script dir); the script reported
+  `service untouched`. Re-run with the absolute config path succeeded; the
+  failed run changed nothing.
+- Device proof still operator-owned: retest the original `ZSsbd431Q` URL and
+  confirm the re-encoded output plays inline. No ACK/`/readyz` substitutes for
+  that result.
+
 - Operator approved **re-encode only anomalous HEVC**, not every HEVC file.
   This is an exception to the 6 December no-video-transcode policy. The
   shared downloader path applies it to every platform using
@@ -47,8 +69,9 @@
   `gofmt -l .` also listed unrelated ignored worktrees; no files there were
   formatted. A subsequent tracked-file-only check was clean.
 - Finishing explicit x265 native thread bounds and small regressions for
-  normal HEVC pass-through and a layout-only trigger. Final checks,
-  commit/push/deployment and production device retry are pending below.
+  normal HEVC pass-through and a layout-only trigger. Final checks, commit,
+  push and deployment are recorded in the delivery block above; only the
+  operator device retry remains.
 - Forensic extension (operator asked to dig for the real cause before deploy;
   deploy held). Read-only probes (MP4 box tree + `hvcC` + FFmpeg
   `trace_headers` on VPS/SPS/PPS) against the clean HEVC60 control found the
