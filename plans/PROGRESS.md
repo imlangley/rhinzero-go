@@ -1,6 +1,6 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
-## IMPLEMENTED — TikTok Haze-style HEVC repair, no document fallback (2026-12-06)
+## DEPLOYED — TikTok Haze-style HEVC repair, no document fallback (2026-12-06)
 
 - Operator supplied `D:\!EDITING\Videos\haze-patch\patch2.js`: a Haze upload
   trick that duplicates the audio track, appends a small `mdat` of 17 silent AAC
@@ -39,6 +39,32 @@
   Linux/amd64 `CGO_ENABLED=0` build PASS (37,765,323 bytes; log
   `%TEMP%\opencode\tiktok-fix-full-gate-20261206.log`).
 - Commit/push and deployment are recorded below after completion.
+- Delivery: code commit `b2a945322fd2f7a5d403b7ff05f1c4014c9d0530`
+  pushed to `origin/main`. Local full gate PASS (build, vet, shuffled full
+  suite, lint 0, diff-check, Linux/amd64 build). GitHub CI run `47674006780`
+  was still running at deploy time (lint job PASS; Linux race and Windows jobs
+  in progress); the operator explicitly said not to wait for CI and to deploy
+  now, so CI is not claimed as a completed gate for this delivery.
+- Deployed the verified 26,411,168-byte ELF64 x86-64 binary; installed and
+  running-process SHA-256 both
+  `be34b45f15d73785fdf8dc11ec9e8adf05e5c6180ef14a9a92fd0d39d23b32bd`.
+  Stopped-service backup:
+  `/opt/rhinzero-go/.backups/update-20261206T164041Z-1730e696`,
+  760 entries, archive SHA-256
+  `e9b16d30a8d4369a30e7b7dcad8ef147dc15b9194186ec735f6e46d416500321`.
+  No DB/session restore, re-pairing, Node start, dependency or persona change.
+- Cutoff `WA_PROCESS_AFTER_MS`: `1796564491177` -> `1796575255869`, updated
+  in `.env` and `.runtime-temp.env` immediately before the single start;
+  effective process value verified. App-data and WhatsApp SQLite quick_check
+  passed in the updater. Service active/running since 2026-12-06 16:40:58 UTC,
+  PID 268557, NRestarts=0, Node inactive, `/readyz` HTTP 200 with ready=true,
+  commit/version `b2a945322fd2`, 6/6 checks passing and WA connected.
+- Fresh post-deploy observation: MemoryCurrent 165,113,856 bytes; existing
+  MemoryHigh 419,430,400 / MemoryMax 536,870,912 unchanged. Startup journal:
+  6 INFO entries, no ERROR. Remaining proof: operator retries
+  `https://vt.tiktok.com/ZSsbd431Q/`; the new `download_video_prepare` log
+  should show `inline=true`, `passthrough=false` if the repair ran. If playback
+  still fails, the remaining correlation is HEVC 60fps, not audio/container.
 - Remaining device proof: operator retries the same URL on WhatsApp. If it still
   fails, the remaining correlation is HEVC 60fps (the two working HEVC controls
   are 30fps); audio/container repair would then be ruled out for that specimen.
