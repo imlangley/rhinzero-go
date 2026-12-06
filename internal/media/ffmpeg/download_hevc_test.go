@@ -1,7 +1,6 @@
 package ffmpeg
 
 import (
-	"slices"
 	"testing"
 )
 
@@ -70,13 +69,6 @@ func TestFrameRatesClose(t *testing.T) {
 	}
 	if frameRatesClose(0, 30) || frameRatesClose(30, 0) {
 		t.Fatal("zero rate treated as close")
-	}
-}
-
-func TestHEVCTimingArgs(t *testing.T) {
-	want := []string{"-bsf:v", "hevc_metadata=tick_rate=60/1"}
-	if got := hevcTimingArgs("60/1"); !slices.Equal(got, want) {
-		t.Fatalf("args = %v, want %v", got, want)
 	}
 }
 

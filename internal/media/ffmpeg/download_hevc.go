@@ -2,10 +2,10 @@
 //
 // A source can carry container timing (stts/avg_frame_rate) that disagrees with
 // the timing declared in its HEVC VPS/VUI. The failing TikTok specimen did:
-// MP4 60fps while the bitstream declared fixed 30fps. Decoders may trust either
-// side, so the download path normalizes the bitstream to the container before
-// sending. This is metadata-only: hevc_metadata rewrites parameter sets and
-// every VCL picture packet is copied unchanged.
+// MP4 60fps while the bitstream declared fixed 30fps. download_video.go treats
+// that mismatch as one signal of the TikTok/Haze output that failed to play on
+// the tested device, and re-encodes it instead of copying. The exact cause was
+// not confirmed.
 package ffmpeg
 
 import (
@@ -126,12 +126,6 @@ func hevcTimingMismatch(ctx context.Context, path string, info sourceMetadata) b
 	return !frameRatesClose(container, bitstream)
 }
 
-// hevcTimingArgs rewrites VPS/VUI timing to the container rate while copying
-// every picture packet. It is only added when a mismatch was measured.
-func hevcTimingArgs(frameRate string) []string {
-	return []string{"-bsf:v", hevcMetadataFilter + "=tick_rate=" + frameRate}
-}
-
 // parseFrameRate parses ffprobe's "num/den" frame-rate form. Zero, negative and
 // malformed values are rejected so they never become a tick_rate argument.
 func parseFrameRate(value string) (float64, bool) {
@@ -176,7 +170,3 @@ func firstValidFrameRate(avg, r string) string {
 		return ""
 	}
 }
-
-// hevcMetadataFilter is kept as a named string so tests can pin the exact
-// filter option without duplicating the ffmpeg spelling.
-const hevcMetadataFilter = "hevc_metadata"

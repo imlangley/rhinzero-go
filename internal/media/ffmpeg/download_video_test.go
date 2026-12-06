@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,9 +87,9 @@ func TestPrepareDownloadVideoFilePassesCompatibleThrough(t *testing.T) {
 }
 
 // TestPrepareDownloadVideoFileNormalizesHEVCTiming proves a HEVC bitstream
-// whose VPS/VUI rate disagrees with the container is rewritten to the container
-// rate while every picture packet is copied. The fixture is a clean 10fps HEVC
-// MP4 relabelled to 30fps in the bitstream; the repair must make it 10fps again.
+// whose VPS/VUI rate disagrees with the container is re-encoded, so the output
+// declares the container rate and keeps the same frame count. The fixture is a
+// clean 10fps HEVC MP4 relabelled to 30fps in the bitstream.
 func TestPrepareDownloadVideoFileNormalizesHEVCTiming(t *testing.T) {
 	r := requireFFmpeg(t)
 	requireFFprobe(t)
@@ -127,12 +128,159 @@ func TestPrepareDownloadVideoFileNormalizesHEVCTiming(t *testing.T) {
 	if len(before) != len(after) {
 		t.Fatalf("video packet count changed: %d -> %d", len(before), len(after))
 	}
+	if slices.Equal(before, after) {
+		t.Fatal("timing mismatch path copied picture packets instead of re-encoding")
+	}
+	if beforeGeo, afterGeo := probeVideoGeometry(t, mismatch), probeVideoGeometry(t, out); beforeGeo != afterGeo {
+		t.Fatalf("geometry changed on re-encode: %q -> %q", beforeGeo, afterGeo)
+	}
 	outInfo, err := probeDownloadVideo(context.Background(), out)
 	if err != nil {
 		t.Fatalf("probe output: %v", err)
 	}
 	if hevcTimingMismatch(context.Background(), out, outInfo) {
 		t.Fatal("output still declares a different bitstream frame rate")
+	}
+	if !strings.EqualFold(outInfo.VideoCodec, "hevc") {
+		t.Fatalf("output codec = %q, want hevc", outInfo.VideoCodec)
+	}
+}
+
+// TestPrepareDownloadVideoFilePassesCleanHEVCThrough proves a normal faststart
+// HEVC MP4 (bitstream timing matching the container, no Haze layout) is returned
+// as the original path and no ffmpeg output is written; only anomalous HEVC is
+// re-encoded.
+func TestPrepareDownloadVideoFilePassesCleanHEVCThrough(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	src := optionalFFmpegForTest(t, r,
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libx265", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		"-movflags", "+faststart", "-f", "mp4")
+	in := filepath.Join(t.TempDir(), "in.mp4")
+	if err := os.WriteFile(in, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := probeDownloadVideo(context.Background(), in)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if hevcTimingMismatch(context.Background(), in, info) {
+		t.Fatalf("clean HEVC fixture reports a timing mismatch: %+v", info)
+	}
+	if mp4NeedsCleanRemux(in) {
+		t.Fatal("clean faststart HEVC fixture needs a clean remux")
+	}
+	out := filepath.Join(t.TempDir(), "prepared.mp4")
+
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if !inline || prepared != in {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, in)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("preparation wrote %q for a clean HEVC pass-through: %v", out, err)
+	}
+}
+
+// TestPrepareDownloadVideoFileReencodesHazeHEVC proves a HEVC file with a Haze
+// free-placeholder layout is re-encoded even when its bitstream timing matches
+// the container, so the layout alone triggers the rewrite.
+func TestPrepareDownloadVideoFileReencodesHazeHEVC(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	src := optionalFFmpegForTest(t, r,
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libx265", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		"-movflags", "+faststart", "-f", "mp4")
+	clean := filepath.Join(t.TempDir(), "clean.mp4")
+	if err := os.WriteFile(clean, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	haze := appendHazeFreeBox(t, clean, 7280)
+
+	info, err := probeDownloadVideo(context.Background(), haze)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if !mp4NeedsCleanRemux(haze) {
+		t.Fatal("fixture is not a Haze layout")
+	}
+	if hevcTimingMismatch(context.Background(), haze, info) {
+		t.Fatal("fixture timing mismatches; the layout trigger would not be isolated")
+	}
+	if !strings.EqualFold(info.VideoCodec, "hevc") {
+		t.Fatalf("fixture codec = %q, want hevc", info.VideoCodec)
+	}
+	out := filepath.Join(t.TempDir(), "prepared.mp4")
+
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), haze, out)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if !inline || prepared != out {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, out)
+	}
+	if before, after := probeVideoPacketHashes(t, haze), probeVideoPacketHashes(t, out); len(before) == 0 || slices.Equal(before, after) {
+		t.Fatal("Haze HEVC path copied picture packets instead of re-encoding")
+	}
+}
+
+// appendHazeFreeBox copies src and appends a large free box, the Haze signature.
+// Appending after mdat keeps every existing box offset valid, so the fixture
+// still decodes; the same idea is covered at the layout layer by
+// TestMP4NeedsCleanRemux.
+func appendHazeFreeBox(t *testing.T, src string, freeBytes int) string {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, mp4TestBox("free", freeBytes)...)
+	out := filepath.Join(t.TempDir(), "haze.mp4")
+	if err := os.WriteFile(out, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestReencodeHEVCArgs pins the libx265 recipe: ultrafast CRF23, 8-bit 4:2:0,
+// hvc1, a bounded x265 pool, frame-rate passthrough (no -r/-s rescale), and
+// audio copied unless it needed repair.
+func TestReencodeHEVCArgs(t *testing.T) {
+	plain := reencodeHEVCArgs(false, false)
+	joined := strings.Join(plain, " ")
+	for _, want := range []string{
+		"-c:v libx265", "-preset ultrafast", "-crf 23", "-pix_fmt yuv420p",
+		"-tag:v hvc1", "-c:a copy", "-fps_mode passthrough",
+		"-movflags +faststart", "-f mp4",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("reencode args %q missing %q", joined, want)
+		}
+	}
+	if !strings.Contains(joined, fmt.Sprintf("pools=%d:frame-threads=1", convertThreads)) {
+		t.Fatalf("x265 native pool not bounded to convertThreads: %q", joined)
+	}
+	for _, banned := range []string{"-vf", "-s", "-r"} {
+		if slices.Contains(plain, banned) {
+			t.Fatalf("reencode args rescale the picture with %q: %q", banned, joined)
+		}
+	}
+	repaired := strings.Join(reencodeHEVCArgs(true, false), " ")
+	if !strings.Contains(repaired, "-c:a aac") {
+		t.Fatalf("non-decodable audio not re-encoded: %q", repaired)
+	}
+	if strings.Contains(repaired, "channelmap=") {
+		t.Fatalf("ordinary audio repair should not channel-map: %q", repaired)
+	}
+	malformed := strings.Join(reencodeHEVCArgs(true, true), " ")
+	if !strings.Contains(malformed, "channelmap=map=0|1") || !strings.Contains(malformed, "-c:a aac") {
+		t.Fatalf("malformed audio not channel-mapped to aac: %q", malformed)
 	}
 }
 
