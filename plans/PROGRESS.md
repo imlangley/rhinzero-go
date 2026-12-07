@@ -76,6 +76,32 @@
   invocations and unchanged source bytes. Not proven: WhatsApp rendering of
   that document on other clients/devices, and coverage of anomaly shapes the
   narrow detector does not match.
+- **Follow-up device result: WhatsApp refuses to open the original document**
+  with "format tidak biasa ... file tidak bisa dibuka". So unchanged original
+  bytes are not a usable delivery shape for this specimen; the warning comes
+  from WhatsApp's own validation, not from our transport.
+- Next discrimination built locally, video untouched in both (798/798 packet
+  SHA-256 identical to source, 1080x1080@60 HEVC): `R1-container-only.mp4`
+  (copy both streams + faststart, audio still malformed, 623 packets) and
+  `R2-container-audio.mp4` (copy video + production audio repair, 624 packets).
+  Files in `%LOCALAPPDATA%\Temp\opencode\hevc-doc-candidates-20261207\`.
+  If R2 opens, malformed audio is the document-block trigger; if R1 opens, the
+  container is; if neither opens, the coded content is and only re-encode
+  produces an openable file. No decode/encode of video in either candidate.
+- Device result: **both R1 and R2 are blocked as documents too.** So container
+  order/faststart and the malformed AAC tail are not the document-block
+  trigger. Remaining candidates: parameter-set metadata (hvcC/VPS/SPS) or the
+  coded pictures. C1/C2 (tier-aligned and tick_rate=60, video copy) were only
+  ever tested as inline video, never as documents, so that distinction is the
+  next cheap discriminator before falling back to re-encode.
+- Final discrimination: **C1 and C2 are also blocked as documents.** With
+  container, audio, hvcC tier and VUI timing all eliminated, the coded
+  pictures are what WhatsApp rejects in this specimen. Conclusion: no
+  no-decode delivery shape exists for it; only a re-encode produced a file
+  that plays. The deployed `a520fcf` document path therefore delivers an
+  unopenable file for this class, and its usability is worse than the earlier
+  re-encode. Policy decision required from the operator before changing
+  production again.
 
 ## OBSERVED — extra wait after HEVC repair (2026-12-07)
 
