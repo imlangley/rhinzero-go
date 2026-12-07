@@ -52,8 +52,25 @@
   Fake transport proves caller behavior, not device rendering. Logs in approved
   temp: `download-anomaly-first-green-20261207.log` (partial failure, kept for
   history) and `download-document-command-focused-20261207.log`.
-- Full repo gate and delivery pending. Production still code
-  `be3d88cdb8a1`; this entry and instructions are not deployment evidence.
+- Full repo gate PASS before delivery: tracked `gofmt` clean, `go build ./...`,
+  `go vet ./...`, `go test -count=1 -shuffle=on -p 4 -parallel 4 ./...` (all
+  packages ok; app 421.006s, commands 54.997s, ffmpeg 8.205s),
+  `golangci-lint run --concurrency 4` 0 issues, `git diff --check`, Linux/amd64
+  CGO0 build 37,881,339 bytes. Log
+  `download-anomaly-full-gate-20261207.log`.
+- Deployed commit `a520fcf20bcc` via `deploy/update.ps1 -Apply`: installed
+  SHA-256 `7914915e379c877683615691cc2ed6da804835021dba786bf16997026a3f63da`,
+  backup `/opt/rhinzero-go/.backups/update-20261207T055035Z-23c649bd`
+  (764 entries). `WA_PROCESS_AFTER_MS` 1796584214737 → **1796622703180**
+  (effective process value verified). Readiness ready=true
+  commit=a520fcf20bcc; sqlite quick_check ok; NRestarts stable.
+- Read-only VPS check before deploy confirmed the production ffprobe emits the
+  same `-show_data` dump format and the specimen parses to hvcC version 1,
+  tier 0, level 123, so the parser assumption holds on the deployed tool.
+- Device proof pending: retest the original `ZSsbd431Q` URL and confirm it now
+  arrives as a **document** (not inline video) with the original bytes. The
+  local overlay already proves zero FFmpeg invocations for that specimen, but
+  only the operator can confirm the WhatsApp delivery shape.
 
 ## OBSERVED — extra wait after HEVC repair (2026-12-07)
 
