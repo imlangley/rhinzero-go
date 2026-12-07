@@ -3,8 +3,8 @@ package ffmpeg
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,92 +86,12 @@ func TestPrepareDownloadVideoFilePassesCompatibleThrough(t *testing.T) {
 	}
 }
 
-// TestPrepareDownloadVideoFileNormalizesHEVCTiming proves a HEVC bitstream
-// whose VPS/VUI rate disagrees with the container is re-encoded, so the output
-// declares the container rate and keeps the same frame count. The fixture is a
-// clean 10fps HEVC MP4 relabelled to 30fps in the bitstream.
-func TestPrepareDownloadVideoFileNormalizesHEVCTiming(t *testing.T) {
-	r := requireFFmpeg(t)
-	requireFFprobe(t)
-	src := optionalFFmpegForTest(t, r,
-		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
-		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
-		"-c:v", "libx265", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-		"-movflags", "+faststart", "-f", "mp4")
-	in := filepath.Join(t.TempDir(), "in.mp4")
-	if err := os.WriteFile(in, src, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mismatch := filepath.Join(t.TempDir(), "mismatch.mp4")
-	renderVideoFile(t, r, mismatch,
-		"-i", in, "-c", "copy", "-bsf:v", "hevc_metadata=tick_rate=30",
-		"-movflags", "+faststart", "-f", "mp4")
-
-	info, err := probeDownloadVideo(context.Background(), mismatch)
-	if err != nil {
-		t.Fatalf("probe mismatch: %v", err)
-	}
-	if !hevcTimingMismatch(context.Background(), mismatch, info) {
-		t.Fatalf("fixture did not produce a timing mismatch: %+v", info)
-	}
-
-	out := filepath.Join(t.TempDir(), "prepared.mp4")
-	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), mismatch, out)
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	if !inline || prepared != out {
-		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, out)
-	}
-	before := probeVideoPacketHashes(t, mismatch)
-	after := probeVideoPacketHashes(t, out)
-	if len(before) != len(after) {
-		t.Fatalf("video packet count changed: %d -> %d", len(before), len(after))
-	}
-	if slices.Equal(before, after) {
-		t.Fatal("timing mismatch path copied picture packets instead of re-encoding")
-	}
-	if beforeGeo, afterGeo := probeVideoGeometry(t, mismatch), probeVideoGeometry(t, out); beforeGeo != afterGeo {
-		t.Fatalf("geometry changed on re-encode: %q -> %q", beforeGeo, afterGeo)
-	}
-	outInfo, err := probeDownloadVideo(context.Background(), out)
-	if err != nil {
-		t.Fatalf("probe output: %v", err)
-	}
-	if hevcTimingMismatch(context.Background(), out, outInfo) {
-		t.Fatal("output still declares a different bitstream frame rate")
-	}
-	if !strings.EqualFold(outInfo.VideoCodec, "hevc") {
-		t.Fatalf("output codec = %q, want hevc", outInfo.VideoCodec)
-	}
-}
-
 // TestPrepareDownloadVideoFilePassesCleanHEVCThrough proves a normal faststart
-// HEVC MP4 (bitstream timing matching the container, no Haze layout) is returned
-// as the original path and no ffmpeg output is written; only anomalous HEVC is
-// re-encoded.
+// HEVC MP4 is returned as the original path and no ffmpeg output is written.
 func TestPrepareDownloadVideoFilePassesCleanHEVCThrough(t *testing.T) {
 	r := requireFFmpeg(t)
 	requireFFprobe(t)
-	src := optionalFFmpegForTest(t, r,
-		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
-		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
-		"-c:v", "libx265", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-		"-movflags", "+faststart", "-f", "mp4")
-	in := filepath.Join(t.TempDir(), "in.mp4")
-	if err := os.WriteFile(in, src, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	info, err := probeDownloadVideo(context.Background(), in)
-	if err != nil {
-		t.Fatalf("probe: %v", err)
-	}
-	if hevcTimingMismatch(context.Background(), in, info) {
-		t.Fatalf("clean HEVC fixture reports a timing mismatch: %+v", info)
-	}
-	if mp4NeedsCleanRemux(in) {
-		t.Fatal("clean faststart HEVC fixture needs a clean remux")
-	}
+	in := writeHEVCFixture(t, r, "")
 	out := filepath.Join(t.TempDir(), "prepared.mp4")
 
 	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
@@ -186,102 +106,302 @@ func TestPrepareDownloadVideoFilePassesCleanHEVCThrough(t *testing.T) {
 	}
 }
 
-// TestPrepareDownloadVideoFileReencodesHazeHEVC proves a HEVC file with a Haze
-// free-placeholder layout is re-encoded even when its bitstream timing matches
-// the container, so the layout alone triggers the rewrite.
-func TestPrepareDownloadVideoFileReencodesHazeHEVC(t *testing.T) {
+// TestPrepareDownloadVideoFilePassesHighTierHEVCThrough proves a consistent
+// High-tier file (hvcC header and VPS/SPS all High) is normal: a header that
+// advertises the same tier as its parameter sets is not an anomaly.
+func TestPrepareDownloadVideoFilePassesHighTierHEVCThrough(t *testing.T) {
 	r := requireFFmpeg(t)
 	requireFFprobe(t)
-	src := optionalFFmpegForTest(t, r,
-		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
-		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
-		"-c:v", "libx265", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-		"-movflags", "+faststart", "-f", "mp4")
-	clean := filepath.Join(t.TempDir(), "clean.mp4")
-	if err := os.WriteFile(clean, src, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	haze := appendHazeFreeBox(t, clean, 7280)
-
-	info, err := probeDownloadVideo(context.Background(), haze)
-	if err != nil {
-		t.Fatalf("probe: %v", err)
-	}
-	if !mp4NeedsCleanRemux(haze) {
-		t.Fatal("fixture is not a Haze layout")
-	}
-	if hevcTimingMismatch(context.Background(), haze, info) {
-		t.Fatal("fixture timing mismatches; the layout trigger would not be isolated")
-	}
-	if !strings.EqualFold(info.VideoCodec, "hevc") {
-		t.Fatalf("fixture codec = %q, want hevc", info.VideoCodec)
-	}
+	in := writeHEVCFixture(t, r, highTierParams)
+	requireHighTierConfig(t, in)
 	out := filepath.Join(t.TempDir(), "prepared.mp4")
 
-	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), haze, out)
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	if !inline || prepared != out {
-		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, out)
+	if !inline || prepared != in {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, in)
 	}
-	if before, after := probeVideoPacketHashes(t, haze), probeVideoPacketHashes(t, out); len(before) == 0 || slices.Equal(before, after) {
-		t.Fatal("Haze HEVC path copied picture packets instead of re-encoding")
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("preparation wrote %q for a consistent High-tier HEVC: %v", out, err)
 	}
 }
 
-// appendHazeFreeBox copies src and appends a large free box, the Haze signature.
-// Appending after mdat keeps every existing box offset valid, so the fixture
-// still decodes; the same idea is covered at the layout layer by
-// TestMP4NeedsCleanRemux.
-func appendHazeFreeBox(t *testing.T, src string, freeBytes int) string {
+// TestPrepareDownloadVideoFileNormalPaddingPassesThrough proves a normal HEVC
+// MP4 with a large placeholder or an extra mdat still ships as the original:
+// layout padding alone is not evidence the file is corrupt.
+func TestPrepareDownloadVideoFileNormalPaddingPassesThrough(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	clean := writeHEVCFixture(t, r, "")
+	cases := []struct {
+		name    string
+		kind    string
+		payload int
+	}{
+		{"large free placeholder", "free", 7280},
+		{"large skip placeholder", "skip", 7280},
+		{"second empty mdat", "mdat", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := appendMP4TestBox(t, clean, tc.kind, tc.payload)
+			before, err := os.ReadFile(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(t.TempDir(), "prepared.mp4")
+
+			inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			if !inline || prepared != in {
+				t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, in)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("preparation wrote %q for a padded but normal MP4: %v", out, err)
+			}
+			after, err := os.ReadFile(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatal("preparation modified the original source file")
+			}
+		})
+	}
+}
+
+// TestPrepareDownloadVideoFileNominalTimingPassesThrough proves a HEVC file
+// whose bitstream declares a nominal 30fps while the container says 10fps still
+// ships as the original: a lone VUI rate difference is not a defect.
+func TestPrepareDownloadVideoFileNominalTimingPassesThrough(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	clean := writeHEVCFixture(t, r, "")
+	in := filepath.Join(t.TempDir(), "nominal.mp4")
+	renderVideoFile(t, r, in,
+		"-i", clean, "-c", "copy", "-bsf:v", "hevc_metadata=tick_rate=30",
+		"-movflags", "+faststart", "-f", "mp4")
+
+	info, err := probeDownloadVideo(context.Background(), in)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if info.FrameRate != "10/1" {
+		t.Fatalf("container frame rate = %q, want 10/1", info.FrameRate)
+	}
+	out := filepath.Join(t.TempDir(), "prepared.mp4")
+
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if !inline || prepared != in {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, in)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("preparation wrote %q for a nominal-timing MP4: %v", out, err)
+	}
+}
+
+// TestPrepareDownloadVideoFileUnderreportedTierStaysDocument proves the specific
+// configuration defect this check looks for ships the untouched original as a
+// document: the hvcC header is rewritten to Main tier while the VPS/SPS keep the
+// encoder's High tier.
+func TestPrepareDownloadVideoFileUnderreportedTierStaysDocument(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	in := writeHEVCFixture(t, r, highTierParams)
+	requireHighTierConfig(t, in)
+	patchHvcCTierToMain(t, in)
+	if detected, err := hevcMP4UnderreportsTier(context.Background(), in); err != nil || !detected {
+		t.Fatalf("patched fixture not detected as anomalous: detected=%v err=%v", detected, err)
+	}
+	before, err := os.ReadFile(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "prepared.mp4")
+
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if inline || prepared != in {
+		t.Fatalf("inline=%v prepared=%q, want document original %q", inline, prepared, in)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("anomaly preparation wrote %q: %v", out, err)
+	}
+	after, err := os.ReadFile(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("anomaly path modified the original source file")
+	}
+}
+
+// TestPrepareDownloadVideoFileUnderreportedTierStaysDocumentWithoutFFmpeg
+// proves the anomaly decision needs only container metadata: with the ffmpeg
+// binary missing, the original still ships as a document and no transform runs.
+func TestPrepareDownloadVideoFileUnderreportedTierStaysDocumentWithoutFFmpeg(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	in := writeHEVCFixture(t, r, highTierParams)
+	requireHighTierConfig(t, in)
+	patchHvcCTierToMain(t, in)
+	if detected, err := hevcMP4UnderreportsTier(context.Background(), in); err != nil || !detected {
+		t.Fatalf("patched fixture not detected as anomalous: detected=%v err=%v", detected, err)
+	}
+	t.Setenv("FFMPEG_BINARY", filepath.Join(t.TempDir(), "missing-ffmpeg"))
+	out := filepath.Join(t.TempDir(), "prepared.mp4")
+
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
+	if err != nil {
+		t.Fatalf("prepare without ffmpeg: %v", err)
+	}
+	if inline || prepared != in {
+		t.Fatalf("inline=%v prepared=%q, want document original %q", inline, prepared, in)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("preparation wrote %q without ffmpeg: %v", out, err)
+	}
+}
+
+// highTierParams forces High tier at a level that permits it: x265 ignores
+// high-tier below level 4, and 64x48 alone auto-selects a lower level.
+const highTierParams = "level-idc=4.1:high-tier=1"
+
+// requireHighTierConfig proves the fixture really declares High tier in the
+// hvcC header and in both parameter sets before a test depends on that.
+func requireHighTierConfig(t *testing.T, path string) {
+	t.Helper()
+	codec, extradata, err := probeHEVCConfig(context.Background(), path)
+	if err != nil {
+		t.Fatalf("hevc config probe: %v", err)
+	}
+	if !strings.EqualFold(codec, "hevc") {
+		t.Fatalf("fixture codec = %q, want hevc", codec)
+	}
+	cfg, ok := parseHvcC(extradata)
+	if !ok {
+		t.Fatal("fixture hvcC is not parseable")
+	}
+	if !cfg.header.highTier || !cfg.vps.highTier || !cfg.sps.highTier {
+		t.Fatalf("fixture tier flags header=%v vps=%v sps=%v, want all High",
+			cfg.header.highTier, cfg.vps.highTier, cfg.sps.highTier)
+	}
+}
+
+// writeHEVCFixture writes a clean 64x48 10fps x265/AAC faststart MP4. Extra
+// x265 params (e.g. highTierParams) are appended to the encoder settings.
+func writeHEVCFixture(t *testing.T, r *Runner, x265Params string) string {
+	t.Helper()
+	args := []string{
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libx265",
+	}
+	if x265Params != "" {
+		args = append(args, "-x265-params", x265Params)
+	}
+	args = append(args,
+		"-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		"-movflags", "+faststart", "-f", "mp4")
+	src := optionalFFmpegForTest(t, r, args...)
+	in := filepath.Join(t.TempDir(), "clean.mp4")
+	if err := os.WriteFile(in, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// mp4TestBox builds one ISO-BMFF box with a zero payload.
+func mp4TestBox(kind string, payload int) []byte {
+	size := payload + 8
+	box := make([]byte, size)
+	binary.BigEndian.PutUint32(box[:4], uint32(size))
+	copy(box[4:8], kind)
+	return box
+}
+
+// patchHvcCTierToMain rewrites the MP4's hvcC record header to declare Main
+// tier while its VPS and SPS keep the encoder's High tier, the underreported
+// shape the detector must catch.
+func patchHvcCTierToMain(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, size, ok := mp4TopLevelBox(data, "moov")
+	if !ok {
+		t.Fatal("fixture has no moov box")
+	}
+	rel := bytes.Index(data[off:off+size], []byte("hvcC"))
+	if rel < 0 {
+		t.Fatal("fixture has no hvcC box")
+	}
+	payload := off + rel + 4
+	if payload+23 > len(data) {
+		t.Fatal("fixture hvcC record is truncated")
+	}
+	if data[payload] != 1 {
+		t.Fatalf("fixture hvcC version = %d, want 1", data[payload])
+	}
+	if data[payload+1]&0x20 == 0 {
+		t.Fatal("fixture hvcC header is not High tier")
+	}
+	data[payload+1] &^= 0x20
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mp4TopLevelBox returns the offset and size of the first top-level box of the
+// given kind.
+func mp4TopLevelBox(data []byte, kind string) (int, int, bool) {
+	for off := 0; off+8 <= len(data); {
+		size := int(binary.BigEndian.Uint32(data[off:]))
+		switch size {
+		case 0:
+			size = len(data) - off
+		case 1:
+			if off+16 > len(data) {
+				return 0, 0, false
+			}
+			size = int(binary.BigEndian.Uint64(data[off+8:]))
+		}
+		if size < 8 || off+size > len(data) {
+			return 0, 0, false
+		}
+		if string(data[off+4:off+8]) == kind {
+			return off, size, true
+		}
+		off += size
+	}
+	return 0, 0, false
+}
+
+// appendMP4TestBox copies src and appends one top-level box. Appending after
+// mdat keeps every existing box offset valid, so the fixture still decodes; the
+// padding alone must not trigger any rewrite.
+func appendMP4TestBox(t *testing.T, src, kind string, payload int) string {
 	t.Helper()
 	data, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = append(data, mp4TestBox("free", freeBytes)...)
-	out := filepath.Join(t.TempDir(), "haze.mp4")
+	data = append(data, mp4TestBox(kind, payload)...)
+	out := filepath.Join(t.TempDir(), "padded.mp4")
 	if err := os.WriteFile(out, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return out
-}
-
-// TestReencodeHEVCArgs pins the libx265 recipe: ultrafast CRF23, 8-bit 4:2:0,
-// hvc1, a bounded x265 pool, frame-rate passthrough (no -r/-s rescale), and
-// audio copied unless it needed repair.
-func TestReencodeHEVCArgs(t *testing.T) {
-	plain := reencodeHEVCArgs(false, false)
-	joined := strings.Join(plain, " ")
-	for _, want := range []string{
-		"-c:v libx265", "-preset ultrafast", "-crf 23", "-pix_fmt yuv420p",
-		"-tag:v hvc1", "-c:a copy", "-fps_mode passthrough",
-		"-movflags +faststart", "-f mp4",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("reencode args %q missing %q", joined, want)
-		}
-	}
-	if !strings.Contains(joined, fmt.Sprintf("pools=%d:frame-threads=1", convertThreads)) {
-		t.Fatalf("x265 native pool not bounded to convertThreads: %q", joined)
-	}
-	for _, banned := range []string{"-vf", "-s", "-r"} {
-		if slices.Contains(plain, banned) {
-			t.Fatalf("reencode args rescale the picture with %q: %q", banned, joined)
-		}
-	}
-	repaired := strings.Join(reencodeHEVCArgs(true, false), " ")
-	if !strings.Contains(repaired, "-c:a aac") {
-		t.Fatalf("non-decodable audio not re-encoded: %q", repaired)
-	}
-	if strings.Contains(repaired, "channelmap=") {
-		t.Fatalf("ordinary audio repair should not channel-map: %q", repaired)
-	}
-	malformed := strings.Join(reencodeHEVCArgs(true, true), " ")
-	if !strings.Contains(malformed, "channelmap=map=0|1") || !strings.Contains(malformed, "-c:a aac") {
-		t.Fatalf("malformed audio not channel-mapped to aac: %q", malformed)
-	}
 }
 
 // TestPrepareDownloadVideoFileLeavesUnsupportedCodecAsDocument proves a
@@ -579,6 +699,7 @@ func TestDownloadPrepArgsCarrySafeDemuxerWhitelist(t *testing.T) {
 	}{
 		{"audio decode", audioDecodeDownloadArgs("in.mp4")},
 		{"packet count", packetCountArgs("in.mp4")},
+		{"hevc config probe", hevcConfigProbeArgs("in.mp4")},
 	} {
 		idx := argIndex(tc.args, "-format_whitelist")
 		if idx < 0 || idx+1 >= len(tc.args) || tc.args[idx+1] != burikFormatWhitelist {

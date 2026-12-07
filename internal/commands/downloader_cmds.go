@@ -47,11 +47,13 @@ const (
 // never read here.
 const downloadCookiesDir = ".cookies"
 
-// Approved download routing policy (operator 2026-12-06): every per-file fetch
-// may reach 200 MB decimal. A supported video at or below 100 MB ships inline
-// (resolution/fps preserved, copy/remux only); anything larger or unsupported
-// ships as the original document before any upload. Audio and images stay inline
-// at 16 MiB and become documents above that; PNG is never re-encoded.
+// Approved download routing policy (operator 2026-12-06, revised 2026-12-07):
+// every per-file fetch may reach 200 MB decimal. A supported video at or below
+// 100 MB ships inline (resolution/fps preserved, copy/remux only). A detected
+// codec-configuration anomaly is neither decoded nor encoded: the original
+// file ships as a document, as does anything larger or
+// unsupported, before any upload. Audio and images stay inline at 16 MiB and
+// become documents above that; PNG is never re-encoded.
 const (
 	maxSendImageBytes = 16 << 20 // WA image cap after compression
 
@@ -66,9 +68,9 @@ const (
 )
 
 // prepareDownloadVideoFile is the mediaffmpeg file-to-file seam: copy,
-// remux a wrong container, or repair malformed audio only. It never
-// transcodes video; inline=false means the original file must ship as a
-// document. A variable so tests can fake the decision without ffmpeg.
+// remux a wrong container, or repair malformed audio only. It never decodes
+// or re-encodes video; a codec-configuration anomaly returns inline=false so
+// the original file ships as a document. Tests can fake the decision.
 var prepareDownloadVideoFile = mediaffmpeg.PrepareDownloadVideoFile
 
 // compressDownloadImage is the bounded-compression seam for JPEG (and converted
@@ -706,8 +708,9 @@ func videoMime(name, detected string) string {
 }
 
 // classifyDownloadVideo asks the mediaffmpeg seam for a copy/remux/audio-repair
-// preparation. inline=false, an oversized result, or an unsupported source all
-// mean the original file ships as a document; no video is ever transcoded.
+// preparation. inline=false (unsuitable or anomalous), an oversized
+// result, or an unsupported source all mean the original file ships as a
+// document; no video is ever transcoded.
 func (d *Deps) classifyDownloadVideo(ctx context.Context, path, name, mime string, size int64) (downloadItem, error) {
 	if !strings.HasPrefix(mime, "video/") {
 		mime = "video/mp4"
@@ -728,7 +731,8 @@ func (d *Deps) classifyDownloadVideo(ctx context.Context, path, name, mime strin
 	}
 	if d.Logger != nil {
 		// Diagnostic only: no URL, media bytes or chat identifiers. A false
-		// passthrough means a remux, audio repair or selective video encode ran.
+		// passthrough means a remux/audio repair ran, or an anomaly was refused
+		// so the original ships as a document (no video decode/encode).
 		d.Logger.InfoContext(ctx, "download_video_prepare",
 			"inline", inline, "passthrough", inline && prepared == path, "source_bytes", size)
 	}
@@ -1119,7 +1123,7 @@ func (d *Deps) sendGalleryDownloadWithCaption(ctx context.Context, runner downlo
 // and materialized API files. Every file is classified BEFORE any stanza: one
 // document item makes the whole batch sequential (a native album/carousel only
 // carries image/video leaves), and the preparation runs once so a
-// carousel→album fallback never re-probes or re-transcodes a file.
+// carousel→album fallback never re-probes or re-prepares a file.
 //
 // runErr is non-nil when a local resolver delivered a partial set; once those
 // files were acknowledged the error is marked partial so no retry or API stage

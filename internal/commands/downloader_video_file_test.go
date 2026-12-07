@@ -1,10 +1,12 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/download"
@@ -105,6 +107,76 @@ func TestVideoOverDownloadCapRejectedBeforeSend(t *testing.T) {
 	}
 	if *calls != 0 || len(media.docs)+len(media.videos) != 0 {
 		t.Fatal("over-cap file reached preparation or send")
+	}
+}
+
+// TestVideoAnomalyPreparationRefusalShipsOriginalDocument proves that an
+// accurately detected anomaly (the preparation seam returns inline=false) ships
+// the original file as exactly one document: original name, MIME, bytes and
+// caption, and no video stanza.
+//
+// The fake seam pins the caller's routing only. It cannot prove the media layer
+// really detected the anomaly or skipped decode/encode; that proof belongs to the
+// mediaffmpeg detector tests.
+func TestVideoAnomalyPreparationRefusalShipsOriginalDocument(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "anomalous.mp4")
+	writeFakeMP4(t, path, 4096)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := withFakePrepareVideo(t, func(_ context.Context, in, _ string) (bool, string, error) {
+		return false, in, nil // anomaly: no usable inline output, original kept
+	})
+	media := &routingMedia{fakeMedia: &fakeMedia{}}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+
+	if err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok); err != nil {
+		t.Fatalf("sendYtResult: %v", err)
+	}
+	if *calls != 1 {
+		t.Fatalf("prepare calls = %d, want 1", *calls)
+	}
+	if len(media.docs) != 1 || len(media.videos) != 0 {
+		t.Fatalf("anomaly sends = %d docs/%d videos, want exactly one document", len(media.docs), len(media.videos))
+	}
+	doc := media.docs[0]
+	if doc.name != "anomalous.mp4" || doc.mime != "video/mp4" {
+		t.Fatalf("document = %q/%q, want anomalous.mp4 video/mp4", doc.name, doc.mime)
+	}
+	if !bytes.Equal(doc.data, original) {
+		t.Fatalf("document bytes = %d, want the original %d bytes", len(doc.data), len(original))
+	}
+	if !strings.Contains(doc.caption, "anomalous.mp4") {
+		t.Fatalf("caption = %q, want the original filename", doc.caption)
+	}
+}
+
+// TestVideoAnomalyGalleryShipsOriginalDocument proves the same anomaly refusal in
+// a gallery batch keeps the original file as one document and never sends a video.
+func TestVideoAnomalyGalleryShipsOriginalDocument(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "anomalous.mp4")
+	writeFakeMP4(t, path, 4096)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withFakePrepareVideo(t, func(_ context.Context, in, _ string) (bool, string, error) {
+		return false, in, nil
+	})
+	media := &routingMedia{fakeMedia: &fakeMedia{}}
+	d := &Deps{Media: media, TempDir: t.TempDir()}
+
+	if err := d.sendPreparedGallery(context.Background(), "chat", "q", []string{path}, nil, download.MediaMetadata{}, download.PlatformTikTok); err != nil {
+		t.Fatalf("sendPreparedGallery: %v", err)
+	}
+	if len(media.docs) != 1 || len(media.videos) != 0 {
+		t.Fatalf("anomaly gallery sends = %d docs/%d videos, want exactly one document", len(media.docs), len(media.videos))
+	}
+	if !bytes.Equal(media.docs[0].data, original) || media.docs[0].name != "anomalous.mp4" {
+		t.Fatalf("document = %q (%d bytes), want the original file", media.docs[0].name, len(media.docs[0].data))
 	}
 }
 
