@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -128,6 +130,190 @@ func TestPrepareDownloadVideoFilePassesHighTierHEVCThrough(t *testing.T) {
 	}
 }
 
+// TestPrepareDownloadVideoFilePassesHEVC10BitThrough proves 10-bit HEVC 4:2:0 is
+// inline as-is: the operator's own yuv420p10le files play from the device, so the
+// file must not be decoded and re-encoded to H.264.
+func TestPrepareDownloadVideoFilePassesHEVC10BitThrough(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	src := optionalFFmpegForTest(t, r,
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-c:a", "aac", "-shortest",
+		"-movflags", "+faststart", "-f", "mp4")
+	in := filepath.Join(t.TempDir(), "hevc10.mp4")
+	if err := os.WriteFile(in, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := probeDownloadVideo(context.Background(), in)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if info.PixelFormat != "yuv420p10le" {
+		t.Fatalf("fixture pix_fmt = %q, want yuv420p10le", info.PixelFormat)
+	}
+	out := filepath.Join(t.TempDir(), "prepared.mp4")
+
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if !inline || prepared != in {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, in)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("preparation wrote %q for a 10-bit HEVC pass-through: %v", out, err)
+	}
+}
+
+// TestPrepareDownloadVideoFilePassesYUVJ420PThrough proves full-range 8-bit
+// 4:2:0 is inline as-is: WhatsApp-origin VID-*-WA downloads carry yuvj420p and
+// play from the device, so they must not be decoded and re-encoded.
+func TestPrepareDownloadVideoFilePassesYUVJ420PThrough(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	render := func(pixArgs ...string) string {
+		args := []string{
+			"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+			"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+			"-c:v", "libx264",
+		}
+		args = append(args, pixArgs...)
+		args = append(args, "-c:a", "aac", "-shortest", "-movflags", "+faststart", "-f", "mp4")
+		src := optionalFFmpegForTest(t, r, args...)
+		in := filepath.Join(t.TempDir(), "fullrange.mp4")
+		if err := os.WriteFile(in, src, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	in := render("-pix_fmt", "yuvj420p")
+	info, err := probeDownloadVideo(context.Background(), in)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if info.PixelFormat != "yuvj420p" {
+		// Some builds normalize the deprecated yuvj name; a full-range VUI
+		// reports it again.
+		in = render("-pix_fmt", "yuv420p", "-color_range", "pc")
+		if info, err = probeDownloadVideo(context.Background(), in); err != nil {
+			t.Fatalf("probe: %v", err)
+		}
+	}
+	if info.PixelFormat != "yuvj420p" {
+		t.Skipf("host ffmpeg reports %q for a full-range 4:2:0 fixture; cannot assert yuvj420p", info.PixelFormat)
+	}
+	out := filepath.Join(t.TempDir(), "prepared.mp4")
+
+	inline, prepared, err := PrepareDownloadVideoFile(context.Background(), in, out)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if !inline || prepared != in {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, in)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("preparation wrote %q for a yuvj420p pass-through: %v", out, err)
+	}
+}
+
+// TestProbeDownloadVideoMP4MatchesProbe proves the combined probe returns the
+// same metadata as the plain probe and still yields a parseable hvcC record, so
+// the anomaly check no longer needs a second ffprobe.
+func TestProbeDownloadVideoMP4MatchesProbe(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	in := writeHEVCFixture(t, r, "")
+
+	combined, extradata, err := probeDownloadVideoMP4(context.Background(), in)
+	if err != nil {
+		t.Fatalf("combined probe: %v", err)
+	}
+	full, err := probeDownloadVideo(context.Background(), in)
+	if err != nil {
+		t.Fatalf("plain probe: %v", err)
+	}
+	if combined.VideoCodec != full.VideoCodec || combined.Width != full.Width ||
+		combined.Height != full.Height {
+		t.Fatalf("combined %+v != plain %+v", combined, full)
+	}
+	if !combined.HasVideo || !combined.HasAudio || combined.AudioCodecs[0] != "aac" {
+		t.Fatalf("combined metadata = %+v, want hevc+aac", combined)
+	}
+	// -nofind_stream_info may leave these unset on some builds; the caller falls
+	// back to the full probe on a missing pixel format.
+	t.Logf("combined pix_fmt=%q frame_rate=%q", combined.PixelFormat, combined.FrameRate)
+	if combined.PixelFormat != "" && combined.PixelFormat != full.PixelFormat {
+		t.Fatalf("combined pix_fmt %q != plain %q", combined.PixelFormat, full.PixelFormat)
+	}
+	if combined.FrameRate != "" && combined.FrameRate != full.FrameRate {
+		t.Fatalf("combined frame rate %q != plain %q", combined.FrameRate, full.FrameRate)
+	}
+	if combined.HasDuration != full.HasDuration || math.Abs(combined.DurationSec-full.DurationSec) > 0.05 {
+		t.Fatalf("combined duration %v/%v != plain %v/%v",
+			combined.DurationSec, combined.HasDuration, full.DurationSec, full.HasDuration)
+	}
+	if len(extradata) == 0 {
+		t.Fatal("combined probe returned no hvcC extradata")
+	}
+	if _, ok := parseHvcC(extradata); !ok {
+		t.Fatalf("extradata is not a parseable hvcC record: %x", extradata)
+	}
+}
+
+// TestProbeDownloadVideoMP4CapBoundsExtradata proves the combined probe has its
+// own output cap: a dump one byte over it is flagged for the caller's error path,
+// while a normal fixture stays under it and probes cleanly.
+func TestProbeDownloadVideoMP4CapBoundsExtradata(t *testing.T) {
+	if maxCombinedProbeBytes <= maxProbeOutputBytes {
+		t.Fatalf("combined cap %d must exceed the shared probe cap %d",
+			maxCombinedProbeBytes, maxProbeOutputBytes)
+	}
+	buf := &cappedBuffer{limit: maxCombinedProbeBytes}
+	if _, err := buf.Write(make([]byte, maxCombinedProbeBytes)); err != nil {
+		t.Fatalf("write at cap: %v", err)
+	}
+	if buf.truncated {
+		t.Fatal("a dump exactly at the combined cap was flagged as truncated")
+	}
+	if _, err := buf.Write([]byte{0}); err != nil {
+		t.Fatalf("write over cap: %v", err)
+	}
+	if !buf.truncated {
+		t.Fatal("a dump over the combined cap was not flagged; a truncated probe would be parsed")
+	}
+
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	in := writeHEVCFixture(t, r, "")
+	if _, _, err := probeDownloadVideoMP4(context.Background(), in); err != nil {
+		t.Fatalf("normal fixture probe: %v", err)
+	}
+}
+
+// TestProbeDownloadVideoMP4NoExtradata proves a non-HEVC first video stream
+// yields no hvcC record and no error.
+func TestProbeDownloadVideoMP4NoExtradata(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	in := renderVideoFile(t, r, filepath.Join(t.TempDir(), "in.mp4"),
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		"-movflags", "+faststart", "-f", "mp4")
+
+	info, extradata, err := probeDownloadVideoMP4(context.Background(), in)
+	if err != nil {
+		t.Fatalf("combined probe: %v", err)
+	}
+	if len(extradata) != 0 {
+		t.Fatalf("h264 extradata = %x, want none", extradata)
+	}
+	if info.VideoCodec != "h264" || !info.HasVideo || !info.HasAudio {
+		t.Fatalf("combined metadata = %+v, want h264+aac", info)
+	}
+}
+
 // TestPrepareDownloadVideoFileNormalPaddingPassesThrough proves a normal HEVC
 // MP4 with a large placeholder or an extra mdat still ships as the original:
 // layout padding alone is not evidence the file is corrupt.
@@ -207,11 +393,12 @@ func TestPrepareDownloadVideoFileNominalTimingPassesThrough(t *testing.T) {
 	}
 }
 
-// TestPrepareDownloadVideoFileUnderreportedTierStaysDocument proves the specific
-// configuration defect this check looks for ships the untouched original as a
-// document: the hvcC header is rewritten to Main tier while the VPS/SPS keep the
-// encoder's High tier.
-func TestPrepareDownloadVideoFileUnderreportedTierStaysDocument(t *testing.T) {
+// TestPrepareDownloadVideoFileUnderreportedTierReencodesToH264 proves the one
+// configuration defect this check looks for is no longer shipped as a document:
+// the hvcC header underreports the tier of its VPS/SPS, so the file is
+// re-encoded to H.264 (the only shape device-verified to play) while geometry
+// and every frame survive and the untouched source stays on disk.
+func TestPrepareDownloadVideoFileUnderreportedTierReencodesToH264(t *testing.T) {
 	r := requireFFmpeg(t)
 	requireFFprobe(t)
 	in := writeHEVCFixture(t, r, highTierParams)
@@ -230,12 +417,34 @@ func TestPrepareDownloadVideoFileUnderreportedTierStaysDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	if inline || prepared != in {
-		t.Fatalf("inline=%v prepared=%q, want document original %q", inline, prepared, in)
+	if !inline || prepared != out {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, out)
 	}
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		t.Fatalf("anomaly preparation wrote %q: %v", out, err)
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("anomaly preparation wrote no output: %v", err)
 	}
+	if streams := probeStreamSummary(t, data); !strings.Contains(streams, "h264") {
+		t.Fatalf("re-encoded streams = %q, want h264", streams)
+	}
+	if src, dst := probeVideoGeometry(t, in), probeVideoGeometry(t, out); src != dst {
+		t.Fatalf("geometry changed: %q -> %q", src, dst)
+	}
+	srcPackets, err := countDownloadVideoPackets(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outPackets, err := countDownloadVideoPackets(context.Background(), out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcPackets == 0 || outPackets != srcPackets {
+		t.Fatalf("packet count = %d source vs %d output, want equal", srcPackets, outPackets)
+	}
+	if src, dst := probeVideoPacketHashes(t, in), probeVideoPacketHashes(t, out); len(src) == 0 || slices.Equal(src, dst) {
+		t.Fatal("video packets unchanged: the anomaly path did not re-encode")
+	}
+	decodeFully(t, data)
 	after, err := os.ReadFile(in)
 	if err != nil {
 		t.Fatal(err)
@@ -245,10 +454,11 @@ func TestPrepareDownloadVideoFileUnderreportedTierStaysDocument(t *testing.T) {
 	}
 }
 
-// TestPrepareDownloadVideoFileUnderreportedTierStaysDocumentWithoutFFmpeg
-// proves the anomaly decision needs only container metadata: with the ffmpeg
-// binary missing, the original still ships as a document and no transform runs.
-func TestPrepareDownloadVideoFileUnderreportedTierStaysDocumentWithoutFFmpeg(t *testing.T) {
+// TestPrepareDownloadVideoFileUnderreportedTierWithoutFFmpegStaysDocument proves
+// a detected anomaly on a host without the encoder still falls back to the
+// original document rather than claiming a prepared video: detection needs only
+// container metadata, but the re-encode cannot run.
+func TestPrepareDownloadVideoFileUnderreportedTierWithoutFFmpegStaysDocument(t *testing.T) {
 	r := requireFFmpeg(t)
 	requireFFprobe(t)
 	in := writeHEVCFixture(t, r, highTierParams)
@@ -404,9 +614,10 @@ func appendMP4TestBox(t *testing.T, src, kind string, payload int) string {
 	return out
 }
 
-// TestPrepareDownloadVideoFileLeavesUnsupportedCodecAsDocument proves a
-// decodable but non-inline codec stays a document and writes no output.
-func TestPrepareDownloadVideoFileLeavesUnsupportedCodecAsDocument(t *testing.T) {
+// TestPrepareDownloadVideoFileReencodesUnsupportedCodecToH264 proves a decodable
+// but non-inline codec is re-encoded to H.264 instead of shipping as a document,
+// keeping geometry and every frame.
+func TestPrepareDownloadVideoFileReencodesUnsupportedCodecToH264(t *testing.T) {
 	r := requireFFmpeg(t)
 	requireFFprobe(t)
 	src := optionalFFmpegForTest(t, r,
@@ -423,15 +634,32 @@ func TestPrepareDownloadVideoFileLeavesUnsupportedCodecAsDocument(t *testing.T) 
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	if inline {
-		t.Fatal("VP9 source was treated as inline video")
+	if !inline || prepared != out {
+		t.Fatalf("inline=%v prepared=%q, want true %q", inline, prepared, out)
 	}
-	if prepared != in {
-		t.Fatalf("prepared path = %q, want the original %q", prepared, in)
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("re-encoded output missing: %v", err)
 	}
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		t.Fatalf("preparation wrote %q for an unsupported codec: %v", out, err)
+	if streams := probeStreamSummary(t, data); !strings.Contains(streams, "h264") ||
+		strings.Contains(streams, "vp9") {
+		t.Fatalf("re-encoded streams = %q, want h264 only", streams)
 	}
+	if src, dst := probeVideoGeometry(t, in), probeVideoGeometry(t, out); src != dst {
+		t.Fatalf("geometry changed: %q -> %q", src, dst)
+	}
+	srcPackets, err := countDownloadVideoPackets(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outPackets, err := countDownloadVideoPackets(context.Background(), out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcPackets == 0 || outPackets != srcPackets {
+		t.Fatalf("packet count = %d source vs %d output, want equal", srcPackets, outPackets)
+	}
+	decodeFully(t, data)
 }
 
 // TestPrepareDownloadVideoFileRemuxesWithoutVideoTranscode proves a supported
@@ -700,6 +928,7 @@ func TestDownloadPrepArgsCarrySafeDemuxerWhitelist(t *testing.T) {
 		{"audio decode", audioDecodeDownloadArgs("in.mp4")},
 		{"packet count", packetCountArgs("in.mp4")},
 		{"hevc config probe", hevcConfigProbeArgs("in.mp4")},
+		{"download mp4 probe", mp4ProbeArgs("in.mp4")},
 	} {
 		idx := argIndex(tc.args, "-format_whitelist")
 		if idx < 0 || idx+1 >= len(tc.args) || tc.args[idx+1] != burikFormatWhitelist {
@@ -720,6 +949,7 @@ func TestDownloadPrepArgsCarrySafeDemuxerWhitelist(t *testing.T) {
 		{"remux", remuxMP4Args()},
 		{"audio repair", audioRepairArgs()},
 		{"malformed audio repair", malformedAudioRepairArgs()},
+		{"h264 re-encode", encodeH264Args(false, false)},
 	} {
 		if argIndex(tc.args, "-format_whitelist") >= 0 {
 			t.Fatalf("%s carries -format_whitelist in outArgs; it must be an input option: %v", tc.name, tc.args)
@@ -732,8 +962,37 @@ func TestDownloadPrepArgsCarrySafeDemuxerWhitelist(t *testing.T) {
 	}
 }
 
-// TestInlineVideoCodec pins the inline codec policy, including the HEVC and
-// full-range decisions (document, no universal incompatibility claim).
+// TestEncodeH264Args pins the re-encode flags: ultrafast/CRF 23 4:2:0 H.264 with
+// passthrough timing, no scale/rate override, and the same audio repair branch.
+func TestEncodeH264Args(t *testing.T) {
+	base := encodeH264Args(false, false)
+	for _, pair := range [][2]string{
+		{"-c:v", "libx264"}, {"-preset", "ultrafast"}, {"-crf", "23"},
+		{"-pix_fmt", "yuv420p"}, {"-tag:v", "avc1"}, {"-fps_mode", "passthrough"},
+		{"-threads", strconv.Itoa(convertThreads)}, {"-c:a", "copy"}, {"-f", "mp4"},
+	} {
+		if !burikArgsContainPair(base, pair[0], pair[1]) {
+			t.Fatalf("encode args %v lack %s %s", base, pair[0], pair[1])
+		}
+	}
+	for _, flag := range []string{"-vf", "-s", "-r"} {
+		if argIndex(base, flag) >= 0 {
+			t.Fatalf("encode args carry %s, which would change geometry or rate: %v", flag, base)
+		}
+	}
+	if repair := encodeH264Args(true, false); !burikArgsContainPair(repair, "-c:a", "aac") {
+		t.Fatalf("audio repair args = %v, want aac", repair)
+	}
+	if malformed := encodeH264Args(false, true); !burikArgsContainPair(malformed, "-c:a", "aac") ||
+		!burikArgsContainPair(malformed, "-af", "channelmap=map=0|1:channel_layout=stereo") {
+		t.Fatalf("malformed audio args = %v, want channelmap + aac", malformed)
+	}
+}
+
+// TestInlineVideoCodec pins the inline codec policy: H.264 8-bit 4:2:0, HEVC
+// 4:2:0 8/10-bit, and full-range yuvj420p for both (WhatsApp-origin files play
+// from the device in that format). H.264 10-bit, 4:2:2, 4:4:4 and 12-bit are
+// encoded.
 func TestInlineVideoCodec(t *testing.T) {
 	cases := []struct {
 		name string
@@ -741,10 +1000,15 @@ func TestInlineVideoCodec(t *testing.T) {
 		want bool
 	}{
 		{"h264 yuv420p", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv420p"}, true},
-		{"h264 yuvj420p", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuvj420p"}, false},
+		{"h264 yuvj420p", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuvj420p"}, true},
+		{"h264 yuv420p10le", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv420p10le"}, false},
 		{"h264 yuv444p", sourceMetadata{HasVideo: true, VideoCodec: "h264", PixelFormat: "yuv444p"}, false},
 		{"hevc yuv420p", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv420p"}, true},
-		{"hevc yuv420p10le", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv420p10le"}, false},
+		{"hevc yuvj420p", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuvj420p"}, true},
+		{"hevc yuv420p10le", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv420p10le"}, true},
+		{"hevc yuv420p12le", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv420p12le"}, false},
+		{"hevc yuv422p10le", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv422p10le"}, false},
+		{"hevc yuv444p", sourceMetadata{HasVideo: true, VideoCodec: "hevc", PixelFormat: "yuv444p"}, false},
 		{"no video", sourceMetadata{HasAudio: true}, false},
 	}
 	for _, tc := range cases {

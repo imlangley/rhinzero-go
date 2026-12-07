@@ -4,9 +4,9 @@
 // declared Main tier in its header while its VPS and SPS declared High tier.
 // Decoders configure from that record, so an underreported tier is the specific
 // configuration defect this check looks for. The check reads container metadata
-// alone (-nofind_stream_info), never a decoded frame: a match ships the
-// untouched original as a document, and every other file is decided by the
-// normal copy/remux path. VUI frame rates, box padding and file names are not
+// alone (-nofind_stream_info), never a decoded frame: a match makes the download
+// path re-encode to H.264, and every other file is decided by the normal
+// copy/remux path. VUI frame rates, box padding and file names are not
 // evidence of a defect, and a header that advertises a higher tier than the
 // parameter sets is legal upper-capability metadata, not an anomaly. The check
 // is deliberately narrow: it may miss other playback defects, and the exact
@@ -37,6 +37,10 @@ const (
 	// header cannot turn the parser into a long walk.
 	maxHvcCArrays = 64
 	maxHvcCNalus  = 64
+	// maxCombinedProbeBytes bounds the combined MP4 probe. It dumps extradata for
+	// every stream, not one record, so it needs more room than the shared probe
+	// cap; a dump over this still fails instead of being parsed truncated.
+	maxCombinedProbeBytes = 256 << 10
 )
 
 // hevcConfigProbeArgs reads the first video stream's codec and extradata from
@@ -120,14 +124,111 @@ func hevcMP4UnderreportsTier(ctx context.Context, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return hevcExtradataUnderreportsTier(codec, extradata), nil
+}
+
+// hevcExtradataUnderreportsTier is the pure form of the detector: it inspects an
+// already-extracted record, so the combined MP4 probe can reuse it without a
+// second ffprobe run. Non-HEVC codecs and empty records are never a positive.
+func hevcExtradataUnderreportsTier(codec string, extradata []byte) bool {
 	if !strings.EqualFold(codec, "hevc") || len(extradata) == 0 {
-		return false, nil
+		return false
 	}
 	cfg, ok := parseHvcC(extradata)
 	if !ok {
-		return false, nil
+		return false
 	}
-	return hvcCUnderreportsTier(cfg), nil
+	return hvcCUnderreportsTier(cfg)
+}
+
+// mp4ProbeArgs is one ffprobe for an MP4 download: the stream/format metadata the
+// inline decision needs plus the first video stream's extradata, so the hvcC
+// check rides on the same process. -nofind_stream_info keeps it on container
+// metadata (moov) and never opens a decoder.
+func mp4ProbeArgs(path string) []string {
+	return []string{
+		"-hide_banner", "-loglevel", "error",
+		"-protocol_whitelist", "file,pipe",
+		"-format_whitelist", burikFormatWhitelist,
+		"-nofind_stream_info",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration,avg_frame_rate,r_frame_rate,extradata:format=duration,format_name",
+		"-show_data",
+		"-of", "json", path,
+	}
+}
+
+// mp4ProbeStream is one stream row of the combined probe's JSON; parseProbe
+// ignores the extradata field.
+type mp4ProbeStream struct {
+	CodecType string `json:"codec_type"`
+	CodecName string `json:"codec_name"`
+	Extradata string `json:"extradata"`
+}
+
+type mp4ProbeExtra struct {
+	Streams []mp4ProbeStream `json:"streams"`
+}
+
+// probeDownloadVideoMP4 runs the bounded combined probe and returns the parsed
+// metadata plus the first video stream's hvcC record (nil for another codec or
+// an absent record). It applies the same source validation as probeDownloadVideo.
+func probeDownloadVideoMP4(ctx context.Context, path string) (sourceMetadata, []byte, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, maxProbeSeconds*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), mp4ProbeArgs(path)...)
+	proctree.Configure(cmd, 0)
+	stdout := &cappedBuffer{limit: maxCombinedProbeBytes}
+	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		if probeCtx.Err() != nil {
+			return sourceMetadata{}, nil, fmt.Errorf("ffmpeg: download probe aborted: %w", probeCtx.Err())
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return sourceMetadata{}, nil, errProbeUnavailable
+		}
+		return sourceMetadata{}, nil, fmt.Errorf("ffmpeg: download probe failed: %w%s", err, stderr.suffix())
+	}
+	if stdout.truncated {
+		return sourceMetadata{}, nil, errors.New("ffmpeg: download probe output exceeds the inspection cap")
+	}
+	out := stdout.buf.Bytes()
+	info, err := parseProbe(out)
+	if err != nil {
+		return sourceMetadata{}, nil, err
+	}
+	if err := validateSource(info, sourceVideo); err != nil {
+		return sourceMetadata{}, nil, err
+	}
+	var raw mp4ProbeExtra
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return sourceMetadata{}, nil, fmt.Errorf("ffmpeg: download probe json: %w", err)
+	}
+	extradata, err := firstHEVCExtradata(raw.Streams)
+	if err != nil {
+		return sourceMetadata{}, nil, err
+	}
+	return info, extradata, nil
+}
+
+// firstHEVCExtradata decodes the first video stream's -show_data hexdump when it
+// is HEVC. Another codec, an absent record or no video stream means nil.
+func firstHEVCExtradata(streams []mp4ProbeStream) ([]byte, error) {
+	for _, s := range streams {
+		if s.CodecType != "video" {
+			continue
+		}
+		if !strings.EqualFold(s.CodecName, "hevc") || s.Extradata == "" {
+			return nil, nil
+		}
+		extradata, err := parseFFprobeHexDump(s.Extradata)
+		if err != nil {
+			return nil, fmt.Errorf("ffmpeg: download probe extradata: %w", err)
+		}
+		return extradata, nil
+	}
+	return nil, nil
 }
 
 // parseFFprobeHexDump decodes the -show_data hexdump ffprobe prints for

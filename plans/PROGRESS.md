@@ -1,5 +1,51 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IN PROGRESS — H.264 for anomalies/unsupported, 10-bit HEVC passthrough (2026-12-07)
+
+- Operator decision after device evidence: original bytes are blocked by
+  WhatsApp in every no-decode shape (document, faststart copy, audio repair,
+  hvcC tier fix, VUI 60). Only a re-encode played. New policy: a confirmed
+  hvcC defect **or** a codec/pixel format WhatsApp cannot take inline is
+  re-encoded to H.264; normal HEVC/H.264 stays copy/pass-through.
+- Codec choice measured locally on the 13.3s 1080x1080@60 specimen with the
+  same audio repair: H.264 ultrafast CRF23 1.38-1.58s / 14.09 MiB vs HEVC
+  7.05-9.57s / 4.17 MiB; both 798 packets, 0 decode errors. H.264 chosen for
+  latency; the size cost is accepted.
+- Operator correction: four real 10-bit HEVC 4:2:0 files (`yuv420p10le`,
+  9.6-42 MB) play directly in WhatsApp. The first H.264 policy treated them as
+  unsupported and would have encoded them — a real false positive. Predicate
+  now accepts HEVC 8-bit **and** 10-bit 4:2:0; H.264 stays 8-bit; 4:2:2, 4:4:4,
+  12-bit and other codecs still encode.
+- Detector evaluation on the operator's six files (read-only, no encode):
+  all six `anomaly=false` and `action=passthrough`, including both haze files
+  (High/High/High and Main/Main/Main are consistent). Zero false positives on
+  this set; the detector fired only on the known specimen.
+- Latency benchmark per stage (local, warm cache, 6 files): config detect
+  20-28ms, normal probe 22-29ms, audio-decode validation 39-147ms, total
+  88-191ms. The detector itself is cheap; audio validation dominates and is a
+  correctness feature (malformed AAC), not detector overhead.
+- Library sweep `D:\!EDITING\Videos`, 288 MP4s <=100MB, 19.2s total (~67ms per
+  file): passthrough 278, anomaly **0**, unreadable 0, would-encode 10. All 10
+  were H.264 `yuvj420p` WhatsApp-origin files, so the pixel-format gate was
+  still too strict; `yuvj420p` is being accepted as 4:2:0 8-bit inline (range
+  naming is not a compatibility signal). Re-sweep expected 288/288.
+- Post-fix sweep: **288/288 MP4 passthrough** and **30/30 `.MOV` <=100MB
+  passthrough**; anomaly 0, unsupported 0, unreadable 0. `.MOV` with H.264/
+  HEVC is copy-remuxed to MP4 (no encode); 6 ProRes files and 9 files >100MB
+  are outside that sample.
+- Throughput work (no cache, per operator): MP4 now runs **one** combined
+  ffprobe (`-nofind_stream_info`, metadata + extradata, dedicated 256 KiB cap)
+  with the audio decode in parallel; non-MP4 keeps the sequential path.
+  End-to-end decision latency on the six files dropped from 88-191ms to
+  **42.8-74.4ms** (~2.1-2.6x). Correctness unchanged: same anomaly result,
+  same pass-through set, malformed-audio detection still runs.
+- Final full gate/delivery pending. Production still `a520fcf20bcc`.
+- Real-specimen replay through the production function: anomaly → H.264,
+  1080x1080@60, 798/798 packets, 14,793,955 bytes, 1.63s local, decode clean,
+  source unchanged. Four normal controls still pass through untouched.
+- Full gate/delivery pending. Production still `a520fcf20bcc` (document path);
+  this entry is not deployment evidence.
+
 ## IN PROGRESS — specific HEVC defect → original document (2026-12-07)
 
 - Operator replaced the slow selective-encode workaround: anomalous videos
