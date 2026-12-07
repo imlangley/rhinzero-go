@@ -67,10 +67,15 @@
 - Read-only VPS check before deploy confirmed the production ffprobe emits the
   same `-show_data` dump format and the specimen parses to hvcC version 1,
   tier 0, level 123, so the parser assumption holds on the deployed tool.
-- Device proof pending: retest the original `ZSsbd431Q` URL and confirm it now
-  arrives as a **document** (not inline video) with the original bytes. The
-  local overlay already proves zero FFmpeg invocations for that specimen, but
-  only the operator can confirm the WhatsApp delivery shape.
+- Device proof (operator, 2026-12-07): after deploying `a520fcf20bcc`, the
+  original `ZSsbd431Q` URL was retested and the result **arrives as a
+  document**, not inline video. Runtime journal corroborates: the last
+  `download_video_prepare` for the exact specimen size 7,737,727 bytes logs
+  `inline=false` `passthrough=false`, so the anomaly branch ran and no
+  transform was reported. Local overlay independently proved zero FFmpeg
+  invocations and unchanged source bytes. Not proven: WhatsApp rendering of
+  that document on other clients/devices, and coverage of anomaly shapes the
+  narrow detector does not match.
 
 ## OBSERVED — extra wait after HEVC repair (2026-12-07)
 
