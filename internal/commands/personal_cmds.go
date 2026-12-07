@@ -47,9 +47,6 @@ const (
 	personalDMFailureNote = "detail personal gagal gua kirim ke DM lu. coba command-nya dari DM gua ya."
 )
 
-// personalWIB renders reminder times in Asia/Jakarta (v1 dateFormatter default).
-var personalWIB = time.FixedZone("WIB", 7*60*60)
-
 var (
 	personalAddRe       = regexp.MustCompile(`(?i)^add\s+`)
 	personalItemSplitRe = regexp.MustCompile("[,\n]")
@@ -102,11 +99,6 @@ func personalOwner(cc *dispatch.CommandContext) string {
 	return credits.CanonicalUserJID(cc.Envelope.SenderJID)
 }
 
-// replyPersonal sends plain text to the current chat.
-func replyPersonal(ctx context.Context, cc *dispatch.CommandContext, text string) error {
-	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
-}
-
 // personalPrefix returns the invoking prefix, defaulting to "." like v1.
 func personalPrefix(prefix string) string {
 	if prefix == "" {
@@ -148,13 +140,13 @@ func personalPageOffset(page, size int) (int, error) {
 // group message, and no replay can duplicate the attempt.
 func replyPersonalPrivate(ctx context.Context, cc *dispatch.CommandContext, detail, groupAck string) error {
 	if !cc.Envelope.IsGroup {
-		return replyPersonal(ctx, cc, detail)
+		return replyText(ctx, cc, detail)
 	}
 	if err := cc.Reply.ReplyText(ctx, personalOwner(cc), "", "", detail); err != nil {
 		cc.MarkNoRetry()
 		return &dispatch.FailureNote{Note: personalDMFailureNote, Err: err}
 	}
-	return replyPersonal(ctx, cc, groupAck)
+	return replyText(ctx, cc, groupAck)
 }
 
 // personalPager is the next/previous state of one list page.
@@ -197,7 +189,7 @@ func (d *Deps) sendPersonalPager(ctx context.Context, cc *dispatch.CommandContex
 // group acknowledgement.
 func (d *Deps) replyPersonalList(ctx context.Context, cc *dispatch.CommandContext, detail, groupAck string, pager personalPager) error {
 	if !cc.Envelope.IsGroup {
-		if err := replyPersonal(ctx, cc, detail); err != nil {
+		if err := replyText(ctx, cc, detail); err != nil {
 			return err
 		}
 		d.sendPersonalPager(ctx, cc, cc.Envelope.ChatJID, pager)
@@ -208,7 +200,7 @@ func (d *Deps) replyPersonalList(ctx context.Context, cc *dispatch.CommandContex
 		return &dispatch.FailureNote{Note: personalDMFailureNote, Err: err}
 	}
 	d.sendPersonalPager(ctx, cc, personalOwner(cc), pager)
-	return replyPersonal(ctx, cc, groupAck)
+	return replyText(ctx, cc, groupAck)
 }
 
 // ── .remind ────────────────────────────────────────────────────────────────
@@ -235,7 +227,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 				}
 				return &dispatch.UsageError{Message: "reminder ga ketemu."}
 			}
-			return replyPersonal(ctx, cc, "reminder "+id+" selesai")
+			return replyText(ctx, cc, "reminder "+id+" selesai")
 		case "delete", "del", "hapus", "cancel", "batal":
 			id := personalArg(args, 1)
 			if !store.ValidReminderID(id) {
@@ -247,9 +239,9 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 				}
 				return &dispatch.UsageError{Message: "reminder ga ketemu atau udah kekirim."}
 			}
-			return replyPersonal(ctx, cc, "reminder "+id+" dibatalin")
+			return replyText(ctx, cc, "reminder "+id+" dibatalin")
 		default:
-			return replyPersonal(ctx, cc, remindHelp(cc.Envelope.Prefix))
+			return replyText(ctx, cc, remindHelp(cc.Envelope.Prefix))
 		}
 	}
 }
@@ -274,7 +266,7 @@ func (d *Deps) remindList(ctx context.Context, cc *dispatch.CommandContext, args
 		if page > 1 {
 			return &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong.", page)}
 		}
-		return replyPersonal(ctx, cc, "Belum ada reminder aktif.")
+		return replyText(ctx, cc, "Belum ada reminder aktif.")
 	}
 	end := min(personalReminderPageSize, len(rems))
 	hasNext := len(rems) > end
@@ -425,9 +417,9 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 				}
 				return &dispatch.UsageError{Message: "checklist ga ketemu."}
 			}
-			return replyPersonal(ctx, cc, "oke, checklist "+id+" gua arsipin.")
+			return replyText(ctx, cc, "oke, checklist "+id+" gua arsipin.")
 		default:
-			return replyPersonal(ctx, cc, checklistHelp(cc.Envelope.Prefix))
+			return replyText(ctx, cc, checklistHelp(cc.Envelope.Prefix))
 		}
 	}
 }
@@ -451,7 +443,7 @@ func (d *Deps) checklistList(ctx context.Context, cc *dispatch.CommandContext, a
 	}
 	if offset >= len(lists) {
 		if len(lists) == 0 && page == 1 {
-			return replyPersonal(ctx, cc, "belum ada checklist aktif.")
+			return replyText(ctx, cc, "belum ada checklist aktif.")
 		}
 		return &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong.", page)}
 	}
@@ -549,9 +541,9 @@ func (d *Deps) checklistDone(ctx context.Context, cc *dispatch.CommandContext, i
 	}
 	if cc.Envelope.IsGroup {
 		// The v1 reply carried the checklist title; keep that out of the group.
-		return replyPersonal(ctx, cc, fmt.Sprintf("sip, item %s udah beres.", selector))
+		return replyText(ctx, cc, fmt.Sprintf("sip, item %s udah beres.", selector))
 	}
-	return replyPersonal(ctx, cc, fmt.Sprintf("sip, item %s di %s udah beres.", selector, list.Title))
+	return replyText(ctx, cc, fmt.Sprintf("sip, item %s di %s udah beres.", selector, list.Title))
 }
 
 // validateChecklistInput applies v1 validateChecklistInput (title/items caps).
@@ -651,7 +643,7 @@ func checklistHelp(prefix string) string {
 // formatPersonalTime renders Unix millis as v1 dateFormatter did:
 // "DD/MM/YYYY HH:mm:ss" in Asia/Jakarta.
 func formatPersonalTime(ms int64) string {
-	return time.UnixMilli(ms).In(personalWIB).Format("02/01/2006 15:04:05")
+	return time.UnixMilli(ms).In(wibZone).Format("02/01/2006 15:04:05")
 }
 
 // personalDurationUnits is v1 parseTimeString's unit table (ms per unit).

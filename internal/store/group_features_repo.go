@@ -27,10 +27,6 @@ func (f GroupFeatures) LeaveNoticeEnabled(welcomeFallback bool) bool {
 	return welcomeFallback
 }
 
-// IsLeaveSet reports whether `.leave` was ever explicitly toggled (distinguishes
-// a stored false from a missing key, for display).
-func (f GroupFeatures) IsLeaveSet() bool { return f.Leave != nil }
-
 // AIInteractiveEnabled resolves the per-group auto-AI gate: an explicit toggle
 // wins; when never set (nil) it inherits the global group flag, matching v1
 // client.js:195 (`chatDb.ai_interactive ??= cfg.ai_interactive.group`).

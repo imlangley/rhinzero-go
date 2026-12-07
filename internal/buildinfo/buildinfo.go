@@ -8,8 +8,6 @@ var (
 	Version = "dev"
 	// Commit is the git SHA injected at build time.
 	Commit = "unknown"
-	// Date is the RFC3339 build timestamp injected at build time.
-	Date = "unknown"
 )
 
 // Summary returns effective version, commit, and Go toolchain version,

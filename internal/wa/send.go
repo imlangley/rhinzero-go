@@ -162,11 +162,6 @@ func replyContextInfo(reply ReplyKey) *waE2E.ContextInfo {
 // stays owned here.
 func QuoteContextInfo(reply ReplyKey) *waE2E.ContextInfo { return replyContextInfo(reply) }
 
-// SendReply sends text quoting another message.
-func (s *Sender) SendReply(ctx context.Context, to types.JID, text string, reply ReplyKey) (SendResult, error) {
-	return s.SendProto(ctx, to, ReplyProto(text, reply), nil)
-}
-
 // ReplyProto builds the extended-text reply proto for a resolved quote. Exposed
 // so a caller that must funnel through a different send seam (the adapter's
 // injectable sendProto) reuses the same quote shape instead of rebuilding it.
@@ -193,17 +188,9 @@ func (s *Sender) SendChatState(ctx context.Context, to types.JID, composing bool
 	return client.SendChatPresence(ctx, to, state, types.ChatPresenceMediaText)
 }
 
-// SendReaction sends an emoji reaction ("" removes it). The key mirrors the
-// reacted-to message's real identity: fromMe reflects whether WE sent it (v1
-// cht.react carries the original key's fromMe, never a hardcoded false), and
-// participant is the original sender for a foreign group message.
-func (s *Sender) SendReaction(ctx context.Context, to types.JID, text string, reply ReplyKey) (SendResult, error) {
-	return s.SendProto(ctx, to, ReactionProto(text, reply), nil)
-}
-
 // ReactionProto builds the reaction message for one target key. Exposed so a
-// caller funnelling through the adapter's injectable sendProto reuses the same
-// key shape as SendReaction instead of rebuilding it.
+// caller funnelling through the adapter's injectable sendProto reuses this key
+// shape instead of rebuilding it.
 func ReactionProto(emoji string, reply ReplyKey) *waE2E.Message {
 	key := &waCommon.MessageKey{RemoteJID: proto.String(reply.RemoteJID), FromMe: proto.Bool(reply.FromMe), ID: proto.String(reply.ID)}
 	if reply.Participant != "" {

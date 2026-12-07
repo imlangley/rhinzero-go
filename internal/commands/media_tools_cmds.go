@@ -1142,7 +1142,7 @@ func splitIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 		return "", "", &dispatch.UsageError{Message: "format timestamp harus HH:MM, contoh `." + cmd + " halo --timestamp=19:00`"}
 	}
 	if timestamp == "" {
-		timestamp = time.Now().In(wibZone()).Format("15:04")
+		timestamp = time.Now().In(wibZone).Format("15:04")
 	}
 	return text, timestamp, nil
 }
@@ -1159,8 +1159,9 @@ func parseIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 	return text, timestamp, nil
 }
 
-// wibZone returns the fixed +7 offset used by v1's Asia/Jakarta formatter.
-func wibZone() *time.Location { return time.FixedZone("WIB", 7*60*60) }
+// wibZone is the fixed +7 offset used by v1's Asia/Jakarta formatter. WIB has
+// no DST, so a fixed zone is exact and needs no tzdata.
+var wibZone = time.FixedZone("WIB", 7*60*60)
 
 // ── .ngl / .fake-ngl (maker.js:788) ────────────────────────────────────────
 

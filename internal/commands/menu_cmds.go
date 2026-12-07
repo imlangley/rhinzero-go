@@ -786,7 +786,7 @@ var menuBulan = [...]string{"", "Januari", "Februari", "Maret", "April", "Mei", 
 	"Juli", "Agustus", "September", "Oktober", "November", "Desember"}
 
 func menuDate() string {
-	now := time.Now().In(wibZone())
+	now := time.Now().In(wibZone)
 	return fmt.Sprintf("%s, %d %s %d", menuHari[now.Weekday()], now.Day(), menuBulan[now.Month()], now.Year())
 }
 

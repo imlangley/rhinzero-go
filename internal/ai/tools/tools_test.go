@@ -146,6 +146,14 @@ func TestPermissionFilteringAndRuntimeRejection(t *testing.T) {
 	}
 }
 
+func TestCanonicalKeyStableAcrossReorderedNestedJSON(t *testing.T) {
+	a := json.RawMessage(`{"query":"  go   vs rust ","opts":{"b":2,"a":[{"y":1,"x":2}]},"url":"HTTPS://Example.TEST/Path"}`)
+	b := json.RawMessage(`{"url":"HTTPS://Example.TEST/Path","opts":{"a":[{"x":2,"y":1}],"b":2},"query":"go vs rust"}`)
+	if ka, kb := canonicalKey("search_thing", a), canonicalKey("search_thing", b); ka != kb {
+		t.Fatalf("reordered nested args produced different keys:\n%s\n%s", ka, kb)
+	}
+}
+
 func TestDuplicateToolCallBlocked(t *testing.T) {
 	calls := 0
 	c := newTestCatalog(t, []ai.Tool{fakeTool{

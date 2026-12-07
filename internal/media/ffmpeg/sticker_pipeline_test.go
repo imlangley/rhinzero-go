@@ -75,7 +75,7 @@ func TestEncoderErrorOnRungSurfacesWrapped(t *testing.T) {
 		}
 		return append([]byte(nil), oversized...), nil
 	}
-	_, _, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	_, _, err := ladderAnimated(context.Background(), encode, sticker.Metadata{PackName: "p", Publisher: "a"})
 	if err == nil {
 		t.Fatal("expected an error")
 	}

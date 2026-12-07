@@ -404,8 +404,9 @@ func TestPrepareDownloadVideoFileUnderreportedTierReencodesToH264(t *testing.T) 
 	in := writeHEVCFixture(t, r, highTierParams)
 	requireHighTierConfig(t, in)
 	patchHvcCTierToMain(t, in)
-	if detected, err := hevcMP4UnderreportsTier(context.Background(), in); err != nil || !detected {
-		t.Fatalf("patched fixture not detected as anomalous: detected=%v err=%v", detected, err)
+	info, extradata, err := probeDownloadVideoMP4(context.Background(), in)
+	if err != nil || !hevcExtradataUnderreportsTier(info.VideoCodec, extradata) {
+		t.Fatalf("patched fixture not detected as anomalous: codec=%q extradata=%x err=%v", info.VideoCodec, extradata, err)
 	}
 	before, err := os.ReadFile(in)
 	if err != nil {
@@ -464,8 +465,9 @@ func TestPrepareDownloadVideoFileUnderreportedTierWithoutFFmpegStaysDocument(t *
 	in := writeHEVCFixture(t, r, highTierParams)
 	requireHighTierConfig(t, in)
 	patchHvcCTierToMain(t, in)
-	if detected, err := hevcMP4UnderreportsTier(context.Background(), in); err != nil || !detected {
-		t.Fatalf("patched fixture not detected as anomalous: detected=%v err=%v", detected, err)
+	info, extradata, err := probeDownloadVideoMP4(context.Background(), in)
+	if err != nil || !hevcExtradataUnderreportsTier(info.VideoCodec, extradata) {
+		t.Fatalf("patched fixture not detected as anomalous: codec=%q extradata=%x err=%v", info.VideoCodec, extradata, err)
 	}
 	t.Setenv("FFMPEG_BINARY", filepath.Join(t.TempDir(), "missing-ffmpeg"))
 	out := filepath.Join(t.TempDir(), "prepared.mp4")
@@ -490,12 +492,12 @@ const highTierParams = "level-idc=4.1:high-tier=1"
 // hvcC header and in both parameter sets before a test depends on that.
 func requireHighTierConfig(t *testing.T, path string) {
 	t.Helper()
-	codec, extradata, err := probeHEVCConfig(context.Background(), path)
+	info, extradata, err := probeDownloadVideoMP4(context.Background(), path)
 	if err != nil {
-		t.Fatalf("hevc config probe: %v", err)
+		t.Fatalf("combined probe: %v", err)
 	}
-	if !strings.EqualFold(codec, "hevc") {
-		t.Fatalf("fixture codec = %q, want hevc", codec)
+	if !strings.EqualFold(info.VideoCodec, "hevc") {
+		t.Fatalf("fixture codec = %q, want hevc", info.VideoCodec)
 	}
 	cfg, ok := parseHvcC(extradata)
 	if !ok {
@@ -927,7 +929,6 @@ func TestDownloadPrepArgsCarrySafeDemuxerWhitelist(t *testing.T) {
 	}{
 		{"audio decode", audioDecodeDownloadArgs("in.mp4")},
 		{"packet count", packetCountArgs("in.mp4")},
-		{"hevc config probe", hevcConfigProbeArgs("in.mp4")},
 		{"download mp4 probe", mp4ProbeArgs("in.mp4")},
 	} {
 		idx := argIndex(tc.args, "-format_whitelist")

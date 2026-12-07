@@ -49,9 +49,6 @@ type ComposeInput struct {
 
 	// Evidence state (PathFinalSynthesis).
 	Evidence EvidenceSummary
-	// EvidencePacket is the grounded evidence text appended as the final
-	// user message on PathFinalSynthesis ("" = nothing appended).
-	EvidencePacket string
 }
 
 // AffinityBlockInput mirrors BuildAffinityBlock parameters.
@@ -134,9 +131,6 @@ func Compose(in ComposeInput) ([]ai.Message, error) {
 	system = withHonestyRule(system)
 
 	msgs := []ai.Message{{Role: ai.RoleSystem, Text: system}}
-	if in.Path == ai.PathFinalSynthesis && strings.TrimSpace(in.EvidencePacket) != "" {
-		msgs = append(msgs, FinalEvidenceMessage(in.EvidencePacket))
-	}
 	return msgs, nil
 }
 

@@ -262,15 +262,6 @@ func (db *DB) SetAllAIInteractive(ctx context.Context, on bool) error {
 	})
 }
 
-// SetLID links the current LID (WhatsApp companion id) onto a profile.
-func (db *DB) SetLID(ctx context.Context, jid, lid string) error {
-	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE user_profiles SET lid = ?, updated_at = ? WHERE jid = ?`,
-			lid, nowMillis(), jid)
-		return err
-	})
-}
-
 // AddCredits grants permanent credits (top-ups, plan upgrades, affinity bonus).
 func (db *DB) AddCredits(ctx context.Context, jid string, delta int64) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {

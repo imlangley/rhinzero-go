@@ -193,7 +193,7 @@ func TestBenchMatrix(t *testing.T) {
 			start := time.Now()
 			out, tier, err := ladderStatic(ctx, func(c context.Context, tier Tier) ([]byte, error) {
 				return runner.EncodeImageToWebP(c, data, tier)
-			}, data, meta)
+			}, meta)
 			elapsed := time.Since(start)
 			if err != nil {
 				return err

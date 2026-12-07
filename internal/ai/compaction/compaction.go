@@ -222,8 +222,6 @@ func Apply(ctx context.Context, history []ai.Message, plan Plan, summarize Summa
 		var err error
 		if summarize != nil {
 			summary, err = summarize(ctx, toSummarize)
-		} else {
-			err = ErrNoSummarizer
 		}
 		summary = strings.TrimSpace(summary)
 		if err != nil || summary == "" {
@@ -236,13 +234,6 @@ func Apply(ctx context.Context, history []ai.Message, plan Plan, summarize Summa
 		return history
 	}
 }
-
-// ErrNoSummarizer is returned (internally) when Apply is called without one.
-var ErrNoSummarizer = contextError("compaction: no summarizer configured")
-
-type contextError string
-
-func (e contextError) Error() string { return string(e) }
 
 // TruncateOversizedSingle bounds a single message that alone exceeds the
 // hard cap: keep as much as fits within MaxHistoryTokens chars and append

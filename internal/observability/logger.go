@@ -17,18 +17,10 @@ const Redacted = "[REDACTED]"
 
 // Options configures NewLogger.
 type Options struct {
-	// Handler selects the output format: "json" (default) or "text".
-	Handler string
 	// Level is the initial level: debug|info|warn|error (default info).
 	Level string
 	// Out is the write target (default os.Stderr).
 	Out io.Writer
-	// RedactionEnabled defaults to true when nil; pass &bool to disable PII
-	// redaction explicitly (not recommended outside tests).
-	RedactionEnabled *bool
-	// LevelVar, when non-nil, is used as the dynamic level so callers can
-	// change verbosity at runtime. A new one is created when nil.
-	LevelVar *slog.LevelVar
 }
 
 // ParseLevel maps debug|info|warn|error onto slog levels (info on empty).
@@ -53,8 +45,8 @@ type LevelError struct{ Input string }
 
 func (e *LevelError) Error() string { return "unknown log level: " + e.Input }
 
-// NewLogger builds a slog.Logger with build metadata and, by default, PII
-// redaction (JIDs, phone numbers, bearer/API tokens, sensitive attr keys).
+// NewLogger builds a slog.Logger with build metadata and PII redaction (JIDs,
+// phone numbers, bearer/API tokens, sensitive attr keys).
 func NewLogger(opts Options) *slog.Logger {
 	out := opts.Out
 	if out == nil {
@@ -64,25 +56,12 @@ func NewLogger(opts Options) *slog.Logger {
 	if err != nil {
 		level = slog.LevelInfo
 	}
-	lv := opts.LevelVar
-	if lv == nil {
-		lv = new(slog.LevelVar)
-	}
-	lv.Set(level)
 
-	redact := opts.RedactionEnabled == nil || *opts.RedactionEnabled
 	ho := &slog.HandlerOptions{
-		Level:       lv,
-		ReplaceAttr: redactAttrFn(redact),
+		Level:       level,
+		ReplaceAttr: redactAttrFn(),
 	}
-
-	var h slog.Handler
-	switch strings.ToLower(strings.TrimSpace(opts.Handler)) {
-	case "text":
-		h = slog.NewTextHandler(out, ho)
-	default:
-		h = slog.NewJSONHandler(out, ho)
-	}
+	h := slog.NewJSONHandler(out, ho)
 
 	ver, commit, goVer := buildinfo.Summary()
 	return slog.New(h).With(
@@ -95,12 +74,8 @@ func NewLogger(opts Options) *slog.Logger {
 // redactAttrFn returns the ReplaceAttr hook applied to every handler record.
 // Sensitive keys become [REDACTED]; string values are scrubbed. Errors logged
 // via slog.Any keep their text but are normalized to a scrubbed string, so the
-// text handler and JSON handler both see redacted content instead of bypassing
-// the string-only path.
-func redactAttrFn(enabled bool) func(groups []string, a slog.Attr) slog.Attr {
-	if !enabled {
-		return nil
-	}
+// handler sees redacted content instead of bypassing the string-only path.
+func redactAttrFn() func(groups []string, a slog.Attr) slog.Attr {
 	return func(_ []string, a slog.Attr) slog.Attr {
 		if isSensitiveKey(a.Key) {
 			return slog.Attr{Key: a.Key, Value: slog.StringValue(Redacted)}

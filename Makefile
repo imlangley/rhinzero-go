@@ -3,8 +3,7 @@ PKG       := ./cmd/rhinzero
 BUILDINFO := github.com/imlangley/rhinzero-go/internal/buildinfo
 VERSION   ?= dev
 COMMIT    ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-DATE      ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)
-LDFLAGS   := -s -w -X $(BUILDINFO).Version=$(VERSION) -X $(BUILDINFO).Commit=$(COMMIT) -X $(BUILDINFO).Date=$(DATE)
+LDFLAGS   := -s -w -X $(BUILDINFO).Version=$(VERSION) -X $(BUILDINFO).Commit=$(COMMIT)
 
 .PHONY: run build build-linux test vet fmt lint hooks release-dry clean
 

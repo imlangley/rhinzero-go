@@ -153,7 +153,6 @@ func localBenchComposeInput() ComposeInput {
 			{Name: "web_search", OK: true, ResponseChar: 2000},
 			{Name: "web_fetch", OK: true, ResponseChar: 8000},
 		}},
-		EvidencePacket: "[source] synthetic grounded evidence",
 	}
 }
 
@@ -174,8 +173,18 @@ func BenchmarkLocalComposePaths(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := Compose(in); err != nil {
+				msgs, err := Compose(in)
+				if err != nil {
 					b.Fatal(err)
+				}
+				if path == ai.PathFinalSynthesis {
+					msgs = append(msgs, FinalEvidenceMessage("[source] synthetic grounded evidence"))
+					if last := msgs[len(msgs)-1]; last.Role != ai.RoleUser || !strings.Contains(last.Text, "GROUNDED EVIDENCE FOR FINAL ANSWER") {
+						b.Fatalf("synthesis evidence message wrong: %+v", last)
+					}
+				}
+				if len(msgs) == 0 || msgs[0].Role != ai.RoleSystem || strings.TrimSpace(msgs[0].Text) == "" {
+					b.Fatal("compose returned no system prompt")
 				}
 			}
 		})

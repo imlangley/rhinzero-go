@@ -18,7 +18,6 @@ builds:
       - -s -w
       - -X github.com/imlangley/rhinzero-go/internal/buildinfo.Version={{.Version}}
       - -X github.com/imlangley/rhinzero-go/internal/buildinfo.Commit={{.Commit}}
-      - -X github.com/imlangley/rhinzero-go/internal/buildinfo.Date={{.Date}}
     goos:
       - linux
       - windows

@@ -1,9 +1,8 @@
 // fakequote.go — v1 menu fake-quote builders (helpers/Events/others.js).
 //
-// v1 renders the interactive menu with a synthetic quoted product/order/
-// location card (product/cart icon instead of a normal quoted reply). The
-// ContextInfo here is transport-only: it never wraps the menu itself in a new
-// view-once frame.
+// v1 renders the interactive menu with a synthetic quoted product/order card
+// (product/cart icon instead of a normal quoted reply). The ContextInfo here is
+// transport-only: it never wraps the menu itself in a new view-once frame.
 package interactive
 
 import (
@@ -75,20 +74,6 @@ func BuildOrderMenuQuote(thumbnail []byte) (*waE2E.ContextInfo, error) {
 		order.Thumbnail = thumbnail
 	}
 	return newFakeQuoteContextInfo("RZORDER", &waE2E.Message{OrderMessage: order}), nil
-}
-
-// BuildLocationMenuQuote builds the v1 location fake quote (others.js:688).
-func BuildLocationMenuQuote(lat, lon float64, name, address string, thumbnail []byte) (*waE2E.ContextInfo, error) {
-	loc := &waE2E.LocationMessage{
-		DegreesLatitude:  proto.Float64(lat),
-		DegreesLongitude: proto.Float64(lon),
-		Name:             proto.String(name),
-		Address:          proto.String(address),
-	}
-	if thumbnail != nil {
-		loc.JPEGThumbnail = thumbnail
-	}
-	return newFakeQuoteContextInfo("RZMENU", &waE2E.Message{LocationMessage: loc}), nil
 }
 
 // SetInteractiveContextInfo attaches ci to the leaf interactiveMessage, whether

@@ -201,7 +201,7 @@ func providerBody(merged []string, domains []string) string {
 	var rows []string
 	seen := make(map[string]bool)
 	for _, line := range merged {
-		fields := splitTabs(line)
+		fields := strings.Split(line, "\t")
 		if len(fields) < 6 {
 			continue
 		}
@@ -219,7 +219,7 @@ func providerBody(merged []string, domains []string) string {
 		return ""
 	}
 	return "# Netscape HTTP Cookie File\n# Auto-synced from cookies-active.txt + cookies.txt - do not edit.\n" +
-		joinLines(rows) + "\n"
+		strings.Join(rows, "\n") + "\n"
 }
 
 // containsLoginCookieRow reports whether any cookie row is a login-session
@@ -229,7 +229,7 @@ func containsLoginCookieRow(text string) bool {
 		if isCommentLine(line) {
 			continue
 		}
-		fields := splitTabs(line)
+		fields := strings.Split(line, "\t")
 		if len(fields) < 6 {
 			continue
 		}
@@ -239,12 +239,4 @@ func containsLoginCookieRow(text string) bool {
 		}
 	}
 	return false
-}
-
-func splitTabs(line string) []string {
-	return strings.Split(line, "\t")
-}
-
-func joinLines(rows []string) string {
-	return strings.Join(rows, "\n")
 }

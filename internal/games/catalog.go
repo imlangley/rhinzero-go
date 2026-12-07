@@ -13,23 +13,22 @@ import (
 )
 
 // Catalog entry mirrors v1 gameCatalog.js GAMES exactly (titles, notes,
-// aliases) - the game name is what users type, local is the embedded file.
+// aliases) - the game name is what users type, HTML is the embedded document.
 type Entry struct {
-	Name        string
-	Title       string
-	Local       string
-	Multiplayer bool
-	Note        string
+	Name  string
+	Title string
+	HTML  string
+	Note  string
 }
 
 // Games is the v1 catalog in v1 order.
 var Games = []Entry{
-	{Name: "tetris", Title: "Tetris", Local: "tetris", Note: "klasik 10x20, swipe + d-pad"},
-	{Name: "2048", Title: "2048", Local: "g2048", Note: "gabung ubin sampai 2048"},
-	{Name: "ular", Title: "Ular", Local: "snake", Note: "snake klasik"},
-	{Name: "tictactoe", Title: "Tic Tac Toe", Local: "tictactoe", Note: "vs AI minimax / 2P lokal"},
-	{Name: "catur", Title: "Catur", Local: "chess", Note: "vs AI negamax / pass-and-play"},
-	{Name: "mario", Title: "Mario Run", Local: "mario", Note: "retro platformer, tap to jump"},
+	{Name: "tetris", Title: "Tetris", HTML: tetrisHTML, Note: "klasik 10x20, swipe + d-pad"},
+	{Name: "2048", Title: "2048", HTML: g2048HTML, Note: "gabung ubin sampai 2048"},
+	{Name: "ular", Title: "Ular", HTML: snakeHTML, Note: "snake klasik"},
+	{Name: "tictactoe", Title: "Tic Tac Toe", HTML: tictactoeHTML, Note: "vs AI minimax / 2P lokal"},
+	{Name: "catur", Title: "Catur", HTML: chessHTML, Note: "vs AI negamax / pass-and-play"},
+	{Name: "mario", Title: "Mario Run", HTML: marioHTML, Note: "retro platformer, tap to jump"},
 }
 
 // aliases is v1 resolveGame's alias table (exact).
@@ -82,25 +81,14 @@ var chessHTML string
 //go:embed html/mario.html
 var marioHTML string
 
-// htmlByLocal maps the catalog's Local file stem to its embedded asset.
-var htmlByLocal = map[string]string{
-	"tetris":    tetrisHTML,
-	"g2048":     g2048HTML,
-	"snake":     snakeHTML,
-	"tictactoe": tictactoeHTML,
-	"chess":     chessHTML,
-	"mario":     marioHTML,
-}
-
 // HTML returns the embedded game document. Compile-time invariant: every
 // catalog entry has a valid, non-empty, UTF-8 asset (guarded by tests).
 func HTML(e Entry) (string, error) {
-	raw, ok := htmlByLocal[e.Local]
-	if !ok {
-		return "", fmt.Errorf("games: entry %q has no embedded asset %q", e.Name, e.Local)
+	if e.HTML == "" {
+		return "", fmt.Errorf("games: entry %q has no embedded asset", e.Name)
 	}
-	if !utf8.ValidString(raw) {
-		return "", fmt.Errorf("games: asset %q is not valid UTF-8", e.Local)
+	if !utf8.ValidString(e.HTML) {
+		return "", fmt.Errorf("games: asset %q is not valid UTF-8", e.Name)
 	}
-	return raw, nil
+	return e.HTML, nil
 }

@@ -714,10 +714,3 @@ func atoiBounded(s string, min, max int) (int, bool) {
 	}
 	return n, true
 }
-
-// ScheduleResult is the outcome of one schedule row firing (truthful: the
-// caller sets Applied only when the transport action actually succeeded).
-type ScheduleResult struct {
-	SendText  string
-	OpenClose string // "" | "open" | "close"
-}

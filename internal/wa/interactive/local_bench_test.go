@@ -8,18 +8,6 @@ import (
 	"testing"
 )
 
-func BenchmarkLocalInteractiveBuildNativeFlowMenu(b *testing.B) {
-	sections := localBenchSections()
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		msg, err := BuildNativeFlowMenu("Rhinzu", "Pilih menu", "footer", sections)
-		if err != nil || msg.GetInteractiveMessage().GetNativeFlowMessage() == nil {
-			b.Fatalf("BuildNativeFlowMenu = %+v, %v", msg, err)
-		}
-	}
-}
-
 func BenchmarkLocalInteractiveBuildNativeFlowQuickReplies(b *testing.B) {
 	buttons := localBenchQuickReplies()
 	b.ReportAllocs()

@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
@@ -157,9 +156,6 @@ var aiSourceMarkers = [...]string{"🔍", "🌐", "📰", "📌", "来源", "Sou
 // characters before it enters the prompt.
 const quotedVoiceTranscriptLimit = 1500
 
-// aiTextLen counts UTF-16 code units, matching JavaScript string.length.
-func aiTextLen(s string) int { return len(utf16.Encode([]rune(s))) }
-
 func isFormattedAIReply(text string) bool {
 	if strings.Contains(text, "`") || aiURLPattern.MatchString(text) {
 		return true
@@ -183,7 +179,7 @@ func isFormattedAIReply(text string) bool {
 			emphasis++
 		}
 	}
-	if emphasis >= 2 || aiTextLen(text) > 300 || strings.Count(text, "\n") >= 4 {
+	if emphasis >= 2 || utf16Length(text) > 300 || strings.Count(text, "\n") >= 4 {
 		return true
 	}
 	return false
@@ -208,13 +204,13 @@ func splitCasualAIReply(text string) []string {
 		}
 	}
 	if len(parts) <= 1 {
-		if aiTextLen(text) <= 150 {
+		if utf16Length(text) <= 150 {
 			return []string{text}
 		}
 		var bubbles []string
 		current := ""
 		for _, sentence := range splitAISentences(text) {
-			if aiTextLen(current)+aiTextLen(sentence) < 100 {
+			if utf16Length(current)+utf16Length(sentence) < 100 {
 				if current != "" {
 					current += " "
 				}
@@ -778,7 +774,7 @@ func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (
 // truncateAIChars cuts at a rune boundary, counting UTF-16 units like v1's
 // String.slice(0, 1500).
 func truncateAIChars(s string, max int) string {
-	if aiTextLen(s) <= max {
+	if utf16Length(s) <= max {
 		return s
 	}
 	var b strings.Builder

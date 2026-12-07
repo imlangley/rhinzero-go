@@ -35,7 +35,7 @@ func TestSendProtoStripsDeviceFromRecipient(t *testing.T) {
 	}
 }
 
-// SendReply must build a quotable ContextInfo: stanzaId + participant (v1
+// The reply ContextInfo must carry stanzaId + participant (v1
 // messageBuilders.js buildContextInfo). A missing participant makes WhatsApp
 // render an empty quote bubble.
 func TestReplyContextInfo(t *testing.T) {

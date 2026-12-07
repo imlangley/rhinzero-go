@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -332,7 +333,7 @@ func decodeValue(raw json.RawMessage, f Field) (any, error) {
 				return nil, errors.New("does not match the allowed format")
 			}
 		}
-		if len(f.Enum) > 0 && !contains(f.Enum, s) {
+		if len(f.Enum) > 0 && !slices.Contains(f.Enum, s) {
 			return nil, fmt.Errorf("must be one of %s", strings.Join(f.Enum, ", "))
 		}
 		if f.SafePath {
@@ -430,15 +431,6 @@ func validateSafeRelPath(p string) error {
 		return errors.New("path must stay inside the delivery root")
 	}
 	return nil
-}
-
-func contains(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }
 
 func valueString(v any) string {

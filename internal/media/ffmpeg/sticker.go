@@ -85,7 +85,7 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 		}
 		out, tier, err := ladderStatic(ctx, func(c context.Context, tier Tier) ([]byte, error) {
 			return r.EncodeImageToWebP(c, inputBytes, tier)
-		}, inputBytes, meta)
+		}, meta)
 		if err != nil {
 			return nil, TierUsed{}, err
 		}
@@ -98,7 +98,7 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 	}
 	out, tier, err := ladderAnimated(ctx, func(c context.Context, tier Tier, seconds float64) ([]byte, error) {
 		return r.EncodeVideoToWebP(c, inputBytes, tier, seconds)
-	}, inputBytes, meta)
+	}, meta)
 	if err != nil {
 		return nil, TierUsed{}, err
 	}
@@ -189,7 +189,7 @@ func cwebpLosslessStatic(ctx context.Context, r *Runner, src []byte, side int, m
 func cwebpLossyLadder(ctx context.Context, r *Runner, src []byte, meta sticker.Metadata) ([]byte, TierUsed, error) {
 	out, tier, err := ladderStatic(ctx, func(c context.Context, tier Tier) ([]byte, error) {
 		return r.EncodeImageToWebP(c, src, tier)
-	}, src, meta)
+	}, meta)
 	if err != nil {
 		return nil, TierUsed{}, err
 	}
@@ -293,10 +293,8 @@ func decodeStaticImage(src []byte) (image.Image, error) {
 func ladderStatic(
 	ctx context.Context,
 	encode func(ctx context.Context, tier Tier) ([]byte, error),
-	src []byte, // unused by the ladder itself; kept for symmetry/logging
 	meta sticker.Metadata,
 ) ([]byte, TierUsed, error) {
-	_ = src
 	for i, tier := range staticLadder {
 		webp, err := encode(ctx, tier)
 		if err != nil {
@@ -326,10 +324,8 @@ func ladderStatic(
 func ladderAnimated(
 	ctx context.Context,
 	encode func(ctx context.Context, tier Tier, durationSeconds float64) ([]byte, error),
-	src []byte,
 	meta sticker.Metadata,
 ) ([]byte, TierUsed, error) {
-	_ = src
 	target := float64(MaxStickerBytes - EXIFSizeReserveBytes)
 
 	probe, err := encode(ctx, Tier{MaxSide: 512, FPS: calibrationFPS, Quality: calibrationQuality}, 1)

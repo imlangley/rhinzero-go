@@ -395,66 +395,6 @@ func tags(nodes []binary.Node) []string {
 	return out
 }
 
-// ── native-flow builder ───────────────────────────────────────────────────
-func TestBuildNativeFlowMenu(t *testing.T) {
-	msg, err := BuildNativeFlowMenu("✦ Bot ✦", "Pilih:", "Rhin", []ListSection{
-		{
-			Title: "UMUM",
-			Rows: []ListRow{
-				{Title: ".menu", RowID: ".menu"},
-				{Title: ".about", RowID: ".about"},
-			},
-		},
-		{Title: "MAKER", Rows: []ListRow{{Title: ".sticker", RowID: ".sticker"}}},
-	})
-	if err != nil {
-		t.Fatalf("BuildNativeFlowMenu: %v", err)
-	}
-	if _, err := proto.Marshal(msg); err != nil {
-		t.Fatalf("proto.Marshal(native flow): %v", err)
-	}
-	im := msg.GetInteractiveMessage()
-	if im == nil {
-		t.Fatal("expected InteractiveMessage")
-	}
-	nf := im.GetNativeFlowMessage()
-	if nf == nil {
-		t.Fatal("expected NativeFlowMessage")
-	}
-	if len(nf.GetButtons()) != 1 {
-		t.Fatalf("buttons = %d, want 1", len(nf.GetButtons()))
-	}
-	btn := nf.GetButtons()[0]
-	if btn.GetName() != "single_select" {
-		t.Fatalf("button name = %q, want single_select", btn.GetName())
-	}
-	if nf.GetMessageVersion() != 1 {
-		t.Fatalf("messageVersion = %d, want 1", nf.GetMessageVersion())
-	}
-	var params struct {
-		Title    string `json:"title"`
-		Sections []struct {
-			Title string `json:"title"`
-			Rows  []struct {
-				Title string `json:"title"`
-				ID    string `json:"id"`
-			} `json:"rows"`
-		} `json:"sections"`
-	}
-	if err := json.Unmarshal([]byte(btn.GetButtonParamsJSON()), &params); err != nil {
-		t.Fatalf("buttonParamsJSON: %v", err)
-	}
-	if params.Title != "All Menu" {
-		t.Fatalf("params title = %q, want All Menu", params.Title)
-	}
-	if len(params.Sections) != 2 || len(params.Sections[0].Rows) != 2 || len(params.Sections[1].Rows) != 1 {
-		t.Fatalf("params sections = %+v", params)
-	}
-	if params.Sections[0].Rows[0].ID != ".menu" || params.Sections[1].Rows[0].ID != ".sticker" {
-		t.Fatalf("row ids = %+v", params.Sections)
-	}
-}
-
 // ── node classification: bare vs wrapped (menu-review regression) ──────────
 //
 // whatsmeow's send.go getButtonTypeFromMessage recurses through
@@ -546,16 +486,6 @@ func TestNativeFlowNodesBareVsWrapped(t *testing.T) {
 				t.Fatalf("%s group nodes = %v, want [biz]", name, got)
 			}
 		})
-	}
-}
-
-// TestEmptySectionsError asserts the builder's empty-input guard.
-func TestEmptySectionsError(t *testing.T) {
-	if _, err := BuildNativeFlowMenu("", "", "", nil); err == nil {
-		t.Fatal("expected error for empty native-flow sections")
-	}
-	if _, err := BuildNativeFlowMenu("", "", "", []ListSection{{Title: "S"}}); err == nil {
-		t.Fatal("expected error for a section without rows")
 	}
 }
 

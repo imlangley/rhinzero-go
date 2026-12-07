@@ -255,12 +255,11 @@ func TestFinalSynthesisEvidenceLevels(t *testing.T) {
 	}
 
 	// A grounded packet rides along as the final user message.
-	packet := page
-	packet.EvidencePacket = "[BEST PAGE EVIDENCE] https://example.test\niPhone 16 Pro From $999"
-	msgs, err = Compose(packet)
+	msgs, err = Compose(page)
 	if err != nil {
 		t.Fatalf("Compose: %v", err)
 	}
+	msgs = append(msgs, FinalEvidenceMessage("[BEST PAGE EVIDENCE] https://example.test\niPhone 16 Pro From $999"))
 	last := msgs[len(msgs)-1]
 	if last.Role != ai.RoleUser || !strings.Contains(last.Text, "GROUNDED EVIDENCE FOR FINAL ANSWER") || !strings.Contains(last.Text, "999") {
 		t.Errorf("evidence packet must be attached to the final user message, got %+v", last)

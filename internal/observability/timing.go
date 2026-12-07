@@ -23,17 +23,13 @@ type TimingReport map[string]int64
 // Snapshot are safe for concurrent use.
 type CommandTimer struct {
 	mu     sync.Mutex
-	cmd    string
-	chat   string
 	origin time.Time
 	marks  map[string]int64 // stage -> microsecond delta from origin
 }
 
 // StartTiming begins a timer for cmd on a chat of chatKind ("dm"|"group").
-func StartTiming(cmd, chatKind string) *CommandTimer {
+func StartTiming(_, _ string) *CommandTimer {
 	return &CommandTimer{
-		cmd:    cmd,
-		chat:   chatKind,
 		origin: time.Now(),
 		marks:  make(map[string]int64, 6),
 	}

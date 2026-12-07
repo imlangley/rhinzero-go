@@ -88,7 +88,7 @@ func (d *Deps) memoryList(ctx context.Context, cc *dispatch.CommandContext, chat
 		return fmt.Errorf("memory list: %w", err)
 	}
 	if len(facts) == 0 {
-		return memoryReply(ctx, cc, "Belum ada fakta pribadi yang tersimpan.")
+		return replyText(ctx, cc, "Belum ada fakta pribadi yang tersimpan.")
 	}
 	sort.Slice(facts, func(i, j int) bool { return facts[i].Key < facts[j].Key })
 	var b strings.Builder
@@ -102,7 +102,7 @@ func (d *Deps) memoryList(ctx context.Context, cc *dispatch.CommandContext, chat
 		fmt.Fprintf(&b, "- %s: %s\n", key, value)
 	}
 	fmt.Fprintf(&b, "\nKetik `%smemory forget <key>` untuk hapus satu, atau `%smemory forget-all confirm` untuk hapus semua.", prefix, prefix)
-	return memoryReply(ctx, cc, b.String())
+	return replyText(ctx, cc, b.String())
 }
 
 func (d *Deps) memoryForget(ctx context.Context, cc *dispatch.CommandContext, chat, owner, wanted string) error {
@@ -130,7 +130,7 @@ func (d *Deps) memoryForget(ctx context.Context, cc *dispatch.CommandContext, ch
 	// Mutation confirmed before the reply: a later send failure must not replay
 	// the delete.
 	cc.MarkEffect()
-	return memoryReply(ctx, cc, fmt.Sprintf("Fakta `%s` dihapus.", memorySafeField(match, store.MaxUserFactKeyRunes)))
+	return replyText(ctx, cc, fmt.Sprintf("Fakta `%s` dihapus.", memorySafeField(match, store.MaxUserFactKeyRunes)))
 }
 
 func (d *Deps) memoryForgetAll(ctx context.Context, cc *dispatch.CommandContext, chat, owner string) error {
@@ -142,11 +142,7 @@ func (d *Deps) memoryForgetAll(ctx context.Context, cc *dispatch.CommandContext,
 		return &dispatch.UsageError{Message: "Tidak ada fakta yang tersimpan."}
 	}
 	cc.MarkEffect()
-	return memoryReply(ctx, cc, fmt.Sprintf("%d fakta dihapus.", removed))
-}
-
-func memoryReply(ctx context.Context, cc *dispatch.CommandContext, text string) error {
-	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
+	return replyText(ctx, cc, fmt.Sprintf("%d fakta dihapus.", removed))
 }
 
 // memorySafeField bounds and defuses legacy/untrusted rows before rendering:

@@ -3,8 +3,8 @@
 // via whatsmeow.SendRequestExtra.AdditionalNodes.
 //
 // Two envelopes are supported, both v1 shapes:
-//   - BuildNativeFlowMenu: bare InteractiveMessage+NativeFlowMessage (v1
-//     sendContent path).
+//   - BuildNativeFlowQuickReplies: bare InteractiveMessage+NativeFlowMessage
+//     (v1 sendContent path) carrying quick-reply actions.
 //   - BuildListMessage: the v1 wrapped single-select list
 //     (viewOnceMessage > interactiveMessage) that GitHub PR #12 shipped; the
 //     .menu path uses BuildListMessageWithActions so route-backed buttons can
@@ -54,69 +54,6 @@ type CTA struct {
 }
 
 // ── bare native-flow builders (v1 sendContent path) ────────────────────────
-
-// BuildNativeFlowMenu builds a bare native-flow interactive message with one
-// single_select button. paramsJSON keeps the v1 title ("All Menu") and sections
-// as {title, highlight_label?, rows:[{title,id}]}.
-func BuildNativeFlowMenu(header, body, footer string, sections []ListSection) (*waE2E.Message, error) {
-	if len(sections) == 0 {
-		return nil, fmt.Errorf("interactive: at least one section is required")
-	}
-	type nfRow struct {
-		Title string `json:"title"`
-		ID    string `json:"id"`
-	}
-	type nfSection struct {
-		Title          string  `json:"title"`
-		HighlightLabel string  `json:"highlight_label,omitempty"`
-		Rows           []nfRow `json:"rows"`
-	}
-	nfSections := make([]nfSection, 0, len(sections))
-	for i, sec := range sections {
-		if len(sec.Rows) == 0 {
-			return nil, fmt.Errorf("interactive: section %q has no rows", sec.Title)
-		}
-		rows := make([]nfRow, 0, len(sec.Rows))
-		for j, row := range sec.Rows {
-			id := row.RowID
-			if id == "" {
-				id = fmt.Sprintf("row_%d_%d", i, j)
-			}
-			rows = append(rows, nfRow{Title: row.Title, ID: id})
-		}
-		nfSections = append(nfSections, nfSection{Title: sec.Title, HighlightLabel: sec.HighlightLabel, Rows: rows})
-	}
-	params, err := json.Marshal(map[string]any{"title": "All Menu", "sections": nfSections})
-	if err != nil {
-		return nil, fmt.Errorf("interactive: marshal params: %w", err)
-	}
-	im := &waE2E.InteractiveMessage{
-		Header: &waE2E.InteractiveMessage_Header{Title: proto.String(header)},
-		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(body)},
-		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
-			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
-				Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
-					{Name: proto.String("single_select"), ButtonParamsJSON: proto.String(string(params))},
-				},
-				MessageVersion: proto.Int32(1),
-			},
-		},
-	}
-	if footer != "" {
-		im.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(footer)}
-	}
-	return &waE2E.Message{InteractiveMessage: im}, nil
-}
-
-// BuildNativeFlowMenuWithQuickReplies adds route-backed quick-reply actions to
-// the bare category list.
-func BuildNativeFlowMenuWithQuickReplies(header, body, footer string, sections []ListSection, quickReplies []QuickReply) (*waE2E.Message, error) {
-	msg, err := BuildNativeFlowMenu(header, body, footer, sections)
-	if err != nil {
-		return nil, err
-	}
-	return appendActions(msg, quickReplies, nil)
-}
 
 // BuildNativeFlowQuickReplies builds a native-flow message containing only
 // registered command actions; callers decide which routes are available.

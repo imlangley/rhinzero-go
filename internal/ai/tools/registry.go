@@ -386,16 +386,10 @@ func normalize(v any) any {
 		}
 		return out
 	case map[string]any:
-		// Sort keys for stability.
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		// Collapse whitespace inside "query" values (v1 behaviour).
-		sortStrings(keys)
+		// json.Marshal sorts map keys, so no explicit key sort is needed here.
 		m := make(map[string]any, len(v))
-		for _, k := range keys {
-			mv := normalize(v[k])
+		for k, raw := range v {
+			mv := normalize(raw)
 			if k == "query" {
 				if s, ok := mv.(string); ok {
 					mv = strings.Join(strings.Fields(s), " ")
@@ -414,16 +408,6 @@ func normalize(v any) any {
 		return m
 	default:
 		return v
-	}
-}
-
-func sortStrings(s []string) {
-	for i := 0; i < len(s)-1; i++ {
-		for j := i + 1; j < len(s); j++ {
-			if s[i] > s[j] {
-				s[i], s[j] = s[j], s[i]
-			}
-		}
 	}
 }
 

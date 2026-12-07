@@ -46,7 +46,7 @@ func BenchmarkLocalGamesHTMLAll(b *testing.B) {
 			}
 			if raw == "" || !utf8.ValidString(raw) || !strings.HasPrefix(raw, "<!DOCTYPE html>") ||
 				!strings.HasSuffix(raw, "</html>") {
-				b.Fatalf("asset %s is invalid", g.Local)
+				b.Fatalf("asset %s is invalid", g.Name)
 			}
 		}
 	}

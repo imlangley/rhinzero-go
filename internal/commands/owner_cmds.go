@@ -37,10 +37,6 @@ import (
 // source of truth.
 type OwnerVerifier = dispatch.OwnerCheck
 
-// ownerWIBZone is UTC+7 (WIB, no DST) for ban-deadline rendering, matching the
-// credit window's zone.
-var ownerWIBZone = time.FixedZone("WIB", 7*60*60)
-
 // maxTopupAmount bounds one manual credit adjustment. Anything larger is a
 // typo (or an attempt to overflow), never a real top-up.
 const maxTopupAmount int64 = 1_000_000_000
@@ -736,7 +732,7 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 				}
 				if ok {
 					detail = fmt.Sprintf("Banned sampai: %s\nSisa waktu: %s\n\n",
-						time.UnixMilli(until).In(ownerWIBZone).Format("2006-01-02 15:04 WIB"),
+						time.UnixMilli(until).In(wibZone).Format("2006-01-02 15:04 WIB"),
 						formatDuration(time.Duration(until-now)*time.Millisecond))
 				} else {
 					detail = "Banned sampai: -\n\n"
@@ -798,7 +794,7 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 		return replyText(ctx, cc, fmt.Sprintf(
 			" %s dibanned %s\njadwal sampai: %s WIB",
 			displayNumber(target.JID), formatDuration(dur),
-			time.UnixMilli(untilMS).In(ownerWIBZone).Format("2006-01-02 15:04")))
+			time.UnixMilli(untilMS).In(wibZone).Format("2006-01-02 15:04")))
 	}
 }
 

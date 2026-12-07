@@ -14,10 +14,6 @@ func newTestLogger(t *testing.T, opts Options) (*slog.Logger, *bytes.Buffer) {
 	t.Helper()
 	buf := new(bytes.Buffer)
 	opts.Out = buf
-	if opts.RedactionEnabled == nil {
-		yes := true
-		opts.RedactionEnabled = &yes
-	}
 	return NewLogger(opts), buf
 }
 
@@ -67,16 +63,6 @@ func TestLoggerLevelsAndBuildMeta(t *testing.T) {
 	}
 }
 
-func TestLoggerDynamicLevel(t *testing.T) {
-	var lv slog.LevelVar
-	lg2, buf2 := newTestLogger(t, Options{LevelVar: &lv, Level: "error"})
-	lv.Set(slog.LevelDebug)
-	lg2.Debug("now visible")
-	if !strings.Contains(buf2.String(), "now visible") {
-		t.Fatalf("dynamic level change did not take effect: %q", buf2.String())
-	}
-}
-
 func TestRedactString(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"6281234567890@s.whatsapp.net", "628***890@s.whatsapp.net"},
@@ -114,19 +100,6 @@ func TestRedactAttrSensitiveKeys(t *testing.T) {
 	}
 	if m["note"] != "clean value" {
 		t.Errorf("clean attr mangled: %v", m["note"])
-	}
-}
-
-func TestRedactionDisabled(t *testing.T) {
-	off := false
-	lg, buf := newTestLogger(t, Options{RedactionEnabled: &off})
-	lg.Info("x", "jid", "6281234567890@s.whatsapp.net", "token", "tok123")
-	m := mustJSON(t, buf)
-	if m["jid"] != "6281234567890@s.whatsapp.net" {
-		t.Errorf("jid should be untouched with redaction off: %v", m["jid"])
-	}
-	if m["token"] != "tok123" {
-		t.Errorf("token should be untouched with redaction off: %v", m["token"])
 	}
 }
 
@@ -241,8 +214,7 @@ func TestRedactAttrErrorSensitiveKey(t *testing.T) {
 func BenchmarkLoggerRedacted(b *testing.B) {
 	var sink bytes.Buffer
 	sink.Grow(1 << 20)
-	yes := true
-	lg := NewLogger(Options{Out: &sink, RedactionEnabled: &yes})
+	lg := NewLogger(Options{Out: &sink})
 	timer := StartTiming("ping", ChatDM)
 	timer.Mark(StageHandler)
 	b.ReportAllocs()

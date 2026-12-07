@@ -1276,10 +1276,10 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		return broadcastReply(ctx, cc, broadcastBox("KONFIRMASI EKSTRA", []string{
+		return broadcastReply(ctx, cc, uiCard("KONFIRMASI EKSTRA", []string{
 			fmt.Sprintf("Target: %d group", len(sess.targets)),
 			"Ini banyak, pakai *.broadcast confirm y* sekali lagi.",
-		}))
+		}...))
 	}
 
 	now := st.clock()
@@ -1373,9 +1373,9 @@ func broadcastSWGCByteCap(kind string) int64 {
 // failure, and never returns a retryable error that would replay the batch.
 func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession) error {
 	total := len(sess.targets)
-	if err := broadcastReply(ctx, cc, broadcastBox("Broadcast", []string{
+	if err := broadcastReply(ctx, cc, uiCard("Broadcast", []string{
 		fmt.Sprintf("Mulai kirim ke %d group...", total),
-	})); err != nil {
+	}...)); err != nil {
 		return err
 	}
 
@@ -1410,9 +1410,9 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 		}
 		if attempted == total || attempted-lastProgress >= 5 {
 			lastProgress = attempted
-			_ = broadcastReply(ctx, cc, broadcastBox("Broadcast", []string{
+			_ = broadcastReply(ctx, cc, uiCard("Broadcast", []string{
 				fmt.Sprintf("Progress: %d/%d", attempted, total),
-			}))
+			}...))
 		}
 		if i < total-1 {
 			if werr := st.wait(ctx, st.delay()); werr != nil {
@@ -1714,10 +1714,6 @@ func broadcastSendQuickReplies(ctx context.Context, cc *dispatch.CommandContext,
 
 // ── rendering (v1 broadcastInteractive.js bodies) ──────────────────────────
 
-func broadcastBox(title string, lines []string) string {
-	return uiCard(title, lines...)
-}
-
 func (st *broadcastState) modePrompt(deps *Deps) string {
 	lines := []string{
 		"Draft siap.",
@@ -1730,7 +1726,7 @@ func (st *broadcastState) modePrompt(deps *Deps) string {
 		lines = append(lines, "2. SW grup (belum tersedia)")
 	}
 	lines = append(lines, "Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
-	return broadcastBox("BROADCAST", lines)
+	return uiCard("BROADCAST", lines...)
 }
 
 func renderBroadcastTargetPrompt(mode broadcastMode, targets []broadcastTarget, truncated bool) string {
@@ -1749,7 +1745,7 @@ func renderBroadcastTargetPrompt(mode broadcastMode, targets []broadcastTarget, 
 		lines = append(lines, fmt.Sprintf("(dibatasi %d grup)", broadcastMaxTargets))
 	}
 	lines = append(lines, "Pakai *.broadcast target <nomor/range>* atau *.broadcast target semua*")
-	return broadcastBox("TARGET BROADCAST", lines)
+	return uiCard("TARGET BROADCAST", lines...)
 }
 
 func renderBroadcastMultiPick(selected []int, targets []broadcastTarget) string {
@@ -1764,7 +1760,7 @@ func renderBroadcastMultiPick(selected []int, targets []broadcastTarget) string 
 		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
 	lines = append(lines, "Pakai *.broadcast target <nomor/range>*, *.broadcast target selesai*, atau *.broadcast target reset*")
-	return broadcastBox("TARGET BROADCAST", lines)
+	return uiCard("TARGET BROADCAST", lines...)
 }
 
 func renderBroadcastPreview(sess broadcastSession) string {
@@ -1782,26 +1778,26 @@ func renderBroadcastPreview(sess broadcastSession) string {
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
-	return broadcastBox("PREVIEW BROADCAST", lines) +
+	return uiCard("PREVIEW BROADCAST", lines...) +
 		"\n\nBalas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."
 }
 
 func renderBroadcastDryRun(sess broadcastSession) string {
-	return broadcastBox("DRY-RUN BROADCAST", []string{
+	return uiCard("DRY-RUN BROADCAST", []string{
 		"Ga ada pesan yang dikirim.",
 		uiFact("Mode", broadcastModeLabel(sess.mode)),
 		uiFact("Target", fmt.Sprintf("%d", len(sess.targets))),
-	})
+	}...)
 }
 
 func renderBroadcastRateLimit(used, remaining, requested int) string {
-	return broadcastBox("RATE LIMIT BROADCAST", []string{
+	return uiCard("RATE LIMIT BROADCAST", []string{
 		"Batas kirim per jam tercapai.",
 		uiFact("Dipakai", fmt.Sprintf("%d/%d", used, broadcastRateCap)),
 		uiFact("Sisa", fmt.Sprintf("%d", remaining)),
 		uiFact("Diminta", fmt.Sprintf("%d", requested)),
 		"Coba lagi nanti (window 1 jam).",
-	})
+	}...)
 }
 
 func renderBroadcastReport(okCount, failCount, skipCount int, failures []string) string {
@@ -1816,7 +1812,7 @@ func renderBroadcastReport(okCount, failCount, skipCount int, failures []string)
 		lines = append(lines, "gagal:")
 		lines = append(lines, failures...)
 	}
-	return broadcastBox("BROADCAST SELESAI", lines)
+	return uiCard("BROADCAST SELESAI", lines...)
 }
 
 func broadcastModeLabel(mode broadcastMode) string {

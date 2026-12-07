@@ -269,7 +269,7 @@ func TestLadderMatrixLandsOn384AtFullDuration(t *testing.T) {
 		}
 		return webpOfSize(t, 900*1024), nil
 	}
-	out, used, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	out, used, err := ladderAnimated(context.Background(), encode, sticker.Metadata{PackName: "p", Publisher: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestLadderStepsDownWhenOutputTooBig(t *testing.T) {
 		durations = append(durations, seconds)
 		return append([]byte(nil), oversized...), nil
 	}
-	_, _, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	_, _, err := ladderAnimated(context.Background(), encode, sticker.Metadata{PackName: "p", Publisher: "a"})
 	if err == nil {
 		t.Fatal("expected all animated rungs to be rejected as oversize")
 	}
@@ -332,7 +332,7 @@ func TestLadderProbePicksRungDirectly(t *testing.T) {
 		}{tier, seconds})
 		return append([]byte(nil), fit...), nil
 	}
-	out, used, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	out, used, err := ladderAnimated(context.Background(), encode, sticker.Metadata{PackName: "p", Publisher: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestLadderOvershootJumpsStraightDown(t *testing.T) {
 		}
 		return append([]byte(nil), fit...), nil
 	}
-	_, used, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	_, used, err := ladderAnimated(context.Background(), encode, sticker.Metadata{PackName: "p", Publisher: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestLadderDurationSkipsDoomedStep(t *testing.T) {
 		}
 		return append([]byte(nil), fit...), nil
 	}
-	_, used, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	_, used, err := ladderAnimated(context.Background(), encode, sticker.Metadata{PackName: "p", Publisher: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestLadderStepsDownToSmallestRung(t *testing.T) {
 		}
 		return append([]byte(nil), oversized...), nil
 	}
-	out, tier, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{PackName: "p", Publisher: "a"})
+	out, tier, err := ladderAnimated(context.Background(), encode, sticker.Metadata{PackName: "p", Publisher: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +449,7 @@ func TestLadderAcceptsFirstRungWhenItFits(t *testing.T) {
 	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		return base, nil
 	}
-	_, tier, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{})
+	_, tier, err := ladderAnimated(context.Background(), encode, sticker.Metadata{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestLadderEncoderErrorPropagates(t *testing.T) {
 	encode := func(ctx context.Context, tier Tier, seconds float64) ([]byte, error) {
 		return nil, errors.New("boom")
 	}
-	if _, _, err := ladderAnimated(context.Background(), encode, nil, sticker.Metadata{}); err == nil || !strings.Contains(err.Error(), "boom") {
+	if _, _, err := ladderAnimated(context.Background(), encode, sticker.Metadata{}); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("expected encoder error to propagate, got %v", err)
 	}
 }

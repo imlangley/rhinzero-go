@@ -113,24 +113,31 @@ func TestParseFFprobeHexDumpCapsExtradata(t *testing.T) {
 	}
 }
 
-// TestParseHEVCConfigProbe covers the JSON half of the metadata probe with a
-// fake ffprobe payload: only HEVC extradata is decoded.
-func TestParseHEVCConfigProbe(t *testing.T) {
-	codec, extra, err := parseHEVCConfigProbe([]byte(
-		`{"streams":[{"codec_name":"hevc","extradata":"\n00000000: 0101 4000  ..@."}]}`))
-	if err != nil || codec != "hevc" || !bytes.Equal(extra, []byte{1, 1, 0x40, 0}) {
-		t.Fatalf("hevc probe = %q %x %v", codec, extra, err)
+// TestFirstHEVCExtradata covers the combined probe's hvcC extraction: only the
+// first video stream's HEVC record is decoded; another codec, an empty record or
+// no video stream yields nothing, and a malformed dump is an error.
+func TestFirstHEVCExtradata(t *testing.T) {
+	got, err := firstHEVCExtradata([]mp4ProbeStream{
+		{CodecType: "audio", CodecName: "aac", Extradata: "00000000: 0101"},
+		{CodecType: "video", CodecName: "hevc", Extradata: "00000000: 0101 4000"},
+	})
+	if err != nil || !bytes.Equal(got, []byte{1, 1, 0x40, 0}) {
+		t.Fatalf("hevc extradata = %x %v", got, err)
 	}
-	codec, extra, err = parseHEVCConfigProbe([]byte(
-		`{"streams":[{"codec_name":"h264","extradata":"00000000: 0101 4000"}]}`))
-	if err != nil || codec != "h264" || extra != nil {
-		t.Fatalf("h264 probe = %q %x %v, want no extradata", codec, extra, err)
+	for name, in := range map[string][]mp4ProbeStream{
+		"no video":      {{CodecType: "audio", CodecName: "aac"}},
+		"other codec":   {{CodecType: "video", CodecName: "h264", Extradata: "00000000: 0101"}},
+		"empty record":  {{CodecType: "video", CodecName: "hevc"}},
+		"empty streams": nil,
+	} {
+		if got, err := firstHEVCExtradata(in); err != nil || got != nil {
+			t.Fatalf("%s: extradata = %x %v, want none", name, got, err)
+		}
 	}
-	if _, _, err := parseHEVCConfigProbe([]byte(`{"streams":[]}`)); err != nil {
-		t.Fatalf("empty streams: %v", err)
-	}
-	if _, _, err := parseHEVCConfigProbe([]byte("not json")); err == nil {
-		t.Fatal("invalid json accepted")
+	if _, err := firstHEVCExtradata([]mp4ProbeStream{
+		{CodecType: "video", CodecName: "hevc", Extradata: "not a dump"},
+	}); err == nil {
+		t.Fatal("malformed hexdump accepted")
 	}
 }
 

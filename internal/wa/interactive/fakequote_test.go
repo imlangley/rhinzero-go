@@ -91,42 +91,15 @@ func TestBuildOrderMenuQuoteShape(t *testing.T) {
 	}
 }
 
-func TestBuildLocationMenuQuoteShape(t *testing.T) {
-	thumb := []byte{9, 8}
-	ci, err := BuildLocationMenuQuote(-6.2088, 106.8456, "Rhinzero", "WhatsApp Bot", thumb)
-	if err != nil {
-		t.Fatalf("BuildLocationMenuQuote: %v", err)
-	}
-	lm := ci.GetQuotedMessage().GetLocationMessage()
-	if lm == nil {
-		t.Fatal("quotedMessage is not a locationMessage")
-	}
-	if lm.GetDegreesLatitude() != -6.2088 || lm.GetDegreesLongitude() != 106.8456 ||
-		lm.GetName() != "Rhinzero" || lm.GetAddress() != "WhatsApp Bot" ||
-		string(lm.GetJPEGThumbnail()) != string(thumb) {
-		t.Fatalf("location shape = %+v", lm)
-	}
-
-	ci, err = BuildLocationMenuQuote(0, 0, "", "", nil)
-	if err != nil {
-		t.Fatalf("BuildLocationMenuQuote(nil): %v", err)
-	}
-	if ci.GetQuotedMessage().GetLocationMessage().GetJPEGThumbnail() != nil {
-		t.Fatal("nil thumbnail must stay nil")
-	}
-}
-
 func TestSetInteractiveContextInfo(t *testing.T) {
 	ci, err := BuildProductMenuQuote(nil)
 	if err != nil {
 		t.Fatalf("BuildProductMenuQuote: %v", err)
 	}
 
-	bare, err := BuildNativeFlowMenu("H", "B", "", []ListSection{{
-		Title: "S", Rows: []ListRow{{Title: ".menu", RowID: ".menu"}},
-	}})
+	bare, err := BuildNativeFlowQuickReplies("H", "B", "", []QuickReply{{Title: ".menu", ID: ".menu"}})
 	if err != nil {
-		t.Fatalf("BuildNativeFlowMenu: %v", err)
+		t.Fatalf("BuildNativeFlowQuickReplies: %v", err)
 	}
 	if err := SetInteractiveContextInfo(bare, ci); err != nil {
 		t.Fatalf("bare SetInteractiveContextInfo: %v", err)

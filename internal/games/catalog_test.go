@@ -66,20 +66,26 @@ func TestHTMLAssets(t *testing.T) {
 			t.Fatalf("HTML(%s): %v", g.Name, err)
 		}
 		if len(raw) == 0 {
-			t.Fatalf("asset %s is empty", g.Local)
+			t.Fatalf("asset %s is empty", g.Name)
 		}
 		if !utf8.ValidString(raw) {
-			t.Fatalf("asset %s is not valid UTF-8", g.Local)
+			t.Fatalf("asset %s is not valid UTF-8", g.Name)
 		}
 		if !strings.HasPrefix(raw, "<!DOCTYPE html>") {
-			t.Fatalf("asset %s does not start with doctype", g.Local)
+			t.Fatalf("asset %s does not start with doctype", g.Name)
 		}
 		if !strings.HasSuffix(raw, "</html>") {
-			t.Fatalf("asset %s does not end with </html>", g.Local)
+			t.Fatalf("asset %s does not end with </html>", g.Name)
 		}
 		if len(raw) > 900_000 {
-			t.Fatalf("asset %s exceeds the 900k rich-html cap", g.Local)
+			t.Fatalf("asset %s exceeds the 900k rich-html cap", g.Name)
 		}
+	}
+}
+
+func TestHTMLEmptyAssetRejected(t *testing.T) {
+	if _, err := HTML(Entry{Name: "pong"}); err == nil {
+		t.Fatal("entry without an embedded asset must error")
 	}
 }
 
@@ -93,7 +99,7 @@ func TestHTMLNoExternalFetches(t *testing.T) {
 		}
 		for _, banned := range []string{"fetch(", "XMLHttpRequest", "http://", "https://", "src=\"http", "WebSocket"} {
 			if strings.Contains(raw, banned) {
-				t.Errorf("asset %s contains banned external-usage token %q", g.Local, banned)
+				t.Errorf("asset %s contains banned external-usage token %q", g.Name, banned)
 			}
 		}
 	}

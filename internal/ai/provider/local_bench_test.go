@@ -194,12 +194,18 @@ func BenchmarkLocalProviderImageRequest(b *testing.B) {
 	}
 }
 
-func BenchmarkLocalProviderDecodeImagePayload(b *testing.B) {
-	payload := "data:image/png;base64," + base64.StdEncoding.EncodeToString(localBenchPNG(b))
+func BenchmarkLocalProviderDecodeImageResult(b *testing.B) {
+	payload, err := json.Marshal(map[string]any{"data": []map[string]string{
+		{"b64_json": base64.StdEncoding.EncodeToString(localBenchPNG(b))},
+	}})
+	if err != nil {
+		b.Fatalf("encode envelope: %v", err)
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, mime, ok := decodeImagePayload(payload); !ok || mime != "image/png" {
+		data, mime, ok := decodeProviderImage(payload, 8<<20)
+		if !ok || mime != "image/png" || len(data) == 0 {
 			b.Fatalf("decode failed: mime=%q ok=%v", mime, ok)
 		}
 	}
