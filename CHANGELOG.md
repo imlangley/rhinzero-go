@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.1.2](https://github.com/imlangley/rhinzero-go/compare/v0.1.1...v0.1.2) (2026-12-07)
+
+
+### Features
+
+* **download:** H.264 for confirmed defects, faster detection ([c1c2a41](https://github.com/imlangley/rhinzero-go/commit/c1c2a418ba95afa4b65184f985c56a18f272945d))
+* **download:** RAM media delivery with 200 MB cap and no video transcode ([219df00](https://github.com/imlangley/rhinzero-go/commit/219df0010c1b586932b9af3f3e1dfb2856586e83))
+* stream large videos from disk with a consistent 512 MiB cap ([6a503c1](https://github.com/imlangley/rhinzero-go/commit/6a503c1314170592d5e8be29b872acf9d2e33fe7))
+
+
+### Bug Fixes
+
+* audit downloader limits, share expansion, and ffmpeg stall handling ([45a6a22](https://github.com/imlangley/rhinzero-go/commit/45a6a2207a7fdb5484a0d6efa517a1408e30a690))
+* cap large-video conversion to the server-safe 95 MiB ([e5d01a5](https://github.com/imlangley/rhinzero-go/commit/e5d01a5f624b8f7a40a2a230787a3dbfe9c9b92f))
+* clamp sound-sticker PCM to the 10 second cap ([0e2ec7c](https://github.com/imlangley/rhinzero-go/commit/0e2ec7c168ee1431f759bb128c1f5fdde46d5a43))
+* close audit findings and ground AI feature guidance ([5470ac5](https://github.com/imlangley/rhinzero-go/commit/5470ac5af85cfbb22292427eea2b9482fd2580c9))
+* **download:** re-encode anomalous HEVC for inline playback ([be3d88c](https://github.com/imlangley/rhinzero-go/commit/be3d88cdb8a14601f4a6b195eb5546804104c9f0))
+* **download:** repair Haze-style HEVC timing and layout ([b2a9453](https://github.com/imlangley/rhinzero-go/commit/b2a945322fd2f7a5d403b7ff05f1c4014c9d0530))
+* **download:** ship specific HEVC config anomalies as original documents ([a520fcf](https://github.com/imlangley/rhinzero-go/commit/a520fcf20bccc9ac4af36c5d5cb85eb70e23641c))
+* keep cancellation out of the AI provider failure note ([c150350](https://github.com/imlangley/rhinzero-go/commit/c150350af2a049b10b10aef978998dce43f6d082))
+* keep source resolution and fps in H.264 download rendition ([3b6be02](https://github.com/imlangley/rhinzero-go/commit/3b6be02d194d7ecd44b09727b6970db68ab7008b))
+* play audio-only MP4 and start FB post URLs on gallery-dl ([6fe7457](https://github.com/imlangley/rhinzero-go/commit/6fe74574f9719a7a025aa1e368f462017408289d))
+* repair HEVC metadata instead of always transcoding to H.264 ([570d350](https://github.com/imlangley/rhinzero-go/commit/570d350de062faa59c2cd40751edce81087d9cc7))
+* repair large-video audio through channelmap ([a694267](https://github.com/imlangley/rhinzero-go/commit/a69426747dddbc0a7d1dfb987e4dde44cf6edce4))
+* transcode yt-dlp videos to WhatsApp-compatible H.264 ([54479ed](https://github.com/imlangley/rhinzero-go/commit/54479ede1b7567b04226744cdea30f61a0a22356))
+
+
+### Performance Improvements
+
+* fast H.264 720p30 rendition for download videos ([cc73fb6](https://github.com/imlangley/rhinzero-go/commit/cc73fb67b79acf3376e4c2f4deb9e3ab76830af9))
+
 ## [0.1.1](https://github.com/imlangley/rhinzero-go/compare/v0.1.0...v0.1.1) (2026-12-04)
 
 
