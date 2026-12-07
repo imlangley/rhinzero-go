@@ -10,16 +10,25 @@ import (
 
 func mustBuild(t *testing.T, source string, raw string) Request {
 	t.Helper()
-	req, err := Build(source, json.RawMessage(raw))
+	req, err := descriptor(t, source).Build(json.RawMessage(raw))
 	if err != nil {
 		t.Fatalf("Build(%s): %v", source, err)
 	}
 	return req
 }
 
+func lookupDescriptor(source string) (Descriptor, bool) {
+	for _, d := range All() {
+		if d.Source == source {
+			return d, true
+		}
+	}
+	return Descriptor{}, false
+}
+
 func descriptor(t *testing.T, source string) Descriptor {
 	t.Helper()
-	d, ok := Lookup(source)
+	d, ok := lookupDescriptor(source)
 	if !ok {
 		t.Fatalf("missing descriptor %q", source)
 	}
@@ -78,13 +87,13 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 		}
 	}
 	for _, source := range want {
-		if _, ok := Lookup(source); !ok {
+		if _, ok := lookupDescriptor(source); !ok {
 			t.Errorf("manifest missing source %q", source)
 		}
 	}
 	// Removed download platforms must not come back as callable URL tools.
 	for _, removed := range []string{"vm", "dm", "tw"} {
-		if _, ok := Lookup(removed); ok {
+		if _, ok := lookupDescriptor(removed); ok {
 			t.Errorf("removed platform action %q is still in the catalog", removed)
 		}
 	}
@@ -307,7 +316,7 @@ func TestAIParityActionRejectsUnsafeJSON(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Build(tc.source, json.RawMessage(tc.raw))
+			_, err := descriptor(t, tc.source).Build(json.RawMessage(tc.raw))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want substring %q", err, tc.want)
 			}
@@ -323,12 +332,12 @@ func TestAIParityActionRejectsUnsafeJSON(t *testing.T) {
 	if req.Target != "628111111111" {
 		t.Errorf("target hint = %q", req.Target)
 	}
-	if _, err := Build("kick", json.RawMessage(`{"target":"628111111111","jid":"628111111111@s.whatsapp.net"}`)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+	if _, err := descriptor(t, "kick").Build(json.RawMessage(`{"target":"628111111111","jid":"628111111111@s.whatsapp.net"}`)); err == nil || !strings.Contains(err.Error(), "unknown field") {
 		t.Fatalf("forged jid field err = %v", err)
 	}
 
 	big := `{"args":"` + strings.Repeat("a", MaxPayloadBytes+1) + `"}`
-	if _, err := Build("text2img", json.RawMessage(big)); err == nil || !strings.Contains(err.Error(), "exceeds") {
+	if _, err := descriptor(t, "text2img").Build(json.RawMessage(big)); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversized payload err = %v", err)
 	}
 }
@@ -416,15 +425,15 @@ func TestAIParityActionRejectsModelConfirmForEveryQuery(t *testing.T) {
 			`{"query":"miku   --CONFIRM"}`,
 			`{"query":"miku\n--confirm"}`,
 		} {
-			if _, err := Build(source, json.RawMessage(raw)); err == nil {
+			if _, err := descriptor(t, source).Build(json.RawMessage(raw)); err == nil {
 				t.Errorf("%s accepted model-supplied --confirm: %s", source, raw)
 			}
 		}
 	}
-	if _, err := Build("pinsticker", json.RawMessage(`{"args":"cat --confirm"}`)); err == nil {
+	if _, err := descriptor(t, "pinsticker").Build(json.RawMessage(`{"args":"cat --confirm"}`)); err == nil {
 		t.Error("pinsticker accepted model-supplied --confirm")
 	}
-	if _, err := Build("image_source_chooser", json.RawMessage(`{"msg":"source?","query":"cat --confirm"}`)); err == nil {
+	if _, err := descriptor(t, "image_source_chooser").Build(json.RawMessage(`{"msg":"source?","query":"cat --confirm"}`)); err == nil {
 		t.Error("image_source_chooser accepted model-supplied --confirm")
 	}
 }
@@ -450,7 +459,7 @@ func TestAIParityActionGenerationIsExposed(t *testing.T) {
 		`{"args":"cat","gen":{"seed":-1}}`,
 		`{"args":"cat","gen":{"seed":2147483648}}`,
 	} {
-		if _, err := Build("text2img", json.RawMessage(raw)); err == nil {
+		if _, err := descriptor(t, "text2img").Build(json.RawMessage(raw)); err == nil {
 			t.Errorf("accepted invalid generation %s", raw)
 		}
 	}
@@ -501,7 +510,7 @@ func TestAIParityImageSearchAmountField(t *testing.T) {
 		`{"query":"sakura","amount":1.5}`,
 		`{"query":"sakura","amount":true}`,
 	} {
-		if _, err := Build("openimg", json.RawMessage(raw)); err == nil {
+		if _, err := descriptor(t, "openimg").Build(json.RawMessage(raw)); err == nil {
 			t.Errorf("accepted non-integer amount: %s", raw)
 		}
 	}
@@ -525,7 +534,7 @@ func TestAIParityActionMenuOptionalMsg(t *testing.T) {
 		`{"query":"x"}`,
 		`{"msg":"x","unknown":true}`,
 	} {
-		if _, err := Build("menu", json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		if _, err := descriptor(t, "menu").Build(json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "unknown field") {
 			t.Errorf("menu %s err = %v, want unknown field", raw, err)
 		}
 	}

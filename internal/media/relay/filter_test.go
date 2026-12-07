@@ -18,6 +18,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -58,6 +59,26 @@ func TestApplyFilterRejectsBadInput(t *testing.T) {
 func TestRelayFilterHelper(t *testing.T) {
 	if os.Getenv("RELAY_FILTER_HELPER") != "1" {
 		t.Skip("helper process only")
+	}
+	// Grandchild mode: hold the inherited stderr pipe open without writing, so a
+	// Configure'd parent must close the pipe via WaitDelay instead of blocking.
+	if os.Getenv("RELAY_GRANDCHILD") == "1" {
+		time.Sleep(15 * time.Second)
+		os.Exit(0)
+	}
+	// Orphan mode: spawn the pipe-holding grandchild, record its pid, then exit
+	// immediately so only the grandchild keeps the pipe open.
+	if os.Getenv("RELAY_FILTER_MODE") == "orphan" {
+		child := exec.Command(os.Args[0], "-test.run=TestRelayFilterHelper", "--", "hold")
+		child.Env = append(os.Environ(), "RELAY_GRANDCHILD=1")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr // inherit the parent's pipe
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		if p := os.Getenv("RELAY_GRANDCHILD_PID"); p != "" {
+			_ = os.WriteFile(p, []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+		}
+		os.Exit(0)
 	}
 	var ffargs []string
 	for i, a := range os.Args {
@@ -252,5 +273,43 @@ func TestApplyFilterHidesStderr(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "secret stderr body") {
 		t.Fatalf("raw stderr leaked into error: %v", err)
+	}
+}
+
+// TestApplyFilterBoundsInheritedPipe proves the filter command carries
+// proctree.Configure: when the direct child exits but a grandchild keeps the
+// stderr pipe open, WaitDelay closes it and Run returns exec.ErrWaitDelay instead
+// of blocking until the grandchild exits.
+func TestApplyFilterBoundsInheritedPipe(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), "grandchild.pid")
+	t.Setenv("RELAY_GRANDCHILD_PID", pidPath)
+	r := newFakeRunner(t, "orphan")
+	r.Timeout = 60 * time.Second // long enough that the context is not the cause
+	t.Cleanup(func() { killHelperPID(pidPath) })
+
+	start := time.Now()
+	_, err := r.ApplyFilter(context.Background(), filterTestPNG(t), PinkGreenVF)
+	elapsed := time.Since(start)
+	if !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("err = %v, want exec.ErrWaitDelay (inherited pipe must be bounded)", err)
+	}
+	if elapsed > 12*time.Second {
+		t.Fatalf("filter blocked %v on an inherited pipe, want the WaitDelay bound", elapsed)
+	}
+}
+
+// killHelperPID terminates a helper process recorded by the orphan, so a
+// lingering grandchild cannot outlive the test.
+func killHelperPID(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return
+	}
+	if p, err := os.FindProcess(pid); err == nil {
+		_ = p.Kill()
 	}
 }

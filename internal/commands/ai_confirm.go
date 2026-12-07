@@ -56,14 +56,13 @@ type Confirms struct {
 
 	mu      sync.Mutex
 	pending map[string]*confirmEntry
-	order   []string // token insertion order, compacted on eviction
 }
 
 type confirmEntry struct {
-	token, group, scope, action string
-	kind, bulkScope             string
-	inv                         dispatch.NestedInvocation
-	exp                         time.Time
+	group, scope, action string
+	kind, bulkScope      string
+	inv                  dispatch.NestedInvocation
+	exp                  time.Time
 }
 
 // NewConfirms builds an empty confirmation store.
@@ -163,16 +162,14 @@ func (c *Confirms) addEntry(env ingest.Envelope, group, action string, payload C
 			delete(c.pending, k)
 		}
 	}
-	c.compactOrderLocked()
 	if len(c.pending) >= aiConfirmMax {
 		c.mu.Unlock()
 		return "", &dispatch.UsageError{Message: "terlalu banyak konfirmasi menunggu. coba lagi nanti ya."}
 	}
 	c.pending[token] = &confirmEntry{
-		token: token, group: group, scope: scope, action: action,
+		group: group, scope: scope, action: action,
 		kind: payload.Kind, bulkScope: payload.Scope, inv: payload.Inv, exp: now.Add(aiConfirmTTL),
 	}
-	c.order = append(c.order, token)
 	c.mu.Unlock()
 	return token, nil
 }
@@ -198,7 +195,6 @@ func (c *Confirms) takeEntry(env ingest.Envelope, token string) (*confirmEntry, 
 			}
 		}
 	}
-	c.compactOrderLocked()
 	return e, nil
 }
 
@@ -210,17 +206,6 @@ func (c *Confirms) drop(group string) {
 			delete(c.pending, k)
 		}
 	}
-	c.compactOrderLocked()
-}
-
-func (c *Confirms) compactOrderLocked() {
-	live := c.order[:0:0]
-	for _, t := range c.order {
-		if _, ok := c.pending[t]; ok {
-			live = append(live, t)
-		}
-	}
-	c.order = live
 }
 
 func (c *Confirms) confirmHandler() dispatch.HandlerFunc {

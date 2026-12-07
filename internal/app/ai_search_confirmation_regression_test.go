@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/imlangley/rhinzero-go/internal/ai/actions"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -196,7 +195,7 @@ func TestAISearchNSFWPixivNotConfiguredHonest(t *testing.T) {
 }
 
 func TestAISearchNSFWModelConfirmRejected(t *testing.T) {
-	if _, err := actions.Build("pixiv_nsfw", []byte(`{"query":"sakura --confirm"}`)); err == nil {
+	if _, err := actionBySource(t, "pixiv_nsfw").Build([]byte(`{"query":"sakura --confirm"}`)); err == nil {
 		t.Fatal("model-supplied --confirm was accepted")
 	}
 	f := nsfwSetup(t, "action_pixiv_nsfw", `{"query":"sakura --confirm","amount":10}`)

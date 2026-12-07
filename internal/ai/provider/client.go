@@ -6,7 +6,6 @@ package provider
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -190,24 +189,13 @@ func textOrParts(m ai.Message) json.RawMessage {
 		parts = append(parts, map[string]any{
 			"type": "image_url",
 			"image_url": map[string]string{
-				"url": dataURLOrURL(img),
+				"url": imageDataURI(img),
 			},
 		})
 	}
 	parts = append(parts, map[string]any{"type": "text", "text": m.Text})
 	b, _ := json.Marshal(parts)
 	return b
-}
-
-func dataURLOrURL(img ai.MediaPart) string {
-	if img.URL != "" {
-		return img.URL
-	}
-	mime := img.MimeType
-	if mime == "" {
-		mime = http.DetectContentType(img.Data)
-	}
-	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
 }
 
 func toWireMessages(msgs []ai.Message) []wireMessage {

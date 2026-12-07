@@ -112,6 +112,40 @@ func collapseViewerForms(list []string, pn, lid string) []string {
 	return out
 }
 
+// groupDetailFor reads one group's detail. A lister with the single-read
+// GroupSnapshotter seam also returns the same read's roster (snapshot=true), so
+// the caller never repeats the IQ. Others return the detail only; the caller
+// validates the chat/context first and then reads the roster, keeping the
+// original fail-closed order.
+func groupDetailFor(ctx context.Context, lister commands.GroupLister, groupJID, viewerJID string) (commands.GroupDetail, []commands.GroupMemberName, bool, error) {
+	if snap, ok := lister.(commands.GroupSnapshotter); ok {
+		s, err := snap.GroupSnapshot(ctx, groupJID, viewerJID)
+		if err != nil {
+			return commands.GroupDetail{}, nil, false, err
+		}
+		return s.Detail, s.Members, true, nil
+	}
+	detail, err := lister.GroupInfo(ctx, groupJID, viewerJID)
+	return detail, nil, false, err
+}
+
+// groupRosterFor reads the roster the fallback way: the optional directory,
+// else the plain JID list (no invented names).
+func groupRosterFor(ctx context.Context, lister commands.GroupLister, groupJID string) ([]commands.GroupMemberName, error) {
+	if dir, ok := lister.(commands.GroupMemberDirectory); ok {
+		return dir.GroupMemberNames(ctx, groupJID)
+	}
+	jids, err := lister.GroupMembers(ctx, groupJID)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]commands.GroupMemberName, 0, len(jids))
+	for _, j := range jids {
+		names = append(names, commands.GroupMemberName{JID: j})
+	}
+	return names, nil
+}
+
 // aiGroupInfoBackend maps verified GroupLister metadata into the tools DTO.
 // The ephemeral timer (seconds) and parsed join-approval state come from the
 // same GroupInfo read; About status has no trusted provider and stays empty.
@@ -119,7 +153,7 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 	if deps == nil || deps.GroupLister == nil {
 		return tools.ToolGroupInfo{}, fmt.Errorf("group info unavailable: no trusted lister")
 	}
-	info, err := deps.GroupLister.GroupInfo(ctx, chatJID, viewerJID)
+	info, roster, snapshot, err := groupDetailFor(ctx, deps.GroupLister, chatJID, viewerJID)
 	if err != nil {
 		return tools.ToolGroupInfo{}, fmt.Errorf("group info unavailable: %w", err)
 	}
@@ -129,12 +163,18 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 	if info.JID != chatJID {
 		return tools.ToolGroupInfo{}, fmt.Errorf("group info mismatch: wrong chat")
 	}
-	members, err := deps.GroupLister.GroupMembers(ctx, chatJID)
-	if err != nil {
-		return tools.ToolGroupInfo{}, fmt.Errorf("group info unavailable: %w", err)
+	if !snapshot {
+		roster, err = groupRosterFor(ctx, deps.GroupLister, chatJID)
+		if err != nil {
+			return tools.ToolGroupInfo{}, fmt.Errorf("group info unavailable: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return tools.ToolGroupInfo{}, fmt.Errorf("tools: %w", err)
+		}
 	}
-	if err := ctx.Err(); err != nil {
-		return tools.ToolGroupInfo{}, fmt.Errorf("tools: %w", err)
+	members := make([]string, 0, len(roster))
+	for _, m := range roster {
+		members = append(members, m.JID)
 	}
 	// The roster and admin list carry one namespace form per participant. When
 	// this stanza proves the viewer's PN/LID pair and the roster holds the LID
@@ -196,15 +236,16 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 }
 
 // aiGroupMembersBackend maps the trusted roster into the tools DTO for
-// get_group_members. Names come from the optional GroupMemberDirectory; a
-// lister without it still yields JIDs (no invented names). Admins come from
-// GroupInfo. Device suffixes are normalized by canonicalToolJID; the PN/LID
-// namespace is preserved, never derived from matching digits.
+// get_group_members. Names come from the same single-read snapshot (or the
+// optional GroupMemberDirectory); a lister with neither still yields JIDs (no
+// invented names). Admins come from the same read's detail. Device suffixes are
+// normalized by canonicalToolJID; the PN/LID namespace is preserved, never
+// derived from matching digits.
 func (a *App) aiGroupMembersBackend(ctx context.Context, deps *commands.Deps, groupJID string) ([]tools.ToolGroupMember, error) {
 	if deps == nil || deps.GroupLister == nil {
 		return nil, fmt.Errorf("group members unavailable: no trusted lister")
 	}
-	info, err := deps.GroupLister.GroupInfo(ctx, groupJID, "")
+	info, names, snapshot, err := groupDetailFor(ctx, deps.GroupLister, groupJID, "")
 	if err != nil {
 		return nil, fmt.Errorf("group members unavailable: %w", err)
 	}
@@ -214,27 +255,20 @@ func (a *App) aiGroupMembersBackend(ctx context.Context, deps *commands.Deps, gr
 	if canonicalToolJID(info.JID) != canonicalToolJID(groupJID) {
 		return nil, fmt.Errorf("group members mismatch: wrong chat")
 	}
+	if !snapshot {
+		names, err = groupRosterFor(ctx, deps.GroupLister, groupJID)
+		if err != nil {
+			return nil, fmt.Errorf("group members unavailable: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("tools: %w", err)
+		}
+	}
 	admins := make(map[string]bool, len(info.Admins))
 	for _, raw := range info.Admins {
 		if c := canonicalToolJID(raw); c != "" {
 			admins[c] = true
 		}
-	}
-	var names []commands.GroupMemberName
-	if dir, ok := deps.GroupLister.(commands.GroupMemberDirectory); ok {
-		names, err = dir.GroupMemberNames(ctx, groupJID)
-	} else {
-		var jids []string
-		jids, err = deps.GroupLister.GroupMembers(ctx, groupJID)
-		for _, j := range jids {
-			names = append(names, commands.GroupMemberName{JID: j})
-		}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("group members unavailable: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("tools: %w", err)
 	}
 	out := make([]tools.ToolGroupMember, 0, len(names))
 	for _, m := range names {
@@ -261,14 +295,27 @@ func (a *App) aiUserInfoBackend(ctx context.Context, deps *commands.Deps, chatJI
 		if deps == nil || deps.GroupLister == nil {
 			return tools.ToolUserInfo{Reason: "no_trusted_member_source"}, nil
 		}
-		members, err := deps.GroupLister.GroupMembers(ctx, chatJID)
+		info, roster, snapshot, err := groupDetailFor(ctx, deps.GroupLister, chatJID, viewerJID)
 		if err != nil {
 			return tools.ToolUserInfo{}, fmt.Errorf("user info unavailable: %w", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return tools.ToolUserInfo{}, fmt.Errorf("tools: %w", err)
 		}
+		if !snapshot {
+			roster, err = groupRosterFor(ctx, deps.GroupLister, chatJID)
+			if err != nil {
+				return tools.ToolUserInfo{}, fmt.Errorf("user info unavailable: %w", err)
+			}
+			if err := ctx.Err(); err != nil {
+				return tools.ToolUserInfo{}, fmt.Errorf("tools: %w", err)
+			}
+		}
 		pn, lid, paired := trustedViewerForms(ctx, chatJID, viewerJID)
+		members := make([]string, 0, len(roster))
+		for _, m := range roster {
+			members = append(members, m.JID)
+		}
 		if paired {
 			members = collapseViewerForms(members, pn, lid)
 		}
@@ -281,13 +328,6 @@ func (a *App) aiUserInfoBackend(ctx context.Context, deps *commands.Deps, chatJI
 		}
 		if !found {
 			return tools.ToolUserInfo{Reason: "not_a_group_member"}, nil
-		}
-		info, err := deps.GroupLister.GroupInfo(ctx, chatJID, viewerJID)
-		if err != nil {
-			return tools.ToolUserInfo{}, fmt.Errorf("user info unavailable: %w", err)
-		}
-		if err := ctx.Err(); err != nil {
-			return tools.ToolUserInfo{}, fmt.Errorf("tools: %w", err)
 		}
 		if info.JID != chatJID {
 			return tools.ToolUserInfo{Reason: "wrong_group"}, nil

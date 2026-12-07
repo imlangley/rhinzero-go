@@ -304,6 +304,35 @@ func TestListGroupsTransientFailuresAreNotCached(t *testing.T) {
 	}
 }
 
+// TestGroupRosterFromInfo proves the one-read roster mapping: device suffixes
+// stripped, duplicate participants collapsed, non-user identities dropped and
+// display names carried as-is.
+func TestGroupRosterFromInfo(t *testing.T) {
+	dev, err := types.ParseJID("62811:4@s.whatsapp.net")
+	if err != nil {
+		t.Fatalf("parse device jid: %v", err)
+	}
+	gi := &types.GroupInfo{JID: types.NewJID("120363000000000001", types.GroupServer), Participants: []types.GroupParticipant{
+		{JID: dev, DisplayName: "Budi"},
+		{JID: types.NewJID("62811", types.DefaultUserServer), DisplayName: "Budi dup"},
+		{JID: types.NewJID("999000", types.HiddenUserServer), DisplayName: "Lid User"},
+		{JID: types.NewJID("120363000000000001", types.GroupServer)},
+	}}
+	roster := groupRosterFromInfo(gi)
+	if len(roster) != 2 {
+		t.Fatalf("roster = %+v, want the phone + lid entries only", roster)
+	}
+	if roster[0].JID != "62811@s.whatsapp.net" || roster[0].Name != "Budi" {
+		t.Fatalf("phone entry = %+v", roster[0])
+	}
+	if roster[1].JID != "999000@lid" || roster[1].Name != "Lid User" {
+		t.Fatalf("lid entry = %+v", roster[1])
+	}
+	if empty := groupRosterFromInfo(nil); empty != nil {
+		t.Fatalf("nil info roster = %+v", empty)
+	}
+}
+
 // TestPruneInspectorSharesGroupListCache proves the janitor's inspector reads
 // the adapter's TTL cache instead of bypassing it with a raw GetJoinedGroups.
 func TestPruneInspectorSharesGroupListCache(t *testing.T) {

@@ -47,9 +47,6 @@ type CookieCache struct {
 
 	snapshot atomic.Pointer[cookieSnapshot]
 
-	// now is injectable for tests; defaults to time-based no-op.
-	now func() int64
-
 	// mu guards the in-flight sync so concurrent submissions only trigger one.
 	syncing chan struct{}
 }
@@ -58,7 +55,6 @@ type CookieCache struct {
 func NewCookieCache(root string) *CookieCache {
 	return &CookieCache{
 		root:    root,
-		now:     func() int64 { return 0 },
 		syncing: make(chan struct{}, 1),
 	}
 }

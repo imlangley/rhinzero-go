@@ -205,14 +205,12 @@ func (w *waAdapter) GroupMembers(ctx context.Context, groupJID string) ([]string
 // groupRosterMax bounds one roster read; WhatsApp caps a group well below this.
 const groupRosterMax = 1024
 
-// GroupMemberNames returns one bounded roster with optional display names
-// (whatsmeow GroupParticipant.DisplayName). Device suffixes are stripped and
-// only s.whatsapp.net / lid identities are kept; no About, phone or profile
-// fields are read.
-func (w *waAdapter) GroupMemberNames(ctx context.Context, groupJID string) ([]commands.GroupMemberName, error) {
-	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
-	if err != nil {
-		return nil, fmt.Errorf("wa adapter: group member names: %w", err)
+// groupRosterFromInfo maps participants to the bounded AI roster: device
+// suffixes stripped, only s.whatsapp.net / lid identities kept and deduped. No
+// About, phone or profile fields are read. One info read serves detail+roster.
+func groupRosterFromInfo(gi *types.GroupInfo) []commands.GroupMemberName {
+	if gi == nil {
+		return nil
 	}
 	out := make([]commands.GroupMemberName, 0, len(gi.Participants))
 	seen := make(map[string]struct{}, len(gi.Participants))
@@ -231,7 +229,30 @@ func (w *waAdapter) GroupMemberNames(ctx context.Context, groupJID string) ([]co
 			break
 		}
 	}
-	return out, nil
+	return out
+}
+
+// GroupMemberNames returns one bounded roster with optional display names
+// (whatsmeow GroupParticipant.DisplayName).
+func (w *waAdapter) GroupMemberNames(ctx context.Context, groupJID string) ([]commands.GroupMemberName, error) {
+	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
+	if err != nil {
+		return nil, fmt.Errorf("wa adapter: group member names: %w", err)
+	}
+	return groupRosterFromInfo(gi), nil
+}
+
+// GroupSnapshot returns one group's detail plus roster from ONE GetGroupInfo
+// IQ, so the AI tools never pay two metadata round-trips for one answer.
+func (w *waAdapter) GroupSnapshot(ctx context.Context, groupJID, viewerJID string) (commands.GroupSnapshot, error) {
+	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
+	if err != nil {
+		return commands.GroupSnapshot{}, fmt.Errorf("wa adapter: group snapshot: %w", err)
+	}
+	return commands.GroupSnapshot{
+		Detail:  groupDetailFromInfo(gi, w.botJID, viewerJID),
+		Members: groupRosterFromInfo(gi),
+	}, nil
 }
 
 // SendMentions sends text with ContextInfo mentions (v1 sendMessage {text,
@@ -320,4 +341,5 @@ func (w *waAdapter) GroupSetDescription(ctx context.Context, groupJID, descripti
 
 var _ commands.GroupLister = (*waAdapter)(nil)
 var _ commands.GroupMemberDirectory = (*waAdapter)(nil)
+var _ commands.GroupSnapshotter = (*waAdapter)(nil)
 var _ commands.GroupDetailsTransport = (*waAdapter)(nil)

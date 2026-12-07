@@ -233,6 +233,21 @@ type GroupMemberDirectory interface {
 	GroupMemberNames(ctx context.Context, groupJID string) ([]GroupMemberName, error)
 }
 
+// GroupSnapshot is one group-metadata read: the detail plus the same read's
+// roster, so a caller that needs both never repeats the IQ.
+type GroupSnapshot struct {
+	Detail  GroupDetail
+	Members []GroupMemberName
+}
+
+// GroupSnapshotter is the OPTIONAL single-read group surface. A lister that
+// implements it lets the AI tools resolve detail+roster from ONE GetGroupInfo;
+// others keep the separate GroupInfo/GroupMembers calls. Read-only metadata
+// only: mutations still re-check live state.
+type GroupSnapshotter interface {
+	GroupSnapshot(ctx context.Context, groupJID, viewerJID string) (GroupSnapshot, error)
+}
+
 // ErrGroupListRateLimited marks a joined-group listing that WhatsApp refused
 // with a 429. Callers turn it into an operator hint; it is never retried.
 var ErrGroupListRateLimited = errors.New("commands: whatsapp rate-limited the group list")

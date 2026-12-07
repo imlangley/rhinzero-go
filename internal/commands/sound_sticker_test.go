@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +141,39 @@ func TestSoundStickerRealOpusDuration(t *testing.T) {
 	}
 }
 
+// TestEncodeSoundOpusTrimsToSeconds proves the Opus helper trims to the exact
+// requested seconds, which is what keeps a shortened ladder's audio in sync.
+func TestEncodeSoundOpusTrimsToSeconds(t *testing.T) {
+	video := soundVideoFixture(t, 11, true)
+	for _, seconds := range []int{4, 10} {
+		opus, err := encodeSoundOpus(context.Background(), video, seconds)
+		if err != nil {
+			t.Fatalf("%ds: %v", seconds, err)
+		}
+		if !bytes.HasPrefix(opus, []byte("OggS")) || !bytes.Contains(opus, []byte("OpusHead")) {
+			t.Fatalf("%ds: output is not Opus/ogg", seconds)
+		}
+		pcm, err := soundTranscode(context.Background(), opus, []string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, maxSoundStickerPCM+2*16000)
+		if err != nil {
+			t.Fatalf("%ds decode: %v", seconds, err)
+		}
+		ms := uint32((len(pcm)/2*1000 + 15999) / 16000)
+		want := uint32(seconds * 1000)
+		if ms < want-100 || ms > want+100 {
+			t.Fatalf("encodeSoundOpus(%d) decoded %dms, want ≈%dms", seconds, ms, want)
+		}
+	}
+}
+
+// TestEncodeSoundOpusRejectsNoAudio proves the cheap first step: a video with no
+// audio fails at Opus extraction, before the sticker ladder runs.
+func TestEncodeSoundOpusRejectsNoAudio(t *testing.T) {
+	video := soundVideoFixture(t, 1, false)
+	if _, err := encodeSoundOpus(context.Background(), video, 10); err == nil {
+		t.Fatal("a video with no audio must fail at Opus extraction")
+	}
+}
+
 func TestSoundStickerRealConversionDurationAndSend(t *testing.T) {
 	for _, seconds := range []float64{0.5, 2, 11} {
 		t.Run(fmt.Sprint(seconds), func(t *testing.T) {
@@ -174,6 +209,12 @@ func TestSoundStickerRealConversionDurationAndSend(t *testing.T) {
 			}
 			if frames == 0 || animationMS == 0 || animationMS > 10000 {
 				t.Fatalf("animation frames=%d duration=%d", frames, animationMS)
+			}
+			// The Opus track and the animation must be the same length; a mismatch
+			// is the bug a shortened ladder would introduce if the audio were not
+			// re-cut to the used duration.
+			if diff := int64(animationMS) - int64(media.duration); diff < -200 || diff > 200 {
+				t.Fatalf("opus duration %dms != webp animation %dms", media.duration, animationMS)
 			}
 			meta, err := sticker.ExtractMetadata(media.webp)
 			if err != nil || meta.PackName != "『 R 』" || meta.Publisher != "『 R 』" {
@@ -266,5 +307,86 @@ func TestClampSoundStickerPCM(t *testing.T) {
 	short := make([]byte, 16000)
 	if got := clampSoundStickerPCM(short); len(got) != len(short) {
 		t.Fatalf("short PCM = %d, want %d", len(got), len(short))
+	}
+}
+
+// TestSoundStickerFakeFFmpeg is the re-exec helper the wrapper runs as ffmpeg.
+// It records its argv, fails every non-WebP call (a video with no audio), and
+// flags any WebP call so the ordering test can prove it never ran.
+func TestSoundStickerFakeFFmpeg(t *testing.T) {
+	if os.Getenv("SOUND_FAKE_HELPER") != "1" {
+		t.Skip("helper process only")
+	}
+	var ffargs []string
+	for i, a := range os.Args {
+		if a == "--" {
+			ffargs = os.Args[i+1:]
+			break
+		}
+	}
+	if p := os.Getenv("SOUND_FAKE_ARGV"); p != "" {
+		_ = os.WriteFile(p, []byte(strings.Join(ffargs, " ")), 0o600)
+	}
+	for _, a := range ffargs {
+		if a == "libwebp" {
+			if p := os.Getenv("SOUND_FAKE_WEBP_MARKER"); p != "" {
+				_ = os.WriteFile(p, []byte("called"), 0o600)
+			}
+			os.Exit(0)
+		}
+	}
+	os.Exit(1)
+}
+
+// soundFakeFFmpeg writes the per-OS launcher that re-executes the test binary as
+// a fake ffmpeg, forwarding argv and environment.
+func soundFakeFFmpeg(t *testing.T, dir string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "fake-ffmpeg.bat")
+		script := "@echo off\r\n\"%SOUND_FAKE_BIN%\" -test.run=TestSoundStickerFakeFFmpeg -- %*\r\n"
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake ffmpeg: %v", err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, "fake-ffmpeg.sh")
+	script := "#!/bin/sh\nexec \"$SOUND_FAKE_BIN\" -test.run=TestSoundStickerFakeFFmpeg -- \"$@\"\n"
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake ffmpeg: %v", err)
+	}
+	return p
+}
+
+// TestSoundStickerRejectsNoAudioBeforeLadder is the durable ordering guard: a
+// silent video must fail at the Opus extraction without ever invoking the WebP
+// ladder, so the cheap rejection cannot regress to ladder-first.
+func TestSoundStickerRejectsNoAudioBeforeLadder(t *testing.T) {
+	dir := t.TempDir()
+	argvLog := filepath.Join(dir, "argv.log")
+	marker := filepath.Join(dir, "webp.called")
+	t.Setenv("SOUND_FAKE_BIN", os.Args[0])
+	t.Setenv("SOUND_FAKE_HELPER", "1")
+	t.Setenv("SOUND_FAKE_ARGV", argvLog)
+	t.Setenv("SOUND_FAKE_WEBP_MARKER", marker)
+	t.Setenv("FFMPEG_BINARY", soundFakeFFmpeg(t, dir))
+
+	_, _, _, _, err := makeSoundSticker(context.Background(), []byte("video-bytes"), sticker.Metadata{PackName: "『 R 』", Publisher: "『 R 』"})
+	if err == nil {
+		t.Fatal("a video with no audio must fail")
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatal("the WebP ladder ran before the audio check")
+	}
+	raw, readErr := os.ReadFile(argvLog)
+	if readErr != nil {
+		t.Fatalf("read argv log: %v", readErr)
+	}
+	args := string(raw)
+	if !strings.Contains(args, "libopus") {
+		t.Fatalf("Opus extraction did not run first: %q", args)
+	}
+	if strings.Contains(args, "libwebp") {
+		t.Fatalf("the WebP ladder ran despite no audio: %q", args)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
 // PinkGreenVF is the exact v1 `.pinkgreen` filter chain
@@ -110,6 +111,7 @@ func (r FilterRunner) ApplyFilter(ctx context.Context, src []byte, vf string) ([
 	argv = append(argv, "-fs", strconv.Itoa(MaxFilterOutputBytes), outPath)
 
 	cmd := exec.CommandContext(ctx, bin, argv...)
+	proctree.Configure(cmd, proctree.DefaultGrace)
 	// Bounded stderr so a chatty binary cannot balloon memory; its content is
 	// never placed in the returned error (it can echo private bytes).
 	cmd.Stderr = &cappedBuffer{limit: maxFilterStderrBytes}

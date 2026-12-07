@@ -205,9 +205,9 @@ func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 // inheriting the time already spent on trim/audio.
 const stickerPhaseBudget = 120 * time.Second
 
-// soundTranscodeBudget covers trim + MP4 re-encode + Opus + PCM. A 60s budget
-// was exhausted by the re-encode alone on a large source, so the opus step then
-// failed with "context deadline exceeded" before the sticker ladder could run.
+// soundTranscodeBudget covers the bounded Opus extraction (and, on the
+// shortened-ladder branch, its re-encode) plus the PCM decode. The sticker
+// ladder has its own budget.
 const soundTranscodeBudget = 180 * time.Second
 
 // maxSoundStickerPCM is exactly 10 s of 16 kHz mono s16le. Opus padding can
@@ -226,36 +226,35 @@ func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) 
 	if len(video) == 0 || len(video) > ffmpeg.MaxConvertInputBytes {
 		return nil, nil, 0, nil, fmt.Errorf("video must contain 1..%d bytes", ffmpeg.MaxConvertInputBytes)
 	}
-	// 180s: the copy-trim + MP4 re-encode alone can consume the old 60s on a
-	// large source, which surfaced as "sound ffmpeg: context deadline exceeded"
-	// before the sticker ladder even started.
+	// 180s: the bounded Opus extraction (plus a re-encode on the shortened-ladder
+	// branch) and the PCM decode share this budget; the sticker ladder has its own.
 	jobCtx, cancel := context.WithTimeout(ctx, soundTranscodeBudget)
 	defer cancel()
-	// v1 hands the original video to both the audio and sticker stages: the
-	// sticker ladder applies -t/-vf itself and the Opus stage uses -t. The old
-	// trim-copy + full MP4 re-encode was pure overhead and ate the time budget.
-	trimmed := video
+	// Extract the bounded Opus track first, at the full sticker cap. A video with
+	// no audio fails here after one cheap -vn pass instead of after the whole
+	// sticker ladder, and the common 10s result is reused unchanged below.
+	opus, err := encodeSoundOpus(jobCtx, video, ffmpeg.MaxVideoStickerSeconds)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
 	// The sticker ladder gets its own deadline from the caller ctx. Sharing the
 	// 60s job budget made the ladder start with almost nothing left.
 	stickerCtx, stickerCancel := context.WithTimeout(ctx, stickerPhaseBudget)
 	defer stickerCancel()
-	webp, used, err := ffmpeg.ConvertToSticker(stickerCtx, trimmed, true, meta)
+	webp, used, err := ffmpeg.ConvertToSticker(stickerCtx, video, true, meta)
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
-	// The ladder may shorten the animation as a last resort; the audio track
-	// must be cut to the exact same length.
-	duration := used.DurationSeconds
-	if duration <= 0 {
+	// The ladder may shorten the animation as a last resort; the audio track must
+	// be cut to the exact same length. Only a shortened ladder pays a re-encode.
+	duration := int(used.DurationSeconds)
+	if duration <= 0 || duration > ffmpeg.MaxVideoStickerSeconds {
 		duration = ffmpeg.MaxVideoStickerSeconds
 	}
-	opus, err := soundTranscode(jobCtx, trimmed, []string{
-		"-map", "0:a:0", "-vn", "-t", strconv.Itoa(int(duration)), "-c:a", "libopus", "-f", "ogg",
-		"-b:a", "48k", "-ac", "1", "-ar", "48000", "-map_metadata", "-1",
-		"-application", "voip", "-compression_level", "5", "-page_duration", "20000",
-	}, ffmpeg.MaxConvertOutputBytes)
-	if err != nil {
-		return nil, nil, 0, nil, err
+	if duration != ffmpeg.MaxVideoStickerSeconds {
+		if opus, err = encodeSoundOpus(jobCtx, video, duration); err != nil {
+			return nil, nil, 0, nil, err
+		}
 	}
 	pcm, err := soundTranscode(jobCtx, opus, []string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, maxSoundStickerPCM+2*16000)
 	if err != nil {
@@ -273,6 +272,18 @@ func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) 
 		return nil, nil, 0, nil, fmt.Errorf("audio duration %d ms is outside 1..10000", durationMS)
 	}
 	return webp, opus, durationMS, soundWaveform(pcm), nil
+}
+
+// encodeSoundOpus extracts a bounded mono Opus track from video. seconds caps
+// the trim; the caller passes the sticker's used duration so the audio and the
+// animation stay the same length. Extracting first also rejects a video with no
+// audio before the sticker ladder runs.
+func encodeSoundOpus(ctx context.Context, video []byte, seconds int) ([]byte, error) {
+	return soundTranscode(ctx, video, []string{
+		"-map", "0:a:0", "-vn", "-t", strconv.Itoa(seconds), "-c:a", "libopus", "-f", "ogg",
+		"-b:a", "48k", "-ac", "1", "-ar", "48000", "-map_metadata", "-1",
+		"-application", "voip", "-compression_level", "5", "-page_duration", "20000",
+	}, ffmpeg.MaxConvertOutputBytes)
 }
 
 // soundTranscode reuses the runner's binary/timeout and the shared bounded file

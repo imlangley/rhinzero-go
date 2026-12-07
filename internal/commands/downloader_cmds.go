@@ -1085,40 +1085,6 @@ func resolverAlternativeAllowed(err error) bool {
 	return true
 }
 
-// Fan out gallery items sequentially by default. A trusted album capability
-// replaces the fanout for multi-item results only; single items never become an
-// album. Each leaf is prepared (and its bounded payload read) one item at a time,
-// so the album never holds every video's bytes at once.
-//
-// Pre-send album failures may fall back to sequential sends because no stanza
-// went out. After a parent or child ACK, the partial result is returned as-is —
-// resending would duplicate delivered media.
-func (d *Deps) sendGalleryDownload(ctx context.Context, runner download.ExecRunner, chatJID, quotedID, url, dir string, opts download.GalleryDLOptions) error {
-	return d.sendGalleryDownloadWithCaption(ctx, runner, chatJID, quotedID, url, dir, download.PlatformUnknown, opts)
-}
-
-// sendGalleryDownloadWithCaption puts the metadata card on the first item
-// only: album sources carry it in the first prepared leaf, sequential sends
-// carry it on item one. Later items stay caption-free.
-func (d *Deps) sendGalleryDownloadWithCaption(ctx context.Context, runner download.ExecRunner, chatJID, quotedID, url, dir string, platform download.Platform, opts download.GalleryDLOptions) error {
-	paths, meta, runErr := d.downloadGallery(ctx, runner, url, dir, opts)
-	if len(paths) == 0 {
-		if runErr == nil {
-			return fmt.Errorf("download: no gallery media found")
-		}
-		return runErr
-	}
-	// Hold the shared RAM admission across the classify/send of this batch; the
-	// CLI download above only wrote files. Separate entry from downloadAndSend,
-	// so this never nests with the job gate.
-	release, err := media.AcquireDownloadRAM(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-	return d.sendPreparedGallery(ctx, chatJID, quotedID, paths, runErr, meta, platform)
-}
-
 // sendPreparedGallery shares the delivery fanout between local gallery-dl files
 // and materialized API files. Every file is classified BEFORE any stanza: one
 // document item makes the whole batch sequential (a native album/carousel only

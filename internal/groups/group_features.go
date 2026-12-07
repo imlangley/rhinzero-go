@@ -334,20 +334,6 @@ func ShouldModerate(features store.GroupFeatures, msg IncomingMessage) Moderatio
 	return ModerationVerdict{Action: ActionNone}
 }
 
-// antilinkModeFires reports whether a stored antilink mode polices URLs
-// (delete|kick). The URL match itself is the caller's envelope flag.
-func antilinkModeFires(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case AntilinkDelete, AntilinkKick:
-		return true
-	}
-	return false
-}
-
-// AntilinkActive reports whether an antilink mode is armed (delete|kick); the
-// runtime uses it to decide whether a group needs metadata for one frame.
-func AntilinkActive(mode string) bool { return antilinkModeFires(mode) }
-
 // FormatDuration renders an elapsed duration the v1 way (Indonesian unit words;
 // locale id.js:507-508 afkBack).
 func FormatDuration(ms int64) string {

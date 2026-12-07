@@ -100,7 +100,6 @@ type ImageEditRequest struct {
 	Prompt     string                  `json:"prompt"`
 	Image      MediaPart               `json:"image,omitempty"` // empty = generate from prompt
 	Preset     string                  `json:"preset,omitempty"`
-	MaxImages  int                     `json:"maxImages,omitempty"`
 	Generation *ImageGenerationOptions `json:"generation,omitempty"` // per-request overlay; nil preserves env defaults
 }
 

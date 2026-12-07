@@ -225,6 +225,7 @@ func CompressImageToFit(ctx context.Context, src []byte, maxBytes int64) ([]byte
 			"-f", "image2", outPath,
 		}
 		cmd := exec.CommandContext(compressCtx, NewRunner().Bin, argv...)
+		proctree.Configure(cmd, 0)
 		stderr := &cappedBuffer{limit: maxConvertStderrBytes}
 		cmd.Stderr = stderr
 		if err := cmd.Run(); err != nil {
@@ -532,6 +533,7 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 		"-of", "json", path,
 	}
 	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), argv...)
+	proctree.Configure(cmd, 0)
 	stdout := &cappedBuffer{limit: maxProbeOutputBytes}
 	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
 	cmd.Stdout = stdout
@@ -548,17 +550,20 @@ func probeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 	return parseProbe(stdout.buf.Bytes())
 }
 
-// probeJSON mirrors the ffprobe JSON fields this package reads.
+// probeJSON mirrors the ffprobe JSON fields this package reads. nb_read_packets
+// is populated only when the probe runs with -count_packets and is ignored by
+// parseProbeJSON; parseOutputProbe reads it for the first video stream.
 type probeJSON struct {
 	Streams []struct {
-		CodecType    string `json:"codec_type"`
-		CodecName    string `json:"codec_name"`
-		PixelFmt     string `json:"pix_fmt"`
-		Width        int    `json:"width"`
-		Height       int    `json:"height"`
-		Duration     string `json:"duration"`
-		AvgFrameRate string `json:"avg_frame_rate"`
-		RFrameRate   string `json:"r_frame_rate"`
+		CodecType     string          `json:"codec_type"`
+		CodecName     string          `json:"codec_name"`
+		PixelFmt      string          `json:"pix_fmt"`
+		Width         int             `json:"width"`
+		Height        int             `json:"height"`
+		Duration      string          `json:"duration"`
+		AvgFrameRate  string          `json:"avg_frame_rate"`
+		RFrameRate    string          `json:"r_frame_rate"`
+		NbReadPackets json.RawMessage `json:"nb_read_packets"`
 	} `json:"streams"`
 	Format struct {
 		Duration   string `json:"duration"`
@@ -575,6 +580,13 @@ func parseProbe(out []byte) (sourceMetadata, error) {
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return sourceMetadata{}, fmt.Errorf("ffmpeg: parse probe output: %w", err)
 	}
+	return parseProbeJSON(raw), nil
+}
+
+// parseProbeJSON is the pure form of parseProbe, so a caller that already
+// decoded the JSON (to read another field from the same run) does not unmarshal
+// twice.
+func parseProbeJSON(raw probeJSON) sourceMetadata {
 	info := sourceMetadata{FormatName: raw.Format.FormatName}
 	track := func(v string) {
 		if f, ok := parseProbeSeconds(v); ok {
@@ -606,7 +618,7 @@ func parseProbe(out []byte) (sourceMetadata, error) {
 		}
 		track(s.Duration)
 	}
-	return info, nil
+	return info
 }
 
 // parseProbeSeconds parses an ffprobe duration, treating "N/A" as absent.

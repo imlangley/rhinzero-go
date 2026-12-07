@@ -138,19 +138,6 @@ func BenchmarkLocalActionCatalogAll(b *testing.B) {
 	}
 }
 
-func BenchmarkLocalActionLookup(b *testing.B) {
-	sources := []string{"text2img", "pinterest", "remind", "toggle", "menu", "imageedit", "docask"}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		for _, source := range sources {
-			if _, ok := Lookup(source); !ok {
-				b.Fatalf("Lookup(%q) missed", source)
-			}
-		}
-	}
-}
-
 // BenchmarkLocalActionBuild runs the real descriptor validator for every
 // offered source with a valid request. The subbenchmark name is the source, so
 // the stable benchtime reference is BenchmarkLocalActionBuild/<source>.
@@ -188,11 +175,26 @@ func BenchmarkLocalActionBuildRejects(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		for _, tc := range cases {
-			if _, err := Build(tc.source, json.RawMessage(tc.raw)); err == nil {
+			d, ok := localBenchDescriptor(tc.source)
+			if !ok {
+				b.Fatalf("missing descriptor %q", tc.source)
+			}
+			if _, err := d.Build(json.RawMessage(tc.raw)); err == nil {
 				b.Fatalf("%s accepted invalid request", tc.source)
 			}
 		}
 	}
+}
+
+// localBenchDescriptor resolves one catalog source without the removed Lookup
+// helper, for the benchmark-only callers in this file.
+func localBenchDescriptor(source string) (Descriptor, bool) {
+	for _, d := range All() {
+		if d.Source == source {
+			return d, true
+		}
+	}
+	return Descriptor{}, false
 }
 
 // BenchmarkLocalActionEligibility runs the real per-turn gates against a small

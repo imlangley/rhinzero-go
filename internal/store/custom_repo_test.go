@@ -305,16 +305,17 @@ func TestCustomCanceledContextWritesNothing(t *testing.T) {
 	}
 }
 
-// TestCustomDeleteAndPurgeChat proves per-chat delete and whole-chat purge.
-func TestCustomDeleteAndPurgeChat(t *testing.T) {
+// TestCustomDeleteScoped proves per-chat delete for both custom tables.
+func TestCustomDeleteScoped(t *testing.T) {
 	db := openCustomDB(t)
 	ctx := context.Background()
 	body := mustTextPayload(t, "x")
 	digest := make([]byte, 32)
+	hash := base64.StdEncoding.EncodeToString(digest)
 	if _, err := db.PutCustomResponse(ctx, "a@g.us", "k", "text", body); err != nil {
 		t.Fatalf("put resp: %v", err)
 	}
-	if _, err := db.PutCustomMediaCommand(ctx, "a@g.us", base64.StdEncoding.EncodeToString(digest), "menu", ""); err != nil {
+	if _, err := db.PutCustomMediaCommand(ctx, "a@g.us", hash, "menu", ""); err != nil {
 		t.Fatalf("put cmd: %v", err)
 	}
 	if err := db.DeleteCustomResponse(ctx, "a@g.us", "k"); err != nil {
@@ -323,14 +324,17 @@ func TestCustomDeleteAndPurgeChat(t *testing.T) {
 	if err := db.DeleteCustomResponse(ctx, "a@g.us", "k"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("re-delete err = %v, want not found", err)
 	}
-	if err := db.DeleteChatCustom(ctx, "a@g.us"); err != nil {
-		t.Fatalf("purge: %v", err)
+	if err := db.DeleteCustomMediaCommand(ctx, "a@g.us", hash); err != nil {
+		t.Fatalf("delete cmd: %v", err)
+	}
+	if err := db.DeleteCustomMediaCommand(ctx, "a@g.us", hash); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("re-delete cmd err = %v, want not found", err)
 	}
 	keys, err := db.ListCustomResponseKeys(ctx, "a@g.us")
 	if err != nil || len(keys) != 0 {
-		t.Fatalf("keys after purge = %v err=%v", keys, err)
+		t.Fatalf("keys after delete = %v err=%v", keys, err)
 	}
 	if _, found, err := db.TryCustomMediaCommand(ctx, "a@g.us", digest); err != nil || found {
-		t.Fatalf("media after purge: found=%v err=%v", found, err)
+		t.Fatalf("media after delete: found=%v err=%v", found, err)
 	}
 }

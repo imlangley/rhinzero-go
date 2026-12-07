@@ -166,8 +166,6 @@ func (r *Runner) Available() bool {
 // randName returns a short random hex string for temp file names.
 func randName() string {
 	var b [6]byte
-	crandRead(b[:])
+	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
-
-func crandRead(b []byte) { rand.Read(b) }

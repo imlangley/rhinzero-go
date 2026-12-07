@@ -154,6 +154,91 @@ func TestAIParityBackendCollapsesVerifiedViewerPair(t *testing.T) {
 	}
 }
 
+// snapshotToolLister counts every metadata call so the single-read seam is
+// provable: a snapshot-backed lister must never trigger the separate
+// GroupInfo/GroupMembers/GroupMemberNames reads.
+type snapshotToolLister struct {
+	commands.GroupLister
+	snap        commands.GroupSnapshot
+	calls       int
+	infoCalls   int
+	memberCalls int
+	nameCalls   int
+}
+
+func (l *snapshotToolLister) GroupSnapshot(context.Context, string, string) (commands.GroupSnapshot, error) {
+	l.calls++
+	return l.snap, nil
+}
+
+func (l *snapshotToolLister) GroupInfo(context.Context, string, string) (commands.GroupDetail, error) {
+	l.infoCalls++
+	return l.snap.Detail, nil
+}
+
+func (l *snapshotToolLister) GroupMembers(context.Context, string) ([]string, error) {
+	l.memberCalls++
+	return nil, nil
+}
+
+func (l *snapshotToolLister) GroupMemberNames(context.Context, string) ([]commands.GroupMemberName, error) {
+	l.nameCalls++
+	return l.snap.Members, nil
+}
+
+// TestAIGroupToolsUseOneMetadataRead proves the info, member and user-info
+// backends each resolve detail+roster from ONE GroupSnapshot instead of two
+// separate group-metadata round-trips.
+func TestAIGroupToolsUseOneMetadataRead(t *testing.T) {
+	lister := &snapshotToolLister{snap: commands.GroupSnapshot{
+		Detail: commands.GroupDetail{
+			JID: toolContextGroup, Subject: "Grup", Size: 2,
+			Admins: []string{"62811@s.whatsapp.net"},
+		},
+		Members: []commands.GroupMemberName{
+			{JID: "62811@s.whatsapp.net", Name: "Budi"},
+			{JID: "62812@s.whatsapp.net", Name: "Ani"},
+		},
+	}}
+	deps := &commands.Deps{GroupLister: lister}
+	a := &App{}
+	ctx := context.Background()
+
+	info, err := a.aiGroupInfoBackend(ctx, deps, toolContextGroup, "62811@s.whatsapp.net")
+	if err != nil {
+		t.Fatalf("group info: %v", err)
+	}
+	if info.Subject != "Grup" || len(info.Members) != 2 || info.AdminCount != 1 || info.Members[0] != "62811@s.whatsapp.net" {
+		t.Fatalf("snapshot info = %+v", info)
+	}
+	if lister.calls != 1 {
+		t.Fatalf("info backend snapshot reads = %d, want 1", lister.calls)
+	}
+
+	members, err := a.aiGroupMembersBackend(ctx, deps, toolContextGroup)
+	if err != nil {
+		t.Fatalf("group members: %v", err)
+	}
+	if len(members) != 2 || members[0].Name != "Budi" || !members[0].Admin || members[1].Admin {
+		t.Fatalf("snapshot roster = %+v", members)
+	}
+	if lister.calls != 2 {
+		t.Fatalf("members backend snapshot reads = %d, want 2 total (one per call)", lister.calls)
+	}
+
+	user, err := a.aiUserInfoBackend(ctx, deps, toolContextGroup, "62811@s.whatsapp.net", "62811@s.whatsapp.net", true)
+	if err != nil || !user.Allowed || user.Role != "admin" {
+		t.Fatalf("snapshot user info = %+v err %v", user, err)
+	}
+	if lister.calls != 3 {
+		t.Fatalf("user backend snapshot reads = %d, want 3 total", lister.calls)
+	}
+	if lister.infoCalls != 0 || lister.memberCalls != 0 || lister.nameCalls != 0 {
+		t.Fatalf("snapshot lister paid extra reads: info=%d members=%d names=%d",
+			lister.infoCalls, lister.memberCalls, lister.nameCalls)
+	}
+}
+
 func TestAIParityInfoAdapterMapsTrustedGroupMetadata(t *testing.T) {
 	db := newBotActionStore(t)
 	a := &App{Store: db}

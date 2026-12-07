@@ -24,6 +24,7 @@ package ffmpeg
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -280,6 +281,12 @@ func audioDecodesDownload(ctx context.Context, path string) error {
 	return nil
 }
 
+// downloadPacketTimeout bounds a full-file -count_packets enumeration. It reads
+// every packet, which on a large or slow input can exceed the 15s header-probe
+// budget, so the packet scan keeps the one-minute budget. Shrinking this would
+// abort a slow scan and fall a valid transformed file back to a document.
+const downloadPacketTimeout = time.Minute
+
 // packetCountArgs is split out so the whitelist is unit-assertable.
 func packetCountArgs(path string) []string {
 	return []string{
@@ -297,7 +304,7 @@ func packetCountArgs(path string) []string {
 // remux or an audio-only repair must carry every source packet, which is the
 // completeness proof a size or duration check alone cannot give.
 func countDownloadVideoPackets(ctx context.Context, path string) (int64, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	probeCtx, cancel := context.WithTimeout(ctx, downloadPacketTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), packetCountArgs(path)...)
 	proctree.Configure(cmd, 0)
@@ -325,6 +332,79 @@ func countDownloadVideoPackets(ctx context.Context, path string) (int64, error) 
 	return n, nil
 }
 
+// outputProbeArgs is one ffprobe for a prepared file: the stream/format
+// metadata the inline decision needs plus the first video stream's packet count.
+// -count_packets reads packets without decoding frames, so one bounded process
+// replaces the separate metadata probe and packet-count probe (a process count
+// reduction, not a speed claim: keeping every stream to preserve the audio codec
+// check also enumerates audio packets that the old v:0-only count skipped).
+func outputProbeArgs(path string) []string {
+	return []string{
+		"-hide_banner", "-loglevel", "error",
+		"-protocol_whitelist", "file,pipe",
+		"-format_whitelist", burikFormatWhitelist,
+		"-count_packets",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration,avg_frame_rate,r_frame_rate,nb_read_packets:format=duration,format_name",
+		"-of", "json", path,
+	}
+}
+
+// probeOutputComplete runs the combined output probe once and returns the
+// metadata plus the first video stream's packet count. Truncated or unparsable
+// JSON is an error, never a partial pass, and a missing packet count for a
+// present video stream is an error rather than a silent zero. It reads every
+// packet, so it uses the full-scan budget, not the 15s header-probe budget.
+func probeOutputComplete(ctx context.Context, path string) (sourceMetadata, int64, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, downloadPacketTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), outputProbeArgs(path)...)
+	proctree.Configure(cmd, 0)
+	stdout := &cappedBuffer{limit: maxProbeOutputBytes}
+	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		if probeCtx.Err() != nil {
+			return sourceMetadata{}, 0, fmt.Errorf("ffmpeg: output probe aborted: %w", probeCtx.Err())
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return sourceMetadata{}, 0, errProbeUnavailable
+		}
+		return sourceMetadata{}, 0, fmt.Errorf("ffmpeg: output probe failed: %w%s", err, stderr.suffix())
+	}
+	if stdout.truncated {
+		return sourceMetadata{}, 0, errors.New("ffmpeg: output probe exceeds the inspection cap")
+	}
+	return parseOutputProbe(stdout.buf.Bytes())
+}
+
+// parseOutputProbe decodes one combined-probe JSON dump. Truncated or unparsable
+// JSON is an error, never a partial pass; the first video stream's packet count
+// must be present and numeric. nb_read_packets may be a JSON string or a number,
+// so it is kept raw and trimmed of quotes.
+func parseOutputProbe(out []byte) (sourceMetadata, int64, error) {
+	var raw probeJSON
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return sourceMetadata{}, 0, fmt.Errorf("ffmpeg: parse output probe: %w", err)
+	}
+	var packets int64
+	for _, s := range raw.Streams {
+		if s.CodecType != "video" {
+			continue
+		}
+		if len(s.NbReadPackets) == 0 {
+			return sourceMetadata{}, 0, errors.New("ffmpeg: output probe has no video packet count")
+		}
+		n, err := strconv.ParseInt(strings.Trim(string(s.NbReadPackets), `"`), 10, 64)
+		if err != nil || n < 0 {
+			return sourceMetadata{}, 0, fmt.Errorf("ffmpeg: output packet count %q is not a number", string(s.NbReadPackets))
+		}
+		packets = n
+		break
+	}
+	return parseProbeJSON(raw), packets, nil
+}
+
 // verifyPreparedVideo accepts outputPath only when the actual file is a
 // complete, inline-safe MP4: real size under the cap, MP4 container, H.264/HEVC
 // 4:2:0 video, AAC/no audio, no measurable duration loss, and every source
@@ -340,7 +420,7 @@ func verifyPreparedVideo(ctx context.Context, sourcePath, preparedPath string, s
 	if !isMP4VideoContainerFile(preparedPath) {
 		return docFallback(ctx, sourcePath)
 	}
-	out, err := burikProbeMedia(ctx, preparedPath)
+	out, outPackets, err := probeOutputComplete(ctx, preparedPath)
 	if err != nil {
 		return docFallback(ctx, sourcePath)
 	}
@@ -351,10 +431,6 @@ func verifyPreparedVideo(ctx context.Context, sourcePath, preparedPath string, s
 		return docFallback(ctx, sourcePath)
 	}
 	sourcePackets, err := countDownloadVideoPackets(ctx, sourcePath)
-	if err != nil {
-		return docFallback(ctx, sourcePath)
-	}
-	outPackets, err := countDownloadVideoPackets(ctx, preparedPath)
 	if err != nil {
 		return docFallback(ctx, sourcePath)
 	}

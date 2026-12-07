@@ -358,15 +358,25 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	}
 
 	state := tools.NewTurnState()
+	// Compute the offered tools once, before composing the planning prompt, and
+	// reuse that exact slice for every provider round. The explicit empty slice
+	// keeps the planner's "no tools" signal distinct from a nil (standalone) list.
+	var available []ai.ToolSpec
+	if e.Tools != nil {
+		available = e.Tools.AvailableTools(req.ToolContext)
+		if available == nil {
+			available = []ai.ToolSpec{}
+		}
+	}
 	plan := e.turnPrompt(req)
 	plan.Path = ai.PathToolPlanning
+	plan.Tools = available
 	plan.Now = now
 	system, err := composer.Compose(plan)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose planning prompt: %w", err)
 	}
 	messages := append(append([]ai.Message{}, system...), history...)
-	available := e.Tools.AvailableTools(req.ToolContext)
 	var runs []composer.ToolRun
 	var evidenceParts []string
 	var totals ai.TokenUsage
@@ -882,12 +892,6 @@ func (e *Engine) turnPrompt(req TurnRequest) composer.ComposeInput {
 	prompt.Mentioned = req.Turn.Mentioned
 	prompt.Facts = req.Turn.Facts
 	prompt.Capabilities = req.Turn.CapabilityGuide
-	if !req.Offline && e.Tools != nil {
-		prompt.Tools = e.Tools.AvailableTools(req.ToolContext)
-		if prompt.Tools == nil {
-			prompt.Tools = []ai.ToolSpec{}
-		}
-	}
 	prompt.OfflineReason = req.OfflineReason
 	prompt.OfflineSince = req.OfflineSince
 	return prompt

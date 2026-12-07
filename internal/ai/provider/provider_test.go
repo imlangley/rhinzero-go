@@ -310,5 +310,21 @@ func TestEditImageRoundTrip(t *testing.T) {
 	}
 }
 
+// TestImageDataURISharedSerializer pins the one serializer used by both the
+// chat vision payload and the image-edit body: URL wins, else explicit MIME,
+// else a sniffed MIME, then base64.
+func TestImageDataURISharedSerializer(t *testing.T) {
+	if got := imageDataURI(ai.MediaPart{URL: "https://x.example/a.png", MimeType: "image/png", Data: []byte("ignored")}); got != "https://x.example/a.png" {
+		t.Fatalf("url-first = %q", got)
+	}
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if got := imageDataURI(ai.MediaPart{Data: png}); !strings.HasPrefix(got, "data:image/png;base64,") {
+		t.Fatalf("sniffed MIME = %q", got)
+	}
+	if got := imageDataURI(ai.MediaPart{MimeType: "image/webp", Data: []byte("x")}); !strings.HasPrefix(got, "data:image/webp;base64,") {
+		t.Fatalf("explicit MIME = %q", got)
+	}
+}
+
 // base64Encode is only used by tests above; keep it package-local.
 func base64Encode(b []byte) string { return base64.StdEncoding.EncodeToString(b) }

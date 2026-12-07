@@ -124,14 +124,6 @@ func TestBotActionBoundsExpiryAndValidity(t *testing.T) {
 	if !ok || got.Detail != "" {
 		t.Fatalf("long detail persisted: %q ok=%v, want empty", got.Detail, ok)
 	}
-
-	removed, err := db.ClearBotActions(ctx, chat)
-	if err != nil || removed == 0 {
-		t.Fatalf("clear: removed=%d err=%v", removed, err)
-	}
-	if left, _ := db.ListBotActions(ctx, chat, user); len(left) != 0 {
-		t.Fatalf("clear left %d rows", len(left))
-	}
 }
 
 // TestBotActionUpgradeFromV8 proves the additive migration 9 applies to an

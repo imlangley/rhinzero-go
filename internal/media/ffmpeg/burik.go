@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
 // ErrBurikInput marks a source the .burik/.blur policy refuses before any
@@ -163,6 +165,7 @@ func burikProbeMedia(ctx context.Context, path string) (sourceMetadata, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, maxProbeSeconds*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), burikProbeArgs(path)...)
+	proctree.Configure(cmd, 0)
 	stdout := &cappedBuffer{limit: maxProbeOutputBytes}
 	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
 	cmd.Stdout = stdout

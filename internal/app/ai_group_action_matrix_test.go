@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/imlangley/rhinzero-go/internal/ai/actions"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -347,7 +346,7 @@ func TestAIParityGroupActionMatrixSourceResolvers(t *testing.T) {
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.source+"/"+tc.command, func(t *testing.T) {
-			req, err := actions.Build(tc.source, json.RawMessage(tc.args))
+			req, err := actionBySource(t, tc.source).Build(json.RawMessage(tc.args))
 			if err != nil {
 				t.Fatalf("Build: %v", err)
 			}

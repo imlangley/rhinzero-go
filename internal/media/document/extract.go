@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
 // DefaultTimeout bounds one extraction (v1 withThinkingPresence had no hard
@@ -192,6 +194,7 @@ func (e *Extractor) run(ctx context.Context, bin string, args ...string) ([]byte
 		return e.Run(ctx, bin, args...)
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
+	proctree.Configure(cmd, proctree.DefaultGrace)
 	stdout := &cappedBuffer{limit: maxStdout}
 	stderr := &cappedBuffer{limit: maxStderr}
 	cmd.Stdout = stdout

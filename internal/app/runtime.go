@@ -1583,10 +1583,11 @@ func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope, evt *event
 	if env.IsFromMe {
 		gate.SenderIsOwner = true // v1 is.owner includes is.me
 	}
-	// Metadata round-trip ONLY when a feature that needs it could fire: the
-	// bot-admin flag gates the delete/kick family; the sender-admin flag is the
-	// bypass. Skip it entirely for a frame with no armed feature.
-	if groupFeaturesArmed(features, g.AntilinkMode) && !gate.SenderIsOwner {
+	// Metadata round-trip ONLY when this frame could actually change the
+	// outcome: the delete/kick family with an optimistically admin bot, or the
+	// antidelete retention whose owner/admin exclusion needs the sender's flag.
+	// A plain text frame in a group that only armed antiimg pays no round-trip.
+	if needsLiveGroupAdmin(features, env, gate) && !gate.SenderIsOwner {
 		if insp := wiring.dispatcher.Groups; insp != nil {
 			ua, ba, err := insp.IsGroupAdmin(ctx, env.ChatJID, env.SenderJID)
 			if err != nil {
@@ -1892,21 +1893,24 @@ func (a *App) routeAutoFeature(ctx context.Context, env ingest.Envelope) (ingest
 	return env, false
 }
 
-// groupFeaturesArmed reports whether any group feature that needs live group
-// metadata (sender-admin bypass or the bot-admin gate) is enabled for this
-// group: the delete/kick family plus the mute/onlyadmin drops.
-func groupFeaturesArmed(f store.GroupFeatures, antilinkMode string) bool {
-	if groups.AntilinkActive(antilinkMode) {
+// needsLiveGroupAdmin reports whether this frame's live admin flags could
+// change the moderation outcome, so a frame no armed feature can act on pays no
+// group-metadata round-trip:
+//
+//   - antidelete retention excludes group admins, so it always needs the
+//     sender's live flag;
+//   - otherwise the verdict is probed optimistically (sender not admin, bot
+//     admin). Sender-admin only widens the bypass and bot-admin only disables
+//     the delete/kick family, so an optimistic ActionNone stays None for every
+//     real combination; anything else must fetch the real facts.
+func needsLiveGroupAdmin(features store.GroupFeatures, env ingest.Envelope, gate groupGate) bool {
+	if features.Antidelete {
 		return true
 	}
-	if f.Mute || f.OnlyAdmin || f.Antitagall {
-		return true
-	}
-	if f.Antibot || f.Antitoxic || f.AntiIMG || f.AntiVID || f.AntiVoice ||
-		f.AntiDoc || f.AntiStk || f.AntiStkPk || f.AntiAud || f.Antitagsw || f.Antidelete {
-		return true
-	}
-	return false
+	probe := gate
+	probe.SenderIsAdmin = false
+	probe.BotIsAdmin = true
+	return EvaluateGroupFeatures(features, env, probe).Action != groups.ActionNone
 }
 
 // blacklistContains reports whether sender matches any stored blacklist entry.

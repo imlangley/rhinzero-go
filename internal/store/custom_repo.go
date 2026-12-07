@@ -586,17 +586,3 @@ func (db *DB) DeleteCustomMediaCommand(ctx context.Context, chatJID, mediaHash s
 		return nil
 	})
 }
-
-// DeleteChatCustom purges every custom row for one chat. The parent calls it
-// when a group is disabled or the bot leaves; it never touches other chats.
-func (db *DB) DeleteChatCustom(ctx context.Context, chatJID string) error {
-	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM custom_responses WHERE chat_jid = ?`, chatJID); err != nil {
-			return fmt.Errorf("store: purge custom responses: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM custom_media_cmds WHERE chat_jid = ?`, chatJID); err != nil {
-			return fmt.Errorf("store: purge custom media cmds: %w", err)
-		}
-		return nil
-	})
-}

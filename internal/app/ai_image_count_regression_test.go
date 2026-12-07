@@ -22,6 +22,19 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// actionBySource resolves one catalog descriptor by source, since the package
+// no longer exposes a Lookup helper. Test-only; the loop is local to this file.
+func actionBySource(t *testing.T, source string) actions.Descriptor {
+	t.Helper()
+	for _, d := range actions.All() {
+		if d.Source == source {
+			return d
+		}
+	}
+	t.Fatalf("missing action %q", source)
+	return actions.Descriptor{}
+}
+
 // ── hermetic search transport ──────────────────────────────────────────────
 
 // searchTransport answers every provider call with a fixture that has more
@@ -172,7 +185,7 @@ func TestAIActionSearchAmountMappedSources(t *testing.T) {
 	}
 	for _, source := range sources {
 		t.Run(source, func(t *testing.T) {
-			req, err := actions.Build(source, json.RawMessage(`{"query":"sakura","amount":10}`))
+			req, err := actionBySource(t, source).Build(json.RawMessage(`{"query":"sakura","amount":10}`))
 			if err != nil {
 				t.Fatalf("Build: %v", err)
 			}
@@ -183,7 +196,7 @@ func TestAIActionSearchAmountMappedSources(t *testing.T) {
 			if len(inv.Args) != 3 || inv.Args[0] != "--geser" || inv.Args[1] != "10" || inv.Args[2] != "sakura" {
 				t.Fatalf("args=%q", inv.Args)
 			}
-			req, err = actions.Build(source, json.RawMessage(`{"query":"sakura"}`))
+			req, err = actionBySource(t, source).Build(json.RawMessage(`{"query":"sakura"}`))
 			if err != nil {
 				t.Fatalf("Build absent: %v", err)
 			}

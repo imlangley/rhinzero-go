@@ -268,6 +268,28 @@ func BenchmarkLocalToolNormalizeSearchArgs(b *testing.B) {
 	}
 }
 
+// BenchmarkLocalToolSearchQueryVariants covers the query rewrite pipeline
+// (filler/entity normalization, date hints, person variants) with static
+// precompiled patterns; no provider call is made.
+func BenchmarkLocalToolSearchQueryVariants(b *testing.B) {
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	queries := []string{
+		"  cek harga   emas hari ini dong  ",
+		"jadwal piala dunia argentina vs spanyol",
+		"berita terbaru gempa kemarin",
+		"siapa profil Budi Santoso alumni SMK",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, q := range queries {
+			if len(buildSearchQueryVariants(q, now)) == 0 {
+				b.Fatalf("no variants for %q", q)
+			}
+		}
+	}
+}
+
 func BenchmarkLocalToolNormalizeWebFetchArgs(b *testing.B) {
 	raw := json.RawMessage(`{
 		"urls":["https://example.com/a","https://example.com/a","https://example.com/b"],
@@ -491,6 +513,10 @@ func TestBenchToolInventory(t *testing.T) {
 	sort.Slice(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })
 
 	inv := localBenchInventory{GeneratedBy: "TestBenchToolInventory", Mode: "production_style_catalog"}
+	descriptors := make(map[string]actions.Descriptor)
+	for _, d := range actions.All() {
+		descriptors[d.Source] = d
+	}
 	for _, spec := range specs {
 		kind := "base"
 		source := spec.Name
@@ -504,7 +530,7 @@ func TestBenchToolInventory(t *testing.T) {
 		if bridgeNames[spec.Name] {
 			entry.Kind = "bridge"
 			entry.Source = strings.TrimPrefix(spec.Name, "action_")
-			if d, ok := actions.Lookup(entry.Source); ok {
+			if d, ok := descriptors[entry.Source]; ok {
 				entry.Command = d.Command
 				entry.Output = d.Output
 				entry.Native = d.Native

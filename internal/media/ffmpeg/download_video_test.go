@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/media"
 )
@@ -900,6 +901,105 @@ func TestPreparedVideoRejectsMissingVideoPackets(t *testing.T) {
 	}
 	if inline || got != source {
 		t.Fatalf("incomplete packets inline=%v path=%q, want false %q", inline, got, source)
+	}
+}
+
+// TestOutputProbeArgsLayout pins the combined output probe: one process that
+// carries the metadata fields, the packet count, and the demuxer whitelist, with
+// every stream kept so the audio codec check still sees them all.
+func TestOutputProbeArgsLayout(t *testing.T) {
+	args := outputProbeArgs("prepared.mp4")
+	if !burikArgsContainPair(args, "-format_whitelist", burikFormatWhitelist) {
+		t.Fatalf("args lack the demuxer whitelist: %v", args)
+	}
+	if !slices.Contains(args, "-count_packets") {
+		t.Fatalf("args lack -count_packets: %v", args)
+	}
+	if slices.Contains(args, "-select_streams") {
+		t.Fatalf("args must keep every stream for the audio check: %v", args)
+	}
+	idx := argIndex(args, "-show_entries")
+	if idx < 0 || idx+1 >= len(args) {
+		t.Fatalf("args lack -show_entries: %v", args)
+	}
+	entries := args[idx+1]
+	for _, field := range []string{"nb_read_packets", "codec_type", "codec_name", "pix_fmt", "format=duration"} {
+		if !strings.Contains(entries, field) {
+			t.Fatalf("show_entries %q lacks %q", entries, field)
+		}
+	}
+	if input := argIndex(args, "-i"); input >= 0 {
+		t.Fatal("the trailing path is the input, not -i")
+	}
+}
+
+// TestParseOutputProbe pins the fail-closed parse: valid JSON yields the first
+// video packet count and all audio codecs, truncated JSON is an error, and a
+// video stream without a count is an error rather than a silent zero.
+func TestParseOutputProbe(t *testing.T) {
+	valid := `{"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","nb_read_packets":"42"},{"codec_type":"audio","codec_name":"aac"}],"format":{"duration":"10.0","format_name":"mov"}}`
+	info, packets, err := parseOutputProbe([]byte(valid))
+	if err != nil {
+		t.Fatalf("valid: %v", err)
+	}
+	if packets != 42 || !info.HasVideo || !info.HasAudio || len(info.AudioCodecs) != 1 || info.AudioCodecs[0] != "aac" {
+		t.Fatalf("valid parse = packets %d info %+v", packets, info)
+	}
+	if !info.HasDuration || info.DurationSec != 10 {
+		t.Fatalf("duration = %v/%v", info.HasDuration, info.DurationSec)
+	}
+	// ffprobe may emit the count as a JSON string or a bare number; both parse.
+	if _, packets, err := parseOutputProbe([]byte(`{"streams":[{"codec_type":"video","nb_read_packets":7}]}`)); err != nil || packets != 7 {
+		t.Fatalf("numeric packet count = %d/%v, want 7/nil", packets, err)
+	}
+
+	if _, _, err := parseOutputProbe([]byte(`{"streams":[{"codec_type":"video"`)); err == nil {
+		t.Fatal("truncated JSON must fail closed")
+	}
+	if _, _, err := parseOutputProbe([]byte(`{"streams":[{"codec_type":"video","codec_name":"h264"}]}`)); err == nil {
+		t.Fatal("a video stream without a packet count must fail closed")
+	}
+	if _, _, err := parseOutputProbe([]byte(`{"streams":[{"codec_type":"video","nb_read_packets":"-1"}]}`)); err == nil {
+		t.Fatal("a negative packet count must fail closed")
+	}
+	// No video stream yields zero packets, which videoPacketsComplete rejects.
+	if _, packets, err := parseOutputProbe([]byte(`{"streams":[{"codec_type":"audio","codec_name":"aac"}]}`)); err != nil || packets != 0 {
+		t.Fatalf("no-video parse = %d/%v, want 0/nil", packets, err)
+	}
+}
+
+// TestProbeOutputCompleteMatchesPacketCount proves the combined probe's packet
+// count equals the dedicated counter on a real file, so folding the two probes
+// into one process did not change completeness detection.
+func TestProbeOutputCompleteMatchesPacketCount(t *testing.T) {
+	r := requireFFmpeg(t)
+	requireFFprobe(t)
+	path := renderVideoFile(t, r, filepath.Join(t.TempDir(), "probe.mp4"),
+		"-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-f", "mp4")
+	want, err := countDownloadVideoPackets(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, got, err := probeOutputComplete(context.Background(), path)
+	if err != nil {
+		t.Fatalf("combined probe: %v", err)
+	}
+	if !info.HasVideo || got != want {
+		t.Fatalf("combined packets = %d, want %d (info %+v)", got, want, info)
+	}
+}
+
+// TestDownloadPacketBudgetCoversFullScan pins the packet-enumeration budget. A
+// full-file -count_packets scan can exceed the 15s header-probe budget; a
+// shorter budget would abort a slow scan and fall a valid transformed file back
+// to a document, so it must stay at a full minute above the header-probe cap.
+func TestDownloadPacketBudgetCoversFullScan(t *testing.T) {
+	if downloadPacketTimeout < time.Minute {
+		t.Fatalf("packet budget %v is below one minute; a slow full scan would abort", downloadPacketTimeout)
+	}
+	if downloadPacketTimeout <= time.Duration(maxProbeSeconds)*time.Second {
+		t.Fatalf("packet budget %v must exceed the %ds header-probe budget", downloadPacketTimeout, maxProbeSeconds)
 	}
 }
 

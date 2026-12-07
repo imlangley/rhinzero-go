@@ -137,9 +137,9 @@ func TestAIParityResetBulkOwnerBarrier(t *testing.T) {
 	}
 }
 
-// TestAIParityConfirmPendingBounded: successful offers never grow `order`
-// without bound, capacity rejects cleanly (no half Ya/Batal pair), and expiry
-// is compacted before the next append.
+// TestAIParityConfirmPendingBounded: successful offers never grow the pending
+// map without bound, capacity rejects cleanly (no half Ya/Batal pair), and
+// expiry is pruned before the next append.
 func TestAIParityConfirmPendingBounded(t *testing.T) {
 	h := aiConfirmHarness(t)
 	h.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error { return nil })
@@ -154,8 +154,8 @@ func TestAIParityConfirmPendingBounded(t *testing.T) {
 	}
 	c := h.deps.Confirms
 	c.mu.Lock()
-	if len(c.pending) > aiConfirmMax || len(c.order) > aiConfirmMax || len(c.order) != len(c.pending) {
-		t.Fatalf("pending=%d order=%d, want equal and <=%d", len(c.pending), len(c.order), aiConfirmMax)
+	if len(c.pending) > aiConfirmMax {
+		t.Fatalf("pending=%d, want <=%d", len(c.pending), aiConfirmMax)
 	}
 	if accepted != aiConfirmMax/2 {
 		t.Fatalf("accepted=%d offers, want %d full pairs", accepted, aiConfirmMax/2)
@@ -179,8 +179,8 @@ func TestAIParityConfirmPendingBounded(t *testing.T) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.pending) != 2 || len(c.order) != 2 {
-		t.Fatalf("after expiry pending=%d order=%d, want 2/2", len(c.pending), len(c.order))
+	if len(c.pending) != 2 {
+		t.Fatalf("after expiry pending=%d, want 2", len(c.pending))
 	}
 }
 

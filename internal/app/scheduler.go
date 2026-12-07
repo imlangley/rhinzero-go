@@ -330,8 +330,8 @@ func (s *scheduler) tryAI(chat string, job func(context.Context)) bool {
 }
 
 // submit runs job on the chosen lane. busy runs on the control lane (no credit
-// reservation) when the AI lane is saturated. A stopped scheduler accepts
-// nothing (the frame is dropped, never queued after cancellation).
+// reservation) when the AI or ordinary lane is saturated. A stopped scheduler
+// accepts nothing (the frame is dropped, never queued after cancellation).
 func (s *scheduler) submit(l lane, chat string, job, busy func(context.Context)) {
 	switch l {
 	case laneAI:
@@ -341,7 +341,17 @@ func (s *scheduler) submit(l lane, chat string, job, busy func(context.Context))
 	case laneControl:
 		s.submitControl(job)
 	default:
-		s.submitOrdinary(job)
+		// A live frame must never block the serial whatsmeow stream on a full
+		// media lane: answer on control instead. A nil busy (no live caller
+		// passes one now) keeps the bounded backpressure so a frame is never
+		// dropped without its dedupe journal.
+		if busy == nil {
+			s.submitOrdinary(job)
+			return
+		}
+		if !s.tryOrdinary(job) {
+			s.submitControl(busy)
+		}
 	}
 }
 
@@ -353,6 +363,29 @@ func (s *scheduler) submitControl(job func(context.Context)) { s.enqueue(s.contr
 // submitOrdinary enqueues on the ordinary (media) lane with the same
 // cancellation-aware backpressure.
 func (s *scheduler) submitOrdinary(job func(context.Context)) { s.enqueue(s.ordinary, job) }
+
+// tryOrdinary is the non-blocking ordinary admission used by the live path:
+// false means the lane is full (or the scheduler stopped) and the caller serves
+// the frame with its busy fallback instead of blocking the WA stream. The
+// drained/ctx check and the insert share s.mu with drainQueues.
+func (s *scheduler) tryOrdinary(job func(context.Context)) bool {
+	if job == nil {
+		return true
+	}
+	s.mu.Lock()
+	if s.drained || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return false
+	}
+	select {
+	case s.ordinary <- job:
+		s.mu.Unlock()
+		return true
+	default:
+		s.mu.Unlock()
+		return false
+	}
+}
 
 // enqueue adds job to a lane, refusing once the scheduler is cancelled or has
 // already drained. The ctx/drained check and the send share s.mu with

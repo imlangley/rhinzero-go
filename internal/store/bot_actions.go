@@ -38,10 +38,6 @@ CREATE INDEX idx_bot_actions_recent
 CREATE INDEX idx_bot_actions_expiry ON bot_actions(created_at);
 `
 
-// BotActionsClearSQL is the bound delete a caller can run inside its own reset
-// transaction; ClearBotActions wraps it in a standalone write transaction.
-const BotActionsClearSQL = `DELETE FROM bot_actions WHERE chat_jid = ?`
-
 const (
 	// BotActionTTL matches v1 actionMemory's one-hour retention.
 	BotActionTTL = time.Hour
@@ -152,25 +148,4 @@ func (db *DB) ListBotActions(ctx context.Context, chatJID, requesterJID string) 
 		out = append(out, rec)
 	}
 	return out, rows.Err()
-}
-
-// ClearBotActions removes every bot-action row for one chat. The parent may call
-// it inside its own reset transaction if a reset should drop AI action memory.
-func (db *DB) ClearBotActions(ctx context.Context, chatJID string) (int64, error) {
-	var removed int64
-	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, BotActionsClearSQL, strings.TrimSpace(chatJID))
-		if err != nil {
-			return fmt.Errorf("store: clear bot actions: %w", err)
-		}
-		removed, err = res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("store: clear bot action count: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	return removed, nil
 }

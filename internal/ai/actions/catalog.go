@@ -166,25 +166,6 @@ func All() []Descriptor {
 	return out
 }
 
-// Lookup finds one descriptor by source key.
-func Lookup(source string) (Descriptor, bool) {
-	for _, d := range catalog {
-		if d.Source == source {
-			return d, true
-		}
-	}
-	return Descriptor{}, false
-}
-
-// Build validates one source action's raw JSON.
-func Build(source string, raw json.RawMessage) (Request, error) {
-	d, ok := Lookup(source)
-	if !ok {
-		return Request{}, fmt.Errorf("unknown action %q", source)
-	}
-	return d.Build(raw)
-}
-
 // ── field constructors ─────────────────────────────────────────────────────
 
 func text(name, desc string, required bool) Field {

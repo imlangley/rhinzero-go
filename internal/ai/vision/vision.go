@@ -244,7 +244,7 @@ func RunImageEdit(ctx context.Context, ep ai.ImageEditProvider, presetOrEdit, fr
 	if prompt == "" {
 		return ai.ImageEditResponse{}, errors.New("vision: prompt required")
 	}
-	req := ai.ImageEditRequest{Prompt: prompt, MaxImages: 1}
+	req := ai.ImageEditRequest{Prompt: prompt}
 	if gen, ok := ai.ImageGenerationFromContext(ctx); ok {
 		req.Generation = &gen
 	}

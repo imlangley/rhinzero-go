@@ -260,6 +260,114 @@ func TestSchedulerSaturatedAIReportsBusyNoReserve(t *testing.T) {
 	}
 }
 
+// TestSchedulerSaturatedOrdinaryServesBusyWithoutBlocking pins the live-path
+// fix: with both ordinary workers held and the queue at capacity, submit must
+// return at once and run the busy fallback on the control lane, instead of
+// blocking the serial whatsmeow stream (the old backpressure).
+func TestSchedulerSaturatedOrdinaryServesBusyWithoutBlocking(t *testing.T) {
+	s := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
+	release := make(chan struct{})
+	defer func() {
+		close(release)
+		if err := s.close(context.Background()); err != nil {
+			t.Fatalf("join: %v", err)
+		}
+	}()
+
+	started := make(chan struct{}, schedOrdinaryWorkers)
+	block := func(context.Context) { started <- struct{}{}; <-release }
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		s.submitOrdinary(block)
+	}
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("an ordinary worker never started; cannot saturate the lane")
+		}
+	}
+	for i := 0; i < schedOrdinaryCap; i++ {
+		s.submitOrdinary(func(context.Context) {})
+	}
+
+	jobRan := make(chan struct{}, 1)
+	busyRan := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.submit(laneOrdinary, "chat",
+			func(context.Context) { jobRan <- struct{}{} },
+			func(context.Context) { busyRan <- struct{}{} })
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("submit blocked the WA pump on a saturated ordinary lane")
+	}
+	select {
+	case <-busyRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("saturated ordinary lane did not fall back to the busy control path")
+	}
+	select {
+	case <-jobRan:
+		t.Fatal("a job rejected by a full ordinary lane still ran")
+	default:
+	}
+}
+
+// TestSchedulerOrdinaryNilBusyKeepsBackpressure pins the defensive half: a
+// submit without a busy fallback (no live caller passes nil now) keeps the
+// bounded backpressure instead of dropping the frame, so its dedupe entry is
+// never stranded without a journal.
+func TestSchedulerOrdinaryNilBusyKeepsBackpressure(t *testing.T) {
+	s := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer func() {
+		unblock()
+		if err := s.close(context.Background()); err != nil {
+			t.Fatalf("join: %v", err)
+		}
+	}()
+
+	started := make(chan struct{}, schedOrdinaryWorkers)
+	block := func(context.Context) { started <- struct{}{}; <-release }
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		s.submitOrdinary(block)
+	}
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		<-started
+	}
+	for i := 0; i < schedOrdinaryCap; i++ {
+		s.submitOrdinary(func(context.Context) {})
+	}
+
+	ran := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.submit(laneOrdinary, "chat", func(context.Context) { ran <- struct{}{} }, nil)
+	}()
+	select {
+	case <-done:
+		t.Fatal("nil-busy submit did not backpressure a full ordinary lane")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("backpressured submit never admitted after the lane drained")
+	}
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("admitted job never ran")
+	}
+}
+
 // TestSchedulerSubmitAfterCloseIsDropped proves no admission after close and no
 // queued work runs: submit is a no-op once the scheduler is stopped.
 func TestSchedulerSubmitAfterCloseIsDropped(t *testing.T) {
@@ -273,6 +381,9 @@ func TestSchedulerSubmitAfterCloseIsDropped(t *testing.T) {
 	s.submitOrdinary(func(context.Context) { ran <- struct{}{} })
 	if s.tryAI("chat", func(context.Context) { ran <- struct{}{} }) {
 		t.Fatal("tryAI admitted work after close")
+	}
+	if s.tryOrdinary(func(context.Context) { ran <- struct{}{} }) {
+		t.Fatal("tryOrdinary admitted work after close")
 	}
 	select {
 	case <-ran:

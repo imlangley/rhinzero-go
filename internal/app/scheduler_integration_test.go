@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -298,6 +299,54 @@ func TestBusyReplyNilSurfaceJournalsFailure(t *testing.T) {
 	a.replyBusy(context.Background(), a.Deduper, a.Dispatcher, env)
 	if got := a.Deduper.Acquire(env.ChatJID, env.MessageID, time.Now()); got != ingest.AcquireRetry {
 		t.Fatalf("dedupe after nil-surface busy = %v, want AcquireRetry (failed)", got)
+	}
+}
+
+// TestScheduledOrdinarySaturationBusyJournalsServed proves the live path no
+// longer blocks the WA stream on a full media lane: the admitted frame is
+// answered with the existing busy notice on control, journaled served (a
+// redelivery is a duplicate) and never dispatched (so no credit/count moves).
+func TestScheduledOrdinarySaturationBusyJournalsServed(t *testing.T) {
+	a := scheduledApp(t)
+	reply := &waitingReply{got: make(chan string, 4)}
+	a.Dispatcher.Reply = reply
+
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{}, schedOrdinaryWorkers)
+	block := func(context.Context) { started <- struct{}{}; <-release }
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		a.sched.submitOrdinary(block)
+	}
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		<-started
+	}
+	for i := 0; i < schedOrdinaryCap; i++ {
+		a.sched.submitOrdinary(func(context.Context) {})
+	}
+
+	chat := "6282223334444@s.whatsapp.net"
+	sender := "6281111111111@s.whatsapp.net"
+	// .brat is a media (ordinary) command; saturation must answer busy instead
+	// of running it (a real run would send its own usage/hint text).
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("SAT1", chat, sender, ".brat halo")); got != dispatch.ResultOK {
+		t.Fatalf("admit on a saturated ordinary lane = %v, want ResultOK", got)
+	}
+	select {
+	case text := <-reply.got:
+		if !strings.Contains(text, "lagi ramai") {
+			t.Fatalf("saturated ordinary reply = %q, want the busy notice", text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("saturated ordinary frame produced no busy reply")
+	}
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("SAT1", chat, sender, ".brat halo")); got != dispatch.ResultDuplicate {
+		t.Fatalf("redelivered saturated frame = %v, want ResultDuplicate (journaled served)", got)
+	}
+	select {
+	case text := <-reply.got:
+		t.Fatalf("duplicate saturated frame produced a second reply %q", text)
+	case <-time.After(150 * time.Millisecond):
 	}
 }
 

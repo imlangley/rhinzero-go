@@ -59,6 +59,42 @@ var (
 	rankPenaltyRe     = regexp.MustCompile(`(?i)\b(preview|prediction|live\s*stream|sign\s*in|log\s*in)\b`)
 )
 
+// Query-shaping patterns run on every search and every variant; compiling them
+// once keeps per-call work out of the request path.
+var (
+	personQuoteCaptureRe = regexp.MustCompile(`"([^"]{3,80})"`)
+	personNameJunkRe     = regexp.MustCompile(`[^\p{L}\p{N}\s'-]`)
+	personNameCueRe      = regexp.MustCompile(`(?i)\b(cari|tau|tentang|about|di|internet|gue|saya|aku|semua|aja|lulusan)\b`)
+	hariIniSpaceRe       = regexp.MustCompile(`(?i)\bhari\s+ini\b`)
+	waMentionRe          = regexp.MustCompile(`(?i)@\d{5,}|@s\.whatsapp\.net|@g\.us|@lid\b`)
+	longDigitsRe         = regexp.MustCompile(`\b\d{10,15}\b`)
+	stopWordRe           = regexp.MustCompile(`(?i)\b(yang|itu|ini|dengan|pada|di|ke|ama|sama)\b`)
+	multiQuoteRe         = regexp.MustCompile(`"{3,}`)
+	doubleQuoteRe        = regexp.MustCompile(`""+`)
+	yearTokenRe          = regexp.MustCompile(`\b20\d{2}\b`)
+	yesterdayCueRe       = regexp.MustCompile(`(?i)\b(kemarin|kemaren|kmrn|yesterday|tdi|tadi|barusan)\b`)
+	todayCueRe           = regexp.MustCompile(`(?i)\b(hari\s*ini|today|sekarang)\b`)
+	variantStopWordRe    = regexp.MustCompile(`(?i)\b(yang|dari|untuk|dengan|karena|pada|adalah|akan|sudah|udah|itu|ini|dia|mereka|kami|kita|sebuah|para)\b`)
+	personContextCueRe   = regexp.MustCompile(`(?i)\b(cari|tau|tentang|about|di|internet|gue|saya|aku|semua|aja|lulusan|siapa|profil)\b`)
+	quotedSpanRe         = regexp.MustCompile(`"([^"]+)"`)
+	countrySeparatorRe   = regexp.MustCompile(`[_-]+`)
+)
+
+// searchEntityReplacements is the v1 entity normalization table, compiled once.
+var searchEntityReplacements = []struct {
+	re *regexp.Regexp
+	to string
+}{
+	{regexp.MustCompile(`(?i)\bargen(?:tina)?\b`), "Argentina"},
+	{regexp.MustCompile(`(?i)\bspanyol\b|\bspain\b`), "Spain"},
+	{regexp.MustCompile(`(?i)\b(?:vs\.?|versus|melawan|lawan|ama|sama)\b`), "vs"},
+	{regexp.MustCompile(`(?i)\bpiala\s*dunia\b`), "World Cup"},
+	{regexp.MustCompile(`(?i)\bpertandingan\b`), "match"},
+	{regexp.MustCompile(`(?i)\bhasil\b`), "result"},
+	{regexp.MustCompile(`(?i)\bskor\b`), "score"},
+	{regexp.MustCompile(`(?i)\bstatistik\b`), "stats"},
+}
+
 func isFreshnessSensitiveQuery(q string) bool { return freshnessQueryRe.MatchString(q) }
 func isPriceSensitiveQuery(q string) bool     { return priceSensitiveRe.MatchString(q) }
 func isPriceLikeIntent(q string) bool         { return priceLikeRe.MatchString(q) }
@@ -104,14 +140,14 @@ func isPersonOsintQuery(q string) bool {
 // extractPersonNameCore ports v1 webTools.js:566-581.
 func extractPersonNameCore(query string) string {
 	value := strings.TrimSpace(query)
-	if m := regexp.MustCompile(`"([^"]{3,80})"`).FindStringSubmatch(value); len(m) > 1 {
+	if m := personQuoteCaptureRe.FindStringSubmatch(value); len(m) > 1 {
 		return strings.TrimSpace(m[1])
 	}
 	if m := entityQuoteRe.FindString(value); m != "" {
 		return strings.TrimSpace(m)
 	}
-	loose := regexp.MustCompile(`[^\p{L}\p{N}\s'-]`).ReplaceAllString(value, " ")
-	loose = regexp.MustCompile(`(?i)\b(cari|tau|tentang|about|di|internet|gue|saya|aku|semua|aja|lulusan)\b`).ReplaceAllString(loose, " ")
+	loose := personNameJunkRe.ReplaceAllString(value, " ")
+	loose = personNameCueRe.ReplaceAllString(loose, " ")
 	parts := strings.Fields(loose)
 	if len(parts) >= 2 && len(parts) <= 5 {
 		if len(parts) > 4 {
@@ -137,27 +173,18 @@ func requiresLiveWebSearch(q string) bool {
 
 func stripSearchFillers(q string) string {
 	out := q
-	out = regexp.MustCompile(`(?i)\bhari\s+ini\b`).ReplaceAllString(out, " hari ini ")
-	out = regexp.MustCompile(`(?i)@\d{5,}|@s\.whatsapp\.net|@g\.us|@lid\b`).ReplaceAllString(out, " ")
-	out = regexp.MustCompile(`\b\d{10,15}\b`).ReplaceAllString(out, " ")
+	out = hariIniSpaceRe.ReplaceAllString(out, " hari ini ")
+	out = waMentionRe.ReplaceAllString(out, " ")
+	out = longDigitsRe.ReplaceAllString(out, " ")
 	out = questionFillerRe.ReplaceAllString(out, "")
 	out = fillerRe.ReplaceAllString(out, " ")
-	out = regexp.MustCompile(`(?i)\b(yang|itu|ini|dengan|pada|di|ke|ama|sama)\b`).ReplaceAllString(out, " ")
+	out = stopWordRe.ReplaceAllString(out, " ")
 	return strings.Join(strings.Fields(out), " ")
 }
 
 func normalizeSearchEntities(q string) string {
-	repl := []struct {
-		re string
-		to string
-	}{
-		{`(?i)\bargen(?:tina)?\b`, "Argentina"}, {`(?i)\bspanyol\b|\bspain\b`, "Spain"},
-		{`(?i)\b(?:vs\.?|versus|melawan|lawan|ama|sama)\b`, "vs"},
-		{`(?i)\bpiala\s*dunia\b`, "World Cup"}, {`(?i)\bpertandingan\b`, "match"},
-		{`(?i)\bhasil\b`, "result"}, {`(?i)\bskor\b`, "score"}, {`(?i)\bstatistik\b`, "stats"},
-	}
-	for _, r := range repl {
-		q = regexp.MustCompile(r.re).ReplaceAllString(q, r.to)
+	for _, r := range searchEntityReplacements {
+		q = r.re.ReplaceAllString(q, r.to)
 	}
 	return strings.Join(strings.Fields(q), " ")
 }
@@ -169,8 +196,8 @@ func optimizeSearchQuery(q string) string {
 func dropSpeculativeCausalClause(q string) string { return causalClauseRe.ReplaceAllString(q, "") }
 
 func normalizeQuotedQuery(q string) string {
-	q = regexp.MustCompile(`"{3,}`).ReplaceAllString(q, `"`)
-	q = regexp.MustCompile(`""+`).ReplaceAllString(q, `"`)
+	q = multiQuoteRe.ReplaceAllString(q, `"`)
+	q = doubleQuoteRe.ReplaceAllString(q, `"`)
 	return strings.Join(strings.Fields(q), " ")
 }
 
@@ -228,12 +255,12 @@ func buildSearchQueryVariants(query string, now time.Time) []string {
 	if requiresLiveWebSearch(original) || isFreshnessSensitiveQuery(original) {
 		today, yesterday, year := resolveRelativeDateHints(now)
 		core := primary
-		if !regexp.MustCompile(`\b20\d{2}\b`).MatchString(core) {
+		if !yearTokenRe.MatchString(core) {
 			push(fmt.Sprintf("%s %d", core, year))
 		}
-		if regexp.MustCompile(`(?i)\b(kemarin|kemaren|kmrn|yesterday|tdi|tadi|barusan)\b`).MatchString(original) {
+		if yesterdayCueRe.MatchString(original) {
 			push(core + " " + yesterday)
-		} else if regexp.MustCompile(`(?i)\b(hari\s*ini|today|sekarang)\b`).MatchString(original) {
+		} else if todayCueRe.MatchString(original) {
 			push(core + " " + today)
 		}
 	}
@@ -241,13 +268,13 @@ func buildSearchQueryVariants(query string, now time.Time) []string {
 	for _, syn := range expandTopicSynonyms(original) {
 		push(syn)
 	}
-	push(regexp.MustCompile(`(?i)\b(yang|dari|untuk|dengan|karena|pada|adalah|akan|sudah|udah|itu|ini|dia|mereka|kami|kita|sebuah|para)\b`).ReplaceAllString(primary, " "))
+	push(variantStopWordRe.ReplaceAllString(primary, " "))
 	if isPersonOsintQuery(original) {
 		if personName := extractPersonNameCore(original); personName != "" {
 			nameQ := `"` + personName + `"`
 			push(nameQ)
 			contextBits := strings.TrimSpace(strings.ReplaceAll(primary, personName, " "))
-			contextBits = regexp.MustCompile(`(?i)\b(cari|tau|tentang|about|di|internet|gue|saya|aku|semua|aja|lulusan|siapa|profil)\b`).ReplaceAllString(contextBits, " ")
+			contextBits = personContextCueRe.ReplaceAllString(contextBits, " ")
 			contextBits = strings.Join(strings.Fields(contextBits), " ")
 			if contextBits != "" {
 				push(nameQ + " " + contextBits)
@@ -290,7 +317,7 @@ func buildSearchEmptyRetryVariants(query string, tried []string, now time.Time) 
 	stripped := optimizeSearchQuery(stripSearchFillers(dropSpeculativeCausalClause(query)))
 	push(stripped)
 	push(strings.ReplaceAll(stripped, `"`, ""))
-	push(regexp.MustCompile(`"([^"]+)"`).ReplaceAllString(stripped, "$1"))
+	push(quotedSpanRe.ReplaceAllString(stripped, "$1"))
 	if isPersonOsintQuery(query) {
 		if personName := extractPersonNameCore(query); personName != "" {
 			nameQ := `"` + personName + `"`
@@ -362,7 +389,7 @@ func normalizeSearchCountry(raw, searchType string) string {
 		return ""
 	}
 	c := strings.ToLower(strings.TrimSpace(raw))
-	c = regexp.MustCompile(`[_-]+`).ReplaceAllString(c, " ")
+	c = countrySeparatorRe.ReplaceAllString(c, " ")
 	c = strings.Join(strings.Fields(c), " ")
 	switch c {
 	case "", "null", "undefined", "none", "global", "world", "ww":

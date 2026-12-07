@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -83,6 +84,99 @@ func TestStickerReplyDMSendsOneQuotedStickerAndDedupe(t *testing.T) {
 	}
 	if len(sender.snapshot()) != 1 {
 		t.Fatal("redelivery sent a second sticker")
+	}
+}
+
+// busyStickerReply records sticker sends (embedded fake) and signals each text
+// so the saturated path can be awaited without polling.
+type busyStickerReply struct {
+	followUpSenderFake
+	texts chan string
+}
+
+func (r *busyStickerReply) ReplyText(_ context.Context, _, _, _, text string) error {
+	select {
+	case r.texts <- text:
+	default:
+	}
+	return nil
+}
+
+// TestStickerReplySaturatedOrdinaryBusyNoEffect proves the passive sticker frame
+// can never block the serial WA stream: with the media lane full it gets ONE
+// bounded busy reply, sends no cached sticker and takes no credit lease; a
+// redelivery is terminal and a later control command still runs.
+func TestStickerReplySaturatedOrdinaryBusyNoEffect(t *testing.T) {
+	a, _, _ := stickerApp(t)
+	reply := &busyStickerReply{texts: make(chan string, 8)}
+	a.Dispatcher.Reply = reply
+	a.mu.Lock()
+	a.sched = newScheduler(context.Background(), a.Logger)
+	a.mu.Unlock()
+
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{}, schedOrdinaryWorkers)
+	block := func(context.Context) { started <- struct{}{}; <-release }
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		a.sched.submitOrdinary(block)
+	}
+	for i := 0; i < schedOrdinaryWorkers; i++ {
+		<-started
+	}
+	for i := 0; i < schedOrdinaryCap; i++ {
+		a.sched.submitOrdinary(func(context.Context) {})
+	}
+
+	chat := "6282223334444@s.whatsapp.net"
+	senderJID := "6281111111111@s.whatsapp.net"
+	if _, err := a.Store.GetOrCreateProfile(context.Background(), senderJID, "Tester"); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	evt := stickerEvent("sticker-busy", chat, senderJID, false, nil)
+	if got := a.HandleInboundMessage(context.Background(), evt); got != dispatch.ResultOK {
+		t.Fatalf("admit = %v, want OK", got)
+	}
+	select {
+	case text := <-reply.texts:
+		if !strings.Contains(text, "lagi ramai") {
+			t.Fatalf("saturated sticker reply = %q, want the busy notice", text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("saturated sticker frame produced no busy reply")
+	}
+	if sends := reply.snapshot(); len(sends) != 0 {
+		t.Fatalf("saturated sticker frame sent %+v, want none", sends)
+	}
+	if rows := passiveLedger(t, a); len(rows) != 0 {
+		t.Fatalf("saturated sticker frame took %d credit leases", len(rows))
+	}
+
+	// Redelivery is terminal: no second reply and no sticker.
+	if got := a.HandleInboundMessage(context.Background(), evt); got != dispatch.ResultDuplicate {
+		t.Fatalf("redelivery = %v, want Duplicate", got)
+	}
+	if n := passiveCommandCount(t, a, senderJID); n != 0 {
+		t.Fatalf("saturated sticker frame counted %d commands", n)
+	}
+
+	// Control stays responsive while the ordinary lane is still full.
+	if got := a.HandleInboundMessage(context.Background(), dmEvent("menu-after-sticker", chat, senderJID, ".menu")); got != dispatch.ResultOK {
+		t.Fatalf(".menu admit = %v, want OK", got)
+	}
+	select {
+	case text := <-reply.texts:
+		if strings.Contains(text, "lagi ramai") {
+			t.Fatalf("control .menu got the busy notice: %q", text)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal(".menu never replied while the ordinary lane stayed full")
+	}
+	if sends := reply.snapshot(); len(sends) != 0 {
+		t.Fatalf("sticker sends after busy/control = %+v", sends)
+	}
+	if rows := passiveLedger(t, a); len(rows) != 0 {
+		t.Fatalf("credit leases after busy/control = %d", len(rows))
 	}
 }
 

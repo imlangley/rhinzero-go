@@ -82,6 +82,10 @@ func (a *App) stickerReplyStore() followUpStore {
 // dispatchStickerReply runs the branch inline when no scheduler is attached and
 // otherwise on the bounded ordinary lane. The already-admitted dedupe entry is
 // journaled terminal inside the job, which also inherits shutdown cancellation.
+// A full media lane never blocks the serial WA stream: the frame gets the
+// bounded busy notice instead (journals served, sends no cached sticker, takes
+// no credit). The busy closure mirrors scheduleJob's, so a panicking
+// ReplyMessenger still journals the honest failed status.
 func (a *App) dispatchStickerReply(ctx context.Context, sched *scheduler, dispatcher *dispatch.Dispatcher, deduper *ingest.Deduper, env ingest.Envelope) dispatch.Result {
 	job := func(jobCtx context.Context) {
 		defer a.recoverAdmitted(env, deduper)
@@ -90,7 +94,11 @@ func (a *App) dispatchStickerReply(ctx context.Context, sched *scheduler, dispat
 	if sched == nil {
 		return a.handleStickerReply(ctx, dispatcher, deduper, env)
 	}
-	sched.submit(laneOrdinary, env.ChatJID, job, nil)
+	busy := func(busyCtx context.Context) {
+		defer a.recoverAdmitted(env, deduper)
+		a.replyBusy(busyCtx, deduper, dispatcher, env)
+	}
+	sched.submit(laneOrdinary, env.ChatJID, job, busy)
 	return dispatch.ResultOK
 }
 

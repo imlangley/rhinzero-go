@@ -77,7 +77,6 @@ type job struct {
 	run      func(context.Context) error
 	cancel   context.CancelFunc
 	priority Priority
-	seq      uint64
 }
 
 // Queue is a bounded worker pool for download jobs: `concurrency` workers
@@ -95,13 +94,12 @@ type Queue struct {
 	maxQueue    int
 	active      atomic.Int64
 
-	// mu guards pending, closed and seq. Workers block on cond while there is
+	// mu guards pending and closed. Workers block on cond while there is
 	// no work; Submit and Close broadcast instead of busy-waiting.
 	mu      sync.Mutex
 	cond    *sync.Cond
 	pending []*job
 	closed  bool
-	seq     uint64
 
 	// live tracks jobs that have not finished yet (queued + running) so Close
 	// can cancel each one synchronously before it joins the workers. A plain
@@ -226,8 +224,6 @@ func (q *Queue) SubmitPriority(ctx context.Context, rawURL string, priority Prio
 		cancel()
 		return &QueueFullError{Queued: queued, Max: q.maxQueue}
 	}
-	q.seq++
-	j.seq = q.seq
 	at := len(q.pending)
 	for at > 0 && q.pending[at-1].priority < priority {
 		at--
