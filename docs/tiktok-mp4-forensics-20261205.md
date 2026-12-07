@@ -382,20 +382,30 @@ re-testing; SHA-256:
 - `C2-vui60.mp4` `1e1cb96b97ae9a13c332936d2b84317fa607158245af9909a57e52e85caf7e08`
 - baseline `B0-faststart.mp4` `6ff59d059ab1290f9eac47e95be629dbc2184e7f1b0e3f13d525ff5f54d1d20a`
 
-## 7 December: original-document policy and high-specificity detection
+## 7 December: high-specificity detection, then H.264 for the exceptions
 
-The operator superseded selective re-encoding after seeing the added wait:
-detected anomalies must ship as the **original document**, with no decoder,
-video encoder or audio repair. Normal HEVC/H.264 must not be labelled anomalous
-because of padding, multiple `mdat` boxes, `moov` position, or nominal timing.
+The operator first superseded selective re-encoding after seeing the added
+wait, asking for detected anomalies to ship as the original document. That was
+implemented and deployed, then **device-tested**: WhatsApp refused the document
+with its "unusual format" warning. Follow-up candidates that changed nothing in
+the video (faststart copy, audio repair, hvcC tier alignment, VUI 60) were all
+blocked as documents too. Only a re-encode played. So no no-decode delivery
+shape exists for this specimen.
 
-The replacement is deliberately narrow: inspect the first video track's hvcC
-via a bounded `ffprobe -nofind_stream_info -show_data` metadata-only call,
-then recognize underreported Main-tier hvcC with compatible-profile/level
-High-tier VPS **and** SPS. Detection precedes the regular media probe and
-audio decode. The actual source matches; consistent Main/High configurations
-and unusual-but-valid layouts do not match. Missing, unsupported or truncated
-configuration is not evidence of a confirmed anomaly.
+Final policy: a confirmed hvcC defect **or** a codec/pixel format WhatsApp
+cannot take inline is re-encoded to H.264 (ultrafast CRF23, yuv420p, fps
+preserved). Everything else is copy/remux/audio-only. H.264 was chosen over
+HEVC because it is ~5.6x faster to encode on the same clip (1.4s vs 8.3s
+locally), at ~3.4x the file size.
+
+The detector is deliberately narrow: inspect the first video track's hvcC via a
+bounded `ffprobe -nofind_stream_info -show_data` metadata-only call, then
+recognize underreported Main-tier hvcC with compatible-profile/level High-tier
+VPS **and** SPS. Padding, multiple `mdat` boxes, `moov` position and nominal
+VUI differences never trigger anything. The operator's six real files (four
+10-bit HEVC, two H.264) all pass through with zero detections; 10-bit HEVC
+4:2:0 is explicitly supported because the operator confirmed it plays in
+WhatsApp.
 
 This checks one concrete configuration defect, **not** WhatsApp playability.
 The tier-aligned C1/C2 candidates can still fail playback without this defect;

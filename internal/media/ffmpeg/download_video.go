@@ -7,12 +7,14 @@
 // unchanged, a supported source in another container is remuxed with -c copy,
 // and incompatible or malformed audio is re-encoded on its own.
 //
-// One HEVC shape failed to play on the tested device: an hvcC record whose
-// header underreports the tier of its VPS/SPS (see download_hevc.go). That file
-// is never decoded or rewritten; its original bytes ship as a document. Layout
-// padding, VUI frame rates and file names are not treated as defects. Anything
-// the phone would have to decode differently (other pixel formats) stays a
-// document instead of earning a codec claim.
+// Two shapes are re-encoded to H.264 instead of shipped as-is: one specific
+// HEVC configuration defect, an hvcC record whose header underreports the tier
+// of its VPS/SPS (see download_hevc.go), and a codec/pixel format WhatsApp
+// cannot take inline. Device evidence: those original bytes were refused inline
+// as a document while a plain H.264 encode of the same clip played. Everything
+// else keeps its packets: copy, remux, or an audio-only repair. Layout padding,
+// VUI frame rates and file names are not treated as defects, and the detector
+// stays narrow — it is not a playback oracle and may miss other anomalies.
 //
 // Every probe, audio-only decode, packet count and transform here is scoped to
 // burikFormatWhitelist, so an offline playlist (concat/HLS/DASH/M3U/PLS/XSPF)
@@ -28,6 +30,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/media"
@@ -35,19 +38,19 @@ import (
 )
 
 // PrepareDownloadVideoFile prepares one on-disk download for an inline video
-// send. The video track is copied as-is; a detected hvcC tier underreport is
-// shipped as the untouched original document instead of being decoded. The
-// caller checks the 100 MB inline cap before calling and owns cleanup of
-// outputPath's temp directory.
+// send. An already inline-safe MP4 is returned untouched. A detected hvcC tier
+// underreport, or a video codec/pixel format WhatsApp cannot take inline, is
+// re-encoded to H.264 (the only shape device-verified to play); every other
+// source keeps its video packets. The caller checks the 100 MB inline cap before
+// calling and owns cleanup of outputPath's temp directory.
 //
 // It returns inline=true with preparedPath (the original file when nothing had
 // to change, otherwise outputPath). A source that cannot ship inline safely —
-// unsupported codec/pixel format, a confirmed hvcC tier underreport, missing
-// probe/ffmpeg, unbounded metadata, or a preparation that failed or produced a
-// short/oversized/incomplete result — returns false with the original inputPath
-// and no error, so the caller sends it as a document. Only cancellation and
-// genuine input filesystem errors are returned as errors; cancellation is never
-// turned into a document fallback.
+// missing probe/ffmpeg, unbounded metadata, or a preparation that failed or
+// produced a short/oversized/incomplete result — returns false with the
+// original inputPath and no error, so the caller sends it as a document. Only
+// cancellation and genuine input filesystem errors are returned as errors;
+// cancellation is never turned into a document fallback.
 func PrepareDownloadVideoFile(ctx context.Context, inputPath, outputPath string) (bool, string, error) {
 	if err := ctx.Err(); err != nil {
 		return false, inputPath, fmt.Errorf("ffmpeg: video preparation canceled: %w", err)
@@ -65,51 +68,81 @@ func PrepareDownloadVideoFile(ctx context.Context, inputPath, outputPath string)
 	if st.Size() > int64(media.MaxInlineVideoBytes) {
 		return false, inputPath, nil
 	}
-	// The specific configuration defect checked here is read from container
-	// metadata alone, before any ffmpeg binary, decode or transform is involved:
-	// the original bytes ship as a document and nothing is written.
 	mp4Input := isMP4VideoContainerFile(inputPath)
-	if mp4Input {
-		anomaly, err := hevcMP4UnderreportsTier(ctx, inputPath)
-		if err != nil {
-			return docFallback(ctx, inputPath)
-		}
-		if anomaly {
-			return false, inputPath, nil
-		}
-	}
 	if !NewRunner().Available() {
 		return false, inputPath, nil
 	}
-	info, err := probeDownloadVideo(ctx, inputPath)
-	if err != nil {
+	// For an MP4 the audio decode starts alongside one combined metadata+extradata
+	// probe, so the two processes overlap and the hvcC check needs no second
+	// ffprobe. Other containers keep the plain probe and decode in sequence.
+	var audioWG sync.WaitGroup
+	var audioErr error
+	if mp4Input {
+		audioWG.Add(1)
+		go func() {
+			defer audioWG.Done()
+			audioErr = audioDecodesDownload(ctx, inputPath)
+		}()
+		// Wait before returning so the decode cannot outlive the caller's temp
+		// file. Wait is idempotent, so the normal path may also wait earlier.
+		defer audioWG.Wait()
+	}
+	var info sourceMetadata
+	anomaly := false
+	if mp4Input {
+		extradata := []byte(nil)
+		info, extradata, err = probeDownloadVideoMP4(ctx, inputPath)
+		if err != nil {
+			return docFallback(ctx, inputPath)
+		}
+		// -nofind_stream_info reads the MP4 header only. If a build leaves the
+		// pixel format unset, take the full probe rather than re-encode a file
+		// whose format is unknown.
+		if info.PixelFormat == "" {
+			if info, err = probeDownloadVideo(ctx, inputPath); err != nil {
+				return docFallback(ctx, inputPath)
+			}
+		}
+		anomaly = hevcExtradataUnderreportsTier(info.VideoCodec, extradata)
+	} else if info, err = probeDownloadVideo(ctx, inputPath); err != nil {
 		return docFallback(ctx, inputPath)
 	}
-	if !inlineVideoCodec(info) {
-		return false, inputPath, nil
-	}
 	// Audio MP4 cannot carry, or AAC that does not decode, is fixed by an
-	// audio-only pass; the video packets are copied.
-	var audioArgs []string
+	// audio-only pass when the video itself ships unchanged; a re-encode carries
+	// the same repair. A non-AAC stream needs no decode, and a decode failure is
+	// ignored when the probe reports no audio.
+	audioRepair, malformedAudio := false, false
 	if info.HasAudio && !allAudioAAC(info.AudioCodecs) {
-		audioArgs = audioRepairArgs()
+		audioRepair = true
 	} else if info.HasAudio {
-		if err := audioDecodesDownload(ctx, inputPath); err != nil {
+		if mp4Input {
+			audioWG.Wait()
+		} else {
+			audioErr = audioDecodesDownload(ctx, inputPath)
+		}
+		if audioErr != nil {
 			if ctx.Err() != nil {
 				return false, inputPath, fmt.Errorf("ffmpeg: video preparation canceled: %w", ctx.Err())
 			}
-			audioArgs = malformedAudioRepairArgs()
+			malformedAudio = true
 		}
+	}
+	// A detected defect or a codec/pixel format WhatsApp cannot take inline is
+	// decoded and re-encoded to H.264, the shape that played on the device.
+	if anomaly || !inlineVideoCodec(info) {
+		return prepareDownloadTransform(ctx, inputPath, outputPath, info, encodeH264Args(audioRepair, malformedAudio))
 	}
 	// A normal MP4 needs no transform: padding, extra boxes and box ordering are
 	// not defects. Only a non-MP4 container is copy-remuxed, and incompatible or
 	// malformed audio is repaired on its own.
-	if audioArgs == nil && mp4Input {
+	if !audioRepair && !malformedAudio && mp4Input {
 		return true, inputPath, nil
 	}
 	outArgs := remuxMP4Args()
-	if audioArgs != nil {
-		outArgs = audioArgs
+	if malformedAudio {
+		outArgs = malformedAudioRepairArgs()
+	} else if audioRepair {
+		outArgs = audioRepairArgs()
 	}
 	return prepareDownloadTransform(ctx, inputPath, outputPath, info, outArgs)
 }
@@ -170,6 +203,36 @@ func malformedAudioRepairArgs() []string {
 		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),
 		"-f", "mp4",
 	}
+}
+
+// encodeH264Args re-encodes the video to H.264 4:2:0 with no scaling or frame
+// rate change: ultrafast/CRF 23 keeps the cost and size down on the one defect
+// and unsupported-codec paths, while -fps_mode passthrough keeps timestamps so
+// the packet count still matches the source. The audio branch mirrors the
+// audio-only repair above; -fs bounds the larger H.264 output.
+func encodeH264Args(audioRepair, malformedAudio bool) []string {
+	args := []string{
+		"-map", "0:v:0", "-map", "0:a:0?",
+		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+		"-pix_fmt", "yuv420p", "-tag:v", "avc1",
+		"-fps_mode", "passthrough",
+		"-threads", strconv.Itoa(convertThreads),
+	}
+	switch {
+	case malformedAudio:
+		args = append(args,
+			"-af", "channelmap=map=0|1:channel_layout=stereo",
+			"-c:a", "aac", "-b:a", "128k")
+	case audioRepair:
+		args = append(args, "-c:a", "aac", "-b:a", "128k")
+	default:
+		args = append(args, "-c:a", "copy")
+	}
+	return append(args,
+		"-movflags", "+faststart",
+		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),
+		"-f", "mp4",
+	)
 }
 
 // probeDownloadVideo uses the safe demuxer whitelist, so
@@ -311,12 +374,26 @@ func docFallback(ctx context.Context, inputPath string) (bool, string, error) {
 }
 
 // inlineVideoCodec reports whether the video stream needs no frame decode to
-// ship inline: H.264 or HEVC in 8-bit 4:2:0. yuvj420p is excluded because the
-// previous path always converted it, so it stays a document until device-verified.
+// ship inline. The list is evidence-based, not a codec-support oracle: H.264 in
+// 8-bit 4:2:0, and HEVC in 4:2:0 8-bit or 10-bit. yuvj420p is the same 8-bit
+// 4:2:0 stream with full-range VUI, and the WhatsApp-origin VID-*-WA files the
+// operator downloads play from the device in that format, so the range naming is
+// not a compatibility signal. H.264 10-bit, 4:2:2, 4:4:4 and 12-bit have no such
+// evidence and are re-encoded.
 func inlineVideoCodec(info sourceMetadata) bool {
-	return info.HasVideo &&
-		strings.EqualFold(info.PixelFormat, "yuv420p") &&
-		(strings.EqualFold(info.VideoCodec, "h264") || strings.EqualFold(info.VideoCodec, "hevc"))
+	if !info.HasVideo {
+		return false
+	}
+	switch {
+	case strings.EqualFold(info.VideoCodec, "h264"):
+		return strings.EqualFold(info.PixelFormat, "yuv420p") ||
+			strings.EqualFold(info.PixelFormat, "yuvj420p")
+	case strings.EqualFold(info.VideoCodec, "hevc"):
+		return strings.EqualFold(info.PixelFormat, "yuv420p") ||
+			strings.EqualFold(info.PixelFormat, "yuvj420p") ||
+			strings.EqualFold(info.PixelFormat, "yuv420p10le")
+	}
+	return false
 }
 
 // videoPacketsComplete requires every source video packet in the prepared

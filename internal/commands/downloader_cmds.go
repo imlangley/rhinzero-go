@@ -49,11 +49,13 @@ const downloadCookiesDir = ".cookies"
 
 // Approved download routing policy (operator 2026-12-06, revised 2026-12-07):
 // every per-file fetch may reach 200 MB decimal. A supported video at or below
-// 100 MB ships inline (resolution/fps preserved, copy/remux only). A detected
-// codec-configuration anomaly is neither decoded nor encoded: the original
-// file ships as a document, as does anything larger or
-// unsupported, before any upload. Audio and images stay inline at 16 MiB and
-// become documents above that; PNG is never re-encoded.
+// 100 MB ships inline with resolution and frame rate preserved. A confirmed
+// hvcC configuration defect, or a codec/pixel format WhatsApp cannot take
+// inline, is re-encoded to H.264 (the only shape that played on the tested
+// device); everything else is copied/remuxed or has only its audio repaired.
+// Anything larger or unrepairable ships as a document before upload. Audio and
+// images stay inline at 16 MiB and become documents above that; PNG is never
+// re-encoded.
 const (
 	maxSendImageBytes = 16 << 20 // WA image cap after compression
 
@@ -67,10 +69,10 @@ const (
 	maxInlineImagePixels    = 32 << 20
 )
 
-// prepareDownloadVideoFile is the mediaffmpeg file-to-file seam: copy,
-// remux a wrong container, or repair malformed audio only. It never decodes
-// or re-encodes video; a codec-configuration anomaly returns inline=false so
-// the original file ships as a document. Tests can fake the decision.
+// prepareDownloadVideoFile is the mediaffmpeg file-to-file seam: copy, remux a
+// wrong container, repair malformed audio, or re-encode a confirmed hvcC defect
+// or an inline-unsupported codec to H.264. Normal videos are never re-encoded.
+// Tests can fake the decision.
 var prepareDownloadVideoFile = mediaffmpeg.PrepareDownloadVideoFile
 
 // compressDownloadImage is the bounded-compression seam for JPEG (and converted
@@ -708,9 +710,8 @@ func videoMime(name, detected string) string {
 }
 
 // classifyDownloadVideo asks the mediaffmpeg seam for a copy/remux/audio-repair
-// preparation. inline=false (unsuitable or anomalous), an oversized
-// result, or an unsupported source all mean the original file ships as a
-// document; no video is ever transcoded.
+// or H.264 re-encode preparation. inline=false (an unrepairable source or an
+// oversized result) means the original file ships as a document.
 func (d *Deps) classifyDownloadVideo(ctx context.Context, path, name, mime string, size int64) (downloadItem, error) {
 	if !strings.HasPrefix(mime, "video/") {
 		mime = "video/mp4"
@@ -731,8 +732,7 @@ func (d *Deps) classifyDownloadVideo(ctx context.Context, path, name, mime strin
 	}
 	if d.Logger != nil {
 		// Diagnostic only: no URL, media bytes or chat identifiers. A false
-		// passthrough means a remux/audio repair ran, or an anomaly was refused
-		// so the original ships as a document (no video decode/encode).
+		// passthrough means a remux, audio repair or H.264 re-encode ran.
 		d.Logger.InfoContext(ctx, "download_video_prepare",
 			"inline", inline, "passthrough", inline && prepared == path, "source_bytes", size)
 	}
