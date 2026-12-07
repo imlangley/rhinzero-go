@@ -3,14 +3,16 @@
 // The old large-video path re-encoded the whole clip with libx264 whenever the
 // container was not MP4 or the codec/pixel format was not inline-safe, decoding
 // and re-encoding every frame just to normalize it. This path keeps frames
-// wherever copying is enough: an already inline-safe source is passed through,
-// a supported source in another container is remuxed with -c copy, and
-// incompatible or malformed audio is re-encoded on its own. One HEVC case is
-// re-encoded: TikTok/Haze-style output that failed to play on the tested device
-// and that a copy remux (even with repaired parameter sets) did not fix; the
-// exact cause was not confirmed. Anything the phone would have to decode
-// differently (other pixel formats) stays a document instead of earning a codec
-// claim.
+// wherever copying is enough: an already inline-safe MP4 is passed through
+// unchanged, a supported source in another container is remuxed with -c copy,
+// and incompatible or malformed audio is re-encoded on its own.
+//
+// One HEVC shape failed to play on the tested device: an hvcC record whose
+// header underreports the tier of its VPS/SPS (see download_hevc.go). That file
+// is never decoded or rewritten; its original bytes ship as a document. Layout
+// padding, VUI frame rates and file names are not treated as defects. Anything
+// the phone would have to decode differently (other pixel formats) stays a
+// document instead of earning a codec claim.
 //
 // Every probe, audio-only decode, packet count and transform here is scoped to
 // burikFormatWhitelist, so an offline playlist (concat/HLS/DASH/M3U/PLS/XSPF)
@@ -33,18 +35,19 @@ import (
 )
 
 // PrepareDownloadVideoFile prepares one on-disk download for an inline video
-// send. The video track is copied as-is unless the source is a TikTok/Haze-style
-// HEVC file that failed to play on the tested device; that case is re-encoded.
-// The caller checks the 100 MB inline cap before calling and owns cleanup of
+// send. The video track is copied as-is; a detected hvcC tier underreport is
+// shipped as the untouched original document instead of being decoded. The
+// caller checks the 100 MB inline cap before calling and owns cleanup of
 // outputPath's temp directory.
 //
 // It returns inline=true with preparedPath (the original file when nothing had
 // to change, otherwise outputPath). A source that cannot ship inline safely —
-// unsupported codec/pixel format, missing probe/ffmpeg, unbounded metadata, or
-// a preparation that failed or produced a short/oversized/incomplete result —
-// returns false with the original inputPath and no error, so the caller sends
-// it as a document. Only cancellation and genuine input filesystem errors are
-// returned as errors; cancellation is never turned into a document fallback.
+// unsupported codec/pixel format, a confirmed hvcC tier underreport, missing
+// probe/ffmpeg, unbounded metadata, or a preparation that failed or produced a
+// short/oversized/incomplete result — returns false with the original inputPath
+// and no error, so the caller sends it as a document. Only cancellation and
+// genuine input filesystem errors are returned as errors; cancellation is never
+// turned into a document fallback.
 func PrepareDownloadVideoFile(ctx context.Context, inputPath, outputPath string) (bool, string, error) {
 	if err := ctx.Err(); err != nil {
 		return false, inputPath, fmt.Errorf("ffmpeg: video preparation canceled: %w", err)
@@ -62,6 +65,19 @@ func PrepareDownloadVideoFile(ctx context.Context, inputPath, outputPath string)
 	if st.Size() > int64(media.MaxInlineVideoBytes) {
 		return false, inputPath, nil
 	}
+	// The specific configuration defect checked here is read from container
+	// metadata alone, before any ffmpeg binary, decode or transform is involved:
+	// the original bytes ship as a document and nothing is written.
+	mp4Input := isMP4VideoContainerFile(inputPath)
+	if mp4Input {
+		anomaly, err := hevcMP4UnderreportsTier(ctx, inputPath)
+		if err != nil {
+			return docFallback(ctx, inputPath)
+		}
+		if anomaly {
+			return false, inputPath, nil
+		}
+	}
 	if !NewRunner().Available() {
 		return false, inputPath, nil
 	}
@@ -73,43 +89,23 @@ func PrepareDownloadVideoFile(ctx context.Context, inputPath, outputPath string)
 		return false, inputPath, nil
 	}
 	// Audio MP4 cannot carry, or AAC that does not decode, is fixed by an
-	// audio-only pass; the video packets are copied. The re-encode path below
-	// reuses the same audio decision.
-	audioRepair := false
-	malformedAudio := false
+	// audio-only pass; the video packets are copied.
 	var audioArgs []string
 	if info.HasAudio && !allAudioAAC(info.AudioCodecs) {
-		audioRepair = true
 		audioArgs = audioRepairArgs()
 	} else if info.HasAudio {
 		if err := audioDecodesDownload(ctx, inputPath); err != nil {
 			if ctx.Err() != nil {
 				return false, inputPath, fmt.Errorf("ffmpeg: video preparation canceled: %w", ctx.Err())
 			}
-			audioRepair = true
-			malformedAudio = true
 			audioArgs = malformedAudioRepairArgs()
 		}
 	}
-	// A Haze-style rebuild (large free placeholder, second silent mdat, moov
-	// after mdat) is cleaned by a copy remux. A normal faststart MP4 is passed
-	// through unchanged.
-	mp4Input := isMP4VideoContainerFile(inputPath)
-	hazeLayout := mp4Input && mp4NeedsCleanRemux(inputPath)
-	containerNeedsClean := !mp4Input || hazeLayout
-	// A HEVC bitstream whose VPS/VUI rate disagrees with the container, or a
-	// HEVC stream in a rebuilt Haze layout, is the shape of the TikTok/Haze output
-	// that failed to play on the tested device; a copy remux (even with repaired
-	// parameter sets) did not fix it, so those pictures are re-encoded instead of
-	// copied.
-	reencodeVideo := hevcTimingMismatch(ctx, inputPath, info) ||
-		(strings.EqualFold(info.VideoCodec, "hevc") && hazeLayout)
-	if audioArgs == nil && !containerNeedsClean && !reencodeVideo {
+	// A normal MP4 needs no transform: padding, extra boxes and box ordering are
+	// not defects. Only a non-MP4 container is copy-remuxed, and incompatible or
+	// malformed audio is repaired on its own.
+	if audioArgs == nil && mp4Input {
 		return true, inputPath, nil
-	}
-	if reencodeVideo {
-		return prepareDownloadTransform(ctx, inputPath, outputPath, info,
-			reencodeHEVCArgs(audioRepair, malformedAudio))
 	}
 	outArgs := remuxMP4Args()
 	if audioArgs != nil {
@@ -174,38 +170,6 @@ func malformedAudioRepairArgs() []string {
 		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),
 		"-f", "mp4",
 	}
-}
-
-// reencodeHEVCArgs replaces the video track with the libx265 ultrafast CRF23
-// recipe used for the HEVC that failed to play on the tested device. It keeps
-// 8-bit 4:2:0, resolution and frame rate, and re-encodes the audio only when the
-// copy path would have. runConvertTo's -threads does not bound x265's native
-// pool, so pools/frame-threads are pinned to convertThreads here; fps_mode
-// passthrough keeps the source cadence instead of duplicating or dropping
-// frames.
-func reencodeHEVCArgs(audioRepair, malformedAudio bool) []string {
-	args := []string{
-		"-map", "0:v:0", "-map", "0:a:0?",
-		"-c:v", "libx265", "-preset", "ultrafast", "-crf", "23",
-		"-pix_fmt", "yuv420p",
-		"-x265-params", fmt.Sprintf("pools=%d:frame-threads=1:log-level=error", convertThreads),
-		"-tag:v", "hvc1",
-		"-fps_mode", "passthrough",
-	}
-	switch {
-	case malformedAudio:
-		args = append(args, "-af", "channelmap=map=0|1:channel_layout=stereo",
-			"-c:a", "aac", "-b:a", "128k")
-	case audioRepair:
-		args = append(args, "-c:a", "aac", "-b:a", "128k")
-	default:
-		args = append(args, "-c:a", "copy")
-	}
-	return append(args,
-		"-movflags", "+faststart",
-		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),
-		"-f", "mp4",
-	)
 }
 
 // probeDownloadVideo uses the safe demuxer whitelist, so

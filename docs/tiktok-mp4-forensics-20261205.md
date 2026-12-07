@@ -2,8 +2,8 @@
 
 ## Scope and conclusion
 
-Latest policy/evidence update: see **7 December: selective re-encode and
-limits of the metadata experiments** below. Earlier production choices in
+Latest policy/evidence update: see **7 December: original-document policy and
+high-specificity detection** below. Earlier production choices in
 this document are dated history, not a universal HEVC compatibility verdict.
 
 Operator URL: `https://vt.tiktok.com/ZSsbd431Q/`.
@@ -313,8 +313,9 @@ hypothesis; it does not identify the original file's exact playback cause.
 - A diagnostic ultrafast CRF23 file is byte-identical to the phone-tested
   clean HEVC60 control (`b12c4f6baa6f...`). Production-function output and
   final bounded-thread output are different artifacts; their exact playback
-  still requires a post-deployment retry. No ACK or local decode substitutes
-  for that device result. Delivery/check evidence is in `plans/PROGRESS.md`.
+  was subsequently confirmed playable inline by the operator after deployment
+  of `be3d88cdb8a1`. The operator later rejected the extra wait and chose the
+  original-document policy below. Delivery evidence is in `plans/PROGRESS.md`.
 
 ## Parameter-set forensics and a discriminating candidate (7 December)
 
@@ -323,7 +324,8 @@ Bounded, read-only probes (`mp4_forensics_20261207.py`, and FFmpeg
 and the raw VPS/SPS/PPS syntax of the failing source against the working clean
 HEVC 60fps control. The source video stream metadata reads
 `title: CompressBase MAX QUALITY + FPS` / `comment: Patched by Compressbase`
-(handler `Mediabunny`), so a third-party "CompressBase" tool produced it.
+(handler `Mediabunny`). These are editable strings, not reliable proof of the
+tool used, who patched it, or why playback fails; they are not detector inputs.
 
 Findings (source vs the phone-playable clean HEVC60 control):
 
@@ -339,16 +341,21 @@ Findings (source vs the phone-playable clean HEVC60 control):
 | `log2_max_pic_order_cnt_lsb_minus4` | 1 | 4 |
 | SEI (nal 39) in `hvcC` arrays | absent | present |
 
-The source carries an internal parameter-set inconsistency: the `hvcC` header
-declares Main tier while the VPS/SPS inside it declare High tier (ISO/IEC
-14496-15 requires these to match). FFmpeg and x265 tolerate it; a stricter
-hardware decoder may not. The bitstream also declares 30fps in the VPS VUI and
-SPS VUI while the container and its `stts` run at 60fps.
+The source underreports tier: the `hvcC` header declares Main tier while its
+VPS/SPS declare High tier. The requirement is **equal or higher capability**,
+not exact equality for every profile/tier/level field. A High-tier header over
+Main-tier parameter sets is not itself invalid. See FFmpeg's `hvcc_update_ptl`
+in <https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/hevc.c>.
+The bitstream also declares 30fps in VPS/SPS timing while the container runs
+60fps. Neither observation alone establishes the cause of WhatsApp rejection.
 
-Decisive test built from an untranscoded faststart baseline (`B0` = source
-remuxed `-c copy`, parameter sets preserved). Both candidates keep the VCL
-byte-identical to source (798/798 video packets identical, 0 video decode
-errors, 1080x1080@60, yuv420p):
+Candidates built from an untranscoded faststart baseline (`B0` = source
+remuxed `-c copy`, parameter sets preserved). They have 798 video packets and
+1080x1080@60 yuv420p video. **Evidence correction:** the manual framemd5 script
+read field index 6, but the digest is field 5; empty hashes compared equal.
+Its claim of packet/VCL byte identity is invalid and not relied on here.
+Earlier verified ffprobe data_hash tests are separate evidence, not retroactive
+proof for this manual candidate run.
 
 - `C1-hvcc-tier.mp4` — flips only the `hvcC` PTL tier bit 0→1 so the `hvcC`
   matches the in-stream VPS/SPS. Tests the tier-consistency hypothesis.
@@ -363,17 +370,35 @@ errors. `trace_headers` confirms C1 keeps `vui_time_scale=30` (only the `hvcC`
 tier changed) and C2 sets `vui_time_scale=60`; reorder/buffering/amp/sao match
 the source in both, so C1→C2 isolates the timing declaration alone.
 
-Phone result mapping: if C2 plays and C1 fails, the 30fps bitstream declaration
-(timing metadata) is the trigger; if C1 plays, the `hvcC`/VPS tier mismatch is;
-if both fail, the trigger is inside the coded pictures (AMP/SAO/VCL), which only
-a re-encode normalizes. **Result (operator, 7 December): both candidates still
-failed in WhatsApp.** So container layout, `hvcC`/VPS tier consistency, the
-VPS/SPS VUI 30fps-vs-container-60fps declaration and audio are all ruled out;
-the blocking difference is in the coded pictures / coding-tool usage, and the
-selective re-encode is the working fix. The candidate files
+**Result (operator, 7 December): both candidates still failed in WhatsApp.**
+Those attempted edits were insufficient. They do **not** rule out every
+container/metadata/audio cause or prove AMP/SAO/VCL is the root cause; the
+earlier exhaustive conclusion was unsupported. Re-encoding produced a working
+alternative, not a proven codec diagnosis. The candidate files
 (`%LOCALAPPDATA%\Temp\opencode\hevc-candidates-20261207\`) remain on disk for
 re-testing; SHA-256:
 
 - `C1-hvcc-tier.mp4` `cb8a6d60a1498ffd4cc463876f2f572f2360dff3be84ad29b14283b5a8417a92`
 - `C2-vui60.mp4` `1e1cb96b97ae9a13c332936d2b84317fa607158245af9909a57e52e85caf7e08`
 - baseline `B0-faststart.mp4` `6ff59d059ab1290f9eac47e95be629dbc2184e7f1b0e3f13d525ff5f54d1d20a`
+
+## 7 December: original-document policy and high-specificity detection
+
+The operator superseded selective re-encoding after seeing the added wait:
+detected anomalies must ship as the **original document**, with no decoder,
+video encoder or audio repair. Normal HEVC/H.264 must not be labelled anomalous
+because of padding, multiple `mdat` boxes, `moov` position, or nominal timing.
+
+The replacement is deliberately narrow: inspect the first video track's hvcC
+via a bounded `ffprobe -nofind_stream_info -show_data` metadata-only call,
+then recognize underreported Main-tier hvcC with compatible-profile/level
+High-tier VPS **and** SPS. Detection precedes the regular media probe and
+audio decode. The actual source matches; consistent Main/High configurations
+and unusual-but-valid layouts do not match. Missing, unsupported or truncated
+configuration is not evidence of a confirmed anomaly.
+
+This checks one concrete configuration defect, **not** WhatsApp playability.
+The tier-aligned C1/C2 candidates can still fail playback without this defect;
+therefore false negatives are possible and no universal accuracy percentage
+is claimed. Avoiding broad false positives intentionally narrows coverage.
+The final tests/artifact replay and deployment status are in `plans/PROGRESS.md`.

@@ -1,5 +1,99 @@
 # PROGRESS.md — Ledger Kemajuan (§2.2 blueprint)
 
+## IN PROGRESS — specific HEVC defect → original document (2026-12-07)
+
+- Operator replaced the slow selective-encode workaround: anomalous videos
+  must ship as the original document, without decode/encode/audio repair;
+  normal unusual files must not be classified from broad layout heuristics.
+  Start HEAD `dd44a82eb6b7ddb3d6fb72866326793fd12461b5` on main; prior dirty
+  latency note retained. v1 remains read-only at `e368ae356a...`.
+- The concrete narrow detector checks MP4 codec extradata without decoding
+  (`ffprobe -nofind_stream_info`, whitelisted protocols/demuxers, bounded
+  output/context): Main-tier hvcC underreports compatible-profile/level
+  High-tier VPS and SPS. The hvcC header must advertise tier at least as high
+  as its parameter sets, not exact equality for all fields; a higher header
+  over lower-tier parameter sets is valid. Source: FFmpeg `hvcc_update_ptl`
+  in <https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/hevc.c>.
+- Padding/free/skip size, multiple mdat, moov position and nominal VUI rate
+  mismatch alone no longer determine anomaly/transform. This targets one
+  observable configuration defect; it is not a WhatsApp decoder oracle and
+  may miss other failing files (including tier-aligned C1/C2). No universal
+  accuracy claim or invented false-positive/negative rate.
+- Confirmed anomaly decision precedes runner availability, ordinary media
+  probing, audio decode and transform. Shared callers use the existing
+  inline=false contract to send the original bytes/name/MIME as one document.
+  Normal copy/remux/audio-only repair, size caps, RAM admission and no replay
+  after ambiguous sends remain. No new dependency/queue/config introduced.
+- Parent RED gate: real tiny normal HEVC+AAC with large padding and one with
+  nominal timing relabel both FAIL on old code (prepared output instead of
+  original). `go test -count=1 -p 4 -parallel 4 -run
+  'TestPrepareDownloadVideoFile(NormalPaddingPassesThrough|NominalTimingPassesThrough)$'
+  -v ./internal/media/ffmpeg`, log `download-anomaly-red-20261207.log` in
+  approved temp. ffprobe metadata-only invocation verified on actual specimen;
+  `-find_stream_info 0` is invalid syntax, `-nofind_stream_info` works.
+- First parent focused run: real `bad1080.mp4` selects original document in
+  23.56ms locally, SHA256 `a2ca081c...` unchanged, no transformed file, and an
+  executable trap proves **zero FFmpeg calls**, including availability checks.
+  Four real normal controls (good1080/good720/clean HEVC30/clean HEVC60) remain
+  original inline; synthetic large free/skip/second mdat and nominal timing
+  negatives PASS. The High-tier failure was fixture setup, not production
+  code: x265 ignores `high-tier` below level 4, and 64x48 auto-selected a
+  lower level. Fixed with `level-idc=4.1:high-tier=1` plus a
+  `requireHighTierConfig` assertion (header+VPS+SPS all High), so the
+  consistent-High control is no longer vacuous, and both anomaly tests now
+  assert detection before expecting a document.
+- Second focused run ALL PASS: real `bad1080.mp4` original document in 22.72ms
+  with zero FFmpeg calls; four normal controls inline and unchanged; parser
+  rejects duplicate VPS/SPS, invalid escapes, multi-layer VPS and PTL-only
+  parameter sets; padding and nominal-VUI negatives pass. Log
+  `download-anomaly-focused-green-20261207.log`.
+- Parent commands gate PASS for original-document bytes/name/MIME/caption,
+  single-gallery routing, inline/size caps and no replay on ambiguous send.
+  Fake transport proves caller behavior, not device rendering. Logs in approved
+  temp: `download-anomaly-first-green-20261207.log` (partial failure, kept for
+  history) and `download-document-command-focused-20261207.log`.
+- Full repo gate and delivery pending. Production still code
+  `be3d88cdb8a1`; this entry and instructions are not deployment evidence.
+
+## OBSERVED — extra wait after HEVC repair (2026-12-07)
+
+- Operator confirms download/playback works but waiting is noticeably longer.
+  Investigation only: `main` HEAD `dd44a82eb6b7ddb3d6fb72866326793fd12461b5`,
+  initially clean; read-only v1 HEAD `e368ae356a5617e95df90e0504532b4a91b7ea09`.
+  No code, encoder recipe, service, queue, memory cap or deployment changed.
+- Bounded read-only VPS journal (last 600 entries, allowlisted fields; no URLs,
+  message IDs, sender hashes or message bodies retained) reports successful
+  `.tt` runs with 7,737,727-byte input and `passthrough=false`: 7,022ms before
+  the release and 39,393ms afterward. Difference is 32,371ms in these runs,
+  not a controlled performance benchmark: network/load may differ and bytes
+  alone do not prove identical input. A newer 1,144,097-byte video passes
+  through unchanged and completes in 7,270ms.
+- The 39,393ms run finishes preparation about 2.266s before command completion;
+  most time is before that point, but deployed logging cannot separate resolver,
+  download, audio validation, HEVC trace, encode and output verification.
+  Recipe `libx265 ultrafast CRF23` is already at x265's fastest preset.
+- Fresh service observations: active/running, NRestarts=0,
+  MemoryCurrent=74,358,784 bytes, MemoryHigh=419,430,400,
+  MemoryMax=536,870,912 unchanged, no CPU quota reported. This snapshot does
+  not measure peak encode memory or CPU contention.
+- Local sequential comparison on the original SHA256 `a2ca081c...`: native
+  pools=4, frame-threads=1 vs 2, same preset/CRF/HEVC/hvc1/audio repair,
+  no scale/fps reduction. Encode-only times 7.007s vs 6.620s (one run each,
+  Windows laptop, not VPS; order/cache noise not controlled). Both outputs
+  have 798 frames/packets, 1080x1080@60, 13.300000s and error-free video+audio
+  decode; bytes 4,376,393 vs 4,384,547. Encoded SHA differs; peak working set
+  collection returned null, so no memory safety/speedup guarantee or device
+  equivalence is claimed. No recipe update applied.
+- Read-only code audit found a small safe optimization opportunity at
+  `download_video.go:105-106`: test the existing HEVC layout signal first to
+  avoid a timing trace whose result cannot change the decision. It removes
+  one bounded FFmpeg process on layout-matched inputs, not the dominant encode.
+  Source/output packet checks and malformed-audio detection must remain.
+- Evidence: approved temp `hevc-latency-runtime-20261207.json` and
+  `hevc-thread-comparison-a014efc82f844ba8aba06f67d279d16b/results.json`.
+  No full suite rerun (application code unchanged). Further VPS encode tuning
+  requires explicit resource-test approval; no benchmark/restart was run there.
+
 ## DEPLOYED — selective HEVC re-encode, all downloader sources (2026-12-07)
 
 - Start point: `main` at `7e008b0b5b54f56c953854355ee0860d3dd17aa4`;
@@ -71,10 +165,9 @@
   `%LOCALAPPDATA%\Temp\opencode\hevc-reencode-full-gate-20261207.log`.
   `gofmt -l .` also listed unrelated ignored worktrees; no files there were
   formatted. A subsequent tracked-file-only check was clean.
-- Finishing explicit x265 native thread bounds and small regressions for
-  normal HEVC pass-through and a layout-only trigger. Final checks, commit,
-  push and deployment are recorded in the delivery block above; only the
-  operator device retry remains.
+- That release finished bounded x265 threads and regression tests; deployment
+  and device evidence are recorded above. Superseded by the operator's newer
+  original-document policy at the top, not undone in production automatically.
 - Forensic extension (operator asked to dig for the real cause before deploy;
   deploy held). Read-only probes (MP4 box tree + `hvcC` + FFmpeg
   `trace_headers` on VPS/SPS/PPS) against the clean HEVC60 control found the
@@ -92,20 +185,15 @@
   the VPS/SPS) and `C2-vui60.mp4` (`hevc_metadata=tick_rate=60`, which sets VUI
   60 and also aligns the `hvcC` tier, keeping amp/sao/reorder as source).
   Files: `%LOCALAPPDATA%\Temp\opencode\hevc-candidates-20261207\`.
-- Decision pending operator phone test: C2 plays & C1 fails → 30fps VUI
-  declaration is the trigger; C1 plays → `hvcC`/VPS tier mismatch is; both fail
-  → the trigger is in the coded pictures and only re-encode normalizes it.
-  These are hypotheses with byte-identical VCL; no local decode substitutes for
-  a device result. No claim yet that any specific field causes the failure.
-- Operator phone test result (7 December): **both metadata candidates still
-  failed** (`C1-hvcc-tier.mp4` and `C2-vui60.mp4`). Together with the earlier
-  v6 failure this rules out container layout, `hvcC`/VPS tier consistency, the
-  VPS/SPS VUI 30fps-vs-container-60fps declaration, and audio as the trigger.
-  The blocking difference is inside the coded pictures / coding-tool usage
-  (AMP/SAO/VCL), which only a re-encode normalizes and which FFmpeg decodes
-  without error. Conclusion: the metadata path is exhausted for this specimen;
-  the selective re-encode is the working fix. Phone-tested metadata candidates
-  preserved in `%LOCALAPPDATA%\Temp\opencode\hevc-candidates-20261207\`.
+- Operator phone test (7 December): **both metadata candidates failed**
+  (`C1-hvcc-tier.mp4` and `C2-vui60.mp4`). Those edits were insufficient;
+  they do not rule out every metadata/container/audio cause or prove VCL,
+  AMP or SAO caused WhatsApp rejection. The former exhaustive conclusion was
+  unsupported. Manual framemd5 code selected digest field 6 instead of 5 and
+  compared empty hashes; its candidate VCL-identity claim is invalid. Separate
+  ffprobe data_hash tests are not retroactive proof of that manual comparison.
+  Re-encode was a phone-playable workaround, now replaced by operator policy;
+  exact rejection cause remains unknown. Candidate files remain preserved.
 
 ## DEPLOYED — TikTok Haze-style HEVC repair, no document fallback (2026-12-06)
 

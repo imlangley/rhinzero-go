@@ -1,18 +1,27 @@
-// download_hevc.go — HEVC timing inspection for downloaded videos.
+// download_hevc.go — HEVC configuration inspection for downloaded videos.
 //
-// A source can carry container timing (stts/avg_frame_rate) that disagrees with
-// the timing declared in its HEVC VPS/VUI. The failing TikTok specimen did:
-// MP4 60fps while the bitstream declared fixed 30fps. download_video.go treats
-// that mismatch as one signal of the TikTok/Haze output that failed to play on
-// the tested device, and re-encodes it instead of copying. The exact cause was
-// not confirmed.
+// One HEVC shape failed to play on the tested device: the MP4's hvcC record
+// declared Main tier in its header while its VPS and SPS declared High tier.
+// Decoders configure from that record, so an underreported tier is the specific
+// configuration defect this check looks for. The check reads container metadata
+// alone (-nofind_stream_info), never a decoded frame: a match ships the
+// untouched original as a document, and every other file is decided by the
+// normal copy/remux path. VUI frame rates, box padding and file names are not
+// evidence of a defect, and a header that advertises a higher tier than the
+// parameter sets is legal upper-capability metadata, not an anomaly. The check
+// is deliberately narrow: it may miss other playback defects, and the exact
+// cause of the original failure was not confirmed.
 package ffmpeg
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,110 +29,322 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
-// hevcTimingTraceArgs reads the first access unit's parameter sets without
-// decoding a picture. The demuxer whitelist is the same one used by the other
-// download probes, so a playlist cannot steer the trace at another local file.
-func hevcTimingTraceArgs(path string) []string {
+const (
+	// maxHEVCExtradataBytes bounds the decoded hvcC record; a real one is a few
+	// hundred bytes.
+	maxHEVCExtradataBytes = 64 << 10
+	// maxHvcCArrays and maxHvcCNalus bound the record's loops so a crafted
+	// header cannot turn the parser into a long walk.
+	maxHvcCArrays = 64
+	maxHvcCNalus  = 64
+)
+
+// hevcConfigProbeArgs reads the first video stream's codec and extradata from
+// container metadata. -nofind_stream_info keeps ffprobe from reading packets to
+// fill in missing stream information, so no decoder is opened. The demuxer
+// whitelist is the same one the other download probes use.
+func hevcConfigProbeArgs(path string) []string {
 	return []string{
-		"-hide_banner", "-nostdin", "-v", "info",
+		"-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file,pipe",
 		"-format_whitelist", burikFormatWhitelist,
-		"-i", path,
-		"-map", "0:v:0",
-		"-c:v", "copy",
-		"-bsf:v", "trace_headers",
-		"-frames:v", "1",
-		"-f", "null", "-",
+		"-nofind_stream_info",
+		"-select_streams", "v:0",
+		"-show_entries", "stream=codec_name,extradata",
+		"-show_data",
+		"-of", "json", path,
 	}
 }
 
-var hevcTimingField = regexp.MustCompile(`\b(vps_num_units_in_tick|vps_time_scale|vui_num_units_in_tick|vui_time_scale)\s+\S+\s*=\s*(\d+)\s*$`)
-
-// hevcTraceStderrBytes bounds one access unit's trace. The observed trace for a
-// single 1080p parameter set was ~35 KiB; 64 KiB keeps the VUI fields without
-// allowing a crafted stream to balloon memory.
-const hevcTraceStderrBytes = 64 << 10
-
-type hevcTiming struct {
-	vpsNum   int
-	vpsScale int
-	vuiNum   int
-	vuiScale int
-}
-
-// fps prefers VUI timing and falls back to VPS timing. HEVC expresses the rate
-// as time_scale / num_units_in_tick.
-func (t hevcTiming) fps() (float64, bool) {
-	num, scale := t.vuiNum, t.vuiScale
-	if num == 0 || scale == 0 {
-		num, scale = t.vpsNum, t.vpsScale
-	}
-	if num == 0 || scale == 0 {
-		return 0, false
-	}
-	return float64(scale) / float64(num), true
-}
-
-// parseHEVCTiming extracts the first VPS/VUI timing pair from trace_headers
-// stderr. Missing fields stay zero.
-func parseHEVCTiming(stderr string) hevcTiming {
-	var out hevcTiming
-	for _, line := range strings.Split(stderr, "\n") {
-		match := hevcTimingField.FindStringSubmatch(strings.TrimRight(line, "\r"))
-		if match == nil {
-			continue
-		}
-		value, err := strconv.Atoi(match[2])
-		if err != nil || value <= 0 {
-			continue
-		}
-		switch match[1] {
-		case "vps_num_units_in_tick":
-			if out.vpsNum == 0 {
-				out.vpsNum = value
-			}
-		case "vps_time_scale":
-			if out.vpsScale == 0 {
-				out.vpsScale = value
-			}
-		case "vui_num_units_in_tick":
-			if out.vuiNum == 0 {
-				out.vuiNum = value
-			}
-		case "vui_time_scale":
-			if out.vuiScale == 0 {
-				out.vuiScale = value
-			}
-		}
-	}
-	return out
-}
-
-// hevcTimingMismatch reports whether a HEVC source declares a bitstream frame
-// rate different from the container's. It is deliberately conservative: an
-// unreadable trace or absent timing means "do not rewrite".
-func hevcTimingMismatch(ctx context.Context, path string, info sourceMetadata) bool {
-	if !strings.EqualFold(info.VideoCodec, "hevc") {
-		return false
-	}
-	container, ok := parseFrameRate(info.FrameRate)
-	if !ok {
-		return false
-	}
-	traceCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+// probeHEVCConfig runs the bounded configuration probe and returns the stream
+// codec plus the raw hvcC record. Missing extradata is not an error: the caller
+// treats it as "no anomaly".
+func probeHEVCConfig(ctx context.Context, path string) (string, []byte, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, maxProbeSeconds*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(traceCtx, NewRunner().Bin, hevcTimingTraceArgs(path)...)
+	cmd := exec.CommandContext(probeCtx, ffprobeBinary(), hevcConfigProbeArgs(path)...)
 	proctree.Configure(cmd, 0)
-	stderr := &cappedBuffer{limit: hevcTraceStderrBytes}
+	stdout := &cappedBuffer{limit: maxProbeOutputBytes}
+	stderr := &cappedBuffer{limit: maxConvertStderrBytes}
+	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return false
+		if probeCtx.Err() != nil {
+			return "", nil, fmt.Errorf("ffmpeg: hevc config probe aborted: %w", probeCtx.Err())
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return "", nil, errProbeUnavailable
+		}
+		return "", nil, fmt.Errorf("ffmpeg: hevc config probe failed: %w%s", err, stderr.suffix())
 	}
-	bitstream, ok := parseHEVCTiming(stderr.buf.String()).fps()
+	if stdout.truncated {
+		return "", nil, errors.New("ffmpeg: hevc config probe output exceeds the inspection cap")
+	}
+	return parseHEVCConfigProbe(stdout.buf.Bytes())
+}
+
+type hevcConfigProbe struct {
+	Streams []struct {
+		CodecName string `json:"codec_name"`
+		Extradata string `json:"extradata"`
+	} `json:"streams"`
+}
+
+// parseHEVCConfigProbe decodes ffprobe's JSON. Only HEVC extradata is hex
+// decoded; every other codec or an absent record means "nothing to inspect".
+func parseHEVCConfigProbe(data []byte) (string, []byte, error) {
+	var probe hevcConfigProbe
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return "", nil, fmt.Errorf("ffmpeg: hevc config probe json: %w", err)
+	}
+	if len(probe.Streams) == 0 {
+		return "", nil, nil
+	}
+	stream := probe.Streams[0]
+	if !strings.EqualFold(stream.CodecName, "hevc") || stream.Extradata == "" {
+		return stream.CodecName, nil, nil
+	}
+	extradata, err := parseFFprobeHexDump(stream.Extradata)
+	if err != nil {
+		return "", nil, fmt.Errorf("ffmpeg: hevc config extradata: %w", err)
+	}
+	return stream.CodecName, extradata, nil
+}
+
+// hevcMP4UnderreportsTier reports whether the MP4's hvcC header declares Main
+// tier while both its VPS and SPS declare High tier at the same profile and
+// level. Absent, truncated or unrecognized configuration is never a positive
+// result, so an unreadable record cannot become a positive detection.
+func hevcMP4UnderreportsTier(ctx context.Context, path string) (bool, error) {
+	codec, extradata, err := probeHEVCConfig(ctx, path)
+	if err != nil {
+		return false, err
+	}
+	if !strings.EqualFold(codec, "hevc") || len(extradata) == 0 {
+		return false, nil
+	}
+	cfg, ok := parseHvcC(extradata)
 	if !ok {
+		return false, nil
+	}
+	return hvcCUnderreportsTier(cfg), nil
+}
+
+// parseFFprobeHexDump decodes the -show_data hexdump ffprobe prints for
+// extradata. Each line is "AAAAAAAA: hhhh hhhh ...  ascii"; only the hex column
+// before the double-space separator is decoded, and the ASCII rendering is
+// never interpreted as data.
+func parseFFprobeHexDump(dump string) ([]byte, error) {
+	var out []byte
+	for _, line := range strings.Split(dump, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if len(line) < 10 || line[8] != ':' {
+			return nil, fmt.Errorf("hexdump line %q has no address", line)
+		}
+		addr, err := strconv.ParseUint(line[:8], 16, 32)
+		if err != nil {
+			return nil, fmt.Errorf("hexdump address %q: %w", line[:8], err)
+		}
+		if int(addr) != len(out) {
+			return nil, fmt.Errorf("hexdump address %#x is not the next offset %#x", addr, len(out))
+		}
+		body := strings.TrimPrefix(line[9:], " ")
+		if idx := strings.Index(body, "  "); idx >= 0 {
+			body = body[:idx]
+		}
+		hexPart := strings.ReplaceAll(body, " ", "")
+		if hexPart == "" {
+			continue
+		}
+		if len(hexPart)%2 != 0 {
+			return nil, fmt.Errorf("hexdump line %q has an odd hex length", line)
+		}
+		chunk, err := hex.DecodeString(hexPart)
+		if err != nil {
+			return nil, fmt.Errorf("hexdump line %q: %w", line, err)
+		}
+		if len(out)+len(chunk) > maxHEVCExtradataBytes {
+			return nil, errors.New("ffmpeg: hevc extradata exceeds the inspection cap")
+		}
+		out = append(out, chunk...)
+	}
+	return out, nil
+}
+
+// hevcPTL is the profile_tier_level fields that matter for the tier check.
+type hevcPTL struct {
+	profileSpace int
+	highTier     bool
+	profileIDC   int
+	levelIDC     int
+}
+
+type hevcConfig struct {
+	header, vps, sps hevcPTL
+}
+
+// parseHvcC extracts the record header PTL and the first VPS/SPS PTLs from an
+// HEVCDecoderConfigurationRecord. Any structural doubt reports !ok.
+func parseHvcC(record []byte) (hevcConfig, bool) {
+	var cfg hevcConfig
+	if len(record) < 23 || record[0] != 1 {
+		return cfg, false
+	}
+	cfg.header = hevcPTLFromBytes(record[1], record[12])
+	arrays := int(record[22])
+	if arrays <= 0 || arrays > maxHvcCArrays {
+		return cfg, false
+	}
+	pos := 23
+	haveVPS, haveSPS := false, false
+	for a := 0; a < arrays; a++ {
+		if pos >= len(record) {
+			return cfg, false
+		}
+		if record[pos]&0x40 != 0 { // reserved bit must be zero
+			return cfg, false
+		}
+		nalType := record[pos] & 0x3f
+		pos++
+		if pos+2 > len(record) {
+			return cfg, false
+		}
+		nalus := int(binary.BigEndian.Uint16(record[pos:]))
+		pos += 2
+		if nalus <= 0 || nalus > maxHvcCNalus {
+			return cfg, false
+		}
+		for n := 0; n < nalus; n++ {
+			if pos+2 > len(record) {
+				return cfg, false
+			}
+			size := int(binary.BigEndian.Uint16(record[pos:]))
+			pos += 2
+			if size <= 0 || pos+size > len(record) {
+				return cfg, false
+			}
+			nal := record[pos : pos+size]
+			pos += size
+			switch nalType {
+			case 32:
+				if haveVPS { // a second VPS makes the record ambiguous
+					return cfg, false
+				}
+				ptl, ok := parseParamSetPTL(nal, 32, 6)
+				if !ok {
+					return cfg, false
+				}
+				cfg.vps, haveVPS = ptl, true
+			case 33:
+				if haveSPS { // a second SPS makes the record ambiguous
+					return cfg, false
+				}
+				ptl, ok := parseParamSetPTL(nal, 33, 3)
+				if !ok {
+					return cfg, false
+				}
+				cfg.sps, haveSPS = ptl, true
+			}
+		}
+	}
+	return cfg, haveVPS && haveSPS
+}
+
+// parseParamSetPTL reads the general PTL of a VPS (offset 6) or SPS (offset 3)
+// NAL unit. The header must be a base-layer, non-zero-temporal-id unit of the
+// expected type, and a VPS must describe the single-layer stream the PTL offset
+// assumes. Emulation-prevention bytes are removed first; an invalid escape is
+// not a usable parameter set.
+func parseParamSetPTL(nal []byte, want byte, ptlOffset int) (hevcPTL, bool) {
+	var ptl hevcPTL
+	rbsp, ok := unescapeRBSP(nal)
+	if !ok || len(rbsp) < 2 {
+		return ptl, false
+	}
+	if rbsp[0]&0x80 != 0 { // forbidden_zero_bit
+		return ptl, false
+	}
+	if (rbsp[0]>>1)&0x3f != want {
+		return ptl, false
+	}
+	layerID := int(rbsp[0]&1)<<5 | int(rbsp[1]>>3)
+	if layerID != 0 || rbsp[1]&0x07 == 0 {
+		return ptl, false
+	}
+	// A parameter set that ends inside its own PTL is truncated; real ones carry
+	// more syntax after it.
+	if len(rbsp) < ptlOffset+13 {
+		return ptl, false
+	}
+	if want == 32 && !validVPSHeader(rbsp) {
+		return ptl, false
+	}
+	return hevcPTLFromBytes(rbsp[ptlOffset], rbsp[ptlOffset+11]), true
+}
+
+// validVPSHeader requires the single-layer header the PTL offset relies on:
+// base layer present, exactly one layer, a legal sub-layer count, and the
+// reserved 0xffff field that always precedes the PTL.
+func validVPSHeader(rbsp []byte) bool {
+	if rbsp[2]&0x08 == 0 { // vps_base_layer_internal_flag
 		return false
 	}
-	return !frameRatesClose(container, bitstream)
+	maxLayers := int(rbsp[2]&0x03)<<4 | int(rbsp[3]>>4)
+	if maxLayers != 0 { // single layer only
+		return false
+	}
+	maxSubLayers := int(rbsp[3]>>1) & 0x07
+	if maxSubLayers > 6 || (maxSubLayers == 0 && rbsp[3]&1 == 0) {
+		return false
+	}
+	return rbsp[4] == 0xff && rbsp[5] == 0xff
+}
+
+// unescapeRBSP removes emulation-prevention bytes (00 00 03 -> 00 00). A 03
+// that is not followed by a byte <= 3 is not a legal escape, so the parameter
+// set is rejected rather than rewritten.
+func unescapeRBSP(nal []byte) ([]byte, bool) {
+	out := make([]byte, 0, len(nal))
+	for i := 0; i < len(nal); i++ {
+		if i+2 < len(nal) && nal[i] == 0 && nal[i+1] == 0 && nal[i+2] == 3 {
+			if i+3 >= len(nal) || nal[i+3] > 3 {
+				return nil, false
+			}
+			out = append(out, 0, 0)
+			i += 2
+			continue
+		}
+		out = append(out, nal[i])
+	}
+	return out, true
+}
+
+// hevcPTLFromBytes splits the PTL profile byte and level_idc byte.
+func hevcPTLFromBytes(profile, level byte) hevcPTL {
+	return hevcPTL{
+		profileSpace: int(profile >> 6),
+		highTier:     profile&0x20 != 0,
+		profileIDC:   int(profile & 0x1f),
+		levelIDC:     int(level),
+	}
+}
+
+// hvcCUnderreportsTier is the specific defect this check looks for: the header
+// says Main tier while both parameter sets say High tier at the same profile
+// and level. Profile compatibility flags are not compared by this narrow tier
+// check.
+func hvcCUnderreportsTier(cfg hevcConfig) bool {
+	if cfg.header.highTier || !cfg.vps.highTier || !cfg.sps.highTier {
+		return false
+	}
+	return sameProfileLevel(cfg.vps, cfg.header) && sameProfileLevel(cfg.sps, cfg.header)
+}
+
+func sameProfileLevel(a, b hevcPTL) bool {
+	return a.profileSpace == b.profileSpace && a.profileIDC == b.profileIDC && a.levelIDC == b.levelIDC
 }
 
 // parseFrameRate parses ffprobe's "num/den" frame-rate form. Zero, negative and
