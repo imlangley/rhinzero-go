@@ -16,6 +16,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -27,7 +28,61 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	if dispatcher == nil || deps == nil {
 		return ai.ToolResult{Terminal: true, IsError: true}, errors.New("app: action dispatcher unavailable")
 	}
-	if req.URL != "" && !aiURLInSource(env, req.URL) {
+	// A trusted reference replaces a model URL/text: resolve it server-side and
+	// re-check chat/requester/expiry before any child work. An absent,
+	// expired, foreign or incompatible reference is an explicit no-work (one
+	// hint, full refund), never a hidden conversion or a model path.
+	if req.Ref != "" {
+		if strings.HasPrefix(req.Ref, "input:") {
+			n, _ := strconv.Atoi(strings.TrimPrefix(req.Ref, "input:"))
+			sources := dispatch.BurstSourcesFromContext(ctx)
+			if n < 1 || n > len(sources) || !envelopeCarriesConsumed(sources[n-1], req.RefConsumes) {
+				return a.aiActionNoWork(ctx, dispatcher, env, "input media itu tidak tersedia atau tidak cocok untuk aksi ini.")
+			}
+			source := burstActionSource(sources[n-1])
+			ctx = dispatch.WithTrustedInput(ctx, dispatch.TrustedInput{Source: &source})
+		} else {
+			resolved, ok, err := a.resolveActionRef(ctx, env, req)
+			if err != nil {
+				return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: resolve action ref: %w", err)
+			}
+			if !ok {
+				return a.aiActionNoWork(ctx, dispatcher, env, "referensi hasil yang kamu maksud nggak ada, sudah kedaluwarsa, atau nggak cocok buat aksi ini.")
+			}
+			if resolved.media != nil {
+				// Exact produced bytes for a same-turn consumer. The source page URL
+				// is deliberately NOT used here: a page URL is not the media bytes.
+				// A trusted input overlay supplies the child's media source without
+				// touching the parent identity or the outbound quote; the bytes ride
+				// the separate adapter read seam. The consumer keeps its own args.
+				if mi, ok := artifactMediaInfo(*resolved.media); ok {
+					ctx = dispatch.WithTrustedInput(ctx, dispatch.TrustedInput{Media: &mi})
+				}
+				ctx = withResolvedMedia(ctx, *resolved.media)
+				req.URL = ""
+			} else {
+				req, err = actions.ResolvePayload(req, resolved.value)
+				if err != nil {
+					return a.aiActionNoWork(ctx, dispatcher, env, "hasil itu tidak cocok dengan format input aksi ini; belum ada aksi lanjutan yang dijalankan.")
+				}
+			}
+		}
+	}
+	// A media consumer with no explicit ref may still have a trusted input in the
+	// burst: the anchor's own media rides the child envelope, or a SOLE sibling
+	// carries a compatible media. Two or more compatible sources is ambiguous and
+	// must be named with a ref — never guessed. The overlay changes only the
+	// child's media source, not the parent identity or outbound quote.
+	if req.Ref == "" && mediaConsumer(req.RefConsumes) {
+		in, ok, ambiguous := selectTrustedMediaInput(env, dispatch.BurstSourcesFromContext(ctx), req.RefConsumes)
+		if ambiguous {
+			return a.aiActionNoWork(ctx, dispatcher, env, "ada beberapa media di kiriman ini; sebutkan yang mana yang mau dipakai (mis. media pertama/kedua atau yang dikutip).")
+		}
+		if ok {
+			ctx = dispatch.WithTrustedInput(ctx, in)
+		}
+	}
+	if req.Ref == "" && req.URL != "" && !aiURLInSource(env, req.URL) {
 		return a.aiActionNoWork(ctx, dispatcher, env, "URL aksi harus berasal dari pesan atau kutipan yang kamu kirim.")
 	}
 	if req.Source == "image_source_chooser" {
@@ -136,6 +191,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		}
 		ctx = ai.WithImageGeneration(ctx, *normalized)
 	}
+	ctx = ai.WithArtifactCapture(ctx, req.Produces)
 	res := dispatcher.ExecuteNested(dispatch.SuppressFailureFeedback(ctx), inv, time.Now())
 	if req.Source == "voice" {
 		a.aiVoice.record(env.ChatJID, env.SenderJID, res.Err, time.Now())
@@ -160,7 +216,196 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	if !res.EffectDone {
 		return ai.ToolResult{Terminal: true, IsError: true}, errors.New("app: action completed without an effect")
 	}
-	return ai.ToolResult{Terminal: true, Content: "Confirmed action delivered: " + req.Source}, nil
+	result := ai.ToolResult{Terminal: true, Content: "Confirmed action delivered: " + req.Source, Continue: req.Continue}
+	return result, nil
+}
+
+// aiResolvedRef is one trusted value resolved from a durable W4 result reference
+// or an in-turn artifact handle.
+type aiResolvedRef struct {
+	kind  string // url/text or a media kind (image/video/audio/document/sticker)
+	value string
+	// media is set only for an in-turn produced media handle (exact bytes), never
+	// for a durable source-page URL, which must not be treated as media bytes.
+	media *ai.Artifact
+}
+
+// resolveActionRef maps a model reference token onto a trusted value:
+//   - "quote": the durable result ref anchored to the exact quoted bot message;
+//   - "item:N": the Nth live durable result ref for this chat+requester;
+//   - "prev"/"artifact:<id>": a turn-scoped handle a prior stage produced.
+//
+// Every path is chat+requester scoped (the store filters in SQL; the registry
+// re-checks) and only yields a value whose kind the action declared it consumes.
+func (a *App) resolveActionRef(ctx context.Context, env ingest.Envelope, req actions.Request) (aiResolvedRef, bool, error) {
+	ref := strings.TrimSpace(req.Ref)
+	if ref == "" {
+		return aiResolvedRef{}, false, nil
+	}
+	consumes := func(kind string) bool {
+		for _, k := range req.RefConsumes {
+			if k == kind {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case ref == "quote":
+		if env.Quoted == nil || env.Quoted.StanzaID == "" || a.Store == nil {
+			return aiResolvedRef{}, false, nil
+		}
+		refs, err := a.Store.ResultRefsForMessage(ctx, env.ChatJID, env.SenderJID, env.Quoted.StanzaID)
+		if err != nil {
+			return aiResolvedRef{}, false, err
+		}
+		if len(refs) > 0 {
+			if v, ok := aiRefValue(refs[0], consumes); ok {
+				return v, true, nil
+			}
+		}
+		return aiResolvedRef{}, false, nil
+	case strings.HasPrefix(ref, "item:"):
+		if a.Store == nil {
+			return aiResolvedRef{}, false, nil
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(ref, "item:"))
+		if err != nil || n < 1 {
+			return aiResolvedRef{}, false, nil
+		}
+		refs, err := a.Store.ListResultRefs(ctx, env.ChatJID, env.SenderJID)
+		if err != nil {
+			return aiResolvedRef{}, false, err
+		}
+		if env.Quoted != nil && env.Quoted.StanzaID != "" {
+			refs, err = a.Store.ResultRefsForMessage(ctx, env.ChatJID, env.SenderJID, env.Quoted.StanzaID)
+			if err != nil {
+				return aiResolvedRef{}, false, err
+			}
+		}
+		for _, r := range refs {
+			if r.ItemOrdinal != n {
+				continue
+			}
+			if v, ok := aiRefValue(r, consumes); ok {
+				return v, true, nil
+			}
+			return aiResolvedRef{}, false, nil // never substitute an older search for the newest matching ordinal
+		}
+		return aiResolvedRef{}, false, nil
+	case ref == "prev", strings.HasPrefix(ref, "artifact:"):
+		reg, ok := ai.ArtifactRegistryFrom(ctx)
+		if !ok {
+			return aiResolvedRef{}, false, nil
+		}
+		var art ai.Artifact
+		if ref == "prev" {
+			art, ok = reg.TakeNewestMatching(env.ChatJID, env.SenderJID, time.Now(), func(k ai.ArtifactKind) bool {
+				return consumes(string(k))
+			})
+		} else {
+			art, ok = reg.Take(strings.TrimPrefix(ref, "artifact:"), env.ChatJID, env.SenderJID, time.Now())
+		}
+		if !ok || !consumes(string(art.Kind)) {
+			return aiResolvedRef{}, false, nil
+		}
+		// Produced bytes (media) take priority; a source-page URL is never a
+		// stand-in for bytes. Only url/text artifacts carry a Value.
+		if len(art.Bytes) > 0 {
+			return aiResolvedRef{kind: string(art.Kind), media: &art}, true, nil
+		}
+		if strings.TrimSpace(art.Value) == "" {
+			return aiResolvedRef{}, false, nil
+		}
+		return aiResolvedRef{kind: string(art.Kind), value: art.Value}, true, nil
+	}
+	return aiResolvedRef{}, false, nil
+}
+
+// selectTrustedMediaInput chooses the child input source for a media-consuming
+// action that carried no explicit ref. It counts DISTINCT compatible media
+// sources (a shared quoted leaf across siblings is ONE source). Zero → no
+// overlay (the child fails closed on its own); one that is the anchor → no
+// overlay (already in the child envelope); one sibling → overlay it; two or more
+// distinct sources is ambiguous (no anchor guess) and the caller asks for an
+// explicit reference.
+func selectTrustedMediaInput(env ingest.Envelope, siblings []ingest.Envelope, consumes []string) (dispatch.TrustedInput, bool, bool) {
+	type source struct {
+		env      ingest.Envelope
+		isAnchor bool
+	}
+	seen := make(map[string]bool)
+	var sources []source
+	add := func(e ingest.Envelope, isAnchor bool) {
+		if len(siblings) > 1 && (e.ChatJID != env.ChatJID || e.SenderJID != env.SenderJID) {
+			return
+		}
+		if len(siblings) > 1 {
+			e = burstActionSource(e)
+		}
+		if !envelopeCarriesConsumed(e, consumes) {
+			return
+		}
+		key := mediaSourceKey(e)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		sources = append(sources, source{env: e, isAnchor: isAnchor})
+	}
+	add(env, true)
+	for _, sib := range siblings {
+		if sib.MessageID == env.MessageID {
+			continue
+		}
+		add(sib, false)
+	}
+	switch len(sources) {
+	case 0:
+		return dispatch.TrustedInput{}, false, false
+	case 1:
+		if sources[0].isAnchor && len(siblings) <= 1 {
+			return dispatch.TrustedInput{}, false, false
+		}
+		src := sources[0].env
+		return dispatch.TrustedInput{Source: &src}, true, false
+	default:
+		return dispatch.TrustedInput{}, false, true
+	}
+}
+
+func burstActionSource(env ingest.Envelope) ingest.Envelope {
+	if env.Media.Kind != ingest.MediaNone {
+		env.Quoted = nil
+	}
+	return env
+}
+
+// mediaSourceKey identifies the actual media leaf a source carries: a quoted
+// leaf is shared by stanza id, an attached leaf by message id. Two frames that
+// reference the same quote therefore collapse to ONE source.
+func mediaSourceKey(e ingest.Envelope) string {
+	if e.Quoted != nil && e.Quoted.Media.Kind != ingest.MediaNone && e.Quoted.StanzaID != "" {
+		return "quote:" + e.Quoted.StanzaID
+	}
+	return "msg:" + e.MessageID
+}
+
+// aiRefValue extracts a consumable value from one durable ref, preferring a
+// public URL for URL consumers and the stored summary for text consumers. A
+// ref lacking the needed field is incompatible (no hidden conversion).
+func aiRefValue(r store.ResultRef, consumes func(string) bool) (aiResolvedRef, bool) {
+	if consumes("url") {
+		if u := strings.TrimSpace(r.SourceURL); u != "" && aiActionURLKey(u) != "" {
+			return aiResolvedRef{kind: "url", value: u}, true
+		}
+	}
+	if consumes("text") {
+		if s := strings.TrimSpace(r.Summary); s != "" {
+			return aiResolvedRef{kind: "text", value: s}, true
+		}
+	}
+	return aiResolvedRef{}, false
 }
 
 // aiActionInvocation maps the validated action to the child command. The

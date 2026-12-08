@@ -41,6 +41,7 @@ type ComposeInput struct {
 	Affinity *AffinityBlockInput // [RELASI — HARD]
 	Reply    *ReplyContextInput  // [REPLY CONTEXT] (untrusted quoted attribution)
 	Actions  []BotActionInput    // confirmed sends, current chat/requester only
+	Results  []ResultRefInput    // bounded references to this requester's own results
 	Recent   []ChatLineInput     // bounded recent group context, never cross-chat
 	Access   *AccessInput
 	Tools    []ai.ToolSpec    // nil preserves standalone composition; runtime supplies the filtered catalog
@@ -82,6 +83,10 @@ type ReplyContextInput struct {
 	Meta QuotedMediaMeta
 	// Action is present only when a same-chat sent-message ID matches a confirmed bot result.
 	Action *BotActionInput
+	// Result is present only when that same-chat bot message has a stored
+	// result reference AND its requester is the current speaker. A different
+	// speaker (a reactor) never receives the richer summary.
+	Result *ResultRefInput
 }
 
 // QuotedMediaMeta is the bounded, download-free metadata of the quoted leaf.
@@ -290,6 +295,9 @@ func turnBlocks(in ComposeInput) string {
 		parts = append(parts, block)
 	}
 	if block := BuildBotActionsBlock(in.Actions); block != "" {
+		parts = append(parts, block)
+	}
+	if block := BuildResultRefsBlock(in.Results); block != "" {
 		parts = append(parts, block)
 	}
 	if block := BuildRecentChatBlock(in.Recent); block != "" {

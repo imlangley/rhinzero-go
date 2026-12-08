@@ -16,19 +16,19 @@ import (
 func buildCatalog() []Descriptor {
 	list := []Descriptor{
 		// ── URL_TOOL_RULES (7) ─────────────────────────────────────────────
-		action("yt", "yt", "Download media from a YouTube link present in the message.", hasURL, urlOnly(),
+		action("yt", "yt", "Download media from a YouTube link present in the message.", hasURLOrRef, urlOnly(),
 			msgField(), urlField(true)),
-		action("tt", "tiktok", "Download video/audio from a TikTok link present in the message.", hasURL, urlOnly(),
+		action("tt", "tiktok", "Download video/audio from a TikTok link present in the message.", hasURLOrRef, urlOnly(),
 			msgField(), urlField(true)),
-		action("ig", "instagramdl", "Download media from an Instagram link present in the message.", hasURL, urlOnly(),
+		action("ig", "instagramdl", "Download media from an Instagram link present in the message.", hasURLOrRef, urlOnly(),
 			msgField(), urlField(true)),
-		action("fb", "facebookdl", "Download video from a Facebook link present in the message.", hasURL, urlOnly(),
+		action("fb", "facebookdl", "Download video from a Facebook link present in the message.", hasURLOrRef, urlOnly(),
 			msgField(), urlField(true)),
-		action("x", "x", "Download video from an X/Twitter link present in the message.", hasURL, urlOnly(),
+		action("x", "x", "Download video from an X/Twitter link present in the message.", hasURLOrRef, urlOnly(),
 			msgField(), urlField(true)),
-		action("rd", "rd", "Download media from a Reddit link present in the message.", hasURL, urlOnly(),
+		action("rd", "rd", "Download media from a Reddit link present in the message.", hasURLOrRef, urlOnly(),
 			msgField(), urlField(true)),
-		action("sc", "soundcloud", "Download audio from a SoundCloud link present in the message.", hasURL, urlOnly(),
+		action("sc", "soundcloud", "Download audio from a SoundCloud link present in the message.", hasURLOrRef, urlOnly(),
 			msgField(), urlField(true), enumField("type", "audio", false, "audio")),
 
 		// ── AI_RUNTIME_TOOLS (22) ─────────────────────────────────────────
@@ -42,7 +42,7 @@ func buildCatalog() []Descriptor {
 			msgField(), argsField(false, "")),
 		action("whatmusic", "whatmusic", "Identify the song in attached/quoted audio.", mediaKind("audio"), fixedArgs(""),
 			msgField(), argsField(false, "")),
-		action("ssweb", "ssweb", "Screenshot a public URL already present in the message.", hasURL, urlFromArgs(),
+		action("ssweb", "ssweb", "Screenshot a public URL already present in the message.", hasURLOrRef, urlFromArgs(),
 			msgField(), argsField(true, "exact URL from the message")),
 		action("objectdetection", "objectdetection", "Detect objects/bounding boxes in an attached/quoted image.", mediaKind("image"), fixedArgs(""),
 			msgField(), argsField(false, "")),
@@ -138,7 +138,7 @@ func buildCatalog() []Descriptor {
 			msgField(), queryField(true), amountField()),
 		action("pinterestvideo", "pinvid", "Search Pinterest videos for a clean query.", always, queryArgs(),
 			msgField(), queryField(true), amountField()),
-		action("pinterestdl", "pinterestdl", "Download media from an exact Pinterest link in the message.", hasURL, urlOnly(),
+		action("pinterestdl", "pinterestdl", "Download media from an exact Pinterest link in the message.", hasURLOrRef, urlOnly(),
 			msgField(), urlField(true)),
 		action("googleimage", "gis", "Search Google Images for a descriptive query.", always, queryArgs(),
 			msgField(), queryField(true), amountField()),
@@ -166,7 +166,7 @@ func buildCatalog() []Descriptor {
 			msgField(),
 			enumField("to", "target format", true, "mp4", "video", "gif", "image", "img", "jpg", "jpeg", "png", "audio", "mp3", "vn"),
 			enumField("from", "optional source format", false, "webp", "mp4", "image", "sticker", "media")),
-		actionWithCommand("ytdlp", "Download media from a real URL with yt-dlp.", hasURL, downloadCommandFor, urlOnly(),
+		actionWithCommand("ytdlp", "Download media from a real URL with yt-dlp.", hasURLOrRef, downloadCommandFor, urlOnly(),
 			msgField(), urlField(true), enumField("type", "optional output type", false, "video", "audio", "mp3", "vn")),
 		action("lyrics", "lyrics", "Look up song lyrics by title and artist.", always, queryArgs(),
 			msgField(), boundedText("query", "song title and artist", true, 300)),
@@ -202,6 +202,7 @@ func buildCatalog() []Descriptor {
 		action("resetlink", "group", "Reset the group invite link; admin/owner and bot admin only.", groupManager, fixedArgs("resetlink"),
 			msgField()),
 	}
+	applyActionRefs(list)
 	for i := range list {
 		list[i].Name = "action_" + list[i].Source
 		if list[i].Eligible == nil {
@@ -355,4 +356,115 @@ func schemaField(f Field) map[string]any {
 	return out
 }
 
+// actionRefSpecs declares the compatible-composition contract per source: which
+// artifact kinds a source can consume through "ref", which payload field the
+// resolved value replaces, and which kinds a successful stage can hand to a
+// later stage. It is deliberately not a two-pair whitelist: every URL
+// downloader and the text->text/document producers are included, and any pair
+// outside these contracts is an explicit no-work, never a hidden conversion.
+var actionRefSpecs = map[string]actionRefSpec{
+	// URL downloaders: consume a trusted url, re-emit the same trusted url so a
+	// follow-up downloader (for example video -> mp3) can chain within the turn.
+	// Their produced MEDIA is captured at the outbound ACK, not from the page.
+	"yt":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	"tt":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	"ig":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	"fb":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	"x":           {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	"rd":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	"sc":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	"pinterestdl": {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	"ytdlp":       {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	// ssweb produces the actual screenshot IMAGE (captured at ACK), not the
+	// source page URL. It consumes a trusted url.
+	"ssweb": {consumes: []string{"url"}, produces: []string{"image"}, payload: "args"},
+	// Text producers/consumers: a prior produced text (analysis, transcript,
+	// document answer) becomes a prompt/source without a model-supplied path.
+	"text2img": {consumes: []string{"text"}, produces: []string{"image"}, payload: "args"},
+	"textdoc":  {consumes: []string{"text"}, produces: []string{"document"}, payload: "args"},
+	// tourl uploads produced/attached media and returns a trusted URL.
+	"tourl": {consumes: []string{"image", "sticker", "video", "audio", "document"}, produces: []string{"url"}},
+	// voice turns a trusted text script into a voice note (audio captured at ACK).
+	"voice":     {consumes: []string{"text"}, produces: []string{"audio"}, payload: "msg"},
+	"remind":    {consumes: []string{"text"}, payload: "text"},
+	"checklist": {consumes: []string{"text"}, payload: "items"},
+	"setdesc":   {consumes: []string{"text"}, payload: "value"},
+	"setname":   {consumes: []string{"text"}, payload: "value"},
+	"hidetag":   {consumes: []string{"text"}, payload: "msg"},
+	"lyrics":    {consumes: []string{"text"}, produces: []string{"text"}, payload: "query"},
+	// Media consumers: consume the EXACT bytes an earlier stage produced in this
+	// turn (captured at the outbound ACK), never a shared source-page URL. They
+	// keep their own required fields; the ref only swaps the media source.
+	"removebg":        {consumes: []string{"image"}, produces: []string{"image"}},
+	"img2prompt":      {consumes: []string{"image"}, produces: []string{"text"}},
+	"remini":          {consumes: []string{"image"}, produces: []string{"image"}},
+	"objectdetection": {consumes: []string{"image"}, produces: []string{"image"}},
+	"animesearch":     {consumes: []string{"image"}, produces: []string{"text"}},
+	"imageedit":       {consumes: []string{"image", "sticker"}, produces: []string{"image"}},
+	"sticker":         {consumes: []string{"image", "sticker", "video"}, produces: []string{"sticker"}},
+	"smeme":           {consumes: []string{"image", "sticker", "video"}, produces: []string{"sticker"}},
+	"soundsticker":    {consumes: []string{"video"}, produces: []string{"sticker", "audio"}},
+	"videoenhance":    {consumes: []string{"video"}, produces: []string{"video"}},
+	"convert_media":   {consumes: []string{"image", "sticker", "video", "audio", "document"}, produces: []string{"image", "video", "audio", "document"}},
+	"transcribe":      {consumes: []string{"audio"}, produces: []string{"text"}},
+	"whatmusic":       {consumes: []string{"audio"}, produces: []string{"text"}},
+	"docinfo":         {consumes: []string{"document"}, produces: []string{"text"}},
+	"pdftext":         {consumes: []string{"document"}, produces: []string{"text"}},
+	"docask":          {consumes: []string{"document"}, produces: []string{"text"}},
+	// Image/video search galleries: each delivered item is captured at its own
+	// outbound ACK as a distinct media artifact, so a compatible consumer can
+	// take one actual item (never the shared query page).
+	"googleimage":    {produces: []string{"image"}},
+	"pinterest":      {produces: []string{"image"}},
+	"pinterestvideo": {produces: []string{"video"}},
+	"safebooru":      {produces: []string{"image"}},
+	"danbooru":       {produces: []string{"image"}},
+	"waifu":          {produces: []string{"image"}},
+	"neko":           {produces: []string{"image"}},
+	"openimg":        {produces: []string{"image"}},
+	"pixiv_safe":     {produces: []string{"image"}},
+	"pixiv_nsfw":     {produces: []string{"image"}},
+}
+
+type actionRefSpec struct {
+	consumes []string
+	produces []string
+	payload  string
+}
+
+// applyActionRefs attaches the optional "ref" (consumer) / "continue" (producer)
+// fields and the consume/produce contract to the descriptors that support
+// composition. It also makes a ref-capable payload optional at the schema level
+// so the model can offer EITHER a payload OR a trusted ref; Build still enforces
+// that at least one is present. It runs before schema rendering so the offered
+// schema advertises the fields.
+func applyActionRefs(list []Descriptor) {
+	for i := range list {
+		spec, ok := actionRefSpecs[list[i].Source]
+		if !ok {
+			continue
+		}
+		list[i].Consumes = spec.consumes
+		list[i].Produces = spec.produces
+		list[i].refPayload = spec.payload
+		if len(spec.consumes) > 0 {
+			list[i].fields = append(list[i].fields, Field{
+				Name: "ref", Kind: String, Required: false, MaxLen: 64,
+				Description: `trusted reference: "input:N" for a current burst source, "item:N" for an earlier displayed item, "quote", "prev" or "artifact:<id>". Set continue=true only for an explicit multi-stage user request.`,
+			})
+		}
+		if len(spec.produces) > 0 || len(spec.consumes) > 0 {
+			list[i].fields = append(list[i].fields, Field{
+				Name: "continue", Kind: Bool, Required: false,
+				Description: "true to open a next round after this stage so you can chain a compatible action on its exposed result",
+			})
+		}
+		if spec.payload != "" {
+			list[i].fields = relaxRequired(list[i].fields, spec.payload)
+		}
+	}
+}
+
+// catalog is built last so actionRefSpecs (read inside buildCatalog) is already
+// initialized when the manifest is assembled.
 var catalog = buildCatalog()

@@ -541,8 +541,8 @@ func TestReminderSeriesMigrationFromV12PreservesData(t *testing.T) {
 		t.Fatalf("open v13: %v", err)
 	}
 	var version int
-	if err := db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 13 {
-		t.Fatalf("version = %d, %v; want 13", version, err)
+	if err := db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != len(migrations) {
+		t.Fatalf("version = %d, %v; want %d", version, err, len(migrations))
 	}
 	for _, col := range []string{"series_id", "occurrence_index", "occurrence_version", "scheduled_due_at", "cancel_reason"} {
 		var n int
@@ -578,8 +578,8 @@ func TestReminderSeriesMigrationFromV12PreservesData(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer db2.Close()
-	if err := db2.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 13 {
-		t.Fatalf("reopen version = %d, %v; want 13", version, err)
+	if err := db2.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != len(migrations) {
+		t.Fatalf("reopen version = %d, %v; want %d", version, err, len(migrations))
 	}
 	if n := countMigrationRows(t, db2, 13); n != 1 {
 		t.Fatalf("v13 rows = %d, want 1 (idempotent)", n)

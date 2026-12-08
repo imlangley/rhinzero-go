@@ -9,6 +9,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"log/slog"
 	"net/url"
 	"os"
@@ -108,6 +109,7 @@ func carouselNextID(cc *dispatch.CommandContext, query string, amount, page int,
 // means nothing was sent, so the album fallback is safe; handled=true must not
 // be replayed after a send error.
 func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.CommandContext, title, query string, results []search.Result, indexBase, limit int, morePool bool, nextID string, get func(int) preparedImage) (cards, consumed int, handled bool, err error) {
+	ctx = ai.WithArtifactBatch(ctx)
 	if len(results) == 0 || sc.deps == nil || sc.deps.InteractiveSender == nil || sc.deps.Media == nil {
 		return 0, 0, false, nil
 	}
@@ -124,6 +126,7 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 	}
 	first, last := indexBase+1, indexBase+len(results)
 	built := make([]interactive.CarouselCard, 0, limit)
+	refs := make([]dispatch.ResultRef, 0, limit)
 	// A candidate that cannot be prepared or uploaded is skipped, matching the
 	// album path. Bounded mode numbers accepted cards contiguously; the legacy
 	// page mode keeps the original index so one failure never renumbers it.
@@ -180,6 +183,7 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 			Footer:    query,
 			CTAURL:    httpSourceURL(result.Source),
 		})
+		refs = append(refs, imageResultRef(title, result, number))
 	}
 	if len(built) == 0 {
 		return 0, consumed, false, firstErr
@@ -207,7 +211,13 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 	if err != nil {
 		return 0, consumed, false, fmt.Errorf("carousel build: %w", err)
 	}
-	if err := sc.deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
+	sendCtx := ctx
+	if len(refs) > 0 {
+		// One stanza carries every card, so all item references anchor to this
+		// message id; item numbers stay the ones the cards show.
+		sendCtx = dispatch.ResultRefsContext(ctx, refs)
+	}
+	if err := sc.deps.InteractiveSender.SendInteractive(sendCtx, cc.Envelope.ChatJID, msg); err != nil {
 		return len(built), consumed, true, fmt.Errorf("carousel kirim: %w", err)
 	}
 	return len(built), consumed, true, nil
@@ -219,6 +229,7 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 // nothing was sent and the caller keeps the existing album/sequential path.
 // Documents never enter a native carousel.
 func (d *Deps) sendGalleryItemsAsCarousel(ctx context.Context, chatJID, quotedID string, items []downloadItem, caption string, platform download.Platform) (bool, error) {
+	ctx = ai.WithArtifactBatch(ctx)
 	if len(items) < 2 || len(items) > 10 || d.Media == nil || d.InteractiveSender == nil {
 		return false, nil
 	}

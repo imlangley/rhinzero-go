@@ -145,10 +145,22 @@ type ToolContext struct {
 	HasURL        bool   // trusted current/quoted URL presence
 	IsBotAdmin    bool
 	VoiceLimitHit bool // trusted provider quota state, never model-selected
+	// HasResultRef reports that this requester has a live durable result
+	// reference with a usable public URL. It only widens which compatible
+	// consumers are offered; the bridge still resolves the exact ref and
+	// re-checks chat/requester/expiry before any child work.
+	HasResultRef  bool
+	ArtifactKinds []string // runtime-issued live kinds; never model-selected
 	// MemoryConsent is set by the parent only when the CURRENT direct user
 	// prose explicitly authorizes memory. Never inferred from args, quotes,
 	// documents, web content or model output.
 	MemoryConsent bool
+}
+
+// ArtifactRef is one opaque handle to a value a stage already produced. The
+// model sees only the opaque id/kind/summary; the turn registry resolves it.
+type ArtifactRef struct {
+	ID string `json:"id,omitempty"`
 }
 
 // ToolResult is the outcome of a tool execution, fed back to the model as a
@@ -158,6 +170,17 @@ type ToolResult struct {
 	IsError  bool   `json:"isError"`
 	Terminal bool   `json:"-"` // delivery/feedback already owned by the action
 	NoWork   bool   `json:"-"` // terminal usage/denial; caller refunds its AI lease
+	// Continue asks the PEL loop to open a NEXT provider round after this
+	// terminal stage even though it produced no same-batch follow-up call. It is
+	// only honoured when the stage actually produced a reusable artifact, so a
+	// lone action still ends the turn. The model opts in via the producer's
+	// validated "continue" argument; nothing else may set it.
+	Continue bool `json:"-"`
+	// Artifacts lists the in-turn handles this stage produced. A terminal
+	// result that carries one may be followed by another call the model already
+	// emitted in the same batch (in-turn chaining); a lone action still ends the
+	// turn unless Continue is set. Never serialized to the provider or persisted.
+	Artifacts []ArtifactRef `json:"-"`
 }
 
 // Tool is one executable tool. Execute receives raw JSON arguments exactly

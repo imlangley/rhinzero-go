@@ -268,41 +268,67 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		if ctrl, ok := aiControlToken(env); env.Command != "ai_continue" && ok && (ctrl != "" || !aiHasMediaContext(env)) {
 			return d.handleAIControl(ctx, cc, ctrl)
 		}
-		text := sanitizeChatText(d, env.RawArgs)
-		images, hasImage, mediaErr := d.collectImages(ctx, env)
-		if mediaErr != nil {
-			return classifyAIMediaErr(cc, mediaErr)
+		// A coalesced burst carries every ACCEPTED original frame (anchor last).
+		// A single frame keeps the original path byte-for-byte; a burst labels
+		// each source's OWN input with its ordinal and requester/quoted role so a
+		// caption can never drift onto another source's media.
+		sources := cc.BurstFrames()
+		var text string
+		var images []ai.MediaPart
+		var hasImage, hasDocMedia, hasAudioMedia, hasAnyMedia bool
+		var mediaKind string
+		var hasURL bool
+		if len(sources) > 1 {
+			in, err := d.assembleBurstInput(ctx, sources)
+			if err != nil {
+				return classifyAIMediaErr(cc, err)
+			}
+			text, images = in.text, in.images
+			hasImage, hasDocMedia, hasAudioMedia = in.hasImage, in.hasDoc, in.hasAudio
+			hasAnyMedia = in.hasMedia
+			mediaKind, hasURL = in.mediaKind, in.hasURL
+		} else {
+			text = sanitizeChatText(d, env.RawArgs)
+			var mediaErr error
+			images, hasImage, mediaErr = d.collectImages(ctx, env)
+			if mediaErr != nil {
+				return classifyAIMediaErr(cc, mediaErr)
+			}
+			// v1 helpers/interactive/aiInput.js:232-309: document text, current
+			// voice and quoted voice are appended after the typed text, each in its
+			// own bounded block. A failed transcript/extract stops the turn so the
+			// dispatcher refunds once.
+			var parts []string
+			if text != "" {
+				parts = append(parts, text)
+			}
+			docText, err := d.extractAIDocument(ctx, env)
+			if err != nil {
+				return classifyAIMediaErr(cc, err)
+			}
+			if docText != "" {
+				parts = append(parts, docText)
+			}
+			curTranscript, err := d.transcribeCurrentAudio(ctx, env)
+			if err != nil {
+				return classifyAIMediaErr(cc, err)
+			}
+			if curTranscript != "" {
+				parts = append(parts, curTranscript)
+			}
+			quotedTranscript, err := d.transcribeQuotedVoice(ctx, env)
+			if err != nil {
+				return classifyAIMediaErr(cc, err)
+			}
+			if quotedTranscript != "" {
+				parts = append(parts, quotedTranscript)
+			}
+			text = strings.Join(parts, "\n\n")
+			hasDocMedia = docText != ""
+			hasAudioMedia = curTranscript != "" || quotedTranscript != ""
+			hasAnyMedia = hasImage
+			mediaKind, hasURL = aiActionInput(env)
 		}
-		// v1 helpers/interactive/aiInput.js:232-309: document text, current
-		// voice and quoted voice are appended after the typed text, each in its
-		// own bounded block. A failed transcript/extract stops the turn so the
-		// dispatcher refunds once.
-		var parts []string
-		if text != "" {
-			parts = append(parts, text)
-		}
-		docText, err := d.extractAIDocument(ctx, env)
-		if err != nil {
-			return classifyAIMediaErr(cc, err)
-		}
-		if docText != "" {
-			parts = append(parts, docText)
-		}
-		curTranscript, err := d.transcribeCurrentAudio(ctx, env)
-		if err != nil {
-			return classifyAIMediaErr(cc, err)
-		}
-		if curTranscript != "" {
-			parts = append(parts, curTranscript)
-		}
-		quotedTranscript, err := d.transcribeQuotedVoice(ctx, env)
-		if err != nil {
-			return classifyAIMediaErr(cc, err)
-		}
-		if quotedTranscript != "" {
-			parts = append(parts, quotedTranscript)
-		}
-		text = strings.Join(parts, "\n\n")
 		// Nothing to answer: no text and no usable image. Return a usage error
 		// so the lease is refunded in full; an empty user turn would otherwise
 		// produce the "empty room" hallucination.
@@ -310,7 +336,6 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa."}
 		}
 
-		mediaKind, hasURL := aiActionInput(env)
 		req := pel.TurnRequest{
 			ChatJID:   env.ChatJID,
 			SenderJID: env.SenderJID,
@@ -324,7 +349,7 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 				IsGroup:   env.IsGroup,
 				IsOwner:   cc.IsOwner,
 				IsAdmin:   cc.IsGroupAdmin,
-				HasMedia:  hasImage,
+				HasMedia:  hasAnyMedia,
 				MediaKind: mediaKind,
 				HasURL:    hasURL,
 			},
@@ -354,6 +379,16 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		if strings.TrimSpace(result.Text) == "" {
 			return errors.New("rhin: AI returned an empty completion") // whitespace-only counts too
 		}
+		// Declare the analysis reference this reply carries so a later turn can
+		// refer to it without the original media bytes. The summary is the
+		// model's own produced answer: no extra provider call, no model-supplied
+		// path, no bytes. Plain text turns add nothing (history already has it).
+		// Only the FIRST accepted bubble carries it, so a split reply does not
+		// duplicate one analysis across the ring.
+		refCtx := ctx
+		if ref, ok := aiAnalysisResultRef(hasImage, hasDocMedia, hasAudioMedia, result.Text); ok {
+			refCtx = dispatch.ResultRefsContext(ctx, []dispatch.ResultRef{ref})
+		}
 		partResponse := false
 		if d.Config != nil {
 			if fc := d.Config.Snapshot(); fc != nil {
@@ -365,13 +400,17 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		// delivery evidence, so dispatch journals FailedNoRetry on a later failure
 		// instead of replaying accepted bubbles. A failure before any accepted
 		// part keeps the one retry granted by the deduper.
-		for _, part := range aiReplyParts(result.Text, partResponse) {
+		for i, part := range aiReplyParts(result.Text, partResponse) {
+			sendCtx := ctx
+			if i == 0 {
+				sendCtx = refCtx
+			}
 			// A group reply whose text names a verified member's @userpart is
 			// upgraded to one native mention send so WhatsApp renders the tag.
 			// handled=false (no token, unverifiable member, nil seam) keeps the
 			// plain bubble; an error never replays after an ambiguous send.
 			if env.IsGroup && d.AIMentionReply != nil {
-				handled, err := d.AIMentionReply(ctx, env, part)
+				handled, err := d.AIMentionReply(sendCtx, env, part)
 				if err != nil {
 					return fmt.Errorf("rhin reply: %w", err)
 				}
@@ -379,7 +418,7 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 					continue
 				}
 			}
-			if err := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, part); err != nil {
+			if err := cc.Reply.ReplyText(sendCtx, env.ChatJID, env.MessageID, env.SenderJID, part); err != nil {
 				return fmt.Errorf("rhin reply: %w", err)
 			}
 		}
@@ -388,6 +427,42 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		defer cancel()
 		return d.DB.RecordAITurn(accountCtx, env.SenderJID, 3)
 	}
+}
+
+// aiAnalysisResultRef builds the bounded result reference for one AI turn whose
+// reply is an analysis of attached media/document/audio. The kind names the
+// input the model actually received; it is never a label for metadata the
+// model did not see.
+func aiAnalysisResultRef(hasImage, hasDocument, hasAudio bool, text string) (dispatch.ResultRef, bool) {
+	summary := strings.TrimSpace(text)
+	if summary == "" {
+		return dispatch.ResultRef{}, false
+	}
+	kind := ""
+	switch {
+	case hasImage:
+		kind = "vision_analysis"
+	case hasAudio:
+		kind = "audio_analysis"
+	case hasDocument:
+		kind = "document_analysis"
+	default:
+		return dispatch.ResultRef{}, false
+	}
+	return dispatch.ResultRef{Kind: kind, ItemOrdinal: 1, Summary: summary}, true
+}
+
+// resultRefContext attaches one bounded result reference (item 1) for a send
+// whose summary is output this handler already produced. It never adds a
+// provider call and never stores media bytes.
+func resultRefContext(ctx context.Context, kind, summary, source string) context.Context {
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return ctx
+	}
+	return dispatch.ResultRefsContext(ctx, []dispatch.ResultRef{{
+		Kind: kind, ItemOrdinal: 1, Summary: summary, SourceURL: source,
+	}})
 }
 
 // trustedAISourceText is the current user's own typed text: command args when
@@ -644,6 +719,18 @@ func quotedForwarded(q *waE2E.Message) bool {
 	return ci != nil && (ci.GetIsForwarded() || ci.GetForwardingScore() > 0)
 }
 
+// Coalesced passive burst bounds (W6). The app caps one burst at five frames;
+// these bound the MEDIA of the merged turn without a new operator setting:
+// per-image validation stays real, and the aggregate text/context reuses the
+// existing document context budget.
+const (
+	// Five own frames plus at most one SHARED quoted image (all frames quote the
+	// same stanza, so the quote is counted once, never once per frame).
+	burstMaxImages       = 6
+	burstMaxImageBytes   = 12 << 20
+	burstMaxContextChars = document.MaxContextChars
+)
+
 // collectImages gathers up to one image from the envelope, current leaf first
 // (v1's prepareAIInput); the shared adapter is quote-first for other commands,
 // so .rhin pins the leaf itself rather than changing DownloadMedia globally.
@@ -657,23 +744,241 @@ func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope) ([]ai.Med
 	if !ok {
 		return nil, false, nil
 	}
+	part, has, err := d.downloadAIImage(ctx, target)
+	if err != nil {
+		return nil, has, err
+	}
+	return []ai.MediaPart{part}, true, nil
+}
+
+// downloadAIImage downloads and validates ONE pinned image leaf. It never
+// decides which leaf: the caller pins it (current leaf or the shared quote).
+func (d *Deps) downloadAIImage(ctx context.Context, target ingest.Envelope) (ai.MediaPart, bool, error) {
 	if d.DownloadMedia == nil {
-		return nil, true, &dispatch.UsageError{Message: "butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return ai.MediaPart{}, true, &dispatch.UsageError{Message: "butuh gambar dari pesan / reply, tapi adapter media belum siap."}
 	}
 	data, mime, err := d.DownloadMedia(ctx, target)
 	if err != nil {
-		return nil, true, fmt.Errorf("ai media download: %w", err)
+		return ai.MediaPart{}, true, fmt.Errorf("ai media download: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, true, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya"}
+		return ai.MediaPart{}, true, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya"}
 	}
 	// Sticker bytes are WebP; image-documents may declare any image/* MIME.
 	// The decoded format is authoritative, never the declared type.
 	mime, err = vision.ValidateImage(data, mime)
 	if err != nil {
-		return nil, true, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran < 8MB ya."}
+		return ai.MediaPart{}, true, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran < 8MB ya."}
 	}
-	return []ai.MediaPart{{MimeType: mime, Data: data}}, true, nil
+	return ai.MediaPart{MimeType: mime, Data: data}, true, nil
+}
+
+// burstInput is the assembled model input for one coalesced burst. Every block
+// is labeled with its input ordinal and whether it came from the requester or
+// the shared quoted participant, so a caption can never be attributed to
+// another source's media.
+type burstInput struct {
+	text      string
+	images    []ai.MediaPart
+	hasImage  bool
+	hasDoc    bool
+	hasAudio  bool
+	hasMedia  bool
+	mediaKind string
+	hasURL    bool
+}
+
+// assembleBurstInput builds the labeled prompt and media for a coalesced burst.
+// Each accepted original contributes ONLY its own leaf (current-first); the
+// shared quoted image/PDF is processed once and ONLY when at least one original
+// actually fell back to it. Extracted document/voice context is bounded by
+// whole blocks: if the whole context cannot be retained, the turn fails BEFORE
+// the provider with a UsageError (full refund), never a silent cut.
+func (d *Deps) assembleBurstInput(ctx context.Context, sources []ingest.Envelope) (burstInput, error) {
+	var in burstInput
+	var blocks, kinds []string
+	imageBytes, contextChars := 0, 0
+	quoteImage, quoteDoc, quoteAudio, quoteVideo := false, false, false, false
+	anchor := sources[len(sources)-1]
+
+	appendImage := func(target ingest.Envelope) error {
+		part, _, err := d.downloadAIImage(ctx, target)
+		if err != nil {
+			return err
+		}
+		if len(in.images) >= burstMaxImages {
+			return &dispatch.UsageError{Message: fmt.Sprintf("kebanyakan gambar dalam satu kiriman (maks %d).", burstMaxImages)}
+		}
+		if imageBytes+len(part.Data) > burstMaxImageBytes {
+			return &dispatch.UsageError{Message: "total ukuran gambar dalam satu kiriman terlalu besar."}
+		}
+		in.images = append(in.images, part)
+		imageBytes += len(part.Data)
+		in.hasImage = true
+		return nil
+	}
+	addContext := func(txt string) error {
+		contextChars += len(txt)
+		if contextChars > burstMaxContextChars {
+			return &dispatch.UsageError{Message: fmt.Sprintf(
+				"gabungan konteks dokumen/voice kepanjangan buat satu balasan AI (maks %d karakter). Kirim sebagian dulu ya, belum ada yang dipotong diam-diam.",
+				burstMaxContextChars)}
+		}
+		return nil
+	}
+
+	for i := range sources {
+		src := sources[i]
+		ordinal := i + 1
+		text := sanitizeChatText(d, src.RawArgs)
+		if _, u := aiActionInput(src); u {
+			in.hasURL = true
+		}
+		switch {
+		case mediaImageLike(src.Media):
+			if err := appendImage(clearQuoted(src)); err != nil {
+				return burstInput{}, err
+			}
+			kinds = append(kinds, aiActionMediaKind(src.Media))
+			blocks = append(blocks, burstLabeledBlock(ordinal, "pengirim", "gambar", text))
+		case documentLeafLike(src.Media):
+			txt, err := d.extractAIDocument(ctx, clearQuoted(src))
+			if err != nil {
+				return burstInput{}, err
+			}
+			if err := addContext(txt); err != nil {
+				return burstInput{}, err
+			}
+			if strings.TrimSpace(txt) != "" {
+				in.hasDoc = true
+			}
+			kinds = append(kinds, aiActionMediaKind(src.Media))
+			blocks = append(blocks, burstLabeledBlock(ordinal, "pengirim", "dokumen", joinBurstText(text, txt)))
+		case isAudioKind(src.Media.Kind):
+			txt, err := d.transcribeCurrentAudio(ctx, src)
+			if err != nil {
+				return burstInput{}, err
+			}
+			if err := addContext(txt); err != nil {
+				return burstInput{}, err
+			}
+			if strings.TrimSpace(txt) != "" {
+				in.hasAudio = true
+			}
+			kinds = append(kinds, "audio")
+			blocks = append(blocks, burstLabeledBlock(ordinal, "pengirim", "voice", joinBurstText(text, txt)))
+		case aiActionMediaKind(src.Media) != "":
+			// Supported media the AI input does not download (video): still a
+			// media item for action selection and a labeled caption block.
+			kinds = append(kinds, aiActionMediaKind(src.Media))
+			blocks = append(blocks, burstLabeledBlock(ordinal, "pengirim", aiActionMediaKind(src.Media), text))
+		case text != "":
+			blocks = append(blocks, burstLabeledBlock(ordinal, "pengirim", "teks", text))
+		}
+		// Quote fallbacks are current-first: a source with its own image/doc
+		// never selects the quote's. Quoted voice follows the single-frame
+		// current+quoted behavior, so it is selected even beside a current leaf.
+		if !mediaImageLike(src.Media) && src.Quoted != nil && mediaImageLike(src.Quoted.Media) {
+			quoteImage = true
+		}
+		if !documentLeafLike(src.Media) && src.Quoted != nil && documentLeafLike(src.Quoted.Media) {
+			quoteDoc = true
+		}
+		if src.Quoted != nil && isAudioKind(src.Quoted.Media.Kind) {
+			quoteAudio = true
+		}
+		if src.Quoted != nil && aiActionMediaKind(src.Quoted.Media) == "video" {
+			quoteVideo = true
+		}
+	}
+	// Shared quoted image: once, only if an original actually selected it.
+	if quoteImage {
+		target := anchor
+		target.Media = ingest.MediaInfo{}
+		target.Raw = nil
+		if err := appendImage(target); err != nil {
+			return burstInput{}, err
+		}
+		kinds = append(kinds, aiActionMediaKind(anchor.Quoted.Media))
+		blocks = append(blocks, burstLabeledBlock(0, "kutipan", "gambar", ""))
+	}
+	// Shared quoted document: once.
+	if quoteDoc {
+		target := anchor
+		target.Media = ingest.MediaInfo{}
+		target.Raw = nil
+		txt, err := d.extractAIDocument(ctx, target)
+		if err != nil {
+			return burstInput{}, err
+		}
+		if err := addContext(txt); err != nil {
+			return burstInput{}, err
+		}
+		if strings.TrimSpace(txt) != "" {
+			in.hasDoc = true
+		}
+		kinds = append(kinds, aiActionMediaKind(anchor.Quoted.Media))
+		blocks = append(blocks, burstLabeledBlock(0, "kutipan", "dokumen", txt))
+	}
+	// Shared quoted voice: once (v1 current+quoted).
+	if quoteAudio {
+		txt, err := d.transcribeQuotedVoice(ctx, anchor)
+		if err != nil {
+			return burstInput{}, err
+		}
+		if err := addContext(txt); err != nil {
+			return burstInput{}, err
+		}
+		if strings.TrimSpace(txt) != "" {
+			in.hasAudio = true
+		}
+		kinds = append(kinds, "audio")
+		blocks = append(blocks, burstLabeledBlock(0, "kutipan", "voice", txt))
+	}
+	// Shared quoted video: a media item for action selection (not downloaded by
+	// the AI input, which cannot watch it).
+	if quoteVideo {
+		kinds = append(kinds, "video")
+		blocks = append(blocks, burstLabeledBlock(0, "kutipan", "video", ""))
+	}
+	in.text = "[CURRENT INPUT SOURCES — each image follows its corresponding gambar block in source order; media actions select input:N, never guess a source]\n" + strings.Join(blocks, "\n\n")
+	in.hasMedia = len(kinds) > 0
+	// Exactly one media item is unambiguous; two or more stay ambiguous so a
+	// media action can never silently pick the wrong source.
+	if len(kinds) == 1 {
+		in.mediaKind = kinds[0]
+	}
+	return in, nil
+}
+
+// burstLabeledBlock labels one source's input with its ordinal and role.
+func burstLabeledBlock(ordinal int, role, kind, body string) string {
+	label := role + " · " + kind
+	if ordinal > 0 {
+		label = fmt.Sprintf("input %d · %s · %s", ordinal, role, kind)
+	}
+	if strings.TrimSpace(body) == "" {
+		return "[" + label + "]"
+	}
+	return "[" + label + "]\n" + body
+}
+
+// joinBurstText joins a caption and its extracted context, skipping empties.
+func joinBurstText(a, b string) string {
+	switch {
+	case strings.TrimSpace(a) == "":
+		return b
+	case strings.TrimSpace(b) == "":
+		return a
+	default:
+		return a + "\n\n" + b
+	}
+}
+
+// documentLeafLike mirrors aiDocumentLeaf's current-leaf pick: a real document
+// that is not an image-MIME document.
+func documentLeafLike(mi ingest.MediaInfo) bool {
+	return mi.Kind == ingest.MediaDocument && !strings.HasPrefix(strings.ToLower(mi.MimeType), "image/")
 }
 
 // extractAIDocument pulls text from a PDF leaf (current first, then quoted)
@@ -696,7 +1001,7 @@ func (d *Deps) extractAIDocument(ctx context.Context, env ingest.Envelope) (stri
 		return "", fmt.Errorf("ai document download: %w", err)
 	}
 	docs := &documentCommands{deps: d}
-	res, err := docs.runExtract(ctx, target, data, mi.FileName, mi.MimeType, nil)
+	res, err := docs.runExtract(ctx, target, data, mi.FileName, mi.MimeType, nil, "")
 	if err != nil {
 		return "", err
 	}

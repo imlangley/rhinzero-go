@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,152 @@ func (h *memoryHarness) callCtx(ctx context.Context, env ingest.Envelope) error 
 	return route.Spec.Handler(ctx, cc)
 }
 
+// TestMemoryForgetResultsForgetsOnlyTheCallersOwnReferences: the explicit
+// scoped forget for W4 removes this DM's own result refs, never a foreign
+// requester's row, and a no-op forget is a usage outcome.
+func TestMemoryForgetResultsForgetsOnlyTheCallersOwnReferences(t *testing.T) {
+	h := newMemoryHarness(t)
+	ctx := context.Background()
+	seed := func(requester, messageID string) {
+		if err := h.db.AppendResultRef(ctx, store.ResultRef{
+			ChatJID: memoryOwner, RequesterJID: requester, MessageID: messageID,
+			Command: "gis", Kind: "image", ItemOrdinal: 1, Summary: "kucing",
+		}); err != nil {
+			t.Fatalf("seed ref: %v", err)
+		}
+	}
+	seed(memoryOwner, "mine")
+	seed(memoryForeign, "foreign")
+
+	if err := h.call(memoryEnv("forget-results")); err != nil {
+		t.Fatalf("forget-results: %v", err)
+	}
+	if rows, _ := h.db.ResultRefsForMessage(ctx, memoryOwner, memoryOwner, "mine"); len(rows) != 0 {
+		t.Fatalf("own refs survived forget: %v", rows)
+	}
+	if rows, _ := h.db.ResultRefsForMessage(ctx, memoryOwner, memoryForeign, "foreign"); len(rows) != 1 {
+		t.Fatal("scoped forget removed another requester's refs")
+	}
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "1 referensi hasil") {
+		t.Fatalf("forget reply = %v", h.msgr.replies)
+	}
+
+	err := h.call(memoryEnv("forget-results"))
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("empty forget = %v, want UsageError", err)
+	}
+}
+
+// TestMemoryForgetResultsGroupSelfOnly: a group member can forget their OWN
+// result refs in the current group without touching another requester's rows,
+// and a group room still cannot read or clear personal facts.
+func TestMemoryForgetResultsGroupSelfOnly(t *testing.T) {
+	h := newMemoryHarness(t)
+	ctx := context.Background()
+	seed := func(requester, messageID string) {
+		if err := h.db.AppendResultRef(ctx, store.ResultRef{
+			ChatJID: memoryGroup, RequesterJID: requester, MessageID: messageID,
+			Command: "gis", Kind: "image", ItemOrdinal: 1, Summary: "kucing",
+		}); err != nil {
+			t.Fatalf("seed ref: %v", err)
+		}
+	}
+	seed(memoryOwner, "mine")
+	seed(memoryForeign, "foreign")
+	if _, err := h.db.UpsertUserFacts(ctx, memoryOwner, memoryOwner,
+		[]store.UserFact{{Key: "nama", Value: "Budi"}}); err != nil {
+		t.Fatalf("seed facts: %v", err)
+	}
+
+	group := memoryEnv("forget-results")
+	group.ChatJID, group.SenderJID, group.IsGroup = memoryGroup, memoryOwner, true
+	if err := h.call(group); err != nil {
+		t.Fatalf("group forget-results: %v", err)
+	}
+	if rows, _ := h.db.ResultRefsForMessage(ctx, memoryGroup, memoryOwner, "mine"); len(rows) != 0 {
+		t.Fatalf("own group refs survived: %v", rows)
+	}
+	if rows, _ := h.db.ResultRefsForMessage(ctx, memoryGroup, memoryForeign, "foreign"); len(rows) != 1 {
+		t.Fatal("group forget-results removed another requester's refs")
+	}
+
+	h.msgr.replies = nil
+	bad := memoryEnv("")
+	bad.ChatJID, bad.SenderJID, bad.IsGroup = memoryGroup, memoryOwner, true
+	if err := h.call(bad); !asUsage(err) {
+		t.Fatalf("group fact read err = %v, want UsageError", err)
+	}
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("group fact read replied: %v", h.msgr.replies)
+	}
+	if facts := h.facts(t, memoryOwner, memoryOwner); len(facts) != 1 {
+		t.Fatal("group access mutated facts")
+	}
+}
+
+// TestMemoryGroupPathThroughFullDispatcher: the group route is NOT guard
+// rejected (so a caller can forget their OWN refs), yet a group fact read is
+// denied by the handler and mutates nothing.
+func TestMemoryGroupPathThroughFullDispatcher(t *testing.T) {
+	h := newMemoryHarness(t)
+	ctx := context.Background()
+	seed := func(requester, messageID string) {
+		if err := h.db.AppendResultRef(ctx, store.ResultRef{
+			ChatJID: memoryGroup, RequesterJID: requester, MessageID: messageID,
+			Command: "gis", Kind: "image", ItemOrdinal: 1, Summary: "kucing",
+		}); err != nil {
+			t.Fatalf("seed ref: %v", err)
+		}
+	}
+	seed(memoryOwner, "mine")
+	seed(memoryForeign, "foreign")
+	if _, err := h.db.UpsertUserFacts(ctx, memoryOwner, memoryOwner,
+		[]store.UserFact{{Key: "nama", Value: "Budi"}}); err != nil {
+		t.Fatalf("seed facts: %v", err)
+	}
+
+	d := &dispatch.Dispatcher{
+		Router: h.router, Credits: h.deps.Credits, DB: h.db,
+		Deduper: ingest.NewDeduper(0, 0, 0), Reply: h.msgr,
+		Logger: slog.New(slog.DiscardHandler),
+	}
+	groupEnv := func(id, args string) ingest.Envelope {
+		return ingest.Envelope{
+			MessageID: id, ChatJID: memoryGroup, SenderJID: memoryOwner, IsGroup: true,
+			Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: ".",
+			Command: "memory", RawArgs: args, Args: strings.Fields(args),
+		}
+	}
+
+	if got := d.Dispatch(ctx, groupEnv("mem-g-facts", ""), time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("group fact dispatch = %v, want ResultOK (handler denial, not guard rejection)", got)
+	}
+	if facts := h.facts(t, memoryOwner, memoryOwner); len(facts) != 1 {
+		t.Fatal("group fact dispatch mutated facts")
+	}
+	// The deny must be free and leak nothing: memory is a zero-cost command, so a
+	// handler UsageError never charges and no fact value reaches the reply.
+	if got := credits.CommandCost("memory").Cost; got != 0 {
+		t.Fatalf("memory route cost = %d, want 0 (deny must not charge)", got)
+	}
+	for _, r := range h.msgr.replies {
+		if strings.Contains(r, "Budi") {
+			t.Fatalf("group deny leaked a fact value: %q", r)
+		}
+	}
+
+	if got := d.Dispatch(ctx, groupEnv("mem-g-forget", "forget-results"), time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("group forget dispatch = %v, want ResultOK", got)
+	}
+	if rows, _ := h.db.ResultRefsForMessage(ctx, memoryGroup, memoryOwner, "mine"); len(rows) != 0 {
+		t.Fatalf("own group refs survived: %v", rows)
+	}
+	if rows, _ := h.db.ResultRefsForMessage(ctx, memoryGroup, memoryForeign, "foreign"); len(rows) != 1 {
+		t.Fatal("dispatcher forget removed another requester's refs")
+	}
+}
+
 func (h *memoryHarness) seed(t *testing.T, chat, owner string, facts ...store.UserFact) {
 	t.Helper()
 	if _, err := h.db.UpsertUserFacts(context.Background(), chat, owner, facts); err != nil {
@@ -92,18 +239,18 @@ func TestAIParityMemoryControlRouteAndScope(t *testing.T) {
 	if !ok {
 		t.Fatal("memory route missing")
 	}
-	if !route.Spec.PrivateOnly || len(route.Spec.Aliases) != 0 {
+	// The route itself is reachable in a group so the caller can forget their
+	// OWN result refs; facts stay DM-only inside the handler.
+	if route.Spec.PrivateOnly || len(route.Spec.Aliases) != 0 {
 		t.Fatalf("memory spec = %+v", route.Spec)
 	}
 	h.seed(t, memoryOwner, memoryOwner, store.UserFact{Key: "nama", Value: "Budi"})
 
-	d := &dispatch.Dispatcher{Router: h.router, Reply: h.msgr}
 	group := memoryEnv("")
 	group.ChatJID, group.SenderJID, group.IsGroup = memoryGroup, memoryOwner, true
-	if got := d.DispatchAdmitted(context.Background(), group, time.Now()); got != dispatch.ResultGuardRejected {
-		t.Fatalf("group = %v, want guard rejection", got)
-	}
-
+	// Group fact access is denied by the handler: the same route stays reachable
+	// in a group only for the caller's own `.memory forget-results` (covered in
+	// TestMemoryForgetResultsGroupSelfOnly).
 	if err := h.call(group); !asUsage(err) {
 		t.Fatalf("handler group err = %v, want UsageError", err)
 	}

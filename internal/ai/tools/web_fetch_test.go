@@ -354,7 +354,7 @@ func TestWebFetchPostPreservesCancelCause(t *testing.T) {
 	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := c.webFetchPost(ctx, map[string]any{"url": "https://a.example/one"}, time.Second)
+	_, _, err := c.webFetchPost(ctx, map[string]any{"url": "https://a.example/one"}, time.Second)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("webFetchPost cause = %v, want context.Canceled", err)
 	}
@@ -626,5 +626,239 @@ func TestWebCrawlNotOffered(t *testing.T) {
 		if _, ok := c.Get(name); !ok {
 			t.Errorf("%s missing from catalog", name)
 		}
+	}
+}
+
+// installDirectFetch routes gateway (127.0.0.1) requests to the real httptest
+// transport and serves direct SafeFetch GETs offline: a host in pages returns a
+// readable HTML 200, any other host returns 404 (stays unread). It returns a
+// counter of direct (non-gateway) attempts so a test can prove a fallback did or
+// did not happen.
+func installDirectFetch(t *testing.T, c *Catalog, pages map[string]string) *int32 {
+	t.Helper()
+	gatewayRT := c.opts.HTTPClient.Transport
+	var direct int32
+	c.opts.HTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "127.0.0.1" {
+			return gatewayRT.RoundTrip(r)
+		}
+		atomic.AddInt32(&direct, 1)
+		body, ok := pages[r.URL.Hostname()]
+		if !ok {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Body:       io.NopCloser(strings.NewReader("")),
+				Header:     make(http.Header),
+				Request:    r,
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{"text/html"}},
+			Request:    r,
+		}, nil
+	})}
+	return &direct
+}
+
+// TestWebFetchRecoversGateway5xxViaDirect proves a concrete upstream 5xx is
+// recovered by one bounded direct SafeFetch, attributed to the requested URL.
+func TestWebFetchRecoversGateway5xxViaDirect(t *testing.T) {
+	c, gw := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	calls := installDirectFetch(t, c, map[string]string{
+		"a.example": `<html><head><title>Recovered</title></head><body><p>recovered direct article body</p></body></html>`,
+	})
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name:      "web_fetch",
+		Arguments: json.RawMessage(`{"url":"https://a.example/one"}`),
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("5xx recovery = %+v, err %v", res, err)
+	}
+	if !strings.Contains(res.Content, "recovered direct article body") || !strings.Contains(res.Content, "[url=https://a.example/one]") {
+		t.Fatalf("recovery content = %q", res.Content)
+	}
+	if n := atomic.LoadInt32(calls); n != 1 {
+		t.Fatalf("direct attempts = %d, want 1", n)
+	}
+	if bodies, _ := gw.snapshot(); len(bodies) != 1 {
+		t.Fatalf("gateway calls = %d, want 1", len(bodies))
+	}
+}
+
+// TestWebFetchRecoversGatewayTransportFailureViaDirect proves a transport
+// failure (no HTTP response) is recovered the same way.
+func TestWebFetchRecoversGatewayTransportFailureViaDirect(t *testing.T) {
+	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("gateway handler must not be reached when the transport fails")
+	})
+	var direct int32
+	c.opts.HTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "127.0.0.1" {
+			return nil, errors.New("gateway unreachable")
+		}
+		atomic.AddInt32(&direct, 1)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`<html><body><article><p>transport recovered article body</p></article></body></html>`)),
+			Header:     http.Header{"Content-Type": []string{"text/html"}},
+			Request:    r,
+		}, nil
+	})}
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name:      "web_fetch",
+		Arguments: json.RawMessage(`{"url":"https://a.example/one"}`),
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("transport recovery = %+v, err %v", res, err)
+	}
+	if !strings.Contains(res.Content, "transport recovered article body") || !strings.Contains(res.Content, "[url=https://a.example/one]") {
+		t.Fatalf("transport recovery content = %q", res.Content)
+	}
+	if n := atomic.LoadInt32(&direct); n != 1 {
+		t.Fatalf("direct attempts = %d, want 1", n)
+	}
+}
+
+// TestWebFetchNoFallbackOnGatewayAuthOrRateLimit proves 401/403/429 are never
+// bypassed with a direct fetch: only concrete upstream faults are recovered.
+func TestWebFetchNoFallbackOnGatewayAuthOrRateLimit(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			})
+			calls := installDirectFetch(t, c, map[string]string{
+				"a.example": `<html><body><p>must not be reached</p></body></html>`,
+			})
+			res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+				Name:      "web_fetch",
+				Arguments: json.RawMessage(`{"url":"https://a.example/one"}`),
+			})
+			if err != nil || !res.IsError {
+				t.Fatalf("status %d must fail, got %+v err %v", status, res, err)
+			}
+			if n := atomic.LoadInt32(calls); n != 0 {
+				t.Fatalf("status %d triggered %d direct attempt(s)", status, n)
+			}
+		})
+	}
+}
+
+// TestWebFetchGatewayFailureCancelNoFallback proves a caller cancel during a
+// gateway failure wins and never becomes a direct fallback.
+func TestWebFetchGatewayFailureCancelNoFallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	gatewayRT := c.opts.HTTPClient.Transport
+	var direct int32
+	c.opts.HTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "127.0.0.1" {
+			return gatewayRT.RoundTrip(r)
+		}
+		atomic.AddInt32(&direct, 1)
+		return nil, errors.New("direct must not run after cancel")
+	})}
+	res, err := c.ExecuteCall(ctx, ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name:      "web_fetch",
+		Arguments: json.RawMessage(`{"url":"https://a.example/one"}`),
+	})
+	if err == nil && !res.IsError {
+		t.Fatalf("cancel during gateway failure must fail: %+v", res)
+	}
+	if n := atomic.LoadInt32(&direct); n != 0 {
+		t.Fatalf("canceled request triggered %d direct attempt(s)", n)
+	}
+}
+
+// TestWebFetchDirectFallbackBlocksPrivateRedirect proves the direct fallback
+// still revalidates each redirect hop and never dials a private target.
+func TestWebFetchDirectFallbackBlocksPrivateRedirect(t *testing.T) {
+	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	gatewayRT := c.opts.HTTPClient.Transport
+	var privateHits int32
+	c.opts.HTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		host := r.URL.Hostname()
+		if host == "127.0.0.1" {
+			return gatewayRT.RoundTrip(r)
+		}
+		if host == "10.0.0.5" {
+			atomic.AddInt32(&privateHits, 1)
+			return nil, errors.New("private redirect must be blocked before dial")
+		}
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Body:       io.NopCloser(strings.NewReader("")),
+			Header:     http.Header{"Location": []string{"http://10.0.0.5/secret"}},
+			Request:    r,
+		}, nil
+	})}
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name:      "web_fetch",
+		Arguments: json.RawMessage(`{"url":"https://a.example/one"}`),
+	})
+	if err == nil && !res.IsError {
+		t.Fatalf("private redirect must fail: %+v", res)
+	}
+	if n := atomic.LoadInt32(&privateHits); n != 0 {
+		t.Fatalf("private redirect target was dialed %d time(s)", n)
+	}
+	if strings.Contains(res.Content, "secret") {
+		t.Fatalf("private body leaked: %q", res.Content)
+	}
+}
+
+// TestWebFetchMultiGateway5xxPartialTruthful proves a failed batch is recovered
+// per URL: readable pages are returned, the failed URL stays explicitly unread,
+// and the status count reflects exactly what was read.
+func TestWebFetchMultiGateway5xxPartialTruthful(t *testing.T) {
+	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	calls := installDirectFetch(t, c, map[string]string{
+		"a.example": `<html><body><article><p>alpha readable paragraph content here</p></article></body></html>`,
+	})
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name:      "web_fetch",
+		Arguments: json.RawMessage(`{"urls":["https://a.example/one","https://b.example/two"]}`),
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("multi recovery = %+v, err %v", res, err)
+	}
+	if !strings.Contains(res.Content, "alpha readable paragraph content here") || !strings.Contains(res.Content, "[url=https://a.example/one]") {
+		t.Fatalf("partial content = %q", res.Content)
+	}
+	if !strings.Contains(res.Content, "1 of 2 requested URLs read") || !strings.Contains(res.Content, "Not read: https://b.example/two") {
+		t.Fatalf("partial status not truthful: %q", res.Content)
+	}
+	if n := atomic.LoadInt32(calls); n != 2 {
+		t.Fatalf("direct attempts = %d, want 2 (one per URL)", n)
+	}
+}
+
+// TestWebFetchMultiGateway5xxAllFailKeepsCause proves a fully failed recovery
+// returns the real gateway cause, not a generic "no readable content" success.
+func TestWebFetchMultiGateway5xxAllFailKeepsCause(t *testing.T) {
+	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	installDirectFetch(t, c, nil) // every direct host 404s
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name:      "web_fetch",
+		Arguments: json.RawMessage(`{"urls":["https://a.example/one","https://b.example/two"]}`),
+	})
+	if err != nil || !res.IsError {
+		t.Fatalf("all-failed recovery must fail: %+v err %v", res, err)
+	}
+	if !strings.Contains(res.Content, "502") {
+		t.Fatalf("gateway cause not preserved: %q", res.Content)
 	}
 }

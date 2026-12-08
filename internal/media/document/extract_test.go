@@ -5,6 +5,7 @@ package document
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -121,6 +122,108 @@ func TestExtractExplicitRangeArgs(t *testing.T) {
 	}
 	if res.Range.Start != 2 || res.Range.End != 2 {
 		t.Errorf("result range = %+v", res.Range)
+	}
+	if res.Range.Scan || res.Ranked {
+		t.Errorf("explicit range must not scan/rank: %+v", res)
+	}
+}
+
+// fiftyPageBody builds a pdftotext stdout with page 26 blank and the question
+// terms on pages 27 and 50, so numbering and ranking are both observable.
+func fiftyPageBody() []byte {
+	var b strings.Builder
+	for i := 1; i <= 50; i++ {
+		switch i {
+		case 26: // blank page: form feed only, must not shift page 27
+		case 27:
+			b.WriteString("anggaran proyek ada di halaman ini")
+		case 50:
+			b.WriteString("anggaran proyek final")
+		default:
+			b.WriteString("isi biasa")
+		}
+		b.WriteString("\f")
+	}
+	return []byte(b.String())
+}
+
+func TestExtractForQuestionRanksScannedPages(t *testing.T) {
+	f := &fakeRun{
+		text: func() ([]byte, []byte, error) { return fiftyPageBody(), nil, nil },
+		info: func() ([]byte, []byte, error) { return []byte("Pages: 50\n"), nil, nil },
+	}
+	res, err := (&Extractor{Run: f.run}).ExtractForQuestion(context.Background(), []byte("%PDF-1.4"), "dimana anggaran proyek?")
+	if err != nil {
+		t.Fatalf("ExtractForQuestion: %v", err)
+	}
+	args := strings.Join(f.lastArgs(), " ")
+	if !strings.Contains(args, "-f 1") || !strings.Contains(args, "-l 50") {
+		t.Errorf("scan args = %v, want 1..50", f.lastArgs())
+	}
+	if !res.Range.Scan || res.Range.End != 50 || res.Range.Total != 50 || res.Coverage.End != 50 || res.Coverage.Stopped || !res.Ranked || res.NoMatch {
+		t.Errorf("scan result = %+v", res)
+	}
+	if !strings.HasPrefix(res.Text, "[halaman 27]") {
+		t.Errorf("ranked text must start on page 27:\n%s", res.Text)
+	}
+	for _, want := range []string{"[halaman 27]", "[halaman 50]"} {
+		if !strings.Contains(res.Text, want) {
+			t.Errorf("text missing %q", want)
+		}
+	}
+	if strings.Contains(res.Text, "[halaman 26]") {
+		t.Error("blank page 26 must not be emitted")
+	}
+}
+
+func TestExtractForQuestionBudgetStopsBeforeLaterPages(t *testing.T) {
+	dense := strings.Repeat("isi ", 1500) // ~6000 runes/page: ~8 pages exhaust 50k
+	var b strings.Builder
+	for i := 1; i <= 50; i++ {
+		switch i {
+		case 2:
+			b.WriteString("rahasia unik " + dense)
+		case 50:
+			b.WriteString("rahasia unik final")
+		default:
+			b.WriteString(dense)
+		}
+		b.WriteString("\f")
+	}
+	f := &fakeRun{
+		text: func() ([]byte, []byte, error) { return []byte(b.String()), nil, nil },
+		info: func() ([]byte, []byte, error) { return []byte("Pages: 120\n"), nil, nil },
+	}
+	res, err := (&Extractor{Run: f.run}).ExtractForQuestion(context.Background(), []byte("%PDF-1.4"), "rahasia unik")
+	if err != nil {
+		t.Fatalf("ExtractForQuestion: %v", err)
+	}
+	// The requested window is still 1-50 of 120, but the 50k budget stopped
+	// long before page 50.
+	if res.Range.End != 50 || res.Range.Total != 120 {
+		t.Errorf("requested window = %+v", res.Range)
+	}
+	if !res.Coverage.Stopped || res.Coverage.End >= 50 || res.Coverage.End < 2 {
+		t.Fatalf("coverage = %+v, want a stop after page 2 and before 50", res.Coverage)
+	}
+	if strings.Contains(res.Text, "[halaman 50]") || strings.Contains(res.Text, "final") {
+		t.Error("page 50 was ranked/claimed despite the 50k budget stop")
+	}
+	if !strings.Contains(res.Text, "[halaman 2]") || !strings.HasPrefix(res.Text, "[halaman 2]") {
+		t.Errorf("bounded relevant page 2 not ranked first:\n%s", res.Text)
+	}
+	label := res.SourceLabel()
+	for _, want := range []string{
+		fmt.Sprintf("halaman 1-%d dari 120", res.Coverage.End),
+		"budget 50000 karakter habis",
+		"tidak ikut",
+	} {
+		if !strings.Contains(label, want) {
+			t.Errorf("coverage label missing %q: %q", want, label)
+		}
+	}
+	if strings.Contains(label, "halaman 1-50 dari 120") {
+		t.Errorf("label claims the full requested window: %q", label)
 	}
 }
 

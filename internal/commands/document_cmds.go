@@ -129,8 +129,10 @@ func classifyExtractErr(err error) error {
 }
 
 // runExtract validates PDF magic BEFORE extraction (never a fake OCR: a scan
-// returns ErrNoText) and maps every failure through classifyExtractErr.
-func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, data []byte, name, mime string, rng *document.PageRange) (document.Result, error) {
+// returns ErrNoText) and maps every failure through classifyExtractErr. An
+// explicit range stays authoritative; only an empty range + question uses the
+// automatic docask scan/rank path.
+func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, data []byte, name, mime string, rng *document.PageRange, question string) (document.Result, error) {
 	if !document.IsPDFDocument(mime, name, data) {
 		return document.Result{}, &dispatch.UsageError{Message: "file ini bukan PDF yang support dibaca."}
 	}
@@ -143,7 +145,13 @@ func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, 
 	if err := ex.Available(); err != nil {
 		return document.Result{}, classifyExtractErr(err)
 	}
-	res, err := ex.Extract(ctx, data, rng)
+	var res document.Result
+	var err error
+	if rng == nil && question != "" {
+		res, err = ex.ExtractForQuestion(ctx, data, question)
+	} else {
+		res, err = ex.Extract(ctx, data, rng)
+	}
 	if err != nil {
 		return document.Result{}, classifyExtractErr(err)
 	}
@@ -224,11 +232,13 @@ func (d *documentCommands) pdfText() dispatch.HandlerFunc {
 			return derr
 		}
 		name, mime, _ := documentMeta(env)
-		res, xerr := d.runExtract(ctx, env, data, name, mime, rng)
+		res, xerr := d.runExtract(ctx, env, data, name, mime, rng, "")
 		if xerr != nil {
 			return xerr
 		}
-		return d.sendText(ctx, cc, document.BuildTextOutput(res), name)
+		text := document.BuildTextOutput(res)
+		ctx = resultRefContext(ctx, "document_text", text, "")
+		return d.sendText(ctx, cc, text, name)
 	}
 }
 
@@ -259,7 +269,7 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 			return derr
 		}
 		name, mime, _ := documentMeta(env)
-		res, xerr := d.runExtract(ctx, env, data, name, mime, rng)
+		res, xerr := d.runExtract(ctx, env, data, name, mime, rng, question)
 		if xerr != nil {
 			return xerr
 		}
@@ -269,7 +279,7 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		// retained chat history + summary, Main model routing, no tools. The
 		// document body stays untrusted context and the question is the only
 		// new instruction.
-		prompt := document.DocumentContextPrompt(document.RangeLabel(res.Range), document.ContextText(res.Text), question)
+		prompt := document.DocumentContextPrompt(res.SourceLabel(), document.ContextText(res.Text), question)
 		result, rerr := d.deps.AI.RunTurn(ctx, pel.TurnRequest{
 			ChatJID:     env.ChatJID,
 			SenderJID:   env.SenderJID,
@@ -295,6 +305,7 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		if answer == "" {
 			return &dispatch.UsageError{Message: "ga dapet jawaban dari AI, coba lagi"}
 		}
+		ctx = resultRefContext(ctx, "document_analysis", answer, "")
 		return d.sendText(ctx, cc, answer, name)
 	}
 }

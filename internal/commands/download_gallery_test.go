@@ -82,7 +82,7 @@ func TestYTDLPVideoPrepareRejectsShipsDocument(t *testing.T) {
 	})
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	deps := &Deps{Media: media, TempDir: t.TempDir()}
-	if err := deps.sendYtResult(context.Background(), "chat", "", input, planVideo, download.PlatformTikTok); err != nil {
+	if err := deps.sendYtResult(context.Background(), "chat", "", input, planVideo, download.PlatformTikTok, downloadRefSource{}); err != nil {
 		t.Fatalf("sendYtResult: %v", err)
 	}
 	if *calls != 1 {

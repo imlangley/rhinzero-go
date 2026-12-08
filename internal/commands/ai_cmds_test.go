@@ -81,6 +81,73 @@ func rhinHarness(t *testing.T) (*harness, *fakeAIProvider) {
 	return h, provider
 }
 
+// resultRefMessenger records the result references declared on each reply send,
+// then delegates to the shared capture messenger.
+type resultRefMessenger struct {
+	captureMessenger
+	refs [][]dispatch.ResultRef
+}
+
+func (m *resultRefMessenger) ReplyText(ctx context.Context, chat, msgID, sender, text string) error {
+	refs, _ := dispatch.ResultRefs(ctx)
+	m.refs = append(m.refs, refs)
+	return m.captureMessenger.ReplyText(ctx, chat, msgID, sender, text)
+}
+
+// TestRhinDeclaresAnalysisResultRefOnlyForMediaTurns: a media turn's own
+// produced answer becomes the bounded reference (no extra provider call, no
+// bytes); a plain text turn declares nothing.
+func TestRhinDeclaresAnalysisResultRefOnlyForMediaTurns(t *testing.T) {
+	h, provider := rhinHarness(t)
+	h.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return realPNG(t, 24, 24), "image/png", nil
+	}
+	msgr := &resultRefMessenger{}
+	route, _ := h.router.Lookup("rhin")
+	env := ingest.Envelope{
+		MessageID: "rhin-vision", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: ".", Command: "rhin",
+		RawArgs: "ini gambar apa", Args: []string{"ini", "gambar", "apa"},
+		Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"},
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: env,
+		Timer:    observability.StartTiming("rhin", observability.ChatDM),
+		Reply:    msgr,
+	}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatalf("vision turn: %v", err)
+	}
+	if provider.called != 1 {
+		t.Fatalf("provider called %d times, want exactly 1", provider.called)
+	}
+	if len(msgr.refs) != 1 || len(msgr.refs[0]) != 1 {
+		t.Fatalf("declared refs = %+v, want one on the reply", msgr.refs)
+	}
+	ref := msgr.refs[0][0]
+	if ref.Kind != "vision_analysis" || ref.ItemOrdinal != 1 || ref.Summary != provider.reply || ref.SourceURL != "" {
+		t.Fatalf("ref = %+v, want the model's own answer as the summary", ref)
+	}
+
+	plain := &resultRefMessenger{}
+	env2 := ingest.Envelope{
+		MessageID: "rhin-plain", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage, Prefix: ".", Command: "rhin",
+		RawArgs: "halo bot", Args: []string{"halo", "bot"},
+	}
+	cc2 := &dispatch.CommandContext{
+		Envelope: env2,
+		Timer:    observability.StartTiming("rhin", observability.ChatDM),
+		Reply:    plain,
+	}
+	if err := route.Spec.Handler(context.Background(), cc2); err != nil {
+		t.Fatalf("plain turn: %v", err)
+	}
+	if len(plain.refs) != 1 || len(plain.refs[0]) != 0 {
+		t.Fatalf("plain text turn declared refs: %+v", plain.refs)
+	}
+}
+
 // TestRhinEmptyTurnSkipsProvider: a bare `.rhin` (no text, no media) is the
 // v1 noarg info card (ai.js:157) — exactly one reply, no provider call, and
 // nothing persisted. Mention-only text stays a usage error (see

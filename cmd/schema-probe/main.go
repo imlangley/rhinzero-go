@@ -102,6 +102,9 @@ func run(args []string) error {
 	if len(failures) > 0 {
 		return fmt.Errorf("%s", strings.Join(failures, "; "))
 	}
+	if fkIssues > 0 {
+		return fmt.Errorf("foreign_key_check failed: %d issues", fkIssues)
+	}
 	return nil
 }
 

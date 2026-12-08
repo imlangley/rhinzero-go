@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -91,6 +92,13 @@ func (w *waAdapter) sendProtoEffect(ctx context.Context, to types.JID, msg *waE2
 		if kind, ok := botActionSendKind(msg); ok {
 			w.recordBotActions(ctx, to, []string{string(result.ID)}, kind)
 		}
+		// Capture ACTUAL delivered text (transcript/answer) for same-turn reuse
+		// when a text-producing stage already delivered it. Progress preambles are
+		// never captured, so transient status text cannot become a reusable input.
+		if artifactSendAllowed(ctx, to) {
+			captureTurnText(ctx, msg)
+			ai.CommitArtifactBatch(ctx, time.Now())
+		}
 	}
 	return result, err
 }
@@ -100,6 +108,12 @@ func (w *waAdapter) sendMediaEffect(ctx context.Context, to types.JID, spec wapk
 	markSendBoundary(ctx, err)
 	if err == nil {
 		w.recordBotActions(ctx, to, []string{string(result.ID)}, botActionMediaKind(spec))
+		// Capture the ACTUAL acknowledged bytes for same-turn composition. Only a
+		// real, non-progress delivery of an admitted turn is retained. A
+		// source-page URL is never a substitute for these bytes.
+		if artifactSendAllowed(ctx, to) {
+			captureTurnMedia(ctx, spec)
+		}
 	}
 	return result, err
 }
@@ -516,7 +530,13 @@ func (w *waAdapter) PrepareMediaLeaf(ctx context.Context, kind string, data []by
 	if w.sender == nil {
 		return nil, errors.New("wa adapter: prepare media: sender unavailable")
 	}
-	return w.sender.PrepareMedia(ctx, spec)
+	leaf, err := w.sender.PrepareMedia(ctx, spec)
+	if err == nil {
+		if kind, ok := artifactKindForMedia(spec.Kind); ok {
+			ai.StageArtifactMedia(ctx, kind, data, spec.MimeType)
+		}
+	}
+	return leaf, err
 }
 
 func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption string, video []byte) error {
@@ -653,7 +673,9 @@ func (w *waAdapter) SendDocumentCaption(ctx context.Context, chatJID, quotedID, 
 // a send failure does not replay an already accepted audio message.
 func (w *waAdapter) SendAudioCaption(ctx context.Context, chatJID, quotedID, caption string, audio []byte, ptt bool) error {
 	if strings.TrimSpace(caption) != "" {
-		if err := w.ReplyText(ctx, chatJID, quotedID, "", caption); err != nil {
+		captionCtx := dispatch.WithoutResultRefs(ctx)
+		captionCtx = ai.WithArtifactCapture(captionCtx, nil)
+		if err := w.ReplyText(captionCtx, chatJID, quotedID, "", caption); err != nil {
 			return fmt.Errorf("wa adapter: audio caption: %w", err)
 		}
 	}
@@ -691,6 +713,23 @@ func parseJID(s string) types.JID {
 // Only an acknowledged parent/child is effect evidence; an attempted but
 // unacked parent is no-retry evidence, never a fake completion.
 func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
+	ctx = ai.WithArtifactBatch(ctx)
+	wrapped := make([]wapkg.AlbumSource, len(sources))
+	for i, source := range sources {
+		if source == nil {
+			wrapped[i] = nil
+			continue
+		}
+		wrapped[i] = func(c context.Context) (wapkg.MediaSpec, error) {
+			spec, err := source(c)
+			if err == nil {
+				if kind, ok := artifactKindForMedia(spec.Kind); ok {
+					ai.StageArtifactMedia(ctx, kind, spec.Data, spec.MimeType)
+				}
+			}
+			return spec, err
+		}
+	}
 	send := w.sendAlbum
 	if send == nil {
 		if w.sender == nil {
@@ -698,7 +737,10 @@ func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg
 		}
 		send = w.sender.SendAlbum
 	}
-	result, err := send(ctx, to, sources)
+	result, err := send(ctx, to, wrapped)
+	if err == nil && result.Sent == len(sources) && len(result.IDs) == len(sources) && artifactSendAllowed(ctx, to) {
+		ai.CommitArtifactBatch(ctx, time.Now())
+	}
 	if result.ParentID != "" || result.Sent > 0 {
 		dispatch.RecordEffect(ctx)
 	} else if result.SendAttempted {
@@ -974,18 +1016,32 @@ type mediaDownloader interface {
 // under mediaFetchTimeout. Errors (never empty+nil) so the command layer
 // refunds the user's credits.
 func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
-	raw := env.Raw
-	declared := env.Media.MimeType
-	size := env.Media.Size
-	quoted := env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone
+	// A chained consumer stage reads the exact media bytes an earlier stage
+	// produced in this same turn, never a re-fetch and never a page URL.
+	if data, mime, ok := resolvedMediaBytes(ctx); ok {
+		return data, mime, nil
+	}
+	// A trusted input overlay (a sole burst sibling) supplies the media source
+	// without changing the parent identity or the outbound quote. Same
+	// chat+sender only; a foreign/stale frame is ignored (fail closed).
+	src := env
+	if in, ok := dispatch.TrustedInputFrom(ctx); ok && in.Source != nil {
+		if s := *in.Source; s.ChatJID == env.ChatJID && s.SenderJID == env.SenderJID {
+			src = s
+		}
+	}
+	raw := src.Raw
+	declared := src.Media.MimeType
+	size := src.Media.Size
+	quoted := src.Quoted != nil && src.Quoted.Media.Kind != ingest.MediaNone
 	if quoted {
-		raw = env.Quoted.RawQuoted
-		declared = env.Quoted.Media.MimeType
-		size = env.Quoted.Media.Size
+		raw = src.Quoted.RawQuoted
+		declared = src.Quoted.Media.MimeType
+		size = src.Quoted.Media.Size
 	}
 	kind := ingest.DetectMediaKind(raw)
 	if raw == nil || kind == ingest.MediaNone {
-		return nil, "", fmt.Errorf("wa adapter: no media in message %s", env.MessageID)
+		return nil, "", fmt.Errorf("wa adapter: no media in message %s", src.MessageID)
 	}
 	leaf := selectDownloadable(raw)
 	if leaf == nil {
@@ -994,7 +1050,7 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	// A metadata-only view-once quote can carry DirectPath but omit the crypto
 	// keys, so downloading it would fail after the fetch. Refuse BEFORE the
 	// downloader; no key is fabricated and ordinary media is untouched.
-	if viewOnceDownload(env, quoted) {
+	if viewOnceDownload(src, quoted) {
 		if m, ok := leaf.(interface {
 			GetMediaKey() []byte
 			GetFileEncSHA256() []byte

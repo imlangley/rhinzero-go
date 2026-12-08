@@ -122,10 +122,24 @@ func (d *Dispatcher) logger() *slog.Logger {
 // directly: Dispatch/DispatchAdmitted pass journal:true, and nested dispatch
 // passes journal:false so a child frame can never touch the parent's journal.
 type dispatchOptions struct {
+	replyEnvelope           *ingest.Envelope // selected child input never changes the outbound quote
 	journal                 bool
 	costSpec                *credits.CostSpec
 	nested                  *NestedResult
 	suppressFailureFeedback bool
+	// burst carries the coalesced siblings of a passive burst: one handler run,
+	// one lease and one journal entry per ORIGINAL frame (see admission.go).
+	burst *burstState
+	// admitOnly stops the pipeline right after the guard chain (and the per
+	// frame rate-limit step) and hands the prepared frame back. The burst entry
+	// uses it to admit EVERY original exactly once, before any credit is
+	// reserved, and then promotes the newest accepted frame to anchor.
+	admitOnly *admitCapture
+	// preAdmitted lets the burst reuse the frame it already admitted (its own
+	// guard chain and rate-limit step ran exactly once) when the newest accepted
+	// original becomes the anchor. Without it the promoted anchor would be
+	// guarded twice.
+	preAdmitted *admittedFrame
 }
 
 // dispatchAdmitted is the shared pipeline: no dedupe acquisition, one journal
@@ -147,7 +161,11 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 	timer := observability.StartTiming(env.Command, chatKind)
 	// Outbound quote seam: the transport reads the original normalized
 	// envelope off the handler ctx to quote the inbound command leaf.
-	ctx = withReplyEnvelope(ctx, env)
+	if opts.replyEnvelope != nil {
+		ctx = withReplyEnvelope(ctx, *opts.replyEnvelope)
+	} else {
+		ctx = withReplyEnvelope(ctx, env)
+	}
 	timer.Mark(observability.StageIngest)
 
 	var cc *CommandContext
@@ -184,146 +202,167 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 		}
 	}
 
-	route, ok := d.Router.Lookup(env.Command)
-	if !ok {
-		// Unknown commands consume nothing. Journal it as served (the frame
-		// was handled by a decision, never left in-flight) so a redelivery is
-		// a true duplicate rather than a permanent in-flight lock.
-		if env.Kind == ingest.KindReaction && d.AbortReaction != nil {
-			d.AbortReaction(ctx, nil, "unknown_command")
+	var spec *RouteSpec
+	if opts.preAdmitted != nil {
+		// The burst chose this frame as its anchor AFTER its own guard chain (and
+		// rate-limit step) already ran in an admit-only pass, so reuse that
+		// prepared frame instead of guarding it twice.
+		cc = opts.preAdmitted.cc
+		cc.Timer = timer
+		spec = opts.preAdmitted.spec
+		goto reserve
+	}
+	{
+		route, ok := d.Router.Lookup(env.Command)
+		if !ok {
+			// Unknown commands consume nothing. Journal it as served (the frame
+			// was handled by a decision, never left in-flight) so a redelivery is
+			// a true duplicate rather than a permanent in-flight lock.
+			if env.Kind == ingest.KindReaction && d.AbortReaction != nil {
+				d.AbortReaction(ctx, nil, "unknown_command")
+			}
+			// v1 logs unknown lookups too (outcome NOTFOUND) — no timer exists
+			// yet, so latency is measured inline.
+			logCommandLatency(ctx, logger, env, chatKind, nil, ResultUnknownCommand, dispatchStarted)
+			if opts.journal && d.Deduper != nil {
+				d.Deduper.Mark(env.ChatJID, env.MessageID, ingest.OutcomeSucceeded, now)
+			}
+			return ResultUnknownCommand
 		}
-		// v1 logs unknown lookups too (outcome NOTFOUND) — no timer exists
-		// yet, so latency is measured inline.
-		logCommandLatency(ctx, logger, env, chatKind, nil, ResultUnknownCommand, dispatchStarted)
-		if opts.journal && d.Deduper != nil {
-			d.Deduper.Mark(env.ChatJID, env.MessageID, ingest.OutcomeSucceeded, now)
+		spec = &route.Spec
+		cc = &CommandContext{Envelope: env, Timer: timer, Reply: d.Reply}
+		if opts.suppressFailureFeedback {
+			cc.SuppressFailureFeedback()
 		}
-		return ResultUnknownCommand
-	}
-	spec := &route.Spec
-	cc = &CommandContext{Envelope: env, Timer: timer, Reply: d.Reply}
-	if opts.suppressFailureFeedback {
-		cc.SuppressFailureFeedback()
-	}
-	if d.Reply != nil {
-		cc.Reply = trackedReply{ReplyMessenger: d.Reply, cc: cc}
-	}
-	if d.Owner != nil {
-		cc.IsOwner = d.Owner(env.SenderJID, env.SenderLID)
-	}
+		if d.Reply != nil {
+			cc.Reply = trackedReply{ReplyMessenger: d.Reply, cc: cc}
+		}
+		if d.Owner != nil {
+			cc.IsOwner = d.Owner(env.SenderJID, env.SenderLID)
+		}
 
-	reject := func(reason, msg string) Result {
-		logger.Debug("dispatch_rejected", slog.String("reason", reason), slog.String("cmd", spec.Name))
-		if err := d.reply(ctx, logger, cc, env, msg); err != nil {
-			return d.fail(logger, finish(true), env, err, "guard_reply_failed")
-		}
-		return finish(false)(ResultGuardRejected)
-	}
-
-	// Private mode: owners only (v1 cfg.public == false).
-	if d.Config != nil && !d.Config() && !cc.IsOwner {
-		return reject("private_mode", "bot lagi mode privat, hubungi owner buat akses.")
-	}
-	if d.DB != nil && !cc.IsOwner {
-		banned, err := d.DB.UserBanned(ctx, credits.CanonicalUserJID(env.SenderJID), now.UnixMilli())
-		if err != nil {
-			logger.Warn("user_ban_check_failed", "err", err)
-			return finish(true)(ResultFailed)
-		}
-		if banned {
+		reject := func(reason, msg string) Result {
+			logger.Debug("dispatch_rejected", slog.String("reason", reason), slog.String("cmd", spec.Name))
+			if err := d.reply(ctx, logger, cc, env, msg); err != nil {
+				return d.fail(logger, finish(true), env, err, "guard_reply_failed")
+			}
 			return finish(false)(ResultGuardRejected)
 		}
-	}
 
-	// Group command ban.
-	if d.Groups != nil && env.IsGroup {
-		banned, err := d.Groups.IsCommandBanned(ctx, env.ChatJID, spec.Name)
-		if err != nil {
-			logger.Warn("group_ban_check_failed", slog.Any("err", err))
-		} else if banned {
-			return reject("command_banned",
-				fmt.Sprintf("command *%s* dihapus admin dari group ini.", spec.Name))
+		// Private mode: owners only (v1 cfg.public == false).
+		if d.Config != nil && !d.Config() && !cc.IsOwner {
+			return reject("private_mode", "bot lagi mode privat, hubungi owner buat akses.")
 		}
-	}
-
-	// Reaction guard: reactions only run commands that opted in, and aborts
-	// are loud (v1 Anti-Pattern #8).
-	if env.Kind == ingest.KindReaction && !spec.AllowReaction && env.ReactionTargetID != "" {
-		logger.Warn("reaction_command_aborted", slog.String("reason", "reaction_not_allowed"), slog.String("cmd", spec.Name))
-		if d.AbortReaction != nil {
-			d.AbortReaction(ProgressContext(ctx), cc, "reaction_not_allowed")
-		}
-		return finish(false)(ResultGuardRejected)
-	}
-	timer.Mark(observability.StageGuard)
-
-	// Permission guards — v1 dispatch order: owner, group, private, admin,
-	// bot-admin.
-	switch {
-	case spec.OwnerOnly && !cc.IsOwner:
-		return reject("owner_only", "command ini khusus owner bot.")
-	case spec.GroupOnly && !env.IsGroup:
-		return reject("group_only", "command ini cuma bisa dipakai di dalam group.")
-	case spec.PrivateOnly && env.IsGroup:
-		return reject("private_only", "command ini cuma bisa dipakai di chat pribadi.")
-	case spec.AdminOnly || spec.BotAdminRequired:
-		cc.IsGroupAdmin, cc.IsBotGroupAdmin = d.admins(ctx, env, logger)
-		if spec.AdminOnly && !cc.IsGroupAdmin && !cc.IsOwner {
-			return reject("admin_only", "command ini khusus admin group.")
-		}
-		if spec.BotAdminRequired && !cc.IsBotGroupAdmin && !cc.IsOwner {
-			return reject("bot_admin_required", "jadikan bot admin dulu di group ini.")
-		}
-	}
-
-	// Global badword guard (v1 dispatcher.js:168-183): an opted-in route whose
-	// argument text contains an owner-listed word never reserves credit or runs.
-	// It sits AFTER the permission guards (v1 order) and BEFORE the reserve, so
-	// this is a zero-cost rejection with exactly one message — the UsageError
-	// outcome, reached without a lease to refund. The match is the same
-	// case-sensitive substring on the argument text as v1, falling back to the
-	// quoted text when no argument was typed (v1 cht.q).
-	if spec.BadwordGuard && d.DB != nil {
-		argText := env.RawArgs
-		if argText == "" && env.Quoted != nil {
-			argText = env.Quoted.Text
-		}
-		if words, err := d.DB.ListBadwords(ctx); err != nil {
-			// A read failure must not brick every opted-in command; the filter is
-			// content policy, not a security boundary. Log and let it through.
-			logger.Warn("badword_list_failed", slog.Any("err", err))
-		} else if hit := MatchBadwords(argText, words); len(hit) > 0 {
-			return reject("badword", BadwordRejectText(hit))
-		}
-	}
-
-	// Rate limit: per user + command, one fixed 60s window in the store.
-	if limit := d.rateLimitFor(spec); limit > 0 {
-		scope := fmt.Sprintf("rl:%s:%s", credits.CanonicalUserJID(env.SenderJID), spec.Name)
-		allowed, _, retryAfterMS, err := d.DB.CheckAndIncrementRateLimit(ctx, scope, limit, 60_000, now.UnixMilli())
-		if err != nil {
-			return d.fail(logger, finish(false), env, err, "rate_limit_check_failed")
-		}
-		if !allowed {
-			secs := retryAfterMS / 1000
-			if secs < 1 {
-				secs = 1
+		if d.DB != nil && !cc.IsOwner {
+			banned, err := d.DB.UserBanned(ctx, credits.CanonicalUserJID(env.SenderJID), now.UnixMilli())
+			if err != nil {
+				logger.Warn("user_ban_check_failed", "err", err)
+				return finish(true)(ResultFailed)
 			}
-			displayName := env.Command
-			if displayName == "" {
-				displayName = spec.Name
+			if banned {
+				return finish(false)(ResultGuardRejected)
 			}
-			return reject("rate_limited",
-				fmt.Sprintf("sabar dulu, command *%s* bisa dipakai lagi dalam %dd.", displayName, secs))
+		}
+
+		// Group command ban.
+		if d.Groups != nil && env.IsGroup {
+			banned, err := d.Groups.IsCommandBanned(ctx, env.ChatJID, spec.Name)
+			if err != nil {
+				logger.Warn("group_ban_check_failed", slog.Any("err", err))
+			} else if banned {
+				return reject("command_banned",
+					fmt.Sprintf("command *%s* dihapus admin dari group ini.", spec.Name))
+			}
+		}
+
+		// Reaction guard: reactions only run commands that opted in, and aborts
+		// are loud (v1 Anti-Pattern #8).
+		if env.Kind == ingest.KindReaction && !spec.AllowReaction && env.ReactionTargetID != "" {
+			logger.Warn("reaction_command_aborted", slog.String("reason", "reaction_not_allowed"), slog.String("cmd", spec.Name))
+			if d.AbortReaction != nil {
+				d.AbortReaction(ProgressContext(ctx), cc, "reaction_not_allowed")
+			}
+			return finish(false)(ResultGuardRejected)
+		}
+		timer.Mark(observability.StageGuard)
+
+		// Permission guards — v1 dispatch order: owner, group, private, admin,
+		// bot-admin.
+		switch {
+		case spec.OwnerOnly && !cc.IsOwner:
+			return reject("owner_only", "command ini khusus owner bot.")
+		case spec.GroupOnly && !env.IsGroup:
+			return reject("group_only", "command ini cuma bisa dipakai di dalam group.")
+		case spec.PrivateOnly && env.IsGroup:
+			return reject("private_only", "command ini cuma bisa dipakai di chat pribadi.")
+		case spec.AdminOnly || spec.BotAdminRequired:
+			cc.IsGroupAdmin, cc.IsBotGroupAdmin = d.admins(ctx, env, logger)
+			if spec.AdminOnly && !cc.IsGroupAdmin && !cc.IsOwner {
+				return reject("admin_only", "command ini khusus admin group.")
+			}
+			if spec.BotAdminRequired && !cc.IsBotGroupAdmin && !cc.IsOwner {
+				return reject("bot_admin_required", "jadikan bot admin dulu di group ini.")
+			}
+		}
+
+		// Global badword guard (v1 dispatcher.js:168-183): an opted-in route whose
+		// argument text contains an owner-listed word never reserves credit or runs.
+		// It sits AFTER the permission guards (v1 order) and BEFORE the reserve, so
+		// this is a zero-cost rejection with exactly one message — the UsageError
+		// outcome, reached without a lease to refund. The match is the same
+		// case-sensitive substring on the argument text as v1, falling back to the
+		// quoted text when no argument was typed (v1 cht.q).
+		if spec.BadwordGuard && d.DB != nil {
+			argText := env.RawArgs
+			if argText == "" && env.Quoted != nil {
+				argText = env.Quoted.Text
+			}
+			if words, err := d.DB.ListBadwords(ctx); err != nil {
+				// A read failure must not brick every opted-in command; the filter is
+				// content policy, not a security boundary. Log and let it through.
+				logger.Warn("badword_list_failed", slog.Any("err", err))
+			} else if hit := MatchBadwords(argText, words); len(hit) > 0 {
+				return reject("badword", BadwordRejectText(hit))
+			}
+		}
+
+		// Rate limit: per user + command, one fixed 60s window in the store.
+		if limit := d.rateLimitFor(spec); limit > 0 {
+			scope := fmt.Sprintf("rl:%s:%s", credits.CanonicalUserJID(env.SenderJID), spec.Name)
+			allowed, _, retryAfterMS, err := d.DB.CheckAndIncrementRateLimit(ctx, scope, limit, 60_000, now.UnixMilli())
+			if err != nil {
+				return d.fail(logger, finish(false), env, err, "rate_limit_check_failed")
+			}
+			if !allowed {
+				secs := retryAfterMS / 1000
+				if secs < 1 {
+					secs = 1
+				}
+				displayName := env.Command
+				if displayName == "" {
+					displayName = spec.Name
+				}
+				return reject("rate_limited",
+					fmt.Sprintf("sabar dulu, command *%s* bisa dipakai lagi dalam %dd.", displayName, secs))
+			}
+		}
+
+		// Credit reserve. Cost is looked up by the ACTUAL trigger the user typed
+		// (v1 getCommandCreditCost(cht.cmd)): aliases sharing one handler can
+		// carry different table costs (.brat 1 vs .brathd 2). An empty trigger
+		// falls back to the canonical route name, preserving the old behavior;
+		// the Router already proved the trigger resolves, so no free string
+		// reaches the cost table.
+		//
+		// The burst entry stops here for an original: its own guard chain and
+		// rate-limit step already ran, and the reservation happens later for every
+		// accepted original at once.
+		if opts.admitOnly != nil {
+			opts.admitOnly.frame = &admittedFrame{cc: cc, spec: spec}
+			return ResultOK
 		}
 	}
-
-	// Credit reserve. Cost is looked up by the ACTUAL trigger the user typed
-	// (v1 getCommandCreditCost(cht.cmd)): aliases sharing one handler can
-	// carry different table costs (.brat 1 vs .brathd 2). An empty trigger
-	// falls back to the canonical route name, preserving the old behavior;
-	// the Router already proved the trigger resolves, so no free string
-	// reaches the cost table.
+reserve:
 	timer.Mark(observability.StageReserve)
 	costTrigger := strings.ToLower(strings.TrimSpace(env.Command))
 	if costTrigger == "" {
@@ -348,6 +387,33 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 		return d.fail(logger, finish(true), env, err, "credit_reserve_failed")
 	}
 	cc.CreditLease = lease
+
+	// Coalesced passive burst: every earlier original already passed its OWN
+	// guard chain and rate-limit step; this anchor passed its own above. Reserve
+	// one lease per accepted original HERE, before the provider work, so a
+	// shortfall aborts the burst with one message and no paid work.
+	if opts.burst != nil {
+		if err := d.reserveBurst(ctx, opts.burst); err != nil {
+			refundCtx, cancelRefund := d.finalizeBudget(ctx)
+			if _, refundErr := lease.Refund(refundCtx, false, "burst_insufficient"); refundErr != nil {
+				logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "burst_insufficient"))
+			}
+			cancelRefund()
+			if burstInsufficient(err) {
+				// No paid work ran: every accepted frame is settled (reserved
+				// siblings refunded) and the user gets the ONE credit hint.
+				d.settleBurst(ctx, opts.burst, now, false, false, false, false, "burst_insufficient")
+				result := d.creditReply(logger, ctx, cc, env, spec.Name)
+				return finish(result == ResultFailed)(result)
+			}
+			d.settleBurst(ctx, opts.burst, now, true, false, false, false, "burst_reserve_failed")
+			return d.fail(logger, finish(true), env, err, "burst_reserve_failed")
+		}
+		// Merge the ACCEPTED originals' typed text and publish their immutable
+		// frames for the handler. This runs before the handler: one turn, not one
+		// per bubble.
+		d.mergeBurst(opts.burst, &env, cc)
+	}
 
 	// Handler with panic recovery: a panicking command is a failed command
 	// with a full refund, never a crashed process and never a burned credit.
@@ -393,12 +459,16 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 			// The refund failed: never claim a help-only outcome or fake a full
 			// promise. Say what actually happened and retry the frame.
 			logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "usage"))
+			settled := d.settleBurst(ctx, opts.burst, now, true, false, false, false, "usage")
 			if opts.nested != nil {
 				opts.nested.Err = refundErr
 			}
-			d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, 0, refundErr, refundErr)
+			d.refundFeedback(ctx, logger, cc, env, spec.Name,
+				lease.Cost+settled.cost, lease.Noop && settled.noop, settled.refunded,
+				errors.Join(refundErr, settled.err()), refundErr)
 			return d.fail(logger, finish(true), env, refundErr, "usage_refund_failed")
 		}
+		d.settleBurst(ctx, opts.burst, now, false, false, false, false, "usage")
 		if usageErr.Message != "" {
 			if err := d.replyDetached(ctx, logger, cc, env, usageErr.Message); err != nil {
 				if opts.nested != nil {
@@ -433,14 +503,31 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 			if refundErr != nil {
 				logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "commit_recovered"))
 			}
+			settled := d.settleBurst(ctx, opts.burst, now, true, cc.effectDone.Load() || cc.noRetry.Load(), false, false, "commit_recovered")
 			if opts.nested != nil {
 				opts.nested.Err = err
 				if refundErr != nil {
 					opts.nested.Err = errors.Join(err, refundErr)
 				}
 			}
-			d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, amount, refundErr, err)
+			d.refundFeedback(ctx, logger, cc, env, spec.Name,
+				lease.Cost+settled.cost, lease.Noop && settled.noop, amount+settled.refunded,
+				errors.Join(refundErr, settled.err()), err)
 			return d.fail(logger, finish(true), env, err, "lease_commit_failed")
+		}
+		// The burst delivered ONE answer: every accepted sibling lease commits
+		// with it. A sibling settlement failure is NEVER reported as a clean
+		// success: the delivered effect keeps the frame terminal (no replay), and
+		// one sanitized line states the actual refunded amount.
+		settled := d.settleBurst(ctx, opts.burst, now, false, false, true, false, "")
+		if settled.err() != nil {
+			logger.Error("burst_settlement_failed",
+				"reason", "commit", "accepted", len(opts.burst.accepted),
+				"cost", settled.cost, "refunded", settled.refunded,
+				slog.Any("err", settled.err()))
+			d.refundFeedback(ctx, logger, cc, env, spec.Name,
+				lease.Cost+settled.cost, lease.Noop && settled.noop, settled.refunded,
+				settled.refundErr, settled.err())
 		}
 		d.recordUsage(finalizeCtx, env.SenderJID, logger)
 		return finish(false)(ResultOK)
@@ -454,6 +541,7 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 	if refundErr != nil {
 		logger.Warn("lease_refund_failed", slog.Any("err", refundErr))
 	}
+	settled := d.settleBurst(ctx, opts.burst, now, true, cc.effectDone.Load() || cc.noRetry.Load(), false, cc.MediaFailed(), reason)
 	if opts.nested != nil {
 		opts.nested.Err = handlerErr
 		if refundErr != nil {
@@ -463,7 +551,9 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 	// refundFeedback detaches its own short send budget: the request ctx is
 	// often already canceled here, and the one message that says what actually
 	// happened must not be dropped because of it.
-	d.refundFeedback(ctx, logger, cc, env, spec.Name, lease, amount, refundErr, handlerErr)
+	d.refundFeedback(ctx, logger, cc, env, spec.Name,
+		lease.Cost+settled.cost, lease.Noop && settled.noop, amount+settled.refunded,
+		errors.Join(refundErr, settled.err()), handlerErr)
 	return d.fail(logger, finish(true), env, handlerErr, reason)
 }
 
@@ -526,15 +616,16 @@ func routeCostSpec(spec *RouteSpec, trigger string) credits.CostSpec {
 // full cost came back, never a promised auto-return or a "processing" state
 // that nothing queued, and never a refunded amount on a Noop lease (owner /
 // cost-0 was never charged). A failed or zero refund says so and points at the
-// owner. No provider error, URL or key reaches user text. A nil command
-// context or lease (a bare test wire) is a no-op.
+// owner. No provider error, URL or key reaches user text. cost/noop are passed
+// explicitly so a coalesced burst can report the AGGREGATE of every original
+// frame's lease in its one message.
 //
 // shortcut: a handler that still sends its own hint AND returns nil gets this
 // extra failure line; upgrade each such handler to return a *UsageError (the
 // seam now exists), after which the dispatcher sends the single usage message
 // and this line never doubles. Never drop the financial outcome instead.
-func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, specName string, lease *credits.Lease, amount int64, refundErr, handlerErr error) {
-	if cc == nil || cc.Reply == nil || lease == nil {
+func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc *CommandContext, env ingest.Envelope, specName string, cost int, noop bool, amount int64, refundErr, handlerErr error) {
+	if cc == nil || cc.Reply == nil {
 		return
 	}
 	// Nested children report their outcome to the trusted caller; the caller
@@ -558,16 +649,16 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 		prefix = fmt.Sprintf("ada aksi atau kiriman *%s* yang sudah diterima, tetapi penyelesaiannya gagal. jangan ulang otomatis.", displayName)
 	}
 	msg := prefix
-	if !lease.Noop { // owners / cost-0 commands have no amount to report
+	if !noop { // owners / cost-0 commands have no amount to report
 		switch {
 		case refundErr != nil || amount <= 0:
 			// Nothing proved a retry is queued or that the refund will succeed,
 			// so promise neither: state the actual amount received.
-			msg += fmt.Sprintf(" refund belum berhasil, hubungi owner (diterima %d dari %d).", amount, lease.Cost)
-		case amount < int64(lease.Cost):
-			msg += fmt.Sprintf(" credit lu cuma direfund %d dari %d, hubungi owner kalau ada kendala ya.", amount, lease.Cost)
+			msg += fmt.Sprintf(" refund belum berhasil, hubungi owner (diterima %d dari %d).", amount, cost)
+		case amount < int64(cost):
+			msg += fmt.Sprintf(" credit lu cuma direfund %d dari %d, hubungi owner kalau ada kendala ya.", amount, cost)
 		default:
-			msg += fmt.Sprintf(" credit sudah direfund penuh (%d dari %d).", amount, lease.Cost)
+			msg += fmt.Sprintf(" credit sudah direfund penuh (%d dari %d).", amount, cost)
 		}
 	}
 	// Detach from a possibly-canceled request ctx with a short bounded budget:

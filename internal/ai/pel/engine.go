@@ -90,8 +90,12 @@ type TurnContext struct {
 	Profile  *composer.ProfileBlockInput
 	Affinity *composer.AffinityBlockInput
 	Actions  []composer.BotActionInput
-	Recent   []composer.ChatLineInput
-	Access   *composer.AccessInput
+	// Results are bounded references to results this requester already
+	// received in this chat (1h, max 8). Prior output only: never another
+	// requester's rows and never stored media bytes.
+	Results []composer.ResultRefInput
+	Recent  []composer.ChatLineInput
+	Access  *composer.AccessInput
 	// GroupFacts is the same-chat live group metadata overlay; nil when the
 	// source read failed, was for another chat, or was unavailable.
 	GroupFacts *composer.GroupFactsInput
@@ -173,6 +177,9 @@ type QuotedContext struct {
 	Forwarded       bool
 	QuotedMediaMeta composer.QuotedMediaMeta
 	Action          *composer.BotActionInput
+	// Result is the bounded reference for this exact bot message, set only when
+	// its requester is the current speaker.
+	Result *composer.ResultRefInput
 }
 
 // TurnResult is one completed response, with audit-friendly metadata.
@@ -240,6 +247,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (result TurnResul
 		req.SourceURLs = append([]string(nil), turn.SourceURLs...)
 		req.ToolContext.MemoryConsent = turn.MemoryConsent
 		req.ToolContext.VoiceLimitHit = turn.VoiceLimitHit
+		req.ToolContext.HasResultRef = hasURLResultRef(turn.Results)
 	}
 	if req.Turn.UserTextSet {
 		req.ToolContext.UserText = req.Turn.UserText
@@ -347,6 +355,13 @@ func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Me
 }
 
 func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Message, now func() time.Time) (TurnResult, error) {
+	// One bounded, single-use artifact registry per turn. It lets a terminal
+	// stage hand a trusted URL/text or the exact produced media bytes to a
+	// compatible next stage the model emitted in the same batch, without
+	// persisting bytes or crossing turns.
+	artifacts := ai.NewArtifactRegistry(
+		req.ChatJID, req.SenderJID, fmt.Sprintf("%s:%d", req.ChatJID, now().UnixNano()), ai.ArtifactTTL)
+	ctx = ai.WithArtifactRegistry(ctx, artifacts)
 	maxRounds := req.tuning.maxRounds
 	maxSearch := e.Config.PELMaxSearch
 	if maxSearch <= 0 {
@@ -358,16 +373,43 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	}
 
 	state := tools.NewTurnState()
-	// Compute the offered tools once, before composing the planning prompt, and
-	// reuse that exact slice for every provider round. The explicit empty slice
-	// keeps the planner's "no tools" signal distinct from a nil (standalone) list.
+	// One bounded registry per turn; its produced bytes are dropped when the turn
+	// ends or is canceled. Bytes are released per handle as they are consumed.
+	defer artifacts.Close()
+	// The offered set starts from the frozen base turn facts. It is recomputed
+	// every round from the SAME base config/roles, widened ONLY by artifact kinds
+	// this turn actually produced (so URL->media/media->media consumers become
+	// available after a real ACK), never by mid-turn config changes.
+	turnTC := req.ToolContext
 	var available []ai.ToolSpec
-	if e.Tools != nil {
-		available = e.Tools.AvailableTools(req.ToolContext)
+	computed := false
+	artifactSignature := ""
+	refreshTools := func(at time.Time) {
+		signature := ""
+		infos := artifacts.Unused(req.ChatJID, req.SenderJID, at)
+		for _, kind := range []ai.ArtifactKind{ai.ArtifactURL, ai.ArtifactImage, ai.ArtifactVideo, ai.ArtifactAudio, ai.ArtifactDocument, ai.ArtifactSticker} {
+			for _, info := range infos {
+				if info.Kind == kind {
+					signature += "|" + string(kind)
+					break
+				}
+			}
+		}
+		if computed && artifactSignature == signature {
+			return
+		}
+		computed, artifactSignature = true, signature
+		if e.Tools == nil {
+			available = []ai.ToolSpec{}
+			return
+		}
+		turnTC = withArtifactFacts(req.ToolContext, artifacts, req.ChatJID, req.SenderJID, at)
+		available = e.Tools.AvailableTools(turnTC)
 		if available == nil {
 			available = []ai.ToolSpec{}
 		}
 	}
+	refreshTools(now())
 	plan := e.turnPrompt(req)
 	plan.Path = ai.PathToolPlanning
 	plan.Tools = available
@@ -385,6 +427,11 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	recoveryUsed := false
 	recoverNext := false
 	schemaRetryUsed := false
+	deliveredAny := false
+	// workAfterDelivery tracks whether any non-terminal tool ran since the last
+	// terminal delivery, so the loop tail does not synthesize a duplicate text
+	// reply right after a producer opted into continuation and then answered.
+	workAfterDelivery := false
 	var lastText string
 	// Initial planning uses the turn model; only post-tool text handoffs use
 	// Fast. The vision role defaults to Main, not the image-edit model.
@@ -398,6 +445,8 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		if err := ctx.Err(); err != nil {
 			return TurnResult{}, fmt.Errorf("pel: turn budget exhausted: %w", err)
 		}
+		// Refresh artifact-dependent eligibility on the frozen base each round.
+		refreshTools(now())
 		completion := ai.ChatRequest{
 			Tier:      turnTier,
 			Model:     turnModel,
@@ -465,7 +514,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 
 		toolRounds++
 		messages = append(messages, ai.Message{Role: ai.RoleAssistant, Text: resp.Text, ToolCalls: resp.ToolCalls})
-		for _, call := range resp.ToolCalls {
+		for ci, call := range resp.ToolCalls {
 			if call.Name == "web_search" {
 				searchCalls++
 				if searchCalls > maxSearch {
@@ -484,10 +533,41 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 					continue
 				}
 			}
-			result, execErr := e.Tools.ExecuteCall(ctx, req.ToolContext, state, call)
+			revBefore := artifacts.Revision()
+			refreshTools(now())
+			result, execErr := e.Tools.ExecuteCall(ctx, turnTC, state, call)
 			if result.Terminal {
+				// In-turn composition: a terminal stage that produced a
+				// consumable artifact (a URL/text handle, or media/text bytes
+				// captured at the real send ACK) may be followed by:
+				//   - another call the model already emitted in this same batch
+				//     (e.g. video then its mp3), or
+				//   - a NEXT provider round when the producer opted in with the
+				//     validated "continue" argument, so the model sees the opaque
+				//     handle and can call a compatible consumer.
+				// Keep the stage's own delivery, expose the artifact, and never
+				// synthesize a duplicate final reply. A lone action without a
+				// continuation intent still ends the turn.
+				produced := len(result.Artifacts) > 0 || artifacts.Revision() > revBefore
+				if produced && execErr == nil && !result.IsError && !result.NoWork && (ci < len(resp.ToolCalls)-1 || result.Continue) {
+					infos := artifacts.Unused(req.ChatJID, req.SenderJID, now())
+					toolsInvoked++
+					deliveredAny = true
+					workAfterDelivery = false
+					messages = append(messages, toolMessageWithArtifacts(call, result, infos))
+					runs = append(runs, composer.ToolRun{Name: call.Name, OK: true, ResponseChar: len(result.Content)})
+					if ci < len(resp.ToolCalls)-1 {
+						continue
+					}
+					// Open the next round; the refreshed offered set now
+					// includes consumers the produced artifact satisfies.
+					break
+				}
 				toolsInvoked++
-				out := TurnResult{Terminal: true, NoWork: result.NoWork, ToolRounds: toolRounds,
+				// A later no-work/insufficient after an earlier delivered stage is
+				// not a failed turn: the stage output stands and the AI lease
+				// commits. No child work ran for the blocked stage.
+				out := TurnResult{Terminal: true, NoWork: result.NoWork && !deliveredAny, ToolRounds: toolRounds,
 					ToolsInvoked: toolsInvoked, Usage: totals, Path: ai.PathToolPlanning}
 				if result.NoWork {
 					out.Text = result.Content
@@ -529,11 +609,25 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				evidenceParts = append(evidenceParts, formatEvidence(call.Name, result))
 				continue
 			}
-			messages = append(messages, toolMessage(call, result))
+			messages = append(messages, toolMessageWithArtifacts(call, result, artifacts.Unused(req.ChatJID, req.SenderJID, now())))
 			toolsInvoked++
+			workAfterDelivery = deliveredAny
 			runs = append(runs, composer.ToolRun{Name: call.Name, OK: !result.IsError && execErr == nil, ResponseChar: len(result.Content)})
 			evidenceParts = append(evidenceParts, formatEvidence(call.Name, result))
 		}
+	}
+
+	// A producer that opted into continuation already delivered its output and
+	// the loop ended on a plain answer (no further tool call). Do not synthesize a
+	// duplicate text reply on top of it; the delivered artifact stands.
+	if deliveredAny && !workAfterDelivery {
+		if final := SanitizeFinalReply(lastText); final != "" {
+			return TurnResult{Text: final, ToolRounds: toolRounds, ToolsInvoked: toolsInvoked, Usage: totals, Path: ai.PathToolPlanning}, nil
+		}
+		return TurnResult{
+			Terminal: true, ToolRounds: toolRounds, ToolsInvoked: toolsInvoked,
+			Usage: totals, Path: ai.PathToolPlanning,
+		}, nil
 	}
 
 	// One forced fetch of the remaining trusted user URLs before synthesis.
@@ -886,6 +980,7 @@ func (e *Engine) turnPrompt(req TurnRequest) composer.ComposeInput {
 	prompt.Affinity = req.Turn.Affinity
 	prompt.Reply = replyBlockInput(req.Turn.Quoted)
 	prompt.Actions = req.Turn.Actions
+	prompt.Results = req.Turn.Results
 	prompt.Recent = req.Turn.Recent
 	prompt.Access = req.Turn.Access
 	prompt.GroupFacts = req.Turn.GroupFacts
@@ -939,6 +1034,7 @@ func replyBlockInput(q *QuotedContext) *composer.ReplyContextInput {
 		Forwarded:          q.Forwarded,
 		Meta:               q.QuotedMediaMeta,
 		Action:             q.Action,
+		Result:             q.Result,
 	}
 }
 
@@ -964,6 +1060,69 @@ func toolMessage(call ai.ToolCall, result ai.ToolResult) ai.Message {
 		content = "Tool failed: " + content
 	}
 	return ai.Message{Role: ai.RoleTool, ToolCallID: call.ID, Name: call.Name, Text: content}
+}
+
+// withArtifactFacts widens the frozen base turn facts ONLY by the artifact kinds
+// this turn actually produced: a produced url exposes URL consumers, a produced
+// media kind exposes media consumers of that kind. Roles, consent, quota and
+// config are never changed here.
+func withArtifactFacts(base ai.ToolContext, reg *ai.ArtifactRegistry, chat, sender string, at time.Time) ai.ToolContext {
+	if reg == nil {
+		return base
+	}
+	tc := base
+	tc.ArtifactKinds = nil
+	for _, in := range reg.Unused(chat, sender, at) {
+		tc.ArtifactKinds = append(tc.ArtifactKinds, string(in.Kind))
+		switch in.Kind {
+		case ai.ArtifactURL:
+			tc.HasURL = true
+		case ai.ArtifactImage, ai.ArtifactVideo, ai.ArtifactAudio, ai.ArtifactDocument, ai.ArtifactSticker:
+			tc.HasMedia = true
+			// Preserve an inbound trusted media kind; only fall back to the
+			// produced kind when the turn started without media.
+			if !base.HasMedia {
+				tc.MediaKind = string(in.Kind)
+			}
+		}
+	}
+	return tc
+}
+
+// toolMessageWithArtifacts appends the opaque, model-safe handle list to a tool
+// result so the model can reference a produced value by id in the same batch or
+// a following round. Only id/kind/bounded summary are exposed — never a URL,
+// path or bytes.
+func toolMessageWithArtifacts(call ai.ToolCall, result ai.ToolResult, infos []ai.ArtifactInfo) ai.Message {
+	m := toolMessage(call, result)
+	if len(infos) == 0 {
+		return m
+	}
+	var b strings.Builder
+	b.WriteString(m.Text)
+	b.WriteString("\n\n[REUSABLE RESULTS — to reuse one, call a compatible tool with the shown ref, never a URL/path]")
+	for _, in := range infos {
+		b.WriteString("\n- ref \"artifact:")
+		b.WriteString(in.ID)
+		b.WriteString("\" (")
+		b.WriteString(string(in.Kind))
+		if s := summarizeArtifact(in.Summary); s != "" {
+			b.WriteString(": ")
+			b.WriteString(s)
+		}
+		b.WriteString(")")
+	}
+	m.Text = b.String()
+	return m
+}
+
+// summarizeArtifact bounds an exposed summary to one short line.
+func summarizeArtifact(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 120 {
+		return string(r[:120])
+	}
+	return s
 }
 
 func formatEvidence(name string, result ai.ToolResult) string {
@@ -1016,6 +1175,18 @@ func addUsage(a, b ai.TokenUsage) ai.TokenUsage {
 		OutputTokens: a.OutputTokens + b.OutputTokens,
 		TotalTokens:  a.TotalTokens + b.TotalTokens,
 	}
+}
+
+// hasURLResultRef reports whether the requester holds at least one live durable
+// result reference with a usable public URL, which widens the offered URL
+// consumers (the bridge still resolves the exact ref and re-checks scope).
+func hasURLResultRef(refs []composer.ResultRefInput) bool {
+	for _, r := range refs {
+		if strings.TrimSpace(r.SourceURL) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 var (

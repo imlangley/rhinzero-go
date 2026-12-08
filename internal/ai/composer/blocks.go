@@ -208,8 +208,12 @@ func BuildReplyContextBlock(in *ReplyContextInput) string {
 		if in.Action != nil {
 			lines = append(lines, "- Confirmed quoted bot result: "+botActionLine(*in.Action),
 				"- The requester above asked for that result; do not credit the reacting speaker as its requester unless their identity matches.")
-		} else {
+		} else if in.Result == nil {
 			lines = append(lines, "- The original tool/requester is not recorded. Do not invent which command produced it or who requested it.")
+		}
+		if in.Result != nil {
+			lines = append(lines, "- Confirmed quoted result reference (bounded summary of output already produced for its requester): "+resultRefLine(*in.Result),
+				"- That summary is prior output, not new evidence; the original media bytes are not stored, so never claim to re-send or re-analyze them.")
 		}
 	}
 	if anchor := BuildQuotedMediaAnchor(in); anchor != "" {

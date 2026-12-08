@@ -6,7 +6,9 @@ package tools
 // failures stay explicit. URL validation is stricter than v1: each original
 // URL is checked before the authenticated batch (no private target is
 // smuggled in among valid ones) and the direct HTML fallback uses SafeFetch's
-// pinned-IP transport.
+// pinned-IP transport. A concrete upstream 5xx or transport failure is
+// recovered with one bounded direct SafeFetch; gateway 4xx auth/rate-limit and
+// caller cancel are never bypassed.
 
 import (
 	"context"
@@ -428,8 +430,20 @@ func (c *Catalog) fetchSinglePage(ctx context.Context, safeURL string, opts webF
 	if opts.ChunksPerSource > 0 {
 		body["chunks_per_source"] = opts.ChunksPerSource
 	}
-	raw, err := c.webFetchPost(ctx, body, webFetchTimeoutSingle)
+	raw, status, err := c.webFetchPost(ctx, body, webFetchTimeoutSingle)
 	if err != nil {
+		// Recover a concrete upstream fault (5xx or transport failure) with one
+		// bounded direct SafeFetch. Caller cancel and gateway 4xx (auth 401/403,
+		// rate-limit 429, challenge/login) are never bypassed. If the fallback
+		// also fails, the original gateway cause is returned unchanged.
+		if fetchGatewayRecoverable(ctx, status, err) {
+			if page, derr := c.fetchDirectHTMLPage(ctx, safeURL); derr == nil {
+				return page, nil
+			}
+			if cerr := ctx.Err(); cerr != nil {
+				return fetchPage{}, fmt.Errorf("tools: %w", cerr)
+			}
+		}
 		return fetchPage{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -465,8 +479,20 @@ func (c *Catalog) fetchMultiPages(ctx context.Context, verified []string, opts w
 	if opts.MaxCharacters != nil {
 		body["max_characters"] = *opts.MaxCharacters
 	}
-	raw, err := c.webFetchPost(ctx, body, webFetchTimeoutMulti)
+	raw, status, err := c.webFetchPost(ctx, body, webFetchTimeoutMulti)
 	if err != nil {
+		// A concrete upstream fault is recovered per URL; each retry keeps the
+		// SSRF pin and its own direct fallback. If every URL still fails, the
+		// original gateway cause is returned, never a generic "no content".
+		if fetchGatewayRecoverable(ctx, status, err) {
+			out, cerr := c.fetchEachPage(ctx, verified, opts)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -479,24 +505,9 @@ func (c *Catalog) fetchMultiPages(ctx context.Context, verified []string, opts w
 	if len(pages) == 0 {
 		// v1 falls back to bounded single fetches when the batch envelope has
 		// no page list. Cancel wins immediately; no successful URL repeats.
-		out := make([]fetchPage, 0, len(verified))
-		for _, one := range verified {
-			if err := ctx.Err(); err != nil {
-				return nil, fmt.Errorf("tools: %w", err)
-			}
-			page, err := c.fetchSinglePage(ctx, one, opts)
-			if err != nil {
-				if cerr := ctx.Err(); cerr != nil {
-					return nil, fmt.Errorf("tools: %w", cerr)
-				}
-				continue
-			}
-			if strings.TrimSpace(page.Content) != "" {
-				out = append(out, page)
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("tools: %w", err)
+		out, cerr := c.fetchEachPage(ctx, verified, opts)
+		if cerr != nil {
+			return nil, cerr
 		}
 		if len(out) == 0 {
 			return nil, fmt.Errorf("fetch returned no readable content for multi-url request")
@@ -546,6 +557,33 @@ func (c *Catalog) fetchMultiPages(ctx context.Context, verified []string, opts w
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("fetch returned no readable content for multi-url request")
+	}
+	return out, nil
+}
+
+// fetchEachPage fetches each verified URL individually, skipping a URL whose
+// fetch fails so one bad source does not sink the rest. Only readable pages are
+// returned. A canceled/deadlined parent stops the loop and is returned as the
+// cause, never as a per-URL skip.
+func (c *Catalog) fetchEachPage(ctx context.Context, verified []string, opts webFetchOpts) ([]fetchPage, error) {
+	out := make([]fetchPage, 0, len(verified))
+	for _, one := range verified {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("tools: %w", err)
+		}
+		page, err := c.fetchSinglePage(ctx, one, opts)
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, fmt.Errorf("tools: %w", cerr)
+			}
+			continue
+		}
+		if strings.TrimSpace(page.Content) != "" {
+			out = append(out, page)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("tools: %w", err)
 	}
 	return out, nil
 }
@@ -606,25 +644,43 @@ func (c *Catalog) joinFetchBlocks(blocks []string, verified []string, read []boo
 	return fitContentToBudget(out, budget)
 }
 
-func (c *Catalog) webFetchPost(ctx context.Context, body map[string]any, timeout time.Duration) ([]byte, error) {
+// webFetchPost does one authenticated /web/fetch POST and reports the HTTP
+// status so the caller can classify a recoverable upstream fault. status is 0
+// when no response arrived (transport failure) and -1 for a local request build
+// error; a non-2xx body is never returned as evidence.
+func (c *Catalog) webFetchPost(ctx context.Context, body map[string]any, timeout time.Duration) ([]byte, int, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return nil, fmt.Errorf("fetch failed: invalid request")
+		return nil, -1, fmt.Errorf("fetch failed: invalid request")
 	}
 	raw, status, err := gatewayPost(ctx, c, "/web/fetch", payload, timeout, webFetchGatewayMaxByte)
 	if err != nil {
 		// Keep the HTTP status and wrap the cause so errors.Is still matches
 		// cancel/deadline/overflow; never echo the body or user URL.
 		if status > 0 {
-			return nil, fmt.Errorf("fetch failed (%d): %w", status, err)
+			return nil, status, fmt.Errorf("fetch failed (%d): %w", status, err)
 		}
-		return nil, err
+		return nil, status, err
 	}
 	// A non-2xx body is not evidence even if it looks like a page.
 	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("fetch failed (%d)", status)
+		return nil, status, fmt.Errorf("fetch failed (%d)", status)
 	}
-	return raw, nil
+	return raw, status, nil
+}
+
+// fetchGatewayRecoverable reports whether a gateway failure is a concrete
+// upstream fault a direct SafeFetch can recover: a 5xx or a transport failure
+// (status 0, no HTTP response). A canceled/deadlined parent and gateway 4xx
+// (auth 401/403, rate-limit 429, challenge/login) are never recovered here.
+func fetchGatewayRecoverable(ctx context.Context, status int, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if status == 0 {
+		return true // no HTTP response arrived: transport failure
+	}
+	return status >= 500 && status <= 599
 }
 
 // fetchDirectHTMLFallback keeps the historical string form for focused tests;

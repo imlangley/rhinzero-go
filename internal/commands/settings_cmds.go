@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/imlangley/rhinzero-go/internal/ai/compaction"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
@@ -22,6 +23,34 @@ type settingOption struct {
 	key, label string
 	get        func(*config.RuntimeCfg) string
 	set        func(*config.RuntimeCfg, string) error
+	// Numeric options carry a bounded native list. Zero restores the
+	// consumer's fallback (env for rounds, compaction defaults otherwise).
+	min, max int
+	choices  []int
+	fallback string
+}
+
+// numericOption exposes one real AIConfig int field with its actual consumer
+// bounds. It never accepts arbitrary JSON or values outside that range.
+func numericOption(key, label, fallback string, min, max int, choices []int,
+	get func(*config.RuntimeCfg) int, set func(*config.RuntimeCfg, int)) settingOption {
+	return settingOption{
+		key: key, label: label, min: min, max: max, choices: choices, fallback: fallback,
+		get: func(c *config.RuntimeCfg) string {
+			if v := get(c); v > 0 {
+				return strconv.Itoa(v)
+			}
+			return "Default (" + fallback + ")"
+		},
+		set: func(c *config.RuntimeCfg, value string) error {
+			n, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || (n != 0 && (n < min || n > max)) {
+				return fmt.Errorf("gunakan 0 (default) atau angka %d–%d", min, max)
+			}
+			set(c, n)
+			return nil
+		},
+	}
 }
 
 func boolOption(key, label string, get func(*config.RuntimeCfg) *bool) settingOption {
@@ -134,6 +163,24 @@ var liveSettingOptions = []settingOption{
 			return nil
 		},
 	},
+	numericOption("max_tool_rounds", "Putaran tool AI", "env", 3, 40,
+		[]int{3, 8, 15, 24, 40},
+		func(c *config.RuntimeCfg) int { return c.AIConfig.MaxToolRounds },
+		func(c *config.RuntimeCfg, n int) { c.AIConfig.MaxToolRounds = n }),
+	numericOption("compaction_token_threshold", "Ambang ringkasan AI", strconv.Itoa(compaction.DefaultThresholdTokens),
+		1_000, compaction.DefaultMaxHistoryTokens,
+		[]int{16_000, 32_000, compaction.DefaultThresholdTokens, 128_000, compaction.DefaultMaxHistoryTokens},
+		func(c *config.RuntimeCfg) int { return c.AIConfig.CompactionTokenThreshold },
+		func(c *config.RuntimeCfg, n int) { c.AIConfig.CompactionTokenThreshold = n }),
+	numericOption("max_history_tokens", "Batas riwayat AI", strconv.Itoa(compaction.DefaultMaxHistoryTokens),
+		1_000, compaction.DefaultMaxHistoryTokens,
+		[]int{5_000, 32_000, 64_000, 128_000, compaction.DefaultMaxHistoryTokens},
+		func(c *config.RuntimeCfg) int { return c.AIConfig.MaxHistoryTokens },
+		func(c *config.RuntimeCfg, n int) { c.AIConfig.MaxHistoryTokens = n }),
+	numericOption("recent_messages_after_compact", "Pesan terbaru setelah ringkas", strconv.Itoa(compaction.DefaultKeepRecentMessages),
+		1, 100, []int{5, 10, compaction.DefaultKeepRecentMessages, 50},
+		func(c *config.RuntimeCfg) int { return c.AIConfig.RecentMessagesAfterCompact },
+		func(c *config.RuntimeCfg, n int) { c.AIConfig.RecentMessagesAfterCompact = n }),
 }
 
 // publicModeLabel mirrors v1's publicLabel (owner.js:124-130).
@@ -257,6 +304,12 @@ var setHubCategories = []setHubCategory{
 		{key: "partresponse"}, {key: "ephemeral"},
 		{label: "Mode offline", key: "offline"},
 		{label: "Mode online", key: "online"},
+	}},
+	{id: "ai", title: "AI", items: []setHubItem{
+		{key: "max_tool_rounds"}, {key: "compaction_token_threshold"},
+		{key: "max_history_tokens"}, {key: "recent_messages_after_compact"},
+	}, hint: func(string) string {
+		return "Berlaku pada giliran AI berikutnya. Model, provider dan environment tidak berubah; 0 mengembalikan default."
 	}},
 	{id: "grup", title: "Grup", items: []setHubItem{
 		{label: "Welcome/leave", key: "setwelcome"},
@@ -450,6 +503,9 @@ func (dp *Deps) sendSetCategory(ctx context.Context, cc *dispatch.CommandContext
 
 func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandContext, option settingOption) error {
 	current := option.get(&dp.Config.Snapshot().Cfg)
+	if len(option.choices) > 0 {
+		return dp.sendAITuningPicker(ctx, cc, option, current)
+	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	example := ""
 	switch option.key {
@@ -491,8 +547,42 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 	})
 }
 
+// sendAITuningPicker offers the bounded values as one native list card. The
+// body carries the current value, the accepted range and the restart boundary;
+// no text card precedes it.
+func (dp *Deps) sendAITuningPicker(ctx context.Context, cc *dispatch.CommandContext, option settingOption, current string) error {
+	prefix := menuPrefix(cc.Envelope.Prefix)
+	text := uiJoin(
+		uiCard("PENGATURAN AI",
+			uiItem(uiFact(option.label, current)),
+			uiItem(fmt.Sprintf("Rentang %d–%d; 0 = default.", option.min, option.max))),
+		uiNote("Berlaku pada giliran AI berikutnya. Model, provider dan environment tidak berubah."),
+	)
+	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
+		rows := make([]interactive.ListRow, 0, len(option.choices)+2)
+		for _, value := range option.choices {
+			rows = append(rows, interactive.ListRow{
+				Title: strconv.Itoa(value),
+				RowID: fmt.Sprintf("%sset %s %d", prefix, option.key, value),
+			})
+		}
+		rows = append(rows,
+			interactive.ListRow{Title: "Default", RowID: prefix + "set " + option.key + " 0"},
+			interactive.ListRow{Title: "Kembali", RowID: prefix + "set ai"},
+		)
+		return interactive.BuildListMessage(option.label, text, "Pilih", dp.botDisplayName(),
+			[]interactive.ListSection{{Title: option.label, Rows: rows}})
+	})
+}
+
 func settingUsage(prefix string, option *settingOption) string {
 	prefix = menuPrefix(prefix)
+	if len(option.choices) > 0 {
+		middle := option.choices[len(option.choices)/2]
+		return usageText("atur "+strings.ToLower(option.label),
+			[]string{fmt.Sprintf("%sset %s %d", prefix, option.key, middle)},
+			[]string{fmt.Sprintf("0 (default) atau %d–%d", option.min, option.max)})
+	}
 	switch option.key {
 	case "call":
 		return usageText("atur respons panggilan masuk", []string{prefix + "set call off", prefix + "set call reject", prefix + "set call block-reject"}, nil)

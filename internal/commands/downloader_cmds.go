@@ -495,6 +495,11 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 		return err
 	}
 
+	// Result references are attached at the ACTUAL content send (after
+	// classification), so their kind follows what was really delivered
+	// (video-vs-document, audio-vs-document) and a caption bubble never carries
+	// one. See sendDownloadResolution.
+
 	// One download payload may occupy RAM at a time: whatsmeow keeps the
 	// plaintext and the ciphertext copy during upload, so a batch payload must
 	// never overlap a concurrent one. The CLI/API resolve above already wrote its
@@ -508,7 +513,7 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	defer release()
 
 	start := time.Now()
-	err = d.sendDownloadResolution(ctx, chatJID, quotedID, res)
+	err = d.sendDownloadResolution(ctx, chatJID, quotedID, res, url)
 	if err != nil {
 		engine.dropPendingCache()
 	} else {
@@ -521,17 +526,56 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 // sendDownloadResolution is the single send point. Once a result exists, a
 // send failure is final: no resolver/API fallback can replay acknowledged or
 // ambiguous media.
-func (d *Deps) sendDownloadResolution(ctx context.Context, chatJID, quotedID string, res downloadResolution) error {
+func (d *Deps) sendDownloadResolution(ctx context.Context, chatJID, quotedID string, res downloadResolution, source string) error {
+	ref := downloadRefSource{title: strings.TrimSpace(res.meta.Title), source: source}
 	switch {
 	case res.apiResult != nil:
-		return d.sendAPIResult(ctx, chatJID, quotedID, *res.apiResult, res.plan, res.platform)
+		return d.sendAPIResult(ctx, chatJID, quotedID, *res.apiResult, res.plan, res.platform, ref)
 	case res.ytPath != "":
-		return d.sendYtResult(ctx, chatJID, quotedID, res.ytPath, res.plan, res.platform)
+		return d.sendYtResult(ctx, chatJID, quotedID, res.ytPath, res.plan, res.platform, ref)
 	case len(res.galleryPaths) > 0:
-		return d.sendPreparedGallery(ctx, chatJID, quotedID, res.galleryPaths, res.galleryRunErr, res.meta, res.platform)
+		return d.sendPreparedGallery(ctx, chatJID, quotedID, res.galleryPaths, res.galleryRunErr, res.meta, res.platform, source)
 	default:
 		return errors.New("download: resolver returned no media")
 	}
+}
+
+// downloadRefSource carries the human summary and the real source page for a
+// result reference. The source is the metadata/post page, never an exact media
+// file URL, and is retained only when the resolver actually exposed one.
+type downloadRefSource struct {
+	title  string
+	source string
+}
+
+// summary returns the preferred metadata title, else the real delivered file
+// name, so a real filename is never dropped just because metadata was empty.
+func (r downloadRefSource) summary(fileName, path string) string {
+	if s := strings.TrimSpace(r.title); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(fileName); s != "" {
+		return s
+	}
+	return filepath.Base(path)
+}
+
+// downloadRef builds one bounded reference whose kind matches the ACTUAL content
+// send (not the requested plan).
+func downloadRef(kind, summary, source string) *dispatch.ResultRef {
+	if strings.TrimSpace(summary) == "" {
+		return nil
+	}
+	return &dispatch.ResultRef{Kind: kind, ItemOrdinal: 1, Summary: summary, SourceURL: source}
+}
+
+// withDownloadRef attaches exactly one reference to a content send. Callers pass
+// nil for an ancillary send (a caption), so only real content is anchored.
+func withDownloadRef(ctx context.Context, ref *dispatch.ResultRef) context.Context {
+	if ref == nil || strings.TrimSpace(ref.Summary) == "" {
+		return ctx
+	}
+	return dispatch.ResultRefsContext(ctx, []dispatch.ResultRef{*ref})
 }
 
 func apiRequestedMode(plan downloadPlan) download.MediaMode {
@@ -543,7 +587,7 @@ func apiRequestedMode(plan downloadPlan) download.MediaMode {
 
 // sendAPIResult delivers materialized API files. The first item carries the
 // metadata caption; later items stay caption-free, matching gallery parity.
-func (d *Deps) sendAPIResult(ctx context.Context, chatJID, quotedID string, result download.APIResult, plan downloadPlan, platform download.Platform) error {
+func (d *Deps) sendAPIResult(ctx context.Context, chatJID, quotedID string, result download.APIResult, plan downloadPlan, platform download.Platform, ref downloadRefSource) error {
 	var galleryPaths, audioPaths []string
 	for _, item := range result.Items {
 		switch item.Mode {
@@ -558,20 +602,21 @@ func (d *Deps) sendAPIResult(ctx context.Context, chatJID, quotedID string, resu
 	meta := result.Metadata
 	meta.Platform = platform
 	if len(galleryPaths) > 0 {
-		if err := d.sendPreparedGallery(ctx, chatJID, quotedID, galleryPaths, nil, meta, platform); err != nil {
+		if err := d.sendPreparedGallery(ctx, chatJID, quotedID, galleryPaths, nil, meta, platform, ref.source); err != nil {
 			return err
 		}
 	}
 	for i, path := range audioPaths {
 		withCaption := i == 0 && len(galleryPaths) == 0
-		if err := d.sendAPIAudio(ctx, chatJID, quotedID, path, plan, platform, withCaption, meta); err != nil {
+		audioRef := downloadRefSource{title: meta.Title, source: ref.source}
+		if err := d.sendAPIAudio(ctx, chatJID, quotedID, path, plan, platform, withCaption, meta, audioRef); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (d *Deps) sendAPIAudio(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform, withCaption bool, meta download.MediaMetadata) error {
+func (d *Deps) sendAPIAudio(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform, withCaption bool, meta download.MediaMetadata, ref downloadRefSource) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -584,7 +629,7 @@ func (d *Deps) sendAPIAudio(ctx context.Context, chatJID, quotedID, path string,
 	if plan.kind == dlVideo || plan.kind == dlImage {
 		plan = planAudioM4A // TikTok audio extra after the main media
 	}
-	return d.sendDownloadAudio(ctx, chatJID, quotedID, path, plan, caption)
+	return d.sendDownloadAudio(ctx, chatJID, quotedID, path, plan, caption, ref)
 }
 
 // downloadItem is one classified finished file: inline RAM media bytes or a
@@ -608,7 +653,7 @@ func (it downloadItem) release() {
 // sendYtResult attaches the bounded metadata caption to one finished yt-dlp
 // file and routes it by the approved policy: audio inline/document, everything
 // else image/video/document after a local suitability decision.
-func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform) error {
+func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, platform download.Platform, ref downloadRefSource) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -625,22 +670,40 @@ func (d *Deps) sendYtResult(ctx context.Context, chatJID, quotedID, path string,
 		meta.FileSize = info.Size()
 	}
 	caption := buildDownloadCaption(meta, platform, info.Size(), name)
+	if strings.TrimSpace(ref.title) == "" {
+		ref.title = strings.TrimSpace(meta.Title)
+	}
 	switch plan.kind {
 	case dlAudioDoc, dlAudio, dlAudioVN:
-		return d.sendDownloadAudio(ctx, chatJID, quotedID, path, plan, caption)
+		return d.sendDownloadAudio(ctx, chatJID, quotedID, path, plan, caption, ref)
 	default:
-		return d.sendDownloadMediaFile(ctx, chatJID, quotedID, path, caption)
+		return d.sendDownloadMediaFile(ctx, chatJID, quotedID, path, caption, ref)
 	}
 }
 
-// sendDownloadMediaFile classifies one finished image/video file and sends it.
-func (d *Deps) sendDownloadMediaFile(ctx context.Context, chatJID, quotedID, path, caption string) error {
+// sendDownloadMediaFile classifies one finished image/video file and sends it,
+// attaching the reference to whatever was actually delivered (inline image/video
+// or a document fallback).
+func (d *Deps) sendDownloadMediaFile(ctx context.Context, chatJID, quotedID, path, caption string, ref downloadRefSource) error {
 	item, err := d.classifyDownloadFile(ctx, path)
 	if err != nil {
 		return err
 	}
 	defer item.release()
-	return d.sendDownloadItem(ctx, chatJID, quotedID, item, caption)
+	return d.sendDownloadItem(ctx, chatJID, quotedID, item, caption, downloadItemRef(item, ref))
+}
+
+// downloadItemRef derives the reference from the CLASSIFIED item so the kind is
+// the real send (a video downgraded to a document is "document").
+func downloadItemRef(item downloadItem, ref downloadRefSource) *dispatch.ResultRef {
+	kind := "image"
+	switch item.kind {
+	case wa.MediaKindVideo:
+		kind = "video"
+	case wa.MediaKindDocument:
+		kind = "document"
+	}
+	return downloadRef(kind, ref.summary(item.fileName, item.path), ref.source)
 }
 
 // classifyDownloadFile decides one local image/video file: inline media when
@@ -881,25 +944,41 @@ func validateInlineImageConfig(cfg image.Config) error {
 }
 
 // sendDownloadAudio sends supported audio inline up to 16 MiB and the original
-// document above it. .ytmp3 is always a document.
-func (d *Deps) sendDownloadAudio(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, caption string) error {
+// document above it. .ytmp3 is always a document. The reference kind follows the
+// actual send (audio vs document), and a caption stanza never carries it.
+func (d *Deps) sendDownloadAudio(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, caption string, ref downloadRefSource) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 	name := filepath.Base(path)
+	summary := ref.summary(name, path)
 	if plan.kind == dlAudioDoc {
-		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, plan.mime, caption)
+		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, plan.mime, caption, downloadRef("document", summary, ref.source))
 	}
 	if info.Size() > maxInlineAudioBytes {
-		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, audioMime(name), caption)
+		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, audioMime(name), caption, downloadRef("document", summary, ref.source))
 	}
 	data, err := readMediaFile(path, maxInlineAudioBytes)
 	if err != nil {
 		return err
 	}
 	if _, err := wa.ValidateInlineAudio(data, plan.kind == dlAudioVN); err != nil {
-		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, audioMime(name), caption)
+		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, path, name, audioMime(name), caption, downloadRef("document", summary, ref.source))
+	}
+	audioRef := downloadRef("audio", summary, ref.source)
+	if captioned, ok := d.Media.(CaptionedAudioMessenger); ok {
+		return captioned.SendAudioCaption(withDownloadRef(ctx, audioRef), chatJID, quotedID, caption, data, plan.kind == dlAudioVN)
+	}
+	if audioRef != nil {
+		// Caption is metadata, not the content result: send it WITHOUT the ref,
+		// then the audio (the real content send) carries the reference.
+		if strings.TrimSpace(caption) != "" {
+			if err := d.sendCaptionText(dispatch.WithoutResultRefs(ctx), chatJID, quotedID, caption); err != nil {
+				return err
+			}
+		}
+		return d.Media.SendAudio(withDownloadRef(ctx, audioRef), chatJID, quotedID, data, plan.kind == dlAudioVN)
 	}
 	if captioned, ok := d.Media.(CaptionedAudioMessenger); ok {
 		return captioned.SendAudioCaption(ctx, chatJID, quotedID, caption, data, plan.kind == dlAudioVN)
@@ -913,7 +992,7 @@ func (d *Deps) sendDownloadAudio(ctx context.Context, chatJID, quotedID, path st
 // sendDownloadDocumentFile reads one bounded local document into RAM (approved
 // operator policy: ≤200 MB) and delegates to sendDownloadDocumentData. Only an
 // irregular, empty, or over-cap file fails before any send.
-func (d *Deps) sendDownloadDocumentFile(ctx context.Context, chatJID, quotedID, path, fileName, mime, caption string) error {
+func (d *Deps) sendDownloadDocumentFile(ctx context.Context, chatJID, quotedID, path, fileName, mime, caption string, ref *dispatch.ResultRef) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -931,15 +1010,20 @@ func (d *Deps) sendDownloadDocumentFile(ctx context.Context, chatJID, quotedID, 
 	if strings.TrimSpace(fileName) == "" {
 		fileName = filepath.Base(path)
 	}
-	return d.sendDownloadDocumentData(ctx, chatJID, quotedID, fileName, mime, caption, data)
+	return d.sendDownloadDocumentDataRef(ctx, chatJID, quotedID, fileName, mime, caption, data, ref)
 }
 
-// sendDownloadDocumentData delivers one bounded RAM document. A captioned
-// transport carries the metadata card on the same stanza; otherwise the card is
-// sent as one text stanza BEFORE the document (never after, so an ambiguous
-// document send is not followed by a stray caption). Shared with the extra
-// download lane.
+// sendDownloadDocumentData is the shared extra-lane entry with no result
+// reference.
 func (d *Deps) sendDownloadDocumentData(ctx context.Context, chatJID, quotedID, fileName, mime, caption string, data []byte) error {
+	return d.sendDownloadDocumentDataRef(ctx, chatJID, quotedID, fileName, mime, caption, data, nil)
+}
+
+// sendDownloadDocumentDataRef delivers one bounded RAM document and anchors the
+// reference only on the document stanza, never on a separate caption stanza. A
+// captioned transport carries the metadata card on the same stanza, so the ref
+// rides that single content send.
+func (d *Deps) sendDownloadDocumentDataRef(ctx context.Context, chatJID, quotedID, fileName, mime, caption string, data []byte, ref *dispatch.ResultRef) error {
 	if len(data) == 0 {
 		return errors.New("download: document payload is empty")
 	}
@@ -953,37 +1037,38 @@ func (d *Deps) sendDownloadDocumentData(ctx context.Context, chatJID, quotedID, 
 		mime = "application/octet-stream"
 	}
 	if captioned, ok := d.Media.(CaptionedDocumentMessenger); ok && caption != "" {
-		return captioned.SendDocumentCaption(ctx, chatJID, quotedID, fileName, mime, caption, data)
+		return captioned.SendDocumentCaption(withDownloadRef(ctx, ref), chatJID, quotedID, fileName, mime, caption, data)
 	}
 	doc, ok := d.Media.(DocumentMessenger)
 	if !ok {
 		return errors.New("downloader: adapter belum bisa kirim dokumen (butuh SendDocument)")
 	}
 	if caption != "" {
-		if err := d.sendCaptionText(ctx, chatJID, quotedID, caption); err != nil {
+		if err := d.sendCaptionText(dispatch.WithoutResultRefs(ctx), chatJID, quotedID, caption); err != nil {
 			return err
 		}
 	}
-	return doc.SendDocument(ctx, chatJID, quotedID, fileName, mime, data)
+	return doc.SendDocument(withDownloadRef(ctx, ref), chatJID, quotedID, fileName, mime, data)
 }
 
-// sendDownloadItem sends one classified item exactly once.
-func (d *Deps) sendDownloadItem(ctx context.Context, chatJID, quotedID string, item downloadItem, caption string) error {
+// sendDownloadItem sends one classified item exactly once. ref (when non-nil)
+// rides only the actual content send.
+func (d *Deps) sendDownloadItem(ctx context.Context, chatJID, quotedID string, item downloadItem, caption string, ref *dispatch.ResultRef) error {
 	switch item.kind {
 	case wa.MediaKindDocument:
-		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, item.path, item.fileName, item.mime, caption)
+		return d.sendDownloadDocumentFile(ctx, chatJID, quotedID, item.path, item.fileName, item.mime, caption, ref)
 	case wa.MediaKindImage:
 		data, err := downloadItemImageData(item)
 		if err != nil {
 			return err
 		}
-		return d.Media.SendImage(ctx, chatJID, quotedID, caption, data)
+		return d.Media.SendImage(withDownloadRef(ctx, ref), chatJID, quotedID, caption, data)
 	case wa.MediaKindVideo:
 		data, err := downloadItemVideoData(item)
 		if err != nil {
 			return err
 		}
-		return d.Media.SendVideo(ctx, chatJID, quotedID, caption, data)
+		return d.Media.SendVideo(withDownloadRef(ctx, ref), chatJID, quotedID, caption, data)
 	default:
 		return fmt.Errorf("download: unsupported media kind %q", item.kind)
 	}
@@ -1094,7 +1179,7 @@ func resolverAlternativeAllowed(err error) bool {
 // runErr is non-nil when a local resolver delivered a partial set; once those
 // files were acknowledged the error is marked partial so no retry or API stage
 // can duplicate the send.
-func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string, paths []string, runErr error, meta download.MediaMetadata, platform download.Platform) error {
+func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string, paths []string, runErr error, meta download.MediaMetadata, platform download.Platform, source string) error {
 	if len(paths) == 0 {
 		if runErr != nil {
 			return runErr
@@ -1122,8 +1207,13 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 	}
 	caption := buildDownloadCaption(meta, platform, total, filepath.Base(paths[0]))
 
+	// One bounded reference per delivered item: stable ordinal (the order the
+	// user receives) and the requested public source page. Only acknowledged
+	// content sends persist them; a caption bubble never carries a result ref.
+	refs := downloadGalleryRefs(items, source, meta.Title)
+
 	if hasDocumentItem(items) {
-		return d.sendGalleryItemsSequential(ctx, chatJID, quotedID, items, caption, runErr)
+		return d.sendGalleryItemsSequential(ctx, chatJID, quotedID, items, caption, runErr, refs)
 	}
 
 	// Carousel (default for multi-item galleries) needs the upload seam and 2-10
@@ -1131,7 +1221,7 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 	// so the batch stays one bubble; a pre-send failure falls through to the
 	// existing album/sequential path.
 	if len(items) > 1 && !d.batchAlbumRequested("") {
-		handled, cerr := d.sendGalleryItemsAsCarousel(ctx, chatJID, quotedID, items, caption, platform)
+		handled, cerr := d.sendGalleryItemsAsCarousel(dispatch.ResultRefsContext(ctx, refs), chatJID, quotedID, items, caption, platform)
 		if handled {
 			if cerr != nil {
 				if runErr != nil {
@@ -1160,7 +1250,7 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 						return d.galleryItemMediaSpec(ctx, target, itemCaption)
 					}
 				}
-				result, albumErr := album.SendAlbum(ctx, to, sources)
+				result, albumErr := album.SendAlbum(dispatch.ResultRefsContext(ctx, refs), to, sources)
 				if albumErr == nil {
 					if runErr != nil {
 						return errors.Join(errMediaPartial, runErr)
@@ -1178,7 +1268,39 @@ func (d *Deps) sendPreparedGallery(ctx context.Context, chatJID, quotedID string
 			}
 		}
 	}
-	return d.sendGalleryItemsSequential(ctx, chatJID, quotedID, items, caption, runErr)
+	return d.sendGalleryItemsSequential(ctx, chatJID, quotedID, items, caption, runErr, refs)
+}
+
+// downloadGalleryRefs builds one bounded reference per delivered gallery item,
+// keeping the ordinal the user received and the item's real kind. The summary is
+// the shared metadata title when present, else the real per-item file name; the
+// ordinal distinguishes each item. The source is the metadata/post page (shared),
+// never an exact media-file URL.
+func downloadGalleryRefs(items []downloadItem, source, title string) []dispatch.ResultRef {
+	refs := make([]dispatch.ResultRef, 0, len(items))
+	for i, item := range items {
+		kind := "image"
+		switch item.kind {
+		case wa.MediaKindVideo:
+			kind = "video"
+		case wa.MediaKindDocument:
+			kind = "document"
+		}
+		summary := strings.TrimSpace(title)
+		if summary == "" {
+			summary = strings.TrimSpace(item.fileName)
+		}
+		if summary == "" {
+			summary = filepath.Base(item.path)
+		}
+		if summary == "" {
+			summary = fmt.Sprintf("item %d", i+1)
+		}
+		refs = append(refs, dispatch.ResultRef{
+			Kind: kind, ItemOrdinal: i + 1, Summary: summary, SourceURL: source,
+		})
+	}
+	return refs
 }
 
 // classifyDownloadFiles classifies a batch once; the caller owns cleanup.
@@ -1213,7 +1335,7 @@ func releaseDownloadItems(items []downloadItem) {
 // sendGalleryItemsSequential sends media and document items in order; only the
 // first item carries the metadata caption. A failure after the first ACK is
 // marked partial and never retried.
-func (d *Deps) sendGalleryItemsSequential(ctx context.Context, chatJID, quotedID string, items []downloadItem, caption string, runErr error) error {
+func (d *Deps) sendGalleryItemsSequential(ctx context.Context, chatJID, quotedID string, items []downloadItem, caption string, runErr error, refs []dispatch.ResultRef) error {
 	sent := false
 	for i, item := range items {
 		if err := ctx.Err(); err != nil {
@@ -1223,7 +1345,13 @@ func (d *Deps) sendGalleryItemsSequential(ctx context.Context, chatJID, quotedID
 		if i == 0 {
 			itemCaption = caption
 		}
-		if err := d.sendDownloadItem(ctx, chatJID, quotedID, item, itemCaption); err != nil {
+		// Each item is its own acknowledged send: attach exactly its own stable
+		// ordinal reference, never the whole batch and never a caption-only send.
+		var ref *dispatch.ResultRef
+		if i < len(refs) {
+			ref = &refs[i]
+		}
+		if err := d.sendDownloadItem(ctx, chatJID, quotedID, item, itemCaption, ref); err != nil {
 			if sent {
 				return errors.Join(errMediaPartial, err)
 			}

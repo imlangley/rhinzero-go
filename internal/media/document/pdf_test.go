@@ -247,3 +247,95 @@ func TestContextTextBudget(t *testing.T) {
 		t.Errorf("context = %d, want %d", n, MaxContextChars)
 	}
 }
+
+func TestScanRangeCapsAtFiftyAndRealTotal(t *testing.T) {
+	if r := ScanRange(120); !r.Scan || r.Start != 1 || r.End != MaxExplicitRangePages || r.Total != 120 {
+		t.Errorf("large doc scan = %+v", r)
+	}
+	if r := ScanRange(10); r.End != 10 || r.Total != 10 {
+		t.Errorf("small doc scan = %+v", r)
+	}
+	if r := ScanRange(0); r.End != MaxExplicitRangePages || r.Total != 0 {
+		t.Errorf("unknown total scan = %+v", r)
+	}
+}
+
+func TestRankPagesSurfacesRelevantPages(t *testing.T) {
+	pages := make([]Page, 0, 50)
+	for i := 1; i <= 50; i++ {
+		text := "isi biasa tanpa kata kunci"
+		switch i {
+		case 26:
+			text = "anggaran proyek tahun ini"
+		case 50:
+			text = "anggaran proyek final"
+		}
+		pages = append(pages, Page{Num: i, Text: text})
+	}
+	ranked, changed, matched := RankPages(pages, "dimana anggaran proyek?")
+	if !changed || matched != 2 {
+		t.Fatalf("changed=%v matched=%d", changed, matched)
+	}
+	if ranked[0].Num != 26 || ranked[1].Num != 50 {
+		t.Errorf("top pages = %d,%d; want 26,50", ranked[0].Num, ranked[1].Num)
+	}
+	if len(ranked) != len(pages) {
+		t.Errorf("ranking dropped pages: %d of %d", len(ranked), len(pages))
+	}
+	// Equal scores keep original page order.
+	if ranked[2].Num != 1 || ranked[3].Num != 2 {
+		t.Errorf("stable order broken: %d,%d", ranked[2].Num, ranked[3].Num)
+	}
+}
+
+func TestRankPagesNoMatchKeepsOrder(t *testing.T) {
+	pages := []Page{{Num: 3, Text: "alpha"}, {Num: 4, Text: "bravo"}}
+	ranked, changed, matched := RankPages(pages, "zzz tidak ada")
+	if changed || matched != 0 || ranked[0].Num != 3 || ranked[1].Num != 4 {
+		t.Errorf("no-match changed=%v matched=%d ranked=%+v", changed, matched, ranked)
+	}
+}
+
+func TestSourceLabelCoverageHonesty(t *testing.T) {
+	scan := Result{
+		Range:    PageRange{Start: 1, End: 50, Scan: true, Total: 120},
+		Coverage: Coverage{End: 50},
+		NoMatch:  true,
+	}
+	label := scan.SourceLabel()
+	for _, want := range []string{"halaman 1-50 dari 120", "dipindai 50 halaman pertama", "minta range eksplisit", "tidak ada halaman yang cocok"} {
+		if !strings.Contains(label, want) {
+			t.Errorf("scan label missing %q: %q", want, label)
+		}
+	}
+	// A dense early page exhausts the 50k budget: the label must report the
+	// actual coverage and never claim the requested window through 50.
+	stopped := Result{
+		Range:    PageRange{Start: 1, End: 50, Scan: true, Total: 120},
+		Coverage: Coverage{End: 8, Stopped: true},
+		NoMatch:  true,
+	}
+	label = stopped.SourceLabel()
+	for _, want := range []string{"halaman 1-8 dari 120", "budget 50000 karakter habis", "halaman 9-50 tidak ikut"} {
+		if !strings.Contains(label, want) {
+			t.Errorf("stopped label missing %q: %q", want, label)
+		}
+	}
+	if strings.Contains(label, "halaman 1-50 dari 120") {
+		t.Errorf("stopped label claims the full requested window: %q", label)
+	}
+	// The 50k text cap and the 30k context cap stay distinct notes.
+	trunc := Result{
+		Range:     PageRange{Start: 1, End: 50, Scan: true, Total: 50},
+		Coverage:  Coverage{End: 50},
+		Truncated: true,
+		Text:      strings.Repeat("x", MaxContextChars+1),
+		Ranked:    true,
+	}
+	label = trunc.SourceLabel()
+	for _, want := range []string{"halaman 1-50 dari 50", "diurutkan berdasarkan relevansi", "dipotong ke 50000 karakter", "konteks dipotong ke 30000 karakter"} {
+		if !strings.Contains(label, want) {
+			t.Errorf("truncated label missing %q: %q", want, label)
+		}
+	}
+}

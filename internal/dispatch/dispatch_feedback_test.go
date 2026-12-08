@@ -173,7 +173,7 @@ func TestRefundFeedbackPartialAndError(t *testing.T) {
 	send := func(lease *credits.Lease, amount int64, refundErr error) string {
 		before := len(p.msgr.replies)
 		cc := &CommandContext{Envelope: dmEnv("fb-unit", "paid"), Reply: p.msgr}
-		p.d.refundFeedback(context.Background(), logger, cc, cc.Envelope, "paid", lease, amount, refundErr, nil)
+		p.d.refundFeedback(context.Background(), logger, cc, cc.Envelope, "paid", lease.Cost, lease.Noop, amount, refundErr, nil)
 		if len(p.msgr.replies) != before+1 {
 			t.Fatalf("refundFeedback sent %d replies, want 1", len(p.msgr.replies)-before)
 		}
@@ -288,7 +288,7 @@ func TestUserFacingFeedbackUsesTypedAlias(t *testing.T) {
 
 	env := dmEnv("alias-fb", "ig")
 	cc := &CommandContext{Envelope: env, Reply: p.msgr}
-	p.d.refundFeedback(context.Background(), logger, cc, env, "instagram", &credits.Lease{Cost: 1}, 1, nil, errors.New("boom"))
+	p.d.refundFeedback(context.Background(), logger, cc, env, "instagram", 1, false, 1, nil, errors.New("boom"))
 	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "*ig*") || strings.Contains(reply, "instagram") {
 		t.Fatalf("refund feedback = %q, want typed trigger ig", reply)
 	}

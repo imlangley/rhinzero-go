@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -103,6 +104,27 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 		}
 		turn.MemoryConsent = explicitMemoryProse(consentSource)
 	}
+	if sources := dispatch.BurstSourcesFromContext(ctx); len(sources) > 1 {
+		var typed []string
+		urlEnv := env
+		urlEnv.URLs = nil
+		consent, privateText := false, !env.IsGroup && env.ChatJID == env.SenderJID
+		for _, source := range sources {
+			if source.ChatJID != env.ChatJID || source.SenderJID != env.SenderJID {
+				return pel.TurnContext{}, errors.New("app: burst source identity mismatch")
+			}
+			text := aiTurnUserText(source)
+			typed = append(typed, text)
+			urlEnv.URLs = append(urlEnv.URLs, source.URLs...)
+			// Consent must exist in one original bubble, never arise by joining
+			// fragments; any explicit negation or media keeps the burst denied.
+			privateText = privateText && !source.IsViewOnce && source.Media.Kind == ingest.MediaNone && !memoryNegateRE.MatchString(text)
+			consent = consent || explicitMemoryProse(text)
+		}
+		turn.UserText = strings.Join(typed, "\n")
+		turn.SourceURLs = trustedSourceURLs(urlEnv)
+		turn.MemoryConsent = privateText && consent
+	}
 	if req.ToolContext.IsGroup {
 		turn.Recent = wiring.aiGroup.recent(req.ChatJID, time.Now())
 		mentioned, err := a.aiMentionedUsers(ctx, env, wiring.cmdDeps.BotJID, wiring.botLID, turn.Recent)
@@ -151,6 +173,16 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 			turn.Actions = append(turn.Actions, *botActionPromptInput(action))
 		}
 	}
+	turn.Results = nil
+	if a.Store != nil {
+		refs, err := a.Store.ListResultRefs(ctx, env.ChatJID, req.SenderJID)
+		if err != nil {
+			return pel.TurnContext{}, err
+		}
+		for _, ref := range refs {
+			turn.Results = append(turn.Results, *resultRefPromptInput(ref))
+		}
+	}
 	turn.Facts = nil
 	if !env.IsGroup && env.ChatJID == env.SenderJID && a.Store != nil {
 		facts, err := a.Store.ListUserFacts(ctx, env.ChatJID, env.SenderJID)
@@ -171,6 +203,7 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	}
 	quoted.StanzaID = env.Quoted.StanzaID
 	quoted.Action = nil
+	quoted.Result = nil
 	quoted.IsBot = quotedOwnBot(env, wiring.cmdDeps.BotJID, wiring.botLID)
 	quoted.IsCurrentSpeaker = !quoted.IsBot && (sameJID(env.Quoted.Participant, req.SenderJID) ||
 		sameJID(env.QuotedParticipantAlt, req.SenderJID) || sameJID(env.Quoted.Participant, env.SenderLID))
@@ -198,6 +231,15 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 		if found {
 			quoted.Action = botActionPromptInput(action)
 		}
+		// The richer summary is requester-scoped in SQL: a reactor quoting
+		// someone else's result still sees who asked, never what was summarized.
+		refs, err := a.Store.ResultRefsForMessage(ctx, env.ChatJID, req.SenderJID, env.Quoted.StanzaID)
+		if err != nil {
+			return pel.TurnContext{}, err
+		}
+		if len(refs) > 0 {
+			quoted.Result = resultRefPromptInput(refs[0])
+		}
 	}
 	turn.Quoted = &quoted
 	return turn, nil
@@ -216,4 +258,9 @@ func aiTurnUserText(env ingest.Envelope) string {
 func botActionPromptInput(action store.BotAction) *composer.BotActionInput {
 	return &composer.BotActionInput{MessageID: action.MessageID, RequesterJID: action.RequesterJID,
 		Command: action.Command, Kind: action.Kind, Detail: action.Detail, CreatedAt: action.CreatedAt}
+}
+
+func resultRefPromptInput(ref store.ResultRef) *composer.ResultRefInput {
+	return &composer.ResultRefInput{MessageID: ref.MessageID, Command: ref.Command, Kind: ref.Kind,
+		Summary: ref.Summary, SourceURL: ref.SourceURL, ItemOrdinal: ref.ItemOrdinal, CreatedAt: ref.CreatedAt}
 }

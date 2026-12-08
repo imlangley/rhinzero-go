@@ -828,9 +828,75 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// job records the honest terminal dedupe status even if it panics outside
 	// the dispatcher (see scheduleJob).
 	l := classifyLane(a.Router, env, autoAI)
+	// Passive auto-AI frames may coalesce into ONE provider turn. Every original
+	// frame is still admitted, leased and journaled on its own (see
+	// dispatch.DispatchAdmittedBurst); only the model call is shared.
+	if l == laneAI && a.burstEligible(env, admission, offline) {
+		f := burstFrame{
+			env:        env,
+			admission:  admission,
+			senderKey:  credits.CanonicalUserJID(env.SenderJID),
+			quoteKey:   burstQuoteKey(env),
+			chars:      len(env.RawText),
+			maxChars:   a.burstTextCap(),
+			ownBytes:   burstFrameBytes(env),
+			quoteBytes: burstQuoteMediaBytes(env),
+		}
+		if sched.tryPassive(env.ChatJID, f, func(b *passiveBurst) func(context.Context) {
+			return a.burstJob(dispatcher, sched, b)
+		}) {
+			return dispatch.ResultOK
+		}
+		// Not admitted to a burst (stopped/drained/AI bound): fall through to the
+		// normal single-frame submit, whose own backpressure answers the frame.
+	}
 	job, busy := a.scheduleJobWithAdmission(dispatcher, deduper, env, offline, admission)
 	sched.submit(l, env.ChatJID, job, busy)
 	return dispatch.ResultOK
+}
+
+// burstJob is the AI-lane job for one coalesced passive burst. The worker owns
+// the debounce wait (no extra goroutine or queue), then runs ONE handler for the
+// merged text while every original frame keeps its own lease and journal entry.
+func (a *App) burstJob(dispatcher *dispatch.Dispatcher, s *scheduler, b *passiveBurst) func(context.Context) {
+	return func(ctx context.Context) {
+		frames, ok := s.waitBurst(ctx, b)
+		if !ok || len(frames) == 0 {
+			return
+		}
+		burst := make([]dispatch.BurstFrame, 0, len(frames))
+		for _, f := range frames {
+			bf := dispatch.BurstFrame{Env: f.env}
+			if f.admission != nil {
+				bf.Admission = *f.admission
+			}
+			burst = append(burst, bf)
+		}
+		a.dispatchPassiveBurst(ctx, dispatcher, burst)
+	}
+}
+
+// dispatchPassiveBurst runs a coalesced burst through the dispatcher. A panic
+// outside the dispatcher's own recovery must still journal EVERY original frame
+// (an in-flight dedupe entry may never strand), and must never make an already
+// settled/delivered frame replayable: the panic path journals no-retry, so a
+// redelivery cannot send a second answer.
+func (a *App) dispatchPassiveBurst(ctx context.Context, dispatcher *dispatch.Dispatcher, frames []dispatch.BurstFrame) {
+	defer func() {
+		if r := recover(); r != nil {
+			a.mu.Lock()
+			deduper := a.Deduper
+			a.mu.Unlock()
+			for _, f := range frames {
+				a.journalNoRetry(deduper, f.Env)
+			}
+			a.Logger.Error("scheduler_job_panic",
+				"msg_id", frames[len(frames)-1].Env.MessageID, "cmd", "rhin",
+				"frames", len(frames),
+				"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+		}
+	}()
+	dispatcher.DispatchAdmittedBurst(ctx, frames, time.Now())
 }
 
 const (
@@ -1348,6 +1414,17 @@ func (a *App) applyCustomAdmitted(ctx context.Context, dispatcher *dispatch.Disp
 	default:
 		return env, false, dispatch.ResultOK
 	}
+}
+
+// journalNoRetry marks a frame terminal WITHOUT granting the one replay a
+// retryable failure would. Used when a panic escapes a coalesced burst: some
+// originals may already be settled and delivered, so a redelivery could send the
+// same answer twice. A no-retry outcome is the only safe choice.
+func (a *App) journalNoRetry(deduper *ingest.Deduper, env ingest.Envelope) {
+	if deduper == nil || env.MessageID == "" {
+		return
+	}
+	deduper.Mark(env.ChatJID, env.MessageID, ingest.OutcomeFailedNoRetry, time.Now())
 }
 
 // journal records the terminal dedupe outcome for a frame the dispatcher never

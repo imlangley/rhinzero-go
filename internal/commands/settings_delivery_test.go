@@ -25,6 +25,14 @@ func optionSampleValue(key string) string {
 		return "block"
 	case "reactsw":
 		return "on ❤️"
+	case "max_tool_rounds":
+		return "8"
+	case "compaction_token_threshold":
+		return "64000"
+	case "max_history_tokens":
+		return "64000"
+	case "recent_messages_after_compact":
+		return "25"
 	default:
 		return "on"
 	}
@@ -142,9 +150,10 @@ func pickerView(env ingest.Envelope) bool {
 		return false
 	}
 	switch env.Args[0] {
-	case "core", "tampilan", "otomasi", "perilaku", "media",
+	case "core", "tampilan", "otomasi", "perilaku", "media", "ai",
 		"autotyping", "autoreadpc", "autoreadgc", "autoreadsw", "linkpreview",
-		"ai_private", "partresponse", "batch", "menu", "prefix", "ephemeral":
+		"ai_private", "partresponse", "batch", "menu", "prefix", "ephemeral",
+		"max_tool_rounds", "compaction_token_threshold", "max_history_tokens", "recent_messages_after_compact":
 		return true
 	}
 	return false

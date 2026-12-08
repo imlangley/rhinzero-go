@@ -46,7 +46,7 @@ func TestVideoH264UnderCapSendsInline(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok); err != nil {
+	if err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok, downloadRefSource{}); err != nil {
 		t.Fatalf("sendYtResult: %v", err)
 	}
 	if *calls != 1 {
@@ -80,7 +80,7 @@ func TestVideoOverInlineCapShipsDocument(t *testing.T) {
 	if item.kind != wa.MediaKindDocument {
 		t.Fatalf("kind = %v, want document", item.kind)
 	}
-	if err := d.sendDownloadItem(context.Background(), "chat", "q", item, "caption"); err != nil {
+	if err := d.sendDownloadItem(context.Background(), "chat", "q", item, "caption", nil); err != nil {
 		t.Fatalf("sendDownloadItem: %v", err)
 	}
 	if len(media.docs) != 1 || len(media.videos) != 0 {
@@ -101,7 +101,7 @@ func TestVideoOverDownloadCapRejectedBeforeSend(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok)
+	err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok, downloadRefSource{})
 	if !errors.Is(err, download.ErrFileTooLarge) {
 		t.Fatalf("err = %v, want ErrFileTooLarge", err)
 	}
@@ -132,7 +132,7 @@ func TestVideoAnomalyPreparationRefusalShipsOriginalDocument(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok); err != nil {
+	if err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok, downloadRefSource{}); err != nil {
 		t.Fatalf("sendYtResult: %v", err)
 	}
 	if *calls != 1 {
@@ -169,7 +169,7 @@ func TestVideoAnomalyGalleryShipsOriginalDocument(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendPreparedGallery(context.Background(), "chat", "q", []string{path}, nil, download.MediaMetadata{}, download.PlatformTikTok); err != nil {
+	if err := d.sendPreparedGallery(context.Background(), "chat", "q", []string{path}, nil, download.MediaMetadata{}, download.PlatformTikTok, ""); err != nil {
 		t.Fatalf("sendPreparedGallery: %v", err)
 	}
 	if len(media.docs) != 1 || len(media.videos) != 0 {
@@ -193,7 +193,7 @@ func TestDocumentSendErrorIsNotReplayed(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}, docErr: boom}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok)
+	err := d.sendYtResult(context.Background(), "chat", "q", path, planVideo, download.PlatformTikTok, downloadRefSource{})
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want the send cause", err)
 	}

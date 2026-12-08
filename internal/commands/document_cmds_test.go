@@ -12,6 +12,8 @@ package commands
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +61,32 @@ func docExtractor(pdftotext func() ([]byte, []byte, error), info func() ([]byte,
 			return info()
 		}
 		return pdftotext()
+	}
+	return &document.Extractor{Run: document.RunFunc(run)}
+}
+
+// docRangeExtractor is an args-aware fake: pdftotext returns only the pages
+// requested by -f/-l, so explicit-range authority is observable.
+func docRangeExtractor(pages []string, total int) *document.Extractor {
+	run := func(_ context.Context, bin string, args ...string) ([]byte, []byte, error) {
+		if strings.Contains(bin, "info") {
+			return []byte(fmt.Sprintf("Pages: %d\n", total)), nil, nil
+		}
+		first, last := 1, len(pages)
+		for i := 0; i+1 < len(args); i++ {
+			switch args[i] {
+			case "-f":
+				first, _ = strconv.Atoi(args[i+1])
+			case "-l":
+				last, _ = strconv.Atoi(args[i+1])
+			}
+		}
+		var b strings.Builder
+		for i := first; i <= last && i <= len(pages); i++ {
+			b.WriteString(pages[i-1])
+			b.WriteString("\f")
+		}
+		return []byte(b.String()), nil, nil
 	}
 	return &document.Extractor{Run: document.RunFunc(run)}
 }
@@ -362,6 +390,58 @@ func TestDocAskPromptIsDocumentOnlyUntrusted(t *testing.T) {
 	// The answer is answered back to the user.
 	if len(h.media.replies) != 1 || !strings.Contains(h.media.replies[0], "ringkasannya") {
 		t.Errorf("answer not sent: %v", h.media.replies)
+	}
+}
+
+func TestDocAskAutoScanRanksWithoutExplicitRange(t *testing.T) {
+	h, provider := docAskHarness(t)
+	var b strings.Builder
+	for i := 1; i <= 50; i++ {
+		if i == 50 {
+			b.WriteString("anggaran proyek final")
+		} else {
+			b.WriteString("isi biasa")
+		}
+		b.WriteString("\f")
+	}
+	withExtractor(t, docExtractor(
+		func() ([]byte, []byte, error) { return []byte(b.String()), nil, nil },
+		func() ([]byte, []byte, error) { return []byte("Pages: 50\n"), nil, nil }))
+
+	if err := h.run(t, "docask", "dimana anggaran proyek?"); err != nil {
+		t.Fatalf("docask: %v", err)
+	}
+	if provider.called != 1 || len(provider.req.Messages) < 2 {
+		t.Fatalf("provider calls=%d messages=%d", provider.called, len(provider.req.Messages))
+	}
+	user := provider.req.Messages[len(provider.req.Messages)-1].Text
+	for _, want := range []string{"halaman 1-50 dari 50", "[halaman 50]", "dimana anggaran proyek?"} {
+		if !strings.Contains(user, want) {
+			t.Errorf("auto docask prompt missing %q:\n%s", want, user)
+		}
+	}
+	if strings.Index(user, "[halaman 50]") > strings.Index(user, "[halaman 1]") {
+		t.Errorf("relevant page 50 not ranked first:\n%s", user)
+	}
+}
+
+func TestDocAskExplicitRangeStaysAuthoritative(t *testing.T) {
+	h, provider := docAskHarness(t)
+	// Page 3 carries the question term; an explicit 1-1 range must not scan or
+	// rank it in.
+	withExtractor(t, docRangeExtractor([]string{"isi biasa", "isi biasa", "anggaran proyek final"}, 3))
+
+	if err := h.run(t, "docask", "1-1|dimana anggaran proyek?"); err != nil {
+		t.Fatalf("docask: %v", err)
+	}
+	user := provider.req.Messages[len(provider.req.Messages)-1].Text
+	if !strings.Contains(user, "halaman 1-1") || !strings.Contains(user, "[halaman 1]") {
+		t.Errorf("explicit range label/body wrong:\n%s", user)
+	}
+	for _, banned := range []string{"[halaman 3]", "final", "dipindai", "tidak ikut"} {
+		if strings.Contains(user, banned) {
+			t.Errorf("explicit range leaked %q:\n%s", banned, user)
+		}
 	}
 }
 

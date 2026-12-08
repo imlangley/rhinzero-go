@@ -312,3 +312,22 @@ func TestAIParityCommandBridgeMaxSuccessPerTurn(t *testing.T) {
 		t.Fatalf("backend calls = %d, want 1", calls)
 	}
 }
+
+// TestW5CommandBridgePreservesArtifacts: the wrapper keeps the terminal action
+// contract but must pass through the in-turn artifact signal the app bridge sets,
+// so the engine can continue a compatible batched chain.
+func TestW5CommandBridgePreservesArtifacts(t *testing.T) {
+	c := newActionCatalog(t, func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error) {
+		return ai.ToolResult{Content: "ok", Artifacts: []ai.ArtifactRef{{ID: "a1"}}}, nil
+	})
+	tc := ai.ToolContext{ChatJID: "6281@s.whatsapp.net", SenderJID: "6281@s.whatsapp.net", HasURL: true}
+	result, err := c.ExecuteCall(context.Background(), tc, NewTurnState(), ai.ToolCall{
+		Name: "action_yt", Arguments: json.RawMessage(`{"url":"https://youtu.be/x"}`),
+	})
+	if err != nil || result.IsError || !result.Terminal {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if len(result.Artifacts) != 1 || result.Artifacts[0].ID != "a1" {
+		t.Fatalf("artifacts = %+v, want one a1 handle", result.Artifacts)
+	}
+}

@@ -140,6 +140,20 @@ func TestHardCeilingEnforcement(t *testing.T) {
 	}
 }
 
+func TestHardCeilingBelowThresholdStillCompacts(t *testing.T) {
+	for _, threshold := range []int{0, 10_000} {
+		cfg := Config{ThresholdTokens: threshold, MaxHistoryTokens: 1_000}
+		history := msgs(4, 400)
+		plan := PlanCompaction(history, cfg)
+		if plan.Action != ActionSummarize {
+			t.Fatalf("threshold=%d action=%d, want compaction above the hard cap", threshold, plan.Action)
+		}
+		if plan.ToCompact < 1 || plan.RecentCount < 1 {
+			t.Fatalf("invalid bounded compaction plan: %+v", plan)
+		}
+	}
+}
+
 // ── Summarizer failure: graceful fallback, nothing silently dropped
 
 func TestSummarizerFailureGracefulFallback(t *testing.T) {

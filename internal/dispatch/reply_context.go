@@ -26,6 +26,48 @@ type commandContextKey struct{}
 type progressContextKey struct{}
 type botActionCommandKey struct{}
 type failureFeedbackKey struct{}
+type resultRefsKey struct{}
+
+// ResultRef is one bounded reference to a result the admitted command actually
+// produced: what it was (kind), the item number the user saw, a short summary
+// of output already produced and, when one really exists, a public source URL.
+// It never carries media bytes, local paths, prompts or provider bodies.
+type ResultRef struct {
+	Kind        string
+	ItemOrdinal int
+	Summary     string
+	SourceURL   string
+}
+
+// ResultRefsContext declares the result references the next acknowledged send
+// of this handler carries. Only the adapter's success path persists them, so a
+// failed/ambiguous send or a progress preamble never becomes a reference.
+// Empty refs leave ctx unchanged.
+func ResultRefsContext(ctx context.Context, refs []ResultRef) context.Context {
+	if ctx == nil || len(refs) == 0 {
+		return ctx
+	}
+	copied := make([]ResultRef, len(refs))
+	copy(copied, refs)
+	return context.WithValue(ctx, resultRefsKey{}, copied)
+}
+
+// ResultRefs returns the result references declared for this send, if any.
+func ResultRefs(ctx context.Context) ([]ResultRef, bool) {
+	refs, ok := ctx.Value(resultRefsKey{}).([]ResultRef)
+	return refs, ok && len(refs) > 0
+}
+
+// WithoutResultRefs returns ctx with any declared result references removed. A
+// handler uses it for an ancillary send that is NOT itself the result (for
+// example an audio metadata caption), so only the real content send anchors the
+// reference. A nil ctx still yields a usable empty value-less context.
+func WithoutResultRefs(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, resultRefsKey{}, []ResultRef(nil))
+}
 
 // MarkNoRetry records that the admitted frame already attempted work, so a
 // later failure is journaled FailedNoRetry instead of a replayable failure.

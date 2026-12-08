@@ -28,6 +28,9 @@ type recoveryGateway struct {
 func newRecoveryCatalog(t *testing.T, gw *recoveryGateway) *tools.Catalog {
 	t.Helper()
 	client := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("denied")), Request: r}, nil
+		}
 		raw, _ := io.ReadAll(r.Body)
 		gw.bodies = append(gw.bodies, raw)
 		var body map[string]any

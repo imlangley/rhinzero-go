@@ -106,7 +106,7 @@ func TestAudioInlineUnder16MiB(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendYtResult(context.Background(), "chat", "q", path, planAudioM4A, download.PlatformSoundCloud); err != nil {
+	if err := d.sendYtResult(context.Background(), "chat", "q", path, planAudioM4A, download.PlatformSoundCloud, downloadRefSource{}); err != nil {
 		t.Fatalf("sendYtResult: %v", err)
 	}
 	if len(media.audios) != 1 || len(media.docs) != 0 {
@@ -123,7 +123,7 @@ func TestAudioOver16MiBShipsDocument(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendYtResult(context.Background(), "chat", "q", path, planAudioM4A, download.PlatformSoundCloud); err != nil {
+	if err := d.sendYtResult(context.Background(), "chat", "q", path, planAudioM4A, download.PlatformSoundCloud, downloadRefSource{}); err != nil {
 		t.Fatalf("sendYtResult: %v", err)
 	}
 	if len(media.audios) != 0 {
@@ -144,7 +144,7 @@ func TestYtmp3StaysDocument(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendYtResult(context.Background(), "chat", "q", path, planAudioMP3Doc, download.PlatformYouTube); err != nil {
+	if err := d.sendYtResult(context.Background(), "chat", "q", path, planAudioMP3Doc, download.PlatformYouTube, downloadRefSource{}); err != nil {
 		t.Fatalf("sendYtResult: %v", err)
 	}
 	if len(media.audios) != 0 || len(media.docs) != 1 || media.docs[0].mime != "audio/mpeg" {
@@ -169,7 +169,7 @@ func TestOversizedPNGShipsOriginalDocument(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendDownloadMediaFile(context.Background(), "chat", "q", path, "caption"); err != nil {
+	if err := d.sendDownloadMediaFile(context.Background(), "chat", "q", path, "caption", downloadRefSource{}); err != nil {
 		t.Fatalf("sendDownloadMediaFile: %v", err)
 	}
 	if len(media.images) != 0 {
@@ -258,7 +258,7 @@ func TestGalleryWithDocumentSkipsAlbumAndCarousel(t *testing.T) {
 		return nil
 	})
 
-	if err := d.sendPreparedGallery(context.Background(), "chat", "q", []string{png, video}, nil, download.MediaMetadata{}, download.PlatformTikTok); err != nil {
+	if err := d.sendPreparedGallery(context.Background(), "chat", "q", []string{png, video}, nil, download.MediaMetadata{}, download.PlatformTikTok, ""); err != nil {
 		t.Fatalf("sendPreparedGallery: %v", err)
 	}
 	if sent != 0 || media.leaves != 0 || media.albumCalls != 0 {
@@ -287,7 +287,7 @@ func TestGalleryDocumentFirstCarriesCaption(t *testing.T) {
 	media := &galleryRoutingMedia{routingMedia: &routingMedia{fakeMedia: &fakeMedia{}}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendPreparedGallery(context.Background(), "chat", "q", []string{video, png}, nil, download.MediaMetadata{}, download.PlatformTikTok); err != nil {
+	if err := d.sendPreparedGallery(context.Background(), "chat", "q", []string{video, png}, nil, download.MediaMetadata{}, download.PlatformTikTok, ""); err != nil {
 		t.Fatalf("sendPreparedGallery: %v", err)
 	}
 	if len(media.docs) != 1 || len(media.images) != 1 {
@@ -308,7 +308,7 @@ func TestDocumentLargeSourceDeliversRAM(t *testing.T) {
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
-	if err := d.sendDownloadDocumentFile(context.Background(), "chat", "q", path, "archive.zip", "application/zip", "caption"); err != nil {
+	if err := d.sendDownloadDocumentFile(context.Background(), "chat", "q", path, "archive.zip", "application/zip", "caption", nil); err != nil {
 		t.Fatalf("sendDownloadDocumentFile: %v", err)
 	}
 	if len(media.docs) != 1 || media.docs[0].name != "archive.zip" || len(media.docs[0].data) != 20<<20 {

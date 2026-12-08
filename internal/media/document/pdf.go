@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -68,6 +69,17 @@ type PageRange struct {
 	End       int
 	IsDefault bool // true for the implicit 1-25 window
 	Clamped   bool // true when an explicit range was cut to the 50-page cap
+	Scan      bool // true for the automatic docask retrieval scan (1..min(total,50))
+	Total     int  // total pages reported by pdfinfo for a scan (0 when unknown)
+}
+
+// Coverage is the page range actually included after the 50k text budget.
+// It is separate from the requested scan window: a dense early page can stop
+// the budget long before the window end.
+type Coverage struct {
+	End     int  // last page number included in the bounded text (0 = none)
+	Partial bool // End was cut mid-page to fit the budget
+	Stopped bool // later pages in the requested window did not fit
 }
 
 // Result is one successful extraction.
@@ -78,11 +90,166 @@ type Result struct {
 	PageCount   int // total pages reported by pdfinfo (0 when unknown)
 	ParsedPages int // pages actually returned by pdftotext
 	Range       PageRange
+	Coverage    Coverage // actual budgeted coverage for a docask scan
+	Ranked      bool     // docask scan pages were reordered by question relevance
+	NoMatch     bool     // docask scan found no lexical match for the question
 }
 
 // DefaultPageRange is the v1 implicit window (1..MaxParsePages).
 func DefaultPageRange() PageRange {
 	return PageRange{Start: 1, End: MaxParsePages, IsDefault: true}
+}
+
+// ScanRange is the automatic docask window: the first min(pageCount, 50)
+// pages. With an unknown page count it asks for the 50-page cap and lets
+// pdftotext stop at the real last page.
+func ScanRange(pageCount int) PageRange {
+	end := MaxExplicitRangePages
+	if pageCount > 0 && pageCount < end {
+		end = pageCount
+	}
+	return PageRange{Start: 1, End: end, Scan: true, Total: pageCount}
+}
+
+// BoundPages keeps pages in original order until their page-marked text would
+// exceed max, mirroring BuildPageMarkedText's whole-page rule. Only the kept
+// pages may be ranked: anything after Coverage.End was not read into the 50k
+// budget. When the first page alone exceeds max it is kept truncated (as
+// BuildPageMarkedText does) and Coverage.Partial reports it.
+func BoundPages(pages []Page, max int) (kept []Page, cov Coverage) {
+	used := 0
+	for _, p := range pages {
+		pageText := NormalizeText(p.Text)
+		if pageText == "" {
+			continue
+		}
+		marker := fmt.Sprintf("[halaman %d]\n", p.Num)
+		blockLen := runeLen(marker) + runeLen(pageText)
+		sep := 0
+		if len(kept) > 0 {
+			sep = 2
+		}
+		if used+sep+blockLen > max {
+			if len(kept) == 0 {
+				room := max - runeLen(marker)
+				if room < 0 {
+					room = 0
+				}
+				kept = append(kept, Page{Num: p.Num, Text: truncateRunes(pageText, room)})
+				cov = Coverage{End: p.Num, Partial: true, Stopped: true}
+				return kept, cov
+			}
+			cov.Stopped = true
+			return kept, cov
+		}
+		kept = append(kept, Page{Num: p.Num, Text: pageText})
+		used += sep + blockLen
+		cov.End = p.Num
+	}
+	return kept, cov
+}
+
+// wordRe splits text into word tokens for lexical ranking.
+var wordRe = regexp.MustCompile(`[\p{L}\p{N}]+`)
+
+// RankPages orders pages by lexical relevance to question: a page scores one
+// point per question term (>=3 runes) that prefixes one of its words. A term
+// matching more than half the pages is too common to discriminate and is
+// ignored, so generic questions keep the original order. Highest score first;
+// equal scores keep original page order. It reports whether the order changed
+// and how many pages matched. Plain lexical ranking only: no stemming,
+// embeddings or OCR.
+func RankPages(pages []Page, question string) (ranked []Page, changed bool, matched int) {
+	terms := questionTerms(question)
+	if len(terms) == 0 || len(pages) == 0 {
+		return pages, false, 0
+	}
+	pageWords := make([]map[string]struct{}, len(pages))
+	for i, p := range pages {
+		pageWords[i] = wordSet(p.Text)
+	}
+	// matched counts pages carrying any question term, independent of whether
+	// that term is discriminative enough to rank with.
+	for _, ws := range pageWords {
+		for _, t := range terms {
+			if prefixHit(ws, t) {
+				matched++
+				break
+			}
+		}
+	}
+	var kept []string
+	for _, t := range terms {
+		hits := 0
+		for _, ws := range pageWords {
+			if prefixHit(ws, t) {
+				hits++
+			}
+		}
+		if hits > 0 && hits*2 <= len(pages) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == 0 || len(pages) < 2 {
+		return pages, false, matched
+	}
+	scores := make([]int, len(pages))
+	for i, ws := range pageWords {
+		for _, t := range kept {
+			if prefixHit(ws, t) {
+				scores[i]++
+			}
+		}
+	}
+	order := make([]int, len(pages))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return scores[order[a]] > scores[order[b]] })
+	ranked = make([]Page, len(pages))
+	for i, src := range order {
+		ranked[i] = pages[src]
+		if src != i {
+			changed = true
+		}
+	}
+	return ranked, changed, matched
+}
+
+// questionTerms lowercases and dedupes the question words long enough to rank.
+func questionTerms(question string) []string {
+	seen := make(map[string]struct{})
+	var terms []string
+	for _, w := range wordRe.FindAllString(strings.ToLower(question), -1) {
+		if len([]rune(w)) < 3 {
+			continue
+		}
+		if _, ok := seen[w]; ok {
+			continue
+		}
+		seen[w] = struct{}{}
+		terms = append(terms, w)
+	}
+	return terms
+}
+
+// wordSet lowercases text into a distinct word token set.
+func wordSet(text string) map[string]struct{} {
+	words := make(map[string]struct{})
+	for _, w := range wordRe.FindAllString(strings.ToLower(text), -1) {
+		words[w] = struct{}{}
+	}
+	return words
+}
+
+// prefixHit reports whether any page word starts with the question term.
+func prefixHit(words map[string]struct{}, term string) bool {
+	for w := range words {
+		if strings.HasPrefix(w, term) {
+			return true
+		}
+	}
+	return false
 }
 
 var (
@@ -379,13 +546,70 @@ func DocumentContextPrompt(rangeLabel, body, question string) string {
 	}, "\n")
 }
 
-// RangeLabel renders the v1 source label: the raw 1-25 text for the default
-// window, else the explicit window.
+// RangeLabel renders a non-scan source label: the raw 1-25 text for the
+// default window, else the explicit window. For a scan, SourceLabel reports
+// the actual budgeted coverage instead of this requested-window fallback.
 func RangeLabel(r PageRange) string {
-	if r.IsDefault {
+	switch {
+	case r.Scan:
+		return fmt.Sprintf("halaman 1-%d diminta", r.End)
+	case r.IsDefault:
 		return fmt.Sprintf("halaman 1-%d", MaxParsePages)
+	default:
+		return fmt.Sprintf("halaman %d-%d", r.Start, r.End)
 	}
-	return fmt.Sprintf("halaman %d-%d", r.Start, r.End)
+}
+
+// scanLabel reports the exact budgeted coverage of an automatic scan. It never
+// names the whole requested window as read when the 50k budget stopped earlier.
+func scanLabel(r PageRange, c Coverage) string {
+	if c.End == 0 {
+		return fmt.Sprintf("halaman 1-%d diminta (tidak ada teks yang masuk budget %d karakter)", r.End, MaxTextChars)
+	}
+	label := fmt.Sprintf("halaman 1-%d", c.End)
+	if c.Partial {
+		label += " (sebagian)"
+	}
+	if r.Total > 0 {
+		label += fmt.Sprintf(" dari %d", r.Total)
+	}
+	switch {
+	case c.Stopped && c.End < r.End:
+		label += fmt.Sprintf(" (budget %d karakter habis; halaman %d-%d tidak ikut; minta range eksplisit untuk halaman lain)", MaxTextChars, c.End+1, r.End)
+	case c.Stopped:
+		label += fmt.Sprintf(" (budget %d karakter habis di halaman %d)", MaxTextChars, c.End)
+		if r.Total > r.End {
+			label += "; minta range eksplisit untuk halaman lain"
+		}
+	case r.Total > r.End:
+		label += fmt.Sprintf(" (dipindai %d halaman pertama; minta range eksplisit untuk halaman lain)", r.End)
+	case r.Total == 0:
+		label += " (total halaman ga kebaca; minta range eksplisit untuk halaman lain)"
+	}
+	return label
+}
+
+// SourceLabel is the docask "Sumber:" value: the actual page coverage plus
+// truthful notes (scan budget stop, no lexical match, relevance order, 50k
+// text cap, 30k context cap). It never claims full-document search.
+func (r Result) SourceLabel() string {
+	label := RangeLabel(r.Range)
+	if r.Range.Scan {
+		label = scanLabel(r.Range, r.Coverage)
+		if r.NoMatch {
+			label += "; tidak ada halaman yang cocok secara leksikal"
+		}
+		if r.Ranked {
+			label += "; halaman diurutkan berdasarkan relevansi"
+		}
+	}
+	if r.Truncated {
+		label += fmt.Sprintf("; teks dipotong ke %d karakter", MaxTextChars)
+	}
+	if runeLen(r.Text) > MaxContextChars {
+		label += fmt.Sprintf("; konteks dipotong ke %d karakter", MaxContextChars)
+	}
+	return label
 }
 
 // truncateRunes caps s at n runes (never splits a multi-byte rune).

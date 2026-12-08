@@ -99,6 +99,71 @@ func TestAITurnActionsWithoutQuoteAreRequesterScoped(t *testing.T) {
 	}
 }
 
+func TestAITurnResultRefsAreRequesterScopedAndQuoted(t *testing.T) {
+	db := newBotActionStore(t)
+	ctx := context.Background()
+	const chat, requester, reactor = "group@g.us", "requester@lid", "reactor@lid"
+	for _, ref := range []store.ResultRef{
+		{ChatJID: chat, RequesterJID: requester, MessageID: "bot-ref", Command: "gis",
+			Kind: "image", ItemOrdinal: 2, Summary: "kucing oren", SourceURL: "https://example.com/2"},
+		{ChatJID: chat, RequesterJID: reactor, MessageID: "bot-other", Command: "gis",
+			Kind: "image", ItemOrdinal: 1, Summary: "hasil reactor"},
+		{ChatJID: "other@g.us", RequesterJID: requester, MessageID: "bot-foreign", Command: "gis",
+			Kind: "image", ItemOrdinal: 1, Summary: "chat lain"},
+	} {
+		if err := db.AppendResultRef(ctx, ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AppendBotAction(ctx, store.BotAction{ChatJID: chat, MessageID: "bot-ref",
+		RequesterJID: requester, Command: "gis", Kind: "image"}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{Store: db, pending: &pendingWiring{cmdDeps: &commands.Deps{BotJID: "bot@lid"}}}
+	env := ingest.Envelope{ChatJID: chat, SenderJID: requester, IsGroup: true}
+	req := pel.TurnRequest{ChatJID: chat, SenderJID: requester, ToolContext: ai.ToolContext{IsGroup: true}}
+	turn, err := a.aiTurnContext(dispatch.WithReplyEnvelope(ctx, env), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turn.Results) != 1 || turn.Results[0].ItemOrdinal != 2 || turn.Results[0].Summary != "kucing oren" {
+		t.Fatalf("requester results = %+v, want only their own item 2", turn.Results)
+	}
+
+	env.Quoted = &ingest.QuotedMessage{Participant: "bot@lid", StanzaID: "bot-ref", Text: "hasil bot"}
+	turn, err = a.aiTurnContext(dispatch.WithReplyEnvelope(ctx, env), req)
+	if err != nil || turn.Quoted == nil {
+		t.Fatalf("quote turn: quoted=%v err=%v", turn.Quoted, err)
+	}
+	if turn.Quoted.Result == nil || turn.Quoted.Result.ItemOrdinal != 2 || turn.Quoted.Result.Summary != "kucing oren" {
+		t.Fatalf("own quoted result = %+v, want the stored summary", turn.Quoted.Result)
+	}
+	if turn.Quoted.Action == nil || turn.Quoted.Action.RequesterJID != requester {
+		t.Fatalf("quoted action = %+v, want the real requester", turn.Quoted.Action)
+	}
+
+	// A reactor quoting someone else's result keeps the requester attribution
+	// but never receives the richer summary.
+	reactorEnv := env
+	reactorEnv.SenderJID = reactor
+	reactorReq := req
+	reactorReq.SenderJID = reactor
+	turn, err = a.aiTurnContext(dispatch.WithReplyEnvelope(ctx, reactorEnv), reactorReq)
+	if err != nil || turn.Quoted == nil {
+		t.Fatalf("reactor quote: quoted=%v err=%v", turn.Quoted, err)
+	}
+	if turn.Quoted.Result != nil {
+		t.Fatalf("reactor received another requester's summary: %+v", turn.Quoted.Result)
+	}
+	if turn.Quoted.Action == nil || turn.Quoted.Action.RequesterJID != requester {
+		t.Fatalf("reactor lost the requester attribution: %+v", turn.Quoted.Action)
+	}
+	if len(turn.Results) != 1 || turn.Results[0].Summary != "hasil reactor" {
+		t.Fatalf("reactor recent results = %+v, want only their own", turn.Results)
+	}
+}
+
 type aiContextGroupLister struct {
 	commands.GroupLister
 	info commands.GroupDetail

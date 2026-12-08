@@ -1,13 +1,14 @@
 // memory_cmds.go — self-service user-facts controls.
 //
 // `.memory` lists the CURRENT user's own saved facts in their own DM,
-// `.memory forget <key>` removes one exact key and
-// `.memory forget-all confirm` clears the same scope.
+// `.memory forget <key>` removes one exact key,
+// `.memory forget-all confirm` clears the same scope, and
+// `.memory forget-results` forgets the caller's own bounded result references.
 //
 // No model, quote, group, or foreign JID can read or delete another owner's
-// facts. Reads/writes use the existing (chat,owner) store scope; no migration,
-// import, TTL or retention change. Parent wires RegisterMemoryCommands into
-// RegisterAll and adds the zero-cost entry.
+// facts. Reads/writes use the existing (chat,owner) store scope; the separate
+// result-reference table is only touched by its own forget subcommand. Parent
+// wires RegisterMemoryCommands into RegisterAll and adds the zero-cost entry.
 
 package commands
 
@@ -23,14 +24,16 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
-// RegisterMemoryCommands registers the DM-only memory control route. Kept as a
-// separate exported function so the parent owns RegisterAll/cost wiring.
+// RegisterMemoryCommands registers the personal-memory control route. Facts
+// themselves stay DM-only (the handler enforces it); in a group the only
+// allowed action is `.memory forget-results` for the caller's own result
+// references in that chat. Kept as a separate exported function so the parent
+// owns RegisterAll/cost wiring.
 func RegisterMemoryCommands(reg *dispatch.Registry, deps *Deps) error {
 	return reg.Register(dispatch.RouteSpec{
 		Name:        "memory",
 		Category:    "personal",
-		PrivateOnly: true,
-		Description: "Lihat/lupakan fakta pribadi yang lu simpan (DM saja)",
+		Description: "Fakta pribadi cuma di DM; di grup cuma `forget-results` (lupakan referensi hasil sendiri)",
 		Handler:     deps.memoryCmd(),
 	})
 }
@@ -43,9 +46,32 @@ func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		chat := strings.TrimSpace(env.ChatJID)
 		owner := strings.TrimSpace(env.SenderJID)
+		prefix := env.Prefix
+		if prefix == "" {
+			prefix = "."
+		}
+		args := strings.TrimSpace(env.RawArgs)
+		fields := strings.Fields(args)
+		// In a group the ONLY allowed memory action is the caller's own
+		// explicit result-reference forget for THIS chat. Every fact operation
+		// below stays DM-only, so a group room can never read or delete facts.
+		if env.IsGroup {
+			if len(fields) == 1 && strings.EqualFold(fields[0], "forget-results") && chat != "" && owner != "" {
+				if d == nil || d.DB == nil {
+					return &dispatch.UsageError{Message: "Memory belum tersedia."}
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return d.memoryForgetResults(ctx, cc, chat, owner)
+			}
+			return &dispatch.UsageError{Message: fmt.Sprintf(
+				"Di grup cuma bisa `%smemory forget-results` buat hapus referensi hasil kamu sendiri di chat ini. Fakta pribadi cuma bisa diakses dari DM.",
+				prefix)}
+		}
 		// Group and foreign-scope access is denied even for an owner: facts are
 		// the current user's own private memory only.
-		if env.IsGroup || chat == "" || owner == "" || chat != owner || strings.HasSuffix(owner, "@g.us") {
+		if chat == "" || owner == "" || chat != owner || strings.HasSuffix(owner, "@g.us") {
 			return &dispatch.UsageError{Message: "Memory pribadi cuma bisa diakses dari DM lu sendiri."}
 		}
 		if d == nil || d.DB == nil {
@@ -54,12 +80,6 @@ func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		prefix := env.Prefix
-		if prefix == "" {
-			prefix = "."
-		}
-		args := strings.TrimSpace(env.RawArgs)
-		fields := strings.Fields(args)
 		switch {
 		case args == "":
 			return d.memoryList(ctx, cc, chat, owner, prefix)
@@ -69,6 +89,11 @@ func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 				return &dispatch.UsageError{Message: fmt.Sprintf("Pakai `%smemory forget <key>`.", prefix)}
 			}
 			return d.memoryForget(ctx, cc, chat, owner, key)
+		case strings.EqualFold(fields[0], "forget-results"):
+			if len(fields) != 1 {
+				return &dispatch.UsageError{Message: fmt.Sprintf("Pakai `%smemory forget-results`.", prefix)}
+			}
+			return d.memoryForgetResults(ctx, cc, chat, owner)
 		case strings.EqualFold(fields[0], "forget-all"):
 			if len(fields) != 2 || !strings.EqualFold(fields[1], "confirm") {
 				return &dispatch.UsageError{Message: fmt.Sprintf(
@@ -77,7 +102,8 @@ func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 			return d.memoryForgetAll(ctx, cc, chat, owner)
 		default:
 			return &dispatch.UsageError{Message: fmt.Sprintf(
-				"Pakai `%smemory`, `%smemory forget <key>`, atau `%smemory forget-all confirm`.", prefix, prefix, prefix)}
+				"Pakai `%smemory`, `%smemory forget <key>`, `%smemory forget-all confirm`, atau `%smemory forget-results`.",
+				prefix, prefix, prefix, prefix)}
 		}
 	}
 }
@@ -101,8 +127,24 @@ func (d *Deps) memoryList(ctx context.Context, cc *dispatch.CommandContext, chat
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", key, value)
 	}
-	fmt.Fprintf(&b, "\nKetik `%smemory forget <key>` untuk hapus satu, atau `%smemory forget-all confirm` untuk hapus semua.", prefix, prefix)
+	fmt.Fprintf(&b, "\nKetik `%smemory forget <key>` untuk hapus satu, `%smemory forget-all confirm` untuk hapus semua, atau `%smemory forget-results` untuk lupakan referensi hasil.", prefix, prefix, prefix)
 	return replyText(ctx, cc, b.String())
+}
+
+// memoryForgetResults forgets the caller's own bounded result references in the
+// current chat (DM or group). It is the explicit scoped forget for W4; another
+// requester's rows are never touched and no conversation history/facts or
+// action memory are removed.
+func (d *Deps) memoryForgetResults(ctx context.Context, cc *dispatch.CommandContext, chat, owner string) error {
+	removed, err := d.DB.DeleteResultRefs(ctx, chat, owner)
+	if err != nil {
+		return fmt.Errorf("memory forget-results: %w", err)
+	}
+	if removed == 0 {
+		return &dispatch.UsageError{Message: "Belum ada referensi hasil yang tersimpan untuk dilupakan."}
+	}
+	cc.MarkEffect()
+	return replyText(ctx, cc, fmt.Sprintf("%d referensi hasil dihapus.", removed))
 }
 
 func (d *Deps) memoryForget(ctx context.Context, cc *dispatch.CommandContext, chat, owner, wanted string) error {

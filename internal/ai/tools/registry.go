@@ -373,6 +373,13 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 		result.Content = trimmed
 		truncated = true
 	}
+	if !result.Terminal && !result.NoWork && !result.IsError && err == nil && result.Content != "" && !truncated && spec.Name != "time_current_time" && spec.Name != "get_time_wib" && spec.Name != "memory_save" {
+		if reg, ok := ai.ArtifactRegistryFrom(ctx); ok {
+			if id, ok := reg.Issue(ai.ArtifactText, result.Content, "tool result: "+spec.Name, time.Now()); ok {
+				result.Artifacts = append(result.Artifacts, ai.ArtifactRef{ID: id})
+			}
+		}
+	}
 
 	// Record success for dedupe and per-tool count only on non-error result.
 	if !result.IsError && err == nil {

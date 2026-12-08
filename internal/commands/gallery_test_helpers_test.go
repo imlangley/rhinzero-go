@@ -25,5 +25,5 @@ func (d *Deps) sendGalleryDownload(ctx context.Context, runner download.ExecRunn
 		return err
 	}
 	defer release()
-	return d.sendPreparedGallery(ctx, chatJID, quotedID, paths, runErr, meta, download.PlatformUnknown)
+	return d.sendPreparedGallery(ctx, chatJID, quotedID, paths, runErr, meta, download.PlatformUnknown, "")
 }

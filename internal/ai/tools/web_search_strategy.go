@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"net/url"
 	"regexp"
 	"sort"
@@ -660,6 +661,14 @@ func (c *Catalog) searchDetailed(ctx context.Context, opts searchOpts) (string, 
 			return "", lastRetryErr
 		}
 		return "", fmt.Errorf("no useful web results found for %q", reqOpts.original)
+	}
+	if reg, ok := ai.ArtifactRegistryFrom(ctx); ok {
+		for i, candidate := range extractSearchCandidates(results) {
+			if i >= 6 {
+				break
+			}
+			reg.Issue(ai.ArtifactURL, candidate.URL, candidate.Title, time.Now())
+		}
 	}
 	return formatSearchContext(results, reqOpts.original), nil
 }

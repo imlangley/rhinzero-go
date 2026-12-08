@@ -84,19 +84,73 @@ func (e *Extractor) timeout() time.Duration {
 
 // Extract validates data, then reads pages [range] into page-marked text. A
 // nil pageRange is the default 1..25 window. It never fakes OCR: a PDF with no
-// extractable text returns ErrNoText.
+// extractable text returns ErrNoText. An explicit range is authoritative: no
+// question ranking is applied here.
 func (e *Extractor) Extract(ctx context.Context, data []byte, pageRange *PageRange) (Result, error) {
-	if err := ctx.Err(); err != nil {
-		return Result{}, fmt.Errorf("document: extract canceled: %w", err)
-	}
-	if err := ValidatePDF(data); err != nil {
+	pages, pageCount, r, err := e.extractPages(ctx, data, pageRange, false)
+	if err != nil {
 		return Result{}, err
 	}
+	text, truncated := BuildPageMarkedText(pages, "")
+	if strings.TrimSpace(text) == "" {
+		return Result{}, ErrNoText
+	}
+	return Result{
+		Text:        text,
+		FullLength:  len(text),
+		Truncated:   truncated,
+		PageCount:   pageCount,
+		ParsedPages: len(pages),
+		Range:       r,
+	}, nil
+}
+
+// ExtractForQuestion is the docask automatic path: it scans the first
+// min(total, 50) pages, bounds that raw text to the existing 50k budget, and
+// ranks only the pages actually kept. Pages after Coverage.End are never
+// ranked or presented as read; an explicit range reaches them instead.
+func (e *Extractor) ExtractForQuestion(ctx context.Context, data []byte, question string) (Result, error) {
+	pages, pageCount, r, err := e.extractPages(ctx, data, nil, true)
+	if err != nil {
+		return Result{}, err
+	}
+	bounded, coverage := BoundPages(pages, MaxTextChars)
+	if len(bounded) == 0 {
+		return Result{}, ErrNoText
+	}
+	ranked, changed, matched := RankPages(bounded, question)
+	text, truncated := BuildPageMarkedText(ranked, "")
+	if strings.TrimSpace(text) == "" {
+		return Result{}, ErrNoText
+	}
+	return Result{
+		Text:        text,
+		FullLength:  len(text),
+		Truncated:   truncated,
+		PageCount:   pageCount,
+		ParsedPages: len(pages),
+		Range:       r,
+		Coverage:    coverage,
+		Ranked:      changed,
+		NoMatch:     matched == 0,
+	}, nil
+}
+
+// extractPages stages the PDF and runs pdftotext once. scan selects the
+// automatic 1..min(total,50) window after pdfinfo; otherwise pageRange (nil =
+// default 1..25) is used unchanged. Raw pages keep their original numbers.
+func (e *Extractor) extractPages(ctx context.Context, data []byte, pageRange *PageRange, scan bool) ([]Page, int, PageRange, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, PageRange{}, fmt.Errorf("document: extract canceled: %w", err)
+	}
+	if err := ValidatePDF(data); err != nil {
+		return nil, 0, PageRange{}, err
+	}
 	r := DefaultPageRange()
-	if pageRange != nil {
+	if !scan && pageRange != nil {
 		normalized, err := NormalizePageRange(pageRange.Start, pageRange.End)
 		if err != nil {
-			return Result{}, err
+			return nil, 0, PageRange{}, err
 		}
 		normalized.IsDefault = pageRange.IsDefault
 		// Callers pass a range already resolved by ParsePageRange/Normalize;
@@ -110,60 +164,51 @@ func (e *Extractor) Extract(ctx context.Context, data []byte, pageRange *PageRan
 
 	tmpDir, err := os.MkdirTemp(e.tempRoot(), "rhinzero-pdf-")
 	if err != nil {
-		return Result{}, fmt.Errorf("document: temp dir: %w", err)
+		return nil, 0, PageRange{}, fmt.Errorf("document: temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 
 	path := filepath.Join(tmpDir, "input.pdf")
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
-		return Result{}, fmt.Errorf("document: stage pdf: %w", err)
+		return nil, 0, PageRange{}, fmt.Errorf("document: stage pdf: %w", err)
 	}
 	// Bound the staged read at MaxPDFBytes+1: ValidatePDF already rejected an
 	// oversized slice, but the +1 read proves the bound end-to-end.
 	if _, err := io.Copy(file, io.LimitReader(bytes.NewReader(data), MaxPDFBytes+1)); err != nil {
 		file.Close()
-		return Result{}, fmt.Errorf("document: stage pdf: %w", err)
+		return nil, 0, PageRange{}, fmt.Errorf("document: stage pdf: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		return Result{}, fmt.Errorf("document: stage pdf: %w", err)
+		return nil, 0, PageRange{}, fmt.Errorf("document: stage pdf: %w", err)
 	}
 
 	infoErrText, pageCount := e.info(runCtx, path)
+	if scan {
+		r = ScanRange(pageCount)
+	}
 
 	stdout, stderr, runErr := e.run(runCtx, e.pdfToText(),
 		"-enc", "UTF-8", "-f", strconv.Itoa(r.Start), "-l", strconv.Itoa(r.End), path, "-")
 	if err := runCtx.Err(); err != nil {
-		return Result{}, fmt.Errorf("document: extract canceled: %w", err)
+		return nil, 0, PageRange{}, fmt.Errorf("document: extract canceled: %w", err)
 	}
 	if len(stdout) > maxStdout {
-		return Result{}, errors.New("document: extraction output exceeds limit")
+		return nil, 0, PageRange{}, errors.New("document: extraction output exceeds limit")
 	}
 	if runErr != nil {
 		err := fmt.Errorf("document: pdftotext: %w", runErr)
 		if len(bytes.TrimSpace(stderr)) > 0 {
 			err = errors.Join(err, classifyExtractErr(string(stderr)))
 		}
-		return Result{}, err
+		return nil, 0, PageRange{}, err
 	}
 	if len(bytes.TrimSpace(stdout)) == 0 {
 		// No text at all: classify honestly (password/scan/read failure).
-		return Result{}, classifyExtractErr(string(stderr) + "\n" + infoErrText)
+		return nil, 0, PageRange{}, classifyExtractErr(string(stderr) + "\n" + infoErrText)
 	}
 
-	pages := splitPages(stdout, r.Start)
-	text, truncated := BuildPageMarkedText(pages, "")
-	if strings.TrimSpace(text) == "" {
-		return Result{}, ErrNoText
-	}
-	return Result{
-		Text:        text,
-		FullLength:  len(text),
-		Truncated:   truncated,
-		PageCount:   pageCount,
-		ParsedPages: len(pages),
-		Range:       r,
-	}, nil
+	return splitPages(stdout, r.Start), pageCount, r, nil
 }
 
 // info runs pdfinfo for the total page count. It is best-effort: any failure

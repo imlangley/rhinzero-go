@@ -73,6 +73,22 @@ type Request struct {
 	Output        bool            // parent output callback owns delivery
 	OutputCommand string          // source output name: send_button/send_list/text/...
 	Native        bool            // existing native tool owns execution
+	// Ref is a trusted reference token the model supplied instead of a payload
+	// URL/text: "item:N", "quote", "prev" or "artifact:<id>". The parent
+	// resolves it server-side (never a model URL/path) before building the
+	// child invocation.
+	Ref string
+	// RefConsumes is the set of artifact kinds ("url", "text") this action can
+	// accept through Ref. An incompatible ref is an explicit no-work.
+	RefConsumes []string
+	// Produces is the set of artifact kinds a successful stage can hand to a
+	// later compatible stage in the same turn.
+	Produces []string
+	// Continue is the model's validated opt-in to open a next provider round
+	// after this producer stage, so a URL/text/media producer can be followed by
+	// a compatible consumer the model calls with the exposed handle. Ignored
+	// unless the stage actually produced an artifact.
+	Continue bool
 }
 
 // Descriptor is one finite source action.
@@ -88,6 +104,13 @@ type Descriptor struct {
 	NotOffered    bool // inventory-only declaration, not in v1 offered union
 	Eligible      func(ai.ToolContext) bool
 
+	// Consumes/Produces classify the compatible-composition contract. A
+	// non-empty Consumes adds the optional "ref" field and lets the parent
+	// resolve a trusted reference instead of a model URL/text.
+	Consumes   []string
+	Produces   []string
+	refPayload string // payload field a resolved ref replaces ("url", "args", ...)
+
 	fields     []Field
 	commandFor func(map[string]any) string
 	mapArgs    func(map[string]any) (args, target, url string, err error)
@@ -96,7 +119,19 @@ type Descriptor struct {
 
 // Build validates raw model JSON and maps it to a Request.
 func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
-	values, err := decodeObject(raw, d.fields)
+	ref := ""
+	if len(d.Consumes) > 0 {
+		ref = peekRef(raw)
+	}
+	cont := false
+	if len(d.Produces) > 0 || len(d.Consumes) > 0 {
+		cont = peekContinue(raw)
+	}
+	fields := d.fields
+	if ref != "" && d.refPayload != "" {
+		fields = relaxRequired(d.fields, d.refPayload)
+	}
+	values, err := decodeObject(raw, fields)
 	if err != nil {
 		return Request{}, err
 	}
@@ -104,6 +139,13 @@ func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
 		if err := d.validate(values); err != nil {
 			return Request{}, err
 		}
+	}
+	// A ref-capable descriptor's payload is optional in the offered schema so
+	// the model can pass EITHER a payload OR a trusted ref. Enforce "at least
+	// one" here: a ref-only call is fine, but a call with neither is a schema
+	// error, never an empty command.
+	if ref == "" && d.refPayload != "" && ((d.refPayload == "items" && len(valueStrings(values[d.refPayload])) == 0) || (d.refPayload != "items" && strings.TrimSpace(valueString(values[d.refPayload])) == "")) {
+		return Request{}, fmt.Errorf("missing required field %q (or a trusted ref)", d.refPayload)
 	}
 	canonical, err := json.Marshal(values)
 	if err != nil {
@@ -121,6 +163,10 @@ func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
 		Output:        d.Output,
 		OutputCommand: d.OutputCommand,
 		Native:        d.Native,
+		Ref:           ref,
+		RefConsumes:   d.Consumes,
+		Produces:      d.Produces,
+		Continue:      cont,
 	}
 	if gen, ok := values["gen"]; ok {
 		rawGen, err := json.Marshal(gen)
@@ -128,6 +174,18 @@ func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
 			return Request{}, fmt.Errorf("canonical gen: %w", err)
 		}
 		req.Gen = rawGen
+	}
+	if ref != "" {
+		// Validate the token before any use. A descriptor whose ref replaces a
+		// JSON payload (url/args) stops here; a media consumer keeps its own
+		// required fields (prompt/to/text) and the ref only swaps the media
+		// source, so it still runs mapArgs below.
+		if err := validateRef(ref); err != nil {
+			return Request{}, err
+		}
+		if d.refPayload != "" {
+			return req, nil
+		}
 	}
 	if d.mapArgs != nil {
 		args, target, url, err := d.mapArgs(values)
@@ -140,6 +198,34 @@ func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
 		req.URL = url
 	}
 	return req, nil
+}
+
+// ResolvePayload substitutes a runtime-resolved value, then runs the same
+// validators and mapper as a normal call; all other validated fields survive.
+func ResolvePayload(req Request, value string) (Request, error) {
+	for _, d := range catalog {
+		if d.Source != req.Source || d.refPayload == "" {
+			continue
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(req.Config, &fields); err != nil {
+			return Request{}, err
+		}
+		delete(fields, "ref")
+		if d.refPayload == "items" {
+			fields["items"] = []string{value}
+		} else {
+			fields[d.refPayload] = value
+		}
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			return Request{}, err
+		}
+		resolved, err := d.Build(raw)
+		resolved.Ref = req.Ref
+		return resolved, err
+	}
+	return Request{}, errors.New("action has no compatible text/URL payload")
 }
 
 // Routed reports whether this descriptor maps to a fixed or computed Go route.
@@ -429,6 +515,74 @@ func valueStrings(v any) []string {
 	return out
 }
 
+// peekRef extracts a non-empty "ref" from raw JSON without validating the rest;
+// decodeObject still rejects unknown/malformed fields. A missing ref yields "".
+func peekRef(raw json.RawMessage) string {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(obj["ref"], &s) != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+// peekContinue extracts the optional producer "continue" opt-in. It only ever
+// turns a producer stage into a next-round handoff; absence is false.
+func peekContinue(raw json.RawMessage) bool {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return false
+	}
+	var b bool
+	if json.Unmarshal(obj["continue"], &b) != nil {
+		return false
+	}
+	return b
+}
+
+// relaxRequired returns a copy of fields with the named payload field made
+// optional, so a ref-based call does not need the model to also supply it.
+func relaxRequired(fields []Field, name string) []Field {
+	out := make([]Field, len(fields))
+	copy(out, fields)
+	for i := range out {
+		if out[i].Name == name {
+			out[i].Required = false
+		}
+	}
+	return out
+}
+
+// validateRef bounds the accepted reference tokens so a model cannot smuggle a
+// URL/path through Ref. Only item:N, quote, prev and artifact:<id> are valid.
+func validateRef(ref string) error {
+	switch {
+	case ref == "quote" || ref == "prev":
+		return nil
+	case strings.HasPrefix(ref, "input:"):
+		n, err := strconv.Atoi(strings.TrimPrefix(ref, "input:"))
+		if err == nil && n >= 1 && n <= 5 {
+			return nil
+		}
+		return errors.New("invalid input reference")
+	case strings.HasPrefix(ref, "item:"):
+		n, err := strconv.Atoi(strings.TrimPrefix(ref, "item:"))
+		if err != nil || n < 1 || n > 99 {
+			return errors.New("ref item must be item:1..item:99")
+		}
+		return nil
+	case strings.HasPrefix(ref, "artifact:"):
+		if strings.TrimSpace(strings.TrimPrefix(ref, "artifact:")) == "" {
+			return errors.New("ref artifact id is empty")
+		}
+		return nil
+	}
+	return errors.New("ref must be item:N, quote, prev or artifact:<id>")
+}
+
 // ── mapping helpers ────────────────────────────────────────────────────────
 
 type mapFn func(map[string]any) (args, target, url string, err error)
@@ -683,12 +837,21 @@ func mediaKind(kinds ...string) func(ai.ToolContext) bool {
 			if tc.MediaKind == kind {
 				return true
 			}
+			for _, produced := range tc.ArtifactKinds {
+				if produced == kind || (kind == "pdf" && produced == "document") {
+					return true
+				}
+			}
 		}
 		return false
 	}
 }
 
-func hasURL(tc ai.ToolContext) bool { return tc.HasURL }
+// hasURLOrRef offers a URL consumer when the turn carries a trusted current or
+// quoted URL, or when the requester has a live durable result reference with a
+// usable URL that the action may consume. The bridge still resolves the exact
+// ref and re-checks scope before any work.
+func hasURLOrRef(tc ai.ToolContext) bool { return tc.HasURL || tc.HasResultRef }
 
 func voiceAvailable(tc ai.ToolContext) bool { return !tc.VoiceLimitHit }
 

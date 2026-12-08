@@ -150,7 +150,7 @@ func PlanCompaction(history []ai.Message, cfg Config) Plan {
 		return Plan{Action: ActionTruncateOversizedSingle, TotalTokens: total, Truncations: truncs}
 	}
 
-	if total < cfg.threshold() || len(history) < 2 {
+	if total < min(cfg.threshold(), maxHistory) || len(history) < 2 {
 		return Plan{Action: ActionNone, TotalTokens: total}
 	}
 

@@ -355,6 +355,15 @@ ALTER TABLE personal_reminders ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT ''
 CREATE INDEX idx_personal_reminders_series ON personal_reminders(series_id, occurrence_index);
 `,
 	},
+	{
+		version: 14,
+		name:    "bounded result references for follow-up",
+		// W4: per-item references to results the bot already produced (1h, max
+		// 8 per chat+requester). Additive DDL owned by result_refs.go; the
+		// existing bot_actions table keeps its metadata-only contract and no
+		// existing row is rewritten.
+		sql: ResultRefSchemaSQL,
+	},
 }
 
 // ensurePeriodCreditUsed applies the additive v12 column and backfill in the

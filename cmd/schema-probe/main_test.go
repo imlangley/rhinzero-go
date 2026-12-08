@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +33,7 @@ func TestProbeSelfcheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe run: %v", err)
 	}
-	for _, want := range []string{"schema_version=13", "integrity_check=ok", "foreign_key_check=ok issues=0", "rows.schema_migrations=13", "rows.viewonce_payloads=0"} {
+	for _, want := range []string{"schema_version=14", "integrity_check=ok", "foreign_key_check=ok issues=0", "rows.schema_migrations=14", "rows.viewonce_payloads=0", "rows.result_refs=0"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("probe output missing %q:\n%s", want, out)
 		}
@@ -43,6 +44,27 @@ func TestProbeSelfcheck(t *testing.T) {
 		t.Fatalf("reopen after probe: %v", err)
 	}
 	reopened.Close()
+}
+
+func TestProbeRejectsForeignKeyViolations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app-data.sqlite")
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO personal_checklist_items (checklist_id,position,text) VALUES ('missing-parent',1,'orphan')`); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+	if _, err := capture(t, path); err == nil || !strings.Contains(err.Error(), "foreign_key_check failed") {
+		t.Fatalf("probe returned %v, want FK failure exit", err)
+	}
 }
 
 // capture runs the probe with stdout redirected and returns what it printed.

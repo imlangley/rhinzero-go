@@ -810,6 +810,7 @@ func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("objectdetection download: %w", err)
 		}
 		caption := m.redactKey(det.Caption())
+		ctx = resultRefContext(ctx, "image", caption, "")
 		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, img); err != nil {
 			return mediaSendFailed(cc, "objectdetection send", err)
 		}
@@ -940,6 +941,7 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("img2prompt: deskripsi provider terlalu panjang (%d byte)", len(prompt))
 		}
+		ctx = resultRefContext(ctx, "vision_analysis", prompt, "")
 		if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, prompt); err != nil {
 			return mediaSendFailed(cc, "img2prompt reply", err)
 		}
@@ -992,6 +994,7 @@ func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("whatmusic: judul provider terlalu panjang (%d byte)", len(title))
 		}
+		ctx = resultRefContext(ctx, "audio_analysis", title, "")
 		if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, title); err != nil {
 			return mediaSendFailed(cc, "whatmusic reply", err)
 		}
@@ -1057,6 +1060,7 @@ func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("transcribe: transkrip provider terlalu panjang (%d byte)", len(text))
 		}
+		ctx = resultRefContext(ctx, "audio_analysis", text, "")
 		if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
 			return mediaSendFailed(cc, "transcribe reply", err)
 		}

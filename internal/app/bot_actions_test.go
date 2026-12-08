@@ -257,6 +257,132 @@ func TestBotActionMetadataFailureKeepsSendSuccess(t *testing.T) {
 	}
 }
 
+func TestBotActionResultRefCapture(t *testing.T) {
+	ctx := botActionContext(t, context.Background())
+	ctx = dispatch.ResultRefsContext(ctx, []dispatch.ResultRef{
+		{Kind: "vision_analysis", ItemOrdinal: 1, Summary: "kucing oren duduk di sofa"},
+	})
+	db := newBotActionStore(t)
+	w := &waAdapter{db: db, sendProto: protoSender("wamid.ref", nil)}
+	if err := w.ReplyText(ctx, botActionChat, "", "", "kucing oren duduk di sofa"); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	rows, err := db.ResultRefsForMessage(context.Background(), botActionChat, botActionRequester, "wamid.ref")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("refs: rows=%v err=%v", rows, err)
+	}
+	got := rows[0]
+	if got.RequesterJID != botActionRequester || got.Command != "sticker" || got.Kind != "vision_analysis" ||
+		got.ItemOrdinal != 1 || got.Summary != "kucing oren duduk di sofa" {
+		t.Fatalf("ref row = %+v", got)
+	}
+	// bot_actions keeps its metadata-only contract.
+	action, ok, err := db.GetBotAction(context.Background(), botActionChat, "wamid.ref")
+	if err != nil || !ok || action.Detail != "" {
+		t.Fatalf("bot action = %+v ok=%v err=%v", action, ok, err)
+	}
+}
+
+func TestBotActionResultRefSkipsFailedAmbiguousProgress(t *testing.T) {
+	ctx := dispatch.ResultRefsContext(botActionContext(t, context.Background()),
+		[]dispatch.ResultRef{{Kind: "image", ItemOrdinal: 2, Summary: "kucing"}})
+	db := newBotActionStore(t)
+
+	w := &waAdapter{db: db, sendProto: protoSender("wamid.failref", errors.New("send failed"))}
+	if err := w.ReplyText(ctx, botActionChat, "", "", "failed"); err == nil {
+		t.Fatal("failed send returned nil")
+	}
+	if rows, _ := db.ResultRefsForMessage(context.Background(), botActionChat, botActionRequester, "wamid.failref"); len(rows) != 0 {
+		t.Fatalf("failed send stored a ref: %v", rows)
+	}
+
+	w.sendProto = protoSender("", nil)
+	if err := w.ReplyText(ctx, botActionChat, "", "", "empty id"); err != nil {
+		t.Fatalf("empty-id send: %v", err)
+	}
+	if rows, _ := db.ListResultRefs(context.Background(), botActionChat, botActionRequester); len(rows) != 0 {
+		t.Fatalf("ambiguous send stored a ref: %v", rows)
+	}
+
+	w.sendProto = protoSender("wamid.progressref", nil)
+	if err := w.ReplyText(dispatch.ProgressContext(ctx), botActionChat, "", "", "progress"); err != nil {
+		t.Fatalf("progress send: %v", err)
+	}
+	if rows, _ := db.ResultRefsForMessage(context.Background(), botActionChat, botActionRequester, "wamid.progressref"); len(rows) != 0 {
+		t.Fatalf("progress preamble stored a ref: %v", rows)
+	}
+
+	w.sendProto = protoSender("wamid.otherref", nil)
+	if err := w.ReplyText(ctx, "120363000000000099@g.us", "", "", "wrong chat"); err != nil {
+		t.Fatalf("wrong-chat send: %v", err)
+	}
+	if rows, _ := db.ResultRefsForMessage(context.Background(), "120363000000000099@g.us", botActionRequester, "wamid.otherref"); len(rows) != 0 {
+		t.Fatalf("wrong-chat send stored a ref: %v", rows)
+	}
+}
+
+func TestBotActionResultRefAlbumPairsChildren(t *testing.T) {
+	ctx := dispatch.ResultRefsContext(botActionContext(t, context.Background()), []dispatch.ResultRef{
+		{Kind: "image", ItemOrdinal: 1, Summary: "pertama", SourceURL: "https://example.com/1"},
+		{Kind: "image", ItemOrdinal: 2, Summary: "kedua", SourceURL: "https://example.com/2"},
+	})
+	db := newBotActionStore(t)
+	w := &waAdapter{db: db}
+	w.sendAlbum = func(context.Context, types.JID, []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
+		return wapkg.AlbumResult{ParentID: "album-parent", IDs: []types.MessageID{"album-c1", "album-c2"}, Sent: 2}, nil
+	}
+	sources := []wapkg.AlbumSource{
+		func(context.Context) (wapkg.MediaSpec, error) { return wapkg.MediaSpec{}, nil },
+		func(context.Context) (wapkg.MediaSpec, error) { return wapkg.MediaSpec{}, nil },
+	}
+	if _, err := w.SendAlbum(ctx, parseJID(botActionChat), sources); err != nil {
+		t.Fatalf("send album: %v", err)
+	}
+	for _, tc := range []struct {
+		id      string
+		ordinal int
+		summary string
+	}{{"album-c1", 1, "pertama"}, {"album-c2", 2, "kedua"}} {
+		rows, err := db.ResultRefsForMessage(context.Background(), botActionChat, botActionRequester, tc.id)
+		if err != nil || len(rows) != 1 || rows[0].ItemOrdinal != tc.ordinal || rows[0].Summary != tc.summary {
+			t.Fatalf("child %s rows=%v err=%v", tc.id, rows, err)
+		}
+	}
+	if rows, _ := db.ResultRefsForMessage(context.Background(), botActionChat, botActionRequester, "album-parent"); len(rows) != 0 {
+		t.Fatalf("album parent got an item ref: %v", rows)
+	}
+}
+
+func TestAnchorResultRefsShapes(t *testing.T) {
+	one := []dispatch.ResultRef{{ItemOrdinal: 1}}
+	two := []dispatch.ResultRef{{ItemOrdinal: 1}, {ItemOrdinal: 2}}
+	three := []dispatch.ResultRef{{ItemOrdinal: 1}, {ItemOrdinal: 2}, {ItemOrdinal: 3}}
+	cases := []struct {
+		name string
+		ids  []string
+		refs []dispatch.ResultRef
+		want []string // message id per ref
+	}{
+		{"single", []string{"a"}, one, []string{"a"}},
+		{"album child pairing", []string{"parent", "c1", "c2"}, two, []string{"c1", "c2"}},
+		{"carousel one stanza", []string{"m"}, two, []string{"m", "m"}},
+		{"partial album mismatch dropped", []string{"parent", "c1"}, three, nil},
+		{"no ids", nil, one, nil},
+		{"no refs", []string{"a"}, nil, nil},
+	}
+	for _, tc := range cases {
+		got := anchorResultRefs(tc.ids, tc.refs)
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+		for i, want := range tc.want {
+			if got[i].messageID != want {
+				t.Fatalf("%s: ref %d anchored to %q, want %q", tc.name, i, got[i].messageID, want)
+			}
+		}
+	}
+}
+
 func TestBotActionAlbumPartial(t *testing.T) {
 	ctx := botActionContext(t, context.Background())
 	db := newBotActionStore(t)

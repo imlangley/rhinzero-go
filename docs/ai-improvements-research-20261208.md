@@ -1,9 +1,12 @@
 # Riset improvement AI — 2026-12-08
 
-Status: Wave1 locally verified, W2 menunggu unit biaya berulang, **bukan** laporan seluruh fitur
-selesai. Baseline Go `ee8411851ebea32b9e5c95543a47c978398d4543` (main), V1
-read-only `e368ae356a5617e95df90e0504532b4a91b7ea09`. Tidak ada perubahan VPS,
-provider berbayar, session, atau database produksi pada pekerjaan ini.
+Status: Wave1–2 locally verified dan pushed (`1023717`); W3 fetch/PDF focused-tested,
+W4/W5/W6 sedang direkonsiliasi dan dilengkapi, **bukan** seluruh fitur selesai.
+Operator mengizinkan penyelesaian hingga deploy pada2026-12-08; preflight VPS
+read-only sudah dilakukan, tetapi belum ada update/restart/migrasi live.
+Baseline Go `ee8411851ebea32b9e5c95543a47c978398d4543` (main), V1
+read-only `e368ae356a5617e95df90e0504532b4a91b7ea09`. Rincian bukti aktual,
+scope delivery dan batas verifikasi terbaru berada di `plans/PROGRESS.md`.
 
 ## Mandat dan batas
 
@@ -103,6 +106,55 @@ model tidak boleh menyetujui tahap sensitif sendiri. Workflows generik/framework
 baru belum dibutuhkan.
 
 ## Hasil source research per wave
+
+### Checkpoint implementasi W3–W6 (2026-12-08)
+
+Rincian riset di bawah menyebut perilaku **sebelum** masing-masing wave; bukan
+status terbaru atau daftar gap yang masih aktif. Ledger terbaru adalah
+`plans/PROGRESS.md`.
+
+- W3 gateway recovery mempertahankan SSRF/deadline/byte cap dan tidak mengulang
+  401/403/429. PDF automatic question scan maksimal50halaman, ranking lexical
+  sesudah50k text budget, context30k dan nomor halaman asli. Focused tests serta
+  actual `.docask` fake-provider/ledger lulus; bukan bukti provider/Poppler live.
+- W4 menyimpan maksimal8referensi per chat+requester,1jam logical TTL, ringkasan
+  dari output existing dan sumber yang ada; tidak menyimpan bytes media lama.
+  Janitor existing membersihkan row expired pada sweep sukses berikutnya
+  (normal1menit; shutdown/errorDB dapat menunda cleanup fisik). Bot_actions tetap
+  metadata minimal. `.memory forget-results` own-scope tersedia diDM/grup,
+  fakta pribadi tetapDM-only dan reset history tidak menghapus referensi.
+- Jenis referensi downloader mengikuti content yang benar-benar dikirim, bukan
+  requested plan; caption bukan hasil terpisah. Gallery mempertahankan ordinal
+  peritem untuk carousel/album/sequential/document, tetapi postURL bersama
+  **bukan** exactfile item2. API video+audio menyimpan referensi tiap content ACK.
+  Persistence/capture tests masih menunggu final dependent gates.
+- W5 memakai `ref` runtime-scoped dan strict boolean `continue` untuk dependent
+  round, tidak sekadar menghapus terminal. In-turn `artifact:<nonce>`/`prev`
+  berasal dari output tool/ACK; `input:N` memilih original burst, `item:N`/quote
+  membaca summary/source yang masih scoped. Mapper actual command tetap
+  memvalidasi input hasilref; sourcepage tidak diklaim bytes. Maks8handles/
+  aggregate16MiB, Close padaakhirturn, bukan arsip media. Konsumen dibuka hanya
+  dari artifactkind nyata di atas roles/config frozen; mutation/chooser/NSFW
+  tetap terminal menunggu user. No-work/childinsufficient tidak menagih childwork,
+  genuinefailedstage refund sesuai outcome existing tanpa merefund childprior
+  yang sukses atau mengulangnya. Actual ACK2stage+confirmation focused lulus;
+  connectedpackage/full reconciliation masih menunggu hasil.
+- W6 media coalescing memakai original inputordinal/caption, current-first
+  image/PDF dan sharedquote sekali. Maks5frames/800mswindow; metadata-known
+  aggregate12MiB split menjadi burst terpisah; actualunknownoversize atau context
+  doc/voice>30k memberi UsageError penuh sebelum provider, bukan silentcut.
+  Perbubble1/5, guard/rate masing-masing, actionchild sekali dan FIFO reset/join
+  tetap. Mixedmedia ambiguity tidak menebak anchor; explicit inputref diperlukan.
+  Focused realinbound/provider/ledger/cancel/panic cases sudah lulus; bukan
+  proofWhatsAppdevice/providerlive atau performancelatency produksi.
+- Empat tuning existing dapat diatur owner lewat native `.set ai`; env/model/
+  persona tidak menjadi hot. Parent memperbaiki shared compaction planner agar
+  max_history lebih kecil dari threshold tetap memicu hard-cap compaction;
+  package compaction lulus, seluruh writer terminal dan parent finalgate berjalan.
+
+Delivery saat ini: W1–2 pushed1023717; live masih81b5109c58ae/schema11. Rehearsal
+Linux schema11→14 pada backupcopy lulus tanpa mengubah21tabel lama atau ledger;
+tidak ada restart/live migration sampai final gate dan commit/push selesai.
 
 ### Credit — dua defect dan desain yang ditolak
 

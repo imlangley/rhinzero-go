@@ -48,6 +48,46 @@ type NestedResult struct {
 // second ExecuteNested on it is denied instead of recursing.
 type nestedEntryKey struct{}
 
+// TrustedInput is a trusted, already-admitted input SOURCE for a nested child.
+// It overlays only the child's input media; it never changes the parent's
+// chat/sender/message identity or the outbound quote leaf (the parent command
+// message stays the quoted target). This is how a child reads the exact bytes a
+// sole burst sibling carried or a runtime artifact produced, instead of guessing
+// an anchor from a bare MediaKind.
+type TrustedInput struct {
+	// Source is a same-chat, same-sender accepted burst envelope (a sole sibling)
+	// whose own media the child reads. Its Raw/Media/Quoted drive the download;
+	// its identity is never adopted. A foreign or stale frame supplies nothing.
+	Source *ingest.Envelope
+	// Media is a trusted media descriptor for a runtime-produced artifact whose
+	// bytes are supplied separately by the caller's context (the adapter read
+	// seam). It only lets the child's readiness gate see the right kind/mime.
+	Media *ingest.MediaInfo
+}
+
+type trustedInputKey struct{}
+
+// WithTrustedInput installs a trusted child input source on ctx. A zero value
+// leaves ctx unchanged.
+func WithTrustedInput(ctx context.Context, in TrustedInput) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if in.Source == nil && in.Media == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, trustedInputKey{}, in)
+}
+
+// TrustedInputFrom returns the child input source, if one was installed.
+func TrustedInputFrom(ctx context.Context) (TrustedInput, bool) {
+	if ctx == nil {
+		return TrustedInput{}, false
+	}
+	in, ok := ctx.Value(trustedInputKey{}).(TrustedInput)
+	return in, ok && (in.Source != nil || in.Media != nil)
+}
+
 // ExecuteNested runs inv through the full admitted pipeline using the trusted
 // parent envelope and live role/ban/rate/credit checks. The caller must be an
 // admitted handler (CommandContext) with the original ReplyEnvelope. It never
@@ -79,12 +119,21 @@ func (d *Dispatcher) ExecuteNested(ctx context.Context, inv NestedInvocation, no
 	if err != nil {
 		return NestedResult{Result: ResultFailed, Err: err}
 	}
+	// A trusted input source overlays ONLY the child's input media. The parent
+	// identity (chat/sender/message) and the outbound quote leaf are untouched,
+	// so the parent journal/effect identity and the quoted command stay intact.
+	if in, ok := TrustedInputFrom(ctx); ok {
+		env = applyTrustedInput(parentEnv, env, in)
+	}
 
 	res := NestedResult{}
 	childCtx := context.WithValue(ctx, nestedEntryKey{}, true)
+	quoteEnv := parentEnv
+	quoteEnv.Command, quoteEnv.RawArgs, quoteEnv.Args = env.Command, env.RawArgs, env.Args
 	res.Result = d.dispatchAdmittedWith(childCtx, env, now, dispatchOptions{
-		journal: false,
-		nested:  &res,
+		journal:       false,
+		nested:        &res,
+		replyEnvelope: &quoteEnv,
 	})
 	// A started child must never be replayed by the parent, and a confirmed
 	// child effect is the parent's effect too.
@@ -147,6 +196,42 @@ func nestedEnvelope(parent ingest.Envelope, inv NestedInvocation) (ingest.Envelo
 	env.IsEdit = false
 	env.IsGroupStatusMention = false
 	return env, nil
+}
+
+// applyTrustedInput overlays a trusted child input source onto the child
+// envelope. Only the child's media DESCRIPTOR is changed; ChatJID/SenderJID/
+// MessageID, Raw (the quoted command leaf) and Quoted stay the parent's, so the
+// outbound quote and the parent journal identity are untouched. The adapter read
+// seam pulls the actual leaf bytes from the sibling itself. A sibling Source must
+// match the admitted parent's chat+sender or it supplies nothing (fail closed,
+// never cross-identity input).
+func applyTrustedInput(parent, child ingest.Envelope, in TrustedInput) ingest.Envelope {
+	if src := in.Source; src != nil {
+		if src.ChatJID != parent.ChatJID || src.SenderJID != parent.SenderJID ||
+			src.ChatJID == "" || src.SenderJID == "" {
+			return child
+		}
+		child.Media = effectiveMedia(*src)
+		child.Raw = src.Raw
+		child.Quoted = src.Quoted
+		return child
+	}
+	if in.Media != nil {
+		child.Media = *in.Media
+		child.Raw = nil
+		child.Quoted = nil
+	}
+	return child
+}
+
+// effectiveMedia is the media an envelope will actually supply, mirroring
+// adapter.downloadMedia: a quoted leaf wins when the quote carries media, else
+// the attached leaf. Selection and fetch must agree on which leaf is used.
+func effectiveMedia(env ingest.Envelope) ingest.MediaInfo {
+	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
+		return env.Quoted.Media
+	}
+	return env.Media
 }
 
 func validNestedCommand(cmd string) bool {

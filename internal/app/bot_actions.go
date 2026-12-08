@@ -56,12 +56,14 @@ func (w *waAdapter) recordBotActions(ctx context.Context, to types.JID, ids []st
 	recCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), botActionRecordTimeout)
 	defer cancel()
 	seen := make(map[string]bool, len(ids))
+	clean := make([]string, 0, len(ids))
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" || seen[id] {
 			continue
 		}
 		seen[id] = true
+		clean = append(clean, id)
 		err := w.db.AppendBotAction(recCtx, store.BotAction{
 			ChatJID:      env.ChatJID,
 			MessageID:    id,
@@ -76,6 +78,64 @@ func (w *waAdapter) recordBotActions(ctx context.Context, to types.JID, ids []st
 			return
 		}
 	}
+	// Result references ride the same acknowledged-send gate: they are written
+	// only for a confirmed content send, never for a failed/ambiguous attempt or
+	// a progress preamble.
+	refs, ok := dispatch.ResultRefs(ctx)
+	if !ok {
+		return
+	}
+	for _, anchor := range anchorResultRefs(clean, refs) {
+		err := w.db.AppendResultRef(recCtx, store.ResultRef{
+			ChatJID:      env.ChatJID,
+			RequesterJID: env.SenderJID,
+			MessageID:    anchor.messageID,
+			Command:      command,
+			Kind:         anchor.ref.Kind,
+			Summary:      anchor.ref.Summary,
+			SourceURL:    anchor.ref.SourceURL,
+			ItemOrdinal:  anchor.ref.ItemOrdinal,
+		})
+		if err != nil {
+			if w.logger != nil {
+				w.logger.Warn("result reference metadata skipped", slog.String("reason", "store"))
+			}
+			return
+		}
+	}
+}
+
+// anchoredResultRef pairs one declared reference with the bot message id it
+// describes.
+type anchoredResultRef struct {
+	messageID string
+	ref       dispatch.ResultRef
+}
+
+// anchorResultRefs maps declared references onto the acknowledged ids of one
+// send. One acknowledged message (text, single image, one carousel stanza)
+// carries every declared ref. An album lists its parent first and then one
+// child per item, so item N stays resolvable by quoting that child. A
+// partial/mismatched album ack is not guessed at: its refs are dropped rather
+// than claiming items that were never acknowledged.
+func anchorResultRefs(ids []string, refs []dispatch.ResultRef) []anchoredResultRef {
+	if len(ids) == 0 || len(refs) == 0 {
+		return nil
+	}
+	out := make([]anchoredResultRef, 0, len(refs))
+	switch {
+	case len(ids) == 1:
+		for _, ref := range refs {
+			out = append(out, anchoredResultRef{messageID: ids[0], ref: ref})
+		}
+	case len(refs) == len(ids)-1:
+		for i, ref := range refs {
+			out = append(out, anchoredResultRef{messageID: ids[i+1], ref: ref})
+		}
+	default:
+		return nil
+	}
+	return out
 }
 
 // botActionSendKind classifies a proto content leaf after bounded wrapper

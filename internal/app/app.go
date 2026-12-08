@@ -483,6 +483,14 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 			a.Logger.Warn("viewonce_prune_failed", "err", err)
 		}
 	})
+	// Result references expire logically after one hour on every read; this only
+	// reclaims rows on the next successful sweep; shutdown/store failure can delay
+	// physical cleanup but never extend the read paths' logical TTL.
+	jan.Register("result_refs_prune", func(jctx context.Context) {
+		if _, err := db.DeleteExpiredResultRefs(jctx, time.Now()); err != nil {
+			a.Logger.Warn("result_refs_prune_failed", "err", err)
+		}
+	})
 	jan.Register("download_cookie_sync", func(jctx context.Context) {
 		if _, err := cookieCache.SyncIfNeeded(); err != nil {
 			a.Logger.Warn("cookie_sync_failed", "err", err.Error())

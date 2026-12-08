@@ -521,6 +521,47 @@ func resultCaption(fallbackTitle string, result search.Result, index int) string
 	return b.String()
 }
 
+// imageResultRef is the bounded, public reference for one delivered search
+// image: the number the user saw, the provider title/body already shown in the
+// caption, and a page URL only when the provider actually gave a valid one. It
+// never carries image bytes.
+func imageResultRef(fallbackTitle string, result search.Result, ordinal int) dispatch.ResultRef {
+	summary := strings.TrimSpace(result.Title)
+	if summary == "" && fallbackTitle != "" {
+		summary = fmt.Sprintf("%s #%d", fallbackTitle, ordinal)
+	}
+	if body := strings.TrimSpace(result.Body); body != "" {
+		summary += " — " + body
+	}
+	source := httpSourceURL(result.Source)
+	if source == "" {
+		source = httpSourceURL(result.URL)
+	}
+	return dispatch.ResultRef{Kind: "image", ItemOrdinal: ordinal, Summary: summary, SourceURL: source}
+}
+
+// batchResultRefs maps the accepted candidates of one batch onto the numbers
+// the captions show (bounded pages renumber contiguously).
+func batchResultRefs(fallbackTitle string, results []search.Result, accepted []int, indexBase int, bounded bool) []dispatch.ResultRef {
+	refs := make([]dispatch.ResultRef, 0, len(accepted))
+	for ord, idx := range accepted {
+		number := indexBase + idx + 1
+		if bounded {
+			number = indexBase + ord + 1
+		}
+		refs = append(refs, imageResultRef(fallbackTitle, results[idx], number))
+	}
+	return refs
+}
+
+// sendWithResultRef declares one item reference for this send only.
+func sendWithResultRef(ctx context.Context, ref dispatch.ResultRef) context.Context {
+	if ref.ItemOrdinal < 1 {
+		return ctx
+	}
+	return dispatch.ResultRefsContext(ctx, []dispatch.ResultRef{ref})
+}
+
 // batchCaption merges the batch range into the first item's caption. last is
 // the absolute end, so page 2 of 8x2 reads "9-16 dari 16", not "dari 8".
 func batchCaption(title, query string, result search.Result, first, last, total int) string {
@@ -728,7 +769,11 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			return 0, consumed, fmt.Errorf("kirim 0/%d gambar lalu dibatalkan: %w", denom, err)
 		}
 		if len(sources) > 1 {
-			result, err := album.SendAlbum(ctx, to, sources)
+			albumCtx := ctx
+			if refs := batchResultRefs(title, results, accepted, indexBase, bounded); len(refs) > 0 {
+				albumCtx = dispatch.ResultRefsContext(ctx, refs)
+			}
+			result, err := album.SendAlbum(albumCtx, to, sources)
 			if err == nil {
 				return len(sources), consumed, nil
 			}
@@ -753,7 +798,12 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			if ord == 0 {
 				caption = firstCaption
 			}
-			if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, prepared[idx].still); err != nil {
+			number := indexBase + idx + 1
+			if bounded {
+				number = indexBase + ord + 1
+			}
+			sendCtx := sendWithResultRef(ctx, imageResultRef(title, results[idx], number))
+			if err := sc.deps.Media.SendImage(sendCtx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, prepared[idx].still); err != nil {
 				return sent, consumed, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, denom, err)
 			}
 			sent++
@@ -797,7 +847,8 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 			if ord == 0 {
 				caption = firstCaption
 			}
-			if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, get(idx).still); err != nil {
+			sendCtx := sendWithResultRef(ctx, imageResultRef(title, results[idx], indexBase+ord+1))
+			if err := sc.deps.Media.SendImage(sendCtx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, get(idx).still); err != nil {
 				return sent, consumed, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, len(accepted), err)
 			}
 			sent++
@@ -824,7 +875,8 @@ func (sc *searchCmds) sendImageBatch(ctx context.Context, cc *dispatch.CommandCo
 		if i == 0 {
 			caption = firstCaption
 		}
-		if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, p.still); err != nil {
+		sendCtx := sendWithResultRef(ctx, imageResultRef(title, results[i], indexBase+i+1))
+		if err := sc.deps.Media.SendImage(sendCtx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, p.still); err != nil {
 			return sent, consumed, fmt.Errorf("kirim %d/%d gambar gagal: %w", sent, total, err)
 		}
 		sent++
