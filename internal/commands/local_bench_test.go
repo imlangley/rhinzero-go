@@ -36,9 +36,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// localExpectedRouteCount is the runtime.go denominator: 156 source Name
+// localExpectedRouteCount is the runtime.go denominator: 157 source Name
 // literals minus the 3 multipart field names (file, fileToUpload, reqtype).
-const localExpectedRouteCount = 153
+const localExpectedRouteCount = 154
 
 // localBenchHarness is the benchmark-side equivalent of newHarness: it uses
 // testing.TB (the test harness helpers take *testing.T) and keeps every write in
@@ -1106,6 +1106,8 @@ func localRouteCoverage(name string) (string, bool) {
 		return "BenchmarkLocalImageTransforms covers local pixels; ffmpeg/provider media encode is boundary", false
 	case "cekapikey", "update", "reloadevents", "getcmd", "setpp", "addowner", "delowner", "statistic", "offline", "online", "addlinkgc", "listlinkgc", "masuk", "reaction", "rch":
 		return "provider/network/host-tool boundary; operator host/WA action not invoked", true
+	case "aidiag":
+		return "unmeasured: owner-only private diagnostic handler covered by the focused TestAIDiag* suite; WA send boundary", true
 	case "voice", "elevenlabs":
 		return "provider/network/host-tool boundary; TTS/ffmpeg not invoked", true
 	case "ssweb", "tourl", "catbox", "tmpfile", "emojimix", "gtts", "lyrics", "getviewonce":

@@ -153,6 +153,29 @@ func (s *scheduler) runJobTimed(job func(context.Context)) {
 // cancelled reports whether the scheduler has stopped (cancel or close).
 func (s *scheduler) cancelled() bool { return s.ctx.Err() != nil }
 
+// schedulerStatus is the aggregate AI-queue view for the owner diagnostic.
+// Only counts are exposed: chat keys stay private.
+type schedulerStatus struct {
+	Queued  int
+	Busy    int
+	Dropped int
+	Workers int
+	Limit   int
+}
+
+// status copies the AI-lane counters under the same mutex the live path uses.
+func (s *scheduler) status() schedulerStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return schedulerStatus{
+		Queued:  s.aiQueued,
+		Busy:    len(s.aiBusy),
+		Dropped: s.dropped,
+		Workers: schedAIWorkers,
+		Limit:   schedAILimit,
+	}
+}
+
 // drainQueues abandons EVERY queued but un-run callback and releases the lanes'
 // retained channels/maps, so a cancelled scheduler joins with no closure left
 // behind. It is called exactly ONCE by the completion goroutine after all lane

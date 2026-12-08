@@ -12,7 +12,7 @@ import (
 func TestStatusFromProfileSnapshot(t *testing.T) {
 	p := &store.Profile{
 		JID: "628123450001@s.whatsapp.net", PushName: "Budi", Plan: "free",
-		Credits: 100, DailyCredits: 25, DailyWindowKey: "2026-12-03:00",
+		Credits: 100, DailyCredits: 25, PeriodCreditUsed: 15, DailyWindowKey: WIBWindow(time.Now()).Key,
 		XP: 10, AIUsageCount: 9, CommandCount: 7, CreatedAt: 1000, UpdatedAt: 2000,
 	}
 	before := *p

@@ -96,11 +96,11 @@ func statusFromProfile(p *store.Profile, isOwner bool, customTiers map[string]in
 		JID:          p.JID,
 		Name:         p.PushName,
 		AIUsageCount: p.AIUsageCount,
-		PeriodUsed:   p.DailyCredits, // daily_credits stores the remaining allowance
+		PeriodUsed:   p.DailyCredits, // unlimited anomaly only; overwritten below for limited plans
 		TopupBalance: p.Credits,
 		Window:       WIBWindow(time.Now()),
 	}
-	status.Affinity = ResolveAffinity(int(p.XP), isOwner, customTiers)
+	status.Affinity = AffinityForProfile(p.AffinityOverride.String, int(p.XP), isOwner, customTiers)
 	status.Plan = NormalizePlan(p.Plan, isOwner)
 	if isOwner {
 		status.Plan = "owner"
@@ -112,17 +112,18 @@ func statusFromProfile(p *store.Profile, isOwner bool, customTiers map[string]in
 		status.BasePlanLimit = plan.CreditLimit
 		status.AffinityBonus = status.Affinity.DailyCreditBonus
 		status.PlanLimit = plan.CreditLimit + status.AffinityBonus
-		// daily_credits is the remaining allowance for this window; period
-		// used = allowance − remaining, clamped to ≥ 0.
-		remaining := p.DailyCredits
+		// period_credit_used is the authoritative current-window daily usage.
+		// A stale window projects 0 used; the remaining allowance is derived and
+		// clamped, but the used value itself is never reconstructed from it.
+		used := p.PeriodCreditUsed
+		if p.DailyWindowKey != status.Window.Key || used < 0 {
+			used = 0
+		}
+		remaining := int64(status.PlanLimit) - used
 		if remaining < 0 {
 			remaining = 0
 		}
-		periodUsed := int64(status.PlanLimit) - remaining
-		if periodUsed < 0 {
-			periodUsed = 0
-		}
-		status.PeriodUsed = periodUsed
+		status.PeriodUsed = used
 		status.PlanRemaining = remaining
 		status.TotalRemaining = remaining + p.Credits
 	}

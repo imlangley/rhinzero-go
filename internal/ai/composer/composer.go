@@ -269,7 +269,7 @@ func turnBlocks(in ComposeInput) string {
 	if in.Tools != nil && in.Path == ai.PathToolPlanning {
 		lines := []string{"[AVAILABLE TOOL CAPABILITIES]", "Only the following runtime-filtered tools are available on a tool-enabled turn. Do not claim any other command/action is executable; a normal chat answer does not execute it."}
 		for _, spec := range in.Tools {
-			lines = append(lines, fmt.Sprintf("- %s: %s", sanitizeContextSnippet(spec.Name, 64), sanitizeContextSnippet(spec.Description, 140)))
+			lines = append(lines, fmt.Sprintf("- %s:", sanitizeContextSnippet(spec.Name, 64)))
 		}
 		parts = append(parts, strings.Join(lines, "\n"))
 	}

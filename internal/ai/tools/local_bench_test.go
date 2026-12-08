@@ -486,7 +486,7 @@ func localBenchToolBenchmark(name, kind, source string) string {
 
 // TestBenchToolInventory is gated: BENCH_LOCAL=1 requires BENCH_OUT to name an
 // output directory. It writes tool-inventory.json for the production-style
-// catalog (66 bridge + 13 base + lyrics = 80) with permissions and honest
+// catalog (63 bridge + 13 base + lyrics = 77) with permissions and honest
 // local benchmark references, and records every conditional/no-crawl exclusion.
 func TestBenchToolInventory(t *testing.T) {
 	if os.Getenv("BENCH_LOCAL") != "1" {
@@ -550,8 +550,8 @@ func TestBenchToolInventory(t *testing.T) {
 		}
 	}
 	inv.Counts.Total = len(inv.Tools)
-	if inv.Counts.Total != 80 || inv.Counts.Bridge != 66 || inv.Counts.Base != 13 || inv.Counts.Lyrics != 1 {
-		t.Fatalf("inventory counts = %+v, want total 80 (66 bridge + 13 base + 1 lyrics)", inv.Counts)
+	if inv.Counts.Total != 77 || inv.Counts.Bridge != 63 || inv.Counts.Base != 13 || inv.Counts.Lyrics != 1 {
+		t.Fatalf("inventory counts = %+v, want total 77 (63 bridge + 13 base + 1 lyrics)", inv.Counts)
 	}
 
 	for _, d := range actions.All() {

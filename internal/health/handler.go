@@ -95,6 +95,35 @@ func NewHandler(startedAt time.Time, deps Dependencies) *Handler {
 	return &Handler{startedAt: startedAt, version: ver, commit: commit, ttl: ttl, deps: deps}
 }
 
+// CachedSnapshot returns the last computed readiness snapshot without forcing a
+// recompute: cached metadata and summary only, never probe details. It returns
+// nil until /health?details=1 or /readyz has produced one. Checks (and their
+// Details maps, which may hold error text or paths) are omitted, and
+// FailingChecks is copied, so callers cannot read or mutate cached probe data.
+func (h *Handler) CachedSnapshot() *ReadinessSnapshot {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cached == nil {
+		return nil
+	}
+	src := h.cached
+	out := &ReadinessSnapshot{
+		Status:      src.Status,
+		Ready:       src.Ready,
+		Uptime:      src.Uptime,
+		GeneratedAt: src.GeneratedAt,
+		Version:     src.Version,
+		Commit:      src.Commit,
+	}
+	out.Summary.Checks = src.Summary.Checks
+	out.Summary.Failed = src.Summary.Failed
+	out.Summary.Warnings = src.Summary.Warnings
+	if len(src.Summary.FailingChecks) > 0 {
+		out.Summary.FailingChecks = append([]string(nil), src.Summary.FailingChecks...)
+	}
+	return out
+}
+
 // ReadinessSnapshot is the /readyz body (v1 contract + v2 version/commit).
 type ReadinessSnapshot struct {
 	Status      string `json:"status"` // ready | degraded | not_ready

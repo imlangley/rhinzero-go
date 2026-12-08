@@ -142,6 +142,11 @@ type Deps struct {
 	// against the verified member list of THIS chat. handled=false keeps the
 	// plain ReplyText path. nil → always plain.
 	AIMentionReply func(ctx context.Context, env ingest.Envelope, text string) (handled bool, err error)
+
+	// Diagnostics returns one bounded in-RAM runtime snapshot for the owner
+	// .aidiag card. It must not probe a provider, DB or log. nil ⇒ the card
+	// reports every observed metric as unobserved, never healthy.
+	Diagnostics func() RuntimeDiagnostics
 }
 
 // ── Mockable domain surfaces (v1's mythical "handler without a socket") ─────
@@ -662,7 +667,7 @@ func creditLine(st credits.UserCreditStatus) string {
 }
 
 func affinityLabel(st credits.UserCreditStatus) string {
-	if st.Affinity.Tier == credits.TierSoulbound {
+	if st.Affinity.IsOwner {
 		return "Soulbound (Owner)"
 	}
 	return st.Affinity.TierLabel

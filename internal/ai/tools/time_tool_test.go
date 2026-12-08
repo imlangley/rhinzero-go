@@ -81,6 +81,36 @@ func TestTimeWIBBackwardCompatible(t *testing.T) {
 	}
 }
 
+// TestTimeAliasNotOfferedButStillCallable proves the compatibility alias stays
+// registered and executable while only the canonical time tool is offered, so
+// the model receives one time schema instead of two.
+func TestTimeAliasNotOfferedButStillCallable(t *testing.T) {
+	c := fixedTimeCatalog(time.Date(2026, 11, 30, 10, 5, 6, 0, time.UTC))
+	offered := make(map[string]bool)
+	for _, s := range c.AvailableTools(ai.ToolContext{}) {
+		offered[s.Name] = true
+	}
+	if !offered["time_current_time"] {
+		t.Fatal("canonical time_current_time must stay offered")
+	}
+	if offered["get_time_wib"] {
+		t.Fatal("get_time_wib alias must not be offered")
+	}
+
+	if _, ok := c.Get("get_time_wib"); !ok {
+		t.Fatal("get_time_wib alias must stay registered for compatibility")
+	}
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name: "get_time_wib", Arguments: json.RawMessage(`{}`),
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("alias call = %+v err=%v", res, err)
+	}
+	if !strings.Contains(res.Content, "2026-11-30 17:05:06 Monday") || !strings.Contains(res.Content, "WIB / Asia/Jakarta") {
+		t.Fatalf("alias output shape changed: %q", res.Content)
+	}
+}
+
 func TestTimeCurrentTimeRejectsWrongArgTypes(t *testing.T) {
 	c := fixedTimeCatalog(time.Date(2026, 11, 30, 10, 5, 6, 0, time.UTC))
 	for _, args := range []string{`{"timezone":123}`, `{"timezone":["Asia/Jakarta"]}`, `{"format":42}`} {

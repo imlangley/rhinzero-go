@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
@@ -414,8 +416,29 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	// headless runs HandleInboundMessage inline (no stream to decouple from), so
 	// it still exercises the same normalize→admit→dispatch core, synchronously.
 	// It inherits the Boot ctx so a cancelled boot context stops its workers.
+	var sched *scheduler
 	if waSvc != nil {
-		a.sched = newScheduler(ctx, a.Logger)
+		sched = newScheduler(ctx, a.Logger)
+		a.sched = sched
+	}
+	// Owner diagnostic closure: bound after the scheduler exists and before any
+	// inbound dispatch, capturing components directly so a request never reads
+	// mutable App fields across goroutines. Nil components stay honestly absent.
+	if a.pending != nil && a.pending.cmdDeps != nil {
+		deps := a.pending.cmdDeps
+		var catalog *aitools.Catalog
+		if deps.AI != nil {
+			catalog = deps.AI.Tools
+		}
+		startedAt := deps.StartedAt
+		healthH := a.Health
+		deps.Diagnostics = func() commands.RuntimeDiagnostics {
+			var ready *health.ReadinessSnapshot
+			if healthH != nil {
+				ready = healthH.CachedSnapshot()
+			}
+			return buildRuntimeDiagnostics(time.Now(), startedAt, sched, catalog, ready)
+		}
 	}
 
 	// 6.55) Cookie cache (v1 galleryDl.js#syncProviderCookieFiles): the
@@ -466,9 +489,9 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 		}
 	})
 	if waSvc != nil {
-		sendReminder := reminderDelivery(waSvc.Sender().SendProto)
 		jan.Register("personal_reminders", func(jctx context.Context) {
-			_, err := jobs.DispatchDueReminders(jctx, db, sendReminder, time.Now())
+			deliver := reminderOccurrenceDelivery(waSvc.Sender().SendProto, personalReminderPrefix(a))
+			_, err := jobs.DispatchDueReminderOccurrences(jctx, db, deliver, time.Now())
 			if err != nil {
 				a.Logger.Warn("reminder_dispatch_failed", "err", err)
 			}

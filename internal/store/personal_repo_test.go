@@ -39,22 +39,34 @@ func TestUpgradeFromV1SchemaAppliesPersonalTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer.SetMaxOpenConns(1)
+	// Close the raw handle even if a later assertion fails; on Windows an
+	// unclosed handle can block t.TempDir cleanup.
+	t.Cleanup(func() { _ = writer.Close() })
 	db := &DB{writer: writer, reader: writer}
 	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(migrations[0].sql); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
-			INSERT INTO schema_migrations VALUES (1, 'initial normalized schema', 0)`)
+		if _, err := tx.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+			INSERT INTO schema_migrations VALUES (1, 'initial normalized schema', 0)`); err != nil {
+			return err
+		}
+		// Seed the pre-upgrade state with the v1 schema itself: the current
+		// ReserveCredits writes period_credit_used (v12), which this old schema
+		// does not have. A 40/day free allowance with one reserved 1-cost
+		// command leaves daily 39 and no permanent credits, plus a ledger row.
+		if _, err := tx.Exec(`INSERT INTO user_profiles
+			(jid, credits, daily_credits, daily_window_key, created_at, updated_at)
+			VALUES (?, 0, 39, '', 1000000, 1000000)`, "6281@s.whatsapp.net"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO credit_transactions
+			(tx_id, jid, command, cost, daily_used, balance_used, status, created_at, updated_at, expires_at)
+			VALUES (?, ?, ?, 1, 1, 0, 'reserved', 1000000, 1000000, 9000000)`,
+			"tx_v1_seed", "6281@s.whatsapp.net", "rhin")
 		return err
 	}); err != nil {
-		_ = writer.Close()
 		t.Fatal(err)
-	}
-	if _, err := db.ReserveCredits(ctx, ReserveRequest{
-		JID: "6281@s.whatsapp.net", Command: "rhin", Cost: 1, PushName: "Rhin", NowMS: 1_000_000,
-	}); err != nil {
-		t.Fatalf("seed v1 row: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -85,6 +97,15 @@ func TestUpgradeFromV1SchemaAppliesPersonalTables(t *testing.T) {
 	}
 	if credits != 0 || daily != 39 {
 		t.Fatalf("profile credits=%d daily=%d, want 0/39 (40 free - 1 reserved)", credits, daily)
+	}
+	// The v1 ledger reservation survived the upgrade as well.
+	var status string
+	if err := db2.QueryRow(`SELECT status FROM credit_transactions WHERE tx_id = ?`,
+		"tx_v1_seed").Scan(&status); err != nil {
+		t.Fatalf("v1 ledger row lost: %v", err)
+	}
+	if status != "reserved" {
+		t.Fatalf("v1 ledger status = %q, want reserved", status)
 	}
 }
 

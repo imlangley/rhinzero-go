@@ -9,12 +9,17 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
+	"strings"
 )
 
 type migration struct {
 	version int
 	name    string
 	sql     string
+	// fn runs after sql inside the same transaction (backfills that need the
+	// shared WIB/tier policy instead of duplicating it in SQL literals).
+	fn func(*sql.Tx) error
 }
 
 var migrations = []migration{
@@ -302,6 +307,113 @@ ALTER TABLE group_member_stats ADD COLUMN stickers INTEGER NOT NULL DEFAULT 0;
 		// SQL. Additive DDL owned by viewonce_repo.go; no existing row is touched.
 		sql: ViewOnceSchemaSQL,
 	},
+	{
+		version: 12,
+		name:    "canonical daily period usage",
+		// period_credit_used is the authoritative current-window daily usage
+		// (v1 periodCreditUsed); daily_credits stays a compatibility mirror.
+		// The fn adds the column and backfills the OLD basis (plan base +
+		// stored-tier bonus − old mirror) for current-window rows only, never the
+		// new XP-derived bonus, and never the ledger or top-up balance. A column
+		// that already exists without this v12 bookkeeping row is refused (fail
+		// closed) rather than re-backfilled.
+		fn: ensurePeriodCreditUsed,
+	},
+	{
+		version: 13,
+		name:    "recurring reminder series and occurrence metadata",
+		// Wave 2 recurring reminders. A series prematerializes its occurrences
+		// as ordinary personal_reminders rows; the additive columns carry the
+		// series link, 1-based index, optimistic-concurrency version, original
+		// scheduled slot and a cancel/failure reason. Legacy one-shot rows keep
+		// the NOT NULL defaults, so migrations 1..12 and every existing query
+		// stay unchanged.
+		sql: `
+CREATE TABLE reminder_series (
+	series_id       TEXT PRIMARY KEY,
+	owner_jid       TEXT NOT NULL,
+	chat_jid        TEXT NOT NULL,
+	source_chat_jid TEXT NOT NULL DEFAULT '',
+	text            TEXT NOT NULL,
+	schedule        TEXT NOT NULL DEFAULT '',
+	status          TEXT NOT NULL CHECK(status IN ('active','done','cancelled')),
+	total_count     INTEGER NOT NULL DEFAULT 0,
+	first_due_at    INTEGER NOT NULL DEFAULT 0,
+	last_due_at     INTEGER NOT NULL DEFAULT 0,
+	expires_at      INTEGER NOT NULL,
+	created_at      INTEGER NOT NULL,
+	updated_at      INTEGER NOT NULL
+);
+CREATE INDEX idx_reminder_series_owner ON reminder_series(owner_jid, status);
+
+ALTER TABLE personal_reminders ADD COLUMN series_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE personal_reminders ADD COLUMN occurrence_index INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE personal_reminders ADD COLUMN occurrence_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE personal_reminders ADD COLUMN scheduled_due_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE personal_reminders ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX idx_personal_reminders_series ON personal_reminders(series_id, occurrence_index);
+`,
+	},
+}
+
+// ensurePeriodCreditUsed applies the additive v12 column and backfill in the
+// pending-migration transaction. v12's DDL, its backfill and its
+// schema_migrations row commit together (see migrate), so a pre-existing
+// period_credit_used column without the v12 ledger row can only come from a
+// half-applied or tampered database: fail closed instead of re-running the
+// old-basis backfill, which would overwrite real canonical usage with a smaller
+// derived value.
+func ensurePeriodCreditUsed(tx *sql.Tx) error {
+	var columns int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('user_profiles')
+		WHERE name = 'period_credit_used'`).Scan(&columns); err != nil {
+		return fmt.Errorf("store: inspect period usage column: %w", err)
+	}
+	if columns > 0 {
+		return fmt.Errorf("store: migration 12 refused: period_credit_used exists without its migration record")
+	}
+	if _, err := tx.Exec(`ALTER TABLE user_profiles
+		ADD COLUMN period_credit_used INTEGER NOT NULL DEFAULT 0 CHECK(period_credit_used >= 0)`); err != nil {
+		return fmt.Errorf("store: add period usage column: %w", err)
+	}
+	return backfillPeriodCreditUsed(tx)
+}
+
+// backfillPeriodCreditUsed fills the new column from the old allowance basis.
+// The CASE literals come from the policy tables, so no second copy of plan
+// limits or tier bonuses can drift. Stale/empty windows keep the default 0; a
+// mirror above the old allowance records 0 used (conservative legacy
+// undergrant); a negative mirror becomes real debt instead of being erased.
+func backfillPeriodCreditUsed(tx *sql.Tx) error {
+	w := wibWindow(nowMillis())
+
+	plans := make([]string, 0, len(planLimits))
+	for p := range planLimits {
+		plans = append(plans, p)
+	}
+	sort.Strings(plans)
+	var base strings.Builder
+	base.WriteString("CASE plan")
+	for _, p := range plans {
+		fmt.Fprintf(&base, " WHEN '%s' THEN %d", p, planLimits[p])
+	}
+	base.WriteString(" ELSE 40 END")
+
+	var bonus strings.Builder
+	bonus.WriteString("CASE lower(trim(COALESCE(affinity_override, '')))")
+	for _, tier := range affinityTierOrder {
+		fmt.Fprintf(&bonus, " WHEN '%s' THEN %d", tier, affinityBonusByTier[tier])
+	}
+	bonus.WriteString(" ELSE 0 END")
+
+	q := fmt.Sprintf(`UPDATE user_profiles
+		SET period_credit_used = MAX(0, (%s) + (%s) - daily_credits)
+		WHERE daily_window_key = ?`, base.String(), bonus.String())
+	if _, err := tx.Exec(q, w.Key); err != nil {
+		return fmt.Errorf("store: backfill period usage: %w", err)
+	}
+	return nil
 }
 
 // migrate applies pending migrations in order, each in its own transaction.
@@ -322,8 +434,15 @@ func migrate(ctx context.Context, db *DB) error {
 			if m.version <= current {
 				continue
 			}
-			if _, err := tx.Exec(m.sql); err != nil {
-				return fmt.Errorf("store: apply migration %d (%s): %w", m.version, m.name, err)
+			if m.sql != "" {
+				if _, err := tx.Exec(m.sql); err != nil {
+					return fmt.Errorf("store: apply migration %d (%s): %w", m.version, m.name, err)
+				}
+			}
+			if m.fn != nil {
+				if err := m.fn(tx); err != nil {
+					return fmt.Errorf("store: migration %d (%s) backfill: %w", m.version, m.name, err)
+				}
 			}
 			if _, err := tx.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
 				m.version, m.name, nowMillis()); err != nil {

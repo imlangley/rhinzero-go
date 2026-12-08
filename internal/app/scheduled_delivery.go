@@ -4,16 +4,81 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/jobs"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
+
+// reminderOccurrenceDelivery is the structured counterpart of reminderDelivery.
+// A legacy one-shot (SeriesID == "") is delivered as the same plain conversation
+// text; a recurring-series occurrence is delivered as a native-flow notification
+// with snooze/done/cancel-series buttons carrying the live command prefix, so a
+// tap routes through the normal inbound parser.
+func reminderOccurrenceDelivery(send func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wa.SendResult, error), prefix string) jobs.OccurrenceSendFunc {
+	if prefix == "" {
+		prefix = "."
+	}
+	return func(ctx context.Context, d jobs.ReminderDelivery) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		jid, err := types.ParseJID(d.Reminder.ChatJID)
+		if err != nil || jid.User == "" || (jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) {
+			return errors.New("app: reminder target is not a personal chat")
+		}
+		if send == nil || d.MessageID == "" {
+			return errors.New("app: reminder transport or message ID unavailable")
+		}
+		if d.Reminder.SeriesID == "" {
+			_, err := send(ctx, jid, &waE2E.Message{Conversation: proto.String(d.Text)}, &whatsmeow.SendRequestExtra{ID: d.MessageID})
+			if err != nil {
+				return fmt.Errorf("app: reminder send: %w", err)
+			}
+			return nil
+		}
+		version := strconv.FormatInt(d.Reminder.OccurrenceVersion, 10)
+		body := d.Text + "\n\n" + fmt.Sprintf("Reminder berulang %s • ke-%d", d.Reminder.SeriesID, d.Reminder.OccurrenceIndex)
+		msg, err := interactive.BuildNativeFlowQuickReplies("REMINDER", body, "", []interactive.QuickReply{
+			{Title: "Tunda 15 menit", ID: prefix + "remind snooze " + d.Reminder.ReminderID + " " + version},
+			{Title: "Selesai", ID: prefix + "remind done " + d.Reminder.ReminderID + " " + version},
+			{Title: "Batal seri", ID: prefix + "remind cancelseries " + d.Reminder.SeriesID},
+		})
+		if err != nil {
+			return fmt.Errorf("app: reminder notification build: %w", err)
+		}
+		extra := interactive.SendRequestExtraOf(jid, msg)
+		extra.ID = d.MessageID
+		if _, err := send(ctx, jid, msg, &extra); err != nil {
+			if wa.IsSendAmbiguous(err) {
+				return errors.Join(jobs.ErrAmbiguousReminderDelivery, fmt.Errorf("app: reminder notification send: %w", err))
+			}
+			return fmt.Errorf("app: reminder notification send: %w", err)
+		}
+		return nil
+	}
+}
+
+// personalReminderPrefix resolves the live command prefix used by reminder
+// notification buttons, falling back to "." like v1 and the inbound default.
+func personalReminderPrefix(a *App) string {
+	if a != nil && a.ConfigMgr != nil {
+		if snap := a.ConfigMgr.Snapshot(); snap != nil && len(snap.Cfg.Prefixes) > 0 {
+			if p := strings.TrimSpace(snap.Cfg.Prefixes[0]); p != "" {
+				return p
+			}
+		}
+	}
+	return "."
+}
 
 func reminderDelivery(send func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wa.SendResult, error)) jobs.SendFunc {
 	return func(ctx context.Context, chat, id, text string) error {

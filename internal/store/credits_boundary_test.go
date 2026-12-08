@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -94,8 +95,9 @@ func TestReserveReturnsActualBuckets(t *testing.T) {
 }
 
 // TestReserveOverflowSafeAvailableBalance proves the combined-bucket check
-// never wraps: two buckets whose naive sum overflows int64 still fund a
-// representable cost, and one credit past the real total is denied.
+// never wraps: remaining + permanent credits is one credit past MaxInt64 if
+// summed naively, yet a MaxInt64 cost is affordable and one credit past the
+// real total is denied.
 func TestReserveOverflowSafeAvailableBalance(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
@@ -103,23 +105,33 @@ func TestReserveOverflowSafeAvailableBalance(t *testing.T) {
 	if _, err := db.GetOrCreateProfile(ctx, jid, ""); err != nil {
 		t.Fatal(err)
 	}
-	// credits + daily == 1<<63, which overflows a signed int64 if summed
-	// naively. Pin the window key so no rollover resets the daily bucket.
-	execWrite(t, db, `UPDATE user_profiles SET credits = ?, daily_credits = ?, daily_window_key = ? WHERE jid = ?`,
-		int64(1<<62), int64(1<<62), wibWindow(nowMillis()).Key, jid)
+	// remaining (40) + credits (MaxInt64-20) overflows a signed int64 if summed.
+	const remaining = int64(40)
+	if err := db.SetDailyCredits(ctx, jid, remaining, wibWindow(nowMillis()).Key); err != nil {
+		t.Fatal(err)
+	}
+	creditBalance := int64(math.MaxInt64) - 20
+	if err := db.AddCredits(ctx, jid, creditBalance); err != nil {
+		t.Fatal(err)
+	}
 
-	// Cost 1<<62 is affordable (daily pays it whole). A naive sum would have
-	// wrapped negative and wrongly denied this.
-	res, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Cost: int64(1 << 62)})
+	// Cost MaxInt64 is affordable (daily pays 40, topup the rest). A naive sum
+	// would have wrapped negative and wrongly denied this.
+	cost := int64(math.MaxInt64)
+	res, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Cost: cost})
 	if err != nil {
 		t.Fatalf("affordable large reserve: %v", err)
 	}
-	if res.DailyUsed != 1<<62 || res.BalanceUsed != 0 {
-		t.Fatalf("buckets = %d/%d, want daily-paid %d/0", res.DailyUsed, res.BalanceUsed, int64(1<<62))
+	if res.DailyUsed != remaining || res.BalanceUsed != cost-remaining {
+		t.Fatalf("buckets = %d/%d, want daily-paid %d/%d", res.DailyUsed, res.BalanceUsed, remaining, cost-remaining)
 	}
-	// Now daily=0, credits=1<<62. One credit past the real total must be denied.
-	if _, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Cost: int64(1<<62) + 1}); !errors.Is(err, ErrInsufficientCredits) {
+	// Now daily=0, credits=20. One credit past the real total must be denied;
+	// the exact edge is payable from the permanent bucket.
+	if _, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Cost: 21}); !errors.Is(err, ErrInsufficientCredits) {
 		t.Fatalf("oversized reserve err = %v, want ErrInsufficientCredits", err)
+	}
+	if _, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Cost: 20}); err != nil {
+		t.Fatalf("exact-edge reserve: %v", err)
 	}
 }
 

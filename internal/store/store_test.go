@@ -55,50 +55,115 @@ func TestOpenTwiceMigrationIdempotent(t *testing.T) {
 
 func TestLaterMigrationsApplyOnceToExistingVersionSixDB(t *testing.T) {
 	ctx := context.Background()
-	db := newTestDB(t)
-	if err := db.WriteTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DROP TABLE global_badwords`); err != nil {
+	path := filepath.Join(t.TempDir(), "app.sqlite")
+
+	// Build a genuine version-6 database by applying the shipped migrations 1..6
+	// to a raw scratch SQLite file (a real old deployment shape). Starting from
+	// the latest schema and dropping artifacts does NOT simulate this: it leaves
+	// the v12 period_credit_used column without its bookkeeping row, which v12
+	// must (and does) fail closed on.
+	writer, err := openSQLite(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = writer.Close() })
+	old := &DB{writer: writer, reader: writer}
+	if err := old.WriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`ALTER TABLE group_member_stats DROP COLUMN commands`); err != nil {
+		for i := 0; i < 6; i++ {
+			m := migrations[i]
+			if m.sql != "" {
+				if _, err := tx.Exec(m.sql); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, 0)`,
+				m.version, m.name); err != nil {
+				return err
+			}
+		}
+		// Old profile + ledger row the upgrade must preserve untouched.
+		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, credits, daily_credits, created_at, updated_at)
+			VALUES (?, 0, 39, 1, 1)`, "6281@s.whatsapp.net"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`ALTER TABLE group_member_stats DROP COLUMN stickers`); err != nil {
-			return err
-		}
-		// A genuine version-6 database predates the migration-9/10 artifacts too;
-		// newTestDB migrated fully first, so drop them to simulate the old schema.
-		if _, err := tx.Exec(`DROP TABLE IF EXISTS bot_actions`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DROP TABLE IF EXISTS user_facts`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`DELETE FROM schema_migrations WHERE version >= 7`)
+		_, err := tx.Exec(`INSERT INTO credit_transactions
+			(tx_id, jid, command, cost, daily_used, balance_used, status, created_at, updated_at, expires_at)
+			VALUES ('tx_v6', '6281@s.whatsapp.net', 'rhin', 1, 1, 0, 'reserved', 1, 1, 9000)`)
 		return err
 	}); err != nil {
-		t.Fatalf("reset post-6 migration fixture: %v", err)
+		t.Fatalf("build version-6 fixture: %v", err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
 	}
 
+	versions := len(migrations) // v7..v12 must be applied exactly once on top of v6
 	for run := 1; run <= 2; run++ {
-		if err := migrate(ctx, db); err != nil {
-			t.Fatalf("migration run %d: %v", run, err)
+		db, err := Open(ctx, Options{AppDataPath: path})
+		if err != nil {
+			t.Fatalf("open run %d: %v", run, err)
 		}
-		var rows int
-		if err := db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM schema_migrations WHERE version >= 7`).Scan(&rows); err != nil {
-			t.Fatalf("read migration-7+ ledger: %v", err)
+		var got, rows int
+		if err := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&got); err != nil {
+			db.Close()
+			t.Fatalf("read version run %d: %v", run, err)
 		}
-		if want := len(migrations) - 6; rows != want {
-			t.Fatalf("migration-7+ ledger rows after run %d = %d, want %d", run, rows, want)
+		if got != versions {
+			db.Close()
+			t.Fatalf("schema version after run %d = %d, want %d", run, got, versions)
+		}
+		if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&rows); err != nil {
+			db.Close()
+			t.Fatalf("count migrations run %d: %v", run, err)
+		}
+		if rows != versions {
+			db.Close()
+			t.Fatalf("migration rows after run %d = %d, want %d", run, rows, versions)
 		}
 		var table int
-		if err := db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'global_badwords'`).Scan(&table); err != nil {
-			t.Fatalf("read migration-7 table: %v", err)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'global_badwords'`).Scan(&table); err != nil {
+			db.Close()
+			t.Fatalf("read v7 table run %d: %v", run, err)
 		}
 		if table != 1 {
-			t.Fatalf("global_badwords tables after run %d = %d, want 1", run, table)
+			db.Close()
+			t.Fatalf("global_badwords after run %d = %d, want 1", run, table)
+		}
+		var col int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('user_profiles') WHERE name = 'period_credit_used'`).Scan(&col); err != nil {
+			db.Close()
+			t.Fatalf("read v12 column run %d: %v", run, err)
+		}
+		if col != 1 {
+			db.Close()
+			t.Fatalf("period_credit_used column after run %d = %d, want 1", run, col)
+		}
+		var credits, daily int64
+		if err := db.QueryRow(`SELECT credits, daily_credits FROM user_profiles WHERE jid = ?`, "6281@s.whatsapp.net").
+			Scan(&credits, &daily); err != nil {
+			db.Close()
+			t.Fatalf("old profile run %d: %v", run, err)
+		}
+		if credits != 0 || daily != 39 {
+			db.Close()
+			t.Fatalf("old profile run %d credits=%d daily=%d, want 0/39", run, credits, daily)
+		}
+		var ledger int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM credit_transactions WHERE tx_id = 'tx_v6'`).Scan(&ledger); err != nil {
+			db.Close()
+			t.Fatalf("old ledger run %d: %v", run, err)
+		}
+		if ledger != 1 {
+			db.Close()
+			t.Fatalf("old ledger row run %d = %d, want 1", run, ledger)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("close run %d: %v", run, err)
 		}
 	}
 }

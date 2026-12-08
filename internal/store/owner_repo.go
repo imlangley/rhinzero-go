@@ -67,10 +67,7 @@ func knownPlan(plan string) bool {
 }
 
 // knownTier reports whether tier is one of the canonical affinity keys.
-func knownTier(tier string) bool {
-	_, ok := affinityCreditBonus[strings.ToLower(strings.TrimSpace(tier))]
-	return ok
-}
+func knownTier(tier string) bool { return AffinityTierValid(tier) }
 
 // SetPlan sets one profile's plan, creating the row when absent (v1
 // appData.setPlan upsert). Only plan + updated_at move.
@@ -90,7 +87,9 @@ func (db *DB) SetPlan(ctx context.Context, jid, plan string) error {
 			key, plan, now, now); err != nil {
 			return fmt.Errorf("store: set plan: %w", err)
 		}
-		return nil
+		// Plan changes move the limit, never the spent amount; the mirror is
+		// refreshed in the same transaction when the row is in the current window.
+		return refreshDailyMirrorTx(tx, key, now, db.affinityThresholds())
 	})
 }
 
@@ -114,8 +113,33 @@ func (db *DB) SetAffinityOverride(ctx context.Context, jid, tier string) error {
 			key, normalized, now, now); err != nil {
 			return fmt.Errorf("store: set affinity override: %w", err)
 		}
-		return nil
+		// The explicit tier moves the limit only; usage/topup stay untouched.
+		return refreshDailyMirrorTx(tx, key, now, db.affinityThresholds())
 	})
+}
+
+// refreshDailyMirrorTx rewrites daily_credits from the canonical usage when the
+// profile is in the current window. It never resets usage, topup or the window.
+func refreshDailyMirrorTx(tx *sql.Tx, jid string, now int64, thresholds map[string]int) error {
+	var plan, override, windowKey string
+	var xp, used int64
+	if err := tx.QueryRow(`SELECT plan, COALESCE(affinity_override, ''), xp,
+		period_credit_used, daily_window_key FROM user_profiles WHERE jid = ?`, jid).
+		Scan(&plan, &override, &xp, &used, &windowKey); err != nil {
+		return fmt.Errorf("store: load profile for mirror: %w", err)
+	}
+	if windowKey != wibWindow(now).Key {
+		return nil
+	}
+	mirror := effectiveDailyAllowance(plan, override, int(xp), thresholds) - used
+	if mirror < 0 {
+		mirror = 0
+	}
+	if _, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, updated_at = ? WHERE jid = ?`,
+		mirror, now, jid); err != nil {
+		return fmt.Errorf("store: refresh daily mirror: %w", err)
+	}
+	return nil
 }
 
 // AddTopupCredit adds permanent credit and journals the adjustment as one
@@ -171,8 +195,9 @@ func (db *DB) AddTopupCredit(ctx context.Context, jid string, amount int64, reas
 }
 
 // ResetDailyWindow resets the caller's 12h allowance to the effective plan
-// limit (plan + stored affinity bonus) and pins the current WIB window key.
-// Permanent credits and open reservations are deliberately left alone.
+// limit (plan + resolved stored/XP tier bonus), pins the current WIB window key
+// and clears canonical usage. Permanent credits and open reservations are
+// deliberately left alone.
 func (db *DB) ResetDailyWindow(ctx context.Context, jid string) error {
 	key, err := validateUserJID(jid)
 	if err != nil {
@@ -183,16 +208,18 @@ func (db *DB) ResetDailyWindow(ctx context.Context, jid string) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
 		var plan string
 		var override sql.NullString
-		err := tx.QueryRow(`SELECT plan, affinity_override FROM user_profiles WHERE jid = ?`,
-			key).Scan(&plan, &override)
+		var xp int64
+		err := tx.QueryRow(`SELECT plan, affinity_override, xp FROM user_profiles WHERE jid = ?`,
+			key).Scan(&plan, &override, &xp)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("store: load plan: %w", err)
 		}
-		if _, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, daily_window_key = ?, updated_at = ?
-			WHERE jid = ?`, effectiveDailyAllowance(plan, override.String), w.Key, now, key); err != nil {
+		allowance := effectiveDailyAllowance(plan, override.String, int(xp), db.affinityThresholds())
+		if _, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, period_credit_used = 0,
+			daily_window_key = ?, updated_at = ? WHERE jid = ?`, allowance, w.Key, now, key); err != nil {
 			return fmt.Errorf("store: reset daily window: %w", err)
 		}
 		return nil

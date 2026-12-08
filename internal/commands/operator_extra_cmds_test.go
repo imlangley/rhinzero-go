@@ -297,6 +297,10 @@ func TestOperatorExtraCostContract(t *testing.T) {
 		{"rgbatohex", 1, "rgbatohex falls back to 1"},
 		{"change", 1, "change falls back to 1"},
 		{"rch", 1, "rch falls back to 1"},
+		// New Go owner-only diagnostic (not a v1 feature): no cost-table entry,
+		// so the fallback is 1. Owner bypass makes the real charge zero and
+		// non-owners are denied before credit reserve.
+		{"aidiag", 1, "aidiag (new Go owner-only diagnostic) has no table entry; fallback 1, owner bypass => no actual charge"},
 		{"setpp", 1, "owner.js:1257 canonical; no cost entry in featureCosts.js:1-191, fallback 1 (:193-199)"},
 	}
 	for _, tc := range cases {

@@ -55,9 +55,14 @@ var ErrPersonalCapReached = errors.New("store: personal item limit reached")
 // caller that also passes "".
 var ErrInvalidOwner = errors.New("store: personal owner is empty")
 
-// ErrItemOutOfRange is returned by MarkChecklistItemDone when the 1-based
-// position names no item on the checklist.
+// ErrItemOutOfRange is returned by MarkChecklistItemDone and DeleteChecklistItem
+// when the 1-based position names no item on the checklist.
 var ErrItemOutOfRange = errors.New("store: checklist item out of range")
+
+// ErrPersonalNoChange is returned by MarkChecklistItemDone when the item exists
+// but is already done (v1 silently rewrote doneAt and the caller billed a second
+// success). Callers map it to a no-charge receipt instead of an error.
+var ErrPersonalNoChange = errors.New("store: checklist item already done")
 
 var (
 	reminderIDPattern  = regexp.MustCompile(`^rmd_[a-f0-9]{8}$`)
@@ -106,17 +111,27 @@ type Reminder struct {
 	CreatedAt     int64
 	UpdatedAt     int64
 	SentAt        int64 // 0 == NULL
+
+	// Recurring-series metadata (migration 13). Legacy one-shot rows keep the
+	// zero values below, so every existing query and caller stays compatible.
+	SeriesID          string // "" == legacy one-shot
+	OccurrenceIndex   int    // 1-based position within the series
+	OccurrenceVersion int64  // optimistic-concurrency guard, bumped by snooze/done
+	ScheduledDueAt    int64  // original slot; snooze moves DueAt but not this
+	CancelReason      string // "" unless cancelled/failed-with-reason
 }
 
 const reminderColumns = `reminder_id, owner_jid, chat_jid, source_chat_jid, text, due_at,
-	time_zone, status, attempts, last_error, claimed_at, next_attempt_at, created_at, updated_at, sent_at`
+	time_zone, status, attempts, last_error, claimed_at, next_attempt_at, created_at, updated_at, sent_at,
+	series_id, occurrence_index, occurrence_version, scheduled_due_at, cancel_reason`
 
 func scanReminder(row interface{ Scan(...any) error }) (Reminder, error) {
 	var r Reminder
 	var sent sql.NullInt64
 	if err := row.Scan(&r.ReminderID, &r.OwnerJID, &r.ChatJID, &r.SourceChatJID, &r.Text,
 		&r.DueAt, &r.TimeZone, &r.Status, &r.Attempts, &r.LastError, &r.ClaimedAt,
-		&r.NextAttemptAt, &r.CreatedAt, &r.UpdatedAt, &sent); err != nil {
+		&r.NextAttemptAt, &r.CreatedAt, &r.UpdatedAt, &sent,
+		&r.SeriesID, &r.OccurrenceIndex, &r.OccurrenceVersion, &r.ScheduledDueAt, &r.CancelReason); err != nil {
 		return r, err
 	}
 	if sent.Valid {
@@ -167,7 +182,7 @@ func (db *DB) CreateReminder(ctx context.Context, in CreateReminderInput, now in
 			return ErrPersonalCapReached
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO personal_reminders (`+reminderColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', 0, 0, 0, '')`,
 			r.ReminderID, r.OwnerJID, r.ChatJID, r.SourceChatJID, r.Text, r.DueAt,
 			r.TimeZone, r.Status, r.Attempts, r.LastError, r.ClaimedAt, r.NextAttemptAt,
 			r.CreatedAt, r.UpdatedAt)
@@ -252,7 +267,20 @@ func (db *DB) finishReminder(ctx context.Context, ownerJID, reminderID, status s
 		if n == 0 {
 			return ErrNotFound
 		}
-		return nil
+		// A series occurrence closed/cancelled through the legacy one-shot path
+		// (delete/batal/done) may finish its parent series; a legacy row has an
+		// empty series id and is left untouched.
+		var seriesID string
+		if err := tx.QueryRowContext(ctx, `SELECT series_id FROM personal_reminders WHERE reminder_id = ?`, reminderID).Scan(&seriesID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return fmt.Errorf("store: load finished reminder series: %w", err)
+		}
+		if seriesID == "" {
+			return nil
+		}
+		return refreshReminderSeriesDone(ctx, tx, seriesID, now)
 	})
 }
 
@@ -322,14 +350,33 @@ func (db *DB) ClaimReminder(ctx context.Context, reminderID string, now int64) (
 // at-least-once delivery and is not hidden by relabelling the row).
 func (db *DB) MarkReminderSent(ctx context.Context, reminderID string, now int64) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE personal_reminders
+		res, err := tx.ExecContext(ctx, `UPDATE personal_reminders
 			SET status = ?, sent_at = ?, updated_at = ?, last_error = '', claimed_at = 0
 			WHERE reminder_id = ? AND status = ?`,
 			ReminderSent, now, now, reminderID, ReminderSending)
 		if err != nil {
 			return fmt.Errorf("store: mark reminder sent: %w", err)
 		}
-		return nil
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: mark reminder sent rows: %w", err)
+		}
+		if n == 0 {
+			return nil // idempotent: nothing was in 'sending'
+		}
+		// A series occurrence completing may finish the whole series. Legacy
+		// one-shots have series_id '' and are left as-is.
+		var seriesID string
+		if err := tx.QueryRowContext(ctx, `SELECT series_id FROM personal_reminders WHERE reminder_id = ?`, reminderID).Scan(&seriesID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return fmt.Errorf("store: load sent reminder series: %w", err)
+		}
+		if seriesID == "" {
+			return nil
+		}
+		return refreshReminderSeriesDone(ctx, tx, seriesID, now)
 	})
 }
 
@@ -342,7 +389,7 @@ func (db *DB) MarkReminderSent(ctx context.Context, reminderID string, now int64
 // the send was in flight, the failure must not resurrect it as 'pending'.
 func (db *DB) ReleaseReminderFailure(ctx context.Context, reminderID, lastError string, nextAttemptAt, now int64) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE personal_reminders
+		res, err := tx.ExecContext(ctx, `UPDATE personal_reminders
 			SET attempts = attempts + 1,
 			    status = CASE WHEN attempts + 1 >= ? THEN ? ELSE ? END,
 			    last_error = ?,
@@ -355,19 +402,44 @@ func (db *DB) ReleaseReminderFailure(ctx context.Context, reminderID, lastError 
 		if err != nil {
 			return fmt.Errorf("store: release reminder: %w", err)
 		}
-		return nil
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: release reminder rows: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		// A series occurrence that just exhausted its retries may finish the
+		// series; a retry that went back to pending leaves a live row, so the
+		// refresh is a no-op. Legacy one-shots do not query the series table.
+		var seriesID string
+		if err := tx.QueryRowContext(ctx, `SELECT series_id FROM personal_reminders WHERE reminder_id = ?`, reminderID).Scan(&seriesID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return fmt.Errorf("store: load released reminder series: %w", err)
+		}
+		if seriesID == "" {
+			return nil
+		}
+		return refreshReminderSeriesDone(ctx, tx, seriesID, now)
 	})
 }
 
-// RecoverStaleReminders returns crash-abandoned 'sending' rows (claimed before
-// staleBefore) to 'pending' and reports how many were recovered. v1 had no
-// recovery: a crash mid-send lost the reminder permanently.
+// RecoverStaleReminders returns crash-abandoned legacy 'sending' rows (claimed
+// before staleBefore) to 'pending' and reports how many legacy rows were
+// recovered. v1 had no recovery: a crash mid-send lost the reminder permanently.
+//
+// Series occurrences are different: a crash after the claim cannot prove the
+// message did not reach the chat, so replaying one would duplicate a possibly
+// delivered reminder. They fail closed with an explicit reason and are NOT
+// counted as "recovered" (that count keeps the legacy contract).
 func (db *DB) RecoverStaleReminders(ctx context.Context, staleBefore, now int64) (int64, error) {
 	var recovered int64
 	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE personal_reminders
 			SET status = ?, claimed_at = 0, updated_at = ?
-			WHERE status = ? AND claimed_at > 0 AND claimed_at <= ?`,
+			WHERE status = ? AND claimed_at > 0 AND claimed_at <= ? AND series_id = ''`,
 			ReminderPending, now, ReminderSending, staleBefore)
 		if err != nil {
 			return fmt.Errorf("store: recover stale reminders: %w", err)
@@ -375,6 +447,21 @@ func (db *DB) RecoverStaleReminders(ctx context.Context, staleBefore, now int64)
 		recovered, err = res.RowsAffected()
 		if err != nil {
 			return fmt.Errorf("store: recover stale rows: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE personal_reminders
+			SET status = ?, cancel_reason = ?, attempts = ?, claimed_at = 0, updated_at = ?
+			WHERE status = ? AND claimed_at > 0 AND claimed_at <= ? AND series_id <> ''`,
+			ReminderFailed, ReminderCancelCrashUnknown, MaxReminderSendAttempts, now,
+			ReminderSending, staleBefore); err != nil {
+			return fmt.Errorf("store: fail stale series occurrences: %w", err)
+		}
+		// Any series left without a live occurrence is finished.
+		if _, err := tx.ExecContext(ctx, `UPDATE reminder_series SET status = ?, updated_at = ?
+			WHERE status = ? AND NOT EXISTS (
+				SELECT 1 FROM personal_reminders r
+				WHERE r.series_id = reminder_series.series_id AND r.status IN (?, ?))`,
+			ReminderSeriesDone, now, ReminderSeriesActive, ReminderPending, ReminderSending); err != nil {
+			return fmt.Errorf("store: finish recovered series: %w", err)
 		}
 		return nil
 	})
@@ -484,6 +571,29 @@ func (db *DB) ListChecklists(ctx context.Context, ownerJID string, limit int) ([
 	return out, rows.Err()
 }
 
+// GetChecklist returns one owner's non-archived checklist (active or done) with
+// its items in position order. A foreign, archived or unknown id yields
+// ErrNotFound, so a caller can never probe another owner's rows or the shape of
+// an id it does not hold.
+func (db *DB) GetChecklist(ctx context.Context, ownerJID, checklistID string) (Checklist, error) {
+	var c Checklist
+	row := db.QueryRowContext(ctx, `SELECT checklist_id, owner_jid, title, status, created_at, updated_at
+		FROM personal_checklists WHERE checklist_id = ? AND owner_jid = ? AND status IN (?, ?)`,
+		checklistID, ownerJID, ChecklistActive, ChecklistDone)
+	if err := row.Scan(&c.ChecklistID, &c.OwnerJID, &c.Title, &c.Status, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Checklist{}, ErrNotFound
+		}
+		return Checklist{}, fmt.Errorf("store: get checklist: %w", err)
+	}
+	items, err := loadChecklistItems(ctx, db, c.ChecklistID)
+	if err != nil {
+		return Checklist{}, err
+	}
+	c.Items = items
+	return c, nil
+}
+
 // checklistQuerier is the shared read surface of *sql.DB and *sql.Tx, so the
 // item loader serves both the list path and the in-transaction tick path.
 type checklistQuerier interface {
@@ -515,9 +625,10 @@ func loadChecklistItems(ctx context.Context, q checklistQuerier, checklistID str
 }
 
 // MarkChecklistItemDone ticks one 1-based item and flips the checklist to
-// 'done' when every item is done (v1 markChecklistItemDone). A missing active
-// checklist yields ErrNotFound; a position outside the item list yields
-// ErrItemOutOfRange.
+// 'done' when every item is done (v1 markChecklistItemDone). A missing/foreign
+// or already-done checklist yields ErrNotFound; a position outside the item list
+// yields ErrItemOutOfRange; an item that is already done yields
+// ErrPersonalNoChange with no write, so a repeat tap is not billed twice.
 func (db *DB) MarkChecklistItemDone(ctx context.Context, ownerJID, checklistID string, position int, now int64) (Checklist, error) {
 	var out Checklist
 	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
@@ -532,7 +643,7 @@ func (db *DB) MarkChecklistItemDone(ctx context.Context, ownerJID, checklistID s
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE personal_checklist_items
 			SET done = 1, done_at = ?
-			WHERE checklist_id = ? AND position = ?`, now, checklistID, position)
+			WHERE checklist_id = ? AND position = ? AND done = 0`, now, checklistID, position)
 		if err != nil {
 			return fmt.Errorf("store: tick checklist item: %w", err)
 		}
@@ -541,7 +652,18 @@ func (db *DB) MarkChecklistItemDone(ctx context.Context, ownerJID, checklistID s
 			return fmt.Errorf("store: tick checklist item rows: %w", err)
 		}
 		if n == 0 {
-			return ErrItemOutOfRange
+			// No row changed: either the position is absent, or the item is
+			// already done. Distinguish so a repeat tap is a no-charge no-op,
+			// not a fabricated out-of-range error.
+			var exists int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM personal_checklist_items
+				WHERE checklist_id = ? AND position = ?`, checklistID, position).Scan(&exists); err != nil {
+				return fmt.Errorf("store: check checklist item: %w", err)
+			}
+			if exists == 0 {
+				return ErrItemOutOfRange
+			}
+			return ErrPersonalNoChange
 		}
 		var remaining int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM personal_checklist_items
@@ -550,6 +672,65 @@ func (db *DB) MarkChecklistItemDone(ctx context.Context, ownerJID, checklistID s
 		}
 		if remaining == 0 {
 			out.Status = ChecklistDone
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE personal_checklists SET status = ?, updated_at = ?
+			WHERE checklist_id = ?`, out.Status, now, checklistID); err != nil {
+			return fmt.Errorf("store: update checklist: %w", err)
+		}
+		out.UpdatedAt = now
+		items, err := loadChecklistItems(ctx, tx, checklistID)
+		if err != nil {
+			return err
+		}
+		out.Items = items
+		return nil
+	})
+	return out, err
+}
+
+// DeleteChecklistItem physically removes one 1-based item from an owner's
+// active or done checklist in one transaction. Item positions are never
+// renumbered, so an old tap that names position N keeps addressing the same
+// item (or reports it deleted) instead of silently hitting the next one. When
+// the last item is removed the checklist is archived; otherwise its status is
+// recomputed from the remaining items. A foreign/archived checklist yields
+// ErrNotFound; a missing position yields ErrItemOutOfRange with no changes.
+func (db *DB) DeleteChecklistItem(ctx context.Context, ownerJID, checklistID string, position int, now int64) (Checklist, error) {
+	var out Checklist
+	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		row := tx.QueryRowContext(ctx, `SELECT checklist_id, owner_jid, title, status, created_at, updated_at
+			FROM personal_checklists WHERE checklist_id = ? AND owner_jid = ? AND status IN (?, ?)`,
+			checklistID, ownerJID, ChecklistActive, ChecklistDone)
+		if err := row.Scan(&out.ChecklistID, &out.OwnerJID, &out.Title, &out.Status, &out.CreatedAt, &out.UpdatedAt); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("store: load checklist: %w", err)
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM personal_checklist_items
+			WHERE checklist_id = ? AND position = ?`, checklistID, position)
+		if err != nil {
+			return fmt.Errorf("store: delete checklist item: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: delete checklist item rows: %w", err)
+		}
+		if n == 0 {
+			return ErrItemOutOfRange
+		}
+		var remaining, remainingDone int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(done), 0)
+			FROM personal_checklist_items WHERE checklist_id = ?`, checklistID).Scan(&remaining, &remainingDone); err != nil {
+			return fmt.Errorf("store: count checklist items: %w", err)
+		}
+		switch {
+		case remaining == 0:
+			out.Status = ChecklistArchived
+		case remainingDone == remaining:
+			out.Status = ChecklistDone
+		default:
+			out.Status = ChecklistActive
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE personal_checklists SET status = ?, updated_at = ?
 			WHERE checklist_id = ?`, out.Status, now, checklistID); err != nil {

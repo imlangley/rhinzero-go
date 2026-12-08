@@ -160,6 +160,9 @@ type ToolUserInfo struct {
 type Catalog struct {
 	tools map[string]ai.Tool
 	opts  CatalogOptions
+	// diag keeps the bounded recent-call sample for the owner diagnostic. It is
+	// recorded whether or not Logger is set.
+	diag diagRing
 	// lookupIP is a package-private DNS seam for offline SSRF tests. Runtime
 	// config cannot set it; provider endpoints are fixed constants below.
 	lookupIP func(context.Context, string) ([]net.IP, error)
@@ -198,6 +201,13 @@ func (c *Catalog) List() []ai.Tool {
 	return out
 }
 
+// Diagnostics returns a newest-first copy of the bounded recent tool-call
+// sample. Unknown model-supplied names are stored as "unknown"; no arguments,
+// results, errors, URLs or JIDs are retained.
+func (c *Catalog) Diagnostics() []ToolDiagnostic {
+	return c.diag.snapshot()
+}
+
 // eligibilityChecker is the optional per-tool gate the F7a action wrapper
 // implements. It is rechecked in AvailableTools and ExecuteCall so a role,
 // media-kind or URL fact cannot be spoofed by the model.
@@ -226,6 +236,13 @@ func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 		// memory_save is offered only on turns with trusted explicit consent.
 		if s.Name == "memory_save" && (!tc.MemoryConsent || tc.IsGroup || tc.ChatJID == "" || tc.ChatJID != tc.SenderJID) {
 			continue
+		}
+		// get_time_wib stays registered for compatibility, but when the canonical
+		// time tool exists only one time schema is offered.
+		if s.Name == "get_time_wib" {
+			if _, ok := c.tools["time_current_time"]; ok {
+				continue
+			}
 		}
 		if e, ok := t.(eligibilityChecker); ok && !e.Eligible(tc) {
 			continue
@@ -269,16 +286,39 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 	status := ""
 	var truncated bool
 	defer func() {
-		if c.opts.Logger == nil {
-			return
-		}
+		// Recover only to record the failure, then re-panic the same value: a
+		// panicking tool must not look like a healthy "ok" call, and the caller
+		// (scheduler recovery) keeps its original behavior.
+		r := recover()
 		s := status
-		if s == "" {
+		switch {
+		case r != nil:
+			s = "error"
+		case s == "":
 			s = classifyToolResult(result, err)
 		}
-		c.opts.Logger.Info("ai_tool_call",
-			"tool", call.Name, "status", s,
-			"duration_ms", time.Since(start).Milliseconds(), "truncated", truncated)
+		// Only a known catalog name is stored/logged: a model-invented name is
+		// arbitrary text and must never reach the ring or the log.
+		name := "unknown"
+		if _, ok := c.tools[call.Name]; ok {
+			name = call.Name
+		}
+		duration := time.Since(start)
+		c.diag.record(ToolDiagnostic{
+			Name:       name,
+			Status:     s,
+			DurationMS: duration.Milliseconds(),
+			Truncated:  truncated,
+			At:         time.Now(),
+		})
+		if c.opts.Logger != nil {
+			c.opts.Logger.Info("ai_tool_call",
+				"tool", name, "status", s,
+				"duration_ms", duration.Milliseconds(), "truncated", truncated)
+		}
+		if r != nil {
+			panic(r)
+		}
 	}()
 
 	t, ok := c.tools[call.Name]

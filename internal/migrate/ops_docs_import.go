@@ -725,10 +725,10 @@ func coreDigest(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, includeExtraJSON bool) (string, error) {
 	h := sha256.New()
-	profileQuery := `SELECT jid,lid,push_name,plan,credits,daily_credits,daily_window_key,xp,ai_usage_count,command_count,
+	profileQuery := `SELECT jid,lid,push_name,plan,credits,daily_credits,period_credit_used,daily_window_key,xp,ai_usage_count,command_count,
 			COALESCE(affinity_override,'<null>'),banned,extra_json,created_at,updated_at FROM user_profiles ORDER BY jid`
 	if !includeExtraJSON {
-		profileQuery = `SELECT jid,lid,push_name,plan,credits,daily_credits,daily_window_key,xp,ai_usage_count,command_count,
+		profileQuery = `SELECT jid,lid,push_name,plan,credits,daily_credits,period_credit_used,daily_window_key,xp,ai_usage_count,command_count,
 			COALESCE(affinity_override,'<null>'),banned,created_at,updated_at FROM user_profiles ORDER BY jid`
 	}
 	queries := []string{

@@ -442,7 +442,7 @@ func TestChecklistAddAndList(t *testing.T) {
 	h := newPersonalHarness(t)
 	h.run(t, "checklist", "add Belanja|beras, telur, susu", false)
 	out := h.msgr.last().Text
-	if !strings.Contains(out, "checklist jadi") || !strings.Contains(out, "item: 3") {
+	if !strings.Contains(out, "checklist jadi") || !strings.Contains(out, "Progres: 0/3") {
 		t.Fatalf("add reply = %q", out)
 	}
 
@@ -475,20 +475,45 @@ func TestChecklistAddReplyPreviewBoundaries(t *testing.T) {
 			if !store.ValidChecklistID(list.ChecklistID) || list.Title != "Belanja" {
 				t.Fatalf("stored id/title = %q/%q", list.ChecklistID, list.Title)
 			}
-			want := fmt.Sprintf("checklist jadi.\nid: %s\nitem: %d\n\n*Belanja*", list.ChecklistID, count)
 			for i, item := range list.Items {
 				if item.Text != items[i] || item.Position != i+1 || item.Done || item.DoneAt != 0 {
 					t.Fatalf("stored item %d = %+v", i+1, item)
 				}
-				if i < 30 {
-					want += fmt.Sprintf("\n- [ ] %d. %s", i+1, items[i])
+			}
+			// The creation reply is now ONE bounded detail page: receipt + page 1
+			// facts + the first ten items, with the next-page command when the
+			// checklist spans more than one page.
+			pages := (count + personalChecklistPageSize - 1) / personalChecklistPageSize
+			got := h.msgr.last()
+			if got.ChatJID != userJID || len(h.msgr.sent) != 1 {
+				t.Fatalf("creation reply = %+v, want one owner DM", got)
+			}
+			for _, want := range []string{
+				fmt.Sprintf("checklist jadi. %d item.", count),
+				"Judul: Belanja",
+				"ID: " + list.ChecklistID,
+				fmt.Sprintf("Progres: 0/%d", count),
+				fmt.Sprintf("Halaman: 1/%d", pages),
+			} {
+				if !strings.Contains(got.Text, want) {
+					t.Fatalf("creation reply missing %q:\n%s", want, got.Text)
 				}
 			}
-			if count > 30 {
-				want += fmt.Sprintf("\n... dan %d item lagi", count-30)
+			for i := 0; i < min(count, personalChecklistPageSize); i++ {
+				if want := fmt.Sprintf("- [ ] %d. %s", i+1, items[i]); !strings.Contains(got.Text, want) {
+					t.Fatalf("page 1 missing %q:\n%s", want, got.Text)
+				}
 			}
-			if got := h.msgr.last(); got.ChatJID != userJID || got.Text != want || len(h.msgr.sent) != 1 {
-				t.Fatalf("creation reply = %+v, want %q in owner DM", got, want)
+			if count > personalChecklistPageSize {
+				if want := ".checklist show " + list.ChecklistID + " 2"; !strings.Contains(got.Text, want) {
+					t.Fatalf("page 1 missing next page %q:\n%s", want, got.Text)
+				}
+				if strings.Contains(got.Text, fmt.Sprintf("- [ ] 11. %s", items[10])) {
+					t.Fatalf("page 1 leaked item 11:\n%s", got.Text)
+				}
+			}
+			if strings.Contains(got.Text, "... dan") {
+				t.Fatalf("old 30-item truncation leaked:\n%s", got.Text)
 			}
 		})
 	}
@@ -500,10 +525,10 @@ func TestChecklistAddGroupDMsPreview(t *testing.T) {
 	if len(h.msgr.sent) != 2 {
 		t.Fatalf("creation sent %d replies, want DM + group ack", len(h.msgr.sent))
 	}
-	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "*Belanja*\n- [ ] 1. beras") {
+	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "Judul: Belanja") || !strings.Contains(detail.Text, "- [ ] 1. beras") {
 		t.Fatalf("creation preview not DM'd: %+v", detail)
 	}
-	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "checklist lu udah jadi. detail-nya udah gua kirim ke DM lu." {
+	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "detail checklist-nya udah gua kirim ke DM lu." {
 		t.Fatalf("group ack = %+v", ack)
 	}
 }

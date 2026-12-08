@@ -21,6 +21,7 @@ type Profile struct {
 	Plan             string
 	Credits          int64
 	DailyCredits     int64
+	PeriodCreditUsed int64
 	DailyWindowKey   string
 	XP               int64
 	AIUsageCount     int64
@@ -35,14 +36,14 @@ type Profile struct {
 // ErrNotFound is returned by point lookups that miss.
 var ErrNotFound = errors.New("store: not found")
 
-const profileColumns = `jid, lid, push_name, plan, credits, daily_credits, daily_window_key,
+const profileColumns = `jid, lid, push_name, plan, credits, daily_credits, period_credit_used, daily_window_key,
 	xp, ai_usage_count, command_count, affinity_override, banned, extra_json, created_at, updated_at`
 
 func scanProfile(row interface{ Scan(...any) error }) (*Profile, error) {
 	var p Profile
 	var banned int
 	if err := row.Scan(&p.JID, &p.LID, &p.PushName, &p.Plan, &p.Credits, &p.DailyCredits,
-		&p.DailyWindowKey, &p.XP, &p.AIUsageCount, &p.CommandCount, &p.AffinityOverride,
+		&p.PeriodCreditUsed, &p.DailyWindowKey, &p.XP, &p.AIUsageCount, &p.CommandCount, &p.AffinityOverride,
 		&banned, &p.ExtraJSON, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -89,7 +90,10 @@ func (db *DB) GetOrCreateProfile(ctx context.Context, jid, pushName string) (*Pr
 
 // RecordAITurn is the SOLE writer of ai_usage_count and xp: +1 usage and
 // +xpDelta (the AI turn handler passes 3 by default) in one atomic upsert,
-// matching v1's recordAiTurn findOneAndUpdate($inc, upsert).
+// matching v1's recordAiTurn findOneAndUpdate($inc, upsert). It also promotes
+// the persisted affinity tier upward when the new XP reaches a higher rung
+// (v1 recordAiTurn never demotes, never reaches soulbound from XP, and never
+// touches usage/topup).
 func (db *DB) RecordAITurn(ctx context.Context, jid string, xpDelta int64) error {
 	if xpDelta < 0 {
 		xpDelta = 3
@@ -105,6 +109,22 @@ func (db *DB) RecordAITurn(ctx context.Context, jid string, xpDelta int64) error
 			jid, xpDelta, now, now)
 		if err != nil {
 			return fmt.Errorf("store: record ai turn: %w", err)
+		}
+		var xp int64
+		var override sql.NullString
+		if err := tx.QueryRow(`SELECT xp, affinity_override FROM user_profiles WHERE jid = ?`, jid).
+			Scan(&xp, &override); err != nil {
+			return fmt.Errorf("store: load affinity after ai turn: %w", err)
+		}
+		target := ResolveAffinityTier(int(xp), db.affinityThresholds())
+		if affinityRank(target) > affinityRank(override.String) {
+			if _, err := tx.Exec(`UPDATE user_profiles SET affinity_override = ?, updated_at = ? WHERE jid = ?`,
+				target, now, jid); err != nil {
+				return fmt.Errorf("store: promote affinity: %w", err)
+			}
+			// The promotion raises the billable allowance; keep the daily mirror
+			// consistent with canonical usage (a stale window is left untouched).
+			return refreshDailyMirrorTx(tx, jid, now, db.affinityThresholds())
 		}
 		return nil
 	})
@@ -277,11 +297,35 @@ func (db *DB) AddCredits(ctx context.Context, jid string, delta int64) error {
 	})
 }
 
-// SetDailyCredits sets the daily allowance row value (window rollover / plan change).
+// SetDailyCredits sets the legacy daily mirror (window rollover / plan change)
+// and synchronizes the canonical period_credit_used from the same basis, so the
+// compatibility column can never mint or hide billing debt. A negative mirror is
+// rejected as corrupt, and a mirror above the billable allowance is rejected as
+// ErrInvalidAmount before any write: the profile is left exactly unchanged so an
+// oversize value can never be persisted with usage clamped to 0.
 func (db *DB) SetDailyCredits(ctx context.Context, jid string, daily int64, windowKey string) error {
+	if daily < 0 {
+		return ErrInvalidAmount
+	}
+	now := nowMillis()
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, daily_window_key = ?, updated_at = ?
-			WHERE jid = ?`, daily, windowKey, nowMillis(), jid)
+		var plan string
+		var override sql.NullString
+		var xp int64
+		if err := tx.QueryRow(`SELECT plan, affinity_override, xp FROM user_profiles WHERE jid = ?`, jid).
+			Scan(&plan, &override, &xp); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("store: load profile for daily set: %w", err)
+		}
+		allowance := effectiveDailyAllowance(plan, override.String, int(xp), db.affinityThresholds())
+		if daily > allowance {
+			return ErrInvalidAmount
+		}
+		_, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, period_credit_used = ?,
+			daily_window_key = ?, updated_at = ? WHERE jid = ?`,
+			daily, allowance-daily, windowKey, now, jid)
 		return err
 	})
 }

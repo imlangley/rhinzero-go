@@ -18,18 +18,18 @@ import (
 
 var advertisedToolName = regexp.MustCompile(`\b(?:web_[a-z]+|get_time_wib|time_current_time)\b`)
 
-func availableSpecs(t *testing.T) map[string]ai.ToolSpec {
+func availableSpecs(t *testing.T) (*tools.Catalog, map[string]ai.ToolSpec) {
 	t.Helper()
 	cat := tools.NewCatalog(nil, tools.CatalogOptions{})
 	out := make(map[string]ai.ToolSpec)
 	for _, s := range cat.AvailableTools(ai.ToolContext{}) {
 		out[s.Name] = s
 	}
-	return out
+	return cat, out
 }
 
 func TestAdvertisedToolsResolve(t *testing.T) {
-	specs := availableSpecs(t)
+	cat, specs := availableSpecs(t)
 	text := composer.BuildWebToolInstruction()
 
 	for _, name := range advertisedToolName.FindAllString(text, -1) {
@@ -45,7 +45,7 @@ func TestAdvertisedToolsResolve(t *testing.T) {
 			t.Errorf("web instruction does not mention available tool %q", want)
 		}
 	}
-	if _, ok := specs["get_time_wib"]; !ok {
+	if _, ok := cat.Get("get_time_wib"); !ok {
 		t.Fatal("get_time_wib compatibility alias missing from catalog")
 	}
 	for _, stale := range []string{"anime_search", "search_lyrics", "web_crawl"} {
@@ -62,14 +62,16 @@ func TestAdvertisedToolsResolve(t *testing.T) {
 
 	final := composer.FinalAnswerRules(composer.EvidenceSummary{})
 	for _, name := range advertisedToolName.FindAllString(final, -1) {
-		if _, ok := specs[name]; !ok {
+		// FinalAnswerRules lists forbidden names too, so this is a registration
+		// check, not an offer claim.
+		if _, ok := cat.Get(name); !ok {
 			t.Errorf("final answer rules name unsupported tool %q", name)
 		}
 	}
 }
 
 func TestAdvertisedToolSchemas(t *testing.T) {
-	specs := availableSpecs(t)
+	cat, specs := availableSpecs(t)
 	type prop struct {
 		Type  string `json:"type"`
 		Items struct {
@@ -115,9 +117,18 @@ func TestAdvertisedToolSchemas(t *testing.T) {
 		t.Errorf("web_fetch required = %v, want none (url or urls[])", fetch.Required)
 	}
 
-	schema := read("get_time_wib")
-	if len(schema.Properties) != 0 || len(schema.Required) != 0 {
-		t.Errorf("get_time_wib takes no arguments, schema = %+v", schema)
+	// The compatibility alias is no longer offered, so its schema is read from
+	// the registered catalog directly (coverage kept, offer claim dropped).
+	alias, ok := cat.Get("get_time_wib")
+	if !ok {
+		t.Fatal("get_time_wib alias missing from catalog")
+	}
+	var aliasSchema argSchema
+	if err := json.Unmarshal(alias.Spec().Parameters, &aliasSchema); err != nil {
+		t.Fatalf("get_time_wib: invalid schema: %v", err)
+	}
+	if len(aliasSchema.Properties) != 0 || len(aliasSchema.Required) != 0 {
+		t.Errorf("get_time_wib takes no arguments, schema = %+v", aliasSchema)
 	}
 	now := read("time_current_time")
 	if now.Properties["timezone"].Type != "string" || now.Properties["format"].Type != "string" || len(now.Required) != 0 {

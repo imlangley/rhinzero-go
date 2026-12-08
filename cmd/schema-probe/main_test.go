@@ -32,7 +32,7 @@ func TestProbeSelfcheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe run: %v", err)
 	}
-	for _, want := range []string{"schema_version=11", "integrity_check=ok", "foreign_key_check=ok issues=0", "rows.schema_migrations=11", "rows.viewonce_payloads=0"} {
+	for _, want := range []string{"schema_version=13", "integrity_check=ok", "foreign_key_check=ok issues=0", "rows.schema_migrations=13", "rows.viewonce_payloads=0"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("probe output missing %q:\n%s", want, out)
 		}

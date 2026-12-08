@@ -24,6 +24,9 @@ type personalDispatchHarness struct {
 	d      *dispatch.Dispatcher
 	msgr   *auditMessenger
 	pagers []pagerSend
+	// interactiveAttempts counts native DM sends (the group list/detail DM
+	// channel), so the failed-DM contract can be asserted on the real path.
+	interactiveAttempts int
 }
 
 type pagerSend struct {
@@ -58,10 +61,66 @@ func newPersonalDispatchHarness(t *testing.T, owner bool) *personalDispatchHarne
 		AbortReaction: func(context.Context, *dispatch.CommandContext, string) {},
 	}
 	deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, chat string, msg *waE2E.Message) error {
+		h.interactiveAttempts++
+		if h.msgr.fail != nil {
+			if err := h.msgr.fail(chat, ""); err != nil {
+				return err
+			}
+		}
 		h.pagers = append(h.pagers, pagerSend{chat: chat, msg: msg})
 		return nil
 	})
 	return h
+}
+
+// lastPager returns the most recent native send, failing when none was captured.
+func (h *personalDispatchHarness) lastPager(t *testing.T) pagerSend {
+	t.Helper()
+	if len(h.pagers) == 0 {
+		t.Fatal("no interactive message captured")
+	}
+	return h.pagers[len(h.pagers)-1]
+}
+
+// tap routes one emitted native row/button id back through the real inbound
+// parser and the real dispatcher, exactly like a phone tap.
+func (h *personalDispatchHarness) tap(t *testing.T, msgID, selectedID string, group bool) dispatch.Result {
+	t.Helper()
+	env, decision, reason := ingest.Normalize(personalListTapEvent(msgID, selectedID, group), ingest.NormalizeOptions{})
+	if decision != ingest.DecisionNext {
+		t.Fatalf("tap %q: decision=%v reason=%q", selectedID, decision, reason)
+	}
+	return h.d.Dispatch(context.Background(), env, time.Now())
+}
+
+// tapAs is tap with an explicit sender, to prove another owner is denied.
+func (h *personalDispatchHarness) tapAs(t *testing.T, msgID, selectedID, senderJID string) dispatch.Result {
+	t.Helper()
+	env, decision, reason := ingest.Normalize(personalListTapEventFrom(msgID, selectedID, senderJID, false), ingest.NormalizeOptions{})
+	if decision != ingest.DecisionNext {
+		t.Fatalf("tap %q: decision=%v reason=%q", selectedID, decision, reason)
+	}
+	return h.d.Dispatch(context.Background(), env, time.Now())
+}
+
+// committed counts committed ledger rows for jid.
+func (h *personalDispatchHarness) committed(t *testing.T, jid string) int {
+	t.Helper()
+	var n int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM credit_transactions WHERE jid = ? AND status = 'committed'`, jid).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// daily reads jid's daily credits.
+func (h *personalDispatchHarness) daily(t *testing.T, jid string) int64 {
+	t.Helper()
+	p, err := h.db.GetProfile(context.Background(), jid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.DailyCredits
 }
 
 func (h *personalDispatchHarness) dispatch(msgID, cmd, rawArgs string, group bool) dispatch.Result {
@@ -126,11 +185,16 @@ func TestAuditPersonalGroupListDMFailureStaysFailure(t *testing.T) {
 	if _, err := h.db.GetOrCreateProfile(ctx, userJID, "User"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.db.CreateReminder(ctx, store.CreateReminderInput{
-		OwnerJID: userJID, ChatJID: userJID, SourceChatJID: userJID,
-		Text: "rahasia personal", DueAt: time.Now().Add(time.Hour).UnixMilli(),
-	}, time.Now().UnixMilli()); err != nil {
-		t.Fatal(err)
+	// Seed a paginated list so the private DM is the native one-message path
+	// (a single reminder has no navigation and falls back to text).
+	base := time.Now().Add(time.Hour).UnixMilli()
+	for i := 1; i <= 25; i++ {
+		if _, err := h.db.CreateReminder(ctx, store.CreateReminderInput{
+			OwnerJID: userJID, ChatJID: userJID, SourceChatJID: userJID,
+			Text: fmt.Sprintf("rahasia personal %02d", i), DueAt: base + int64(i)*1000,
+		}, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.msgr.fail = func(chat, _ string) error {
 		if chat == userJID {
@@ -156,8 +220,13 @@ func TestAuditPersonalGroupListDMFailureStaysFailure(t *testing.T) {
 	if strings.Contains(group[0].Text, "rahasia personal") {
 		t.Fatalf("group feedback leaked private detail: %q", group[0].Text)
 	}
-	if attempts := h.msgr.attempts; attempts != 2 {
-		t.Fatalf("reply attempts = %d, want one failed DM + one group note", attempts)
+	// The private DM now travels as one native message; the failed send is the
+	// DM attempt and the group sees only the dispatcher's failure note.
+	if h.interactiveAttempts != 1 {
+		t.Fatalf("DM interactive attempts = %d, want one failed DM", h.interactiveAttempts)
+	}
+	if attempts := h.msgr.attempts; attempts != 1 {
+		t.Fatalf("text attempts = %d, want only the group failure note", attempts)
 	}
 
 	p, err := h.db.GetProfile(ctx, userJID)
@@ -190,53 +259,53 @@ func TestAuditPersonalReminderPagination(t *testing.T) {
 	if got := h.dispatch("audit-rem-page1", "remind", "list", false); got != dispatch.ResultOK {
 		t.Fatalf("page 1 = %v", got)
 	}
-	page1 := h.msgr.last().Text
-	if n := strings.Count(page1, "ID: rmd_"); n != 20 {
+	page1 := h.lastPager(t)
+	if page1.chat != userJID {
+		t.Fatalf("page 1 chat = %q, want the owner DM", page1.chat)
+	}
+	body1 := nativeBody(t, page1.msg)
+	if n := strings.Count(body1, "ID: rmd_"); n != 20 {
 		t.Fatalf("page 1 rows = %d, want 20", n)
 	}
-	if !strings.Contains(page1, "Halaman: 1") || !strings.Contains(page1, ".remind list 2") {
-		t.Fatalf("page 1 missing next hint: %q", page1)
+	if !strings.Contains(body1, "Halaman: 1") || !strings.Contains(body1, ".remind list 2") {
+		t.Fatalf("page 1 missing next hint: %q", body1)
 	}
-	if strings.Contains(page1, "rem-21") {
-		t.Fatalf("page 1 leaked page 2 content: %q", page1)
+	if strings.Contains(body1, "rem-21") {
+		t.Fatalf("page 1 leaked page 2 content: %q", body1)
+	}
+	if ids := pagerButtonIDs(t, page1.msg); len(ids) != 1 || ids[0] != ".remind list 2" {
+		t.Fatalf("page 1 buttons = %v, want [.remind list 2]", ids)
 	}
 
 	if got := h.dispatch("audit-rem-page2", "remind", "list 2", false); got != dispatch.ResultOK {
 		t.Fatalf("page 2 = %v", got)
 	}
-	page2 := h.msgr.last().Text
-	if n := strings.Count(page2, "ID: rmd_"); n != 5 {
+	page2 := h.lastPager(t)
+	body2 := nativeBody(t, page2.msg)
+	if n := strings.Count(body2, "ID: rmd_"); n != 5 {
 		t.Fatalf("page 2 rows = %d, want 5", n)
 	}
 	for _, want := range []string{"Halaman: 2", "rem-21", ".remind list 1"} {
-		if !strings.Contains(page2, want) {
-			t.Fatalf("page 2 missing %q: %q", want, page2)
+		if !strings.Contains(body2, want) {
+			t.Fatalf("page 2 missing %q: %q", want, body2)
 		}
 	}
-	if strings.Contains(page2, ".remind list 3") {
-		t.Fatalf("last page advertised another page: %q", page2)
+	if strings.Contains(body2, ".remind list 3") {
+		t.Fatalf("last page advertised another page: %q", body2)
+	}
+	if ids := pagerButtonIDs(t, page2.msg); len(ids) != 1 || ids[0] != ".remind list 1" {
+		t.Fatalf("page 2 buttons = %v, want [.remind list 1]", ids)
 	}
 
+	beforePagers := len(h.pagers)
 	if got := h.dispatch("audit-rem-page3", "remind", "list 3", false); got != dispatch.ResultOK {
 		t.Fatalf("empty page = %v, want a served UsageError", got)
 	}
 	if last := h.msgr.last(); !strings.Contains(last.Text, "halaman 3 kosong") {
 		t.Fatalf("empty page hint = %q", last.Text)
 	}
-
-	// Resend page 1 with a fresh id to observe the native pager.
-	if got := h.dispatch("audit-rem-page1-b", "remind", "list", false); got != dispatch.ResultOK {
-		t.Fatalf("page 1 interactive = %v", got)
-	}
-	if len(h.pagers) == 0 {
-		t.Fatal("interactive sender got no pager")
-	}
-	last := h.pagers[len(h.pagers)-1]
-	if last.chat != userJID {
-		t.Fatalf("pager chat = %q, want the owner DM", last.chat)
-	}
-	if ids := pagerButtonIDs(t, last.msg); len(ids) != 1 || ids[0] != ".remind list 2" {
-		t.Fatalf("pager buttons = %v, want [.remind list 2]", ids)
+	if len(h.pagers) != beforePagers {
+		t.Fatal("empty page sent an interactive message")
 	}
 }
 
@@ -263,44 +332,67 @@ func TestAuditPersonalChecklistPaginationAndDetail(t *testing.T) {
 	if got := h.dispatch("audit-chk-page1", "checklist", "list", false); got != dispatch.ResultOK {
 		t.Fatalf("page 1 = %v", got)
 	}
-	page1 := h.msgr.last().Text
-	if !strings.Contains(page1, "... dan 5 item lagi") {
-		t.Fatalf("list did not bound the 10-item checklist: %q", page1)
+	page1 := h.lastPager(t)
+	body1 := nativeBody(t, page1.msg)
+	if strings.Contains(body1, "barang-10") {
+		t.Fatalf("list body embedded item detail: %q", body1)
 	}
-	if strings.Contains(page1, "barang-10") {
-		t.Fatalf("list leaked the truncated tail: %q", page1)
+	if !strings.Contains(body1, "Halaman: 1") {
+		t.Fatalf("page 1 body missing the page fact: %q", body1)
 	}
-	if !strings.Contains(page1, ".checklist show "+big.ChecklistID) {
-		t.Fatalf("list missing detail command: %q", page1)
+	rows1 := nativeListRowIDs(t, page1.msg)
+	if len(rows1) != 10 {
+		t.Fatalf("page 1 picker rows = %d, want 10", len(rows1))
 	}
+	if !containsString(rows1, ".checklist show "+big.ChecklistID) {
+		t.Fatalf("page 1 has no show row for the big checklist: %v", rows1)
+	}
+	if ids := pagerButtonIDs(t, page1.msg); len(ids) != 1 || ids[0] != ".checklist list 2" {
+		t.Fatalf("page 1 buttons = %v, want [.checklist list 2]", ids)
+	}
+
 	if got := h.dispatch("audit-chk-page2", "checklist", "list 2", false); got != dispatch.ResultOK {
 		t.Fatalf("page 2 = %v", got)
 	}
-	page2 := h.msgr.last().Text
-	if n := strings.Count(page2, "ID: chk_"); n != 3 {
-		t.Fatalf("page 2 rows = %d, want 3", n)
+	page2 := h.lastPager(t)
+	body2 := nativeBody(t, page2.msg)
+	rows2 := nativeListRowIDs(t, page2.msg)
+	if len(rows2) != 3 {
+		t.Fatalf("page 2 rows = %d, want 3", len(rows2))
 	}
-	if !strings.Contains(page2, "Halaman: 2") || !strings.Contains(page2, ".checklist list 1") {
-		t.Fatalf("page 2 missing previous hint: %q", page2)
+	if !strings.Contains(body2, "Halaman: 2") {
+		t.Fatalf("page 2 missing the page fact: %q", body2)
+	}
+	if ids := pagerButtonIDs(t, page2.msg); len(ids) != 1 || ids[0] != ".checklist list 1" {
+		t.Fatalf("page 2 buttons = %v, want [.checklist list 1]", ids)
 	}
 
 	if got := h.dispatch("audit-chk-show", "checklist", "show "+big.ChecklistID, false); got != dispatch.ResultOK {
 		t.Fatalf("show = %v", got)
 	}
-	detail := h.msgr.last().Text
+	detail := nativeBody(t, h.lastPager(t).msg)
 	for _, want := range []string{"Besar", "barang-01", "barang-10", "Progres: 0/10"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("detail missing %q: %q", want, detail)
 		}
 	}
+	drows := nativeListRowIDs(t, h.lastPager(t).msg)
+	for _, want := range []string{
+		".checklist done " + big.ChecklistID + " 1",
+		".checklist deleteitem " + big.ChecklistID + " 10",
+	} {
+		if !containsString(drows, want) {
+			t.Fatalf("detail rows missing %q: %v", want, drows)
+		}
+	}
 }
 
-// pagerButtonIDs extracts the native quick-reply action ids from a pager payload.
+// pagerButtonIDs extracts the native quick-reply action ids from a pager
+// payload, unwrapping the view-once envelope the list builders use.
 func pagerButtonIDs(t *testing.T, msg *waE2E.Message) []string {
 	t.Helper()
-	buttons := msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()
 	var ids []string
-	for _, b := range buttons {
+	for _, b := range nativeButtons(t, msg) {
 		if b.GetName() != "quick_reply" {
 			continue
 		}

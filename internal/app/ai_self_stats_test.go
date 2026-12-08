@@ -43,8 +43,8 @@ func TestAISelfStatsBackendPrivateCurrentUser(t *testing.T) {
 	db := newBotActionStore(t)
 	deps := &commands.Deps{DB: db}
 	jid := "6281111111111@s.whatsapp.net"
-	// XP stays in the stranger tier (bonus 0) so the seeded window arithmetic
-	// is 40 − 25 = 15; the stored override is a separate, non-billing label.
+	// The stored override is billing truth: confidant adds 10 to the free base,
+	// so the same 15 used projects 15/50 with 35 remaining (topup 100 → 135).
 	seedSelfStatsProfile(t, db, jid, 10, 9, 7)
 	if err := db.SetAffinityOverride(ctx, jid, "confidant"); err != nil {
 		t.Fatalf("override: %v", err)
@@ -65,8 +65,8 @@ func TestAISelfStatsBackendPrivateCurrentUser(t *testing.T) {
 	if !stats.HasProfile || stats.JID != jid || stats.Plan != "free" {
 		t.Fatalf("identity/plan = %+v", stats)
 	}
-	if stats.Affinity != "stranger" || stats.StoredAffinity != "confidant" {
-		t.Fatalf("affinity separation = %+v", stats)
+	if stats.Affinity != "confidant" || stats.StoredAffinity != "confidant" {
+		t.Fatalf("affinity = %+v", stats)
 	}
 	if stats.XP != 10 || stats.AIUsageCount != 9 || stats.CommandCount != 7 {
 		t.Fatalf("counters = %+v", stats)
@@ -79,8 +79,8 @@ func TestAISelfStatsBackendPrivateCurrentUser(t *testing.T) {
 	}
 	if stats.Unlimited || stats.TopupCreditBalance != 100 ||
 		stats.PeriodCreditUsed == nil || *stats.PeriodCreditUsed != 15 ||
-		stats.PlanRemaining == nil || *stats.PlanRemaining != 25 ||
-		stats.TotalRemaining == nil || *stats.TotalRemaining != 125 {
+		stats.PlanRemaining == nil || *stats.PlanRemaining != 35 ||
+		stats.TotalRemaining == nil || *stats.TotalRemaining != 135 {
 		t.Fatalf("credit projection = %+v", stats)
 	}
 

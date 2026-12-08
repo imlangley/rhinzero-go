@@ -490,8 +490,7 @@ func selfStatsPrivateJSON(s ToolSelfStats) (string, error) {
 		"windowCurrent":      s.WindowCurrent,
 	}
 	if s.StoredAffinity != "" {
-		// Stored override is shown beside the effective tier; the shared
-		// billing path does not apply it, so this is not a bonus claim.
+		// Stored override is billing truth; shown beside the effective tier.
 		data["storedAffinity"] = s.StoredAffinity
 	}
 	return marshalChatResult(map[string]any{"ok": true, "scope": "private_self", "data": data}, "members", chatToolOutputMax)
@@ -499,7 +498,7 @@ func selfStatsPrivateJSON(s ToolSelfStats) (string, error) {
 
 // selfStatsFallbackJSON is the no-backend DM path: profile only, never money.
 func selfStatsFallbackJSON(p *store.Profile, isOwner bool) (string, error) {
-	affinity := credits.ResolveAffinity(int(p.XP), isOwner, nil)
+	affinity := credits.AffinityForProfile(p.AffinityOverride.String, int(p.XP), isOwner, nil)
 	plan := credits.NormalizePlan(p.Plan, isOwner)
 	if isOwner {
 		plan = "owner"

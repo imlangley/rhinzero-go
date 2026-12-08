@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
@@ -61,6 +62,10 @@ type Options struct {
 type DB struct {
 	writer *sql.DB // single connection, BEGIN IMMEDIATE transactions
 	reader *sql.DB // query_only pool; equals writer for :memory: databases
+
+	// affinityTiers is the boot-static XP ladder copied by SetAffinityThresholds;
+	// nil means the v1 defaults. Immutable after each Store call.
+	affinityTiers atomic.Pointer[map[string]int]
 
 	whatsmeow *sqlstore.Container
 }

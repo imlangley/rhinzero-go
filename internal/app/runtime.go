@@ -121,6 +121,9 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 			ownerName = snap.OwnerName
 		}
 	}
+	// The store owns the billing allowance, so it receives the same boot-static
+	// ladder the status projection gets. This runs before any dispatch wiring.
+	db.SetAffinityThresholds(tiers)
 	// Seeded empty on purpose: every check Reloads from the live snapshot first,
 	// so a boot-time owner capture would be dead state.
 	ownerMatcher := credits.NewOwnerMatcher(nil, nil)
@@ -175,6 +178,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		WebFetchModel:       a.Env.WebFetchModel,
 		FetchURLsMax:        a.Env.FetchURLsMax,
 		ResultBudget:        a.Env.ToolResultBudget,
+		Logger:              a.Logger,
 		GroupInfoBackend: func(ctx context.Context, groupJID, viewerJID string) (aitools.ToolGroupInfo, error) {
 			return a.aiGroupInfoBackend(ctx, toolDeps, groupJID, viewerJID)
 		},

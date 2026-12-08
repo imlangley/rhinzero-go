@@ -4,8 +4,9 @@
 package credits
 
 import (
-	"sort"
 	"strings"
+
+	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
 // AffinityTier is the resolved tier key ("stranger"…"soulbound").
@@ -22,27 +23,12 @@ const (
 	TierSoulbound    AffinityTier = "soulbound"
 )
 
-// DefaultTierThresholds is the v1 XP ladder (stranger 0 / acquaintance 50 /
-// homie 400 / confidant 1200 / inseparable 3000). Overridable per key from
-// config.json cfg.affinity_tiers.
-var DefaultTierThresholds = map[string]int{
-	string(TierStranger):     0,
-	string(TierAcquaintance): 50,
-	string(TierHomie):        400,
-	string(TierConfidant):    1200,
-	string(TierInseparable):  3000,
-}
+// DefaultTierThresholds is the v1 XP ladder, sourced from the shared store
+// policy so billing and status cannot drift.
+var DefaultTierThresholds = store.AffinityDefaultThresholds()
 
-// affinityCreditBonus — v1 AFFINITY_CREDIT_BONUS parity. Higher tiers add
-// permanent-window credit on top of the plan limit; unknown/owner tiers add 0.
-var affinityCreditBonus = map[string]int{
-	string(TierStranger):     0,
-	string(TierAcquaintance): 2,
-	string(TierHomie):        5,
-	string(TierConfidant):    10,
-	string(TierInseparable):  20,
-	string(TierSoulbound):    0,
-}
+// tierBonus is v1 AFFINITY_CREDIT_BONUS for tier (shared store policy).
+func tierBonus(tier AffinityTier) int { return int(store.AffinityBonus(string(tier))) }
 
 // AffinityStatus is the complete resolved tier state.
 type AffinityStatus struct {
@@ -75,49 +61,43 @@ func ResolveAffinity(xp int, isOwner bool, customThresholds map[string]int) Affi
 	if isOwner {
 		return AffinityStatus{
 			Tier: TierSoulbound, TierLabel: tierLabels[TierSoulbound],
-			DailyCreditBonus: affinityCreditBonus[string(TierSoulbound)], IsOwner: true,
+			DailyCreditBonus: tierBonus(TierSoulbound), IsOwner: true,
 		}
 	}
-	tiers := normalizeThresholds(customThresholds)
-	// Tiers are sorted ascending; the last tier whose threshold is <= xp wins.
-	current := tiers[len(tiers)-1].Name
-	var next AffinityTier
-	var lower, upper int
-	for i, t := range tiers {
-		if xp >= t.Threshold {
-			current, next = t.Name, nextOf(tiers, i)
-			lower = t.Threshold
-			if i+1 < len(tiers) {
-				upper = tiers[i+1].Threshold
-			} else {
-				upper = t.Threshold
-			}
-		}
-	}
-	xpToNext := 0
-	if next != "" && upper > lower {
-		xpToNext = upper - xp
-	}
-	progress := 100
-	if next != "" && upper > lower {
-		progress = clampPct((xp - lower), upper-lower)
-	}
+	// The tier comes from the shared store rank ladder; next/progress use the
+	// same fixed rank order, so the display never points below the shown tier.
+	current := AffinityTier(store.ResolveAffinityTier(xp, customThresholds))
+	next, xpToNext, progress := projectTier(current, xp, customThresholds)
 	return AffinityStatus{
 		Tier:             current,
 		TierLabel:        tierLabels[current],
 		NextTier:         next,
 		XPToNext:         xpToNext,
 		ProgressPct:      progress,
-		DailyCreditBonus: affinityCreditBonus[string(current)],
+		DailyCreditBonus: tierBonus(current),
 	}
 }
 
-// nextOf returns "" when t is the top of the ladder.
-func nextOf(tiers []tierEntry, i int) AffinityTier {
-	if i+1 < len(tiers) {
-		return tiers[i+1].Name
+// AffinityForProfile projects the STORED tier when it is valid (an explicit
+// override is billing truth), else the XP-resolved tier. Owners keep the forced
+// soulbound/unlimited state; a non-owner stored soulbound adds 0 and is never
+// owner.
+func AffinityForProfile(override string, xp int, isOwner bool, customThresholds map[string]int) AffinityStatus {
+	status := ResolveAffinity(xp, isOwner, customThresholds)
+	if isOwner {
+		return status
 	}
-	return ""
+	tier := strings.ToLower(strings.TrimSpace(override))
+	if tier == "" || !store.AffinityTierValid(tier) {
+		return status
+	}
+	status.Tier = AffinityTier(tier)
+	status.TierLabel = tierLabels[status.Tier]
+	status.DailyCreditBonus = tierBonus(status.Tier)
+	// Recompute next/progress for the DISPLAYED stored tier, not the XP-tier, so
+	// a stored confidant at 0 XP does not advertise a lower-ranked next rung.
+	status.NextTier, status.XPToNext, status.ProgressPct = projectTier(status.Tier, xp, customThresholds)
+	return status
 }
 
 type tierEntry struct {
@@ -125,15 +105,19 @@ type tierEntry struct {
 	Threshold int
 }
 
-// normalizeThresholds takes the raw override map, drops unknown/non-canonical
-// keys and negative values, and returns tiers sorted ascending by threshold.
-func normalizeThresholds(custom map[string]int) []tierEntry {
-	if len(custom) == 0 {
-		custom = DefaultTierThresholds
+// tierLadder returns the supplied (valid, non-negative) tiers in fixed RANK
+// order — the same order the store uses to resolve a tier — excluding the
+// owner-only soulbound rung. An empty/absent config falls back to the default
+// ladder so progress still has a basis; a tier absent from a partial ladder is
+// simply not present.
+func tierLadder(custom map[string]int) []tierEntry {
+	src := custom
+	if len(src) == 0 {
+		src = DefaultTierThresholds
 	}
-	tiers := make([]tierEntry, 0, len(custom))
+	tiers := make([]tierEntry, 0, len(src))
 	for _, t := range []AffinityTier{TierStranger, TierAcquaintance, TierHomie, TierConfidant, TierInseparable} {
-		if v, ok := custom[string(t)]; ok && v >= 0 {
+		if v, ok := src[string(t)]; ok && v >= 0 {
 			tiers = append(tiers, tierEntry{Name: t, Threshold: v})
 		}
 	}
@@ -142,13 +126,34 @@ func normalizeThresholds(custom map[string]int) []tierEntry {
 			tiers = append(tiers, tierEntry{Name: t, Threshold: DefaultTierThresholds[string(t)]})
 		}
 	}
-	sort.Slice(tiers, func(i, j int) bool {
-		if tiers[i].Threshold == tiers[j].Threshold {
-			return strings.Compare(string(tiers[i].Name), string(tiers[j].Name)) < 0
-		}
-		return tiers[i].Threshold < tiers[j].Threshold
-	})
 	return tiers
+}
+
+// projectTier projects the next higher rung and the progress band for the shown
+// tier, in fixed rank order. A tier not present in the ladder (a stored
+// soulbound, or a stored tier outside a partial custom config) reports no next
+// rung rather than inventing a threshold. A non-increasing next threshold is
+// ambiguous and also reports no next rung instead of a lower-ranked tier.
+func projectTier(tier AffinityTier, xp int, custom map[string]int) (AffinityTier, int, int) {
+	ladder := tierLadder(custom)
+	for i, t := range ladder {
+		if t.Name != tier {
+			continue
+		}
+		if i+1 >= len(ladder) {
+			return "", 0, 100 // top of the supplied ladder
+		}
+		next := ladder[i+1]
+		if next.Threshold <= t.Threshold {
+			return "", 0, 100 // non-monotonic: no honest next rung
+		}
+		xpToNext := next.Threshold - xp
+		if xpToNext < 0 {
+			xpToNext = 0
+		}
+		return next.Name, xpToNext, clampPct(xp-t.Threshold, next.Threshold-t.Threshold)
+	}
+	return "", 0, 100 // shown tier is not in this ladder
 }
 
 func clampPct(num, denom int) int {

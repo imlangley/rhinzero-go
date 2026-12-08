@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 )
 
@@ -61,33 +60,8 @@ func effectivePlanLimit(plan string) int64 {
 	return planLimits["free"]
 }
 
-// affinityCreditBonus — v1 AFFINITY_CREDIT_BONUS parity, keyed by the stored
-// canonical affinity_override. Unknown tiers add 0 (affinityCreditBonus.js,
-// creditCore.js:14). shortcut: only the stored override is consulted; runtime
-// XP-derived tiering stays in credits.Service, which the parent re-wires after
-// the financial handoff.
-var affinityCreditBonus = map[string]int64{
-	"stranger":     0,
-	"acquaintance": 2,
-	"homie":        5,
-	"confidant":    10,
-	"inseparable":  20,
-	"soulbound":    0,
-}
-
-// effectiveDailyAllowance reads the tier bonus for the stored canonical
-// override and adds it to the plan limit. The sum cannot overflow: both
-// addends are from fixed small tables.
-func effectiveDailyAllowance(plan, affinityOverride string) int64 {
-	base := effectivePlanLimit(plan)
-	bonus := int64(0)
-	if key := strings.ToLower(strings.TrimSpace(affinityOverride)); key != "" {
-		if v, ok := affinityCreditBonus[key]; ok {
-			bonus = v
-		}
-	}
-	return base + bonus
-}
+// affinityCreditBonus/effectiveDailyAllowance live in affinity.go: one shared
+// policy table backs both billing and the status projection.
 
 var wibZone = time.FixedZone("WIB", 7*60*60)
 
@@ -178,38 +152,56 @@ func (db *DB) ReserveCredits(ctx context.Context, req ReserveRequest) (Reservati
 			VALUES (?, ?, ?, ?) ON CONFLICT(jid) DO NOTHING`, req.JID, req.PushName, now, now); err != nil {
 			return fmt.Errorf("store: ensure profile: %w", err)
 		}
-		if err := resetDailyWindow(tx, req.JID, w, now); err != nil {
+		if err := resetDailyWindow(tx, req.JID, w, now, db.affinityThresholds()); err != nil {
 			return err
 		}
-		if err := sweepExpiredForJID(tx, req.JID, w.StartMS, now); err != nil {
+		if err := sweepExpiredForJID(tx, req.JID, w, now, db.affinityThresholds()); err != nil {
 			return err
 		}
 
-		var credits, daily int64
-		if err := tx.QueryRow(`SELECT credits, daily_credits FROM user_profiles WHERE jid = ?`,
-			req.JID).Scan(&credits, &daily); err != nil {
+		var credits, daily, used int64
+		var plan string
+		var override sql.NullString
+		var xp int64
+		if err := tx.QueryRow(`SELECT credits, daily_credits, period_credit_used, plan, affinity_override, xp
+			FROM user_profiles WHERE jid = ?`, req.JID).
+			Scan(&credits, &daily, &used, &plan, &override, &xp); err != nil {
 			return fmt.Errorf("store: load profile for reserve: %w", err)
 		}
 
-		// A negative stored bucket is corrupt state: fail closed before any
-		// arithmetic that could wrap.
-		if daily < 0 || credits < 0 {
+		// A negative stored bucket or usage is corrupt state: fail closed before
+		// any arithmetic that could wrap.
+		if daily < 0 || credits < 0 || used < 0 {
 			return ErrInsufficientCredits
 		}
-		// Overflow-safe combined check: compare against the cost without ever
-		// summing the two buckets into one signed int.
-		if daily < req.Cost && credits < req.Cost-daily {
+		allowance := effectiveDailyAllowance(plan, override.String, int(xp), db.affinityThresholds())
+		remaining := allowance - used
+		if remaining < 0 {
+			remaining = 0
+		}
+		// Overflow-safe combined check: remaining is bounded by the plan limit,
+		// so cost-remaining cannot wrap for a positive cost.
+		if remaining < req.Cost && credits < req.Cost-remaining {
 			return ErrInsufficientCredits
 		}
 
-		dailyUsed = min(daily, req.Cost)
+		dailyUsed = min(remaining, req.Cost)
 		balanceUsed = req.Cost - dailyUsed
-		// SQL-level guard: refuse to drive either bucket negative even if
-		// the Go check above ever races a bug.
+		if used > math.MaxInt64-dailyUsed {
+			return ErrInsufficientCredits
+		}
+		newUsed := used + dailyUsed
+		mirror := allowance - newUsed
+		if mirror < 0 {
+			mirror = 0
+		}
+		// SQL-level guard: refuse to drive permanent credits negative even if
+		// the Go check above ever races a bug. The daily mirror is rewritten from
+		// the canonical used value, so a lagging mirror cannot block a reserve.
 		res, err := tx.Exec(`UPDATE user_profiles
-			SET credits = credits - ?, daily_credits = daily_credits - ?, updated_at = ?
-			WHERE jid = ? AND credits >= ? AND daily_credits >= ?`,
-			balanceUsed, dailyUsed, now, req.JID, balanceUsed, dailyUsed)
+			SET credits = credits - ?, daily_credits = ?, period_credit_used = ?, updated_at = ?
+			WHERE jid = ? AND credits >= ?`,
+			balanceUsed, mirror, newUsed, now, req.JID, balanceUsed)
 		if err != nil {
 			return fmt.Errorf("store: deduct credits: %w", err)
 		}
@@ -232,22 +224,23 @@ func (db *DB) ReserveCredits(ctx context.Context, req ReserveRequest) (Reservati
 }
 
 // resetDailyWindow rolls the 12h WIB window forward when the stored key is
-// stale, resetting daily_credits to the effective plan limit (v1
-// resetWindowIfNeeded + AFFINITY_CREDIT_BONUS). The stored canonical
-// affinity_override supplies the bonus.
-func resetDailyWindow(tx *sql.Tx, jid string, w creditWindow, now int64) error {
-	var plan, windowKey, override string
-	var nullOverride sql.NullString
-	if err := tx.QueryRow(`SELECT plan, daily_window_key, affinity_override FROM user_profiles WHERE jid = ?`,
-		jid).Scan(&plan, &windowKey, &nullOverride); err != nil {
+// stale: canonical usage resets to 0 and the compatibility mirror to the
+// effective plan limit (plan base + resolved stored/XP tier bonus). The shared
+// ladder comes from the boot-static thresholds.
+func resetDailyWindow(tx *sql.Tx, jid string, w creditWindow, now int64, thresholds map[string]int) error {
+	var plan, windowKey string
+	var override sql.NullString
+	var xp int64
+	if err := tx.QueryRow(`SELECT plan, daily_window_key, affinity_override, xp FROM user_profiles WHERE jid = ?`,
+		jid).Scan(&plan, &windowKey, &override, &xp); err != nil {
 		return fmt.Errorf("store: load window key: %w", err)
 	}
 	if windowKey == w.Key {
 		return nil
 	}
-	override = nullOverride.String
-	if _, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, daily_window_key = ?, updated_at = ?
-		WHERE jid = ?`, effectiveDailyAllowance(plan, override), w.Key, now, jid); err != nil {
+	allowance := effectiveDailyAllowance(plan, override.String, int(xp), thresholds)
+	if _, err := tx.Exec(`UPDATE user_profiles SET daily_credits = ?, period_credit_used = 0,
+		daily_window_key = ?, updated_at = ? WHERE jid = ?`, allowance, w.Key, now, jid); err != nil {
 		return fmt.Errorf("store: reset daily window: %w", err)
 	}
 	return nil
@@ -255,14 +248,18 @@ func resetDailyWindow(tx *sql.Tx, jid string, w creditWindow, now int64) error {
 
 // sweepExpiredForJID restores buckets from the user's expired reservations and
 // marks them 'expired' (v1 cleanupStaleReservedCredits, now a single indexed
-// pass instead of rewriting the profile blob).
-func sweepExpiredForJID(tx *sql.Tx, jid string, windowStartMS, now int64) error {
-	if _, err := tx.Exec(`UPDATE user_profiles SET
-		daily_credits = daily_credits + COALESCE((
+// pass instead of rewriting the profile blob). The daily share is restored only
+// when the transaction was created inside the current window AND the profile's
+// stored key already points at that window; canonical usage is reduced by the
+// same exact amount (clamped at 0). The daily mirror is then recomputed from the
+// allowance so a clamped/committed debt is never over-restored.
+func sweepExpiredForJID(tx *sql.Tx, jid string, w creditWindow, now int64, thresholds map[string]int) error {
+	res, err := tx.Exec(`UPDATE user_profiles SET
+		period_credit_used = MAX(0, period_credit_used - CASE WHEN daily_window_key = ? THEN COALESCE((
 			SELECT SUM(CASE WHEN t.created_at >= ? THEN t.daily_used ELSE 0 END)
 			FROM credit_transactions t
 			WHERE t.jid = user_profiles.jid AND t.status = 'reserved' AND t.expires_at <= ?
-		), 0),
+		), 0) ELSE 0 END),
 		credits = credits + COALESCE((
 			SELECT SUM(t.balance_used) FROM credit_transactions t
 			WHERE t.jid = user_profiles.jid AND t.status = 'reserved' AND t.expires_at <= ?
@@ -271,20 +268,27 @@ func sweepExpiredForJID(tx *sql.Tx, jid string, windowStartMS, now int64) error 
 		WHERE jid = ? AND EXISTS (
 			SELECT 1 FROM credit_transactions t
 			WHERE t.jid = user_profiles.jid AND t.status = 'reserved' AND t.expires_at <= ?)`,
-		windowStartMS, now, now, now, jid, now); err != nil {
+		w.Key, w.StartMS, now, now, now, jid, now)
+	if err != nil {
 		return fmt.Errorf("store: sweep expired (jid): %w", err)
 	}
 	if _, err := tx.Exec(`UPDATE credit_transactions SET status = 'expired',
 		reason = 'reserved_transaction_ttl_expired', updated_at = ?
 		WHERE jid = ? AND status = 'reserved' AND expires_at <= ?`, now, jid, now); err != nil {
-		return fmt.Errorf("store: expire transactions (jid): %w", err)
+		return fmt.Errorf("store: expire transactions: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return refreshDailyMirrorTx(tx, jid, now, thresholds)
 	}
 	return nil
 }
 
 // ExpireStaleReservations sweeps every expired reservation across the whole
 // bot — one indexed UPDATE pair, not a scan of every profile (v1 did O(N)
-// JSON rewrites per user). Returns the number of expired transactions.
+// JSON rewrites per user). Returns the number of expired transactions. The
+// daily mirror of each affected owner is recomputed from canonical usage (the
+// expired share is never added onto the mirror), bounded by the expired rows
+// rather than the whole profile table.
 func (db *DB) ExpireStaleReservations(ctx context.Context, nowMS int64) (int64, error) {
 	if nowMS == 0 {
 		nowMS = nowMillis()
@@ -292,12 +296,35 @@ func (db *DB) ExpireStaleReservations(ctx context.Context, nowMS int64) (int64, 
 	w := wibWindow(nowMS)
 	var expired int64
 	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
+		// Collect the distinct owners BEFORE the reservations are marked, so the
+		// post-sweep mirror refresh touches only them. Rows are drained and closed
+		// before any UPDATE (single-connection SQLite).
+		rows, err := tx.Query(`SELECT DISTINCT jid FROM credit_transactions
+			WHERE status = 'reserved' AND expires_at <= ?`, nowMS)
+		if err != nil {
+			return fmt.Errorf("store: list expired owners: %w", err)
+		}
+		var owners []string
+		for rows.Next() {
+			var jid string
+			if err := rows.Scan(&jid); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: scan expired owner: %w", err)
+			}
+			owners = append(owners, jid)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: iterate expired owners: %w", err)
+		}
+		rows.Close()
+
 		if _, err := tx.Exec(`UPDATE user_profiles SET
-			daily_credits = daily_credits + COALESCE((
+			period_credit_used = MAX(0, period_credit_used - CASE WHEN daily_window_key = ? THEN COALESCE((
 				SELECT SUM(CASE WHEN t.created_at >= ? THEN t.daily_used ELSE 0 END)
 				FROM credit_transactions t
 				WHERE t.jid = user_profiles.jid AND t.status = 'reserved' AND t.expires_at <= ?
-			), 0),
+			), 0) ELSE 0 END),
 			credits = credits + COALESCE((
 				SELECT SUM(t.balance_used) FROM credit_transactions t
 				WHERE t.jid = user_profiles.jid AND t.status = 'reserved' AND t.expires_at <= ?
@@ -306,7 +333,7 @@ func (db *DB) ExpireStaleReservations(ctx context.Context, nowMS int64) (int64, 
 			WHERE EXISTS (
 				SELECT 1 FROM credit_transactions t
 				WHERE t.jid = user_profiles.jid AND t.status = 'reserved' AND t.expires_at <= ?)`,
-			w.StartMS, nowMS, nowMS, nowMS, nowMS); err != nil {
+			w.Key, w.StartMS, nowMS, nowMS, nowMS, nowMS); err != nil {
 			return fmt.Errorf("store: sweep expired (global restore): %w", err)
 		}
 		res, err := tx.Exec(`UPDATE credit_transactions SET status = 'expired',
@@ -316,6 +343,11 @@ func (db *DB) ExpireStaleReservations(ctx context.Context, nowMS int64) (int64, 
 			return fmt.Errorf("store: sweep expired (global mark): %w", err)
 		}
 		expired, _ = res.RowsAffected()
+		for _, jid := range owners {
+			if err := refreshDailyMirrorTx(tx, jid, nowMS, db.affinityThresholds()); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	return expired, err
@@ -367,11 +399,12 @@ func (db *DB) RefundReservation(ctx context.Context, txID string, refundRatio fl
 	ratio := math.Min(1, math.Max(0, refundRatio))
 	var refundAmount int64
 	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
-		var jid, status string
+		var jid, status, profileKey string
 		var cost, dailyUsed, balanceUsed, createdAt int64
-		err := tx.QueryRow(`SELECT jid, cost, daily_used, balance_used, status, created_at
+		err := tx.QueryRow(`SELECT jid, cost, daily_used, balance_used, status, created_at,
+			(SELECT daily_window_key FROM user_profiles WHERE jid = credit_transactions.jid)
 			FROM credit_transactions WHERE tx_id = ?`, txID).
-			Scan(&jid, &cost, &dailyUsed, &balanceUsed, &status, &createdAt)
+			Scan(&jid, &cost, &dailyUsed, &balanceUsed, &status, &createdAt, &profileKey)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -395,8 +428,10 @@ func (db *DB) RefundReservation(ctx context.Context, txID string, refundRatio fl
 		}
 		creditRefund := min(balanceUsed, refundAmount-dailyRefund)
 		// Compute the permanent share before discarding stale daily credits;
-		// a window rollover must not turn daily allowance into top-up credit.
-		if wibWindow(createdAt).Key != wibWindow(nowMS).Key {
+		// a window rollover must not turn daily allowance into top-up credit. A
+		// stale profile key is treated the same way: the charged daily share
+		// belonged to a window the profile has already left.
+		if wibWindow(createdAt).Key != wibWindow(nowMS).Key || profileKey != wibWindow(nowMS).Key {
 			dailyRefund = 0
 		}
 		refundAmount = dailyRefund + creditRefund
@@ -413,11 +448,14 @@ func (db *DB) RefundReservation(ctx context.Context, txID string, refundRatio fl
 			return nil
 		}
 		if _, err := tx.Exec(`UPDATE user_profiles SET
-			daily_credits = daily_credits + ?, credits = credits + ?, updated_at = ?
+			period_credit_used = MAX(0, period_credit_used - ?),
+			credits = credits + ?, updated_at = ?
 			WHERE jid = ?`, dailyRefund, creditRefund, nowMS, jid); err != nil {
 			return fmt.Errorf("store: restore buckets: %w", err)
 		}
-		return nil
+		// Recompute the compatibility mirror from the canonical usage; a stale
+		// window is left alone (its mirror is replaced on the next rollover).
+		return refreshDailyMirrorTx(tx, jid, nowMS, db.affinityThresholds())
 	})
 	if err != nil {
 		return 0, err
