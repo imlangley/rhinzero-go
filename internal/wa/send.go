@@ -54,6 +54,11 @@ type Sender struct {
 	hookMu sync.RWMutex
 	hooks  []SendHook
 
+	// observerMu guards the single transport observer set by SetObserver; it
+	// runs synchronously and never spawns a worker.
+	observerMu sync.RWMutex
+	observer   SendObserver
+
 	logger *slog.Logger
 	// ctx is the service lifecycle context (set at Boot). Background sends
 	// (read receipts) derive from it so they are cancelled with the service.
@@ -818,6 +823,22 @@ func prepareMedia(ctx context.Context, spec MediaSpec, upload uploadFunc) (*waE2
 // the upload/build step. Returns whatsmeow.ErrNotConnected (a provably pre-send
 // failure) when no client is bound.
 func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Message, error) {
+	msg, err := s.prepareMedia(ctx, spec)
+	if err != nil {
+		// Observe pre-send failures only: a successful prepare is followed by
+		// exactly one SendProto send observation, so success is never doubled.
+		s.observeSend(SendObservation{
+			Context: ctx,
+			To:      sendDestination(ctx),
+			Phase:   SendPhasePrepare,
+			Err:     err,
+			Media:   mediaMeta(spec),
+		})
+	}
+	return msg, err
+}
+
+func (s *Sender) prepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Message, error) {
 	if s.upload != nil {
 		return prepareMedia(ctx, spec, s.upload)
 	}
@@ -830,7 +851,9 @@ func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Messa
 
 // SendMedia uploads the media to WhatsApp servers and sends the typed message.
 func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (SendResult, error) {
-	msg, err := s.PrepareMedia(ctx, spec)
+	// Tag the destination so a prepare failure still reports the real chat; the
+	// send itself reports To directly.
+	msg, err := s.PrepareMedia(withSendDestination(ctx, to), spec)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -986,7 +1009,23 @@ func classifySendError(err error) error {
 // SendProto is the single funnel: hooks run, AdditionalNodes ride along, then
 // the message goes out via whatsmeow. Interactive sends pass extra from
 // interactive.InteractiveAdditionalNodes.
-func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (SendResult, error) {
+func (s *Sender) SendProto(ctx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (result SendResult, err error) {
+	// The caller-supplied ID is an attempt hint, never an ACK.
+	attemptedID := ""
+	if extra != nil {
+		attemptedID = string(extra.ID)
+	}
+	// Observe exactly one attempt at every exit — including nil/dropped/
+	// not-connected/marshal pre-send failures — with the real post-hook message.
+	// A panic is reported as an unknown outcome (never "delivered") and the
+	// original panic is re-raised unchanged.
+	defer func() {
+		if r := recover(); r != nil {
+			s.observeSend(SendObservation{Context: ctx, To: to, Message: msg, Phase: SendPhaseSend, Err: errSendPanic, Unknown: true, AttemptedID: attemptedID})
+			panic(r)
+		}
+		s.observeSend(SendObservation{Context: ctx, To: to, Message: msg, Phase: SendPhaseSend, Result: result, Err: err, Unknown: IsSendAmbiguous(err), AttemptedID: attemptedID})
+	}()
 	if msg == nil {
 		return SendResult{}, fmt.Errorf("wa: nil message")
 	}

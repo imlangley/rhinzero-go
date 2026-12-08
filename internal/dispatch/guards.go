@@ -196,6 +196,21 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 			if opts.journal && d.Deduper != nil {
 				d.Deduper.Mark(env.ChatJID, env.MessageID, outcome, now)
 			}
+			// Single credit/outcome seam for the private transcript. TxID/Cost are
+			// the RESERVED lease (not the actual charged amount after commit/refund);
+			// "ledger"="required" states the credit ledger remains the financial
+			// truth. An insufficient-credit frame has no lease, so nothing is logged.
+			if cc != nil && cc.CreditLease != nil {
+				lease := cc.CreditLease
+				logger.InfoContext(ctx, "credit_outcome",
+					slog.String("cmd", env.Command),
+					slog.String("msg_id", env.MessageID),
+					slog.String("tx_id", lease.TxID),
+					slog.Int("cost", lease.Cost),
+					slog.Bool("noop", lease.Noop),
+					slog.String("ledger", "required"),
+				)
+			}
 			timer.Mark(observability.StageSend)
 			logCommandLatency(ctx, logger, env, chatKind, timer, result, dispatchStarted)
 			return result

@@ -65,12 +65,15 @@ type StickerPackSender struct {
 	}
 	uploader StickerPackUploader
 	now      func() time.Time
+	// observe reports this sender's own pre-send failures only; the final send
+	// is observed by SendProto, never duplicated here. Nil disables it.
+	observe func(SendObservation)
 }
 
 // NewStickerPackSender binds the live sender and client. Headless tests build
 // StickerPackSender directly with injected seams.
 func NewStickerPackSender(sender *Sender, client *whatsmeow.Client) *StickerPackSender {
-	return &StickerPackSender{
+	sp := &StickerPackSender{
 		sender: sender,
 		uploader: clientStickerPackUploader{
 			conn: clientStickerPackMediaConn{client: client},
@@ -78,12 +81,33 @@ func NewStickerPackSender(sender *Sender, client *whatsmeow.Client) *StickerPack
 		},
 		now: time.Now,
 	}
+	if sender != nil {
+		// Bound method: reads the live observer at call time, so a later
+		// SetObserver is honoured.
+		sp.observe = sender.observeSend
+	}
+	return sp
 }
 
 // Send uploads the ZIP and cover with one shared 32-byte media key, then sends
 // exactly one StickerPackMessage through SendProto (hooks and cancellation
 // included). A nil result is never returned before the proto send is accepted.
-func (s *StickerPackSender) Send(ctx context.Context, to types.JID, b *pack.Bundle) (SendResult, error) {
+func (s *StickerPackSender) Send(ctx context.Context, to types.JID, b *pack.Bundle) (result SendResult, err error) {
+	// Observe this sender's own pre-send failures only. The final SendProto
+	// reports the actual send, so handedOff suppresses a duplicate callback.
+	zipLen := 0
+	handedOff := false
+	defer func() {
+		if s != nil && s.observe != nil && !handedOff && err != nil {
+			s.observe(SendObservation{
+				Context: ctx,
+				To:      to,
+				Phase:   SendPhasePrepare,
+				Err:     err,
+				Pack:    stickerPackMeta(b, zipLen),
+			})
+		}
+	}()
 	if s == nil || s.sender == nil {
 		return SendResult{}, errors.New("wa: sticker pack sender is not bound")
 	}
@@ -101,6 +125,7 @@ func (s *StickerPackSender) Send(ctx context.Context, to types.JID, b *pack.Bund
 	if err != nil {
 		return SendResult{}, err
 	}
+	zipLen = len(zipPlain)
 	if len(b.CoverThumbnail) == 0 {
 		return SendResult{}, errors.New("wa: sticker pack has no cover thumbnail")
 	}
@@ -155,7 +180,24 @@ func (s *StickerPackSender) Send(ctx context.Context, to types.JID, b *pack.Bund
 	msg := &waE2E.Message{StickerPackMessage: buildStickerPackMessage(
 		b, zipResp, coverResp, coverPlainHash, coverWidth, coverHeight, now().Unix(),
 	)}
+	handedOff = true
 	return s.sender.SendProto(ctx, to, msg, nil)
+}
+
+// stickerPackMeta is the bounded bundle projection for a prepare-phase
+// observation: name, sticker count and ZIP size only (never ZIP bytes/keys).
+func stickerPackMeta(b *pack.Bundle, zipLen int) *PackMeta {
+	if b == nil {
+		return nil
+	}
+	m := &PackMeta{Count: len(b.Stickers)}
+	m.Name = boundText(b.Name, &m.Truncated)
+	if zipLen > 0 {
+		m.FileSize = int64(zipLen)
+	} else if b.FileLength > 0 {
+		m.FileSize = int64(b.FileLength)
+	}
+	return m
 }
 
 // buildStickerPackMessage projects one bundle and both upload responses onto

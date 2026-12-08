@@ -21,6 +21,7 @@ import (
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/diagnostics"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/groups"
@@ -64,6 +65,12 @@ type App struct {
 	Health     *health.Handler
 	Janitor    *jobs.Janitor
 	HTTPServer *http.Server
+	// diag is the optional private diagnostic recorder (nil when disabled or
+	// when opening failed). Set once during Boot before any worker starts.
+	diag *diagnostics.Recorder
+	// diagBase is the un-wrapped logger used only to report recorder failures, so
+	// reporting can never recurse through the diagHandler.
+	diagBase *slog.Logger
 	// Addr is the actual listen address after Boot (useful with :0).
 	Addr string
 
@@ -302,6 +309,21 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	}
 	a.packCache = packCache
 
+	// 3.5) Private diagnostic recorder (opt-in). Fail-open: a recorder that
+	// cannot open is disabled with an explicit status line; recording never
+	// blocks boot or changes a runtime outcome. The logger is wrapped so the
+	// allowlisted InfoContext runtime events can be mirrored into the transcript.
+	if a.Env.DiagnosticRecording {
+		if rec, derr := diagnostics.Open(filepath.Join(authDir, "diagnostics")); derr != nil {
+			a.Logger.Warn("diagnostic_recorder_open_failed", "status", "disabled", "err", derr)
+		} else {
+			a.diag = rec
+			a.diagBase = a.Logger
+			a.Logger = slog.New(newDiagHandler(a.Logger.Handler(), rec))
+			a.Logger.Info("diagnostic_recording_enabled", "status", "enabled")
+		}
+	}
+
 	// 4) Config (recovery semantics; corrupt live config never clobbered).
 	cfgPath := a.opts.ConfigPath
 	cfg, recovery, err := config.LoadFileWithRecovery(cfgPath)
@@ -496,6 +518,16 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 			a.Logger.Warn("cookie_sync_failed", "err", err.Error())
 		}
 	})
+	// Retention sweep for the private transcript: 7-day TTL and the 100 MiB cap
+	// are enforced here (and again before every Append). A sweep failure is
+	// logged, never fatal.
+	if a.diag != nil {
+		jan.Register("diagnostic_sweep", func(jctx context.Context) {
+			if err := a.diag.Sweep(jctx, time.Now()); err != nil {
+				a.Logger.Warn("diagnostic_sweep_failed", "status", diagErrStatus(err), "err", err)
+			}
+		})
+	}
 	if waSvc != nil {
 		jan.Register("personal_reminders", func(jctx context.Context) {
 			deliver := reminderOccurrenceDelivery(waSvc.Sender().SendProto, personalReminderPrefix(a))
@@ -648,6 +680,15 @@ func (a *App) shutdown(ctx context.Context) error {
 	if gal != nil {
 		if err := gal.CloseContext(ctx); err != nil {
 			return fmt.Errorf("app: close gallery queue: %w", err)
+		}
+	}
+
+	// 2.7) Close the diagnostic recorder LAST among the runtime workers: the
+	// scheduler, WA senders and janitor are all joined above, so no send can
+	// observe into a closed recorder. A close failure is logged, never fatal.
+	if a.diag != nil {
+		if err := a.diag.Close(); err != nil {
+			a.Logger.Warn("diagnostic_close_failed", "status", diagErrStatus(err), "err", err)
 		}
 	}
 

@@ -123,7 +123,7 @@ func TestCustomResponseWithoutReplySurfaceFails(t *testing.T) {
 	if _, err := a.Store.PutCustomResponse(ctx, chat, "halo", "text", payload); err != nil {
 		t.Fatal(err)
 	}
-	_, handled, result := a.applyCustomAdmitted(ctx, &dispatch.Dispatcher{}, ingest.Envelope{ChatJID: chat, RawText: "halo"})
+	_, handled, result := a.applyCustomAdmitted(ctx, &dispatch.Dispatcher{}, ingest.Envelope{ChatJID: chat, RawText: "halo"}, false, true)
 	if !handled || result != dispatch.ResultFailed {
 		t.Fatalf("missing transport reported success: handled=%v result=%v", handled, result)
 	}

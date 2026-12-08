@@ -198,7 +198,7 @@ type TurnResult struct {
 func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (result TurnResult, turnErr error) {
 	if e.Logger != nil {
 		defer func() {
-			e.Logger.Info("ai_turn_usage", "ok", turnErr == nil, "usage_available", turnErr == nil, "input_tokens", result.Usage.InputTokens,
+			e.Logger.InfoContext(ctx, "ai_turn_usage", "ok", turnErr == nil, "usage_available", turnErr == nil, "input_tokens", result.Usage.InputTokens,
 				"output_tokens", result.Usage.OutputTokens, "total_tokens", result.Usage.TotalTokens,
 				"tools_invoked", result.ToolsInvoked, "tool_rounds", result.ToolRounds)
 		}()

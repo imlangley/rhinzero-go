@@ -44,6 +44,18 @@ Never paste, commit, or attach any of the following to issues, PRs, or logs:
 - Keep AI tool permission, eligibility, repeat limits, and output validation in runtime code, not removable prose.
 - Keep evidence-status/honesty invariants (never present unverified memory as fact, never dismiss a user's specific claim) in runtime code and persona files — they are locked by tests, not docs.
 
+### Opt-in private conversation diagnostics
+
+The operator approved a separate diagnostic recording of interactions with the
+bot, with a maximum 7-day retention and 100 MiB total capacity. It does not relax
+ordinary runtime-log redaction. Conversation diagnostics are private operator
+data under the auth directory, use chat/sender hashes, and must not be committed,
+published, exposed over HTTP or inserted into the AI bot's context. No media
+bytes or view-once/session/credential contents may be archived. See
+[`docs/diagnostic-conversations.md`](docs/diagnostic-conversations.md) for the
+scope and evidence limitations; unknown unlabelled secrets cannot be reliably
+identified by pattern matching, so restricted access remains necessary.
+
 ## Updates
 
 ```bash

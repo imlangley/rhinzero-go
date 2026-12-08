@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/diagnostics"
 	"github.com/imlangley/rhinzero-go/internal/jobs"
+	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
@@ -38,6 +40,10 @@ func reminderOccurrenceDelivery(send func(context.Context, types.JID, *waE2E.Mes
 		if send == nil || d.MessageID == "" {
 			return errors.New("app: reminder transport or message ID unavailable")
 		}
+		// Scheduled bot output is isolated (no human origin) but still tagged so
+		// the transcript shows which reminder produced it. The observer records
+		// it as unsolicited outbound with the actual target hash.
+		ctx = diagnostics.WithTrace(ctx, diagnostics.Trace{Chat: observability.HashSender(jid.String()), Command: "reminder", RequestID: d.MessageID})
 		if d.Reminder.SeriesID == "" {
 			_, err := send(ctx, jid, &waE2E.Message{Conversation: proto.String(d.Text)}, &whatsmeow.SendRequestExtra{ID: d.MessageID})
 			if err != nil {
@@ -112,6 +118,9 @@ func groupScheduleDelivery(transport commands.GroupActionTransport, send func(co
 		if schedule.Message != "" && send == nil {
 			return errors.New("app: schedule message transport unavailable")
 		}
+		// Tag the scheduled message (if any) for the transcript; the action-only
+		// path sends nothing and the trace is simply unused.
+		ctx = diagnostics.WithTrace(ctx, diagnostics.Trace{Chat: observability.HashSender(jid.String()), Command: "schedule", RequestID: schedule.ScheduleID})
 		switch schedule.Action {
 		case "open", "close":
 			if transport == nil {

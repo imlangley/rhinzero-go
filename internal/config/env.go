@@ -121,6 +121,11 @@ type Env struct {
 	LogLevel                string        // LOG_LEVEL: debug|info|warn|error (default info)
 	PanelRedaction          string        // PANEL_REDACTION: off|full (default off)
 	HealthReadinessCacheTTL time.Duration // HEALTH_READINESS_CACHE_MS (default 30s)
+
+	// DiagnosticRecording opts into the private bot-interaction transcript
+	// (DIAGNOSTIC_RECORDING, default false). It records only interactions with
+	// the bot, never unrelated group chatter, and never changes runtime outcomes.
+	DiagnosticRecording bool
 }
 
 // LoadEnv reads the typed env contract using lookup for variable access so
@@ -296,6 +301,8 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		LogLevel:                firstNonEmpty(strings.ToLower(strings.TrimSpace(g("LOG_LEVEL"))), "info"),
 		PanelRedaction:          firstNonEmpty(strings.ToLower(strings.TrimSpace(g("PANEL_REDACTION"))), "off"),
 		HealthReadinessCacheTTL: gd("HEALTH_READINESS_CACHE_MS", 30*time.Second),
+
+		DiagnosticRecording: gb("DIAGNOSTIC_RECORDING", false),
 	}
 }
 

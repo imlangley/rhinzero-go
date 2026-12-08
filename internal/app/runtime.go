@@ -24,6 +24,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/diagnostics"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/groups"
@@ -396,6 +397,10 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	if wiring == nil || wiring.cmdDeps == nil {
 		return
 	}
+	// Transport observation for the private transcript: the one Sender observes
+	// every bot outbound (traced or scheduled/welcome) exactly once. With no
+	// recorder this is a cheap no-op.
+	svc.Sender().SetObserver(a.observeSend)
 	adapter := newWAAdapter(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.Logger)
 	adapter.packCache = a.packCache
 	wiring.pack.Transport = NewPackTransport(adapter, a.Logger)
@@ -668,6 +673,23 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		}
 	}
 
+	// Private transcript: attach the origin Trace to this frame's context so the
+	// downstream runtime/send events can be joined to it. This is a cheap no-op
+	// when recording is disabled. The inbound event itself is stored only for a
+	// true eligible interaction (command / auto-AI / offline / sticker reply);
+	// ambient group chatter that is later silently dropped is never recorded,
+	// and a retry stores a content-free marker instead of duplicating content.
+	if a.diag != nil {
+		ctx = diagnostics.WithTrace(ctx, traceForEnv(env))
+		if env.Command != "" || offlineCandidate || stickerReply {
+			if fresh {
+				a.recordInbound(ctx, env, env.Command, nil)
+			} else {
+				a.recordInboundRetry(ctx, env)
+			}
+		}
+	}
+
 	// Named cfg.public modes (v1 client.js:223-268) gate the frame before any
 	// custom trigger, moderation/AFK, provider or credit work. "on"/"off" keep
 	// the existing bool paths untouched. Owner/from-me bypasses every mode.
@@ -679,6 +701,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		isOwner := env.IsFromMe || (owner != nil && owner(env.SenderJID, env.SenderLID))
 		if snap != nil && !isOwner && restrictedPublicMode(snap.Cfg.PublicAccessMode()) {
 			if result, handled := a.enforcePublicMode(ctx, dispatcher, deduper, env, snap, time.Now()); handled {
+				a.recordTerminal(ctx, env, "public_gate")
 				return result
 			}
 		}
@@ -691,6 +714,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		// Reuse the common owner/mode/ban checks before any custom reply.
 		// No group-command lookup runs for this command-less DM.
 		if _, result, handled := a.groupIngress(ctx, dispatcher, env); handled {
+			a.recordTerminal(ctx, env, "ingress_drop")
 			a.journal(deduper, env, result)
 			return result
 		}
@@ -702,6 +726,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 			case offlineCapped:
 				// v1 returns silently past the cap; journal the admitted frame so
 				// a redelivery is a true duplicate, never a second provider turn.
+				a.recordTerminal(ctx, env, "offline_capped")
 				a.journal(deduper, env, dispatch.ResultOK)
 				return dispatch.ResultOK
 			case offlineAccepted:
@@ -711,8 +736,9 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 				env.RawArgs = strings.TrimSpace(env.RawText)
 			}
 		}
-		rewritten, handled, result := a.applyCustomAdmitted(ctx, dispatcher, env)
+		rewritten, handled, result := a.applyCustomAdmitted(ctx, dispatcher, env, offlineCandidate, fresh)
 		if handled {
+			a.recordTerminal(ctx, env, "custom_handled")
 			a.journal(deduper, env, result)
 			return result
 		}
@@ -734,6 +760,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		// public-off policy keeps precedence and never triggers a destructive
 		// moderation action.
 		if result, handled := a.enforceBlacklist(ctx, env); handled {
+			a.recordTerminal(ctx, env, "blacklist")
 			a.journal(deduper, env, result)
 			return result
 		}
@@ -744,6 +771,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		// silent fail-open pass-through.
 		effects, gateResult, gateHandled := a.groupIngress(ctx, dispatcher, env)
 		if gateHandled {
+			a.recordTerminal(ctx, env, "ingress_gate")
 			a.journal(deduper, env, gateResult)
 			return gateResult
 		}
@@ -758,10 +786,12 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 			// moderateGroup so it reuses the one features+admin read per frame.
 			if env.Kind == ingest.KindRevoke {
 				result := a.handleAntiDeleteRevoke(ctx, env)
+				a.recordTerminal(ctx, env, "revoke")
 				a.journal(deduper, env, result)
 				return result
 			}
 			if result, handled := a.moderateGroup(ctx, env, evt); handled {
+				a.recordTerminal(ctx, env, "moderation")
 				a.journal(deduper, env, result)
 				return result
 			}
@@ -779,8 +809,9 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 			if env.Command == "" {
 				// Stored owner triggers run after moderation but before auto
 				// content routing (v1 interactive.js:2684-2703).
-				rewritten, handled, result := a.applyCustomAdmitted(ctx, dispatcher, env)
+				rewritten, handled, result := a.applyCustomAdmitted(ctx, dispatcher, env, false, fresh)
 				if handled {
+					a.recordTerminal(ctx, env, "custom_handled")
 					a.journal(deduper, env, result)
 					return result
 				}
@@ -792,6 +823,9 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 				// its command. It runs only AFTER moderation, so a violating frame
 				// is deleted instead of downloaded/stickered.
 				if rewritten, ok := a.routeAutoFeature(ctx, env); ok {
+					// Recorded after resolve (the command is only known here); a
+					// redelivery of a failed frame stays a content-free marker.
+					a.recordResolved(ctx, rewritten, rewritten.Command, map[string]string{"auto": "1"}, false, fresh)
 					env = rewritten
 				} else {
 					// Ambient group chatter that no feature handled and auto-AI
@@ -851,6 +885,13 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		// normal single-frame submit, whose own backpressure answers the frame.
 	}
 	job, busy := a.scheduleJobWithAdmission(dispatcher, deduper, env, offline, admission)
+	if a.diag != nil {
+		// The worker gets a fresh context; re-attach this frame's Trace so the
+		// dispatcher runtime events and the outbound send still correlate.
+		trace, _ := diagnostics.TraceFrom(ctx)
+		job = withTraceCtx(job, trace)
+		busy = withTraceCtx(busy, trace)
+	}
 	sched.submit(l, env.ChatJID, job, busy)
 	return dispatch.ResultOK
 }
@@ -896,6 +937,11 @@ func (a *App) dispatchPassiveBurst(ctx context.Context, dispatcher *dispatch.Dis
 				"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
 		}
 	}()
+	if a.diag != nil && len(frames) > 0 {
+		// One merged provider turn still correlates to EVERY original bubble:
+		// anchor is the newest accepted frame, OriginalIDs carries all of them.
+		ctx = diagnostics.WithTrace(ctx, burstTrace(frames))
+	}
 	dispatcher.DispatchAdmittedBurst(ctx, frames, time.Now())
 }
 
@@ -1383,7 +1429,7 @@ func offlineMediaLabel(k ingest.MediaKind) string {
 
 // applyCustomAdmitted reuses the per-chat store; mapped commands return to the
 // dispatcher with the invoking sender's permissions, never the creator's.
-func (a *App) applyCustomAdmitted(ctx context.Context, dispatcher *dispatch.Dispatcher, env ingest.Envelope) (ingest.Envelope, bool, dispatch.Result) {
+func (a *App) applyCustomAdmitted(ctx context.Context, dispatcher *dispatch.Dispatcher, env ingest.Envelope, alreadyRecorded, fresh bool) (ingest.Envelope, bool, dispatch.Result) {
 	a.mu.Lock()
 	wiring := a.pending
 	a.mu.Unlock()
@@ -1397,10 +1443,17 @@ func (a *App) applyCustomAdmitted(ctx context.Context, dispatcher *dispatch.Disp
 	}
 	switch hit.Kind {
 	case commands.CustomMediaCommand:
+		// A custom trigger resolved to a command: record the interaction once
+		// (unless the frame was already captured at dedupe) before it returns to
+		// the common dispatch, which never records inbound again.
+		a.recordResolved(ctx, env, hit.Command, map[string]string{"custom": "media"}, alreadyRecorded, fresh)
 		env.Command, env.RawArgs = hit.Command, hit.Args
 		env.Args = strings.Fields(hit.Args)
 		return env, false, dispatch.ResultOK
 	case commands.CustomResponse:
+		// Record BEFORE any gate or send so a failure (missing reply surface or a
+		// failed send) still leaves a matching inbound record.
+		a.recordResolved(ctx, env, "custom", map[string]string{"custom": "response"}, alreadyRecorded, fresh)
 		if hit.Reply == nil || dispatcher.Reply == nil {
 			return env, true, dispatch.ResultFailed
 		}

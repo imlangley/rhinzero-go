@@ -312,7 +312,7 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 			At:         time.Now(),
 		})
 		if c.opts.Logger != nil {
-			c.opts.Logger.Info("ai_tool_call",
+			c.opts.Logger.InfoContext(ctx, "ai_tool_call",
 				"tool", name, "status", s,
 				"duration_ms", duration.Milliseconds(), "truncated", truncated)
 		}
