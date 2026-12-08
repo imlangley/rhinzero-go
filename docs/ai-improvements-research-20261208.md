@@ -1,9 +1,9 @@
 # Riset improvement AI — 2026-12-08
 
-Status: Wave1–2 locally verified dan pushed (`1023717`); W3 fetch/PDF focused-tested,
-W4/W5/W6 sedang direkonsiliasi dan dilengkapi, **bukan** seluruh fitur selesai.
-Operator mengizinkan penyelesaian hingga deploy pada2026-12-08; preflight VPS
-read-only sudah dilakukan, tetapi belum ada update/restart/migrasi live.
+Status: enam wave locally verified dan rilis code `8c6529f61c9d` pushed/main serta
+deployed in-place2026-12-08. Local evidence direkonsiliasi dari failedfullrun
+dan rerun seluruhpackage yang diperbaiki; bukan klaim fullrun pertamaPASS atau
+seluruhclient/providerdevice-verified. VPS schema14, ready/WAconnected.
 Baseline Go `ee8411851ebea32b9e5c95543a47c978398d4543` (main), V1
 read-only `e368ae356a5617e95df90e0504532b4a91b7ea09`. Rincian bukti aktual,
 scope delivery dan batas verifikasi terbaru berada di `plans/PROGRESS.md`.
@@ -152,9 +152,10 @@ status terbaru atau daftar gap yang masih aktif. Ledger terbaru adalah
   max_history lebih kecil dari threshold tetap memicu hard-cap compaction;
   package compaction lulus, seluruh writer terminal dan parent finalgate berjalan.
 
-Delivery saat ini: W1–2 pushed1023717; live masih81b5109c58ae/schema11. Rehearsal
-Linux schema11→14 pada backupcopy lulus tanpa mengubah21tabel lama atau ledger;
-tidak ada restart/live migration sampai final gate dan commit/push selesai.
+Delivery:8c6529f61c9d Linux/amd64 CGO0 deployed setelah gate, rehearsal schema11→14
+dan backup konsisten; live schema14, ready/WAconnected/hashverified. History/
+ledger/topup preserved, noDBrestore/pairing/Node start. CIblocked accountbilling;
+Linuxrace dan liveprovider/deviceQA tidak diklaim. Lihat PROGRESS untuk bukti.
 
 ### Credit — dua defect dan desain yang ditolak
 
