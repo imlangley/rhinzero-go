@@ -48,7 +48,11 @@ Implementation and runtime integration are locally verified: full shuffled suite
 passed (48 packages), build/vet/format/diff checks passed, lint reported 0 issues.
 Storage/read-only CLI and updater fixtures also passed in isolated Linux paths;
 Linux full-suite/race and actual device rendering are not established.
-Deployment is pending. See the newest checkpoint in
+Deployed and enabled at code `43ed3f1724ee` on 2026-12-08. The private reader,
+effective flag and directory permission were read back successfully. At the
+first readback the runtime had received no new bot interactions (zero events),
+so the first real inbound/outbound transcript read remains pending.
+See the newest checkpoint in
 `plans/PROGRESS.md` for actual file paths, executed gates, coverage and runtime
 activation evidence before relying on a recording.
 
