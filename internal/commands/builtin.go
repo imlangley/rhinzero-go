@@ -142,6 +142,11 @@ type Deps struct {
 	// against the verified member list of THIS chat. handled=false keeps the
 	// plain ReplyText path. nil → always plain.
 	AIMentionReply func(ctx context.Context, env ingest.Envelope, text string) (handled bool, err error)
+	// LatestMediaAnalysis records one DELIVERED `.rhin` media analysis against
+	// the exact inbound media frame (chat/requester/message scoped), so a later
+	// turn's prompt reports the latest media's own analysis or its absence
+	// instead of a stale older one. Called only after an accepted send; nil-safe.
+	LatestMediaAnalysis func(chatJID, requesterJID, messageID, summary string)
 
 	// Diagnostics returns one bounded in-RAM runtime snapshot for the owner
 	// .aidiag card. It must not probe a provider, DB or log. nil ⇒ the card

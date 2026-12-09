@@ -14,9 +14,6 @@ import (
 	"runtime/debug"
 	"sync"
 	"time"
-
-	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 // lane selects which fixed worker pool an admitted frame runs on.
@@ -34,19 +31,6 @@ const (
 	schedOrdinaryWorkers = 2 // bounded for a 2-core/150M VPS: one slow job leaves one worker free
 	schedAIWorkers       = 2
 	schedAILimit         = 32 // total queued AI jobs across all chats before a busy reply
-)
-
-// Passive-AI burst coalescing (W6): consecutive passive bubbles from one sender
-// in one chat become ONE provider turn. The window is a fixed deadline measured
-// from when the AI worker starts the burst (never an idle timeout that could
-// extend itself), and the frame/char caps bound the merged prompt. Both are
-// small on purpose: the worker owns the wait, so a longer window only parks it.
-//
-// shortcut: fixed window; upgrade to an idle-reset window only if bursts
-// routinely arrive slower than it.
-const (
-	aiBurstWindow    = 800 * time.Millisecond
-	aiBurstMaxFrames = 5
 )
 
 // scheduler runs admitted frames on fixed bounded lanes. All fields are set
@@ -75,12 +59,6 @@ type scheduler struct {
 	aiQueued int
 	dropped  int // queued jobs abandoned because the scheduler was cancelled
 	drained  bool
-	// bursts holds one pending passive-AI coalescing buffer per chat. It shares
-	// mu with the FIFO so attaching a frame and sealing a burst can never be
-	// reordered against another AI submit for the same chat.
-	bursts map[string]*passiveBurst
-	// burstWindow is the coalescing deadline; tests shorten it.
-	burstWindow time.Duration
 	// aiWake is the single completion/wake channel, buffered to the worker count
 	// so every idle worker can be woken by its own token (a size-1 channel could
 	// leave a second worker asleep while another chat waited). Workers drain all
@@ -111,10 +89,8 @@ func newScheduler(parent context.Context, logger *slog.Logger) *scheduler {
 		aiQ:        make(map[string][]func(context.Context)),
 		aiBusy:     make(map[string]bool),
 		aiWake:     make(chan struct{}, schedAIWorkers),
-		bursts:     make(map[string]*passiveBurst),
 		done:       make(chan struct{}),
 	}
-	s.burstWindow = aiBurstWindow
 	s.wg.Add(1 + schedOrdinaryWorkers + schedAIWorkers)
 	go func() { defer s.wg.Done(); s.runLane(s.control) }()
 	for i := 0; i < schedOrdinaryWorkers; i++ {
@@ -233,9 +209,6 @@ ai:
 	s.aiQ = make(map[string][]func(context.Context))
 	s.aiBusy = make(map[string]bool)
 	s.aiQueued = 0
-	// Attached burst frames are already counted in aiQueued; clearing the map
-	// only releases the buffers so no frame is retained after join.
-	s.bursts = make(map[string]*passiveBurst)
 	if s.dropped > 0 {
 		s.logger.Warn("scheduler_jobs_dropped", "reason", "cancelled", "dropped_total", s.dropped)
 	}
@@ -361,22 +334,12 @@ func (s *scheduler) nudge() {
 // its total bound (the caller must then send a busy reply on the control lane
 // instead of dropping the frame silently). The drained/ctx check and the insert
 // share s.mu with drainQueues, so a late submit cannot enqueue into a drained
-// map. A different AI job for this chat also SEALS any pending passive burst:
-// a bubble that arrived after this job must not join a turn that will run
-// before it (the reset barrier depends on this).
+// map.
 func (s *scheduler) tryAI(chat string, job func(context.Context)) bool {
-	return s.tryAIExcept(chat, nil, job)
-}
-
-func (s *scheduler) tryAIExcept(chat string, except *passiveBurst, job func(context.Context)) bool {
 	s.mu.Lock()
 	if s.drained || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		return false
-	}
-	if b := s.bursts[chat]; b != nil && b != except {
-		delete(s.bursts, chat)
-		b.seal()
 	}
 	if s.aiQueued >= schedAILimit {
 		s.mu.Unlock()
@@ -490,158 +453,4 @@ func (s *scheduler) close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// burstFrame is one admitted passive frame waiting in a coalescing buffer. The
-// envelope keeps its own identity for the per-frame lease and journal entry;
-// admission keeps its own passive cost classification.
-type burstFrame struct {
-	env        ingest.Envelope
-	admission  *dispatch.Admission
-	senderKey  string // canonical PN or opaque LID; namespaces never mix
-	quoteKey   string // identical quote identity only
-	chars      int
-	maxChars   int
-	ownBytes   int64 // metadata-known own current media bytes
-	quoteBytes int64 // shared quoted media bytes, counted once per burst
-}
-
-// passiveBurst is one chat's pending passive-AI coalescing buffer. The FIRST
-// frame enqueues ONE ordinary AI job; later frames attach to it until the fixed
-// window expires or the frame/char cap is reached. No second queue, no timer
-// goroutine: the AI worker owns the wait. Every field is guarded by scheduler.mu.
-type passiveBurst struct {
-	chat       string
-	key        string // senderKey of the first frame
-	quotes     string // quoteKey of the first frame
-	frames     []burstFrame
-	chars      int
-	ownBytes   int64 // sum of attached frames' metadata-known own media
-	quoteBytes int64 // the shared quote's metadata bytes, counted once
-	sealed     bool
-	wake       chan struct{} // closed once, when the burst must stop waiting
-}
-
-// tryPassive attaches f to the chat's pending burst, or starts a new burst and
-// enqueues its job. It all happens under s.mu, so a competing AI submit for the
-// same chat (which seals the pending burst under the same lock) can never be
-// ordered ahead of a burst that attached first. false means the scheduler
-// cannot take the frame (stopped, drained or at the AI bound) and the caller
-// must fall back to the normal single-frame submit.
-func (s *scheduler) tryPassive(chat string, f burstFrame, jobFor func(*passiveBurst) func(context.Context)) bool {
-	s.mu.Lock()
-	if s.drained || s.ctx.Err() != nil {
-		s.mu.Unlock()
-		return false
-	}
-	if s.aiQueued >= schedAILimit {
-		// Backpressure is per ORIGINAL frame: at the bound, close the pending
-		// burst and let the caller answer this frame through the normal lane.
-		if b := s.bursts[chat]; b != nil {
-			delete(s.bursts, chat)
-			b.seal()
-		}
-		s.mu.Unlock()
-		return false
-	}
-	if b := s.bursts[chat]; b != nil && b.tryAttach(f) {
-		s.aiQueued++ // one queued AI slot per attached ORIGINAL frame
-		s.mu.Unlock()
-		return true
-	}
-	// Incompatible frame, cap reached, or a burst that already started: close
-	// the pending burst and start a new one behind it.
-	if b := s.bursts[chat]; b != nil {
-		delete(s.bursts, chat)
-		b.seal()
-	}
-	b := &passiveBurst{
-		chat: chat, key: f.senderKey, quotes: f.quoteKey,
-		frames: []burstFrame{f}, chars: f.chars,
-		ownBytes: f.ownBytes, quoteBytes: f.quoteBytes,
-		wake: make(chan struct{}),
-	}
-	s.bursts[chat] = b
-	s.aiQ[chat] = append(s.aiQ[chat], jobFor(b))
-	s.aiQueued++
-	s.mu.Unlock()
-	s.nudge()
-	return true
-}
-
-// tryAttach appends f while the burst is still open. Called under scheduler.mu.
-func (b *passiveBurst) tryAttach(f burstFrame) bool {
-	if b.sealed || len(b.frames) == 0 {
-		return false
-	}
-	if f.senderKey != b.key || f.quoteKey != b.quotes {
-		return false
-	}
-	if len(b.frames) >= aiBurstMaxFrames {
-		return false
-	}
-	if b.frames[0].maxChars > 0 && b.chars+f.chars > b.frames[0].maxChars {
-		return false
-	}
-	// Metadata-known media oversize: split into a new burst instead of failing
-	// the whole turn later. The shared quote is counted once.
-	if b.ownBytes+f.ownBytes+b.quoteBytes > aiBurstMediaBytes {
-		return false
-	}
-	b.frames = append(b.frames, f)
-	b.chars += f.chars
-	b.ownBytes += f.ownBytes
-	if len(b.frames) >= aiBurstMaxFrames {
-		b.seal() // cap reached: the waiting worker proceeds now
-	}
-	return true
-}
-
-// seal closes the burst for new frames and releases the waiting worker. Called
-// under scheduler.mu; the once-guard makes it idempotent.
-func (b *passiveBurst) seal() {
-	if b.sealed {
-		return
-	}
-	b.sealed = true
-	close(b.wake)
-}
-
-// waitBurst blocks the AI worker for at most burstWindow, then takes every
-// frame attached so far. It removes the burst from the registry and closes it
-// under s.mu BEFORE copying, so a frame can never attach after the copy. ok is
-// false when the scheduler was cancelled first: the frames are dropped with the
-// in-memory dedupe entry, exactly like any other drained job.
-func (s *scheduler) waitBurst(ctx context.Context, b *passiveBurst) ([]burstFrame, bool) {
-	s.mu.Lock()
-	window := s.burstWindow
-	s.mu.Unlock()
-	if window > 0 {
-		timer := time.NewTimer(window)
-		select {
-		case <-b.wake:
-		case <-timer.C:
-		case <-ctx.Done():
-		}
-		timer.Stop()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.bursts[b.chat] == b {
-		delete(s.bursts, b.chat)
-	}
-	b.seal()
-	frames := b.frames
-	if extra := len(frames) - 1; extra > 0 {
-		s.aiQueued -= extra
-		if s.aiQueued < 0 {
-			s.aiQueued = 0
-		}
-	}
-	if ctx.Err() != nil {
-		s.dropped += len(frames)
-		s.logger.Warn("ai_burst_dropped", "reason", "cancelled", "frames", len(frames))
-		return nil, false
-	}
-	return frames, true
 }

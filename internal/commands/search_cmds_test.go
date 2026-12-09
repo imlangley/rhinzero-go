@@ -507,16 +507,16 @@ func TestDanbooruNsfwRequiresOwnerAdminAndConfirm(t *testing.T) {
 	}
 	wantUsage(t, media, err, "owner")
 
-	// Non-owner, --nsfw --confirm: still refused (owner/admin only).
+	// Group request with --nsfw --confirm: refused as private-only.
 	client.calls = nil
 	media.replies = nil
 	_, err = runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
 		e.IsGroup = true
 	})
 	if client.called("Danbooru") {
-		t.Error("non-admin nsfw not blocked")
+		t.Error("group nsfw not blocked")
 	}
-	wantUsage(t, media, err, "owner")
+	wantUsage(t, media, err, "private")
 
 	// Owner with --nsfw --confirm: allowed, allowNSFW=true.
 	client.calls = nil
@@ -561,6 +561,17 @@ func TestWaifuNsfwRequiresConfirm(t *testing.T) {
 	if !client.lastNSFW["WaifuIm"] {
 		t.Error("confirmed waifu nsfw passed allowNSFW=false")
 	}
+
+	// Group NSFW is private-only even with --confirm.
+	client.calls = nil
+	media.replies = nil
+	_, err = runSearch(t, reg, media, "waifu", "waifu --nsfw --confirm", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
+		e.IsGroup = true
+	})
+	if client.called("WaifuIm") {
+		t.Error("group waifu nsfw reached the provider")
+	}
+	wantUsage(t, media, err, "private")
 }
 
 // ── pixiv gates ────────────────────────────────────────────────────────────
@@ -570,14 +581,14 @@ func TestPixivNsfwGroupGate(t *testing.T) {
 	media := &fakeMedia{}
 	reg, deps := newSearchHarness(t, client, media)
 
-	// Group, non-admin: refused before any offer or provider call.
+	// Group request: private-only, refused before any offer or provider call.
 	_, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", func(e *ingest.Envelope, _ *dispatch.CommandContext) {
 		e.IsGroup = true
 	})
 	if client.called("Pixiv:nsfw") {
-		t.Error("pixiv nsfw called for group non-admin")
+		t.Error("pixiv nsfw called for group")
 	}
-	wantUsage(t, media, err, "admin")
+	wantUsage(t, media, err, "private")
 
 	// A direct DM request (even with the legacy --confirm) must offer one
 	// Ya/Batal prompt and never reach the provider before the tap.
@@ -597,12 +608,10 @@ func TestPixivNsfwGroupGate(t *testing.T) {
 	}
 }
 
-// TestSearchNsfwGroupAdminUsesTrustedRoster: search routes are NOT AdminOnly,
-// so the dispatcher never fills cc.IsGroupAdmin for them. The NSFW opt-in must
-// still honour a real group admin from the trusted GroupInfo roster
-// (v1 search.js:949 / :1297) and keep failing closed on missing, errored or
-// foreign-group metadata. No provider call on a deny.
-func TestSearchNsfwGroupAdminUsesTrustedRoster(t *testing.T) {
+// TestSearchNsfwGroupAlwaysDenied: NSFW is private-only in code. A group
+// request from an owner, a roster admin or a plain member is refused before any
+// consent prompt or provider call.
+func TestSearchNsfwGroupAlwaysDenied(t *testing.T) {
 	const (
 		group  = "120363000000000001@g.us"
 		member = "6281111111111@s.whatsapp.net"
@@ -614,130 +623,39 @@ func TestSearchNsfwGroupAdminUsesTrustedRoster(t *testing.T) {
 		e.SenderJID = member
 		e.SenderLID = lid
 	}
-	cases := []struct {
-		name   string
-		lister GroupLister
-		owner  bool
-		want   bool
-	}{
-		{"owner bypass", nil, true, true},
-		{"roster admin by PN", &fakeResetLister{detail: GroupDetail{JID: group, Admins: []string{member}}}, false, true},
-		{"roster admin by LID", &fakeResetLister{detail: GroupDetail{JID: group, Admins: []string{lid}}}, false, true},
-		{"user-admin flag", &fakeResetLister{detail: GroupDetail{JID: group, IsUserAdmin: true}}, false, true},
-		{"plain member", &fakeResetLister{detail: GroupDetail{JID: group}}, false, false},
-		{"no lister", nil, false, false},
-		{"lister error", &fakeResetLister{err: errors.New("lookup failed")}, false, false},
-		{"foreign group detail", &fakeResetLister{detail: GroupDetail{JID: "120363999999999999@g.us", IsUserAdmin: true}}, false, false},
+	cases := []struct{ name, command, args string }{
+		{"danbooru", "danbooru", "miku --nsfw --confirm"},
+		{"pixiv_nsfw", "pixiv_nsfw", "miku --confirm"},
+		{"waifu", "waifu", "waifu --nsfw --confirm"},
 	}
 	for _, tc := range cases {
-		t.Run("danbooru/"+tc.name, func(t *testing.T) {
-			client := &fakeSearchClient{
-				results:    []search.Result{{URL: "https://cdn/x.jpg", Source: "https://src"}},
-				imageBytes: tinySearchPNG(t),
-			}
-			media := &fakeMedia{}
-			reg, deps := newSearchHarness(t, client, media)
-			deps.GroupLister = tc.lister
-			opts := []func(*ingest.Envelope, *dispatch.CommandContext){groupEnv}
-			if tc.owner {
-				opts = append(opts, func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true })
-			}
-			_, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", opts...)
-			if !tc.want {
-				if client.called("Danbooru") {
-					t.Error("provider called for a denied NSFW request")
+		for _, role := range []string{"owner", "admin", "member"} {
+			t.Run(tc.name+"/"+role, func(t *testing.T) {
+				client := &fakeSearchClient{
+					results:      []search.Result{{URL: "https://cdn/x.jpg", Source: "https://src"}},
+					pixivResults: []search.Result{{URL: "https://i.pximg/x.jpg", Source: "https://www.pixiv.net/artworks/1"}},
+					imageBytes:   tinySearchPNG(t),
 				}
-				wantUsage(t, media, err, "owner")
-				return
-			}
-			if err != nil {
-				t.Fatalf("allowed NSFW failed: %v", err)
-			}
-			if !client.lastNSFW["Danbooru"] {
-				t.Error("allowed NSFW passed allowNSFW=false")
-			}
-		})
-		t.Run("pixiv_nsfw/"+tc.name, func(t *testing.T) {
-			client := &fakeSearchClient{
-				pixivResults: []search.Result{{URL: "https://i.pximg/x.jpg", Source: "https://www.pixiv.net/artworks/1"}},
-				imageBytes:   tinySearchPNG(t),
-			}
-			media := &fakeMedia{}
-			reg, deps := newSearchHarness(t, client, media)
-			deps.GroupLister = tc.lister
-			deps.Confirms = NewConfirms(deps)
-			var sent []*waE2E.Message
-			withPagerSender(deps, &sent, nil)
-			opts := []func(*ingest.Envelope, *dispatch.CommandContext){groupEnv}
-			if tc.owner {
-				opts = append(opts, func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true })
-			}
-			_, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", opts...)
-			if !tc.want {
-				if client.called("Pixiv:nsfw") {
-					t.Error("provider called for a denied NSFW request")
+				media := &fakeMedia{}
+				reg, deps := newSearchHarness(t, client, media)
+				deps.GroupLister = &fakeResetLister{detail: GroupDetail{JID: group, IsUserAdmin: true, Admins: []string{member}}}
+				deps.Confirms = NewConfirms(deps)
+				var sent []*waE2E.Message
+				withPagerSender(deps, &sent, nil)
+				opts := []func(*ingest.Envelope, *dispatch.CommandContext){groupEnv}
+				if role == "owner" {
+					opts = append(opts, func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true })
 				}
-				wantUsage(t, media, err, "admin")
-				return
-			}
-			var usage *dispatch.UsageError
-			if !errors.As(err, &usage) || usage.Message != "" {
-				t.Fatalf("allowed NSFW err = %v, want the empty offer-usage", err)
-			}
-			if len(sent) != 1 {
-				t.Fatalf("allowed NSFW offers = %d, want one Ya/Batal prompt", len(sent))
-			}
-			if client.called("Pixiv:nsfw") {
-				t.Error("allowed NSFW reached the provider before consent")
-			}
-		})
-	}
-
-	// A pager "Lagi" replays the same command, so the guard must be re-checked
-	// per execution: admin on page 1, demoted before the tap → denied.
-	client := &fakeSearchClient{
-		results:    []search.Result{{URL: "https://cdn/x.jpg", Source: "https://src"}},
-		imageBytes: tinySearchPNG(t),
-	}
-	media := &fakeMedia{}
-	reg, deps := newSearchHarness(t, client, media)
-	lister := &fakeResetLister{detail: GroupDetail{JID: group, IsUserAdmin: true}}
-	deps.GroupLister = lister
-	if _, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", groupEnv); err != nil {
-		t.Fatalf("admin page 1: %v", err)
-	}
-	lister.detail = GroupDetail{JID: group}
-	client.calls = nil
-	media.replies = nil
-	_, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", groupEnv)
-	if client.called("Danbooru") {
-		t.Error("demoted admin still reached the provider on replay")
-	}
-	wantUsage(t, media, err, "owner")
-
-	// V1 parity: .pixiv_nsfw gates groups only (:1297), so a private-chat
-	// non-owner keeps the path. .danbooru stays stricter than v1 in private chat
-	// on purpose (it refuses a non-owner there too) - a documented security
-	// deviation, unchanged here. Both now offer one Ya/Batal before the provider.
-	client = &fakeSearchClient{
-		pixivResults: []search.Result{{URL: "https://i.pximg/x.jpg", Source: "https://www.pixiv.net/artworks/1"}},
-		imageBytes:   tinySearchPNG(t),
-	}
-	media = &fakeMedia{}
-	reg, deps = newSearchHarness(t, client, media)
-	deps.Confirms = NewConfirms(deps)
-	var privateSent []*waE2E.Message
-	withPagerSender(deps, &privateSent, nil)
-	_, err = runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm")
-	var privateUsage *dispatch.UsageError
-	if !errors.As(err, &privateUsage) || privateUsage.Message != "" {
-		t.Fatalf("private pixiv nsfw err = %v, want one consent offer", err)
-	}
-	if len(privateSent) != 1 {
-		t.Fatalf("private pixiv nsfw offers = %d, want one", len(privateSent))
-	}
-	if client.called("Pixiv:nsfw") {
-		t.Error("private pixiv nsfw reached the provider before consent")
+				_, err := runSearch(t, reg, media, tc.command, tc.args, opts...)
+				if client.called("Danbooru") || client.called("Pixiv:nsfw") || client.called("WaifuIm") {
+					t.Fatal("group NSFW reached the provider")
+				}
+				if len(sent) != 0 {
+					t.Fatal("group NSFW offered a consent prompt")
+				}
+				wantUsage(t, media, err, "private")
+			})
+		}
 	}
 }
 

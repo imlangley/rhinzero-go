@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,8 +50,12 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 			t.Errorf("duplicate tool %q", spec.Name)
 		}
 		seen[spec.Name] = true
-		if spec.MaxSuccessPerTurn != 1 {
-			t.Errorf("%s MaxSuccessPerTurn = %d", spec.Name, spec.MaxSuccessPerTurn)
+		wantMax := 1
+		if slices.Contains([]string{"action_googleimage", "action_pinterest", "action_pinterestvideo", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv_safe", "action_pixiv_nsfw"}, spec.Name) {
+			wantMax = 2
+		}
+		if spec.MaxSuccessPerTurn != wantMax {
+			t.Errorf("%s MaxSuccessPerTurn = %d, want %d", spec.Name, spec.MaxSuccessPerTurn, wantMax)
 		}
 		if !json.Valid(spec.Parameters) {
 			t.Errorf("%s parameters invalid", spec.Name)

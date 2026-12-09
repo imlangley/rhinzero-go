@@ -90,6 +90,11 @@ type TurnContext struct {
 	Profile  *composer.ProfileBlockInput
 	Affinity *composer.AffinityBlockInput
 	Actions  []composer.BotActionInput
+	// LatestMedia is the authoritative status of the newest inbound media
+	// bubble from this requester in this chat, resolved by the app Context
+	// callback. It is rendered before Results so an older analysis can never
+	// stand in for the latest media.
+	LatestMedia *composer.LatestMediaInput
 	// Results are bounded references to results this requester already
 	// received in this chat (1h, max 8). Prior output only: never another
 	// requester's rows and never stored media bytes.
@@ -428,6 +433,11 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	recoverNext := false
 	schemaRetryUsed := false
 	deliveredAny := false
+	// A denied/unknown call gets ONE deterministic corrective tool result; an
+	// exact repeat or the next denial ends the turn instead of looping to
+	// maxRounds. deniedCalls keeps the exact name+args keys already rejected.
+	denialCorrected := false
+	deniedCalls := make(map[string]bool)
 	// workAfterDelivery tracks whether any non-terminal tool ran since the last
 	// terminal delivery, so the loop tail does not synthesize a duplicate text
 	// reply right after a producer opted into continuation and then answered.
@@ -590,13 +600,40 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 			if execErr != nil {
 				result = applyExecError(result, execErr)
 			}
+			// A denied or unknown call is never retried to maxRounds: the model
+			// gets one deterministic corrective tool result, then an exact
+			// repeat (same name+args) or any next denial ends the turn. The
+			// registry rejected the call before any child work, so no lease or
+			// effect exists for it.
+			if errors.Is(execErr, tools.ErrToolNotAllowed) || errors.Is(execErr, tools.ErrUnknownTool) {
+				toolsInvoked++
+				key := call.Name + "\x00" + string(call.Arguments)
+				if deniedCalls[key] || denialCorrected {
+					return denialTurnResult(deliveredAny, toolRounds, toolsInvoked, totals), nil
+				}
+				denialCorrected = true
+				deniedCalls[key] = true
+				messages = append(messages, toolMessage(call, correctiveDenialResult(result)))
+				runs = append(runs, composer.ToolRun{Name: call.Name, OK: false, ResponseChar: len(result.Content)})
+				continue
+			}
 			// A malformed command-action call is a non-terminal IsError with
 			// NoWork set (command_bridge is the only producer). Give the model
 			// exactly ONE corrected attempt; a second malformed result ends the
-			// turn with a single safe no-work hint instead of an invalid loop.
+			// turn instead of an invalid loop (no-work when nothing was
+			// delivered, a truthful reply after an earlier committed child).
 			if result.IsError && !result.Terminal && result.NoWork {
 				toolsInvoked++
 				if schemaRetryUsed {
+					if deliveredAny {
+						// The earlier stage already delivered; never refund or
+						// replay it, and never claim nothing ran.
+						return TurnResult{
+							NoWork: false, Text: denialAfterDeliveryHint,
+							ToolRounds: toolRounds, ToolsInvoked: toolsInvoked,
+							Usage: totals, Path: ai.PathToolPlanning,
+						}, nil
+					}
 					return TurnResult{
 						Terminal: true, NoWork: true, Text: result.Content,
 						ToolRounds: toolRounds, ToolsInvoked: toolsInvoked,
@@ -980,6 +1017,7 @@ func (e *Engine) turnPrompt(req TurnRequest) composer.ComposeInput {
 	prompt.Affinity = req.Turn.Affinity
 	prompt.Reply = replyBlockInput(req.Turn.Quoted)
 	prompt.Actions = req.Turn.Actions
+	prompt.LatestMedia = req.Turn.LatestMedia
 	prompt.Results = req.Turn.Results
 	prompt.Recent = req.Turn.Recent
 	prompt.Access = req.Turn.Access
@@ -1100,7 +1138,7 @@ func toolMessageWithArtifacts(call ai.ToolCall, result ai.ToolResult, infos []ai
 	}
 	var b strings.Builder
 	b.WriteString(m.Text)
-	b.WriteString("\n\n[REUSABLE RESULTS — to reuse one, call a compatible tool with the shown ref, never a URL/path]")
+	b.WriteString("\n\n[SINGLE-USE RESULTS — each handle is single-use; consume once by calling a compatible tool with the shown ref, never a URL/path]")
 	for _, in := range infos {
 		b.WriteString("\n- ref \"artifact:")
 		b.WriteString(in.ID)
@@ -1145,6 +1183,46 @@ func applyExecError(result ai.ToolResult, execErr error) ai.ToolResult {
 	}
 	result.IsError = true
 	return result
+}
+
+// denialCorrectiveLine is appended to the registry's safe rejection reason so
+// the model knows an identical retry cannot succeed.
+const denialCorrectiveLine = "Do not call this tool again on this turn; use an offered tool or answer the user directly."
+
+// denialNoWorkHint is the only user-facing text after a rejected-call loop when
+// nothing was delivered; the caller refunds this turn's AI lease.
+const denialNoWorkHint = "aksi yang diminta nggak tersedia buat pesan ini, jadi belum ada yang dijalankan. coba kirim ulang dengan media atau izin yang sesuai."
+
+// denialAfterDeliveryHint is the truthful message when an earlier stage in the
+// same turn already delivered its result: no refund, no replay.
+const denialAfterDeliveryHint = "hasil sebelumnya sudah dikirim; aksi lanjutan yang diminta nggak tersedia, jadi cuma hasil itu yang dijalankan."
+
+// correctiveDenialResult keeps the registry's safe reason (owner-only, media
+// required, ...) and adds the one deterministic retry instruction.
+func correctiveDenialResult(result ai.ToolResult) ai.ToolResult {
+	reason := strings.TrimSpace(result.Content)
+	if reason == "" {
+		reason = "tool call rejected"
+	}
+	result.Content = reason + " " + denialCorrectiveLine
+	result.IsError = true
+	return result
+}
+
+// denialTurnResult ends a turn whose denied/unknown call repeated. With nothing
+// delivered it is a no-work hint (refund); after a committed delivery it is a
+// normal text reply that preserves the child and never replays it.
+func denialTurnResult(delivered bool, toolRounds, toolsInvoked int, usage ai.TokenUsage) TurnResult {
+	if delivered {
+		return TurnResult{
+			Text: denialAfterDeliveryHint, ToolRounds: toolRounds,
+			ToolsInvoked: toolsInvoked, Usage: usage, Path: ai.PathToolPlanning,
+		}
+	}
+	return TurnResult{
+		Terminal: true, NoWork: true, Text: denialNoWorkHint, ToolRounds: toolRounds,
+		ToolsInvoked: toolsInvoked, Usage: usage, Path: ai.PathToolPlanning,
+	}
 }
 
 // webFetchUnreadNote makes a skipped/partial forced fetch explicit instead of

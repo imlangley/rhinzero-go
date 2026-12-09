@@ -417,7 +417,7 @@ func TestWebFetchMissingPageExplicit(t *testing.T) {
 }
 
 func TestWebFetchResultBudgetKeepsSourcesAndMarker(t *testing.T) {
-	big := strings.Repeat("x", 6000)
+	big := strings.Repeat("x", 12000)
 	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"pages":[
 			{"title":"1","url":"https://a.example/1","markdown":"` + big + `"},
@@ -432,8 +432,8 @@ func TestWebFetchResultBudgetKeepsSourcesAndMarker(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("budget fetch = %+v, err %v", res, err)
 	}
-	if len(res.Content) > DefaultResultBudget {
-		t.Fatalf("result %d exceeds budget %d", len(res.Content), DefaultResultBudget)
+	if utf16Len(res.Content) > 2*webFetchDefaultContext {
+		t.Fatalf("result %d exceeds fetch batch budget %d", utf16Len(res.Content), 2*webFetchDefaultContext)
 	}
 	for _, u := range []string{"https://a.example/1", "https://a.example/2", "https://a.example/3"} {
 		if strings.Count(res.Content, "[url="+u+"]") != 1 {
@@ -442,6 +442,35 @@ func TestWebFetchResultBudgetKeepsSourcesAndMarker(t *testing.T) {
 	}
 	if !strings.Contains(res.Content, "[content truncated]") {
 		t.Fatalf("truncation marker missing after final budget: %q", res.Content[:200])
+	}
+}
+
+func TestWebFetchUsesDedicatedContextBudget(t *testing.T) {
+	const budget = 16000
+	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"title":"long","url":"https://a.example/one","markdown":"` + strings.Repeat("x", 20000) + `"}`))
+	})
+	c.opts.ResultBudget = DefaultResultBudget
+	c.opts.WebFetchContextBudget = budget
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name: "web_fetch", Arguments: json.RawMessage(`{"url":"https://a.example/one"}`),
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("fetch = %+v, err %v", res, err)
+	}
+	if got := utf16Len(res.Content); got > budget || got <= DefaultResultBudget {
+		t.Fatalf("fetch result units=%d, want >%d and <=%d", got, DefaultResultBudget, budget)
+	}
+
+	other := NewCatalog([]ai.Tool{fakeTool{
+		spec: ai.ToolSpec{Name: "other"},
+		exec: func(context.Context, ai.ToolContext, json.RawMessage) (ai.ToolResult, error) {
+			return ai.ToolResult{Content: strings.Repeat("x", 20000)}, nil
+		},
+	}}, CatalogOptions{ResultBudget: DefaultResultBudget, WebFetchContextBudget: budget})
+	result, err := other.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{Name: "other"})
+	if err != nil || utf16Len(result.Content) > DefaultResultBudget {
+		t.Fatalf("non-fetch result units=%d err=%v, want <=%d", utf16Len(result.Content), err, DefaultResultBudget)
 	}
 }
 

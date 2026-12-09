@@ -51,7 +51,7 @@ func TestAINekoAnimeIntentAllowed(t *testing.T) {
 		want int
 	}{
 		{"catgirl_anime", "kirim 2 gambar catgirl anime", `{"query":"catgirl","amount":2}`, 2},
-		{"neko_slang", "kirim gambar neko", `{"query":"neko"}`, 5},
+		{"neko_slang", "kirim gambar neko", `{"query":"neko"}`, 1},
 		{"anime_cat", "gambar kucing anime", `{"query":"kucing","amount":1}`, 1},
 	}
 	for _, tc := range cases {

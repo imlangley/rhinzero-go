@@ -36,8 +36,9 @@ const (
 	webFetchDirectTimeout  = 15 * time.Second
 	webFetchGatewayMaxByte = 2 << 20
 	webFetchDirectMaxByte  = 1 << 20
-	webFetchPerPageChars   = 16000
-	webFetchTotalChars     = 32000
+	webFetchDefaultContext = 16000
+	webFetchMinContext     = 2000
+	webFetchMaxContext     = 40000
 	webFetchQueryChars     = 300
 	webFetchArgsMaxByte    = 64 << 10
 	webFetchMaxCharsCap    = 1 << 30
@@ -60,13 +61,29 @@ func (c *Catalog) webFetchURLsMax() int {
 	return webFetchDefaultURLsMax
 }
 
-// webFetchResultBudget mirrors registry.ExecuteCall so fetch output already
-// fits the final tool-result budget; the trailing status/summary is never cut.
-func (c *Catalog) webFetchResultBudget() int {
-	if n := c.opts.ResultBudget; n > 0 {
+// webFetchPageBudget is the per-page context window. Runtime wires the V1
+// default independently from the general tool-result budget.
+func (c *Catalog) webFetchPageBudget() int {
+	if n := c.opts.WebFetchContextBudget; n >= webFetchMinContext && n <= webFetchMaxContext {
 		return n
 	}
-	return DefaultResultBudget
+	if n := c.opts.ResultBudget; n > 0 {
+		return min(n, webFetchDefaultContext) // small test overrides remain useful
+	}
+	return webFetchDefaultContext
+}
+
+func (c *Catalog) webFetchResultBudget(multi bool) int {
+	// Preserve the historical explicit ResultBudget override when callers have
+	// not configured a dedicated fetch context cap (notably focused tests).
+	if c.opts.WebFetchContextBudget == 0 && c.opts.ResultBudget > 0 {
+		return c.opts.ResultBudget
+	}
+	page := c.webFetchPageBudget()
+	if multi {
+		return page * 2
+	}
+	return page
 }
 
 // webFetchSchema mirrors v1 WEB_FETCH_TOOL: url or urls[] plus extraction
@@ -179,7 +196,7 @@ func runWebFetch(ctx context.Context, c *Catalog, _ ai.ToolContext, rawArgs json
 	multiRequest := len(opts.URLs) > 1
 	if !multiRequest {
 		if page, ok := turnStateFromContext(ctx).cachedFetch(verified[0]); ok {
-			return formatFetchPage(page, c.webFetchResultBudget(), true), nil
+			return formatFetchPage(page, c.webFetchResultBudget(false), true), nil
 		}
 	}
 	cached := make(map[int]fetchPage, len(verified))
@@ -211,7 +228,7 @@ func runWebFetch(ctx context.Context, c *Catalog, _ ai.ToolContext, rawArgs json
 			return "", err
 		}
 		c.cacheFetchedPage(ctx, verified, page)
-		return formatFetchPage(page, c.webFetchResultBudget(), false), nil
+		return formatFetchPage(page, c.webFetchResultBudget(false), false), nil
 	}
 
 	live, err := c.fetchMultiPages(ctx, missing, opts)
@@ -245,7 +262,7 @@ func (c *Catalog) cacheFetchedPage(ctx context.Context, requested []string, page
 	if state == nil {
 		return
 	}
-	budget := c.webFetchResultBudget()
+	budget := c.webFetchPageBudget()
 	state.putFetchPage(page, budget, budget)
 }
 
@@ -257,7 +274,7 @@ func (c *Catalog) mergeFetchBlocks(verified []string, cached map[int]fetchPage, 
 	blocks := make([]string, 0, len(verified)+len(live))
 	for i, want := range verified {
 		if page, ok := cached[i]; ok {
-			blocks = append(blocks, formatFetchPage(page, webFetchPerPageChars, true))
+			blocks = append(blocks, formatFetchPage(page, c.webFetchPageBudget(), true))
 			read[i] = true
 			continue
 		}
@@ -265,7 +282,7 @@ func (c *Catalog) mergeFetchBlocks(verified []string, cached map[int]fetchPage, 
 			if used[j] || page.URL == "" || !sameFetchURL(page.URL, want) {
 				continue
 			}
-			blocks = append(blocks, formatFetchPage(page, webFetchPerPageChars, false))
+			blocks = append(blocks, formatFetchPage(page, c.webFetchPageBudget(), false))
 			read[i] = true
 			used[j] = true
 			break
@@ -273,7 +290,7 @@ func (c *Catalog) mergeFetchBlocks(verified []string, cached map[int]fetchPage, 
 	}
 	for j, page := range live {
 		if !used[j] {
-			blocks = append(blocks, formatFetchPage(page, webFetchPerPageChars, false))
+			blocks = append(blocks, formatFetchPage(page, c.webFetchPageBudget(), false))
 		}
 	}
 	return blocks, read
@@ -600,7 +617,7 @@ func (c *Catalog) joinFetchBlocks(blocks []string, verified []string, read []boo
 			missing = append(missing, v)
 		}
 	}
-	budget := c.webFetchResultBudget()
+	budget := c.webFetchResultBudget(true)
 	status := func() string {
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "Fetch status: %d of %d requested URLs read", len(verified)-len(missing), len(verified))
@@ -627,8 +644,8 @@ func (c *Catalog) joinFetchBlocks(blocks []string, verified []string, read []boo
 		reserve = utf16Len(summary) + 2
 	}
 	per := (budget - reserve - 2*(len(blocks)-1)) / len(blocks)
-	if per > webFetchPerPageChars {
-		per = webFetchPerPageChars
+	if per > c.webFetchPageBudget() {
+		per = c.webFetchPageBudget()
 	}
 	if per < fetchMinExcerpt {
 		return fitContentToBudget(status(), budget)
@@ -690,7 +707,7 @@ func (c *Catalog) fetchDirectHTMLFallback(ctx context.Context, safeURL string) (
 	if err != nil {
 		return "", err
 	}
-	return formatFetchPage(page, c.webFetchResultBudget(), false), nil
+	return formatFetchPage(page, c.webFetchResultBudget(false), false), nil
 }
 
 func (c *Catalog) fetchDirectHTMLPage(ctx context.Context, safeURL string) (fetchPage, error) {

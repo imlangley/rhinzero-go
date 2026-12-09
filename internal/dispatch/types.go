@@ -169,13 +169,6 @@ type CommandContext struct {
 	IsBotGroupAdmin bool
 	CreditLease     *credits.Lease
 	Reply           ReplyMessenger
-	// BurstSources carries every ACCEPTED original frame of a coalesced passive
-	// burst in arrival order; the anchor last is the frame already in Envelope.
-	// Each entry is an immutable copy as normalized at admission (its own chat,
-	// message id and sender), so a handler can consume per-source media/text
-	// without pretending one frame represents the others. Nil for a normal
-	// single-frame command. Read it through BurstFrames (defensive copy).
-	BurstSources []ingest.Envelope
 
 	mediaFailed atomic.Bool
 	effectDone  atomic.Bool
@@ -217,18 +210,6 @@ func (cc *CommandContext) SuppressFailureFeedback() { cc.suppressFailureFeedback
 
 // FailureFeedbackSuppressed reports whether the generic bubble is off.
 func (cc *CommandContext) FailureFeedbackSuppressed() bool { return cc.suppressFailureFeedback.Load() }
-
-// BurstFrames returns a defensive copy of the coalesced burst's accepted
-// original frames (the anchor last), or nil for a single-frame command. A
-// handler must not mutate the dispatcher's originals.
-func (cc *CommandContext) BurstFrames() []ingest.Envelope {
-	if cc == nil || len(cc.BurstSources) == 0 {
-		return nil
-	}
-	out := make([]ingest.Envelope, len(cc.BurstSources))
-	copy(out, cc.BurstSources)
-	return out
-}
 
 // ReplyTransport retains optional capabilities when the dispatcher tracks core sends.
 func (cc *CommandContext) ReplyTransport() ReplyMessenger {

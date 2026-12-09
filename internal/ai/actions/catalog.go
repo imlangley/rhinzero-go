@@ -213,9 +213,11 @@ func ResolvePayload(req Request, value string) (Request, error) {
 		}
 		delete(fields, "ref")
 		if d.refPayload == "items" {
-			fields["items"] = []string{value}
+			field := findField(d.fields, d.refPayload)
+			fields["items"] = []string{boundResolvedText(value, field.MaxLen)}
 		} else {
-			fields[d.refPayload] = value
+			field := findField(d.fields, d.refPayload)
+			fields[d.refPayload] = boundResolvedText(value, field.MaxLen)
 		}
 		raw, err := json.Marshal(fields)
 		if err != nil {
@@ -226,6 +228,22 @@ func ResolvePayload(req Request, value string) (Request, error) {
 		return resolved, err
 	}
 	return Request{}, errors.New("action has no compatible text/URL payload")
+}
+
+func findField(fields []Field, name string) Field {
+	for _, field := range fields {
+		if field.Name == name {
+			return field
+		}
+	}
+	return Field{}
+}
+
+func boundResolvedText(value string, maxRunes int) string {
+	if maxRunes > 0 && len([]rune(value)) > maxRunes {
+		return string([]rune(value)[:maxRunes])
+	}
+	return value
 }
 
 // Routed reports whether this descriptor maps to a fixed or computed Go route.
@@ -241,8 +259,16 @@ func (d Descriptor) ToolSpec() ai.ToolSpec {
 		Description:       d.Description,
 		Parameters:        d.Parameters,
 		SafeBroadly:       safeBroadly,
-		MaxSuccessPerTurn: 1,
+		MaxSuccessPerTurn: actionSuccessLimit(d.Source),
 	}
+}
+
+func actionSuccessLimit(source string) int {
+	// Image searches may run twice in a user's explicit multi-stage composition.
+	if slices.Contains([]string{"googleimage", "pinterest", "pinterestvideo", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw"}, source) {
+		return 2
+	}
+	return 1
 }
 
 // All returns a copy of the finite manifest in stable source order.
@@ -562,16 +588,10 @@ func validateRef(ref string) error {
 	switch {
 	case ref == "quote" || ref == "prev":
 		return nil
-	case strings.HasPrefix(ref, "input:"):
-		n, err := strconv.Atoi(strings.TrimPrefix(ref, "input:"))
-		if err == nil && n >= 1 && n <= 5 {
-			return nil
-		}
-		return errors.New("invalid input reference")
 	case strings.HasPrefix(ref, "item:"):
 		n, err := strconv.Atoi(strings.TrimPrefix(ref, "item:"))
-		if err != nil || n < 1 || n > 99 {
-			return errors.New("ref item must be item:1..item:99")
+		if err != nil || n < 1 || n > 8 {
+			return errors.New("ref item must be item:1..item:8")
 		}
 		return nil
 	case strings.HasPrefix(ref, "artifact:"):
@@ -580,7 +600,7 @@ func validateRef(ref string) error {
 		}
 		return nil
 	}
-	return errors.New("ref must be item:N, quote, prev or artifact:<id>")
+	return errors.New("ref must be item:N (1-8), quote, prev or artifact:<id>")
 }
 
 // ── mapping helpers ────────────────────────────────────────────────────────

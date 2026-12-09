@@ -178,6 +178,33 @@ func TestAIActionSearchAmountBounds(t *testing.T) {
 	}
 }
 
+func TestAIActionSearchAmountDefaultsOneForAISearch(t *testing.T) {
+	for _, source := range []string{"googleimage", "pinterest", "neko", "pixiv_safe", "image_source_chooser"} {
+		t.Run(source, func(t *testing.T) {
+			args := `{"query":"sakura"}`
+			if source == "image_source_chooser" {
+				args = `{"msg":"pilih source","query":"sakura"}`
+			}
+			req, err := actionBySource(t, source).Build(json.RawMessage(args))
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if got, ok := aiActionSearchAmount(req); !ok || got != 1 {
+				t.Fatalf("amount=%d ok=%v, want the AI one-image default", got, ok)
+			}
+		})
+	}
+	// A non-search action keeps its own command default; the bridge must not
+	// inject --geser into it.
+	req, err := actionBySource(t, "sticker").Build(json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("Build sticker: %v", err)
+	}
+	if got, ok := aiActionSearchAmount(req); ok {
+		t.Fatalf("non-search amount=%d ok=%v, want no injection", got, ok)
+	}
+}
+
 func TestAIActionSearchAmountMappedSources(t *testing.T) {
 	sources := []string{
 		"pinterest", "pinterestvideo", "googleimage", "safebooru", "danbooru",
@@ -200,8 +227,8 @@ func TestAIActionSearchAmountMappedSources(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Build absent: %v", err)
 			}
-			if got := aiActionInvocation(req).RawArgs; got != "sakura" {
-				t.Fatalf("absent amount raw args=%q", got)
+			if got := aiActionInvocation(req).RawArgs; got != "--geser 1 sakura" {
+				t.Fatalf("absent amount raw args=%q, want the AI one-image default", got)
 			}
 		})
 	}
@@ -258,7 +285,7 @@ func TestAIImageSearchCountOpenverse(t *testing.T) {
 	}{
 		{"explicit_ten", `{"query":"sakura","amount":10}`, 10, "10"},
 		{"clamped_99", `{"query":"sakura","amount":99}`, 10, "10"},
-		{"default_absent", `{"query":"sakura"}`, 5, "5"},
+		{"default_absent", `{"query":"sakura"}`, 1, "1"},
 		{"legacy_query_flag", `{"query":"sakura --geser 7"}`, 7, "7"},
 		{"field_wins_over_legacy", `{"query":"sakura --geser 2","amount":10}`, 10, "10"},
 		{"present_zero_clamps_one", `{"query":"sakura","amount":0}`, 1, "1"},

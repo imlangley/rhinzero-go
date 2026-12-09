@@ -1627,7 +1627,12 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		// request, so a plain safe search never needs it.
 		allowNSFW := false
 		if q.NSFW {
-			// v1 search.js:949 gates group use to admin/owner. The route is not
+			// NSFW is private-only in code. A group request is refused before any
+			// roster lookup, consent prompt or provider call, even for an admin.
+			if cc.Envelope.IsGroup {
+				return &dispatch.UsageError{Message: "Danbooru NSFW cuma bisa di private chat, bukan di grup."}
+			}
+			// v1 search.js:949 gates private use to owner/admin. The route is not
 			// AdminOnly, so cc.IsGroupAdmin is never filled here; resolve the
 			// trusted roster state instead (re-checked on every tap replay).
 			if !sc.actorIsGroupAdmin(ctx, cc) {
@@ -1670,6 +1675,11 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 		// (search.js:1046-1060); --nsfw --confirm is that opt-in.
 		allowNSFW := false
 		if q.NSFW {
+			// NSFW is private-only in code; a group request never reaches the
+			// consent step or the provider.
+			if cc.Envelope.IsGroup {
+				return &dispatch.UsageError{Message: "Waifu.im NSFW cuma bisa di private chat, bukan di grup."}
+			}
 			if !q.Confirm {
 				return &dispatch.UsageError{Message: "Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
@@ -1741,11 +1751,10 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usageText}
 		}
 		if nsfw {
-			// v1 search.js:1297-1299: group use is owner/admin only. Not an
-			// AdminOnly route, so the dispatcher does not fill cc.IsGroupAdmin;
-			// resolve the trusted roster state (again on every pager tap replay).
-			if cc.Envelope.IsGroup && !sc.actorIsGroupAdmin(ctx, cc) {
-				return &dispatch.UsageError{Message: "Pixiv NSFW di grup cuma bisa dipakai admin grup atau owner bot. Kalau bukan admin, pakai chat private aja."}
+			// NSFW is private-only in code: a group request is refused before any
+			// consent prompt or provider call, even for an admin.
+			if cc.Envelope.IsGroup {
+				return &dispatch.UsageError{Message: "Pixiv NSFW cuma bisa di private chat, bukan di grup."}
 			}
 			// Every fresh request needs one Ya/Batal tap, even when the legacy
 			// --confirm flag or an interactive frame type is present. Only the

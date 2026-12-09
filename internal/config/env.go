@@ -39,20 +39,21 @@ type Env struct {
 	ProcessAfterMS int64
 
 	// AI
-	APIKey              string // RHIN_API_KEY
-	APIBaseURL          string // RHIN_API_BASE_URL
-	Model               string // AI_MODEL (turn model)
-	FastModel           string // FAST_MODEL (PEL post-tool rounds)
-	FallbackModel       string // FALLBACK_MODEL
-	VisionModel         string // VISION_MODEL
-	ImageEditModel      string // IMAGE_EDIT_MODEL
-	SearchModel         string // SEARCH_MODEL
-	SearchFallbackModel string // SEARCH_FALLBACK_MODEL (optional v1 search backend override)
-	PersonSearchModel   string // PERSON_SEARCH_MODEL (optional v1 public-person search backend override)
-	WebFetchModel       string // WEB_FETCH_MODEL
-	FetchURLsMax        int    // WEB_FETCH_URLS_MAX (default 5, clamped 1-8)
-	AIInputMaxChars     int    // AI_INPUT_MAX_CHARS (default 4000 UTF-16 units, minimum 500)
-	PELEnabled          bool   // PEL_ENABLED (default true)
+	APIKey                string // RHIN_API_KEY
+	APIBaseURL            string // RHIN_API_BASE_URL
+	Model                 string // AI_MODEL (turn model)
+	FastModel             string // FAST_MODEL (PEL post-tool rounds)
+	FallbackModel         string // FALLBACK_MODEL
+	VisionModel           string // VISION_MODEL
+	ImageEditModel        string // IMAGE_EDIT_MODEL
+	SearchModel           string // SEARCH_MODEL
+	SearchFallbackModel   string // SEARCH_FALLBACK_MODEL (optional v1 search backend override)
+	PersonSearchModel     string // PERSON_SEARCH_MODEL (optional v1 public-person search backend override)
+	WebFetchModel         string // WEB_FETCH_MODEL
+	FetchURLsMax          int    // WEB_FETCH_URLS_MAX (default 5, clamped 1-8)
+	WebFetchContextBudget int    // WEB_FETCH_CONTEXT_CHAR_BUDGET (default 16000, clamped 2000-40000)
+	AIInputMaxChars       int    // AI_INPUT_MAX_CHARS (default 4000 UTF-16 units, minimum 500)
+	PELEnabled            bool   // PEL_ENABLED (default true)
 
 	MaxTokens        int           // AI_MAX_TOKENS (default 4096)
 	MaxToolRounds    int           // AI_MAX_TOOL_ROUNDS (default 24)
@@ -230,22 +231,23 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		GroupMetaTTL:      gd("WA_GROUP_META_TTL_MS", 5*time.Minute),
 		ProcessAfterMS:    epochMS(g("WA_PROCESS_AFTER_MS")),
 
-		APIKey:              g("RHIN_API_KEY"),
-		APIBaseURL:          g("RHIN_API_BASE_URL"),
-		Model:               g("AI_MODEL"),
-		FastModel:           g("FAST_MODEL"),
-		FallbackModel:       g("FALLBACK_MODEL"),
-		VisionModel:         g("VISION_MODEL"),
-		ImageEditModel:      g("IMAGE_EDIT_MODEL"),
-		SearchModel:         g("SEARCH_MODEL"),
-		SearchFallbackModel: g("SEARCH_FALLBACK_MODEL"),
-		PersonSearchModel:   g("PERSON_SEARCH_MODEL"),
-		WebFetchModel:       g("WEB_FETCH_MODEL"),
-		FetchURLsMax:        giClamped("WEB_FETCH_URLS_MAX", 5, 1, 8),
-		AIInputMaxChars:     max(500, gi("AI_INPUT_MAX_CHARS", 4000)),
-		PELEnabled:          gb("PEL_ENABLED", true),
+		APIKey:                g("RHIN_API_KEY"),
+		APIBaseURL:            g("RHIN_API_BASE_URL"),
+		Model:                 g("AI_MODEL"),
+		FastModel:             g("FAST_MODEL"),
+		FallbackModel:         g("FALLBACK_MODEL"),
+		VisionModel:           g("VISION_MODEL"),
+		ImageEditModel:        g("IMAGE_EDIT_MODEL"),
+		SearchModel:           g("SEARCH_MODEL"),
+		SearchFallbackModel:   g("SEARCH_FALLBACK_MODEL"),
+		PersonSearchModel:     g("PERSON_SEARCH_MODEL"),
+		WebFetchModel:         g("WEB_FETCH_MODEL"),
+		FetchURLsMax:          giClamped("WEB_FETCH_URLS_MAX", 5, 1, 8),
+		WebFetchContextBudget: giClamped("WEB_FETCH_CONTEXT_CHAR_BUDGET", 16000, 2000, 40000),
+		AIInputMaxChars:       max(500, gi("AI_INPUT_MAX_CHARS", 4000)),
+		PELEnabled:            gb("PEL_ENABLED", true),
 
-		MaxTokens:        gi("AI_MAX_TOKENS", 4096),
+		MaxTokens:        giClamped("AI_MAX_TOKENS", 4096, 256, 128000),
 		MaxToolRounds:    gi("AI_MAX_TOOL_ROUNDS", 24),
 		TurnBudget:       gd("AI_TURN_BUDGET_MS", 150*time.Second),
 		PELMaxSearch:     gi("PEL_MAX_SEARCH", 5),

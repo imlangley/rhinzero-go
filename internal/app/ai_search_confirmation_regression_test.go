@@ -159,18 +159,38 @@ func TestAISearchNSFWForeignTap(t *testing.T) {
 	}
 }
 
-func TestAISearchNSFWGroupGuardOnTap(t *testing.T) {
-	f := nsfwSetup(t, "action_danbooru", `{"query":"sakura --nsfw","amount":10}`)
-	f.a.pending.dispatcher.Groups = denyGroupAdmin{}
-	bridgeDispatch(t, f.a, groupEvent("nsfw-deny-src", passiveGroup, passiveUser, ".rhin cari danbooru nsfw sakura"))
-	f.assertOffered(t)
-	confirm, _ := confirmIDsFromMessage(t, f.interactive.sent[0])
-	f.click(t, "nsfw-deny-click", passiveGroup, passiveUser, confirm)
-	if f.tr.total() != 0 || f.media.count(func(m *bridgeMedia) int { return m.images }) != 0 {
-		t.Fatal("non-admin tap reached the provider")
+// NSFW is private-only in code: a group request is one no-work hint, no consent
+// offer and no provider call, regardless of admin status.
+func TestAISearchNSFWGroupDeniedBeforeConsent(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		args   string
+		text   string
+	}{
+		{"danbooru", "action_danbooru", `{"query":"sakura --nsfw","amount":10}`, ".rhin cari danbooru nsfw sakura"},
+		{"pixiv", "action_pixiv_nsfw", `{"query":"sakura","amount":10}`, ".rhin cari pixiv nsfw sakura"},
+		{"waifu", "action_waifu", `{"query":"waifu --nsfw","amount":10}`, ".rhin cari waifu nsfw"},
 	}
-	if len(f.replies.texts) != 1 {
-		t.Fatalf("guard reply=%q, want one honest bubble", f.replies.texts)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := nsfwSetup(t, tc.source, tc.args)
+			f.a.pending.dispatcher.Groups = denyGroupAdmin{}
+			bridgeDispatch(t, f.a, groupEvent("nsfw-group-"+tc.name, passiveGroup, passiveUser, tc.text))
+			if len(f.interactive.sent) != 0 {
+				t.Fatal("group NSFW offered a consent prompt")
+			}
+			if f.tr.total() != 0 || f.media.count(func(m *bridgeMedia) int { return m.images + m.videos }) != 0 {
+				t.Fatal("group NSFW reached the provider or sent media")
+			}
+			if len(f.replies.texts) != 1 || !strings.Contains(f.replies.texts[0], "private") {
+				t.Fatalf("group NSFW hint=%q, want one private-only correction", f.replies.texts)
+			}
+			rows := passiveLedger(t, f.a)
+			if len(rows) != 1 || rows[0].Command != "rhin" || rows[0].Status != "refunded" {
+				t.Fatalf("group NSFW ledger=%+v, want only the refunded AI lease", rows)
+			}
+		})
 	}
 }
 

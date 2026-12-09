@@ -33,53 +33,29 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	// expired, foreign or incompatible reference is an explicit no-work (one
 	// hint, full refund), never a hidden conversion or a model path.
 	if req.Ref != "" {
-		if strings.HasPrefix(req.Ref, "input:") {
-			n, _ := strconv.Atoi(strings.TrimPrefix(req.Ref, "input:"))
-			sources := dispatch.BurstSourcesFromContext(ctx)
-			if n < 1 || n > len(sources) || !envelopeCarriesConsumed(sources[n-1], req.RefConsumes) {
-				return a.aiActionNoWork(ctx, dispatcher, env, "input media itu tidak tersedia atau tidak cocok untuk aksi ini.")
+		resolved, ok, err := a.resolveActionRef(ctx, env, req)
+		if err != nil {
+			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: resolve action ref: %w", err)
+		}
+		if !ok {
+			return a.aiActionNoWork(ctx, dispatcher, env, "referensi hasil yang kamu maksud nggak ada, sudah kedaluwarsa, atau nggak cocok buat aksi ini.")
+		}
+		if resolved.media != nil {
+			// Exact produced bytes for a same-turn consumer. The source page URL
+			// is deliberately NOT used here: a page URL is not the media bytes.
+			// A trusted input overlay supplies the child's media source without
+			// touching the parent identity or the outbound quote; the bytes ride
+			// the separate adapter read seam. The consumer keeps its own args.
+			if mi, ok := artifactMediaInfo(*resolved.media); ok {
+				ctx = dispatch.WithTrustedInput(ctx, dispatch.TrustedInput{Media: &mi})
 			}
-			source := burstActionSource(sources[n-1])
-			ctx = dispatch.WithTrustedInput(ctx, dispatch.TrustedInput{Source: &source})
+			ctx = withResolvedMedia(ctx, *resolved.media)
+			req.URL = ""
 		} else {
-			resolved, ok, err := a.resolveActionRef(ctx, env, req)
+			req, err = actions.ResolvePayload(req, resolved.value)
 			if err != nil {
-				return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: resolve action ref: %w", err)
+				return a.aiActionNoWork(ctx, dispatcher, env, "hasil itu tidak cocok dengan format input aksi ini; belum ada aksi lanjutan yang dijalankan.")
 			}
-			if !ok {
-				return a.aiActionNoWork(ctx, dispatcher, env, "referensi hasil yang kamu maksud nggak ada, sudah kedaluwarsa, atau nggak cocok buat aksi ini.")
-			}
-			if resolved.media != nil {
-				// Exact produced bytes for a same-turn consumer. The source page URL
-				// is deliberately NOT used here: a page URL is not the media bytes.
-				// A trusted input overlay supplies the child's media source without
-				// touching the parent identity or the outbound quote; the bytes ride
-				// the separate adapter read seam. The consumer keeps its own args.
-				if mi, ok := artifactMediaInfo(*resolved.media); ok {
-					ctx = dispatch.WithTrustedInput(ctx, dispatch.TrustedInput{Media: &mi})
-				}
-				ctx = withResolvedMedia(ctx, *resolved.media)
-				req.URL = ""
-			} else {
-				req, err = actions.ResolvePayload(req, resolved.value)
-				if err != nil {
-					return a.aiActionNoWork(ctx, dispatcher, env, "hasil itu tidak cocok dengan format input aksi ini; belum ada aksi lanjutan yang dijalankan.")
-				}
-			}
-		}
-	}
-	// A media consumer with no explicit ref may still have a trusted input in the
-	// burst: the anchor's own media rides the child envelope, or a SOLE sibling
-	// carries a compatible media. Two or more compatible sources is ambiguous and
-	// must be named with a ref — never guessed. The overlay changes only the
-	// child's media source, not the parent identity or outbound quote.
-	if req.Ref == "" && mediaConsumer(req.RefConsumes) {
-		in, ok, ambiguous := selectTrustedMediaInput(env, dispatch.BurstSourcesFromContext(ctx), req.RefConsumes)
-		if ambiguous {
-			return a.aiActionNoWork(ctx, dispatcher, env, "ada beberapa media di kiriman ini; sebutkan yang mana yang mau dipakai (mis. media pertama/kedua atau yang dikutip).")
-		}
-		if ok {
-			ctx = dispatch.WithTrustedInput(ctx, in)
 		}
 	}
 	if req.Ref == "" && req.URL != "" && !aiURLInSource(env, req.URL) {
@@ -163,6 +139,11 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		return ai.ToolResult{Terminal: true, Content: "draft delivered"}, nil
 	}
 	inv := aiActionInvocation(req)
+	if aiNSFWSearchIntent(req) && env.IsGroup {
+		// NSFW is private-only in code: no consent offer and no provider call in
+		// a group, regardless of who asked.
+		return a.aiActionNoWork(ctx, dispatcher, env, "Pencarian NSFW cuma bisa di private chat, bukan di grup.")
+	}
 	if aiNSFWSearchIntent(req) {
 		if deps.Confirms == nil {
 			return a.aiActionNoWork(ctx, dispatcher, env, "Konfirmasi pencarian NSFW belum tersedia, coba lagi nanti.")
@@ -322,75 +303,6 @@ func (a *App) resolveActionRef(ctx context.Context, env ingest.Envelope, req act
 	return aiResolvedRef{}, false, nil
 }
 
-// selectTrustedMediaInput chooses the child input source for a media-consuming
-// action that carried no explicit ref. It counts DISTINCT compatible media
-// sources (a shared quoted leaf across siblings is ONE source). Zero → no
-// overlay (the child fails closed on its own); one that is the anchor → no
-// overlay (already in the child envelope); one sibling → overlay it; two or more
-// distinct sources is ambiguous (no anchor guess) and the caller asks for an
-// explicit reference.
-func selectTrustedMediaInput(env ingest.Envelope, siblings []ingest.Envelope, consumes []string) (dispatch.TrustedInput, bool, bool) {
-	type source struct {
-		env      ingest.Envelope
-		isAnchor bool
-	}
-	seen := make(map[string]bool)
-	var sources []source
-	add := func(e ingest.Envelope, isAnchor bool) {
-		if len(siblings) > 1 && (e.ChatJID != env.ChatJID || e.SenderJID != env.SenderJID) {
-			return
-		}
-		if len(siblings) > 1 {
-			e = burstActionSource(e)
-		}
-		if !envelopeCarriesConsumed(e, consumes) {
-			return
-		}
-		key := mediaSourceKey(e)
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		sources = append(sources, source{env: e, isAnchor: isAnchor})
-	}
-	add(env, true)
-	for _, sib := range siblings {
-		if sib.MessageID == env.MessageID {
-			continue
-		}
-		add(sib, false)
-	}
-	switch len(sources) {
-	case 0:
-		return dispatch.TrustedInput{}, false, false
-	case 1:
-		if sources[0].isAnchor && len(siblings) <= 1 {
-			return dispatch.TrustedInput{}, false, false
-		}
-		src := sources[0].env
-		return dispatch.TrustedInput{Source: &src}, true, false
-	default:
-		return dispatch.TrustedInput{}, false, true
-	}
-}
-
-func burstActionSource(env ingest.Envelope) ingest.Envelope {
-	if env.Media.Kind != ingest.MediaNone {
-		env.Quoted = nil
-	}
-	return env
-}
-
-// mediaSourceKey identifies the actual media leaf a source carries: a quoted
-// leaf is shared by stanza id, an attached leaf by message id. Two frames that
-// reference the same quote therefore collapse to ONE source.
-func mediaSourceKey(e ingest.Envelope) string {
-	if e.Quoted != nil && e.Quoted.Media.Kind != ingest.MediaNone && e.Quoted.StanzaID != "" {
-		return "quote:" + e.Quoted.StanzaID
-	}
-	return "msg:" + e.MessageID
-}
-
 // aiRefValue extracts a consumable value from one durable ref, preferring a
 // public URL for URL consumers and the stored summary for text consumers. A
 // ref lacking the needed field is incompatible (no hidden conversion).
@@ -420,26 +332,49 @@ func aiActionInvocation(req actions.Request) dispatch.NestedInvocation {
 	return inv
 }
 
-// aiActionSearchAmount reads the model's explicit image count. Presence is
-// distinguished from omission: an omitted field leaves the command default,
-// while a present integer is clamped to the command layer's 1..MaxAmount rule.
-// Config is canonical from Build: non-integer types are rejected there and a
-// numeric string is already an integer (V1's parseInt behavior).
+// aiActionSearchAmount reads the model's image count. An explicit field wins; a
+// present integer is clamped to the command layer's 1..MaxAmount rule. When the
+// field is absent, an AI image search defaults to ONE image (legacy --geser in
+// the query is still honored as the explicit count), while a non-search action
+// leaves the command default untouched. Config is canonical from Build:
+// non-integer types are rejected there and a numeric string is already an
+// integer (V1's parseInt behavior).
 func aiActionSearchAmount(req actions.Request) (int, bool) {
 	var cfg struct {
 		Amount *int64 `json:"amount"`
+		Query  string `json:"query"`
 	}
-	if len(req.Config) == 0 || json.Unmarshal(req.Config, &cfg) != nil || cfg.Amount == nil {
+	if len(req.Config) > 0 && json.Unmarshal(req.Config, &cfg) != nil {
 		return 0, false
 	}
-	amount := *cfg.Amount
+	if cfg.Amount != nil {
+		return clampAISearchAmount(*cfg.Amount), true
+	}
+	if !aiImageSearchSource(req.Source) {
+		return 0, false
+	}
+	return search.ParseArgs(cfg.Query, 1).Amount, true
+}
+
+func clampAISearchAmount(amount int64) int {
 	if amount < 1 {
-		amount = 1
+		return 1
 	}
 	if amount > search.MaxAmount {
-		amount = search.MaxAmount
+		return search.MaxAmount
 	}
-	return int(amount), true
+	return int(amount)
+}
+
+// aiImageSearchSource is the AI image-search family whose omitted amount means
+// one image. Direct commands keep their own default (search.DefaultAmount).
+func aiImageSearchSource(source string) bool {
+	switch source {
+	case "image_source_chooser", "pinterest", "pinterestvideo", "googleimage",
+		"safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw":
+		return true
+	}
+	return false
 }
 
 // aiChooserConfigWithAmount folds the validated chooser amount into the pending

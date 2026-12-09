@@ -127,19 +127,6 @@ type dispatchOptions struct {
 	costSpec                *credits.CostSpec
 	nested                  *NestedResult
 	suppressFailureFeedback bool
-	// burst carries the coalesced siblings of a passive burst: one handler run,
-	// one lease and one journal entry per ORIGINAL frame (see admission.go).
-	burst *burstState
-	// admitOnly stops the pipeline right after the guard chain (and the per
-	// frame rate-limit step) and hands the prepared frame back. The burst entry
-	// uses it to admit EVERY original exactly once, before any credit is
-	// reserved, and then promotes the newest accepted frame to anchor.
-	admitOnly *admitCapture
-	// preAdmitted lets the burst reuse the frame it already admitted (its own
-	// guard chain and rate-limit step ran exactly once) when the newest accepted
-	// original becomes the anchor. Without it the promoted anchor would be
-	// guarded twice.
-	preAdmitted *admittedFrame
 }
 
 // dispatchAdmitted is the shared pipeline: no dedupe acquisition, one journal
@@ -218,15 +205,6 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 	}
 
 	var spec *RouteSpec
-	if opts.preAdmitted != nil {
-		// The burst chose this frame as its anchor AFTER its own guard chain (and
-		// rate-limit step) already ran in an admit-only pass, so reuse that
-		// prepared frame instead of guarding it twice.
-		cc = opts.preAdmitted.cc
-		cc.Timer = timer
-		spec = opts.preAdmitted.spec
-		goto reserve
-	}
 	{
 		route, ok := d.Router.Lookup(env.Command)
 		if !ok {
@@ -368,16 +346,7 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 		// falls back to the canonical route name, preserving the old behavior;
 		// the Router already proved the trigger resolves, so no free string
 		// reaches the cost table.
-		//
-		// The burst entry stops here for an original: its own guard chain and
-		// rate-limit step already ran, and the reservation happens later for every
-		// accepted original at once.
-		if opts.admitOnly != nil {
-			opts.admitOnly.frame = &admittedFrame{cc: cc, spec: spec}
-			return ResultOK
-		}
 	}
-reserve:
 	timer.Mark(observability.StageReserve)
 	costTrigger := strings.ToLower(strings.TrimSpace(env.Command))
 	if costTrigger == "" {
@@ -402,33 +371,6 @@ reserve:
 		return d.fail(logger, finish(true), env, err, "credit_reserve_failed")
 	}
 	cc.CreditLease = lease
-
-	// Coalesced passive burst: every earlier original already passed its OWN
-	// guard chain and rate-limit step; this anchor passed its own above. Reserve
-	// one lease per accepted original HERE, before the provider work, so a
-	// shortfall aborts the burst with one message and no paid work.
-	if opts.burst != nil {
-		if err := d.reserveBurst(ctx, opts.burst); err != nil {
-			refundCtx, cancelRefund := d.finalizeBudget(ctx)
-			if _, refundErr := lease.Refund(refundCtx, false, "burst_insufficient"); refundErr != nil {
-				logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "burst_insufficient"))
-			}
-			cancelRefund()
-			if burstInsufficient(err) {
-				// No paid work ran: every accepted frame is settled (reserved
-				// siblings refunded) and the user gets the ONE credit hint.
-				d.settleBurst(ctx, opts.burst, now, false, false, false, false, "burst_insufficient")
-				result := d.creditReply(logger, ctx, cc, env, spec.Name)
-				return finish(result == ResultFailed)(result)
-			}
-			d.settleBurst(ctx, opts.burst, now, true, false, false, false, "burst_reserve_failed")
-			return d.fail(logger, finish(true), env, err, "burst_reserve_failed")
-		}
-		// Merge the ACCEPTED originals' typed text and publish their immutable
-		// frames for the handler. This runs before the handler: one turn, not one
-		// per bubble.
-		d.mergeBurst(opts.burst, &env, cc)
-	}
 
 	// Handler with panic recovery: a panicking command is a failed command
 	// with a full refund, never a crashed process and never a burned credit.
@@ -474,16 +416,13 @@ reserve:
 			// The refund failed: never claim a help-only outcome or fake a full
 			// promise. Say what actually happened and retry the frame.
 			logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "usage"))
-			settled := d.settleBurst(ctx, opts.burst, now, true, false, false, false, "usage")
 			if opts.nested != nil {
 				opts.nested.Err = refundErr
 			}
 			d.refundFeedback(ctx, logger, cc, env, spec.Name,
-				lease.Cost+settled.cost, lease.Noop && settled.noop, settled.refunded,
-				errors.Join(refundErr, settled.err()), refundErr)
+				lease.Cost, lease.Noop, 0, refundErr, refundErr)
 			return d.fail(logger, finish(true), env, refundErr, "usage_refund_failed")
 		}
-		d.settleBurst(ctx, opts.burst, now, false, false, false, false, "usage")
 		if usageErr.Message != "" {
 			if err := d.replyDetached(ctx, logger, cc, env, usageErr.Message); err != nil {
 				if opts.nested != nil {
@@ -518,7 +457,6 @@ reserve:
 			if refundErr != nil {
 				logger.Warn("lease_refund_failed", slog.Any("err", refundErr), slog.String("reason", "commit_recovered"))
 			}
-			settled := d.settleBurst(ctx, opts.burst, now, true, cc.effectDone.Load() || cc.noRetry.Load(), false, false, "commit_recovered")
 			if opts.nested != nil {
 				opts.nested.Err = err
 				if refundErr != nil {
@@ -526,23 +464,8 @@ reserve:
 				}
 			}
 			d.refundFeedback(ctx, logger, cc, env, spec.Name,
-				lease.Cost+settled.cost, lease.Noop && settled.noop, amount+settled.refunded,
-				errors.Join(refundErr, settled.err()), err)
+				lease.Cost, lease.Noop, amount, refundErr, err)
 			return d.fail(logger, finish(true), env, err, "lease_commit_failed")
-		}
-		// The burst delivered ONE answer: every accepted sibling lease commits
-		// with it. A sibling settlement failure is NEVER reported as a clean
-		// success: the delivered effect keeps the frame terminal (no replay), and
-		// one sanitized line states the actual refunded amount.
-		settled := d.settleBurst(ctx, opts.burst, now, false, false, true, false, "")
-		if settled.err() != nil {
-			logger.Error("burst_settlement_failed",
-				"reason", "commit", "accepted", len(opts.burst.accepted),
-				"cost", settled.cost, "refunded", settled.refunded,
-				slog.Any("err", settled.err()))
-			d.refundFeedback(ctx, logger, cc, env, spec.Name,
-				lease.Cost+settled.cost, lease.Noop && settled.noop, settled.refunded,
-				settled.refundErr, settled.err())
 		}
 		d.recordUsage(finalizeCtx, env.SenderJID, logger)
 		return finish(false)(ResultOK)
@@ -556,7 +479,6 @@ reserve:
 	if refundErr != nil {
 		logger.Warn("lease_refund_failed", slog.Any("err", refundErr))
 	}
-	settled := d.settleBurst(ctx, opts.burst, now, true, cc.effectDone.Load() || cc.noRetry.Load(), false, cc.MediaFailed(), reason)
 	if opts.nested != nil {
 		opts.nested.Err = handlerErr
 		if refundErr != nil {
@@ -567,8 +489,7 @@ reserve:
 	// often already canceled here, and the one message that says what actually
 	// happened must not be dropped because of it.
 	d.refundFeedback(ctx, logger, cc, env, spec.Name,
-		lease.Cost+settled.cost, lease.Noop && settled.noop, amount+settled.refunded,
-		errors.Join(refundErr, settled.err()), handlerErr)
+		lease.Cost, lease.Noop, amount, refundErr, handlerErr)
 	return d.fail(logger, finish(true), env, handlerErr, reason)
 }
 
@@ -631,9 +552,7 @@ func routeCostSpec(spec *RouteSpec, trigger string) credits.CostSpec {
 // full cost came back, never a promised auto-return or a "processing" state
 // that nothing queued, and never a refunded amount on a Noop lease (owner /
 // cost-0 was never charged). A failed or zero refund says so and points at the
-// owner. No provider error, URL or key reaches user text. cost/noop are passed
-// explicitly so a coalesced burst can report the AGGREGATE of every original
-// frame's lease in its one message.
+// owner. No provider error, URL or key reaches user text.
 //
 // shortcut: a handler that still sends its own hint AND returns nil gets this
 // extra failure line; upgrade each such handler to return a *UsageError (the

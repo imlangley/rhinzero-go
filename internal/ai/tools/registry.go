@@ -41,6 +41,9 @@ type CatalogOptions struct {
 	HTTPClient    *http.Client  // for web tools; nil → http.DefaultClient
 	SearchBackend SearchBackend // nil → default Rhin gateway /search
 	ResultBudget  int           // chars per result; 0 = DefaultResultBudget
+	// WebFetchContextBudget is the per-page web_fetch context cap (V1
+	// WEB_FETCH_CONTEXT_CHAR_BUDGET). Multi-page results may use twice this.
+	WebFetchContextBudget int
 	// APIBaseURL + APIKey are the Rhin gateway credentials the default
 	// web_search/web_fetch use (v1 webTools.js /search, /web/fetch, Bearer key).
 	// Empty APIBaseURL means not configured: the tools report it, no network.
@@ -368,6 +371,9 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 	budget := c.opts.ResultBudget
 	if budget <= 0 {
 		budget = DefaultResultBudget
+	}
+	if call.Name == "web_fetch" {
+		budget = c.webFetchResultBudget(true)
 	}
 	if trimmed, cut := truncateResult(result.Content, budget); cut {
 		result.Content = trimmed

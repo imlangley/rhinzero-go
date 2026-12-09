@@ -71,8 +71,8 @@ func TestToolCharacterBudgetUTF16(t *testing.T) {
 	res, _ := c.ExecuteCall(t.Context(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
 		Name: "web_fetch", Arguments: json.RawMessage(`{"url":"https://a.example/"}`),
 	})
-	if utf16Len(res.Content) > DefaultResultBudget {
-		t.Fatalf("CJK budget = %d units, want <= %d", utf16Len(res.Content), DefaultResultBudget)
+	if utf16Len(res.Content) > webFetchDefaultContext {
+		t.Fatalf("CJK budget = %d units, want <= %d", utf16Len(res.Content), webFetchDefaultContext)
 	}
 	if utf16Len(res.Content) < 11000 {
 		t.Fatalf("CJK budget kept only %d units, bytes-based cut", utf16Len(res.Content))
@@ -83,7 +83,7 @@ func TestToolCharacterBudgetUTF16(t *testing.T) {
 	res2, _ := c2.ExecuteCall(t.Context(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
 		Name: "web_fetch", Arguments: json.RawMessage(`{"url":"https://a.example/"}`),
 	})
-	if utf16Len(res2.Content) > DefaultResultBudget {
+	if utf16Len(res2.Content) > webFetchDefaultContext {
 		t.Fatalf("emoji budget = %d units", utf16Len(res2.Content))
 	}
 	if !strings.Contains(res2.Content, "😀") {

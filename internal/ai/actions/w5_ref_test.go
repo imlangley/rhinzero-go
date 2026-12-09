@@ -10,6 +10,7 @@ package actions
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
@@ -67,6 +68,21 @@ func TestW5ResolvedPayloadKeepsMapperFields(t *testing.T) {
 	}
 }
 
+func TestW5ResolvedPayloadClampsToConsumerField(t *testing.T) {
+	req := mustBuild(t, "lyrics", `{"ref":"prev"}`)
+	resolved, err := ResolvePayload(req, strings.Repeat("x", 500))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(resolved.Config, &config); err != nil {
+		t.Fatal(err)
+	}
+	if got := len([]rune(config["query"].(string))); got != 300 {
+		t.Fatalf("resolved query runes=%d, want consumer limit 300", got)
+	}
+}
+
 // TestW5RefMediaConsumerKeepsPayload: a media consumer takes the produced bytes
 // through ref but still needs its own arguments (convert target, edit prompt),
 // so Build must not relax or drop them.
@@ -93,6 +109,7 @@ func TestW5RefRejectsMalformed(t *testing.T) {
 		`{"ref":"http://evil.example/x"}`, // a URL is not a reference token
 		`{"ref":"item:0"}`,
 		`{"ref":"item:abc"}`,
+		`{"ref":"item:9"}`,
 		`{"ref":"artifact:"}`,
 		`{"ref":"nonsense"}`,
 	} {

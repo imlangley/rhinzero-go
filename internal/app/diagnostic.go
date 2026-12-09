@@ -537,29 +537,6 @@ func withTraceCtx(fn func(context.Context), tr diagnostics.Trace) func(context.C
 	return func(ctx context.Context) { fn(diagnostics.WithTrace(ctx, tr)) }
 }
 
-// burstTrace builds the coalesced correlation Trace: the anchor is the newest
-// accepted frame, OriginalIDs lists every original bubble so a single provider
-// turn and its one outbound answer link back to all of them.
-func burstTrace(frames []dispatch.BurstFrame) diagnostics.Trace {
-	anchor := frames[len(frames)-1].Env
-	tr := traceForEnv(anchor)
-	ids := make([]string, 0, len(frames))
-	sensitive := false
-	for _, f := range frames {
-		if f.Env.MessageID != "" {
-			ids = append(ids, f.Env.MessageID)
-		}
-		if sensitiveInbound(f.Env) {
-			sensitive = true
-		}
-	}
-	if len(ids) > 0 {
-		tr.OriginalIDs = ids
-	}
-	tr.Sensitive = sensitive
-	return tr
-}
-
 func mediaKindLabel(k ingest.MediaKind) string {
 	switch k {
 	case ingest.MediaImage:

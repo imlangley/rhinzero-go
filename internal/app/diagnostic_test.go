@@ -10,11 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/diagnostics"
-	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -389,19 +387,6 @@ func TestDiagnosticDisabledNoDir(t *testing.T) {
 	}
 }
 
-// TestDiagnosticBurstTrace proves a coalesced burst correlates the anchor
-// request id with EVERY original bubble id.
-func TestDiagnosticBurstTrace(t *testing.T) {
-	frames := []dispatch.BurstFrame{{Env: ingest.Envelope{MessageID: "B1", ChatJID: "c@s.whatsapp.net", SenderJID: "s@s.whatsapp.net"}}, {Env: ingest.Envelope{MessageID: "B2", ChatJID: "c@s.whatsapp.net", SenderJID: "s@s.whatsapp.net"}}}
-	tr := burstTrace(frames)
-	if tr.RequestID != "B2" {
-		t.Fatalf("anchor request id = %q, want B2", tr.RequestID)
-	}
-	if len(tr.OriginalIDs) != 2 || tr.OriginalIDs[0] != "B1" || tr.OriginalIDs[1] != "B2" {
-		t.Fatalf("original ids = %v, want [B1 B2]", tr.OriginalIDs)
-	}
-}
-
 // TestDiagnosticWithTraceCtx proves the scheduler job wrapper re-attaches the
 // captured trace to the worker context.
 func TestDiagnosticWithTraceCtx(t *testing.T) {
@@ -495,54 +480,6 @@ func TestDiagnosticAmbientGroupExcluded(t *testing.T) {
 		if event.Type == "inbound" {
 			t.Fatalf("ambient group text recorded: %+v", event)
 		}
-	}
-}
-
-type diagnosticBurstReply struct {
-	*burstReply
-	a *App
-}
-
-func (r *diagnosticBurstReply) ReplyText(ctx context.Context, chat, _, _, text string) error {
-	jid, err := types.ParseJID(chat)
-	if err != nil {
-		return err
-	}
-	r.a.observeSend(wa.SendObservation{Context: ctx, To: jid, Phase: wa.SendPhaseSend, Message: burstText(text), Result: wa.SendResult{ID: "BURST-ACK"}})
-	return r.burstReply.ReplyText(ctx, chat, "", "", text)
-}
-
-func TestDiagnosticActualBurstCorrelation(t *testing.T) {
-	a := diagApp(t)
-	p := &burstProvider{reply: "jawaban gabungan"}
-	reply := wireBurst(t, a, p, 100)
-	a.Dispatcher.Reply = &diagnosticBurstReply{burstReply: reply, a: a}
-	a.sched = newScheduler(context.Background(), a.Logger)
-	a.sched.burstWindow = 120 * time.Millisecond
-	for _, id := range []string{"DIAG-B1", "DIAG-B2"} {
-		if got := a.HandleInboundMessage(context.Background(), passiveEvent(id, passiveChat, passiveUser, burstText("bubble "+id))); got != dispatch.ResultOK {
-			t.Fatalf("admission %s = %v", id, got)
-		}
-	}
-	waitAIIdle(t, a.sched)
-	if calls, _ := p.snapshot(); calls != 1 {
-		t.Fatalf("provider calls = %d, want one", calls)
-	}
-	events := readDiag(t, diagDir(a))
-	if findEvent(events, "inbound", "DIAG-B1") == nil || findEvent(events, "inbound", "DIAG-B2") == nil {
-		t.Fatal("original bubble records missing")
-	}
-	out := findEvent(events, "outbound", "DIAG-B2")
-	if out == nil || out["msg"] != "BURST-ACK" {
-		t.Fatalf("burst answer correlation = %v", out)
-	}
-	meta, _ := out["meta"].(map[string]any)
-	if meta["orig_ids"] != "DIAG-B1,DIAG-B2" {
-		t.Fatalf("burst original ids = %v", meta)
-	}
-	rows := passiveLedger(t, a)
-	if len(rows) != 2 || rows[0].Status != "committed" || rows[1].Status != "committed" || rows[0].Cost != 1 || rows[1].Cost != 1 {
-		t.Fatalf("original-bubble ledger changed: %+v", rows)
 	}
 }
 

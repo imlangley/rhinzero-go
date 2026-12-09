@@ -175,53 +175,5 @@ func ingestKindForArtifact(kind ai.ArtifactKind) (ingest.MediaKind, bool) {
 	}
 }
 
-// mediaConsumer reports whether an action's declared consume kinds include a
-// produced-media kind (as opposed to only url/text). Only these actions may
-// receive a trusted sibling/artifact media input.
-func mediaConsumer(consumes []string) bool {
-	for _, c := range consumes {
-		switch c {
-		case "image", "video", "audio", "document", "sticker":
-			return true
-		}
-	}
-	return false
-}
-
-// consumeName maps an ingest media kind onto the action consume vocabulary.
-func consumeName(kind ingest.MediaKind) (string, bool) {
-	switch kind {
-	case ingest.MediaImage:
-		return "image", true
-	case ingest.MediaVideo, ingest.MediaGif:
-		return "video", true
-	case ingest.MediaAudio, ingest.MediaVoiceNote:
-		return "audio", true
-	case ingest.MediaDocument:
-		return "document", true
-	case ingest.MediaSticker, ingest.MediaAnimatedSticker:
-		return "sticker", true
-	default:
-		return "", false
-	}
-}
-
-// envelopeCarriesConsumed reports whether env will actually supply media of a
-// kind the action consumes, mirroring adapter.downloadMedia: a quoted leaf wins
-// when the quote carries media, else the attached leaf.
-func envelopeCarriesConsumed(env ingest.Envelope, consumes []string) bool {
-	mi := env.Media
-	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
-		mi = env.Quoted.Media
-	}
-	name, ok := consumeName(mi.Kind)
-	if !ok {
-		return false
-	}
-	for _, c := range consumes {
-		if c == name {
-			return true
-		}
-	}
-	return false
-}
+// artifactMediaInfo maps produced media bytes onto the child's trusted media
+// descriptor so the adapter read seam can supply the exact bytes.

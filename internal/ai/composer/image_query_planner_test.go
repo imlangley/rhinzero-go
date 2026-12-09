@@ -83,6 +83,9 @@ func TestImageQueryPlannerAllSourceRules(t *testing.T) {
 		"action_send_button",
 		"action_image_source_chooser",
 		"`amount`",
+		"Default to one image",
+		"continue=true",
+		"artifact:<id>",
 		"--confirm",
 		"web_search only when needed",
 		"Source chooser:",
@@ -125,6 +128,38 @@ func TestImageQueryPlannerAmbiguityFallback(t *testing.T) {
 	}
 	if !strings.Contains(withoutButton, "short text question") {
 		t.Errorf("ambiguous request without buttons should ask in text:\n%s", withoutButton)
+	}
+}
+
+// The planner picks the source by purpose; the chooser is only an escalation
+// when several sources genuinely fit or the user asks, never a forced step.
+func TestImageQueryPlannerChoosesSourceByPurpose(t *testing.T) {
+	withChooser := buildImageQueryPlannerBlock(specsOf("action_image_source_chooser", "action_googleimage"))
+	if !strings.Contains(withChooser, "best matching offered source") {
+		t.Errorf("chooser offered but block does not prefer the best matching source:\n%s", withChooser)
+	}
+	if !strings.Contains(withChooser, "only when the request genuinely fits several sources") {
+		t.Errorf("chooser escalation is not conditional:\n%s", withChooser)
+	}
+
+	withoutChooser := buildImageQueryPlannerBlock(specsOf("action_googleimage"))
+	if !strings.Contains(withoutChooser, "best matching offered source") {
+		t.Errorf("block must still choose a source without a chooser:\n%s", withoutChooser)
+	}
+	if strings.Contains(withoutChooser, "action_image_source_chooser") {
+		t.Errorf("block mentions unoffered chooser:\n%s", withoutChooser)
+	}
+
+	all := buildImageQueryPlannerBlock(specsOf(allImageQueryActions...))
+	for _, want := range []string{
+		"general meme/photo/scenery",
+		"anime/manga fanart",
+		"real-world/open-license",
+		"anime/manga adult artwork",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("block missing source purpose %q:\n%s", want, all)
+		}
 	}
 }
 

@@ -47,6 +47,11 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 			if strings.TrimSpace(query) == "" || strings.Contains(strings.ToLower(query), "--confirm") {
 				return &dispatch.UsageError{Message: "query gambar tidak valid; kirim subjek gambarnya lagi."}
 			}
+			if env.IsGroup && aiNSFWQueryIntent(source, query) {
+				// NSFW is private-only in code: a group picker tap never reaches
+				// the consent step or the provider.
+				return &dispatch.UsageError{Message: "Pencarian NSFW cuma bisa di private chat, bukan di grup."}
+			}
 			if aiNSFWQueryIntent(source, query) {
 				if deps == nil || deps.Confirms == nil {
 					return &dispatch.UsageError{Message: "Konfirmasi pencarian NSFW belum tersedia, coba lagi nanti."}

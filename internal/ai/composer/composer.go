@@ -41,12 +41,16 @@ type ComposeInput struct {
 	Affinity *AffinityBlockInput // [RELASI — HARD]
 	Reply    *ReplyContextInput  // [REPLY CONTEXT] (untrusted quoted attribution)
 	Actions  []BotActionInput    // confirmed sends, current chat/requester only
-	Results  []ResultRefInput    // bounded references to this requester's own results
-	Recent   []ChatLineInput     // bounded recent group context, never cross-chat
-	Access   *AccessInput
-	Tools    []ai.ToolSpec    // nil preserves standalone composition; runtime supplies the filtered catalog
-	Facts    []UserFactInput  // private self facts only; composer suppresses in groups
-	Now      func() time.Time // time source; nil = time.Now
+	// LatestMedia is the authoritative status of the newest inbound media bubble
+	// from this requester; rendered before Results so an older analysis never
+	// stands in for the latest media.
+	LatestMedia *LatestMediaInput
+	Results     []ResultRefInput // bounded references to this requester's own results
+	Recent      []ChatLineInput  // bounded recent group context, never cross-chat
+	Access      *AccessInput
+	Tools       []ai.ToolSpec    // nil preserves standalone composition; runtime supplies the filtered catalog
+	Facts       []UserFactInput  // private self facts only; composer suppresses in groups
+	Now         func() time.Time // time source; nil = time.Now
 
 	// Evidence state (PathFinalSynthesis).
 	Evidence EvidenceSummary
@@ -295,6 +299,9 @@ func turnBlocks(in ComposeInput) string {
 		parts = append(parts, block)
 	}
 	if block := BuildBotActionsBlock(in.Actions); block != "" {
+		parts = append(parts, block)
+	}
+	if block := BuildLatestMediaBlock(in.LatestMedia); block != "" {
 		parts = append(parts, block)
 	}
 	if block := BuildResultRefsBlock(in.Results); block != "" {

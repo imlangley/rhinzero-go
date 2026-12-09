@@ -442,7 +442,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		sections := cfg.Sections
 		switch cmd {
 		case "image_source_chooser":
-			sections = imageSourceSections()
+			sections = imageSourceSections(env.IsGroup)
 		case "download_platform_list":
 			sections = downloadPlatformSections()
 		}
@@ -656,7 +656,18 @@ func sourceDownloadURL(env ingest.Envelope) string {
 	return ""
 }
 
-func imageSourceSections() []aiOutputSection {
+// imageSourceSections is the fixed chooser menu. NSFW-only rows are omitted in
+// a group chat because NSFW search is private-only in code.
+func imageSourceSections(group bool) []aiOutputSection {
+	art := []aiOutputRow{
+		{Title: "Safebooru", ID: "imgsrc_safebooru"},
+		{Title: "Danbooru", ID: "imgsrc_danbooru"},
+		{Title: "Pixiv Safe", ID: "imgsrc_pixiv_safe"},
+	}
+	if !group {
+		art = append(art, aiOutputRow{Title: "Pixiv NSFW", ID: "imgsrc_pixiv_nsfw"})
+	}
+	art = append(art, aiOutputRow{Title: "Neko", ID: "imgsrc_neko"})
 	return []aiOutputSection{
 		{Title: "General", Rows: []aiOutputRow{
 			{Title: "Pinterest", ID: "imgsrc_pinterest"},
@@ -664,13 +675,7 @@ func imageSourceSections() []aiOutputSection {
 			{Title: "Google Image", ID: "imgsrc_googleimage"},
 			{Title: "Openverse", ID: "imgsrc_openimg"},
 		}},
-		{Title: "Anime / Art", Rows: []aiOutputRow{
-			{Title: "Safebooru", ID: "imgsrc_safebooru"},
-			{Title: "Danbooru", ID: "imgsrc_danbooru"},
-			{Title: "Pixiv Safe", ID: "imgsrc_pixiv_safe"},
-			{Title: "Pixiv NSFW", ID: "imgsrc_pixiv_nsfw"},
-			{Title: "Neko", ID: "imgsrc_neko"},
-		}},
+		{Title: "Anime / Art", Rows: art},
 	}
 }
 

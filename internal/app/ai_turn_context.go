@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -74,6 +73,9 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	// matched-envelope check so a stale/foreign turn cannot carry it forward.
 	turn.GroupFacts = nil
 	turn.Mentioned = nil
+	// Caller-supplied latest-media status is never trusted: it is rebuilt below
+	// only from the RAM authority, after the matched-envelope check.
+	turn.LatestMedia = nil
 	// Caller-supplied capability index is never trusted: clear it before the
 	// matched-envelope check, then rebuild it only from the live router.
 	turn.CapabilityGuide = ""
@@ -93,6 +95,12 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	turn.UserText = aiTurnUserText(env)
 	turn.UserTextSet = true
 	turn.SourceURLs = trustedSourceURLs(env)
+	// Latest inbound media is authoritative and requester-scoped: the newest
+	// media bubble this requester sent in this chat, with its own delivered
+	// analysis summary when one exists. This is set before any historical
+	// result references so the model never answers about the newest media from
+	// a stale older analysis. RAM-only, nil-safe when the cache is absent.
+	turn.LatestMedia = wiring.latestMedia.latest(env.ChatJID, req.SenderJID, time.Now())
 	// Memory consent is derived only from the current user's own direct
 	// message text: command args when this is a command, otherwise the raw
 	// plain message. req.Text may contain history/quote/transcript context and
@@ -103,27 +111,6 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 			consentSource = env.RawArgs
 		}
 		turn.MemoryConsent = explicitMemoryProse(consentSource)
-	}
-	if sources := dispatch.BurstSourcesFromContext(ctx); len(sources) > 1 {
-		var typed []string
-		urlEnv := env
-		urlEnv.URLs = nil
-		consent, privateText := false, !env.IsGroup && env.ChatJID == env.SenderJID
-		for _, source := range sources {
-			if source.ChatJID != env.ChatJID || source.SenderJID != env.SenderJID {
-				return pel.TurnContext{}, errors.New("app: burst source identity mismatch")
-			}
-			text := aiTurnUserText(source)
-			typed = append(typed, text)
-			urlEnv.URLs = append(urlEnv.URLs, source.URLs...)
-			// Consent must exist in one original bubble, never arise by joining
-			// fragments; any explicit negation or media keeps the burst denied.
-			privateText = privateText && !source.IsViewOnce && source.Media.Kind == ingest.MediaNone && !memoryNegateRE.MatchString(text)
-			consent = consent || explicitMemoryProse(text)
-		}
-		turn.UserText = strings.Join(typed, "\n")
-		turn.SourceURLs = trustedSourceURLs(urlEnv)
-		turn.MemoryConsent = privateText && consent
 	}
 	if req.ToolContext.IsGroup {
 		turn.Recent = wiring.aiGroup.recent(req.ChatJID, time.Now())

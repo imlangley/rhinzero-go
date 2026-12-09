@@ -69,6 +69,10 @@ type pendingWiring struct {
 	// viewOnce retains inbound view-once media protos durably (SQLite) so a
 	// later quoted reply can relay them despite WhatsApp omitting the payload.
 	viewOnce *viewOnceCache
+	// latestMedia is the bounded, RAM-only authority for the newest admitted
+	// inbound media frame per chat+requester, so a follow-up prompt reports the
+	// latest media's own analysis or its absence instead of a stale older one.
+	latestMedia *aiLatestMediaState
 	// joinNotice bounds the onlyjoingc rejection notices per sender; v1 kept
 	// the same cooldown in sender memories, not in a group profile.
 	joinNotice map[string]time.Time
@@ -170,16 +174,17 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		return a.executeAICommand(ctx, toolDeps, actionDispatcher, aiOutputs, tc, req)
 	})
 	toolCatalog := aitools.NewCatalog(commandTools, aitools.CatalogOptions{
-		DB:                  db,
-		APIBaseURL:          a.Env.APIBaseURL,
-		APIKey:              a.Env.APIKey,
-		SearchModel:         a.Env.SearchModel,
-		SearchFallbackModel: a.Env.SearchFallbackModel,
-		PersonSearchModel:   a.Env.PersonSearchModel,
-		WebFetchModel:       a.Env.WebFetchModel,
-		FetchURLsMax:        a.Env.FetchURLsMax,
-		ResultBudget:        a.Env.ToolResultBudget,
-		Logger:              a.Logger,
+		DB:                    db,
+		APIBaseURL:            a.Env.APIBaseURL,
+		APIKey:                a.Env.APIKey,
+		SearchModel:           a.Env.SearchModel,
+		SearchFallbackModel:   a.Env.SearchFallbackModel,
+		PersonSearchModel:     a.Env.PersonSearchModel,
+		WebFetchModel:         a.Env.WebFetchModel,
+		FetchURLsMax:          a.Env.FetchURLsMax,
+		ResultBudget:          a.Env.ToolResultBudget,
+		WebFetchContextBudget: a.Env.WebFetchContextBudget,
+		Logger:                a.Logger,
 		GroupInfoBackend: func(ctx context.Context, groupJID, viewerJID string) (aitools.ToolGroupInfo, error) {
 			return a.aiGroupInfoBackend(ctx, toolDeps, groupJID, viewerJID)
 		},
@@ -217,6 +222,9 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	// Command registry: builtins + all domain modules registered exactly
 	// once at boot, then frozen into the immutable O(1) Router.
 	registry := dispatch.NewRegistry()
+	// RAM-only latest-inbound-media authority, shared by the runtime admission
+	// (record) and the `.rhin` handler (attach on a delivered analysis).
+	latestMedia := newAILatestMediaState()
 	cmdDeps := &commands.Deps{
 		Credits:      creditSvc,
 		DB:           db,
@@ -230,6 +238,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		GalleryQueue: galQueue,
 		Logger:       a.Logger,
 	}
+	cmdDeps.LatestMediaAnalysis = latestMedia.recordAnalysis
 	lyricsDeps = cmdDeps
 	toolDeps = cmdDeps
 	if err := commands.RegisterAll(registry, cmdDeps); err != nil {
@@ -363,7 +372,8 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	a.Router = router
 	a.Dispatcher = dispatcher
 	a.pending = &pendingWiring{cmdDeps: cmdDeps, dispatcher: dispatcher, search: searchClient, pack: packDeps, antidelete: newAntideleteCache(), reactionTargets: newReactionTargetCache(), viewOnce: viewOnce, joinNotice: make(map[string]time.Time),
-		aiOutputs: aiOutputs,
+		latestMedia: latestMedia,
+		aiOutputs:   aiOutputs,
 		transcribeAudio: func(ctx context.Context, env ingest.Envelope, data []byte) (string, error) {
 			return commands.TranscribeOfflineAudio(ctx, cmdDeps, env, data)
 		},
@@ -707,6 +717,17 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		}
 	}
 
+	// Authoritative latest-inbound-media marker: recorded ONCE per admitted
+	// media bubble after dedupe + the public-mode gate. Direct frames record
+	// here; group frames record after ingress/moderation accepted them (below),
+	// so a banned or deleted frame never becomes the requester's latest media.
+	// It is content-free (opaque id/kind/time only) and scoped to this exact
+	// chat+requester; view-once/ephemeral and non-media frames are skipped.
+	if wiring != nil && env.Kind == ingest.KindMessage && !env.IsGroup {
+		private := env.IsViewOnce || env.EphemeralExpiration > 0 || evt.IsViewOnce || evt.IsEphemeral
+		wiring.latestMedia.recordInbound(env.ChatJID, env.SenderJID, env.MessageID, env.Media.Kind, private, time.Now())
+	}
+
 	// Owner custom tables (v1 isResponse) run only for admitted command-less
 	// frames. A DM with auto-AI off still consults them before the silent drop;
 	// the group branch consults them after moderation, never before it.
@@ -795,6 +816,13 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 				a.journal(deduper, env, result)
 				return result
 			}
+			// Group media becomes the requester's authoritative latest only after
+			// ingress and moderation accepted the frame (never a banned/deleted
+			// image). Content-free marker, same chat+requester scope as DMs.
+			if wiring != nil && env.Kind == ingest.KindMessage {
+				private := env.IsViewOnce || env.EphemeralExpiration > 0 || evt.IsViewOnce || evt.IsEphemeral
+				wiring.latestMedia.recordInbound(env.ChatJID, env.SenderJID, env.MessageID, env.Media.Kind, private, time.Now())
+			}
 			if env.Command == "" && env.Kind == ingest.KindMessage && wiring != nil && a.ConfigMgr != nil {
 				features, err := a.Store.GetGroupFeatures(ctx, env.ChatJID)
 				if err == nil && features.AIInteractiveEnabled(a.ConfigMgr.Snapshot().Cfg.AIInteractive.Group) {
@@ -862,28 +890,6 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// job records the honest terminal dedupe status even if it panics outside
 	// the dispatcher (see scheduleJob).
 	l := classifyLane(a.Router, env, autoAI)
-	// Passive auto-AI frames may coalesce into ONE provider turn. Every original
-	// frame is still admitted, leased and journaled on its own (see
-	// dispatch.DispatchAdmittedBurst); only the model call is shared.
-	if l == laneAI && a.burstEligible(env, admission, offline) {
-		f := burstFrame{
-			env:        env,
-			admission:  admission,
-			senderKey:  credits.CanonicalUserJID(env.SenderJID),
-			quoteKey:   burstQuoteKey(env),
-			chars:      len(env.RawText),
-			maxChars:   a.burstTextCap(),
-			ownBytes:   burstFrameBytes(env),
-			quoteBytes: burstQuoteMediaBytes(env),
-		}
-		if sched.tryPassive(env.ChatJID, f, func(b *passiveBurst) func(context.Context) {
-			return a.burstJob(dispatcher, sched, b)
-		}) {
-			return dispatch.ResultOK
-		}
-		// Not admitted to a burst (stopped/drained/AI bound): fall through to the
-		// normal single-frame submit, whose own backpressure answers the frame.
-	}
 	job, busy := a.scheduleJobWithAdmission(dispatcher, deduper, env, offline, admission)
 	if a.diag != nil {
 		// The worker gets a fresh context; re-attach this frame's Trace so the
@@ -894,55 +900,6 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	}
 	sched.submit(l, env.ChatJID, job, busy)
 	return dispatch.ResultOK
-}
-
-// burstJob is the AI-lane job for one coalesced passive burst. The worker owns
-// the debounce wait (no extra goroutine or queue), then runs ONE handler for the
-// merged text while every original frame keeps its own lease and journal entry.
-func (a *App) burstJob(dispatcher *dispatch.Dispatcher, s *scheduler, b *passiveBurst) func(context.Context) {
-	return func(ctx context.Context) {
-		frames, ok := s.waitBurst(ctx, b)
-		if !ok || len(frames) == 0 {
-			return
-		}
-		burst := make([]dispatch.BurstFrame, 0, len(frames))
-		for _, f := range frames {
-			bf := dispatch.BurstFrame{Env: f.env}
-			if f.admission != nil {
-				bf.Admission = *f.admission
-			}
-			burst = append(burst, bf)
-		}
-		a.dispatchPassiveBurst(ctx, dispatcher, burst)
-	}
-}
-
-// dispatchPassiveBurst runs a coalesced burst through the dispatcher. A panic
-// outside the dispatcher's own recovery must still journal EVERY original frame
-// (an in-flight dedupe entry may never strand), and must never make an already
-// settled/delivered frame replayable: the panic path journals no-retry, so a
-// redelivery cannot send a second answer.
-func (a *App) dispatchPassiveBurst(ctx context.Context, dispatcher *dispatch.Dispatcher, frames []dispatch.BurstFrame) {
-	defer func() {
-		if r := recover(); r != nil {
-			a.mu.Lock()
-			deduper := a.Deduper
-			a.mu.Unlock()
-			for _, f := range frames {
-				a.journalNoRetry(deduper, f.Env)
-			}
-			a.Logger.Error("scheduler_job_panic",
-				"msg_id", frames[len(frames)-1].Env.MessageID, "cmd", "rhin",
-				"frames", len(frames),
-				"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-		}
-	}()
-	if a.diag != nil && len(frames) > 0 {
-		// One merged provider turn still correlates to EVERY original bubble:
-		// anchor is the newest accepted frame, OriginalIDs carries all of them.
-		ctx = diagnostics.WithTrace(ctx, burstTrace(frames))
-	}
-	dispatcher.DispatchAdmittedBurst(ctx, frames, time.Now())
 }
 
 const (
@@ -1467,17 +1424,6 @@ func (a *App) applyCustomAdmitted(ctx context.Context, dispatcher *dispatch.Disp
 	default:
 		return env, false, dispatch.ResultOK
 	}
-}
-
-// journalNoRetry marks a frame terminal WITHOUT granting the one replay a
-// retryable failure would. Used when a panic escapes a coalesced burst: some
-// originals may already be settled and delivered, so a redelivery could send the
-// same answer twice. A no-retry outcome is the only safe choice.
-func (a *App) journalNoRetry(deduper *ingest.Deduper, env ingest.Envelope) {
-	if deduper == nil || env.MessageID == "" {
-		return
-	}
-	deduper.Mark(env.ChatJID, env.MessageID, ingest.OutcomeFailedNoRetry, time.Now())
 }
 
 // journal records the terminal dedupe outcome for a frame the dispatcher never

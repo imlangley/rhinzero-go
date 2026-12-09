@@ -134,53 +134,6 @@ func TestW5DownloadMediaUsesTrustedSibling(t *testing.T) {
 	}
 }
 
-// TestW5SelectTrustedMediaInput pins the selection rules: exactly one compatible
-// source is used (the anchor needs no overlay), a sole compatible sibling is
-// overlaid, and TWO OR MORE compatible sources (including the anchor) are
-// ambiguous (no anchor guess), while an incompatible sibling is ignored.
-func TestW5SelectTrustedMediaInput(t *testing.T) {
-	anchorMedia := ingest.Envelope{MessageID: "a", Media: ingest.MediaInfo{Kind: ingest.MediaImage}}
-	if _, ok, amb := selectTrustedMediaInput(anchorMedia, []ingest.Envelope{anchorMedia}, []string{"image"}); ok || amb {
-		t.Fatalf("single anchor media produced overlay ok=%v amb=%v", ok, amb)
-	}
-
-	text := ingest.Envelope{MessageID: "a", Media: ingest.MediaInfo{Kind: ingest.MediaNone}}
-	one := ingest.Envelope{MessageID: "s", Media: ingest.MediaInfo{Kind: ingest.MediaVideo}}
-	in, ok, amb := selectTrustedMediaInput(text, []ingest.Envelope{one, text}, []string{"video"})
-	if !ok || amb || in.Source == nil || in.Source.MessageID != "s" {
-		t.Fatalf("sole sibling = %+v,%v,%v", in, ok, amb)
-	}
-
-	two := ingest.Envelope{MessageID: "s2", Media: ingest.MediaInfo{Kind: ingest.MediaVideo}}
-	if _, ok, amb := selectTrustedMediaInput(text, []ingest.Envelope{one, two, text}, []string{"video"}); ok || !amb {
-		t.Fatalf("ambiguous siblings ok=%v amb=%v", ok, amb)
-	}
-
-	// Anchor media AND a sibling media is ambiguous: no anchor guess.
-	siblingMedia := ingest.Envelope{MessageID: "s", Media: ingest.MediaInfo{Kind: ingest.MediaImage}}
-	if _, ok, amb := selectTrustedMediaInput(anchorMedia, []ingest.Envelope{siblingMedia, anchorMedia}, []string{"image"}); ok || !amb {
-		t.Fatalf("anchor+sibling ok=%v amb=%v, want ambiguous", ok, amb)
-	}
-
-	if _, ok, amb := selectTrustedMediaInput(text, []ingest.Envelope{one, text}, []string{"audio"}); ok || amb {
-		t.Fatalf("incompatible sibling ok=%v amb=%v", ok, amb)
-	}
-
-	// A quoted sibling leaf counts as carrying the media.
-	quoted := ingest.Envelope{MessageID: "q", Quoted: &ingest.QuotedMessage{StanzaID: "x", Media: ingest.MediaInfo{Kind: ingest.MediaImage}}}
-	if _, ok, _ := selectTrustedMediaInput(text, []ingest.Envelope{quoted, text}, []string{"image"}); !ok {
-		t.Fatal("quoted sibling media was not selected")
-	}
-
-	// Two frames quoting the SAME leaf are ONE source, not ambiguous; the anchor
-	// already carries it so no overlay is needed.
-	qAnchor := ingest.Envelope{MessageID: "a", Quoted: &ingest.QuotedMessage{StanzaID: "shared", Media: ingest.MediaInfo{Kind: ingest.MediaVideo}}}
-	qSibling := ingest.Envelope{MessageID: "b", Quoted: &ingest.QuotedMessage{StanzaID: "shared", Media: ingest.MediaInfo{Kind: ingest.MediaVideo}}}
-	if _, ok, amb := selectTrustedMediaInput(qAnchor, []ingest.Envelope{qSibling, qAnchor}, []string{"video"}); !ok || amb {
-		t.Fatalf("shared quote treated as ambiguous: ok=%v amb=%v", ok, amb)
-	}
-}
-
 // TestW5CaptureTurnText proves a delivered transcript/answer text is retained as
 // a bounded, reusable text artifact whose exposed summary never contains the raw
 // private text.
