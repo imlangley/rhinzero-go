@@ -30,8 +30,6 @@ import (
 const (
 	// aiLatestMediaTTL is the one-hour retention matching the result-ref ring.
 	aiLatestMediaTTL = time.Hour
-	// aiLatestMediaPerKeyCap bounds live media frames per chat+requester.
-	aiLatestMediaPerKeyCap = 8
 	// aiLatestMediaKeyCap bounds how many chat+requester keys are tracked.
 	aiLatestMediaKeyCap = 512
 	// aiLatestMediaSummaryRunes bounds the copied analysis summary.
@@ -50,11 +48,11 @@ type aiLatestMediaEntry struct {
 
 type aiLatestMediaState struct {
 	mu    sync.Mutex
-	byKey map[string][]aiLatestMediaEntry // per chat+requester, oldest first
+	byKey map[string]aiLatestMediaEntry // newest frame per chat+requester
 }
 
 func newAILatestMediaState() *aiLatestMediaState {
-	return &aiLatestMediaState{byKey: make(map[string][]aiLatestMediaEntry, 64)}
+	return &aiLatestMediaState{byKey: make(map[string]aiLatestMediaEntry, 64)}
 }
 
 func aiLatestMediaKey(chatJID, requesterJID string) string {
@@ -73,19 +71,11 @@ func (s *aiLatestMediaState) recordInbound(chatJID, requesterJID, messageID stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := aiLatestMediaKey(chatJID, requesterJID)
-	entries := s.liveLocked(s.byKey[key], now)
-	for _, e := range entries {
-		if e.messageID == messageID {
-			s.byKey[key] = entries
-			return
-		}
-	}
-	entries = append(entries, aiLatestMediaEntry{messageID: messageID, kind: kind, at: now})
-	if len(entries) > aiLatestMediaPerKeyCap {
-		entries = entries[len(entries)-aiLatestMediaPerKeyCap:]
+	if e, ok := s.byKey[key]; ok && e.messageID == messageID {
+		return // same frame redelivered: keep its analysis
 	}
 	s.evictKeysLocked(key, now)
-	s.byKey[key] = entries
+	s.byKey[key] = aiLatestMediaEntry{messageID: messageID, kind: kind, at: now}
 }
 
 // recordAnalysis stores the already-produced analysis summary against the EXACT
@@ -107,16 +97,18 @@ func (s *aiLatestMediaState) attach(chatJID, requesterJID, messageID, summary st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := aiLatestMediaKey(chatJID, requesterJID)
-	entries := s.liveLocked(s.byKey[key], now)
-	if len(entries) == 0 {
+	e, ok := s.byKey[key]
+	if !ok {
+		return
+	}
+	if now.Sub(e.at) >= aiLatestMediaTTL {
 		delete(s.byKey, key)
 		return
 	}
-	last := len(entries) - 1
-	if entries[last].messageID == messageID {
-		entries[last].summary = summary
+	if e.messageID == messageID {
+		e.summary = summary
+		s.byKey[key] = e
 	}
-	s.byKey[key] = entries
 }
 
 // latest returns the authoritative latest-media status for one chat+requester,
@@ -128,64 +120,43 @@ func (s *aiLatestMediaState) latest(chatJID, requesterJID string, now time.Time)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := aiLatestMediaKey(chatJID, requesterJID)
-	entries := s.liveLocked(s.byKey[key], now)
-	if len(entries) == 0 {
+	e, ok := s.byKey[key]
+	if !ok {
+		return nil
+	}
+	if now.Sub(e.at) >= aiLatestMediaTTL {
 		delete(s.byKey, key)
 		return nil
 	}
-	s.byKey[key] = entries
-	last := entries[len(entries)-1]
-	in := &composer.LatestMediaInput{Kind: latestMediaKindLabel(last.kind), At: last.at.UnixMilli()}
-	if last.summary != "" {
+	in := &composer.LatestMediaInput{Kind: latestMediaKindLabel(e.kind), At: e.at.UnixMilli()}
+	if e.summary != "" {
 		in.Analyzed = true
-		in.Summary = last.summary
+		in.Summary = e.summary
 	}
 	return in
 }
 
-// liveLocked drops entries older than the TTL and compacts in place.
-func (s *aiLatestMediaState) liveLocked(entries []aiLatestMediaEntry, now time.Time) []aiLatestMediaEntry {
-	if len(entries) == 0 {
-		return entries
-	}
-	kept := entries[:0]
-	for _, e := range entries {
-		if now.Sub(e.at) < aiLatestMediaTTL {
-			kept = append(kept, e)
-		}
-	}
-	return kept
-}
-
 // evictKeysLocked keeps the key count bounded when adding a new key: expired
-// keys first, then the oldest live key. Entries are append-ordered, so the last
-// entry is the newest and an expired last entry means the whole key is stale.
+// keys are dropped and, if still full, the oldest live key makes room.
 func (s *aiLatestMediaState) evictKeysLocked(current string, now time.Time) {
 	if _, exists := s.byKey[current]; exists || len(s.byKey) < aiLatestMediaKeyCap {
 		return
 	}
-	for key, entries := range s.byKey {
-		if key == current || len(entries) == 0 {
-			continue
-		}
-		if now.Sub(entries[len(entries)-1].at) >= aiLatestMediaTTL {
-			delete(s.byKey, key)
-		}
-	}
-	if len(s.byKey) < aiLatestMediaKeyCap {
-		return
-	}
 	var oldestKey string
 	var oldest time.Time
-	for key, entries := range s.byKey {
-		if key == current || len(entries) == 0 {
+	for key, e := range s.byKey {
+		if key == current {
 			continue
 		}
-		if at := entries[len(entries)-1].at; oldestKey == "" || at.Before(oldest) {
-			oldest, oldestKey = at, key
+		if now.Sub(e.at) >= aiLatestMediaTTL {
+			delete(s.byKey, key)
+			continue
+		}
+		if oldestKey == "" || e.at.Before(oldest) {
+			oldest, oldestKey = e.at, key
 		}
 	}
-	if oldestKey != "" {
+	if len(s.byKey) >= aiLatestMediaKeyCap && oldestKey != "" {
 		delete(s.byKey, oldestKey)
 	}
 }

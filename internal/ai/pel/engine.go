@@ -433,11 +433,9 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	recoverNext := false
 	schemaRetryUsed := false
 	deliveredAny := false
-	// A denied/unknown call gets ONE deterministic corrective tool result; an
-	// exact repeat or the next denial ends the turn instead of looping to
-	// maxRounds. deniedCalls keeps the exact name+args keys already rejected.
+	// A denied/unknown call gets ONE deterministic corrective tool result; any
+	// next denial ends the turn instead of looping to maxRounds.
 	denialCorrected := false
-	deniedCalls := make(map[string]bool)
 	// workAfterDelivery tracks whether any non-terminal tool ran since the last
 	// terminal delivery, so the loop tail does not synthesize a duplicate text
 	// reply right after a producer opted into continuation and then answered.
@@ -601,18 +599,15 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				result = applyExecError(result, execErr)
 			}
 			// A denied or unknown call is never retried to maxRounds: the model
-			// gets one deterministic corrective tool result, then an exact
-			// repeat (same name+args) or any next denial ends the turn. The
-			// registry rejected the call before any child work, so no lease or
-			// effect exists for it.
+			// gets one deterministic corrective tool result, then any next denial
+			// ends the turn. The registry rejected the call before any child work,
+			// so no lease or effect exists for it.
 			if errors.Is(execErr, tools.ErrToolNotAllowed) || errors.Is(execErr, tools.ErrUnknownTool) {
 				toolsInvoked++
-				key := call.Name + "\x00" + string(call.Arguments)
-				if deniedCalls[key] || denialCorrected {
+				if denialCorrected {
 					return denialTurnResult(deliveredAny, toolRounds, toolsInvoked, totals), nil
 				}
 				denialCorrected = true
-				deniedCalls[key] = true
 				messages = append(messages, toolMessage(call, correctiveDenialResult(result)))
 				runs = append(runs, composer.ToolRun{Name: call.Name, OK: false, ResponseChar: len(result.Content)})
 				continue

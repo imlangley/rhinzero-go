@@ -74,11 +74,6 @@ func (c *Catalog) webFetchPageBudget() int {
 }
 
 func (c *Catalog) webFetchResultBudget(multi bool) int {
-	// Preserve the historical explicit ResultBudget override when callers have
-	// not configured a dedicated fetch context cap (notably focused tests).
-	if c.opts.WebFetchContextBudget == 0 && c.opts.ResultBudget > 0 {
-		return c.opts.ResultBudget
-	}
 	page := c.webFetchPageBudget()
 	if multi {
 		return page * 2

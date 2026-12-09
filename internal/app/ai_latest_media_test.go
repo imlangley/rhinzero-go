@@ -29,14 +29,10 @@ import (
 func latestMediaStateForTest() *aiLatestMediaState { return newAILatestMediaState() }
 
 // latestEntryMessageID is a test-only read of the newest entry's id.
-func (s *aiLatestMediaState) latestEntryMessageID(chatJID, requesterJID string, now time.Time) string {
+func (s *aiLatestMediaState) latestEntryMessageID(chatJID, requesterJID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entries := s.byKey[aiLatestMediaKey(chatJID, requesterJID)]
-	if len(entries) == 0 {
-		return ""
-	}
-	return entries[len(entries)-1].messageID
+	return s.byKey[aiLatestMediaKey(chatJID, requesterJID)].messageID
 }
 
 // TestLatestMediaNewestBubbleSupersedesStaleAnalysis is the core regression: a
@@ -106,23 +102,20 @@ func TestLatestMediaTTLExpiry(t *testing.T) {
 	}
 }
 
-// TestLatestMediaPerKeyAndGlobalCaps proves the per-key 8-entry cap and the
-// global key bound.
-func TestLatestMediaPerKeyAndGlobalCaps(t *testing.T) {
+// TestLatestMediaNewestAndGlobalCaps proves only the newest frame survives per
+// key and the global key bound holds.
+func TestLatestMediaNewestAndGlobalCaps(t *testing.T) {
 	s := latestMediaStateForTest()
 	const chat, user = "c@s.whatsapp.net", "u@s.whatsapp.net"
 	now := time.Now()
-	for i := 0; i < aiLatestMediaPerKeyCap+4; i++ {
+	for i := 0; i < 12; i++ {
 		s.recordInbound(chat, user, "m"+string(rune('a'+i)), ingest.MediaImage, false, now.Add(time.Duration(i)*time.Second))
 	}
-	s.mu.Lock()
-	entries := len(s.byKey[aiLatestMediaKey(chat, user)])
-	s.mu.Unlock()
-	if entries > aiLatestMediaPerKeyCap {
-		t.Fatalf("per-key entries = %d, want <= %d", entries, aiLatestMediaPerKeyCap)
+	if got := s.latest(chat, user, now.Add(11*time.Second)); got == nil || got.Kind != "image" {
+		t.Fatalf("newest lost: %+v", got)
 	}
-	if got := s.latest(chat, user, now.Add(time.Hour/time.Second)); got == nil || got.Kind != "image" {
-		t.Fatalf("newest lost after cap: %+v", got)
+	if id := s.latestEntryMessageID(chat, user); id != "ml" {
+		t.Fatalf("latest entry = %q, want the newest ml", id)
 	}
 
 	for i := 0; i < aiLatestMediaKeyCap+8; i++ {
@@ -148,7 +141,7 @@ func TestLatestMediaSkipsPrivateAndNonMediaFrames(t *testing.T) {
 	if got := s.latest(chat, user, now.Add(2*time.Second)); got == nil || got.Kind != "image" {
 		t.Fatalf("private/non-media replaced the marker: %+v", got)
 	}
-	if id := s.latestEntryMessageID(chat, user, now.Add(2*time.Second)); id != "img" {
+	if id := s.latestEntryMessageID(chat, user); id != "img" {
 		t.Fatalf("latest entry = %q, want img", id)
 	}
 }
@@ -250,14 +243,14 @@ func TestLatestMediaRecordsAtAdmittedPathOnly(t *testing.T) {
 	if got := a.HandleInboundMessage(ctx, mediaImageEvent("LM-A", passiveChat, passiveUser)); got != dispatch.ResultDuplicate {
 		t.Fatalf("replayed image = %v, want Duplicate", got)
 	}
-	if id := s.latestEntryMessageID(passiveChat, passiveUser, time.Now()); id != "LM-A" {
+	if id := s.latestEntryMessageID(passiveChat, passiveUser); id != "LM-A" {
 		t.Fatalf("duplicate changed the marker: %q", id)
 	}
 
 	if got := a.HandleInboundMessage(ctx, dmEvent("LM-T", passiveChat, passiveUser, "halo")); got != dispatch.ResultOK {
 		t.Fatalf("text admit = %v, want OK", got)
 	}
-	if id := s.latestEntryMessageID(passiveChat, passiveUser, time.Now()); id != "LM-A" {
+	if id := s.latestEntryMessageID(passiveChat, passiveUser); id != "LM-A" {
 		t.Fatalf("text frame replaced the marker: %q", id)
 	}
 }

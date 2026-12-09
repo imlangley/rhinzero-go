@@ -29,19 +29,12 @@ import (
 type passiveProvider struct {
 	mu    sync.Mutex
 	calls int
-	sig   chan struct{}
 }
 
 func (p *passiveProvider) Complete(_ context.Context, _ ai.ChatRequest) (ai.ChatResponse, error) {
 	p.mu.Lock()
 	p.calls++
 	p.mu.Unlock()
-	if p.sig != nil {
-		select {
-		case p.sig <- struct{}{}:
-		default:
-		}
-	}
 	return ai.ChatResponse{Text: "oke"}, nil
 }
 
@@ -112,7 +105,7 @@ func waitSchedIdle(t *testing.T, s *scheduler) {
 // sender are TWO provider turns and TWO committed cost-1 leases. Under the old
 // 800ms coalescing window this produced one call and one reply.
 func TestPassiveBubblesAreNotCoalesced(t *testing.T) {
-	p := &passiveProvider{sig: make(chan struct{}, 8)}
+	p := &passiveProvider{}
 	a, reply := wirePassiveScheduled(t, p, false)
 	for _, id := range []string{"NB1", "NB2"} {
 		msg := &waE2E.Message{Conversation: proto.String("halo " + id)}
@@ -145,7 +138,7 @@ func TestPassiveBubblesAreNotCoalesced(t *testing.T) {
 // TestPassiveImageBubblesBilledIndependently proves the 5-credit image price is
 // committed per original image bubble, not once for a merged turn.
 func TestPassiveImageBubblesBilledIndependently(t *testing.T) {
-	p := &passiveProvider{sig: make(chan struct{}, 8)}
+	p := &passiveProvider{}
 	a, reply := wirePassiveScheduled(t, p, true)
 	for _, id := range []string{"IB1", "IB2"} {
 		if got := a.HandleInboundMessage(context.Background(), passiveEvent(id, passiveChat, passiveUser, passiveImage("apa ini"))); got != dispatch.ResultOK {
@@ -177,7 +170,7 @@ func TestPassiveImageBubblesBilledIndependently(t *testing.T) {
 // TestPassiveDuplicateDispatchedOnce proves the dedupe journal still admits a
 // redelivered frame exactly once, so it is not billed or answered twice.
 func TestPassiveDuplicateDispatchedOnce(t *testing.T) {
-	p := &passiveProvider{sig: make(chan struct{}, 4)}
+	p := &passiveProvider{}
 	a, reply := wirePassiveScheduled(t, p, false)
 	msg := &waE2E.Message{Conversation: proto.String("halo sekali")}
 	if got := a.HandleInboundMessage(context.Background(), passiveEvent("DUP-P1", passiveChat, passiveUser, msg)); got != dispatch.ResultOK {
@@ -204,7 +197,7 @@ func TestPassiveDuplicateDispatchedOnce(t *testing.T) {
 // a passive bubble plus a .menu in one chat yields one provider turn and one
 // committed passive lease, while the command replies through its own path.
 func TestPassiveCommandKeepsOwnPath(t *testing.T) {
-	p := &passiveProvider{sig: make(chan struct{}, 4)}
+	p := &passiveProvider{}
 	a, reply := wirePassiveScheduled(t, p, false)
 	if got := a.HandleInboundMessage(context.Background(), passiveEvent("CMD-P1", passiveChat, passiveUser, &waE2E.Message{Conversation: proto.String("halo bot")})); got != dispatch.ResultOK {
 		t.Fatalf("passive admission = %v, want OK", got)
@@ -261,7 +254,7 @@ func (r *diagPassiveReply) ReplyText(ctx context.Context, chat, _, _, text strin
 // correlates to the original message id (withTraceCtx is kept for diagnostics).
 func TestPassiveScheduledTraceCorrelation(t *testing.T) {
 	a := diagApp(t)
-	p := &passiveProvider{sig: make(chan struct{}, 4)}
+	p := &passiveProvider{}
 	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
 		fc.Cfg.AIInteractive.Private = true
 		return nil
