@@ -10,6 +10,7 @@ import (
 var allImageQueryActions = []string{
 	"action_image_source_chooser",
 	"action_pinterest",
+	"action_pinsticker",
 	"action_pinterestvideo",
 	"action_googleimage",
 	"action_safebooru",
@@ -93,6 +94,7 @@ func TestImageQueryPlannerAllSourceRules(t *testing.T) {
 		"web_search only when needed",
 		"Source chooser:",
 		"Pinterest: natural keyword",
+		"Pinterest Sticker:",
 		"Pinterest Video:",
 		"Google Images: descriptive",
 		"Safebooru: lowercase_underscore",

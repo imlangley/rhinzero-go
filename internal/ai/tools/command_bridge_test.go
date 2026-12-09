@@ -36,9 +36,10 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 		return ai.ToolResult{Content: "ok"}, nil
 	})
 	// 73 source actions (76 minus the removed Vimeo/Dailymotion/Twitch URL
-	// rules) minus native memory_save and 9 inventory-only rows.
-	if len(tools) != 63 {
-		t.Fatalf("tools = %d, want 63", len(tools))
+	// rules) minus native memory_save and 8 inventory-only rows; pinsticker is
+	// offered now (v1 command promoted to a model tool).
+	if len(tools) != 64 {
+		t.Fatalf("tools = %d, want 64", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
@@ -51,7 +52,7 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 		}
 		seen[spec.Name] = true
 		wantMax := 1
-		if slices.Contains([]string{"action_googleimage", "action_pinterest", "action_pinterestvideo", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv_safe", "action_pixiv_nsfw", "action_sticker", "action_smeme"}, spec.Name) {
+		if slices.Contains([]string{"action_googleimage", "action_pinterest", "action_pinterestvideo", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv_safe", "action_pixiv_nsfw", "action_sticker", "action_smeme", "action_pinsticker"}, spec.Name) {
 			wantMax = 2
 		}
 		if spec.MaxSuccessPerTurn != wantMax {
@@ -63,7 +64,7 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 	}
 	for _, absent := range []string{
 		"action_memory_save",
-		"action_pinsticker", "action_getchid", "action_hextorgba", "action_rgbatohex",
+		"action_getchid", "action_hextorgba", "action_rgbatohex",
 		"action_profile", "action_stats", "action_reactionmenu", "action_infogc", "action_afk",
 	} {
 		if seen[absent] {
@@ -102,8 +103,11 @@ func TestAIParityCommandBridgeEligibilityAvailableAndExecute(t *testing.T) {
 	if !names["action_voice"] || names["action_voice_limit"] {
 		t.Error("voice/voice_limit must be mutually exclusive without a limit")
 	}
-	if names["action_pinsticker"] || names["action_profile"] {
+	if names["action_profile"] {
 		t.Error("inventory-only declarations must not be offered")
+	}
+	if !names["action_pinsticker"] {
+		t.Error("pinsticker must be offered: it is the one-call Pinterest search->sticker tool")
 	}
 	voiceLimit := base
 	voiceLimit.VoiceLimitHit = true

@@ -113,7 +113,7 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 			t.Errorf("%s must be a fixed route now: %+v", source, d)
 		}
 	}
-	for _, source := range []string{"pinsticker", "getchid", "hextorgba", "rgbatohex", "profile", "stats", "reactionmenu", "infogc", "afk"} {
+	for _, source := range []string{"getchid", "hextorgba", "rgbatohex", "profile", "stats", "reactionmenu", "infogc", "afk"} {
 		if d := descriptor(t, source); !d.NotOffered {
 			t.Errorf("%s must stay inventory-only (not in v1 offered union)", source)
 		}
@@ -124,8 +124,8 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 			notOffered++
 		}
 	}
-	if notOffered != 9 {
-		t.Errorf("inventory-only declarations = %d, want 9", notOffered)
+	if notOffered != 8 {
+		t.Errorf("inventory-only declarations = %d, want 8", notOffered)
 	}
 	if d := descriptor(t, "rgbatohex"); d.Command != "rgbatohex" {
 		t.Errorf("rgbatohex command = %q", d.Command)
@@ -153,7 +153,7 @@ func TestImageSearchAllowsTwoChainStages(t *testing.T) {
 			t.Errorf("%s MaxSuccessPerTurn=%d, want 2", source, got)
 		}
 	}
-	for _, source := range []string{"sticker", "smeme"} {
+	for _, source := range []string{"sticker", "smeme", "pinsticker"} {
 		if got := descriptor(t, source).ToolSpec().MaxSuccessPerTurn; got != 2 {
 			t.Errorf("%s MaxSuccessPerTurn=%d, want 2 for an explicit multi-output chain", source, got)
 		}

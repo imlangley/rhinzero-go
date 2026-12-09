@@ -49,6 +49,7 @@ func localBenchActionFixtures() map[string]string {
 
 		// Image search / media tools (offered static family).
 		"pinterest":      `{"query":"raiden shogun"}`,
+		"pinsticker":     `{"args":"bench cat"}`,
 		"pinterestvideo": `{"query":"bench cat"}`,
 		"pinterestdl":    `{"url":"https://pin.it/bench"}`,
 		"googleimage":    `{"query":"mount fuji"}`,
@@ -110,8 +111,8 @@ func localBenchOfferedDescriptors() []Descriptor {
 func TestLocalActionBenchFixtureCoverage(t *testing.T) {
 	fixtures := localBenchActionFixtures()
 	offered := localBenchOfferedDescriptors()
-	if len(offered) != 63 {
-		t.Fatalf("offered descriptors = %d, want 63", len(offered))
+	if len(offered) != 64 {
+		t.Fatalf("offered descriptors = %d, want 64", len(offered))
 	}
 	if len(fixtures) != len(offered) {
 		t.Fatalf("fixture count = %d, offered = %d", len(fixtures), len(offered))

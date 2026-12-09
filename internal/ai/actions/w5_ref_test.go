@@ -171,7 +171,7 @@ func TestW5RefManifestReconciled(t *testing.T) {
 			notOffered++
 		}
 	}
-	if notOffered != 9 {
-		t.Fatalf("inventory-only = %d, want 9", notOffered)
+	if notOffered != 8 {
+		t.Fatalf("inventory-only = %d, want 8", notOffered)
 	}
 }
