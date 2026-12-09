@@ -544,11 +544,15 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 			}
 		})
 		jan.Register("groups_archive_prune", func(jctx context.Context) {
-			known, err := a.Store.ListKnownGroupJIDs(jctx)
+			// Bound the whole sweep: one IQ per candidate can otherwise hold the
+			// single janitor goroutine (and every other cleanup) for minutes.
+			pctx, cancel := context.WithTimeout(jctx, 30*time.Second)
+			defer cancel()
+			known, err := a.Store.ListKnownGroupJIDs(pctx)
 			if err != nil || len(known) == 0 {
 				return
 			}
-			report, err := groups.PruneStaleGroups(jctx, a.Store, known, pruneInspector{
+			report, err := groups.PruneStaleGroups(pctx, a.Store, known, pruneInspector{
 				client:     waSvc.Client(),
 				listGroups: a.pending.cmdDeps.GroupLister.ListGroups,
 			})

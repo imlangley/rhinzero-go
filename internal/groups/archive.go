@@ -86,11 +86,17 @@ func PruneStaleGroups(ctx context.Context, db *store.DB, knownGroupJIDs []string
 	}
 
 	for _, jid := range knownGroupJIDs {
+		if err := ctx.Err(); err != nil {
+			return report, err // bounded pass: stop issuing IQs once cancelled
+		}
 		if liveSet[jid] {
 			continue // the server's own list still has it
 		}
 		report.Candidates++
 		exists, err := inspector.GroupStillExists(ctx, jid)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return report, ctxErr
+		}
 		if err != nil {
 			// The confirmation itself failed (transport trouble, ambiguous
 			// "400"): never guess. Keep the record and report the group kept.

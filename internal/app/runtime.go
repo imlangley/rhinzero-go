@@ -478,8 +478,15 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 			// Archive hygiene: when the bot leaves/is kicked, drop the group's
 			// record (v1 chatArchive.js). Best-effort, never blocks the loop.
 			adapter.forgetOnBotLeave(ctx, evt)
-			// Welcome/goodbye notices (v1 stubTypeMsg.js).
-			welc.handle(ctx, evt)
+			// Welcome/goodbye notices (v1 stubTypeMsg.js) do metadata + profile
+			// photo + send. Run them on the ordinary lane, never the serial WA
+			// pump; a saturated lane falls back to a bounded inline run.
+			if sched := a.sched; sched != nil && sched.tryOrdinary(func(wctx context.Context) { welc.handle(wctx, evt) }) {
+				return
+			}
+			wctx, cancel := context.WithTimeout(ctx, welcomeHandleTimeout)
+			welc.handle(wctx, evt)
+			cancel()
 		}
 	})
 }
@@ -906,6 +913,12 @@ const (
 	joinNoticeCooldown = 10 * time.Minute
 	maxJoinNoticeKeys  = 2048
 	accessProbeTimeout = 10 * time.Second
+	// groupAdminProbeTimeout bounds the moderation metadata round-trip that runs
+	// on the serial WA pump, so one stalled IQ cannot freeze every chat.
+	groupAdminProbeTimeout = 10 * time.Second
+	// welcomeHandleTimeout bounds the inline fallback for join/leave notices
+	// when the ordinary lane is saturated.
+	welcomeHandleTimeout = 15 * time.Second
 )
 
 // accessInviteSource / accessMemberSource are the two live WhatsApp surfaces
@@ -1669,7 +1682,12 @@ func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope, evt *event
 	// A plain text frame in a group that only armed antiimg pays no round-trip.
 	if needsLiveGroupAdmin(features, env, gate) && !gate.SenderIsOwner {
 		if insp := wiring.dispatcher.Groups; insp != nil {
-			ua, ba, err := insp.IsGroupAdmin(ctx, env.ChatJID, env.SenderJID)
+			// The pump is serial: bound the metadata IQ so one stalled group
+			// cannot block every other chat (whatsmeow's own request timeout is
+			// 75s). A timeout fails closed below like any other probe error.
+			actx, cancel := context.WithTimeout(ctx, groupAdminProbeTimeout)
+			ua, ba, err := insp.IsGroupAdmin(actx, env.ChatJID, env.SenderJID)
+			cancel()
 			if err != nil {
 				a.Logger.Warn("moderation_admin_check_failed", "err", err)
 				return dispatch.ResultFailed, true // fail closed + handled

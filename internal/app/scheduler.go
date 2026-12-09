@@ -359,10 +359,14 @@ func (s *scheduler) submit(l lane, chat string, job, busy func(context.Context))
 	switch l {
 	case laneAI:
 		if !s.tryAI(chat, job) {
-			s.submitControl(busy)
+			s.submitBusy(busy)
 		}
 	case laneControl:
-		s.submitControl(job)
+		if !s.tryControl(job) {
+			// The control lane itself is full: answer with the bounded busy
+			// reply instead of running the command inline or blocking the pump.
+			s.submitBusy(busy)
+		}
 	default:
 		// A live frame must never block the serial whatsmeow stream on a full
 		// media lane: answer on control instead. A nil busy (no live caller
@@ -373,15 +377,53 @@ func (s *scheduler) submit(l lane, chat string, job, busy func(context.Context))
 			return
 		}
 		if !s.tryOrdinary(job) {
-			s.submitControl(busy)
+			s.submitBusy(busy)
 		}
 	}
 }
 
+// submitBusy routes the bounded busy reply through the control lane, and runs
+// it inline only when that lane is also full. It never blocks the WA pump and
+// never runs the dropped command itself.
+func (s *scheduler) submitBusy(busy func(context.Context)) {
+	if busy == nil {
+		return
+	}
+	if s.tryControl(busy) {
+		return
+	}
+	if s.cancelled() {
+		return
+	}
+	s.runJobTimed(busy)
+}
+
 // submitControl enqueues on the control lane, dropping the frame if the process
 // is shutting down; a saturated control lane backpressures the caller (honest,
-// never unbounded).
+// never unbounded). The live path uses submit/tryControl instead.
 func (s *scheduler) submitControl(job func(context.Context)) { s.enqueue(s.control, job) }
+
+// tryControl is the non-blocking control admission used by the live path: false
+// means the lane is full (or stopped) and the caller runs its bounded fallback
+// instead of blocking on a full channel.
+func (s *scheduler) tryControl(job func(context.Context)) bool {
+	if job == nil {
+		return true
+	}
+	s.mu.Lock()
+	if s.drained || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return false
+	}
+	select {
+	case s.control <- job:
+		s.mu.Unlock()
+		return true
+	default:
+		s.mu.Unlock()
+		return false
+	}
+}
 
 // submitOrdinary enqueues on the ordinary (media) lane with the same
 // cancellation-aware backpressure.

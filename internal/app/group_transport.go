@@ -27,6 +27,10 @@ import (
 // share it instead of re-issuing the IQ.
 const groupListCacheTTL = 10 * time.Minute
 
+// groupListFetchTimeout bounds the detached shared fetch so a coalesced owner
+// cancellation can never leave the fetch goroutine alive past shutdown.
+const groupListFetchTimeout = 30 * time.Second
+
 // groupListCall is one coalesced joined-group fetch. done closes once the owner
 // has written groups/err under groupListMu, so waiters read them unlocked after
 // <-done (channel close is the happens-before edge).
@@ -78,38 +82,54 @@ func (w *waAdapter) ListGroups(ctx context.Context) ([]commands.GroupSummary, er
 	w.groupListInflight = call
 	w.groupListMu.Unlock()
 
-	infos, err := fetch(ctx)
-	if err != nil {
-		if errors.Is(err, whatsmeow.ErrIQRateOverLimit) {
-			err = fmt.Errorf("%w: wa adapter: list groups: %w", commands.ErrGroupListRateLimited, err)
-		} else {
-			err = fmt.Errorf("wa adapter: list groups: %w", err)
+	// The shared fetch outlives the FIRST caller: if that caller's context is
+	// canceled, coalesced waiters with live contexts still get the result. The
+	// fetch keeps its own timeout; waiters leave on their own ctx below.
+	go func() {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), groupListFetchTimeout)
+		defer cancel()
+		infos, err := fetch(fctx)
+		if err != nil {
+			if errors.Is(err, whatsmeow.ErrIQRateOverLimit) {
+				err = fmt.Errorf("%w: wa adapter: list groups: %w", commands.ErrGroupListRateLimited, err)
+			} else {
+				err = fmt.Errorf("wa adapter: list groups: %w", err)
+			}
+			w.groupListMu.Lock()
+			if errors.Is(err, commands.ErrGroupListRateLimited) {
+				// Cache the refusal for one TTL; drop any expired success.
+				w.groupListErr = err
+				w.groupListErrAt = time.Now()
+				w.groupListAt = time.Time{}
+				w.groupListData = nil
+			}
+			w.finishGroupCallLocked(call, nil, err)
+			w.groupListMu.Unlock()
+			return
+		}
+
+		out := make([]commands.GroupSummary, 0, len(infos))
+		for _, gi := range infos {
+			out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated})
 		}
 		w.groupListMu.Lock()
-		if errors.Is(err, commands.ErrGroupListRateLimited) {
-			// Cache the refusal for one TTL; drop any expired success.
-			w.groupListErr = err
-			w.groupListErrAt = time.Now()
-			w.groupListAt = time.Time{}
-			w.groupListData = nil
-		}
-		w.finishGroupCallLocked(call, nil, err)
+		w.groupListAt = time.Now()
+		w.groupListData = append([]commands.GroupSummary(nil), out...)
+		w.groupListErr = nil
+		w.groupListErrAt = time.Time{}
+		w.finishGroupCallLocked(call, out, nil)
 		w.groupListMu.Unlock()
-		return nil, err
-	}
+	}()
 
-	out := make([]commands.GroupSummary, 0, len(infos))
-	for _, gi := range infos {
-		out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated})
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return nil, call.err
+		}
+		return append([]commands.GroupSummary(nil), call.groups...), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	w.groupListMu.Lock()
-	w.groupListAt = time.Now()
-	w.groupListData = append([]commands.GroupSummary(nil), out...)
-	w.groupListErr = nil
-	w.groupListErrAt = time.Time{}
-	w.finishGroupCallLocked(call, out, nil)
-	w.groupListMu.Unlock()
-	return append([]commands.GroupSummary(nil), out...), nil
 }
 
 // finishGroupCallLocked publishes one fetch outcome to waiters and releases the

@@ -169,11 +169,11 @@ var shortlinkHosts = map[string]struct{}{
 	"ig.me":             {}, // extension
 }
 
-// ResolveTarget validates every redirect hop with download's public-URL
-// guard; a dial-pinned client is not available without importing the broken
-// AI tools package, so the injected transport seam is the test boundary.
+// ResolveTarget validates every redirect hop with download's public-URL guard
+// and performs the request through a connect-time pinned transport, so a DNS
+// answer that changes between validation and dial cannot reach a private host.
 func ResolveTarget(ctx context.Context, raw string) (Target, error) {
-	return resolveTargetWithLookup(ctx, &http.Client{}, nil, raw)
+	return resolveTargetWithLookup(ctx, &http.Client{Transport: pinnedTransport(nil, nil)}, nil, raw)
 }
 
 func resolveTargetWithLookup(ctx context.Context, client *http.Client, lookup func(context.Context, string) ([]net.IP, error), raw string) (Target, error) {

@@ -198,6 +198,9 @@ func (c APIClient) openAPIGet(ctx context.Context, rawURL string) (*http.Respons
 	if clientCopy.Timeout <= 0 {
 		clientCopy.Timeout = apiFetchTimeout
 	}
+	// Pin the dial to the validated public IP: validateHopURL above resolves
+	// the host, but net/http would resolve it again at connect time.
+	clientCopy.Transport = pinnedTransport(client.Transport, c.LookupIP)
 	clientCopy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxShortlinkHops {
 			return fmt.Errorf("%w: redirect limit", ErrURLRejected)
@@ -491,6 +494,10 @@ func mediaURLIsVideo(raw string) bool {
 	return strings.HasSuffix(lower, ".mp4") || strings.HasSuffix(lower, ".mov") || strings.HasSuffix(lower, ".webm")
 }
 
+// maxAPIBatchBytes bounds the total staging bytes of one API materialize, so a
+// provider returning several near-cap items cannot fill the temp disk.
+const maxAPIBatchBytes = 400 << 20
+
 func (c APIClient) materialize(ctx context.Context, platform Platform, rawItems []apiRawItem, meta MediaMetadata, dir string) (APIResult, error) {
 	seen := make(map[string]struct{})
 	var items []APIItem
@@ -508,7 +515,7 @@ func (c APIClient) materialize(ctx context.Context, platform Platform, rawItems 
 			continue
 		}
 		seen[urlString] = struct{}{}
-		item, size, err := c.materializeOne(ctx, platform, rawItem, urlString, len(items)+1, dir)
+		item, size, err := c.materializeOne(ctx, platform, rawItem, urlString, len(items)+1, dir, maxAPIBatchBytes-total)
 		if err != nil {
 			return APIResult{}, err
 		}
@@ -531,14 +538,17 @@ func (c APIClient) materialize(ctx context.Context, platform Platform, rawItems 
 // never overlaps a concurrent upload. A staging file is intentionally produced:
 // the shared gallery/FFmpeg path is file-based, and the final WhatsApp upload
 // reads the file back into RAM. Returns the item and its byte count.
-func (c APIClient) materializeOne(ctx context.Context, platform Platform, rawItem apiRawItem, urlString string, index int, dir string) (APIItem, int64, error) {
+func (c APIClient) materializeOne(ctx context.Context, platform Platform, rawItem apiRawItem, urlString string, index int, dir string, limit int64) (APIItem, int64, error) {
 	release, err := media.AcquireDownloadRAM(ctx)
 	if err != nil {
 		return APIItem{}, 0, err
 	}
 	defer release()
 
-	cap := apiByteCap(rawItem.mode)
+	cap := min(apiByteCap(rawItem.mode), limit)
+	if cap <= 0 {
+		return APIItem{}, 0, fmt.Errorf("%w: batch byte cap reached", ErrAPIMediaRejected)
+	}
 	var data []byte
 	if c.Fetch != nil {
 		data, err = c.Fetch(ctx, urlString, cap)

@@ -87,9 +87,11 @@ func (r *Runner) run(ctx context.Context, input io.Reader, args ...string) ([]by
 		}
 		return nil, fmt.Errorf("ffmpeg: %w: %s", err, detail)
 	}
-	out, err := os.ReadFile(outPath)
+	// Bound the output read: an encoder can expand a crafted source beyond the
+	// intended tier, and this path must not buffer it without a cap.
+	out, err := readBoundedFile(outPath, MaxConvertOutputBytes)
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg: output missing after run: %w", err)
+		return nil, fmt.Errorf("ffmpeg: output after run: %w", err)
 	}
 	return out, nil
 }
