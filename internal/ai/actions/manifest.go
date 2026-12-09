@@ -450,13 +450,13 @@ func applyActionRefs(list []Descriptor) {
 		if len(spec.consumes) > 0 {
 			list[i].fields = append(list[i].fields, Field{
 				Name: "ref", Kind: String, Required: false, MaxLen: 64,
-				Description: `trusted reference: "item:N" for an earlier displayed item, "quote", "prev" or "artifact:<id>". Set continue=true only for an explicit multi-stage user request.`,
+				Description: `trusted reference: "item:N" for an earlier displayed item, "quote", "prev", or "artifact:<id>" exposed by an earlier stage of THIS turn. A ref replaces the media/URL/text input, so a search result can feed a sticker/meme/edit without re-sending it.`,
 			})
 		}
 		if len(spec.produces) > 0 || len(spec.consumes) > 0 {
 			list[i].fields = append(list[i].fields, Field{
 				Name: "continue", Kind: Bool, Required: false,
-				Description: "true to open a next round after this stage so you can chain a compatible action on its exposed result",
+				Description: "set true when the user's request needs a follow-up action on this result in the SAME turn (e.g. find an image, then make a sticker/meme/edit from it). The next round offers the compatible consumer tools and the artifact handle; false/absent ends the turn after this stage.",
 			})
 		}
 		if spec.payload != "" {

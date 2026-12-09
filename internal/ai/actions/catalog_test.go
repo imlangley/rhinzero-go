@@ -153,7 +153,12 @@ func TestImageSearchAllowsTwoChainStages(t *testing.T) {
 			t.Errorf("%s MaxSuccessPerTurn=%d, want 2", source, got)
 		}
 	}
-	for _, source := range []string{"sticker", "remind", "download_choice"} {
+	for _, source := range []string{"sticker", "smeme"} {
+		if got := descriptor(t, source).ToolSpec().MaxSuccessPerTurn; got != 2 {
+			t.Errorf("%s MaxSuccessPerTurn=%d, want 2 for an explicit multi-output chain", source, got)
+		}
+	}
+	for _, source := range []string{"remind", "download_choice"} {
 		if got := descriptor(t, source).ToolSpec().MaxSuccessPerTurn; got != 1 {
 			t.Errorf("%s MaxSuccessPerTurn=%d, want 1", source, got)
 		}

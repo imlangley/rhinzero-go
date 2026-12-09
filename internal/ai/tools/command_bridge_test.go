@@ -51,7 +51,7 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 		}
 		seen[spec.Name] = true
 		wantMax := 1
-		if slices.Contains([]string{"action_googleimage", "action_pinterest", "action_pinterestvideo", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv_safe", "action_pixiv_nsfw"}, spec.Name) {
+		if slices.Contains([]string{"action_googleimage", "action_pinterest", "action_pinterestvideo", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv_safe", "action_pixiv_nsfw", "action_sticker", "action_smeme"}, spec.Name) {
 			wantMax = 2
 		}
 		if spec.MaxSuccessPerTurn != wantMax {

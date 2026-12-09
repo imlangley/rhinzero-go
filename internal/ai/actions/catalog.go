@@ -264,8 +264,12 @@ func (d Descriptor) ToolSpec() ai.ToolSpec {
 }
 
 func actionSuccessLimit(source string) int {
-	// Image searches may run twice in a user's explicit multi-stage composition.
-	if slices.Contains([]string{"googleimage", "pinterest", "pinterestvideo", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw"}, source) {
+	// Image searches may run twice in a user's explicit multi-stage composition;
+	// the sticker producers may also run twice so an explicit "2 stickers" request
+	// can consume both searched artifacts in one turn. Every other action stays 1.
+	switch source {
+	case "googleimage", "pinterest", "pinterestvideo", "safebooru", "danbooru",
+		"waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw", "sticker", "smeme":
 		return 2
 	}
 	return 1

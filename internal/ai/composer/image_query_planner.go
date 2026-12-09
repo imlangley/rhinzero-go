@@ -68,7 +68,8 @@ func buildImageQueryPlannerBlock(specs []ai.ToolSpec) string {
 		"- Honor a source the user explicitly chose. A clear visual request with no chosen source: " + sourceChoice + ".",
 		"- Never invent characters, franchises, tags, or visual details the user did not state or confirm.",
 		"- Default to one image when the user did not state a count; put an explicit count (1-10) in the action `amount` field, never inside the query text.",
-		"- For an explicit multi-stage request (for example \"cari X lalu jadiin stiker\"), call the search with `continue=true`, then the consumer with `ref` set to the returned `artifact:<id>` in the same turn; never stop after the gallery or ask again.",
+		"- A found-image request that ends in a consumer (e.g. \"buatin stiker meme X\", \"cari X buat stiker\") is multi-stage even when phrased consumer-first: call the search with `continue=true` and `amount` = the requested count, then the consumer once per returned `artifact:<id>` in the SAME turn; never stop after the gallery, never ask the user to repeat.",
+		"- When the user asks for N outputs (e.g. \"2 aja\"), search amount N and produce up to N consumer results in the same turn; if the per-turn cap stops you, say honestly how many were made.",
 	}
 	if present["action_danbooru"] || present["action_waifu"] || present["action_pixiv_nsfw"] {
 		lines = append(lines, "- Never add --confirm or self-consent: NSFW confirmation is the runtime's explicit user guard and must not be bypassed.")
