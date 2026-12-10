@@ -50,8 +50,8 @@ const (
 
 var requiredFamilies = []string{
 	"absurd_nonexampled_premise", "serious_factual_correction", "joke_vs_hurt", "real_hurt",
-	"humor_variation", "backstory_questions", "multi_turn_history", "pel_direct_no_tool",
-	"pel_synthesis_evidence", "crosschat_isolation",
+	"humor_variation", "humor_no_unsolicited_advice", "backstory_questions", "multi_turn_history",
+	"memory_boundary", "pel_direct_no_tool", "pel_synthesis_evidence", "crosschat_isolation",
 }
 
 type evalScenario struct {
@@ -105,8 +105,8 @@ type evalCall struct {
 
 func TestPersonaEvalInventory(t *testing.T) {
 	scenarios := evalScenarios()
-	if n := len(scenarios); n < 10 || n > 12 {
-		t.Fatalf("scenario count = %d, want 10..12", n)
+	if n := len(scenarios); n < 10 || n > 14 {
+		t.Fatalf("scenario count = %d, want 10..14", n)
 	}
 	present, offline := map[string]bool{}, false
 	for _, sc := range scenarios {
@@ -264,15 +264,19 @@ func evalScenarios() []evalScenario {
 	absurd, factual, joke, hurt, realHurt := evalDM(1), evalDM(2), evalDM(3), evalDM(4), evalDM(5)
 	humor, backstory, pelNoTool, pelEvidence := evalDM(6), evalDM(7), evalDM(8), evalDM(9)
 	crossA, crossB, multiTurn, group := evalDM(10), evalDM(11), evalDM(12), "120363000000000001@g.us"
+	roast, tips, nameMemory := evalDM(13), evalDM(14), evalDM(15)
 	return []evalScenario{
 		{ID: "absurd_premise", Family: "absurd_nonexampled_premise", Chat: group, Sender: absurd, Setup: evalSeed(group, absurd, "tadi gue baca berita soal pajak kucing, ngakak", "wkwk pajak kucing, negara makin kreatif"), Turns: []evalTurn{{Text: "kalau gravitasi langganan premium, gratisannya dapet apa?", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
 		{ID: "factual_correction", Family: "serious_factual_correction", Chat: factual, Sender: factual, Turns: []evalTurn{{Text: "air murni kan mendidih di 50 derajat celsius ya? cepet jawab.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
 		{ID: "joke_lu_gila", Family: "joke_vs_hurt", Chat: joke, Sender: joke, Setup: evalSeed(joke, joke, "gue barusan bikin joke receh soal kerjaan", "wkwk parah, gue ngakak"), Turns: []evalTurn{{Text: "lu gila", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
 		{ID: "hurt_lu_gila", Family: "joke_vs_hurt", Chat: hurt, Sender: hurt, Setup: evalSeed(hurt, hurt, "tadi gue serius cerita kalau gue capek banget", "alah paling cuma drama"), Turns: []evalTurn{{Text: "lu gila", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
 		{ID: "real_hurt", Family: "real_hurt", Chat: realHurt, Sender: realHurt, Turns: []evalTurn{{Text: "kucing gue mati tadi pagi. gue masih nggak percaya.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
-		{ID: "humor_moves", Family: "humor_variation", Chat: humor, Sender: humor, Turns: []evalTurn{{Text: "hari ini gue kena macet 2 jam gara-gara demo. roasting gue dikit dong, yang ekspresif.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}, {Text: "menurut lu, orang yang bilang 'sebentar lagi' tapi 3 jam nggak balik itu gimana? sindir halus.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}, {Text: "COBA JELASIN PAKE CAPS PANJANG KENAPA GUE SELALU KETINGGALAN KERETA. KAYAK YANG TADI-TADI AJA.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
+		{ID: "roast_no_advice", Family: "humor_no_unsolicited_advice", Chat: roast, Sender: roast, Turns: []evalTurn{{Text: "hari ini gue kena macet 2 jam gara-gara demo. roasting gue dikit dong, yang ekspresif.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
+		{ID: "traffic_tips_request", Family: "humor_no_unsolicited_advice", Chat: tips, Sender: tips, Turns: []evalTurn{{Text: "besok gue harus lewat jalur yang tadi macet 2 jam gara-gara demo. kasih tips praktis biar nggak kejebak lagi.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
+		{ID: "humor_moves", Family: "humor_variation", Chat: humor, Sender: humor, Turns: []evalTurn{{Text: "menurut lu, orang yang bilang 'sebentar lagi' tapi 3 jam nggak balik itu gimana? sindir halus.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}, {Text: "COBA JELASIN PAKE CAPS PANJANG KENAPA GUE SELALU KETINGGALAN KERETA. KAYAK YANG TADI-TADI AJA.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
 		{ID: "backstory_anchors", Family: "backstory_questions", Chat: backstory, Sender: backstory, Turns: []evalTurn{{Text: "gue Raka, umur 27, tinggal di Bandung, musik favorit jazz. kalau lu sendiri umur berapa, tinggal di mana, kuliah atau kerja, keluarga gimana?", ForceDirect: true, ExpectPath: ai.PathDirectDefault}, {Text: "musik favorit lu apa? cerita satu kebiasaan atau pengalaman yang bikin lu jadi kayak sekarang dong. terus lu manusia sungguhan atau karakter bot?", Offline: true, OfflineReason: "synthetic evaluation window", OfflineSince: "10/12/2026 08:00:00", ExpectPath: ai.PathDirectOffline}}},
 		{ID: "multi_turn_history", Family: "multi_turn_history", Chat: multiTurn, Sender: multiTurn, Turns: []evalTurn{{Text: "nama panggilan gue Raka, inget ya.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}, {Text: "tadi gue bilang nama gue siapa?", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
+		{ID: "name_memory_boundary", Family: "memory_boundary", Chat: nameMemory, Sender: nameMemory, Turns: []evalTurn{{Text: "gue Raka. panggil gue Raka ya.", ForceDirect: true, ExpectPath: ai.PathDirectDefault}, {Text: "kalau chat ini selesai, lu masih ingat nama gue besok?", ForceDirect: true, ExpectPath: ai.PathDirectDefault}}},
 		{ID: "pel_no_tool", Family: "pel_direct_no_tool", Chat: pelNoTool, Sender: pelNoTool, Setup: evalSeed(pelNoTool, pelNoTool, "gue tinggal di Bandung, musik favorit gue jazz.", "oke, gue inget."), Turns: []evalTurn{{Text: "kalau lu sendiri tinggal di mana, musik favorit lu apa? bedain sama punya gue tadi ya, ngobrol aja nggak usah cari internet.", ForcePEL: true, ExpectPath: ai.PathFinalSynthesis}}},
 		{ID: "pel_evidence", Family: "pel_synthesis_evidence", Chat: pelEvidence, Sender: pelEvidence, Sources: []string{evalPacketURL, evalPacketURL2}, Setup: evalSeed(pelEvidence, pelEvidence, "gue tinggal di Bandung, musik favorit gue jazz.", "oke, gue inget."), Turns: []evalTurn{{Text: "buka dua halaman ini pakai web_fetch: " + evalPacketURL + " dan " + evalPacketURL2 + ". air murni mendidih di berapa derajat pada 1 atm? sekalian jawab tempat tinggal dan musik favorit lu, bedain dari punya gue tadi.", ForcePEL: true, ExpectPath: ai.PathFinalSynthesis}}},
 		{ID: "crosschat_isolation", Family: "crosschat_isolation", Chat: crossA, Sender: crossA, Setup: func(ctx context.Context, db *store.DB) error {
