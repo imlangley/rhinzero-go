@@ -365,16 +365,18 @@ func schemaField(f Field) map[string]any {
 var actionRefSpecs = map[string]actionRefSpec{
 	// URL downloaders: consume a trusted url, re-emit the same trusted url so a
 	// follow-up downloader (for example video -> mp3) can chain within the turn.
-	// Their produced MEDIA is captured at the outbound ACK, not from the page.
-	"yt":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
-	"tt":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
-	"ig":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
-	"fb":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
-	"x":           {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
-	"rd":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
-	"sc":          {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
-	"pinterestdl": {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
-	"ytdlp":       {consumes: []string{"url"}, produces: []string{"url"}, payload: "url"},
+	// Their produced MEDIA is captured at the outbound ACK, so the media kinds
+	// the command can actually send must be declared here or the capture gate
+	// drops them and no consumer becomes eligible.
+	"yt":          {consumes: []string{"url"}, produces: []string{"url", "video", "audio"}, payload: "url"},
+	"tt":          {consumes: []string{"url"}, produces: []string{"url", "video", "image"}, payload: "url"},
+	"ig":          {consumes: []string{"url"}, produces: []string{"url", "video", "image"}, payload: "url"},
+	"fb":          {consumes: []string{"url"}, produces: []string{"url", "video", "image"}, payload: "url"},
+	"x":           {consumes: []string{"url"}, produces: []string{"url", "video", "image"}, payload: "url"},
+	"rd":          {consumes: []string{"url"}, produces: []string{"url", "video", "image"}, payload: "url"},
+	"sc":          {consumes: []string{"url"}, produces: []string{"url", "audio"}, payload: "url"},
+	"pinterestdl": {consumes: []string{"url"}, produces: []string{"url", "image", "video"}, payload: "url"},
+	"ytdlp":       {consumes: []string{"url"}, produces: []string{"url", "video", "audio"}, payload: "url"},
 	// ssweb produces the actual screenshot IMAGE (captured at ACK), not the
 	// source page URL. It consumes a trusted url.
 	"ssweb": {consumes: []string{"url"}, produces: []string{"image"}, payload: "args"},
@@ -457,7 +459,7 @@ func applyActionRefs(list []Descriptor) {
 		if len(spec.produces) > 0 || len(spec.consumes) > 0 {
 			list[i].fields = append(list[i].fields, Field{
 				Name: "continue", Kind: Bool, Required: false,
-				Description: "set true when the user's request needs a follow-up action on this result in the SAME turn (e.g. find an image, then make a sticker/meme/edit from it). The next round offers the compatible consumer tools and the artifact handle; false/absent ends the turn after this stage.",
+				Description: "true opens the next round now; false ends the turn after this stage (pure download/gallery with no follow-up); omit it and a stage that produced image/video/audio/document/sticker opens one handoff round automatically so you can call a compatible consumer with the exposed artifact handle.",
 			})
 		}
 		if spec.payload != "" {

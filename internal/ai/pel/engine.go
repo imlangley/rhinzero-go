@@ -551,25 +551,28 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				//   - another call the model already emitted in this same batch
 				//     (e.g. video then its mp3), or
 				//   - a NEXT provider round when the producer opted in with the
-				//     validated "continue" argument, so the model sees the opaque
-				//     handle and can call a compatible consumer.
+				//     validated "continue" argument, or when it produced MEDIA and
+				//     the model did not explicitly set continue=false, so the model
+				//     sees the opaque handle and can call a compatible consumer.
 				// Keep the stage's own delivery, expose the artifact, and never
-				// synthesize a duplicate final reply. A lone action without a
-				// continuation intent still ends the turn.
+				// synthesize a duplicate final reply.
 				produced := len(result.Artifacts) > 0 || artifacts.Revision() > revBefore
-				if produced && execErr == nil && !result.IsError && !result.NoWork && (ci < len(resp.ToolCalls)-1 || result.Continue) {
+				if produced && execErr == nil && !result.IsError && !result.NoWork {
 					infos := artifacts.Unused(req.ChatJID, req.SenderJID, now())
-					toolsInvoked++
-					deliveredAny = true
-					workAfterDelivery = false
-					messages = append(messages, toolMessageWithArtifacts(call, result, infos))
-					runs = append(runs, composer.ToolRun{Name: call.Name, OK: true, ResponseChar: len(result.Content)})
-					if ci < len(resp.ToolCalls)-1 {
-						continue
+					autoContinue := !result.ContinueSet && !result.MediaConsumer && hasChainableMedia(infos)
+					if ci < len(resp.ToolCalls)-1 || result.Continue || autoContinue {
+						toolsInvoked++
+						deliveredAny = true
+						workAfterDelivery = false
+						messages = append(messages, toolMessageWithArtifacts(call, result, infos))
+						runs = append(runs, composer.ToolRun{Name: call.Name, OK: true, ResponseChar: len(result.Content)})
+						if ci < len(resp.ToolCalls)-1 {
+							continue
+						}
+						// Open the next round; the refreshed offered set now
+						// includes consumers the produced artifact satisfies.
+						break
 					}
-					// Open the next round; the refreshed offered set now
-					// includes consumers the produced artifact satisfies.
-					break
 				}
 				toolsInvoked++
 				// A later no-work/insufficient after an earlier delivered stage is
@@ -1120,6 +1123,20 @@ func withArtifactFacts(base ai.ToolContext, reg *ai.ArtifactRegistry, chat, send
 		}
 	}
 	return tc
+}
+
+// hasChainableMedia reports whether the turn produced an image/video handle.
+// Only those open the automatic handoff round: they are the producers that feed
+// sticker/meme/edit/download consumers. A sticker/audio output is final, and
+// text/URL handles keep the explicit continue opt-in so ordinary research does
+// not add a provider call.
+func hasChainableMedia(infos []ai.ArtifactInfo) bool {
+	for _, in := range infos {
+		if in.Kind == ai.ArtifactImage || in.Kind == ai.ArtifactVideo {
+			return true
+		}
+	}
+	return false
 }
 
 // toolMessageWithArtifacts appends the opaque, model-safe handle list to a tool

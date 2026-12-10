@@ -82,6 +82,18 @@ func TestCompositionCoreFamilies(t *testing.T) {
 			t.Errorf("%s must consume+produce url", src)
 		}
 	}
+	// Downloaders deliver media, not just a URL: the outbound ACK capture gate
+	// only records a payload whose kind the stage declares, so a missing media
+	// kind silently drops the artifact and no sticker/meme consumer becomes
+	// eligible for the next round.
+	for _, src := range []string{"yt", "tt", "ig", "fb", "x", "rd", "pinterestdl", "ytdlp"} {
+		if !produces(src, "video") {
+			t.Errorf("%s must declare produced video or its ACK capture is dropped", src)
+		}
+	}
+	if !produces("sc", "audio") {
+		t.Error("sc must declare produced audio or its ACK capture is dropped")
+	}
 	// Audio -> transcript -> text/voice.
 	if !consumes("transcribe", "audio") || !produces("transcribe", "text") {
 		t.Error("transcribe must consume audio and produce text")

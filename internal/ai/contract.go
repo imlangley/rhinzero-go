@@ -176,6 +176,16 @@ type ToolResult struct {
 	// lone action still ends the turn. The model opts in via the producer's
 	// validated "continue" argument; nothing else may set it.
 	Continue bool `json:"-"`
+	// ContinueSet reports whether the model explicitly supplied the boolean
+	// "continue" argument. When it did not, a stage that produced a MEDIA
+	// artifact opens one handoff round so the model can consume it (download ->
+	// sticker, search -> meme) without relying on an opt-in the live model keeps
+	// omitting. An explicit false still ends the turn.
+	ContinueSet bool `json:"-"`
+	// MediaConsumer marks a stage that consumed a media artifact. Its own output
+	// is the requested deliverable, so it never auto-opens a handoff round; only
+	// a pure producer (search/download) does.
+	MediaConsumer bool `json:"-"`
 	// Artifacts lists the in-turn handles this stage produced. A terminal
 	// result that carries one may be followed by another call the model already
 	// emitted in the same batch (in-turn chaining); a lone action still ends the

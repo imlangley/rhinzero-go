@@ -197,8 +197,24 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	if !res.EffectDone {
 		return ai.ToolResult{Terminal: true, IsError: true}, errors.New("app: action completed without an effect")
 	}
-	result := ai.ToolResult{Terminal: true, Content: "Confirmed action delivered: " + req.Source, Continue: req.Continue}
+	result := ai.ToolResult{
+		Terminal: true, Content: "Confirmed action delivered: " + req.Source,
+		Continue: req.Continue, ContinueSet: req.ContinueSet,
+		MediaConsumer: aiActionConsumesMedia(req.RefConsumes),
+	}
 	return result, nil
+}
+
+// aiActionConsumesMedia reports whether a stage consumes a media artifact (not
+// just a url/text input). Only pure producers auto-open a handoff round.
+func aiActionConsumesMedia(consumes []string) bool {
+	for _, c := range consumes {
+		switch c {
+		case "image", "video", "audio", "document", "sticker":
+			return true
+		}
+	}
+	return false
 }
 
 // aiResolvedRef is one trusted value resolved from a durable W4 result reference

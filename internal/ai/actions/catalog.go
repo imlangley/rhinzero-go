@@ -89,6 +89,9 @@ type Request struct {
 	// a compatible consumer the model calls with the exposed handle. Ignored
 	// unless the stage actually produced an artifact.
 	Continue bool
+	// ContinueSet reports that the model supplied a boolean "continue" field, so
+	// the engine can distinguish an explicit false from an omitted opt-in.
+	ContinueSet bool
 }
 
 // Descriptor is one finite source action.
@@ -124,8 +127,9 @@ func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
 		ref = peekRef(raw)
 	}
 	cont := false
+	contSet := false
 	if len(d.Produces) > 0 || len(d.Consumes) > 0 {
-		cont = peekContinue(raw)
+		cont, contSet = peekContinue(raw)
 	}
 	fields := d.fields
 	if ref != "" && d.refPayload != "" {
@@ -167,6 +171,7 @@ func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
 		RefConsumes:   d.Consumes,
 		Produces:      d.Produces,
 		Continue:      cont,
+		ContinueSet:   contSet,
 	}
 	if gen, ok := values["gen"]; ok {
 		rawGen, err := json.Marshal(gen)
@@ -560,17 +565,18 @@ func peekRef(raw json.RawMessage) string {
 }
 
 // peekContinue extracts the optional producer "continue" opt-in. It only ever
-// turns a producer stage into a next-round handoff; absence is false.
-func peekContinue(raw json.RawMessage) bool {
+// turns a producer stage into a next-round handoff; absence is false and is
+// reported as not-set so the engine can auto-continue a media producer.
+func peekContinue(raw json.RawMessage) (bool, bool) {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) != nil {
-		return false
+		return false, false
 	}
 	var b bool
 	if json.Unmarshal(obj["continue"], &b) != nil {
-		return false
+		return false, false
 	}
-	return b
+	return b, true
 }
 
 // relaxRequired returns a copy of fields with the named payload field made
