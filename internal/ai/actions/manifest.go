@@ -435,9 +435,10 @@ type actionRefSpec struct {
 	payload  string
 }
 
-// applyActionRefs attaches the optional "ref" (consumer) / "continue" (producer)
-// fields and the consume/produce contract to the descriptors that support
-// composition. It also makes a ref-capable payload optional at the schema level
+// applyActionRefs attaches the optional "ref" (consumer) / "continue" and
+// "stage_only" (producer) fields and the consume/produce contract to the
+// descriptors that support composition. It also makes a ref-capable payload
+// optional at the schema level
 // so the model can offer EITHER a payload OR a trusted ref; Build still enforces
 // that at least one is present. It runs before schema rendering so the offered
 // schema advertises the fields.
@@ -458,6 +459,14 @@ func applyActionRefs(list []Descriptor) {
 			if spec.payload != "" {
 				d.fields = relaxRequired(d.fields, spec.payload)
 			}
+		}
+		// Only a producer has a result to prepare for a later tool; a mutation,
+		// output or non-producer action has nothing to stage.
+		if len(spec.produces) > 0 {
+			d.fields = append(d.fields, Field{
+				Name: "stage_only", Kind: Bool, Required: false,
+				Description: "true prepares this result internally for a later tool without sending it; use for intermediate inputs only; omit/false delivers requested output",
+			})
 		}
 		// Only actions that can hand a result to a later stage advertise the
 		// opt-in: adding the field to every terminal action would repeat its

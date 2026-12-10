@@ -126,6 +126,11 @@ func (a *App) withStickerFollowUp(plain dispatch.HandlerFunc) dispatch.HandlerFu
 		if err != nil || cc == nil || cc.Reply == nil {
 			return err
 		}
+		// v1 only appends the surprise to a plain text reply; a successful
+		// terminal action already delivered its own result.
+		if cc.TerminalAction() {
+			return nil
+		}
 		sender, ok := cc.ReplyTransport().(followUpStickerSender)
 		if !ok {
 			return nil

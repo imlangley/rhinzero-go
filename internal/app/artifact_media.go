@@ -2,15 +2,18 @@
 //
 // W5 media composition must never infer bytes from a shared source-page URL. This
 // file is the real-bytes seam: the adapter captures the exact payload it just
-// acknowledged at the outbound send boundary (sendMediaEffect) into the turn's
-// artifact registry, and a compatible consumer stage in the SAME turn reads it
-// back through adapter.downloadMedia instead of re-downloading anything. Bytes
-// are held only in memory for the turn (bounded here), never persisted, never
-// copied to disk and never sent to the model.
+// acknowledged at the outbound send boundary (sendMediaEffect), or — for an
+// internal stage-only producer — the exact payload it would have sent, into the
+// turn's artifact registry, and a compatible consumer stage in the SAME turn
+// reads it back through adapter.downloadMedia instead of re-downloading
+// anything. Bytes are held only in memory for the turn (bounded here), never
+// persisted, never copied to disk and never sent to the model.
 package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -27,26 +30,39 @@ import (
 // same-turn consumer. It is the value, not the exposed summary.
 const maxCapturedTextRunes = 8192
 
-func artifactSendAllowed(ctx context.Context, to types.JID) bool {
+// artifactStageChat returns the admitted turn's own chat when a registry is
+// installed for it. A stage may only ever produce into that chat; anything else
+// is not a permitted capture target.
+func artifactStageChat(ctx context.Context) (string, bool) {
 	if ctx == nil || dispatch.IsProgress(ctx) || !dispatch.IsAdmitted(ctx) {
-		return false
+		return "", false
 	}
 	env, ok := dispatch.ReplyEnvelope(ctx)
 	reg, found := ai.ArtifactRegistryFrom(ctx)
-	return ok && found && to.ToNonAD().String() == env.ChatJID && reg.Matches(env.ChatJID, env.SenderJID)
+	if !ok || !found || !reg.Matches(env.ChatJID, env.SenderJID) {
+		return "", false
+	}
+	return env.ChatJID, true
 }
 
-// captureTurnText records bounded text one outbound text send produced into the
-// turn registry, so a later compatible stage can reuse a transcript/answer as a
-// trusted input. Only the TEXT VALUE is stored; the exposed summary is generic so
-// no private text leaks to the model via the handle.
-func captureTurnText(ctx context.Context, msg *waE2E.Message) {
+func artifactSendAllowed(ctx context.Context, to types.JID) bool {
+	chat, ok := artifactStageChat(ctx)
+	return ok && to.ToNonAD().String() == chat
+}
+
+// stageTurnText captures the text/url one text-producing stage produced, so a
+// later compatible stage can reuse a transcript/answer as a trusted input. Only
+// the TEXT VALUE is stored; the exposed summary is generic so no private text
+// leaks to the model via the handle. It reports whether a permitted artifact was
+// issued: false with nil error is ancillary text (not a permitted capture), while
+// a rejected issue is a real failure the stage must not claim as success.
+func stageTurnText(ctx context.Context, msg *waE2E.Message) (bool, error) {
 	if msg == nil {
-		return
+		return false, nil
 	}
 	reg, ok := ai.ArtifactRegistryFrom(ctx)
 	if !ok {
-		return
+		return false, nil
 	}
 	text := strings.TrimSpace(msg.GetConversation())
 	if text == "" {
@@ -55,20 +71,32 @@ func captureTurnText(ctx context.Context, msg *waE2E.Message) {
 		}
 	}
 	if text == "" {
-		return
+		return false, nil
 	}
 	if len([]rune(text)) > maxCapturedTextRunes {
-		return // partial transcript is not the exact reusable output
+		return false, nil // partial transcript is not the exact reusable output
 	}
 	if aiActionURLKey(text) != "" {
 		if ai.ArtifactCaptureAllowed(ctx, ai.ArtifactURL) {
-			_, _ = reg.Issue(ai.ArtifactURL, text, "produced URL", time.Now())
-			return
+			if _, ok := reg.Issue(ai.ArtifactURL, text, "produced URL", time.Now()); !ok {
+				return false, errors.New("wa adapter: internal stage: url artifact rejected")
+			}
+			return true, nil
 		}
 	}
 	if ai.ArtifactCaptureAllowed(ctx, ai.ArtifactText) {
-		_, _ = reg.Issue(ai.ArtifactText, text, "produced text", time.Now())
+		if _, ok := reg.Issue(ai.ArtifactText, text, "produced text", time.Now()); !ok {
+			return false, errors.New("wa adapter: internal stage: text artifact rejected")
+		}
+		return true, nil
 	}
+	return false, nil
+}
+
+// captureTurnText records the delivered text at the ACK boundary; a rejected
+// capture stays silent there because the send itself already succeeded.
+func captureTurnText(ctx context.Context, msg *waE2E.Message) {
+	_, _ = stageTurnText(ctx, msg)
 }
 
 // captureTurnMedia records the exact bytes one outbound media send produced into
@@ -94,6 +122,45 @@ func captureTurnMedia(ctx context.Context, spec wapkg.MediaSpec) {
 	if spec.Sound != nil && ai.ArtifactCaptureAllowed(ctx, ai.ArtifactAudio) {
 		reg.IssueMedia(ai.ArtifactAudio, spec.Sound.Data, "audio/ogg", "produced audio", time.Now())
 	}
+}
+
+// stageMediaEffect captures the exact media a producing stage would have sent,
+// without sending it. Every check is fail-closed: an unadmitted/foreign chat, a
+// kind the stage did not declare, a canceled turn, an empty payload or a payload
+// over the turn's aggregate cap is an error, never a real-send fallback. The
+// zero SendResult is truthful — no stanza was attempted, so there is no id.
+func (w *waAdapter) stageMediaEffect(ctx context.Context, to types.JID, spec wapkg.MediaSpec) (wapkg.SendResult, error) {
+	if err := ctx.Err(); err != nil {
+		return wapkg.SendResult{}, err
+	}
+	if !artifactSendAllowed(ctx, to) {
+		return wapkg.SendResult{}, errors.New("wa adapter: internal stage: not the admitted turn's chat")
+	}
+	kind, ok := artifactKindForMedia(spec.Kind)
+	if !ok || !ai.ArtifactCaptureAllowed(ctx, kind) {
+		return wapkg.SendResult{}, fmt.Errorf("wa adapter: internal stage: kind %q is not a declared artifact", spec.Kind)
+	}
+	if len(spec.Data) == 0 {
+		return wapkg.SendResult{}, errors.New("wa adapter: internal stage: empty payload")
+	}
+	reg, _ := ai.ArtifactRegistryFrom(ctx)
+	if _, ok := reg.IssueMedia(kind, spec.Data, spec.MimeType, "prepared "+string(kind), time.Now()); !ok {
+		return wapkg.SendResult{}, fmt.Errorf("wa adapter: internal stage: %s rejected by the %d byte turn cap", kind, ai.MaxTurnArtifactBytes)
+	}
+	if spec.Sound != nil {
+		// A sound sticker is one artifact with two payloads; a silently dropped
+		// audio half would be a wrong sticker, so both are captured or neither.
+		if len(spec.Sound.Data) == 0 || !ai.ArtifactCaptureAllowed(ctx, ai.ArtifactAudio) {
+			return wapkg.SendResult{}, errors.New("wa adapter: internal stage: sound sticker audio is not a declared artifact")
+		}
+		if _, ok := reg.IssueMedia(ai.ArtifactAudio, spec.Sound.Data, "audio/ogg", "prepared audio", time.Now()); !ok {
+			return wapkg.SendResult{}, fmt.Errorf("wa adapter: internal stage: audio rejected by the %d byte turn cap", ai.MaxTurnArtifactBytes)
+		}
+	}
+	// The preparation completed; nested dispatch treats that as the effect even
+	// though no stanza left the process.
+	dispatch.RecordEffect(ctx)
+	return wapkg.SendResult{}, nil
 }
 
 // resolvedMediaKey carries the exact produced media a chained consumer should

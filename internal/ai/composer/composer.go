@@ -110,10 +110,12 @@ const toolPlanPolicy = `[TOOL PLAN POLICY]
 - A new image generation absorbs every final requested attribute the tool supports (style, caption, composition). Do not generate a new scene then edit it again unless the user explicitly asked for intermediate variants.
 - Editing an attached or quoted image preserves that image's identity; never recreate it as a fresh generation. Edit a handle produced this turn only when the user asked for that edit.
 - When the user asks for the original and an edited version, deliver both; do not replace the original.
+- Output that is ONLY another action's input is an intermediate: pass it with stage_only:true, never deliver it; deliver an original or intermediate only when the user explicitly asked for it.
 - Continue only when the user's task is unfinished; do not continue past a completed result. Dependency order is serial; independent reads may batch in one round, but side-effecting actions run one at a time.
 - How-to and capability questions are answered in text; do not call tools just to show or describe them.
 - Never send media the user did not ask for.
 - Reuse the exact artifact handle returned by a producer; never invent an ID, re-analyze an image from memory, or claim hidden vision.
+- A tool call that takes visible time (download, generate, edit, convert) writes ONE short natural waiting line first ("bentar, gua cek dulu"): only that you are checking/preparing, never that it succeeded or finished, never that a confirmation-required action already ran; skip instant lookups; no second waiting line on a later handoff round.
 - Never claim success before the actual tool result confirms it.
 - These rules apply to every action.`
 

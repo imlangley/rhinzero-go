@@ -185,6 +185,10 @@ type ToolResult struct {
 	// the prompt still counts as delivered work, and the turn records a neutral
 	// pending note instead of claiming the action ran.
 	AwaitingInput bool `json:"-"`
+	// Staged marks a completed preparation kept internal for a later tool in the
+	// same turn instead of being delivered. The command bridge keeps such a
+	// result non-terminal; a failed staged attempt stays terminal.
+	Staged bool `json:"-"`
 	// Artifacts lists the in-turn handles this stage produced. A terminal
 	// result that carries one may be followed by another call the model already
 	// emitted in the same batch (in-turn chaining); a lone action still ends the

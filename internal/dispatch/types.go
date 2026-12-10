@@ -181,6 +181,10 @@ type CommandContext struct {
 	// suppressFailureFeedback hides only the generic failure/refund bubble;
 	// the financial result and Err stay truthful.
 	suppressFailureFeedback atomic.Bool
+	// terminalAction marks a successful AI turn whose terminal action already
+	// delivered its own result; v1 appends the sticker surprise only to a plain
+	// text reply (helpers/interactive.js:150,155,159).
+	terminalAction atomic.Bool
 }
 
 // MarkMediaFailed tells the dispatcher the command failed part-way (e.g. the
@@ -200,6 +204,13 @@ func (cc *CommandContext) MarkNoRetry() { cc.noRetry.Store(true) }
 
 // NoRetry reports whether MarkNoRetry was called.
 func (cc *CommandContext) NoRetry() bool { return cc.noRetry.Load() }
+
+// MarkTerminalAction records that the AI turn ended on a successful terminal
+// action whose delivery the action itself owns.
+func (cc *CommandContext) MarkTerminalAction() { cc.terminalAction.Store(true) }
+
+// TerminalAction reports whether the turn ended on a delivered terminal action.
+func (cc *CommandContext) TerminalAction() bool { return cc.terminalAction.Load() }
 
 // FeedbackSent reports whether the dispatcher sent user-visible guard, usage or
 // financial feedback for this frame.

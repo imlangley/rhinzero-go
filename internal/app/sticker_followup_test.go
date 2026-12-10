@@ -210,6 +210,36 @@ func TestStickerFollowUpAcceptedReplyGating(t *testing.T) {
 	}
 }
 
+// TestStickerFollowUpTerminalActionNoReplay pins the regression: a successful
+// terminal AI action (e.g. soundsticker) already delivered its own result, so
+// v1's plain-text surprise (interactive.js:150,155,159) must not append another
+// sticker. The same forced-hit RNG still fires for a plain reply.
+func TestStickerFollowUpTerminalActionNoReplay(t *testing.T) {
+	app := followUpApp(time.Now(), 0, 0, 0)
+	app.followUp.store = ordinaryFollowUpStore()
+	sender := &followUpSenderFake{}
+
+	terminal := func(_ context.Context, cc *dispatch.CommandContext) error {
+		cc.MarkTerminalAction()
+		cc.MarkEffect()
+		return nil
+	}
+	if err := app.withStickerFollowUp(terminal)(context.Background(), followUpCC("chat", sender)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(sender.snapshot()); got != 0 {
+		t.Fatalf("terminal action replayed %d follow-up stickers", got)
+	}
+
+	plain := func(_ context.Context, cc *dispatch.CommandContext) error { cc.MarkEffect(); return nil }
+	if err := app.withStickerFollowUp(plain)(context.Background(), followUpCC("chat", sender)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(sender.snapshot()); got != 1 {
+		t.Fatalf("plain reply follow-up sends = %d, want 1", got)
+	}
+}
+
 func TestStickerFollowUpProbabilityAndCooldown(t *testing.T) {
 	for _, tc := range []struct {
 		roll float64

@@ -341,6 +341,19 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			},
 			Turn: d.buildTurnContext(ctx, cc),
 		}
+		// One short in-persona waiting line before the FIRST tool this turn
+		// actually runs. The text comes from the planning response itself (no
+		// extra provider call, no keyword routing); a failed progress send is
+		// logged and never blocks work the model can still complete.
+		req.OnToolStart = func(sendCtx context.Context, line string) error {
+			if cc.Reply == nil || strings.TrimSpace(line) == "" {
+				return nil
+			}
+			if err := cc.Reply.ReplyText(dispatch.ProgressContext(sendCtx), env.ChatJID, env.MessageID, env.SenderJID, line); err != nil && d.Logger != nil {
+				d.Logger.Warn("ai_preamble_send_failed", "err", err)
+			}
+			return nil
+		}
 		result, err := d.AI.RunTurn(ctx, req)
 		if err != nil {
 			if errors.Is(err, pel.ErrEmptyCompletion) {
@@ -357,6 +370,9 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			if result.NoWork {
 				return &dispatch.UsageError{Message: result.Text}
 			}
+			// A delivered terminal action (command bridge, picker/confirmation)
+			// owns its reply; only plain text gets the sticker surprise.
+			cc.MarkTerminalAction()
 			cc.MarkEffect()
 			accountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()

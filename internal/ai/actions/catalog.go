@@ -92,6 +92,10 @@ type Request struct {
 	// ContinueSet reports that the model supplied a boolean "continue" field, so
 	// the engine can distinguish an explicit false from an omitted opt-in.
 	ContinueSet bool
+	// StageOnly asks the parent to prepare this producer's result for a later
+	// tool instead of delivering it. Only composition producers advertise the
+	// field; omitted/false keeps the normal delivered output.
+	StageOnly bool
 }
 
 // Descriptor is one finite source action.
@@ -177,6 +181,7 @@ func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
 		Produces:      d.Produces,
 		Continue:      cont,
 		ContinueSet:   contSet,
+		StageOnly:     valueBool(values["stage_only"]),
 	}
 	if gen, ok := values["gen"]; ok {
 		rawGen, err := json.Marshal(gen)

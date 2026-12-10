@@ -66,8 +66,14 @@ func (t *commandTool) Execute(ctx context.Context, tc ai.ToolContext, raw json.R
 	}
 	result, err := t.backend(ctx, tc, req)
 	// One action per turn: delivery/feedback belongs to the action, so the PEL
-	// loop must stop even when the backend reports a failure. NoWork is
-	// preserved from the backend for the parent's AI-lease refund decision.
+	// loop must stop even when the backend reports a failure. A successful
+	// stage_only preparation is the exception: nothing was delivered, so the
+	// turn stays open for the later tool that consumes it. NoWork is preserved
+	// from the backend for the parent's AI-lease refund decision.
+	if result.Staged && !result.IsError && !result.NoWork && err == nil {
+		result.Terminal = false
+		return result, err
+	}
 	result.Terminal = true
 	return result, err
 }

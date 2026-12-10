@@ -115,6 +115,54 @@ func TestW5ActualACKPipelineAndIndependentLeases(t *testing.T) {
 	}
 }
 
+// TestW5StageOnlyProducerKeepsIntermediateInternal pins the final-only contract
+// (operator: TikTok -> sound sticker must not also deliver the downloaded
+// video): a producer marked stage_only prepares its result for the next action
+// and nothing reaches the chat until the consumer delivers. Originals are still
+// delivered when the model omits stage_only.
+func TestW5StageOnlyProducerKeepsIntermediateInternal(t *testing.T) {
+	a, _ := e2eApp(t)
+	bridgeWireAction(t, a, nil)
+	p := &w5PipelineProvider{
+		first:  *bridgeActionCall(t, "action_text2img", `{"args":"cat","stage_only":true}`),
+		second: *bridgeActionCall(t, "action_imageedit", `{"ref":"prev","prompt":"make blue","continue":false}`),
+	}
+	deps := a.pending.cmdDeps
+	deps.AI.Provider = p
+	png := bridgePNG(t)
+	image := &bridgeImageProvider{data: png}
+	deps.ImageEditP = image
+	var sends int
+	adapter := &waAdapter{db: a.Store, logger: a.Logger,
+		sendMedia: func(_ context.Context, _ types.JID, _ wapkg.MediaSpec) (wapkg.SendResult, error) {
+			sends++
+			return wapkg.SendResult{ID: types.MessageID("staged-ack")}, nil
+		},
+		sendProto: protoSender("feedback", nil),
+	}
+	deps.Media, deps.DownloadMedia, a.Dispatcher.Reply = adapter, adapter.downloadMedia, adapter
+	event := dmEvent("w5-stage-only", passiveChat, passiveUser, "buat gambar terus edit jadi biru, kirim hasil editnya aja")
+	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultOK {
+		t.Fatalf("outcome=%v", got)
+	}
+	if len(p.reqs) != 2 || !offeredTool(p.reqs[1], "action_imageedit") {
+		t.Fatalf("dependent rounds=%d", len(p.reqs))
+	}
+	if sends != 1 {
+		t.Fatalf("media sends=%d, want only the final edited image", sends)
+	}
+	if len(image.reqs) != 2 || !bytes.Equal(image.reqs[1].Image.Data, png) {
+		t.Fatalf("consumer did not receive the staged bytes: reqs=%d", len(image.reqs))
+	}
+	rows := passiveLedger(t, a)
+	if len(rows) != 3 || rows[0].Status != "committed" || rows[1].Status != "committed" || rows[2].Status != "committed" {
+		t.Fatalf("per-stage ledger=%+v", rows)
+	}
+	if a.HandleInboundMessage(context.Background(), event) != dispatch.ResultDuplicate || sends != 1 {
+		t.Fatal("staged chain redelivery replayed work")
+	}
+}
+
 func TestW5TextOutputFeedsConfirmedGroupConsumer(t *testing.T) {
 	for _, cancel := range []bool{false, true} {
 		name := "confirm"

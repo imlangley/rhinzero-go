@@ -175,6 +175,17 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		ctx = ai.WithImageGeneration(ctx, *normalized)
 	}
 	ctx = ai.WithArtifactCapture(ctx, req.Produces)
+	// stage_only prepares a producer's result for a later stage in this turn:
+	// every adapter send funnel captures the exact output instead of delivering
+	// it, and nothing leaves the process. The revision marks whether the stage
+	// actually produced a reusable artifact.
+	stagedRev := -1
+	if req.StageOnly {
+		ctx = ai.WithInternalStage(ctx)
+		if reg, ok := ai.ArtifactRegistryFrom(ctx); ok {
+			stagedRev = reg.Revision()
+		}
+	}
 	res := dispatcher.ExecuteNested(dispatch.SuppressFailureFeedback(ctx), inv, time.Now())
 	if req.Source == "voice" {
 		a.aiVoice.record(env.ChatJID, env.SenderJID, res.Err, time.Now())
@@ -198,6 +209,19 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	}
 	if !res.EffectDone {
 		return ai.ToolResult{Terminal: true, IsError: true}, errors.New("app: action completed without an effect")
+	}
+	if req.StageOnly {
+		reg, ok := ai.ArtifactRegistryFrom(ctx)
+		if !ok || reg.Revision() <= stagedRev {
+			return ai.ToolResult{Terminal: true, IsError: true}, errors.New("app: staged action produced no artifact")
+		}
+		return ai.ToolResult{
+			Staged:  true,
+			Content: "Prepared for the next step: " + req.Source,
+			// Continue/ContinueSet stay informational: a staged result is
+			// non-terminal, so the loop continues without opening an extra round.
+			Continue: req.Continue, ContinueSet: req.ContinueSet,
+		}, nil
 	}
 	result := ai.ToolResult{
 		Terminal: true, Content: "Confirmed action delivered: " + req.Source,

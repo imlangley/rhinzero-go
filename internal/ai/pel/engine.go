@@ -78,7 +78,16 @@ type TurnRequest struct {
 	// attribution). The engine overlays it on a COPY of Engine.Prompt for every
 	// path — the shared base prompt is never mutated, so concurrent turns
 	// cannot bleed one user's context into another's.
-	Turn   TurnContext
+	Turn TurnContext
+	// OnToolStart, when set, receives ONE short waiting line immediately before
+	// the first model-chosen tool call of the turn executes (never on a later
+	// round, never on a plain direct reply). The line is the model's own
+	// sanitized planning sentence; blank, oversize or tool-syntax text sends
+	// nothing (V1 never fabricated a preamble). The caller sends it as
+	// progress, never as the final reply. An error aborts the turn before any
+	// tool runs and keeps its cause.
+	OnToolStart func(context.Context, string) error
+
 	tuning effectiveAITuning
 }
 
@@ -457,6 +466,14 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	// A denied/unknown call gets ONE deterministic corrective tool result; any
 	// next denial ends the turn instead of looping to maxRounds.
 	denialCorrected := false
+	// preambleSent guards the once-per-turn waiting line: the first tool call
+	// that actually reaches the registry announces itself, later rounds do not.
+	preambleSent := false
+	// stagedAny records that a producer prepared a result for a later stage
+	// without delivering it. stagedCorrected allows ONE corrective round when
+	// the model answers without consuming or delivering that preparation.
+	stagedAny := false
+	stagedCorrected := false
 	// workAfterDelivery tracks whether any non-terminal tool ran since the last
 	// terminal delivery, so the loop tail does not synthesize a duplicate text
 	// reply right after a producer opted into continuation and then answered.
@@ -553,6 +570,18 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				toolRounds++
 				continue
 			}
+			// A staged producer prepared a result for a consumer, but the model
+			// answered without using or delivering it. Nothing reached the user:
+			// give the model ONE corrective round instead of a fake success.
+			if stagedAny && !deliveredAny && !stagedCorrected {
+				stagedCorrected = true
+				messages = append(messages,
+					ai.Message{Role: ai.RoleAssistant, Text: resp.Text},
+					ai.Message{Role: ai.RoleUser, Text: "The prepared result was not delivered. Call the advertised consumer or delivery action for it now, or say plainly that the request could not be completed. Do not claim anything was sent."},
+				)
+				toolRounds++
+				continue
+			}
 			break
 		}
 
@@ -582,6 +611,21 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 			}
 			before := unusedArtifactIDs(artifacts, req.ChatJID, req.SenderJID, now())
 			refreshTools(now())
+			// One in-persona waiting line before the FIRST tool this turn really
+			// runs: the model already wrote it in the planning response, so no
+			// extra provider call or keyword routing is involved. A response
+			// without a usable line sends nothing — V1 never fabricates one.
+			if !preambleSent {
+				preambleSent = true
+				if line := toolPreamble(resp.Text); line != "" && req.OnToolStart != nil {
+					if err := ctx.Err(); err != nil {
+						return TurnResult{}, fmt.Errorf("pel: tool preamble canceled: %w", err)
+					}
+					if err := req.OnToolStart(ctx, line); err != nil {
+						return TurnResult{}, fmt.Errorf("pel: tool preamble: %w", err)
+					}
+				}
+			}
 			result, execErr := e.Tools.ExecuteCall(ctx, turnTC, state, call)
 			if result.Terminal {
 				// A terminal stage owns its own delivery, not the whole turn: the
@@ -708,6 +752,9 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 			messages = append(messages, toolMessageWithArtifacts(call, result, artifacts.Unused(req.ChatJID, req.SenderJID, now())))
 			toolsInvoked++
 			workAfterDelivery = deliveredAny
+			if result.Staged {
+				stagedAny = true
+			}
 			runs = append(runs, composer.ToolRun{Name: call.Name, OK: !result.IsError && execErr == nil, ResponseChar: len(result.Content)})
 			evidenceParts = append(evidenceParts, formatEvidence(call.Name, result))
 		}
@@ -724,6 +771,15 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 			}
 			return out, nil
 		}
+	}
+
+	// A turn that ends with only internal preparations never delivered the
+	// requested result: say so truthfully instead of synthesizing a success.
+	if stagedAny && !deliveredAny {
+		return TurnResult{Terminal: true, NoWork: true,
+			Text:       "hasilnya belum jadi terkirim, aksi lanjutannya nggak jalan. coba lagi ya.",
+			ToolRounds: toolRounds, ToolsInvoked: toolsInvoked, Usage: totals,
+			Path: ai.PathToolPlanning}, nil
 	}
 
 	// A delivered stage that opened one more round ended on a plain answer (no
@@ -1314,6 +1370,23 @@ const denialAfterDeliveryHint = "hasil sebelumnya sudah dikirim; aksi lanjutan y
 // the user and waits for a tap. It records that something is pending and never
 // claims the awaited action was executed.
 const awaitingInputNote = "menunggu konfirmasi atau pilihan user; aksi belum dijalankan."
+
+// toolPreambleMaxRunes bounds the waiting line taken from the planning
+// response. A longer plan is a full answer, not an acknowledgement, so it is
+// dropped instead of clipped into something misleading.
+const toolPreambleMaxRunes = 240
+
+// toolPreamble derives the one waiting line sent before the first tool call.
+// It is the model's own planning sentence; blank, oversize or tool-syntax text
+// yields no line at all. V1 never fabricated a preamble, and a canned line
+// would fire on every quick tool (time, pickers) as noise.
+func toolPreamble(planningText string) string {
+	text := SanitizeFinalReply(planningText)
+	if text == "" || looksLikeInvalidToolHandoff(text) || len([]rune(text)) > toolPreambleMaxRunes {
+		return ""
+	}
+	return text
+}
 
 // correctiveDenialResult keeps the registry's safe reason (owner-only, media
 // required, ...) and adds the one deterministic retry instruction.

@@ -1,8 +1,8 @@
 // artifact.go — trusted, turn-scoped handles for values a tool already produced.
 //
 // A compatible producer stage registers what it actually produced (a public URL,
-// produced text, or — captured at the real outbound ACK — the exact produced
-// media bytes) under an opaque handle; a consumer stage in the SAME turn resolves
+// produced text, or — captured at the real outbound ACK or at an internal
+// stage-only producer — the exact produced media bytes) under an opaque handle; a consumer stage in the SAME turn resolves
 // that handle instead of a model-supplied URL/path. The registry is turn-scoped
 // (the engine drops it at turn end), bounded to MaxTurnArtifacts, single-use, and
 // re-checks chat/sender/expiry on every take.
@@ -325,6 +325,28 @@ func ArtifactCaptureAllowed(ctx context.Context, kind ArtifactKind) bool {
 		}
 	}
 	return false
+}
+
+type internalStageKey struct{}
+
+// WithInternalStage marks a command stage as producing internal artifacts only:
+// it must capture its output into the turn registry instead of delivering an
+// intermediate result to the chat. The adapter send funnels read this marker.
+func WithInternalStage(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, internalStageKey{}, true)
+}
+
+// IsInternalStage reports whether this stage must stage its output instead of
+// sending it.
+func IsInternalStage(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(internalStageKey{}).(bool)
+	return v
 }
 
 type artifactBatchKey struct{}

@@ -95,6 +95,13 @@ func TestToolPlanPolicyContent(t *testing.T) {
 		"never recreate it as a fresh generation",
 		"asks for the original and an edited version, deliver both",
 		"do not replace the original",
+		"stage_only:true",
+		"ONLY another action's input is an intermediate",
+		"ONE short natural waiting line",
+		"bentar, gua cek dulu",
+		"never that it succeeded or finished",
+		"confirmation-required action already ran",
+		"no second waiting line",
 		"Continue only when the user's task is unfinished",
 		"do not continue past a completed result",
 		"Dependency order is serial",
@@ -112,6 +119,31 @@ func TestToolPlanPolicyContent(t *testing.T) {
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("policy missing rule %q:\n%s", want, block)
+		}
+	}
+}
+
+// The waiting line is written by the model once per tool turn, before the
+// calls, and never asserts an outcome: the engine sends only the first one as
+// progress, so a rule that asked for a new line every round would be dropped
+// text. Exactly one policy line may carry it.
+func TestToolPlanPolicyWaitingLineRule(t *testing.T) {
+	block := toolPlanPolicyBlock(t, systemText(t, mustCompose(t, ComposeInput{
+		Path:  ai.PathToolPlanning,
+		Tools: specsOf("action_menu", "action_text2img", "action_imageedit"),
+	})))
+	var lines []string
+	for _, line := range strings.Split(block, "\n") {
+		if strings.Contains(line, "waiting line") {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("waiting-line rules = %d, want exactly 1:\n%s", len(lines), block)
+	}
+	for _, want := range []string{"ONE short natural", "never that it succeeded or finished", "no second waiting line"} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("waiting-line rule missing %q:\n%s", want, lines[0])
 		}
 	}
 }
@@ -161,11 +193,13 @@ func TestToolPlanPolicyBudget(t *testing.T) {
 		Tools: specsOf("action_text2img", "action_imageedit"),
 	}))
 	block := toolPlanPolicyBlock(t, sys)
-	if len(block) > 1800 {
-		t.Errorf("policy block %d chars, budget 1800:\n%s", len(block), block)
+	// 1900/480 includes the operator-required waiting-line rule; the block stays
+	// a short policy, not a second tool catalog.
+	if len(block) > 1900 {
+		t.Errorf("policy block %d chars, budget 1900:\n%s", len(block), block)
 	}
-	if got := Estimate(block); got > 450 {
-		t.Errorf("policy block ~%d tokens, budget 450", got)
+	if got := Estimate(block); got > 480 {
+		t.Errorf("policy block ~%d tokens, budget 480", got)
 	}
 }
 

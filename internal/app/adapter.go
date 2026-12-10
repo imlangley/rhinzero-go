@@ -86,6 +86,27 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 }
 
 func (w *waAdapter) sendProtoEffect(ctx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
+	if ai.IsInternalStage(ctx) {
+		// Internal stage: capture a permitted text/url instead of delivering.
+		// Anything else (interactive, pager, control proto) is suppressed with a
+		// zero result; the bridge fails the turn when nothing was produced.
+		if err := ctx.Err(); err != nil {
+			return wapkg.SendResult{}, err
+		}
+		if !artifactSendAllowed(ctx, to) {
+			return wapkg.SendResult{}, errors.New("wa adapter: internal stage: not the admitted turn's chat")
+		}
+		issued, err := stageTurnText(ctx, msg)
+		if err != nil {
+			return wapkg.SendResult{}, err
+		}
+		if issued {
+			// The preparation completed: nested dispatch requires an effect even
+			// though no stanza left the process. Ancillary text records nothing.
+			dispatch.RecordEffect(ctx)
+		}
+		return wapkg.SendResult{}, nil
+	}
 	result, err := w.sendProto(ctx, to, msg, extra)
 	markSendBoundary(ctx, err)
 	if err == nil {
@@ -104,6 +125,9 @@ func (w *waAdapter) sendProtoEffect(ctx context.Context, to types.JID, msg *waE2
 }
 
 func (w *waAdapter) sendMediaEffect(ctx context.Context, to types.JID, spec wapkg.MediaSpec) (wapkg.SendResult, error) {
+	if ai.IsInternalStage(ctx) {
+		return w.stageMediaEffect(ctx, to, spec)
+	}
 	result, err := w.sendMedia(ctx, to, spec)
 	markSendBoundary(ctx, err)
 	if err == nil {
@@ -208,6 +232,11 @@ func (w *waAdapter) ReplyText(ctx context.Context, chatJID, quotedID, quotedSend
 // message, its original sender — resolved from the dispatch envelope. An
 // unresolvable target falls back to the id-only key (v1 cht.react by id).
 func (w *waAdapter) React(ctx context.Context, chatJID, targetMsgID, emoji string) error {
+	// Lifecycle reactions (ack/failure) are delivery chrome: an internal stage
+	// produces artifacts only and must not touch the chat.
+	if ai.IsInternalStage(ctx) {
+		return nil
+	}
 	key := wapkg.ReplyKey{RemoteJID: chatJID, ID: targetMsgID}
 	if env, ok := dispatch.ReplyEnvelope(ctx); ok {
 		if target, matched := matchEnvelopeTarget(env, chatJID, targetMsgID); matched {
@@ -445,7 +474,8 @@ func (w *waAdapter) SendSticker(ctx context.Context, chatJID, quotedID string, w
 		Kind: wapkg.MediaKindSticker, Data: webp, MimeType: "image/webp",
 		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
-	if err == nil && quotedID != "" {
+	// A staged sticker was never delivered, so it must not enter the chat's pack.
+	if err == nil && quotedID != "" && !ai.IsInternalStage(ctx) {
 		if captureErr := CaptureSticker(ctx, w.packCache, chatJID, webp); captureErr != nil {
 			w.logger.Warn("sticker_capture_failed", "err", captureErr)
 		}
@@ -459,7 +489,7 @@ func (w *waAdapter) SendSoundSticker(ctx context.Context, chatJID, quotedID stri
 		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 		Sound: &wapkg.SoundStickerAudio{Data: opus, DurationMS: durationMS, Waveform: waveform},
 	})
-	if err == nil && quotedID != "" {
+	if err == nil && quotedID != "" && !ai.IsInternalStage(ctx) {
 		if captureErr := CaptureSoundSticker(ctx, w.packCache, chatJID, webp, opus, durationMS, waveform); captureErr != nil {
 			w.logger.Warn("sound_sticker_capture_failed", "err", captureErr)
 		}
@@ -508,6 +538,8 @@ func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption st
 // sending it, so an interactive picker header can embed the same media instead
 // of a second message (v1 others.js menu header). The leaf is built by the
 // shared wa.Sender.PrepareMedia path, so URL/keys/SHA come from a real upload.
+// An internal stage skips the upload: the bytes are staged and the returned leaf
+// is local construction only (no URL/key).
 func (w *waAdapter) PrepareMediaLeaf(ctx context.Context, kind string, data []byte) (*waE2E.Message, error) {
 	if len(data) == 0 {
 		return nil, errors.New("wa adapter: prepare media: empty payload")
@@ -527,6 +559,18 @@ func (w *waAdapter) PrepareMediaLeaf(ctx context.Context, kind string, data []by
 		spec.Kind = wapkg.MediaKindImage
 		spec.MimeType = imageMime(data)
 	}
+	if ai.IsInternalStage(ctx) {
+		// Internal stage: no upload. The bytes are captured and the returned leaf
+		// is local construction only — it carries no URL, key or provenance.
+		chat, ok := artifactStageChat(ctx)
+		if !ok {
+			return nil, errors.New("wa adapter: prepare media: not the admitted turn's chat")
+		}
+		if _, err := w.stageMediaEffect(ctx, parseJID(chat), spec); err != nil {
+			return nil, err
+		}
+		return stageMediaLeaf(spec), nil
+	}
 	if w.sender == nil {
 		return nil, errors.New("wa adapter: prepare media: sender unavailable")
 	}
@@ -537,6 +581,16 @@ func (w *waAdapter) PrepareMediaLeaf(ctx context.Context, kind string, data []by
 		}
 	}
 	return leaf, err
+}
+
+// stageMediaLeaf builds the local image/video leaf a caller may use to construct
+// a containing message. It deliberately omits URL/mediaKey so nothing looks like
+// an uploaded, deliverable leaf.
+func stageMediaLeaf(spec wapkg.MediaSpec) *waE2E.Message {
+	if spec.Kind == wapkg.MediaKindVideo {
+		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Mimetype: proto.String(spec.MimeType)}}
+	}
+	return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String(spec.MimeType)}}
 }
 
 func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption string, video []byte) error {
@@ -670,9 +724,10 @@ func (w *waAdapter) SendDocumentCaption(ctx context.Context, chatJID, quotedID, 
 
 // SendAudioCaption emits one metadata text stanza before the audio. WA's
 // AudioMessage has no caption field, so this is a separate acknowledged send;
-// a send failure does not replay an already accepted audio message.
+// a send failure does not replay an already accepted audio message. An internal
+// stage skips the caption: it is delivery chrome, not the produced audio.
 func (w *waAdapter) SendAudioCaption(ctx context.Context, chatJID, quotedID, caption string, audio []byte, ptt bool) error {
-	if strings.TrimSpace(caption) != "" {
+	if strings.TrimSpace(caption) != "" && !ai.IsInternalStage(ctx) {
 		captionCtx := dispatch.WithoutResultRefs(ctx)
 		captionCtx = ai.WithArtifactCapture(captionCtx, nil)
 		if err := w.ReplyText(captionCtx, chatJID, quotedID, "", caption); err != nil {
@@ -713,6 +768,9 @@ func parseJID(s string) types.JID {
 // Only an acknowledged parent/child is effect evidence; an attempted but
 // unacked parent is no-retry evidence, never a fake completion.
 func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
+	if ai.IsInternalStage(ctx) {
+		return w.stageAlbum(ctx, to, sources)
+	}
 	ctx = ai.WithArtifactBatch(ctx)
 	wrapped := make([]wapkg.AlbumSource, len(sources))
 	for i, source := range sources {
@@ -757,6 +815,39 @@ func (w *waAdapter) SendAlbum(ctx context.Context, to types.JID, sources []wapkg
 		w.recordBotActions(ctx, to, ids, "album")
 	}
 	return result, err
+}
+
+// stageAlbum prepares each source serially into the turn registry and returns a
+// prepared-only result: no upload, no parent/child stanza and no fake message
+// id. Sent counts staged items; ParentID/IDs stay empty and SendAttempted false,
+// so a caller can tell this apart from a real ACK.
+func (w *waAdapter) stageAlbum(ctx context.Context, to types.JID, sources []wapkg.AlbumSource) (wapkg.AlbumResult, error) {
+	if err := ctx.Err(); err != nil {
+		return wapkg.AlbumResult{}, err
+	}
+	if len(sources) < 2 {
+		return wapkg.AlbumResult{}, errors.New("wa adapter: internal stage: album requires at least two items")
+	}
+	var result wapkg.AlbumResult
+	for i, source := range sources {
+		if source == nil {
+			return result, fmt.Errorf("wa adapter: internal stage: album source %d is nil", i)
+		}
+		spec, err := source(ctx)
+		if err != nil {
+			return result, fmt.Errorf("wa adapter: internal stage: prepare album item %d: %w", i, err)
+		}
+		switch spec.Kind {
+		case wapkg.MediaKindImage, wapkg.MediaKindVideo:
+		default:
+			return result, fmt.Errorf("wa adapter: internal stage: album item %d has unsupported kind %q", i, spec.Kind)
+		}
+		if _, err := w.stageMediaEffect(ctx, to, spec); err != nil {
+			return result, err
+		}
+		result.Sent++
+	}
+	return result, nil
 }
 
 // ── commands.GroupActionTransport ──────────────────────────────────────────
