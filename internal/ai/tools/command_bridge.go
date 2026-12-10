@@ -53,6 +53,26 @@ func (t *commandTool) Eligible(tc ai.ToolContext) bool {
 	return t.desc.Eligible == nil || t.desc.Eligible(tc)
 }
 
+// PlanningEligible widens only the OFFERED catalog: a consumer whose declared
+// input contract (desc.Consumes) could be produced by another tool stays
+// visible so the model can plan that chain instead of guessing. Each probe
+// reuses the descriptor's own eligibility on a copy with one candidate kind, so
+// every non-media fact (role, group, URL, voice limit, consent) still decides.
+// Execution never consults this; ExecuteCall keeps the strict Eligible gate.
+func (t *commandTool) PlanningEligible(tc ai.ToolContext) bool {
+	if t.Eligible(tc) {
+		return true
+	}
+	for _, kind := range t.desc.Consumes {
+		probe := tc
+		probe.ArtifactKinds = []string{kind}
+		if t.Eligible(probe) {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *commandTool) Execute(ctx context.Context, tc ai.ToolContext, raw json.RawMessage) (ai.ToolResult, error) {
 	req, err := t.desc.Build(raw)
 	if err != nil {

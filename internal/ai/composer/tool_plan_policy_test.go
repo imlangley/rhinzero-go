@@ -86,8 +86,14 @@ func TestToolPlanPolicyContent(t *testing.T) {
 	block := toolPlanPolicyBlock(t, sys)
 
 	for _, want := range []string{
+		"Infer the goal from the whole message",
+		"typos, slang and aliases",
+		"Do not require exact command words",
+		"Tools describe what you can plan",
+		"use a listed producer first",
+		"Do not ask the user to run commands manually",
 		"fewest actions",
-		"completely fits the desired output, amount and caption",
+		"including output, amount and caption",
 		"new image generation absorbs every final requested attribute",
 		"Do not generate a new scene then edit it again",
 		"explicitly asked for intermediate variants",
@@ -98,15 +104,15 @@ func TestToolPlanPolicyContent(t *testing.T) {
 		"stage_only:true",
 		"ONLY another action's input is an intermediate",
 		"ONE short natural waiting line",
-		"bentar, gua cek dulu",
-		"never that it succeeded or finished",
+		"in your persona, not a template",
+		"Never say it succeeded or finished",
 		"confirmation-required action already ran",
 		"no second waiting line",
 		"Continue only when the user's task is unfinished",
-		"do not continue past a completed result",
+		"stop after completion",
 		"Dependency order is serial",
 		"independent reads may batch",
-		"side-effecting actions run one at a time",
+		"side effects run one at a time",
 		"How-to and capability questions are answered in text",
 		"do not call tools just to show or describe them",
 		"Never send media the user did not ask for",
@@ -141,7 +147,7 @@ func TestToolPlanPolicyWaitingLineRule(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("waiting-line rules = %d, want exactly 1:\n%s", len(lines), block)
 	}
-	for _, want := range []string{"ONE short natural", "never that it succeeded or finished", "no second waiting line"} {
+	for _, want := range []string{"ONE short natural", "Never say it succeeded or finished", "no second waiting line"} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("waiting-line rule missing %q:\n%s", want, lines[0])
 		}

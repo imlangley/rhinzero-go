@@ -158,7 +158,7 @@ func buildCatalog() []Descriptor {
 			msgField(), queryField(true), amountField()),
 		action("sticker", "s", "Create a plain sticker from attached/quoted media.", mediaKind("image", "sticker", "video"), stickerArgs(),
 			msgField(), boundedText("text", "must stay empty; meme text uses smeme", false, 4096)),
-		action("soundsticker", "soundsticker", "Create a sound sticker from an attached/quoted video.", mediaKind("video"), fixedArgs(""),
+		action("soundsticker", "soundsticker", "Create a sound sticker from an attached/quoted video or a video artifact prepared earlier in this turn. For a source link, obtain the video with a downloader first.", mediaKind("video"), fixedArgs(""),
 			msgField()),
 		action("smeme", "smeme", "Create a sticker meme with top|bottom text.", mediaKind("image", "sticker", "video"), argsFrom("text"),
 			msgField(), boundedText("text", "meme caption, top|bottom", true, 4096)),

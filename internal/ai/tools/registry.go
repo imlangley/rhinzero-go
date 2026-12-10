@@ -221,11 +221,21 @@ type eligibilityChecker interface {
 	Eligible(ai.ToolContext) bool
 }
 
+// planningEligibilityChecker is the optional PLANNING gate: a tool may stay
+// offered so the model can plan a chain that first produces its input, while
+// ExecuteCall still requires the strict eligibilityChecker. Implementations
+// must widen only on declared input contracts, never on the turn's prose.
+type planningEligibilityChecker interface {
+	PlanningEligible(ai.ToolContext) bool
+}
+
 // AvailableTools returns only tools that pass the ToolContext gates:
 // SafeBroadly (always), OwnerOnly (owner only), AdminOnly (admin only),
 // RequiresMedia (only when HasMedia), name-exclusion for built-ins
 // that are not visible in some contexts (e.g. owner-only stats tools), and
-// the optional per-tool eligibility hook.
+// the optional per-tool eligibility hook. A tool with the planning hook may
+// additionally stay visible so the model can plan a chain that produces its
+// input; ExecuteCall never uses that widening.
 func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 	var out []ai.ToolSpec
 	for _, t := range c.tools {
@@ -250,7 +260,11 @@ func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 				continue
 			}
 		}
-		if e, ok := t.(eligibilityChecker); ok && !e.Eligible(tc) {
+		if e, ok := t.(planningEligibilityChecker); ok {
+			if !e.PlanningEligible(tc) {
+				continue
+			}
+		} else if e, ok := t.(eligibilityChecker); ok && !e.Eligible(tc) {
 			continue
 		}
 		out = append(out, s)

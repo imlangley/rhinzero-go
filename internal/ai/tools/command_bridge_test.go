@@ -94,8 +94,8 @@ func TestAIParityCommandBridgeEligibilityAvailableAndExecute(t *testing.T) {
 
 	base := ai.ToolContext{ChatJID: "6281@s.whatsapp.net", SenderJID: "6281@s.whatsapp.net"}
 	names := availableNames(c, base)
-	if names["action_imageedit"] {
-		t.Error("imageedit offered without media")
+	if !names["action_imageedit"] {
+		t.Error("imageedit must be visible for planning before its media is prepared")
 	}
 	if !names["action_text2img"] || !names["action_menu"] {
 		t.Error("general actions missing from offer")
@@ -127,8 +127,8 @@ func TestAIParityCommandBridgeEligibilityAvailableAndExecute(t *testing.T) {
 	if !names["action_videoenhance"] || !names["action_soundsticker"] {
 		t.Error("video actions missing for video context")
 	}
-	if names["action_docask"] {
-		t.Error("docask offered without PDF")
+	if !names["action_docask"] {
+		t.Error("docask must be visible for planning before its PDF is prepared")
 	}
 	pdfTC := base
 	pdfTC.MediaKind = "pdf"
