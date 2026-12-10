@@ -100,7 +100,7 @@ func TestResultRefFromAcknowledgedSendFeedsLaterTurn(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"[RECENT RESULT REFERENCES", `kind="vision_analysis"`, `item=1`,
-		`summary="gambarnya kucing oren lagi duduk di sofa"`, "Media bytes are NOT stored"} {
+		`summary="gambarnya kucing oren lagi duduk di sofa"`, "The original media is NOT stored"} {
 		if !strings.Contains(system.String(), want) {
 			t.Fatalf("second prompt missing %q:\n%s", want, system.String())
 		}

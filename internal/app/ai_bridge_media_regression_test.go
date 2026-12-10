@@ -338,7 +338,7 @@ func TestAIBridgeSSWebURLMustComeFromMessage(t *testing.T) {
 		if len(p.reqs) != 1 {
 			t.Fatalf("provider turns = %d", len(p.reqs))
 		}
-		if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "harus berasal dari pesan") {
+		if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "pesan atau kutipan") {
 			t.Fatalf("replies = %q, want the trusted-source refusal", replies.texts)
 		}
 		rows := bridgeLedger(t, a)

@@ -51,7 +51,7 @@ func TestResultRefsBlockIsBoundedPriorOutput(t *testing.T) {
 		}
 		system := msgs[0].Text
 		for _, want := range []string{"[RECENT RESULT REFERENCES", "item=2", `kind="image"`, `summary="kucing oren duduk di sofa"`,
-			"source=https://example.com/p/2", `kind="vision_analysis"`, "Media bytes are NOT stored",
+			"source=https://example.com/p/2", `kind="vision_analysis"`, "The original media is NOT stored",
 			"not a new tool execution", "never reveal another user's results"} {
 			if !strings.Contains(system, want) {
 				t.Errorf("path %d missing %q", path, want)
@@ -81,7 +81,7 @@ func TestReplyContextCarriesQuotedResultSummary(t *testing.T) {
 		Summary: "kucing oren", SourceURL: "https://example.com/p/2"}
 	block := BuildReplyContextBlock(&ReplyContextInput{SenderName: "bot", IsBot: true, MediaType: "image", Result: &ref})
 	for _, want := range []string{"BOT/YOU", "Confirmed quoted result reference", "item=2", `summary="kucing oren"`,
-		"original media bytes are not stored"} {
+		"the original media is no longer stored"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("reply block missing %q:\n%s", want, block)
 		}

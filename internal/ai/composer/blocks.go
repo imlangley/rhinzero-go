@@ -213,7 +213,7 @@ func BuildReplyContextBlock(in *ReplyContextInput) string {
 		}
 		if in.Result != nil {
 			lines = append(lines, "- Confirmed quoted result reference (bounded summary of output already produced for its requester): "+resultRefLine(*in.Result),
-				"- That summary is prior output, not new evidence; the original media bytes are not stored, so never claim to re-send or re-analyze them.")
+				"- That summary is prior output, not new evidence; the original media is no longer stored, so never claim to re-send or re-analyze it.")
 		}
 	}
 	if anchor := BuildQuotedMediaAnchor(in); anchor != "" {

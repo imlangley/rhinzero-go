@@ -63,7 +63,7 @@ func aiProviderFailure(err error) error {
 		return err
 	}
 	return &dispatch.FailureNote{
-		Note: "otak gua lagi ga nyambung ke provider, coba lagi bentar ya.",
+		Note: "otak gua lagi ga nyambung, coba lagi bentar ya.",
 		Err:  err,
 	}
 }

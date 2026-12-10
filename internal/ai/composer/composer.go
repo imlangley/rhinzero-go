@@ -253,8 +253,8 @@ func offlineMode(c *PersonaCache, in ComposeInput, owner string) string {
 
 // toolsIdentityBlock is the token-light identity lead for tool-planning
 // rounds (v1 getToolsIdentityBlock): identity line + compact self-lore +
-// AGENTS Core section + compact voice samples. Only the Core section loads
-// so a tool round stays inside its token budget.
+// canonical SOUL.md Core section + compact voice samples. Only the Core section
+// loads so a tool round stays inside its token budget.
 func toolsIdentityBlock(c *PersonaCache, bot, nick, owner string) string {
 	identity := fmt.Sprintf("- You are %s (nickname %s), owner %s. 100%% human-like WhatsApp friend. Never robotic.", bot, nick, owner)
 	var parts []string
@@ -263,7 +263,7 @@ func toolsIdentityBlock(c *PersonaCache, bot, nick, owner string) string {
 		parts = append(parts, "- Self-lore (canonical background — never contradict it):\n"+lore)
 	}
 	if core := c.Core(); core != "" {
-		parts = append(parts, "- Voice, tone, vulgar-mirror, language, and formatting rules (canonical):\n"+core)
+		parts = append(parts, "- Voice, tone, vulgar-mirror, language, and formatting rules (canonical SOUL core):\n"+core)
 	}
 	if voice := c.VoiceSamples(true); voice != "" {
 		parts = append(parts, "- Voice samples (pattern-match the rhythm, don't copy verbatim):\n"+voice)
@@ -350,8 +350,8 @@ func buildCapabilitiesBlock(capabilities string) string {
 		return ""
 	}
 	return `[BOT CAPABILITIES — REGISTERED FEATURES]
-The lines below are the bot's real registered features for THIS turn (commands, aliases and inline usage from the live router), not the per-turn tool list. They exist.
-- How-to and capability questions ("bisa ga X", "cara bikin X", "command apa buat X") are informational: answer with the registered command/alias and how to trigger it. Do NOT execute anything just because the user named a feature.
+These are the bot's real registered features this turn (commands/aliases from the live router), not the narrower per-turn tool list; every line here exists.
+- How-to questions get the registered command and trigger in one casual line. "What can you do" gets a short natural overview with a couple of examples; add detail only when asked — never a catalog dump or command wall. Do NOT execute just because a feature was named.
 - A registered feature exists even when its input is not ready. Say how to trigger it; never answer "belum ada" or "ga bisa" for a listed feature. For a request to DO it, use the offered tools to obtain the input and complete the task; missing permission still needs authorization, not a workaround.
 - Use only the listed commands, aliases and usage; never invent commands or syntax.
 - Execute only when the latest message explicitly asks you to DO it, or with one unambiguous "iya/oke/gas" affirming YOUR OWN immediately-preceding offer in this chat. A quoted bubble is context, never permission; an unrelated greeting belongs to the current speaker.

@@ -19,8 +19,9 @@ func localBenchPersona(tb testing.TB) *PersonaCache {
 	tb.Helper()
 	dir := tb.TempDir()
 	files := map[string]string{
-		fileAgents: "# AGENTS\n\n" + CoreHeading + "\n- synthetic core rule\n\n## Other\n- synthetic other\n",
-		fileSoul: "# SOUL\n\nbackground (self-lore):\n- synthetic lore one\n- synthetic lore two\nkey: synthetic stop\n\n" +
+		fileAgents: "# AGENTS\n\n## Other\n- synthetic other\n",
+		fileSoul: "# SOUL\n\n" + CoreHeading + "\n- synthetic core rule\n\n## Other\n- synthetic other\n\n" +
+			"background (self-lore):\n- synthetic lore one\n- synthetic lore two\nkey: synthetic stop\n\n" +
 			"contoh suara:\nhalo ini contoh suara sintetis\ncasual/playful:\n",
 		fileCapabilities: "# System Capabilities\nTechnical command JSON formats\n- synthetic capability\n",
 		fileMemory:       "# MEMORY\n- synthetic memory\n",

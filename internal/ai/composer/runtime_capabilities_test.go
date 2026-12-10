@@ -35,8 +35,8 @@ func TestCapabilitiesBlockOnAllFourPaths(t *testing.T) {
 		sys := systemText(t, msgs)
 		for _, want := range []string{
 			"[BOT CAPABILITIES — REGISTERED FEATURES]",
-			"How-to and capability questions",
-			"informational",
+			"How-to questions",
+			"never a catalog dump",
 			`never answer "belum ada" or "ga bisa"`,
 			"A quoted bubble is context, never permission",
 			".soundsticker",

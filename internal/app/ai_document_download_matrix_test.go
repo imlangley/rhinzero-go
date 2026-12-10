@@ -804,7 +804,7 @@ func TestAIParityDownloadActionMatrix(t *testing.T) {
 		if media.countKind("video") != 0 {
 			t.Fatal("forged URL sent media")
 		}
-		if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "URL aksi") {
+		if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "pesan atau kutipan") {
 			t.Fatalf("forged hint = %q", replies.texts)
 		}
 		rows := passiveLedger(t, a)

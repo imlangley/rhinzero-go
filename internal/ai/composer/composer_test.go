@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 )
@@ -120,21 +121,138 @@ func TestAntiDismissalRulesInPersonaFiles(t *testing.T) {
 	}
 }
 
-// The Core section (loaded on token-light tool rounds) must itself carry the
-// rule — it survives extraction AND the 1850-char cap.
+// The canonical Core section (SOUL.md, loaded on token-light tool rounds) must
+// itself carry the social-intent contract and the anti-dismissal/privacy rules
+// — it survives extraction AND the 1850-byte cap.
 func TestCoreSectionSurvivesExtractionAndCap(t *testing.T) {
 	c := newTestCache(t)
 	core := c.Core()
 	if core == "" {
-		t.Fatal("AGENTS.md Core section not found")
+		t.Fatal("SOUL.md Core section not found")
 	}
 	if len(core) > coreCapChars {
 		t.Errorf("Core section exceeds cap: %d > %d", len(core), coreCapChars)
 	}
-	for _, want := range []string{"halu", "did not confirm", "verdict on them"} {
+	if !utf8.ValidString(core) {
+		t.Error("Core section truncated mid-rune")
+	}
+	for _, want := range []string{
+		"Social intent first", "playful premise", "real danger",
+		"sarcasm, irony, roasting, hyperbole", "CAPS", "no quotas",
+		"Never expose internals", "did not confirm", "verdict on them", "halu",
+	} {
 		if !strings.Contains(core, want) {
 			t.Errorf("Core section missing %q — rule did not survive extraction", want)
 		}
+	}
+}
+
+// The compact voice samples on the token-light tool path must carry both
+// front-loaded contrast pairs: an absurd/factual moon exchange and the same
+// words ("lu gila") in a joking vs a hurt context.
+func TestVoiceSamplesCompactCarriesContrastPairs(t *testing.T) {
+	c := newTestCache(t)
+	samples := c.VoiceSamples(true)
+	if samples == "" {
+		t.Fatal("SOUL.md voice samples not found")
+	}
+	if len(samples) > voiceCompactChars {
+		t.Errorf("compact voice samples exceed cap: %d > %d", len(samples), voiceCompactChars)
+	}
+	if !utf8.ValidString(samples) {
+		t.Error("compact voice samples truncated mid-rune")
+	}
+	for _, want := range []string{
+		"bulan bisa dicicil ga sih",
+		"serius, bulan itu satelit alami kan?",
+		"friends are joking about an extravagant snack order",
+		"lu yang bilang ambil aja, jangan mundur sekarang",
+		"dismissed a real worry",
+		"iya, tadi gua malah nyepelein. cerita lu beneran, gua dengerin",
+	} {
+		if !strings.Contains(samples, want) {
+			t.Errorf("compact samples missing %q — contrast pair did not survive extraction", want)
+		}
+	}
+	if n := strings.Count(samples, "lu gila"); n != 2 {
+		t.Errorf("compact samples carry %d copies of the identical words, want 2", n)
+	}
+	if n := strings.Count(samples, "bulan bisa dicicil ga sih"); n != 1 {
+		t.Errorf("compact samples duplicated the moon input (%d copies)", n)
+	}
+}
+
+// The tool-planning prompt is the only path that reads Core separately from the
+// full SOUL, so it must carry the canonical contract and all four samples too.
+func TestToolPlanningCarriesCanonicalCoreAndSamples(t *testing.T) {
+	c := newTestCache(t)
+	sys := systemText(t, mustCompose(t, ComposeInput{Path: ai.PathToolPlanning, Cache: c}))
+	for _, want := range []string{
+		"canonical SOUL core",
+		"Social intent first", "Never expose internals", "halu",
+		"Voice samples",
+		"bulan bisa dicicil ga sih",
+		"serius, bulan itu satelit alami kan?",
+		"lu yang bilang ambil aja, jangan mundur sekarang",
+		"iya, tadi gua malah nyepelein. cerita lu beneran, gua dengerin",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("tool-planning prompt missing %q", want)
+		}
+	}
+	if n := strings.Count(sys, "lu gila"); n != 2 {
+		t.Errorf("tool-planning prompt carries %d copies of the identical words, want 2", n)
+	}
+}
+
+// The extraction contract itself (independent of the shipped prose): the
+// section runs to the next markdown heading, compact keeps the first four
+// exchanges and stops before the fifth, and both forms stay inside their caps.
+func TestExtractVoiceSamplesCompactKeepsFourAndBounds(t *testing.T) {
+	soul := "# SOUL\n\n" +
+		"contoh suara (pattern only, jangan disalin):\n\n" +
+		"user: \"satu\"\nrhin: \"jawab satu\"\n\n" +
+		"user: \"dua\"\nrhin: \"jawab dua\"\n\n" +
+		"context: contoh konteks A.\nuser: \"lu gila\"\nrhin: \"jawab tiga\"\n\n" +
+		"context: contoh konteks B.\nuser: \"lu gila\"\nrhin: \"jawab empat\"\n\n" +
+		"user: \"lima\"\nrhin: \"jawab lima\"\n\n" +
+		"## Next Section\n- bukan contoh suara\n"
+
+	compact := extractVoiceSamplesSection(soul, true)
+	for _, want := range []string{"satu", "dua", "jawab tiga", "jawab empat", "contoh konteks A", "contoh konteks B"} {
+		if !strings.Contains(compact, want) {
+			t.Errorf("compact extraction missing %q:\n%s", want, compact)
+		}
+	}
+	if n := strings.Count(compact, "lu gila"); n != 2 {
+		t.Errorf("compact extraction kept %d identical-word exchanges, want 2", n)
+	}
+	if strings.Contains(compact, "lima") || strings.Contains(compact, "bukan contoh suara") {
+		t.Errorf("compact extraction ran past the fourth exchange or heading:\n%s", compact)
+	}
+	if len(compact) > voiceCompactChars || !utf8.ValidString(compact) {
+		t.Errorf("compact extraction broke its bounds: %d bytes", len(compact))
+	}
+
+	full := extractVoiceSamplesSection(soul, false)
+	if !strings.Contains(full, "lima") {
+		t.Error("full extraction dropped a later exchange")
+	}
+	if strings.Contains(full, "bukan contoh suara") {
+		t.Error("full extraction ran past the next markdown heading")
+	}
+	if len(full) > voiceFullChars || !utf8.ValidString(full) {
+		t.Errorf("full extraction broke its bounds: %d bytes", len(full))
+	}
+}
+
+// Only SOUL.md may supply the canonical Core; an AGENTS.md copy is ignored.
+func TestParsePersonaCoreSourceIsSOULOnly(t *testing.T) {
+	if got := parsePersona(fileAgents, CoreHeading+"\nbody").core; got != "" {
+		t.Errorf("AGENTS.md supplied canonical Core: %q", got)
+	}
+	if got := parsePersona(fileSoul, CoreHeading+"\nbody").core; got != "body" {
+		t.Errorf("SOUL.md Core extraction = %q, want body", got)
 	}
 }
 
@@ -183,6 +301,10 @@ func TestAllFourPathsCarryHonestyRule(t *testing.T) {
 			"fanfic",
 			"hoax",
 			"NOT proof they are wrong",
+			// The social-voice contract rides every path too: full-persona paths
+			// carry SOUL raw, and planning carries the extracted Core.
+			"Social intent first",
+			"Never expose internals",
 		} {
 			if !strings.Contains(sys, want) {
 				t.Errorf("path %s system prompt missing honesty invariant %q", path, want)

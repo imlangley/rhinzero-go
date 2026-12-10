@@ -361,7 +361,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 	switch cmd {
 	case "", "text":
 		if text == "" {
-			return false, &dispatch.UsageError{Message: "jawaban AI kosong."}
+			return false, &dispatch.UsageError{Message: "jawabannya kosong nih, coba lagi ya"}
 		}
 		if !shouldOfferAnswerDelivery(text, cfg) {
 			return false, nil // parent keeps its plain short reply

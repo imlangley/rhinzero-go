@@ -17,13 +17,16 @@ const (
 	// MaxSectionChars matches v1 MAX_SECTION_CHARS: any persona section larger
 	// is hard-capped so a runaway file can never bust the prompt budget.
 	MaxSectionChars = 40_000
-	// CoreHeading matches v1 CORE_HEADING in persona/AGENTS.md.
+	// CoreHeading marks the canonical social-voice contract, now authored in
+	// persona/SOUL.md (it moved out of AGENTS.md so every path reads one source).
 	CoreHeading = "## Core — 100% human legit"
 	// coreCapChars matches v1 extractCoreSection's 1850-char slice cap.
 	coreCapChars = 1850
 	// Compact caps for the token-light tools identity block (v1 compact mode).
+	// Compact voice samples keep four exchanges (a playful/factual pair and a
+	// same-words/different-context pair) inside the hard byte cap.
 	loreCompactChars  = 400
-	voiceCompactChars = 500
+	voiceCompactChars = 1300
 	loreFullChars     = 1400
 	voiceFullChars    = 1300
 )
@@ -44,7 +47,6 @@ var (
 	selfLoreHead  = regexp.MustCompile(`(?i)background\s*\(self-lore[^)]*\)\s*:`)
 	selfLoreStop  = regexp.MustCompile(`\n[a-z#>-][^\n]*:\s*(?:\n|$)`)
 	voiceHead     = regexp.MustCompile(`(?i)contoh suara[^\n]*\n`)
-	voiceLabel    = regexp.MustCompile(`^[a-z][\w &/-]*:\s*$`)
 	markdownHead  = regexp.MustCompile(`^#{1,4}\s`)
 )
 
@@ -53,7 +55,7 @@ type personaFile struct {
 	content string
 	modTime time.Time
 	size    int64
-	core    string // AGENTS.md only
+	core    string // SOUL.md only
 }
 
 // PersonaCache loads persona markdown sections from a directory-confined
@@ -153,10 +155,11 @@ func (c *PersonaCache) Section(name string) string {
 	return ""
 }
 
-// Core returns the cached compact "## Core" section of AGENTS.md ("" when
-// the heading is absent). Extracted once per file version, not per turn.
+// Core returns the cached compact "## Core" section of SOUL.md ("" when the
+// heading is absent). SOUL.md is the single canonical source for the social
+// voice contract on every path. Extracted once per file version, not per turn.
 func (c *PersonaCache) Core() string {
-	if pf := c.load(fileAgents); pf != nil {
+	if pf := c.load(fileSoul); pf != nil {
 		return pf.core
 	}
 	return ""
@@ -196,14 +199,14 @@ func RenderTokens(template string, tokens map[string]string) string {
 }
 
 // ExtractCoreSection extracts the compact voice contract under
-// "## Core — 100% human legit": collapsed to single newlines and capped at
-// 1850 chars, exactly like v1 extractCoreSection.
-func ExtractCoreSection(agents string) string {
-	start := strings.Index(agents, CoreHeading)
+// "## Core — 100% human legit" from SOUL.md: collapsed to single newlines and
+// capped at 1850 bytes, exactly like v1 extractCoreSection.
+func ExtractCoreSection(soul string) string {
+	start := strings.Index(soul, CoreHeading)
 	if start == -1 {
 		return ""
 	}
-	after := agents[start+len(CoreHeading):]
+	after := soul[start+len(CoreHeading):]
 	if idx := strings.Index(after, "\n## "); idx != -1 {
 		after = after[:idx]
 	}
@@ -231,68 +234,33 @@ func extractSelfLoreSection(soul string, compact bool) string {
 	return strings.TrimSpace(out)
 }
 
-// extractVoiceSamplesSection ports v1 extractVoiceSamplesSection: the
-// example exchanges under "contoh suara …", compact mode keeps only the
-// first block plus the "emotional map" block.
+// extractVoiceSamplesSection ports v1 extractVoiceSamplesSection: the example
+// exchanges under "contoh suara …", bounded at the next markdown heading (the
+// category labels inside the section are not section boundaries). Compact mode
+// keeps the first four exchanges — SOUL.md front-loads a playful/factual pair
+// and a same-words/different-context pair — then applies the hard byte cap.
 func extractVoiceSamplesSection(soul string, compact bool) string {
 	loc := voiceHead.FindStringIndex(soul)
 	if loc == nil {
 		return ""
 	}
-	after := soul[loc[1]:]
 	var kept []string
-	for _, line := range strings.Split(after, "\n") {
+	exchanges := 0
+	for _, line := range strings.Split(soul[loc[1]:], "\n") {
 		trimmed := strings.TrimSpace(line)
-		if voiceLabel.MatchString(trimmed) {
-			break
-		}
 		if markdownHead.MatchString(trimmed) {
 			break
 		}
+		if compact && strings.HasPrefix(trimmed, "user:") {
+			if exchanges == 4 {
+				break
+			}
+			exchanges++
+		}
 		kept = append(kept, line)
 	}
-	body := truncateRunes(collapseBlankLines(strings.Join(kept, "\n")), capFor(compact, voiceCompactChars, voiceFullChars))
-	if !compact {
-		return strings.TrimSpace(body)
-	}
-	// Compact: keep the first block + the "emotional map" block. Splits at
-	// speaker-label lines ("casual/playful:") and "emotional map …" lines.
-	var blocks []string
-	var current []string
-	flush := func() {
-		if text := strings.TrimSpace(strings.Join(current, "\n")); text != "" {
-			blocks = append(blocks, text)
-		}
-		current = nil
-	}
-	for _, line := range strings.Split(body, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && (voiceLabel.MatchString(trimmed) || strings.HasPrefix(trimmed, "emotional map")) && len(current) > 0 {
-			flush()
-		}
-		current = append(current, line)
-	}
-	flush()
-
-	first := ""
-	if len(blocks) > 0 {
-		first = blocks[0]
-	}
-	emo := ""
-	for _, b := range blocks {
-		if strings.HasPrefix(b, "emotional map") {
-			emo = b
-			break
-		}
-	}
-	parts := make([]string, 0, 2)
-	if first != "" {
-		parts = append(parts, first)
-	}
-	if emo != "" {
-		parts = append(parts, emo)
-	}
-	return strings.Join(parts, "\n")
+	body := collapseBlankLines(strings.Join(kept, "\n"))
+	return strings.TrimSpace(truncateRunes(body, capFor(compact, voiceCompactChars, voiceFullChars)))
 }
 
 func capFor(compact bool, compactCap, fullCap int) int {
@@ -334,7 +302,7 @@ func truncateRunes(s string, max int) string {
 func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
 // parsePersona builds a personaFile from raw bytes: strips a BOM, trims,
-// applies the hard char cap, and pre-extracts the AGENTS Core section
+// applies the hard char cap, and pre-extracts the SOUL.md Core section
 // (memoized per file version so hot turns never re-split).
 func parsePersona(name, raw string) *personaFile {
 	content := strings.TrimPrefix(raw, "\uFEFF")
@@ -347,7 +315,7 @@ func parsePersona(name, raw string) *personaFile {
 		content = strings.TrimSpace(truncateRunes(content, MaxSectionChars))
 	}
 	pf := &personaFile{content: content}
-	if name == fileAgents {
+	if name == fileSoul {
 		pf.core = ExtractCoreSection(content)
 	}
 	return pf

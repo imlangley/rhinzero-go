@@ -38,7 +38,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: resolve action ref: %w", err)
 		}
 		if !ok {
-			return a.aiActionNoWork(ctx, dispatcher, env, "referensi hasil yang kamu maksud nggak ada, sudah kedaluwarsa, atau nggak cocok buat aksi ini.")
+			return a.aiActionNoWork(ctx, dispatcher, env, "hasil yang lu maksud udah ga ada atau ga cocok buat aksi ini. coba kirim atau reply ulang ya")
 		}
 		if resolved.media != nil {
 			// Exact produced bytes for a same-turn consumer. The source page URL
@@ -54,12 +54,12 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		} else {
 			req, err = actions.ResolvePayload(req, resolved.value)
 			if err != nil {
-				return a.aiActionNoWork(ctx, dispatcher, env, "hasil itu tidak cocok dengan format input aksi ini; belum ada aksi lanjutan yang dijalankan.")
+				return a.aiActionNoWork(ctx, dispatcher, env, "hasil itu ga cocok buat langkah berikutnya, jadi belum gua lanjutin")
 			}
 		}
 	}
 	if req.Ref == "" && req.URL != "" && !aiURLInSource(env, req.URL) {
-		return a.aiActionNoWork(ctx, dispatcher, env, "URL aksi harus berasal dari pesan atau kutipan yang kamu kirim.")
+		return a.aiActionNoWork(ctx, dispatcher, env, "link-nya harus dari pesan atau kutipan yang lu kirim ya")
 	}
 	if req.Source == "image_source_chooser" {
 		req.Config = aiChooserConfigWithAmount(req)
@@ -72,7 +72,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	}
 	if req.Output {
 		if outputs == nil || dispatcher.Reply == nil {
-			return a.aiActionNoWork(ctx, dispatcher, env, "Pilihan output AI belum siap.")
+			return a.aiActionNoWork(ctx, dispatcher, env, "pilihan output-nya belum siap, coba lagi bentar ya")
 		}
 		outCmd := req.OutputCommand
 		switch req.Source {
@@ -95,7 +95,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		}
 		// Short plain answer: the model's message is the deliverable.
 		if strings.TrimSpace(req.Message) == "" {
-			return a.aiActionNoWork(ctx, dispatcher, env, "Jawaban AI kosong.")
+			return a.aiActionNoWork(ctx, dispatcher, env, "jawabannya kosong nih, coba lagi ya")
 		}
 		if err := dispatcher.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, req.Message); err != nil {
 			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: ai output text: %w", err)
@@ -166,11 +166,11 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	if len(req.Gen) > 0 {
 		var options ai.ImageGenerationOptions
 		if err := json.Unmarshal(req.Gen, &options); err != nil {
-			return a.aiActionNoWork(ctx, dispatcher, env, "Opsi gambar AI tidak valid.")
+			return a.aiActionNoWork(ctx, dispatcher, env, "opsi gambarnya ga valid, coba pilih ulang ya")
 		}
 		normalized, err := ai.NormalizeImageGeneration(&options)
 		if err != nil {
-			return a.aiActionNoWork(ctx, dispatcher, env, "Opsi gambar AI tidak valid.")
+			return a.aiActionNoWork(ctx, dispatcher, env, "opsi gambarnya ga valid, coba pilih ulang ya")
 		}
 		ctx = ai.WithImageGeneration(ctx, *normalized)
 	}
