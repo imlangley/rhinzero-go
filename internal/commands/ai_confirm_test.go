@@ -80,6 +80,61 @@ func clickConfirm(t *testing.T, h *harness, env ingest.Envelope, token string, o
 	return route.Spec.Handler(context.Background(), cc)
 }
 
+func resetPickerButtonIDs(t *testing.T, msg *waE2E.Message) map[string]string {
+	t.Helper()
+	buttons := msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()
+	out := make(map[string]string, len(buttons))
+	for _, b := range buttons {
+		var p struct {
+			DisplayText string `json:"display_text"`
+			ID          string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(b.GetButtonParamsJSON()), &p); err != nil {
+			t.Fatal(err)
+		}
+		out[p.ID] = p.DisplayText
+	}
+	return out
+}
+
+// TestAIParityResetPickerOwnerScopes: the no-arg picker offers bulk resets only
+// to the owner; non-owner keeps the safe current-chat choice. The actual bulk
+// scopes still go through their existing owner guard and confirmation.
+func TestAIParityResetPickerOwnerScopes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		owner bool
+		want  []string
+	}{
+		{name: "owner", owner: true, want: []string{".resetaichat current", ".resetaichat private_all", ".resetaichat group_all"}},
+		{name: "non-owner", owner: false, want: []string{".resetaichat current"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := aiConfirmHarness(t)
+			var sent []*waE2E.Message
+			h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+				sent = append(sent, msg)
+				return nil
+			})
+			if err := callReset(t, h, resetEnv(userJID, userJID, "resetaichat", ""), tc.owner); err != nil {
+				t.Fatal(err)
+			}
+			if len(sent) != 1 {
+				t.Fatalf("picker sends=%d, want 1", len(sent))
+			}
+			ids := resetPickerButtonIDs(t, sent[0])
+			if len(ids) != len(tc.want) {
+				t.Fatalf("picker buttons=%v, want %v", ids, tc.want)
+			}
+			for _, id := range tc.want {
+				if ids[id] == "" {
+					t.Errorf("picker missing button %q in %v", id, ids)
+				}
+			}
+		})
+	}
+}
+
 // TestAIParityResetBulkOwnerBarrier: non-owner bulk reset is denied with the row
 // untouched; owner gets one offer, the namespace delete happens only on Ya, and
 // other chats are untouched.

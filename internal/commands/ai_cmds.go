@@ -897,6 +897,26 @@ func truncateAIChars(s string, max int) string {
 
 // ── .resetaichat (clearsesichat) ─────────────────────────────────────────────
 
+// resetPickerButtons mirrors v1's owner-only bulk choices; the destructive
+// scopes still require their separate confirmation in resetAIChat.
+func resetPickerButtons(prefix string, owner bool) []interactive.QuickReply {
+	buttons := []interactive.QuickReply{{Title: "Chat ini", ID: prefix + "resetaichat current"}}
+	if owner {
+		buttons = append(buttons,
+			interactive.QuickReply{Title: "Semua private (owner)", ID: prefix + "resetaichat private_all"},
+			interactive.QuickReply{Title: "Semua grup (owner)", ID: prefix + "resetaichat group_all"},
+		)
+	}
+	return buttons
+}
+
+func resetPickerFooter(owner bool) string {
+	if owner {
+		return "owner only untuk reset bulk"
+	}
+	return "hanya chat ini yang di-reset"
+}
+
 // resetAIChat ports v1 ai.js:259-347 scoped to the safe surface: no arg shows
 // the picker, `current` resets THIS chat only (group admin/owner from trusted
 // metadata, DM self always), and owner-only `private_all`/`group_all` send one
@@ -919,8 +939,8 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 					"Reset memori AI chat ini: ketik "+uiCommand(prefix+"resetaichat current"))
 			}
 			msg, err := interactive.BuildNativeFlowQuickReplies("Reset AI Chat",
-				"Mau reset memori AI yang mana?", "hanya chat ini yang di-reset",
-				[]interactive.QuickReply{{Title: "Chat ini", ID: prefix + "resetaichat current"}})
+				"Mau reset memori AI yang mana?", resetPickerFooter(cc.IsOwner),
+				resetPickerButtons(prefix, cc.IsOwner))
 			if err != nil {
 				return fmt.Errorf("resetaichat picker: %w", err)
 			}
