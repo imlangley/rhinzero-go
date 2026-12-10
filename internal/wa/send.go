@@ -228,8 +228,10 @@ type MediaSpec struct {
 	MimeType string
 	Caption  string // image/video/document only
 	FileName string // document only
-	// JPEGThumbnail is the optional raw JPEG preview embedded in a document
-	// message (v1 document jpegThumbnail). Document kind only; nil omits it.
+	// JPEGThumbnail is the optional raw JPEG preview embedded in an image,
+	// video or document bubble (v1 jpegThumbnail). Image/video may omit it and
+	// let prepareMedia derive one from the payload; documents stay
+	// caller-supplied. Sticker/audio reject it.
 	JPEGThumbnail []byte
 	// Quote, when set, bubbles the media under the quoted message (v1
 	// buildMediaProto contextInfo). Nil sends an unquoted media message.
@@ -289,9 +291,10 @@ const (
 	maxImageDimension = 8192
 	maxImagePixels    = 32 << 20
 	oggOpusScanBytes  = 4096
-	// maxDocumentThumbnail bounds the raw JPEG preview a document message may
-	// carry, so a caller cannot embed an arbitrarily large blob.
-	maxDocumentThumbnail = 64 << 10
+	// maxThumbnailBytes bounds the raw JPEG preview an image/video/document
+	// message may carry, so a caller (or generator) cannot embed an
+	// arbitrarily large blob.
+	maxThumbnailBytes = 64 << 10
 	// Outbound caps follow the approved download-to-chat policy: a document
 	// (in memory) may reach 200 MB, an inline video 100 MB, and an
 	// image/audio 16 MiB. This shared validation is the last gate before an
@@ -311,8 +314,8 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 	if spec.Sound != nil && spec.Kind != MediaKindSticker {
 		return spec, fmt.Errorf("wa: sound audio requires sticker kind")
 	}
-	if len(spec.JPEGThumbnail) > 0 && spec.Kind != MediaKindDocument {
-		return spec, fmt.Errorf("wa: jpeg thumbnail requires document kind")
+	if err := validateJPEGThumbnail(spec.Kind, spec.JPEGThumbnail); err != nil {
+		return spec, err
 	}
 	switch spec.Kind {
 	case MediaKindImage, MediaKindVideo:
@@ -399,34 +402,37 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 		if int64(len(spec.Data)) > maxDocumentBytes {
 			return spec, fmt.Errorf("wa: document payload %d bytes exceeds %d", len(spec.Data), maxDocumentBytes)
 		}
-		if len(spec.JPEGThumbnail) > maxDocumentThumbnail {
-			return spec, fmt.Errorf("wa: document thumbnail %d bytes exceeds %d", len(spec.JPEGThumbnail), maxDocumentThumbnail)
-		}
-		if err := validateJPEGThumbnail(spec.JPEGThumbnail); err != nil {
-			return spec, err
-		}
 	}
 	return spec, nil
 }
 
-// validateJPEGThumbnail decodes the bounded document preview so a truncated or
-// malformed image cannot be embedded. Dimensions reuse the image limits; the
-// config decode bounds them cheaply, then the full decode rejects data truncated
-// after a valid header. A nil thumbnail is a no-op.
-func validateJPEGThumbnail(thumb []byte) error {
+// validateJPEGThumbnail decodes a bounded image/video/document preview so a
+// truncated or malformed image cannot be embedded. Dimensions reuse the image
+// limits; the config decode bounds them cheaply, then the full decode rejects
+// data truncated after a valid header. A nil thumbnail is a no-op, and
+// sticker/audio stay thumbnail-free.
+func validateJPEGThumbnail(kind MediaKind, thumb []byte) error {
 	if len(thumb) == 0 {
 		return nil
 	}
+	switch kind {
+	case MediaKindImage, MediaKindVideo, MediaKindDocument:
+	default:
+		return fmt.Errorf("wa: %s cannot carry a jpeg thumbnail", kind)
+	}
+	if len(thumb) > maxThumbnailBytes {
+		return fmt.Errorf("wa: %s thumbnail %d bytes exceeds %d", kind, len(thumb), maxThumbnailBytes)
+	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(thumb))
 	if err != nil || format != "jpeg" {
-		return fmt.Errorf("wa: document thumbnail is not a JPEG")
+		return fmt.Errorf("wa: %s thumbnail is not a JPEG", kind)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension ||
 		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-		return fmt.Errorf("wa: document thumbnail dimensions %dx%d exceed %d", cfg.Width, cfg.Height, maxImageDimension)
+		return fmt.Errorf("wa: %s thumbnail dimensions %dx%d exceed %d", kind, cfg.Width, cfg.Height, maxImageDimension)
 	}
 	if _, _, err := image.Decode(bytes.NewReader(thumb)); err != nil {
-		return fmt.Errorf("wa: document thumbnail is malformed: %w", err)
+		return fmt.Errorf("wa: %s thumbnail is malformed: %w", kind, err)
 	}
 	return nil
 }
@@ -786,13 +792,20 @@ func isMPEGAudioFrame(data []byte) bool {
 	return layer != 0 && bitrate != 0 && bitrate != 0xF && sampleRate != 3
 }
 
-// prepareMedia uploads spec.Data through upload and projects the response onto
-// the typed waE2E leaf. Pure aside from the injected upload - no client, no
-// connection check, no send - so a test can drive the exact field contract.
+// prepareMedia validates spec, derives a missing image/video preview, then
+// uploads spec.Data and projects the response onto the typed waE2E leaf. No
+// client, connection check or send - so a test can drive the exact field
+// contract through the injected upload seam.
 func prepareMedia(ctx context.Context, spec MediaSpec, upload uploadFunc) (*waE2E.Message, error) {
 	spec, err := validateMedia(spec)
 	if err != nil {
 		return nil, err
+	}
+	if spec, err = ensureThumbnail(ctx, spec); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("wa: prepare %s: %w", spec.Kind, err)
 	}
 	appInfo, err := mediaAppInfo(spec.Kind)
 	if err != nil {
@@ -883,6 +896,7 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 			Caption:       proto.String(spec.Caption),
 			Width:         proto.Uint32(spec.width),
 			Height:        proto.Uint32(spec.height),
+			JPEGThumbnail: spec.JPEGThumbnail,
 			ContextInfo:   quote,
 		}}
 	case MediaKindVideo:
@@ -897,6 +911,7 @@ func buildMediaMessage(spec MediaSpec, resp whatsmeow.UploadResponse) *waE2E.Mes
 			Mimetype:         proto.String(spec.MimeType),
 			Caption:          proto.String(spec.Caption),
 			GifPlayback:      proto.Bool(spec.GifPlayback),
+			JPEGThumbnail:    spec.JPEGThumbnail,
 			ContextInfo:      quote,
 		}}
 	case MediaKindSticker:

@@ -88,7 +88,7 @@ func TestSendAlbumParentCountsAssociationAndOrder(t *testing.T) {
 			return MediaSpec{Kind: MediaKindImage, MimeType: "image/png", Data: img2}, nil
 		},
 		func(context.Context) (MediaSpec, error) {
-			return MediaSpec{Kind: MediaKindVideo, MimeType: "video/mp4", Data: mp4}, nil
+			return MediaSpec{Kind: MediaKindVideo, MimeType: "video/mp4", Data: mp4, JPEGThumbnail: jpegThumbnailFixture(t)}, nil
 		},
 	}
 	var events []string

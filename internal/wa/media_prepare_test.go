@@ -78,7 +78,12 @@ func TestPrepareMediaUnknownKindSkipsUpload(t *testing.T) {
 func TestPrepareMediaUploadFailurePreservesCause(t *testing.T) {
 	sentinel := errors.New("network down")
 	up := &fakeUpload{err: sentinel}
-	_, err := prepareMedia(context.Background(), MediaSpec{Kind: MediaKindVideo, Data: []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")}, up.fn)
+	// The ftyp-only fixture has no decodable frame, so supply the preview the
+	// unrelated upload-failure assertion is not meant to exercise.
+	thumb := jpegThumbnailFixture(t)
+	_, err := prepareMedia(context.Background(), MediaSpec{
+		Kind: MediaKindVideo, Data: []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"), JPEGThumbnail: thumb,
+	}, up.fn)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("upload cause lost: %v", err)
 	}

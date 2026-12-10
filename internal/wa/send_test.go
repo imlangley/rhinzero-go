@@ -172,30 +172,38 @@ func jpegThumbnailFixture(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPrepareMediaDocumentThumbnailValidation proves the document thumbnail is a
-// bounded, fully-decoded JPEG validated BEFORE the upload: a payload truncated
-// after a valid header, and a malformed one with a correct SOI prefix, are both
-// rejected; a real JPEG passes; a thumbnail on a non-document kind is rejected.
-func TestPrepareMediaDocumentThumbnailValidation(t *testing.T) {
+// TestPrepareMediaThumbnailValidation proves an image/video/document thumbnail
+// is a bounded, fully-decoded JPEG validated BEFORE the upload: a payload
+// truncated after a valid header, and a malformed one with a correct SOI
+// prefix, are both rejected; a real JPEG passes; sticker/audio stay
+// thumbnail-free.
+func TestPrepareMediaThumbnailValidation(t *testing.T) {
 	valid := jpegThumbnailFixture(t)
 	truncated := valid[:len(valid)-1] // DecodeConfig succeeds, full decode fails
+	doc := []byte("%PDF-1.4\n")
 	cases := []struct {
 		name    string
+		kind    MediaKind
+		data    []byte
+		mime    string
+		file    string
 		thumb   []byte
 		wantErr bool
 	}{
-		{"none", nil, false},
-		{"real jpeg", valid, false},
-		{"truncated after valid header", truncated, true},
-		{"malformed with soi prefix", []byte{0xff, 0xd8, 0xff, 0}, true},
-		{"oversize", append([]byte{0xff, 0xd8, 0xff}, make([]byte, maxDocumentThumbnail)...), true},
+		{name: "none", kind: MediaKindDocument, data: doc, mime: "application/pdf", file: "Rhinzero Menu.pdf"},
+		{name: "real jpeg", kind: MediaKindDocument, data: doc, mime: "application/pdf", file: "Rhinzero Menu.pdf", thumb: valid},
+		{name: "image", kind: MediaKindImage, data: pngFixture(t), mime: "image/png", thumb: valid},
+		{name: "video", kind: MediaKindVideo, data: []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"), mime: "video/mp4", thumb: valid},
+		{name: "truncated after valid header", kind: MediaKindDocument, data: doc, mime: "application/pdf", file: "Rhinzero Menu.pdf", thumb: truncated, wantErr: true},
+		{name: "malformed with soi prefix", kind: MediaKindDocument, data: doc, mime: "application/pdf", file: "Rhinzero Menu.pdf", thumb: []byte{0xff, 0xd8, 0xff, 0}, wantErr: true},
+		{name: "oversize", kind: MediaKindDocument, data: doc, mime: "application/pdf", file: "Rhinzero Menu.pdf", thumb: append([]byte{0xff, 0xd8, 0xff}, make([]byte, maxThumbnailBytes)...), wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			up := &fakeUpload{resp: whatsmeow.UploadResponse{FileLength: 9}}
 			_, err := prepareMedia(context.Background(), MediaSpec{
-				Kind: MediaKindDocument, Data: []byte("%PDF-1.4\n"), MimeType: "application/pdf",
-				FileName: "Rhinzero Menu.pdf", JPEGThumbnail: tc.thumb,
+				Kind: tc.kind, Data: tc.data, MimeType: tc.mime,
+				FileName: tc.file, JPEGThumbnail: tc.thumb,
 			}, up.fn)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr = %v", err, tc.wantErr)
@@ -206,12 +214,16 @@ func TestPrepareMediaDocumentThumbnailValidation(t *testing.T) {
 		})
 	}
 
-	up := &fakeUpload{}
-	if _, err := prepareMedia(context.Background(), MediaSpec{
-		Kind: MediaKindImage, Data: pngFixture(t), MimeType: "image/png",
-		JPEGThumbnail: valid,
-	}, up.fn); err == nil {
-		t.Fatal("thumbnail on a non-document kind must be rejected")
+	for _, kind := range []MediaKind{MediaKindSticker, MediaKindAudio} {
+		up := &fakeUpload{}
+		if _, err := prepareMedia(context.Background(), MediaSpec{
+			Kind: kind, Data: []byte("x"), JPEGThumbnail: valid,
+		}, up.fn); err == nil {
+			t.Fatalf("%s thumbnail must be rejected", kind)
+		}
+		if up.calls != 0 {
+			t.Fatalf("%s uploaded before rejecting the thumbnail", kind)
+		}
 	}
 }
 
