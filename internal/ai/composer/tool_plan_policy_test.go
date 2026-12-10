@@ -88,7 +88,7 @@ func TestToolPlanPolicyContent(t *testing.T) {
 	for _, want := range []string{
 		"Infer the goal from the whole message",
 		"typos, slang and aliases",
-		"Do not require exact command words",
+		"never require exact command words",
 		"Tools describe what you can plan",
 		"use a listed producer first",
 		"Do not ask the user to run commands manually",

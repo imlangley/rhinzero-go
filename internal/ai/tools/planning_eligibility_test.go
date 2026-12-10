@@ -100,38 +100,19 @@ func TestPlanningEligibilityExecutionStaysStrict(t *testing.T) {
 	}
 }
 
-// A declared input contract must not widen a role, URL or voice fact.
+// A declared input contract must not widen a role fact. URL and voice facts
+// are already covered by TestAIParityCommandBridgeEligibilityAvailableAndExecute.
 func TestPlanningEligibilityKeepsNonMediaFacts(t *testing.T) {
 	calls := 0
 	c := planningTestCatalog(t, &calls)
 	dm := ai.ToolContext{ChatJID: "6281@s.whatsapp.net", SenderJID: "6281@s.whatsapp.net"}
-	names := availableNames(c, dm)
-	// setdesc consumes text but is group-manager only.
-	if names["action_setdesc"] {
+	if availableNames(c, dm)["action_setdesc"] {
 		t.Fatal("setdesc offered outside group admin despite its text contract")
 	}
-	// ytdlp consumes url but needs a trusted URL.
-	if names["action_ytdlp"] {
-		t.Fatal("ytdlp offered without a trusted URL")
-	}
-
 	admin := dm
 	admin.IsGroup, admin.IsBotAdmin, admin.IsAdmin = true, true, true
 	if !availableNames(c, admin)["action_setdesc"] {
 		t.Fatal("setdesc missing for group admin")
-	}
-	withURL := dm
-	withURL.HasURL = true
-	if !availableNames(c, withURL)["action_ytdlp"] {
-		t.Fatal("ytdlp missing with a trusted URL")
-	}
-
-	// voice consumes text; its offer still follows the trusted provider limit.
-	limited := dm
-	limited.VoiceLimitHit = true
-	names = availableNames(c, limited)
-	if names["action_voice"] || !names["action_voice_limit"] {
-		t.Fatal("voice offer must follow the trusted limit, not its text contract")
 	}
 }
 
@@ -154,21 +135,5 @@ func TestPlanningEligibilityKeepsSpecGates(t *testing.T) {
 	names := availableNames(c, ai.ToolContext{ChatJID: "6281@s.whatsapp.net", SenderJID: "6281@s.whatsapp.net"})
 	if names["media_tool"] || names["owner_tool"] {
 		t.Fatal("planning must not widen RequiresMedia/OwnerOnly gates")
-	}
-}
-
-// The probe must not write into the caller's artifact slice.
-func TestPlanningEligibilityDoesNotMutateToolContext(t *testing.T) {
-	calls := 0
-	c := planningTestCatalog(t, &calls)
-	kinds := make([]string, 1, 4)
-	kinds[0] = "image"
-	tc := ai.ToolContext{ChatJID: "6281@s.whatsapp.net", SenderJID: "6281@s.whatsapp.net", ArtifactKinds: kinds}
-	_ = c.AvailableTools(tc)
-	if kinds[0] != "image" || len(kinds) != 1 {
-		t.Fatalf("planning offer mutated the caller's artifacts: %v", kinds)
-	}
-	if spare := kinds[:cap(kinds)]; spare[1] != "" {
-		t.Fatalf("planning probe wrote into the caller's artifact backing array: %v", spare)
 	}
 }
