@@ -480,10 +480,54 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 			Arguments: json.RawMessage(tc.Function.Arguments),
 		})
 	}
+	if err := validateToolCallResponse(model, out.FinishReason, out.ToolCalls); err != nil {
+		return ai.ChatResponse{}, err
+	}
 	if len(out.ToolCalls) > 0 && out.FinishReason == "" {
 		out.FinishReason = "tool_calls"
 	}
 	return out, nil
+}
+
+// validateToolCallResponse fails the whole completion when any parsed call is
+// unusable, so a caller never executes a partial batch. The error is permanent
+// (no retry/failover) and never carries argument text, names or IDs.
+func validateToolCallResponse(model, finish string, calls []ai.ToolCall) error {
+	if len(calls) == 0 {
+		return nil
+	}
+	if strings.EqualFold(finish, "length") {
+		return fmt.Errorf("provider: %s: incomplete tool call response (finish_reason=length)", model)
+	}
+	seen := make(map[string]bool, len(calls))
+	for i, tc := range calls {
+		id := strings.TrimSpace(tc.ID)
+		if id == "" {
+			return fmt.Errorf("provider: %s: tool call %d: missing id", model, i)
+		}
+		if seen[id] {
+			return fmt.Errorf("provider: %s: tool call %d: duplicate id", model, i)
+		}
+		seen[id] = true
+		if strings.TrimSpace(tc.Name) == "" {
+			return fmt.Errorf("provider: %s: tool call %d: missing name", model, i)
+		}
+		if !validToolArguments(tc.Arguments) {
+			return fmt.Errorf("provider: %s: tool call %d: invalid arguments", model, i)
+		}
+	}
+	return nil
+}
+
+// validToolArguments accepts an empty arguments string (no-arg callers keep
+// their existing "" semantics) or one JSON object; arrays, scalars and null are
+// not executable tool arguments.
+func validToolArguments(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(raw, &obj) == nil && obj != nil
 }
 
 // postChat performs one /chat/completions POST and returns the bounded body

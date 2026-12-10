@@ -171,21 +171,20 @@ type ToolResult struct {
 	Terminal bool   `json:"-"` // delivery/feedback already owned by the action
 	NoWork   bool   `json:"-"` // terminal usage/denial; caller refunds its AI lease
 	// Continue asks the PEL loop to open a NEXT provider round after this
-	// terminal stage even though it produced no same-batch follow-up call. It is
-	// only honoured when the stage actually produced a reusable artifact, so a
-	// lone action still ends the turn. The model opts in via the producer's
-	// validated "continue" argument; nothing else may set it.
+	// successful terminal stage, for any action and without an artifact
+	// prerequisite. The model opts in via the validated "continue" argument;
+	// nothing else may set it.
 	Continue bool `json:"-"`
 	// ContinueSet reports whether the model explicitly supplied the boolean
-	// "continue" argument. When it did not, a stage that produced a MEDIA
-	// artifact opens one handoff round so the model can consume it (download ->
-	// sticker, search -> meme) without relying on an opt-in the live model keeps
-	// omitting. An explicit false still ends the turn.
+	// "continue" argument. An explicit false ends the turn after the emitted
+	// batch; when it is omitted, a stage that produced a NEW image/video opens
+	// one automatic handoff round so the model can consume the exposed handle.
 	ContinueSet bool `json:"-"`
-	// MediaConsumer marks a stage that consumed a media artifact. Its own output
-	// is the requested deliverable, so it never auto-opens a handoff round; only
-	// a pure producer (search/download) does.
-	MediaConsumer bool `json:"-"`
+	// AwaitingInput marks a stage that already sent an interactive prompt
+	// (confirmation or picker) and now waits for the user. The batch tail stops,
+	// the prompt still counts as delivered work, and the turn records a neutral
+	// pending note instead of claiming the action ran.
+	AwaitingInput bool `json:"-"`
 	// Artifacts lists the in-turn handles this stage produced. A terminal
 	// result that carries one may be followed by another call the model already
 	// emitted in the same batch (in-turn chaining); a lone action still ends the

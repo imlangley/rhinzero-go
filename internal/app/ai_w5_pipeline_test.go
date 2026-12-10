@@ -46,7 +46,7 @@ func TestW5ActualACKPipelineAndIndependentLeases(t *testing.T) {
 			bridgeWireAction(t, a, nil)
 			p := &w5PipelineProvider{
 				first:  *bridgeActionCall(t, "action_text2img", `{"args":"cat","continue":true}`),
-				second: *bridgeActionCall(t, "action_imageedit", `{"ref":"prev","prompt":"make blue"}`),
+				second: *bridgeActionCall(t, "action_imageedit", `{"ref":"prev","prompt":"make blue","continue":false}`),
 			}
 			deps := a.pending.cmdDeps
 			deps.AI.Provider = p
@@ -182,7 +182,7 @@ func TestW5InsufficientLaterStageDoesNotRunOrRefundEarlier(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	p := &w5PipelineProvider{first: *bridgeActionCall(t, "action_text2img", `{"args":"cat","continue":true}`), second: *bridgeActionCall(t, "action_imageedit", `{"ref":"prev","prompt":"make blue"}`)}
+	p := &w5PipelineProvider{first: *bridgeActionCall(t, "action_text2img", `{"args":"cat","continue":true}`), second: *bridgeActionCall(t, "action_imageedit", `{"ref":"prev","prompt":"make blue","continue":false}`)}
 	deps := a.pending.cmdDeps
 	deps.AI.Provider = p
 	image := &bridgeImageProvider{data: bridgePNG(t)}

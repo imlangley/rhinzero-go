@@ -89,7 +89,9 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		}
 		if terminal {
 			dispatch.RecordEffect(ctx)
-			return ai.ToolResult{Terminal: true, Content: "Output delivered: " + req.OutputCommand}, nil
+			// An interactive output (buttons/list/picker/answer offer) already
+			// asked the user and waits for a tap: nothing after it may run.
+			return ai.ToolResult{Terminal: true, AwaitingInput: true, Content: "Output delivered: " + req.OutputCommand}, nil
 		}
 		// Short plain answer: the model's message is the deliverable.
 		if strings.TrimSpace(req.Message) == "" {
@@ -121,7 +123,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 			"aksi grup jalan setelah kamu tap", "Ya, jalankan", commands.ConfirmPayload{Kind: "group_action", Inv: inv}); err != nil {
 			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: confirm group action: %w", err)
 		}
-		return ai.ToolResult{Terminal: true, Content: "confirmation sent"}, nil
+		return ai.ToolResult{Terminal: true, AwaitingInput: true, Content: "confirmation sent"}, nil
 	}
 	// v1 aiCommandSanitize: a draft-only/preview personal request becomes a
 	// truthful plain draft. It must never reach the child command, so no row is
@@ -156,7 +158,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 			commands.ConfirmPayload{Kind: "image_search", Inv: confirmed}); err != nil {
 			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: confirm nsfw search: %w", err)
 		}
-		return ai.ToolResult{Terminal: true, Content: "confirmation sent"}, nil
+		return ai.ToolResult{Terminal: true, AwaitingInput: true, Content: "confirmation sent"}, nil
 	}
 	if req.Source == "voice" {
 		ctx = commands.AIVoiceContext(ctx)
@@ -200,21 +202,8 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	result := ai.ToolResult{
 		Terminal: true, Content: "Confirmed action delivered: " + req.Source,
 		Continue: req.Continue, ContinueSet: req.ContinueSet,
-		MediaConsumer: aiActionConsumesMedia(req.RefConsumes),
 	}
 	return result, nil
-}
-
-// aiActionConsumesMedia reports whether a stage consumes a media artifact (not
-// just a url/text input). Only pure producers auto-open a handoff round.
-func aiActionConsumesMedia(consumes []string) bool {
-	for _, c := range consumes {
-		switch c {
-		case "image", "video", "audio", "document", "sticker":
-			return true
-		}
-	}
-	return false
 }
 
 // aiResolvedRef is one trusted value resolved from a durable W4 result reference

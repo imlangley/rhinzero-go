@@ -418,12 +418,33 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	plan := e.turnPrompt(req)
 	plan.Path = ai.PathToolPlanning
 	plan.Tools = available
-	plan.Now = now
+	// Freeze the turn clock: a refreshed prompt must render the same time block.
+	frozenAt := now()
+	plan.Now = func() time.Time { return frozenAt }
 	system, err := composer.Compose(plan)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("pel: compose planning prompt: %w", err)
 	}
 	messages := append(append([]ai.Message{}, system...), history...)
+	// A produced artifact widens the offered set mid-turn. Re-render the same
+	// frozen planning facts when that happens: one system message, no duplicated
+	// tool list, history untouched.
+	promptSignature := artifactSignature
+	refreshPrompt := func() error {
+		if artifactSignature == promptSignature {
+			return nil
+		}
+		plan.Tools = available
+		refreshed, err := composer.Compose(plan)
+		if err != nil {
+			return err
+		}
+		promptSignature = artifactSignature
+		if len(refreshed) > 0 && len(messages) > 0 && refreshed[0].Text != messages[0].Text {
+			messages[0] = refreshed[0]
+		}
+		return nil
+	}
 	var runs []composer.ToolRun
 	var evidenceParts []string
 	var totals ai.TokenUsage
@@ -440,6 +461,17 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	// terminal delivery, so the loop tail does not synthesize a duplicate text
 	// reply right after a producer opted into continuation and then answered.
 	workAfterDelivery := false
+	// deliveredText is the last successful terminal stage's own summary. It is
+	// persisted once when the turn ends on a delivery.
+	deliveredText := ""
+	persistDelivered := func() (ai.TokenUsage, error) {
+		if strings.TrimSpace(deliveredText) == "" {
+			return ai.TokenUsage{}, nil
+		}
+		text := deliveredText
+		deliveredText = ""
+		return e.persistCompletion(ctx, req, text, now)
+	}
 	var lastText string
 	// Initial planning uses the turn model; only post-tool text handoffs use
 	// Fast. The vision role defaults to Main, not the image-edit model.
@@ -453,8 +485,12 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		if err := ctx.Err(); err != nil {
 			return TurnResult{}, fmt.Errorf("pel: turn budget exhausted: %w", err)
 		}
-		// Refresh artifact-dependent eligibility on the frozen base each round.
+		// Refresh artifact-dependent eligibility on the frozen base each round,
+		// and re-render the planning prompt when the offered schema changed.
 		refreshTools(now())
+		if err := refreshPrompt(); err != nil {
+			return TurnResult{}, fmt.Errorf("pel: refresh planning prompt: %w", err)
+		}
 		completion := ai.ChatRequest{
 			Tier:      turnTier,
 			Model:     turnModel,
@@ -522,7 +558,10 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 
 		toolRounds++
 		messages = append(messages, ai.Message{Role: ai.RoleAssistant, Text: resp.Text, ToolCalls: resp.ToolCalls})
-		for ci, call := range resp.ToolCalls {
+		// Per-batch delivery state: only the LAST successful terminal stage
+		// decides whether the turn opens one more round.
+		batchDelivered, batchContinue := false, false
+		for _, call := range resp.ToolCalls {
 			if call.Name == "web_search" {
 				searchCalls++
 				if searchCalls > maxSearch {
@@ -541,60 +580,69 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 					continue
 				}
 			}
-			revBefore := artifacts.Revision()
+			before := unusedArtifactIDs(artifacts, req.ChatJID, req.SenderJID, now())
 			refreshTools(now())
 			result, execErr := e.Tools.ExecuteCall(ctx, turnTC, state, call)
 			if result.Terminal {
-				// In-turn composition: a terminal stage that produced a
-				// consumable artifact (a URL/text handle, or media/text bytes
-				// captured at the real send ACK) may be followed by:
-				//   - another call the model already emitted in this same batch
-				//     (e.g. video then its mp3), or
-				//   - a NEXT provider round when the producer opted in with the
-				//     validated "continue" argument, or when it produced MEDIA and
-				//     the model did not explicitly set continue=false, so the model
-				//     sees the opaque handle and can call a compatible consumer.
-				// Keep the stage's own delivery, expose the artifact, and never
-				// synthesize a duplicate final reply.
-				produced := len(result.Artifacts) > 0 || artifacts.Revision() > revBefore
-				if produced && execErr == nil && !result.IsError && !result.NoWork {
-					infos := artifacts.Unused(req.ChatJID, req.SenderJID, now())
-					autoContinue := !result.ContinueSet && !result.MediaConsumer && hasChainableMedia(infos)
-					if ci < len(resp.ToolCalls)-1 || result.Continue || autoContinue {
-						toolsInvoked++
-						deliveredAny = true
-						workAfterDelivery = false
-						messages = append(messages, toolMessageWithArtifacts(call, result, infos))
-						runs = append(runs, composer.ToolRun{Name: call.Name, OK: true, ResponseChar: len(result.Content)})
-						if ci < len(resp.ToolCalls)-1 {
-							continue
-						}
-						// Open the next round; the refreshed offered set now
-						// includes consumers the produced artifact satisfies.
-						break
-					}
-				}
+				// A terminal stage owns its own delivery, not the whole turn: the
+				// remaining calls the model already emitted still run serially
+				// through the same guards/lease, and only the LAST successful
+				// stage decides whether a NEXT round opens.
 				toolsInvoked++
-				// A later no-work/insufficient after an earlier delivered stage is
-				// not a failed turn: the stage output stands and the AI lease
-				// commits. No child work ran for the blocked stage.
+				if execErr == nil && !result.IsError && !result.NoWork {
+					deliveredAny = true
+					workAfterDelivery = false
+					messages = append(messages, toolMessageWithArtifacts(call, result,
+						artifacts.Unused(req.ChatJID, req.SenderJID, now())))
+					runs = append(runs, composer.ToolRun{Name: call.Name, OK: true, ResponseChar: len(result.Content)})
+					if result.AwaitingInput {
+						// The stage already sent its prompt and waits for the user.
+						// Nothing after it may run; the prompt is real work, so the
+						// turn is not no-work, and history keeps any earlier
+						// delivery plus a neutral pending note — never an executed
+						// claim for the awaited action.
+						out := TurnResult{Terminal: true, ToolRounds: toolRounds,
+							ToolsInvoked: toolsInvoked, Usage: totals, Path: ai.PathToolPlanning}
+						usage, err := persistDelivered()
+						out.Usage = addUsage(out.Usage, usage)
+						if err != nil {
+							return out, err
+						}
+						usage, err = e.persistCompletion(ctx, req, awaitingInputNote, now)
+						out.Usage = addUsage(out.Usage, usage)
+						if err != nil {
+							return out, err
+						}
+						return out, nil
+					}
+					deliveredText = result.Content
+					batchDelivered = true
+					// continue=true opts into a NEXT round for ANY successful
+					// action; an image/video THIS stage just produced opens one
+					// automatic handoff round when the model omitted the flag. A
+					// leftover artifact from an earlier stage never does.
+					batchContinue = result.Continue || (!result.ContinueSet &&
+						hasFreshChainableMedia(artifacts, before, req.ChatJID, req.SenderJID, now()))
+					continue
+				}
+				// A failed or no-work stage after an earlier delivered one never
+				// replays that delivery and never runs the dependent tail. The
+				// committed stage stands and the turn is not refunded as no-work.
 				out := TurnResult{Terminal: true, NoWork: result.NoWork && !deliveredAny, ToolRounds: toolRounds,
 					ToolsInvoked: toolsInvoked, Usage: totals, Path: ai.PathToolPlanning}
 				if result.NoWork {
 					out.Text = result.Content
 				}
+				usage, persistErr := persistDelivered()
+				out.Usage = addUsage(out.Usage, usage)
 				if execErr != nil {
 					return out, fmt.Errorf("pel: terminal action: %w", execErr)
 				}
 				if result.IsError && !result.NoWork {
 					return out, errors.New("pel: terminal action failed")
 				}
-				if !result.NoWork {
-					usage, err := e.persistCompletion(ctx, req, result.Content, now)
-					out.Usage = addUsage(out.Usage, usage)
-					if err != nil {
-						return out, err
-					}
+				if persistErr != nil {
+					return out, persistErr
 				}
 				return out, nil
 			}
@@ -644,25 +692,61 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				evidenceParts = append(evidenceParts, formatEvidence(call.Name, result))
 				continue
 			}
+			// A refused non-terminal call (duplicate, capped, failed) after a
+			// delivered stage cannot add a new deliverable: stop instead of
+			// opening a redundant provider round just to say it was sent.
+			if deliveredAny && (result.IsError || execErr != nil) {
+				out := TurnResult{Terminal: true, ToolRounds: toolRounds,
+					ToolsInvoked: toolsInvoked, Usage: totals, Path: ai.PathToolPlanning}
+				usage, err := persistDelivered()
+				out.Usage = addUsage(out.Usage, usage)
+				if err != nil {
+					return out, err
+				}
+				return out, nil
+			}
 			messages = append(messages, toolMessageWithArtifacts(call, result, artifacts.Unused(req.ChatJID, req.SenderJID, now())))
 			toolsInvoked++
 			workAfterDelivery = deliveredAny
 			runs = append(runs, composer.ToolRun{Name: call.Name, OK: !result.IsError && execErr == nil, ResponseChar: len(result.Content)})
 			evidenceParts = append(evidenceParts, formatEvidence(call.Name, result))
 		}
+		// The batch is done. A delivered stage that did not opt into (and did not
+		// qualify for) one more round ends the turn here: the calls it already
+		// emitted ran, nothing is replayed, and its summary is recorded once.
+		if batchDelivered && !batchContinue {
+			out := TurnResult{Terminal: true, ToolRounds: toolRounds,
+				ToolsInvoked: toolsInvoked, Usage: totals, Path: ai.PathToolPlanning}
+			usage, err := persistDelivered()
+			out.Usage = addUsage(out.Usage, usage)
+			if err != nil {
+				return out, err
+			}
+			return out, nil
+		}
 	}
 
-	// A producer that opted into continuation already delivered its output and
-	// the loop ended on a plain answer (no further tool call). Do not synthesize a
-	// duplicate text reply on top of it; the delivered artifact stands.
+	// A delivered stage that opened one more round ended on a plain answer (no
+	// further tool call). That answer is the final reply: persist it instead of
+	// dropping it from history, and never synthesize a duplicate on top of the
+	// delivery.
 	if deliveredAny && !workAfterDelivery {
 		if final := SanitizeFinalReply(lastText); final != "" {
-			return TurnResult{Text: final, ToolRounds: toolRounds, ToolsInvoked: toolsInvoked, Usage: totals, Path: ai.PathToolPlanning}, nil
+			usage, err := e.persistCompletion(ctx, req, final, now)
+			if err != nil {
+				return TurnResult{}, err
+			}
+			return TurnResult{Text: final, ToolRounds: toolRounds, ToolsInvoked: toolsInvoked,
+				Usage: addUsage(totals, usage), Path: ai.PathToolPlanning}, nil
 		}
-		return TurnResult{
-			Terminal: true, ToolRounds: toolRounds, ToolsInvoked: toolsInvoked,
-			Usage: totals, Path: ai.PathToolPlanning,
-		}, nil
+		out := TurnResult{Terminal: true, ToolRounds: toolRounds, ToolsInvoked: toolsInvoked,
+			Usage: totals, Path: ai.PathToolPlanning}
+		usage, err := persistDelivered()
+		out.Usage = addUsage(out.Usage, usage)
+		if err != nil {
+			return out, err
+		}
+		return out, nil
 	}
 
 	// One forced fetch of the remaining trusted user URLs before synthesis.
@@ -1125,13 +1209,30 @@ func withArtifactFacts(base ai.ToolContext, reg *ai.ArtifactRegistry, chat, send
 	return tc
 }
 
-// hasChainableMedia reports whether the turn produced an image/video handle.
-// Only those open the automatic handoff round: they are the producers that feed
-// sticker/meme/edit/download consumers. A sticker/audio output is final, and
-// text/URL handles keep the explicit continue opt-in so ordinary research does
-// not add a provider call.
-func hasChainableMedia(infos []ai.ArtifactInfo) bool {
+// unusedArtifactIDs snapshots the handles the model can currently consume, so
+// the artifacts a stage newly issues can be told apart from earlier leftovers.
+func unusedArtifactIDs(reg *ai.ArtifactRegistry, chat, sender string, at time.Time) map[string]bool {
+	infos := reg.Unused(chat, sender, at)
+	if len(infos) == 0 {
+		return nil
+	}
+	ids := make(map[string]bool, len(infos))
 	for _, in := range infos {
+		ids[in.ID] = true
+	}
+	return ids
+}
+
+// hasFreshChainableMedia reports whether the stage that just ran produced a NEW
+// image/video handle. Only that opens the automatic handoff round: they feed
+// sticker/meme/edit/download consumers. A leftover artifact from an earlier
+// stage, or a sticker/audio output, never does; text/URL handles keep the
+// explicit continue opt-in so ordinary research adds no provider call.
+func hasFreshChainableMedia(reg *ai.ArtifactRegistry, before map[string]bool, chat, sender string, at time.Time) bool {
+	for _, in := range reg.Unused(chat, sender, at) {
+		if before[in.ID] {
+			continue
+		}
 		if in.Kind == ai.ArtifactImage || in.Kind == ai.ArtifactVideo {
 			return true
 		}
@@ -1208,6 +1309,11 @@ const denialNoWorkHint = "aksi yang diminta nggak tersedia buat pesan ini, jadi 
 // denialAfterDeliveryHint is the truthful message when an earlier stage in the
 // same turn already delivered its result: no refund, no replay.
 const denialAfterDeliveryHint = "hasil sebelumnya sudah dikirim; aksi lanjutan yang diminta nggak tersedia, jadi cuma hasil itu yang dijalankan."
+
+// awaitingInputNote is the neutral history line for a stage that already asked
+// the user and waits for a tap. It records that something is pending and never
+// claims the awaited action was executed.
+const awaitingInputNote = "menunggu konfirmasi atau pilihan user; aksi belum dijalankan."
 
 // correctiveDenialResult keeps the registry's safe reason (owner-only, media
 // required, ...) and adds the one deterministic retry instruction.

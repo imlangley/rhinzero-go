@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -195,12 +196,14 @@ func (c *Catalog) Get(name string) (ai.Tool, bool) {
 	return t, ok
 }
 
-// List implements ai.Registry (all tools, no filtering).
+// List implements ai.Registry (all tools, no filtering). Sorted by name so
+// map iteration order never leaks into prompt text or caller assumptions.
 func (c *Catalog) List() []ai.Tool {
 	out := make([]ai.Tool, 0, len(c.tools))
 	for _, t := range c.tools {
 		out = append(out, t)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Spec().Name < out[j].Spec().Name })
 	return out
 }
 
@@ -252,6 +255,7 @@ func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 		}
 		out = append(out, s)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 

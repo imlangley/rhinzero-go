@@ -443,27 +443,31 @@ type actionRefSpec struct {
 // schema advertises the fields.
 func applyActionRefs(list []Descriptor) {
 	for i := range list {
-		spec, ok := actionRefSpecs[list[i].Source]
-		if !ok {
-			continue
+		d := &list[i]
+		spec, ok := actionRefSpecs[d.Source]
+		if ok {
+			d.Consumes = spec.consumes
+			d.Produces = spec.produces
+			d.refPayload = spec.payload
+			if len(spec.consumes) > 0 {
+				d.fields = append(d.fields, Field{
+					Name: "ref", Kind: String, Required: false, MaxLen: 64,
+					Description: `trusted reference: "item:N" for an earlier displayed item, "quote", "prev", or "artifact:<id>" exposed by an earlier stage of THIS turn. A ref replaces the media/URL/text input, so a search result can feed a sticker/meme/edit without re-sending it.`,
+				})
+			}
+			if spec.payload != "" {
+				d.fields = relaxRequired(d.fields, spec.payload)
+			}
 		}
-		list[i].Consumes = spec.consumes
-		list[i].Produces = spec.produces
-		list[i].refPayload = spec.payload
-		if len(spec.consumes) > 0 {
-			list[i].fields = append(list[i].fields, Field{
-				Name: "ref", Kind: String, Required: false, MaxLen: 64,
-				Description: `trusted reference: "item:N" for an earlier displayed item, "quote", "prev", or "artifact:<id>" exposed by an earlier stage of THIS turn. A ref replaces the media/URL/text input, so a search result can feed a sticker/meme/edit without re-sending it.`,
-			})
-		}
+		// Only actions that can hand a result to a later stage advertise the
+		// opt-in: adding the field to every terminal action would repeat its
+		// description across the whole tool schema for no usable follow-up.
 		if len(spec.produces) > 0 || len(spec.consumes) > 0 {
-			list[i].fields = append(list[i].fields, Field{
+			d.offersContinue = true
+			d.fields = append(d.fields, Field{
 				Name: "continue", Kind: Bool, Required: false,
-				Description: "true opens the next round now; false ends the turn after this stage (pure download/gallery with no follow-up); omit it and a stage that produced image/video/audio/document/sticker opens one handoff round automatically so you can call a compatible consumer with the exposed artifact handle.",
+				Description: "true opens one more round after this successful action (for example to use its result); false ends the turn after it; omit it and an action that produced image/video opens one automatic handoff round so you can use the exposed artifact handle.",
 			})
-		}
-		if spec.payload != "" {
-			list[i].fields = relaxRequired(list[i].fields, spec.payload)
 		}
 	}
 }

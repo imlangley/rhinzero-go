@@ -102,6 +102,21 @@ type QuotedMediaMeta struct {
 	FileName        string
 }
 
+// toolPlanPolicy is the action-selection policy for tool-planning rounds. It
+// is guidance, not a tool catalog: it names no action, so it stays true for any
+// filtered catalog. The handoff round reuses this same planning prompt.
+const toolPlanPolicy = `[TOOL PLAN POLICY]
+- Use the fewest actions that fully satisfy the request; one action only when it completely fits the desired output, amount and caption.
+- A new image generation absorbs every final requested attribute the tool supports (style, caption, composition). Do not generate a new scene then edit it again unless the user explicitly asked for intermediate variants.
+- Editing an attached or quoted image preserves that image's identity; never recreate it as a fresh generation. Edit a handle produced this turn only when the user asked for that edit.
+- When the user asks for the original and an edited version, deliver both; do not replace the original.
+- Continue only when the user's task is unfinished; do not continue past a completed result. Dependency order is serial; independent reads may batch in one round, but side-effecting actions run one at a time.
+- How-to and capability questions are answered in text; do not call tools just to show or describe them.
+- Never send media the user did not ask for.
+- Reuse the exact artifact handle returned by a producer; never invent an ID, re-analyze an image from memory, or claim hidden vision.
+- Never claim success before the actual tool result confirms it.
+- These rules apply to every action.`
+
 // Compose assembles the message list for one of the four prompt paths.
 // Every path carries the anti-dismissal honesty rule by construction: the
 // returned system prompt always passes through withHonestyRule.
@@ -126,6 +141,7 @@ func Compose(in ComposeInput) ([]ai.Message, error) {
 		if planner := buildImageQueryPlannerBlock(in.Tools); planner != "" {
 			system += "\n\n" + planner
 		}
+		system += "\n\n" + toolPlanPolicy
 		system += "\n\n" + turnBlocks(in)
 	case ai.PathFinalSynthesis:
 		// The AI chat lane runs under the persona runtime guard (v1

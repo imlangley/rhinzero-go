@@ -17,7 +17,7 @@ var imageQueryPlannerSources = []struct {
 }{
 	{"action_image_source_chooser", "Source chooser: ask which offered source only when no single source clearly fits or the user asks to choose; never claim images already exist or were found."},
 	{"action_pinterest", "Pinterest: natural keyword query (subject + style/mood/use-case) for general meme/photo/scenery/reference discovery, not booru tags or operators."},
-	{"action_pinsticker", "Pinterest Sticker: one call searches and sends one sticker (no gallery); call it once per requested sticker when the user wants a sticker/meme made from a Pinterest search."},
+	{"action_pinsticker", "Pinterest Sticker: one call searches and sends one plain sticker (no gallery, not a custom meme caption, already complete); call it once per requested sticker; never chain it unless the user explicitly asked for a further edit."},
 	{"action_pinterestvideo", "Pinterest Video: emphasize action/motion/video intent in a natural query for general motion clips; not booru tags."},
 	{"action_googleimage", "Google Images: descriptive broad query for general real-world photo/scenery/product/logo/diagram; add photo/png/logo/diagram/wallpaper only when requested."},
 	{"action_safebooru", "Safebooru: lowercase_underscore tags for safe anime/manga fanart (character + franchise + visual modifiers); safe only; drop NSFW/source words; if unsafe intent conflicts with safe-only, ask before querying."},

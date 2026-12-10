@@ -113,6 +113,11 @@ type Descriptor struct {
 	Consumes   []string
 	Produces   []string
 	refPayload string // payload field a resolved ref replaces ("url", "args", ...)
+	// offersContinue advertises the optional "continue" opt-in on actions that
+	// can hand a result to a later stage (producer/consumer). Terminal actions
+	// never carry it, so the field description is not repeated across the whole
+	// tool schema.
+	offersContinue bool
 
 	fields     []Field
 	commandFor func(map[string]any) string
@@ -128,7 +133,7 @@ func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
 	}
 	cont := false
 	contSet := false
-	if len(d.Produces) > 0 || len(d.Consumes) > 0 {
+	if d.offersContinue {
 		cont, contSet = peekContinue(raw)
 	}
 	fields := d.fields
