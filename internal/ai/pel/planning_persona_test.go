@@ -48,6 +48,8 @@ func TestPlanningTurnCarriesCanonicalPersona(t *testing.T) {
 	for _, want := range []string{
 		"[AVAILABLE TOOL CAPABILITIES]",
 		"- test_availability_probe:",
+		"Identity (canonical fictional identity",
+		"Operational constraints (canonical)",
 		"canonical SOUL core",
 		"Social intent first", "playful premise", "real danger",
 		"sarcasm, irony, roasting, hyperbole", "CAPS", "no quotas",

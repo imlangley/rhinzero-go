@@ -29,11 +29,26 @@ const (
 	voiceCompactChars = 1300
 	loreFullChars     = 1400
 	voiceFullChars    = 1300
+
+	// identityCapsuleHeading marks the curated canon anchors in IDENTITY.md.
+	// Planning rounds render only this section; full composition reads the raw
+	// file once (capsule + expanded background), so the capsule is never a
+	// second copy on the full path.
+	identityCapsuleHeading = "## Runtime Capsule"
+	// operatingCoreHeading marks the runtime constraints in AGENTS.md. Only
+	// planning extracts it; full composition already carries the raw AGENTS.
+	operatingCoreHeading = "## Runtime Constraints"
+	// Safety byte caps (not token estimates) for the progressively loaded
+	// sections. Authored content is expected well under these (~1600 identity,
+	// ~1100 ops); the caps only stop a runaway section.
+	identityCapsuleBytes = 2600
+	operatingCoreBytes   = 2000
 )
 
 // Section file names, relative to the persona root (os.Root confined).
 const (
 	fileAgents       = "AGENTS.md"
+	fileIdentity     = "IDENTITY.md"
 	fileSoul         = "SOUL.md"
 	fileCapabilities = "CAPABILITIES.md"
 	fileMemory       = "MEMORY.md"
@@ -52,10 +67,12 @@ var (
 
 // personaFile is one cached persona section with its parsed derivatives.
 type personaFile struct {
-	content string
-	modTime time.Time
-	size    int64
-	core    string // SOUL.md only
+	content   string
+	modTime   time.Time
+	size      int64
+	core      string // SOUL.md only
+	capsule   string // IDENTITY.md only: bounded Runtime Capsule
+	operating string // AGENTS.md only: bounded Runtime Constraints
 }
 
 // PersonaCache loads persona markdown sections from a directory-confined
@@ -165,8 +182,48 @@ func (c *PersonaCache) Core() string {
 	return ""
 }
 
-// SelfLore returns the SOUL.md self-lore bullets in compact or full form.
+// IdentityCapsule returns the cached, bounded "## Runtime Capsule" section of
+// IDENTITY.md ("" when the heading is absent). Callers render it with
+// RenderTokens; planning is the only path that loads it separately because the
+// full path already carries the raw IDENTITY.md once.
+func (c *PersonaCache) IdentityCapsule() string {
+	if pf := c.load(fileIdentity); pf != nil {
+		return pf.capsule
+	}
+	return ""
+}
+
+// OperatingCore returns the cached, bounded "## Runtime Constraints" section of
+// AGENTS.md ("" when absent). Planning loads it separately; full composition
+// already carries the raw AGENTS.md.
+func (c *PersonaCache) OperatingCore() string {
+	if pf := c.load(fileAgents); pf != nil {
+		return pf.operating
+	}
+	return ""
+}
+
+// SelfLore returns the canonical identity background in compact or full form.
+// IDENTITY.md is authoritative when present: compact yields its Runtime Capsule
+// and full yields the whole identity. Older deployments without IDENTITY.md keep
+// the historical SOUL.md self-lore extraction. A present IDENTITY.md without a
+// capsule never falls back to SOUL lore; it warns and keeps a bounded full
+// identity so the planner still has truthful canon.
 func (c *PersonaCache) SelfLore(compact bool) string {
+	if pf := c.load(fileIdentity); pf != nil {
+		if pf.capsule != "" {
+			if compact {
+				return pf.capsule
+			}
+			return pf.content
+		}
+		if pf.content != "" {
+			c.warnf("persona IDENTITY.md missing %q; using bounded full identity", identityCapsuleHeading)
+			return truncateRunes(pf.content, identityCapsuleBytes)
+		}
+		c.warnf("persona IDENTITY.md is empty; no identity background")
+		return ""
+	}
 	if pf := c.load(fileSoul); pf != nil {
 		return extractSelfLoreSection(pf.content, compact)
 	}
@@ -202,16 +259,24 @@ func RenderTokens(template string, tokens map[string]string) string {
 // "## Core — 100% human legit" from SOUL.md: collapsed to single newlines and
 // capped at 1850 bytes, exactly like v1 extractCoreSection.
 func ExtractCoreSection(soul string) string {
-	start := strings.Index(soul, CoreHeading)
+	return extractMarkdownSection(soul, CoreHeading, coreCapChars)
+}
+
+// extractMarkdownSection returns the body under heading, stopping at the next
+// "## " heading, collapsed to single newlines and capped at maxBytes on a rune
+// boundary. It is the shared mechanic behind the Core, identity capsule and
+// operating core so each keeps the same bounded extraction.
+func extractMarkdownSection(doc, heading string, maxBytes int) string {
+	start := strings.Index(doc, heading)
 	if start == -1 {
 		return ""
 	}
-	after := soul[start+len(CoreHeading):]
+	after := doc[start+len(heading):]
 	if idx := strings.Index(after, "\n## "); idx != -1 {
 		after = after[:idx]
 	}
 	after = collapseBlankLines(after)
-	after = truncateRunes(after, coreCapChars)
+	after = truncateRunes(after, maxBytes)
 	return strings.TrimSpace(after)
 }
 
@@ -302,8 +367,9 @@ func truncateRunes(s string, max int) string {
 func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
 // parsePersona builds a personaFile from raw bytes: strips a BOM, trims,
-// applies the hard char cap, and pre-extracts the SOUL.md Core section
-// (memoized per file version so hot turns never re-split).
+// applies the hard char cap, and pre-extracts the bounded sections each path
+// needs (SOUL Core, IDENTITY capsule, AGENTS operating core) once per file
+// version so hot turns never re-split.
 func parsePersona(name, raw string) *personaFile {
 	content := strings.TrimPrefix(raw, "\uFEFF")
 	content = strings.TrimSpace(content)
@@ -315,8 +381,13 @@ func parsePersona(name, raw string) *personaFile {
 		content = strings.TrimSpace(truncateRunes(content, MaxSectionChars))
 	}
 	pf := &personaFile{content: content}
-	if name == fileSoul {
+	switch name {
+	case fileSoul:
 		pf.core = ExtractCoreSection(content)
+	case fileIdentity:
+		pf.capsule = extractMarkdownSection(content, identityCapsuleHeading, identityCapsuleBytes)
+	case fileAgents:
+		pf.operating = extractMarkdownSection(content, operatingCoreHeading, operatingCoreBytes)
 	}
 	return pf
 }

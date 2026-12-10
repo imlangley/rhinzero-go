@@ -195,12 +195,15 @@ func (in ComposeInput) now() time.Time {
 	return time.Now()
 }
 
-// composeFullPersona joins AGENTS + SOUL + CAPABILITIES + MEMORY, matching
-// v1 composePromptProfile (full mode) plus the worktree's MEMORY.md.
+// composeFullPersona joins AGENTS + IDENTITY + SOUL + CAPABILITIES + MEMORY,
+// matching v1 composePromptProfile (full mode) plus the worktree's MEMORY.md.
+// IDENTITY.md is read raw exactly once, so its Runtime Capsule and expanded
+// background both ride the full path without a second copy.
 func composeFullPersona(c *PersonaCache, bot, nick, owner string) string {
 	tokens := baseTokens(bot, nick, owner)
 	sections := nonEmpty([]string{
 		RenderTokens(c.Section(fileAgents), tokens),
+		RenderTokens(c.Section(fileIdentity), tokens),
 		RenderTokens(c.Section(fileSoul), tokens),
 		RenderTokens(c.Section(fileCapabilities), tokens),
 		RenderTokens(c.Section(fileMemory), tokens),
@@ -212,8 +215,18 @@ func composeFullPersona(c *PersonaCache, bot, nick, owner string) string {
 	return strings.Join(sections, "\n\n")
 }
 
+// runtimeLead is the exact identity line shared by the planning lead and the
+// fallback identity. engine_names_test.go pins this wording.
+func runtimeLead(bot, nick, owner string) string {
+	return fmt.Sprintf("- You are %s (nickname %s), owner %s.", bot, nick, owner)
+}
+
+// fallbackIdentity is the truthful identity lead when persona files are absent
+// and the token-light lead on the planning path. It states the bot is an AI
+// persona, not a human, so an honest answer about what it is never depends on a
+// model guess.
 func fallbackIdentity(bot, nick, owner string) string {
-	return fmt.Sprintf("- You are %s (nickname %s), owner %s. 100%% human-like WhatsApp friend. Never robotic.", bot, nick, owner)
+	return runtimeLead(bot, nick, owner) + " You are a fictional AI persona (a bot, not a human); stay in character, and if asked what you are, answer truthfully that you are an AI system."
 }
 
 func baseTokens(bot, nick, owner string) map[string]string {
@@ -252,18 +265,32 @@ func offlineMode(c *PersonaCache, in ComposeInput, owner string) string {
 }
 
 // toolsIdentityBlock is the token-light identity lead for tool-planning
-// rounds (v1 getToolsIdentityBlock): identity line + compact self-lore +
-// canonical SOUL.md Core section + compact voice samples. Only the Core section
-// loads so a tool round stays inside its token budget.
+// rounds (v1 getToolsIdentityBlock): exact runtime lead + the curated
+// IDENTITY.md Runtime Capsule + canonical SOUL.md Core + compact voice samples,
+// plus the AGENTS.md Runtime Constraints. The expanded identity background and
+// the rest of AGENTS/SOUL stay on the full-persona path, so planning loads only
+// the bounded canon it needs.
 func toolsIdentityBlock(c *PersonaCache, bot, nick, owner string) string {
-	identity := fmt.Sprintf("- You are %s (nickname %s), owner %s. 100%% human-like WhatsApp friend. Never robotic.", bot, nick, owner)
+	tokens := baseTokens(bot, nick, owner)
+	capsule := c.IdentityCapsule()
 	var parts []string
-	parts = append(parts, identity)
-	if lore := c.SelfLore(true); lore != "" {
-		parts = append(parts, "- Self-lore (canonical background — never contradict it):\n"+lore)
+	if capsule != "" {
+		// The capsule carries its own truthful identity wording; keep the lead
+		// short so the planning prompt does not explain it twice.
+		parts = append(parts, runtimeLead(bot, nick, owner))
+		parts = append(parts, "- Identity (canonical fictional identity — never contradict):\n"+RenderTokens(capsule, tokens))
+	} else {
+		parts = append(parts, fallbackIdentity(bot, nick, owner))
+		if lore := RenderTokens(c.SelfLore(true), tokens); lore != "" {
+			// Older deployments without an IDENTITY.md capsule keep SOUL lore.
+			parts = append(parts, "- Self-lore (canonical background — never contradict it):\n"+lore)
+		}
+	}
+	if ops := RenderTokens(c.OperatingCore(), tokens); ops != "" {
+		parts = append(parts, "- Operational constraints (canonical):\n"+ops)
 	}
 	if core := c.Core(); core != "" {
-		parts = append(parts, "- Voice, tone, vulgar-mirror, language, and formatting rules (canonical SOUL core):\n"+core)
+		parts = append(parts, "- Voice, tone, language, and formatting rules (canonical SOUL core):\n"+core)
 	}
 	if voice := c.VoiceSamples(true); voice != "" {
 		parts = append(parts, "- Voice samples (pattern-match the rhythm, don't copy verbatim):\n"+voice)

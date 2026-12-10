@@ -17,9 +17,10 @@ import (
 
 func localBenchPersona(tb testing.TB) *PersonaCache {
 	tb.Helper()
-	dir := tb.TempDir()
-	files := map[string]string{
-		fileAgents: "# AGENTS\n\n## Other\n- synthetic other\n",
+	return writePersonaFiles(tb, map[string]string{
+		fileAgents: "# AGENTS\n\n## Runtime Constraints\n- synthetic constraint one\n- synthetic constraint two\n\n## Other\n- synthetic other\n",
+		fileIdentity: "# IDENTITY\n\n" + identityCapsuleHeading + "\n- synthetic identity capsule: {{botFullName}} ({{botNickname}})\n- synthetic capsule anchor\n\n" +
+			"## Life and formative experiences\n- synthetic expanded anchor\n- synthetic expanded detail\n",
 		fileSoul: "# SOUL\n\n" + CoreHeading + "\n- synthetic core rule\n\n## Other\n- synthetic other\n\n" +
 			"background (self-lore):\n- synthetic lore one\n- synthetic lore two\nkey: synthetic stop\n\n" +
 			"contoh suara:\nhalo ini contoh suara sintetis\ncasual/playful:\n",
@@ -28,7 +29,13 @@ func localBenchPersona(tb testing.TB) *PersonaCache {
 		fileModeDefault:  "synthetic default mode {{botNickname}}\n",
 		fileModeOffline:  "synthetic offline mode reason={{offlineReason}} since={{offlineSince}} owner={{ownerName}}\n",
 		fileModeGuard:    "synthetic guard mode {{botFullName}}\n",
-	}
+	})
+}
+
+// writePersonaFiles writes a synthetic persona root under TempDir and opens it.
+func writePersonaFiles(tb testing.TB, files map[string]string) *PersonaCache {
+	tb.Helper()
+	dir := tb.TempDir()
 	for name, body := range files {
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -52,7 +59,7 @@ func localBenchPersona(tb testing.TB) *PersonaCache {
 func TestLocalComposeSyntheticFixture(t *testing.T) {
 	cache := localBenchPersona(t)
 	for _, name := range []string{
-		fileAgents, fileSoul, fileCapabilities, fileMemory,
+		fileAgents, fileIdentity, fileSoul, fileCapabilities, fileMemory,
 		fileModeDefault, fileModeOffline, fileModeGuard,
 	} {
 		if strings.TrimSpace(cache.Section(name)) == "" {
@@ -81,6 +88,7 @@ func TestLocalComposeSyntheticFixture(t *testing.T) {
 	sys := msgs[0].Text
 	for _, want := range []string{
 		"synthetic core rule", "synthetic lore", "synthetic capability", "synthetic memory",
+		"synthetic identity capsule", "synthetic expanded anchor", "synthetic constraint one",
 		"synthetic guard mode", "synthetic default mode", "[SELF PROFILE]", "[HONESTY",
 	} {
 		if !strings.Contains(sys, want) {

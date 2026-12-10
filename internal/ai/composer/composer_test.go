@@ -66,7 +66,9 @@ func TestCapabilitiesBudgetGate(t *testing.T) {
 	}
 }
 
-// Estimate approximates tokens at chars/4 (v1 approxTokens).
+// Estimate is the legacy chars/4 heuristic (v1 approxTokens), not an accurate
+// tokenizer; it is kept only for the existing budget gates and must not be read
+// as a model token count.
 func Estimate(s string) int { return (len(s) + 3) / 4 }
 
 // The tool-planning path must stay token-light: Core is capped at 1850
@@ -622,8 +624,8 @@ func TestComposeWithNilCache(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Compose(%s): %v", path, err)
 		}
-		if sys := systemText(t, msgs); !strings.Contains(sys, "Never robotic") {
-			t.Errorf("path %s missing fallback identity", path)
+		if sys := systemText(t, msgs); !strings.Contains(sys, "not a human") {
+			t.Errorf("path %s missing truthful fallback identity", path)
 		}
 	}
 }
