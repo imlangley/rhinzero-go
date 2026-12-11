@@ -45,6 +45,48 @@ func assertSortedByName(t *testing.T, label string, names []string) {
 	}
 }
 
+func TestCatalogListCloneDoesNotPoisonFuture(t *testing.T) {
+	c := orderProbeCatalog(t)
+	wantFirst := c.List()[0].Spec().Name
+	first := c.List()
+	first[0] = orderProbeTool{name: "poisoned_probe"}
+	if got := c.List()[0].Spec().Name; got != wantFirst {
+		t.Fatalf("future List poisoned by caller mutation: %q, want %q", got, wantFirst)
+	}
+}
+
+type dynamicOwnerTool struct{ ownerOnly *bool }
+
+func (d dynamicOwnerTool) Spec() ai.ToolSpec {
+	return ai.ToolSpec{Name: "dynamic_owner_probe", OwnerOnly: *d.ownerOnly}
+}
+func (d dynamicOwnerTool) Execute(context.Context, ai.ToolContext, json.RawMessage) (ai.ToolResult, error) {
+	return ai.ToolResult{}, nil
+}
+
+// Custom tools must keep per-turn spec reads; only commandTool's immutable
+// descriptor spec is cached at init.
+func TestAvailableToolsReadsCustomSpecEachTurn(t *testing.T) {
+	ownerOnly := false
+	c := NewCatalog([]ai.Tool{dynamicOwnerTool{ownerOnly: &ownerOnly}}, CatalogOptions{})
+	tc := ai.ToolContext{}
+	offered := func() bool {
+		for _, s := range c.AvailableTools(tc) {
+			if s.Name == "dynamic_owner_probe" {
+				return true
+			}
+		}
+		return false
+	}
+	if !offered() {
+		t.Fatal("custom probe missing while ownerOnly=false")
+	}
+	ownerOnly = true
+	if offered() {
+		t.Fatal("custom probe still offered after its spec became owner-only")
+	}
+}
+
 func TestAvailableToolsSortedByName(t *testing.T) {
 	c := orderProbeCatalog(t)
 	tc := ai.ToolContext{

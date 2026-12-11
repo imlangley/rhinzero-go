@@ -72,7 +72,7 @@ const (
 	// compatible video above the conversion cap is still passed through, while
 	// an incompatible one fails inside Convert's own 16 MiB guard.
 	MaxNormalizeInputBytes = 64 << 20
-	// MaxConvertSeconds caps output duration. checkSourceBounds rejects a
+	// MaxConvertSeconds caps output duration. validateSource rejects a
 	// source longer than this before any transcode, so -t never silently
 	// truncates a legitimate clip (see convertVideo/convertAudio).
 	MaxConvertSeconds = 600
@@ -147,9 +147,9 @@ func Convert(ctx context.Context, src []byte, target Format) ([]byte, error) {
 }
 
 // NormalizeVideoForWhatsApp returns src unchanged when ffprobe proves it is
-// already H.264/yuv420p with AAC (or no) audio; otherwise it transcodes through
-// Convert(ctx, src, FormatMP4). An unmeasurable or unbounded source fails
-// closed: only a proven compatible stream earns the zero-copy fast path.
+// already H.264/yuv420p with AAC (or no) audio; otherwise it transcodes the
+// probed bytes directly. An unmeasurable or unbounded source fails closed:
+// only a proven compatible stream earns the zero-copy fast path.
 func NormalizeVideoForWhatsApp(ctx context.Context, src []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ffmpeg: normalization canceled: %w", err)
@@ -160,10 +160,11 @@ func NormalizeVideoForWhatsApp(ctx context.Context, src []byte) ([]byte, error) 
 	if len(src) > MaxNormalizeInputBytes {
 		return nil, fmt.Errorf("ffmpeg: video is %d bytes, over the %d byte normalization probe cap", len(src), MaxNormalizeInputBytes)
 	}
-	info, err := probeSource(ctx, src)
+	info, dir, path, err := stageAndProbe(ctx, src)
 	if err != nil {
 		return nil, err
 	}
+	defer os.RemoveAll(dir)
 	if err := validateSource(info, sourceVideo); err != nil {
 		return nil, err
 	}
@@ -173,7 +174,12 @@ func NormalizeVideoForWhatsApp(ctx context.Context, src []byte) ([]byte, error) 
 	if whatsAppVideoCompatible(info) && isMP4VideoContainer(src) {
 		return src, nil
 	}
-	return Convert(ctx, src, FormatMP4)
+	if isAnimatedWebP(src) {
+		// Animated WebP needs the frame demux in convertVideo; the direct
+		// transcode helper cannot carry that route.
+		return Convert(ctx, src, FormatMP4)
+	}
+	return transcodeStagedMP4(ctx, dir, path)
 }
 
 // allAudioAAC reports whether every audio stream can be copied into MP4
@@ -352,10 +358,16 @@ func decodeStill(ctx context.Context, src []byte) (image.Image, error) {
 	return first, nil
 }
 
-// flattenOnWhite draws img over an opaque white canvas, dropping alpha.
+// flattenOnWhite draws img over an opaque white canvas, dropping alpha. An
+// opaque source needs no backdrop: Src and Over-on-white produce the same
+// pixels, and Src lets draw copy instead of blending every pixel.
 func flattenOnWhite(img image.Image) image.Image {
 	b := img.Bounds()
 	canvas := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	if o, ok := img.(interface{ Opaque() bool }); ok && o.Opaque() {
+		draw.Draw(canvas, canvas.Bounds(), img, b.Min, draw.Src)
+		return canvas
+	}
 	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
 	draw.Draw(canvas, canvas.Bounds(), img, b.Min, draw.Over)
 	return canvas
@@ -367,10 +379,7 @@ func flattenOnWhite(img image.Image) image.Image {
 // first; anything else goes straight to ffmpeg.
 func convertVideo(ctx context.Context, src []byte) ([]byte, error) {
 	if !isAnimatedWebP(src) {
-		if err := checkSourceBounds(ctx, src, sourceVideo); err != nil {
-			return nil, err
-		}
-		return transcode(ctx, src, nil, videoOutputArgs())
+		return convertValidatedVideo(ctx, src)
 	}
 	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-conv-")
 	if err != nil {
@@ -391,9 +400,48 @@ func convertVideo(ctx context.Context, src []byte) ([]byte, error) {
 	return runConvert(ctx, dir, pattern, inArgs, videoOutputArgs())
 }
 
+// convertValidatedVideo stages src once, proves it is a bounded sourceVideo,
+// then transcodes that same copy. The probe and the encode read one staged file
+// instead of writing the source twice.
+func convertValidatedVideo(ctx context.Context, src []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", err)
+	}
+	if len(src) > MaxConvertInputBytes {
+		return nil, fmt.Errorf("ffmpeg: input is %d bytes, over the %d byte converter cap", len(src), MaxConvertInputBytes)
+	}
+	info, dir, path, err := stageAndProbe(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	if err := validateSource(info, sourceVideo); err != nil {
+		return nil, err
+	}
+	return transcodeStagedMP4(ctx, dir, path)
+}
+
+// transcodeStagedMP4 encodes one already-proven staged video to MP4 and verifies
+// the container signature.
+func transcodeStagedMP4(ctx context.Context, dir, inPath string) ([]byte, error) {
+	out, err := runConvert(ctx, dir, inPath, nil, videoOutputArgs())
+	if err != nil {
+		return nil, err
+	}
+	if err := verifySignature(FormatMP4, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // convertAudio extracts the first audio stream as MP3 or OGG/Opus.
 func convertAudio(ctx context.Context, src []byte, target Format) ([]byte, error) {
-	if err := checkSourceBounds(ctx, src, sourceAudio); err != nil {
+	info, dir, path, err := stageAndProbe(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	if err := validateSource(info, sourceAudio); err != nil {
 		return nil, err
 	}
 	var outArgs []string
@@ -416,7 +464,7 @@ func convertAudio(ctx context.Context, src []byte, target Format) ([]byte, error
 		"-t", strconv.Itoa(MaxConvertSeconds),
 		"-fs", strconv.Itoa(MaxConvertOutputBytes),
 	)
-	return transcode(ctx, src, nil, outArgs)
+	return runConvert(ctx, dir, path, nil, outArgs)
 }
 
 // videoOutputArgs builds the MP4 encoder flags. The filter keeps both
@@ -464,29 +512,40 @@ type sourceMetadata struct {
 	AudioCodecs []string // one codec_name per audio stream
 }
 
-// checkSourceBounds stages src and rejects a source the converter cannot prove
-// is bounded, before any transcode. Playlist containers are refused so a
-// crafted source cannot steer ffmpeg at another local file or URL.
-func checkSourceBounds(ctx context.Context, src []byte, kind sourceKind) error {
-	info, err := probeSource(ctx, src)
-	if err != nil {
-		return err
+// stageSource writes src into a fresh private temp dir and returns the staged
+// path with the dir that owns it; the caller removes dir. A request that probes
+// and then transcodes reads this one copy, so the source is written to disk
+// once instead of once per process.
+func stageSource(ctx context.Context, prefix string, src []byte) (dir, path string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", fmt.Errorf("ffmpeg: conversion canceled before staging: %w", err)
 	}
-	return validateSource(info, kind)
+	dir, err = os.MkdirTemp(os.TempDir(), prefix)
+	if err != nil {
+		return "", "", fmt.Errorf("ffmpeg: temp dir: %w", err)
+	}
+	path = filepath.Join(dir, "input.bin")
+	if err := os.WriteFile(path, src, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", fmt.Errorf("ffmpeg: stage input: %w", err)
+	}
+	return dir, path, nil
 }
 
-// probeSource stages src into a private temp dir and measures it with ffprobe.
-func probeSource(ctx context.Context, src []byte) (sourceMetadata, error) {
-	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-probe-")
+// stageAndProbe stages src once and measures that copy with ffprobe, returning
+// the still-present file so the transcode can read it. It owns cleanup on a
+// probe error; the caller removes dir after a successful probe.
+func stageAndProbe(ctx context.Context, src []byte) (info sourceMetadata, dir, path string, err error) {
+	dir, path, err = stageSource(ctx, "rhinzero-probe-", src)
 	if err != nil {
-		return sourceMetadata{}, fmt.Errorf("ffmpeg: probe temp dir: %w", err)
+		return sourceMetadata{}, "", "", err
 	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "probe.bin")
-	if err := os.WriteFile(path, src, 0o600); err != nil {
-		return sourceMetadata{}, fmt.Errorf("ffmpeg: probe stage input: %w", err)
+	info, err = probeMedia(ctx, path)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return sourceMetadata{}, "", "", err
 	}
-	return probeMedia(ctx, path)
+	return info, dir, path, nil
 }
 
 // validateSource fails closed: it refuses a source whose required stream type,
@@ -664,19 +723,11 @@ func ffprobeBinary() string {
 // transcode stages src into a private temp dir and runs one ffmpeg pass.
 // inArgs are pre-input flags; outArgs already carry the explicit -f muxer.
 func transcode(ctx context.Context, src []byte, inArgs, outArgs []string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: conversion canceled before staging: %w", err)
-	}
-	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-conv-")
+	dir, inPath, err := stageSource(ctx, "rhinzero-conv-", src)
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg: temp dir: %w", err)
+		return nil, err
 	}
 	defer os.RemoveAll(dir)
-
-	inPath := filepath.Join(dir, "input.bin")
-	if err := os.WriteFile(inPath, src, 0o600); err != nil {
-		return nil, fmt.Errorf("ffmpeg: stage input: %w", err)
-	}
 	return runConvert(ctx, dir, inPath, inArgs, outArgs)
 }
 

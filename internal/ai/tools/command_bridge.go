@@ -34,17 +34,18 @@ func NewCommandTools(backend func(context.Context, ai.ToolContext, actions.Reque
 		if d.Command == "" && !d.Output && !d.Routed() {
 			continue
 		}
-		out = append(out, &commandTool{desc: d, backend: backend})
+		out = append(out, &commandTool{desc: d, spec: d.ToolSpec(), backend: backend})
 	}
 	return out
 }
 
 type commandTool struct {
 	desc    actions.Descriptor
+	spec    ai.ToolSpec // frozen at init; ToolSpec() is pure but rebuilt on every Spec() call
 	backend func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error)
 }
 
-func (t *commandTool) Spec() ai.ToolSpec { return t.desc.ToolSpec() }
+func (t *commandTool) Spec() ai.ToolSpec { return t.spec }
 
 // Eligible is the extra per-turn gate the Catalog rechecks before offering and
 // before executing this tool. Media/role/URL facts come only from the trusted

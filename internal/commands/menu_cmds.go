@@ -719,13 +719,16 @@ func visibleMenuCategories(router *dispatch.Router, owner, group bool) []dispatc
 	return visible
 }
 
+// menuCategoryLabels is immutable: rebuilt once at init instead of on every
+// label lookup (menu render, picker rows and category error cards).
+var menuCategoryLabels = map[string]string{
+	"umum": "Umum", "owner": "Owner", "ai": "AI & gambar", "maker": "Stiker & gambar",
+	"download": "Unduhan", "utility": "Alat & utilitas", "group": "Grup", "media": "Media",
+	"game": "Permainan", "lainnya": "Lainnya",
+}
+
 func menuCategoryLabel(category string) string {
-	labels := map[string]string{
-		"umum": "Umum", "owner": "Owner", "ai": "AI & gambar", "maker": "Stiker & gambar",
-		"download": "Unduhan", "utility": "Alat & utilitas", "group": "Grup", "media": "Media",
-		"game": "Permainan", "lainnya": "Lainnya",
-	}
-	if label, ok := labels[strings.ToLower(category)]; ok {
+	if label, ok := menuCategoryLabels[strings.ToLower(category)]; ok {
 		return label
 	}
 	if category == "" {
@@ -822,7 +825,16 @@ func renderMenuList(prefix, filter string, categories []dispatch.CatalogEntry) s
 	if filter != "" && filter != "all" {
 		heading = "MENU · " + strings.ToUpper(filter)
 	}
-	var rows []string
+	// Exact row count: one heading per category, one row per command, plus the
+	// optional all-menu hint. Avoids repeated slice growth on the full menu.
+	rowCount := 1
+	for _, cat := range categories {
+		rowCount += 1 + len(cat.Commands)
+	}
+	if filter == "all" {
+		rowCount++
+	}
+	rows := make([]string, 0, rowCount)
 	for _, cat := range categories {
 		rows = append(rows, "*"+strings.ToUpper(menuCategoryLabel(cat.Category))+"*")
 		for _, cmd := range cat.Commands {

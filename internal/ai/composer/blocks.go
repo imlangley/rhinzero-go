@@ -288,9 +288,10 @@ func BuildQuotedMediaAnchor(in *ReplyContextInput) string {
 
 // mediaOriginLabel keeps unknown values fail-closed at "none".
 func mediaOriginLabel(origin string) string {
-	switch strings.ToLower(strings.TrimSpace(origin)) {
+	v := strings.ToLower(strings.TrimSpace(origin))
+	switch v {
 	case "quoted", "current":
-		return strings.ToLower(strings.TrimSpace(origin))
+		return v
 	default:
 		return "none"
 	}

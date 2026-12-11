@@ -87,9 +87,17 @@ func Burik(ctx context.Context, src []byte, target Format, blur bool) ([]byte, e
 		}
 		input = prepared
 	}
-	info, err := burikProbeSource(ctx, input)
+	// Stage once: the probe and the transcode read the same private copy, so a
+	// 64 MB source is written to disk once per request, not twice. A staging IO
+	// failure keeps the old input-policy class (ErrBurikInput), not a media one.
+	dir, path, err := stageSource(ctx, "rhinzero-burik-probe-", input)
 	if err != nil {
-		return nil, err
+		return nil, burikProbeError(err)
+	}
+	defer os.RemoveAll(dir)
+	info, err := burikProbeMedia(ctx, path)
+	if err != nil {
+		return nil, burikProbeError(err)
 	}
 	if err := validateBurikSource(info, target); err != nil {
 		return nil, err
@@ -98,11 +106,11 @@ func Burik(ctx context.Context, src []byte, target Format, blur bool) ([]byte, e
 	var out []byte
 	switch target {
 	case FormatJPEG:
-		out, err = burikJPEG(ctx, input, blur)
+		out, err = runConvert(ctx, dir, path, burikInArgs(), burikJPEGArgs(blur))
 	case FormatMP4:
-		out, err = burikMP4(ctx, input, blur)
+		out, err = runConvert(ctx, dir, path, burikInArgs(), burikMP4Args(blur))
 	case FormatMP3:
-		out, err = burikAudio(ctx, input)
+		out, err = runConvert(ctx, dir, path, burikInArgs(), burikAudioArgs())
 	}
 	if err != nil {
 		return nil, err
@@ -116,23 +124,19 @@ func Burik(ctx context.Context, src []byte, target Format, blur bool) ([]byte, e
 	return out, nil
 }
 
-// burikProbeSource stages src and classifies unreadable/unsafe media as input
-// policy, while keeping missing-ffprobe and context causes distinct.
-func burikProbeSource(ctx context.Context, src []byte) (sourceMetadata, error) {
-	info, err := burikProbeFile(ctx, src)
-	if err != nil {
-		if errors.Is(err, errProbeUnavailable) ||
-			errors.Is(err, context.Canceled) ||
-			errors.Is(err, context.DeadlineExceeded) {
-			return sourceMetadata{}, fmt.Errorf("ffmpeg: burik probe: %w", err)
-		}
-		return sourceMetadata{}, fmt.Errorf("%w: unreadable media: %w", ErrBurikInput, err)
+// burikProbeError classifies one failed probe: missing ffprobe and cancellation
+// keep their own cause, unreadable media is input policy.
+func burikProbeError(err error) error {
+	if errors.Is(err, errProbeUnavailable) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("ffmpeg: burik probe: %w", err)
 	}
-	return info, nil
+	return fmt.Errorf("%w: unreadable media: %w", ErrBurikInput, err)
 }
 
 // burikProbeFile stages src privately and probes it with the Burik demuxer
-// whitelist. It mirrors probeSource's bounded temp/output/timeout behavior
+// whitelist. It mirrors the shared probe's bounded temp/output/timeout behavior
 // without broadening the shared converter probe.
 func burikProbeFile(ctx context.Context, src []byte) (sourceMetadata, error) {
 	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-burik-probe-")
@@ -373,10 +377,6 @@ func burikAudioArgs() []string {
 	}
 }
 
-func burikJPEG(ctx context.Context, src []byte, blur bool) ([]byte, error) {
-	return transcode(ctx, src, burikInArgs(), burikJPEGArgs(blur))
-}
-
 // burikStillInput extracts the first frame of an animated WebP in pure Go, so
 // .burik does not depend on the host ffmpeg carrying an animated-WebP decoder.
 // It validates the RIFF container and canvas against the existing 2048px
@@ -410,12 +410,4 @@ func burikStillInput(ctx context.Context, src []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ffmpeg: burik encode first frame: %w", err)
 	}
 	return w.buf.Bytes(), nil
-}
-
-func burikMP4(ctx context.Context, src []byte, blur bool) ([]byte, error) {
-	return transcode(ctx, src, burikInArgs(), burikMP4Args(blur))
-}
-
-func burikAudio(ctx context.Context, src []byte) ([]byte, error) {
-	return transcode(ctx, src, burikInArgs(), burikAudioArgs())
 }

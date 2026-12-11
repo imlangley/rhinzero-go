@@ -393,6 +393,8 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 	}
 	temp := req.Temperature
 	effort := c.reasoningEffort(model)
+	// Serialize messages once; the reasoning-effort retry changes only that field.
+	messages := toWireMessages(req.Messages)
 
 	// v1 chatClient.js:382-398 builds: model, max_tokens, stream:false, messages,
 	// tools+tool_choice only when tools exist, and reasoning_effort. Temperature is
@@ -416,7 +418,7 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 	buildBody := func(includeEffort string) ([]byte, error) {
 		return json.Marshal(wireRequest{
 			Model:           model,
-			Messages:        toWireMessages(req.Messages),
+			Messages:        messages,
 			MaxTokens:       maxTokens,
 			Stream:          false,
 			Temperature:     tempPtr,

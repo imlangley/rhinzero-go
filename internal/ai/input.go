@@ -41,7 +41,15 @@ func SanitizeInputText(text string, maxChars int) string {
 		fmt.Sprintf("\n\n[pesan dipotong otomatis: terlalu panjang, batas %d karakter]", maxChars)
 }
 
-func utf16Len(s string) int { return len(utf16.Encode([]rune(s))) }
+// utf16Len counts UTF-16 code units without allocating. Invalid UTF-8 decodes
+// to RuneError (one unit), matching utf16.Encode([]rune(s)).
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
 
 // truncateUTF16 cuts at a rune boundary counting UTF-16 code units, like v1's
 // String.slice(0, maxChars).

@@ -162,8 +162,9 @@ type ToolUserInfo struct {
 // Thread-safe for concurrent PEL loop turns when each turn has its own
 // TurnState (state is never shared across turns).
 type Catalog struct {
-	tools map[string]ai.Tool
-	opts  CatalogOptions
+	tools   map[string]ai.Tool
+	ordered []ai.Tool // name-sorted init snapshot; keeps prompt order stable without a per-turn sort
+	opts    CatalogOptions
 	// diag keeps the bounded recent-call sample for the owner diagnostic. It is
 	// recorded whether or not Logger is set.
 	diag diagRing
@@ -187,6 +188,13 @@ func NewCatalog(extra []ai.Tool, opts CatalogOptions) *Catalog {
 		c.tools[t.Spec().Name] = t
 	}
 	c.injectBuiltins()
+	c.ordered = make([]ai.Tool, 0, len(c.tools))
+	for _, t := range c.tools {
+		c.ordered = append(c.ordered, t)
+	}
+	sort.Slice(c.ordered, func(i, j int) bool {
+		return c.ordered[i].Spec().Name < c.ordered[j].Spec().Name
+	})
 	return c
 }
 
@@ -199,11 +207,8 @@ func (c *Catalog) Get(name string) (ai.Tool, bool) {
 // List implements ai.Registry (all tools, no filtering). Sorted by name so
 // map iteration order never leaks into prompt text or caller assumptions.
 func (c *Catalog) List() []ai.Tool {
-	out := make([]ai.Tool, 0, len(c.tools))
-	for _, t := range c.tools {
-		out = append(out, t)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Spec().Name < out[j].Spec().Name })
+	out := make([]ai.Tool, len(c.ordered))
+	copy(out, c.ordered)
 	return out
 }
 
@@ -237,8 +242,8 @@ type planningEligibilityChecker interface {
 // additionally stay visible so the model can plan a chain that produces its
 // input; ExecuteCall never uses that widening.
 func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
-	var out []ai.ToolSpec
-	for _, t := range c.tools {
+	out := make([]ai.ToolSpec, 0, len(c.ordered))
+	for _, t := range c.ordered {
 		s := t.Spec()
 		if s.OwnerOnly && !tc.IsOwner {
 			continue
@@ -269,7 +274,7 @@ func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 		}
 		out = append(out, s)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	// c.ordered is already sorted by the same tool name.
 	return out
 }
 

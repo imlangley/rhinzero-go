@@ -131,6 +131,10 @@ type Descriptor struct {
 
 // Build validates raw model JSON and maps it to a Request.
 func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
+	// Keep decodeObject's whitespace-only default, but bound JSON before peeking.
+	if len(raw) > MaxPayloadBytes && len(bytes.TrimSpace(raw)) != 0 {
+		return Request{}, fmt.Errorf("payload exceeds %d bytes", MaxPayloadBytes)
+	}
 	ref := ""
 	if len(d.Consumes) > 0 {
 		ref = peekRef(raw)
@@ -395,12 +399,17 @@ func decodeObject(raw json.RawMessage, fields []Field) (map[string]any, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("trailing JSON data")
 	}
-	byName := make(map[string]Field, len(fields))
-	for _, f := range fields {
-		byName[f.Name] = f
-	}
+	// Field sets are small and schema-fixed; a linear scan avoids one map per
+	// decoded object and keeps the same closed-object rejection.
 	for name := range obj {
-		if _, ok := byName[name]; !ok {
+		known := false
+		for _, f := range fields {
+			if f.Name == name {
+				known = true
+				break
+			}
+		}
+		if !known {
 			return nil, fmt.Errorf("unknown field %q", name)
 		}
 	}

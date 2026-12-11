@@ -50,6 +50,19 @@ var byName = func() map[string]Entry {
 	return m
 }()
 
+// trustedHTML is the validated-body cache for the compiled assets. It is
+// built once from the immutable embed strings; HTML may use it only when an
+// entry's name AND body both match, so caller-built entries still validate.
+var trustedHTML = func() map[string]string {
+	m := make(map[string]string, len(Games))
+	for _, g := range Games {
+		if g.HTML != "" && utf8.ValidString(g.HTML) {
+			m[g.Name] = g.HTML
+		}
+	}
+	return m
+}()
+
 // Resolve maps a user-typed game name (canonical or alias, v1 resolveGame:
 // trim + lowercase) to its catalog entry; ok=false for unknown names.
 func Resolve(name string) (Entry, bool) {
@@ -81,9 +94,13 @@ var chessHTML string
 //go:embed html/mario.html
 var marioHTML string
 
-// HTML returns the embedded game document. Compile-time invariant: every
-// catalog entry has a valid, non-empty, UTF-8 asset (guarded by tests).
+// HTML returns the embedded game document. The six compiled assets are
+// validated once at init and returned by exact name+body match; any other
+// entry keeps the original full validation.
 func HTML(e Entry) (string, error) {
+	if trusted, ok := trustedHTML[e.Name]; ok && trusted == e.HTML {
+		return trusted, nil
+	}
 	if e.HTML == "" {
 		return "", fmt.Errorf("games: entry %q has no embedded asset", e.Name)
 	}

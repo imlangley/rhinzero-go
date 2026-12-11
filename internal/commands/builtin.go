@@ -45,7 +45,7 @@ const EphemeralOnSeconds = 86400
 type Deps struct {
 	Router  *dispatch.Router
 	Credits *credits.Service
-	DB      *store.DB // XP point-lookup for .profile/.affinity
+	DB      *store.DB // shared app-data store (custom commands, audio data)
 	Config  *config.Manager
 	// Env carries the typed environment (provider keys: XTERM_API_KEY,
 	// TENOR_API_KEY, TERMAI_CDN_KEY) for the utility commands.
@@ -600,7 +600,9 @@ func (dp *Deps) profile() dispatch.HandlerFunc {
 		if cc.Envelope.IsGroup {
 			st = st.PublicGroupSummary()
 		}
-		xp := dp.xpOf(ctx, jid)
+		// st.XP rides the same profile snapshot that produced status; the old
+		// extra point-read could observe a different concurrent write.
+		xp := st.XP
 		name := st.Name
 		if jid == cc.Envelope.SenderJID && cc.Envelope.PushName != "" {
 			name = cc.Envelope.PushName
@@ -678,21 +680,6 @@ func affinityLabel(st credits.UserCreditStatus) string {
 	return st.Affinity.TierLabel
 }
 
-// xpOf point-reads the user's XP; missing profiles read as 0 (free plan).
-func (dp *Deps) xpOf(ctx context.Context, senderJID string) int64 {
-	if dp.DB == nil {
-		return 0
-	}
-	p, err := dp.DB.GetProfile(ctx, credits.CanonicalUserJID(senderJID))
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			slog.Warn("profile_xp_lookup_failed", slog.Any("err", err))
-		}
-		return 0
-	}
-	return p.XP
-}
-
 // ---------- .pricing / .affinity ----------
 
 func (dp *Deps) pricing() dispatch.HandlerFunc {
@@ -734,7 +721,7 @@ func (dp *Deps) affinity() dispatch.HandlerFunc {
 		}
 		rows := []string{
 			uiFact("Kamu", affinityLabel(st)),
-			uiFact("XP", fmt.Sprintf("%d", dp.xpOf(ctx, cc.Envelope.SenderJID))),
+			uiFact("XP", fmt.Sprintf("%d", st.XP)),
 		}
 		if st.Affinity.NextTier != "" {
 			rows = append(rows, uiFact("Next", fmt.Sprintf("%s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext)))

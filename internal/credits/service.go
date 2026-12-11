@@ -34,6 +34,7 @@ type UserCreditStatus struct {
 	JID          string
 	Name         string
 	AIUsageCount int64
+	XP           int64 // same profile snapshot as the rest of the status card
 
 	Plan           string
 	PlanName       string
@@ -52,7 +53,8 @@ type UserCreditStatus struct {
 
 // PublicGroupSummary strips every plan/credit field: paid tier and balances
 // can never leak into a group room (v1 DM vs Group boundary, AGENTS.md
-// lines 286–289). Affinity and window remain — those are public.
+// lines 286–289). Affinity, window and XP remain — those are public and XP was
+// already rendered in the group card.
 func (s UserCreditStatus) PublicGroupSummary() UserCreditStatus {
 	s.Plan = ""
 	s.PlanName = ""
@@ -96,6 +98,7 @@ func statusFromProfile(p *store.Profile, isOwner bool, customTiers map[string]in
 		JID:          p.JID,
 		Name:         p.PushName,
 		AIUsageCount: p.AIUsageCount,
+		XP:           p.XP,
 		PeriodUsed:   p.DailyCredits, // unlimited anomaly only; overwritten below for limited plans
 		TopupBalance: p.Credits,
 		Window:       WIBWindow(time.Now()),

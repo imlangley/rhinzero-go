@@ -3,6 +3,7 @@ package ai
 import (
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestSanitizeInputTextBoundaries(t *testing.T) {
@@ -29,6 +30,21 @@ func TestSanitizeInputTextBoundaries(t *testing.T) {
 	}
 	if got := SanitizeInputText("👍"+strings.Repeat("a", 3998), 4000); strings.Contains(got, "dipotong") {
 		t.Fatal("emoji at exactly 4000 units truncated")
+	}
+}
+
+func TestUTF16LenMatchesEncode(t *testing.T) {
+	cases := []string{
+		"", "halo", "日本語", "👍🏽", "e\u0301", string([]byte{0xff, 0xfe, 'a'}),
+	}
+	for _, s := range cases {
+		want := len(utf16.Encode([]rune(s)))
+		if got := utf16Len(s); got != want {
+			t.Errorf("utf16Len(%q) = %d, want %d", s, got, want)
+		}
+	}
+	if got := SanitizeInputText("👍"+strings.Repeat("a", 4000), 4000); !strings.Contains(got, "dipotong") {
+		t.Fatalf("astral cap lost: %d bytes", len(got))
 	}
 }
 

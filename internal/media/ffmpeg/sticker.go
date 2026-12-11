@@ -153,16 +153,32 @@ func ConvertImageToSticker(ctx context.Context, img image.Image, meta sticker.Me
 }
 
 // encodeStickerPNG encodes img through the shared bounded writer so a crafted
-// in-memory image cannot allocate an unbounded staging buffer.
+// in-memory image cannot allocate an unbounded staging buffer. Compression is
+// skipped when the worst-case staged PNG still fits cwebp's cap: this PNG is
+// never sent to a user, and the final WebP bytes are unchanged.
 func encodeStickerPNG(img image.Image) ([]byte, error) {
 	w := &limitWriter{limit: cwebpMaxInputBytes}
-	if err := png.Encode(w, img); err != nil {
+	enc := png.Encoder{CompressionLevel: stickerPNGCompression(img.Bounds())}
+	if err := enc.Encode(w, img); err != nil {
 		if errors.Is(err, errOutputCap) {
 			return nil, fmt.Errorf("ffmpeg: image PNG exceeds the %d byte cap", cwebpMaxInputBytes)
 		}
 		return nil, fmt.Errorf("ffmpeg: encode fallback PNG: %w", err)
 	}
 	return w.buf.Bytes(), nil
+}
+
+// stickerPNGCompression picks the cheapest staging compression whose worst
+// case still fits cwebp's input cap. Eight bytes per pixel covers a 16-bit
+// RGBA source, one byte per row covers filters, and 64 KiB covers chunk/zlib
+// framing. shortcut: conservative bound, not a measured size; replace with a
+// measured check only if a cwebp cap change makes the 64 KiB headroom material.
+func stickerPNGCompression(bounds image.Rectangle) png.CompressionLevel {
+	area := int64(bounds.Dx()) * int64(bounds.Dy())
+	if area*8+int64(bounds.Dy())+(64<<10) <= int64(cwebpMaxInputBytes) {
+		return png.NoCompression
+	}
+	return png.DefaultCompression
 }
 
 // cwebpLosslessStatic encodes a staged still losslessly at 512 (side==0 keeps

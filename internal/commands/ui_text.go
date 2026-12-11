@@ -15,6 +15,7 @@ package commands
 
 import (
 	"strings"
+	"unicode/utf8"
 )
 
 // uiCard renders one card. Empty rows are skipped so callers can pass optional
@@ -34,7 +35,8 @@ func uiCard(heading string, rows ...string) string {
 			continue
 		}
 		// A caller-supplied multiline row still frames every logical line.
-		for _, line := range strings.Split(row, "\n") {
+		// SplitSeq keeps Split's empty/trailing-line behavior without the slice.
+		for line := range strings.SplitSeq(row, "\n") {
 			b.WriteString("\n│ ")
 			b.WriteString(line)
 		}
@@ -62,10 +64,12 @@ func uiCommand(command string) string { return "`" + command + "`" }
 // clampRunes bounds one list-row description so a long provider text cannot
 // force the card into extra continuation lines. The marker is ASCII.
 func clampRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n || n <= 0 {
+	// RuneCountInString counts each invalid byte as one rune, matching []rune.
+	// The no-truncation path stays byte-exact for invalid UTF-8.
+	if n <= 0 || utf8.RuneCountInString(s) <= n {
 		return s
 	}
+	r := []rune(s)
 	if n <= 3 {
 		return string(r[:n])
 	}

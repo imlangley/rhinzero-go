@@ -186,8 +186,8 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 	shRect := image.Rect(dx-pad, dy-pad, dx+dw+pad, dy+dh+pad)
 	key := glassKey{dx, dy, dw, dh, dr, math.Float64bits(l.fit)}
 	if cached, ok := glassCached(key); ok {
-		draw.Draw(dst, shRect, cached.shadow, image.Point{}, draw.Over)
-		draw.Draw(dst, rect, cached.surf, image.Point{}, draw.Over)
+		blitOver(dst, shRect, cached.shadow, image.Point{})
+		blitOver(dst, rect, cached.surf, image.Point{})
 		return
 	}
 
@@ -204,7 +204,7 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 			image.Rect(pad-g, pad+oy-g, pad+dw+g, pad+dh+oy+g),
 			dr+g, color.NRGBA{R: 0, G: 0, B: 0, A: layer.a}, draw.Src)
 	}
-	draw.Draw(dst, shRect, sh, image.Point{}, draw.Over)
+	blitOver(dst, shRect, sh, image.Point{})
 
 	// 2. backdrop sample: the wallpaper is already blurred at 63px, so a second
 	// large blur is invisible; sample it directly and lift saturation.
@@ -228,7 +228,7 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 	mask = imaging.Blur(mask, float64(edge)*0.25)
 	fadeVertical(mask, 1.0, 0.55) // lit from above, still present at the base
 	applyMask(lc, mask, 0.5+0.4*lens)
-	draw.Draw(surf, surf.Bounds(), lc, image.Point{}, draw.Over)
+	blitOver(surf, surf.Bounds(), lc, image.Point{})
 
 	// 4. adaptive tint + top sheen
 	const glass = 0.35
@@ -240,12 +240,12 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 		B: clampByte(44*(1-k) + ab*k),
 		A: clampByte((0.94 - 0.40*glass) * 255),
 	}
-	draw.Draw(surf, surf.Bounds(), &image.Uniform{C: base}, image.Point{}, draw.Over)
+	fillOver(surf, surf.Bounds(), base)
 	sheenEnd := 0.6 * float64(dh)
 	for yy := 0; yy < dh && float64(yy) < sheenEnd; yy++ {
 		a := 0.06 * (1 - float64(yy)/sheenEnd)
-		draw.Draw(surf, image.Rect(0, yy, dw, yy+1),
-			&image.Uniform{C: color.NRGBA{R: 255, G: 255, B: 255, A: clampByte(a * 255)}}, image.Point{}, draw.Over)
+		fillOver(surf, image.Rect(0, yy, dw, yy+1),
+			color.NRGBA{R: 255, G: 255, B: 255, A: clampByte(a * 255)})
 	}
 
 	// 5. specular rim, brightest at the top edge and nearly gone at the bottom
@@ -253,7 +253,7 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 	strokeRounded(rim, image.Rect(1, 1, dw-1, dh-1), max(1, dr-1), max(1, l.W(0.8*S)),
 		color.NRGBA{R: 255, G: 255, B: 255, A: clampByte((0.05 + 0.08*lens) * 255)})
 	fadeVertical(rim, 1.0, 0.30)
-	draw.Draw(surf, surf.Bounds(), rim, image.Point{}, draw.Over)
+	blitOver(surf, surf.Bounds(), rim, image.Point{})
 
 	// 7. clip to the rounded silhouette (the backdrop crop is rectangular)
 	bounds := image.Rect(0, 0, dw, dh)
@@ -266,7 +266,7 @@ func drawGlass(dst, bg *image.NRGBA, l layout, x, y, w, h, r float64) {
 	}
 
 	glassStore(key, &glassSurface{shadow: sh, surf: surf})
-	draw.Draw(dst, rect, surf, image.Point{}, draw.Over)
+	blitOver(dst, rect, surf, image.Point{})
 }
 
 // fadeVertical multiplies alpha by a linear top-to-bottom factor. Liquid glass

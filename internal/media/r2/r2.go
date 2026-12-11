@@ -61,6 +61,10 @@ var ErrUnavailable = errors.New("r2: not configured (R2_ENABLED plus R2_ACCOUNT_
 
 var accountIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+// prefixSplitPattern splits object-key prefixes on runs of / or \. It is a
+// constant pattern, compiled once instead of on every sanitizePrefix call.
+var prefixSplitPattern = regexp.MustCompile(`[\\/]+`)
+
 // Configured reports whether env carries a complete, usable R2 configuration.
 // It is the single predicate behind New()/Client.Configured(), so a parent
 // command can check it before starting work (mirrors tts.Client.Configured).
@@ -649,7 +653,7 @@ func sanitizePrefix(prefix string) string {
 	if prefix == "" {
 		prefix = "misc"
 	}
-	parts := regexp.MustCompile(`[\\/]+`).Split(prefix, -1)
+	parts := prefixSplitPattern.Split(prefix, -1)
 	out := make([]string, 0, len(parts))
 	for _, part := range parts {
 		// sanitizeKeySegment already maps "."/".." to "file", so a dotted

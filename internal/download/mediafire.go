@@ -39,6 +39,14 @@ var (
 	mediaFireParenRe     = regexp.MustCompile(`\(([^)]*)\)`)
 )
 
+// The three attributes ParseMediaFireHTML reads; compiled once, like the tag
+// regexes above, instead of per htmlAttr call.
+var (
+	mediaFireScrambledURLAttrRe = regexp.MustCompile(`(?is)\bdata-scrambled-url\s*=\s*["']([^"']*)["']`)
+	mediaFireHrefAttrRe         = regexp.MustCompile(`(?is)\bhref\s*=\s*["']([^"']*)["']`)
+	mediaFireTitleAttrRe        = regexp.MustCompile(`(?is)\btitle\s*=\s*["']([^"']*)["']`)
+)
+
 // MediaFireFile is one scraped direct-download descriptor (v1 mediafireDl's
 // return shape). Mime is the bare lowercased extension, like v1's
 // `fileName.split(".").pop()`; SizeBytes is 0 when the page had no parseable
@@ -68,7 +76,7 @@ func ParseMediaFireHTML(page []byte) (MediaFireFile, error) {
 	}
 	tagText := string(tag)
 
-	link := strings.TrimSpace(htmlAttr(tagText, "data-scrambled-url"))
+	link := strings.TrimSpace(htmlAttr(tagText, mediaFireScrambledURLAttrRe))
 	if link != "" {
 		decoded, err := decodeMediaFireScrambled(link)
 		if err != nil {
@@ -76,7 +84,7 @@ func ParseMediaFireHTML(page []byte) (MediaFireFile, error) {
 		}
 		link = decoded
 	} else {
-		link = strings.TrimSpace(htmlAttr(tagText, "href"))
+		link = strings.TrimSpace(htmlAttr(tagText, mediaFireHrefAttrRe))
 	}
 	if link == "" {
 		return MediaFireFile{}, ErrMediaFireNoLink
@@ -87,7 +95,7 @@ func ParseMediaFireHTML(page []byte) (MediaFireFile, error) {
 
 	title := ""
 	if label := mediaFireLabelTagRe.Find(page); len(label) > 0 {
-		title = strings.TrimSpace(htmlAttr(string(label), "title"))
+		title = strings.TrimSpace(htmlAttr(string(label), mediaFireTitleAttrRe))
 	}
 	if title == "" {
 		title = "Unknown file"
@@ -179,13 +187,12 @@ func validateMediaFireLink(raw string) error {
 	return nil
 }
 
-// htmlAttr reads one double- or single-quoted attribute from a start tag. It
-// is deliberately small: the MediaFire page is untrusted, so it only looks at
-// the tag it was given. Unquoted attribute values are not supported (the real
-// page always quotes them); the button regex tolerates an unquoted id, but the
-// value regexes here do not.
-func htmlAttr(tag, name string) string {
-	re := regexp.MustCompile(`(?is)\b` + regexp.QuoteMeta(name) + `\s*=\s*["']([^"']*)["']`)
+// htmlAttr reads one double- or single-quoted attribute from a start tag using
+// a precompiled attribute regexp. It is deliberately small: the MediaFire page
+// is untrusted, so it only looks at the tag it was given. Unquoted attribute
+// values are not supported (the real page always quotes them); the button regex
+// tolerates an unquoted id, but the value regexes do not.
+func htmlAttr(tag string, re *regexp.Regexp) string {
 	if m := re.FindStringSubmatch(tag); m != nil {
 		return html.UnescapeString(m[1])
 	}

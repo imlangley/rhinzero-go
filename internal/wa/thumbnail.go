@@ -14,7 +14,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,6 +94,8 @@ func encodeThumbnailJPEG(img image.Image) ([]byte, error) {
 	if bounds.Dx() > thumbnailEdge || bounds.Dy() > thumbnailEdge {
 		img = imaging.Fit(img, thumbnailEdge, thumbnailEdge, imaging.Lanczos)
 	}
+	// shortcut: flattenOnWhite borrows the JPEG encoder's RGBA fast path for
+	// opaque 8-bit inputs instead of copying them onto a white canvas.
 	img = flattenOnWhite(img)
 	for _, quality := range thumbnailJPEGQualities {
 		var buf bytes.Buffer
@@ -111,6 +112,18 @@ func encodeThumbnailJPEG(img image.Image) ([]byte, error) {
 // flattenOnWhite drops alpha onto an opaque backdrop so a transparent PNG does
 // not turn into a black preview when encoded as JPEG.
 func flattenOnWhite(img image.Image) image.Image {
+	// shortcut: opaque 8-bit RGBA/NRGBA already match the encoder's fast path;
+	// NRGBA with alpha=255 has byte-identical Pix to RGBA, so borrow it read-only.
+	switch m := img.(type) {
+	case *image.RGBA:
+		if m.Opaque() {
+			return m
+		}
+	case *image.NRGBA:
+		if m.Opaque() {
+			return &image.RGBA{Pix: m.Pix, Stride: m.Stride, Rect: m.Rect}
+		}
+	}
 	bounds := img.Bounds()
 	canvas := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
@@ -145,7 +158,6 @@ func videoThumbnailJPEG(ctx context.Context, data []byte) ([]byte, error) {
 	if err := os.WriteFile(inPath, data, 0o600); err != nil {
 		return nil, fmt.Errorf("stage input: %w", err)
 	}
-	outPath := filepath.Join(dir, "thumb.jpg")
 	scale := fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease,setsar=1", thumbnailEdge, thumbnailEdge)
 	argv := []string{
 		"-hide_banner", "-nostdin", "-y", "-loglevel", "error",
@@ -157,21 +169,29 @@ func videoThumbnailJPEG(ctx context.Context, data []byte) ([]byte, error) {
 		"-vf", scale,
 		"-c:v", "mjpeg", "-q:v", "4", "-threads", "1",
 		"-f", "mjpeg", "-fs", strconv.Itoa(maxThumbnailBytes + 1),
-		outPath,
+		"pipe:1",
 	}
 	cmd := exec.CommandContext(runCtx, runner.Bin, argv...)
 	proctree.Configure(cmd, proctree.DefaultGrace)
 	stderr := &cappedBuffer{max: 4 << 10}
+	stdout := &cappedBuffer{max: maxThumbnailBytes + 1}
 	cmd.Stderr = stderr
+	cmd.Stdout = stdout
 	if err := cmd.Run(); err != nil {
 		if ctxErr := runCtx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("ffmpeg: %w", ctxErr)
 		}
 		return nil, fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(stderr.buf.String()))
 	}
-	out, err := readThumbnailFile(outPath)
-	if err != nil {
-		return nil, err
+	if stdout.overflow {
+		return nil, fmt.Errorf("ffmpeg output exceeds %d bytes", maxThumbnailBytes+1)
+	}
+	out := stdout.buf.Bytes()
+	if len(out) == 0 {
+		return nil, fmt.Errorf("ffmpeg produced no JPEG")
+	}
+	if len(out) > maxThumbnailBytes {
+		return nil, fmt.Errorf("ffmpeg output %d bytes exceeds %d", len(out), maxThumbnailBytes)
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(out))
 	if err != nil {
@@ -179,25 +199,6 @@ func videoThumbnailJPEG(ctx context.Context, data []byte) ([]byte, error) {
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > thumbnailEdge || cfg.Height > thumbnailEdge {
 		return nil, fmt.Errorf("ffmpeg output dimensions %dx%d exceed %d", cfg.Width, cfg.Height, thumbnailEdge)
-	}
-	return out, nil
-}
-
-func readThumbnailFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open output: %w", err)
-	}
-	defer f.Close()
-	out, err := io.ReadAll(io.LimitReader(f, int64(maxThumbnailBytes)+1))
-	if err != nil {
-		return nil, fmt.Errorf("read output: %w", err)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("ffmpeg produced no JPEG")
-	}
-	if len(out) > maxThumbnailBytes {
-		return nil, fmt.Errorf("ffmpeg output %d bytes exceeds %d", len(out), maxThumbnailBytes)
 	}
 	return out, nil
 }

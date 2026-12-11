@@ -3,11 +3,11 @@ package quote
 import (
 	"image"
 	"image/color"
-	"image/draw"
 	"math"
 	"strings"
 
 	"golang.org/x/image/font"
+	"golang.org/x/image/math/fixed"
 )
 
 // richLine is a sequence of graphemes; emoji graphemes are drawn from the
@@ -80,13 +80,34 @@ func supported(f font.Face, s string) string {
 	return b.String()
 }
 
+// textWidth is font.MeasureString over supported(f, s) without building the
+// substituted string: a rune the face cannot draw advances as a space, exactly
+// as measureText did. It keeps kerning and the 26.6 rounding identical.
+func textWidth(f font.Face, s string) float64 {
+	var adv fixed.Int26_6
+	prev := rune(-1)
+	for _, r := range s {
+		a, ok := f.GlyphAdvance(r)
+		if !ok {
+			r = ' '
+			a, _ = f.GlyphAdvance(r)
+		}
+		if prev >= 0 {
+			adv += f.Kern(prev, r)
+		}
+		adv += a
+		prev = r
+	}
+	return float64(adv) / 64
+}
+
 func measureRich(gs []string, f font.Face, emojiSize float64) float64 {
 	w := 0.0
 	for _, g := range gs {
 		if isEmojiGrapheme(g) {
 			w += emojiSize + 1*S // reference adds 1pt per emoji
 		} else {
-			w += float64(font.MeasureString(f, supported(f, g))) / 64
+			w += textWidth(f, g)
 		}
 	}
 	return w
@@ -111,7 +132,7 @@ func wrapRich(text string, maxW float64, f font.Face, emojiSize float64, maxLine
 		for _, g := range gs {
 			gw := emojiSize + 1*S
 			if !isEmojiGrapheme(g) {
-				gw = float64(font.MeasureString(f, supported(f, g))) / 64
+				gw = textWidth(f, g)
 			}
 			if curW+gw > maxW && len(cur) > 0 {
 				spaceIdx := -1
@@ -167,13 +188,13 @@ func drawRichLine(dst *image.NRGBA, gs richLine, x, baseline float64, f font.Fac
 			if img, ok := emojiImage(g, sz); ok {
 				ix := int(math.Round(cursor))
 				iy := int(math.Round(baseline - emojiSize*0.82))
-				draw.Draw(dst, image.Rect(ix, iy, ix+sz, iy+sz), img, image.Point{}, draw.Over)
+				blitOver(dst, image.Rect(ix, iy, ix+sz, iy+sz), img, image.Point{})
 			}
 			cursor += emojiSize + 1*S
 			continue
 		}
 		s := supported(f, g)
 		drawTextPx(dst, f, s, cursor, baseline, c)
-		cursor += float64(font.MeasureString(f, s)) / 64
+		cursor += textWidth(f, g)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -445,8 +446,15 @@ func renderPageContent(lines []pdfLine) []byte {
 	var b bytes.Buffer
 	y := pdfPageHeight - pdfMarginY
 	for _, line := range lines {
-		fmt.Fprintf(&b, "BT /F1 %d Tf %d %d Td (%s) Tj ET\n",
-			pdfFontSize, pdfMarginX, y, escapePDFLiteral(encodeWinAnsi(line.text)))
+		b.WriteString("BT /F1 ")
+		b.WriteString(strconv.Itoa(pdfFontSize))
+		b.WriteString(" Tf ")
+		b.WriteString(strconv.Itoa(pdfMarginX))
+		b.WriteByte(' ')
+		b.WriteString(strconv.Itoa(y))
+		b.WriteString(" Td (")
+		b.WriteString(escapePDFLiteral(encodeWinAnsi(line.text)))
+		b.WriteString(") Tj ET\n")
 		y -= pdfLineAdvance
 		if line.paraEnd {
 			y -= pdfParagraphAdvance

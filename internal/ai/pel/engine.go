@@ -310,7 +310,8 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (result TurnResul
 
 	short := tools.IsShortReply(req.Text)
 	if req.tuning.shortReply != nil {
-		short = strings.TrimSpace(req.Text) != "" && req.tuning.shortReply.MatchString(strings.TrimSpace(req.Text))
+		trimmedText := strings.TrimSpace(req.Text)
+		short = trimmedText != "" && req.tuning.shortReply.MatchString(trimmedText)
 	}
 	short = len(req.Images) == 0 && short
 	useDirect := req.ForceDirect || req.Offline || short || (!e.Config.PELEnabled && !req.ForcePEL)
@@ -1129,8 +1130,11 @@ func attributedHistoryText(req TurnRequest, sender string, role ai.Role, text st
 	}
 	if name == "" {
 		for _, line := range req.Turn.Recent {
-			if line.SenderJID == sender && strings.TrimSpace(line.Name) != "" {
-				name = strings.TrimSpace(line.Name)
+			if line.SenderJID != sender {
+				continue
+			}
+			if trimmed := strings.TrimSpace(line.Name); trimmed != "" {
+				name = trimmed
 			}
 		}
 	}
@@ -1218,6 +1222,19 @@ func replyBlockInput(q *QuotedContext) *composer.ReplyContextInput {
 // v1 wrote assistant turns as "model" (rhinService.js:346); anything unknown
 // falls back to user so a provider never receives an invalid role.
 func normalizeStoredRole(role string) ai.Role {
+	// Exact canonical fastpath: stored roles are written lowercase by this
+	// engine and by v1 ("model"), so an exact match needs no trim/lower scan.
+	// Anything else keeps the original Unicode normalization below.
+	switch role {
+	case "system":
+		return ai.RoleSystem
+	case "user":
+		return ai.RoleUser
+	case "assistant", "model":
+		return ai.RoleAssistant
+	case "tool":
+		return ai.RoleTool
+	}
 	switch ai.Role(strings.ToLower(strings.TrimSpace(role))) {
 	case ai.RoleSystem:
 		return ai.RoleSystem

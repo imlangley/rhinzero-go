@@ -146,19 +146,18 @@ func RenderImage(in Input) (*image.NRGBA, error) {
 	draw.Draw(canvas, canvas.Bounds(), background, image.Point{}, draw.Src)
 
 	// Drawing faces at the actual device size (reference rasterises glyphs
-	// after ctx.scale, so this is equivalent).
+	// after ctx.scale, so this is equivalent). Faces of equal size render
+	// identical glyphs, so the header shares the quote face and the menu
+	// shares the body face instead of parsing the same size twice.
 	dBod := faceAt(17 * S * l.fit)
 	dQuote := faceAt(13 * S * l.fit)
 	dQuoteName := faceAt(12.5 * S * l.fit)
-	dHeader := faceAt(13 * S * l.fit)
 	dMeta := faceAt(11 * S * l.fit)
-	dMenu := faceAt(17 * S * l.fit)
+	dHeader, dMenu := dQuote, dBod
 	defer dBod.Close()
 	defer dQuote.Close()
 	defer dQuoteName.Close()
-	defer dHeader.Close()
 	defer dMeta.Close()
-	defer dMenu.Close()
 
 	drawPill(canvas, background, l)
 	drawBubble(canvas, l, m, dHeader, dQuoteName, dQuote, dBod, dMeta)
@@ -176,16 +175,16 @@ func measure(in Input) (*metrics, error) {
 		return nil, errors.New("quote: empty text")
 	}
 
-	// Measurement faces, pre-fit, matching the Canvas2D measure pass.
+	// Measurement faces, pre-fit, matching the Canvas2D measure pass. The
+	// header and quote share one 13pt face; the width is size-only.
 	mBody := faceAt(17 * S)
 	mQuote := faceAt(13 * S)
 	mQuoteName := faceAt(12.5 * S)
-	mHeader := faceAt(13 * S)
 	mMeta := faceAt(11 * S)
+	mHeader := mQuote
 	defer mBody.Close()
 	defer mQuote.Close()
 	defer mQuoteName.Close()
-	defer mHeader.Close()
 	defer mMeta.Close()
 
 	ts := strings.TrimSpace(in.Timestamp)
@@ -193,7 +192,7 @@ func measure(in Input) (*metrics, error) {
 		ts = "19.42" // reference default
 	}
 	// Incoming direction only: no ticks, no edited or forwarded badge.
-	metaW := measureText(mMeta, ts)
+	metaW := textWidth(mMeta, ts)
 	spacerW := metaW + 14*S
 
 	m := &metrics{hasHeader: in.Group, hasQuote: in.Quote != nil, ts: ts}
@@ -212,7 +211,7 @@ func measure(in Input) (*metrics, error) {
 			m.hasHeader = false
 		} else {
 			m.sender = name
-			groupW = measureText(mHeader, name)
+			groupW = textWidth(mHeader, name)
 			if m.hasQuote {
 				m.groupH = 20 * S
 			} else {
@@ -229,7 +228,7 @@ func measure(in Input) (*metrics, error) {
 			qText = " " // reference falls back to a single space
 		}
 		m.quoteLines = wrapRich(qText, maxInnerW-22*S, mQuote, 15*S, 2)
-		qSenderW := measureText(mQuoteName, m.qName)
+		qSenderW := textWidth(mQuoteName, m.qName)
 		maxQLineW := 0.0
 		for _, ln := range m.quoteLines {
 			if w := measureRich(ln, mQuote, 15*S); w > maxQLineW {
@@ -320,7 +319,7 @@ func drawPill(dst, bg *image.NRGBA, l layout) {
 	shadow := image.NewNRGBA(image.Rect(0, 0, plusD*2, plusD*2))
 	fillDisc(shadow, float64(plusD)+float64(l.W(-3.5*S)), float64(plusD)+float64(l.W(1.5*S)), float64(plusD)/2, color.NRGBA{R: 14, G: 14, B: 16, A: 190})
 	shadow = imaging.Blur(shadow, 9*S*l.fit)
-	draw.Draw(dst, image.Rect(plusX-plusD, plusY-plusD, plusX+plusD, plusY+plusD), shadow, image.Point{}, draw.Over)
+	blitOver(dst, image.Rect(plusX-plusD, plusY-plusD, plusX+plusD, plusY+plusD), shadow, image.Point{})
 	fillDisc(dst, cx, cy, float64(plusD)/2, color.NRGBA{R: 72, G: 72, B: 75, A: 255})
 	arm := 5.8 * S * l.fit
 	stroke := 2.1 * S * l.fit
@@ -351,7 +350,7 @@ func drawBubble(dst *image.NRGBA, l layout, m *metrics, dHeader, dQuoteName, dQu
 		fillRounded(dst, qrect, l.W(9*S), color.NRGBA{R: 0, G: 0, B: 0, A: 64}, draw.Over)
 		barW := l.W(3.5 * S)
 		inset := l.W(9*S) / 2
-		draw.Draw(dst, image.Rect(qx, qy+inset, qx+barW, qy+int(qh)-inset), &image.Uniform{C: cQuote}, image.Point{}, draw.Over)
+		fillOver(dst, image.Rect(qx, qy+inset, qx+barW, qy+int(qh)-inset), cQuote)
 		qTextColor := color.NRGBA{R: 255, G: 255, B: 255, A: 199}
 		textTop := 10.0
 		if m.qName != "" {
@@ -373,7 +372,7 @@ func drawBubble(dst *image.NRGBA, l layout, m *metrics, dHeader, dQuoteName, dQu
 
 	metaRight := float64(bx+bw) - float64(l.W(11*S))
 	metaBase := float64(by+bh) - float64(l.W(6.5*S))
-	drawTextPx(dst, dMeta, m.ts, metaRight-measureText(dMeta, m.ts), metaBase, cMeta)
+	drawTextPx(dst, dMeta, m.ts, metaRight-textWidth(dMeta, m.ts), metaBase, cMeta)
 }
 
 func drawMenuAt(dst, bg *image.NRGBA, l layout, m *metrics, face font.Face) {
@@ -399,8 +398,8 @@ func drawMenuAt(dst, bg *image.NRGBA, l layout, m *metrics, face font.Face) {
 	for _, row := range rows {
 		if row.icon == "divider" {
 			dy := l.Y(rowY + 9*S)
-			draw.Draw(dst, image.Rect(l.X(24*S), dy, l.X(menuW-24*S), l.Y(rowY+9*S+1*S)),
-				&image.Uniform{C: color.NRGBA{R: 255, G: 255, B: 255, A: 28}}, image.Point{}, draw.Over)
+			fillOver(dst, image.Rect(l.X(24*S), dy, l.X(menuW-24*S), l.Y(rowY+9*S+1*S)),
+				color.NRGBA{R: 255, G: 255, B: 255, A: 28})
 			rowY += dividerH
 			continue
 		}
@@ -423,19 +422,28 @@ func drawEmojiClipped(dst *image.NRGBA, clip image.Rectangle, g string, x, y, si
 	if r.Empty() {
 		return
 	}
-	draw.Draw(dst, r, img, image.Point{X: r.Min.X - x, Y: r.Min.Y - y}, draw.Over)
+	blitOver(dst, r, img, image.Point{X: r.Min.X - x, Y: r.Min.Y - y})
 }
 
 func drawTextPx(dst *image.NRGBA, f font.Face, s string, x, baseline float64, c color.NRGBA) {
 	if s == "" {
 		return
 	}
-	d := &font.Drawer{Dst: dst, Src: &image.Uniform{C: c}, Face: f, Dot: fixed.P(int(math.Round(x)), int(math.Round(baseline)))}
-	d.DrawString(s)
-}
-
-func measureText(f font.Face, s string) float64 {
-	return float64(font.MeasureString(f, supported(f, s))) / 64
+	// Same rune walk as font.Drawer.DrawString (kern, glyph, advance), but the
+	// glyph mask is blended by glyphOver instead of the generic NRGBA path.
+	dot := fixed.P(int(math.Round(x)), int(math.Round(baseline)))
+	prev := rune(-1)
+	for _, r := range s {
+		if prev >= 0 {
+			dot.X += f.Kern(prev, r)
+		}
+		dr, mask, mp, advance, _ := f.Glyph(dot, r)
+		if !dr.Empty() {
+			glyphOver(dst, dr, c, mask, mp)
+		}
+		dot.X += advance
+		prev = r
+	}
 }
 
 // fillRounded paints a rounded rectangle exactly once per pixel. The previous
@@ -466,7 +474,12 @@ func fillRounded(dst *image.NRGBA, r image.Rectangle, radius int, c color.NRGBA,
 				inset = radius - int(math.Round(dx))
 			}
 		}
-		draw.Draw(dst, image.Rect(r.Min.X+inset, y, r.Max.X-inset, y+1), u, image.Point{}, op)
+		row := image.Rect(r.Min.X+inset, y, r.Max.X-inset, y+1)
+		if op == draw.Over {
+			fillOver(dst, row, c)
+			continue
+		}
+		draw.Draw(dst, row, u, image.Point{}, op)
 	}
 }
 
