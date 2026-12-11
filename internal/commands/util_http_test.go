@@ -23,6 +23,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // ── registration / alias contract (v1 source) ──────────────────────────────
@@ -591,7 +592,7 @@ func TestViewOnceSendsOnlyToInvokingChat(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	rec := &recMedia{}
 	u.deps.Media = rec
-	inner := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: strPtr("image/png")}}
+	inner := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")}}
 	quoted := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}}
 	const invoking = "1111@g.us"
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{

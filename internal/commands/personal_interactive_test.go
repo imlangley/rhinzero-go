@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,15 +81,6 @@ func nativeListRowIDs(t *testing.T, msg *waE2E.Message) []string {
 	return ids
 }
 
-func containsString(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
-}
-
 // personalListTapEvent is the real inbound a phone sends when a list row is
 // chosen; ingest.Normalize turns the row id back into a command.
 func personalListTapEvent(msgID, rowID string, group bool) *events.Message {
@@ -135,7 +127,7 @@ func TestPersonalChecklistTapLedgerRealDispatch(t *testing.T) {
 		t.Fatalf("list = %v", got)
 	}
 	rows := nativeListRowIDs(t, h.lastPager(t).msg)
-	if !containsString(rows, ".checklist show "+c.ChecklistID) {
+	if !slices.Contains(rows, ".checklist show "+c.ChecklistID) {
 		t.Fatalf("list rows = %v, want a show row for %s", rows, c.ChecklistID)
 	}
 	if got := h.tap(t, "pl-2", ".checklist show "+c.ChecklistID, false); got != dispatch.ResultOK {
@@ -144,7 +136,7 @@ func TestPersonalChecklistTapLedgerRealDispatch(t *testing.T) {
 	showRows := nativeListRowIDs(t, h.lastPager(t).msg)
 	doneID := ".checklist done " + c.ChecklistID + " 1"
 	deleteID := ".checklist deleteitem " + c.ChecklistID + " 2"
-	if !containsString(showRows, doneID) || !containsString(showRows, deleteID) {
+	if !slices.Contains(showRows, doneID) || !slices.Contains(showRows, deleteID) {
 		t.Fatalf("detail rows = %v, want %q and %q", showRows, doneID, deleteID)
 	}
 
@@ -223,7 +215,7 @@ func TestPersonalChecklistDetailPaginationGaps(t *testing.T) {
 	if !strings.Contains(body1, "item-01") || !strings.Contains(body1, "item-03") || !strings.Contains(body1, "Halaman: 1/5") {
 		t.Fatalf("page 1 body = %q", body1)
 	}
-	if rows := nativeListRowIDs(t, h.lastPager(t).msg); !containsString(rows, ".checklist deleteitem "+c.ChecklistID+" 3") {
+	if rows := nativeListRowIDs(t, h.lastPager(t).msg); !slices.Contains(rows, ".checklist deleteitem "+c.ChecklistID+" 3") {
 		t.Fatalf("page 1 rows lost the stable position 3: %v", rows)
 	}
 

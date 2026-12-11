@@ -883,29 +883,6 @@ func (w *waAdapter) GroupSetOpen(ctx context.Context, groupJID string, locked bo
 	return nil
 }
 
-func (w *waAdapter) GroupParticipants(ctx context.Context, groupJID string) ([]string, error) {
-	jid, err := types.ParseJID(groupJID)
-	if err != nil {
-		return nil, fmt.Errorf("wa adapter: parse group jid: %w", err)
-	}
-	info, err := w.client.GetGroupInfo(ctx, jid)
-	if err != nil {
-		return nil, fmt.Errorf("wa adapter: group info: %w", err)
-	}
-	return participantJIDs(info.Participants), nil
-}
-
-// participantJIDs maps group participants to their device-stripped send
-// addresses. p.JID is the primary send-address (LID or phone); ToNonAD removes
-// any device suffix so admin/mention matching against phone JIDs holds.
-func participantJIDs(ps []types.GroupParticipant) []string {
-	out := make([]string, len(ps))
-	for i, p := range ps {
-		out[i] = p.JID.ToNonAD().String()
-	}
-	return out
-}
-
 // ── dispatch.GroupInspector ────────────────────────────────────────────────
 
 // IsGroupAdmin resolves both admin flags from one GetGroupInfo round-trip.

@@ -73,9 +73,6 @@ func (f *fakeEnforcement) GroupInviteLink(context.Context, string, bool) (string
 	return "", nil
 }
 func (f *fakeEnforcement) GroupSetOpen(context.Context, string, bool) error { return nil }
-func (f *fakeEnforcement) GroupParticipants(context.Context, string) ([]string, error) {
-	return nil, nil
-}
 func (f *fakeEnforcement) GroupKick(_ context.Context, group, user string) error {
 	f.kicked = append(f.kicked, [2]string{group, user})
 	return f.kickErr

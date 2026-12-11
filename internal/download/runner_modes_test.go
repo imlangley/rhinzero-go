@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -119,10 +120,10 @@ func TestRunnerDisabledModesDropCookieAndProxy(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	call := fe.lastCall()
-	if contains(call.Args, "--cookies") {
+	if slices.Contains(call.Args, "--cookies") {
 		t.Errorf("disabled cookies still passed --cookies: %v", call.Args)
 	}
-	if contains(call.Args, proxy) {
+	if slices.Contains(call.Args, proxy) {
 		t.Errorf("disabled proxy still passed the proxy URL: %v", call.Args)
 	}
 	if v, ok := argValue(call.Args, "--proxy"); !ok || v != "" {
@@ -141,13 +142,13 @@ func TestRunnerDisabledModesDropCookieAndProxy(t *testing.T) {
 		t.Fatalf("gallery run: %v", err)
 	}
 	gcall := gfe.lastCall()
-	if contains(gcall.Args, "--cookies") {
+	if slices.Contains(gcall.Args, "--cookies") {
 		t.Errorf("disabled gallery cookies still passed --cookies: %v", gcall.Args)
 	}
-	if contains(gcall.Args, proxy) {
+	if slices.Contains(gcall.Args, proxy) {
 		t.Errorf("disabled gallery proxy still passed the proxy URL: %v", gcall.Args)
 	}
-	if !contains(gcall.Args, "extractor.proxy-env=false") {
+	if !slices.Contains(gcall.Args, "extractor.proxy-env=false") {
 		t.Errorf("gallery must disable proxy env lookup: %v", gcall.Args)
 	}
 	if !gcall.DisableProxy || gcall.ProxyURL != "" {

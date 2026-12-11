@@ -385,10 +385,7 @@ type bridgeGroupActions struct{ link string }
 func (g bridgeGroupActions) GroupInviteLink(context.Context, string, bool) (string, error) {
 	return g.link, nil
 }
-func (bridgeGroupActions) GroupSetOpen(context.Context, string, bool) error { return nil }
-func (bridgeGroupActions) GroupParticipants(context.Context, string) ([]string, error) {
-	return nil, nil
-}
+func (bridgeGroupActions) GroupSetOpen(context.Context, string, bool) error   { return nil }
 func (bridgeGroupActions) GroupKick(context.Context, string, string) error    { return nil }
 func (bridgeGroupActions) GroupAdd(context.Context, string, string) error     { return nil }
 func (bridgeGroupActions) GroupPromote(context.Context, string, string) error { return nil }

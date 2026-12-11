@@ -69,14 +69,12 @@ type RuntimeCfg struct {
 	LinkPreview      bool           `json:"linkpreview"`
 	Welcome          string         `json:"welcome"`
 	Prefixes         []string       `json:"prefixes"`
-	SimilarCmd       bool           `json:"similarCmd"`
 	AIVoice          string         `json:"ai_voice"`
 	AIConfig         AIFileCfg      `json:"ai_config"`
 	Ephemeral        int            `json:"ephemeral"`
 	EphemeralGroup   int            `json:"ephemeralGroup"`
 	EphemeralPrivate int            `json:"ephemeralPrivate"`
 	AffinityTiers    map[string]int `json:"affinity_tiers"`
-	First            FirstCfg       `json:"first"`
 	Menu             MenuCfg        `json:"menu"`
 	// Call is v1 cfg.call {block, reject} (index.js:641 — anti-call policy).
 	Call CallCfg `json:"call,omitempty"`
@@ -149,18 +147,42 @@ type AIFileCfg struct {
 	CompactionTokenThreshold   int    `json:"compaction_token_threshold"`
 	MaxHistoryTokens           int    `json:"max_history_tokens"`
 	RecentMessagesAfterCompact int    `json:"recent_messages_after_compact"`
-	SessionTimeoutMin          int    `json:"session_timeout_min"`
 	MaxToolRounds              int    `json:"max_tool_rounds"`
 	ShortReplyPattern          string `json:"short_reply_pattern"`
-	ErrorMsgQuota              string `json:"error_msg_quota"`
-	ErrorMsgGeneral            string `json:"error_msg_general"`
+
+	extras map[string]json.RawMessage // keys inside "ai_config" outside the known set
 }
 
-type FirstCfg struct {
-	AutoAI struct {
-		Max   int `json:"max"`
-		Delay int `json:"delay"`
-	} `json:"autoai"`
+var aiFileKnownKeys = map[string]bool{
+	"compaction_token_threshold": true, "max_history_tokens": true,
+	"recent_messages_after_compact": true, "max_tool_rounds": true,
+	"short_reply_pattern": true,
+}
+
+// UnmarshalJSON decodes known AI tuning fields and keeps every other
+// "ai_config" key verbatim, so a v1 file's unmodelled settings survive a save.
+func (c *AIFileCfg) UnmarshalJSON(data []byte) error {
+	type alias AIFileCfg
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	extras, err := extractExtras(data, aiFileKnownKeys)
+	if err != nil {
+		return err
+	}
+	*c = AIFileCfg(a)
+	c.extras = extras
+	return nil
+}
+
+func (c AIFileCfg) MarshalJSON() ([]byte, error) {
+	type alias AIFileCfg
+	knownRaw, err := json.Marshal(alias(c))
+	if err != nil {
+		return nil, err
+	}
+	return mergeIntoRawObject(knownRaw, c.extras)
 }
 
 type MenuCfg struct {
@@ -197,9 +219,9 @@ var rootKnownKeys = map[string]bool{
 var cfgKnownKeys = map[string]bool{
 	"public": true, "ai_interactive": true, "autotyping": true, "autoreadsw": true,
 	"autoreadpc": true, "autoreadgc": true, "linkpreview": true, "welcome": true,
-	"batch_style": true, "prefixes": true, "similarCmd": true, "ai_voice": true, "ai_config": true,
+	"batch_style": true, "prefixes": true, "ai_voice": true, "ai_config": true,
 	"ephemeral": true, "ephemeralGroup": true, "ephemeralPrivate": true,
-	"affinity_tiers": true, "first": true, "menu": true,
+	"affinity_tiers": true, "menu": true,
 	// Typed in this struct (see the field comments above) — explicit so the
 	// extras map only carries keys the struct does not model.
 	"call": true, "reactsw": true, "private_auto_ai_guard": true,

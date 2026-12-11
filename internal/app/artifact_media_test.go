@@ -21,6 +21,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestW5CaptureTurnMediaOnACK(t *testing.T) {
@@ -111,9 +112,9 @@ func TestW5DownloadMediaUsesTrustedSibling(t *testing.T) {
 	sibling := ingest.Envelope{
 		ChatJID: "c", SenderJID: "u", MessageID: "sib",
 		Media: ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/webm", Size: 10},
-		Raw:   &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/sibling")}},
+		Raw:   &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: proto.String("/v1/media/sibling")}},
 	}
-	child := ingest.Envelope{ChatJID: "c", SenderJID: "u", MessageID: "parent", Raw: &waE2E.Message{Conversation: ptrString(".sticker")}}
+	child := ingest.Envelope{ChatJID: "c", SenderJID: "u", MessageID: "parent", Raw: &waE2E.Message{Conversation: proto.String(".sticker")}}
 	var got whatsmeow.DownloadableMessage
 	w := &waAdapter{download: okDownload(webmPayload, &got)}
 	ctx := dispatch.WithTrustedInput(context.Background(), dispatch.TrustedInput{Source: &sibling})
@@ -142,7 +143,7 @@ func TestW5CaptureTurnText(t *testing.T) {
 	reg := ai.NewArtifactRegistry(chat, user, "turn", time.Hour)
 	ctx := ai.WithArtifactRegistry(context.Background(), reg)
 	ctx = ai.WithArtifactCapture(ctx, []string{"text"})
-	captureTurnText(ctx, &waE2E.Message{Conversation: ptrString("halo dunia transkrip")})
+	captureTurnText(ctx, &waE2E.Message{Conversation: proto.String("halo dunia transkrip")})
 	if reg.Revision() == 0 {
 		t.Fatal("delivered text was not captured")
 	}
@@ -152,7 +153,7 @@ func TestW5CaptureTurnText(t *testing.T) {
 	}
 	// Empty text is not captured.
 	reg2 := ai.NewArtifactRegistry(chat, user, "turn2", time.Hour)
-	captureTurnText(ai.WithArtifactRegistry(context.Background(), reg2), &waE2E.Message{Conversation: ptrString("  ")})
+	captureTurnText(ai.WithArtifactRegistry(context.Background(), reg2), &waE2E.Message{Conversation: proto.String("  ")})
 	if reg2.Revision() != 0 {
 		t.Fatal("empty text was captured")
 	}

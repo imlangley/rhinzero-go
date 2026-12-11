@@ -312,10 +312,14 @@ func TestGroupRosterFromInfo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse device jid: %v", err)
 	}
+	lidDev, err := types.ParseJID("999000:14@lid")
+	if err != nil {
+		t.Fatalf("parse LID device jid: %v", err)
+	}
 	gi := &types.GroupInfo{JID: types.NewJID("120363000000000001", types.GroupServer), Participants: []types.GroupParticipant{
 		{JID: dev, DisplayName: "Budi"},
 		{JID: types.NewJID("62811", types.DefaultUserServer), DisplayName: "Budi dup"},
-		{JID: types.NewJID("999000", types.HiddenUserServer), DisplayName: "Lid User"},
+		{JID: lidDev, DisplayName: "Lid User"},
 		{JID: types.NewJID("120363000000000001", types.GroupServer)},
 	}}
 	roster := groupRosterFromInfo(gi)

@@ -43,10 +43,6 @@ func (g *matrixGroupTransport) GroupSetOpen(ctx context.Context, _ string, locke
 	return nil
 }
 
-func (g *matrixGroupTransport) GroupParticipants(context.Context, string) ([]string, error) {
-	return nil, nil
-}
-
 func (g *matrixGroupTransport) IsGroupAdmin(context.Context, string, string) (bool, bool, error) {
 	return true, true, nil
 }

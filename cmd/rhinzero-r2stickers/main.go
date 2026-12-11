@@ -668,36 +668,27 @@ func isOpusOgg(b []byte) bool {
 // helpers: a complete RIFF walk, then a bounded decode for a still image. An
 // animated WebP (which x/image/webp cannot decode) is structural-only.
 func validateWebP(b []byte) (bool, error) {
-	if len(b) < 12 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
+	end, ok := mediaimage.WebPDeclaredEnd(b)
+	if !ok {
 		return false, errors.New("not a WebP container")
 	}
-	if int64(binary.LittleEndian.Uint32(b[4:8]))+8 != int64(len(b)) {
+	if end != len(b) {
 		return false, errors.New("truncated WebP container")
 	}
-	animated, frame, off := false, false, 12
-	for {
-		if off+8 > len(b) {
-			if off != len(b) {
-				return false, errors.New("truncated WebP chunk header")
-			}
-			break
-		}
-		fourcc := string(b[off : off+4])
-		size := int64(binary.LittleEndian.Uint32(b[off+4 : off+8]))
-		next := int64(off) + 8 + size + size&1
-		if next <= int64(off) || next > int64(len(b)) {
-			return false, errors.New("malformed WebP chunk")
-		}
-		switch fourcc {
-		case "ANIM", "ANMF":
+	animated, frame := false, false
+	complete := mediaimage.WebPChunks(b, end, func(c mediaimage.WebPChunk) bool {
+		switch c.FourCC {
+		case "ANIM":
 			animated = true
-			if fourcc == "ANMF" {
-				frame = true
-			}
+		case "ANMF":
+			animated, frame = true, true
 		case "VP8 ", "VP8L":
 			frame = true
 		}
-		off = int(next)
+		return true
+	})
+	if !complete {
+		return false, errors.New("malformed WebP chunk")
 	}
 	if !frame {
 		return false, errors.New("WebP carries no frame")

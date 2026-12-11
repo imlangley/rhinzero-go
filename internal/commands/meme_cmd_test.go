@@ -15,6 +15,7 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 // runMemeHandler dispatches one maker command against a fresh fake media
@@ -243,7 +244,7 @@ func TestStickerViewOnceCurrentAndQuoted(t *testing.T) {
 		{"quoted", &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text: &command,
 			ContextInfo: &waE2E.ContextInfo{
-				StanzaID:      strPtr("QUOTED1"),
+				StanzaID:      proto.String("QUOTED1"),
 				QuotedMessage: viewOnceImage(),
 			},
 		}}, false, true},

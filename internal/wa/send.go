@@ -25,6 +25,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/sticker"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 	"go.mau.fi/whatsmeow"
@@ -439,57 +440,51 @@ func validateJPEGThumbnail(kind MediaKind, thumb []byte) error {
 
 // webpIsAnimated reports whether a WebP container declares or carries
 // animation. The chunk walk mirrors validateSoundWebP without requiring the
-// animation to be complete: ordinary stickers only need the proto flag.
+// animation to be complete: ordinary stickers only need the proto flag. The
+// RIFF size field is ignored, as it always was on this send-path probe.
 func webpIsAnimated(data []byte) bool {
-	if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+	if _, ok := mediaimage.WebPDeclaredEnd(data); !ok {
 		return false
 	}
-	for off := 12; off+8 <= len(data); {
-		n := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
-		end := off + 8 + n + n%2
-		if n < 0 || end > len(data) {
-			return false
-		}
-		switch string(data[off : off+4]) {
+	animated := false
+	mediaimage.WebPChunks(data, len(data), func(c mediaimage.WebPChunk) bool {
+		switch c.FourCC {
 		case "ANIM", "ANMF":
-			return true
+			animated = true
 		case "VP8X":
-			if n >= 1 && data[off+8]&0x02 != 0 {
-				return true
-			}
+			animated = len(c.Data) >= 1 && c.Data[0]&0x02 != 0
 		}
-		off = end
-	}
-	return false
+		return !animated
+	})
+	return animated
 }
 
 // validateSoundWebP checks complete animation chunks, not a substring match.
 func validateSoundWebP(data []byte) error {
-	if len(data) < 12 || int64(binary.LittleEndian.Uint32(data[4:8]))+8 != int64(len(data)) {
+	end, ok := mediaimage.WebPDeclaredEnd(data)
+	if !ok || end != len(data) {
 		return fmt.Errorf("wa: truncated sound sticker WebP")
 	}
-	animated, frames, duration := false, 0, uint64(0)
-	for off := 12; off < len(data); {
-		if len(data)-off < 8 {
-			return fmt.Errorf("wa: truncated WebP chunk")
-		}
-		n := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
-		end := off + 8 + n + n%2
-		if end > len(data) {
-			return fmt.Errorf("wa: truncated WebP chunk payload")
-		}
-		switch string(data[off : off+4]) {
+	animated, frames, short, duration := false, 0, false, uint64(0)
+	complete := mediaimage.WebPChunks(data, end, func(c mediaimage.WebPChunk) bool {
+		switch c.FourCC {
 		case "ANIM":
-			animated = n == 6
+			animated = len(c.Data) == 6
 		case "ANMF":
-			if n < 24 {
-				return fmt.Errorf("wa: empty WebP animation frame")
+			if len(c.Data) < 24 {
+				short = true
+				return false
 			}
-			p := off + 8
-			duration += uint64(data[p+12]) | uint64(data[p+13])<<8 | uint64(data[p+14])<<16
+			duration += uint64(c.Data[12]) | uint64(c.Data[13])<<8 | uint64(c.Data[14])<<16
 			frames++
 		}
-		off = end
+		return true
+	})
+	if short {
+		return fmt.Errorf("wa: empty WebP animation frame")
+	}
+	if !complete {
+		return fmt.Errorf("wa: truncated WebP chunk payload")
 	}
 	if !animated || frames == 0 || duration == 0 || duration > 10000 {
 		return fmt.Errorf("wa: sound sticker requires animation of 1..10000 ms")

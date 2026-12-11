@@ -72,7 +72,7 @@ func TestDownloadMediaViewOnceMissingCryptoUnavailable(t *testing.T) {
 	}
 	image := func(key, enc []byte) *waE2E.Message {
 		return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-			DirectPath: ptrString("/v1/media/viewonce"), MediaKey: key, FileEncSHA256: enc,
+			DirectPath: proto.String("/v1/media/viewonce"), MediaKey: key, FileEncSHA256: enc,
 		}}
 	}
 	cases := []struct {
@@ -121,7 +121,7 @@ func TestDownloadMediaViewOnceMissingCryptoUnavailable(t *testing.T) {
 				Quoted: &ingest.QuotedMessage{
 					Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/jpeg"},
 					RawQuoted: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-						DirectPath: ptrString("/v1/media/viewonce"), ViewOnce: proto.Bool(true),
+						DirectPath: proto.String("/v1/media/viewonce"), ViewOnce: proto.Bool(true),
 					}},
 				},
 			},
@@ -150,7 +150,7 @@ func TestDownloadMediaViewOnceMissingCryptoUnavailable(t *testing.T) {
 func TestDownloadMediaViewOnceValidCryptoDownloads(t *testing.T) {
 	leaf := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: &waE2E.Message{
 		ImageMessage: &waE2E.ImageMessage{
-			DirectPath: ptrString("/v1/media/viewonce"), MediaKey: []byte{1}, FileEncSHA256: []byte{2},
+			DirectPath: proto.String("/v1/media/viewonce"), MediaKey: []byte{1}, FileEncSHA256: []byte{2},
 		},
 	}}}
 	called := false
@@ -175,7 +175,7 @@ func TestDownloadMediaViewOnceValidCryptoDownloads(t *testing.T) {
 // TestDownloadMediaOrdinaryMissingCryptoStillDownloads keeps the guard scoped
 // to view-once: ordinary media without keys keeps the existing behavior.
 func TestDownloadMediaOrdinaryMissingCryptoStillDownloads(t *testing.T) {
-	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: ptrString("/v1/media/ordinary")}}
+	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: proto.String("/v1/media/ordinary")}}
 	called := false
 	w := &waAdapter{download: func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		called = true
@@ -199,7 +199,7 @@ func TestDownloadMediaOrdinaryMissingCryptoStillDownloads(t *testing.T) {
 // auth, cancellation, timeouts and crypto mismatch must keep their real cause
 // and never be swallowed into a "media unavailable" hint.
 func TestDownloadMediaErrorClassification(t *testing.T) {
-	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: ptrString("/v1/media/leaf")}}
+	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: proto.String("/v1/media/leaf")}}
 	cases := []struct {
 		name        string
 		downloadErr error

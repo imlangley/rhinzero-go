@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -255,7 +256,7 @@ func TestMediaFireScrapeFetchesAndSendsDocument(t *testing.T) {
 	if got := msgr.lastReact(); got != download.ReactSuccess {
 		t.Fatalf("final reaction = %q, want %q", got, download.ReactSuccess)
 	}
-	if !contains(msgr.reacts, download.ReactPending) {
+	if !slices.Contains(msgr.reacts, download.ReactPending) {
 		t.Fatalf("pending reaction missing: %v", msgr.reacts)
 	}
 	doc, ok := media.lastDoc()
@@ -301,7 +302,7 @@ func TestMediaFireDocumentFailureEmitsErrorNotSuccess(t *testing.T) {
 	if got := msgr.lastReact(); got != download.ReactError {
 		t.Fatalf("reaction = %q, want error", got)
 	}
-	if contains(msgr.reacts, download.ReactSuccess) {
+	if slices.Contains(msgr.reacts, download.ReactSuccess) {
 		t.Fatalf("success reaction leaked on failure: %v", msgr.reacts)
 	}
 	if !cc.MediaFailed() {
@@ -510,7 +511,7 @@ func TestSpotifyLargeAudioDocumentFailureNoRetry(t *testing.T) {
 	if got := msgr.lastReact(); got != download.ReactError {
 		t.Fatalf("reaction = %q, want error", got)
 	}
-	if contains(msgr.reacts, download.ReactSuccess) {
+	if slices.Contains(msgr.reacts, download.ReactSuccess) {
 		t.Fatalf("success reaction leaked: %v", msgr.reacts)
 	}
 	if !cc.MediaFailed() {
@@ -1095,15 +1096,6 @@ func TestDocumentMimeMapping(t *testing.T) {
 			t.Errorf("documentMime(%q) = %q, want %q", in, got, want)
 		}
 	}
-}
-
-func contains(xs []string, want string) bool {
-	for _, x := range xs {
-		if x == want {
-			return true
-		}
-	}
-	return false
 }
 
 func TestDownloadExtraCopyHidesEnvAndLeadingSpaces(t *testing.T) {

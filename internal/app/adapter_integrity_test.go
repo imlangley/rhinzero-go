@@ -2,8 +2,8 @@ package app
 
 // adapter_integrity_test.go — focused, hermetic tests for the transport
 // integrity fixes in adapter.go: revoke sender classification (own vs foreign),
-// group-mutation error/partial-result handling, participant device-stripping,
-// bot-leave identity matching, and the bounded download path. No live socket.
+// group-mutation error/partial-result handling, bot-leave identity matching,
+// and the bounded download path. No live socket.
 
 import (
 	"bytes"
@@ -248,25 +248,6 @@ func TestGroupMemberMutationValidatesBoundary(t *testing.T) {
 	}
 }
 
-// ── GroupParticipants / participantJIDs ─────────────────────────────────────
-
-// TestParticipantJIDsNormalized proves participant addresses are device-stripped
-// (so admin/mention matching against phone JIDs holds) for both PN and LID.
-func TestParticipantJIDsNormalized(t *testing.T) {
-	pnDev := mustJID(t, "628999999999:14@s.whatsapp.net")
-	lidDev := mustJID(t, "20998877665544:0@lid")
-	got := participantJIDs([]types.GroupParticipant{{JID: pnDev}, {JID: lidDev}})
-	want := []string{"628999999999@s.whatsapp.net", "20998877665544@lid"}
-	if len(got) != len(want) {
-		t.Fatalf("len = %d, want %d", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("participant[%d] = %q, want %q", i, got[i], want[i])
-		}
-	}
-}
-
 // ── forgetOnBotLeave ────────────────────────────────────────────────────────
 
 // TestForgetOnBotLeaveLIDIdentity proves a leave event carrying the bot's LID
@@ -318,7 +299,7 @@ func TestDownloadMediaRejectsOversizeByMetadata(t *testing.T) {
 	env := ingest.Envelope{
 		MessageID: "m1",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: 17 << 20},
-		Raw:       &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/fake-oversize")}},
+		Raw:       &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: proto.String("/v1/media/fake-oversize")}},
 	}
 	_, _, err := w.downloadMedia(context.Background(), env)
 	if err == nil || !strings.Contains(err.Error(), "too large") {
@@ -338,7 +319,7 @@ func TestDownloadMediaRejectsOversizeByLength(t *testing.T) {
 	env := ingest.Envelope{
 		MessageID: "m1",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaAudio, MimeType: "audio/mpeg", Size: 10},
-		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{DirectPath: ptrString("/v1/media/fake-audio")}},
+		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{DirectPath: proto.String("/v1/media/fake-audio")}},
 	}
 	_, _, err := w.downloadMedia(context.Background(), env)
 	if err == nil || !strings.Contains(err.Error(), "too large") {
@@ -356,7 +337,7 @@ func TestDownloadMediaMagicMimeAuthoritative(t *testing.T) {
 	env := ingest.Envelope{
 		MessageID: "m1",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/jpeg"},
-		Raw:       &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: ptrString("/v1/media/fake-img")}},
+		Raw:       &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: proto.String("/v1/media/fake-img")}},
 	}
 	if _, mime, err := w.downloadMedia(context.Background(), env); err != nil || mime != "image/png" {
 		t.Fatalf("mime = %q err = %v, want sniffed image/png", mime, err)
@@ -369,7 +350,7 @@ func TestDownloadMediaMagicMimeAuthoritative(t *testing.T) {
 	env = ingest.Envelope{
 		MessageID: "m2",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaAudio, MimeType: "audio/amr"},
-		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{DirectPath: ptrString("/v1/media/fake-amr")}},
+		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{DirectPath: proto.String("/v1/media/fake-amr")}},
 	}
 	if _, mime, err := w.downloadMedia(context.Background(), env); err != nil || mime != "audio/amr" {
 		t.Fatalf("mime = %q err = %v, want declared audio/amr fallback", mime, err)

@@ -12,6 +12,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 // pngPayload is a minimal valid PNG header (http.DetectContentType → image/png).
@@ -34,8 +35,8 @@ func okDownload(payload []byte, got *whatsmeow.DownloadableMessage) func(context
 // a fallback only), and errors (never empty+nil, so the command layer refunds)
 // when no media is present.
 func TestDownloadMediaSelection(t *testing.T) {
-	quoted := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: ptrString("/v1/media/fake-quoted")}}
-	attached := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/fake-attached")}}
+	quoted := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: proto.String("/v1/media/fake-quoted")}}
+	attached := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: proto.String("/v1/media/fake-attached")}}
 	env := ingest.Envelope{
 		MessageID: "m1",
 		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/webm"},
@@ -117,7 +118,7 @@ func TestDownloadMediaSelection(t *testing.T) {
 
 	// 6) A view-once PTV quote wins over the current leaf and downloads its
 	// typed VideoMessage (PTV is a view-once video, so the same kind/cap apply).
-	ptv := &waE2E.VideoMessage{DirectPath: ptrString("/v1/media/fake-ptv"), MediaKey: []byte{1}, FileEncSHA256: []byte{2}}
+	ptv := &waE2E.VideoMessage{DirectPath: proto.String("/v1/media/fake-ptv"), MediaKey: []byte{1}, FileEncSHA256: []byte{2}}
 	quotedPtv := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{
 		Message: &waE2E.Message{PtvMessage: ptv},
 	}}
@@ -333,7 +334,7 @@ func TestSelectDownloadable(t *testing.T) {
 			"image",
 		},
 		{"ptv", &waE2E.Message{PtvMessage: ptv}, "ptv"},
-		{"text only", &waE2E.Message{Conversation: ptrString("hi")}, ""},
+		{"text only", &waE2E.Message{Conversation: proto.String("hi")}, ""},
 		{"nil", nil, ""},
 	}
 	for _, tc := range cases {
@@ -372,8 +373,6 @@ func TestSelectDownloadable(t *testing.T) {
 		})
 	}
 }
-
-func ptrString(s string) *string { return &s }
 
 // TestRevokeMessageRequiresOwnSender pins the merged revoke contract: our own
 // phone/LID resolve to FromMe, a verified foreign sender is allowed (group

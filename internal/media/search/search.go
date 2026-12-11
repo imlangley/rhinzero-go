@@ -193,7 +193,7 @@ func postGuarded(ctx context.Context, base *http.Client, req Request) ([]byte, e
 	if err != nil {
 		// *url.Error echoes the request URL (query/key); strip it while
 		// keeping the wrapped cause so errors.Is still matches ctx/sentinels.
-		return nil, fmt.Errorf("search: fetch: %w", sanitizeURLError(err))
+		return nil, fmt.Errorf("search: fetch: %w", aitools.SanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -208,19 +208,6 @@ func postGuarded(ctx context.Context, base *http.Client, req Request) ([]byte, e
 		return nil, fmt.Errorf("search: response exceeded %d bytes", req.MaxBytes)
 	}
 	return body, nil
-}
-
-// sanitizeURLError strips a *url.Error's URL (which carries the query string
-// and any key) while keeping the wrapped cause so errors.Is still matches
-// context.Canceled/DeadlineExceeded and the ai/tools sentinels.
-func sanitizeURLError(err error) error {
-	for {
-		var ue *url.Error
-		if !errors.As(err, &ue) {
-			return err
-		}
-		err = ue.Err
-	}
 }
 
 // ClientOptions is the copyable input for NewClient (Client itself carries a
@@ -475,7 +462,7 @@ func (c *Client) redact(err error) error {
 // carries the origin-locked redirect policy so the parent's shared client is
 // never mutated.
 //
-// Errors never carry the URL or the token: sanitizeURLError strips the
+// Errors never carry the URL or the token: ai/tools.SanitizeURLError strips the
 // *url.Error URL (and redact removes any secret that slipped through).
 func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map[string]string, body io.Reader, maxBytes int) ([]byte, int, error) {
 	if maxBytes <= 0 {
@@ -509,7 +496,7 @@ func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, c.redact(fmt.Errorf("search: pixiv transport: %w", sanitizeURLError(err)))
+		return nil, 0, c.redact(fmt.Errorf("search: pixiv transport: %w", aitools.SanitizeURLError(err)))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))

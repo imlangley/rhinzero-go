@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,15 +56,6 @@ func touchMTime(t *testing.T, path string, add time.Duration) {
 	if err := os.Chtimes(path, future, future); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func contains(args []string, want string) bool {
-	for _, a := range args {
-		if a == want {
-			return true
-		}
-	}
-	return false
 }
 
 // --- Queue -----------------------------------------------------------------
@@ -267,7 +259,7 @@ func TestCookieCacheNoSourcesIsNoop(t *testing.T) {
 func TestBuildYTDLPArgsCommonFlags(t *testing.T) {
 	args := BuildYTDLPArgs("https://example.com/watch?v=1", t.TempDir(), YTDLPOptions{})
 	for _, want := range []string{"--no-playlist", "--max-filesize", "150M", "--ignore-config"} {
-		if !contains(args, want) {
+		if !slices.Contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
 		}
 	}
@@ -285,21 +277,21 @@ func TestBuildYTDLPArgsCommonFlags(t *testing.T) {
 func TestBuildYTDLPArgsAudio(t *testing.T) {
 	args := BuildYTDLPArgs("https://example.com/watch?v=1", t.TempDir(), YTDLPOptions{Kind: "audio"})
 	for _, want := range []string{"-f", "bestaudio/best", "-x", "--audio-format", "m4a", "--audio-quality", "5"} {
-		if !contains(args, want) {
+		if !slices.Contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
 		}
 	}
-	if contains(args, "--merge-output-format") {
+	if slices.Contains(args, "--merge-output-format") {
 		t.Errorf("audio must not carry video merge flag: %v", args)
 	}
 }
 
 func TestBuildYTDLPArgsYouTube(t *testing.T) {
 	args := BuildYTDLPArgs("https://www.youtube.com/watch?v=abc", t.TempDir(), YTDLPOptions{MaxHeight: 1080})
-	if !contains(args, "--extractor-args") {
+	if !slices.Contains(args, "--extractor-args") {
 		t.Errorf("YouTube must carry --extractor-args: %v", args)
 	}
-	if !contains(args, "--merge-output-format") {
+	if !slices.Contains(args, "--merge-output-format") {
 		t.Errorf("YouTube video must carry --merge-output-format: %v", args)
 	}
 	joined := strings.Join(args, " ")
@@ -310,14 +302,14 @@ func TestBuildYTDLPArgsYouTube(t *testing.T) {
 
 func TestBuildYTDLPArgsNonYouTubeVideo(t *testing.T) {
 	args := BuildYTDLPArgs("https://example.com/v/123", t.TempDir(), YTDLPOptions{MaxHeight: 480})
-	if contains(args, "--extractor-args") {
+	if slices.Contains(args, "--extractor-args") {
 		t.Errorf("non-YouTube must not carry --extractor-args: %v", args)
 	}
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "height<=480") {
 		t.Errorf("max height cap not applied: %s", joined)
 	}
-	if contains(args, "--merge-output-format") {
+	if slices.Contains(args, "--merge-output-format") {
 		t.Errorf("non-YouTube must not force mp4 merge: %v", args)
 	}
 }
@@ -329,10 +321,10 @@ func TestBuildYTDLPArgsProxyAndCookies(t *testing.T) {
 		CookiesDir: dir,
 		ProxyURL:   "http://proxy.local:8080",
 	})
-	if !contains(args, "--proxy") || !contains(args, "http://proxy.local:8080") {
+	if !slices.Contains(args, "--proxy") || !slices.Contains(args, "http://proxy.local:8080") {
 		t.Errorf("--proxy flag missing: %v", args)
 	}
-	if !contains(args, "--cookies") {
+	if !slices.Contains(args, "--cookies") {
 		t.Errorf("--cookies flag missing: %v", args)
 	}
 }
@@ -349,7 +341,7 @@ func TestBuildGalleryDLArgsCommonFlags(t *testing.T) {
 		"--filename", "{category}_{id}_{num}.{extension}",
 		"--write-metadata",
 	} {
-		if !contains(args, want) {
+		if !slices.Contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
 		}
 	}
@@ -359,7 +351,7 @@ func TestBuildGalleryDLArgsCommonFlags(t *testing.T) {
 	// v1 galleryDl.js:414 uses --write-metadata for bounded caption sidecars;
 	// it writes JSON next to media and does NOT disable downloading.
 	for _, disabled := range []string{"--print", "--no-part"} {
-		if contains(args, disabled) {
+		if slices.Contains(args, disabled) {
 			t.Errorf("unsafe/non-downloading flag %s", disabled)
 		}
 	}
@@ -372,10 +364,10 @@ func TestBuildGalleryDLArgsProxyAndCookies(t *testing.T) {
 		CookiesDir: dir,
 		ProxyURL:   "http://proxy.local:8080",
 	})
-	if !contains(args, "--proxy") || !contains(args, "http://proxy.local:8080") {
+	if !slices.Contains(args, "--proxy") || !slices.Contains(args, "http://proxy.local:8080") {
 		t.Errorf("--proxy flag missing: %v", args)
 	}
-	if !contains(args, "--cookies") {
+	if !slices.Contains(args, "--cookies") {
 		t.Errorf("--cookies flag missing: %v", args)
 	}
 }
@@ -398,7 +390,7 @@ func TestYTDLPRunnerRunCapturesPrintedFile(t *testing.T) {
 	if call.Binary != YTDLPBinary {
 		t.Errorf("binary = %q", call.Binary)
 	}
-	if !contains(call.Args, "--no-playlist") {
+	if !slices.Contains(call.Args, "--no-playlist") {
 		t.Errorf("args missing --no-playlist: %v", call.Args)
 	}
 	if call.Timeout != ytdlpTimeoutMs {
@@ -423,7 +415,7 @@ func TestGalleryDLRunnerRunUsesFinishedFile(t *testing.T) {
 	if call.Binary != GalleryDLBinary {
 		t.Errorf("binary = %q", call.Binary)
 	}
-	if contains(call.Args, "--print") {
+	if slices.Contains(call.Args, "--print") {
 		t.Errorf("args disable download: %v", call.Args)
 	}
 	if call.Timeout != galleryDLTimeoutMs {
@@ -496,7 +488,7 @@ func TestBuildYTDLPArgsJSRuntime(t *testing.T) {
 	t.Setenv("YTDLP_CONCURRENT_FRAGMENTS", "8")
 	args := BuildYTDLPArgs("https://youtu.be/x", t.TempDir(), YTDLPOptions{})
 	for _, want := range []string{"--js-runtimes", "node:/usr/bin/node", "-N", "8"} {
-		if !contains(args, want) {
+		if !slices.Contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
 		}
 	}

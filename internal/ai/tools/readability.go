@@ -40,7 +40,7 @@ func safeFetchHTML(ctx context.Context, c *Catalog, rawURL string, maxBytes int)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("tools: fetch: %w", sanitizeURLError(err))
+		return nil, "", fmt.Errorf("tools: fetch: %w", SanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

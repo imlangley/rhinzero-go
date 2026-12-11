@@ -1868,23 +1868,6 @@ func (a *App) sendAntiDelete(ctx context.Context, wiring *pendingWiring, env ing
 	return true
 }
 
-// PurgeAntiDeleteHistory drops every retained antidelete leaf (shutdown). The
-// parent-owned App.shutdown should call this after the scheduler stops; until
-// then the cache is bounded and TTL'd, so it can never become a group archive.
-func (a *App) PurgeAntiDeleteHistory() {
-	a.mu.Lock()
-	wiring := a.pending
-	a.mu.Unlock()
-	if wiring != nil && wiring.antidelete != nil {
-		wiring.antidelete.purgeAll()
-	}
-	// view-once payloads stay in SQLite: a graceful shutdown must not delete a
-	// still-valid row, only the TTL/caps do that.
-	if wiring != nil {
-		wiring.aiGroup.purge("")
-	}
-}
-
 // sameJID compares two JIDs by their non-AD, namespace-preserving form. A
 // malformed input FAILS CLOSED (false) rather than comparing a discarded-error
 // partial parse, and the Server (namespace) is part of the key, so the same

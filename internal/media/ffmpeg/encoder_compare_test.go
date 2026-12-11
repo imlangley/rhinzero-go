@@ -34,6 +34,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -812,7 +813,7 @@ func TestEncoderCompareHelpers(t *testing.T) {
 			t.Fatalf("full lossy args: %v", full)
 		}
 		enc := cwebpArgs(false, false, "", 80, 4, -1)
-		if containsStr(enc, "-resize") {
+		if slices.Contains(enc, "-resize") {
 			t.Fatalf("encode-only must not resize: %v", enc)
 		}
 		preset := cwebpArgs(true, true, "icon", 0, 0, 6)
@@ -830,16 +831,16 @@ func TestEncoderCompareHelpers(t *testing.T) {
 			t.Fatalf("full icon args: %v", fullIcon)
 		}
 		encIcon := ffmpegArgs(false, "icon")
-		if containsStr(encIcon, "-vf") {
+		if slices.Contains(encIcon, "-vf") {
 			t.Fatalf("encode-only must not resize: %v", encIcon)
 		}
 		none := ffmpegArgs(true, "none-m4")
-		pi, mi := indexOfStr(none, "-preset"), indexOfStr(none, "-method")
+		pi, mi := slices.Index(none, "-preset"), slices.Index(none, "-method")
 		if pi < 0 || mi < 0 || pi > mi || !hasSeq(none, "-preset", "none", "-method", "4") {
 			t.Fatalf("preset none must precede method: %v", none)
 		}
 		lossless := ffmpegArgs(false, "lossless-m0")
-		if !hasSeq(lossless, "-lossless", "1", "-method", "0") || containsStr(lossless, "-vf") {
+		if !hasSeq(lossless, "-lossless", "1", "-method", "0") || slices.Contains(lossless, "-vf") {
 			t.Fatalf("lossless encode-only args: %v", lossless)
 		}
 	})
@@ -875,15 +876,4 @@ func hasSeq(args []string, seq ...string) bool {
 		}
 	}
 	return false
-}
-
-func containsStr(args []string, s string) bool { return indexOfStr(args, s) >= 0 }
-
-func indexOfStr(args []string, s string) int {
-	for i, a := range args {
-		if a == s {
-			return i
-		}
-	}
-	return -1
 }

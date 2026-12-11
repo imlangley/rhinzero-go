@@ -205,8 +205,6 @@ type GroupActionTransport interface {
 	GroupInviteLink(ctx context.Context, groupJID string, reset bool) (string, error)
 	// GroupSetOpen opens (locked==false) or closes (locked==true) the group.
 	GroupSetOpen(ctx context.Context, groupJID string, locked bool) error
-	// GroupParticipants returns the current participant JIDs.
-	GroupParticipants(ctx context.Context, groupJID string) ([]string, error)
 	// GroupKick / GroupAdd / GroupPromote / GroupDemote mutate membership+ranks.
 	GroupKick(ctx context.Context, groupJID, userJID string) error
 	GroupAdd(ctx context.Context, groupJID, userJID string) error

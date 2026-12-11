@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,7 +97,7 @@ func TestCookieMissingExplicitFallsBack(t *testing.T) {
 // the voice-note plan asks for (codec parity, not m4a re-labelled as voice).
 func TestAudioFormatOpusForVoice(t *testing.T) {
 	args := BuildYTDLPArgs("https://example.com/a", t.TempDir(), YTDLPOptions{Kind: "audio", AudioFmt: "opus"})
-	if !contains(args, "opus") {
+	if !slices.Contains(args, "opus") {
 		t.Errorf("opus audio format missing: %v", args)
 	}
 	if got := args[len(args)-1]; got != "https://example.com/a" {

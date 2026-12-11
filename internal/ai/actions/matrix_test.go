@@ -6,7 +6,10 @@ package actions
 // test fails if any offered action is unclassified, so the matrix cannot silently
 // drift when the catalog changes.
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // validArtifactKinds is the closed set of artifact kinds a spec may declare.
 var validArtifactKinds = map[string]bool{
@@ -70,10 +73,10 @@ func TestCompositionCoreFamilies(t *testing.T) {
 		bySource[d.Source] = d
 	}
 	consumes := func(source, kind string) bool {
-		return contains(bySource[source].Consumes, kind)
+		return slices.Contains(bySource[source].Consumes, kind)
 	}
 	produces := func(source, kind string) bool {
-		return contains(bySource[source].Produces, kind)
+		return slices.Contains(bySource[source].Produces, kind)
 	}
 
 	// URL producers feed URL consumers (download/search).
@@ -121,13 +124,4 @@ func TestCompositionCoreFamilies(t *testing.T) {
 	if !consumes("tourl", "image") || !produces("tourl", "url") {
 		t.Error("tourl must consume media and produce url")
 	}
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }

@@ -13,6 +13,7 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestStickerUnavailableMediaIsNoWork proves the no-work contract for a frame
@@ -109,12 +110,12 @@ func TestStickerRealUnwrappedViewOnceProcessed(t *testing.T) {
 	}
 	imageLeaf := func() *waE2E.Message {
 		return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-			Caption: strPtr(".s"), Mimetype: strPtr("image/jpeg"), DirectPath: strPtr("/v1/media/vo-image"),
+			Caption: proto.String(".s"), Mimetype: proto.String("image/jpeg"), DirectPath: proto.String("/v1/media/vo-image"),
 		}}
 	}
 	videoLeaf := func() *waE2E.Message {
 		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
-			Caption: strPtr(".s"), Mimetype: strPtr("video/mp4"), DirectPath: strPtr("/v1/media/vo-video"),
+			Caption: proto.String(".s"), Mimetype: proto.String("video/mp4"), DirectPath: proto.String("/v1/media/vo-video"),
 		}}
 	}
 	videoBytes := soundVideoFixture(t, 1, false)
@@ -141,8 +142,8 @@ func TestStickerRealUnwrappedViewOnceProcessed(t *testing.T) {
 		{
 			name: "quoted video .s",
 			evt: &events.Message{Info: info("VO-QUOTED"), Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-				Text:        strPtr(".s"),
-				ContextInfo: &waE2E.ContextInfo{StanzaID: strPtr("QUOTED1"), QuotedMessage: viewOnce(videoLeaf())},
+				Text:        proto.String(".s"),
+				ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("QUOTED1"), QuotedMessage: viewOnce(videoLeaf())},
 			}}},
 			wantViewOnce: false,
 			wantQuoted:   true,

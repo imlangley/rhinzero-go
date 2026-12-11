@@ -900,18 +900,18 @@ var errStopWalk = errors.New("ffmpeg: stop frame walk")
 // riffEnd returns the RIFF-declared end offset when the container declares a
 // valid size that fits the buffer, else ok=false (truncated or malformed).
 func riffEnd(src []byte) (int, bool) {
-	if len(src) < 12 || string(src[0:4]) != "RIFF" || string(src[8:12]) != "WEBP" {
+	end, ok := mediaimage.WebPDeclaredEnd(src)
+	if !ok || end < 12 || end > len(src) {
 		return 0, false
 	}
-	declared := 8 + int(binary.LittleEndian.Uint32(src[4:8]))
-	if declared < 12 || declared > len(src) {
-		return 0, false
-	}
-	return declared, true
+	return end, true
 }
 
 // isAnimatedWebP reports whether src is a RIFF/WEBP container with animation
 // chunks. It reads container structure only — no pixel decoding.
+// It is a semantically distinct detector from WebPChunks: its payload bound
+// excludes the RIFF pad byte, so a final odd chunk without a pad is still
+// inspected (the original converter behavior is preserved).
 func isAnimatedWebP(src []byte) bool {
 	end, ok := riffEnd(src)
 	if !ok {
@@ -996,7 +996,9 @@ func walkAnimatedWebPFrames(ctx context.Context, src []byte, fn func(index, dela
 }
 
 // webPCanvasSize reads the VP8X canvas dimensions (24-bit width-1/height-1 +1).
-// It returns (0,0) when no VP8X is present.
+// It returns (0,0) when no VP8X is present. Like isAnimatedWebP this keeps the
+// original payload-only bound: a final odd chunk without its RIFF pad byte is
+// still inspected rather than dropped.
 func webPCanvasSize(src []byte) (int, int) {
 	off := 12
 	for off+8 <= len(src) {

@@ -524,7 +524,7 @@ func publicJSONRequestHeaders(ctx context.Context, c *Catalog, method, rawURL st
 	defer closeOwnedTransport(client.Transport)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("anime request: %w", sanitizeURLError(err))
+		return nil, 0, nil, fmt.Errorf("anime request: %w", SanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))

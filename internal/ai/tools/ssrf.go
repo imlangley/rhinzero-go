@@ -105,10 +105,10 @@ func defaultLookup(ctx context.Context, host string) ([]net.IP, error) {
 	return out, nil
 }
 
-// sanitizeURLError strips a *url.Error's URL, which carries the query string
+// SanitizeURLError strips a *url.Error's URL, which carries the query string
 // (and any key/token in it), while keeping the wrapped cause so errors.Is
 // still matches context and ErrPrivateAddress sentinels.
-func sanitizeURLError(err error) error {
+func SanitizeURLError(err error) error {
 	for {
 		var ue *url.Error
 		if !errors.As(err, &ue) {
@@ -365,7 +365,7 @@ func SafeFetchWithLookup(ctx context.Context, client *http.Client, rawURL string
 	if err != nil {
 		// *url.Error would echo the full URL (query/key); strip it but keep
 		// the cause so errors.Is still matches ctx and ErrPrivateAddress.
-		return nil, "", fmt.Errorf("tools: fetch: %w", sanitizeURLError(err))
+		return nil, "", fmt.Errorf("tools: fetch: %w", SanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 

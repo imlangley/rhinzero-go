@@ -150,15 +150,6 @@ func (c *antideleteCache) has(chat, msgID string) bool {
 	return ok
 }
 
-// purgeAll clears everything (shutdown).
-func (c *antideleteCache) purgeAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.chats = make(map[string]*antideleteChat)
-	c.chatOrder = nil
-	c.totalBytes = 0
-}
-
 func (c *antideleteCache) dropLocked(ch *antideleteChat, msgID string) {
 	e, ok := ch.index[msgID]
 	if !ok {

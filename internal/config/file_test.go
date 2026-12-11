@@ -362,6 +362,65 @@ func TestManagerConcurrentSnapshotUpdate(t *testing.T) {
 	}
 }
 
+// TestSaveFileAtomicPreservesUnmodelledV1Keys pins the round trip of v1 keys
+// this struct no longer models (cfg.similarCmd/first, ai_config session/error
+// settings plus unknown nested keys): a save must keep their semantic values
+// instead of dropping or zeroing them. Numbers are read back as JSON float64.
+func TestSaveFileAtomicPreservesUnmodelledV1Keys(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.json")
+	mustWrite(t, path, `{"botname":"x","cfg":{"similarCmd":true,"first":{"autoai":{"max":3,"delay":900}},"ai_config":{"compaction_token_threshold":90000,"session_timeout_min":20,"error_msg_quota":"q","error_msg_general":"g","future_ai":{"keep":1}}}}`)
+
+	loaded, _, err := LoadFileWithRecovery(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Cfg.extras["similarCmd"] == nil || loaded.Cfg.extras["first"] == nil {
+		t.Fatal("cfg-level unmodelled keys must be preserved as extras")
+	}
+	if loaded.Cfg.AIConfig.CompactionTokenThreshold != 90000 {
+		t.Fatalf("typed ai_config field = %d, want 90000", loaded.Cfg.AIConfig.CompactionTokenThreshold)
+	}
+	for _, key := range []string{"session_timeout_min", "error_msg_quota", "error_msg_general", "future_ai"} {
+		if loaded.Cfg.AIConfig.extras[key] == nil {
+			t.Fatalf("ai_config key %q missing from extras", key)
+		}
+	}
+
+	loaded.BotName = "renamed"
+	if err := SaveFileAtomic(path, loaded); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var round map[string]any
+	if err := json.Unmarshal(raw, &round); err != nil {
+		t.Fatalf("saved file invalid: %v", err)
+	}
+	cfg, _ := round["cfg"].(map[string]any)
+	if cfg["similarCmd"] != true {
+		t.Errorf("similarCmd = %v, want true", cfg["similarCmd"])
+	}
+	first, _ := cfg["first"].(map[string]any)
+	autoai, _ := first["autoai"].(map[string]any)
+	if autoai["max"] != float64(3) || autoai["delay"] != float64(900) {
+		t.Errorf("first.autoai = %v, want max 3 / delay 900", autoai)
+	}
+	ai, _ := cfg["ai_config"].(map[string]any)
+	if ai["compaction_token_threshold"] != float64(90000) {
+		t.Errorf("compaction_token_threshold = %v, want 90000", ai["compaction_token_threshold"])
+	}
+	if ai["session_timeout_min"] != float64(20) || ai["error_msg_quota"] != "q" || ai["error_msg_general"] != "g" {
+		t.Errorf("unmodelled ai_config values lost: %v", ai)
+	}
+	future, _ := ai["future_ai"].(map[string]any)
+	if future["keep"] != float64(1) {
+		t.Errorf("unknown ai_config key lost: %v", future)
+	}
+}
+
 func BenchmarkSnapshot(b *testing.B) {
 	m := NewManager("", &FileConfig{BotName: "bench"})
 	b.ReportAllocs()

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestNormalizePopulatesRaw checks that Envelope.Raw always holds the attached
@@ -11,9 +12,9 @@ import (
 // and that quoted media keeps its own RawQuoted untouched.
 func TestNormalizePopulatesRaw(t *testing.T) {
 	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-		Caption:    ptrStr(".sticker"),
-		Mimetype:   ptrStr("image/jpeg"),
-		FileLength: ptrU64(10),
+		Caption:    proto.String(".sticker"),
+		Mimetype:   proto.String("image/jpeg"),
+		FileLength: proto.Uint64(10),
 	}}
 
 	// Attached image, plain.
@@ -42,12 +43,12 @@ func TestNormalizePopulatesRaw(t *testing.T) {
 	}
 
 	// Quoted media: Raw is the attached (text) leaf; RawQuoted stays the quote.
-	quotedImg := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: ptrStr("image/jpeg")}}
+	quotedImg := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg")}}
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: ptrStr(".sticker"),
+		Text: proto.String(".sticker"),
 		ContextInfo: &waE2E.ContextInfo{
-			StanzaID:      ptrStr("QM1"),
-			Participant:   ptrStr("628123456789@s.whatsapp.net"),
+			StanzaID:      proto.String("QM1"),
+			Participant:   proto.String("628123456789@s.whatsapp.net"),
 			QuotedMessage: quotedImg,
 		},
 	}}

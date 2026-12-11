@@ -72,11 +72,17 @@ func TestAntideleteCacheChatByteBounds(t *testing.T) {
 	if len(c2.chats) != 0 {
 		t.Fatal("oversized leaf must not be stored")
 	}
-	// purgeChat / purgeAll clear.
-	c.purgeChat("g0@g.us")
-	c.purgeAll()
-	if len(c.chats) != 0 || c.totalBytes != 0 {
-		t.Fatalf("purgeAll left state: chats=%d bytes=%d", len(c.chats), c.totalBytes)
+	// purgeChat drops one retained chat and returns its bytes to the budget.
+	if c.chats["g39@g.us"] == nil {
+		t.Fatal("expected newest chat retained")
+	}
+	before := c.totalBytes
+	c.purgeChat("g39@g.us")
+	if c.chats["g39@g.us"] != nil {
+		t.Fatal("purgeChat kept the chat")
+	}
+	if c.totalBytes >= before {
+		t.Fatalf("purgeChat did not release bytes: %d -> %d", before, c.totalBytes)
 	}
 }
 

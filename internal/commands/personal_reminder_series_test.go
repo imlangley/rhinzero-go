@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -339,7 +340,7 @@ func TestPersonalRemindSeriesShowPrivacy(t *testing.T) {
 		".remind done " + occ.ReminderID + " 0",
 		".remind cancelseries " + seriesID,
 	} {
-		if !containsString(ids, want) {
+		if !slices.Contains(ids, want) {
 			t.Fatalf("show buttons = %v, want %q", ids, want)
 		}
 	}
@@ -500,7 +501,7 @@ func TestPersonalReminderShowButtonsMatchSupportedActions(t *testing.T) {
 				{tc.done, personalDoneVersionID(".", rid, 2)},
 				{tc.cancelSeri, personalCancelSeriesID(".", sid)},
 			} {
-				if got := containsString(ids, check.id); got != check.want {
+				if got := slices.Contains(ids, check.id); got != check.want {
 					t.Fatalf("id %q present=%v, want %v (outbound ids=%v)", check.id, got, check.want, ids)
 				}
 			}

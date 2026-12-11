@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"google.golang.org/protobuf/proto"
 )
 
 // ── v1-shaped source fixture ───────────────────────────────────────────────
@@ -29,8 +31,6 @@ type legacyFixtureItem struct {
 	DeclaredHash string
 	Path         string
 }
-
-func boolPtr(v bool) *bool { return &v }
 
 func legacyWaveform() string {
 	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 64))
@@ -396,7 +396,7 @@ func TestLegacyImportExcludesInvalidEntries(t *testing.T) {
 		wantImported int
 		check        func(*testing.T, LegacyImportReport)
 	}{
-		{name: "inactive", item: legacyFixtureItem{WebP: variantSticker(t, 51), Active: boolPtr(false)}, wantImported: 2, check: func(t *testing.T, r LegacyImportReport) {
+		{name: "inactive", item: legacyFixtureItem{WebP: variantSticker(t, 51), Active: proto.Bool(false)}, wantImported: 2, check: func(t *testing.T, r LegacyImportReport) {
 			if r.ImportedDisabled != 1 {
 				t.Fatalf("preserved inactive = %d", r.ImportedDisabled)
 			}
@@ -411,7 +411,7 @@ func TestLegacyImportExcludesInvalidEntries(t *testing.T) {
 				t.Fatalf("disabled missing = %d r2_pending = %d", r.DisabledMissing, r.R2Pending)
 			}
 		}},
-		{name: "inactive-missing-file", item: legacyFixtureItem{WebP: variantSticker(t, 63), Active: boolPtr(false), SkipFile: true}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
+		{name: "inactive-missing-file", item: legacyFixtureItem{WebP: variantSticker(t, 63), Active: proto.Bool(false), SkipFile: true}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
 			if r.DisabledMissing != 1 || r.MissingFile != 1 {
 				t.Fatalf("disabled missing = %d missing_file = %d", r.DisabledMissing, r.MissingFile)
 			}

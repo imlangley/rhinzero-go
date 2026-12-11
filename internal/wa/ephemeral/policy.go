@@ -45,9 +45,6 @@ const (
 // instead).
 var ErrZeroDurationForbidden = errors.New("ephemeral: zero duration is forbidden on group enable (server 400 bad-request); use SetGroupEphemeralOff")
 
-// ErrInvalidScope is returned when a toggle names an unknown scope.
-var ErrInvalidScope = errors.New("ephemeral: invalid scope (want all|group|private)")
-
 // GroupMeta is the subset of group metadata the policy needs.
 type GroupMeta struct {
 	JID        string

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestAIParityBareURLScan(t *testing.T) {
@@ -50,11 +51,11 @@ func TestAIParityBareURLScan(t *testing.T) {
 func TestNormalizeBareURLsCurrentAndQuote(t *testing.T) {
 	sender := userJID("628123456789")
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: ptrStr("cek youtu.be/current"),
+		Text: proto.String("cek youtu.be/current"),
 		ContextInfo: &waE2E.ContextInfo{
-			StanzaID: ptrStr("q1"),
+			StanzaID: proto.String("q1"),
 			QuotedMessage: &waE2E.Message{
-				Conversation: ptrStr("lihat youtu.be/quoted"),
+				Conversation: proto.String("lihat youtu.be/quoted"),
 			},
 		},
 	}}

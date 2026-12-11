@@ -19,10 +19,14 @@
 //
 // Deliberate deviations, each with its reason:
 //
-//   - Text-first. v1 additionally renders a native select-list picker; this
-//     port uses the same explicit `.broadcast mode|target|confirm|batal`
-//     commands v1 already accepts as its own text fallback. No new visuals,
-//     carousel or interactive payload is invented here.
+//   - One complete reply per wizard step. The status/instructions live in the
+//     native message body, with the command-backed rows/buttons in the same
+//     payload. If the sender is absent or a payload cannot be built, the same
+//     body plus explicit commands is sent as text BEFORE any send; a native
+//     send failure returns its cause and is never replayed as text.
+//   - Paged native target rows use stable 1-based indexes into the session's
+//     group list across all pages, so every target stays tappable up to the
+//     bounded cap (broadcastMaxTargets), not only the first page.
 //   - Targets come ONLY from Deps.GroupLister.ListGroups (groups the bot has
 //     joined) and only numeric @g.us ids. v1 unions store chats + preferences,
 //     which can surface a chat the bot no longer participates in; joined groups
@@ -56,6 +60,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -293,6 +298,7 @@ type broadcastSession struct {
 	groups    []broadcastTarget
 	selected  []int
 	targets   []broadcastTarget
+	truncated bool
 	dryRun    bool
 	largeOK   bool
 	mediaData []byte
@@ -478,11 +484,7 @@ func (st *broadcastState) startDraft(ctx context.Context, cc *dispatch.CommandCo
 	if err := st.open(key, cc.Envelope, draft, dryRun); err != nil {
 		return err
 	}
-	if err := broadcastReply(ctx, cc, st.modePrompt(deps)); err != nil {
-		return err
-	}
-	broadcastSendModePicker(ctx, cc, deps)
-	return nil
+	return broadcastReplyMode(ctx, cc, deps, st.modePrompt(deps))
 }
 
 // open stores a fresh draft session, replacing any previous one for this
@@ -974,16 +976,11 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 	sess.groups = targets
 	sess.selected = nil
 	sess.targets = nil
+	sess.truncated = truncated
 	if err := st.set(key, sess); err != nil {
 		return err
 	}
-	if err := broadcastReply(ctx, cc, renderBroadcastTargetPrompt(mode, targets, truncated)); err != nil {
-		return err
-	}
-	if mode != broadcastModeSWGC {
-		broadcastSendTargetPicker(ctx, cc, deps, targets)
-	}
-	return nil
+	return st.replyTargetPicker(ctx, cc, deps, sess, 1)
 }
 
 func normalizeBroadcastMode(value string) (broadcastMode, bool, bool) {
@@ -1076,6 +1073,14 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		return fmt.Errorf("broadcast: %w", err)
 	}
 	choice := strings.ToLower(strings.TrimSpace(value))
+	pages := broadcastTargetPages(len(sess.groups))
+	if pageValue, ok := strings.CutPrefix(choice, "page "); ok {
+		page, valid := parseBroadcastIndex(strings.TrimSpace(pageValue))
+		if !valid || page < 1 || page > pages {
+			return &dispatch.UsageError{Message: fmt.Sprintf("Halaman target %d ga tersedia (maks %d).", page, pages)}
+		}
+		return st.replyTargetPicker(ctx, cc, deps, sess, page)
+	}
 	switch {
 	case choice == "selesai" || choice == "done" || choice == "lanjut" || choice == "next":
 		if len(sess.selected) == 0 {
@@ -1087,7 +1092,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		return broadcastReply(ctx, cc, "Pilihan target di-reset. Pakai *.broadcast target 1,3-5* atau *.broadcast target semua*.")
+		return st.replyTargetPicker(ctx, cc, deps, sess, 1)
 	case strings.HasPrefix(choice, "hapus "):
 		kind, indexes := parseBroadcastSelection(strings.TrimSpace(choice[len("hapus "):]), len(sess.groups))
 		if kind != "indexes" {
@@ -1097,7 +1102,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		return broadcastReply(ctx, cc, fmt.Sprintf("Target terpilih sekarang: %d. Pakai *.broadcast target selesai* kalau udah.", len(sess.selected)))
+		return st.replyTargetPicker(ctx, cc, deps, sess, broadcastPageForIndex(indexes[len(indexes)-1]))
 	}
 
 	kind, indexes := parseBroadcastSelection(value, len(sess.groups))
@@ -1110,11 +1115,11 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		if err := broadcastReply(ctx, cc, renderBroadcastMultiPick(sess.selected, sess.pickSelected())); err != nil {
-			return err
+		page := 1
+		if len(indexes) > 0 {
+			page = broadcastPageForIndex(indexes[len(indexes)-1])
 		}
-		broadcastSendTargetPicker(ctx, cc, deps, sess.groups)
-		return nil
+		return st.replyTargetPicker(ctx, cc, deps, sess, page)
 	case "all":
 		return st.enterConfirm(ctx, cc, deps, key, sess, append([]broadcastTarget(nil), sess.groups...))
 	default:
@@ -1142,11 +1147,14 @@ func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.Command
 	if err := st.set(key, sess); err != nil {
 		return err
 	}
-	if err := broadcastReply(ctx, cc, renderBroadcastPreview(sess)); err != nil {
-		return err
-	}
-	broadcastSendConfirmPicker(ctx, cc, deps)
-	return nil
+	body := renderBroadcastPreview(sess)
+	prefix := menuPrefix(cc.Envelope.Prefix)
+	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
+		return interactive.BuildNativeFlowQuickReplies("Preview Broadcast", body, "", []interactive.QuickReply{
+			{Title: "Kirim", ID: prefix + "broadcast confirm y"},
+			{Title: "Batal", ID: prefix + "broadcast batal"},
+		})
+	}, body)
 }
 
 // parseBroadcastSelection ports v1 parseTargetSelection
@@ -1686,92 +1694,152 @@ func joinBroadcastCaption(caption, footer string) string {
 	return strings.TrimRight(caption, " \t\r\n") + footer
 }
 
-// ── interactive pickers (text is always sent first) ───────────────────────
+// ── interactive pickers (one complete message per wizard step) ─────────────
 
-// broadcastSendModePicker adds native quick replies to the mode prompt. The
-// SWGC action is offered only when a group-status sender is wired; its target
-// step stays text-only because group-status publish has no picker surface.
-func broadcastSendModePicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps) {
-	prefix := menuPrefix(cc.Envelope.Prefix)
-	buttons := []interactive.QuickReply{
-		{Title: "Chat grup", ID: prefix + "broadcast mode chat"},
+// broadcastReplyInteractive sends ONE native message whose body carries the
+// complete status/instructions. The fallback runs only BEFORE any send when the
+// sender is absent or the payload cannot be built, so a request is never
+// answered twice. A native send failure returns its cause and is marked
+// no-retry: an ambiguous send is never replayed as text.
+func broadcastReplyInteractive(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, build func() (*waE2E.Message, error), fallback string) error {
+	if deps == nil || deps.InteractiveSender == nil {
+		return broadcastReply(ctx, cc, fallback)
 	}
+	msg, err := build()
+	if err != nil {
+		slog.Warn("broadcast_interactive_build_failed", "err", err.Error())
+		return broadcastReply(ctx, cc, fallback)
+	}
+	cc.MarkNoRetry()
+	if err := deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
+		return fmt.Errorf("broadcast interactive: %w", err)
+	}
+	return nil
+}
+
+// broadcastReplyMode delivers the mode step as one message. The SW grup action
+// is offered only when a group-status sender is wired, but both modes use the
+// same target picker afterwards — publishing has no native surface, choosing a
+// target does (v1 broadcastCommand.js:106-119).
+func broadcastReplyMode(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, body string) error {
+	prefix := menuPrefix(cc.Envelope.Prefix)
+	buttons := []interactive.QuickReply{{Title: "Chat grup", ID: prefix + "broadcast mode chat"}}
 	if _, ok := groupStatusSender(deps); ok {
 		buttons = append(buttons, interactive.QuickReply{Title: "SW grup", ID: prefix + "broadcast mode swgc"})
 	}
 	buttons = append(buttons, interactive.QuickReply{Title: "Batal", ID: prefix + "broadcast batal"})
-	broadcastSendQuickReplies(ctx, cc, deps, "Broadcast", "Pilih tipe kirim.", buttons)
+	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
+		return interactive.BuildNativeFlowQuickReplies("Broadcast", body, "", buttons)
+	}, body)
 }
 
-// broadcastSendTargetPicker mirrors the framed target list as a native list.
-// Only the first broadcastMaxDisplayed rows are representable; the rest stay
-// text-only and remain typeable through the range syntax.
-func broadcastSendTargetPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, targets []broadcastTarget) {
-	if deps == nil || deps.InteractiveSender == nil || len(targets) == 0 {
-		return
+// broadcastTargetPages reports how many bounded 50-row pages the picker needs.
+func broadcastTargetPages(total int) int {
+	if total <= 0 {
+		return 1
 	}
-	msg, err := broadcastTargetListMessage(menuPrefix(cc.Envelope.Prefix), targets)
-	if err != nil {
-		slog.Warn("broadcast_interactive_build_failed", "step", "target", "err", err.Error())
-		return
-	}
-	if err := deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
-		slog.Warn("broadcast_interactive_send_failed", "step", "target", "err", err.Error())
-	}
+	return (total + broadcastMaxDisplayed - 1) / broadcastMaxDisplayed
 }
 
-// broadcastTargetListMessage renders the same first-50 targets the framed text
-// list shows. Rows carry only title+id; no description field exists by design.
-func broadcastTargetListMessage(prefix string, targets []broadcastTarget) (*waE2E.Message, error) {
-	rows := make([]interactive.ListRow, 0, broadcastMaxDisplayed)
-	for i, target := range targets {
-		if i >= broadcastMaxDisplayed {
-			break
-		}
+func broadcastPageForIndex(index int) int {
+	if index < 0 {
+		return 1
+	}
+	return index/broadcastMaxDisplayed + 1
+}
+
+// broadcastTargetPageActions returns the page's row ids and the action buttons
+// for that page. Row ids use the session's stable 1-based index, not a page-local
+// one, so a row keeps selecting the same group on every page.
+func broadcastTargetPageActions(prefix string, sess broadcastSession, page int) ([]interactive.ListRow, []interactive.QuickReply) {
+	pages := broadcastTargetPages(len(sess.groups))
+	start := (page - 1) * broadcastMaxDisplayed
+	end := min(start+broadcastMaxDisplayed, len(sess.groups))
+	rows := make([]interactive.ListRow, 0, end-start)
+	for i := start; i < end; i++ {
 		rows = append(rows, interactive.ListRow{
-			Title: clampRunes(broadcastTargetLabel(target), broadcastTargetRowRunes),
+			Title: clampRunes(broadcastTargetLabel(sess.groups[i]), broadcastTargetRowRunes),
 			RowID: fmt.Sprintf("%sbroadcast target %d", prefix, i+1),
 		})
 	}
-	sections := []interactive.ListSection{{
-		Title:          "Target Broadcast",
-		HighlightLabel: fmt.Sprintf("%d GRUP", len(rows)),
-		Rows:           rows,
-	}}
-	quickReplies := []interactive.QuickReply{
+	buttons := []interactive.QuickReply{
+		{Title: "Semua", ID: prefix + "broadcast target semua"},
 		{Title: "Selesai", ID: prefix + "broadcast target selesai"},
 		{Title: "Reset", ID: prefix + "broadcast target reset"},
 		{Title: "Batal", ID: prefix + "broadcast batal"},
 	}
-	return interactive.BuildListMessageWithActions(
-		"Target Broadcast", "Pilih target broadcast.", "Target", "", sections, quickReplies, nil)
+	if page > 1 {
+		buttons = append(buttons, interactive.QuickReply{
+			Title: "Sebelumnya", ID: fmt.Sprintf("%sbroadcast target page %d", prefix, page-1),
+		})
+	}
+	if page < pages {
+		buttons = append(buttons, interactive.QuickReply{
+			Title: "Berikutnya", ID: fmt.Sprintf("%sbroadcast target page %d", prefix, page+1),
+		})
+	}
+	return rows, buttons
 }
 
-// broadcastSendConfirmPicker adds Kirim/Batal quick replies after the preview.
-// The >50 second confirmation deliberately stays text-only.
-func broadcastSendConfirmPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps) {
+// renderBroadcastTargetPage is the complete body of one target step: mode,
+// selected count, this page's numbered groups, page position and instructions.
+// The same string is the text fallback when native actions are unavailable.
+func renderBroadcastTargetPage(sess broadcastSession, page int) string {
+	start := (page - 1) * broadcastMaxDisplayed
+	end := min(start+broadcastMaxDisplayed, len(sess.groups))
+	lines := []string{
+		uiFact("Mode", broadcastModeLabel(sess.mode)),
+		uiFact("Total grup", fmt.Sprint(len(sess.groups))),
+		"Pilih target:",
+	}
+	for i := start; i < end; i++ {
+		mark := " "
+		if slices.Contains(sess.selected, i) {
+			mark = "*"
+		}
+		lines = append(lines, fmt.Sprintf("%s %d. %s", mark, i+1, broadcastTargetLabel(sess.groups[i])))
+	}
+	if pages := broadcastTargetPages(len(sess.groups)); pages > 1 {
+		lines = append(lines, uiFact("Halaman", fmt.Sprintf("%d/%d", page, pages)))
+		if page > 1 {
+			lines = append(lines, uiCommand(fmt.Sprintf(".broadcast target page %d", page-1)))
+		}
+		if page < pages {
+			lines = append(lines, uiCommand(fmt.Sprintf(".broadcast target page %d", page+1)))
+		}
+	}
+	if sess.truncated {
+		lines = append(lines, fmt.Sprintf("Daftar dibatasi %d grup.", len(sess.groups)))
+	}
+	if len(sess.selected) > 0 {
+		lines = append(lines, fmt.Sprintf("Target terpilih: %d.", len(sess.selected)))
+	}
+	lines = append(lines,
+		"Ketuk grup di daftar, atau "+uiCommand(".broadcast target 1,3-5")+".",
+		uiCommand(".broadcast target semua")+" untuk semua, "+
+			uiCommand(".broadcast target selesai")+" buat lanjut, "+
+			uiCommand(".broadcast target reset")+" buat ulang.")
+	return uiCard("TARGET BROADCAST", lines...)
+}
+
+// replyTargetPicker sends one complete target step for the requested page.
+func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession, page int) error {
+	if len(sess.groups) == 0 {
+		return &dispatch.UsageError{Message: "Tidak ada group valid buat target broadcast ini."}
+	}
+	pages := broadcastTargetPages(len(sess.groups))
+	if page < 1 || page > pages {
+		return &dispatch.UsageError{Message: fmt.Sprintf("Halaman target %d ga tersedia (maks %d).", page, pages)}
+	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	broadcastSendQuickReplies(ctx, cc, deps, "Preview Broadcast", "Kirim broadcast ini?", []interactive.QuickReply{
-		{Title: "Kirim", ID: prefix + "broadcast confirm y"},
-		{Title: "Batal", ID: prefix + "broadcast batal"},
-	})
-}
-
-// broadcastSendQuickReplies builds and sends one quick-reply picker. Builder or
-// send errors are logged and ignored: the text prompt already went out, so an
-// interactive failure never fails or blocks the broadcast.
-func broadcastSendQuickReplies(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, header, body string, buttons []interactive.QuickReply) {
-	if deps == nil || deps.InteractiveSender == nil {
-		return
-	}
-	msg, err := interactive.BuildNativeFlowQuickReplies(header, body, "", buttons)
-	if err != nil {
-		slog.Warn("broadcast_interactive_build_failed", "err", err.Error())
-		return
-	}
-	if err := deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
-		slog.Warn("broadcast_interactive_send_failed", "err", err.Error())
-	}
+	body := renderBroadcastTargetPage(sess, page)
+	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
+		rows, buttons := broadcastTargetPageActions(prefix, sess, page)
+		return interactive.BuildListMessageWithActions(
+			"Target Broadcast", body, "Pilih target", "",
+			[]interactive.ListSection{{Title: "Target Broadcast", HighlightLabel: fmt.Sprintf("%d GRUP", len(rows)), Rows: rows}},
+			buttons, nil)
+	}, body)
 }
 
 // ── rendering (v1 broadcastInteractive.js bodies) ──────────────────────────
@@ -1789,40 +1857,6 @@ func (st *broadcastState) modePrompt(deps *Deps) string {
 	}
 	lines = append(lines, "Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
 	return uiCard("BROADCAST", lines...)
-}
-
-func renderBroadcastTargetPrompt(mode broadcastMode, targets []broadcastTarget, truncated bool) string {
-	lines := []string{
-		uiFact("Mode", broadcastModeLabel(mode)),
-		"Pilih target:",
-	}
-	for i, target := range targets {
-		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf("... dan %d grup lainnya", len(targets)-i))
-			break
-		}
-		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
-	}
-	if truncated {
-		lines = append(lines, fmt.Sprintf("(dibatasi %d grup)", broadcastMaxTargets))
-	}
-	lines = append(lines, "Pakai *.broadcast target <nomor/range>* atau *.broadcast target semua*")
-	return uiCard("TARGET BROADCAST", lines...)
-}
-
-func renderBroadcastMultiPick(selected []int, targets []broadcastTarget) string {
-	lines := []string{
-		fmt.Sprintf("Target terpilih: %d", len(selected)),
-	}
-	for i, target := range targets {
-		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf("... dan %d grup lainnya", len(targets)-i))
-			break
-		}
-		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
-	}
-	lines = append(lines, "Pakai *.broadcast target <nomor/range>*, *.broadcast target selesai*, atau *.broadcast target reset*")
-	return uiCard("TARGET BROADCAST", lines...)
 }
 
 func renderBroadcastPreview(sess broadcastSession) string {

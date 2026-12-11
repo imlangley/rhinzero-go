@@ -21,6 +21,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // ── duration parser (v1 parseTimeString) ───────────────────────────────────
@@ -560,7 +561,7 @@ func TestViewOnceNonViewOnceQuoteRejected(t *testing.T) {
 
 func TestViewOnceUnwrapsAndSends(t *testing.T) {
 	u, media, msgr := newTestUtilDeps(t)
-	inner := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: strPtr("image/png")}}
+	inner := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")}}
 	quoted := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{
 		ChatJID: "c", MessageID: "m", Command: "rvo",
@@ -581,7 +582,7 @@ func TestViewOnceDirectLeafSendsWithoutStore(t *testing.T) {
 		Quoted: &ingest.QuotedMessage{
 			Participant: "9999@s.whatsapp.net",
 			RawQuoted: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-				Mimetype: strPtr("image/png"), ViewOnce: boolPtr(true),
+				Mimetype: proto.String("image/png"), ViewOnce: proto.Bool(true),
 			}},
 		},
 	}, Reply: msgr}
@@ -611,7 +612,7 @@ func TestViewOnceLookupErrorPropagates(t *testing.T) {
 
 func TestViewOnceUsesRetainedPayload(t *testing.T) {
 	u, media, msgr := newTestUtilDeps(t)
-	stored := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: strPtr("image/png")}}
+	stored := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")}}
 	u.deps.ViewOnceLookup = func(_ context.Context, chat, stanza string) (*waE2E.Message, error) {
 		if chat != "c" || stanza != "VO1" {
 			t.Fatalf("lookup = %q/%q, want c/VO1", chat, stanza)
@@ -634,15 +635,15 @@ func viewOnceEnvelope(kind ingest.MediaKind) ingest.Envelope {
 	inner := &waE2E.Message{}
 	switch kind {
 	case ingest.MediaImage:
-		inner.ImageMessage = &waE2E.ImageMessage{Mimetype: strPtr("image/png")}
+		inner.ImageMessage = &waE2E.ImageMessage{Mimetype: proto.String("image/png")}
 	case ingest.MediaVideo:
-		inner.VideoMessage = &waE2E.VideoMessage{Mimetype: strPtr("video/mp4")}
+		inner.VideoMessage = &waE2E.VideoMessage{Mimetype: proto.String("video/mp4")}
 	case ingest.MediaGif:
-		inner.VideoMessage = &waE2E.VideoMessage{GifPlayback: boolPtr(true)}
+		inner.VideoMessage = &waE2E.VideoMessage{GifPlayback: proto.Bool(true)}
 	case ingest.MediaAudio:
 		inner.AudioMessage = &waE2E.AudioMessage{}
 	case ingest.MediaVoiceNote:
-		inner.AudioMessage = &waE2E.AudioMessage{PTT: boolPtr(true)}
+		inner.AudioMessage = &waE2E.AudioMessage{PTT: proto.Bool(true)}
 	case ingest.MediaDocument:
 		inner.DocumentMessage = &waE2E.DocumentMessage{}
 	case ingest.MediaSticker:
@@ -840,6 +841,3 @@ func TestViewOnceUnavailableDispatchRefund(t *testing.T) {
 		t.Fatalf("command counter = %d, want 0", n)
 	}
 }
-
-func strPtr(s string) *string { return &s }
-func boolPtr(b bool) *bool    { return &b }

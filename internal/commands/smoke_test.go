@@ -120,10 +120,6 @@ func (f *fakeGroups) GroupSetOpen(_ context.Context, _ string, locked bool) erro
 	f.calls = append(f.calls, map[bool]string{true: "close", false: "open"}[locked])
 	return nil
 }
-func (f *fakeGroups) GroupParticipants(context.Context, string) ([]string, error) {
-	f.calls = append(f.calls, "participants")
-	return []string{"628111111111@s.whatsapp.net"}, nil
-}
 func (f *fakeGroups) GroupKick(_ context.Context, _, target string) error {
 	f.calls = append(f.calls, "kick:"+target)
 	return nil

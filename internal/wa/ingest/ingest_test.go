@@ -14,10 +14,6 @@ import (
 
 // ---- tiny pointer + assert helpers -----------------------------------------
 
-func ptrStr(s string) *string    { return &s }
-func ptrBool(b bool) *bool       { return &b }
-func ptrU32(v uint32) *uint32    { return &v }
-func ptrU64(v uint64) *uint64    { return &v }
 func idOf(i int) string          { return "m" + string(rune('0'+i)) }
 func chatStr(j types.JID) string { return j.String() }
 
@@ -65,9 +61,9 @@ var defaultOpts = NormalizeOptions{Prefixes: []string{"."}}
 
 func TestUnwrapMessageNestedEphemeralViewOnceV2Image(t *testing.T) {
 	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-		Caption:    ptrStr("cat pic"),
-		Mimetype:   ptrStr("image/jpeg"),
-		FileLength: ptrU64(2048),
+		Caption:    proto.String("cat pic"),
+		Mimetype:   proto.String("image/jpeg"),
+		FileLength: proto.Uint64(2048),
 	}}
 	wrapped := &waE2E.Message{
 		EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
@@ -102,10 +98,10 @@ func TestUnwrapMessageDepthCap(t *testing.T) {
 // a sticker carrying stickerMessage.audioMessage this way when sending.
 func TestUnwrapAudioStickerMessage(t *testing.T) {
 	leaf := &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
-		IsAnimated: ptrBool(true),
+		IsAnimated: proto.Bool(true),
 		Audio: &waE2E.StickerMessage_AudioMessage{AudioMessage: &waE2E.AudioMessage{
-			PTT:     ptrBool(true),
-			Seconds: ptrU32(2),
+			PTT:     proto.Bool(true),
+			Seconds: proto.Uint32(2),
 		}},
 	}}
 	wrapped := &waE2E.Message{
@@ -128,7 +124,7 @@ func TestUnwrapAudioStickerMessage(t *testing.T) {
 // unwraps to its leaf AND stays flagged, so the antitagsw feature can key on the
 // exact v1 `groupStatusMentionMessage` type (utils.js:641).
 func TestNormalizeGroupStatusMention(t *testing.T) {
-	leaf := &waE2E.Message{Conversation: ptrStr("cek status gua")}
+	leaf := &waE2E.Message{Conversation: proto.String("cek status gua")}
 	wrapped := &waE2E.Message{
 		GroupStatusMentionMessage: &waE2E.FutureProofMessage{Message: leaf},
 	}
@@ -144,7 +140,7 @@ func TestNormalizeGroupStatusMention(t *testing.T) {
 	}
 	// An ordinary group message must NOT be flagged.
 	plain, _, _ := Normalize(msgEvent(groupJID(), userJID("628111"), false,
-		&waE2E.Message{Conversation: ptrStr("halo")}), defaultOpts)
+		&waE2E.Message{Conversation: proto.String("halo")}), defaultOpts)
 	if plain.IsGroupStatusMention {
 		t.Fatal("an ordinary message must not set IsGroupStatusMention")
 	}
@@ -160,15 +156,15 @@ func TestDetectMediaKindTable(t *testing.T) {
 		{"image", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}, MediaImage},
 		{"video", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}}, MediaVideo},
 		{"ptv", &waE2E.Message{PtvMessage: &waE2E.VideoMessage{}}, MediaVideo},
-		{"gif", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{GifPlayback: ptrBool(true)}}, MediaGif},
+		{"gif", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{GifPlayback: proto.Bool(true)}}, MediaGif},
 		{"sticker", &waE2E.Message{StickerMessage: &waE2E.StickerMessage{}}, MediaSticker},
-		{"animated sticker", &waE2E.Message{StickerMessage: &waE2E.StickerMessage{IsAnimated: ptrBool(true)}}, MediaAnimatedSticker},
+		{"animated sticker", &waE2E.Message{StickerMessage: &waE2E.StickerMessage{IsAnimated: proto.Bool(true)}}, MediaAnimatedSticker},
 		{"audio", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{}}, MediaAudio},
-		{"voice note", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: ptrBool(true)}}, MediaVoiceNote},
+		{"voice note", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: proto.Bool(true)}}, MediaVoiceNote},
 		{"document", &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{}}, MediaDocument},
 		{"contact", &waE2E.Message{ContactMessage: &waE2E.ContactMessage{}}, MediaContact},
 		{"location", &waE2E.Message{LocationMessage: &waE2E.LocationMessage{}}, MediaLocation},
-		{"text", &waE2E.Message{Conversation: ptrStr("hi")}, MediaNone},
+		{"text", &waE2E.Message{Conversation: proto.String("hi")}, MediaNone},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,33 +179,33 @@ func TestExtractTextTable(t *testing.T) {
 		msg          *waE2E.Message
 		text, button string
 	}{
-		{"conversation", &waE2E.Message{Conversation: ptrStr("hello")}, "hello", ""},
-		{"extended", &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: ptrStr("hey")}}, "hey", ""},
-		{"image caption", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: ptrStr("look")}}, "look", ""},
-		{"video caption", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Caption: ptrStr("vid")}}, "vid", ""},
-		{"ptv caption", &waE2E.Message{PtvMessage: &waE2E.VideoMessage{Caption: ptrStr("ptv")}}, "ptv", ""},
-		{"doc caption", &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Caption: ptrStr("doc")}}, "doc", ""},
-		{"button response", &waE2E.Message{ButtonsResponseMessage: &waE2E.ButtonsResponseMessage{SelectedButtonID: ptrStr(".menu")}}, "", ".menu"},
+		{"conversation", &waE2E.Message{Conversation: proto.String("hello")}, "hello", ""},
+		{"extended", &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("hey")}}, "hey", ""},
+		{"image caption", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("look")}}, "look", ""},
+		{"video caption", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Caption: proto.String("vid")}}, "vid", ""},
+		{"ptv caption", &waE2E.Message{PtvMessage: &waE2E.VideoMessage{Caption: proto.String("ptv")}}, "ptv", ""},
+		{"doc caption", &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Caption: proto.String("doc")}}, "doc", ""},
+		{"button response", &waE2E.Message{ButtonsResponseMessage: &waE2E.ButtonsResponseMessage{SelectedButtonID: proto.String(".menu")}}, "", ".menu"},
 		{"list response", &waE2E.Message{ListResponseMessage: &waE2E.ListResponseMessage{
-			SingleSelectReply: &waE2E.ListResponseMessage_SingleSelectReply{SelectedRowID: ptrStr(".set ephemeral on")},
+			SingleSelectReply: &waE2E.ListResponseMessage_SingleSelectReply{SelectedRowID: proto.String(".set ephemeral on")},
 		}}, "", ".set ephemeral on"},
-		{"template button", &waE2E.Message{TemplateButtonReplyMessage: &waE2E.TemplateButtonReplyMessage{SelectedID: ptrStr(".sticker")}}, "", ".sticker"},
+		{"template button", &waE2E.Message{TemplateButtonReplyMessage: &waE2E.TemplateButtonReplyMessage{SelectedID: proto.String(".sticker")}}, "", ".sticker"},
 		{"native flow", &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
 			InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
 				NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
-					ParamsJSON: ptrStr(`{"id":".set ephemeral on"}`),
+					ParamsJSON: proto.String(`{"id":".set ephemeral on"}`),
 				},
 			},
 		}}, "", ".set ephemeral on"},
 		{"native flow bad json", &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
 			InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
 				NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
-					ParamsJSON: ptrStr(`{not json`),
+					ParamsJSON: proto.String(`{not json`),
 				},
 			},
 		}}, "", ""},
 		{"wrapped leaf", &waE2E.Message{
-			EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{Conversation: ptrStr("deep")}},
+			EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{Conversation: proto.String("deep")}},
 		}, "deep", ""},
 	}
 	for _, tc := range cases {
@@ -242,20 +238,20 @@ func TestNormalizeTable(t *testing.T) {
 		{
 			name: "plain message passes through",
 			chat: base, sender: base,
-			msg:          &waE2E.Message{Conversation: ptrStr("just chatting")},
+			msg:          &waE2E.Message{Conversation: proto.String("just chatting")},
 			wantDecision: DecisionNext,
 		},
 		{
 			name: "simple command",
 			chat: base, sender: base,
-			msg:          &waE2E.Message{Conversation: ptrStr(".MENU all")},
+			msg:          &waE2E.Message{Conversation: proto.String(".MENU all")},
 			wantDecision: DecisionNext,
 			wantCmd:      "menu", wantPrefix: ".", wantArgs: []string{"all"},
 		},
 		{
 			name: "command with url args",
 			chat: base, sender: base,
-			msg:          &waE2E.Message{Conversation: ptrStr(".yt https://youtu.be/dQw4w9WgXcQ nice")},
+			msg:          &waE2E.Message{Conversation: proto.String(".yt https://youtu.be/dQw4w9WgXcQ nice")},
 			wantDecision: DecisionNext,
 			wantCmd:      "yt", wantPrefix: ".", wantArgs: []string{"https://youtu.be/dQw4w9WgXcQ", "nice"},
 		},
@@ -263,7 +259,7 @@ func TestNormalizeTable(t *testing.T) {
 			name: "custom prefixes longest match",
 			opts: NormalizeOptions{Prefixes: []string{".", "!!"}},
 			chat: base, sender: base,
-			msg:          &waE2E.Message{Conversation: ptrStr("!!ping")},
+			msg:          &waE2E.Message{Conversation: proto.String("!!ping")},
 			wantDecision: DecisionNext,
 			wantCmd:      "ping", wantPrefix: "!!",
 		},
@@ -273,7 +269,7 @@ func TestNormalizeTable(t *testing.T) {
 			msg: &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
 				InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
 					NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
-						ParamsJSON: ptrStr(`{"id":".set ephemeral on"}`),
+						ParamsJSON: proto.String(`{"id":".set ephemeral on"}`),
 					},
 				},
 			}},
@@ -283,19 +279,19 @@ func TestNormalizeTable(t *testing.T) {
 		{
 			name: "status broadcast skipped",
 			chat: types.JID{User: "status", Server: "broadcast"}, sender: other,
-			msg:          &waE2E.Message{Conversation: ptrStr(".menu")},
+			msg:          &waE2E.Message{Conversation: proto.String(".menu")},
 			wantDecision: DecisionSkip, wantReason: "broadcast",
 		},
 		{
 			name: "group broadcast list skipped",
 			chat: types.JID{User: "1234-5678", Server: "broadcast"}, sender: other,
-			msg:          &waE2E.Message{Conversation: ptrStr("hello")},
+			msg:          &waE2E.Message{Conversation: proto.String("hello")},
 			wantDecision: DecisionSkip, wantReason: "broadcast",
 		},
 		{
 			name: "newsletter skipped",
 			chat: types.JID{User: "1234", Server: "newsletter"}, sender: other,
-			msg:          &waE2E.Message{Conversation: ptrStr("news")},
+			msg:          &waE2E.Message{Conversation: proto.String("news")},
 			wantDecision: DecisionSkip, wantReason: "newsletter",
 		},
 		{
@@ -309,14 +305,14 @@ func TestNormalizeTable(t *testing.T) {
 			chat: base, sender: other,
 			msg: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
 				Type:                waE2E.ProtocolMessage_EPHEMERAL_SETTING.Enum(),
-				EphemeralExpiration: ptrU32(604800),
+				EphemeralExpiration: proto.Uint32(604800),
 			}},
 			wantDecision: DecisionSkip, wantReason: "protocol_only",
 		},
 		{
 			name: "loopback echo dropped",
 			chat: base, sender: base, fromMe: true,
-			msg:          &waE2E.Message{Conversation: ptrStr("echo of myself")},
+			msg:          &waE2E.Message{Conversation: proto.String("echo of myself")},
 			wantDecision: DecisionSkip, wantReason: "from_me",
 		},
 	}
@@ -346,7 +342,7 @@ func TestNormalizeEditedMessage(t *testing.T) {
 		EditedMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
 			ProtocolMessage: &waE2E.ProtocolMessage{
 				Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
-				EditedMessage: &waE2E.Message{Conversation: ptrStr("now with fixes")},
+				EditedMessage: &waE2E.Message{Conversation: proto.String("now with fixes")},
 			},
 		}},
 	}
@@ -363,8 +359,8 @@ func TestNormalizeEditedMessageViaProtocolFrame(t *testing.T) {
 	// whatsmeow delivers edits wrapped in a top-level ProtocolMessage frame.
 	proto := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
 		Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
-		Key:           &waCommon.MessageKey{ID: ptrStr("ORIGINALID")},
-		EditedMessage: &waE2E.Message{Conversation: ptrStr("edited text")},
+		Key:           &waCommon.MessageKey{ID: proto.String("ORIGINALID")},
+		EditedMessage: &waE2E.Message{Conversation: proto.String("edited text")},
 	}}
 	env, decision, reason := Normalize(msgEvent(userJID("628123456789"), userJID("628123456789"), false, proto), defaultOpts)
 	if decision != DecisionNext {
@@ -377,9 +373,9 @@ func TestNormalizeEditedMessageViaProtocolFrame(t *testing.T) {
 
 func TestNormalizeViewOnceFlagAndExpiration(t *testing.T) {
 	wrapped := &waE2E.Message{
-		ProtocolMessage: &waE2E.ProtocolMessage{EphemeralExpiration: ptrU32(86400)},
+		ProtocolMessage: &waE2E.ProtocolMessage{EphemeralExpiration: proto.Uint32(86400)},
 		ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{Message: &waE2E.Message{
-			ImageMessage: &waE2E.ImageMessage{Mimetype: ptrStr("image/png")},
+			ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")},
 		}},
 	}
 	env, decision, reason := Normalize(msgEvent(userJID("628123456789"), userJID("628123456789"), false, wrapped), defaultOpts)
@@ -410,7 +406,7 @@ func TestNormalizeWholeChainPrivacy(t *testing.T) {
 	docWithCaption := func(inner *waE2E.Message) *waE2E.Message {
 		return &waE2E.Message{DocumentWithCaptionMessage: &waE2E.FutureProofMessage{Message: inner}}
 	}
-	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: ptrStr("image/jpeg")}}
+	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg")}}
 	chat, sender := userJID("628123456789"), userJID("628111111111")
 
 	// view-once OUTER, device/document INNER: the innermost wrapper is the
@@ -431,8 +427,8 @@ func TestNormalizeWholeChainPrivacy(t *testing.T) {
 		// A real disappearing frame carries ContextInfo.Expiration on the leaf;
 		// nested under ephemeral + device wrappers it must still survive.
 		withExp := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text:        ptrStr("halo"),
-			ContextInfo: &waE2E.ContextInfo{Expiration: ptrU32(86400)},
+			Text:        proto.String("halo"),
+			ContextInfo: &waE2E.ContextInfo{Expiration: proto.Uint32(86400)},
 		}}
 		env, _, reason := Normalize(msgEvent(chat, sender, false, ephemeral(deviceSent(withExp))), defaultOpts)
 		if env.EphemeralExpiration != 86400 {
@@ -447,8 +443,8 @@ func TestNormalizeWholeChainPrivacy(t *testing.T) {
 	})
 	t.Run("leaf ContextInfo.Expiration survives", func(t *testing.T) {
 		withExp := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text:        ptrStr("halo"),
-			ContextInfo: &waE2E.ContextInfo{Expiration: ptrU32(604800)},
+			Text:        proto.String("halo"),
+			ContextInfo: &waE2E.ContextInfo{Expiration: proto.Uint32(604800)},
 		}}
 		env, _, reason := Normalize(msgEvent(chat, sender, false, docWithCaption(withExp)), defaultOpts)
 		if env.EphemeralExpiration != 604800 {
@@ -472,7 +468,7 @@ func TestNormalizeSelfCommandD(t *testing.T) {
 	selfOpts := NormalizeOptions{Prefixes: []string{"."}, AllowFromMeCommands: true}
 
 	// Self-command .d allowed: NEXT.
-	env, decision, reason := Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: ptrStr(".d")}), selfOpts)
+	env, decision, reason := Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: proto.String(".d")}), selfOpts)
 	if decision != DecisionNext {
 		t.Fatalf("self command decision = %d (%s), want next", decision, reason)
 	}
@@ -481,13 +477,13 @@ func TestNormalizeSelfCommandD(t *testing.T) {
 	}
 
 	// Self-command not allowed: SKIP.
-	_, decision, reason = Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: ptrStr(".d")}), defaultOpts)
+	_, decision, reason = Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: proto.String(".d")}), defaultOpts)
 	if decision != DecisionSkip {
 		t.Errorf("disallowed self command decision = %d (%s), want skip", decision, reason)
 	}
 
 	// Self message without command: SKIP even when allowed.
-	_, decision, reason = Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: ptrStr("hello self")}), selfOpts)
+	_, decision, reason = Normalize(msgEvent(chat, self, true, &waE2E.Message{Conversation: proto.String("hello self")}), selfOpts)
 	if decision != DecisionSkip {
 		t.Errorf("self non-command decision = %d (%s), want skip", decision, reason)
 	}
@@ -496,14 +492,14 @@ func TestNormalizeSelfCommandD(t *testing.T) {
 func TestNormalizeQuotedImageForSticker(t *testing.T) {
 	sender := userJID("628123456789")
 	quoted := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-		Mimetype:   ptrStr("image/jpeg"),
-		FileLength: ptrU64(4096),
+		Mimetype:   proto.String("image/jpeg"),
+		FileLength: proto.Uint64(4096),
 	}}
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: ptrStr(".s"),
+		Text: proto.String(".s"),
 		ContextInfo: &waE2E.ContextInfo{
-			StanzaID:      ptrStr("QUOTED1"),
-			Participant:   ptrStr(sender.String()),
+			StanzaID:      proto.String("QUOTED1"),
+			Participant:   proto.String(sender.String()),
 			QuotedMessage: quoted,
 		},
 	}}
@@ -532,15 +528,15 @@ func TestNormalizeQuotedViewOnceVideoForSticker(t *testing.T) {
 	sender := userJID("628123456789")
 	quoted := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{
 		Message: &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
-			Mimetype:   ptrStr("video/mp4"),
-			FileLength: ptrU64(8192),
+			Mimetype:   proto.String("video/mp4"),
+			FileLength: proto.Uint64(8192),
 		}},
 	}}
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: ptrStr(".s"),
+		Text: proto.String(".s"),
 		ContextInfo: &waE2E.ContextInfo{
-			StanzaID:      ptrStr("QUOTED2"),
-			Participant:   ptrStr(sender.String()),
+			StanzaID:      proto.String("QUOTED2"),
+			Participant:   proto.String(sender.String()),
 			QuotedMessage: quoted,
 		},
 	}}
@@ -568,8 +564,8 @@ func TestNormalizeQuotedViewOnceVideoForSticker(t *testing.T) {
 func TestNormalizeReaction(t *testing.T) {
 	sender := userJID("628123456789")
 	msg := &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{
-		Text: ptrStr("👍"),
-		Key:  &waCommon.MessageKey{ID: ptrStr("TARGET1"), RemoteJID: ptrStr(chatStr(groupJID()))},
+		Text: proto.String("👍"),
+		Key:  &waCommon.MessageKey{ID: proto.String("TARGET1"), RemoteJID: proto.String(chatStr(groupJID()))},
 	}}
 	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, msg), defaultOpts)
 	if decision != DecisionNext {
@@ -583,7 +579,7 @@ func TestNormalizeReaction(t *testing.T) {
 func TestNormalizeURLExtraction(t *testing.T) {
 	sender := userJID("628123456789")
 	text := "watch this https://youtu.be/dQw4w9WgXcQ?si=x_(trailer) and https://example.com, ok?"
-	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, &waE2E.Message{Conversation: ptrStr(text)}), defaultOpts)
+	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, &waE2E.Message{Conversation: proto.String(text)}), defaultOpts)
 	if decision != DecisionNext {
 		t.Fatalf("decision = %d (%s), want next", decision, reason)
 	}
@@ -594,7 +590,7 @@ func TestNormalizeURLExtraction(t *testing.T) {
 func TestNormalizeMentions(t *testing.T) {
 	sender := userJID("628123456789")
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text:        ptrStr("hi @628111"),
+		Text:        proto.String("hi @628111"),
 		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"628111111111@s.whatsapp.net"}},
 	}}
 	env, decision, reason := Normalize(msgEvent(groupJID(), sender, false, msg), defaultOpts)
@@ -621,7 +617,7 @@ func TestNormalizeSenderLID(t *testing.T) {
 	chat := groupJID()
 	sender := types.JID{User: "987654321", Server: "lid"}
 	alt := userJID("628123456789")
-	env, decision, reason := Normalize(msgEvent(chat, sender, false, &waE2E.Message{Conversation: ptrStr("hi")}), defaultOpts)
+	env, decision, reason := Normalize(msgEvent(chat, sender, false, &waE2E.Message{Conversation: proto.String("hi")}), defaultOpts)
 	if decision != DecisionNext {
 		t.Fatalf("decision = %d (%s), want next", decision, reason)
 	}
@@ -631,7 +627,7 @@ func TestNormalizeSenderLID(t *testing.T) {
 		t.Errorf("lid=%q jid=%q, want both %s (no phone in event)", env.SenderLID, env.SenderJID, sender)
 	}
 
-	env, _, _ = Normalize(msgEvent(chat, alt, false, &waE2E.Message{Conversation: ptrStr("hi")}), defaultOpts)
+	env, _, _ = Normalize(msgEvent(chat, alt, false, &waE2E.Message{Conversation: proto.String("hi")}), defaultOpts)
 	if env.SenderJID != alt.String() {
 		t.Errorf("jid = %q, want %q", env.SenderJID, alt)
 	}
@@ -641,7 +637,7 @@ func TestNormalizeLIDSenderDMCanonicalizesChat(t *testing.T) {
 	lid := types.JID{User: "30168034869324", Server: "lid"}
 	phone := userJID("628515911924")
 	dm := types.JID{User: "30168034869324", Server: "lid"}
-	evt := msgEvent(dm, lid, false, &waE2E.Message{Conversation: ptrStr("hai")})
+	evt := msgEvent(dm, lid, false, &waE2E.Message{Conversation: proto.String("hai")})
 	evt.Info.AddressingMode = types.AddressingModeLID
 	evt.Info.SenderAlt = phone
 	env, decision, reason := Normalize(evt, defaultOpts)
@@ -661,7 +657,7 @@ func TestNormalizeLIDSenderDMCanonicalizesChat(t *testing.T) {
 
 func TestNormalizeLIDSenderDMNoPhoneFallback(t *testing.T) {
 	lid := types.JID{User: "30168034869324", Server: "lid"}
-	evt := msgEvent(lid, lid, false, &waE2E.Message{Conversation: ptrStr("hai")})
+	evt := msgEvent(lid, lid, false, &waE2E.Message{Conversation: proto.String("hai")})
 	env, _, _ := Normalize(evt, defaultOpts)
 	if env.SenderJID != lid.String() {
 		t.Errorf("SenderJID = %q, want LID fallback %q", env.SenderJID, lid.String())
@@ -674,7 +670,7 @@ func TestNormalizeLIDSenderDMNoPhoneFallback(t *testing.T) {
 func TestNormalizeLIDSenderGroupChatUnchanged(t *testing.T) {
 	lid := types.JID{User: "30168034869324", Server: "lid"}
 	phone := userJID("628515911924")
-	evt := msgEvent(groupJID(), lid, false, &waE2E.Message{Conversation: ptrStr("halo")})
+	evt := msgEvent(groupJID(), lid, false, &waE2E.Message{Conversation: proto.String("halo")})
 	evt.Info.AddressingMode = types.AddressingModeLID
 	evt.Info.SenderAlt = phone
 	env, _, _ := Normalize(evt, defaultOpts)
@@ -753,12 +749,12 @@ func TestAltForParticipantResolvesRealPair(t *testing.T) {
 func TestNormalizeQuotedParticipantAlt(t *testing.T) {
 	lid := types.JID{User: "30168034869324", Server: types.HiddenUserServer}
 	phone := userJID("628515911924")
-	quoted := &waE2E.Message{Conversation: ptrStr("old text")}
+	quoted := &waE2E.Message{Conversation: proto.String("old text")}
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: ptrStr(".kick"),
+		Text: proto.String(".kick"),
 		ContextInfo: &waE2E.ContextInfo{
-			StanzaID:      ptrStr("Q1"),
-			Participant:   ptrStr(lid.String()),
+			StanzaID:      proto.String("Q1"),
+			Participant:   proto.String(lid.String()),
 			QuotedMessage: quoted,
 		},
 	}}
@@ -775,10 +771,10 @@ func TestNormalizeQuotedParticipantAlt(t *testing.T) {
 	// Unknown group member quoting: alt stays empty, raw participant kept.
 	other := types.JID{User: "99887766554433", Server: types.HiddenUserServer}
 	msg2 := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: ptrStr(".kick"),
+		Text: proto.String(".kick"),
 		ContextInfo: &waE2E.ContextInfo{
-			StanzaID:      ptrStr("Q2"),
-			Participant:   ptrStr(other.String()),
+			StanzaID:      proto.String("Q2"),
+			Participant:   proto.String(other.String()),
 			QuotedMessage: quoted,
 		},
 	}}
@@ -875,7 +871,7 @@ func TestDeduperConcurrentAcquire(t *testing.T) {
 func BenchmarkNormalize(b *testing.B) {
 	evt := msgEvent(groupJID(), userJID("628123456789"), false, &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text: ptrStr(".yt https://www.youtube.com/watch?v=dQw4w9WgXcQ a very long argument list to exercise real command parsing 1234567890"),
+			Text: proto.String(".yt https://www.youtube.com/watch?v=dQw4w9WgXcQ a very long argument list to exercise real command parsing 1234567890"),
 		},
 	})
 	b.ReportAllocs()
@@ -972,14 +968,14 @@ func TestPrefixNilVsEmptyContract(t *testing.T) {
 	base := userJID("628123456789")
 
 	// nil => default "."
-	env, decision, _ := Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: ptrStr(".menu")}),
+	env, decision, _ := Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: proto.String(".menu")}),
 		NormalizeOptions{})
 	if decision != DecisionNext || env.Command != "menu" || env.Prefix != "." {
 		t.Fatalf("nil prefixes: cmd=%q prefix=%q decision=%v, want menu/.", env.Command, env.Prefix, decision)
 	}
 
 	// explicit empty, no KnownCommand: nothing is a command.
-	env, decision, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: ptrStr("menu")}),
+	env, decision, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: proto.String("menu")}),
 		NormalizeOptions{Prefixes: []string{}})
 	if decision != DecisionNext || env.Command != "" || env.Prefix != "" {
 		t.Fatalf("empty prefixes bare word: cmd=%q, want empty prose", env.Command)
@@ -987,7 +983,7 @@ func TestPrefixNilVsEmptyContract(t *testing.T) {
 
 	// explicit empty + KnownCommand: known first token becomes a command.
 	known := func(tok string) bool { return tok == "menu" || tok == "yt" }
-	env, _, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: ptrStr("MENU all")}),
+	env, _, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: proto.String("MENU all")}),
 		NormalizeOptions{Prefixes: []string{}, KnownCommand: known})
 	if env.Command != "menu" || env.Prefix != "" || env.RawArgs != "all" {
 		t.Fatalf("known no-prefix: cmd=%q prefix=%q args=%q, want menu//all", env.Command, env.Prefix, env.RawArgs)
@@ -998,7 +994,7 @@ func TestPrefixNilVsEmptyContract(t *testing.T) {
 	}
 
 	// explicit empty + unknown plain word: stays prose (AI lane), not a ghost.
-	env, _, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: ptrStr("halo apa kabar")}),
+	env, _, _ = Normalize(msgEvent(base, base, false, &waE2E.Message{Conversation: proto.String("halo apa kabar")}),
 		NormalizeOptions{Prefixes: []string{}, KnownCommand: known})
 	if env.Command != "" || env.Prefix != "" {
 		t.Fatalf("unknown bare word must stay prose, got cmd=%q", env.Command)
@@ -1013,11 +1009,11 @@ func TestPrefixFromMeNoPrefixRequiresKnown(t *testing.T) {
 	known := func(tok string) bool { return tok == "d" }
 	opts := NormalizeOptions{Prefixes: []string{}, KnownCommand: known, AllowFromMeCommands: true}
 
-	env, decision, _ := Normalize(msgEvent(base, base, true, &waE2E.Message{Conversation: ptrStr("d")}), opts)
+	env, decision, _ := Normalize(msgEvent(base, base, true, &waE2E.Message{Conversation: proto.String("d")}), opts)
 	if decision != DecisionNext || env.Command != "d" {
 		t.Fatalf("from-me known no-prefix: cmd=%q decision=%v, want d/next", env.Command, decision)
 	}
-	if _, decision, reason := Normalize(msgEvent(base, base, true, &waE2E.Message{Conversation: ptrStr("halo")}), opts); decision != DecisionSkip || reason != "from_me" {
+	if _, decision, reason := Normalize(msgEvent(base, base, true, &waE2E.Message{Conversation: proto.String("halo")}), opts); decision != DecisionSkip || reason != "from_me" {
 		t.Fatalf("from-me unknown no-prefix = (%v,%s), want skip/from_me", decision, reason)
 	}
 }

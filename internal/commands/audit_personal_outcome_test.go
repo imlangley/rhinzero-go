@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -344,7 +345,7 @@ func TestAuditPersonalChecklistPaginationAndDetail(t *testing.T) {
 	if len(rows1) != 10 {
 		t.Fatalf("page 1 picker rows = %d, want 10", len(rows1))
 	}
-	if !containsString(rows1, ".checklist show "+big.ChecklistID) {
+	if !slices.Contains(rows1, ".checklist show "+big.ChecklistID) {
 		t.Fatalf("page 1 has no show row for the big checklist: %v", rows1)
 	}
 	if ids := pagerButtonIDs(t, page1.msg); len(ids) != 1 || ids[0] != ".checklist list 2" {
@@ -381,7 +382,7 @@ func TestAuditPersonalChecklistPaginationAndDetail(t *testing.T) {
 		".checklist done " + big.ChecklistID + " 1",
 		".checklist deleteitem " + big.ChecklistID + " 10",
 	} {
-		if !containsString(drows, want) {
+		if !slices.Contains(drows, want) {
 			t.Fatalf("detail rows missing %q: %v", want, drows)
 		}
 	}

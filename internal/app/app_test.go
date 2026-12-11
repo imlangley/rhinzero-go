@@ -185,7 +185,7 @@ func TestBootFailsOnCorruptConfig(t *testing.T) {
 		a.shutdownQuiet()
 		t.Fatal("Boot should fail on corrupt config")
 	}
-	if !contains(err.Error(), "invalid JSON preserved") {
+	if !strings.Contains(err.Error(), "invalid JSON preserved") {
 		t.Fatalf("error should mention preserved corrupt config, got: %v", err)
 	}
 	got, readErr := os.ReadFile(cfgPath)
@@ -293,20 +293,6 @@ func TestShutdownQueueTimeoutKeepsResourcesOpen(t *testing.T) {
 	if err := a.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func contains(haystack, needle string) bool {
-	return len(haystack) >= len(needle) && (haystack == needle ||
-		len(needle) == 0 || indexOf(haystack, needle) >= 0)
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }
 
 // TestBootIdempotent asserts a second Boot is a no-op.

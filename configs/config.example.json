@@ -22,28 +22,18 @@
     "linkpreview": true,
     "welcome": "linkpreview",
     "prefixes": ["."],
-    "similarCmd": false,
     "ai_voice": "bella",
     "ai_config": {
       "compaction_token_threshold": 64000,
       "max_history_tokens": 256000,
       "recent_messages_after_compact": 25,
-      "session_timeout_min": 20,
       "max_tool_rounds": 15,
-      "short_reply_pattern": "^(w+e+|we|woy?|woe+|oe+|oi+|p+|hm+|hmm+|hah+|lah+|apa|apadah|apa\\s+dah|gatau|ya|y|ok|oke|sip)$",
-      "error_msg_quota": "lagi rame nih, coba lagi",
-      "error_msg_general": "error deh, bentar"
+      "short_reply_pattern": "^(w+e+|we|woy?|woe+|oe+|oi+|p+|hm+|hmm+|hah+|lah+|apa|apadah|apa\\s+dah|gatau|ya|y|ok|oke|sip)$"
     },
     "ephemeral": 0,
     "ephemeralGroup": 0,
     "ephemeralPrivate": 0,
     "affinity_tiers": {},
-    "first": {
-      "autoai": {
-        "max": 60,
-        "delay": 3600000
-      }
-    },
     "menu": {
       "tags": {},
       "chId": {

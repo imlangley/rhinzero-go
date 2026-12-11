@@ -125,10 +125,8 @@ func statusLeafImage(t *testing.T) *waE2E.Message {
 	t.Helper()
 	// A minimal image leaf standing in for the prepared media; the transport
 	// only splices it into the envelope.
-	return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: strPtr("c")}}
+	return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("c")}}
 }
-
-func strPtr(s string) *string { return &s }
 
 // TestSendGroupStatusBuildsV2EnvelopeAndSecret pins the exact proto shape: the
 // V2 wrapper holds the prepared leaf, the inner MessageContextInfo carries a
@@ -729,7 +727,7 @@ func TestSendGroupStatusSourcePreviewWinsOverFetch(t *testing.T) {
 		fetchCalls++
 		return &groupStatusPreview{MatchedText: link, Title: "FETCHED_MUST_NOT_WIN"}
 	}
-	leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: strPtr("lihat " + link)}}
+	leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("lihat " + link)}}
 	w := &waAdapter{}
 	if err := w.sendGroupStatus(context.Background(), statusGroupJID,
 		commands.GroupStatusSpec{Caption: "lihat " + link, Preview: src}, cap.seams(leaf)); err != nil {
@@ -791,7 +789,7 @@ func TestSendGroupStatusSourcePreviewDeepCopiesBytes(t *testing.T) {
 	wantThumb := append([]byte(nil), src.JPEGThumbnail...)
 	wantKey := append([]byte(nil), src.MediaKey...)
 	cap := &statusCapture{}
-	leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: strPtr(link)}}
+	leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(link)}}
 	w := &waAdapter{}
 	if err := w.sendGroupStatus(context.Background(), statusGroupJID,
 		commands.GroupStatusSpec{Caption: link, Preview: src}, cap.seams(leaf)); err != nil {
@@ -854,7 +852,7 @@ func TestSendGroupStatusSourcePreviewRejectedPlainTextStillSends(t *testing.T) {
 				fetchCalls++
 				return &groupStatusPreview{MatchedText: link, Title: "FETCHED_MUST_NOT_RUN"}
 			}
-			leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: strPtr("lihat " + link)}}
+			leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("lihat " + link)}}
 			w := &waAdapter{}
 			if err := w.sendGroupStatus(context.Background(), statusGroupJID,
 				commands.GroupStatusSpec{Caption: "lihat " + link, Preview: tc.make()}, cap.seams(leaf)); err != nil {
@@ -894,7 +892,7 @@ func TestSendGroupStatusFreshSecretPerTarget(t *testing.T) {
 	var secrets [][]byte
 	for i := 0; i < 2; i++ {
 		cap := &statusCapture{}
-		leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: strPtr(link)}}
+		leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(link)}}
 		w := &waAdapter{}
 		if err := w.sendGroupStatus(context.Background(), statusGroupJID,
 			commands.GroupStatusSpec{Caption: link, Preview: src}, cap.seams(leaf)); err != nil {

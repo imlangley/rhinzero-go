@@ -106,14 +106,6 @@ func NewArtifactRegistry(chatJID, senderJID, turnKey string, ttl time.Duration) 
 	return &ArtifactRegistry{chatJID: chatJID, senderJID: senderJID, turnKey: turnKey, ttl: ttl}
 }
 
-// TurnKey returns the registry's turn identifier (defensive recheck support).
-func (r *ArtifactRegistry) TurnKey() string {
-	if r == nil {
-		return ""
-	}
-	return r.turnKey
-}
-
 func (r *ArtifactRegistry) Matches(chat, sender string) bool {
 	if r == nil {
 		return false

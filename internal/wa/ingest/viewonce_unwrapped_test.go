@@ -57,9 +57,9 @@ func unwrappedEvent(chat, sender types.JID, leaf, raw *waE2E.Message, viewOnce, 
 // usable view-once image/video with a `.s` caption still routes to the maker.
 func TestNormalizeUnwrappedViewOnceCaption(t *testing.T) {
 	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-		Caption:    ptrStr(".s"),
-		Mimetype:   ptrStr("image/jpeg"),
-		DirectPath: ptrStr("/v1/media/vo-image"),
+		Caption:    proto.String(".s"),
+		Mimetype:   proto.String("image/jpeg"),
+		DirectPath: proto.String("/v1/media/vo-image"),
 	}}
 	raw := &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: leaf}}
 	env, decision, reason := Normalize(
@@ -85,8 +85,8 @@ func TestNormalizeUnwrappedViewOnceCaption(t *testing.T) {
 // its video leaf and its privacy flag at the same time.
 func TestNormalizeUnwrappedViewOncePTV(t *testing.T) {
 	leaf := &waE2E.Message{PtvMessage: &waE2E.VideoMessage{
-		Mimetype:   ptrStr("video/mp4"),
-		DirectPath: ptrStr("/v1/media/vo-ptv"),
+		Mimetype:   proto.String("video/mp4"),
+		DirectPath: proto.String("/v1/media/vo-ptv"),
 	}}
 	raw := &waE2E.Message{ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{Message: leaf}}
 	env, decision, reason := Normalize(
@@ -103,8 +103,8 @@ func TestNormalizeUnwrappedViewOncePTV(t *testing.T) {
 // recovered from RawMessage even though Message no longer carries the wrapper.
 func TestNormalizeUnwrappedEphemeralExpiration(t *testing.T) {
 	leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text:        ptrStr("halo"),
-		ContextInfo: &waE2E.ContextInfo{Expiration: ptrU32(86400)},
+		Text:        proto.String("halo"),
+		ContextInfo: &waE2E.ContextInfo{Expiration: proto.Uint32(86400)},
 	}}
 	raw := &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: leaf}}
 	env, decision, reason := Normalize(
@@ -123,7 +123,7 @@ func TestNormalizeUnwrappedEphemeralExpiration(t *testing.T) {
 // TestNormalizeUnwrappedOrdinaryStaysNonPrivate guards against over-flagging: a
 // plain unwrapped message with no RawMessage and no flags stays non-private.
 func TestNormalizeUnwrappedOrdinaryStaysNonPrivate(t *testing.T) {
-	leaf := &waE2E.Message{Conversation: ptrStr("halo")}
+	leaf := &waE2E.Message{Conversation: proto.String("halo")}
 	env, decision, reason := Normalize(
 		unwrappedEvent(userJID("628123456789"), userJID("628111111111"), leaf, nil, false, false), defaultOpts)
 	if decision != DecisionNext {

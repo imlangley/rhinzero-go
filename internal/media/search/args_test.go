@@ -1,6 +1,9 @@
 package search
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestParseArgs(t *testing.T) {
 	cases := []struct {
@@ -51,15 +54,15 @@ func TestBooruCandidates(t *testing.T) {
 		t.Fatalf("candidates = %v", got)
 	}
 	// Reversed two-word form + first-word wildcard, per v1 utils.js:180-185.
-	if !contains(got, "miku_hatsune") {
+	if !slices.Contains(got, "miku_hatsune") {
 		t.Errorf("reversed form missing: %v", got)
 	}
-	if !contains(got, "hatsune*") {
+	if !slices.Contains(got, "hatsune*") {
 		t.Errorf("wildcard form missing: %v", got)
 	}
 	// Colon queries skip the extra forms (v1 guard).
 	colon := booruCandidates("rating:general hatsune")
-	if contains(colon, "general_rating:*") {
+	if slices.Contains(colon, "general_rating:*") {
 		t.Errorf("colon query produced bogus candidate: %v", colon)
 	}
 }
@@ -71,13 +74,4 @@ func TestCompactText(t *testing.T) {
 	if got := compactText("abcdef", 4); got != "abc…" {
 		t.Errorf("truncate = %q", got)
 	}
-}
-
-func contains(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }
