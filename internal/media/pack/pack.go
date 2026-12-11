@@ -290,6 +290,32 @@ func readSoundBlob(root *os.Root, scope, key string) ([]byte, SoundSticker, erro
 	return append([]byte(nil), webp...), sound, nil
 }
 
+// SoundFor returns the sound payload captured with the stored WebP whose
+// content hash is webpHash, in this chat's own scope. Sidecars are keyed by
+// WebP+audio (SoundKey), not by the WebP hash, so this walks the scope's
+// sidecars (bounded by ActiveEntryCap) and compares each paired WebP's hash.
+// Corrupt sidecars are skipped. ok=false means this chat never captured a sound
+// for that sticker — the caller falls back to a plain forward.
+func (s *Store) SoundFor(ctx context.Context, chatID, webpHash string) (SoundSticker, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return SoundSticker{}, false, err
+	}
+	if !isHash(webpHash) {
+		return SoundSticker{}, false, errors.New("pack: bad sticker hash")
+	}
+	scope := scopeKey(chatID)
+	for _, key := range s.followUpSoundKeys(ctx, scope, ActiveEntryCap) {
+		webp, sound, err := readSoundBlob(s.root, scope, key)
+		if err != nil {
+			continue
+		}
+		if sha256Hex(webp) == webpHash {
+			return sound, true, nil
+		}
+	}
+	return SoundSticker{}, false, nil
+}
+
 // PackInfo describes one pack slice of a chat's ordered cache.
 type PackInfo struct {
 	Number    int

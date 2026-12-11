@@ -96,6 +96,34 @@ func TestUnwrapMessageDepthCap(t *testing.T) {
 	}
 }
 
+// TestUnwrapAudioStickerMessage proves the modern sound-sticker wrapper (Message
+// field 134) is peeled to the sticker leaf, so a quoted sound sticker still
+// classifies as a sticker instead of an empty frame. WhatsApp Web/Android wrap
+// a sticker carrying stickerMessage.audioMessage this way when sending.
+func TestUnwrapAudioStickerMessage(t *testing.T) {
+	leaf := &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
+		IsAnimated: ptrBool(true),
+		Audio: &waE2E.StickerMessage_AudioMessage{AudioMessage: &waE2E.AudioMessage{
+			PTT:     ptrBool(true),
+			Seconds: ptrU32(2),
+		}},
+	}}
+	wrapped := &waE2E.Message{
+		AudioStickerMessage: &waE2E.FutureProofMessage{Message: leaf},
+	}
+	inner, kind := UnwrapMessage(wrapped)
+	if inner != leaf {
+		t.Fatalf("inner = %v, want the sticker leaf", inner)
+	}
+	assertEqual(t, "wrapperKind", kind, WrapperAudioSticker)
+	assertEqual(t, "media kind", DetectMediaKind(wrapped), MediaAnimatedSticker)
+	if !HasPrivateWrapper(&waE2E.Message{AudioStickerMessage: &waE2E.FutureProofMessage{
+		Message: &waE2E.Message{ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: leaf}},
+	}}) {
+		t.Fatal("privacy scan must see through the sound-sticker wrapper")
+	}
+}
+
 // TestNormalizeGroupStatusMention proves a group status ("status mention") frame
 // unwraps to its leaf AND stays flagged, so the antitagsw feature can key on the
 // exact v1 `groupStatusMentionMessage` type (utils.js:641).

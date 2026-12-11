@@ -78,14 +78,24 @@ type broadcastSend struct {
 	msg  *waE2E.Message
 }
 
+// broadcastSoundSend is one recorded sound-sticker re-send.
+type broadcastSoundSend struct {
+	chat     string
+	webp     []byte
+	opus     []byte
+	duration uint32
+	waveform []byte
+}
+
 type broadcastMessenger struct {
 	broadcastMediaStub
-	mu      sync.Mutex
-	replies []string
-	sends   []broadcastSend
-	sendErr map[string]error
-	sendSeq map[string]int
-	hook    func(chat string, n int) error
+	mu         sync.Mutex
+	replies    []string
+	sends      []broadcastSend
+	soundSends []broadcastSoundSend
+	sendErr    map[string]error
+	sendSeq    map[string]int
+	hook       func(chat string, n int) error
 }
 
 func newBroadcastMessenger() *broadcastMessenger {
@@ -126,6 +136,22 @@ func (m *broadcastMessenger) sent() []broadcastSend {
 	return append([]broadcastSend(nil), m.sends...)
 }
 
+func (m *broadcastMessenger) SendSoundSticker(_ context.Context, chatJID, _ string, webp, opus []byte, durationMS uint32, waveform []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.soundSends = append(m.soundSends, broadcastSoundSend{
+		chat: chatJID, webp: append([]byte(nil), webp...), opus: append([]byte(nil), opus...),
+		duration: durationMS, waveform: append([]byte(nil), waveform...),
+	})
+	return nil
+}
+
+func (m *broadcastMessenger) soundSent() []broadcastSoundSend {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]broadcastSoundSend(nil), m.soundSends...)
+}
+
 func (m *broadcastMessenger) attempts(chat string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -163,6 +189,12 @@ func (broadcastMediaStub) SendVideo(context.Context, string, string, string, []b
 }
 
 func (broadcastMediaStub) SendAudio(context.Context, string, string, []byte, bool) error {
+	return nil
+}
+
+// SendSoundSticker keeps the stub a SoundStickerMessenger so a test can prove
+// the sound branch; the recording override lives on broadcastMessenger.
+func (broadcastMediaStub) SendSoundSticker(context.Context, string, string, []byte, []byte, uint32, []byte) error {
 	return nil
 }
 

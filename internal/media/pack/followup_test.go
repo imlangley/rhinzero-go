@@ -79,3 +79,44 @@ func TestFollowUpCandidatesPerChatSoundAndBound(t *testing.T) {
 		t.Fatalf("cross-chat sticker read error = %v, want not-exist", err)
 	}
 }
+
+// TestSoundForFindsPairedAudioByWebPHash proves the broadcast restore lookup:
+// the WebP's content hash (the leaf's FileSHA256) resolves to the audio sidecar
+// captured with it, and no other chat's scope is ever consulted.
+func TestSoundForFindsPairedAudioByWebPHash(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	chatA, chatB := "123@s.whatsapp.net", "456@s.whatsapp.net"
+	webp := variantSticker(t, 121)
+	audio := bytes.Repeat([]byte{7}, 128)
+	waveform := bytes.Repeat([]byte{1}, 64)
+	if err := st.CaptureSound(ctx, chatA, webp, audio, 1400, waveform); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok, err := st.SoundFor(ctx, chatA, sha256Hex(webp))
+	if err != nil || !ok {
+		t.Fatalf("SoundFor = %v, %v", ok, err)
+	}
+	if !bytes.Equal(got.Audio, audio) || got.DurationMS != 1400 || !bytes.Equal(got.Waveform, waveform) {
+		t.Fatalf("sound payload mismatch: %+v", got)
+	}
+	if _, ok, err := st.SoundFor(ctx, chatB, sha256Hex(webp)); err != nil || ok {
+		t.Fatalf("cross-chat lookup = %v, %v", ok, err)
+	}
+	ordinary := variantSticker(t, 122)
+	if err := st.Capture(ctx, chatA, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.SoundFor(ctx, chatA, sha256Hex(ordinary)); err != nil || ok {
+		t.Fatalf("ordinary sticker lookup = %v, %v", ok, err)
+	}
+	if _, ok, err := st.SoundFor(ctx, chatA, "not-a-hash"); err == nil || ok {
+		t.Fatal("bad hash accepted")
+	}
+}

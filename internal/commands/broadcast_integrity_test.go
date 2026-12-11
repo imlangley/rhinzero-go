@@ -20,7 +20,9 @@
 package commands
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"log/slog"
@@ -31,8 +33,11 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // broadcastIntegrityHarness wires the REAL Dispatcher over a temp store and one
@@ -40,12 +45,13 @@ import (
 // the command's dependencies. One Dispatcher for the whole harness so redelivery
 // semantics are observable.
 type broadcastIntegrityHarness struct {
-	db     *store.DB
-	state  *broadcastState
-	deps   *Deps
-	lister *broadcastLister
-	msgr   *broadcastMessenger
-	d      *dispatch.Dispatcher
+	db        *store.DB
+	state     *broadcastState
+	deps      *Deps
+	lister    *broadcastLister
+	msgr      *broadcastMessenger
+	packStore *pack.Store
+	d         *dispatch.Dispatcher
 }
 
 func newBroadcastIntegrityHarness(t *testing.T) *broadcastIntegrityHarness {
@@ -74,6 +80,12 @@ func newBroadcastIntegrityHarness(t *testing.T) *broadcastIntegrityHarness {
 		GroupLister: lister,
 		Media:       msgr,
 	}
+	packStore, err := pack.Open(filepath.Join(dir, "sticker-pack"))
+	if err != nil {
+		t.Fatalf("pack open: %v", err)
+	}
+	t.Cleanup(func() { _ = packStore.Close() })
+	deps.PackStore = packStore
 
 	reg := dispatch.NewRegistry()
 	if err := reg.Register(dispatch.RouteSpec{
@@ -85,7 +97,7 @@ func newBroadcastIntegrityHarness(t *testing.T) *broadcastIntegrityHarness {
 	}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	h := &broadcastIntegrityHarness{db: db, state: state, deps: deps, lister: lister, msgr: msgr}
+	h := &broadcastIntegrityHarness{db: db, state: state, deps: deps, lister: lister, msgr: msgr, packStore: packStore}
 	h.d = &dispatch.Dispatcher{
 		Router:        reg.Freeze(),
 		Credits:       deps.Credits,
@@ -270,5 +282,67 @@ func TestBroadcastIntegrityPartialBatchTruthfulOutcome(t *testing.T) {
 	}
 	if got := len(h.msgr.replies); got != reportsBefore {
 		t.Fatalf("redelivery produced a new report: %d -> %d", reportsBefore, got)
+	}
+}
+
+// TestBroadcastSoundStickerKeepsAudio proves a chat-mode broadcast of a bot
+// sound sticker re-sends the stored WebP WITH its audio track instead of the
+// silent proto forward: the quoted proto hands back no re-sendable audio
+// reference, so the chat's pack cache (the WebP blob is named by the leaf's
+// FileSHA256) is the only source of the clip.
+func TestBroadcastSoundStickerKeepsAudio(t *testing.T) {
+	h := newBroadcastIntegrityHarness(t)
+	h.fund(t)
+	h.lister.groups = h.lister.groups[:1]
+
+	webp := tinyWebPSticker(t)
+	opus := []byte("opus-clip")
+	waveform := bytes.Repeat([]byte{3}, 64)
+	if err := h.packStore.CaptureSound(context.Background(), broadcastTestOwner(), webp, opus, 1200, waveform); err != nil {
+		t.Fatalf("capture sound: %v", err)
+	}
+	sum := sha256.Sum256(webp)
+	leaf := &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
+		FileSHA256: sum[:],
+		FileLength: proto.Uint64(uint64(len(webp))),
+		Mimetype:   proto.String("image/webp"),
+		IsAnimated: proto.Bool(true),
+		Audio:      &waE2E.StickerMessage_AudioMessage{AudioMessage: &waE2E.AudioMessage{}},
+	}}
+
+	draft := h.env("bc-snd1", "")
+	draft.Quoted = &ingest.QuotedMessage{
+		Media: ingest.MediaInfo{Kind: ingest.MediaAnimatedSticker, MimeType: "image/webp", Size: uint64(len(webp))},
+		// The modern wire shape: a sound sticker rides inside the
+		// audioStickerMessage wrapper (Message field 134).
+		RawQuoted: &waE2E.Message{AudioStickerMessage: &waE2E.FutureProofMessage{Message: leaf}},
+	}
+	if res := h.dispatch(t, draft); res != dispatch.ResultOK {
+		t.Fatalf("draft result = %v", res)
+	}
+	if res := h.dispatch(t, h.env("bc-snd2", "mode chat")); res != dispatch.ResultOK {
+		t.Fatalf("mode result = %v", res)
+	}
+	if res := h.dispatch(t, h.env("bc-snd3", "target semua")); res != dispatch.ResultOK {
+		t.Fatalf("target result = %v", res)
+	}
+	if res := h.dispatch(t, h.env("bc-snd4", "confirm y")); res != dispatch.ResultOK {
+		t.Fatalf("confirm result = %v", res)
+	}
+
+	if got := len(h.msgr.sent()); got != 0 {
+		t.Fatalf("proto forwards = %d, want 0 (the sound path owns the send)", got)
+	}
+	sounds := h.msgr.soundSent()
+	if len(sounds) != 1 {
+		t.Fatalf("sound sends = %d, want 1", len(sounds))
+	}
+	got := sounds[0]
+	if got.chat != broadcastTestGroupJID(0) {
+		t.Fatalf("sound send chat = %q", got.chat)
+	}
+	if !bytes.Equal(got.webp, webp) || !bytes.Equal(got.opus, opus) || got.duration != 1200 || !bytes.Equal(got.waveform, waveform) {
+		t.Fatalf("sound payload mismatch: webp=%d opus=%q duration=%d waveform=%d",
+			len(got.webp), got.opus, got.duration, len(got.waveform))
 	}
 }

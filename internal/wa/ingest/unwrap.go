@@ -29,6 +29,11 @@ const (
 	WrapperDocumentWithCaption = "document_with_caption"
 	WrapperEdited              = "edited"
 	WrapperDeviceSent          = "device_sent"
+	// WrapperAudioSticker marks a sound-sticker frame (Message field 134,
+	// FutureProofMessage). WhatsApp Web/Android wrap a sticker that carries
+	// stickerMessage.audioMessage in it when sending, so unwrapping keeps the
+	// sticker leaf (with its audio oneof) visible to every consumer.
+	WrapperAudioSticker = "audio_sticker"
 	// WrapperGroupStatusMention marks a group status ("status mention") frame
 	// (v1 `cht.type == "groupStatusMentionMessage"`, utils.js:641). It is the
 	// trigger for the antitagsw feature, so it must survive unwrapping as an
@@ -56,6 +61,8 @@ func unwrapStep(msg *waE2E.Message) (*waE2E.Message, string) {
 		return msg.GetEditedMessage().GetMessage(), WrapperEdited
 	case msg.GetDeviceSentMessage().GetMessage() != nil:
 		return msg.GetDeviceSentMessage().GetMessage(), WrapperDeviceSent
+	case msg.GetAudioStickerMessage().GetMessage() != nil:
+		return msg.GetAudioStickerMessage().GetMessage(), WrapperAudioSticker
 	case msg.GetGroupStatusMentionMessage().GetMessage() != nil:
 		return msg.GetGroupStatusMentionMessage().GetMessage(), WrapperGroupStatusMention
 	default:
@@ -208,6 +215,8 @@ func hasPrivateWrapper(msg *waE2E.Message, depth int) bool {
 		next = msg.GetEditedMessage().GetMessage()
 	case msg.GetLottieStickerMessage().GetMessage() != nil:
 		next = msg.GetLottieStickerMessage().GetMessage()
+	case msg.GetAudioStickerMessage().GetMessage() != nil:
+		next = msg.GetAudioStickerMessage().GetMessage()
 	case msg.GetBotInvokeMessage().GetMessage() != nil:
 		next = msg.GetBotInvokeMessage().GetMessage()
 	case msg.GetGroupStatusMentionMessage().GetMessage() != nil:

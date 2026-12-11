@@ -26,6 +26,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
+	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/media/tts"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
@@ -66,6 +67,12 @@ type Deps struct {
 	// Media sends + download plumbing for sticker/image/voice commands
 	// (nil ⇒ media commands answer with a usage hint).
 	Media MediaMessenger
+	// PackStore is the per-chat sticker cache. Broadcast uses it to restore the
+	// audio track of a bot sound sticker: forwarding the quoted proto delivers
+	// a silent sticker (observed live), while the cache still holds the exact
+	// WebP (named by its FileSHA256) and the audio captured when the bot sent
+	// it. nil ⇒ broadcast keeps the plain sticker forward.
+	PackStore *pack.Store
 	// DownloadMedia resolves one Envelope's attached/quoted media bytes.
 	// nil ⇒ same usage-hint degradation.
 	DownloadMedia DownloadMediaFunc

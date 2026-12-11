@@ -48,6 +48,8 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -61,6 +63,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
@@ -294,6 +297,10 @@ type broadcastSession struct {
 	largeOK   bool
 	mediaData []byte
 	mediaMime string
+	// soundWebp/sound carry a bot sound sticker's stored payload, resolved once
+	// per batch (the pack scan is per chat, not per target); nil = plain forward.
+	soundWebp []byte
+	sound     *pack.SoundSticker
 	exp       time.Time
 }
 
@@ -655,6 +662,8 @@ func broadcastWrapperStep(msg *waE2E.Message) (*waE2E.Message, bool) {
 		return msg.GetEditedMessage().GetMessage(), false
 	case msg.GetDeviceSentMessage() != nil:
 		return msg.GetDeviceSentMessage().GetMessage(), false
+	case msg.GetAudioStickerMessage() != nil:
+		return msg.GetAudioStickerMessage().GetMessage(), false
 	default:
 		return nil, false
 	}
@@ -1295,6 +1304,19 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 			return err
 		}
 	}
+	// Resolve a bot sound sticker's stored payload ONCE per batch: the quoted
+	// proto hands back no re-sendable audio reference, and a per-target pack
+	// scan would repeat the same lookup for every group.
+	if sess.mode == broadcastModeChat && sess.draft.kind == broadcastDraftMedia && sess.draft.mediaKind == "sticker" {
+		webp, sound, ok, err := broadcastSoundSticker(ctx, deps, cc.Envelope.ChatJID, sess.draft)
+		if err != nil {
+			st.drop(key)
+			return err
+		}
+		if ok {
+			sess.soundWebp, sess.sound = webp, &sound
+		}
+	}
 
 	st.drop(key)
 	return st.sendBatch(ctx, cc, deps, sess)
@@ -1467,6 +1489,8 @@ func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandC
 		// Same owner footer as chat mode (v1 buildBroadcastFooter), never a raw
 		// foreign caption. SWGC footer carries no mention: a group status has no
 		// mention surface, so only the owner label is rendered.
+		// shortcut: a sound sticker published as a group status still drops its
+		// audio track; upgrade when status sound stickers are requested.
 		footer, _ := broadcastFooter(sess.ownerJID, sess.ownerName, broadcastModeSWGC)
 		body := sess.draft.caption
 		if sess.draft.kind == broadcastDraftText {
@@ -1490,10 +1514,48 @@ func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandC
 	if msg == nil {
 		return errors.New("broadcast: empty message")
 	}
+	// A forwarded sound sticker arrives silent (proven by the live broadcast),
+	// so the batch resolved the stored WebP+audio once (see confirm) and
+	// re-sends them here. Only stickers the bot produced in THIS chat resolve;
+	// everything else keeps the plain forward below.
+	if sess.sound != nil {
+		if sender, ready := deps.Media.(SoundStickerMessenger); ready {
+			if err := sender.SendSoundSticker(ctx, target.JID, "", sess.soundWebp, sess.sound.Audio, sess.sound.DurationMS, sess.sound.Waveform); err != nil {
+				return fmt.Errorf("broadcast sound sticker %s: %w", target.JID, err)
+			}
+			return nil
+		}
+	}
 	if err := cc.Reply.Send(ctx, target.JID, msg); err != nil {
 		return fmt.Errorf("broadcast send %s: %w", target.JID, err)
 	}
 	return nil
+}
+
+// broadcastSoundSticker resolves the stored sound track for a sticker draft.
+// Forwarding the quoted proto delivers a silent sound sticker, so the batch
+// re-sends the payload instead: the WebP blob is named by its sha256, exactly
+// the leaf's FileSHA256, and SoundFor finds the sidecar captured when the bot
+// sent that sticker with audio. ok=false (plain forward) when the cache is
+// unwired, the leaf carries no hash, or this chat never captured a sound.
+func broadcastSoundSticker(ctx context.Context, deps *Deps, chatJID string, draft broadcastDraft) ([]byte, pack.SoundSticker, bool, error) {
+	if deps.PackStore == nil || draft.kind != broadcastDraftMedia || draft.mediaKind != "sticker" || draft.leaf == nil {
+		return nil, pack.SoundSticker{}, false, nil
+	}
+	sm := draft.leaf.GetStickerMessage()
+	if sm == nil || len(sm.GetFileSHA256()) != sha256.Size {
+		return nil, pack.SoundSticker{}, false, nil
+	}
+	hash := hex.EncodeToString(sm.GetFileSHA256())
+	sound, ok, err := deps.PackStore.SoundFor(ctx, chatJID, hash)
+	if err != nil || !ok {
+		return nil, pack.SoundSticker{}, false, err
+	}
+	webp, err := deps.PackStore.Sticker(ctx, chatJID, hash)
+	if err != nil {
+		return nil, pack.SoundSticker{}, false, fmt.Errorf("broadcast sound sticker: %w", err)
+	}
+	return webp, sound, true, nil
 }
 
 // buildBroadcastChatMessage builds one chat-mode broadcast payload

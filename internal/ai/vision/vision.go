@@ -48,6 +48,14 @@ func ValidateImage(data []byte, declaredMime string) (string, error) {
 	}
 	_, format, err := mediaimage.DecodeBounded(bytes.NewReader(data), MaxImageBytes, MaxImageDimension)
 	if err != nil {
+		// x/image/webp has no animation decoder, so an animated WebP (a real
+		// WhatsApp sound sticker) can never pass the full decode. v1 hands
+		// sticker bytes to the provider as-is (aiInput.js isAnimatedStickerLike),
+		// so accept a structurally complete, size/canvas-bounded animation
+		// instead of rejecting a genuine sticker.
+		if mediaimage.ValidateAnimatedWebP(data, MaxImageDimension) {
+			return "image/webp", nil
+		}
 		return "", fmt.Errorf("vision: undecodable or oversized image: %w", err)
 	}
 	mime, ok := formatMime[format]

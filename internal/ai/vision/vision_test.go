@@ -3,6 +3,7 @@ package vision
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -54,6 +55,59 @@ func realWebP(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
+// animatedWebP builds a structurally valid animated WebP — the container shape
+// of a WhatsApp sound sticker — by wrapping a real still WebP frame in
+// ANIM/ANMF chunks. x/image/webp cannot decode it (no top-level VP8/VP8L
+// chunk), which is exactly the input ValidateImage used to reject. canvas
+// declares the VP8X canvas independently so an oversized header is testable.
+func animatedWebP(t *testing.T, w, h, canvas int) []byte {
+	t.Helper()
+	still := realWebP(t, w, h)
+	var frame []byte
+	for off := 12; off+8 <= len(still); {
+		size := int(binary.LittleEndian.Uint32(still[off+4 : off+8]))
+		if fcc := string(still[off : off+4]); fcc == "VP8 " || fcc == "VP8L" {
+			frame = still[off : off+8+size]
+			break
+		}
+		off += 8 + size + size&1
+	}
+	if frame == nil {
+		t.Fatal("still webp carries no image chunk")
+	}
+	putU24 := func(b []byte, v int) {
+		b[0], b[1], b[2] = byte(v), byte(v>>8), byte(v>>16)
+	}
+	var body bytes.Buffer
+	vp8x := make([]byte, 10)
+	vp8x[0] = 0x02 // animation flag
+	putU24(vp8x[4:7], canvas-1)
+	putU24(vp8x[7:10], canvas-1)
+	writeChunk(&body, "VP8X", vp8x)
+	writeChunk(&body, "ANIM", make([]byte, 6))
+	anmf := make([]byte, 16)
+	putU24(anmf[6:9], w-1)
+	putU24(anmf[9:12], h-1)
+	putU24(anmf[12:15], 100) // 100 ms frame
+	writeChunk(&body, "ANMF", append(anmf, frame...))
+
+	var out bytes.Buffer
+	out.WriteString("RIFF")
+	_ = binary.Write(&out, binary.LittleEndian, uint32(4+body.Len()))
+	out.WriteString("WEBP")
+	out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+func writeChunk(w *bytes.Buffer, fourcc string, payload []byte) {
+	w.WriteString(fourcc)
+	_ = binary.Write(w, binary.LittleEndian, uint32(len(payload)))
+	w.Write(payload)
+	if len(payload)%2 == 1 {
+		w.WriteByte(0)
+	}
+}
+
 type editProviderFunc func(context.Context, ai.ImageEditRequest) (ai.ImageEditResponse, error)
 
 func (f editProviderFunc) EditImage(ctx context.Context, req ai.ImageEditRequest) (ai.ImageEditResponse, error) {
@@ -82,6 +136,19 @@ func TestValidateImageAcceptsRealFormats(t *testing.T) {
 	}
 }
 
+func TestValidateImageAcceptsAnimatedWebP(t *testing.T) {
+	// A WhatsApp sound sticker: animated WebP, no still decoder can read it.
+	// v1 forwards the bytes to the provider, so validation must accept the
+	// bounded container instead of reporting "gambar tidak didukung".
+	got, err := ValidateImage(animatedWebP(t, 64, 64, 512), "image/webp")
+	if err != nil {
+		t.Fatalf("animated sticker rejected: %v", err)
+	}
+	if got != "image/webp" {
+		t.Fatalf("mime = %q, want image/webp", got)
+	}
+}
+
 func TestValidateImageRejects(t *testing.T) {
 	valid := realPNG(t, 8, 8)
 
@@ -105,6 +172,15 @@ func TestValidateImageRejects(t *testing.T) {
 	huge := hugeDimensionPNGHeader(t)
 	if _, err := ValidateImage(huge, "image/png"); err == nil {
 		t.Error("oversized-dimension header accepted")
+	}
+	// Animated WebP is accepted structurally, never blindly: a truncated
+	// container or an oversized declared canvas is still refused.
+	animated := animatedWebP(t, 64, 64, 512)
+	if _, err := ValidateImage(animated[:len(animated)-1], "image/webp"); err == nil {
+		t.Error("truncated animated webp accepted")
+	}
+	if _, err := ValidateImage(animatedWebP(t, 64, 64, MaxImageDimension+1), "image/webp"); err == nil {
+		t.Error("oversized animated canvas accepted")
 	}
 	// GIF is not in the allowlist, even though it decodes fine.
 	gif := append([]byte("GIF89a"), make([]byte, 64)...)
