@@ -452,6 +452,28 @@ func TestGalleryCarouselPlatformLabels(t *testing.T) {
 	}
 }
 
+func TestCarouselQuotePreservesGroupSenderAndDropsInheritedMentions(t *testing.T) {
+	env := ingest.Envelope{
+		MessageID: "carousel-inbound", ChatJID: "120363000000001@g.us", IsGroup: true,
+		SenderJID: "628111111111@s.whatsapp.net", SenderAddress: "30168034869324@lid",
+		Raw: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:        proto.String(".pin kucing"),
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"628222222222@s.whatsapp.net"}},
+		}},
+	}
+	ctx := dispatch.WithReplyEnvelope(context.Background(), env)
+	ci := carouselQuoteContextInfo(ctx, env.ChatJID, env.MessageID)
+	if ci == nil || ci.GetStanzaID() != env.MessageID || ci.GetParticipant() != env.SenderAddress {
+		t.Fatalf("carousel quote identity = %+v, want original group message", ci)
+	}
+	if len(ci.GetMentionedJID()) != 0 || ci.GetQuotedMessage().GetExtendedTextMessage().GetContextInfo() != nil {
+		t.Fatal("carousel quote inherited inbound mentions")
+	}
+	if ci.GetQuotedMessage().GetExtendedTextMessage().GetText() != ".pin kucing" || env.Raw.GetExtendedTextMessage().GetContextInfo() == nil {
+		t.Fatal("carousel quote lost content or mutated inbound")
+	}
+}
+
 // dispatchGalleryQuote runs one bounded test command through the REAL
 // dispatch.Dispatcher so guards.go installs the reply envelope, then returns the
 // outer carousel ContextInfo the gallery send produced. quotedIDArg and

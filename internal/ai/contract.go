@@ -155,6 +155,11 @@ type ToolContext struct {
 	// prose explicitly authorizes memory. Never inferred from args, quotes,
 	// documents, web content or model output.
 	MemoryConsent bool
+	// MentionedJIDs is the CURRENT inbound stanza's authoritative mention list,
+	// resolved by the parent after matching the reply envelope. It is context
+	// for tools that may act on a mentioned member (profile photo), never
+	// parsed from model text, quotes or history.
+	MentionedJIDs []string
 }
 
 // ArtifactRef is one opaque handle to a value a stage already produced. The
@@ -194,6 +199,10 @@ type ToolResult struct {
 	// emitted in the same batch (in-turn chaining); a lone action still ends the
 	// turn unless Continue is set. Never serialized to the provider or persisted.
 	Artifacts []ArtifactRef `json:"-"`
+	// ImageInputs carries transient image bytes a tool produced for the model
+	// to look at this turn (e.g. a profile photo). They ride the provider
+	// request only: never serialized, persisted to history, cached or logged.
+	ImageInputs []MediaPart `json:"-"`
 }
 
 // Tool is one executable tool. Execute receives raw JSON arguments exactly

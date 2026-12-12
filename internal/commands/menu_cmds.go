@@ -556,10 +556,19 @@ func menuRealQuote(env ingest.Envelope) *waE2E.ContextInfo {
 	return wa.QuoteContextInfo(wa.ReplyKey{
 		RemoteJID:   env.ChatJID,
 		ID:          env.MessageID,
-		Participant: env.SenderJID,
+		Participant: quoteParticipant(env),
 		FromMe:      env.IsFromMe,
 		Quoted:      env.Raw,
 	})
+}
+
+// quoteParticipant preserves the group's original sender namespace for quote
+// attribution; canonical phone identities remain unchanged for DMs.
+func quoteParticipant(env ingest.Envelope) string {
+	if env.IsGroup && env.SenderAddress != "" {
+		return env.SenderAddress
+	}
+	return env.SenderJID
 }
 
 // menuInteractiveLeaf returns the interactive node whether the builder wrapped

@@ -1187,6 +1187,10 @@ func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("tagall members: %w", err)
 		}
+		// Fakes/adapters may still hand back device suffixes or non-user JIDs;
+		// the mention token, the ContextInfo target and the listed @name must be
+		// the same canonical personal JID or the client leaves raw digits.
+		members = canonicalMentionTargets(members)
 		if len(members) == 0 {
 			return &dispatch.UsageError{Message: "Tidak ada member yang bisa di-tag."}
 		}
@@ -1269,7 +1273,7 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 				uiFact("Topik", topicOr(rec.Topic)),
 				uiFact("Jumlah Member", fmt.Sprintf("%d", rec.Size)),
 				uiFact("Pembuat Grup", jidUserOr(rec.Owner, "Tak diketahui")),
-				uiFact("Dibuat pada", rec.Created.Format("2006-01-02 15:04:05")),
+				uiFact("Dibuat pada", jakartaDateTime(rec.Created, "2006-01-02 15:04:05")),
 				uiFact("Bot admin", boolMark(rec.IsBotAdmin)),
 			),
 			uiCard("PENGATURAN GRUP",
@@ -1297,15 +1301,15 @@ func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 			action = "open"
 		}
 		nowMS := time.Now().UnixMilli()
+		zone := store.DefaultGroupTimeZone
+		loc := groups.LocationForTimeZone(zone)
 		parts := strings.Fields(raw)
 		if len(parts) > 0 {
 			if hh, mm, valid := groups.ParseHHMM(parts[0]); valid {
-				days, ok := scheduledWeekdays(parts[1:], time.Now())
+				days, ok := scheduledWeekdays(parts[1:], time.UnixMilli(nowMS).In(loc))
 				if !ok {
 					return &dispatch.UsageError{Message: "Nama hari tidak valid. Gunakan senin-minggu, all, atau rentang senin-jumat."}
 				}
-				zone := store.DefaultGroupTimeZone
-				loc := groups.LocationForTimeZone(zone)
 				schedules := make([]store.GroupSchedule, 0, len(days))
 				for _, day := range days {
 					id, err := store.NewGroupScheduleID()
@@ -1331,7 +1335,9 @@ func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("closetime id: %w", err)
 		}
-		hhmm := time.Now().Add(time.Duration(ms) * time.Millisecond).Format("15:04")
+		// The stored hh:mm is a wall-clock time in TimeZone; deriving it from the
+		// server's UTC clock shifted one-shot schedules by the zone offset.
+		hhmm := time.UnixMilli(nowMS + ms).In(loc).Format("15:04")
 		s := store.GroupSchedule{
 			ScheduleID: id, GroupJID: env.ChatJID, Action: action, Kind: "once",
 			TimeHHMM: hhmm, DaysJSON: "[]", TimeZone: store.DefaultGroupTimeZone,
@@ -1700,11 +1706,120 @@ func (d *Deps) afkCmd() dispatch.HandlerFunc {
 		if err := d.DB.SetAFK(ctx, env.SenderJID, reason, nowMS); err != nil {
 			return fmt.Errorf("afk save: %w", err)
 		}
+		target := AFKMentionTarget(env)
+		name := AFKDisplayName(env.PushName)
+		when := groups.FormatJakartaTime(nowMS) + " WIB"
+		// Native mention of the original sender (v1 group.js:836-840 passes
+		// mentions:[sender]); the @token and the ContextInfo target share one
+		// canonical form so the client resolves it to a name instead of digits.
+		if target != "" && d.GroupLister != nil {
+			text := afkSetNotice(name, credits.SplitJIDParts(target).User, reason, when)
+			if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, []string{target}); err != nil {
+				return err
+			}
+			cc.MarkEffect()
+			return nil
+		}
+		// No mention surface: show the readable name only, never a fake @handle
+		// the client cannot resolve.
+		if err := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+			afkSetNotice(name, "", reason, when)); err != nil {
+			return err
+		}
 		cc.MarkEffect()
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("@%s Sekarang *AFK!*\n\n- Dengan alasan: %s\n- Waktu: %s",
-				maskJIDUser(env.SenderJID), reason, time.UnixMilli(nowMS).Format("2006-01-02 15:04:05 MST")))
+		return nil
 	}
+}
+
+// afkSetNotice renders the AFK confirmation. name is an optional sanitized
+// PushName; user is the canonical mention userpart (empty in the plain fallback).
+func afkSetNotice(name, user, reason, when string) string {
+	head := "Sekarang *AFK!*"
+	switch {
+	case name != "" && user != "":
+		head = name + " (@" + user + ") Sekarang *AFK!*"
+	case user != "":
+		head = "@" + user + " Sekarang *AFK!*"
+	case name != "":
+		head = name + " Sekarang *AFK!*"
+	}
+	return head + "\n\n- Dengan alasan: " + reason + "\n- Waktu: " + when
+}
+
+// AFKMentionTarget resolves the canonical native mention target for the
+// envelope sender: the original group wire address (PN or LID), device suffix
+// stripped; a DM uses SenderJID. Empty when the address is not a personal JID.
+func AFKMentionTarget(env ingest.Envelope) string {
+	raw := env.SenderJID
+	if env.IsGroup && strings.TrimSpace(env.SenderAddress) != "" {
+		raw = env.SenderAddress
+	}
+	key := credits.CanonicalUserJID(raw)
+	if key == "" || !isPersonalJIDKey(key) {
+		return ""
+	}
+	return key
+}
+
+// AFKDisplayName sanitizes a PushName for one AFK notice: no control chars, no
+// '@' (a second mention-looking token), collapsed spaces, bounded length.
+func AFKDisplayName(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch {
+		case r == '@':
+			return -1
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case r < 0x20 || r == 0x7f:
+			return -1
+		}
+		return r
+	}, raw)
+	return clampRunes(strings.Join(strings.Fields(cleaned), " "), 40)
+}
+
+// AFKBackNotice renders v1's afkBack line (locale id.js:507-508) with an
+// optional readable name. user is the canonical mention userpart; empty means
+// the plain fallback, which never prints a fake @handle.
+func AFKBackNotice(name, user, duration string) string {
+	switch {
+	case name != "" && user != "":
+		return fmt.Sprintf("%s (@%s) balik lagi abis afk selama %s", name, user, duration)
+	case user != "":
+		return groups.AFKBackText(user, duration)
+	case name != "":
+		return name + " balik lagi abis afk selama " + duration
+	default:
+		return "balik lagi abis afk selama " + duration
+	}
+}
+
+// canonicalMentionTargets maps a member list to canonical personal JIDs, drops
+// non-user/invalid entries and dedupes. It keeps the input order.
+func canonicalMentionTargets(members []string) []string {
+	out := make([]string, 0, len(members))
+	seen := make(map[string]struct{}, len(members))
+	for _, m := range members {
+		key := credits.CanonicalUserJID(m)
+		if key == "" || !isPersonalJIDKey(key) {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+	}
+	return out
+}
+
+// jakartaDateTime renders a user-facing timestamp in the schedule zone (WIB)
+// with an explicit label; zero stays "-". Logs/protocol stamps stay UTC.
+func jakartaDateTime(t time.Time, layout string) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.In(groups.LocationForTimeZone(store.DefaultGroupTimeZone)).Format(layout) + " WIB"
 }
 
 // splitOnce splits s on the first sep.
@@ -1715,10 +1830,11 @@ func splitOnce(s, sep string) (string, string) {
 	return s, ""
 }
 
-// jidUser returns the user part of a JID ("628xxx@s.whatsapp.net" → "628xxx").
+// jidUser returns the user part of a JID with any device suffix stripped
+// ("628xxx:14@s.whatsapp.net" → "628xxx"); invalid labels pass through.
 func jidUser(jid string) string {
-	if i := strings.IndexByte(jid, '@'); i >= 0 {
-		return jid[:i]
+	if p := credits.SplitJIDParts(jid); p.User != "" {
+		return p.User
 	}
 	return jid
 }

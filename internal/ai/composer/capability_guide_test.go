@@ -19,7 +19,7 @@ func specsOf(names ...string) []ai.ToolSpec {
 func TestToolCapabilityGuideMentionsOfferedFamilies(t *testing.T) {
 	guide := buildToolCapabilityGuide(specsOf(
 		"web_search", "web_fetch", "time_current_time", "anime_manga_lookup",
-		"search_lyrics", "get_user_stats", "action_yt", "action_pinterest",
+		"search_lyrics", "get_user_stats", "get_profile_photo", "action_yt", "action_pinterest",
 		"action_sticker", "action_remind", "action_kick", "action_send_button",
 		"action_menu",
 	))
@@ -28,7 +28,7 @@ func TestToolCapabilityGuideMentionsOfferedFamilies(t *testing.T) {
 	}
 	for _, want := range []string{
 		"[TOOLS YOU HAVE", "Web:", "Waktu:", "Anime/manga:", "Lirik:",
-		"Info & statistik", "Unduh media", "Cari gambar/fanart", "Olah media",
+		"Info & statistik", "Foto profil:", "Unduh media", "Cari gambar/fanart", "Olah media",
 		"Reminder & checklist", "Aksi admin grup", "Pilihan interaktif", "Menu bot",
 		"[TOOL USAGE]",
 	} {
@@ -47,7 +47,7 @@ func TestToolCapabilityGuideOmitsAbsentFamilies(t *testing.T) {
 	}
 	for _, absent := range []string{
 		"Web:", "web_search", "Waktu:", "time_current_time", "Anime/manga:",
-		"Lirik:", "Unduh media", "Cari gambar/fanart", "Olah media",
+		"Lirik:", "Foto profil:", "Unduh media", "Cari gambar/fanart", "Olah media",
 		"Reminder & checklist", "Aksi admin grup", "Pilihan interaktif",
 		"Menu bot", "web_crawl",
 	} {

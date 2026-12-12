@@ -36,6 +36,7 @@ func (c *Catalog) injectBuiltins() {
 		newGroupMembersTool(c),
 		newUserFactsTool(c),
 		newAnimeSearchTool(c),
+		newProfilePhotoTool(c),
 	}
 	// The command bridge owns checklist mutation through the real .checklist
 	// command (guards, lease, dedupe, effect). The native tool is only for

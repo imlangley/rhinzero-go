@@ -174,6 +174,36 @@ func (l aiContextGroupLister) GroupInfo(context.Context, string, string) (comman
 	return l.info, l.err
 }
 
+// TestAITurnMentionedJIDsComeOnlyFromMatchedStanza proves the profile-photo
+// authorization list is rebuilt from the current matched frame only: a stale or
+// foreign envelope grants nothing, and caller-supplied values are cleared.
+func TestAITurnMentionedJIDsComeOnlyFromMatchedStanza(t *testing.T) {
+	a := &App{pending: &pendingWiring{cmdDeps: &commands.Deps{BotJID: "bot@lid"}}}
+	const chat = "mention-group@g.us"
+	env := ingest.Envelope{
+		ChatJID: chat, SenderJID: "sender@lid", IsGroup: true,
+		MentionedJIDs: []string{"6281234567890:4@s.whatsapp.net", "999@lid", ""},
+	}
+	req := pel.TurnRequest{
+		ChatJID: chat, SenderJID: env.SenderJID,
+		ToolContext: ai.ToolContext{IsGroup: true, MentionedJIDs: []string{"caller-supplied@lid"}},
+	}
+	turn, err := a.aiTurnContext(dispatch.WithReplyEnvelope(context.Background(), env), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turn.MentionedJIDs) != 2 || turn.MentionedJIDs[0] != "6281234567890@s.whatsapp.net" || turn.MentionedJIDs[1] != "999@lid" {
+		t.Fatalf("mentioned = %v, want the device-stripped stanza list", turn.MentionedJIDs)
+	}
+
+	foreign := env
+	foreign.ChatJID = "other@g.us"
+	turn, err = a.aiTurnContext(dispatch.WithReplyEnvelope(context.Background(), foreign), req)
+	if err != nil || len(turn.MentionedJIDs) != 0 {
+		t.Fatalf("foreign stanza granted mentions: %v err=%v", turn.MentionedJIDs, err)
+	}
+}
+
 func TestAITurnAccessRequiresMatchingTrustedGroup(t *testing.T) {
 	const chat = "context-group@g.us"
 	env := ingest.Envelope{ChatJID: chat, SenderJID: "speaker@lid", IsGroup: true}

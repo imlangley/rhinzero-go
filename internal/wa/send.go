@@ -35,6 +35,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"golang.org/x/image/webp"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func nowMillis() int64 { return time.Now().UnixMilli() }
@@ -146,21 +147,95 @@ type ReplyKey struct {
 
 // replyContextInfo builds the quote envelope (v1 messageBuilders.js
 // buildContextInfo: stanzaId + participant + quotedMessage; WhatsApp renders
-// an empty quote bubble when participant is missing).
+// an empty quote bubble when participant is missing). The embedded leaf is a
+// sanitized copy: every ContextInfo/MessageContextInfo is removed so the quote
+// cannot inherit the original's mention or status context. That inheritance is a
+// local defect that may re-notify members or skew attribution on some clients;
+// the exact on-device notification cause is unverified. The inbound proto is
+// never mutated, and the outgoing mention list stays empty unless a caller sets
+// it explicitly (SendMentions builds its own ContextInfo).
 func replyContextInfo(reply ReplyKey) *waE2E.ContextInfo {
 	participant := reply.Participant
 	if participant == "" {
 		participant = reply.RemoteJID // v1: quoted.key?.participant || quoted.key?.remoteJid
 	}
-	quoted := reply.Quoted
-	if quoted == nil {
-		quoted = &waE2E.Message{Conversation: proto.String("")}
+	quoted := &waE2E.Message{Conversation: proto.String("")}
+	if reply.Quoted != nil {
+		// A quote that cannot be sanitized within the depth cap is dropped to
+		// the empty placeholder rather than shipped with inherited context.
+		if sanitized := quotedLeafWithoutContext(reply.Quoted); sanitized != nil {
+			quoted = sanitized
+		}
 	}
 	return &waE2E.ContextInfo{
 		StanzaID:      proto.String(reply.ID),
 		Participant:   proto.String(participant),
 		QuotedMessage: quoted,
 	}
+}
+
+// maxQuotedContextDepth bounds the quoted leaf's protobuf tree depth: every
+// nested message node counts, and one wrapper frame is two nodes (Message ->
+// FutureProofMessage -> Message). Real chains are 2-3 wrappers deep.
+const maxQuotedContextDepth = 8
+
+// contextInfoDesc and messageContextInfoDesc identify the two context carriers
+// a quote must never inherit, by descriptor instead of a generated type table.
+var (
+	contextInfoDesc        = (&waE2E.ContextInfo{}).ProtoReflect().Descriptor()
+	messageContextInfoDesc = (&waE2E.MessageContextInfo{}).ProtoReflect().Descriptor()
+)
+
+// quotedLeafWithoutContext returns a copy of leaf with every ContextInfo and
+// MessageContextInfo removed, or nil when the tree is too deep to sanitize.
+func quotedLeafWithoutContext(leaf *waE2E.Message) *waE2E.Message {
+	out := proto.Clone(leaf).(*waE2E.Message)
+	if !stripQuotedContext(out.ProtoReflect(), 0) {
+		return nil
+	}
+	return out
+}
+
+// stripQuotedContext clears every ContextInfo/MessageContextInfo field in msg's
+// tree by descriptor, so no generated leaf or wrapper type — present or future —
+// carries the original's mention/status context into a quote. Unknown fields are
+// dropped for the same reason: a future wrapper this build cannot inspect must
+// not smuggle context through. It reports false past maxQuotedContextDepth, and
+// the caller then drops the quote instead of shipping it unsanitized.
+func stripQuotedContext(msg protoreflect.Message, depth int) bool {
+	if depth > maxQuotedContextDepth {
+		return false
+	}
+	msg.SetUnknown(nil)
+	fields := msg.Descriptor().Fields()
+	for i := 0; i < fields.Len(); i++ {
+		fd := fields.Get(i)
+		if fd.Message() == nil {
+			continue
+		}
+		if fd.Message() == contextInfoDesc || fd.Message() == messageContextInfoDesc {
+			msg.Clear(fd)
+			continue
+		}
+		switch {
+		case fd.IsList():
+			list := msg.Get(fd).List()
+			for j := 0; j < list.Len(); j++ {
+				if !stripQuotedContext(list.Get(j).Message(), depth+1) {
+					return false
+				}
+			}
+		case fd.IsMap():
+			if msg.Has(fd) {
+				return false // waE2E has no map fields; never send an uninspected one
+			}
+		case msg.Has(fd):
+			if !stripQuotedContext(msg.Get(fd).Message(), depth+1) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // QuoteContextInfo exposes the reply contextInfo builder to callers that merge

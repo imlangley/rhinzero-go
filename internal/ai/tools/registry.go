@@ -86,6 +86,11 @@ type CatalogOptions struct {
 	// credit status. senderJID/isOwner are authoritative; the model never picks
 	// a target. Group turns must not call it (group output carries no money).
 	SelfStatsBackend func(ctx context.Context, senderJID string, isOwner bool) (ToolSelfStats, error)
+	// ProfilePhotoBackend returns a user's avatar bytes through the same bounded
+	// native transport as .getpp. ok=false with a nil error means "no photo"
+	// (not set or hidden); the tool reports that honestly instead of failing.
+	// Bytes are transient provider input only and are never stored.
+	ProfilePhotoBackend func(ctx context.Context, jid string) (data []byte, mime string, ok bool, err error)
 	// Logger, when set, receives one bounded diagnostic record per tool
 	// invocation (name/status/duration/truncated). It never logs arguments,
 	// result content, URLs or JIDs. Nil disables diagnostics.
@@ -94,6 +99,8 @@ type CatalogOptions struct {
 
 // ToolGroupInfo is the privacy whitelist the parent may pass to group tools.
 // No credits, plans, invite links, raw metadata or private profile fields.
+// MemberNames/MemberAlts only pair a member's own JID with its display name
+// and its verified other PN/LID form; they carry no phone book or About data.
 type ToolGroupInfo struct {
 	JID          string
 	Subject      string
@@ -103,8 +110,10 @@ type ToolGroupInfo struct {
 	Created      string
 	MemberCount  int
 	AdminCount   int
-	Admins       []string // verified member JIDs/names only
-	Members      []string // verified member JIDs, used for local stats only
+	Admins       []string          // verified member JIDs/names only
+	Members      []string          // verified member JIDs, used for local stats only
+	MemberNames  map[string]string // primary member JID -> display name (non-empty only)
+	MemberAlts   map[string]string // primary member JID -> verified alternate PN/LID form
 	Announce     bool
 	Locked       bool
 	EphemeralH   int
@@ -113,12 +122,13 @@ type ToolGroupInfo struct {
 }
 
 // ToolGroupMember is one roster entry for get_group_members: a canonical JID,
-// an optional display name and a chat-local admin flag. No About, phone or
-// private profile fields.
+// its verified alternate PN/LID form when known, an optional display name and a
+// chat-local admin flag. No About, phone or private profile fields.
 type ToolGroupMember struct {
-	JID   string
-	Name  string
-	Admin bool
+	JID    string
+	AltJID string
+	Name   string
+	Admin  bool
 }
 
 // ToolSelfStats is the current private speaker's own profile plus live credit

@@ -486,7 +486,7 @@ func localBenchToolBenchmark(name, kind, source string) string {
 
 // TestBenchToolInventory is gated: BENCH_LOCAL=1 requires BENCH_OUT to name an
 // output directory. It writes tool-inventory.json for the production-style
-// catalog (64 bridge + 13 base + lyrics = 78) with permissions and honest
+// catalog (64 bridge + 14 base + lyrics = 79) with permissions and honest
 // local benchmark references, and records every conditional/no-crawl exclusion.
 func TestBenchToolInventory(t *testing.T) {
 	if os.Getenv("BENCH_LOCAL") != "1" {

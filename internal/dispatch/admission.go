@@ -23,6 +23,11 @@ const maxAdmissionCost = 100_000
 // Admission carries an optional trusted cost override for one admitted frame.
 type Admission struct {
 	CostSpec *credits.CostSpec
+	// AllowCostIncrease lets the trusted handler raise the pending reservation
+	// AFTER admission (a passive text turn that obtains a vision image). It is
+	// set only by the verified passive-AI origin, never by a model or command
+	// string; explicit .rhin and ordinary routes keep their reserved cost.
+	AllowCostIncrease bool
 }
 
 // DispatchAdmittedWith runs the admitted pipeline with an optional cost
@@ -30,11 +35,12 @@ type Admission struct {
 // a non-negative, bounded spec; every other command keeps its normal route
 // cost. It still journals the terminal outcome once.
 func (d *Dispatcher) DispatchAdmittedWith(ctx context.Context, env ingest.Envelope, now time.Time, admission Admission) Result {
-	opts := dispatchOptions{journal: true}
+	opts := dispatchOptions{journal: true, allowCostIncrease: admission.AllowCostIncrease}
+	if (opts.allowCostIncrease || admission.CostSpec != nil) &&
+		!strings.EqualFold(strings.TrimSpace(env.Command), "rhin") {
+		return ResultGuardRejected
+	}
 	if admission.CostSpec != nil {
-		if !strings.EqualFold(strings.TrimSpace(env.Command), "rhin") {
-			return ResultGuardRejected
-		}
 		spec := *admission.CostSpec
 		if err := validateAdmissionCost(spec); err != nil {
 			if logger := d.logger(); logger != nil {

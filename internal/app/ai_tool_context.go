@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/credits"
@@ -173,8 +174,21 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 		}
 	}
 	members := make([]string, 0, len(roster))
+	names := make(map[string]string, len(roster))
+	alts := make(map[string]string, len(roster))
 	for _, m := range roster {
 		members = append(members, m.JID)
+		primary := canonicalToolJID(m.JID)
+		if primary == "" {
+			continue
+		}
+		if name := strings.TrimSpace(m.Name); name != "" {
+			names[primary] = name
+		}
+		// The roster's own verified second form, never a digit derivation.
+		if alt := canonicalToolJID(m.AltJID); alt != "" && alt != primary {
+			alts[primary] = alt
+		}
 	}
 	// The roster and admin list carry one namespace form per participant. When
 	// this stanza proves the viewer's PN/LID pair and the roster holds the LID
@@ -191,11 +205,13 @@ func (a *App) aiGroupInfoBackend(ctx context.Context, deps *commands.Deps, chatJ
 		Topic:        info.Topic,
 		Description:  info.Topic,
 		Owner:        info.Owner,
-		Created:      info.Created.UTC().Format("2006-01-02"),
+		Created:      info.Created.In(composer.JakartaLocation).Format("2006-01-02"),
 		MemberCount:  info.Size,
 		AdminCount:   len(admins),
 		Admins:       append([]string(nil), admins...),
 		Members:      members,
+		MemberNames:  names,
+		MemberAlts:   alts,
 		Announce:     info.Announce,
 		Locked:       info.Locked,
 		EphemeralH:   int(info.EphemeralSeconds / 3600),
@@ -276,7 +292,10 @@ func (a *App) aiGroupMembersBackend(ctx context.Context, deps *commands.Deps, gr
 		if jid == "" {
 			continue
 		}
-		out = append(out, tools.ToolGroupMember{JID: jid, Name: m.Name, Admin: admins[jid]})
+		alt := canonicalToolJID(m.AltJID)
+		out = append(out, tools.ToolGroupMember{
+			JID: jid, AltJID: alt, Name: m.Name, Admin: admins[jid] || (alt != "" && admins[alt]),
+		})
 	}
 	return out, nil
 }

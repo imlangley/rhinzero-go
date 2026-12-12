@@ -35,7 +35,7 @@ func TestAIGroupMembersBackendUsesTrustedDirectory(t *testing.T) {
 		info: commands.GroupDetail{JID: group, Admins: []string{"62811:4@s.whatsapp.net"}},
 		names: []commands.GroupMemberName{
 			{JID: "62811:4@s.whatsapp.net", Name: "Budi"},
-			{JID: "999000:2@lid", Name: "Lid User"},
+			{JID: "999000:2@lid", AltJID: "62899:1@s.whatsapp.net", Name: "Lid User"},
 		},
 	}}
 	out, err := (&App{}).aiGroupMembersBackend(context.Background(), deps, group)
@@ -45,12 +45,23 @@ func TestAIGroupMembersBackendUsesTrustedDirectory(t *testing.T) {
 	if len(out) != 2 {
 		t.Fatalf("roster size = %d: %+v", len(out), out)
 	}
-	// Device suffix stripped, PN admin flag matched, LID namespace preserved.
-	if out[0].JID != "62811@s.whatsapp.net" || out[0].Name != "Budi" || !out[0].Admin {
+	// Device suffix stripped, PN admin flag matched, LID namespace preserved
+	// with the verified alternate form passed through.
+	if out[0].JID != "62811@s.whatsapp.net" || out[0].Name != "Budi" || !out[0].Admin || out[0].AltJID != "" {
 		t.Fatalf("phone/admin entry = %+v", out[0])
 	}
-	if out[1].JID != "999000@lid" || out[1].Name != "Lid User" || out[1].Admin {
+	if out[1].JID != "999000@lid" || out[1].Name != "Lid User" || out[1].Admin || out[1].AltJID != "62899@s.whatsapp.net" {
 		t.Fatalf("lid entry = %+v", out[1])
+	}
+
+	// An admin recorded under the member's other form still marks that member.
+	altAdmin := &commands.Deps{GroupLister: fakeMemberDirLister{
+		info:  commands.GroupDetail{JID: group, Admins: []string{"62811:4@s.whatsapp.net"}},
+		names: []commands.GroupMemberName{{JID: "999000@lid", AltJID: "62811@s.whatsapp.net"}},
+	}}
+	out, err = (&App{}).aiGroupMembersBackend(context.Background(), altAdmin, group)
+	if err != nil || len(out) != 1 || !out[0].Admin {
+		t.Fatalf("alt-form admin = %+v, err %v", out, err)
 	}
 }
 

@@ -633,6 +633,33 @@ func TestNormalizeSenderLID(t *testing.T) {
 	}
 }
 
+// TestNormalizeSenderAddressKeepsWireForm proves SenderAddress keeps the
+// addressed wire sender (LID in a LID-addressed group, device stripped) while
+// SenderJID stays the canonical phone form outbound quotes must not echo.
+func TestNormalizeSenderAddressKeepsWireForm(t *testing.T) {
+	chat := groupJID()
+	lid := types.JID{User: "30168034869324", Server: "lid"}
+	phone := userJID("628515911924")
+	evt := msgEvent(chat, lid, false, &waE2E.Message{Conversation: proto.String("hi")})
+	evt.Info.SenderAlt = phone
+	evt.Info.AddressingMode = types.AddressingModeLID
+	env, decision, reason := Normalize(evt, defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	assertEqual(t, "SenderJID", env.SenderJID, phone.String())
+	assertEqual(t, "SenderAddress", env.SenderAddress, lid.String())
+
+	// PN-addressed group: the wire form and the canonical form agree.
+	env, _, _ = Normalize(msgEvent(chat, phone, false, &waE2E.Message{Conversation: proto.String("hi")}), defaultOpts)
+	assertEqual(t, "pn SenderAddress", env.SenderAddress, phone.String())
+
+	// A device suffix never reaches the quote participant.
+	device := types.JID{User: phone.User, Server: types.DefaultUserServer, Device: 7}
+	env, _, _ = Normalize(msgEvent(chat, device, false, &waE2E.Message{Conversation: proto.String("hi")}), defaultOpts)
+	assertEqual(t, "non-AD SenderAddress", env.SenderAddress, phone.String())
+}
+
 func TestNormalizeLIDSenderDMCanonicalizesChat(t *testing.T) {
 	lid := types.JID{User: "30168034869324", Server: "lid"}
 	phone := userJID("628515911924")

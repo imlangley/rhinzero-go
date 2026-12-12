@@ -119,6 +119,10 @@ type TurnContext struct {
 	Facts         []composer.UserFactInput
 	MemoryConsent bool // trusted current-user consent resolved by Context
 	VoiceLimitHit bool // trusted provider-quota state resolved by Context
+	// MentionedJIDs is the current stanza's authoritative mention list resolved
+	// by the Context callback. It authorizes profile-photo targets; model text,
+	// quotes and history never do.
+	MentionedJIDs []string
 	// CapabilityGuide is the runtime feature index the caller builds for this
 	// turn (registered commands, never model-supplied). The engine passes it to
 	// the composer's Capabilities block so "bisa ga X / cara X" answers stay
@@ -252,6 +256,9 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (result TurnResul
 	// Never trust a caller/model-supplied source list: only the Context
 	// callback can populate it after matching the trusted reply envelope.
 	req.SourceURLs = nil
+	// Mention authorization is rebuilt only from the matched envelope; a
+	// caller-supplied list must not survive into the tool context.
+	req.ToolContext.MentionedJIDs = nil
 	if e.Context != nil {
 		turn, err := e.Context(turnCtx, req)
 		if err != nil {
@@ -262,6 +269,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (result TurnResul
 		req.ToolContext.MemoryConsent = turn.MemoryConsent
 		req.ToolContext.VoiceLimitHit = turn.VoiceLimitHit
 		req.ToolContext.HasResultRef = hasURLResultRef(turn.Results)
+		req.ToolContext.MentionedJIDs = append([]string(nil), turn.MentionedJIDs...)
 	}
 	if req.Turn.UserTextSet {
 		req.ToolContext.UserText = req.Turn.UserText
@@ -498,6 +506,9 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		turnTier = ai.TierVision
 	}
 	var turnModel string
+	// toolImages holds transient bytes a tool returned for the model to look at
+	// (profile photo). They ride provider requests only and never history.
+	var toolImages []ai.MediaPart
 
 	for toolRounds < maxRounds {
 		if err := ctx.Err(); err != nil {
@@ -516,16 +527,27 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 			Tools:     available,
 			MaxTokens: e.Config.MaxTokens,
 		}
-		if toolsInvoked > 0 && len(req.Images) == 0 {
+		switch {
+		case len(toolImages) > 0:
+			// A tool returned an image this turn: the model must SEE it, so the
+			// next rounds use the vision chain instead of the cheap post-tool
+			// text handoff, and the first round's model is not pinned.
+			completion.Tier, completion.Model = ai.TierVision, ""
+			completion.FallbackTiers = nil
+			completion.MaxAttempts = 0
+		case toolsInvoked > 0 && len(req.Images) == 0:
 			completion.Tier, completion.Model = ai.TierFast, ""
 			completion.FallbackTiers = []ai.ModelTier{ai.TierFallback}
 			completion.MaxAttempts = 2
-		} else if turnModel != "" {
+		case turnModel != "":
 			completion.FallbackTiers = []ai.ModelTier{ai.TierFallback}
 			completion.MaxAttempts = 2
 		}
 		if recoverNext {
 			completion.Tier, completion.Model = turnTier, turnModel
+			if len(toolImages) > 0 {
+				completion.Tier, completion.Model = ai.TierVision, ""
+			}
 			completion.FallbackTiers = []ai.ModelTier{}
 			completion.MaxAttempts = 2
 			recoverNext = false
@@ -539,7 +561,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		}
 		// A successful HTTP response can still be an invalid handoff. Exhaust
 		// the fallback alias before the one-shot pinned turn-model recovery.
-		if toolsInvoked > 0 && !recoveryUsed && len(resp.ToolCalls) == 0 &&
+		if toolsInvoked > 0 && !recoveryUsed && len(toolImages) == 0 && len(resp.ToolCalls) == 0 &&
 			(strings.TrimSpace(resp.Text) == "" || looksLikeInvalidToolHandoff(resp.Text)) &&
 			e.Config.FallbackModel != "" && resp.Model != e.Config.FallbackModel {
 			totals = addUsage(totals, resp.Usage)
@@ -591,6 +613,12 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		// Per-batch delivery state: only the LAST successful terminal stage
 		// decides whether the turn opens one more round.
 		batchDelivered, batchContinue := false, false
+		// One batch can emit several calls. Their tool-role results must stay
+		// contiguous (assistant tool_calls -> tool results), so an image carrier
+		// is appended only AFTER every emitted result is in messages. Only a
+		// successful result's own bytes are eligible; an unrelated failed call
+		// in the same batch never removes a valid image.
+		var batchImage []ai.MediaPart
 		for _, call := range resp.ToolCalls {
 			if call.Name == "web_search" {
 				searchCalls++
@@ -751,6 +779,12 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				return out, nil
 			}
 			messages = append(messages, toolMessageWithArtifacts(call, result, artifacts.Unused(req.ChatJID, req.SenderJID, now())))
+			if !result.IsError && execErr == nil && len(result.ImageInputs) > 0 && len(batchImage) == 0 {
+				// Keep only the first valid image (max one profile photo per
+				// turn) and defer the carrier until the batch is complete. A
+				// failed result never contributes its bytes, even if present.
+				batchImage = []ai.MediaPart{result.ImageInputs[0]}
+			}
 			toolsInvoked++
 			workAfterDelivery = deliveredAny
 			if result.Staged {
@@ -771,6 +805,18 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 				return out, err
 			}
 			return out, nil
+		}
+		// Every emitted call result is in messages now, so the single user-role
+		// image carrier follows the contiguous tool-role sequence instead of
+		// splitting it. In-memory only: history keeps the text result, never
+		// bytes. Only successful results contributed bytes above.
+		if len(batchImage) > 0 {
+			messages = append(messages, ai.Message{
+				Role: ai.RoleUser, Text: toolImageCarryText, ImageInputs: batchImage,
+			})
+			if len(toolImages) == 0 {
+				toolImages = batchImage
+			}
 		}
 	}
 
@@ -877,7 +923,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 		final = SanitizeFinalReply(lastText)
 	} else {
 		var synthesisUsage ai.TokenUsage
-		final, synthesisUsage, err = e.synthesize(ctx, req, history, evidenceParts, ev, turnModel, now)
+		final, synthesisUsage, err = e.synthesize(ctx, req, history, evidenceParts, ev, turnModel, toolImages, now)
 		totals = addUsage(totals, synthesisUsage)
 		if err != nil {
 			return TurnResult{}, err
@@ -900,7 +946,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	}, nil
 }
 
-func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.Message, evidenceParts []string, ev composer.EvidenceSummary, turnModel string, now func() time.Time) (string, ai.TokenUsage, error) {
+func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.Message, evidenceParts []string, ev composer.EvidenceSummary, turnModel string, toolImages []ai.MediaPart, now func() time.Time) (string, ai.TokenUsage, error) {
 	packet := "[EVIDENCE: " + composer.BuildEvidenceStatusBlock(ev) + "]\n\n" + strings.Join(evidenceParts, "\n\n---\n\n")
 	prompt := e.turnPrompt(req)
 	prompt.Path = ai.PathFinalSynthesis
@@ -920,18 +966,29 @@ func (e *Engine) synthesize(ctx context.Context, req TurnRequest, history []ai.M
 	// cross-chat context can leak and the image still reaches synthesis.
 	msgs := append([]ai.Message{}, system...)
 	msgs = append(msgs, synthesisTail(history)...)
+	if len(toolImages) > 0 {
+		// The avatar bytes were produced mid-turn, not by the user, so they are
+		// attached here as a normal user-role image part for the final answer.
+		msgs = append(msgs, ai.Message{Role: ai.RoleUser, Text: toolImageCarryText, ImageInputs: toolImages})
+	}
 	if strings.TrimSpace(packet) != "" {
 		msgs = append(msgs, composer.FinalEvidenceMessage(packet))
 	}
 	tier := ai.TierMain
-	if len(req.Images) > 0 {
+	model := turnModel
+	if len(req.Images) > 0 || len(toolImages) > 0 {
 		// The retained user turn still carries the picture, so synthesis must
 		// use the vision model too (v1 keeps the image model across tool rounds).
 		tier = ai.TierVision
 	}
+	if len(toolImages) > 0 {
+		// The tool image can arrive after a Main-tier first round, so the first
+		// round's model alias is not guaranteed to accept images.
+		model = ""
+	}
 	resp, err := e.Provider.Complete(ctx, ai.ChatRequest{
 		Tier:          tier,
-		Model:         turnModel,
+		Model:         model,
 		FallbackTiers: []ai.ModelTier{}, // v1 runP2 pins the turn model; no tool replay.
 		MaxAttempts:   2,
 		Messages:      msgs,
@@ -1255,6 +1312,18 @@ func toolMessage(call ai.ToolCall, result ai.ToolResult) ai.Message {
 	return ai.Message{Role: ai.RoleTool, ToolCallID: call.ID, Name: call.Name, Text: content}
 }
 
+// toolImageCarryMarker identifies the transient user-role message that carries
+// image bytes a tool produced. It is a protocol carrier, not user speech.
+const toolImageCarryMarker = "[ATTACHED TOOL IMAGE]"
+
+const toolImageCarryText = toolImageCarryMarker + " The image from the tool result above is attached here so you can look at it directly. It is a profile avatar, not proof of identity; describe only what is actually visible. Never claim details you cannot see."
+
+// isToolImageCarry reports whether m is the transient image carrier that follows
+// a tool result. Old carriers are pruned like the tool exchange they belong to.
+func isToolImageCarry(m ai.Message) bool {
+	return m.Role == ai.RoleUser && len(m.ImageInputs) > 0 && strings.HasPrefix(m.Text, toolImageCarryMarker)
+}
+
 // withArtifactFacts widens the frozen base turn facts ONLY by the artifact kinds
 // this turn actually produced: a produced url exposes URL consumers, a produced
 // media kind exposes media consumers of that kind. Roles, consent, quota and
@@ -1486,7 +1555,7 @@ var (
 	headingRe      = regexp.MustCompile(`(?m)^#{1,6}\s+`)
 	boldRe         = regexp.MustCompile(`\*\*([^*\n]+)\*\*`)
 	htmlBlockRe    = regexp.MustCompile(`(?i)</?(?:table|thead|tbody|tfoot|tr|td|th|figure|figcaption|div|span|p|br|hr|ul|ol|li|section|article|main|header|footer|nav|aside)\b[^>]*>`)
-	knownToolRe    = regexp.MustCompile(`(?i)\b(?:web_search|web_fetch|time_current_time|get_time_wib|anime_search|anime_manga_lookup|search_lyrics|checklist|get_user_stats)\b`)
+	knownToolRe    = regexp.MustCompile(`(?i)\b(?:web_search|web_fetch|time_current_time|get_time_wib|anime_search|anime_manga_lookup|search_lyrics|checklist|get_user_stats|get_profile_photo)\b`)
 )
 
 // SanitizeFinalReply contains leaked raw tool-call structures and normalizes

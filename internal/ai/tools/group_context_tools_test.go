@@ -154,6 +154,474 @@ func TestAIParityLeaderboardBounded(t *testing.T) {
 	}
 }
 
+// leaderboardCatalog builds an isolated catalog with one explicit roster and
+// exactly the stats rows under test.
+func leaderboardCatalog(t *testing.T, info ToolGroupInfo, stats []store.GroupMemberStat) *Catalog {
+	t.Helper()
+	db, err := store.Open(context.Background(), store.Options{AppDataPath: filepath.Join(t.TempDir(), "app.sqlite")})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	c := NewCatalog(nil, CatalogOptions{DB: db})
+	c.opts.GroupInfoBackend = func(context.Context, string, string) (ToolGroupInfo, error) {
+		return info, nil
+	}
+	if err := db.FlushGroupMemberStats(context.Background(), stats); err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	return c
+}
+
+type leaderboardEntry struct {
+	JID              string `json:"jid"`
+	Name             string `json:"name"`
+	Mention          string `json:"mention"`
+	MentionAvailable bool   `json:"mentionAvailable"`
+	Messages         int64  `json:"messages"`
+	Commands         int64  `json:"commands"`
+	Stickers         int64  `json:"stickers"`
+	LastSeen         int64  `json:"lastSeen"`
+}
+
+type leaderboardPage struct {
+	Entries       []leaderboardEntry `json:"entries"`
+	TotalEntries  int                `json:"totalEntries"`
+	MoreAvailable bool               `json:"moreAvailable"`
+	NextOffset    *int               `json:"nextOffset"`
+	HasData       bool               `json:"hasData"`
+	Limited       bool               `json:"limited"`
+	Offset        int                `json:"offset"`
+}
+
+func decodeLeaderboardPage(t *testing.T, content string) leaderboardPage {
+	t.Helper()
+	var parsed struct {
+		Data leaderboardPage `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		t.Fatalf("decode leaderboard: %v (%q)", err, content)
+	}
+	return parsed.Data
+}
+
+func decodeLeaderboard(t *testing.T, content string) []leaderboardEntry {
+	t.Helper()
+	return decodeLeaderboardPage(t, content).Entries
+}
+
+// TestAIParityLeaderboardListsEveryMemberInOrder is the production failure: the
+// asker's own row was the only entry because the summary intersected the
+// counters with a roster holding the other PN/LID form. Every member with
+// group-local counters must now be listed, ordered by the requested metric,
+// with a name and a mention handle for the reply.
+func TestAIParityLeaderboardListsEveryMemberInOrder(t *testing.T) {
+	info := ToolGroupInfo{
+		JID: testGroupJID, Subject: "Rhin Test", MemberCount: 4,
+		Members: []string{"62811@s.whatsapp.net", "62812@s.whatsapp.net", "62813@s.whatsapp.net", "62814@s.whatsapp.net"},
+		MemberNames: map[string]string{
+			"62812@s.whatsapp.net": "Siti", "62813@s.whatsapp.net": "Citra",
+		},
+	}
+	c := leaderboardCatalog(t, info, []store.GroupMemberStat{
+		{GroupJID: testGroupJID, MemberJID: "62811@s.whatsapp.net", MsgCount: 12, Commands: 3, Stickers: 1},
+		{GroupJID: testGroupJID, MemberJID: "62812@s.whatsapp.net", MsgCount: 4, Commands: 7},
+		{GroupJID: testGroupJID, MemberJID: "62813@s.whatsapp.net", MsgCount: 30},
+		{GroupJID: testGroupJID, MemberJID: "62814@s.whatsapp.net", MsgCount: 1, Commands: 20},
+	})
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":3}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	entries := decodeLeaderboard(t, res.Content)
+	if len(entries) != 3 {
+		t.Fatalf("entries = %d, want 3: %+v", len(entries), entries)
+	}
+	wantJIDs := []string{"62813@s.whatsapp.net", "62811@s.whatsapp.net", "62812@s.whatsapp.net"}
+	for i, want := range wantJIDs {
+		if entries[i].JID != want {
+			t.Fatalf("entry %d jid = %q, want %q (%+v)", i, entries[i].JID, want, entries)
+		}
+	}
+	if entries[0].Name != "Citra" || entries[0].Mention != "@62813" || entries[0].Messages != 30 {
+		t.Fatalf("top entry = %+v", entries[0])
+	}
+	if entries[2].Name != "Siti" || entries[2].Mention != "@62812" {
+		t.Fatalf("third entry = %+v", entries[2])
+	}
+	// The asker's own counters stay exactly as recorded.
+	if entries[1].Messages != 12 || entries[1].Commands != 3 || entries[1].Stickers != 1 {
+		t.Fatalf("asker row changed: %+v", entries[1])
+	}
+	// Stickers ranking is independent of the messages order.
+	sticky, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"stickers","limit":1}`)
+	if err != nil || sticky.IsError {
+		t.Fatalf("sticker leaderboard = %+v, err %v", sticky, err)
+	}
+	if got := decodeLeaderboard(t, sticky.Content); len(got) != 1 || got[0].JID != "62811@s.whatsapp.net" {
+		t.Fatalf("sticker leaderboard = %+v", got)
+	}
+}
+
+// TestAIParityLeaderboardPairsPNStatsWithLIDPrimary covers the live namespace
+// split: counters are stored under the phone form while the roster holds the
+// LID primary form. The pair comes from the verified stanza forms, so the entry
+// reports the sendable LID and its own mention handle.
+func TestAIParityLeaderboardPairsPNStatsWithLIDPrimary(t *testing.T) {
+	info := ToolGroupInfo{
+		JID: testGroupJID, Subject: "LID group", MemberCount: 2,
+		Members:     []string{"111111@lid", "222222@lid"},
+		MemberNames: map[string]string{"111111@lid": "Budi"},
+		MemberAlts:  map[string]string{"111111@lid": "62877@s.whatsapp.net"},
+	}
+	c := leaderboardCatalog(t, info, []store.GroupMemberStat{
+		{GroupJID: testGroupJID, MemberJID: "62877@s.whatsapp.net", MsgCount: 9, Commands: 2},
+		{GroupJID: testGroupJID, MemberJID: "222222@lid", MsgCount: 3},
+	})
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "111111@lid", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":5}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	entries := decodeLeaderboard(t, res.Content)
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v, want both members", entries)
+	}
+	if entries[0].JID != "111111@lid" || entries[0].Mention != "@111111" ||
+		entries[0].Name != "Budi" || entries[0].Messages != 9 {
+		t.Fatalf("paired entry = %+v", entries[0])
+	}
+	if strings.Contains(res.Content, "62877@s.whatsapp.net") {
+		t.Fatalf("phone form leaked instead of the primary JID: %q", res.Content)
+	}
+	// get_group_stats shares the same union-complete list.
+	statsRes, err := runContextTool(t, c, "get_group_stats", tc, `{}`)
+	if err != nil || statsRes.IsError {
+		t.Fatalf("group stats = %+v, err %v", statsRes, err)
+	}
+	if !strings.Contains(statsRes.Content, `"jid":"111111@lid"`) || !strings.Contains(statsRes.Content, `"mention":"@111111"`) {
+		t.Fatalf("group stats lost the paired member: %q", statsRes.Content)
+	}
+}
+
+// TestAIParityLeaderboardMetricNotBiasedBySum seeds more rows than the old
+// sum-ordered LIMIT 25 and puts the commands leader at the bottom by total, so
+// only a full read can rank it first.
+func TestAIParityLeaderboardMetricNotBiasedBySum(t *testing.T) {
+	const leader = "628000000999@s.whatsapp.net"
+	stats := make([]store.GroupMemberStat, 0, 31)
+	for i := 0; i < 30; i++ {
+		stats = append(stats, store.GroupMemberStat{
+			GroupJID: testGroupJID, MemberJID: fmt.Sprintf("62%09d@s.whatsapp.net", i), MsgCount: int64(100 + i),
+		})
+	}
+	stats = append(stats, store.GroupMemberStat{GroupJID: testGroupJID, MemberJID: leader, Commands: 5})
+	c := leaderboardCatalog(t, ToolGroupInfo{JID: testGroupJID, Subject: "Busy", Members: []string{leader}}, stats)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: leader, IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"commands","limit":3}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	// Only the low-total row has commands; the old sum-ordered LIMIT 25 never
+	// read it, so the ranking came back empty.
+	entries := decodeLeaderboard(t, res.Content)
+	if len(entries) != 1 || entries[0].JID != leader || entries[0].Commands != 5 {
+		t.Fatalf("commands leader = %+v", entries)
+	}
+	// The same row stays last by total messages, so the read is genuinely full.
+	msgs, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":25}`)
+	if err != nil || msgs.IsError {
+		t.Fatalf("messages leaderboard = %+v, err %v", msgs, err)
+	}
+	ranked := decodeLeaderboard(t, msgs.Content)
+	if len(ranked) != 25 || ranked[0].Messages != 129 {
+		t.Fatalf("messages ranking = %d entries, top %+v", len(ranked), ranked[0])
+	}
+	for _, e := range ranked {
+		if e.JID == leader {
+			t.Fatalf("zero-message row ranked by messages: %+v", e)
+		}
+	}
+}
+
+// TestAIParityLeaderboardMergesVerifiedPair covers one person recorded under
+// both namespace forms: the verified PN/LID pair must produce ONE primary
+// roster entry with summed counters and the newest lastSeen, never two rows.
+func TestAIParityLeaderboardMergesVerifiedPair(t *testing.T) {
+	info := ToolGroupInfo{
+		JID: testGroupJID, Subject: "Pair", MemberCount: 1,
+		Members:     []string{"111111@lid"},
+		MemberNames: map[string]string{"111111@lid": "Budi"},
+		MemberAlts:  map[string]string{"111111@lid": "62877@s.whatsapp.net"},
+	}
+	c := leaderboardCatalog(t, info, []store.GroupMemberStat{
+		{GroupJID: testGroupJID, MemberJID: "62877@s.whatsapp.net", MsgCount: 4, Commands: 2, Stickers: 1, LastSeenAt: 100},
+		{GroupJID: testGroupJID, MemberJID: "111111@lid", MsgCount: 3, Commands: 1, LastSeenAt: 300},
+	})
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "111111@lid", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":5}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	page := decodeLeaderboardPage(t, res.Content)
+	if len(page.Entries) != 1 || page.TotalEntries != 1 {
+		t.Fatalf("merged page = %+v, want one person", page)
+	}
+	got := page.Entries[0]
+	if got.JID != "111111@lid" || got.Mention != "@111111" || got.Name != "Budi" {
+		t.Fatalf("merged identity = %+v", got)
+	}
+	if got.Messages != 7 || got.Commands != 3 || got.Stickers != 1 || got.LastSeen != 300 {
+		t.Fatalf("merged counters = %+v, want sums + max lastSeen", got)
+	}
+	if strings.Contains(res.Content, "62877@s.whatsapp.net") {
+		t.Fatalf("alternate form leaked as its own person: %q", res.Content)
+	}
+}
+
+// TestAIParityLeaderboardAmbiguousPairNoMerge proves fail-closed pairing: when
+// two primaries claim the same alternate form, or the pair points at itself,
+// nothing is merged into a guessed person.
+func TestAIParityLeaderboardAmbiguousPairNoMerge(t *testing.T) {
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "111111@lid", IsGroup: true}
+	run := func(t *testing.T, alts map[string]string, stats []store.GroupMemberStat) leaderboardPage {
+		t.Helper()
+		c := leaderboardCatalog(t, ToolGroupInfo{
+			JID: testGroupJID, Subject: "Ambiguous", MemberCount: 2, MemberAlts: alts,
+		}, stats)
+		res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":10}`)
+		if err != nil || res.IsError {
+			t.Fatalf("leaderboard = %+v, err %v", res, err)
+		}
+		return decodeLeaderboardPage(t, res.Content)
+	}
+
+	t.Run("two primaries claim one alt", func(t *testing.T) {
+		page := run(t,
+			map[string]string{
+				"111111@lid": "62877@s.whatsapp.net",
+				"222222@lid": "62877@s.whatsapp.net",
+			},
+			[]store.GroupMemberStat{
+				{GroupJID: testGroupJID, MemberJID: "62877@s.whatsapp.net", MsgCount: 5},
+				{GroupJID: testGroupJID, MemberJID: "111111@lid", MsgCount: 4},
+			})
+		if len(page.Entries) != 2 {
+			t.Fatalf("ambiguous alt merged rows: %+v", page.Entries)
+		}
+		for _, e := range page.Entries {
+			if e.Messages == 9 {
+				t.Fatalf("ambiguous rows were summed: %+v", e)
+			}
+		}
+	})
+
+	t.Run("cycle between two primaries", func(t *testing.T) {
+		page := run(t,
+			map[string]string{
+				"111111@lid": "222222@lid",
+				"222222@lid": "111111@lid",
+			},
+			[]store.GroupMemberStat{
+				{GroupJID: testGroupJID, MemberJID: "111111@lid", MsgCount: 6},
+				{GroupJID: testGroupJID, MemberJID: "222222@lid", MsgCount: 2},
+			})
+		if len(page.Entries) != 2 {
+			t.Fatalf("cyclic pair merged rows: %+v", page.Entries)
+		}
+		for _, e := range page.Entries {
+			if e.Messages == 8 {
+				t.Fatalf("cyclic rows were summed: %+v", e)
+			}
+		}
+	})
+}
+
+// TestAIParityLeaderboardStatOnlyRowHasNoMention keeps former/unverified
+// counters ranked without advertising a tag, and never borrows another person's
+// handle from equal digits.
+func TestAIParityLeaderboardStatOnlyRowHasNoMention(t *testing.T) {
+	info := ToolGroupInfo{
+		JID: testGroupJID, Subject: "Former", MemberCount: 1,
+		Members:     []string{"111111@lid"},
+		MemberAlts:  map[string]string{"111111@lid": "62877@s.whatsapp.net"},
+		MemberNames: map[string]string{"111111@lid": "Budi"},
+	}
+	c := leaderboardCatalog(t, info, []store.GroupMemberStat{
+		{GroupJID: testGroupJID, MemberJID: "111111@lid", MsgCount: 5},
+		{GroupJID: testGroupJID, MemberJID: "6288888888888@s.whatsapp.net", MsgCount: 9},
+		{GroupJID: testGroupJID, MemberJID: "111111@s.whatsapp.net", MsgCount: 7},
+	})
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "111111@lid", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":10}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	page := decodeLeaderboardPage(t, res.Content)
+	if len(page.Entries) != 3 || page.Entries[0].JID != "6288888888888@s.whatsapp.net" {
+		t.Fatalf("former row was dropped from the ranking: %+v", page.Entries)
+	}
+	byJID := make(map[string]leaderboardEntry, len(page.Entries))
+	for _, e := range page.Entries {
+		byJID[e.JID] = e
+	}
+	former := byJID["6288888888888@s.whatsapp.net"]
+	if former.Messages != 9 || former.MentionAvailable || former.Mention != "" {
+		t.Fatalf("former row advertises a tag: %+v", former)
+	}
+	budi := byJID["111111@lid"]
+	if !budi.MentionAvailable || budi.Mention != "@111111" || budi.Name != "Budi" {
+		t.Fatalf("roster row lost its tag: %+v", budi)
+	}
+	// Same digits in another namespace is a different, unpaired person.
+	same := byJID["111111@s.whatsapp.net"]
+	if same.MentionAvailable || same.Mention != "" {
+		t.Fatalf("equal-digit outsider borrowed the roster handle: %+v", same)
+	}
+	if got := strings.Count(res.Content, `"mention":"`); got != 1 {
+		t.Fatalf("mention handles emitted = %d, want only the roster member: %q", got, res.Content)
+	}
+}
+
+// TestAIParityLeaderboardTieBreaksByJID pins the tie rule: equal metric counts
+// order by JID ASC, never by the secondary total.
+func TestAIParityLeaderboardTieBreaksByJID(t *testing.T) {
+	c := leaderboardCatalog(t, ToolGroupInfo{JID: testGroupJID, Subject: "Tie"}, []store.GroupMemberStat{
+		{GroupJID: testGroupJID, MemberJID: "628000000002@s.whatsapp.net", MsgCount: 5, Commands: 9},
+		{GroupJID: testGroupJID, MemberJID: "628000000001@s.whatsapp.net", MsgCount: 5},
+	})
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "628000000001@s.whatsapp.net", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":5}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	entries := decodeLeaderboard(t, res.Content)
+	if len(entries) != 2 || entries[0].JID != "628000000001@s.whatsapp.net" || entries[1].JID != "628000000002@s.whatsapp.net" {
+		t.Fatalf("message tie order = %+v, want JID ASC", entries)
+	}
+	// The metric still decides: commands rank the busier member first.
+	cmd, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"commands","limit":5}`)
+	if err != nil || cmd.IsError {
+		t.Fatalf("commands leaderboard = %+v, err %v", cmd, err)
+	}
+	if got := decodeLeaderboard(t, cmd.Content); len(got) != 1 || got[0].JID != "628000000002@s.whatsapp.net" {
+		t.Fatalf("commands ranking = %+v", got)
+	}
+}
+
+// TestAIParityLeaderboardPagination walks the whole tracked list across pages
+// with no duplicates, keeps the requested top-5 stable, and reports the true
+// total/more/next markers.
+func TestAIParityLeaderboardPagination(t *testing.T) {
+	const total = 30
+	stats := make([]store.GroupMemberStat, 0, total)
+	for i := 0; i < total; i++ {
+		stats = append(stats, store.GroupMemberStat{
+			GroupJID: testGroupJID, MemberJID: fmt.Sprintf("62%09d@s.whatsapp.net", i), MsgCount: int64(total - i),
+		})
+	}
+	c := leaderboardCatalog(t, ToolGroupInfo{JID: testGroupJID, Subject: "Pages"}, stats)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "628000000000@s.whatsapp.net", IsGroup: true}
+
+	var seen []string
+	offset := 0
+	for pageNo := 0; pageNo < 3; pageNo++ {
+		res, err := runContextTool(t, c, "get_group_leaderboard", tc,
+			fmt.Sprintf(`{"metric":"messages","limit":10,"offset":%d}`, offset))
+		if err != nil || res.IsError {
+			t.Fatalf("page %d = %+v, err %v", pageNo, res, err)
+		}
+		page := decodeLeaderboardPage(t, res.Content)
+		if page.TotalEntries != total || len(page.Entries) != 10 {
+			t.Fatalf("page %d shape = %+v", pageNo, page)
+		}
+		wantMore := pageNo < 2
+		if page.MoreAvailable != wantMore {
+			t.Fatalf("page %d moreAvailable = %v, want %v", pageNo, page.MoreAvailable, wantMore)
+		}
+		if wantMore && (page.NextOffset == nil || *page.NextOffset != offset+10) {
+			t.Fatalf("page %d nextOffset = %v, want %d", pageNo, page.NextOffset, offset+10)
+		}
+		if !wantMore && page.NextOffset != nil {
+			t.Fatalf("last page carries nextOffset %d", *page.NextOffset)
+		}
+		for _, e := range page.Entries {
+			seen = append(seen, e.JID)
+		}
+		offset += 10
+	}
+	if len(seen) != total {
+		t.Fatalf("paged entries = %d, want %d", len(seen), total)
+	}
+	unique := make(map[string]struct{}, total)
+	for i, jid := range seen {
+		if _, dup := unique[jid]; dup {
+			t.Fatalf("duplicate %q across pages", jid)
+		}
+		unique[jid] = struct{}{}
+		if want := fmt.Sprintf("62%09d@s.whatsapp.net", i); jid != want {
+			t.Fatalf("entry %d = %q, want %q (order must survive paging)", i, jid, want)
+		}
+	}
+
+	// The requested top-5 is the first five of the same ranking.
+	top, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":5}`)
+	if err != nil || top.IsError {
+		t.Fatalf("top5 = %+v, err %v", top, err)
+	}
+	topPage := decodeLeaderboardPage(t, top.Content)
+	if len(topPage.Entries) != 5 || topPage.TotalEntries != total || !topPage.MoreAvailable {
+		t.Fatalf("top5 page = %+v", topPage)
+	}
+	for i, e := range topPage.Entries {
+		if e.JID != seen[i] {
+			t.Fatalf("top5 entry %d = %q, want %q", i, e.JID, seen[i])
+		}
+	}
+
+	// An offset past the end is an honest empty page, not an error or a wrap.
+	beyond, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","offset":100}`)
+	if err != nil || beyond.IsError {
+		t.Fatalf("beyond page = %+v, err %v", beyond, err)
+	}
+	empty := decodeLeaderboardPage(t, beyond.Content)
+	if len(empty.Entries) != 0 || empty.HasData || empty.MoreAvailable || empty.TotalEntries != total {
+		t.Fatalf("beyond page = %+v", empty)
+	}
+}
+
+// TestAIParityLeaderboardTrimMarksLimited forces the output budget to trim the
+// page: the result must say limited and advertise the real next offset instead
+// of implying a complete ranking.
+func TestAIParityLeaderboardTrimMarksLimited(t *testing.T) {
+	const total = 25
+	longName := strings.Repeat("a", groupMemberNameMax)
+	stats := make([]store.GroupMemberStat, 0, total)
+	names := make(map[string]string, total)
+	for i := 0; i < total; i++ {
+		jid := fmt.Sprintf("62%09d@s.whatsapp.net", i)
+		stats = append(stats, store.GroupMemberStat{GroupJID: testGroupJID, MemberJID: jid, MsgCount: int64(total - i)})
+		names[jid] = longName
+	}
+	c := leaderboardCatalog(t, ToolGroupInfo{JID: testGroupJID, Subject: "Trim", MemberNames: names}, stats)
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "628000000000@s.whatsapp.net", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_leaderboard", tc, `{"metric":"messages","limit":25}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	page := decodeLeaderboardPage(t, res.Content)
+	if len(page.Entries) >= total {
+		t.Fatalf("budget did not trim: %d entries", len(page.Entries))
+	}
+	if !page.Limited || !page.MoreAvailable || page.NextOffset == nil {
+		t.Fatalf("trimmed page hides incompleteness: %+v", page)
+	}
+	if *page.NextOffset != len(page.Entries) {
+		t.Fatalf("nextOffset = %d, want the actual shown count %d", *page.NextOffset, len(page.Entries))
+	}
+}
+
 func TestAIParityUserStatsBoundary(t *testing.T) {
 	c := contextCatalog(t)
 	if _, err := c.opts.DB.GetOrCreateProfile(context.Background(), "62811@s.whatsapp.net", "Rhin"); err != nil {
@@ -318,6 +786,9 @@ func TestAIParityContextStrictArgs(t *testing.T) {
 		{"get_group_stats", `[]`},
 		{"get_group_leaderboard", `{"metric":"messages","limit":"5"}`},
 		{"get_group_leaderboard", `{"metric":"messages","limit":null}`},
+		{"get_group_leaderboard", `{"metric":"messages","offset":"5"}`},
+		{"get_group_leaderboard", `{"metric":"messages","offset":null}`},
+		{"get_group_leaderboard", `{"metric":"messages","offset":-1}`},
 		{"get_user_info", `{"user_tag":123}`},
 		{"get_user_stats", `{"user_tag":[]}`},
 	}
@@ -355,9 +826,9 @@ func TestAIParityContextCancelCauseAndBoundedRows(t *testing.T) {
 	if _, _, err := queryGroupActivity(ctx, c, testGroupJID); !errors.Is(err, context.Canceled) {
 		t.Fatalf("query cancel cause = %v", err)
 	}
-	// 30 local rows must be bounded to the leaderboard limit.
-	stats := make([]store.GroupMemberStat, 0, 30)
-	for i := 0; i < 30; i++ {
+	// One more row than the activity read cap must stay bounded and mark it.
+	stats := make([]store.GroupMemberStat, 0, groupActivityMax+1)
+	for i := 0; i < groupActivityMax+1; i++ {
 		stats = append(stats, store.GroupMemberStat{
 			GroupJID: testGroupJID, MemberJID: fmt.Sprintf("62%09d@s.whatsapp.net", i),
 			MsgCount: int64(i + 1), LastSeenAt: 1764400000000,

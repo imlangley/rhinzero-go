@@ -199,6 +199,39 @@ func (s *Service) ReserveForCommandSpec(ctx context.Context, jid, cmd string, is
 	}, nil
 }
 
+// EnsureCost raises this PENDING lease to at least total credits after the
+// trusted caller obtained the evidence that justifies the higher price (for
+// example a validated vision image). Only the DELTA is debited, on the same
+// ledger row, so the trigger is never charged twice and history is never
+// re-priced.
+//
+// Noop leases (owner / free command) never touch the DB and keep their cost.
+// A finalized lease is rejected. A failed store write leaves the original cost
+// and buckets untouched, and the error keeps its cause for the caller.
+func (l *Lease) EnsureCost(ctx context.Context, total int) error {
+	if l.Noop {
+		return nil
+	}
+	if total <= 0 {
+		return store.ErrInvalidCost
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch l.state {
+	case leaseCommitted, leaseRefunded:
+		return ErrLeaseFinalized
+	}
+	if total <= l.Cost {
+		return nil // never decrease; repeated/current cost is a no-op
+	}
+	if err := l.db.IncreaseReservationCost(ctx, l.TxID, int64(total), 0); err != nil {
+		return err
+	}
+	l.Cost = total
+	l.CostSpec.Cost = total
+	return nil
+}
+
 // Commit finalizes the reservation (no balance change).
 //
 // Semantics:

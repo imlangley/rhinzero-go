@@ -413,8 +413,14 @@ func TestMenuRealQuoteNotFabricated(t *testing.T) {
 				if ci.GetStanzaID() != env.MessageID || ci.GetParticipant() != env.SenderJID {
 					t.Fatalf("quote identity = %q/%q, want the inbound command key", ci.GetStanzaID(), ci.GetParticipant())
 				}
-				if ci.GetQuotedMessage() != env.Raw {
-					t.Fatal("quote must carry the actual inbound leaf")
+				// The quote carries the inbound leaf's content, on a copy whose
+				// own ContextInfo is stripped (see wa.replyContextInfo): an
+				// alias would let the inbound mention context ride the reply.
+				if q := ci.GetQuotedMessage(); q == nil || q.GetConversation() != env.Raw.GetConversation() {
+					t.Fatal("quote must carry the actual inbound leaf content")
+				}
+				if ci.GetQuotedMessage() == env.Raw {
+					t.Fatal("quote must not alias the inbound leaf")
 				}
 				if ci.GetQuotedMessage().GetLocationMessage() != nil {
 					t.Fatal("location variant must not fabricate a quoted location card")
@@ -441,6 +447,26 @@ func TestMenuRealQuoteNotFabricated(t *testing.T) {
 	}
 	if ci := menuInteractive(sent[0]).GetContextInfo(); ci != nil {
 		t.Fatalf("no-sender default must ship without a quote: %+v", ci)
+	}
+
+	// A LID-addressed group quote must preserve the original sender namespace.
+	h = newHarness(t)
+	h.deps.Media = &menuHeaderFake{}
+	collect = menuInteractiveWithSender(t, h)
+	env = uxEnvelope("menu", "default")
+	env.Raw = &waE2E.Message{Conversation: proto.String("!menu")}
+	env.IsGroup = true
+	env.SenderJID = "628111111111@s.whatsapp.net"
+	env.SenderAddress = "30168034869324@lid"
+	if err := invokeUX(t, h, env, true); err != nil {
+		t.Fatal(err)
+	}
+	sent = collect()
+	if len(sent) != 1 {
+		t.Fatalf("interactive sends = %d, want 1", len(sent))
+	}
+	if ci := menuInteractive(sent[0]).GetContextInfo(); ci == nil || ci.GetParticipant() != env.SenderAddress {
+		t.Fatalf("group quote participant = %+v, want the wire LID", ci)
 	}
 }
 

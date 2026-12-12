@@ -351,4 +351,10 @@ func TestAIParityPassiveBillingClassifier(t *testing.T) {
 	if (&App{}).passiveAIAdmission(ingest.Envelope{}, true, true) != nil {
 		t.Fatal("offline must not get a passive admission")
 	}
+	// The admitted passive frame is the ONLY origin allowed to raise its pending
+	// reservation after real vision evidence; explicit/offline/reaction are nil.
+	admitted := (&App{}).passiveAIAdmission(ingest.Envelope{}, true, false)
+	if admitted == nil || !admitted.AllowCostIncrease {
+		t.Fatalf("passive admission = %+v, want AllowCostIncrease", admitted)
+	}
 }

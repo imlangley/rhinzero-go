@@ -319,7 +319,7 @@ func carouselQuoteContextInfo(ctx context.Context, chatJID, quotedID string) *wa
 	return wa.QuoteContextInfo(wa.ReplyKey{
 		RemoteJID:   env.ChatJID,
 		ID:          env.MessageID,
-		Participant: env.SenderJID,
+		Participant: quoteParticipant(env),
 		FromMe:      env.IsFromMe,
 		Quoted:      env.Raw,
 	})

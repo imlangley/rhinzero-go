@@ -185,6 +185,10 @@ type CommandContext struct {
 	// delivered its own result; v1 appends the sticker surprise only to a plain
 	// text reply (helpers/interactive.js:150,155,159).
 	terminalAction atomic.Bool
+	// allowCreditCostIncrease is the trusted admission's permission to raise the
+	// pending reservation after admission. It is copied from Admission once and
+	// can never be set by a handler, model output or command string.
+	allowCreditCostIncrease bool
 }
 
 // MarkMediaFailed tells the dispatcher the command failed part-way (e.g. the

@@ -54,16 +54,22 @@ type QuotedMessage struct {
 // Envelope is the immutable normalized contract for one actionable inbound
 // event.
 type Envelope struct {
-	MessageID  string
-	ChatJID    string
-	SenderJID  string
-	SenderLID  string
-	PushName   string
-	Timestamp  time.Time
-	IsGroup    bool
-	IsFromMe   bool
-	IsEdit     bool
-	IsViewOnce bool
+	MessageID string
+	ChatJID   string
+	SenderJID string
+	SenderLID string
+	// SenderAddress is the sender in its original wire form (non-device): the
+	// LID in a LID-addressed group, the phone JID otherwise. Outbound quotes and
+	// reactions echo this form so the quote keeps the original namespace; echoing
+	// the paired phone JID instead is the suspected (device-unverified) cause of
+	// the iOS quote misattribution.
+	SenderAddress string
+	PushName      string
+	Timestamp     time.Time
+	IsGroup       bool
+	IsFromMe      bool
+	IsEdit        bool
+	IsViewOnce    bool
 	// IsGroupStatusMention marks a group status ("status mention") frame, the
 	// trigger for the antitagsw feature (v1 `cht.type ==
 	// "groupStatusMentionMessage"`, utils.js:636-641). It is unwrapped like any
@@ -277,11 +283,16 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 	if senderJID.IsEmpty() {
 		senderJID = evt.Info.Sender
 	}
+	senderAddress := evt.Info.Sender.ToNonAD().String()
+	if senderAddress == "" {
+		senderAddress = senderJID.String()
+	}
 	env := Envelope{
 		MessageID:           evt.Info.ID,
 		ChatJID:             canonicalChatJID(evt.Info, senderPhone),
 		SenderJID:           senderJID.String(),
 		SenderLID:           lidOf(evt.Info.Sender, evt.Info.SenderAlt),
+		SenderAddress:       senderAddress,
 		PushName:            evt.Info.PushName,
 		Timestamp:           evt.Info.Timestamp,
 		IsGroup:             evt.Info.IsGroup,

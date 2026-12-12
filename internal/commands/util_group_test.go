@@ -17,6 +17,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/jobs"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -193,6 +194,29 @@ func TestHidetagSendsRawTextOnly(t *testing.T) {
 	}
 }
 
+// TestTagAllCanonicalizesMembers proves device suffixes and non-user JIDs from
+// an adapter/fake are stripped/dropped before the text and the mention list are
+// built, and duplicates collapse to one target.
+func TestTagAllCanonicalizesMembers(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	lister.members = []string{
+		"628111:4@s.whatsapp.net",
+		"628111@s.whatsapp.net",
+		"123@g.us",
+		"456@newsletter",
+		"628222:0@s.whatsapp.net",
+	}
+	if err := runHandler(t, deps, msgr, "tagall", "Halo", true); err != nil {
+		t.Fatalf("tagall: %v", err)
+	}
+	if lister.sentText != "`Halo`\n\n1. @628111\n2. @628222" {
+		t.Fatalf("tagall text = %q", lister.sentText)
+	}
+	if len(lister.sentMentions) != 2 || lister.sentMentions[0] != "628111@s.whatsapp.net" || lister.sentMentions[1] != "628222@s.whatsapp.net" {
+		t.Fatalf("mentions = %v", lister.sentMentions)
+	}
+}
+
 func TestListGroupsNumbered(t *testing.T) {
 	deps, lister, msgr := newGroupTestDeps(t)
 	lister.groups = []GroupSummary{{JID: "1203@g.us", Subject: "Grup Satu"}, {JID: "1204@g.us"}}
@@ -249,6 +273,23 @@ func TestInfoGCRendersFields(t *testing.T) {
 	}
 }
 
+// TestInfoGCCreatedRendersWIB proves the group-creation stamp is converted from
+// the server's UTC instant to WIB with an explicit label.
+func TestInfoGCCreatedRendersWIB(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	lister.detail = GroupDetail{
+		JID: "1203@g.us", Subject: "Grup X",
+		Created: time.Date(2026, 12, 12, 9, 19, 1, 0, time.UTC),
+	}
+	if err := runHandler(t, deps, msgr, "infogc", "", true); err != nil {
+		t.Fatalf("infogc: %v", err)
+	}
+	out := msgr.replies[len(msgr.replies)-1]
+	if !strings.Contains(out, "2026-12-12 16:19:01 WIB") {
+		t.Fatalf("created not in WIB: %q", out)
+	}
+}
+
 func TestCloseTimeSchedulesAndConfirms(t *testing.T) {
 	deps, _, msgr := newGroupTestDeps(t)
 	fg := &fakeGroups{}
@@ -286,6 +327,26 @@ func TestLeaveRejectsNonGroup(t *testing.T) {
 	out := msgr.replies[len(msgr.replies)-1]
 	if !strings.Contains(out, "cuma buat di dalam grup") {
 		t.Fatalf("leave non-group reply = %q", out)
+	}
+}
+
+// TestCloseTimeOneShotHHMMUsesJakarta proves the stored one-shot hh:mm is the
+// Jakarta wall clock, not the server's UTC clock (the 7-hour schedule shift).
+func TestCloseTimeOneShotHHMMUsesJakarta(t *testing.T) {
+	deps, _, msgr := newGroupTestDeps(t)
+	deps.GroupsTransport = &fakeGroups{}
+	loc := groups.LocationForTimeZone(store.DefaultGroupTimeZone)
+	before := time.Now().In(loc).Format("15:04")
+	if err := runHandler(t, deps, msgr, "closetime", "1s", true); err != nil {
+		t.Fatalf("closetime: %v", err)
+	}
+	after := time.Now().In(loc).Format("15:04")
+	rows, err := deps.DB.ListGroupSchedules(context.Background(), "1203@g.us")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+	if got := rows[0].TimeHHMM; got != before && got != after {
+		t.Fatalf("stored hh:mm = %q, want Jakarta %q/%q (UTC clock = %q)", got, before, after, time.Now().UTC().Format("15:04"))
 	}
 }
 

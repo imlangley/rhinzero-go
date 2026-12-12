@@ -306,7 +306,8 @@ func TestListGroupsTransientFailuresAreNotCached(t *testing.T) {
 
 // TestGroupRosterFromInfo proves the one-read roster mapping: device suffixes
 // stripped, duplicate participants collapsed, non-user identities dropped and
-// display names carried as-is.
+// display names carried as-is. The stanza's own second PN/LID form becomes
+// AltJID so counters stored under either namespace still resolve to a member.
 func TestGroupRosterFromInfo(t *testing.T) {
 	dev, err := types.ParseJID("62811:4@s.whatsapp.net")
 	if err != nil {
@@ -319,21 +320,59 @@ func TestGroupRosterFromInfo(t *testing.T) {
 	gi := &types.GroupInfo{JID: types.NewJID("120363000000000001", types.GroupServer), Participants: []types.GroupParticipant{
 		{JID: dev, DisplayName: "Budi"},
 		{JID: types.NewJID("62811", types.DefaultUserServer), DisplayName: "Budi dup"},
-		{JID: lidDev, DisplayName: "Lid User"},
+		{JID: lidDev, PhoneNumber: types.NewJID("62899", types.DefaultUserServer), DisplayName: "Lid User"},
+		{JID: types.NewJID("62877", types.DefaultUserServer), LID: types.NewJID("888000", types.HiddenUserServer)},
 		{JID: types.NewJID("120363000000000001", types.GroupServer)},
 	}}
 	roster := groupRosterFromInfo(gi)
-	if len(roster) != 2 {
+	if len(roster) != 3 {
 		t.Fatalf("roster = %+v, want the phone + lid entries only", roster)
 	}
-	if roster[0].JID != "62811@s.whatsapp.net" || roster[0].Name != "Budi" {
+	if roster[0].JID != "62811@s.whatsapp.net" || roster[0].Name != "Budi" || roster[0].AltJID != "" {
 		t.Fatalf("phone entry = %+v", roster[0])
 	}
-	if roster[1].JID != "999000@lid" || roster[1].Name != "Lid User" {
+	if roster[1].JID != "999000@lid" || roster[1].Name != "Lid User" || roster[1].AltJID != "62899@s.whatsapp.net" {
 		t.Fatalf("lid entry = %+v", roster[1])
+	}
+	if roster[2].JID != "62877@s.whatsapp.net" || roster[2].AltJID != "888000@lid" {
+		t.Fatalf("pn entry alt = %+v", roster[2])
 	}
 	if empty := groupRosterFromInfo(nil); empty != nil {
 		t.Fatalf("nil info roster = %+v", empty)
+	}
+}
+
+// TestGroupMemberJIDsCanonical proves the .tagall/.hidetag/.blacklist roster
+// hands back canonical primary personal JIDs only: device suffixes stripped,
+// duplicates collapsed, group/newsletter participants dropped.
+func TestGroupMemberJIDsCanonical(t *testing.T) {
+	dev, err := types.ParseJID("62811:4@s.whatsapp.net")
+	if err != nil {
+		t.Fatalf("parse device jid: %v", err)
+	}
+	lidDev, err := types.ParseJID("999000:14@lid")
+	if err != nil {
+		t.Fatalf("parse lid jid: %v", err)
+	}
+	gi := &types.GroupInfo{Participants: []types.GroupParticipant{
+		{JID: dev},
+		{JID: types.NewJID("62811", types.DefaultUserServer)},
+		{JID: lidDev},
+		{JID: types.NewJID("123456", types.GroupServer)},
+		{JID: types.NewJID("777", types.NewsletterServer)},
+	}}
+	got := groupMemberJIDs(gi)
+	want := []string{"62811@s.whatsapp.net", "999000@lid"}
+	if len(got) != len(want) {
+		t.Fatalf("members = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("members[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if empty := groupMemberJIDs(nil); len(empty) != 0 {
+		t.Fatalf("nil info members = %v", empty)
 	}
 }
 

@@ -72,6 +72,173 @@ func TestReplyContextInfoCarriesQuotedLeaf(t *testing.T) {
 	}
 }
 
+// TestReplyContextInfoStripsQuotedContext proves the quote never re-embeds the
+// original message's ContextInfo/MessageContextInfo: copying a mention list,
+// group mentions or status context is a local defect that can re-notify members
+// or skew quote attribution on some clients (the exact on-device cause is
+// unverified). Real content survives, the outgoing mention list stays empty, and
+// the inbound proto is never mutated.
+func TestReplyContextInfoStripsQuotedContext(t *testing.T) {
+	leaf := &waE2E.Message{
+		MessageContextInfo: &waE2E.MessageContextInfo{},
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String("pesan asli"),
+			ContextInfo: &waE2E.ContextInfo{
+				StanzaID:     proto.String("ORIG"),
+				RemoteJID:    proto.String("status@broadcast"),
+				MentionedJID: []string{"628111@s.whatsapp.net"},
+				GroupMentions: []*waE2E.GroupMention{{
+					GroupJID: proto.String("120363021212121212@g.us"),
+				}},
+			},
+		},
+	}
+	ci := replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MSG-5", Participant: "30168034869324@lid", Quoted: leaf})
+	if got := ci.GetMentionedJID(); len(got) != 0 {
+		t.Fatalf("outgoing mentions = %v, want empty without an explicit mention", got)
+	}
+	if ci.GetParticipant() != "30168034869324@lid" {
+		t.Fatalf("participant = %q, want the wire sender", ci.GetParticipant())
+	}
+	q := ci.GetQuotedMessage()
+	if q == leaf {
+		t.Fatal("quote aliases the inbound leaf")
+	}
+	if q.GetMessageContextInfo() != nil {
+		t.Fatal("quoted MessageContextInfo not stripped")
+	}
+	if q.GetExtendedTextMessage().GetContextInfo() != nil {
+		t.Fatal("quoted ContextInfo not stripped")
+	}
+	if q.GetExtendedTextMessage().GetText() != "pesan asli" {
+		t.Fatalf("quoted text = %q, want the original content", q.GetExtendedTextMessage().GetText())
+	}
+	if leaf.GetExtendedTextMessage().GetContextInfo() == nil {
+		t.Fatal("inbound leaf was mutated")
+	}
+}
+
+// TestReplyContextInfoStripsWrappedQuotedContext covers a wrapper chain
+// (ephemeral -> image): media and caption survive, the inner ContextInfo does not.
+func TestReplyContextInfoStripsWrappedQuotedContext(t *testing.T) {
+	leaf := &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+		ImageMessage: &waE2E.ImageMessage{
+			Caption:     proto.String("foto"),
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"628111@s.whatsapp.net"}},
+		},
+	}}}
+	ci := replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MSG-6", Quoted: leaf})
+	img := ci.GetQuotedMessage().GetEphemeralMessage().GetMessage().GetImageMessage()
+	if img == nil || img.GetCaption() != "foto" {
+		t.Fatalf("quoted image = %+v, want the caption preserved", img)
+	}
+	if img.GetContextInfo() != nil {
+		t.Fatal("wrapped ContextInfo not stripped")
+	}
+}
+
+// TestReplyContextInfoStripsGeneratedContexts proves the sanitizer is a
+// descriptor walk, not a hand-maintained type table: leaves the earlier list
+// missed (interactive, contacts array, template) and an unlisted wrapper
+// (bot invoke) lose their ContextInfo while their content survives and the
+// inbound proto stays untouched.
+func TestReplyContextInfoStripsGeneratedContexts(t *testing.T) {
+	mention := []string{"628111@s.whatsapp.net"}
+	cases := []struct {
+		name string
+		leaf *waE2E.Message
+		ok   func(*waE2E.Message) bool
+	}{
+		{"interactive", &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+			Body:        &waE2E.InteractiveMessage_Body{Text: proto.String("pilih")},
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: mention},
+		}}, func(m *waE2E.Message) bool {
+			im := m.GetInteractiveMessage()
+			return im != nil && im.GetBody().GetText() == "pilih" && im.GetContextInfo() == nil
+		}},
+		{"contacts array", &waE2E.Message{ContactsArrayMessage: &waE2E.ContactsArrayMessage{
+			DisplayName: proto.String("dua kontak"),
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: mention},
+		}}, func(m *waE2E.Message) bool {
+			cm := m.GetContactsArrayMessage()
+			return cm != nil && cm.GetDisplayName() == "dua kontak" && cm.GetContextInfo() == nil
+		}},
+		{"template", &waE2E.Message{TemplateMessage: &waE2E.TemplateMessage{
+			TemplateID:  proto.String("tpl"),
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: mention},
+		}}, func(m *waE2E.Message) bool {
+			tm := m.GetTemplateMessage()
+			return tm != nil && tm.GetTemplateID() == "tpl" && tm.GetContextInfo() == nil
+		}},
+		{"bot invoke wrapper", &waE2E.Message{BotInvokeMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String("dibungkus"),
+				ContextInfo: &waE2E.ContextInfo{MentionedJID: mention},
+			},
+		}}}, func(m *waE2E.Message) bool {
+			et := m.GetBotInvokeMessage().GetMessage().GetExtendedTextMessage()
+			return et != nil && et.GetText() == "dibungkus" && et.GetContextInfo() == nil
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := proto.Clone(tc.leaf)
+			ci := replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MSG-8", Quoted: tc.leaf})
+			if q := ci.GetQuotedMessage(); !tc.ok(q) {
+				t.Fatalf("quoted leaf = %v, want content kept and ContextInfo stripped", q)
+			}
+			if !proto.Equal(before, tc.leaf) {
+				t.Fatal("inbound leaf was mutated")
+			}
+		})
+	}
+}
+
+// TestReplyContextInfoFailsClosedPastDepth proves the cap counts protobuf tree
+// nodes, not wrapper levels: one wrapper is Message -> FutureProofMessage ->
+// Message (two nodes), so the deepest sanitizable chain puts the leaf's
+// ExtendedTextMessage at maxQuotedContextDepth-1 (an odd depth) and the next
+// wrapper jumps past the cap. The crossing quote is dropped to the empty
+// placeholder, so an original mention list can never ride the quote at any depth.
+func TestReplyContextInfoFailsClosedPastDepth(t *testing.T) {
+	leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String("dalam"),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"628111@s.whatsapp.net"}},
+	}}
+	wrap := func(inner *waE2E.Message, levels int) *waE2E.Message {
+		for i := 0; i < levels; i++ {
+			inner = &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: inner}}
+		}
+		return inner
+	}
+
+	// levels wrappers put the content Message at 2*levels and its
+	// ExtendedTextMessage at 2*levels+1; this is the deepest one that fits.
+	levels := (maxQuotedContextDepth - 1) / 2
+	atCap := wrap(leaf, levels)
+	ci := replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MSG-7", Quoted: atCap})
+	m := ci.GetQuotedMessage()
+	for i := 0; i < levels; i++ {
+		m = m.GetEphemeralMessage().GetMessage()
+	}
+	if et := m.GetExtendedTextMessage(); et == nil || et.GetText() != "dalam" || et.GetContextInfo() != nil {
+		t.Fatalf("quote at the depth cap = %v, want content kept and context stripped", m)
+	}
+
+	past := wrap(leaf, levels+1)
+	ci = replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MSG-9", Quoted: past})
+	if q := ci.GetQuotedMessage(); q.GetConversation() != "" || q.GetExtendedTextMessage() != nil || q.GetEphemeralMessage() != nil {
+		t.Fatalf("quote past the depth cap = %v, want the empty placeholder", q)
+	}
+	// The wire form must carry no residual mention either.
+	if raw, err := proto.Marshal(ci.GetQuotedMessage()); err != nil || bytes.Contains(raw, []byte("628111")) {
+		t.Fatalf("deep quote still carries the mention: %v (err %v)", raw, err)
+	}
+	if leaf.GetExtendedTextMessage().GetContextInfo() == nil {
+		t.Fatal("inbound leaf was mutated")
+	}
+}
+
 // TestBuildMediaMessageFields pins the typed-media projection: caption, file
 // name, PTT, GifPlayback and the optional quote land on the right leaf, and a
 // non-document kind never carries a file name.

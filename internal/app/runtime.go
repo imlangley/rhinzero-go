@@ -197,6 +197,9 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		SelfStatsBackend: func(ctx context.Context, senderJID string, isOwner bool) (aitools.ToolSelfStats, error) {
 			return a.aiSelfStatsBackend(ctx, toolDeps, senderJID, isOwner)
 		},
+		ProfilePhotoBackend: func(ctx context.Context, jid string) ([]byte, string, bool, error) {
+			return a.aiProfilePhotoBackend(ctx, toolDeps, jid)
+		},
 		LyricsBackend: func(ctx context.Context, query string) (string, error) {
 			return commands.LyricsLookupText(ctx, lyricsDeps, query)
 		},
@@ -2042,7 +2045,7 @@ func (a *App) handleAFK(ctx context.Context, env ingest.Envelope) (dispatch.Resu
 
 	// isTagAfk (v1:911-917): mention of an AFK member other than the sender,
 	// with the message carrying "@" (or a quote).
-	target, ok := a.afkTagTarget(ctx, db, env)
+	target, ok := a.afkTagTarget(ctx, db, wiring.cmdDeps.GroupLister, env)
 	if ok {
 		return a.handleAFKTag(ctx, db, env, target)
 	}
@@ -2062,38 +2065,146 @@ func (a *App) handleAFK(ctx context.Context, env ingest.Envelope) (dispatch.Resu
 		return dispatch.ResultOK, false
 	}
 	if was {
-		if r, ok := wiring.cmdDeps.Media.(dispatch.ReplyMessenger); ok {
-			_ = r.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				groups.AFKBackText(jidUserPart(env.SenderJID), groups.FormatDuration(elapsed)))
-		}
+		a.sendAFKBack(ctx, wiring, env, elapsed)
 		return dispatch.ResultOK, true
 	}
 	return dispatch.ResultOK, false
 }
 
-// afkTagTarget returns the first mentioned member who is currently AFK and is
-// not the sender (v1 interactive.js:913). Empty/Missing mention lists resolve
-// to ok=false; a mention that is not a real 1:1 JID is skipped.
-func (a *App) afkTagTarget(ctx context.Context, db *store.DB, env ingest.Envelope) (string, bool) {
-	if len(env.MentionedJIDs) == 0 {
+// afkTagTarget returns the store key of the first candidate who is currently
+// AFK and is not the sender (v1 interactive.js:913). Candidates are the frame's
+// explicit mentions plus the quoted participant's own provenance when the
+// stanza carries it (Participant + paired alt), never the unrelated original
+// sender and never a digit-derived JID. Each candidate keeps its PN/LID
+// namespace with any device suffix stripped.
+//
+// A direct GetAFK hit is authoritative. On a miss, ONE bounded roster read (the
+// same chat, verified PN/LID pairs only) may resolve the other form of the same
+// participant — the AFK state may have been saved under the paired form. No
+// roster means exact matches only (fail closed); the roster call uses the
+// caller's context and never runs for an ordinary message without a candidate.
+func (a *App) afkTagTarget(ctx context.Context, db *store.DB, lister commands.GroupLister, env ingest.Envelope) (string, bool) {
+	if !strings.Contains(env.RawText, "@") && env.Quoted == nil {
 		return "", false
 	}
-	hasAt := strings.Contains(env.RawText, "@") || env.Quoted != nil
-	if !hasAt {
+	candidates := afkTargetCandidates(env)
+	if len(candidates) == 0 {
 		return "", false
 	}
-	for _, m := range env.MentionedJIDs {
-		if m == "" || m == env.SenderJID {
-			continue
+	self := afkSelfKeys(env)
+	var roster []commands.GroupMemberName
+	rosterLoaded := false
+	for _, key := range candidates {
+		if _, isSelf := self[key]; isSelf {
+			continue // the sender's own PN/LID is never a tag target
 		}
-		if _, isPersonal := personalJIDKey(m); !isPersonal {
-			continue // opaqueness: only 1:1 identities can hold AFK state
-		}
-		if _, away, err := db.GetAFK(ctx, m); err != nil {
+		away, err := afkAway(ctx, db, key)
+		if err != nil {
 			a.Logger.Warn("afk_get_failed", "err", err)
 			return "", false
-		} else if away {
-			return m, true
+		}
+		if away {
+			return key, true
+		}
+		// Direct miss: try the participant's verified other form once.
+		if !rosterLoaded {
+			rosterLoaded = true
+			roster = afkRoster(ctx, lister, env.ChatJID)
+		}
+		pair, ok := afkRosterPair(roster, key)
+		if !ok {
+			continue
+		}
+		if _, isSelf := self[pair]; isSelf {
+			continue
+		}
+		away, err = afkAway(ctx, db, pair)
+		if err != nil {
+			a.Logger.Warn("afk_get_failed", "err", err)
+			return "", false
+		}
+		if away {
+			return pair, true
+		}
+	}
+	return "", false
+}
+
+// afkTargetCandidates normalizes the frame's real target provenance to
+// canonical personal JIDs: mentions first, then the quoted participant and its
+// stanza-paired alternate. Group/newsletter/unknown servers are dropped, and
+// the result is deduped by canonical key.
+func afkTargetCandidates(env ingest.Envelope) []string {
+	raw := make([]string, 0, len(env.MentionedJIDs)+2)
+	raw = append(raw, env.MentionedJIDs...)
+	if env.Quoted != nil {
+		raw = append(raw, env.Quoted.Participant, env.QuotedParticipantAlt)
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, r := range raw {
+		key, ok := personalJIDKey(r)
+		if !ok {
+			continue // opaqueness: only 1:1 identities can hold AFK state
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+	}
+	return out
+}
+
+// afkSelfKeys is the sender's own identity in every namespace the frame proves:
+// canonical PN, LID and original wire address. A candidate matching any of
+// them is self tagging, never an AFK target.
+func afkSelfKeys(env ingest.Envelope) map[string]struct{} {
+	out := make(map[string]struct{}, 3)
+	for _, raw := range []string{env.SenderJID, env.SenderLID, env.SenderAddress} {
+		if key, ok := personalJIDKey(raw); ok {
+			out[key] = struct{}{}
+		}
+	}
+	return out
+}
+
+// afkAway reads one canonical store key.
+func afkAway(ctx context.Context, db *store.DB, key string) (bool, error) {
+	_, away, err := db.GetAFK(ctx, key)
+	return away, err
+}
+
+// afkRoster returns one bounded roster read for this chat when the lister
+// exposes verified PN/LID pairs. An unavailable roster is nil (exact matches
+// only), never an inferred mapping.
+func afkRoster(ctx context.Context, lister commands.GroupLister, chat string) []commands.GroupMemberName {
+	if lister == nil {
+		return nil
+	}
+	dir, ok := lister.(commands.GroupMemberDirectory)
+	if !ok {
+		return nil
+	}
+	roster, err := dir.GroupMemberNames(ctx, chat)
+	if err != nil {
+		return nil
+	}
+	return roster
+}
+
+// afkRosterPair returns the participant's other verified form when key matches
+// the primary or AltJID of one roster entry. Same-namespace or digit-only
+// coincidences never produce a pair.
+func afkRosterPair(roster []commands.GroupMemberName, key string) (string, bool) {
+	for _, m := range roster {
+		primary, okP := personalJIDKey(m.JID)
+		alt, okA := personalJIDKey(m.AltJID)
+		if okP && primary == key && okA && alt != key {
+			return alt, true
+		}
+		if okA && alt == key && okP && primary != key {
+			return primary, true
 		}
 	}
 	return "", false

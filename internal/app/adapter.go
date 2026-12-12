@@ -175,8 +175,9 @@ func (w *waAdapter) quoteFor(ctx context.Context, chatJID, quotedID, quotedSende
 // quotedID that is neither the envelope's MessageID nor its Quoted.StanzaID is
 // ignored for leaf pairing (the id alone is still quoted, matching v1's
 // key-only behaviour), so a wrong-chat, stale or bare-caller id can never drag
-// another message's leaf in. The input proto is never mutated; the leaf rides
-// the outbound ContextInfo by reference (WhatsApp serializes a copy).
+// another message's leaf in. The input proto is never mutated: replyContextInfo
+// strips the quoted leaf's inherited context on a copy before it rides the
+// outbound ContextInfo.
 func resolveQuote(env ingest.Envelope, chatJID, quotedID, quotedSender string) *wapkg.ReplyKey {
 	if quotedID == "" {
 		return nil
@@ -202,14 +203,23 @@ type envelopeTarget struct {
 // matchEnvelopeTarget pairs quotedID with the envelope's own command message or
 // its quoted target, but ONLY when the chat matches — an id from another chat or
 // an unknown id yields ok=false so no wrong-message identity leaks. The command
-// leaf is our own (fromMe true); the quoted target keeps its own sender.
+// leaf is the invoker's own message; the quoted target keeps its own sender.
+// In a group the participant is the sender's original wire address (the LID in a
+// LID-addressed group), not the canonical phone JID, so the quote keeps the
+// original namespace. Echoing the phone form is the suspected but
+// device-unverified cause of the iOS quote misattribution. DMs keep SenderJID,
+// which is already the chat-addressed form.
 func matchEnvelopeTarget(env ingest.Envelope, chatJID, quotedID string) (envelopeTarget, bool) {
 	if env.ChatJID != chatJID {
 		return envelopeTarget{}, false
 	}
 	switch {
 	case env.MessageID != "" && quotedID == env.MessageID:
-		return envelopeTarget{sender: env.SenderJID, fromMe: env.IsFromMe, leaf: env.Raw}, true
+		sender := env.SenderJID
+		if env.IsGroup && env.SenderAddress != "" {
+			sender = env.SenderAddress
+		}
+		return envelopeTarget{sender: sender, fromMe: env.IsFromMe, leaf: env.Raw}, true
 	case env.Quoted != nil && env.Quoted.StanzaID != "" && quotedID == env.Quoted.StanzaID:
 		return envelopeTarget{sender: env.Quoted.Participant, fromMe: false, leaf: env.Quoted.RawQuoted}, true
 	default:

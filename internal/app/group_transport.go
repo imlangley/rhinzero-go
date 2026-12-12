@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
@@ -209,17 +210,26 @@ func (w *waAdapter) GroupInfo(ctx context.Context, groupJID, viewerJID string) (
 	return groupDetailFromInfo(gi, w.botJID, viewerJID), nil
 }
 
-// GroupMembers returns every participant JID of one group.
+// GroupMembers returns every participant of one group as the canonical primary
+// personal JID (device suffix stripped, non-user identities dropped, deduped,
+// bounded). Every live consumer (.tagall/.hidetag/.blacklist/AI roster/join
+// notice) needs the sendable form, not the raw stanza JID.
 func (w *waAdapter) GroupMembers(ctx context.Context, groupJID string) ([]string, error) {
 	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
 	if err != nil {
 		return nil, fmt.Errorf("wa adapter: group members: %w", err)
 	}
-	out := make([]string, 0, len(gi.Participants))
-	for _, p := range gi.Participants {
-		out = append(out, p.JID.String())
+	return groupMemberJIDs(gi), nil
+}
+
+// groupMemberJIDs is the pure GroupMembers mapping over one info read.
+func groupMemberJIDs(gi *types.GroupInfo) []string {
+	roster := groupRosterFromInfo(gi)
+	out := make([]string, 0, len(roster))
+	for _, m := range roster {
+		out = append(out, m.JID)
 	}
-	return out, nil
+	return out
 }
 
 // groupRosterMax bounds one roster read; WhatsApp caps a group well below this.
@@ -228,6 +238,8 @@ const groupRosterMax = 1024
 // groupRosterFromInfo maps participants to the bounded AI roster: device
 // suffixes stripped, only s.whatsapp.net / lid identities kept and deduped. No
 // About, phone or profile fields are read. One info read serves detail+roster.
+// AltJID is the stanza's own second form (PhoneNumber/LID) for the same
+// participant; a participant carrying only one form keeps AltJID empty.
 func groupRosterFromInfo(gi *types.GroupInfo) []commands.GroupMemberName {
 	if gi == nil {
 		return nil
@@ -244,12 +256,54 @@ func groupRosterFromInfo(gi *types.GroupInfo) []commands.GroupMemberName {
 			continue
 		}
 		seen[s] = struct{}{}
-		out = append(out, commands.GroupMemberName{JID: s, Name: p.DisplayName})
+		out = append(out, commands.GroupMemberName{JID: s, AltJID: participantAltJID(p, s), Name: p.DisplayName})
 		if len(out) >= groupRosterMax {
 			break
 		}
 	}
 	return out
+}
+
+// participantAltJID returns the participant's other verified form when the
+// stanza carries one: PhoneNumber first, then LID, device-stripped and only
+// for user servers. Empty when absent or identical to the primary JID.
+func participantAltJID(p types.GroupParticipant, primary string) string {
+	for _, raw := range []types.JID{p.PhoneNumber, p.LID} {
+		j := raw.ToNonAD()
+		if j.User == "" || (j.Server != types.DefaultUserServer && j.Server != types.HiddenUserServer) {
+			continue
+		}
+		if s := j.String(); s != primary {
+			return s
+		}
+	}
+	return ""
+}
+
+// fillRosterAlts completes a roster read with the device's own PN/LID pairing
+// for participants whose stanza carried only the LID form. Bounded to the
+// roster already read; an unpaired or nil store leaves the roster untouched.
+func (w *waAdapter) fillRosterAlts(ctx context.Context, roster []commands.GroupMemberName) []commands.GroupMemberName {
+	if w == nil || w.client == nil || w.client.Store == nil || w.client.Store.LIDs == nil {
+		return roster
+	}
+	for i := range roster {
+		if roster[i].AltJID != "" || !strings.HasSuffix(roster[i].JID, "@lid") {
+			continue
+		}
+		j, err := types.ParseJID(roster[i].JID)
+		if err != nil || j.User == "" {
+			continue
+		}
+		paired, err := w.client.Store.GetAltJID(ctx, j)
+		if err != nil || paired.IsEmpty() {
+			continue
+		}
+		if alt := participantAltJID(types.GroupParticipant{JID: j, PhoneNumber: paired}, roster[i].JID); alt != "" {
+			roster[i].AltJID = alt
+		}
+	}
+	return roster
 }
 
 // GroupMemberNames returns one bounded roster with optional display names
@@ -259,7 +313,7 @@ func (w *waAdapter) GroupMemberNames(ctx context.Context, groupJID string) ([]co
 	if err != nil {
 		return nil, fmt.Errorf("wa adapter: group member names: %w", err)
 	}
-	return groupRosterFromInfo(gi), nil
+	return w.fillRosterAlts(ctx, groupRosterFromInfo(gi)), nil
 }
 
 // GroupSnapshot returns one group's detail plus roster from ONE GetGroupInfo
@@ -271,7 +325,7 @@ func (w *waAdapter) GroupSnapshot(ctx context.Context, groupJID, viewerJID strin
 	}
 	return commands.GroupSnapshot{
 		Detail:  groupDetailFromInfo(gi, w.botJID, viewerJID),
-		Members: groupRosterFromInfo(gi),
+		Members: w.fillRosterAlts(ctx, groupRosterFromInfo(gi)),
 	}, nil
 }
 

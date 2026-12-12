@@ -163,5 +163,5 @@ func latestMediaClock(unixMilli int64) string {
 	if unixMilli <= 0 {
 		return "just now"
 	}
-	return time.UnixMilli(unixMilli).UTC().Format("02 Jan 2006 15:04 UTC")
+	return time.UnixMilli(unixMilli).In(JakartaLocation).Format("02 Jan 2006 15:04") + " WIB"
 }

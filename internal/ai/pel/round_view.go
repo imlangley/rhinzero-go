@@ -59,5 +59,10 @@ func toolExchangeEnd(messages []ai.Message, start int) int {
 	if len(pending) != 0 {
 		return start
 	}
+	// A tool image carrier rides directly after its tool result; keep it inside
+	// the exchange so an older round's bytes are pruned with the result.
+	for end+1 < len(messages) && isToolImageCarry(messages[end+1]) {
+		end++
+	}
 	return end
 }

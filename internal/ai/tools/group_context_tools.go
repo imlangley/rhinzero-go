@@ -40,6 +40,11 @@ const (
 	groupMemberNameMax     = 80
 )
 
+// groupActivityMax bounds one group's stats read. It matches the roster cap so
+// every member's row is read and metric ranking is never biased by a
+// sum-ordered SQL LIMIT.
+const groupActivityMax = 1024
+
 func decodeChatArgs(raw json.RawMessage, dst any) error {
 	if len(raw) > chatArgsMaxByte {
 		return fmt.Errorf("invalid arguments: too large")
@@ -225,7 +230,7 @@ func queryGroupActivity(ctx context.Context, c *Catalog, groupJID string) (map[s
 	rows, err := c.opts.DB.QueryContext(ctx,
 		`SELECT member_jid, msg_count, commands, stickers, last_seen_at FROM group_member_stats
 		 WHERE group_jid = ? ORDER BY (msg_count + commands + stickers) DESC, member_jid ASC LIMIT ?`,
-		groupJID, chatLeaderMax)
+		groupJID, groupActivityMax)
 	if err != nil {
 		return nil, false, fmt.Errorf("group stats unavailable: %w", err)
 	}
@@ -609,6 +614,44 @@ func newUserStatsTool(c *Catalog) ai.Tool {
 	}
 }
 
+// verifiedPrimaryOf maps a roster member's verified alternate PN/LID form to
+// that member's primary JID. Only unambiguous pairs are used: an alt claimed by
+// two primaries, or a primary that is itself somebody's alt (a cycle), yields no
+// mapping so those rows stay separate instead of being merged into a guessed
+// person. Nothing here derives one namespace from the other's digits.
+func verifiedPrimaryOf(alts map[string]string) map[string]string {
+	claims := make(map[string][]string, len(alts))
+	for primary, alt := range alts {
+		p, a := canonicalJID(primary), canonicalJID(alt)
+		if p == "" || a == "" || p == a {
+			continue
+		}
+		claims[a] = append(claims[a], p)
+	}
+	out := make(map[string]string, len(claims))
+	for alt, primaries := range claims {
+		if len(primaries) != 1 {
+			continue // ambiguous reverse mapping: fail closed, no merge
+		}
+		if _, chained := claims[primaries[0]]; chained {
+			continue // the target is itself an alt: a cycle, not one person
+		}
+		out[alt] = primaries[0]
+	}
+	return out
+}
+
+// groupSummaryMembers lists every member with group-local counters recorded for
+// THIS chat, not just the roster intersection: WhatsApp rosters carry one
+// namespace form (PN or LID) while counters are stored under whichever form the
+// bot observed, so intersecting dropped almost everyone. Stats rows of the same
+// verified PN/LID pair are merged into ONE roster person (summed counters, max
+// lastSeen); an unpaired row is still listed under its own stats JID with
+// group-local counters only. Only a row proven to be a current roster member
+// (info.Members or a verified MemberAlts pair) carries a taggable mention; a
+// former/unverified row keeps its counters with mentionAvailable=false. Order is
+// total activity desc, then JID, so a later cap keeps the most active rows and
+// stays deterministic.
 func groupSummaryMembers(info ToolGroupInfo, activity map[string]groupCounts) []map[string]any {
 	admins := make(map[string]bool, len(info.Admins))
 	for _, a := range info.Admins {
@@ -616,18 +659,76 @@ func groupSummaryMembers(info ToolGroupInfo, activity map[string]groupCounts) []
 			admins[c] = true
 		}
 	}
-	out := make([]map[string]any, 0, len(info.Members))
-	for _, jid := range info.Members {
-		canon := canonicalJID(jid)
-		s, ok := activity[canon]
-		if !ok {
-			continue
+	// Roster authorization for a mention handle: the current member list plus
+	// every primary of a verified PN/LID pair. A stats-only row outside this set
+	// is still tracked but never advertised as taggable.
+	roster := make(map[string]bool, len(info.Members)+len(info.MemberAlts))
+	for _, m := range info.Members {
+		if c := canonicalJID(m); c != "" {
+			roster[c] = true
 		}
-		out = append(out, map[string]any{
-			"jid": canon, "isAdmin": admins[canon], "messages": s.Messages,
-			"commands": s.Commands, "stickers": s.Stickers, "lastSeen": s.LastSeen,
-		})
 	}
+	for primary := range info.MemberAlts {
+		if c := canonicalJID(primary); c != "" {
+			roster[c] = true
+		}
+	}
+	primaryOf := verifiedPrimaryOf(info.MemberAlts)
+	type merged struct {
+		counts     groupCounts
+		admin      bool
+		authorized bool
+	}
+	byJID := make(map[string]*merged, len(activity))
+	for statsJID, s := range activity {
+		jid := statsJID
+		if primary, ok := primaryOf[statsJID]; ok {
+			jid = primary
+		}
+		m, ok := byJID[jid]
+		if !ok {
+			m = &merged{}
+			byJID[jid] = m
+		}
+		m.counts.Messages += s.Messages
+		m.counts.Commands += s.Commands
+		m.counts.Stickers += s.Stickers
+		if s.LastSeen > m.counts.LastSeen {
+			m.counts.LastSeen = s.LastSeen
+		}
+		if admins[jid] || admins[statsJID] {
+			m.admin = true
+		}
+		if roster[jid] || roster[statsJID] {
+			m.authorized = true
+		}
+	}
+	out := make([]map[string]any, 0, len(byJID))
+	for jid, m := range byJID {
+		local, _ := jidNamespace(jid)
+		taggable := m.authorized && local != ""
+		entry := map[string]any{
+			"jid": jid, "isAdmin": m.admin, "mentionAvailable": taggable,
+			"messages": m.counts.Messages, "commands": m.counts.Commands,
+			"stickers": m.counts.Stickers, "lastSeen": m.counts.LastSeen,
+		}
+		if taggable {
+			entry["mention"] = "@" + local
+		}
+		if name := sanitizeChatField(info.MemberNames[jid], groupMemberNameMax); name != "" {
+			entry["name"] = name
+		}
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		as, bs := a["messages"].(int64)+a["commands"].(int64)+a["stickers"].(int64),
+			b["messages"].(int64)+b["commands"].(int64)+b["stickers"].(int64)
+		if as != bs {
+			return as > bs
+		}
+		return a["jid"].(string) < b["jid"].(string)
+	})
 	return out
 }
 
@@ -635,7 +736,7 @@ func newGroupStatsTool(c *Catalog) ai.Tool {
 	return webTool{
 		catalog:     c,
 		name:        "get_group_stats",
-		description: "Current-group summary only: member/admin counts and group-local message/command/sticker counters. Denied outside a group; no plan, credits, history or other-chat data.",
+		description: "Current-group summary only: member/admin counts and group-local message/command/sticker counters. Members with mentionAvailable=false are former/unverified tracked counters and must not be @tagged. Denied outside a group; no plan, credits, history or other-chat data.",
 		parameters:  json.RawMessage(`{"type":"object"}`),
 		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
 			if err := decodeInfoArgs(rawArgs); err != nil {
@@ -755,13 +856,53 @@ func newGroupMembersTool(c *Catalog) ai.Tool {
 	}}
 }
 
+// marshalLeaderboard encodes one leaderboard page within the chat budget,
+// trimming the tail of the page when the encoded result is too large. Every
+// trim keeps the page honest: limited=true, and moreAvailable/nextOffset are
+// recomputed from what was actually sent, so a shortened page never claims to
+// be complete. It is leaderboard-local on purpose: the shared chat marshal
+// stays untouched for other tools.
+func marshalLeaderboard(data map[string]any, max int) (string, error) {
+	inner, _ := data["data"].(map[string]any)
+	for {
+		b, err := json.Marshal(data)
+		if err != nil {
+			return "", fmt.Errorf("result encode failed")
+		}
+		if utf16Len(string(b)) <= max {
+			return string(b), nil
+		}
+		items, ok := inner["entries"].([]map[string]any)
+		if !ok || len(items) == 0 {
+			return "", fmt.Errorf("result too large for budget")
+		}
+		drop := len(items) / 2
+		if drop < 1 {
+			drop = 1
+		}
+		items = items[:len(items)-drop]
+		inner["entries"] = items
+		inner["hasData"] = len(items) > 0
+		inner["limited"] = true
+		offset, _ := inner["offset"].(int)
+		total, _ := inner["totalEntries"].(int)
+		more := offset+len(items) < total
+		inner["moreAvailable"] = more
+		if more {
+			inner["nextOffset"] = offset + len(items)
+		} else {
+			delete(inner, "nextOffset")
+		}
+	}
+}
+
 func newGroupLeaderboardTool(c *Catalog) ai.Tool {
 	metrics := map[string]bool{"messages": true, "commands": true, "stickers": true}
 	return webTool{
 		catalog:     c,
 		name:        "get_group_leaderboard",
-		description: "Rank current-group members by messages, commands or stickers (limit 1-25). Uses only group-local counters from the current chat; no private profile fields.",
-		parameters:  json.RawMessage(`{"type":"object","properties":{"metric":{"type":"string","enum":["messages","commands","stickers"]},"limit":{"type":"number"}}}`),
+		description: "Rank current-group members by messages, commands or stickers. Paginated: offset 0-1024 and limit 1-25 (default 10); totalEntries, moreAvailable and nextOffset describe the tracked group-local counters of THIS chat (not a full chat archive), and limited=true means extra/older rows were not all read or sent. Every entry carries jid and mentionAvailable; only mentionAvailable=true entries include a mention handle (@userpart) you can copy into your reply to tag that member, and mention only people you actually name in the answer. A mentionAvailable=false entry is a former/unverified member with tracked counters: list them by name or jid but never @tag them. No private profile fields.",
+		parameters:  json.RawMessage(`{"type":"object","properties":{"metric":{"type":"string","enum":["messages","commands","stickers"]},"limit":{"type":"number"},"offset":{"type":"number"}}}`),
 		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
 			if len(rawArgs) > chatArgsMaxByte {
 				return "", fmt.Errorf("invalid arguments: too large")
@@ -769,6 +910,7 @@ func newGroupLeaderboardTool(c *Catalog) ai.Tool {
 			var args struct {
 				Metric string          `json:"metric"`
 				Limit  json.RawMessage `json:"limit"`
+				Offset json.RawMessage `json:"offset"`
 			}
 			if err := decodeChatArgs(rawArgs, &args); err != nil {
 				return "", err
@@ -777,6 +919,12 @@ func newGroupLeaderboardTool(c *Catalog) ai.Tool {
 				t := bytes.TrimSpace(args.Limit)
 				if len(t) == 0 || (t[0] < '0' || t[0] > '9') {
 					return "", fmt.Errorf("invalid leaderboard limit")
+				}
+			}
+			if len(args.Offset) > 0 {
+				t := bytes.TrimSpace(args.Offset)
+				if len(t) == 0 || (t[0] < '0' || t[0] > '9') {
+					return "", fmt.Errorf("invalid leaderboard offset")
 				}
 			}
 			metric := strings.ToLower(strings.TrimSpace(args.Metric))
@@ -790,6 +938,10 @@ func newGroupLeaderboardTool(c *Catalog) ai.Tool {
 			if n, ok := flexibleNumber(args.Limit); ok {
 				limit = clampFloatToInt(n, 1, chatLeaderMax)
 			}
+			offset := 0
+			if n, ok := flexibleNumber(args.Offset); ok {
+				offset = clampFloatToInt(n, 0, groupActivityMax)
+			}
 			info, err := currentGroupInfo(ctx, c, tc)
 			if err != nil {
 				return "", err
@@ -799,25 +951,40 @@ func newGroupLeaderboardTool(c *Catalog) ai.Tool {
 				return "", err
 			}
 			members := groupSummaryMembers(info, activity)
-			entries := make([]map[string]any, 0, len(members))
+			ranked := make([]map[string]any, 0, len(members))
 			for _, m := range members {
 				if n, _ := m[metric].(int64); n > 0 {
-					entries = append(entries, m)
+					ranked = append(ranked, m)
 				}
 			}
-			sort.SliceStable(entries, func(i, j int) bool {
-				a, _ := entries[i][metric].(int64)
-				b, _ := entries[j][metric].(int64)
-				return a > b
+			// Metric desc, then JID ASC: a tie never falls back to total sum.
+			sort.Slice(ranked, func(i, j int) bool {
+				a, _ := ranked[i][metric].(int64)
+				b, _ := ranked[j][metric].(int64)
+				if a != b {
+					return a > b
+				}
+				return ranked[i]["jid"].(string) < ranked[j]["jid"].(string)
 			})
-			if len(entries) > limit {
-				entries = entries[:limit]
+			total := len(ranked)
+			if offset > total {
+				offset = total
 			}
+			end := offset + limit
+			if end > total {
+				end = total
+			}
+			page := ranked[offset:end]
+			more := end < total
 			data := map[string]any{
-				"groupId": tc.ChatJID, "metric": metric, "limit": limit,
-				"entries": entries, "hasData": len(entries) > 0, "limited": limited,
+				"groupId": tc.ChatJID, "metric": metric, "limit": limit, "offset": offset,
+				"entries": page, "totalEntries": total, "hasData": len(page) > 0,
+				"moreAvailable": more, "limited": limited,
 			}
-			return marshalChatResult(map[string]any{"ok": true, "data": data}, "entries", chatToolOutputMax)
+			if more {
+				data["nextOffset"] = end
+			}
+			return marshalLeaderboard(map[string]any{"ok": true, "data": data}, chatToolOutputMax)
 		},
 	}
 }

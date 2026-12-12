@@ -95,13 +95,13 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 			if key == "" || seen[key] {
 				continue
 			}
+			seen[key] = true
 			// Only real 1:1 identities (phone or LID) can be blacklisted; a group
 			// JID or other server is refused, never derived from digits.
 			if !isPersonalJIDKey(key) {
-				notes = append(notes, uiItem("@"+jidUser(m)+" bukan JID pengguna"))
+				notes = append(notes, uiItem(maskJIDUser(m)+" bukan JID pengguna"))
 				continue
 			}
-			seen[key] = true
 			if remove {
 				if cur[key] {
 					changed = append(changed, key)
@@ -122,12 +122,12 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 				roles = append(roles, "lu sendiri")
 			}
 			if len(roles) > 0 {
-				notes = append(notes, uiItem(fmt.Sprintf("@%s tidak di-%s karena dia adalah %s",
-					jidUser(m), verb, strings.Join(roles, " & "))))
+				notes = append(notes, uiItem(fmt.Sprintf("%s tidak di-%s karena dia adalah %s",
+					maskJIDUser(m), verb, strings.Join(roles, " & "))))
 				continue
 			}
 			if !members[key] {
-				notes = append(notes, uiItem("@"+jidUser(m)+" bukan member grup"))
+				notes = append(notes, uiItem(maskJIDUser(m)+" bukan member grup"))
 				continue
 			}
 			if cur[key] {
@@ -147,7 +147,11 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 		}
 
 		text := blacklistReply(remove, changed, notes)
-		if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, env.MentionedJIDs); err != nil {
+		// Mention exactly the targets the body renders as @user. Excluded
+		// mentions (owner/bot/admin/self/invalid/non-member) are notes without an
+		// @token, so they are never tagged; passing the raw inbound list here used
+		// to tag people the body said were skipped.
+		if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, changed); err != nil {
 			return fmt.Errorf("blacklist send: %w", err)
 		}
 		cc.MarkEffect()

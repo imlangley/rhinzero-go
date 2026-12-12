@@ -234,16 +234,19 @@ type GroupLister interface {
 
 // GroupMemberName is one verified participant of a group as the AI roster tool
 // may show it: a canonical JID plus an optional display name. No About, phone
-// or private profile fields.
+// or private profile fields. AltJID is the participant's verified other
+// PN/LID form (from the group stanza or this device's own pairing), never
+// derived from matching digits; JID stays the primary sendable form.
 type GroupMemberName struct {
-	JID  string
-	Name string
+	JID    string
+	AltJID string
+	Name   string
 }
 
 // GroupMemberDirectory is the OPTIONAL richer roster surface the AI member
 // tool uses. It stays separate from GroupLister so existing fakes/adapters
 // remain valid; the WhatsApp adapter implements it from one bounded
-// GetGroupInfo read.
+// GetGroupInfo read plus this device's own PN/LID pairing (no extra IQ).
 type GroupMemberDirectory interface {
 	GroupMemberNames(ctx context.Context, groupJID string) ([]GroupMemberName, error)
 }

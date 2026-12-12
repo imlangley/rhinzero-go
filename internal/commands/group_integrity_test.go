@@ -45,6 +45,7 @@ type giHarness struct {
 	deps   *Deps
 	msgr   *captureMessenger
 	groups *giGroups
+	lister *fakeLister
 }
 
 func newGIHarness(t *testing.T) *giHarness {
@@ -64,12 +65,13 @@ func newGIHarness(t *testing.T) *giHarness {
 		t.Fatalf("load cfg: %v", err)
 	}
 	h := &giHarness{t: t, db: db, msgr: &captureMessenger{}, groups: &giGroups{fakeGroups: &fakeGroups{}, admin: true}}
+	h.lister = &fakeLister{}
 	h.deps = &Deps{
 		Credits:         credits.NewService(db),
 		DB:              db,
 		Config:          config.NewManager(cfgPath, loaded),
 		GroupsTransport: h.groups,
-		GroupLister:     &fakeLister{},
+		GroupLister:     h.lister,
 	}
 	reg := dispatch.NewRegistry()
 	if err := registerGroupCommands(reg, h.deps); err != nil {
@@ -439,12 +441,16 @@ func TestScheduleDeleteTimeKeepsWeeklyOpenClose(t *testing.T) {
 
 func TestAFKStoresAndValidates(t *testing.T) {
 	h := newGIHarness(t)
-	if out := h.reply("afk", "tidur dulu"); !strings.Contains(out, "AFK") {
-		t.Fatalf("afk reply = %q", out)
+	h.msgr.replies = nil
+	if _, err := h.call("afk", "tidur dulu"); err != nil {
+		t.Fatalf("afk: %v", err)
 	}
 	e, ok, err := h.db.GetAFK(context.Background(), "628999000111@s.whatsapp.net")
 	if err != nil || !ok || e.Reason != "tidur dulu" {
 		t.Fatalf("afk not stored: %+v ok=%v err=%v", e, ok, err)
+	}
+	if !strings.Contains(h.lister.sentText, "Sekarang *AFK!*") {
+		t.Fatalf("afk notice = %q", h.lister.sentText)
 	}
 	// The URL check reads ingest-populated URLs (v1 reads cht.urls), so supply
 	// the extracted URL explicitly — a raw-text link alone is not enough.
@@ -455,6 +461,110 @@ func TestAFKStoresAndValidates(t *testing.T) {
 	}
 	if _, err := h.callEnv(env); err == nil {
 		t.Fatal("afk with an extracted URL must be rejected")
+	}
+}
+
+// TestAFKSetNativeMentionNameAndWIB proves the notice carries the readable
+// PushName, a native mention whose token matches the canonical JID, and the
+// Waktu line in WIB (not the server's UTC clock).
+func TestAFKSetNativeMentionNameAndWIB(t *testing.T) {
+	h := newGIHarness(t)
+	env := ingest.Envelope{
+		MessageID: "afk-name", ChatJID: groupJID, IsGroup: true,
+		SenderJID: "628999000111@s.whatsapp.net", PushName: "  Budi\nSantoso ",
+		Command: "afk", RawArgs: "istirahat",
+	}
+	if _, err := h.callEnv(env); err != nil {
+		t.Fatalf("afk: %v", err)
+	}
+	if len(h.lister.sentMentions) != 1 || h.lister.sentMentions[0] != "628999000111@s.whatsapp.net" {
+		t.Fatalf("mentions = %v, want the canonical sender", h.lister.sentMentions)
+	}
+	out := h.lister.sentText
+	if !strings.Contains(out, "Budi Santoso (@628999000111)") {
+		t.Fatalf("readable name/handle missing: %q", out)
+	}
+	if !strings.Contains(out, "- Waktu: ") || !strings.Contains(out, " WIB") {
+		t.Fatalf("WIB label missing: %q", out)
+	}
+	assertJakartaStamp(t, out)
+}
+
+// TestAFKSetMentionUsesGroupWireAddress proves a device suffix is stripped and
+// a LID-addressed group mentions the original LID (paired PN stays private).
+func TestAFKSetMentionUsesGroupWireAddress(t *testing.T) {
+	h := newGIHarness(t)
+	env := ingest.Envelope{
+		MessageID: "afk-dev", ChatJID: groupJID, IsGroup: true,
+		SenderJID: "628999000111@s.whatsapp.net", SenderAddress: "628999000111:7@s.whatsapp.net",
+		Command: "afk", RawArgs: "x",
+	}
+	if _, err := h.callEnv(env); err != nil {
+		t.Fatalf("afk device: %v", err)
+	}
+	if len(h.lister.sentMentions) != 1 || h.lister.sentMentions[0] != "628999000111@s.whatsapp.net" {
+		t.Fatalf("device mention = %v", h.lister.sentMentions)
+	}
+	if !strings.Contains(h.lister.sentText, "@628999000111") || strings.Contains(h.lister.sentText, ":7") {
+		t.Fatalf("device suffix leaked into text: %q", h.lister.sentText)
+	}
+
+	h.lister.sentMentions, h.lister.sentText = nil, ""
+	env = ingest.Envelope{
+		MessageID: "afk-lid", ChatJID: groupJID, IsGroup: true,
+		SenderJID: "628999000111@s.whatsapp.net", SenderAddress: "abc123@lid",
+		Command: "afk", RawArgs: "x",
+	}
+	if _, err := h.callEnv(env); err != nil {
+		t.Fatalf("afk lid: %v", err)
+	}
+	if len(h.lister.sentMentions) != 1 || h.lister.sentMentions[0] != "abc123@lid" {
+		t.Fatalf("lid mention = %v", h.lister.sentMentions)
+	}
+	if !strings.Contains(h.lister.sentText, "@abc123") || strings.Contains(h.lister.sentText, "628999000111") {
+		t.Fatalf("LID group must not echo the paired PN: %q", h.lister.sentText)
+	}
+}
+
+// TestAFKSetPlainFallbackHasNoFakeHandle proves that without a mention surface
+// the fallback shows the readable name and never a masked/fake @digits handle.
+func TestAFKSetPlainFallbackHasNoFakeHandle(t *testing.T) {
+	deps, _, msgr := newGroupTestDeps(t)
+	deps.GroupLister = nil
+	env := ingest.Envelope{
+		MessageID: "afk-plain", ChatJID: "1203@g.us", SenderJID: "628999000111@s.whatsapp.net",
+		IsGroup: true, Command: "afk", RawArgs: "x", PushName: "Budi",
+	}
+	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
+	if err := deps.afkCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("afk fallback: %v", err)
+	}
+	out := msgr.replies[len(msgr.replies)-1]
+	if !strings.Contains(out, "Budi Sekarang *AFK!*") {
+		t.Fatalf("plain fallback = %q", out)
+	}
+	if strings.Contains(out, "@") || strings.Contains(out, "****") {
+		t.Fatalf("fallback leaked a fake/masked handle: %q", out)
+	}
+}
+
+// assertJakartaStamp parses the Waktu line and requires it within two minutes
+// of the current Jakarta wall clock.
+func assertJakartaStamp(t *testing.T, out string) {
+	t.Helper()
+	const marker = "- Waktu: "
+	i := strings.Index(out, marker)
+	if i < 0 || len(out) < i+len(marker)+19 {
+		t.Fatalf("no timestamp in %q", out)
+	}
+	stamp := out[i+len(marker) : i+len(marker)+19]
+	loc := groups.LocationForTimeZone(store.DefaultGroupTimeZone)
+	got, err := time.ParseInLocation("2006-01-02 15:04:05", stamp, loc)
+	if err != nil {
+		t.Fatalf("parse %q: %v", stamp, err)
+	}
+	if diff := time.Since(got); diff < -2*time.Minute || diff > 2*time.Minute {
+		t.Fatalf("Waktu %q is %.0fs off the Jakarta clock", stamp, diff.Seconds())
 	}
 }
 

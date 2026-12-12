@@ -197,7 +197,7 @@ func TestAIGroupToolsUseOneMetadataRead(t *testing.T) {
 		},
 		Members: []commands.GroupMemberName{
 			{JID: "62811@s.whatsapp.net", Name: "Budi"},
-			{JID: "62812@s.whatsapp.net", Name: "Ani"},
+			{JID: "62812@s.whatsapp.net", AltJID: "999000@lid", Name: "Ani"},
 		},
 	}}
 	deps := &commands.Deps{GroupLister: lister}
@@ -210,6 +210,13 @@ func TestAIGroupToolsUseOneMetadataRead(t *testing.T) {
 	}
 	if info.Subject != "Grup" || len(info.Members) != 2 || info.AdminCount != 1 || info.Members[0] != "62811@s.whatsapp.net" {
 		t.Fatalf("snapshot info = %+v", info)
+	}
+	// Names and the verified PN/LID pairs ride the same read.
+	if info.MemberNames["62812@s.whatsapp.net"] != "Ani" || info.MemberAlts["62812@s.whatsapp.net"] != "999000@lid" {
+		t.Fatalf("snapshot member maps = names %+v alts %+v", info.MemberNames, info.MemberAlts)
+	}
+	if _, ok := info.MemberNames["62811@s.whatsapp.net"]; !ok {
+		t.Fatalf("named member missing from map: %+v", info.MemberNames)
 	}
 	if lister.calls != 1 {
 		t.Fatalf("info backend snapshot reads = %d, want 1", lister.calls)

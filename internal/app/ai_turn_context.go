@@ -73,6 +73,7 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	// matched-envelope check so a stale/foreign turn cannot carry it forward.
 	turn.GroupFacts = nil
 	turn.Mentioned = nil
+	turn.MentionedJIDs = nil
 	// Caller-supplied latest-media status is never trusted: it is rebuilt below
 	// only from the RAM authority, after the matched-envelope check.
 	turn.LatestMedia = nil
@@ -95,6 +96,19 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	turn.UserText = aiTurnUserText(env)
 	turn.UserTextSet = true
 	turn.SourceURLs = trustedSourceURLs(env)
+	// Mention authorization comes only from this matched stanza. It is not the
+	// prompt's mention block: the profile-photo tool needs the raw JIDs to bind
+	// a target, and model text/history never grants them.
+	if env.IsGroup {
+		for _, raw := range env.MentionedJIDs {
+			if len(turn.MentionedJIDs) == aiMentionedMax {
+				break
+			}
+			if j := canonicalToolJID(raw); j != "" {
+				turn.MentionedJIDs = append(turn.MentionedJIDs, j)
+			}
+		}
+	}
 	// Fresh image bytes take precedence over the cached text-only media status.
 	// Without images, keep the requester-scoped warning against stale analysis.
 	if len(req.Images) == 0 {

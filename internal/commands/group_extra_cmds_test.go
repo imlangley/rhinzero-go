@@ -449,7 +449,7 @@ func TestInviteInfoExtractsCodeAndRenders(t *testing.T) {
 		t.Fatalf("code = %q, want the bare code", native.inviteCode)
 	}
 	out := reply.replies[len(reply.replies)-1]
-	for _, want := range []string{"Grup Uji", grpGroupJID, "@628111111111", "chat.whatsapp.com/AbC-123_xyz"} {
+	for _, want := range []string{"Grup Uji", grpGroupJID, "6281****11", "chat.whatsapp.com/AbC-123_xyz"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("invite output missing %q:\n%s", want, out)
 		}
@@ -472,12 +472,14 @@ func TestInviteInfoOperationFailureWrapsCause(t *testing.T) {
 
 // ---------- rendering ----------
 
+// TestInviteOwnerLabelNamespaceAware proves the creator label is a masked,
+// non-mention label: the card sets no ContextInfo, so a raw @handle would just
+// print digits. An opaque LID is never presented as a phone number.
 func TestInviteOwnerLabelNamespaceAware(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{grpPN, "@628111111111"},
-		{"628111111111:9@s.whatsapp.net", "@628111111111"},
-		// An opaque LID must never be presented as a phone number.
-		{grpLID, "@30168034869324 (LID)"},
+		{grpPN, "6281****11"},
+		{"628111111111:9@s.whatsapp.net", "6281****11"},
+		{grpLID, "3016****24 (LID)"},
 		{"", "-"},
 		{grpGroupJID, "-"},
 	}

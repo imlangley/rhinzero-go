@@ -53,12 +53,17 @@ func passiveAICost(env ingest.Envelope) int {
 
 // passiveAIAdmission returns the trusted cost override for an auto-AI turn, or
 // nil when the frame is explicit/offline/reaction and must keep its route cost.
+// The admitted passive frame may raise its pending reservation once real vision
+// evidence arrives (get_profile_photo); explicit/offline/reaction never can.
 func (a *App) passiveAIAdmission(env ingest.Envelope, autoAI, offline bool) *dispatch.Admission {
 	if !autoAI || offline || env.Kind == ingest.KindReaction {
 		return nil
 	}
-	return &dispatch.Admission{CostSpec: &credits.CostSpec{
-		Cost:     passiveAICost(env),
-		Category: "ai",
-	}}
+	return &dispatch.Admission{
+		CostSpec: &credits.CostSpec{
+			Cost:     passiveAICost(env),
+			Category: "ai",
+		},
+		AllowCostIncrease: true,
+	}
 }

@@ -106,6 +106,16 @@ func TestBlacklistExclusions(t *testing.T) {
 			t.Fatalf("exclusion note missing %q: %q", want, l.sentText)
 		}
 	}
+	// Only the body's @token may be a native mention; skipped owner/admin/bot/
+	// sender are plain notes and must not be tagged.
+	if len(l.sentMentions) != 1 || l.sentMentions[0] != "628111@s.whatsapp.net" {
+		t.Fatalf("mentions = %v, want only the plain member", l.sentMentions)
+	}
+	for _, leaked := range []string{"@6287777", "@628888", "@628000", "@628999"} {
+		if strings.Contains(l.sentText, leaked) {
+			t.Fatalf("skipped target %q still carries an @token: %q", leaked, l.sentText)
+		}
+	}
 }
 
 func TestBlacklistRemoveStaleEntry(t *testing.T) {
@@ -141,6 +151,9 @@ func TestBlacklistRejectsNonPersonalMentions(t *testing.T) {
 	}
 	if !strings.Contains(l.sentText, "bukan JID pengguna") {
 		t.Fatalf("expected a non-user note, got %q", l.sentText)
+	}
+	if len(l.sentMentions) != 0 {
+		t.Fatalf("non-personal mentions were tagged: %v", l.sentMentions)
 	}
 }
 

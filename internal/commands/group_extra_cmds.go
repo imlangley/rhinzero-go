@@ -270,19 +270,20 @@ func (d *Deps) inviteInfoCmd() dispatch.HandlerFunc {
 }
 
 // inviteOwnerLabel renders the creator without ever presenting an opaque LID as
-// a phone number. A phone JID shows its digits; a LID is labelled as such; an
-// unknown/missing/group-shaped value shows "-" rather than a guess.
+// a phone number or a raw @handle that is not a native mention (the card sets no
+// ContextInfo). A phone JID shows its masked digits; a LID is labelled as such;
+// an unknown/missing/group-shaped value shows "-" rather than a guess.
 func inviteOwnerLabel(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "-"
 	}
 	if canonical, isPN, ok := personalTarget(raw); ok {
-		user := credits.SplitJIDParts(canonical).User
-		if isPN {
-			return "@" + user
+		label := maskJIDUser(canonical)
+		if !isPN {
+			label += " (LID)"
 		}
-		return "@" + user + " (LID)"
+		return label
 	}
 	return "-"
 }
@@ -308,10 +309,7 @@ func boundRunes(s string, max int) string {
 // free-text field is bounded, and the whole card is clamped to WhatsApp's text
 // ceiling.
 func renderInviteInfo(det GroupInviteDetail, code string) string {
-	created := "-"
-	if !det.Created.IsZero() {
-		created = det.Created.Format("2006-01-02 15:04")
-	}
+	created := jakartaDateTime(det.Created, "2006-01-02 15:04")
 	desc := strings.TrimSpace(det.Topic)
 	if desc == "" {
 		desc = "Tidak ada deskripsi"

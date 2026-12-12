@@ -552,6 +552,71 @@ func TestResolveQuoteNeverMismatches(t *testing.T) {
 	}
 }
 
+// TestResolveQuoteUsesWireSenderAddress proves a group quote echoes the sender's
+// original wire address (the LID in a LID-addressed group), preserving its
+// namespace rather than substituting a canonical phone identity. PN-addressed
+// groups and DMs keep the previous (canonical) participant unchanged.
+func TestResolveQuoteUsesWireSenderAddress(t *testing.T) {
+	const chat = "120363021212121212@g.us"
+	leaf := &waE2E.Message{Conversation: proto.String("hai")}
+
+	lidEnv := ingest.Envelope{MessageID: "CMD1", ChatJID: chat, IsGroup: true,
+		SenderJID: "628111@s.whatsapp.net", SenderLID: "30168034869324@lid",
+		SenderAddress: "30168034869324@lid", Raw: leaf}
+	if q := resolveQuote(lidEnv, chat, "CMD1", ""); q == nil || q.Participant != "30168034869324@lid" {
+		t.Fatalf("LID group quote = %+v, want participant 30168034869324@lid", q)
+	}
+
+	pnEnv := ingest.Envelope{MessageID: "CMD2", ChatJID: chat, IsGroup: true,
+		SenderJID: "628111@s.whatsapp.net", SenderAddress: "628111@s.whatsapp.net", Raw: leaf}
+	if q := resolveQuote(pnEnv, chat, "CMD2", ""); q == nil || q.Participant != "628111@s.whatsapp.net" {
+		t.Fatalf("PN group quote = %+v, want participant 628111@s.whatsapp.net", q)
+	}
+
+	// An envelope built before SenderAddress existed still resolves by SenderJID.
+	legacy := ingest.Envelope{MessageID: "CMD3", ChatJID: chat, IsGroup: true,
+		SenderJID: "628111@s.whatsapp.net", Raw: leaf}
+	if q := resolveQuote(legacy, chat, "CMD3", ""); q == nil || q.Participant != "628111@s.whatsapp.net" {
+		t.Fatalf("legacy quote = %+v, want SenderJID fallback", q)
+	}
+
+	// DM: the participant stays the chat-addressed phone form even when the
+	// stanza also carries a LID.
+	dmEnv := ingest.Envelope{MessageID: "CMD4", ChatJID: "628111@s.whatsapp.net",
+		SenderJID: "628111@s.whatsapp.net", SenderLID: "30168034869324@lid",
+		SenderAddress: "30168034869324@lid", Raw: leaf}
+	if q := resolveQuote(dmEnv, "628111@s.whatsapp.net", "CMD4", ""); q == nil || q.Participant != "628111@s.whatsapp.net" {
+		t.Fatalf("DM quote = %+v, want unchanged phone participant", q)
+	}
+}
+
+// TestSendMentionsKeepsExactTargets proves the explicit-mention path still sets
+// exactly the requested targets (no quote-derived additions) and quotes with the
+// group wire sender.
+func TestSendMentionsKeepsExactTargets(t *testing.T) {
+	const chat = "120363021212121212@g.us"
+	var got *waE2E.Message
+	w := &waAdapter{sendProto: func(_ context.Context, _ types.JID, msg *waE2E.Message, _ *whatsmeow.SendRequestExtra) (wapkg.SendResult, error) {
+		got = msg
+		return wapkg.SendResult{}, nil
+	}}
+	env := ingest.Envelope{MessageID: "CMD1", ChatJID: chat, IsGroup: true,
+		SenderJID: "628111@s.whatsapp.net", SenderLID: "30168034869324@lid",
+		SenderAddress: "30168034869324@lid", Raw: &waE2E.Message{Conversation: proto.String("tag")}}
+	ctx := dispatch.WithReplyEnvelope(context.Background(), env)
+	target := "628222@s.whatsapp.net"
+	if err := w.SendMentions(ctx, chat, "CMD1", "", "halo @628222", []string{target}); err != nil {
+		t.Fatalf("SendMentions: %v", err)
+	}
+	ci := got.GetExtendedTextMessage().GetContextInfo()
+	if mentions := ci.GetMentionedJID(); len(mentions) != 1 || mentions[0] != target {
+		t.Fatalf("mentions = %v, want exactly [%s]", mentions, target)
+	}
+	if ci.GetParticipant() != "30168034869324@lid" {
+		t.Fatalf("quote participant = %q, want the group wire sender", ci.GetParticipant())
+	}
+}
+
 // ── media wrappers: quote/PTT/GIF fields reach the media funnel ─────────────
 
 // mediaCapture records the last spec handed to the injected media seam.

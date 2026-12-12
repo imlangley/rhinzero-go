@@ -125,6 +125,7 @@ type dispatchOptions struct {
 	replyEnvelope           *ingest.Envelope // selected child input never changes the outbound quote
 	journal                 bool
 	costSpec                *credits.CostSpec
+	allowCostIncrease       bool // trusted passive admission only; see Admission
 	nested                  *NestedResult
 	suppressFailureFeedback bool
 }
@@ -223,7 +224,8 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 			return ResultUnknownCommand
 		}
 		spec = &route.Spec
-		cc = &CommandContext{Envelope: env, Timer: timer, Reply: d.Reply}
+		cc = &CommandContext{Envelope: env, Timer: timer, Reply: d.Reply,
+			allowCreditCostIncrease: opts.allowCostIncrease}
 		if opts.suppressFailureFeedback {
 			cc.SuppressFailureFeedback()
 		}
