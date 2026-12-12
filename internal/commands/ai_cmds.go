@@ -642,23 +642,39 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 		if strings.TrimSpace(quotedText) == "" {
 			quotedText = quotedSpecial
 		}
+		mediaKind := env.Quoted.Media.Kind
+		mediaOrigin := quotedImageOrigin(env)
+		mediaMeta := composer.QuotedMediaMeta{
+			MimeType:        env.Quoted.Media.MimeType,
+			SizeBytes:       env.Quoted.Media.Size,
+			DurationSeconds: env.Quoted.Media.Seconds,
+			Animated:        env.Quoted.Media.Kind == ingest.MediaAnimatedSticker,
+			FileName:        env.Quoted.Media.FileName,
+		}
+		// A status reply carries no quoted leaf; its caption and image come from
+		// the row the bot recorded when it posted the status.
+		statusFound := false
+		if rec, ok := d.statusReplyContent(ctx, env); ok {
+			statusFound = true
+			quotedText = rec.Caption
+			mediaKind = statusContentMediaKind(rec.MediaKind)
+			mediaMeta.MimeType = rec.Mime
+			mediaMeta.SizeBytes = uint64(len(rec.Image))
+			if len(rec.Image) > 0 {
+				mediaOrigin = "quoted"
+			}
+		}
 		tc.Quoted = &pel.QuotedContext{
 			StanzaID:           env.Quoted.StanzaID,
 			SenderName:         tag,
 			SenderTag:          tag,
 			IsBot:              tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(d.BotJID),
-			ContentUnavailable: quotedText == "" && env.Quoted.Media.Kind == ingest.MediaNone,
+			ContentUnavailable: !statusFound && quotedText == "" && env.Quoted.Media.Kind == ingest.MediaNone,
 			Text:               ai.SanitizeQuotedText(quotedText),
-			MediaType:          mediaTypeLabel(env.Quoted.Media.Kind),
-			MediaOrigin:        quotedImageOrigin(env),
+			MediaType:          mediaTypeLabel(mediaKind),
+			MediaOrigin:        mediaOrigin,
 			Forwarded:          quotedForwarded(env.Quoted.RawQuoted),
-			QuotedMediaMeta: composer.QuotedMediaMeta{
-				MimeType:        env.Quoted.Media.MimeType,
-				SizeBytes:       env.Quoted.Media.Size,
-				DurationSeconds: env.Quoted.Media.Seconds,
-				Animated:        env.Quoted.Media.Kind == ingest.MediaAnimatedSticker,
-				FileName:        env.Quoted.Media.FileName,
-			},
+			QuotedMediaMeta:    mediaMeta,
 		}
 	}
 	return tc
@@ -747,6 +763,11 @@ func quotedForwarded(q *waE2E.Message) bool {
 func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope) ([]ai.MediaPart, bool, error) {
 	target, ok := aiImageLeaf(env)
 	if !ok {
+		// A reply to a status the bot posted carries no quoted leaf; use the
+		// stored vision image (full image bytes or a video thumbnail) instead.
+		if part, found := d.statusReplyImage(ctx, env); found {
+			return []ai.MediaPart{part}, true, nil
+		}
 		return nil, false, nil
 	}
 	part, has, err := d.downloadAIImage(ctx, target)
@@ -754,6 +775,55 @@ func (d *Deps) collectImages(ctx context.Context, env ingest.Envelope) ([]ai.Med
 		return nil, has, err
 	}
 	return []ai.MediaPart{part}, true, nil
+}
+
+// statusReplyContent resolves a reply to a bot-posted status. Such a reply
+// carries only the status id (remoteJid=status@broadcast) and no quoted leaf,
+// so the caption and one vision image come from the row recorded when the bot
+// posted the status. nil DB or an unknown id resolves to ok=false.
+func (d *Deps) statusReplyContent(ctx context.Context, env ingest.Envelope) (store.StatusContent, bool) {
+	q := env.Quoted
+	if d.DB == nil || q == nil || q.RemoteJID != ingest.StatusBroadcastJID ||
+		q.Media.Kind != ingest.MediaNone || strings.TrimSpace(q.Text) != "" ||
+		strings.TrimSpace(q.StanzaID) == "" {
+		return store.StatusContent{}, false
+	}
+	rec, ok, err := d.DB.StatusContent(ctx, q.StanzaID)
+	if err != nil || !ok {
+		return store.StatusContent{}, false
+	}
+	return rec, true
+}
+
+// statusReplyImage returns the stored status image as one validated vision part.
+// An oversized or undecodable image is skipped (the caption still resolves).
+func (d *Deps) statusReplyImage(ctx context.Context, env ingest.Envelope) (ai.MediaPart, bool) {
+	rec, ok := d.statusReplyContent(ctx, env)
+	if !ok || len(rec.Image) == 0 {
+		return ai.MediaPart{}, false
+	}
+	mime, err := vision.ValidateImage(rec.Image, rec.Mime)
+	if err != nil {
+		return ai.MediaPart{}, false
+	}
+	return ai.MediaPart{MimeType: mime, Data: rec.Image}, true
+}
+
+// statusContentMediaKind maps a recorded status kind onto the ingest kind the
+// reply block renders.
+func statusContentMediaKind(kind string) ingest.MediaKind {
+	switch kind {
+	case "image":
+		return ingest.MediaImage
+	case "video":
+		return ingest.MediaVideo
+	case "audio":
+		return ingest.MediaAudio
+	case "sticker":
+		return ingest.MediaSticker
+	default:
+		return ingest.MediaNone
+	}
 }
 
 // downloadAIImage downloads and validates ONE pinned image leaf. It never

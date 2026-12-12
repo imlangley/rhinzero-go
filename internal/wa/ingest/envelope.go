@@ -33,15 +33,22 @@ const (
 	KindRevoke
 )
 
+// StatusBroadcastJID is the ContextInfo remoteJid of a WhatsApp status (SW)
+// reply. Such a reply carries only the status stanza id, never a quoted leaf.
+const StatusBroadcastJID = "status@broadcast"
+
 // QuotedMessage is the quote target extracted from the leaf ContextInfo so
 // commands like .s / .edit replying to an image keep working.
 type QuotedMessage struct {
 	StanzaID    string
 	Participant string
-	Text        string
-	URLs        []string
-	Media       MediaInfo
-	RawQuoted   *waE2E.Message
+	// RemoteJID is the ContextInfo remoteJid (StatusBroadcastJID for a status
+	// reply, otherwise the quoted chat).
+	RemoteJID string
+	Text      string
+	URLs      []string
+	Media     MediaInfo
+	RawQuoted *waE2E.Message
 }
 
 // Envelope is the immutable normalized contract for one actionable inbound
@@ -400,6 +407,7 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 			quoted := &QuotedMessage{
 				StanzaID:    ctx.GetStanzaID(),
 				Participant: ctx.GetParticipant(),
+				RemoteJID:   ctx.GetRemoteJID(),
 			}
 			if qm != nil {
 				quoted.Text = extractQuotedText(qm)

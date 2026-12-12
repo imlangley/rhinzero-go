@@ -43,6 +43,7 @@ type statusCapture struct {
 	sentTo     types.JID
 	prepareErr error
 	sendErr    error
+	sendID     string
 	preview    func(context.Context, string) *groupStatusPreview
 	lookupIP   func(context.Context, string) ([]net.IP, error)
 }
@@ -81,10 +82,10 @@ func (c *statusCapture) seams(prepareLeaf *waE2E.Message) groupStatusSeams {
 				return nil, errors.New("no such host")
 			}
 		},
-		send: func(_ context.Context, to types.JID, msg *waE2E.Message) error {
+		send: func(_ context.Context, to types.JID, msg *waE2E.Message) (string, error) {
 			c.sentTo = to
 			c.sent = append(c.sent, msg)
-			return c.sendErr
+			return c.sendID, c.sendErr
 		},
 	}
 }

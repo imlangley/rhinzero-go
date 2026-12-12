@@ -44,6 +44,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -116,8 +117,9 @@ type groupStatusSeams struct {
 	// fetcher, without opening a socket for validation itself. nil uses the
 	// system resolver in production; tests inject a bounded fake.
 	lookupIP func(context.Context, string) ([]net.IP, error)
-	// send is the shared SendProto funnel (hooks/ephemeral preserved).
-	send func(ctx context.Context, to types.JID, msg *waE2E.Message) error
+	// send is the shared SendProto funnel (hooks/ephemeral preserved). It
+	// returns the ACKed message id, which is the status id a reply will quote.
+	send func(ctx context.Context, to types.JID, msg *waE2E.Message) (string, error)
 }
 
 // SendGroupStatus implements commands.GroupStatusSender on the live adapter.
@@ -160,12 +162,12 @@ func (w *waAdapter) groupStatusSeams() groupStatusSeams {
 		// Source-preview URL validation uses the trusted guard's default
 		// resolver; no HTTP fetch happens on this path.
 		lookupIP: nil,
-		send: func(ctx context.Context, to types.JID, msg *waE2E.Message) error {
+		send: func(ctx context.Context, to types.JID, msg *waE2E.Message) (string, error) {
 			if w.sender == nil {
-				return errors.New("wa adapter: group status: no sender")
+				return "", errors.New("wa adapter: group status: no sender")
 			}
-			_, err := w.sender.SendProto(ctx, to, msg, nil)
-			return err
+			res, err := w.sender.SendProto(ctx, to, msg, nil)
+			return string(res.ID), err
 		},
 	}
 }
@@ -290,10 +292,48 @@ func (w *waAdapter) sendGroupStatus(ctx context.Context, groupJID string, spec c
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := seams.send(ctx, to, envelope); err != nil {
+	statusID, err := seams.send(ctx, to, envelope)
+	if err != nil {
 		return fmt.Errorf("wa adapter: group status send: %w", wrapPreSend(err))
 	}
+	// The status is only recorded AFTER an ACKed send, so an ambiguous send is
+	// never recorded (and never replayed). A record failure is logged and never
+	// turns a successful send into a failure.
+	w.recordStatusContent(ctx, statusID, spec, inner)
 	return nil
+}
+
+// recordStatusContent stores the caption and one vision-usable image of a
+// status this bot just posted, so a later reply can resolve it. Image bytes and
+// a video's prepared JPEG thumbnail are kept; text/audio keep only the caption.
+func (w *waAdapter) recordStatusContent(ctx context.Context, statusID string, spec commands.GroupStatusSpec, inner *waE2E.Message) {
+	if w.db == nil || strings.TrimSpace(statusID) == "" {
+		return
+	}
+	rec := store.StatusContent{
+		StatusID:  statusID,
+		MediaKind: spec.MediaKind,
+		Mime:      spec.MimeType,
+		Caption:   spec.Caption,
+	}
+	switch spec.MediaKind {
+	case "image", "sticker":
+		rec.Image = spec.Media
+		if rec.Mime == "" {
+			rec.Mime = "image/jpeg"
+		}
+	case "video":
+		// Vision sees the thumbnail, never the whole video.
+		if v := inner.GetVideoMessage(); v != nil && len(v.GetJPEGThumbnail()) > 0 {
+			rec.Image = v.GetJPEGThumbnail()
+			rec.Mime = "image/jpeg"
+		}
+	}
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := w.db.RecordStatusContent(recordCtx, rec); err != nil && w.logger != nil {
+		w.logger.Warn("group_status_record_failed", "err", err)
+	}
 }
 
 // firstStatusPreviewURL mirrors v1 extractFirstHttpUrl via the shared command

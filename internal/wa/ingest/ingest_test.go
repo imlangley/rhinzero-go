@@ -1017,3 +1017,34 @@ func TestPrefixFromMeNoPrefixRequiresKnown(t *testing.T) {
 		t.Fatalf("from-me unknown no-prefix = (%v,%s), want skip/from_me", decision, reason)
 	}
 }
+
+// TestNormalizeStatusReplyKeepsRemoteJID proves a reply to a WhatsApp status
+// (no quoted leaf, remoteJid=status@broadcast) keeps its identity so the AI turn
+// can resolve the bot-posted status content by stanza id.
+func TestNormalizeStatusReplyKeepsRemoteJID(t *testing.T) {
+	sender := userJID("628123456789")
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String("apa ini jir"),
+		ContextInfo: &waE2E.ContextInfo{
+			StanzaID:  proto.String("3EB0AC2D6635F4F8CDA44B"),
+			RemoteJID: proto.String("status@broadcast"),
+		},
+	}}
+	env, decision, reason := Normalize(msgEvent(sender, sender, false, msg), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %d (%s), want next", decision, reason)
+	}
+	if env.Quoted == nil {
+		t.Fatal("quoted = nil, want the status reply identity")
+	}
+	if env.Quoted.RemoteJID != StatusBroadcastJID {
+		t.Errorf("RemoteJID = %q, want %q", env.Quoted.RemoteJID, StatusBroadcastJID)
+	}
+	if env.Quoted.StanzaID != "3EB0AC2D6635F4F8CDA44B" {
+		t.Errorf("StanzaID = %q, want the status id", env.Quoted.StanzaID)
+	}
+	if env.Quoted.Text != "" || env.Quoted.Media.Kind != MediaNone {
+		t.Errorf("quoted text=%q media=%v, want an empty, media-less status reply",
+			env.Quoted.Text, env.Quoted.Media.Kind)
+	}
+}

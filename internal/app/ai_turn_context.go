@@ -198,7 +198,29 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	if strings.TrimSpace(quoted.Text) == "" {
 		quoted.Text = ai.SanitizeQuotedText(ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted))
 	}
-	quoted.ContentUnavailable = quoted.Text == "" && env.Quoted.Media.Kind == ingest.MediaNone
+	// A reply to a status the bot posted carries only the status id and no
+	// quoted leaf; resolve its caption and media from the recorded row.
+	statusFound := false
+	if strings.TrimSpace(quoted.Text) == "" && env.Quoted.RemoteJID == ingest.StatusBroadcastJID &&
+		env.Quoted.Media.Kind == ingest.MediaNone && a.Store != nil && env.Quoted.StanzaID != "" {
+		if rec, ok, err := a.Store.StatusContent(ctx, env.Quoted.StanzaID); err == nil && ok {
+			statusFound = true
+			quoted.Text = ai.SanitizeQuotedText(rec.Caption)
+			if quoted.MediaType == "" || quoted.MediaType == "none" {
+				quoted.MediaType = statusMediaTypeLabel(rec.MediaKind)
+			}
+			quoted.QuotedMediaMeta.MimeType = rec.Mime
+			quoted.QuotedMediaMeta.SizeBytes = uint64(len(rec.Image))
+			if len(rec.Image) > 0 {
+				quoted.MediaOrigin = "quoted"
+			}
+		}
+	}
+	if statusFound {
+		quoted.ContentUnavailable = false
+	} else {
+		quoted.ContentUnavailable = quoted.Text == "" && env.Quoted.Media.Kind == ingest.MediaNone
+	}
 	if who := quotedParticipantJID(env); who != "" {
 		quoted.SenderTag = jidUserPart(who)
 		name, err := a.aiDisplayName(ctx, env, who, turn.Recent)
@@ -229,6 +251,17 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	}
 	turn.Quoted = &quoted
 	return turn, nil
+}
+
+// statusMediaTypeLabel maps a recorded status kind onto the reply block's media
+// label. The stored kinds already match those labels.
+func statusMediaTypeLabel(kind string) string {
+	switch kind {
+	case "image", "video", "audio", "sticker":
+		return kind
+	default:
+		return "none"
+	}
 }
 
 // aiTurnUserText is the sender's own typed text for this frame: command args

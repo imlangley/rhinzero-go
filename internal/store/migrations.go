@@ -364,6 +364,14 @@ CREATE INDEX idx_personal_reminders_series ON personal_reminders(series_id, occu
 		// existing row is rewritten.
 		sql: ResultRefSchemaSQL,
 	},
+	{
+		version: 15,
+		name:    "bot-posted status content for reply resolution",
+		// A status reply carries only the status stanza id, no quoted leaf.
+		// Additive DDL owned by status_content.go so the AI turn can resolve
+		// the caption and one vision image of a status the bot itself posted.
+		sql: StatusContentSchemaSQL,
+	},
 }
 
 // ensurePeriodCreditUsed applies the additive v12 column and backfill in the
