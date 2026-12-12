@@ -95,12 +95,11 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	turn.UserText = aiTurnUserText(env)
 	turn.UserTextSet = true
 	turn.SourceURLs = trustedSourceURLs(env)
-	// Latest inbound media is authoritative and requester-scoped: the newest
-	// media bubble this requester sent in this chat, with its own delivered
-	// analysis summary when one exists. This is set before any historical
-	// result references so the model never answers about the newest media from
-	// a stale older analysis. RAM-only, nil-safe when the cache is absent.
-	turn.LatestMedia = wiring.latestMedia.latest(env.ChatJID, req.SenderJID, time.Now())
+	// Fresh image bytes take precedence over the cached text-only media status.
+	// Without images, keep the requester-scoped warning against stale analysis.
+	if len(req.Images) == 0 {
+		turn.LatestMedia = wiring.latestMedia.latest(env.ChatJID, req.SenderJID, time.Now())
+	}
 	// Memory consent is derived only from the current user's own direct
 	// message text: command args when this is a command, otherwise the raw
 	// plain message. req.Text may contain history/quote/transcript context and

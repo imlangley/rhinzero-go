@@ -12,18 +12,33 @@ package app
 // not analyzed instead of reusing an older summary.
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
+	"github.com/imlangley/rhinzero-go/internal/ai/provider"
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 func latestMediaStateForTest() *aiLatestMediaState { return newAILatestMediaState() }
@@ -218,6 +233,13 @@ func TestLatestMediaTurnContextPrefersNewestOverStaleRefs(t *testing.T) {
 	if strings.Contains(block, "kucing di sofa") {
 		t.Fatal("stale older analysis leaked into the latest-media block")
 	}
+	// A text-only follow-up has no bytes in this turn, so the honest warning
+	// must stay.
+	for _, want := range []string{"NOT been analyzed", "bytes are NOT available"} {
+		if !strings.Contains(block, want) {
+			t.Fatalf("text-only follow-up lost %q:\n%s", want, block)
+		}
+	}
 }
 
 // mediaImageEvent builds a current image bubble in a 1:1 chat.
@@ -279,5 +301,217 @@ func TestLatestMediaAnalyzedOnlyAfterAcceptedSend(t *testing.T) {
 	}
 	if got := b.pending.latestMedia.latest(passiveChat, passiveUser, time.Now()); got != nil && got.Analyzed {
 		t.Fatalf("failed send marked the frame analyzed: %+v", got)
+	}
+}
+
+// TestLatestMediaImageTurnKeepsImageBytesAndDropsUnavailableBlock is the
+// recorded-defect regression: a captioned or captionless image turn carries the
+// image bytes, yet the latest-media marker for that same (not-yet-analyzed)
+// frame told the model the bytes were unavailable, so it refused. Every image
+// path must send the vision tier with the real bytes and no contradictory block.
+func TestLatestMediaImageTurnKeepsImageBytesAndDropsUnavailableBlock(t *testing.T) {
+	const caption = "kucing ini jenis apa?"
+	explicit := passiveImage("")
+	explicit.ImageMessage.Caption = proto.String(".rhin " + caption)
+	explicitBare := passiveImage("")
+	explicitBare.ImageMessage.Caption = proto.String(".rhin")
+	for _, tc := range []struct {
+		name string
+		msg  *waE2E.Message
+	}{
+		{"passive captioned", passiveImage(caption)},
+		{"passive captionless", passiveImage("")},
+		{"explicit rhin captioned", explicit},
+		{"explicit rhin captionless", explicitBare},
+		{"quoted image captioned", passiveQuoted(caption, passiveImage(""))},
+		{"quoted image captionless", passiveQuoted(".rhin", passiveImage(""))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, replies := e2eApp(t)
+			p := wirePassive(t, a, "kucing oren sintetis", true)
+			// The newest admitted frame is this requester's latest media and is
+			// unanalyzed (analysis attaches only after a delivered answer).
+			a.pending.latestMedia.recordInbound(passiveChat, passiveUser, "LM-CURRENT", ingest.MediaImage, false, time.Now())
+
+			if got := a.HandleInboundMessage(context.Background(), passiveEvent("LM-IMG", passiveChat, passiveUser, tc.msg)); got != dispatch.ResultOK {
+				t.Fatalf("dispatch = %v, want OK", got)
+			}
+			if len(p.reqs) != 1 {
+				t.Fatalf("provider calls = %d, want exactly one (no hidden vision/OCR)", len(p.reqs))
+			}
+			req := p.reqs[0]
+			if req.Tier != ai.TierVision {
+				t.Fatalf("tier = %v, want TierVision", req.Tier)
+			}
+			var sawImage bool
+			for _, msg := range req.Messages {
+				for _, part := range msg.ImageInputs {
+					sawImage = sawImage || (part.MimeType == "image/png" && len(part.Data) > 0)
+				}
+				if msg.Role == ai.RoleSystem {
+					for _, contradictory := range []string{"NOT been analyzed", "bytes are NOT available"} {
+						if strings.Contains(msg.Text, contradictory) {
+							t.Errorf("system prompt claims %q while carrying the image", contradictory)
+						}
+					}
+				}
+			}
+			if !sawImage {
+				t.Fatal("current image bytes missing from the vision request")
+			}
+			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "kucing oren sintetis") {
+				t.Fatalf("replies = %q, want the fake provider answer delivered", replies.texts)
+			}
+		})
+	}
+}
+
+// coralPNG is a local 1x1 coral fixture; passivePNG stays untouched for the
+// other passive tests.
+func coralPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{255, 127, 80, 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("coral png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// TestLatestMediaImageTurnVisionWire proves the same turn over a real local
+// HTTP provider boundary: the exact coral PNG leaves as an image_url data URI
+// on the vision model with the caption, and the fake responder answers only
+// after decoding that pixel. It proves payload/response coupling, never real
+// model semantic quality.
+func TestLatestMediaImageTurnVisionWire(t *testing.T) {
+	const caption = "warna gambar ini apa?"
+	coral := coralPNG(t)
+	wantURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(coral)
+
+	type wireState struct {
+		mu       sync.Mutex
+		bodies   []string
+		model    string
+		imageURI string
+		caption  bool
+		coral    bool
+	}
+	var state wireState
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			t.Errorf("provider path = %s, want /chat/completions", r.URL.Path)
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		var body struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("provider body: %v", err)
+		}
+		coralSeen, captionSeen, uri := false, false, ""
+		for _, msg := range body.Messages {
+			if msg.Role != "user" || len(msg.Content) == 0 || msg.Content[0] != '[' {
+				continue
+			}
+			var parts []struct {
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				ImageURL struct {
+					URL string `json:"url"`
+				} `json:"image_url"`
+			}
+			if err := json.Unmarshal(msg.Content, &parts); err != nil {
+				t.Errorf("content parts: %v", err)
+				continue
+			}
+			for _, part := range parts {
+				switch part.Type {
+				case "image_url":
+					uri = part.ImageURL.URL
+					data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, "data:image/png;base64,"))
+					if err != nil {
+						continue
+					}
+					img, err := png.Decode(bytes.NewReader(data))
+					if err != nil {
+						continue
+					}
+					r16, g16, b16, _ := img.At(0, 0).RGBA()
+					coralSeen = r16>>8 == 255 && g16>>8 == 127 && b16>>8 == 80
+				case "text":
+					captionSeen = captionSeen || strings.Contains(part.Text, caption)
+				}
+			}
+		}
+		reply := "gambar tidak dikenal"
+		if coralSeen {
+			reply = "coral pink"
+		}
+		state.mu.Lock()
+		state.bodies = append(state.bodies, string(raw))
+		state.model = body.Model
+		state.imageURI = uri
+		state.caption = state.caption || captionSeen
+		state.coral = state.coral || coralSeen
+		state.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message":       map[string]any{"content": reply},
+				"finish_reason": "stop",
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	a, replies := e2eApp(t)
+	wirePassive(t, a, "", true)
+	// Owner path: same AI turn; the passive billing matrix owns cost checks.
+	a.Env.BotOwnerNumbers = []string{passiveUser}
+	a.mu.Lock()
+	deps := a.pending.cmdDeps
+	a.mu.Unlock()
+	deps.AI.Provider = provider.New(config.Env{APIBaseURL: srv.URL, APIKey: "test",
+		Model: "vision-combo", FastModel: "vision-combo", FallbackModel: "vision-combo", MaxTokens: 256})
+	deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return coral, "image/png", nil
+	}
+	a.pending.latestMedia.recordInbound(passiveChat, passiveUser, "LM-WIRE", ingest.MediaImage, false, time.Now())
+
+	if got := a.HandleInboundMessage(context.Background(), passiveEvent("LM-WIRE", passiveChat, passiveUser, passiveImage(caption))); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK", got)
+	}
+	state.mu.Lock()
+	bodies, model, uri, captionSeen, coralSeen := state.bodies, state.model, state.imageURI, state.caption, state.coral
+	state.mu.Unlock()
+	if len(bodies) != 1 {
+		t.Fatalf("provider wire calls = %d, want exactly one", len(bodies))
+	}
+	if model != "vision-combo" {
+		t.Fatalf("model = %q, want the vision tier model", model)
+	}
+	if uri != wantURI {
+		t.Fatalf("image_url = %q, want the exact coral data URI", uri)
+	}
+	if !captionSeen {
+		t.Fatal("user caption missing from the vision payload")
+	}
+	if !coralSeen {
+		t.Fatal("fake responder did not decode the coral pixel from the image part")
+	}
+	for _, contradictory := range []string{"NOT been analyzed", "bytes are NOT available"} {
+		if strings.Contains(bodies[0], contradictory) {
+			t.Fatalf("wire request claims %q while carrying the image", contradictory)
+		}
+	}
+	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "coral pink") {
+		t.Fatalf("replies = %q, want the color read from the image bytes", replies.texts)
 	}
 }
