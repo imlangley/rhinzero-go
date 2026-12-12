@@ -31,12 +31,10 @@
 //     joined) and only numeric @g.us ids. v1 unions store chats + preferences,
 //     which can surface a chat the bot no longer participates in; joined groups
 //     are the narrower, truthful set.
-//   - DM-ONLY, ENFORCED. The handler fails closed (UsageError, no reply) on any
-//     group or non-personal chat BEFORE it reads a draft, lists groups,
-//     downloads media or replies. Drafts are keyed by the canonical owner
-//     identity AND the ACTUAL chat JID, so a draft started in one chat can
-//     never be listed, resumed or cancelled from another, and a PN chat is
-//     never merged with a LID chat (no unverified PN/LID aliasing).
+//   - Owner identity decides permission in groups and DMs. Invalid chat
+//     addresses and status@broadcast fail closed before work. Drafts remain
+//     keyed by canonical owner AND actual chat, with no cross-chat or PN/LID
+//     aliasing.
 //   - `bc` is v1's broadcast alias. This file keeps v1's broadcast ownership of
 //     the word; the parent reconciles any downloader alias at boot.
 //   - SW grup (group status) publishes through the shared GroupStatusSender
@@ -132,7 +130,7 @@ const (
 	broadcastBusyHint        = "terlalu banyak sesi broadcast aktif, coba lagi nanti."
 	broadcastCancelledHint   = "Broadcast dibatalin."
 	broadcastOwnerOnlyHint   = "command ini khusus owner bot "
-	broadcastDMOnlyHint      = "broadcast cuma bisa dipakai di chat pribadi (DM), bukan di grup "
+	broadcastChatOnlyHint    = "broadcast cuma bisa dipakai di chat pribadi atau grup yang valid "
 )
 
 // ErrBroadcastRetryable marks a transport failure that provably happened
@@ -370,10 +368,7 @@ func RegisterBroadcastCommands(reg *dispatch.Registry, deps *Deps) error {
 	return nil
 }
 
-// handler is the whole command. It fails closed on a non-owner, on a
-// canceled context and on any group/non-personal chat BEFORE it reads a draft,
-// lists groups, downloads media or replies, so no side effect can happen on an
-// untrusted frame.
+// handler checks owner, cancellation and chat address before any work.
 func (st *broadcastState) handler(deps *Deps) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if cc == nil {
@@ -390,11 +385,9 @@ func (st *broadcastState) handler(deps *Deps) dispatch.HandlerFunc {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("broadcast: %w", err)
 		}
-		// DM-only, fail-closed. The owner runs broadcast from a private chat; a
-		// group room must never see a draft, a target list or a reply. This
-		// runs before the draft lookup below.
-		if !isBroadcastPersonalChat(cc.Envelope) {
-			return &dispatch.UsageError{Message: broadcastDMOnlyHint}
+		// Address validation is not permission: an owner may use groups or DMs.
+		if !isBroadcastChatAddress(cc.Envelope) {
+			return &dispatch.UsageError{Message: broadcastChatOnlyHint}
 		}
 		if deps == nil {
 			return &dispatch.UsageError{Message: broadcastNotReady}
@@ -431,28 +424,17 @@ func (st *broadcastState) handler(deps *Deps) dispatch.HandlerFunc {
 	}
 }
 
-// isBroadcastPersonalChat reports whether the frame came from a personal 1:1
-// chat. A group (@g.us), a broadcast list/status (@broadcast) or an empty chat
-// is refused. This is the DM-only trust boundary.
-func isBroadcastPersonalChat(env ingest.Envelope) bool {
-	if env.IsGroup {
-		return false
-	}
+// isBroadcastChatAddress accepts personal/group namespaces, never status lists.
+func isBroadcastChatAddress(env ingest.Envelope) bool {
 	chat := strings.TrimSpace(env.ChatJID)
-	if chat == "" {
-		return false
-	}
-	_, server, found := strings.Cut(chat, "@")
-	if !found {
+	user, server, found := strings.Cut(chat, "@")
+	if !found || strings.TrimSpace(user) == "" {
 		return false
 	}
 	switch server {
-	case "s.whatsapp.net":
+	case "s.whatsapp.net", "lid", "g.us":
 		return true
 	default:
-		// Any @lid/@g.us/@broadcast/unknown server is not a personal phone
-		// chat. @lid is opaque; without a verified mapping it is never treated
-		// as the same identity as a PN chat.
 		return false
 	}
 }

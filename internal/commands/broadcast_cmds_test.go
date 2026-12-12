@@ -1386,28 +1386,29 @@ func TestBroadcastListFailureKeepsCause(t *testing.T) {
 	}
 }
 
-// ── DM-only + namespace isolation ──────────────────────────────────────────
+// ── owner chat boundary + namespace isolation ──────────────────────────────
 
-// TestBroadcastRefusesNonPersonalChat proves the handler fails closed in a group
-// room (and any non-personal chat) BEFORE it reads a draft, lists groups,
-// downloads media or replies: a group room must never see a target list.
+// TestBroadcastRefusesNonPersonalChat keeps the original guard test name but
+// now proves the corrected boundary: the owner identity, not the chat kind,
+// decides. Owner group, DM and LID chats are accepted; status@broadcast, an
+// empty chat and a server-less address are still refused before any work.
 func TestBroadcastRefusesNonPersonalChat(t *testing.T) {
-	cases := map[string]ingest.Envelope{
-		"group": {
-			MessageID: "g1", ChatJID: "120363000000000001@g.us", SenderJID: broadcastTestOwner(),
-			IsGroup: true, Kind: ingest.KindMessage, Prefix: ".", Command: "broadcast", RawArgs: "halo",
-		},
-		"lid-chat": {
-			MessageID: "l1", ChatJID: "628999999999@lid", SenderJID: broadcastTestOwner(),
-			Kind: ingest.KindMessage, Prefix: ".", Command: "broadcast", RawArgs: "halo",
-		},
-		"broadcast-list": {
-			MessageID: "b1", ChatJID: "status@broadcast", SenderJID: broadcastTestOwner(),
-			Kind: ingest.KindMessage, Prefix: ".", Command: "broadcast", RawArgs: "halo",
-		},
+	const groupChat = "120363000000000001@g.us"
+	cases := []struct {
+		name    string
+		chat    string
+		isGroup bool
+		allowed bool
+	}{
+		{name: "owner-group", chat: groupChat, isGroup: true, allowed: true},
+		{name: "owner-dm", chat: broadcastTestOwner(), allowed: true},
+		{name: "owner-lid", chat: "30168034869324@lid", allowed: true},
+		{name: "status-broadcast", chat: "status@broadcast"},
+		{name: "empty-chat", chat: ""},
+		{name: "no-server", chat: "120363000000000001"},
 	}
-	for name, env := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newBroadcastHarness(t)
 			h.seedGroups(2)
 			var downloads int
@@ -1415,23 +1416,84 @@ func TestBroadcastRefusesNonPersonalChat(t *testing.T) {
 				downloads++
 				return []byte("x"), "image/png", nil
 			}
-			env.Media = ingest.MediaInfo{Kind: ingest.MediaImage}
-			env.Raw = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
+			env := h.env("halo")
+			env.ChatJID = tc.chat
+			env.IsGroup = tc.isGroup
 
-			hint := requireUsage(t, h.run(env))
-			if !strings.Contains(hint.Message, "chat pribadi") {
-				t.Fatalf("DM-only hint = %q", hint.Message)
+			if tc.allowed {
+				if err := h.run(env); err != nil {
+					t.Fatalf("%s rejected: %v", tc.name, err)
+				}
+				key := broadcastTestOwner() + "|" + tc.chat
+				sess, ok := h.state.get(key, h.now)
+				if !ok || sess.draft.text != "halo" {
+					t.Fatalf("%s draft = %+v, ok=%v", tc.name, sess, ok)
+				}
+				if h.msgr.replyCount() != 1 {
+					t.Fatalf("%s replies = %d, want the mode prompt", tc.name, h.msgr.replyCount())
+				}
+			} else {
+				hint := requireUsage(t, h.run(env))
+				if !strings.Contains(hint.Message, "chat pribadi atau grup") {
+					t.Fatalf("%s hint = %q", tc.name, hint.Message)
+				}
+				h.state.mu.Lock()
+				pending := len(h.state.sessions)
+				h.state.mu.Unlock()
+				if pending != 0 {
+					t.Fatalf("%s opened %d drafts", tc.name, pending)
+				}
+				if h.msgr.replyCount() != 0 {
+					t.Fatalf("%s produced %d replies", tc.name, h.msgr.replyCount())
+				}
 			}
-			if h.lister.callCount() != 0 || downloads != 0 || len(h.msgr.sent()) != 0 || h.msgr.replyCount() != 0 {
-				t.Fatal("non-personal chat produced work or a reply")
-			}
-			h.state.mu.Lock()
-			pending := len(h.state.sessions)
-			h.state.mu.Unlock()
-			if pending != 0 {
-				t.Fatalf("non-personal chat opened a draft: %d sessions", pending)
+			if h.lister.callCount() != 0 || downloads != 0 || len(h.msgr.sent()) != 0 {
+				t.Fatalf("%s listed groups, downloaded or sent during the draft step", tc.name)
 			}
 		})
+	}
+}
+
+// TestBroadcastOwnerGroupMediaDraft proves a video with a caption sent by the
+// owner in a group drafts normally, with the same media shape as a DM.
+func TestBroadcastOwnerGroupMediaDraft(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(1)
+	const groupChat = "120363000000000001@g.us"
+	env := h.env("caption video owner")
+	env.ChatJID = groupChat
+	env.IsGroup = true
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4"}
+	env.Raw = &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Caption: proto.String("caption video owner")}}
+	if err := h.run(env); err != nil {
+		t.Fatalf("owner group media draft: %v", err)
+	}
+	sess, ok := h.state.get(broadcastTestOwner()+"|"+groupChat, h.now)
+	if !ok || sess.draft.kind != broadcastDraftMedia || sess.draft.mediaKind != "video" {
+		t.Fatalf("owner group media draft = %+v, ok=%v", sess, ok)
+	}
+	if sess.draft.caption != "caption video owner" {
+		t.Fatalf("owner group media caption = %q", sess.draft.caption)
+	}
+}
+
+// TestBroadcastOwnerGroupEmptyDraftUsesDraftUsage proves an empty `.bc` in a
+// group reaches the ordinary draft usage, not the old DM rejection.
+func TestBroadcastOwnerGroupEmptyDraftUsesDraftUsage(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(1)
+	env := h.env("")
+	env.ChatJID = "120363000000000001@g.us"
+	env.IsGroup = true
+	hint := requireUsage(t, h.run(env))
+	if !strings.Contains(hint.Message, ".broadcast") {
+		t.Fatalf("empty group draft hint = %q", hint.Message)
+	}
+	h.state.mu.Lock()
+	pending := len(h.state.sessions)
+	h.state.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("empty group draft opened %d sessions", pending)
 	}
 }
 
@@ -1446,7 +1508,7 @@ func TestBroadcastDraftIsScopedToItsChat(t *testing.T) {
 	}
 
 	// Same owner sender, a DIFFERENT personal chat (server still
-	// s.whatsapp.net, so it is a personal chat by the DM-only rule).
+	// s.whatsapp.net).
 	other := h.env("draft chat dua")
 	other.ChatJID = "628111111111@s.whatsapp.net"
 	if err := h.run(other); err != nil {
@@ -1474,6 +1536,47 @@ func TestBroadcastDraftIsScopedToItsChat(t *testing.T) {
 	}
 	if _, ok := h.state.get(otherKey, h.now); ok {
 		t.Fatal("cancel did not drop the invoking chat's draft")
+	}
+}
+
+// TestBroadcastDraftScopedAcrossGroupAndDM proves the ACTUAL chat is part of
+// the key: the same owner's group draft and DM draft never merge, and `batal`
+// in one chat leaves the other untouched.
+func TestBroadcastDraftScopedAcrossGroupAndDM(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(2)
+	const groupChat = "120363000000000001@g.us"
+
+	if err := h.runArgs("draft dm"); err != nil {
+		t.Fatalf("dm draft: %v", err)
+	}
+	group := h.env("draft grup")
+	group.ChatJID = groupChat
+	group.IsGroup = true
+	if err := h.run(group); err != nil {
+		t.Fatalf("group draft: %v", err)
+	}
+	groupKey := broadcastTestOwner() + "|" + groupChat
+	dmSess, ok := h.state.get(broadcastTestKey(), h.now)
+	if !ok || dmSess.draft.text != "draft dm" {
+		t.Fatalf("dm draft = %+v, ok=%v", dmSess, ok)
+	}
+	groupSess, ok := h.state.get(groupKey, h.now)
+	if !ok || groupSess.draft.text != "draft grup" {
+		t.Fatalf("group draft = %+v, ok=%v", groupSess, ok)
+	}
+
+	cancelGroup := h.env("batal")
+	cancelGroup.ChatJID = groupChat
+	cancelGroup.IsGroup = true
+	if err := h.run(cancelGroup); err != nil {
+		t.Fatalf("group cancel: %v", err)
+	}
+	if _, ok := h.state.get(groupKey, h.now); ok {
+		t.Fatal("batal in the group did not drop the group draft")
+	}
+	if _, ok := h.state.get(broadcastTestKey(), h.now); !ok {
+		t.Fatal("batal in the group dropped the owner's DM draft")
 	}
 }
 

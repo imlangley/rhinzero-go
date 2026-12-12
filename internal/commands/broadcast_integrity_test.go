@@ -90,6 +90,7 @@ func newBroadcastIntegrityHarness(t *testing.T) *broadcastIntegrityHarness {
 	reg := dispatch.NewRegistry()
 	if err := reg.Register(dispatch.RouteSpec{
 		Name:        "broadcast",
+		Aliases:     []string{"bc"},
 		Category:    "owner",
 		Description: "test paid broadcast",
 		OwnerOnly:   true,
@@ -344,5 +345,133 @@ func TestBroadcastSoundStickerKeepsAudio(t *testing.T) {
 	if !bytes.Equal(got.webp, webp) || !bytes.Equal(got.opus, opus) || got.duration != 1200 || !bytes.Equal(got.waveform, waveform) {
 		t.Fatalf("sound payload mismatch: webp=%d opus=%q duration=%d waveform=%d",
 			len(got.webp), got.opus, got.duration, len(got.waveform))
+	}
+}
+
+// ---------- chat-kind matrix: the owner identity decides, not the chat ----------
+
+// TestBroadcastIntegrityChatTypeMatrix runs the REAL Dispatcher with a
+// config-backed owner matcher (the config owner list is the second argument):
+// owner frames walk the whole wizard in a group and in a DM and deliver one
+// send per joined group, while non-owner frames stay guard-rejected in both
+// with zero session, listing, download, send and a clear hint.
+func TestBroadcastIntegrityChatTypeMatrix(t *testing.T) {
+	const (
+		groupChat = "120363000000000001@g.us"
+		nonOwner  = "628777777777@s.whatsapp.net"
+	)
+	owner := broadcastTestOwner()
+	cases := []struct {
+		name    string
+		owner   bool
+		group   bool
+		wantKey string
+	}{
+		{name: "owner-group", owner: true, group: true, wantKey: owner + "|" + groupChat},
+		{name: "owner-dm", owner: true, group: false, wantKey: owner + "|" + owner},
+		{name: "nonowner-group", group: true},
+		{name: "nonowner-dm"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBroadcastIntegrityHarness(t)
+			h.fund(t)
+			before := h.balance(t)
+			var downloads int
+			h.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+				downloads++
+				return []byte("x"), "image/png", nil
+			}
+			// Credentials come from the config owner list, never the chat kind.
+			h.d.Owner = credits.NewOwnerMatcher(nil, []string{"628999999999"}).IsOwner
+
+			sender := owner
+			if !tc.owner {
+				sender = nonOwner
+			}
+			base := ingest.Envelope{
+				ChatJID: sender, SenderJID: sender,
+				PushName: "Owner", Timestamp: time.Now(), Kind: ingest.KindMessage,
+				Prefix: ".", Command: "bc",
+			}
+			if tc.group {
+				base.ChatJID = groupChat
+				base.IsGroup = true
+			}
+			step := func(suffix, raw string) ingest.Envelope {
+				env := base
+				env.MessageID = "bc-matrix-" + tc.name + "-" + suffix
+				env.RawArgs = raw
+				env.Args = strings.Fields(raw)
+				return env
+			}
+
+			if !tc.owner {
+				if res := h.dispatch(t, step("draft", "pengumuman")); res != dispatch.ResultGuardRejected {
+					t.Fatalf("result = %v, want ResultGuardRejected", res)
+				}
+				if h.lister.callCount() != 0 || downloads != 0 || len(h.msgr.sent()) != 0 {
+					t.Fatalf("non-owner %s produced list/download/send work", tc.name)
+				}
+				if h.msgr.replyCount() != 1 {
+					t.Fatalf("non-owner %s replies = %d, want exactly 1", tc.name, h.msgr.replyCount())
+				}
+				if reply := h.msgr.lastReply(t); !strings.Contains(reply, "khusus owner") {
+					t.Fatalf("non-owner %s reply = %q", tc.name, reply)
+				}
+				h.state.mu.Lock()
+				pending := len(h.state.sessions)
+				h.state.mu.Unlock()
+				if pending != 0 {
+					t.Fatalf("non-owner %s opened %d drafts", tc.name, pending)
+				}
+				if after := h.balance(t); after != before {
+					t.Fatalf("non-owner %s moved the balance: %d -> %d", tc.name, before, after)
+				}
+				return
+			}
+
+			for _, s := range []struct{ suffix, raw string }{
+				{"draft", "pengumuman"},
+				{"mode", "mode chat"},
+				{"target", "target semua"},
+				{"confirm", "confirm y"},
+			} {
+				if res := h.dispatch(t, step(s.suffix, s.raw)); res != dispatch.ResultOK {
+					t.Fatalf("%s: result = %v, want OK", s.suffix, res)
+				}
+			}
+			if _, ok := h.state.get(tc.wantKey, h.state.clock()); ok {
+				t.Fatalf("owner %s left a pending draft after confirm", tc.name)
+			}
+			if got := h.lister.callCount(); got != 1 {
+				t.Fatalf("owner %s ListGroups calls = %d, want 1", tc.name, got)
+			}
+			if downloads != 0 {
+				t.Fatalf("owner %s downloaded media for a text draft", tc.name)
+			}
+			sent := h.msgr.sent()
+			if len(sent) != 3 {
+				t.Fatalf("owner %s sends = %d, want one per joined group", tc.name, len(sent))
+			}
+			want := map[string]bool{
+				broadcastTestGroupJID(0): true,
+				broadcastTestGroupJID(1): true,
+				broadcastTestGroupJID(2): true,
+			}
+			seen := map[string]bool{}
+			for _, s := range sent {
+				if !want[s.chat] || seen[s.chat] {
+					t.Fatalf("owner %s send target = %q (duplicate or not a joined group)", tc.name, s.chat)
+				}
+				seen[s.chat] = true
+			}
+			if report := h.msgr.lastReply(t); !strings.Contains(report, "berhasil: 3") {
+				t.Fatalf("owner %s final report = %q", tc.name, report)
+			}
+			if after := h.balance(t); after != before {
+				t.Fatalf("owner %s was charged: %d -> %d", tc.name, before, after)
+			}
+		})
 	}
 }
