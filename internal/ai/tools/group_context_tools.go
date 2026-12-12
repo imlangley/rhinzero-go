@@ -236,18 +236,35 @@ func queryGroupActivity(ctx context.Context, c *Catalog, groupJID string) (map[s
 	}
 	defer rows.Close()
 	out := make(map[string]groupCounts)
+	fetched := 0
 	for rows.Next() {
 		var jid string
 		var s groupCounts
 		if err := rows.Scan(&jid, &s.Messages, &s.Commands, &s.Stickers, &s.LastSeen); err != nil {
 			return nil, false, fmt.Errorf("group stats unreadable: %w", err)
 		}
-		out[canonicalJID(jid)] = s
+		fetched++
+		// Historical rows may hold the same person twice (e.g. a device-suffixed
+		// JID from an old write). Canonicalizing collapses them, and the counters
+		// must be SUMMED here: overwriting kept only the smaller duplicate and
+		// made a heavy member look nearly inactive.
+		key := canonicalJID(jid)
+		if prev, ok := out[key]; ok {
+			prev.Messages += s.Messages
+			prev.Commands += s.Commands
+			prev.Stickers += s.Stickers
+			if s.LastSeen > prev.LastSeen {
+				prev.LastSeen = s.LastSeen
+			}
+			out[key] = prev
+			continue
+		}
+		out[key] = s
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, fmt.Errorf("group stats unreadable: %w", err)
 	}
-	return out, total > len(out), nil
+	return out, total > fetched, nil
 }
 
 func currentGroupInfo(ctx context.Context, c *Catalog, tc ai.ToolContext) (ToolGroupInfo, error) {
@@ -480,7 +497,11 @@ func selfStatsPrivateJSON(s ToolSelfStats) (string, error) {
 	data := map[string]any{
 		"jid": s.JID, "plan": s.Plan, "affinity": s.Affinity,
 		"xp": s.XP, "aiUsageCount": s.AIUsageCount, "commandCount": s.CommandCount,
-		"memberSince": nilIfEmpty(s.MemberSince), "profileUpdatedAt": nilIfEmpty(s.ProfileUpdatedAt),
+		// Private-chat activity counted from this user's own admitted DMs.
+		"privateMessages": s.PCMessages, "privateCommands": s.PCCommands,
+		"privateStickers": s.PCStickers, "privateMedia": s.PCMedia,
+		"privateLastMessageAt": nilIfEmpty(profileTimeISO(s.PCLastSeenAt)),
+		"memberSince":          nilIfEmpty(s.MemberSince), "profileUpdatedAt": nilIfEmpty(s.ProfileUpdatedAt),
 		"lastActive": isoDateOrNil(s.ProfileUpdatedAt), "lastActiveApproximate": true,
 		"lastActiveSource": "profile_updated_at",
 		"unlimited":        s.Unlimited,
@@ -511,7 +532,10 @@ func selfStatsFallbackJSON(p *store.Profile, isOwner bool) (string, error) {
 	data := map[string]any{
 		"jid": p.JID, "plan": plan, "affinity": string(affinity.Tier),
 		"xp": p.XP, "aiUsageCount": p.AIUsageCount, "commandCount": p.CommandCount,
-		"memberSince": nilIfEmpty(profileTimeISO(p.CreatedAt)), "profileUpdatedAt": nilIfEmpty(profileTimeISO(p.UpdatedAt)),
+		"privateMessages": p.PCMessages, "privateCommands": p.PCCommands,
+		"privateStickers": p.PCStickers, "privateMedia": p.PCMedia,
+		"privateLastMessageAt": nilIfEmpty(profileTimeISO(p.PCLastSeenAt)),
+		"memberSince":          nilIfEmpty(profileTimeISO(p.CreatedAt)), "profileUpdatedAt": nilIfEmpty(profileTimeISO(p.UpdatedAt)),
 		"lastActive": isoDateOrNil(profileTimeISO(p.UpdatedAt)), "lastActiveApproximate": true,
 		"lastActiveSource": "profile_updated_at",
 	}
@@ -522,7 +546,7 @@ func newUserStatsTool(c *Catalog) ai.Tool {
 	return webTool{
 		catalog:     c,
 		name:        "get_user_stats",
-		description: "Usage stats with a strict chat boundary: DM returns only the current speaker's plan/affinity/XP/AI usage plus their own live credit status; group returns the current speaker's own plan/XP/AI usage (no credit) or group-local messages/commands/stickers for a verified same-group member. Other users' private profiles are never exposed.",
+		description: "Usage stats with a strict chat boundary: DM returns only the current speaker's plan/affinity/XP/AI usage, their own private-chat activity counts (messages/commands/stickers/media), plus their own live credit status; group returns the current speaker's own plan/XP/AI usage (no credit) or group-local messages/commands/stickers for a verified same-group member. Other users' private profiles are never exposed.",
 		parameters:  json.RawMessage(`{"type":"object","properties":{"user_tag":{"type":"string"}}}`),
 		run: func(ctx context.Context, c *Catalog, tc ai.ToolContext, rawArgs json.RawMessage) (string, error) {
 			var args struct {

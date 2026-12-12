@@ -957,6 +957,7 @@ func TestAIParityDMSelfStatsBackendRich(t *testing.T) {
 		return ToolSelfStats{
 			HasProfile: true, JID: sender, Plan: "plus", Affinity: "homie", StoredAffinity: "confidant",
 			XP: 450, AIUsageCount: 9, CommandCount: 7,
+			PCMessages: 120, PCCommands: 7, PCStickers: 3, PCMedia: 12, PCLastSeenAt: 1764400000000,
 			MemberSince: "2026-11-01T00:00:00Z", ProfileUpdatedAt: "2026-12-01T10:00:00.123Z",
 			TopupCreditBalance: 100, PeriodCreditUsed: int64Ptr(15),
 			PlanRemaining: int64Ptr(25), TotalRemaining: int64Ptr(125),
@@ -973,6 +974,8 @@ func TestAIParityDMSelfStatsBackendRich(t *testing.T) {
 		`"xp":450`, `"commandCount":7`, `"topupCreditBalance":100`, `"periodCreditUsed":15`,
 		`"planRemaining":25`, `"totalRemaining":125`, `"profileUpdatedAt":"2026-12-01T10:00:00.123Z"`,
 		`"windowKey":"2026-12-03:00"`, `"windowCurrent":true`,
+		`"privateMessages":120`, `"privateCommands":7`, `"privateStickers":3`, `"privateMedia":12`,
+		`"privateLastMessageAt":"2025-11-29T07:06:40Z"`,
 		`"lastActiveApproximate":true`, `"lastActiveSource":"profile_updated_at"`,
 	} {
 		if !strings.Contains(res.Content, want) {
@@ -1126,6 +1129,43 @@ func TestAIParityDMSelfStatsCancel(t *testing.T) {
 	res, _ := tool.Execute(ctx, dm, json.RawMessage(`{}`))
 	if !res.IsError || !strings.Contains(res.Content, "context canceled") {
 		t.Fatalf("cancel must win: %+v", res)
+	}
+}
+
+// TestAIParityLeaderboardSumsCanonicalDuplicateRows proves historical rows for
+// the same person (a device-suffixed write beside the canonical one) are summed,
+// not overwritten: the screenshot group showed 12 instead of 1942 because the
+// later duplicate replaced the heavy row in the map.
+func TestAIParityLeaderboardSumsCanonicalDuplicateRows(t *testing.T) {
+	c := contextCatalog(t)
+	if err := c.opts.DB.FlushGroupMemberStats(context.Background(), []store.GroupMemberStat{
+		{GroupJID: testGroupJID, MemberJID: "62811:53@s.whatsapp.net", MsgCount: 30, LastSeenAt: 1764400002000},
+		{GroupJID: testGroupJID, MemberJID: "62813@s.whatsapp.net", MsgCount: 5, LastSeenAt: 1764400003000},
+	}); err != nil {
+		t.Fatalf("seed duplicate: %v", err)
+	}
+	res, err := runContextTool(t, c, "get_group_leaderboard",
+		ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true},
+		`{"metric":"messages","limit":5}`)
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	if strings.Contains(res.Content, ":53") {
+		t.Fatalf("device-suffixed row leaked: %s", res.Content)
+	}
+	if got := strings.Count(res.Content, `"jid":"62811@s.whatsapp.net"`); got != 1 {
+		t.Fatalf("canonical member rows = %d, want 1: %s", got, res.Content)
+	}
+	// 62811: seeded 12 + duplicate 30 = 42 (first); 62813: 5 (second);
+	// 62812: 4 (third).
+	first := strings.Index(res.Content, `"jid":"62811@s.whatsapp.net"`)
+	second := strings.Index(res.Content, `"jid":"62813@s.whatsapp.net"`)
+	third := strings.Index(res.Content, `"jid":"62812@s.whatsapp.net"`)
+	if first < 0 || second < first || third < second {
+		t.Fatalf("order = %d/%d/%d, want 62811 > 62813 > 62812: %s", first, second, third, res.Content)
+	}
+	if !strings.Contains(res.Content, `"messages":42`) {
+		t.Fatalf("duplicate counters not summed: %s", res.Content)
 	}
 }
 

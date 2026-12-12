@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -238,6 +241,149 @@ func TestGroupActivityFeedsAIGroupTools(t *testing.T) {
 		}
 		if !strings.Contains(res.Content, `"messages":2`) || !strings.Contains(res.Content, `"commands":1`) {
 			t.Fatalf("%s did not read the live counters: %s", call.Name, res.Content)
+		}
+	}
+}
+
+// TestGroupActivityFullCoverageCanonicalAndLID proves every admitted member
+// message (text, command, sticker) reaches one canonical row per person: a
+// device-suffixed wire sender is merged into the canonical row, a LID member
+// keeps its own row, and the leaderboard reads the full set.
+func TestGroupActivityFullCoverageCanonicalAndLID(t *testing.T) {
+	a, _ := moderationTestApp(t)
+	ctx := context.Background()
+	chat := "120363021212121237@g.us"
+	pn := "6281111111111@s.whatsapp.net"
+	pnDevice := "6281111111111:53@s.whatsapp.net"
+	other := "6282222222222@s.whatsapp.net"
+	lid := "99000000000001@lid"
+
+	// Direct writer call with a device-suffixed sender: the row must land on
+	// the canonical JID, never a second ":53" row.
+	a.countGroupActivity(ctx, ingest.Envelope{
+		MessageID: "GACT-DEV", ChatJID: chat, SenderJID: pnDevice,
+		IsGroup: true, Kind: ingest.KindMessage, Timestamp: time.Unix(1700000000, 0),
+	}, false)
+
+	for _, evt := range []*events.Message{
+		groupEvent("GACT-F1", chat, pn, "halo"),
+		groupEvent("GACT-F2", chat, other, ".about"),
+		stickerEvent("GACT-F3", chat, other, true, nil),
+		groupEvent("GACT-F4", chat, lid, "halo lid"),
+		stickerEvent("GACT-F5", chat, lid, true, nil),
+	} {
+		if got := a.HandleInboundMessage(ctx, evt); got == dispatch.ResultDuplicate {
+			t.Fatalf("%s refused as duplicate", evt.Info.ID)
+		}
+	}
+	if r := readGroupStat(t, a, chat, pn); !r.found || r.messages != 2 {
+		t.Fatalf("canonical PN row = %+v, want 2 messages (device merged)", r)
+	}
+	if r := readGroupStat(t, a, chat, pnDevice); r.found {
+		t.Fatalf("device-suffixed row still exists: %+v", r)
+	}
+	if r := readGroupStat(t, a, chat, other); r.messages != 2 || r.commands != 1 || r.stickers != 1 {
+		t.Fatalf("other row = %+v, want 2/1/1", r)
+	}
+	if r := readGroupStat(t, a, chat, lid); r.messages != 2 || r.stickers != 1 {
+		t.Fatalf("LID row = %+v, want 2/0/1", r)
+	}
+	if n := countChatGroupStats(t, a, chat); n != 3 {
+		t.Fatalf("rows = %d, want 3 people", n)
+	}
+
+	c := tools.NewCatalog(nil, tools.CatalogOptions{
+		DB: a.Store,
+		GroupInfoBackend: func(context.Context, string, string) (tools.ToolGroupInfo, error) {
+			return tools.ToolGroupInfo{JID: chat, Subject: "Rhin", MemberCount: 3,
+				Members: []string{pn, other, lid}}, nil
+		},
+	})
+	res, err := c.ExecuteCall(ctx, ai.ToolContext{ChatJID: chat, SenderJID: pn, IsGroup: true},
+		tools.NewTurnState(), ai.ToolCall{Name: "get_group_leaderboard",
+			Arguments: json.RawMessage(`{"metric":"messages","limit":10}`)})
+	if err != nil || res.IsError {
+		t.Fatalf("leaderboard = %+v, err %v", res, err)
+	}
+	if strings.Contains(res.Content, ":53") {
+		t.Fatalf("leaderboard leaked a device-suffixed row: %s", res.Content)
+	}
+	for _, want := range []string{`"jid":"` + pn + `"`, `"jid":"` + other + `"`, `"jid":"` + lid + `"`} {
+		if !strings.Contains(res.Content, want) {
+			t.Fatalf("leaderboard missing %s: %s", want, res.Content)
+		}
+	}
+}
+
+// TestPrivateActivityCountsCanonicalAndLID proves DM activity lands on one
+// canonical profile row per person: a device-suffixed wire sender merges into
+// the phone row, a LID keeps its own row, and the DM stats tool answers from
+// those rows instead of invented numbers.
+func TestPrivateActivityCountsCanonicalAndLID(t *testing.T) {
+	a, _ := moderationTestApp(t)
+	ctx := context.Background()
+	pn := "6281111111111@s.whatsapp.net"
+	pnDevice := "6281111111111:53@s.whatsapp.net"
+	other := "6282222222222@s.whatsapp.net"
+	lid := "99000000000001@lid"
+
+	// Direct writer calls cover the leaf kinds a full frame would need extra
+	// plumbing for: a device-suffixed sender and a sticker from a LID chat.
+	a.countPrivateActivity(ctx, ingest.Envelope{
+		MessageID: "PC-DEV", ChatJID: pn, SenderJID: pnDevice,
+		Kind: ingest.KindMessage, Timestamp: time.Unix(1700000000, 0),
+	}, false)
+	a.countPrivateActivity(ctx, ingest.Envelope{
+		MessageID: "PC-STICK", ChatJID: lid, SenderJID: lid,
+		Kind: ingest.KindMessage, Timestamp: time.Unix(1700000001, 0),
+		Media: ingest.MediaInfo{Kind: ingest.MediaSticker},
+	}, false)
+
+	// Real admitted DM frames go through the runtime hook: plain text and a
+	// command both count once.
+	for _, evt := range []*events.Message{
+		dmEvent("PC-1", pn, pn, "halo"),
+		dmEvent("PC-2", other, other, ".about"),
+	} {
+		if got := a.HandleInboundMessage(ctx, evt); got == dispatch.ResultDuplicate {
+			t.Fatalf("%s refused as duplicate", evt.Info.ID)
+		}
+	}
+
+	read := func(jid string) *store.Profile {
+		t.Helper()
+		p, err := a.Store.GetProfile(ctx, jid)
+		if err != nil {
+			t.Fatalf("profile %s: %v", jid, err)
+		}
+		return p
+	}
+	if p := read(pn); p.PCMessages != 2 {
+		t.Fatalf("phone row messages = %d, want 2 (device suffix merged)", p.PCMessages)
+	}
+	if _, err := a.Store.GetProfile(ctx, pnDevice); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("device-suffixed profile row exists: %v", err)
+	}
+	if p := read(lid); p.PCMessages != 1 || p.PCStickers != 1 {
+		t.Fatalf("lid row = %d messages/%d stickers, want 1/1", p.PCMessages, p.PCStickers)
+	}
+	if p := read(other); p.PCMessages != 1 || p.PCCommands != 1 {
+		t.Fatalf("other row = %d messages/%d commands, want 1/1", p.PCMessages, p.PCCommands)
+	}
+
+	c := tools.NewCatalog(nil, tools.CatalogOptions{
+		SelfStatsBackend: func(ctx context.Context, sender string, isOwner bool) (tools.ToolSelfStats, error) {
+			return a.aiSelfStatsBackend(ctx, a.pending.cmdDeps, sender, isOwner)
+		},
+	})
+	res, err := c.ExecuteCall(ctx, ai.ToolContext{ChatJID: pn, SenderJID: pn},
+		tools.NewTurnState(), ai.ToolCall{Name: "get_user_stats", Arguments: json.RawMessage(`{}`)})
+	if err != nil || res.IsError {
+		t.Fatalf("DM stats = %+v, err %v", res, err)
+	}
+	for _, want := range []string{`"scope":"private_self"`, `"privateMessages":2`} {
+		if !strings.Contains(res.Content, want) {
+			t.Fatalf("DM stats missing %s: %s", want, res.Content)
 		}
 	}
 }

@@ -372,6 +372,19 @@ CREATE INDEX idx_personal_reminders_series ON personal_reminders(series_id, occu
 		// the caption and one vision image of a status the bot itself posted.
 		sql: StatusContentSchemaSQL,
 	},
+	{
+		version: 16,
+		name:    "private chat per-user activity counters",
+		// The DM get_user_stats tool needs the same activity detail the group
+		// leaderboard has. Counters live on the canonical profile row, so a
+		// device suffix or a repeated write can never split one person across
+		// rows. Additive columns only; existing profiles keep zero.
+		sql: `ALTER TABLE user_profiles ADD COLUMN pc_messages INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_profiles ADD COLUMN pc_commands INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_profiles ADD COLUMN pc_stickers INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_profiles ADD COLUMN pc_media INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_profiles ADD COLUMN pc_last_seen_at INTEGER NOT NULL DEFAULT 0;`,
+	},
 }
 
 // ensurePeriodCreditUsed applies the additive v12 column and backfill in the

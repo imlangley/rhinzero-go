@@ -26,6 +26,13 @@ type Profile struct {
 	XP               int64
 	AIUsageCount     int64
 	CommandCount     int64
+	// Private-chat activity (DM only), keyed by this canonical profile row.
+	// Group activity lives in group_member_stats; these counters never mix.
+	PCMessages       int64
+	PCCommands       int64
+	PCStickers       int64
+	PCMedia          int64
+	PCLastSeenAt     int64
 	AffinityOverride sql.NullString
 	Banned           bool
 	ExtraJSON        string
@@ -37,14 +44,16 @@ type Profile struct {
 var ErrNotFound = errors.New("store: not found")
 
 const profileColumns = `jid, lid, push_name, plan, credits, daily_credits, period_credit_used, daily_window_key,
-	xp, ai_usage_count, command_count, affinity_override, banned, extra_json, created_at, updated_at`
+	xp, ai_usage_count, command_count, pc_messages, pc_commands, pc_stickers, pc_media, pc_last_seen_at,
+	affinity_override, banned, extra_json, created_at, updated_at`
 
 func scanProfile(row interface{ Scan(...any) error }) (*Profile, error) {
 	var p Profile
 	var banned int
 	if err := row.Scan(&p.JID, &p.LID, &p.PushName, &p.Plan, &p.Credits, &p.DailyCredits,
-		&p.PeriodCreditUsed, &p.DailyWindowKey, &p.XP, &p.AIUsageCount, &p.CommandCount, &p.AffinityOverride,
-		&banned, &p.ExtraJSON, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		&p.PeriodCreditUsed, &p.DailyWindowKey, &p.XP, &p.AIUsageCount, &p.CommandCount,
+		&p.PCMessages, &p.PCCommands, &p.PCStickers, &p.PCMedia, &p.PCLastSeenAt,
+		&p.AffinityOverride, &banned, &p.ExtraJSON, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
 	p.Banned = banned != 0
@@ -125,6 +134,48 @@ func (db *DB) RecordAITurn(ctx context.Context, jid string, xpDelta int64) error
 			// The promotion raises the billable allowance; keep the daily mirror
 			// consistent with canonical usage (a stale window is left untouched).
 			return refreshDailyMirrorTx(tx, jid, now, db.affinityThresholds())
+		}
+		return nil
+	})
+}
+
+// PrivateUserStat is one additive private-chat activity increment, keyed by the
+// canonical profile JID (one person, one row).
+type PrivateUserStat struct {
+	UserJID    string
+	Messages   int64
+	Commands   int64
+	Stickers   int64
+	Media      int64
+	LastSeenAt int64
+}
+
+// FlushPrivateUserStats adds one admitted DM frame to its canonical profile row.
+// The row is created on first sight with column defaults (plan/credits
+// untouched); counters are additive and last-seen only moves forward. Group
+// activity stays in group_member_stats.
+func (db *DB) FlushPrivateUserStats(ctx context.Context, stat PrivateUserStat) error {
+	if stat.UserJID == "" {
+		return fmt.Errorf("store: private stats: empty user jid")
+	}
+	now := nowMillis()
+	if stat.LastSeenAt <= 0 {
+		stat.LastSeenAt = now
+	}
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO user_profiles
+			(jid, created_at, updated_at, pc_messages, pc_commands, pc_stickers, pc_media, pc_last_seen_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(jid) DO UPDATE SET
+				pc_messages = pc_messages + excluded.pc_messages,
+				pc_commands = pc_commands + excluded.pc_commands,
+				pc_stickers = pc_stickers + excluded.pc_stickers,
+				pc_media = pc_media + excluded.pc_media,
+				pc_last_seen_at = MAX(pc_last_seen_at, excluded.pc_last_seen_at),
+				updated_at = excluded.updated_at`,
+			stat.UserJID, now, now, stat.Messages, stat.Commands, stat.Stickers, stat.Media, stat.LastSeenAt)
+		if err != nil {
+			return fmt.Errorf("store: private stats: %w", err)
 		}
 		return nil
 	})

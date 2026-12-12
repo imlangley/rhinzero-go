@@ -739,6 +739,13 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		wiring.latestMedia.recordInbound(env.ChatJID, env.SenderJID, env.MessageID, env.Media.Kind, private, time.Now())
 	}
 
+	// Private-chat per-user activity: one canonical profile row per person,
+	// counted once per fresh admitted DM frame (text, media, sticker, command).
+	// Unlike group stats this does not depend on the bot replying.
+	if fresh && !env.IsGroup && env.Kind == ingest.KindMessage {
+		a.countPrivateActivity(ctx, env, explicitCommand)
+	}
+
 	// Owner custom tables (v1 isResponse) run only for admitted command-less
 	// frames. A DM with auto-AI off still consults them before the silent drop;
 	// the group branch consults them after moderation, never before it.

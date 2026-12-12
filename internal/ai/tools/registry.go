@@ -138,14 +138,21 @@ type ToolGroupMember struct {
 // window) so the model cannot present a fabricated value. WindowCurrent says
 // whether the profile snapshot belongs to WindowKey.
 type ToolSelfStats struct {
-	HasProfile         bool
-	JID                string
-	Plan               string
-	Affinity           string // effective/computed tier
-	StoredAffinity     string // explicit valid override, reported separately
-	XP                 int64
-	AIUsageCount       int64
-	CommandCount       int64
+	HasProfile     bool
+	JID            string
+	Plan           string
+	Affinity       string // effective/computed tier
+	StoredAffinity string // explicit valid override, reported separately
+	XP             int64
+	AIUsageCount   int64
+	CommandCount   int64
+	// Private-chat activity counters (DM only). Group activity lives in
+	// group_member_stats and never mixes into these.
+	PCMessages         int64
+	PCCommands         int64
+	PCStickers         int64
+	PCMedia            int64
+	PCLastSeenAt       int64  // Unix ms of the last counted DM frame, 0 = never
 	MemberSince        string // RFC3339Nano, empty when unknown
 	ProfileUpdatedAt   string // RFC3339Nano; approximate activity, not exact last-seen
 	TopupCreditBalance int64
