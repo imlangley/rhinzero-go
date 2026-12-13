@@ -539,9 +539,9 @@ func (YTDLPRunner) Run(ctx context.Context, exec ExecRunner, input, tempDir stri
 	if !opts.DisableProxy {
 		execOpts.ProxyURL = opts.ProxyURL
 	}
-	out, _, err := exec.Run(ctx, execOpts)
+	out, stderr, err := exec.Run(ctx, execOpts)
 	if err != nil {
-		return "", classifyYTDLPError(err)
+		return "", withSubprocessDiagnostic(classifyYTDLPError(err), stderr)
 	}
 	p := extractPrintedFile(out, ytdlpFilePrefix, tempDir)
 	if p == "" {
@@ -584,7 +584,7 @@ func (GalleryDLRunner) RunAll(ctx context.Context, runner ExecRunner, input, tem
 	if !opts.DisableProxy {
 		execOpts.ProxyURL = opts.ProxyURL
 	}
-	_, _, runErr := runner.Run(ctx, execOpts)
+	_, stderr, runErr := runner.Run(ctx, execOpts)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -621,11 +621,11 @@ func (GalleryDLRunner) RunAll(ctx context.Context, runner ExecRunner, input, tem
 		var exitErr *exec.ExitError
 		partial := errors.As(runErr, &exitErr) && exitErr.ExitCode() == 4
 		if !partial || len(paths) == 0 || errors.Is(runErr, ErrOutputTruncated) || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
-			return nil, classifyGalleryDLError(runErr)
+			return nil, withSubprocessDiagnostic(classifyGalleryDLError(runErr), stderr)
 		}
 		// Return the finished files AND the error: callers may deliver useful
 		// partial media, but must not claim a complete download or charge success.
-		runErr = classifyGalleryDLError(runErr)
+		runErr = withSubprocessDiagnostic(classifyGalleryDLError(runErr), stderr)
 	}
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("%w: gallery-dl finished but no output file found", ErrSubprocessFailed)

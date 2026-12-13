@@ -23,9 +23,10 @@ import (
 // inside the attempt dir, so the production runners and their copy/collect
 // paths run without a binary, network or provider.
 type engineExec struct {
-	mu    sync.Mutex
-	calls []download.ExecOptions
-	run   func(call int, opts download.ExecOptions) error
+	mu     sync.Mutex
+	calls  []download.ExecOptions
+	stderr string // returned with a failed call, like a real CLI
+	run    func(call int, opts download.ExecOptions) error
 }
 
 func (e *engineExec) Run(ctx context.Context, opts download.ExecOptions) (string, string, error) {
@@ -35,10 +36,11 @@ func (e *engineExec) Run(ctx context.Context, opts download.ExecOptions) (string
 	e.mu.Lock()
 	call := len(e.calls)
 	e.calls = append(e.calls, opts)
+	stderr := e.stderr
 	e.mu.Unlock()
 	if e.run != nil {
 		if err := e.run(call, opts); err != nil {
-			return "", "", err
+			return "", stderr, err
 		}
 	}
 	if hasArg(opts.Args, "--filename") {
@@ -623,6 +625,54 @@ func TestDownloadEnginePrivacyLogFields(t *testing.T) {
 		}
 	}
 	for _, leak := range []string{"supersecret", "some-user", "secret-proxy", "socks5"} {
+		if strings.Contains(logs, leak) {
+			t.Fatalf("log leaked %q:\n%s", leak, logs)
+		}
+	}
+}
+
+type engineExitError struct{ code int }
+
+func (e engineExitError) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+func (e engineExitError) ExitCode() int { return e.code }
+
+func TestDownloadEngineLogsSanitizedSubprocessDiagnostic(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	exec := &engineExec{
+		stderr: "ERROR: Cannot import yt-dlp or youtube-dl\n" +
+			"proxy socks5://secret-proxy-user:secret-proxy-pass@10.9.8.7:1080 failed\n" +
+			"Cookie: SIDLEAK=abc123\n" +
+			"GET https://pin.it/59DX61nT8?token=tok123\n" +
+			`open C:\Users\operatorexample\jar.txt: denied` + "\n" +
+			"\x1b[31mterminal\x1b[0m\x07",
+		run: func(_ int, _ download.ExecOptions) error {
+			return fmt.Errorf("%w: %w", download.ErrSubprocessFailed, engineExitError{4})
+		},
+	}
+	env := &config.Env{DownloaderProxy: "socks5://proxy.invalid:1080",
+		XTermAPIURL: "http://127.0.0.1:1", XTermAPIKey: "test-only"}
+	d := engineDeps(t, exec, env, &fakeMedia{}, logger)
+	err := d.downloadAndSend(context.Background(), "chat", "m1", "https://pin.it/59DX61nT8", planVideo)
+	if !errors.Is(err, download.ErrSubprocessFailed) {
+		t.Fatalf("err = %v, want subprocess cause", err)
+	}
+	logs := buf.String()
+	for _, want := range []string{
+		`"download_attempt"`, `"cause":"subprocess"`, `"exit":4`, `"stderr":"`,
+		"Cannot import yt-dlp or youtube-dl", "terminal",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log missing %s:\n%s", want, logs)
+		}
+	}
+	// The custom JSON handler has no redaction ReplaceAttr: the download
+	// boundary itself must have removed every secret.
+	for _, leak := range []string{
+		"secret-proxy-user", "secret-proxy-pass", "10.9.8.7", "proxy.invalid",
+		"SIDLEAK", "abc123", "tok123", "operatorexample", "jar.txt",
+		"59DX61nT8", "pin.it", "socks5",
+	} {
 		if strings.Contains(logs, leak) {
 			t.Fatalf("log leaked %q:\n%s", leak, logs)
 		}

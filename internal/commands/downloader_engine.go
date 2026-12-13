@@ -563,8 +563,10 @@ func (e *downloadEngine) logAttempt(ctx context.Context, resolver string, proxy,
 		return
 	}
 	cause := coarseCause(err)
+	diagErr := err
 	if err == nil && res.galleryRunErr != nil {
 		cause = "partial"
+		diagErr = res.galleryRunErr
 	}
 	shape := e.plan.kind
 	if r := download.Resolver(resolver); r == download.ResolverYTDLP || r == download.ResolverGalleryDL {
@@ -580,7 +582,7 @@ func (e *downloadEngine) logAttempt(ctx context.Context, resolver string, proxy,
 	if res.apiResult != nil {
 		items = len(res.apiResult.Items)
 	}
-	e.deps.Logger.InfoContext(ctx, "download_attempt",
+	attrs := []any{
 		"msg_id", e.msgID,
 		"platform", string(e.platform),
 		"class", e.urlClass(),
@@ -592,7 +594,16 @@ func (e *downloadEngine) logAttempt(ctx context.Context, resolver string, proxy,
 		"cause", cause,
 		"ms", time.Since(start).Milliseconds(),
 		"items", items,
-	)
+	}
+	// Both values are sanitized at the download boundary: this log stays safe
+	// even under a raw handler with no redaction ReplaceAttr.
+	if code, ok := download.SubprocessExitCode(diagErr); ok {
+		attrs = append(attrs, "exit", code)
+	}
+	if summary := download.SubprocessSummary(diagErr); summary != "" {
+		attrs = append(attrs, "stderr", summary)
+	}
+	e.deps.Logger.InfoContext(ctx, "download_attempt", attrs...)
 }
 
 func coarseCause(err error) string {
