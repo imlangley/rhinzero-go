@@ -187,6 +187,11 @@ func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		webp, opus, durationMS, waveform, err := makeSoundSticker(ctx, data, d.stickerMetadata())
+		if errors.Is(err, errSoundNoAudio) {
+			// No audio is a no-work outcome: one clear hint and a full refund,
+			// never the generic media-failure line.
+			return &dispatch.UsageError{Message: "video ini nggak ada audionya, jadi nggak bisa dijadiin stiker suara. kirim video yang ada suaranya ya"}
+		}
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("sound sticker: %w", err)
@@ -274,16 +279,46 @@ func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) 
 	return webp, opus, durationMS, soundWaveform(pcm), nil
 }
 
+// errSoundNoAudio marks a source whose audio track is absent or empty. The
+// command reports it as a clear no-work reason (full refund), never as the
+// generic "gagal diproses" failure.
+var errSoundNoAudio = errors.New("source has no audio")
+
+// soundNoAudioError reports whether a soundTranscode failure means the source
+// carries no usable audio: ffmpeg maps no audio stream, or the produced track
+// was empty. Every other ffmpeg failure stays a genuine error.
+func soundNoAudioError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "matches no streams") ||
+		strings.Contains(msg, "does not contain any stream") ||
+		strings.Contains(msg, "output file is empty")
+}
+
 // encodeSoundOpus extracts a bounded mono Opus track from video. seconds caps
 // the trim; the caller passes the sticker's used duration so the audio and the
 // animation stay the same length. Extracting first also rejects a video with no
 // audio before the sticker ladder runs.
 func encodeSoundOpus(ctx context.Context, video []byte, seconds int) ([]byte, error) {
-	return soundTranscode(ctx, video, []string{
+	opus, err := soundTranscode(ctx, video, []string{
 		"-map", "0:a:0", "-vn", "-t", strconv.Itoa(seconds), "-c:a", "libopus", "-f", "ogg",
 		"-b:a", "48k", "-ac", "1", "-ar", "48000", "-map_metadata", "-1",
 		"-application", "voip", "-compression_level", "5", "-page_duration", "20000",
+		// AAC priming/edit lists start the first packets at a negative PTS. The
+		// Ogg muxer then writes wrapped granule positions and the demuxer
+		// rejects every packet ("Unsupported huge granule pos"), so the PCM
+		// decode below silently produces an empty file. Shift to zero first.
+		"-avoid_negative_ts", "make_zero",
 	}, ffmpeg.MaxConvertOutputBytes)
+	if err != nil {
+		if soundNoAudioError(err) {
+			return nil, fmt.Errorf("%w: %v", errSoundNoAudio, err)
+		}
+		return nil, err
+	}
+	return opus, nil
 }
 
 // soundTranscode reuses the runner's binary/timeout and the shared bounded file

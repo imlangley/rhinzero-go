@@ -40,7 +40,14 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		if !ok {
 			return a.aiActionNoWork(ctx, dispatcher, env, "hasil yang lu maksud udah ga ada atau ga cocok buat aksi ini. coba kirim atau reply ulang ya")
 		}
-		if resolved.media != nil {
+		switch {
+		case resolved.useQuote:
+			// The quote's own media is the input: the child command re-reads
+			// env.Quoted (same trusted frame). Clear the ref so no payload
+			// rewrite or URL gate applies.
+			req.Ref = ""
+			req.URL = ""
+		case resolved.media != nil:
 			// Exact produced bytes for a same-turn consumer. The source page URL
 			// is deliberately NOT used here: a page URL is not the media bytes.
 			// A trusted input overlay supplies the child's media source without
@@ -51,7 +58,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 			}
 			ctx = withResolvedMedia(ctx, *resolved.media)
 			req.URL = ""
-		} else {
+		default:
 			req, err = actions.ResolvePayload(req, resolved.value)
 			if err != nil {
 				return a.aiActionNoWork(ctx, dispatcher, env, "hasil itu ga cocok buat langkah berikutnya, jadi belum gua lanjutin")
@@ -238,6 +245,10 @@ type aiResolvedRef struct {
 	// media is set only for an in-turn produced media handle (exact bytes), never
 	// for a durable source-page URL, which must not be treated as media bytes.
 	media *ai.Artifact
+	// useQuote marks a "quote" ref whose target message itself carries the
+	// consumed media. The child command reads env.Quoted directly; no stored
+	// result ref and no payload rewrite are involved.
+	useQuote bool
 }
 
 // resolveActionRef maps a model reference token onto a trusted value:
@@ -262,17 +273,26 @@ func (a *App) resolveActionRef(ctx context.Context, env ingest.Envelope, req act
 	}
 	switch {
 	case ref == "quote":
-		if env.Quoted == nil || env.Quoted.StanzaID == "" || a.Store == nil {
+		if env.Quoted == nil || env.Quoted.StanzaID == "" {
 			return aiResolvedRef{}, false, nil
 		}
-		refs, err := a.Store.ResultRefsForMessage(ctx, env.ChatJID, env.SenderJID, env.Quoted.StanzaID)
-		if err != nil {
-			return aiResolvedRef{}, false, err
-		}
-		if len(refs) > 0 {
-			if v, ok := aiRefValue(refs[0], consumes); ok {
-				return v, true, nil
+		if a.Store != nil {
+			refs, err := a.Store.ResultRefsForMessage(ctx, env.ChatJID, env.SenderJID, env.Quoted.StanzaID)
+			if err != nil {
+				return aiResolvedRef{}, false, err
 			}
+			if len(refs) > 0 {
+				if v, ok := aiRefValue(refs[0], consumes); ok {
+					return v, true, nil
+				}
+			}
+		}
+		// The quoted message may itself BE the media (a video/sticker/photo sent
+		// in chat, e.g. a downloader result). Any requester in this chat can
+		// consume those bytes; durable refs stay requester-scoped and are only
+		// one way to resolve the quote, never a prerequisite.
+		if env.Quoted.Media.Kind != ingest.MediaNone && quoteMediaConsumed(env.Quoted.Media, consumes) {
+			return aiResolvedRef{kind: "quote", useQuote: true}, true, nil
 		}
 		return aiResolvedRef{}, false, nil
 	case strings.HasPrefix(ref, "item:"):
@@ -347,6 +367,36 @@ func aiRefValue(r store.ResultRef, consumes func(string) bool) (aiResolvedRef, b
 		}
 	}
 	return aiResolvedRef{}, false
+}
+
+// quoteMediaConsumed reports whether the quoted message's own media satisfies
+// one of the consumer's declared kinds. A document's declared MIME is user-
+// chosen, so only a positive media MIME is accepted for a media consumer; the
+// child command still sniffs the downloaded bytes before working on them.
+func quoteMediaConsumed(media ingest.MediaInfo, consumes func(string) bool) bool {
+	switch media.Kind {
+	case ingest.MediaVideo, ingest.MediaGif:
+		return consumes("video")
+	case ingest.MediaAudio, ingest.MediaVoiceNote:
+		return consumes("audio")
+	case ingest.MediaImage:
+		return consumes("image")
+	case ingest.MediaSticker, ingest.MediaAnimatedSticker:
+		return consumes("sticker") || consumes("image")
+	case ingest.MediaDocument:
+		mime := strings.ToLower(strings.TrimSpace(media.MimeType))
+		switch {
+		case strings.HasPrefix(mime, "video/"):
+			return consumes("video")
+		case strings.HasPrefix(mime, "audio/"):
+			return consumes("audio")
+		case strings.HasPrefix(mime, "image/"):
+			return consumes("image")
+		default:
+			return consumes("document")
+		}
+	}
+	return false
 }
 
 // aiActionInvocation maps the validated action to the child command. The

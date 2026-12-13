@@ -166,11 +166,58 @@ func TestEncodeSoundOpusTrimsToSeconds(t *testing.T) {
 }
 
 // TestEncodeSoundOpusRejectsNoAudio proves the cheap first step: a video with no
-// audio fails at Opus extraction, before the sticker ladder runs.
+// audio fails at Opus extraction with the typed no-audio sentinel, before the
+// sticker ladder runs.
 func TestEncodeSoundOpusRejectsNoAudio(t *testing.T) {
 	video := soundVideoFixture(t, 1, false)
-	if _, err := encodeSoundOpus(context.Background(), video, 10); err == nil {
-		t.Fatal("a video with no audio must fail at Opus extraction")
+	if _, err := encodeSoundOpus(context.Background(), video, 10); !errors.Is(err, errSoundNoAudio) {
+		t.Fatalf("no-audio error = %v, want errSoundNoAudio", err)
+	}
+}
+
+// pinterestSoundFixture is a public Pinterest clip (63,314 bytes) whose AAC
+// track starts at a -3040-sample priming offset (initial_padding 3040). Its
+// Ogg/Opus extraction used to write wrapped granule positions, so the PCM
+// decode produced an empty file and .audiosticker failed generically.
+func pinterestSoundFixture(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "pinterest-negative-granule.mp4"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	return data
+}
+
+// TestSoundStickerNegativeGranuleSource proves the exact production failure
+// (quoted Pinterest mp4 with negative AAC priming) now yields a real sound
+// sticker whose Opus track decodes.
+func TestSoundStickerNegativeGranuleSource(t *testing.T) {
+	if !ffmpeg.NewRunner().Available() {
+		t.Skip("FFmpeg unavailable: real sound conversion not exercised")
+	}
+	media := &soundMediaFake{}
+	d := &Deps{Media: media, DownloadMedia: fixtureDownloader(pinterestSoundFixture(t), "video/mp4")}
+	cc := &dispatch.CommandContext{Envelope: converterEnvelope("audiosticker", ingest.MediaNone,
+		&ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaVideo}}, "")}
+	if err := d.soundStickerCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("quoted pinterest video: %v", err)
+	}
+	if media.calls != 1 || len(media.webp) == 0 || len(media.opus) == 0 || len(media.waveform) != 64 {
+		t.Fatalf("send = calls %d webp %d opus %d waveform %d",
+			media.calls, len(media.webp), len(media.opus), len(media.waveform))
+	}
+	if !bytes.HasPrefix(media.opus, []byte("OggS")) || !bytes.Contains(media.opus, []byte("OpusHead")) {
+		t.Fatal("sent audio is not Opus/ogg")
+	}
+	if media.duration == 0 || media.duration > 10000 {
+		t.Fatalf("duration = %dms, want 1..10000", media.duration)
+	}
+	// The sent track itself must decode; the old granule bug produced an Ogg
+	// the demuxer rejected packet by packet.
+	pcm, err := soundTranscode(context.Background(), media.opus,
+		[]string{"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"}, maxSoundStickerPCM+2*16000)
+	if err != nil || len(pcm) == 0 {
+		t.Fatalf("sent opus does not decode: %v (%d bytes)", err, len(pcm))
 	}
 }
 
@@ -244,11 +291,13 @@ func TestSoundStickerRealFailures(t *testing.T) {
 	if err := d.soundStickerCmd()(context.Background(), cc); !errors.As(err, &usage) || cc.MediaFailed() || media.calls != 0 {
 		t.Fatalf("spoofed video=%v failed=%v calls=%d", err, cc.MediaFailed(), media.calls)
 	}
-	// A real video container with no audio is genuine processing failure, not a
-	// usage outcome: the bytes are real, the audio stage is what fails.
+	// Operator decision (2026-12-13): a real video with no audio track is a
+	// clear no-work outcome with a reason, not the generic failure line. The
+	// bytes are fine; the source simply cannot become a sound sticker.
 	d.DownloadMedia = fixtureDownloader(soundVideoFixture(t, 1, false), "video/mp4")
 	cc = &dispatch.CommandContext{Envelope: converterEnvelope("ss", ingest.MediaVideo, nil, "")}
-	if err := d.soundStickerCmd()(context.Background(), cc); err == nil || errors.As(err, &usage) || !cc.MediaFailed() || media.calls != 0 {
+	if err := d.soundStickerCmd()(context.Background(), cc); !errors.As(err, &usage) ||
+		!strings.Contains(strings.ToLower(usage.Message), "audio") || cc.MediaFailed() || media.calls != 0 {
 		t.Fatalf("no-audio video=%v failed=%v calls=%d", err, cc.MediaFailed(), media.calls)
 	}
 	media.err = errors.New("send failed")

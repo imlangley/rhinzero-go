@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -490,6 +493,154 @@ func TestAIParityPassiveAudioAction(t *testing.T) {
 	if len(rows) != 2 || rows[1].Cost != 1 || rows[1].Status != "committed" {
 		t.Fatalf("ledger=%+v", rows)
 	}
+}
+
+// TestAIParityQuotedVideoSoundSticker proves a quoted video the requester did
+// not download still resolves: the quote's own media feeds action_soundsticker
+// without any durable result ref (the production "udah ga ada" failure).
+func TestAIParityQuotedVideoSoundSticker(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg unavailable; audio sticker not proven")
+	}
+	a, replies, media := bridgeApp(t)
+	video := bridgeTinyVideo(t)
+	a.pending.cmdDeps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return video, "video/mp4", nil
+	}
+	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_soundsticker", `{"ref":"quote"}`))
+	chatJID, _ := types.ParseJID(passiveChat)
+	senderJID, _ := types.ParseJID(passiveUser)
+	evt := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chatJID, Sender: senderJID},
+			ID:            "audio-quote-1", PushName: "tester", Timestamp: time.Unix(1700000000, 0),
+		},
+		Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String("stiker audio in dong su"),
+			ContextInfo: &waE2E.ContextInfo{
+				StanzaID:      proto.String("QUOTED-PINTEREST-VIDEO"),
+				QuotedMessage: &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Mimetype: proto.String("video/mp4")}},
+			},
+		}},
+	}
+	bridgeDispatch(t, a, evt)
+	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_soundsticker") {
+		t.Fatal("soundsticker not offered for a quoted video")
+	}
+	if media.count(func(m *bridgeMedia) int { return m.sounds }) != 1 {
+		t.Fatal("quoted video sound sticker not sent")
+	}
+	for _, text := range replies.texts {
+		if strings.Contains(text, "udah ga ada") {
+			t.Fatalf("quote resolved as missing: %q", text)
+		}
+	}
+}
+
+// TestQuoteMediaConsumed pins which quoted media kinds satisfy an action's
+// declared consumed kinds. A document's declared MIME is the only hint before
+// the child command downloads and sniffs the bytes.
+func TestQuoteMediaConsumed(t *testing.T) {
+	consumes := func(kinds ...string) func(string) bool {
+		return func(k string) bool {
+			for _, want := range kinds {
+				if k == want {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		media   ingest.MediaInfo
+		consume []string
+		want    bool
+	}{
+		{"video-for-video", ingest.MediaInfo{Kind: ingest.MediaVideo}, []string{"video"}, true},
+		{"video-for-image", ingest.MediaInfo{Kind: ingest.MediaVideo}, []string{"image"}, false},
+		{"voice-for-audio", ingest.MediaInfo{Kind: ingest.MediaVoiceNote}, []string{"audio"}, true},
+		{"sticker-for-image", ingest.MediaInfo{Kind: ingest.MediaSticker}, []string{"image"}, true},
+		{"mp4-document-for-video", ingest.MediaInfo{Kind: ingest.MediaDocument, MimeType: "video/mp4"}, []string{"video"}, true},
+		{"audio-document-for-audio", ingest.MediaInfo{Kind: ingest.MediaDocument, MimeType: "audio/mpeg"}, []string{"audio"}, true},
+		{"pdf-document-for-document", ingest.MediaInfo{Kind: ingest.MediaDocument, MimeType: "application/pdf"}, []string{"document"}, true},
+		{"text-document-for-video", ingest.MediaInfo{Kind: ingest.MediaDocument, MimeType: "text/plain"}, []string{"video"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := quoteMediaConsumed(tc.media, consumes(tc.consume...)); got != tc.want {
+				t.Fatalf("quoteMediaConsumed(%+v, %v) = %v, want %v", tc.media, tc.consume, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAIParityQuotedVideoSoundStickerGroupTwoSenders mirrors the production
+// incident: two different group members quote the same bot-sent Pinterest video
+// and ask for a sound sticker. Neither of them downloaded it, so no durable
+// result ref exists for them; the quote's own bytes must resolve, and the real
+// Pinterest fixture (negative AAC priming) must convert.
+func TestAIParityQuotedVideoSoundStickerGroupTwoSenders(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg unavailable; audio sticker not proven")
+	}
+	a, replies, media := bridgeApp(t)
+	if err := a.Store.SetGroupFeature(context.Background(), passiveGroup, func(f *store.GroupFeatures) {
+		enabled := true
+		f.AIInteractive = &enabled
+	}); err != nil {
+		t.Fatalf("group feature: %v", err)
+	}
+	a.pending.cmdDeps.BotJID = "628123456789@s.whatsapp.net"
+	video := pinterestQuotedVideo(t)
+	a.pending.cmdDeps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return video, "video/mp4", nil
+	}
+	for i, sender := range []string{"628555555555@s.whatsapp.net", "628666666666@s.whatsapp.net"} {
+		if _, err := a.Store.GetOrCreateProfile(context.Background(), sender, "member"); err != nil {
+			t.Fatalf("profile: %v", err)
+		}
+		if err := a.Store.AddCredits(context.Background(), sender, 100); err != nil {
+			t.Fatalf("credits: %v", err)
+		}
+		p := &scriptedMemoryProvider{
+			call: bridgeActionCall(t, "action_soundsticker", `{"ref":"quote"}`),
+			text: "oke",
+		}
+		wireMemoryProvider(t, a, p)
+		evt := passiveEvent(fmt.Sprintf("group-audio-quote-%d", i), passiveGroup, sender,
+			passiveQuoted("rhin stiker audio in dong su", &waE2E.Message{
+				VideoMessage: &waE2E.VideoMessage{Mimetype: proto.String("video/mp4")},
+			}))
+		evt.Info.IsGroup = true
+		bridgeDispatch(t, a, evt)
+		if len(p.reqs) == 0 || !offeredTool(p.reqs[0], "action_soundsticker") {
+			t.Fatalf("sender %d: soundsticker not offered", i)
+		}
+	}
+	if got := media.count(func(m *bridgeMedia) int { return m.sounds }); got != 2 {
+		t.Fatalf("sound stickers sent = %d, want 2 (one per sender)", got)
+	}
+	for _, text := range replies.texts {
+		if strings.Contains(text, "udah ga ada") {
+			t.Fatalf("quote resolved as missing: %q", text)
+		}
+	}
+	for _, row := range bridgeLedger(t, a) {
+		if row.Status != "committed" {
+			t.Fatalf("ledger row not committed: %+v", row)
+		}
+	}
+}
+
+// pinterestQuotedVideo reads the public Pinterest clip used by the command
+// regression so the AI path is proven on the same failing bytes.
+func pinterestQuotedVideo(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "commands", "testdata", "pinterest-negative-granule.mp4"))
+	if err != nil {
+		t.Fatalf("read pinterest fixture: %v", err)
+	}
+	return data
 }
 
 func bridgeTinyVideo(t *testing.T) []byte {
