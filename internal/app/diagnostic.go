@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/diagnostics"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/observability"
@@ -27,7 +28,7 @@ var diagRuntimeEvents = map[string]bool{"command_latency": true, "credit_outcome
 // diagAttrAllow is the allowlist of slog attribute keys copied into an event's
 // Meta. Only scalar values are copied (see diagScalar), so a whitelisted key
 // carrying a struct/body is omitted rather than stringified.
-var diagAttrAllow = map[string]bool{"cmd": true, "msg_id": true, "tx_id": true, "cost": true, "noop": true, "outcome": true, "status": true, "name": true, "ledger": true, "model": true, "elapsed_ms": true, "duration_ms": true, "truncated": true, "tool": true, "tools_invoked": true, "tool_rounds": true, "input_tokens": true, "output_tokens": true, "total_tokens": true, "refundstatus": true, "ok": true, "usage_available": true, "tier": true, "attempt": true}
+var diagAttrAllow = map[string]bool{"cmd": true, "msg_id": true, "tx_id": true, "cost": true, "noop": true, "outcome": true, "status": true, "name": true, "ledger": true, "model": true, "elapsed_ms": true, "duration_ms": true, "truncated": true, "tool": true, "tools_invoked": true, "tool_rounds": true, "input_tokens": true, "output_tokens": true, "total_tokens": true, "refundstatus": true, "ok": true, "usage_available": true, "tier": true, "attempt": true, "fetch_class": true, "http_status": true}
 
 // diagSensitiveCommands are owner commands whose raw args may carry a credential
 // (e.g. a typed API key); their frames are always stored content-free.
@@ -172,6 +173,19 @@ func (h *diagHandler) capture(ctx context.Context, r slog.Record) {
 		add(a)
 		return true
 	})
+	// Recheck forwarded attributes too: a safe key alone doesn't make its value safe.
+	if meta["fetch_class"] != "" || meta["http_status"] != "" {
+		code, _ := strconv.Atoi(meta["http_status"])
+		class, code := tools.SafeFetchMetadata(meta["fetch_class"], code)
+		delete(meta, "fetch_class")
+		delete(meta, "http_status")
+		if r.Message == "ai_tool_call" && meta["tool"] == "web_fetch" && meta["status"] == "error" && class != "" {
+			meta["fetch_class"] = class
+			if code != 0 {
+				meta["http_status"] = strconv.Itoa(code)
+			}
+		}
+	}
 	ev := diagnostics.Event{Type: "runtime", Chat: tr.Chat, Sender: tr.Sender, RequestID: tr.RequestID, Command: tr.Command, Outcome: meta["outcome"], Meta: meta, Sensitive: tr.Sensitive}
 	ev.Meta["event"] = r.Message
 	if ev.Command == "" {

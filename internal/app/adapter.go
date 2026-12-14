@@ -1031,7 +1031,9 @@ func mediaSizeCap(kind ingest.MediaKind) int64 {
 	switch kind {
 	case ingest.MediaImage, ingest.MediaSticker, ingest.MediaAnimatedSticker:
 		return vision.MaxImageBytes
-	case ingest.MediaVideo, ingest.MediaGif, ingest.MediaAudio, ingest.MediaVoiceNote:
+	case ingest.MediaVideo, ingest.MediaGif:
+		return commands.MaxInboundVideoBytes
+	case ingest.MediaAudio, ingest.MediaVoiceNote:
 		return mediaAudioVideoCap
 	case ingest.MediaDocument:
 		return mediaDocumentCap

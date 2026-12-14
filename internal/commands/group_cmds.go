@@ -110,6 +110,29 @@ func registerGroupCommands(reg *dispatch.Registry, deps *Deps) error {
 			Category: "group", GroupOnly: true,
 			Description: "Tandai sedang AFK dengan alasan",
 			Handler:     deps.afkCmd()},
+		// Manual admin warnings. .warn and the hidden confirm click also need the
+		// bot to still be admin (like .kick); list/unwarn/reset only need the
+		// invoking admin. None of them auto-kick.
+		{Name: "warn", Aliases: []string{"warning", "tegur", "peringatan"},
+			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
+			Description: "Beri peringatan manual ke member (maks 3)",
+			Handler:     deps.warnCmd()},
+		{Name: "warnlist", Aliases: []string{"listwarn", "cekwarn"},
+			Category: "group", GroupOnly: true, AdminOnly: true,
+			Description: "Daftar peringatan manual di grup ini",
+			Handler:     deps.warnListCmd()},
+		{Name: "unwarn", Aliases: []string{"delwarn", "kurangiwarn"},
+			Category: "group", GroupOnly: true, AdminOnly: true,
+			Description: "Kurangi satu peringatan manual",
+			Handler:     deps.unwarnCmd()},
+		{Name: "resetwarn", Aliases: []string{"clearwarn", "hapuswarn"},
+			Category: "group", GroupOnly: true, AdminOnly: true,
+			Description: "Hapus semua peringatan manual member",
+			Handler:     deps.resetWarnCmd()},
+		{Name: "warn_confirm", Category: "group", GroupOnly: true, AdminOnly: true,
+			BotAdminRequired: true, Hidden: true,
+			Description: "Konfirmasi tombol warn 3/3 (kick/maafkan/batal)",
+			Handler:     deps.warnConfirmCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {

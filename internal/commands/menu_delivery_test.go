@@ -213,11 +213,11 @@ func TestMenuCaptionConstructionFallbackStaysOneMessage(t *testing.T) {
 	}
 }
 
-// TestFullMenuHidesInternalAITokenRoutes pins v1 parity: the opaque-token
+// TestFullMenuHidesInternalAITokenRoutes ensures opaque-token
 // actions stay dispatchable but never appear as public commands in .allmenu.
 func TestFullMenuHidesInternalAITokenRoutes(t *testing.T) {
 	h := fullInventoryHarness(t)
-	internal := []string{"ai_choice", "ai_continue", "ai_confirm", "colongplay"}
+	internal := []string{"ai_choice", "ai_continue", "ai_confirm", "colongplay", "warn_confirm"}
 	for _, cat := range h.router.Categories() {
 		for _, cmd := range cat.Commands {
 			for _, name := range internal {

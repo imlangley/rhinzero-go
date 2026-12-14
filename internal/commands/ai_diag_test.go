@@ -87,7 +87,7 @@ func diagFullSnapshot() RuntimeDiagnostics {
 	})
 	toolsIn = append(toolsIn,
 		tools.ToolDiagnostic{Name: "search_web", Status: "ok", DurationMS: 42, At: at},
-		tools.ToolDiagnostic{Name: "web_fetch", Status: "error", DurationMS: 120, Truncated: true, At: at},
+		tools.ToolDiagnostic{Name: "web_fetch", Status: "error", FetchClass: "gateway_http", HTTPStatus: 429, DurationMS: 120, Truncated: true, At: at},
 	)
 	for i := 3; i < 8; i++ {
 		toolsIn = append(toolsIn, tools.ToolDiagnostic{
@@ -234,7 +234,7 @@ func TestAIDiagSnapshotIsBoundedAndSanitized(t *testing.T) {
 		"belum diamati", // provider/rate-limit is NOT a health probe
 		"store",
 		"unknown", // hostile first tool name/status and first check are neutralized
-		"search_web", "42ms", "web_fetch", "error", "120ms", "terpotong",
+		"search_web", "42ms", "web_fetch", "error", "120ms", "gateway_http", "HTTP 429", "terpotong",
 		"tool_07", "8 dari 12",
 	)
 	diagRequireNone(t, out,

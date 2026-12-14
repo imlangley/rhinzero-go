@@ -51,9 +51,13 @@ const (
 	// maxMediaToolImageBytes bounds one image: both the uploaded input and the
 	// provider's result download (WA image cap).
 	maxMediaToolImageBytes = 16 << 20
-	// maxMediaToolVideoBytes bounds one video everywhere it appears — the .vhd
-	// upload AND the enhanced result. It must be the SAME cap on both sides, so
-	// a "bounded" upload can never exceed the outbound budget.
+	// MaxInboundVideoBytes is the WA inbound video cap the adapter enforces
+	// (internal/app mediaSizeCap). It bounds only attached/quoted WA metadata
+	// BEFORE download; the provider/result and chained-artifact cap stays
+	// maxMediaToolVideoBytes (32 MiB).
+	MaxInboundVideoBytes = 16 << 20
+	// maxMediaToolVideoBytes bounds one video from the provider/chain result;
+	// it is deliberately wider than the WA inbound cap above.
 	maxMediaToolVideoBytes = 32 << 20
 	// maxMediaToolAudioBytes bounds one audio upload (WA audio/voice cap).
 	maxMediaToolAudioBytes = 16 << 20
@@ -146,8 +150,8 @@ func mediaToolsSpecs(m *mediaToolsRegistry) []dispatch.RouteSpec {
 			Description: "Naikin kualitas gambar (remini)", Handler: m.reminiCmd()},
 		{Name: "enhance", Aliases: []string{"upscale"}, Category: "media",
 			Description: "Enhance gambar dengan mode pilihan", Handler: m.enhanceCmd()},
-		{Name: "vhd", Aliases: []string{"videoenhance", "videohd", "enhancevideo"}, Category: "media",
-			Description: "Enhance video ke Ultra HD", Handler: m.videoEnhanceCmd()},
+		{Name: "vhd", Aliases: []string{"videoenhance", "videohd", "enhancevideo", "vidhd", "hdvid", "hdvideo", "videoenhancer", "upscalevideo", "videoupscale", "jernihkanvideo", "jernihinvideo"}, Category: "media",
+			Description: "Jernihin kualitas video", Handler: m.videoEnhanceCmd()},
 		{Name: "removebg", Aliases: []string{"rbg", "rmbg"}, Category: "media",
 			Description: "Hapus background gambar", Handler: m.removeBgCmd()},
 		{Name: "objectdetection", Category: "media",
@@ -195,13 +199,18 @@ type toolInput struct {
 	// validate checks the downloaded bytes for this kind (magic + bounded
 	// decode) before any provider call; nil means "no extra check".
 	validate func([]byte) error
+	// metaMaxBytes bounds the attached/quoted WA FileLength before any download.
+	// It is zero for commands with no tighter inbound cap. A trusted runtime
+	// artifact overlay (dispatch.TrustedInput.Media) is exempt: its bytes come
+	// from an earlier chained stage, not from WhatsApp.
+	metaMaxBytes int64
 }
 
 // toolMedia resolves the command's input media under one ordered boundary:
 //
-//	reply surface → media adapter → accepted kind → ctx not canceled →
-//	provider key (when required) → download → ctx again → size cap →
-//	kind validation
+//	reply surface → media adapter → accepted kind → WA metadata cap →
+//	ctx not canceled → provider key (when required) → download → ctx again →
+//	size cap → kind validation
 //
 // Every miss BEFORE the download is a *dispatch.UsageError (one hint, full
 // refund, no work). A canceled context returns ctx.Err() (a real failure, no
@@ -213,12 +222,24 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 		return nil, "", false, &dispatch.UsageError{Message: in.usage}
 	}
 	env := cc.Envelope
-	kind := env.Media.Kind
+	media := env.Media
 	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
-		kind = env.Quoted.Media.Kind
+		media = env.Quoted.Media
 	}
+	kind := media.Kind
 	if kind == ingest.MediaNone || !in.accept(kind) {
 		return nil, "", false, &dispatch.UsageError{Message: in.usage}
+	}
+	// A WA FileLength over the inbound cap is bad input: fail before the
+	// download with the same usage hint (which names the 16 MiB limit).
+	if in.metaMaxBytes > 0 {
+		trustedArtifact := false
+		if ti, ok := dispatch.TrustedInputFrom(ctx); ok && ti.Media != nil {
+			trustedArtifact = true
+		}
+		if !trustedArtifact && media.Size > uint64(in.metaMaxBytes) {
+			return nil, "", false, &dispatch.UsageError{Message: in.usage}
+		}
 	}
 	// Canceled before any work: never open a download/HTTP/CLI after cancel.
 	if err := ctx.Err(); err != nil {
@@ -670,13 +691,24 @@ func (m *mediaToolsRegistry) pollEnhanceTask(ctx context.Context, task enhanceTa
 
 // ── .vhd / .videoenhance / .videohd / .enhancevideo (tools.js:446) ─────────
 
-const videoEnhanceUsage = "reply/kirim video dengan caption `.vhd` (maks ~32 MiB, video pendek lebih aman)"
+// videoEnhanceUsage reports only what the user must do next: reply to the
+// video (or attach it as the caption target) with the command they typed.
+// The 32 MiB output cap is a provider detail and stays out of the input hint.
+func videoEnhanceUsage(prefix, cmd string) string {
+	return "reply videonya pakai " + uiCommand(menuPrefix(prefix)+cmd) + " atau tulis di caption, ya. kalau kebesaran, coba potong dulu atau kirim versi yang lebih pendek, maks 16 MiB"
+}
 
 func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		// toolMedia's nil-cc guard must stay reachable, so build the hint
+		// only after that check has passed on a non-nil context.
+		var usage string
+		if cc != nil {
+			usage = videoEnhanceUsage(cc.Envelope.Prefix, cc.Envelope.Command)
+		}
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: videoEnhanceUsage, accept: isVideoKind, maxBytes: maxMediaToolVideoBytes,
-			needProvider: true, validate: validateVideoInput,
+			usage: usage, accept: isVideoKind, maxBytes: maxMediaToolVideoBytes,
+			needProvider: true, validate: validateVideoInput, metaMaxBytes: MaxInboundVideoBytes,
 		})
 		if !ok {
 			return err
@@ -715,7 +747,7 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("video enhance: hasil bukan video (content-type %q)", ct)
 		}
-		if err := m.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "Video Ultra HD ready.", video); err != nil {
+		if err := m.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "nih, coba bandingin sama yang tadi 👀", video); err != nil {
 			return mediaSendFailed(cc, "video enhance send", err)
 		}
 		return nil

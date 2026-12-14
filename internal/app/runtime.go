@@ -241,6 +241,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		Queue:        ytQueue,
 		GalleryQueue: galQueue,
 		Logger:       a.Logger,
+		OwnerCheck:   ownerCheck,
 	}
 	cmdDeps.LatestMediaAnalysis = latestMedia.recordAnalysis
 	lyricsDeps = cmdDeps

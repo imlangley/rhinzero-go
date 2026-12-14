@@ -203,6 +203,12 @@ type ToolResult struct {
 	// to look at this turn (e.g. a profile photo). They ride the provider
 	// request only: never serialized, persisted to history, cached or logged.
 	ImageInputs []MediaPart `json:"-"`
+	// FetchClass and HTTPStatus are internal-only web_fetch failure metadata for
+	// the diagnostics sink (a fixed class and, when one was observed, the HTTP
+	// status). They stay zero on success and are never serialized to the
+	// provider or persisted.
+	FetchClass string `json:"-"`
+	HTTPStatus int    `json:"-"`
 }
 
 // Tool is one executable tool. Execute receives raw JSON arguments exactly

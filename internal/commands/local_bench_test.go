@@ -36,9 +36,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// localExpectedRouteCount is the runtime.go denominator: 157 source Name
-// literals minus the 3 multipart field names (file, fileToUpload, reqtype).
-const localExpectedRouteCount = 154
+// Includes four manual warning commands and the hidden confirmation route.
+const localExpectedRouteCount = 159
 
 // localBenchHarness is the benchmark-side equivalent of newHarness: it uses
 // testing.TB (the test harness helpers take *testing.T) and keeps every write in
@@ -1082,6 +1081,8 @@ func localRouteCoverage(name string) (string, bool) {
 		return "component: BenchmarkLocalStoreBulkAIInteractive + BenchmarkLocalActionLookup (stored interactive choice state + action catalog seam); provider continuation boundary", true
 	case "ai_confirm":
 		return "component: BenchmarkLocalStoreBulkAIInteractive + BenchmarkLocalActionBuildRejects (confirm/action guard seam); no real group mutation", true
+	case "warn", "warnlist", "unwarn", "resetwarn", "warn_confirm":
+		return "unmeasured: manual warning counts, live roster and group confirmation; TestManualWarn covers correctness only", true
 	case "docinfo", "pdftext", "docask":
 		return "component: BenchmarkLocalDocumentValidatePDF|ExtractRealPoppler|ParsePageRange|FormatInfoAndTextOutput (real Poppler/pdf metadata); docask model inference boundary", true
 	case "setcmd", "delcmd":

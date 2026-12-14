@@ -32,6 +32,8 @@ var (
 	cookieRe = regexp.MustCompile(`(?i)(\b(?:set-)?cookie\b\s*[:=]\s*)("[^"]*"|'[^']*'|[^\n]+)`)
 	// passRe covers the "my password is hunter2" prose form.
 	passRe = regexp.MustCompile(`(?i)\b(password|passwd|passphrase)\s+(?:is\s+)?\S+`)
+	// Keep the tap name for tracing, never the short-lived confirmation value.
+	warnConfirmRe = regexp.MustCompile(`(?i)(warn_confirm\s+)[A-Za-z0-9_-]+`)
 )
 
 // sensitiveParams are query/fragment keys whose values must be dropped from a
@@ -102,6 +104,7 @@ func sanitizeText(s string) string {
 	s = cookieRe.ReplaceAllString(s, "${1}"+redacted)
 	s = assignRe.ReplaceAllString(s, "${1}"+redacted)
 	s = passRe.ReplaceAllString(s, "${1} "+redacted)
+	s = warnConfirmRe.ReplaceAllString(s, "${1}"+redacted)
 	return s
 }
 

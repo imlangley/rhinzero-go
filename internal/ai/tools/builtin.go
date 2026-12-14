@@ -623,7 +623,11 @@ func (w webTool) Execute(ctx context.Context, tc ai.ToolContext, rawArgs json.Ra
 		if content == "" {
 			content = "Tool failed: " + err.Error()
 		}
-		return ai.ToolResult{Content: content, IsError: true}, nil
+		res := ai.ToolResult{Content: content, IsError: true}
+		// Only web_fetch wraps its errors in fetchFailure, so other tools stay
+		// untouched; the fields stay zero unless a real failure carried them.
+		res.FetchClass, res.HTTPStatus = fetchFailureFields(err)
+		return res, nil
 	}
 	return ai.ToolResult{Content: out}, nil
 }

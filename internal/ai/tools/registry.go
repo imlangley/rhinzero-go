@@ -347,17 +347,30 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 			name = call.Name
 		}
 		duration := time.Since(start)
-		c.diag.record(ToolDiagnostic{
+		d := ToolDiagnostic{
 			Name:       name,
 			Status:     s,
 			DurationMS: duration.Milliseconds(),
 			Truncated:  truncated,
 			At:         time.Now(),
-		})
+		}
+		// Fetch metadata exists only on a real web_fetch failure; a success
+		// (including a recovered direct fallback) never carries it, and no
+		// other tool may inject it. The sink re-bounds both values.
+		if s == "error" && name == "web_fetch" {
+			d.FetchClass, d.HTTPStatus = SafeFetchMetadata(result.FetchClass, result.HTTPStatus)
+		}
+		c.diag.record(d)
 		if c.opts.Logger != nil {
-			c.opts.Logger.InfoContext(ctx, "ai_tool_call",
-				"tool", name, "status", s,
-				"duration_ms", duration.Milliseconds(), "truncated", truncated)
+			attrs := []any{"tool", name, "status", s,
+				"duration_ms", duration.Milliseconds(), "truncated", truncated}
+			if d.FetchClass != "" {
+				attrs = append(attrs, "fetch_class", d.FetchClass)
+			}
+			if d.HTTPStatus != 0 {
+				attrs = append(attrs, "http_status", d.HTTPStatus)
+			}
+			c.opts.Logger.InfoContext(ctx, "ai_tool_call", attrs...)
 		}
 		if r != nil {
 			panic(r)

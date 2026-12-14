@@ -621,7 +621,7 @@ func TestAIBridgeVideoEnhanceSendsProviderResult(t *testing.T) {
 	if len(videos) != 1 || !bytes.Equal(videos[0], enhanced) {
 		t.Fatalf("sent videos = %d, want the provider result once", len(videos))
 	}
-	if caps := sent.captionsCopy(); len(caps) != 1 || caps[0] != "Video Ultra HD ready." {
+	if caps := sent.captionsCopy(); len(caps) != 1 || caps[0] != "nih, coba bandingin sama yang tadi 👀" {
 		t.Fatalf("captions = %q", caps)
 	}
 	if len(replies.texts) != 0 {

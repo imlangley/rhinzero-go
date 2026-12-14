@@ -9,11 +9,43 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 )
+
+func TestWebFetchDiagnosticHTTP(t *testing.T) {
+	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "SECRET_BODY", http.StatusTooManyRequests)
+	})
+	var buf bytes.Buffer
+	c.opts.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	res, err := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{
+		Name: "web_fetch", Arguments: json.RawMessage(`{"url":"https://private.example/SECRET_ARG"}`),
+	})
+	if err != nil || !res.IsError || res.Content != "Tool failed: fetch failed (429)" {
+		t.Fatalf("model result changed: %+v, %v", res, err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil || rec["status"] != "error" || rec["fetch_class"] != "gateway_http" || rec["http_status"] != float64(429) {
+		t.Fatalf("missing safe fetch metadata: %v, %v", rec, err)
+	}
+	ring := c.Diagnostics()
+	if len(ring) != 1 || ring[0].Status != "error" || ring[0].FetchClass != "gateway_http" || ring[0].HTTPStatus != 429 {
+		t.Fatalf("ring = %+v, want error/gateway_http/429", ring)
+	}
+	ringJSON, err := json.Marshal(ring)
+	if err != nil {
+		t.Fatalf("marshal ring: %v", err)
+	}
+	for _, marker := range []string{"SECRET", "gate-key", "private.example"} {
+		if strings.Contains(buf.String(), marker) || bytes.Contains(ringJSON, []byte(marker)) {
+			t.Errorf("fetch diagnostics leaked %q", marker)
+		}
+	}
+}
 
 // TestToolDiagnosticsRingBoundedNewestFirst proves the ring keeps only the
 // latest 16 invocations, newest first, with safe fields and no arg/result text.

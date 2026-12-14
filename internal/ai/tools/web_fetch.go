@@ -13,6 +13,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -138,20 +139,24 @@ func runWebFetch(ctx context.Context, c *Catalog, _ ai.ToolContext, rawArgs json
 	defer cancel()
 
 	if len(rawArgs) > webFetchArgsMaxByte {
-		return "", fmt.Errorf("invalid arguments: too large")
+		return "", fetchFail(fetchClassInvalidArgs, 0, fmt.Errorf("invalid arguments: too large"))
 	}
 	opts, err := normalizeWebFetchArgs(rawArgs, c.webFetchURLsMax())
 	if err != nil {
-		return "", err
+		return "", fetchFail(fetchClassInvalidArgs, 0, err)
 	}
 	if len(opts.URLs) == 0 {
-		return "", fmt.Errorf("url or urls required")
+		return "", fetchFail(fetchClassInvalidArgs, 0, fmt.Errorf("url or urls required"))
 	}
 	// v1 executeWebFetch routes a single Jikan API URL into the dedicated
 	// lookup (webTools.js executeJikanUrlFetch) before gateway credentials.
 	if len(opts.URLs) == 1 {
 		if out, isJikan, err := jikanURLBridge(ctx, c, opts.URLs[0]); isJikan {
-			return out, err
+			// A canceled/deadlined caller wins over the lookup path.
+			if err != nil && ctx.Err() != nil {
+				return out, fetchFail(ctxFailureClass(ctx.Err()), 0, err)
+			}
+			return out, fetchFail(fetchClassJikan, 0, err)
 		}
 	}
 	// Validate every original URL before the authenticated batch: a private
@@ -161,12 +166,12 @@ func runWebFetch(ctx context.Context, c *Catalog, _ ai.ToolContext, rawArgs json
 	blocked := 0
 	for _, candidate := range opts.URLs {
 		if err := ctx.Err(); err != nil {
-			return "", fmt.Errorf("tools: %w", err)
+			return "", fetchFail(ctxFailureClass(err), 0, fmt.Errorf("tools: %w", err))
 		}
 		clean, err := ValidatePublicURL(ctx, candidate, c.lookupIP)
 		if err != nil {
 			if cerr := ctx.Err(); cerr != nil {
-				return "", fmt.Errorf("tools: %w", cerr)
+				return "", fetchFail(ctxFailureClass(cerr), 0, fmt.Errorf("tools: %w", cerr))
 			}
 			blocked++
 			continue
@@ -179,10 +184,10 @@ func runWebFetch(ctx context.Context, c *Catalog, _ ai.ToolContext, rawArgs json
 		verified = append(verified, key)
 	}
 	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("tools: %w", err)
+		return "", fetchFail(ctxFailureClass(err), 0, fmt.Errorf("tools: %w", err))
 	}
 	if len(verified) == 0 {
-		return "", fmt.Errorf("Fetch failed: URL itu diblokir demi keamanan (private/localhost/invalid).") //nolint:staticcheck // v1 exact user-facing phrase
+		return "", fetchFail(fetchClassBlocked, 0, fmt.Errorf("Fetch failed: URL itu diblokir demi keamanan (private/localhost/invalid).")) //nolint:staticcheck // v1 exact user-facing phrase
 	}
 
 	// A request that originally carried several URLs keeps the batch/status
@@ -211,10 +216,10 @@ func runWebFetch(ctx context.Context, c *Catalog, _ ai.ToolContext, rawArgs json
 	}
 
 	if strings.TrimSpace(c.opts.APIBaseURL) == "" {
-		return "", fmt.Errorf("API belum di set: RHIN_API_BASE_URL kosong") //nolint:staticcheck // v1 user-facing hint
+		return "", fetchFail(fetchClassConfig, 0, fmt.Errorf("API belum di set: RHIN_API_BASE_URL kosong")) //nolint:staticcheck // v1 user-facing hint
 	}
 	if strings.TrimSpace(c.opts.APIKey) == "" {
-		return "", fmt.Errorf("Fetch unavailable: RHIN_API_KEY not configured") //nolint:staticcheck // v1 exact phrase
+		return "", fetchFail(fetchClassConfig, 0, fmt.Errorf("Fetch unavailable: RHIN_API_KEY not configured")) //nolint:staticcheck // v1 exact phrase
 	}
 
 	if !multiRequest {
@@ -453,16 +458,16 @@ func (c *Catalog) fetchSinglePage(ctx context.Context, safeURL string, opts webF
 				return page, nil
 			}
 			if cerr := ctx.Err(); cerr != nil {
-				return fetchPage{}, fmt.Errorf("tools: %w", cerr)
+				return fetchPage{}, fetchFail(ctxFailureClass(cerr), 0, fmt.Errorf("tools: %w", cerr))
 			}
 		}
 		return fetchPage{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return fetchPage{}, fmt.Errorf("tools: %w", err)
+		return fetchPage{}, fetchFail(ctxFailureClass(err), 0, fmt.Errorf("tools: %w", err))
 	}
 	if !json.Valid(raw) {
-		return fetchPage{}, fmt.Errorf("fetch failed: unreadable gateway response")
+		return fetchPage{}, fetchFail(fetchClassGatewayResp, status, fmt.Errorf("fetch failed: unreadable gateway response"))
 	}
 	content, title, source := gatewayFetchContent(raw)
 	if strings.TrimSpace(content) == "" || isLikelyUnreadableFetchedContent(content) {
@@ -508,11 +513,11 @@ func (c *Catalog) fetchMultiPages(ctx context.Context, verified []string, opts w
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("tools: %w", err)
+		return nil, fetchFail(ctxFailureClass(err), 0, fmt.Errorf("tools: %w", err))
 	}
 	pages, err := extractMultiFetchPages(raw)
 	if err != nil {
-		return nil, fmt.Errorf("fetch failed: unreadable gateway response")
+		return nil, fetchFail(fetchClassGatewayResp, status, fmt.Errorf("fetch failed: unreadable gateway response"))
 	}
 	if len(pages) == 0 {
 		// v1 falls back to bounded single fetches when the batch envelope has
@@ -522,7 +527,7 @@ func (c *Catalog) fetchMultiPages(ctx context.Context, verified []string, opts w
 			return nil, cerr
 		}
 		if len(out) == 0 {
-			return nil, fmt.Errorf("fetch returned no readable content for multi-url request")
+			return nil, fetchFail(fetchClassGatewayResp, status, fmt.Errorf("fetch returned no readable content for multi-url request"))
 		}
 		return out, nil
 	}
@@ -568,7 +573,7 @@ func (c *Catalog) fetchMultiPages(ctx context.Context, verified []string, opts w
 		out = append(out, fetchPage{URL: source, Title: title, Content: content})
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("fetch returned no readable content for multi-url request")
+		return nil, fetchFail(fetchClassGatewayResp, status, fmt.Errorf("fetch returned no readable content for multi-url request"))
 	}
 	return out, nil
 }
@@ -581,12 +586,12 @@ func (c *Catalog) fetchEachPage(ctx context.Context, verified []string, opts web
 	out := make([]fetchPage, 0, len(verified))
 	for _, one := range verified {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("tools: %w", err)
+			return nil, fetchFail(ctxFailureClass(err), 0, fmt.Errorf("tools: %w", err))
 		}
 		page, err := c.fetchSinglePage(ctx, one, opts)
 		if err != nil {
 			if cerr := ctx.Err(); cerr != nil {
-				return nil, fmt.Errorf("tools: %w", cerr)
+				return nil, fetchFail(ctxFailureClass(cerr), 0, fmt.Errorf("tools: %w", cerr))
 			}
 			continue
 		}
@@ -595,7 +600,7 @@ func (c *Catalog) fetchEachPage(ctx context.Context, verified []string, opts web
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("tools: %w", err)
+		return nil, fetchFail(ctxFailureClass(err), 0, fmt.Errorf("tools: %w", err))
 	}
 	return out, nil
 }
@@ -663,20 +668,32 @@ func (c *Catalog) joinFetchBlocks(blocks []string, verified []string, read []boo
 func (c *Catalog) webFetchPost(ctx context.Context, body map[string]any, timeout time.Duration) ([]byte, int, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return nil, -1, fmt.Errorf("fetch failed: invalid request")
+		return nil, -1, fetchFail(fetchClassInvalidArgs, 0, fmt.Errorf("fetch failed: invalid request"))
 	}
 	raw, status, err := gatewayPost(ctx, c, "/web/fetch", payload, timeout, webFetchGatewayMaxByte)
 	if err != nil {
 		// Keep the HTTP status and wrap the cause so errors.Is still matches
-		// cancel/deadline/overflow; never echo the body or user URL.
+		// cancel/deadline/overflow; never echo the body or user URL. A canceled
+		// caller or elapsed deadline wins over the transport/response shape;
+		// the model-visible message stays byte-identical either way.
+		class := fetchClassGatewayNet
 		if status > 0 {
-			return nil, status, fmt.Errorf("fetch failed (%d): %w", status, err)
+			class = fetchClassGatewayResp
 		}
-		return nil, status, err
+		switch {
+		case ctx.Err() != nil:
+			class = ctxFailureClass(ctx.Err())
+		case errors.Is(err, context.DeadlineExceeded):
+			class = fetchClassTimeout
+		}
+		if status > 0 {
+			return nil, status, fetchFail(class, status, fmt.Errorf("fetch failed (%d): %w", status, err))
+		}
+		return nil, status, fetchFail(class, 0, err)
 	}
 	// A non-2xx body is not evidence even if it looks like a page.
 	if status < 200 || status >= 300 {
-		return nil, status, fmt.Errorf("fetch failed (%d)", status)
+		return nil, status, fetchFail(fetchClassGatewayHTTP, status, fmt.Errorf("fetch failed (%d)", status))
 	}
 	return raw, status, nil
 }
@@ -707,21 +724,33 @@ func (c *Catalog) fetchDirectHTMLFallback(ctx context.Context, safeURL string) (
 
 func (c *Catalog) fetchDirectHTMLPage(ctx context.Context, safeURL string) (fetchPage, error) {
 	if err := ctx.Err(); err != nil {
-		return fetchPage{}, fmt.Errorf("tools: %w", err)
+		return fetchPage{}, fetchFail(ctxFailureClass(err), 0, fmt.Errorf("tools: %w", err))
 	}
 	dctx, cancel := context.WithTimeout(ctx, webFetchDirectTimeout)
 	defer cancel()
 	page, contentType, ferr := safeFetchHTML(dctx, c, safeURL, webFetchDirectMaxByte)
 	if ferr != nil {
-		return fetchPage{}, ferr
+		// Order matters: a completed non-2xx response is the real cause and
+		// keeps its origin status; a canceled caller is never called a timeout.
+		var se *httpStatusError
+		switch {
+		case errors.As(ferr, &se):
+			return fetchPage{}, fetchFail(fetchClassDirectHTTP, se.code, ferr)
+		case ctx.Err() != nil:
+			return fetchPage{}, fetchFail(ctxFailureClass(ctx.Err()), 0, ferr)
+		case dctx.Err() != nil:
+			return fetchPage{}, fetchFail(fetchClassTimeout, 0, ferr)
+		default:
+			return fetchPage{}, fetchFail(fetchClassDirect, 0, ferr)
+		}
 	}
 	ct := strings.ToLower(strings.TrimSpace(contentType))
 	if ct != "" && !strings.Contains(ct, "html") && !strings.Contains(ct, "text/") {
-		return fetchPage{}, fmt.Errorf("page had no readable content")
+		return fetchPage{}, fetchFail(fetchClassDirect, 0, fmt.Errorf("page had no readable content"))
 	}
 	text, ok := readableHTML(string(page))
 	if !ok {
-		return fetchPage{}, fmt.Errorf("page had no readable content")
+		return fetchPage{}, fetchFail(fetchClassDirect, 0, fmt.Errorf("page had no readable content"))
 	}
 	title := "Fetched page"
 	if u, err := url.Parse(safeURL); err == nil && u.Hostname() != "" {

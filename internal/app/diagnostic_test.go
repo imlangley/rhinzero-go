@@ -422,6 +422,41 @@ func TestDiagnosticHandlerCreditOutcome(t *testing.T) {
 	}
 }
 
+// TestDiagnosticHandlerFetchMetadata proves the ai_tool_call fetch class and
+// HTTP status are recorded as safe scalars while a URL-ish attribute is
+// dropped by the allowlist.
+func TestDiagnosticHandlerFetchMetadata(t *testing.T) {
+	dir := t.TempDir()
+	rec, err := diagnostics.Open(dir)
+	if err != nil {
+		t.Fatalf("open recorder: %v", err)
+	}
+	t.Cleanup(func() { _ = rec.Close() })
+	logger := slog.New(newDiagHandler(slog.NewTextHandler(io.Discard, nil), rec))
+	ctx := diagnostics.WithTrace(context.Background(), diagnostics.Trace{Chat: "chathash", Sender: "senderhash", RequestID: "F1"})
+	logger.InfoContext(ctx, "ai_tool_call", "tool", "web_fetch", "status", "error",
+		"fetch_class", "gateway_http", "http_status", 429, "url", "https://secret.example/SECRET")
+	ev := findEvent(readDiag(t, dir), "runtime", "F1")
+	if ev == nil {
+		t.Fatal("ai_tool_call runtime event not captured")
+	}
+	meta, _ := ev["meta"].(map[string]any)
+	if meta == nil || meta["fetch_class"] != "gateway_http" || meta["http_status"] != "429" {
+		t.Fatalf("fetch meta = %v, want class/status", ev["meta"])
+	}
+	if _, ok := meta["url"]; ok {
+		t.Fatalf("non-allowlisted url attribute was stored: %v", meta)
+	}
+	if strings.Contains(readRaw(t, dir), "secret.example") {
+		t.Fatal("fetch diagnostics retained the URL")
+	}
+	logger.InfoContext(ctx, "ai_tool_call", "tool", "web_fetch", "status", "error",
+		"fetch_class", "SECRET_CLASS", "http_status", "SECRET_STATUS")
+	if strings.Contains(readRaw(t, dir), "SECRET_") {
+		t.Fatal("unvalidated fetch metadata in recorder")
+	}
+}
+
 // TestDiagnosticHandlerIgnoresUntraced proves a runtime log line with no trace
 // is never stored (no fabricated interaction).
 func TestDiagnosticHandlerIgnoresUntraced(t *testing.T) {

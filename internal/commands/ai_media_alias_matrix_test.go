@@ -53,7 +53,7 @@ func TestAIParityMediaAliasDispatchMatrix(t *testing.T) {
 		{"transcribe audio2text audio2txt", "text", ingest.MediaAudio, 5},
 		{"whatmusic", "text", ingest.MediaAudio, 5},
 		{"musixsearch searchmusic searchsong musicrecognition", "text", ingest.MediaAudio, 1},
-		{"vhd videoenhance videohd enhancevideo", "video", ingest.MediaVideo, 20},
+		{"vhd videoenhance videohd enhancevideo vidhd hdvid hdvideo videoenhancer upscalevideo videoupscale jernihkanvideo jernihinvideo", "video", ingest.MediaVideo, 20},
 	} {
 		for _, alias := range strings.Fields(tc.aliases) {
 			t.Run(alias, func(t *testing.T) {

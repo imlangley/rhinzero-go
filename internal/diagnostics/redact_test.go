@@ -55,6 +55,14 @@ func TestSanitizeTextMalformedQuery(t *testing.T) {
 	}
 }
 
+func TestSanitizeWarnConfirmation(t *testing.T) {
+	id := "!warn_confirm Zq49TRtcVsjvtRgup1tUOg"
+	ev := sanitizeEvent(Event{Content: &Content{Text: id, Buttons: []Button{{ID: id, Label: "Kick"}}}})
+	if ev.Content.Text != "!warn_confirm "+redacted || ev.Content.Buttons[0].ID != ev.Content.Text || ev.Content.Buttons[0].Label != "Kick" {
+		t.Fatal("warn tap should retain its command and label but not its one-use token")
+	}
+}
+
 func TestSanitizeAllFields(t *testing.T) {
 	ev := sanitizeEvent(Event{
 		Chat:      "sk-aaaaaaaaaaaa",

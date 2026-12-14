@@ -224,6 +224,15 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 			row := fmt.Sprintf("%s · %s · %dms",
 				diagCleanToken(t.Name, diagMaxName, "unknown"),
 				diagCleanStatus(t.Status), t.DurationMS)
+			if t.Name == "web_fetch" && t.Status == "error" {
+				class, code := tools.SafeFetchMetadata(t.FetchClass, t.HTTPStatus)
+				if class != "" {
+					row += " · " + class
+				}
+				if code != 0 {
+					row += fmt.Sprintf(" · HTTP %d", code)
+				}
+			}
 			if t.Truncated {
 				row += " · terpotong"
 			}

@@ -13,10 +13,13 @@ const toolDiagnosticRing = 16
 
 // ToolDiagnostic is one safe tool-call outcome: catalog name (or "unknown"),
 // fixed status, duration, truncation flag and completion time. It never holds
-// arguments, results, errors, URLs or JIDs.
+// arguments, results, errors, URLs or JIDs. A web_fetch failure may add its
+// fixed class and, when one was observed, the HTTP status.
 type ToolDiagnostic struct {
 	Name       string
 	Status     string
+	FetchClass string `json:",omitempty"` // fixed web_fetch failure class
+	HTTPStatus int    `json:",omitempty"` // observed HTTP status, 100-599
 	DurationMS int64
 	Truncated  bool
 	At         time.Time

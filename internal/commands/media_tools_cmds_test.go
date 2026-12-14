@@ -229,6 +229,8 @@ func TestMediaToolsAliasesMatchV1(t *testing.T) {
 		"remini": "remini", "hd": "remini",
 		"enhance": "enhance", "upscale": "enhance",
 		"vhd": "vhd", "videoenhance": "vhd", "videohd": "vhd", "enhancevideo": "vhd",
+		"vidhd": "vhd", "hdvid": "vhd", "hdvideo": "vhd", "videoenhancer": "vhd",
+		"upscalevideo": "vhd", "videoupscale": "vhd", "jernihkanvideo": "vhd", "jernihinvideo": "vhd",
 		"removebg": "removebg", "rbg": "removebg", "rmbg": "removebg",
 		"objectdetection": "objectdetection",
 		"img2prompt":      "img2prompt", "tomprompt": "img2prompt", "imgtoprompt": "img2prompt",
@@ -680,6 +682,158 @@ func TestVideoEnhanceProviderSendFailure(t *testing.T) {
 	err := h.m.videoEnhanceCmd()(context.Background(), cc)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want errors.Is the transport cause", err)
+	}
+}
+
+// TestVideoEnhanceUsageUsesTypedAliasAndPrefix: a guessable alias must read
+// back with the user's own prefix/spelling in two plain sentences, promise
+// no Ultra HD, and stay out of the 32 MiB output detail and the alias catalog.
+func TestVideoEnhanceUsageUsesTypedAliasAndPrefix(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cc := h.cc("vidhd", ingest.MediaImage, "") // wrong kind for a video tool
+	cc.Envelope.Prefix = "!"
+	hint := requireUsage(t, h.m.videoEnhanceCmd()(context.Background(), cc))
+	for _, want := range []string{"!vidhd", "reply videonya pakai", "atau tulis di caption, ya.", "kebesaran", "potong dulu", "maks 16 MiB"} {
+		if !strings.Contains(hint.Message, want) {
+			t.Fatalf("hint %q missing %q", hint.Message, want)
+		}
+	}
+	for _, banned := range []string{"Ultra HD", "32 MiB", "!vhd", "hasil olahan"} {
+		if strings.Contains(hint.Message, banned) {
+			t.Fatalf("hint must not promise/list %q: %q", banned, hint.Message)
+		}
+	}
+	if h.downloads != 0 || h.gets != 0 || len(h.postBodies) != 0 {
+		t.Fatalf("wrong-kind alias touched work: downloads=%d gets=%d posts=%d", h.downloads, h.gets, len(h.postBodies))
+	}
+
+	h2 := newMediaToolsHarness(t)
+	h2.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return make([]byte, maxMediaToolVideoBytes+1), "video/mp4", nil
+	}
+	cc2 := h2.cc("jernihinvideo", ingest.MediaVideo, "")
+	cc2.Envelope.Prefix = "/"
+	hint2 := requireUsage(t, h2.m.videoEnhanceCmd()(context.Background(), cc2))
+	if !strings.Contains(hint2.Message, "/jernihinvideo") || !strings.Contains(hint2.Message, "maks 16 MiB") {
+		t.Fatalf("oversize alias hint = %q", hint2.Message)
+	}
+	if h2.gets != 0 || len(h2.postBodies) != 0 {
+		t.Fatal("oversize alias must fail before any provider call")
+	}
+}
+
+// TestVideoEnhanceRejectsOversizeWAInputMetadata proves the pre-download
+// FileLength gate: an attached or quoted WA video over 16 MiB is one usage
+// hint naming the real inbound limit, with zero download/provider work.
+func TestVideoEnhanceRejectsOversizeWAInputMetadata(t *testing.T) {
+	oversize := uint64(MaxInboundVideoBytes + 1)
+	for _, tc := range []struct {
+		name   string
+		quoted bool
+	}{
+		{"attached", false},
+		{"quoted", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			cc := h.cc("vidhd", ingest.MediaVideo, "")
+			if tc.quoted {
+				cc.Envelope.Quoted = &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaVideo, Size: oversize}}
+			} else {
+				cc.Envelope.Media.Size = oversize
+			}
+			hint := requireUsage(t, h.m.videoEnhanceCmd()(context.Background(), cc))
+			if !strings.Contains(hint.Message, "16 MiB") {
+				t.Fatalf("metadata hint = %q, want the 16 MiB inbound limit", hint.Message)
+			}
+			if !strings.Contains(hint.Message, "kebesaran") {
+				t.Fatalf("metadata hint = %q, must say the video is too big", hint.Message)
+			}
+			if h.downloads != 0 || h.gets != 0 || len(h.postBodies) != 0 {
+				t.Fatalf("oversize WA metadata did work: downloads=%d gets=%d posts=%d", h.downloads, h.gets, len(h.postBodies))
+			}
+			if cc.MediaFailed() {
+				t.Error("oversize WA metadata is a usage miss, not a media failure")
+			}
+		})
+	}
+}
+
+// TestVideoEnhanceChainedArtifactKeeps32MibCap proves the 16 MiB gate applies
+// only to WA FileLength metadata: a trusted chained artifact above 16 MiB
+// still runs through the unchanged 32 MiB provider/result cap.
+func TestVideoEnhanceChainedArtifactKeeps32MibCap(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	// Only the trusted *metadata* exceeds 16 MiB; the fake bytes stay tiny so
+	// the test proves the exemption without allocating 16 MiB.
+	metaSize := uint64(MaxInboundVideoBytes + 1)
+	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		h.downloads++
+		return toolVideo(), "video/mp4", nil
+	}
+	ctx := dispatch.WithTrustedInput(context.Background(), dispatch.TrustedInput{
+		Media: &ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: metaSize},
+	})
+	cc := h.cc("vhd", ingest.MediaVideo, "")
+	cc.Envelope.Media.Size = metaSize
+	if err := h.m.videoEnhanceCmd()(ctx, cc); err != nil {
+		t.Fatalf("chained artifact above 16 MiB must stay eligible: %v", err)
+	}
+	if h.downloads != 1 || len(h.media.videos) != 1 {
+		t.Fatalf("downloads=%d videos=%d, want the chained video enhanced once", h.downloads, len(h.media.videos))
+	}
+}
+
+// TestVideoEnhanceAliasNoWorkFullRefundThroughDispatcher: one typed alias goes
+// through the REAL dispatcher with fake provider/media seams; a no-media miss
+// is one hint, zero provider work, balance back in full, no command count.
+func TestVideoEnhanceAliasNoWorkFullRefundThroughDispatcher(t *testing.T) {
+	h := newHarness(t)
+	mh := newMediaToolsHarness(t)
+	reg := dispatch.NewRegistry()
+	if err := registerMediaToolsSpecs(reg, mh.m); err != nil {
+		t.Fatal(err)
+	}
+	d := &dispatch.Dispatcher{Router: reg.Freeze(), DB: h.deps.DB, Credits: h.deps.Credits,
+		Reply: h.msgr, Deduper: ingest.NewDeduper(0, 0, 0)}
+	if _, err := h.deps.DB.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.deps.DB.AddCredits(context.Background(), userJID, 100); err != nil {
+		t.Fatal(err)
+	}
+	before, err := h.deps.DB.GetProfile(context.Background(), credits.CanonicalUserJID(userJID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := converterEnvelope("vidhd", ingest.MediaNone, nil, "")
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultOK {
+		t.Fatalf("dispatch = %v, want OK (usage is a served outcome)", got)
+	}
+	after, err := h.deps.DB.GetProfile(context.Background(), credits.CanonicalUserJID(userJID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Credits != before.Credits {
+		t.Fatalf("credits %d -> %d, want unchanged (refund of the real 20 lease)", before.Credits, after.Credits)
+	}
+	if after.CommandCount != before.CommandCount {
+		t.Fatalf("command counter %d -> %d, want unchanged on a usage miss", before.CommandCount, after.CommandCount)
+	}
+	var lCost, lRefunded int64
+	var lStatus, lTrigger string
+	if err := h.deps.DB.QueryRow(`SELECT command, cost, refunded, status FROM credit_transactions`).Scan(&lTrigger, &lCost, &lRefunded, &lStatus); err != nil {
+		t.Fatalf("ledger: %v", err)
+	}
+	if lTrigger != "vidhd" || lCost != 20 || lRefunded != 20 || lStatus != "refunded" {
+		t.Fatalf("ledger = %s/%d/refunded=%d/%s, want vidhd/20/20/refunded", lTrigger, lCost, lRefunded, lStatus)
+	}
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], ".vidhd") {
+		t.Fatalf("replies = %v, want one typed-alias hint", h.msgr.replies)
+	}
+	if mh.downloads != 0 || mh.gets != 0 || len(mh.postBodies) != 0 || len(mh.media.videos) != 0 {
+		t.Fatalf("no-work alias did work: downloads=%d gets=%d posts=%d videos=%d",
+			mh.downloads, mh.gets, len(mh.postBodies), len(mh.media.videos))
 	}
 }
 
@@ -1394,6 +1548,8 @@ func TestMediaToolsTypedTriggerCosts(t *testing.T) {
 		"remini": 8, "hd": 8,
 		"enhance": 8, "upscale": 8,
 		"vhd": 20, "videoenhance": 20, "videohd": 20, "enhancevideo": 20,
+		"vidhd": 20, "hdvid": 20, "hdvideo": 20, "videoenhancer": 20,
+		"upscalevideo": 20, "videoupscale": 20, "jernihkanvideo": 20, "jernihinvideo": 20,
 		"removebg": 8, "rbg": 1, "rmbg": 1,
 		"objectdetection": 5,
 		"img2prompt":      1, "tomprompt": 1, "imgtoprompt": 1, "imagetoprompt": 1, "image2prompt": 1,

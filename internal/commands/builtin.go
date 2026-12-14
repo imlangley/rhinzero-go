@@ -139,6 +139,14 @@ type Deps struct {
 	// Confirms owns one-tap Ya/Batal confirmations (bulk AI reset, AI group
 	// mutations). nil → those surfaces answer an honest "belum tersedia" hint.
 	Confirms *Confirms
+	// OwnerCheck answers whether one identity is a bot owner. It lets the manual
+	// warn family protect owner targets; nil leaves that check off (never grants
+	// an owner claim).
+	OwnerCheck func(senderJID, senderLID string) bool
+	// warnTokens is the lazy, bounded RAM store for manual-warn decisions. One
+	// Deps owns one store; a restart drops every pending prompt safely.
+	warnTokens     *manualWarnTokens
+	warnTokensOnce sync.Once
 	// RunAIReset runs one chat's AI reset as a real barrier: queued/in-flight AI
 	// work for that chat finishes first, then the reset runs, and the call
 	// returns only after it completed (or with an honest error). nil → bulk

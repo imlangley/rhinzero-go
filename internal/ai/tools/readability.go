@@ -45,7 +45,8 @@ func safeFetchHTML(ctx context.Context, c *Catalog, rawURL string, maxBytes int)
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-		return nil, "", fmt.Errorf("tools: HTTP %d", resp.StatusCode)
+		// Typed so the direct fetch keeps its origin status for diagnostics.
+		return nil, "", &httpStatusError{code: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
