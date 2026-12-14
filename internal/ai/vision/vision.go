@@ -11,13 +11,14 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 )
 
 // MaxImageBytes is the hard cap for one vision/edit image input (8 MiB
 // default; WA media can exceed it and must be rejected before base64
-// inflation).
-const MaxImageBytes = 8 << 20
+// inflation). It is the shared AI vision bound, not a per-feature guess.
+const MaxImageBytes = media.MaxVisionBytes
 
 // MaxImageDimension is the pixel cap per side. media/image.DecodeBounded
 // checks it from the header BEFORE allocating the pixel buffer, so a crafted
@@ -44,7 +45,7 @@ func ValidateImage(data []byte, declaredMime string) (string, error) {
 		return "", errors.New("vision: empty image")
 	}
 	if len(data) > MaxImageBytes {
-		return "", fmt.Errorf("vision: image exceeds %d bytes", MaxImageBytes)
+		return "", fmt.Errorf("vision: image too large: %w", media.TooLarge(uint64(len(data)), MaxImageBytes))
 	}
 	_, format, err := mediaimage.DecodeBounded(bytes.NewReader(data), MaxImageBytes, MaxImageDimension)
 	if err != nil {

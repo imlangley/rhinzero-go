@@ -19,12 +19,15 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // Limits mirror v1 pdfTools.js exactly (lines 6-12).
 const (
-	// MaxPDFBytes is MAX_PDF_BUFFER_BYTES (15 MiB).
-	MaxPDFBytes = 15 << 20
+	// MaxPDFBytes is MAX_PDF_BUFFER_BYTES (15 MiB). The shared media value
+	// keeps every PDF consumer on one number.
+	MaxPDFBytes = media.MaxPDFBytes
 	// MaxParsePages is MAX_PDF_PARSE_PAGES: the default read window (1-25).
 	MaxParsePages = 25
 	// MaxExplicitRangePages is MAX_PDF_EXPLICIT_RANGE_PAGES: the hard clamp
@@ -367,7 +370,7 @@ func ValidatePDF(data []byte) error {
 		return ErrEmpty
 	}
 	if len(data) > MaxPDFBytes {
-		return ErrTooLarge
+		return fmt.Errorf("%w: %w", ErrTooLarge, media.TooLarge(uint64(len(data)), MaxPDFBytes))
 	}
 	if !IsPDFBuffer(data) {
 		return ErrNotPDF

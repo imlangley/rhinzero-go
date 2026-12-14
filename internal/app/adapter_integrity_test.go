@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
@@ -290,49 +289,51 @@ func TestForgetOnBotLeaveLIDIdentity(t *testing.T) {
 // ── downloadMedia bounds ────────────────────────────────────────────────────
 
 // TestDownloadMediaRejectsOversizeByMetadata proves an over-cap FileLength is
-// refused BEFORE the download seam runs (DownloadAny allocates up front).
+// refused BEFORE any fetch (and before a temp file is created), so a declared
+// huge payload never reaches the downloader.
 func TestDownloadMediaRejectsOversizeByMetadata(t *testing.T) {
 	called := false
 	w := &waAdapter{download: func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		called = true
 		return pngPayload, nil
 	}}
+	declared := uint64(media.MaxInlineBytes) + 1
 	env := ingest.Envelope{
 		MessageID: "m1",
-		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: 17 << 20},
+		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: declared},
 		Raw:       &waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: proto.String("/v1/media/fake-oversize")}},
 	}
 	_, _, err := w.downloadMedia(context.Background(), env)
 	if err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("err = %v, want a too-large rejection", err)
 	}
-	var tooLarge *commands.MediaTooLargeError
-	if !errors.As(err, &tooLarge) || tooLarge.Size != 17<<20 || tooLarge.Cap != 16<<20 {
-		t.Fatalf("typed cause = %+v, want 17 MiB over the 16 MiB video cap", tooLarge)
+	var tooLarge *media.SizeError
+	if !errors.As(err, &tooLarge) || tooLarge.Size != declared || tooLarge.Cap != int64(media.MaxInlineBytes) {
+		t.Fatalf("typed cause = %+v, want %d bytes over the %d byte inline cap", tooLarge, declared, int64(media.MaxInlineBytes))
 	}
 	if called {
 		t.Fatal("download ran despite oversize metadata")
 	}
 }
 
-// TestDownloadMediaRejectsOversizeByLength proves the fetched size is re-checked
-// even when the declared metadata lied (a too-small FileLength).
+// TestDownloadMediaRejectsOversizeByLength proves the real fetched size is
+// re-checked through downloadMedia even when the declared metadata lied (a
+// too-small FileLength). A sticker's WA cap is small enough to allocate the
+// over-cap body, so this runs the live selection path instead of a seam.
 func TestDownloadMediaRejectsOversizeByLength(t *testing.T) {
+	actual := make([]byte, int(media.MaxStickerStaticBytes)+1)
 	w := &waAdapter{download: func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
-		return make([]byte, (16<<20)+1), nil
+		return actual, nil
 	}}
 	env := ingest.Envelope{
 		MessageID: "m1",
-		Media:     ingest.MediaInfo{Kind: ingest.MediaAudio, MimeType: "audio/mpeg", Size: 10},
-		Raw:       &waE2E.Message{AudioMessage: &waE2E.AudioMessage{DirectPath: proto.String("/v1/media/fake-audio")}},
+		Media:     ingest.MediaInfo{Kind: ingest.MediaSticker, MimeType: "image/webp", Size: 10},
+		Raw:       &waE2E.Message{StickerMessage: &waE2E.StickerMessage{DirectPath: proto.String("/v1/media/fake-sticker")}},
 	}
 	_, _, err := w.downloadMedia(context.Background(), env)
-	if err == nil || !strings.Contains(err.Error(), "too large") {
-		t.Fatalf("err = %v, want a too-large rejection on actual length", err)
-	}
-	var tooLarge *commands.MediaTooLargeError
-	if !errors.As(err, &tooLarge) || tooLarge.Size != (16<<20)+1 || tooLarge.Cap != 16<<20 {
-		t.Fatalf("typed cause = %+v, want the fetched %d bytes over the 16 MiB cap", tooLarge, (16<<20)+1)
+	var tooLarge *media.SizeError
+	if !errors.As(err, &tooLarge) || tooLarge.Size != uint64(len(actual)) || tooLarge.Cap != int64(media.MaxStickerStaticBytes) || tooLarge.Minimum {
+		t.Fatalf("err = %v, want the fetched %d bytes over the %d byte sticker cap", err, len(actual), int64(media.MaxStickerStaticBytes))
 	}
 }
 
@@ -367,22 +368,26 @@ func TestDownloadMediaMagicMimeAuthoritative(t *testing.T) {
 }
 
 // TestMediaSizeCapTable pins the per-kind caps so a future kind cannot silently
-// become unbounded.
+// become unbounded: generic inline kinds share the 100 MB inline cap, stickers
+// keep the WA sticker caps, and documents/unknown kinds take the 200 MB
+// one-payload RAM cap.
 func TestMediaSizeCapTable(t *testing.T) {
+	inline := int64(media.MaxInlineBytes)
+	document := int64(media.MaxDownloadBytes)
 	cases := []struct {
 		kind ingest.MediaKind
 		want int64
 	}{
-		{ingest.MediaImage, 8 << 20},
-		{ingest.MediaSticker, 8 << 20},
-		{ingest.MediaAnimatedSticker, 8 << 20},
-		{ingest.MediaVideo, 16 << 20},
-		{ingest.MediaGif, 16 << 20},
-		{ingest.MediaAudio, 16 << 20},
-		{ingest.MediaVoiceNote, 16 << 20},
-		{ingest.MediaDocument, 32 << 20},
-		{ingest.MediaContact, 32 << 20},
-		{ingest.MediaNone, 32 << 20},
+		{ingest.MediaImage, inline},
+		{ingest.MediaSticker, int64(media.MaxStickerStaticBytes)},
+		{ingest.MediaAnimatedSticker, int64(media.MaxStickerAnimatedBytes)},
+		{ingest.MediaVideo, inline},
+		{ingest.MediaGif, inline},
+		{ingest.MediaAudio, inline},
+		{ingest.MediaVoiceNote, inline},
+		{ingest.MediaDocument, document},
+		{ingest.MediaContact, document},
+		{ingest.MediaNone, document},
 	}
 	for _, tc := range cases {
 		if got := mediaSizeCap(tc.kind); got != tc.want {
@@ -449,20 +454,100 @@ func TestSendDocumentRoutesToSender(t *testing.T) {
 	}
 }
 
-// TestSendImageAndAudioRejectOversize proves both inline kinds share the 16 MiB
-// cap at the adapter boundary (shared wa validation enforces it again).
+// Above the buffered document ceiling neither inline nor fallback is possible.
 func TestSendImageAndAudioRejectOversize(t *testing.T) {
-	oversize := make([]byte, int64(media.MaxInlineImageAudioBytes)+1)
+	oversize := make([]byte, media.MaxDownloadBytes+1)
 	w := &waAdapter{sendMedia: func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error) {
 		t.Fatal("oversize payload reached the sender")
 		return wapkg.SendResult{}, nil
 	}}
-	if err := w.SendImage(context.Background(), "120363021212121212@g.us", "", "", oversize); err == nil || !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("oversize image err = %v, want exceeds", err)
+	const chat = "120363021212121212@g.us"
+	for kind, err := range map[string]error{
+		"image": w.SendImage(context.Background(), chat, "", "", oversize),
+		"audio": w.SendAudio(context.Background(), chat, "", oversize, false),
+	} {
+		var size *media.SizeError
+		if !errors.As(err, &size) || size.Size != uint64(len(oversize)) || size.Cap != media.MaxDownloadBytes {
+			t.Fatalf("oversize %s: %v", kind, err)
+		}
 	}
-	if err := w.SendAudio(context.Background(), "120363021212121212@g.us", "", oversize, false); err == nil || !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("oversize audio err = %v, want exceeds", err)
+}
+
+func TestInlineMediaDelegatesSharedPolicy(t *testing.T) {
+	chat := "120363021212121212@g.us"
+
+	// The policy seam is exactly the shared caps; a lane that widens one of them
+	// has to touch internal/media, not the adapter.
+	for name, cap := range map[string]int64{
+		"video": media.MaxInlineVideoBytes, "image/audio": media.MaxInlineImageAudioBytes,
+	} {
+		if cap != media.MaxInlineBytes {
+			t.Fatalf("inline %s cap %d diverged from %d", name, cap, media.MaxInlineBytes)
+		}
 	}
+	if media.MaxDownloadBytes > media.MaxDocumentBytes {
+		t.Fatalf("buffered document cap %d exceeds the streamed ceiling %d", media.MaxDownloadBytes, media.MaxDocumentBytes)
+	}
+
+	t.Run("inline spec carries the sniffed mime", func(t *testing.T) {
+		var seen, sent wapkg.MediaSpec
+		w := &waAdapter{
+			normalizeMedia: func(s wapkg.MediaSpec) (wapkg.MediaSpec, error) {
+				seen = s
+				return s, nil
+			},
+			sendMedia: func(_ context.Context, _ types.JID, s wapkg.MediaSpec) (wapkg.SendResult, error) {
+				sent = s
+				return wapkg.SendResult{}, nil
+			},
+		}
+		img := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0}
+		if err := w.SendImage(context.Background(), chat, "", "cap", img); err != nil {
+			t.Fatal(err)
+		}
+		if seen.Kind != wapkg.MediaKindImage || seen.MimeType != "image/png" {
+			t.Fatalf("normalizer saw %+v, want the sniffed image spec", seen)
+		}
+		if sent.Kind != wapkg.MediaKindImage || sent.Caption != "cap" || len(sent.Data) != len(img) {
+			t.Fatalf("sent = %+v, want the unchanged inline spec", sent)
+		}
+	})
+
+	t.Run("document fallback is sent as returned", func(t *testing.T) {
+		var sent wapkg.MediaSpec
+		w := &waAdapter{
+			normalizeMedia: func(s wapkg.MediaSpec) (wapkg.MediaSpec, error) {
+				s.Kind = wapkg.MediaKindDocument
+				s.FileName = "image.png"
+				return s, nil
+			},
+			sendMedia: func(_ context.Context, _ types.JID, s wapkg.MediaSpec) (wapkg.SendResult, error) {
+				sent = s
+				return wapkg.SendResult{}, nil
+			},
+		}
+		if err := w.SendImage(context.Background(), chat, "", "cap", []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0}); err != nil {
+			t.Fatal(err)
+		}
+		if sent.Kind != wapkg.MediaKindDocument || sent.FileName != "image.png" || sent.Caption != "cap" {
+			t.Fatalf("sent = %+v, want the policy's document spec", sent)
+		}
+	})
+
+	t.Run("policy refusal is not sent", func(t *testing.T) {
+		refused := media.TooLarge(200_000_001, int64(media.MaxDownloadBytes))
+		w := &waAdapter{
+			normalizeMedia: func(wapkg.MediaSpec) (wapkg.MediaSpec, error) { return wapkg.MediaSpec{}, refused },
+			sendMedia: func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error) {
+				t.Fatal("refused media reached the sender")
+				return wapkg.SendResult{}, nil
+			},
+		}
+		err := w.SendVideo(context.Background(), chat, "", "", []byte{0, 0, 0, 0x20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})
+		if !errors.Is(err, refused) {
+			t.Fatalf("err = %v, want the policy cause", err)
+		}
+	})
 }
 
 // TestResolveDocumentMime proves a positive magic-byte match corrects a wrong
@@ -781,7 +866,8 @@ func TestSendMenuMediaBoundAndSniff(t *testing.T) {
 }
 
 // TestSendVideoGifRejectsNonMP4 proves a non-MP4 payload cannot claim the GIF
-// playback flag, and an oversize body is refused before the upload.
+// playback flag. The oversize boundary is pinned by TestInlineMediaPlanBoundaries
+// (a >100 MB payload would need that allocation just to reach the guard).
 func TestSendVideoGifRejectsNonMP4(t *testing.T) {
 	w := &waAdapter{sendMedia: func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error) {
 		t.Fatal("sendMedia called for invalid gif input")
@@ -790,8 +876,8 @@ func TestSendVideoGifRejectsNonMP4(t *testing.T) {
 	if err := w.SendVideoGif(context.Background(), "120363021212121212@g.us", "", []byte("GIF89a-not-mp4")); err == nil || !strings.Contains(err.Error(), "not an MP4") {
 		t.Fatalf("err = %v, want non-MP4 rejection", err)
 	}
-	if err := w.SendVideoGif(context.Background(), "120363021212121212@g.us", "", make([]byte, (16<<20)+1)); err == nil || !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("err = %v, want oversize rejection", err)
+	if err := w.SendVideoGif(context.Background(), "120363021212121212@g.us", "", nil); err == nil || !strings.Contains(err.Error(), "empty payload") {
+		t.Fatalf("err = %v, want empty payload rejection", err)
 	}
 }
 

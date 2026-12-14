@@ -39,6 +39,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/relay"
@@ -48,22 +49,14 @@ import (
 const (
 	// maxMediaToolJSON bounds every provider JSON/text reply in this family.
 	maxMediaToolJSON = 1 << 20
-	// maxMediaToolImageBytes bounds one image: both the uploaded input and the
-	// provider's result download (WA image cap).
-	maxMediaToolImageBytes = 16 << 20
-	// MaxInboundVideoBytes is the WA inbound video cap the adapter enforces
-	// (internal/app mediaSizeCap). It bounds attached/quoted WA metadata BEFORE
-	// download and, for a non-trusted source, the fetched bytes too; the
-	// provider/result and chained-artifact cap stays maxMediaToolVideoBytes
-	// (32 MiB).
-	MaxInboundVideoBytes = 16 << 20
-	// maxMediaToolVideoBytes bounds one video from the provider/chain result;
-	// it is deliberately wider than the WA inbound cap above.
-	maxMediaToolVideoBytes = 32 << 20
-	// maxMediaToolAudioBytes bounds one audio upload (WA audio/voice cap).
-	maxMediaToolAudioBytes = 16 << 20
-	// maxVideoEnhanceStreamBytes bounds the whole NDJSON/SSE event stream.
-	maxVideoEnhanceStreamBytes = 8 << 20
+	// MaxInboundVideoBytes is `.vhd`'s WA input gate: attached/quoted FileLength
+	// BEFORE download and, for a non-trusted source, the fetched bytes too. It is
+	// the same 100 MB inline video bound the adapter enforces (mediaSizeCap), so
+	// the command accepts exactly what WhatsApp delivers inline. V1 capped this
+	// input at 50 MiB (tools.js:456) with an 80 MiB provider-buffer default
+	// (videoEnhancer.js:119); no provider byte limit was found, so the
+	// operator's 100 MB bound is the contract.
+	MaxInboundVideoBytes = media.MaxInlineVideoBytes
 	// maxMediaToolText caps the user text forwarded to a maker endpoint; longer
 	// text is REFUSED (usage), never silently truncated.
 	maxMediaToolText = 512
@@ -83,16 +76,10 @@ const mediaToolsUnavailableHint = "fitur ini belum aktif. hubungi owner buat men
 
 // MediaTooLargeError is the WA adapter's typed oversize rejection: Size is the
 // declared FileLength or the fetched byte count, Cap the kind's inbound bound.
-// Error() keeps the adapter's existing text, so logs and any "too large" check
-// stay stable while callers classify with errors.As instead of a string match.
-type MediaTooLargeError struct {
-	Size uint64
-	Cap  int64
-}
-
-func (e *MediaTooLargeError) Error() string {
-	return fmt.Sprintf("wa adapter: media too large (%d bytes > %d cap)", e.Size, e.Cap)
-}
+// It aliases the shared media.SizeError, so Error() keeps the adapter's text and
+// the dispatcher's wrap while callers classify with errors.As instead of a
+// string match.
+type MediaTooLargeError = media.SizeError
 
 // hhmmRe validates an explicit `.iqc ... --timestamp=HH:MM` value.
 var hhmmRe = regexp.MustCompile(`^\d{2}:\d{2}$`)
@@ -206,8 +193,15 @@ func registerMediaToolsSpecs(reg *dispatch.Registry, m *mediaToolsRegistry) erro
 // for the local `.pinkgreen` filter). It is the minimal common boundary every
 // route runs BEFORE any download, HTTP request or CLI process.
 type toolInput struct {
-	usage        string
-	accept       func(ingest.MediaKind) bool
+	usage  string
+	accept func(ingest.MediaKind) bool
+	// maxBytes is this kind's LOCAL processing and buffer cap — image/audio use
+	// media.MaxMediaToolBytes, .vhd uses media.MaxInlineVideoBytes. It is not a
+	// WhatsApp limit (inline chat media is 100 MB) and no provider byte limit is
+	// documented; the bytes are held once for a full decode (validateImageBytes ->
+	// DecodeBounded), the ffmpeg/sticker ladder (relay filter input is
+	// media.MaxDecodeBytes) and one provider round-trip. V1 forwarded the same raw
+	// buffer with no size gate of its own.
 	maxBytes     int64
 	needProvider bool
 	// validate checks the downloaded bytes for this kind (magic + bounded
@@ -229,11 +223,16 @@ type toolInput struct {
 	downloadNote func(err error) string
 }
 
-// oversizeMessage and invalidMessage fall back to usage so a tool that only
-// sets one hint keeps its existing text.
+// oversizeMessage always names the real byte count and the cap it missed; a
+// command with its own action copy (`.vhd`) supplies oversizeHint, and a command
+// without one appends its usage line so the user still knows what to send.
+// Outcome is unchanged: this is a *dispatch.UsageError either way.
 func (in toolInput) oversizeMessage(size uint64) string {
 	if in.oversizeHint != nil {
 		return in.oversizeHint(size)
+	}
+	if in.maxBytes > 0 {
+		return media.SizeHint(size, in.maxBytes) + " " + in.usage
 	}
 	return in.usage
 }
@@ -261,25 +260,25 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 		return nil, "", false, &dispatch.UsageError{Message: in.usage}
 	}
 	env := cc.Envelope
-	media := env.Media
+	info := env.Media
 	if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
-		media = env.Quoted.Media
+		info = env.Quoted.Media
 	}
-	kind := media.Kind
+	kind := info.Kind
 	if kind == ingest.MediaNone || !in.accept(kind) {
 		return nil, "", false, &dispatch.UsageError{Message: in.usage}
 	}
-	// A trusted chained artifact keeps the wider provider cap; only WA input
-	// (metadata and fetched bytes) gets the tighter inbound cap.
+	// A trusted chained artifact skips the WA metadata gate (its bytes came
+	// from an earlier stage, not WhatsApp); the provider input cap still applies.
 	trustedArtifact := false
 	if ti, ok := dispatch.TrustedInputFrom(ctx); ok && ti.Media != nil {
 		trustedArtifact = true
 	}
 	// A WA FileLength over the inbound cap is bad input: fail before the
 	// download with the command's oversize hint (which names the real size and
-	// the 16 MiB limit).
-	if in.metaMaxBytes > 0 && !trustedArtifact && media.Size > uint64(in.metaMaxBytes) {
-		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(media.Size)}
+	// the limit).
+	if in.metaMaxBytes > 0 && !trustedArtifact && info.Size > uint64(in.metaMaxBytes) {
+		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(info.Size)}
 	}
 	// Canceled before any work: never open a download/HTTP/CLI after cancel.
 	if err := ctx.Err(); err != nil {
@@ -318,9 +317,10 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(uint64(len(data)))}
 	}
 	if in.maxBytes > 0 && int64(len(data)) > in.maxBytes {
-		// A chained input is not a WA upload; don't advertise the WA cap.
+		// A chained input is not a WA upload: name its real size and the cap it
+		// missed, never the WA copy.
 		if trustedArtifact && in.oversizeHint != nil {
-			return nil, "", false, &dispatch.UsageError{Message: "hasil video sebelumnya kebesaran. coba pakai video yang lebih pendek, ya"}
+			return nil, "", false, &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), in.maxBytes) + " coba pakai video yang lebih pendek, ya"}
 		}
 		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(uint64(len(data)))}
 	}
@@ -421,7 +421,7 @@ func (m *mediaToolsRegistry) downloadProviderImage(ctx context.Context, rawURL s
 	if !isPublicHTTPURL(rawURL) {
 		return nil, errors.New("provider image url bukan http(s)")
 	}
-	data, err := m.u.ud.fetchGet(ctx, rawURL, maxMediaToolImageBytes, imageAcceptRe)
+	data, err := m.u.ud.fetchGet(ctx, rawURL, media.MaxMediaToolBytes, imageAcceptRe)
 	if err != nil {
 		return nil, sanitizeFetchError(err)
 	}
@@ -460,7 +460,7 @@ func (m *mediaToolsRegistry) postRaw(ctx context.Context, rawURL string, body []
 		return nil, fmt.Errorf("read: %w", err)
 	}
 	if int64(len(out)) > maxResp {
-		return nil, fmt.Errorf("respons provider melebihi %d byte", maxResp)
+		return nil, fmt.Errorf("respons provider: %w", media.AtLeast(uint64(len(out)), maxResp))
 	}
 	return out, nil
 }
@@ -523,7 +523,7 @@ const reminiUsage = "reply/attach gambar dengan caption `.remini` biar gua naiki
 func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: reminiUsage, accept: isImageKind, maxBytes: maxMediaToolImageBytes,
+			usage: reminiUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needProvider: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -592,7 +592,7 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: enhanceUsage, accept: isImageKind, maxBytes: maxMediaToolImageBytes,
+			usage: enhanceUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needProvider: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -748,15 +748,26 @@ func (m *mediaToolsRegistry) pollEnhanceTask(ctx context.Context, task enhanceTa
 // ── .vhd / .videoenhance / .videohd / .enhancevideo (tools.js:446) ─────────
 
 // videoEnhanceUsage is the "no video" hint: only what the user must do next.
-// The 32 MiB output cap is a provider detail and stays out of every hint.
+// No byte cap appears here; a size miss gets its own hint.
 func videoEnhanceUsage(prefix, cmd string) string {
 	return "reply videonya pakai " + uiCommand(menuPrefix(prefix)+cmd) + " atau tulis di caption, ya"
 }
 
-// videoEnhanceOversizeHint names the real size in exact bytes so a value just
-// over the cap cannot round down to "16 MiB", plus the 16 MiB WA inbound limit.
+// videoEnhanceOversizeHint renders one over-cap input: the exact byte count, the
+// cap it missed and the next action.
 func videoEnhanceOversizeHint(prefix, cmd string, size uint64) string {
-	return "videonya kebesaran: " + strconv.FormatUint(size, 10) + " byte (batas 16 MiB). kompres atau potong dulu, lalu kirim/reply ulang pakai " + uiCommand(menuPrefix(prefix)+cmd)
+	return media.SizeHint(size, MaxInboundVideoBytes) + videoEnhanceOversizeTail(prefix, cmd)
+}
+
+// videoEnhanceOversizeNote renders the adapter's typed rejection. A bounded read
+// can only know a floor (it stopped at cap+1), so Hint() keeps "setidaknya"
+// instead of pretending to know the total.
+func videoEnhanceOversizeNote(prefix, cmd string, e *MediaTooLargeError) string {
+	return e.Hint() + videoEnhanceOversizeTail(prefix, cmd)
+}
+
+func videoEnhanceOversizeTail(prefix, cmd string) string {
+	return " kompres atau potong dulu, lalu kirim/reply ulang pakai " + uiCommand(menuPrefix(prefix)+cmd) + "."
 }
 
 // videoEnhanceInvalidHint mirrors v1's "videonya ga kebaca" for bytes that
@@ -779,17 +790,17 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 			oversize = func(size uint64) string { return videoEnhanceOversizeHint(prefix, cmd, size) }
 			// The adapter's typed oversize rejection (unknown/lying FileLength)
 			// still fails and refunds as before; only its generic prefix is
-			// replaced with the real size.
+			// replaced with the real size, keeping the adapter's Minimum floor.
 			downloadNote = func(err error) string {
 				var tooLarge *MediaTooLargeError
 				if errors.As(err, &tooLarge) {
-					return videoEnhanceOversizeHint(prefix, cmd, tooLarge.Size) + "."
+					return videoEnhanceOversizeNote(prefix, cmd, tooLarge)
 				}
 				return ""
 			}
 		}
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: usage, accept: isVideoKind, maxBytes: maxMediaToolVideoBytes,
+			usage: usage, accept: isVideoKind, maxBytes: MaxInboundVideoBytes,
 			needProvider: true, validate: validateVideoInput, metaMaxBytes: MaxInboundVideoBytes,
 			oversizeHint: oversize, invalidHint: invalid, downloadNote: downloadNote,
 		})
@@ -803,25 +814,23 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 		// scanner caps the event bytes and stops at the first terminal event.
 		streamCtx, cancel := context.WithTimeout(ctx, m.videoEnhanceLimit)
 		defer cancel()
-		resp, err := m.openPost(streamCtx, endpoint, data)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("video enhance: %w", err)
-		}
-		resultURL, scanErr := relay.ScanEnhanceStream(streamCtx, resp.Body, maxVideoEnhanceStreamBytes)
-		resp.Body.Close()
-		if scanErr != nil {
+		resultURL, postErr := m.postVideoEnhance(streamCtx, endpoint, data)
+		if postErr != nil {
 			cc.MarkMediaFailed()
 			if streamCtx.Err() != nil {
 				return fmt.Errorf("video enhance: %w", streamCtx.Err())
 			}
-			return fmt.Errorf("video enhance: %w", scanErr)
+			return fmt.Errorf("video enhance: %w", postErr)
 		}
 		if !isPublicHTTPURL(resultURL) {
 			cc.MarkMediaFailed()
 			return errors.New("video enhance: provider mengembalikan URL tidak valid")
 		}
-		video, err := m.u.ud.fetchGet(ctx, resultURL, maxMediaToolVideoBytes, mediaToolAnyRe)
+		// The input buffer is unreachable once postVideoEnhance returned, so the
+		// result is fetched with only one payload live. Delivery is the adapter's
+		// call: an inline video up to the inline cap, a document above it, and a
+		// refusal over the shared 200 MB cap instead of a truncation.
+		video, err := m.u.ud.fetchGet(ctx, resultURL, media.MaxDownloadBytes, mediaToolAnyRe)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("video enhance download: %w", sanitizeFetchError(err))
@@ -837,6 +846,19 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 	}
 }
 
+// postVideoEnhance streams one video to the provider and returns the result
+// URL. It is a method so the request/response (and the input buffer they keep
+// reachable) are gone before the result is fetched. The stream bound is
+// media.MaxProviderStreamBytes: it caps provider EVENT bytes, never the video.
+func (m *mediaToolsRegistry) postVideoEnhance(ctx context.Context, endpoint string, video []byte) (string, error) {
+	resp, err := m.openPost(ctx, endpoint, video)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	return relay.ScanEnhanceStream(ctx, resp.Body, media.MaxProviderStreamBytes)
+}
+
 // ── .removebg / .rbg / .rmbg (tools.js:760) ────────────────────────────────
 
 const removeBgUsage = "reply/attach gambar dengan caption `.removebg` biar background-nya gua hapus"
@@ -844,7 +866,7 @@ const removeBgUsage = "reply/attach gambar dengan caption `.removebg` biar backg
 func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: removeBgUsage, accept: isImageKind, maxBytes: maxMediaToolImageBytes,
+			usage: removeBgUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needProvider: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -899,7 +921,7 @@ const objectDetectionUsage = "reply/attach gambar dengan caption `.objectdetecti
 func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: objectDetectionUsage, accept: isImageKind, maxBytes: maxMediaToolImageBytes,
+			usage: objectDetectionUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needProvider: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -1031,7 +1053,7 @@ const img2PromptUsage = "reply/attach gambar dengan caption `.img2prompt` biar g
 func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: img2PromptUsage, accept: isImageKind, maxBytes: maxMediaToolImageBytes,
+			usage: img2PromptUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needProvider: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -1087,7 +1109,7 @@ const whatMusicUsage = "reply/attach audio dengan caption `.whatmusic` biar gua 
 func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: whatMusicUsage, accept: isAudioKind, maxBytes: maxMediaToolAudioBytes,
+			usage: whatMusicUsage, accept: isAudioKind, maxBytes: media.MaxMediaToolBytes,
 			needProvider: true, validate: validateAudioInput,
 		})
 		if !ok {
@@ -1153,7 +1175,7 @@ const transcribeUsage = "reply/attach audio dengan caption `.transcribe` biar gu
 func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: transcribeUsage, accept: isAudioKind, maxBytes: maxMediaToolAudioBytes,
+			usage: transcribeUsage, accept: isAudioKind, maxBytes: media.MaxMediaToolBytes,
 			needProvider: true, validate: validateAudioInput,
 		})
 		if !ok {
@@ -1304,7 +1326,7 @@ func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 		}
 		body, err := m.xtermGet(ctx, "/api/maker/ngl", url.Values{
 			"text": {text}, "emojiType": {emoji}, "backgroundColor": {background},
-		}, maxMediaToolImageBytes)
+		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("ngl: %w", err)
@@ -1376,7 +1398,7 @@ func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
 		}
 		body, err := m.xtermGet(ctx, "/api/maker/brat", url.Values{
 			"text": {text}, "emojiType": {emoji}, "hd": {strconv.FormatBool(hd)},
-		}, maxMediaToolImageBytes)
+		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("brat: %w", err)
@@ -1415,7 +1437,7 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 		}
 		body, err := m.xtermGet(ctx, "/api/maker/brat-animate", url.Values{
 			"text": {text}, "emojiType": {emoji}, "hd": {strconv.FormatBool(hd)},
-		}, maxMediaToolImageBytes)
+		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("bratv: %w", err)
@@ -1474,7 +1496,7 @@ const pinkGreenUsage = "reply/attach gambar dengan caption `.pinkgreen`"
 func (m *mediaToolsRegistry) pinkGreenCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: pinkGreenUsage, accept: isImageKind, maxBytes: maxMediaToolImageBytes,
+			usage: pinkGreenUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needProvider: false, validate: validateImageBytes,
 		})
 		if !ok {

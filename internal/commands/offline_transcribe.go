@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -41,7 +42,10 @@ func transcribeOfflineAudio(ctx context.Context, m *mediaToolsRegistry, env inge
 	if env.Media.Seconds > maxOfflineTranscribeSeconds {
 		return "", usage
 	}
-	if len(data) == 0 || int64(len(data)) > maxMediaToolAudioBytes || validateAudioInput(data) != nil {
+	if len(data) > media.MaxMediaToolBytes {
+		return "", &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), media.MaxMediaToolBytes)}
+	}
+	if len(data) == 0 || validateAudioInput(data) != nil {
 		return "", usage
 	}
 	base, key, ok := m.u.xterm()

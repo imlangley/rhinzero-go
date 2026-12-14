@@ -29,20 +29,24 @@ import (
 
 	"github.com/disintegration/imaging"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 const (
-	// menuImageInputCap bounds the inbound image (adapter's vision budget).
-	menuImageInputCap = 8 << 20
+	// menuImageInputCap bounds the inbound image. It is the shared menu image
+	// bound, not the adapter's wider inline cap: the image is decoded and
+	// re-encoded to a 1280px JPEG, so a larger source only costs RAM.
+	menuImageInputCap = media.MaxMenuImageBytes
 	// menuImageSide is the re-encoded JPEG's longest side.
 	menuImageSide = 1280
-	// menuVideoCap bounds the stored video. The download adapter caps inbound
-	// media at 16 MiB today, so 32 MB is only reachable once that seam widens;
-	// the check stays at the spec bound. The 60 s rule applies when the
-	// envelope carries a trusted duration (see menuMediaSeconds).
-	menuVideoCap = 32 << 20
+	// menuVideoCap bounds the stored video (operator spec). The adapter now
+	// routes anything over the shared inline cap to a document, so this bound
+	// is reachable and is the real gate, not a placeholder. The 60 s rule
+	// applies when the envelope carries a trusted duration (see
+	// menuMediaSeconds).
+	menuVideoCap = media.MaxMenuVideoBytes
 	// menuVideoSecondsCap mirrors the operator spec (60 s).
 	menuVideoSecondsCap = 60
 )
@@ -219,7 +223,7 @@ func normalizeMenuMedia(data []byte, env ingest.Envelope) (string, error) {
 	mp4 := len(data) >= 8 && string(data[4:8]) == "ftyp"
 	if mp4 {
 		if size > menuVideoCap {
-			return "", &dispatch.UsageError{Message: "video kegedean, maksimal 32 MB"}
+			return "", &dispatch.UsageError{Message: media.SizeHint(uint64(size), menuVideoCap)}
 		}
 		if seconds, known := menuMediaSeconds(env); known && seconds > menuVideoSecondsCap {
 			return "", &dispatch.UsageError{Message: "video maksimal 60 detik, potong dulu ya"}
@@ -228,7 +232,7 @@ func normalizeMenuMedia(data []byte, env ingest.Envelope) (string, error) {
 		return menuMediaVideo, nil
 	}
 	if size > menuImageInputCap {
-		return "", &dispatch.UsageError{Message: "gambar kegedean, maksimal 8 MB"}
+		return "", &dispatch.UsageError{Message: media.SizeHint(uint64(size), menuImageInputCap)}
 	}
 	// Decode validates the image; the re-encode happens later.
 	if _, _, err := image.DecodeBounded(bytes.NewReader(data), menuImageInputCap, 8192); err != nil {

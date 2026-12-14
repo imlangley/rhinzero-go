@@ -83,6 +83,16 @@ func TestUnwrapMessageNestedEphemeralViewOnceV2Image(t *testing.T) {
 	assertEqual(t, "size", info.Size, uint64(2048))
 }
 
+func TestMediaInfoStickerSize(t *testing.T) {
+	for animated, kind := range map[bool]MediaKind{false: MediaSticker, true: MediaAnimatedSticker} {
+		info := MediaInfoOf(&waE2E.Message{StickerMessage: &waE2E.StickerMessage{
+			FileLength: proto.Uint64(123456), IsAnimated: proto.Bool(animated),
+		}})
+		assertEqual(t, "kind", info.Kind, kind)
+		assertEqual(t, "size", info.Size, uint64(123456))
+	}
+}
+
 func TestUnwrapMessageDepthCap(t *testing.T) {
 	// Crafted loop: a message that wraps itself. Must terminate.
 	loop := &waE2E.Message{}

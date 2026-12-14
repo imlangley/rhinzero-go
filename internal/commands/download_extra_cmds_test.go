@@ -395,6 +395,25 @@ func TestSpotifyRejectsOverCapInfoBody(t *testing.T) {
 	}
 }
 
+// A body the reader rejected at cap+1 keeps the typed lower bound ReadPayload
+// reported, instead of degrading to a bare "too large" cause.
+func TestSpotifyOverCapReaderFailureCarriesSizeHint(t *testing.T) {
+	deps := extraDeps(t, &fakeMedia{})
+	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		return nil, errors.Join(media.ErrPayloadTooLarge,
+			media.AtLeast(uint64(maxSpotifyInfoBytes)+1, maxSpotifyInfoBytes))
+	})
+	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
+	if !errors.Is(err, download.ErrFileTooLarge) {
+		t.Fatalf("err = %v, want ErrFileTooLarge", err)
+	}
+	var size *media.SizeError
+	if !errors.As(err, &size) || !size.Minimum || size.Cap != maxSpotifyInfoBytes || size.Size != uint64(maxSpotifyInfoBytes)+1 {
+		t.Fatalf("err = %v, want the preserved minimum size error at the %d-byte cap", err, maxSpotifyInfoBytes)
+	}
+}
+
 func TestSpotifyRejectsBadProviderShapes(t *testing.T) {
 	deps := extraDeps(t, &fakeMedia{})
 	handler := newExtraDownloader(deps).spotifyCmd()
@@ -904,8 +923,14 @@ func TestYTDLPStatusReportsLocalState(t *testing.T) {
 	if !strings.Contains(out, "binary: C:\\tools\\yt-dlp.exe") || !strings.Contains(out, "queue:") {
 		t.Fatalf("status card incomplete:\n%s", out)
 	}
-	// Decimal 200 MB download, 100 MB inline video, 16 MiB inline audio.
-	for _, want := range []string{"200MB download", "100MB video inline", "16MiB audio"} {
+	// Every cap is reported with its real number: single-file download, inline,
+	// buffered RAM and the document ceiling.
+	for _, want := range []string{
+		"download " + media.LimitLabel(planVideo.maxBytes),
+		"inline " + media.LimitLabel(maxInlineVideoBytes),
+		"buffer " + media.LimitLabel(maxDownloadBytes),
+		"dokumen " + media.LimitLabel(maxDocumentBytes),
+	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("status limit missing %q:\n%s", want, out)
 		}

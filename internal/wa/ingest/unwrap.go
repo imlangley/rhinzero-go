@@ -365,6 +365,7 @@ func MediaInfoOf(msg *waE2E.Message) MediaInfo {
 		info.Seconds = inner.GetPtvMessage().GetSeconds()
 	case inner.GetStickerMessage() != nil:
 		info.MimeType = inner.GetStickerMessage().GetMimetype()
+		info.Size = inner.GetStickerMessage().GetFileLength()
 	case inner.GetAudioMessage() != nil:
 		info.MimeType = inner.GetAudioMessage().GetMimetype()
 		info.Size = inner.GetAudioMessage().GetFileLength()

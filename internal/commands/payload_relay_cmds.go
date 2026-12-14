@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -29,8 +30,8 @@ import (
 const (
 	payloadRelayTTL      = 10 * time.Minute
 	payloadRelayMax      = 20
-	payloadRelayMaxProto = 1 << 20 // retained proto bytes per entry
-	payloadRelayMaxText  = 60_000  // DM text bound (WhatsApp text limit)
+	payloadRelayMaxProto = media.MaxRelayProtoBytes // retained proto bytes per entry
+	payloadRelayMaxText  = 60_000                   // DM text bound (WhatsApp text limit)
 )
 
 var (
@@ -185,10 +186,10 @@ func (p *PayloadRelay) colongHandler() dispatch.HandlerFunc {
 		if strings.TrimSpace(env.SenderJID) == "" || strings.TrimSpace(env.ChatJID) == "" {
 			return &dispatch.UsageError{Message: "Pengirim atau chat tidak dikenali."}
 		}
-		raw := proto.Clone(env.Quoted.RawQuoted).(*waE2E.Message)
-		if proto.Size(raw) > payloadRelayMaxProto {
-			return &dispatch.UsageError{Message: "Payload pesan terlalu besar buat di-relay (maks 1 MB)."}
+		if size := proto.Size(env.Quoted.RawQuoted); size > payloadRelayMaxProto {
+			return &dispatch.UsageError{Message: fmt.Sprintf("Pesannya terlalu besar buat di-relay: %d byte (batas %s).", size, media.LimitLabel(payloadRelayMaxProto))}
 		}
+		raw := proto.Clone(env.Quoted.RawQuoted).(*waE2E.Message)
 		if !relayPayloadSupported(raw) {
 			return &dispatch.UsageError{Message: "Payload itu bukan konten pesan biasa (protocol/kontrol), ga bisa di-colong."}
 		}

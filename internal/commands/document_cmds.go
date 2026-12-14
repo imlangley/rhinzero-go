@@ -31,6 +31,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -106,8 +107,9 @@ func (d *documentCommands) resolveDocBytes(ctx context.Context, env ingest.Envel
 
 // classifyExtractErr maps an extraction failure onto the one honest
 // user-facing usage hint; a plain read failure stays a real error so the
-// dispatcher owns the failure line.
-func classifyExtractErr(err error) error {
+// dispatcher owns the failure line. size is the real buffer length, so the
+// too-large hint can name the actual bytes and the limit instead of guessing.
+func classifyExtractErr(err error, size int) error {
 	switch {
 	case errors.Is(err, document.ErrEncrypted):
 		return &dispatch.UsageError{Message: "PDF-nya kekunci password. unlock dulu abis itu kirim lagi"}
@@ -118,7 +120,8 @@ func classifyExtractErr(err error) error {
 	case errors.Is(err, document.ErrEmpty):
 		return &dispatch.UsageError{Message: "file PDF-nya kosong atau ga kebaca."}
 	case errors.Is(err, document.ErrTooLarge):
-		return &dispatch.UsageError{Message: "PDF kegedean. maksimal 15 MiB."}
+		return &dispatch.UsageError{Message: "PDF kegedean. " +
+			media.SizeHint(uint64(size), document.MaxPDFBytes)}
 	case errors.Is(err, document.ErrDependencyMissing):
 		return &dispatch.UsageError{Message: "fitur baca PDF belum tersedia. hubungi owner buat mengaktifkannya."}
 	case errors.Is(err, document.ErrRange):
@@ -139,11 +142,11 @@ func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, 
 	// Magic-check the real bytes too: a .pdf name with non-PDF bytes must not
 	// reach the extractor (task: InputPDF must magic validate before extract).
 	if err := document.ValidatePDF(data); err != nil {
-		return document.Result{}, classifyExtractErr(err)
+		return document.Result{}, classifyExtractErr(err, len(data))
 	}
 	ex := d.extractor()
 	if err := ex.Available(); err != nil {
-		return document.Result{}, classifyExtractErr(err)
+		return document.Result{}, classifyExtractErr(err, len(data))
 	}
 	var res document.Result
 	var err error
@@ -153,7 +156,7 @@ func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, 
 		res, err = ex.Extract(ctx, data, rng)
 	}
 	if err != nil {
-		return document.Result{}, classifyExtractErr(err)
+		return document.Result{}, classifyExtractErr(err, len(data))
 	}
 	return res, nil
 }

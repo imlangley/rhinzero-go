@@ -43,6 +43,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
@@ -55,15 +56,19 @@ import (
 // groupStatusSecretLen is the v1 messageSecret size (crypto.randomBytes(32)).
 const groupStatusSecretLen = 32
 
-// Per-kind byte caps for a status publish. These are the transport's OWN bound
-// (independent of the download cap) so a status can never upload an unbounded
-// blob. Image/sticker also get a pixel-dimension check at validation time.
+// Per-kind byte caps for a status publish from the shared LOCAL policy
+// (internal/media). These are operator-chosen guards, not an upstream guarantee
+// this code can verify: video takes the inline video cap, image/audio the inline
+// image/audio cap (the shared prepare path turns anything larger into a document
+// bubble, which a status cannot carry) and text 16 KiB. A sticker's byte/shape
+// limits belong to commands.GroupStatusStickerGuard, which the transport calls.
+// This is the transport's OWN last-gate bound, applied after the command layer's
+// user-facing guard; an image also gets a pixel-dimension check.
 const (
-	groupStatusImageCap   = 16 << 20
-	groupStatusStickerCap = 16 << 20
-	groupStatusVideoCap   = 32 << 20
-	groupStatusAudioCap   = 16 << 20
-	groupStatusTextCap    = 16 << 10
+	groupStatusImageCap = media.MaxInlineImageAudioBytes
+	groupStatusVideoCap = media.MaxInlineVideoBytes
+	groupStatusAudioCap = media.MaxInlineImageAudioBytes
+	groupStatusTextCap  = media.MaxStatusTextBytes
 )
 
 // Bounded link-preview resolution (v1 connection/linkPreview.js:14-24). A
@@ -72,7 +77,7 @@ const (
 	statusPreviewHeadBytes       = 96 << 10
 	statusPreviewImageBytes      = 4 << 20
 	statusPreviewThumbEdge       = 320
-	statusPreviewThumbBytes      = 64 << 10
+	statusPreviewThumbBytes      = media.MaxThumbnailBytes
 	statusPreviewTimeout         = 8 * time.Second
 	statusPreviewMetadataURL     = 8192
 	statusPreviewTitleCap        = 200
@@ -183,15 +188,16 @@ func mediaSpecFromStatus(spec commands.GroupStatusSpec) wapkg.MediaSpec {
 	}
 }
 
-// validateGroupStatusMedia enforces text/media shape, byte cap and (for
-// image/sticker) pixel dimensions BEFORE any upload.
+// validateGroupStatusMedia enforces text/media shape, the local per-kind byte
+// caps, the 90 s status-video limit and (for image/sticker) pixel dimensions
+// BEFORE any upload.
 func validateGroupStatusMedia(spec commands.GroupStatusSpec) error {
 	if spec.MediaKind == "" {
 		if len(spec.Media) != 0 || strings.TrimSpace(spec.Caption) == "" {
 			return errors.New("wa adapter: group status: text status must have text and no media")
 		}
 		if len(spec.Caption) > groupStatusTextCap {
-			return fmt.Errorf("wa adapter: group status: text exceeds %d bytes", groupStatusTextCap)
+			return media.TooLarge(uint64(len(spec.Caption)), groupStatusTextCap)
 		}
 		return nil
 	}
@@ -203,7 +209,10 @@ func validateGroupStatusMedia(spec commands.GroupStatusSpec) error {
 	case "image":
 		cap = groupStatusImageCap
 	case "sticker":
-		cap = groupStatusStickerCap
+		// One shared guard owns the sticker contract: a structurally valid
+		// animated WebP is judged by canvas + frame duration (the still decoder
+		// cannot read it), a static sticker by a bounded decode.
+		return commands.GroupStatusStickerGuard(spec.Media)
 	case "video":
 		cap = groupStatusVideoCap
 	case "audio":
@@ -212,12 +221,20 @@ func validateGroupStatusMedia(spec commands.GroupStatusSpec) error {
 		return fmt.Errorf("wa adapter: group status: unsupported media kind %q", spec.MediaKind)
 	}
 	if int64(len(spec.Media)) > cap {
-		return fmt.Errorf("wa adapter: group status: %s %d bytes exceeds the %d byte cap", spec.MediaKind, len(spec.Media), cap)
+		return media.TooLarge(uint64(len(spec.Media)), cap)
 	}
-	// Image/sticker get a full decode + dimension guard so an oversized-canvas
-	// or truncated payload is refused before upload. Video/audio rely on the
-	// byte cap (no cheap dimension probe for those containers here).
-	if spec.MediaKind == "image" || spec.MediaKind == "sticker" {
+	// The same 90 s guard the command layer applies, so a caller that does not
+	// pass through it (a nested or AI path) still cannot publish an over-long
+	// or unprovable video. It answers with the real numbers.
+	if spec.MediaKind == "video" {
+		if err := commands.GroupStatusVideoLimit(spec.Media, spec.DurationSeconds); err != nil {
+			return err
+		}
+	}
+	// An image gets a full decode + dimension guard so an oversized-canvas or
+	// truncated payload is refused before upload. Video/audio rely on the byte
+	// cap (no cheap dimension probe for those containers here).
+	if spec.MediaKind == "image" {
 		if _, _, err := mediaimage.DecodeBounded(bytes.NewReader(spec.Media), cap, vision.MaxImageDimension); err != nil {
 			return fmt.Errorf("wa adapter: group status: %s not a valid image: %w", spec.MediaKind, err)
 		}

@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // ArtifactKind is the trusted shape of a reusable value. URL/text flow across
@@ -45,11 +47,13 @@ const ArtifactTTL = time.Hour
 const MaxTurnArtifacts = 8
 
 // MaxTurnArtifactBytes is the AGGREGATE in-memory bound for produced media bytes
-// held across one turn. Per-item capture is capped at 16 MiB elsewhere; this cap
-// keeps the whole turn (up to 8 handles) well under 8x16 MiB so a burst of large
-// produced media cannot pin 128 MiB. Bytes are released as soon as a handle is
-// consumed and dropped entirely at turn end.
-const MaxTurnArtifactBytes = 16 << 20
+// held across one turn; there is no separate per-item cap. A single payload is
+// rejected only because it cannot fit the aggregate (or the registry is closed),
+// so this value must not be reported as if it were a per-item payload limit.
+// Bytes are released as soon as a handle is consumed and dropped entirely at
+// turn end. The shared value lives in internal/media so the same number cannot
+// drift per package.
+const MaxTurnArtifactBytes = media.MaxAITurnBytes
 
 // Artifact is one trusted, runtime-issued reference to a value a tool already
 // produced in this turn. Value is a public http(s) URL or produced text; Bytes is
@@ -249,6 +253,18 @@ func (r *ArtifactRegistry) take(match func(*artifactEntry) bool, chatJID, sender
 		return art, true
 	}
 	return Artifact{}, false
+}
+
+// Bytes reports the aggregate produced-media bytes currently held. It exists so
+// staging failures can say WHY the aggregate cap rejected a payload instead of
+// implying the payload alone exceeded a per-item limit that does not exist.
+func (r *ArtifactRegistry) Bytes() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.bytes
 }
 
 // Unused returns a model-safe description of every live (unused, unexpired)

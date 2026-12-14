@@ -25,13 +25,13 @@ func TestBroadcastCaptionlessLeavesCarryNoHiddenMention(t *testing.T) {
 		{
 			name: "audio",
 			kind: ingest.MediaAudio,
-			raw:  &waE2E.Message{AudioMessage: &waE2E.AudioMessage{}},
+			raw:  &waE2E.Message{AudioMessage: &waE2E.AudioMessage{FileLength: proto.Uint64(4096)}},
 			ci:   func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetAudioMessage().GetContextInfo() },
 		},
 		{
 			name: "sticker",
 			kind: ingest.MediaSticker,
-			raw:  &waE2E.Message{StickerMessage: &waE2E.StickerMessage{}},
+			raw:  &waE2E.Message{StickerMessage: &waE2E.StickerMessage{FileLength: proto.Uint64(4096)}},
 			ci:   func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetStickerMessage().GetContextInfo() },
 		},
 	}
@@ -125,10 +125,11 @@ func TestBroadcastMediaCaptionNeutralizesCopiedMention(t *testing.T) {
 	h := newBroadcastHarness(t)
 	h.seedGroups(1)
 	original := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-		Caption: proto.String("caption sumber @628777777777"),
+		Caption:    proto.String("caption sumber @628777777777"),
+		FileLength: proto.Uint64(2048),
 	}}
 	env := h.env("promo\n@628123456789")
-	env.Media = ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/jpeg"}
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/jpeg", Size: 2048}
 	env.Raw = original
 	if err := h.run(env); err != nil {
 		t.Fatalf("draft: %v", err)

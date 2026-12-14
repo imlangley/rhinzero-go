@@ -28,6 +28,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -1349,8 +1350,11 @@ func (a *App) offlineImages(ctx context.Context, deps *commands.Deps, env ingest
 	if len(data) == 0 {
 		return nil, &dispatch.UsageError{Message: "gambarnya kosong atau tidak terbaca, kirim ulang."}
 	}
+	if len(data) > vision.MaxImageBytes {
+		return nil, &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), vision.MaxImageBytes)}
+	}
 	if mime, err = vision.ValidateImage(data, mime); err != nil {
-		return nil, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran maks 8MB."}
+		return nil, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ya."}
 	}
 	return []ai.MediaPart{{MimeType: mime, Data: data}}, nil
 }

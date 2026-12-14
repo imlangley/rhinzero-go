@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -393,7 +394,18 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 					slog.String("cmd", spec.Name), slog.Any("panic", r), slog.String("stack", string(debug.Stack())))
 			}
 		}()
-		return spec.Handler(context.WithValue(ctx, commandContextKey{}, cc), cc)
+		handlerCtx := context.WithValue(ctx, commandContextKey{}, cc)
+		// Queued downloads take the slot in the worker, never while waiting for it.
+		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
+		if spec.Category == "media" || (hasMedia && spec.Category != "download") {
+			admitted, release, err := media.AcquirePayload(handlerCtx)
+			if err != nil {
+				return err
+			}
+			defer release()
+			handlerCtx = admitted
+		}
+		return spec.Handler(handlerCtx, cc)
 	}()
 	cc.Reply = d.Reply // Financial/usage feedback is not evidence of handler completion.
 
@@ -574,15 +586,22 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 		displayName = specName
 	}
 	prefix := "proses media gagal."
+	var size *media.SizeError
+	hasSize := errors.As(handlerErr, &size)
 	if handlerErr != nil {
 		prefix = fmt.Sprintf("command *%s* gagal diproses.", displayName)
 		var note *FailureNote
 		if errors.As(handlerErr, &note) && strings.TrimSpace(note.Note) != "" {
 			prefix = note.Note
+		} else if hasSize {
+			prefix = size.Hint()
 		}
 	}
 	if cc.effectDone.Load() {
 		prefix = fmt.Sprintf("ada aksi atau kiriman *%s* yang sudah diterima, tetapi penyelesaiannya gagal. jangan ulang otomatis.", displayName)
+		if hasSize {
+			prefix += " " + size.Hint()
+		}
 	}
 	msg := prefix
 	if !noop { // owners / cost-0 commands have no amount to report

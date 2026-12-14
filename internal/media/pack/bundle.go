@@ -151,12 +151,19 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 			cleanup()
 			return nil, fmt.Errorf("pack: read sticker %s: %w", ref.Hash, err)
 		}
+		// The byte-level send contract is checked here, not at storage: the
+		// store also holds v1 legacy imports and reads them unchanged.
+		animated := isAnimatedWebP(raw)
+		if err := validateOutboundSticker(raw, animated); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("pack: sticker %d/%d: %w", i+1, len(bundle.Stickers), err)
+		}
 		if err := writeZipEntry(zw, ref.FileName, raw); err != nil {
 			cleanup()
 			return nil, err
 		}
 		bundle.backing[ref.Hash] = refScope
-		ref.Animated = ref.Animated || isAnimatedWebP(raw)
+		ref.Animated = ref.Animated || animated
 		if ref.Animated {
 			bundle.AnimatedCount++
 		}

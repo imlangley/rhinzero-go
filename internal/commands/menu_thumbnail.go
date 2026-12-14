@@ -20,10 +20,13 @@ import (
 
 	"github.com/disintegration/imaging"
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/image"
 )
 
-const menuThumbnailMaxBytes = 1 << 20 // 1 MiB, matches v1 getBuffer maxBytes
+// menuThumbnailMaxBytes bounds one thumbnail source (local file or remote
+// fallback). It is the shared thumbnail-source bound, not a per-path guess.
+const menuThumbnailMaxBytes = media.MaxThumbnailSourceBytes
 
 // menuThumbnailSide bounds the normalized remote JPEG's longest side; local
 // assets are already operator-sized and pass through untouched.
@@ -169,10 +172,10 @@ func encodeThumbnailJPEG(img stdimage.Image) ([]byte, bool) {
 }
 
 // menuDocumentMaxPreview mirrors the shared WA document JPEGThumbnail cap
-// (internal/wa maxDocumentThumbnail, 64 KiB). The transport rejects a larger
-// preview, so the menu normalizes the preview instead of forwarding a raw
-// up-to-1MiB asset and failing/replaying the document send.
-const menuDocumentMaxPreview = 64 << 10
+// (internal/wa maxDocumentThumbnail). The transport rejects a larger preview,
+// so the menu normalizes the preview instead of forwarding a raw up-to-1MiB
+// asset and failing/replaying the document send.
+const menuDocumentMaxPreview = media.MaxThumbnailBytes
 
 // menuDocumentThumbnail resolves the menu thumbnail and re-encodes it as a
 // real JPEG that fits the transport cap. Nil means no preview: the document

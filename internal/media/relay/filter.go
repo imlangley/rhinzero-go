@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
@@ -62,7 +63,7 @@ func (r FilterRunner) ApplyFilter(ctx context.Context, src []byte, vf string) ([
 		return nil, errors.New("relay: empty filter input")
 	}
 	if len(src) > MaxFilterInputBytes {
-		return nil, fmt.Errorf("relay: filter input %d exceeds %d bytes", len(src), MaxFilterInputBytes)
+		return nil, fmt.Errorf("relay: filter input %d exceeds %d bytes: %w", len(src), MaxFilterInputBytes, media.TooLarge(uint64(len(src)), int64(MaxFilterInputBytes)))
 	}
 	if strings.TrimSpace(vf) == "" {
 		return nil, errors.New("relay: empty filter chain")
@@ -127,7 +128,7 @@ func (r FilterRunner) ApplyFilter(ctx context.Context, src []byte, vf string) ([
 		return nil, fmt.Errorf("relay: filter output missing: %w", err)
 	}
 	if info.Size() > MaxFilterOutputBytes {
-		return nil, fmt.Errorf("relay: filter output exceeded %d bytes", MaxFilterOutputBytes)
+		return nil, fmt.Errorf("relay: filter output %d bytes exceeded the %d byte cap: %w", info.Size(), MaxFilterOutputBytes, media.TooLarge(uint64(info.Size()), int64(MaxFilterOutputBytes)))
 	}
 	f, err := os.Open(outPath)
 	if err != nil {
@@ -139,7 +140,7 @@ func (r FilterRunner) ApplyFilter(ctx context.Context, src []byte, vf string) ([
 		return nil, fmt.Errorf("relay: filter output read: %w", err)
 	}
 	if int64(len(out)) > MaxFilterOutputBytes {
-		return nil, fmt.Errorf("relay: filter output exceeded %d bytes", MaxFilterOutputBytes)
+		return nil, fmt.Errorf("relay: filter output %d bytes exceeded the %d byte cap: %w", len(out), MaxFilterOutputBytes, media.TooLarge(uint64(len(out)), int64(MaxFilterOutputBytes)))
 	}
 	// FULL decode, not a 3-byte magic check: a truncated JPEG must not reach
 	// the send path.
@@ -166,11 +167,14 @@ func (r FilterRunner) Available() bool {
 }
 
 const (
-	// MaxFilterInputBytes caps one filter input (v1 pinkgreen media.save:false
-	// still receives a bounded download).
-	MaxFilterInputBytes = 16 << 20
-	// MaxFilterOutputBytes caps the produced JPEG.
-	MaxFilterOutputBytes = 16 << 20
+	// MaxFilterInputBytes keeps the shared 16 MiB decode guard even though the
+	// send path can carry a larger still: this path fully decodes the source
+	// in-process AND lets ffmpeg decode it again, so it is a decode bound, not a
+	// transport cap.
+	MaxFilterInputBytes = media.MaxDecodeBytes
+	// MaxFilterOutputBytes caps the produced JPEG, which is decoded in full
+	// before the dimension check, so it stays at the decode guard.
+	MaxFilterOutputBytes = media.MaxDecodeBytes
 	// filterThreads caps encoder/decoder threads like the ffmpeg package.
 	filterThreads = 4
 	// maxFilterStderrBytes bounds the captured stderr; it is never surfaced.

@@ -258,8 +258,8 @@ func TestDownloadAndSendVideoPlan(t *testing.T) {
 	if strings.Contains(strings.Join(args, " "), "--audio-format") {
 		t.Errorf("video plan must not carry --audio-format: %v", args)
 	}
-	if got := argValue(args, "--max-filesize"); got != "200000000" {
-		t.Errorf("video --max-filesize = %q, want the exact 200000000-byte policy cap", got)
+	if got := argValue(args, "--max-filesize"); got != "2000000000" {
+		t.Errorf("video --max-filesize = %q, want the 2000000000-byte document ceiling", got)
 	}
 }
 
@@ -391,8 +391,8 @@ func TestDownloadAndSendCanceledContextSkipsWork(t *testing.T) {
 	}
 }
 
-// TestDownloadRejectsOversizedFile proves the per-file 200 MB cap fails clearly
-// instead of reading an over-budget file into memory or sending it.
+// TestDownloadRejectsOversizedFile proves a file above the buffered document cap
+// fails clearly instead of reading an over-budget file into memory or sending it.
 func TestDownloadRejectsOversizedFile(t *testing.T) {
 	fake := withFakeExec(t)
 	fake.size = maxDownloadBytes + 1 // just over the 200 MB per-file cap

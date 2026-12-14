@@ -319,7 +319,7 @@ func TestUsageOutcomeDoesNotCountCommand(t *testing.T) {
 // lease is refunded in full exactly once, one hint is sent, the command counter
 // stays 0, and a same-id redelivery is a duplicate that never re-downloads.
 // There is no reply-only 15s metadata guard: audio safety is the same
-// ffmpeg.Burik 16MiB/600s bound for every source.
+// ffmpeg.Burik 64MiB/600s bound for every source.
 func TestBurikInputByteLimitRefundAndDedupe(t *testing.T) {
 	h := newUsageHarness(t)
 	h.fund(t, 100)

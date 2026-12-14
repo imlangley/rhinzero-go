@@ -66,7 +66,7 @@ func PrepareDownloadVideoFile(ctx context.Context, inputPath, outputPath string)
 	if !st.Mode().IsRegular() || st.Size() <= 0 {
 		return false, inputPath, errors.New("ffmpeg: download video is not a regular non-empty file")
 	}
-	if st.Size() > int64(media.MaxInlineVideoBytes) {
+	if st.Size() > int64(media.MaxInlineBytes) {
 		return false, inputPath, nil
 	}
 	mp4Input := isMP4VideoContainerFile(inputPath)
@@ -158,7 +158,7 @@ func downloadSafeInArgs() []string {
 // prepareDownloadTransform runs one bounded transform with the demuxer
 // whitelist on the input side, then validates duration/packet completeness.
 func prepareDownloadTransform(ctx context.Context, inputPath, outputPath string, info sourceMetadata, outArgs []string) (bool, string, error) {
-	if err := runConvertTo(ctx, inputPath, outputPath, downloadSafeInArgs(), outArgs, int64(media.MaxInlineVideoBytes)); err != nil {
+	if err := runConvertTo(ctx, inputPath, outputPath, downloadSafeInArgs(), outArgs, int64(media.MaxInlineBytes)); err != nil {
 		return docFallback(ctx, inputPath)
 	}
 	return verifyPreparedVideo(ctx, inputPath, outputPath, info)
@@ -172,7 +172,7 @@ func remuxMP4Args() []string {
 		"-map", "0:v:0", "-map", "0:a:0?",
 		"-c", "copy",
 		"-movflags", "+faststart",
-		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),
+		"-fs", strconv.Itoa(media.MaxInlineBytes),
 		"-f", "mp4",
 	}
 }
@@ -186,7 +186,7 @@ func audioRepairArgs() []string {
 		"-c:v", "copy",
 		"-c:a", "aac", "-b:a", "128k",
 		"-movflags", "+faststart",
-		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),
+		"-fs", strconv.Itoa(media.MaxInlineBytes),
 		"-f", "mp4",
 	}
 }
@@ -201,7 +201,7 @@ func malformedAudioRepairArgs() []string {
 		"-af", "channelmap=map=0|1:channel_layout=stereo",
 		"-c:a", "aac", "-b:a", "128k",
 		"-movflags", "+faststart",
-		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),
+		"-fs", strconv.Itoa(media.MaxInlineBytes),
 		"-f", "mp4",
 	}
 }
@@ -231,7 +231,7 @@ func encodeH264Args(audioRepair, malformedAudio bool) []string {
 	}
 	return append(args,
 		"-movflags", "+faststart",
-		"-fs", strconv.Itoa(media.MaxInlineVideoBytes),
+		"-fs", strconv.Itoa(media.MaxInlineBytes),
 		"-f", "mp4",
 	)
 }
@@ -414,7 +414,7 @@ func verifyPreparedVideo(ctx context.Context, sourcePath, preparedPath string, s
 	if err != nil {
 		return docFallback(ctx, sourcePath)
 	}
-	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > int64(media.MaxInlineVideoBytes) {
+	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > int64(media.MaxInlineBytes) {
 		return docFallback(ctx, sourcePath)
 	}
 	if !isMP4VideoContainerFile(preparedPath) {

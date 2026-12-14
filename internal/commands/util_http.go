@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // httpTimeout caps every provider call (v1 fetchGuards defaults). It bounds the
@@ -35,8 +36,11 @@ const httpTimeout = 30 * time.Second
 const maxUploadResponse = 1 << 20
 
 // maxUploadBody bounds the assembled multipart request body. v1 uploaders send
-// the media buffer as-is; this caps what one upload may hold/transmit.
-const maxUploadBody = 16 << 20
+// the media buffer as-is; this caps what one upload may hold/transmit. It stays
+// below the shared inline cap on purpose: the body is assembled into a second
+// in-memory copy (bytes.Buffer below), so a 100 MB payload would peak at ~2x
+// that on a 512 MiB service. Raise only with a streaming body, not a bigger int.
+const maxUploadBody = media.MaxMultipartBytes
 
 // httpGetBounded GETs url with a content-type filter + size bound. The URL and
 // every redirect hop are SSRF-validated, the connection is pinned to a
@@ -109,12 +113,12 @@ func httpGetUAVia(ctx context.Context, client *http.Client, lookup tools.LookupF
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if resp.ContentLength > maxBytes {
+		return nil, media.TooLarge(uint64(resp.ContentLength), maxBytes)
+	}
+	data, err := media.ReadBounded(ctx, resp.Body, maxBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read: %w", err)
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("response exceeded %d bytes", maxBytes)
 	}
 	return data, nil
 }
@@ -125,6 +129,32 @@ func httpGetUAVia(ctx context.Context, client *http.Client, lookup tools.LookupF
 // time and re-validates every redirect, and the response is bounded.
 func httpPostForm(ctx context.Context, rawURL string, form *formBody) ([]byte, error) {
 	return httpPostFormVia(ctx, nil, nil, rawURL, form)
+}
+
+type multipartSize int64
+
+func (s *multipartSize) Write(p []byte) (int, error) {
+	*s += multipartSize(len(p))
+	return len(p), nil
+}
+
+func writeMultipart(w *multipart.Writer, form *formBody) error {
+	for _, f := range form.Fields {
+		var part io.Writer
+		var err error
+		if f.FileName == "" {
+			part, err = w.CreateFormField(f.Name)
+		} else {
+			part, err = w.CreateFormFile(f.Name, f.FileName)
+		}
+		if err != nil {
+			return fmt.Errorf("form field %s: %w", f.Name, err)
+		}
+		if _, err := part.Write(f.Data); err != nil {
+			return fmt.Errorf("form field %s write: %w", f.Name, err)
+		}
+	}
+	return w.Close()
 }
 
 // httpPostFormVia is httpPostForm with optional per-instance seams; nil for both
@@ -143,35 +173,24 @@ func httpPostFormVia(ctx context.Context, client *http.Client, lookup tools.Look
 		return nil, err
 	}
 
-	// Multipart body cap: reject before assembling a body over the bound,
-	// never truncate a media upload.
-	var bodyLen int64
-	for _, f := range form.Fields {
-		bodyLen += int64(len(f.Data)) + int64(len(f.FileName)) + int64(len(f.Name)) + 256
+	// Count real boundaries and escaped headers without copying the payload.
+	var bodyLen multipartSize
+	probe := multipart.NewWriter(&bodyLen)
+	if err := writeMultipart(probe, form); err != nil {
+		return nil, err
 	}
 	if bodyLen > maxUploadBody {
-		return nil, fmt.Errorf("upload body %d exceeds %d bytes", bodyLen, maxUploadBody)
+		return nil, fmt.Errorf("upload exceeds buffer: %w", media.TooLarge(uint64(bodyLen), maxUploadBody))
 	}
 
 	body := &bytes.Buffer{}
+	body.Grow(int(bodyLen))
 	writer := multipart.NewWriter(body)
-	for _, f := range form.Fields {
-		if f.FileName == "" {
-			if err := writer.WriteField(f.Name, string(f.Data)); err != nil {
-				return nil, fmt.Errorf("form field %s: %w", f.Name, err)
-			}
-			continue
-		}
-		part, err := writer.CreateFormFile(f.Name, f.FileName)
-		if err != nil {
-			return nil, fmt.Errorf("form file %s: %w", f.Name, err)
-		}
-		if _, err := part.Write(f.Data); err != nil {
-			return nil, fmt.Errorf("form file %s write: %w", f.Name, err)
-		}
+	if err := writer.SetBoundary(probe.Boundary()); err != nil {
+		return nil, err
 	}
-	if err := writer.Close(); err != nil {
-		return nil, fmt.Errorf("form close: %w", err)
+	if err := writeMultipart(writer, form); err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, body)
@@ -196,7 +215,7 @@ func httpPostFormVia(ctx context.Context, client *http.Client, lookup tools.Look
 		return nil, fmt.Errorf("read: %w", err)
 	}
 	if len(out) > maxUploadResponse {
-		return nil, fmt.Errorf("upload response exceeded %d bytes", maxUploadResponse)
+		return nil, fmt.Errorf("upload response too large: %w", media.AtLeast(uint64(len(out)), maxUploadResponse))
 	}
 	return out, nil
 }

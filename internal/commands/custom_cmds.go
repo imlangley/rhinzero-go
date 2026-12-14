@@ -124,8 +124,8 @@ func customQuotedLeaf(env ingest.Envelope) (string, *waE2E.Message, error) {
 	// Bound the payload with proto.Size BEFORE any marshal/clone copy: an
 	// oversize quoted media must never be serialized into RAM just to be
 	// rejected afterwards.
-	if proto.Size(inner) > store.MaxCustomResponseBytes {
-		return "", nil, &dispatch.UsageError{Message: fmt.Sprintf("pesan targetnya kegedean (maks %d KiB).", store.MaxCustomResponseBytes/1024)}
+	if size := proto.Size(inner); size > store.MaxCustomResponseBytes {
+		return "", nil, customPayloadUsage(store.ErrCustomPayloadTooLarge, size)
 	}
 	// The store owns the authoritative validation; run it on the exact bytes we
 	// would persist so the reported kind can never disagree with the row.
@@ -135,16 +135,16 @@ func customQuotedLeaf(env ingest.Envelope) (string, *waE2E.Message, error) {
 	}
 	kind, err := store.ValidateCustomPayload(raw)
 	if err != nil {
-		return "", nil, customPayloadUsage(err)
+		return "", nil, customPayloadUsage(err, len(raw))
 	}
 	return kind, customCloneLeaf(inner, kind), nil
 }
 
 // customPayloadUsage maps a store validation error onto the honest user hint.
-func customPayloadUsage(err error) error {
+func customPayloadUsage(err error, size int) error {
 	switch {
 	case errors.Is(err, store.ErrCustomPayloadTooLarge):
-		return &dispatch.UsageError{Message: fmt.Sprintf("pesan targetnya kegedean (maks %d KiB).", store.MaxCustomResponseBytes/1024)}
+		return &dispatch.UsageError{Message: fmt.Sprintf("ukuran pesan targetnya %d byte (harus 1–%d byte).", size, store.MaxCustomResponseBytes)}
 	case errors.Is(err, store.ErrCustomKindUnsupported), errors.Is(err, store.ErrCustomPayloadCorrupt):
 		return &dispatch.UsageError{Message: "pesan itu ga bisa disimpan (harus teks/image/video/audio/document/sticker tanpa quote/mention)."}
 	default:
@@ -316,7 +316,7 @@ func (c *customCommands) setResponseCmd() dispatch.HandlerFunc {
 			}
 			if errors.Is(err, store.ErrCustomPayloadTooLarge) || errors.Is(err, store.ErrCustomKindUnsupported) ||
 				errors.Is(err, store.ErrCustomPayloadCorrupt) {
-				return customPayloadUsage(err)
+				return customPayloadUsage(err, len(payload))
 			}
 			return fmt.Errorf("setrespon: %w", err)
 		}

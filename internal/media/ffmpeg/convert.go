@@ -43,6 +43,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
@@ -59,19 +60,24 @@ const (
 )
 
 const (
-	// MaxConvertInputBytes caps one converter source payload. WhatsApp media
-	// can be far larger; conversion is refused above this rather than risking
-	// a multi-hundred-MB decode on the 150 MB process budget.
-	MaxConvertInputBytes = 64 << 20
-	// MaxConvertOutputBytes caps what a conversion may produce. A 64 MB source
-	// can legitimately transcode to more than 16 MB; the caller's send cap
-	// remains the final bound.
-	MaxConvertOutputBytes = 64 << 20
+	// MaxConvertInputBytes caps one converter source payload at the shared
+	// convert guard (64 MiB). The source is already resident before Convert
+	// runs, but the converted copy can reach the 100 MB output cap, so a 100 MB
+	// source plus its output would sit at the service's 400 MB MemoryHigh with
+	// no room for the decoder. The lower guard is the decode bound; the
+	// download/send layer owns the 100 MB inline and 200 MB document caps.
+	MaxConvertInputBytes = media.MaxConvertBytes
+	// MaxConvertOutputBytes caps what a conversion may produce. A 64 MiB source
+	// can legitimately transcode larger, and the result is what ships inline,
+	// so it matches the shared 100 MB inline media cap. Anything the adapter
+	// routes as a document is bounded by its own 200 MB download cap.
+	MaxConvertOutputBytes = media.MaxInlineBytes
 	// MaxNormalizeInputBytes caps what NormalizeVideoForWhatsApp will stage to
-	// probe. It is larger than MaxConvertInputBytes on purpose: an already
-	// compatible video above the conversion cap is still passed through, while
-	// an incompatible one fails inside Convert's own 16 MiB guard.
-	MaxNormalizeInputBytes = 64 << 20
+	// probe and what CompressImageToFit accepts. Both keep the lower convert
+	// guard: compression now rejects a pixel bomb from the header first, but
+	// ffmpeg still decodes the full frame at the source resolution, so the byte
+	// guard stays below the 100 MB inline cap.
+	MaxNormalizeInputBytes = media.MaxConvertBytes
 	// MaxConvertSeconds caps output duration. validateSource rejects a
 	// source longer than this before any transcode, so -t never silently
 	// truncates a legitimate clip (see convertVideo/convertAudio).
@@ -79,7 +85,7 @@ const (
 	// maxConvertDimension rejects a crafted header before any pixel buffer is
 	// allocated (v1 had no such guard). 2048 keeps a decoded still plus the
 	// JPEG white canvas near 32 MB (2048*2048*4 twice), so a single conversion
-	// stays well inside the 150 MB process budget instead of the ~128 MB a
+	// stays well inside the service's 512 MB MemoryMax instead of the ~128 MB a
 	// 4096 px still would need for decode+flatten.
 	maxConvertDimension = 2048
 	// maxConvertVideoDimension is the per-side cap for a native video frame.
@@ -92,14 +98,15 @@ const (
 	// slowest 5 fps clamp is a 2-minute clip).
 	maxAnimatedWebPFrames = 600
 	// maxAnimatedTempBytes bounds the cumulative PNG bytes spilled for one
-	// animated-WebP clip before ffmpeg runs.
-	maxAnimatedTempBytes = 64 << 20
+	// animated-WebP clip before ffmpeg runs. Disk, not RAM, but it stays at the
+	// convert guard so one clip cannot fill the temp volume.
+	maxAnimatedTempBytes = media.MaxConvertBytes
 	// maxProbeOutputBytes bounds one ffprobe stdout read.
 	maxProbeOutputBytes = 64 << 10
 	// maxProbeSeconds bounds the ffprobe wall time.
 	maxProbeSeconds = 15
 	// convertThreads caps encoder/decoder threads so one conversion cannot
-	// saturate a 150 MB host.
+	// saturate the service host.
 	convertThreads = 4
 	// convertHardCap only stops a pathological runaway; 600s is the longest
 	// accepted source, so a real encode has ample headroom.
@@ -121,7 +128,7 @@ func Convert(ctx context.Context, src []byte, target Format) ([]byte, error) {
 		return nil, errors.New("ffmpeg: empty conversion input")
 	}
 	if len(src) > MaxConvertInputBytes {
-		return nil, fmt.Errorf("ffmpeg: input is %d bytes, over the %d byte converter cap", len(src), MaxConvertInputBytes)
+		return nil, tooLarge(fmt.Sprintf("ffmpeg: input is %d bytes, over the %d byte converter cap", len(src), MaxConvertInputBytes), uint64(len(src)), MaxConvertInputBytes)
 	}
 	var (
 		out []byte
@@ -158,7 +165,7 @@ func NormalizeVideoForWhatsApp(ctx context.Context, src []byte) ([]byte, error) 
 		return nil, errors.New("ffmpeg: empty video input")
 	}
 	if len(src) > MaxNormalizeInputBytes {
-		return nil, fmt.Errorf("ffmpeg: video is %d bytes, over the %d byte normalization probe cap", len(src), MaxNormalizeInputBytes)
+		return nil, tooLarge(fmt.Sprintf("ffmpeg: video is %d bytes, over the %d byte normalization probe cap", len(src), MaxNormalizeInputBytes), uint64(len(src)), MaxNormalizeInputBytes)
 	}
 	info, dir, path, err := stageAndProbe(ctx, src)
 	if err != nil {
@@ -204,7 +211,13 @@ func CompressImageToFit(ctx context.Context, src []byte, maxBytes int64) ([]byte
 		return nil, errors.New("ffmpeg: image compression needs a positive cap")
 	}
 	if len(src) > MaxNormalizeInputBytes {
-		return nil, fmt.Errorf("ffmpeg: image is %d bytes, over the %d byte compression cap", len(src), MaxNormalizeInputBytes)
+		return nil, tooLarge(fmt.Sprintf("ffmpeg: image is %d bytes, over the %d byte compression cap", len(src), MaxNormalizeInputBytes), uint64(len(src)), MaxNormalizeInputBytes)
+	}
+	// The scale filter runs AFTER decode, so a crafted header would still make
+	// ffmpeg allocate the whole frame. Reject the pixel bomb from the header
+	// first; any side is allowed as long as the area stays bounded.
+	if _, _, err := mediaimage.ConfigBounded(bytes.NewReader(src), int64(len(src)), 0); err != nil {
+		return nil, fmt.Errorf("ffmpeg: image cannot be compressed: %w", err)
 	}
 	dir, err := os.MkdirTemp(os.TempDir(), "rhinzero-image-")
 	if err != nil {
@@ -325,7 +338,7 @@ func convertStill(ctx context.Context, src []byte, target Format) ([]byte, error
 	}
 	if encErr != nil {
 		if errors.Is(encErr, errOutputCap) {
-			return nil, fmt.Errorf("ffmpeg: encoded image exceeds the %d byte cap", MaxConvertOutputBytes)
+			return nil, atLeast(fmt.Sprintf("ffmpeg: encoded image exceeds the %d byte cap", MaxConvertOutputBytes), MaxConvertOutputBytes)
 		}
 		return nil, fmt.Errorf("ffmpeg: %s encode: %w", target, encErr)
 	}
@@ -408,7 +421,7 @@ func convertValidatedVideo(ctx context.Context, src []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ffmpeg: conversion canceled: %w", err)
 	}
 	if len(src) > MaxConvertInputBytes {
-		return nil, fmt.Errorf("ffmpeg: input is %d bytes, over the %d byte converter cap", len(src), MaxConvertInputBytes)
+		return nil, tooLarge(fmt.Sprintf("ffmpeg: input is %d bytes, over the %d byte converter cap", len(src), MaxConvertInputBytes), uint64(len(src)), MaxConvertInputBytes)
 	}
 	info, dir, path, err := stageAndProbe(ctx, src)
 	if err != nil {
@@ -855,7 +868,7 @@ func runConvertTo(ctx context.Context, inputArg, outPath string, inArgs, outArgs
 		return fmt.Errorf("ffmpeg: output is not a regular non-empty file")
 	}
 	if info.Size() > outputCap {
-		return fmt.Errorf("ffmpeg: output %d bytes exceeds the %d byte cap", info.Size(), outputCap)
+		return tooLarge(fmt.Sprintf("ffmpeg: output %d bytes exceeds the %d byte cap", info.Size(), outputCap), uint64(info.Size()), outputCap)
 	}
 	return nil
 }
@@ -874,14 +887,14 @@ func readBoundedFile(path string, cap int64) ([]byte, error) {
 		return nil, fmt.Errorf("ffmpeg: stat output: %w", err)
 	}
 	if info.Size() > cap {
-		return nil, fmt.Errorf("ffmpeg: output is %d bytes, over the %d byte cap", info.Size(), cap)
+		return nil, tooLarge(fmt.Sprintf("ffmpeg: output is %d bytes, over the %d byte cap", info.Size(), cap), uint64(info.Size()), cap)
 	}
 	out, err := io.ReadAll(io.LimitReader(f, cap+1))
 	if err != nil {
 		return nil, fmt.Errorf("ffmpeg: read output: %w", err)
 	}
 	if int64(len(out)) > cap {
-		return nil, fmt.Errorf("ffmpeg: output exceeds the %d byte cap after read", cap)
+		return nil, tooLarge(fmt.Sprintf("ffmpeg: output is %d bytes, over the %d byte cap after read", len(out), cap), uint64(len(out)), cap)
 	}
 	// A zero-byte output is a failed conversion, not a result: callers would
 	// otherwise send empty bytes as a successful media message.
@@ -1184,6 +1197,19 @@ func (w *limitWriter) Write(p []byte) (int, error) {
 		return 0, errOutputCap
 	}
 	return w.buf.Write(p)
+}
+
+// tooLarge keeps the numeric message and attaches the typed media size cause,
+// so the dispatcher can print one size hint (media.SizeError.Hint) instead of
+// a generic failure. A caller's own sentinel stays in a separate %w.
+func tooLarge(msg string, size uint64, limit int64) error {
+	return fmt.Errorf("%s: %w", msg, media.TooLarge(size, limit))
+}
+
+// atLeast is tooLarge for a streamed cap whose total stopped being counted at
+// limit+1, so the hint says "at least".
+func atLeast(msg string, limit int64) error {
+	return fmt.Errorf("%s: %w", msg, media.AtLeast(uint64(limit)+1, limit))
 }
 
 // cappedBuffer keeps at most limit bytes and silently drops the rest, so a

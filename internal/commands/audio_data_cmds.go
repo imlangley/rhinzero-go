@@ -16,14 +16,16 @@ import (
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
-// audioDataMaxBytes bounds one quoted audio download and its MP3 output. It
-// matches the shared WhatsApp audio cap (waAdapter.SendAudioMime).
-const audioDataMaxBytes = 16 << 20
+// audioDataMaxBytes bounds one quoted audio download and its MP3 output. It is
+// the shared stored-audio bound (the same number the welcome/leave list and the
+// outbound audio path use).
+const audioDataMaxBytes = media.MaxStoredAudioBytes
 
 type audioDataRegistry struct {
 	deps        *Deps
@@ -114,7 +116,7 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 			}
 			if int64(len(data)) > audioDataMaxBytes {
 				cc.MarkMediaFailed()
-				return fmt.Errorf("setdata audio: %d bytes exceeds %d byte cap", len(data), audioDataMaxBytes)
+				return fmt.Errorf("setdata audio: %w", media.TooLarge(uint64(len(data)), audioDataMaxBytes))
 			}
 			if !strings.HasPrefix(strings.ToLower(mime), "audio/") && !audioDataIsMP3(data) {
 				cc.MarkMediaFailed()
@@ -125,9 +127,13 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 				cc.MarkMediaFailed()
 				return fmt.Errorf("setdata audio convert: %w", err)
 			}
-			if len(mp3) == 0 || int64(len(mp3)) > audioDataMaxBytes || !audioDataIsMP3(mp3) {
+			if len(mp3) == 0 || !audioDataIsMP3(mp3) {
 				cc.MarkMediaFailed()
 				return fmt.Errorf("setdata audio: conversion did not produce MP3 bytes")
+			}
+			if int64(len(mp3)) > audioDataMaxBytes {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("setdata audio: %w", media.TooLarge(uint64(len(mp3)), audioDataMaxBytes))
 			}
 			audioURL, err = a.upload(ctx, mp3)
 			if err != nil {

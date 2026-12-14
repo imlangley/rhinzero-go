@@ -119,10 +119,15 @@ func extraReplyText(ctx context.Context, cc *dispatch.CommandContext, text strin
 func extraFetchBounded(ctx context.Context, rawURL string, cap int64, acceptRe *regexp.Regexp) ([]byte, error) {
 	data, err := extraFetchGet(ctx, rawURL, cap, acceptRe)
 	if err != nil {
-		return nil, sanitizeFetchError(err)
+		err = sanitizeFetchError(err)
+		if errors.Is(err, media.ErrPayloadTooLarge) {
+			// ReadPayload already reports the exact or minimum size it knows.
+			return nil, sizeReject(err)
+		}
+		return nil, err
 	}
 	if int64(len(data)) > cap {
-		return nil, fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, len(data), cap)
+		return nil, sizeReject(media.TooLarge(uint64(len(data)), cap))
 	}
 	return data, nil
 }
@@ -161,7 +166,7 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
 		}
 		if file.SizeBytes > media.MaxDownloadBytes {
-			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", download.ErrFileTooLarge))
+			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", sizeReject(media.TooLarge(uint64(file.SizeBytes), media.MaxDownloadBytes))))
 		}
 		if extraURLValid(file.Link) != nil {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", download.ErrURLRejected))
@@ -302,8 +307,9 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 			}
 			probe = audio
 		}
-		// Above 16 MiB the capped parser is not proof of playability. Document
-		// metadata comes from the known magic or a cautious URL extension.
+		// Above the inline cap the capped parser is not proof of playability.
+		// Document metadata comes from the known magic or a cautious URL
+		// extension.
 		mime := spotifyDocMime(payload.Data, probe)
 		name := spotifyFileName(payload.Data, mime)
 		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, name, mime, info, audio); err != nil {
@@ -752,8 +758,9 @@ func (e *extraDownloader) ytdlpStatusCmd() dispatch.HandlerFunc {
 		}
 		lines = append(lines,
 			"ffmpeg: "+ffmpeg,
-			fmt.Sprintf("limit: %dMB download / %dMB video inline / %dMiB audio",
-				media.MaxDownloadBytes/1_000_000, media.MaxInlineVideoBytes/1_000_000, media.MaxInlineImageAudioBytes>>20),
+			fmt.Sprintf("limit: download %s (single file) / inline %s / buffer %s / dokumen %s",
+				media.LimitLabel(planVideo.maxBytes), media.LimitLabel(maxInlineVideoBytes),
+				media.LimitLabel(maxDownloadBytes), media.LimitLabel(maxDocumentBytes)),
 			fmt.Sprintf("worker: %d", concurrency),
 			"queue: "+queue,
 		)

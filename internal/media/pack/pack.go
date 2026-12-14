@@ -41,7 +41,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
+	"golang.org/x/image/webp"
 )
 
 const (
@@ -59,17 +61,21 @@ const (
 	// 『 R 』 EXIF watermark the maker commands stamp (maker_cmds.go).
 	PackName  = "rhinzu pack"
 	Publisher = "rhin"
-	// MaxStickerBytes is WhatsApp's per-sticker WebP ceiling.
-	MaxStickerBytes = 1 << 20
+	// MaxStoredStickerBytes bounds what the pack store accepts. A generated
+	// sticker always fits the WhatsApp caps, but v1's legacy import admitted up
+	// to 1 MiB, so this is a STORAGE/import ceiling — never the WA send limit
+	// (100 KiB static / 500 KiB animated). BuildBundle enforces the send limit
+	// on the real bytes.
+	MaxStoredStickerBytes = media.MaxPackStickerBytes
 	// MaxStickerDimension bounds the cover decode.
 	MaxStickerDimension = 4096
 	// CoverSide is the square pack cover/tray size.
 	CoverSide = 252
 
-	defaultEmoji  = "🦏"
-	blobSuffix    = ".webp"
-	soundSuffix   = ".sound"
-	MaxSoundBytes = 2 << 20
+	defaultEmoji        = "🦏"
+	blobSuffix          = ".webp"
+	soundSuffix         = ".sound"
+	MaxStoredSoundBytes = media.MaxPackSoundBytes
 	// animProbeBytes is enough to see the RIFF/WEBP header plus a VP8X chunk and
 	// the fourcc of the animation chunk that follows it, without reading a whole
 	// sticker just to count animated entries.
@@ -144,8 +150,14 @@ func SoundKey(webp, audio []byte) string {
 }
 
 func (s *Store) CaptureSound(ctx context.Context, chatID string, webp []byte, audio []byte, durationMS uint32, waveform []byte) error {
-	if len(audio) == 0 || len(audio) > MaxSoundBytes || durationMS == 0 || durationMS > 10000 || len(waveform) != 64 {
-		return errors.New("pack: invalid sound sticker audio metadata")
+	if len(audio) == 0 || len(audio) > MaxStoredSoundBytes {
+		return fmt.Errorf("pack: sound sticker audio is %d bytes, must be 1..%d", len(audio), MaxStoredSoundBytes)
+	}
+	if durationMS == 0 || durationMS > media.MaxStickerSeconds*1000 {
+		return fmt.Errorf("pack: sound sticker duration is %d ms, must be 1..%d", durationMS, media.MaxStickerSeconds*1000)
+	}
+	if len(waveform) != 64 {
+		return fmt.Errorf("pack: sound sticker waveform is %d bars, must be 64", len(waveform))
 	}
 	return s.capture(ctx, chatID, webp, &SoundSticker{Audio: audio, DurationMS: durationMS, Waveform: waveform})
 }
@@ -160,8 +172,8 @@ func (s *Store) capture(ctx context.Context, chatID string, webp []byte, sound *
 	if len(webp) == 0 {
 		return errors.New("pack: empty sticker")
 	}
-	if len(webp) > MaxStickerBytes {
-		return fmt.Errorf("pack: sticker %d bytes exceeds %d", len(webp), MaxStickerBytes)
+	if len(webp) > MaxStoredStickerBytes {
+		return fmt.Errorf("pack: sticker %d bytes exceeds %d", len(webp), MaxStoredStickerBytes)
 	}
 	if err := validateSticker(webp); err != nil {
 		return err
@@ -271,10 +283,13 @@ func readSoundBlob(root *os.Root, scope, key string) ([]byte, SoundSticker, erro
 	if err != nil {
 		return nil, SoundSticker{}, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > MaxStickerBytes+MaxSoundBytes+76 {
-		return nil, SoundSticker{}, errors.New("pack: invalid sound sticker file size")
+	if !info.Mode().IsRegular() {
+		return nil, SoundSticker{}, errors.New("pack: sound sticker is not a regular file")
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, MaxStickerBytes+MaxSoundBytes+77))
+	if limit := int64(MaxStoredStickerBytes + MaxStoredSoundBytes + 76); info.Size() > limit {
+		return nil, SoundSticker{}, fmt.Errorf("pack: sound sticker is %d bytes, over the %d byte cap", info.Size(), limit)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, MaxStoredStickerBytes+MaxStoredSoundBytes+77))
 	if err != nil {
 		return nil, SoundSticker{}, err
 	}
@@ -282,7 +297,7 @@ func readSoundBlob(root *os.Root, scope, key string) ([]byte, SoundSticker, erro
 		return nil, SoundSticker{}, errors.New("pack: corrupt sound sticker")
 	}
 	webpLen, audioLen := binary.LittleEndian.Uint32(raw[4:8]), binary.LittleEndian.Uint32(raw[8:12])
-	if webpLen == 0 || webpLen > MaxStickerBytes || audioLen == 0 || audioLen > MaxSoundBytes || uint64(76)+uint64(webpLen)+uint64(audioLen) != uint64(len(raw)) || SoundKey(raw[76:76+webpLen], raw[76+webpLen:]) != key {
+	if webpLen == 0 || webpLen > MaxStoredStickerBytes || audioLen == 0 || audioLen > MaxStoredSoundBytes || uint64(76)+uint64(webpLen)+uint64(audioLen) != uint64(len(raw)) || SoundKey(raw[76:76+webpLen], raw[76+webpLen:]) != key {
 		return nil, SoundSticker{}, errors.New("pack: invalid sound sticker lengths")
 	}
 	webp := raw[76 : 76+webpLen]
@@ -486,7 +501,7 @@ func (s *Store) SetMeta(ctx context.Context, m PackMeta) error {
 	m.Name = strings.TrimSpace(m.Name)
 	m.Publisher = strings.TrimSpace(m.Publisher)
 	if len(m.Name) > MaxPackMetaLen || len(m.Publisher) > MaxPackMetaLen {
-		return fmt.Errorf("pack: meta text exceeds %d characters", MaxPackMetaLen)
+		return fmt.Errorf("pack: meta text is %d/%d characters, over the %d character cap", len(m.Name), len(m.Publisher), MaxPackMetaLen)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -736,8 +751,9 @@ func (s *Store) enforceCap(scope string) error {
 // readBlob reads one cached sticker's bytes through an open handle, so a file
 // swapped in after the stat cannot slip past the bound: the handle is fstat'd,
 // non-regular/oversize/growing files are rejected, the read is capped at
-// MaxStickerBytes+1, and the bytes must hash to the requested name. The read is
-// never truncated to fit — a lying length is an error, not a silent short read.
+// MaxStoredStickerBytes+1, and the bytes must hash to the requested name. The
+// read is never truncated to fit — a lying length is an error, not a silent
+// short read.
 func (s *Store) readBlob(scope, hash string) ([]byte, error) {
 	return readBlobRoot(s.root, scope, hash)
 }
@@ -758,15 +774,15 @@ func readBlobRoot(root *os.Root, scope, hash string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("pack: blob is not a regular file")
 	}
-	if info.Size() > MaxStickerBytes {
-		return nil, errors.New("pack: blob exceeds sticker limit")
+	if info.Size() > MaxStoredStickerBytes {
+		return nil, fmt.Errorf("pack: blob is %d bytes, over the %d byte sticker cap", info.Size(), MaxStoredStickerBytes)
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, MaxStickerBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, MaxStoredStickerBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > MaxStickerBytes {
-		return nil, errors.New("pack: blob exceeds sticker limit")
+	if len(raw) > MaxStoredStickerBytes {
+		return nil, fmt.Errorf("pack: blob grew to %d bytes, over the %d byte sticker cap", len(raw), MaxStoredStickerBytes)
 	}
 	if int64(len(raw)) != info.Size() {
 		return nil, errors.New("pack: blob changed size during read")
@@ -855,6 +871,53 @@ func validateSticker(webp []byte) error {
 	}
 	if _, _, err := mediaimage.DecodeBounded(bytes.NewReader(webp), int64(len(webp)), MaxStickerDimension); err != nil {
 		return fmt.Errorf("pack: undecodable sticker: %w", err)
+	}
+	return nil
+}
+
+// stickerDurationDriftMS is the encoder frame-duration rounding allowance: the
+// ladder trims to MaxStickerSeconds and its slowest rung is 4 fps, so per-frame
+// ms rounding can sum under one frame (250 ms) over the cap.
+const stickerDurationDriftMS = 250
+
+// validateOutboundSticker enforces the WhatsApp SEND contract on the real WebP
+// bytes before they enter a bundle: static ≤100 KiB, animated ≤500 KiB, a
+// canvas side ≤512, and an animation no longer than 10 s. The store admits up
+// to MaxStoredStickerBytes for v1 legacy imports, so a stored sticker can be
+// larger than WA accepts; the bundle is the send boundary. EXIF is never
+// inspected: generated stickers already carry the shared EXIF and these guards
+// must not reject a valid container because of it.
+func validateOutboundSticker(raw []byte, animated bool) error {
+	limit := media.MaxStickerStaticBytes
+	if animated {
+		limit = media.MaxStickerAnimatedBytes
+	}
+	if len(raw) > limit {
+		return media.TooLarge(uint64(len(raw)), int64(limit))
+	}
+	if animated {
+		if !mediaimage.ValidateAnimatedWebP(raw, media.StickerSide) {
+			return fmt.Errorf("pack: animated sticker is not a valid %dpx animation", media.StickerSide)
+		}
+		ms, ok := mediaimage.WebPDurationMS(raw)
+		if !ok {
+			return errors.New("pack: animated sticker duration could not be read")
+		}
+		// One second of tolerance: the ladder trims to MaxStickerSeconds, but
+		// per-frame ms rounding can sum a few ms over (its slowest rung is 4 fps,
+		// so the drift stays under one frame). A generated sticker must not be
+		// rejected for that; a legacy import far over the cap still is.
+		if ms > media.MaxStickerSeconds*1000+stickerDurationDriftMS {
+			return fmt.Errorf("pack: animated sticker is %d ms, over the %d s cap", ms, media.MaxStickerSeconds)
+		}
+		return nil
+	}
+	cfg, err := webp.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("pack: still sticker is not a decodable WebP: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > media.StickerSide || cfg.Height > media.StickerSide {
+		return fmt.Errorf("pack: still sticker is %dx%d, over the %dpx side cap", cfg.Width, cfg.Height, media.StickerSide)
 	}
 	return nil
 }

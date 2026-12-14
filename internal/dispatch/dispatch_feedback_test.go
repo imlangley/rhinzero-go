@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/media"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -134,6 +136,43 @@ func TestDispatchMediaFailureReportsFullRefund(t *testing.T) {
 	}
 	if len(p.msgr.replies) != 1 || !strings.Contains(p.msgr.replies[0], "penuh") {
 		t.Fatalf("full-refund feedback = %q, want a full-refund claim", p.msgr.replies)
+	}
+}
+
+func TestDispatchDownloadDoesNotReservePayloadBeforeQueue(t *testing.T) {
+	spec := paidRoute(func(ctx context.Context, cc *CommandContext) error {
+		owned, release, err := media.AcquirePayload(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if owned == ctx {
+			return errors.New("queued command already owns payload slot")
+		}
+		cc.MarkEffect() // Simulate the worker's acknowledged send.
+		return nil
+	})
+	spec.Category = "download"
+	p := newPipeline(t, spec)
+	p.grantCredits(t, 100)
+	env := dmEnv("queue", "paid")
+	env.Quoted = &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaVideo}}
+	if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultOK {
+		t.Fatalf("download with quote: %v", got)
+	}
+}
+
+func TestDispatchMediaSizeKeepsRefund(t *testing.T) {
+	p := newPipeline(t, paidRoute(func(_ context.Context, cc *CommandContext) error {
+		cc.MarkMediaFailed()
+		return media.TooLarge(100000001, media.MaxInlineBytes)
+	}))
+	p.grantCredits(t, 100)
+	if got := p.d.Dispatch(context.Background(), dmEnv("size", "paid"), time.Now()); got != ResultFailed || p.txStatus(t) != "refunded" {
+		t.Fatalf("size failure: %v", got)
+	}
+	if len(p.msgr.replies) != 1 || !strings.Contains(p.msgr.replies[0], "100000001") || !strings.Contains(p.msgr.replies[0], "100 MB") || !strings.Contains(p.msgr.replies[0], "penuh") {
+		t.Fatalf("feedback = %q", p.msgr.replies)
 	}
 }
 

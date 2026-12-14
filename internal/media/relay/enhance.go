@@ -18,6 +18,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 var (
@@ -200,7 +202,7 @@ func ScanEnhanceStream(ctx context.Context, r io.Reader, maxBytes int64) (string
 		if line != "" {
 			total += int64(len(line))
 			if total > maxBytes {
-				return "", fmt.Errorf("enhance stream exceeded %d bytes", maxBytes)
+				return "", fmt.Errorf("enhance stream exceeded limit: %w", media.AtLeast(uint64(total), maxBytes))
 			}
 			if preview.Len() < 400 {
 				preview.WriteString(line)

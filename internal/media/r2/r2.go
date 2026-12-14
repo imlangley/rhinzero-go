@@ -30,6 +30,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 const (
@@ -210,7 +211,7 @@ func (c *Client) put(ctx context.Context, data []byte, mime, prefix string, publ
 		return "", errors.New("r2: no upload size budget configured")
 	}
 	if int64(len(data)) > c.maxBytes {
-		return "", fmt.Errorf("r2: upload exceeds %d bytes", c.maxBytes)
+		return "", fmt.Errorf("r2: upload %w", media.TooLarge(uint64(len(data)), c.maxBytes))
 	}
 	// Own a short budget so a background/root context cannot hang the upload
 	// forever; fail before generating a key or opening a connection.
@@ -390,7 +391,7 @@ func (c *Client) ListPrefix(ctx context.Context, prefix string, maxKeys, maxPage
 			return nil, fmt.Errorf("r2: read list response: %w", readErr)
 		}
 		if len(body) > maxListXMLBytes {
-			return nil, errors.New("r2: list response exceeds size limit")
+			return nil, fmt.Errorf("r2: list response too large: %w", media.AtLeast(uint64(len(body)), maxListXMLBytes))
 		}
 		var result listBucketResult
 		if err := xml.Unmarshal(body, &result); err != nil {
@@ -467,7 +468,7 @@ func (c *Client) GetObject(ctx context.Context, key string, maxBytes int64) ([]b
 		return nil, errors.New("r2: get returned an empty object")
 	}
 	if resp.ContentLength > maxBytes {
-		return nil, fmt.Errorf("r2: object exceeds %d bytes", maxBytes)
+		return nil, fmt.Errorf("r2: object too large: %w", media.TooLarge(uint64(resp.ContentLength), maxBytes))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
@@ -480,7 +481,9 @@ func (c *Client) GetObject(ctx context.Context, key string, maxBytes int64) ([]b
 		return nil, errors.New("r2: get returned an empty object")
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("r2: object exceeds %d bytes", maxBytes)
+		// Content-Length was unknown or lied; the read length is the minimum
+		// actual size that proves the object is over the bound.
+		return nil, fmt.Errorf("r2: object too large: %w", media.AtLeast(uint64(len(data)), maxBytes))
 	}
 	if resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength {
 		return nil, errors.New("r2: object body length does not match Content-Length")

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -693,7 +694,8 @@ func TestBroadcastForwardedMediaRedactsForeignContext(t *testing.T) {
 	h.seedGroups(1)
 
 	original := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-		Caption: proto.String("caption sumber"),
+		Caption:    proto.String("caption sumber"),
+		FileLength: proto.Uint64(2048),
 		ContextInfo: &waE2E.ContextInfo{
 			StanzaID:      proto.String("foreign-stanza"),
 			Participant:   proto.String("628111111111@s.whatsapp.net"),
@@ -702,7 +704,7 @@ func TestBroadcastForwardedMediaRedactsForeignContext(t *testing.T) {
 		},
 	}}
 	env := h.env("caption owner\nbaris dua")
-	env.Media = ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/jpeg"}
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/jpeg", Size: 2048}
 	env.Raw = original
 
 	if err := h.run(env); err != nil {
@@ -1214,13 +1216,17 @@ func (s *statusLister) SendGroupStatus(ctx context.Context, groupJID string, spe
 // fakeGroupStatusSender records group-status publishes.
 type fakeGroupStatusSender struct {
 	broadcastMediaStub
-	msgr *broadcastMessenger
-	sent []GroupStatusSpec
-	to   []string
-	err  error
+	onSend func(context.Context)
+	msgr   *broadcastMessenger
+	sent   []GroupStatusSpec
+	to     []string
+	err    error
 }
 
-func (f *fakeGroupStatusSender) SendGroupStatus(_ context.Context, groupJID string, spec GroupStatusSpec) error {
+func (f *fakeGroupStatusSender) SendGroupStatus(ctx context.Context, groupJID string, spec GroupStatusSpec) error {
+	if f.onSend != nil {
+		f.onSend(ctx)
+	}
 	if f.err != nil {
 		return f.err
 	}
@@ -1755,8 +1761,8 @@ func TestBroadcastSWGCPreCapRefusesBeforeDownload(t *testing.T) {
 		return []byte("img"), "image/png", nil
 	}
 	env := h.env("caption")
-	env.Media = ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png", Size: 64 << 20}
-	env.Raw = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{FileLength: proto.Uint64(64 << 20)}}
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png", Size: media.MaxInlineImageAudioBytes + 1}
+	env.Raw = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{FileLength: proto.Uint64(media.MaxInlineImageAudioBytes + 1)}}
 	if err := h.run(env); err != nil {
 		t.Fatalf("draft: %v", err)
 	}
@@ -1879,5 +1885,287 @@ func TestBroadcastSWGCReusesOneSourcePreviewForBatch(t *testing.T) {
 	}
 	if first.MatchedText != link || first.Title != "Judul Sumber" {
 		t.Fatalf("batch preview = %+v", first)
+	}
+}
+
+// ── status media guards (size / duration / document) ───────────────────────
+
+// A status has no document kind, so a document draft is refused at the mode
+// step - before any download - instead of failing late at the transport.
+func TestBroadcastSWGCRefusesDocumentDraftBeforeDownload(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(1)
+	statusSender := &fakeGroupStatusSender{msgr: h.msgr}
+	h.deps.Media = statusSender
+	var downloads int
+	h.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		downloads++
+		return []byte("pdf"), "application/pdf", nil
+	}
+	env := h.env("caption")
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaDocument, MimeType: "application/pdf", Size: 1024}
+	env.Raw = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+		FileLength: proto.Uint64(1024), Mimetype: proto.String("application/pdf"),
+	}}
+	if err := h.run(env); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	hint := requireUsage(t, h.runArgs("mode swgc"))
+	if !strings.Contains(hint.Message, "dokumen") {
+		t.Fatalf("document refusal = %q", hint.Message)
+	}
+	if downloads != 0 || len(statusSender.sent) != 0 {
+		t.Fatalf("document draft did work: downloads=%d sends=%d", downloads, len(statusSender.sent))
+	}
+}
+
+// A status video longer than 90 s is a usage rejection BEFORE the first target:
+// the batch is aborted (one message, full refund), never a partial report.
+func TestBroadcastSWGCRejectsLongVideoBeforeAnySend(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(2)
+	statusSender := &fakeGroupStatusSender{msgr: h.msgr}
+	h.deps.Media = statusSender
+	h.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return statusTestMP4(0, 120, false), "video/mp4", nil
+	}
+	env := h.env("caption")
+	// The leaf declares nothing; the container itself is 120 s.
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: 4096}
+	env.Raw = &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+		FileLength: proto.Uint64(4096), Mimetype: proto.String("video/mp4"),
+	}}
+	if err := h.run(env); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	for _, args := range []string{"mode swgc", "target semua"} {
+		if err := h.runArgs(args); err != nil {
+			t.Fatalf("%s: %v", args, err)
+		}
+	}
+	hint := requireUsage(t, h.runArgs("confirm y"))
+	if !strings.Contains(hint.Message, "120 detik") || !strings.Contains(hint.Message, "90 detik") {
+		t.Fatalf("long-video hint = %q, want actual + limit", hint.Message)
+	}
+	if len(statusSender.sent) != 0 {
+		t.Fatalf("%d statuses published for a rejected video", len(statusSender.sent))
+	}
+	if got := len(h.msgr.sent()); got != 0 {
+		t.Fatalf("batch started (%d sends) despite the guard", got)
+	}
+}
+
+// Chat mode forwards the encrypted leaf, so a >100 MB inline payload can be
+// neither re-encoded nor turned into a document without re-uploading it to every
+// target. It is refused on the declared size before any send, with the real
+// numbers and the one workable alternative.
+func TestBroadcastChatRefusesOversizeInlineForward(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(1)
+	oversize := uint64(media.MaxInlineBytes) + 1
+	env := h.env("caption")
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: oversize, Seconds: 30}
+	env.Raw = &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+		FileLength: proto.Uint64(oversize), Mimetype: proto.String("video/mp4"), Seconds: proto.Uint32(30),
+	}}
+	if err := h.run(env); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	hint := requireUsage(t, h.runArgs("mode chat"))
+	for _, want := range []string{"100000001", "100000000", "dokumen"} {
+		if !strings.Contains(hint.Message, want) {
+			t.Fatalf("oversize chat hint %q missing %q", hint.Message, want)
+		}
+	}
+	if got := len(h.msgr.sent()); got != 0 {
+		t.Fatalf("%d oversized inline payloads forwarded", got)
+	}
+}
+
+// A chat-mode media draft whose leaf carries no FileLength cannot be proven to
+// fit an inline bubble, so it is refused with the ceiling before any send. A
+// document draft is not inline and is not blocked by a missing size.
+func TestBroadcastChatRefusesUnprovableInlineSize(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(1)
+	env := h.env("caption")
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4"}
+	env.Raw = &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Mimetype: proto.String("video/mp4")}}
+	if err := h.run(env); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	hint := requireUsage(t, h.runArgs("mode chat"))
+	for _, want := range []string{"ga kebaca", "100 MB / 100000000 byte"} {
+		if !strings.Contains(hint.Message, want) {
+			t.Fatalf("unprovable-size hint %q missing %q", hint.Message, want)
+		}
+	}
+	if got := len(h.msgr.sent()); got != 0 {
+		t.Fatalf("%d unproven inline payloads forwarded", got)
+	}
+
+	doc := newBroadcastHarness(t)
+	doc.seedGroups(1)
+	docEnv := doc.env("caption")
+	docEnv.Media = ingest.MediaInfo{Kind: ingest.MediaDocument, MimeType: "application/pdf"}
+	docEnv.Raw = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Mimetype: proto.String("application/pdf")}}
+	if err := doc.run(docEnv); err != nil {
+		t.Fatalf("document draft: %v", err)
+	}
+	if err := doc.runArgs("mode chat"); err != nil {
+		t.Fatalf("a document draft with no declared size was blocked: %v", err)
+	}
+
+	stick := newBroadcastHarness(t)
+	stick.seedGroups(1)
+	stickEnv := stick.env("caption")
+	stickEnv.Media = ingest.MediaInfo{Kind: ingest.MediaSticker}
+	stickEnv.Raw = &waE2E.Message{StickerMessage: &waE2E.StickerMessage{}}
+	if err := stick.run(stickEnv); err != nil {
+		t.Fatalf("sticker draft: %v", err)
+	}
+	if hint := requireUsage(t, stick.runArgs("mode chat")); !strings.Contains(hint.Message, "100 KiB") {
+		t.Fatalf("missing sticker size: %q", hint.Message)
+	}
+}
+
+// TestBroadcastForwardCheckLimits pins each kind's forward ceiling and the
+// "absent size" rule, without allocating a 100 MB or 2 GB fixture.
+func TestBroadcastForwardCheckLimits(t *testing.T) {
+	draft := func(kind string, size uint64) broadcastDraft {
+		return broadcastDraft{kind: broadcastDraftMedia, mediaKind: kind, media: ingest.MediaInfo{Size: size}}
+	}
+	animated := draft("sticker", media.MaxStickerAnimatedBytes)
+	animated.media.Kind = ingest.MediaAnimatedSticker
+	over := animated
+	over.media.Size++
+	for _, tc := range []struct {
+		name    string
+		draft   broadcastDraft
+		wantErr bool
+	}{
+		{"video-unproven", draft("video", 0), true},
+		{"video-over-inline", draft("video", media.MaxInlineBytes+1), true},
+		{"video-at-cap", draft("video", media.MaxInlineBytes), false},
+		{"sticker-unproven", draft("sticker", 0), true},
+		{"sticker-static-at-cap", draft("sticker", media.MaxStickerStaticBytes), false},
+		{"sticker-over-static", draft("sticker", media.MaxStickerStaticBytes+1), true},
+		{"sticker-animated-at-cap", animated, false},
+		{"sticker-over-animated", over, true},
+		{"document-unproven", draft("document", 0), false},
+		{"document-over-ceiling", draft("document", media.MaxDocumentBytes+1), true},
+		{"audio-at-cap", draft("audio", media.MaxInlineBytes), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := broadcastForwardCheck(tc.draft)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error=%v", err, tc.wantErr)
+			}
+			if err != nil {
+				statusUsageMessage(t, err)
+			}
+		})
+	}
+}
+
+// TestBroadcastSWGCHoldsPayloadSlotThroughBatch proves the payload admission is
+// taken before the SWGC download, is still held while the batch runs, and is
+// released when the batch returns on a failure (the same defer covers success).
+func TestBroadcastSWGCHoldsPayloadSlotThroughBatch(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(2)
+	statusSender := &fakeGroupStatusSender{msgr: h.msgr, err: errors.New("socket closed by peer")}
+	h.deps.Media = statusSender
+	var ownedDuringDownload, ownedDuringSend bool
+	statusSender.onSend = func(ctx context.Context) {
+		if got, release, err := media.AcquirePayload(ctx); err == nil {
+			ownedDuringSend = got == ctx
+			release()
+		}
+	}
+	h.deps.DownloadMedia = func(ctx context.Context, _ ingest.Envelope) ([]byte, string, error) {
+		// A reentrant acquisition returns the SAME context only when this ctx
+		// already owns the shared slot.
+		if got, release, err := media.AcquirePayload(ctx); err == nil {
+			ownedDuringDownload = got == ctx
+			release()
+		}
+		return statusTestMP4(0, 30, false), "video/mp4", nil
+	}
+	env := h.env("caption")
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: 4096}
+	env.Raw = &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+		FileLength: proto.Uint64(4096), Mimetype: proto.String("video/mp4"), Seconds: proto.Uint32(30),
+	}}
+	if err := h.run(env); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	for _, args := range []string{"mode swgc", "target semua"} {
+		if err := h.runArgs(args); err != nil {
+			t.Fatalf("%s: %v", args, err)
+		}
+	}
+	if err := h.runArgs("confirm y"); err == nil {
+		t.Fatal("a failing batch must report the failure")
+	}
+	if !ownedDuringDownload || !ownedDuringSend {
+		t.Fatalf("payload slot held during download=%t, send=%t", ownedDuringDownload, ownedDuringSend)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	release, err := media.AcquireDownloadRAM(ctx)
+	if err != nil {
+		t.Fatalf("payload slot leaked after the batch: %v", err)
+	}
+	release()
+}
+
+// A payload AT the cap is not refused: the mode step still advances.
+func TestBroadcastChatAcceptsInlineAtCap(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(1)
+	atCap := uint64(media.MaxInlineBytes)
+	env := h.env("caption")
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: atCap, Seconds: 30}
+	env.Raw = &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+		FileLength: proto.Uint64(atCap), Mimetype: proto.String("video/mp4"), Seconds: proto.Uint32(30),
+	}}
+	if err := h.run(env); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	if err := h.runArgs("mode chat"); err != nil {
+		t.Fatalf("mode chat at the cap: %v", err)
+	}
+}
+
+// A status video whose length neither the container nor the leaf metadata can
+// prove is refused before any send, naming the 90 s limit.
+func TestBroadcastSWGCRefusesUnprovableVideoDuration(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(1)
+	statusSender := &fakeGroupStatusSender{msgr: h.msgr}
+	h.deps.Media = statusSender
+	h.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		return []byte("opaque"), "video/mp4", nil
+	}
+	env := h.env("caption")
+	env.Media = ingest.MediaInfo{Kind: ingest.MediaVideo, MimeType: "video/mp4", Size: 4096}
+	env.Raw = &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+		FileLength: proto.Uint64(4096), Mimetype: proto.String("video/mp4"),
+	}}
+	if err := h.run(env); err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	for _, args := range []string{"mode swgc", "target semua"} {
+		if err := h.runArgs(args); err != nil {
+			t.Fatalf("%s: %v", args, err)
+		}
+	}
+	hint := requireUsage(t, h.runArgs("confirm y"))
+	if !strings.Contains(hint.Message, "90") {
+		t.Fatalf("unprovable-duration hint = %q, want the limit", hint.Message)
+	}
+	if len(statusSender.sent) != 0 {
+		t.Fatalf("%d statuses published for an unprovable video", len(statusSender.sent))
 	}
 }

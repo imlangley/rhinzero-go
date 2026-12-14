@@ -21,11 +21,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -202,7 +204,15 @@ func TestSendGroupStatusValidationBeforeUpload(t *testing.T) {
 		{"empty-text", commands.GroupStatusSpec{}},
 		{"oversize-text", commands.GroupStatusSpec{Caption: strings.Repeat("x", groupStatusTextCap+1)}},
 		{"truncated-image", commands.GroupStatusSpec{MediaKind: "image", Media: realStatusPNG(t)[:12]}},
-		{"oversize-image", commands.GroupStatusSpec{MediaKind: "image", Media: bytes.Repeat([]byte{0}, groupStatusImageCap+1)}},
+		// A static sticker over the published 100 KiB and an image over the inline
+		// ceiling are refused before upload. make() keeps the 100 MB fixture cheap
+		// (zeroed pages, nothing written); the byte ceilings are the shared ones.
+		{"oversize-sticker", commands.GroupStatusSpec{MediaKind: "sticker", Media: make([]byte, media.MaxStickerStaticBytes+1)}},
+		{"oversize-image", commands.GroupStatusSpec{MediaKind: "image", Media: make([]byte, groupStatusImageCap+1)}},
+		// The transport carries the 90 s gate too: a video whose length cannot
+		// be proven, and one declared over the limit, never reach prepare.
+		{"unprovable-video", commands.GroupStatusSpec{MediaKind: "video", Media: []byte("v"), MimeType: "video/mp4"}},
+		{"long-video", commands.GroupStatusSpec{MediaKind: "video", Media: []byte("v"), MimeType: "video/mp4", DurationSeconds: 91}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,6 +232,45 @@ func TestSendGroupStatusValidationBeforeUpload(t *testing.T) {
 	}
 }
 
+// A video AT the 90 s limit passes the transport gate (inclusive) and reaches
+// prepare; only the over-limit/unprovable cases above are refused.
+func TestSendGroupStatusAcceptsVideoAtLimit(t *testing.T) {
+	cap := &statusCapture{}
+	w := &waAdapter{}
+	leaf := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Mimetype: proto.String("video/mp4")}}
+	err := w.sendGroupStatus(context.Background(), statusGroupJID, commands.GroupStatusSpec{
+		MediaKind: "video", Media: []byte("v"), MimeType: "video/mp4", DurationSeconds: 90,
+	}, cap.seams(leaf))
+	if err != nil {
+		t.Fatalf("90 s video refused by the transport: %v", err)
+	}
+	if len(cap.prepared) != 1 || len(cap.sent) != 1 {
+		t.Fatalf("prepared=%d sent=%d, want one each", len(cap.prepared), len(cap.sent))
+	}
+}
+
+// TestSendGroupStatusAcceptsAnimatedSticker proves the transport no longer pushes
+// a structurally valid animated sticker through the still-only decoder: the real
+// fixture (100x100 canvas, 10 frames, 1000 ms total) reaches prepare and send.
+func TestSendGroupStatusAcceptsAnimatedSticker(t *testing.T) {
+	data, err := os.ReadFile("../media/sticker/testdata/fixtures-animated.webp")
+	if err != nil {
+		t.Fatalf("animated fixture: %v", err)
+	}
+	cap := &statusCapture{}
+	w := &waAdapter{}
+	leaf := &waE2E.Message{StickerMessage: &waE2E.StickerMessage{Mimetype: proto.String("image/webp")}}
+	if err := w.sendGroupStatus(context.Background(), statusGroupJID, commands.GroupStatusSpec{
+		MediaKind: "sticker", Media: data, MimeType: "image/webp", Caption: "stiker",
+	}, cap.seams(leaf)); err != nil {
+		t.Fatalf("valid animated sticker refused: %v", err)
+	}
+	if len(cap.prepared) != 1 || len(cap.sent) != 1 {
+		t.Fatalf("prepared=%d sent=%d, want one each", len(cap.prepared), len(cap.sent))
+	}
+}
+
+// TestSendGroupStatusRejectsNonGroupTarget pins the target guard.
 func TestSendGroupStatusRejectsNonGroupTarget(t *testing.T) {
 	cap := &statusCapture{}
 	w := &waAdapter{}

@@ -11,20 +11,17 @@ import (
 // caller's cap. Callers map it to their own download/usage error.
 var ErrPayloadTooLarge = errors.New("media: payload too large")
 
-// ReadPayload reads a whole response body with exactly one preallocated buffer,
-// avoiding the geometric growth and peak doubling of io.ReadAll. contentLength
+// ReadPayload uses a single preallocated buffer when possible. contentLength
 // is the reader's declared length (-1 when unknown):
 //
 //   - known: a declared length over maxBytes is refused before any read; a
 //     short read is a truncation error; a byte past the declared length is a
 //     protocol violation.
-//   - unknown: at most maxBytes+1 are buffered; a short body returns its own
-//     slice (no copy) and a full buffer means the cap was exceeded.
+//   - unknown: stage large bodies to disk before allocating the exact slice;
+//     small caps use a single maxBytes+1 buffer.
 //
 // A canceled ctx is honored before and after the read; a blocking read is
-// governed by the reader (net/http honors the request context). An unknown
-// short payload keeps its maxBytes+1 capacity until the caller drops it — still
-// cheaper than repeated growth.
+// governed by the reader (net/http honors the request context).
 func ReadPayload(ctx context.Context, r io.Reader, contentLength, maxBytes int64) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -35,9 +32,12 @@ func ReadPayload(ctx context.Context, r io.Reader, contentLength, maxBytes int64
 	if maxBytes <= 0 {
 		return nil, fmt.Errorf("media: maxBytes must be positive, got %d", maxBytes)
 	}
+	if maxBytes > MaxDownloadBytes {
+		maxBytes = MaxDownloadBytes
+	}
 	if contentLength >= 0 {
 		if contentLength > maxBytes {
-			return nil, fmt.Errorf("%w: content length %d exceeds cap %d", ErrPayloadTooLarge, contentLength, maxBytes)
+			return nil, fmt.Errorf("%w: %w", ErrPayloadTooLarge, TooLarge(uint64(contentLength), maxBytes))
 		}
 		// One buffer with a spare trailing byte proves the reader did not grow
 		// past its declared length without a second allocation or copy.
@@ -50,6 +50,9 @@ func ReadPayload(ctx context.Context, r io.Reader, contentLength, maxBytes int64
 			return nil, readPayloadErr(ctx, err)
 		}
 		if extra, eerr := io.ReadFull(r, buf[contentLength:]); extra > 0 {
+			if contentLength == maxBytes {
+				return nil, fmt.Errorf("%w: %w", ErrPayloadTooLarge, AtLeast(uint64(contentLength+1), maxBytes))
+			}
 			return nil, fmt.Errorf("media: payload grew past declared length %d", contentLength)
 		} else if eerr != nil && !errors.Is(eerr, io.EOF) && !errors.Is(eerr, io.ErrUnexpectedEOF) {
 			return nil, readPayloadErr(ctx, eerr)
@@ -60,13 +63,24 @@ func ReadPayload(ctx context.Context, r io.Reader, contentLength, maxBytes int64
 		return buf[:contentLength], nil
 	}
 
+	if maxBytes > StreamThresholdBytes {
+		body, err := ReadBounded(ctx, r, maxBytes)
+		var size *SizeError
+		if errors.As(err, &size) {
+			return nil, fmt.Errorf("%w: %w", ErrPayloadTooLarge, size)
+		}
+		if err != nil {
+			return nil, readPayloadErr(ctx, err)
+		}
+		return body, nil
+	}
 	buf := make([]byte, maxBytes+1)
 	n, err := io.ReadFull(r, buf)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, readPayloadErr(ctx, err)
 	}
 	if int64(n) > maxBytes {
-		return nil, fmt.Errorf("%w: body exceeds cap %d", ErrPayloadTooLarge, maxBytes)
+		return nil, fmt.Errorf("%w: %w", ErrPayloadTooLarge, AtLeast(uint64(n), maxBytes))
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

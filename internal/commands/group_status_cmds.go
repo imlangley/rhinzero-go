@@ -176,6 +176,7 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 		}
 		var data []byte
 		var mime string
+		var declared uint32
 		if mediaKind != "" {
 			var err error
 			data, mime, err = d.DownloadMedia(ctx, env)
@@ -186,17 +187,27 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 			if len(data) == 0 {
 				return &dispatch.UsageError{Message: broadcastMediaUnavail}
 			}
+			// Same guard as `.broadcast mode swgc`: the ACTUAL payload decides,
+			// with the SELECTED source's declared length as the video fallback.
+			declared = env.Media.Seconds
+			if quotedMedia {
+				declared = env.Quoted.Media.Seconds
+			}
+			if err := groupStatusMediaGuard(mediaKind, data, declared); err != nil {
+				return err
+			}
 		}
 		var preview *GroupStatusPreview
 		if mediaKind == "" {
 			preview = groupStatusSourcePreview(env.Quoted, caption)
 		}
 		spec := GroupStatusSpec{
-			MediaKind: mediaKind,
-			Media:     data,
-			MimeType:  mime,
-			Caption:   caption,
-			Preview:   preview,
+			MediaKind:       mediaKind,
+			Media:           data,
+			MimeType:        mime,
+			Caption:         caption,
+			DurationSeconds: declared,
+			Preview:         preview,
 		}
 		if err := sender.SendGroupStatus(ctx, env.ChatJID, spec); err != nil {
 			// Real send/upload failure keeps the cause and emits no success

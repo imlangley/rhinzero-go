@@ -11,18 +11,20 @@ import (
 	"image/jpeg"
 	_ "image/png"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	_ "golang.org/x/image/webp"
 )
 
 // GuardBytes enforces the byte ceiling BEFORE any decode work and returns a
-// descriptive error. v1 enforced the same 8 MiB image limit in fetchGuards.
+// descriptive error naming the actual size and the limit. v1 enforced the same
+// 8 MiB image limit in fetchGuards.
 func GuardBytes(data []byte, max int) error {
 	if len(data) == 0 {
 		return errors.New("search: media kosong")
 	}
 	if len(data) > max {
-		return fmt.Errorf("search: media melebihi %d byte", max)
+		return media.TooLarge(uint64(len(data)), int64(max))
 	}
 	return nil
 }
@@ -108,7 +110,7 @@ func NormalizeStillImage(img image.Image) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupportedMedia, err)
 	}
 	if buf.Len() == 0 || buf.Len() > MaxImageBytes {
-		return nil, fmt.Errorf("%w: normalisasi gambar melebihi %d byte", ErrUnsupportedMedia, MaxImageBytes)
+		return nil, fmt.Errorf("%w: %w", ErrUnsupportedMedia, media.TooLarge(uint64(buf.Len()), MaxImageBytes))
 	}
 	return buf.Bytes(), nil
 }

@@ -141,7 +141,7 @@ func TestBurikNoWorkOutcomes(t *testing.T) {
 
 // TestBurikLongAudioReachesDownload proves the operator correction: there is no
 // reply-only 15s metadata guard. Audio/voice over 15s reaches the shared
-// ffmpeg.Burik safety path (16MiB/600s actual bounds) whether attached, quoted,
+// ffmpeg.Burik safety path (64MiB/600s actual bounds) whether attached, quoted,
 // or a reaction target, and quote priority still selects the quoted media. The
 // downloader seam records the envelope so selection is asserted, not assumed.
 func TestBurikLongAudioReachesDownload(t *testing.T) {
@@ -350,7 +350,7 @@ func TestBurikIntegration(t *testing.T) {
 
 	t.Run("quoted-audio-16-mp3-mime", func(t *testing.T) {
 		// Real >15s reply audio must be processed (no metadata-only guard); the
-		// shared ffmpeg.Burik 16MiB/600s safety is the only audio bound.
+		// shared ffmpeg.Burik 64MiB/600s safety is the only audio bound.
 		media := &converterMediaFake{}
 		d := &Deps{Media: media, DownloadMedia: fixtureDownloader(burikWAVSeconds(t, 16), "audio/wav")}
 		env := burikEnvelope("burik", ingest.MediaNone)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -22,7 +23,7 @@ func TestTranscribeOfflineAudioBadInputIsUsage(t *testing.T) {
 	}{
 		{"empty", nil, 1},
 		{"not audio", []byte("plain text"), 1},
-		{"oversized", make([]byte, maxMediaToolAudioBytes+1), 1},
+		{"oversized", make([]byte, media.MaxMediaToolBytes+1), 1},
 		{"long duration", payload, maxOfflineTranscribeSeconds + 1},
 	}
 	for _, tc := range cases {
@@ -30,7 +31,11 @@ func TestTranscribeOfflineAudioBadInputIsUsage(t *testing.T) {
 			env := ingest.Envelope{Media: ingest.MediaInfo{Kind: ingest.MediaVoiceNote, Seconds: tc.seconds}}
 			_, err := TranscribeOfflineAudio(context.Background(), &Deps{}, env, tc.data)
 			var usage *dispatch.UsageError
-			if !errors.As(err, &usage) || usage.Message != offlineTranscribeFailure {
+			want := offlineTranscribeFailure
+			if tc.name == "oversized" {
+				want = media.SizeHint(uint64(len(tc.data)), media.MaxMediaToolBytes)
+			}
+			if !errors.As(err, &usage) || usage.Message != want {
 				t.Fatalf("err = %v, want one v1-style usage hint", err)
 			}
 		})

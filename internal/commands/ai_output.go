@@ -20,6 +20,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 )
@@ -553,7 +554,9 @@ type aiAnswerState struct {
 
 func sanitizeAnswerDelivery(text string, cfg aiOutputCfg, env ingest.Envelope) (aiAnswerState, []aiOutputFile, error) {
 	if len(text) > aiOutputMaxText {
-		return aiAnswerState{}, nil, &dispatch.UsageError{Message: "jawaban AI terlalu besar untuk dikirim lengkap; minta bagian yang lebih kecil."}
+		return aiAnswerState{}, nil, &dispatch.UsageError{Message: fmt.Sprintf(
+			"jawaban AI terlalu besar untuk dikirim lengkap (%d byte, maksimal %d byte); minta bagian yang lebih kecil.",
+			len(text), aiOutputMaxText)}
 	}
 	state := aiAnswerState{text: text, fileName: "rhin-answer.md"}
 	if cfg.Delivery == nil {
@@ -576,7 +579,8 @@ func sanitizeAnswerDelivery(text string, cfg aiOutputCfg, env ingest.Envelope) (
 		seen[path] = true
 		total += len(f.Content)
 		if total > aiOutputMaxBytes {
-			return state, nil, &dispatch.UsageError{Message: "file jawaban AI terlalu besar."}
+			return state, nil, &dispatch.UsageError{Message: "file jawaban AI terlalu besar: " +
+				media.SizeHint(uint64(total), aiOutputMaxBytes) + "."}
 		}
 		files = append(files, aiOutputFile{path: path, content: f.Content})
 	}

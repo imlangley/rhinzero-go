@@ -2,6 +2,8 @@
 // a pure-Go fallback for static images.
 package ffmpeg
 
+import "github.com/imlangley/rhinzero-go/internal/media"
+
 // Tier is one rung of the WebP quality ladder. Rungs trade side/fps/quality;
 // libwebp's -preset icon silently overrides -compression_level.
 type Tier struct {
@@ -68,7 +70,7 @@ const (
 	measuredOvershootMargin = 1.12
 	// maxDurationSeconds is the normal animated-sticker length; shorter steps
 	// (6s, 4s) are only used after the whole size ladder overshoots.
-	maxDurationSeconds = 10
+	maxDurationSeconds = media.MaxStickerSeconds
 )
 
 // qualityScale maps a rung quality to its measured output multiplier relative

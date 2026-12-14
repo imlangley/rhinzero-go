@@ -47,26 +47,37 @@ const (
 // never read here.
 const downloadCookiesDir = ".cookies"
 
-// Approved download routing policy (operator 2026-12-06, revised 2026-12-07):
-// every per-file fetch may reach 200 MB decimal. A supported video at or below
-// 100 MB ships inline with resolution and frame rate preserved. A confirmed
-// hvcC configuration defect, or a codec/pixel format WhatsApp cannot take
-// inline, is re-encoded to H.264 (the only shape that played on the tested
-// device); everything else is copied/remuxed or has only its audio repaired.
-// Anything larger or unrepairable ships as a document before upload. Audio and
-// images stay inline at 16 MiB and become documents above that; PNG is never
-// re-encoded.
+// Approved download routing policy (operator 2026-12-06, revised 2026-12-07,
+// unified inline cap 2026-12-14): image, PNG, audio and video ship inline at or
+// below the shared 100 MB inline cap (inclusive); anything larger ships as the
+// original document. A single-file CLI job may stage up to the document ceiling
+// and stream that file to the adapter; bulk (gallery) and API lanes stay at the
+// buffered 200 MB cap. A confirmed hvcC configuration defect, or a codec/pixel
+// format WhatsApp cannot take inline, is re-encoded to H.264 (the only shape
+// that played on the tested device); everything else is copied/remuxed or has
+// only its audio repaired. PNG is never re-encoded.
 const (
-	maxSendImageBytes = 16 << 20 // WA image cap after compression
+	// maxSendImageBytes is the JPEG target after compression: recompression
+	// holds the decoded image plus the encoded result, so a still above this is
+	// compressed toward it or shipped as the original document, never rejected.
+	maxSendImageBytes = 16 << 20
 
-	maxDownloadBytes      = media.MaxDownloadBytes             // per-file fetch/send cap (200 MB)
-	maxInlineVideoBytes   = media.MaxInlineVideoBytes          // inline video cap (100 MB)
-	maxInlineAudioBytes   = media.MaxInlineImageAudioBytes     // inline audio/image cap (16 MiB)
+	maxDownloadBytes = media.MaxDownloadBytes // buffered RAM fetch/send cap (200 MB)
+	// maxDocumentBytes is the largest file one document send may carry; above
+	// the inline cap it goes through the streaming adapter, never a RAM copy.
+	maxDocumentBytes = media.MaxDocumentBytes
+
+	// The inline/document boundary is the shared media constant the adapter and
+	// wa validation enforce, so classification can never route an item the send
+	// path then rejects for size.
+	maxInlineVideoBytes   = media.MaxInlineVideoBytes          // inline video cap
+	maxInlineImageBytes   = media.MaxInlineImageAudioBytes     // inline image cap
+	maxInlineAudioBytes   = media.MaxInlineImageAudioBytes     // inline audio cap
 	maxImageCompressBytes = mediaffmpeg.MaxNormalizeInputBytes // compression input safety (64 MiB)
 	// Inline image guards mirror wa's send validation so an invalid or huge
 	// still becomes a document here instead of failing inside the upload.
 	maxInlineImageDimension = 8192
-	maxInlineImagePixels    = 32 << 20
+	maxInlineImagePixels    = media.MaxInlineImagePixels
 )
 
 // prepareDownloadVideoFile is the mediaffmpeg file-to-file seam: copy, remux a
@@ -90,19 +101,23 @@ var compressDownloadImage = mediaffmpeg.CompressImageToFit
 type downloadPlan struct {
 	kind     dlKind
 	audioFmt string // yt-dlp --audio-format for audio kinds ( "" for video)
-	maxBytes int64  // per-file fetch cap handed to the runner (200 MB)
+	maxBytes int64  // per-file staging cap handed to the runner (single file: document ceiling)
 	mime     string // mime the send path should label the document with
 }
 
 var (
+	// A single-file CLI job may stage one document-sized file: the queue bounds
+	// how many jobs run, the shared payload admission is taken before staging,
+	// and the runner postflight deletes an over-cap output. The send path
+	// streams the file, so RAM stays at the buffered cap.
 	planVideo = downloadPlan{
-		kind: dlVideo, maxBytes: maxDownloadBytes,
+		kind: dlVideo, maxBytes: maxDocumentBytes,
 	}
 	planAudioM4A = downloadPlan{
-		kind: dlAudio, audioFmt: "m4a", maxBytes: maxDownloadBytes,
+		kind: dlAudio, audioFmt: "m4a", maxBytes: maxDocumentBytes,
 	}
 	planAudioMP3Doc = downloadPlan{
-		kind: dlAudioDoc, audioFmt: "mp3", maxBytes: maxDownloadBytes,
+		kind: dlAudioDoc, audioFmt: "mp3", maxBytes: maxDocumentBytes,
 		mime: "audio/mpeg",
 	}
 	planAudioVoice = downloadPlan{
@@ -110,8 +125,10 @@ var (
 		// export with ptt=true, which is not codec-compatible; asking yt-dlp
 		// for opus (an existing runner option) yields bytes the adapter's
 		// audio/ogg; codecs=opus label actually describes.
-		kind: dlAudioVN, audioFmt: "opus", maxBytes: maxDownloadBytes,
+		kind: dlAudioVN, audioFmt: "opus", maxBytes: maxDocumentBytes,
 	}
+	// Gallery-dl is the bulk lane: its per-file cap stays at the buffered size so
+	// a batch can never stage several document-sized files at once.
 	planImage = downloadPlan{
 		kind: dlImage, maxBytes: maxDownloadBytes,
 	}
@@ -147,6 +164,14 @@ func planForCommand(cmd string) downloadPlan {
 // supported by wa.Sender.SendMedia with MediaSpec.FileName/MimeType/Caption).
 type DocumentMessenger interface {
 	SendDocument(ctx context.Context, chatJID, quotedID, fileName, mime string, data []byte) error
+}
+
+// DocumentReaderMessenger is the optional streaming document surface for a file
+// above the inline cap. src is the caller's open file and size its stat size;
+// the adapter must stream it (whatsmeow's UploadReader stages to a temp file)
+// instead of reading it whole.
+type DocumentReaderMessenger interface {
+	SendDocumentReader(ctx context.Context, chatJID, quotedID, fileName, mime, caption string, src io.Reader, size int64) error
 }
 
 // GalleryAlbumMessenger is the optional multi-item album capability. Once
@@ -479,6 +504,26 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 		// photo-like URL makes gallery-dl the primary resolver.
 		plan = planImage
 	}
+	// One admission order, one slot: the chain deadline starts BEFORE any wait,
+	// and a job allowed above the buffered cap takes the shared payload slot
+	// before staging. Nested API/RAM acquisitions that carry this ctx are
+	// reentrant, so the dispatcher holding it first (or this job holding it)
+	// can never deadlock. The grant is released only after the temp file is
+	// gone (RemoveAll below runs first).
+	chainCtx, cancelChain := download.WithChainBudget(ctx)
+	defer cancelChain()
+	resolveCtx := chainCtx
+	// The pre-send admission wait is bounded by the same chain deadline, so no
+	// slot is ever waited for outside it.
+	ramCtx := chainCtx
+	if plan.maxBytes > maxDownloadBytes {
+		admitted, release, aerr := media.AcquirePayload(chainCtx)
+		if aerr != nil {
+			return aerr
+		}
+		defer release()
+		resolveCtx, ramCtx = admitted, admitted
+	}
 	dir, err := os.MkdirTemp(d.tempRoot(), "rhin-dl-")
 	if err != nil {
 		return err
@@ -486,13 +531,9 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	defer os.RemoveAll(dir)
 
 	engine := d.newDownloadEngine(dir, url, quotedID, route, plan, platform)
-	chainCtx, cancel := download.WithChainBudget(ctx)
-	defer cancel()
-	res, err := engine.resolve(chainCtx)
-	// The chain deadline must never ride along with the upload/send.
-	cancel()
+	res, err := engine.resolve(resolveCtx)
 	if err != nil {
-		return err
+		return withDownloadSizeHint(err, plan.maxBytes)
 	}
 
 	// Result references are attached at the ACTUAL content send (after
@@ -502,10 +543,11 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 
 	// One download payload may occupy RAM at a time: whatsmeow keeps the
 	// plaintext and the ciphertext copy during upload, so a batch payload must
-	// never overlap a concurrent one. The CLI/API resolve above already wrote its
-	// staging files (API fetch is gated per-file), so the admission is held only
-	// across the final RAM classify/send. Acquired once here — never nested.
-	release, err := media.AcquireDownloadRAM(ctx)
+	// never overlap a concurrent one. A large job already holds the slot through
+	// ramCtx (reentrant no-op); a small job takes it here for the classify/send.
+	// The send itself runs on the job ctx: the download chain deadline must
+	// never ride along with the upload.
+	release, err := media.AcquireDownloadRAM(ramCtx)
 	if err != nil {
 		engine.dropPendingCache()
 		return err
@@ -720,8 +762,8 @@ func (d *Deps) classifyDownloadFile(ctx context.Context, path string) (downloadI
 	if info.Size() == 0 {
 		return downloadItem{}, errors.New("download: output file is empty")
 	}
-	if info.Size() > maxDownloadBytes {
-		return downloadItem{}, fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, info.Size(), int64(maxDownloadBytes))
+	if info.Size() > maxDocumentBytes {
+		return downloadItem{}, sizeReject(media.TooLarge(uint64(info.Size()), maxDocumentBytes))
 	}
 	name := filepath.Base(path)
 	head, err := readFileHead(path, 512)
@@ -824,20 +866,17 @@ func (d *Deps) classifyDownloadVideo(ctx context.Context, path, name, mime strin
 // RAM: an untouched JPEG/PNG keeps its original file, a converted/compressed
 // still is staged to a temp file, and the send path reads one item into RAM
 // just-in-time. This bounds live memory when the batch also carries a 200 MB
-// document (10×16 MiB images + doc + ciphertext would otherwise exceed 512 MiB).
+// document (10 inline images + doc + ciphertext would otherwise exceed 512 MiB).
 func (d *Deps) classifyDownloadImage(ctx context.Context, path, name, mime string, size int64) (downloadItem, error) {
 	doc := downloadItem{kind: wa.MediaKindDocument, path: path, mime: mime, fileName: name}
-	if size > maxImageCompressBytes {
+	if size > maxInlineImageBytes {
 		return doc, nil
 	}
 	// An untouched JPEG/PNG within the inline cap ships from its original file
-	// and is not read here (its byte count is the stat size). PNG over the cap
-	// ships as the original document, never a JPEG re-encode (operator
+	// and is not read here (its byte count is the stat size). PNG is never
+	// re-encoded, so an over-cap PNG ships as the original document (operator
 	// 2026-12-06: transparency preserved).
 	if mime == "image/png" {
-		if size > maxSendImageBytes {
-			return doc, nil
-		}
 		if err := validateInlineImageFile(path); err != nil {
 			return doc, nil
 		}
@@ -849,8 +888,19 @@ func (d *Deps) classifyDownloadImage(ctx context.Context, path, name, mime strin
 		}
 		return downloadItem{kind: wa.MediaKindImage, path: path, mime: mime, fileName: name}, nil
 	}
-	// WebP/GIF conversion or an over-cap JPEG compression: read the bounded
-	// source, transform, then stage the result to a temp file.
+	// WebP/GIF conversion or an over-target JPEG compression: read the bounded
+	// source, transform, then stage the result to a temp file. A JPEG still
+	// within the unified inline cap but above the compression safety cap ships
+	// unchanged rather than as a document.
+	if size > maxImageCompressBytes {
+		if mime == "image/jpeg" {
+			if err := validateInlineImageFile(path); err != nil {
+				return doc, nil
+			}
+			return downloadItem{kind: wa.MediaKindImage, path: path, mime: mime, fileName: name}, nil
+		}
+		return doc, nil
+	}
 	data, err := readMediaFile(path, maxImageCompressBytes)
 	if err != nil {
 		return downloadItem{}, err
@@ -943,9 +993,10 @@ func validateInlineImageConfig(cfg image.Config) error {
 	return nil
 }
 
-// sendDownloadAudio sends supported audio inline up to 16 MiB and the original
-// document above it. .ytmp3 is always a document. The reference kind follows the
-// actual send (audio vs document), and a caption stanza never carries it.
+// sendDownloadAudio sends supported audio inline up to the shared inline cap and
+// the original document above it. .ytmp3 is always a document. The reference kind
+// follows the actual send (audio vs document), and a caption stanza never carries
+// it.
 func (d *Deps) sendDownloadAudio(ctx context.Context, chatJID, quotedID, path string, plan downloadPlan, caption string, ref downloadRefSource) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -989,9 +1040,12 @@ func (d *Deps) sendDownloadAudio(ctx context.Context, chatJID, quotedID, path st
 	return d.Media.SendAudio(ctx, chatJID, quotedID, data, plan.kind == dlAudioVN)
 }
 
-// sendDownloadDocumentFile reads one bounded local document into RAM (approved
-// operator policy: ≤200 MB) and delegates to sendDownloadDocumentData. Only an
-// irregular, empty, or over-cap file fails before any send.
+// sendDownloadDocumentFile delivers one local document. Above the inline cap it
+// streams from its path through the optional DocumentReaderMessenger, so a
+// document-sized file never needs a RAM copy; without that surface a file up to
+// the buffered cap is read whole (old mocks stay valid) and anything above it
+// fails closed with the real size and limit. Only an irregular, empty, or
+// over-ceiling file fails before any send.
 func (d *Deps) sendDownloadDocumentFile(ctx context.Context, chatJID, quotedID, path, fileName, mime, caption string, ref *dispatch.ResultRef) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -1000,17 +1054,38 @@ func (d *Deps) sendDownloadDocumentFile(ctx context.Context, chatJID, quotedID, 
 	if !info.Mode().IsRegular() || info.Size() == 0 {
 		return errors.New("download: document output is not a non-empty regular file")
 	}
+	if info.Size() > maxDocumentBytes {
+		return sizeReject(media.TooLarge(uint64(info.Size()), maxDocumentBytes))
+	}
+	if strings.TrimSpace(fileName) == "" {
+		fileName = filepath.Base(path)
+	}
+	if sender, ok := d.Media.(DocumentReaderMessenger); ok && info.Size() > media.MaxInlineBytes {
+		return d.sendDownloadDocumentReader(ctx, chatJID, quotedID, path, fileName, mime, caption, info.Size(), sender, ref)
+	}
 	if info.Size() > maxDownloadBytes {
-		return fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, info.Size(), int64(maxDownloadBytes))
+		return sizeReject(media.TooLarge(uint64(info.Size()), maxDownloadBytes))
 	}
 	data, err := readMediaFile(path, maxDownloadBytes)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(fileName) == "" {
-		fileName = filepath.Base(path)
-	}
 	return d.sendDownloadDocumentDataRef(ctx, chatJID, quotedID, fileName, mime, caption, data, ref)
+}
+
+// sendDownloadDocumentReader streams one local document from its file instead of
+// reading it into RAM. The file stays open only for the send; the adapter gets
+// the stat size so it can bound the upload.
+func (d *Deps) sendDownloadDocumentReader(ctx context.Context, chatJID, quotedID, path, fileName, mime, caption string, size int64, sender DocumentReaderMessenger, ref *dispatch.ResultRef) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	return sender.SendDocumentReader(withDownloadRef(ctx, ref), chatJID, quotedID, fileName, mime, caption, f, size)
 }
 
 // sendDownloadDocumentData is the shared extra-lane entry with no result
@@ -1028,7 +1103,7 @@ func (d *Deps) sendDownloadDocumentDataRef(ctx context.Context, chatJID, quotedI
 		return errors.New("download: document payload is empty")
 	}
 	if int64(len(data)) > maxDownloadBytes {
-		return fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, len(data), int64(maxDownloadBytes))
+		return sizeReject(media.TooLarge(uint64(len(data)), maxDownloadBytes))
 	}
 	if strings.TrimSpace(fileName) == "" {
 		fileName = "download"
@@ -1075,13 +1150,14 @@ func (d *Deps) sendDownloadItem(ctx context.Context, chatJID, quotedID string, i
 }
 
 // downloadItemImageData reads one classified image's bytes into RAM just-in-time
-// (≤16 MiB) so a gallery batch holds at most one item's pixels while it sends; an
-// in-RAM payload (a search result built before classification) is reused.
+// (≤ the inline image cap) so a gallery batch holds at most one item's pixels
+// while it sends; an in-RAM payload (a search result built before
+// classification) is reused.
 func downloadItemImageData(item downloadItem) ([]byte, error) {
 	if len(item.data) > 0 {
 		return item.data, nil
 	}
-	return readMediaFile(item.path, maxSendImageBytes)
+	return readMediaFile(item.path, maxInlineImageBytes)
 }
 
 // downloadItemVideoData returns one inline video's bytes. A prepared video is
@@ -1366,7 +1442,7 @@ func (d *Deps) sendGalleryItemsSequential(ctx context.Context, chatJID, quotedID
 }
 
 // galleryItemMediaSpec prepares one album leaf from a classified item: its bytes
-// are read into RAM just-in-time (≤16 MiB image / ≤100 MB video) at leaf build
+// are read into RAM just-in-time (≤ the inline image/video cap) at leaf build
 // time so the album send never streams from disk.
 func (d *Deps) galleryItemMediaSpec(ctx context.Context, item downloadItem, caption string) (wa.MediaSpec, error) {
 	switch item.kind {
@@ -1399,9 +1475,10 @@ func ytdlpKind(plan downloadPlan) string {
 
 // readMediaFile reads one downloaded file with a hard byte cap. The regular-file
 // size is checked first, the buffer is allocated to that exact size, and one
-// extra byte is probed afterwards so a file that grew while reading is rejected
-// instead of silently truncated. An oversize or growing file fails with
-// download.ErrFileTooLarge.
+// extra byte is probed afterwards so a file that grew while reading is never
+// silently truncated: a file already at the cap is an over-cap lower bound
+// (download.ErrFileTooLarge), while one still under the cap only changed
+// concurrently and returns a plain change error.
 func readMediaFile(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -1417,7 +1494,7 @@ func readMediaFile(path string, limit int64) ([]byte, error) {
 	}
 	size := info.Size()
 	if size > limit {
-		return nil, fmt.Errorf("%w: %d bytes exceeds the %d byte cap", download.ErrFileTooLarge, size, limit)
+		return nil, sizeReject(media.TooLarge(uint64(size), limit))
 	}
 	if size == 0 {
 		return nil, errors.New("download: output file is empty")
@@ -1429,11 +1506,47 @@ func readMediaFile(path string, limit int64) ([]byte, error) {
 	var extra [1]byte
 	switch n, err := f.Read(extra[:]); {
 	case n > 0:
-		return nil, fmt.Errorf("%w: file grew while reading past the %d byte cap", download.ErrFileTooLarge, limit)
+		return nil, grewWhileReading(size, limit)
 	case err != nil && !errors.Is(err, io.EOF):
 		return nil, err
 	}
 	return data, nil
+}
+
+// grewWhileReading classifies a file that produced one byte past its stat size:
+// at the cap that byte proves the real size is at least limit+1 (an over-cap
+// lower bound), while a file still under the cap only changed concurrently.
+func grewWhileReading(size, limit int64) error {
+	if size >= limit {
+		return sizeReject(media.AtLeast(uint64(limit)+1, limit))
+	}
+	return errors.New("download: output changed while reading")
+}
+
+// sizeReject keeps download.ErrFileTooLarge for the cause classifiers while the
+// wrapped media size error carries the real numbers to the user (the dispatcher
+// renders its Hint automatically).
+func sizeReject(err error) error {
+	return fmt.Errorf("%w: %w", download.ErrFileTooLarge, err)
+}
+
+// withDownloadSizeHint handles a resolver size failure (yt-dlp/gallery-dl refuse
+// before any bytes reach this lane) that carries no byte count of its own. The
+// CLI does not report the actual size, so the note says that explicitly and names
+// the numeric limit; it never invents a size or parses stderr. A failure that
+// already carries a typed size (exact or minimum) is returned unchanged.
+func withDownloadSizeHint(err error, limit int64) error {
+	if err == nil || limit <= 0 || !errors.Is(err, download.ErrFileTooLarge) {
+		return err
+	}
+	var size *media.SizeError
+	if errors.As(err, &size) {
+		return err
+	}
+	return &dispatch.FailureNote{
+		Note: fmt.Sprintf("file kebesaran: ukuran aktual tidak dilaporkan CLI (batas unduhan %s).", media.LimitLabel(limit)),
+		Err:  err,
+	}
 }
 
 func (d *Deps) tempRoot() string {

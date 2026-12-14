@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -419,8 +420,11 @@ const (
 	// v1 has no input cap; one command must not issue hundreds of sequential
 	// provider requests. 2000 UTF-16 units ≈ 10 chunks, still a long utterance.
 	gttsMaxInputUnits = 2000
-	gttsPartBytes     = 4 << 20
-	gttsTotalBytes    = 16 << 20
+	// One gTTS chunk and the assembled result are bounded here, not by the
+	// shared inline/TTS caps: the chunks are concatenated in RAM before the
+	// single send, so the total is the real peak this path may allocate.
+	gttsPartBytes  = media.MaxGTTSPartBytes
+	gttsTotalBytes = media.MaxGTTSTotalBytes
 )
 
 // gttsUAs rotates per chunk (v1 gtts.js:77 UAS.getRandom()). Small diverse
@@ -565,7 +569,7 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 			}
 			if int64(len(audio))+int64(len(payload)) > gttsTotalBytes {
 				cc.MarkMediaFailed()
-				return fmt.Errorf("gtts: audio exceeds %d bytes", gttsTotalBytes)
+				return fmt.Errorf("gtts: %w", media.TooLarge(uint64(len(audio)+len(payload)), gttsTotalBytes))
 			}
 			audio = append(audio, payload...)
 		}

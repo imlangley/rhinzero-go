@@ -253,7 +253,7 @@ func TestGroupStatusQuotedMediaAccepted(t *testing.T) {
 	env := statusEnv("s6", ingest.MediaNone, "")
 	env.Raw = nil
 	env.Quoted = &ingest.QuotedMessage{
-		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo},
+		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, Seconds: 30},
 		RawQuoted: statusLeaf(ingest.MediaVideo),
 	}
 	if err := d.groupStatusCmd()(context.Background(), grpCC(env, &captureMessenger{})); err != nil {
@@ -273,7 +273,7 @@ func TestGroupStatusQuoteFirstBeatsAttached(t *testing.T) {
 	d := &Deps{GroupLister: &gsStatusLister{GroupLister: &fakeNative{}, sender: sender}, DownloadMedia: dl.fn}
 	env := statusEnv("s6b", ingest.MediaImage, "cap")
 	env.Quoted = &ingest.QuotedMessage{
-		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo},
+		Media:     ingest.MediaInfo{Kind: ingest.MediaVideo, Seconds: 30},
 		RawQuoted: statusLeaf(ingest.MediaVideo),
 	}
 	if err := d.groupStatusCmd()(context.Background(), grpCC(env, &captureMessenger{})); err != nil {

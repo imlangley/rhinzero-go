@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
@@ -194,7 +195,7 @@ func (e *Extractor) extractPages(ctx context.Context, data []byte, pageRange *Pa
 		return nil, 0, PageRange{}, fmt.Errorf("document: extract canceled: %w", err)
 	}
 	if len(stdout) > maxStdout {
-		return nil, 0, PageRange{}, errors.New("document: extraction output exceeds limit")
+		return nil, 0, PageRange{}, fmt.Errorf("document: extraction output too large: %w", media.TooLarge(uint64(len(stdout)), maxStdout))
 	}
 	if runErr != nil {
 		err := fmt.Errorf("document: pdftotext: %w", runErr)
@@ -246,7 +247,9 @@ func (e *Extractor) run(ctx context.Context, bin string, args ...string) ([]byte
 	cmd.Stderr = stderr
 	err := cmd.Run()
 	if stdout.overflow {
-		err = errors.Join(err, errors.New("document: extraction output exceeds limit"))
+		// The capped buffer stopped reading, so the real output is at least one
+		// byte past the limit; report that floor, never a fake exact size.
+		err = errors.Join(err, fmt.Errorf("document: extraction output too large: %w", media.AtLeast(uint64(maxStdout+1), maxStdout)))
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {

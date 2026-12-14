@@ -51,6 +51,9 @@ type Sender struct {
 	client   *whatsmeow.Client
 	// upload is an offline test seam; production resolves the active client.
 	upload uploadFunc
+	// uploadReader is the offline test seam for streamed document uploads;
+	// production calls client.UploadReader.
+	uploadReader uploadReaderFunc
 	// send is an offline test seam; production calls client.SendMessage.
 	send sendFunc
 
@@ -411,20 +414,127 @@ type sendFunc func(ctx context.Context, to types.JID, msg *waE2E.Message, extra 
 // marked as sent and charge credits while the device shows nothing usable.
 const (
 	maxImageDimension = 8192
-	maxImagePixels    = 32 << 20
+	maxImagePixels    = media.MaxInlineImagePixels
 	oggOpusScanBytes  = 4096
 	// maxThumbnailBytes bounds the raw JPEG preview an image/video/document
 	// message may carry, so a caller (or generator) cannot embed an
 	// arbitrarily large blob.
-	maxThumbnailBytes = 64 << 10
-	// Outbound caps follow the approved download-to-chat policy: a document
-	// (in memory) may reach 200 MB, an inline video 100 MB, and an
-	// image/audio 16 MiB. This shared validation is the last gate before an
-	// upload, so every send path stays bounded even when a caller forgets.
+	maxThumbnailBytes = media.MaxThumbnailBytes
+	// Outbound caps follow the approved download-to-chat policy: a buffered
+	// document may reach maxDocumentBytes, and an inline image/audio/video
+	// follows the shared media caps. This shared validation is the last gate
+	// before an upload, so every send path stays bounded even when a caller
+	// forgets.
 	maxInlineVideoBytes      = int64(media.MaxInlineVideoBytes)
 	maxInlineImageAudioBytes = int64(media.MaxInlineImageAudioBytes)
-	maxDocumentBytes         = int64(media.MaxDownloadBytes)
+	// maxDocumentBytes is the buffered document ceiling; a larger payload must
+	// use PrepareDocumentReader, which streams it.
+	maxDocumentBytes = int64(media.MaxDownloadBytes)
+	// streamUploadThresholdBytes is where the buffered prepare path stops
+	// handing []byte to client.Upload (which copies the whole payload) and
+	// switches to client.UploadReader over the same bytes.
+	streamUploadThresholdBytes = int64(media.StreamThresholdBytes)
+	// maxSoundStickerAudioBytes bounds the Opus clip a sound sticker carries.
+	// It matches the pack store's capture cap, so a send that could never be
+	// captured into a pack is rejected here, not after it went out.
+	maxSoundStickerAudioBytes = int64(media.MaxPackSoundBytes)
+	maxSoundStickerMS         = media.MaxStickerSeconds * 1000
 )
+
+// NormalizeOversizeMedia routes an inline image/audio/video payload past its
+// inline cap to a document bubble, up to the buffered document cap. Sticker
+// keeps its inline-only contract and a document is already a document. The
+// bytes, MIME, name, caption and quote carry over; nothing is retried or
+// re-encoded, and the error is a typed media.TooLarge naming the real size and
+// limit. Exported so a caller that decides the bubble kind (the adapter's send
+// plan) applies the same rule as the transport.
+func NormalizeOversizeMedia(spec MediaSpec) (MediaSpec, error) {
+	return routeOversizeMedia(spec, int64(len(spec.Data)))
+}
+
+func routeOversizeMedia(spec MediaSpec, size int64) (MediaSpec, error) {
+	limit := maxInlineImageAudioBytes
+	switch spec.Kind {
+	case MediaKindImage, MediaKindAudio:
+	case MediaKindVideo:
+		limit = maxInlineVideoBytes
+	default:
+		return spec, nil
+	}
+	if size <= limit {
+		return spec, nil
+	}
+	if size > maxDocumentBytes {
+		return spec, media.TooLarge(uint64(size), maxDocumentBytes)
+	}
+	doc := MediaSpec{
+		Kind: MediaKindDocument, Data: spec.Data, Caption: spec.Caption,
+		FileName: spec.FileName, JPEGThumbnail: spec.JPEGThumbnail, Quote: spec.Quote,
+	}
+	mimeType, err := documentFallbackMime(spec)
+	if err != nil {
+		return spec, err
+	}
+	doc.MimeType = mimeType
+	if strings.TrimSpace(doc.FileName) == "" {
+		doc.FileName = string(spec.Kind) + documentExtension(mimeType)
+	}
+	return doc, nil
+}
+
+// documentFallbackMime keeps the MIME truthful for a payload that becomes a
+// document: the declared type is still checked against the bytes, and a voice
+// note must still be real Ogg Opus instead of being relabelled by the fallback.
+func documentFallbackMime(spec MediaSpec) (string, error) {
+	var (
+		mimeType string
+		err      error
+	)
+	switch spec.Kind {
+	case MediaKindImage, MediaKindVideo:
+		mimeType, err = mediaMime(spec.Kind, spec.Data, spec.MimeType)
+	case MediaKindAudio:
+		mimeType, err = audioMime(spec.Data, spec.MimeType, spec.PTT)
+	}
+	if err != nil {
+		return "", err
+	}
+	if base, _, err := mime.ParseMediaType(mimeType); err == nil {
+		mimeType = base
+	}
+	return mimeType, nil
+}
+
+// documentExtension picks the file extension from the resolved MIME so the
+// synthesized document name matches its content.
+func documentExtension(mimeType string) string {
+	switch mimeType {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/png":
+		return ".png"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	case "video/mp4":
+		return ".mp4"
+	case "video/webm":
+		return ".webm"
+	case "audio/ogg":
+		return ".ogg"
+	case "audio/mpeg":
+		return ".mp3"
+	case "audio/mp4":
+		return ".m4a"
+	case "audio/wave":
+		return ".wav"
+	}
+	if exts, err := mime.ExtensionsByType(mimeType); err == nil && len(exts) > 0 {
+		return exts[0]
+	}
+	return ".bin"
+}
 
 // validateMedia resolves the MIME type from the actual bytes before upload.
 // Sticker/document keep their explicit semantics (their callers already build
@@ -446,7 +556,7 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			limit = maxInlineVideoBytes
 		}
 		if int64(len(spec.Data)) > limit {
-			return spec, fmt.Errorf("wa: %s payload %d bytes exceeds %d", spec.Kind, len(spec.Data), limit)
+			return spec, fmt.Errorf("wa: %s payload %d bytes exceeds %d: %w", spec.Kind, len(spec.Data), limit, media.TooLarge(uint64(len(spec.Data)), limit))
 		}
 		mimeType, err := mediaMime(spec.Kind, spec.Data, spec.MimeType)
 		if err != nil {
@@ -472,9 +582,11 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			return spec, fmt.Errorf("wa: sticker requires WebP bytes")
 		}
 		cfg, err := webp.DecodeConfig(bytes.NewReader(spec.Data))
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 ||
-			cfg.Width > sticker.MaxSide || cfg.Height > sticker.MaxSide {
-			return spec, fmt.Errorf("wa: sticker has invalid canvas")
+		if err != nil {
+			return spec, fmt.Errorf("wa: sticker canvas is unreadable: %w", err)
+		}
+		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > sticker.MaxSide || cfg.Height > sticker.MaxSide {
+			return spec, fmt.Errorf("wa: sticker canvas %dx%d is outside the 1..%d px limit", cfg.Width, cfg.Height, sticker.MaxSide)
 		}
 		spec.MimeType = mimeType
 		spec.width, spec.height = uint32(cfg.Width), uint32(cfg.Height)
@@ -484,20 +596,30 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			limit = ffmpeg.MaxStickerBytes
 		}
 		if len(spec.Data) > limit {
-			return spec, fmt.Errorf("wa: sticker %d bytes exceeds %d", len(spec.Data), limit)
+			return spec, fmt.Errorf("wa: sticker %d bytes exceeds %d: %w", len(spec.Data), limit, media.TooLarge(uint64(len(spec.Data)), int64(limit)))
 		}
 		if spec.Sound != nil {
 			spec.animated = true
-			if spec.Sound.DurationMS == 0 || spec.Sound.DurationMS > 10000 || len(spec.Sound.Waveform) != 64 {
-				return spec, fmt.Errorf("wa: sound sticker requires duration 1..10000 ms and 64 waveform bars")
+			if spec.Sound.DurationMS == 0 || spec.Sound.DurationMS > maxSoundStickerMS {
+				return spec, fmt.Errorf("wa: sound sticker duration %d ms is outside 1..%d ms", spec.Sound.DurationMS, maxSoundStickerMS)
 			}
-			if len(spec.Sound.Data) > 16<<20 {
-				return spec, fmt.Errorf("wa: sound sticker audio exceeds 16 MiB")
+			if len(spec.Sound.Waveform) != 64 {
+				return spec, fmt.Errorf("wa: sound sticker waveform is %d bars, need 64", len(spec.Sound.Waveform))
+			}
+			if int64(len(spec.Sound.Data)) > maxSoundStickerAudioBytes {
+				return spec, fmt.Errorf("wa: sound sticker audio %d bytes exceeds %d: %w", len(spec.Sound.Data), maxSoundStickerAudioBytes,
+					media.TooLarge(uint64(len(spec.Sound.Data)), maxSoundStickerAudioBytes))
 			}
 			if _, err := audioMime(spec.Sound.Data, "audio/ogg; codecs=opus", true); err != nil {
 				return spec, err
 			}
 			if err := validateSoundWebP(spec.Data); err != nil {
+				return spec, err
+			}
+		} else if spec.animated {
+			// An ordinary animated sticker gets the same ANMF walk a sound
+			// sticker gets, so its duration is bounded before the upload too.
+			if err := validateAnimatedSticker(spec.Data); err != nil {
 				return spec, err
 			}
 		}
@@ -522,7 +644,7 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			return spec, fmt.Errorf("wa: document requires a file name")
 		}
 		if int64(len(spec.Data)) > maxDocumentBytes {
-			return spec, fmt.Errorf("wa: document payload %d bytes exceeds %d", len(spec.Data), maxDocumentBytes)
+			return spec, fmt.Errorf("wa: document payload %d bytes exceeds %d: %w", len(spec.Data), maxDocumentBytes, media.TooLarge(uint64(len(spec.Data)), maxDocumentBytes))
 		}
 	}
 	return spec, nil
@@ -543,7 +665,7 @@ func validateJPEGThumbnail(kind MediaKind, thumb []byte) error {
 		return fmt.Errorf("wa: %s cannot carry a jpeg thumbnail", kind)
 	}
 	if len(thumb) > maxThumbnailBytes {
-		return fmt.Errorf("wa: %s thumbnail %d bytes exceeds %d", kind, len(thumb), maxThumbnailBytes)
+		return fmt.Errorf("wa: %s thumbnail %d bytes exceeds %d: %w", kind, len(thumb), maxThumbnailBytes, media.TooLarge(uint64(len(thumb)), int64(maxThumbnailBytes)))
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(thumb))
 	if err != nil || format != "jpeg" {
@@ -580,13 +702,17 @@ func webpIsAnimated(data []byte) bool {
 	return animated
 }
 
-// validateSoundWebP checks complete animation chunks, not a substring match.
-func validateSoundWebP(data []byte) error {
+// webpAnimation validates one strict animation container and returns its total
+// ANMF duration in milliseconds: the RIFF end must match the buffer, every
+// chunk must fit, ANIM must be exactly 6 bytes and every ANMF at least 24, with
+// at least one frame. This is the single ANMF walk every animated sticker uses.
+func webpAnimation(data []byte) (uint64, error) {
 	end, ok := mediaimage.WebPDeclaredEnd(data)
 	if !ok || end != len(data) {
-		return fmt.Errorf("wa: truncated sound sticker WebP")
+		return 0, fmt.Errorf("truncated WebP animation container")
 	}
-	animated, frames, short, duration := false, 0, false, uint64(0)
+	animated, frames, short := false, 0, false
+	duration := uint64(0)
 	complete := mediaimage.WebPChunks(data, end, func(c mediaimage.WebPChunk) bool {
 		switch c.FourCC {
 		case "ANIM":
@@ -602,13 +728,40 @@ func validateSoundWebP(data []byte) error {
 		return true
 	})
 	if short {
-		return fmt.Errorf("wa: empty WebP animation frame")
+		return 0, fmt.Errorf("empty WebP animation frame")
 	}
 	if !complete {
-		return fmt.Errorf("wa: truncated WebP chunk payload")
+		return 0, fmt.Errorf("truncated WebP animation chunk payload")
 	}
-	if !animated || frames == 0 || duration == 0 || duration > 10000 {
-		return fmt.Errorf("wa: sound sticker requires animation of 1..10000 ms")
+	if !animated || frames == 0 {
+		return 0, fmt.Errorf("no ANIM or ANMF animation chunk")
+	}
+	return duration, nil
+}
+
+// validateSoundWebP keeps the strict sound-sticker contract: a complete
+// Ogg-attached animation of 1..maxSoundStickerMS.
+func validateSoundWebP(data []byte) error {
+	duration, err := webpAnimation(data)
+	if err != nil {
+		return fmt.Errorf("wa: sound sticker: %w", err)
+	}
+	if duration == 0 || duration > maxSoundStickerMS {
+		return fmt.Errorf("wa: sound sticker requires animation of 1..%d ms, got %d ms", maxSoundStickerMS, duration)
+	}
+	return nil
+}
+
+// validateAnimatedSticker applies the same ANMF walk and duration bound to an
+// ordinary animated sticker, so a 10 s cap holds before every upload, not just
+// for sound stickers.
+func validateAnimatedSticker(data []byte) error {
+	duration, err := webpAnimation(data)
+	if err != nil {
+		return fmt.Errorf("wa: sticker animation: %w", err)
+	}
+	if duration == 0 || duration > maxSoundStickerMS {
+		return fmt.Errorf("wa: sticker animation duration %d ms is outside 1..%d ms", duration, maxSoundStickerMS)
 	}
 	return nil
 }
@@ -655,14 +808,14 @@ func mediaMime(kind MediaKind, data []byte, declared string) (string, error) {
 // ValidateInlineAudio is the exported preflight commands use to decide whether
 // audio bytes may be sent inline or must fall back to a document BEFORE any
 // upload. It returns the resolved MIME (audio/ogg; codecs=opus for PTT) and
-// rejects empty, oversized (>16 MiB), non-audio and non-Opus voice payloads
-// through the same audioMime parser the send path uses.
+// rejects empty, over the shared inline cap, non-audio and non-Opus voice
+// payloads through the same audioMime parser the send path uses.
 func ValidateInlineAudio(data []byte, ptt bool) (string, error) {
 	if len(data) == 0 {
 		return "", fmt.Errorf("wa: empty audio payload")
 	}
 	if int64(len(data)) > maxInlineImageAudioBytes {
-		return "", fmt.Errorf("wa: audio payload %d bytes exceeds %d", len(data), maxInlineImageAudioBytes)
+		return "", fmt.Errorf("wa: audio payload %d bytes exceeds %d: %w", len(data), maxInlineImageAudioBytes, media.TooLarge(uint64(len(data)), maxInlineImageAudioBytes))
 	}
 	return audioMime(data, "", ptt)
 }
@@ -913,7 +1066,11 @@ func isMPEGAudioFrame(data []byte) bool {
 // client, connection check or send - so a test can drive the exact field
 // contract through the injected upload seam.
 func prepareMedia(ctx context.Context, spec MediaSpec, upload uploadFunc) (*waE2E.Message, error) {
-	spec, err := validateMedia(spec)
+	spec, err := NormalizeOversizeMedia(spec)
+	if err != nil {
+		return nil, err
+	}
+	spec, err = validateMedia(spec)
 	if err != nil {
 		return nil, err
 	}
@@ -947,10 +1104,13 @@ func prepareMedia(ctx context.Context, spec MediaSpec, upload uploadFunc) (*waE2
 }
 
 // PrepareMedia resolves the live client and prepares the typed media message
-// (upload + build) WITHOUT sending it. Callers that must wrap the leaf before a
-// send - e.g. the group-status V2 envelope - share this instead of duplicating
-// the upload/build step. Returns whatsmeow.ErrNotConnected (a provably pre-send
-// failure) when no client is bound.
+// (upload + build) WITHOUT sending it. An image/audio/video payload over its
+// inline cap is prepared as a document bubble (see NormalizeOversizeMedia).
+// Callers that must wrap the leaf before a send - e.g. the group-status V2
+// envelope - share this instead of duplicating the upload/build step, and must
+// reject media their envelope cannot carry before calling. Returns
+// whatsmeow.ErrNotConnected (a provably pre-send failure) when no client is
+// bound.
 func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Message, error) {
 	msg, err := s.prepareMedia(ctx, spec)
 	if err != nil {
@@ -975,10 +1135,19 @@ func (s *Sender) prepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Messa
 	if client == nil {
 		return nil, whatsmeow.ErrNotConnected
 	}
-	return prepareMedia(ctx, spec, client.Upload)
+	return prepareMedia(ctx, spec, func(ctx context.Context, data []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+		if int64(len(data)) <= streamUploadThresholdBytes {
+			return client.Upload(ctx, data, appInfo)
+		}
+		// A large buffered payload streams through whatsmeow's temp file
+		// instead of the extra whole-buffer copy client.Upload makes.
+		return client.UploadReader(ctx, bytes.NewReader(data), nil, appInfo)
+	})
 }
 
 // SendMedia uploads the media to WhatsApp servers and sends the typed message.
+// An image/audio/video payload over its inline cap goes out as a document, up
+// to the buffered document cap; a failure is returned, never retried.
 func (s *Sender) SendMedia(ctx context.Context, to types.JID, spec MediaSpec) (SendResult, error) {
 	// Tag the destination so a prepare failure still reports the real chat; the
 	// send itself reports To directly.

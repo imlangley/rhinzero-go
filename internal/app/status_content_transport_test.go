@@ -38,7 +38,8 @@ func TestGroupStatusRecordsVideoThumbnail(t *testing.T) {
 	w := &waAdapter{db: db}
 	spec := commands.GroupStatusSpec{
 		MediaKind: "video", Media: []byte("video-bytes"), MimeType: "video/mp4",
-		Caption: "waspadalah\n\nBroadcast from langg",
+		DurationSeconds: 30,
+		Caption:         "waspadalah\n\nBroadcast from langg",
 	}
 	if err := w.sendGroupStatus(context.Background(), statusGroupJID, spec, cap.seams(leaf)); err != nil {
 		t.Fatalf("sendGroupStatus: %v", err)

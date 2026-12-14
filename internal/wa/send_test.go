@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/jpeg"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"go.mau.fi/whatsmeow"
 	wabinary "go.mau.fi/whatsmeow/binary"
@@ -473,6 +476,93 @@ func TestPTTWaveformValidation(t *testing.T) {
 	}
 	if msg.GetAudioMessage().GetWaveform() != nil {
 		t.Fatal("nil waveform was serialized")
+	}
+}
+
+// TestRouteOversizeMediaBoundaries pins the inline→document routing: at the
+// inline cap the kind is untouched, one byte over becomes a document up to the
+// buffered document cap, and beyond that the numeric error names both limits.
+// The size argument keeps the 200 MB boundary test allocation-free.
+func TestRouteOversizeMediaBoundaries(t *testing.T) {
+	img := pngFixture(t)
+	opus := opusFixture(t)
+	quote := ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "Q1", Participant: "628111@s.whatsapp.net"}
+
+	if got, err := routeOversizeMedia(MediaSpec{Kind: MediaKindImage, Data: img}, maxInlineImageAudioBytes); err != nil || got.Kind != MediaKindImage {
+		t.Fatalf("at inline cap = %+v, %v; want image untouched", got, err)
+	}
+	got, err := routeOversizeMedia(MediaSpec{
+		Kind: MediaKindImage, Data: img, MimeType: "image/png", Caption: "cap", Quote: &quote,
+	}, maxInlineImageAudioBytes+1)
+	if err != nil || got.Kind != MediaKindDocument {
+		t.Fatalf("image over cap = %+v, %v; want document", got, err)
+	}
+	if got.FileName != "image.png" || got.MimeType != "image/png" || got.Caption != "cap" || got.Quote != &quote {
+		t.Fatalf("image document = %+v; want synthesized name + kept mime/caption/quote", got)
+	}
+
+	got, err = routeOversizeMedia(MediaSpec{
+		Kind: MediaKindVideo, Data: []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"),
+		MimeType: "video/mp4", GifPlayback: true,
+	}, maxInlineVideoBytes+1)
+	if err != nil || got.Kind != MediaKindDocument || got.FileName != "video.mp4" || got.GifPlayback {
+		t.Fatalf("gif over cap = %+v, %v; want a plain mp4 document", got, err)
+	}
+
+	got, err = routeOversizeMedia(MediaSpec{
+		Kind: MediaKindAudio, Data: opus, MimeType: "audio/ogg; codecs=opus", PTT: true, Waveform: make([]byte, waveformBars),
+	}, maxInlineImageAudioBytes+1)
+	if err != nil || got.Kind != MediaKindDocument || got.FileName != "audio.ogg" || got.MimeType != "audio/ogg" || got.PTT {
+		t.Fatalf("ptt over cap = %+v, %v; want an ogg document", got, err)
+	}
+
+	if _, err := routeOversizeMedia(MediaSpec{Kind: MediaKindAudio, Data: []byte("ID3\x03\x00\x00\x00\x00\x00\x00"), PTT: true}, maxInlineImageAudioBytes+1); err == nil {
+		t.Fatal("a relabelled voice note must not become a document")
+	}
+	if got, err := routeOversizeMedia(MediaSpec{Kind: MediaKindSticker, Data: img}, maxDocumentBytes+1); err != nil || got.Kind != MediaKindSticker {
+		t.Fatalf("sticker = %+v, %v; want untouched", got, err)
+	}
+	if got, err := routeOversizeMedia(MediaSpec{Kind: MediaKindDocument, Data: img, FileName: "d.png"}, maxDocumentBytes); err != nil || got.Kind != MediaKindDocument {
+		t.Fatalf("document at cap = %+v, %v; want untouched", got, err)
+	}
+	if _, err := routeOversizeMedia(MediaSpec{Kind: MediaKindImage, Data: img}, maxDocumentBytes+1); err == nil ||
+		!strings.Contains(err.Error(), strconv.FormatInt(maxDocumentBytes+1, 10)) {
+		t.Fatalf("over document cap err = %v, want numeric size", err)
+	} else {
+		var size *media.SizeError
+		if !errors.As(err, &size) || size.Size != uint64(maxDocumentBytes+1) || size.Cap != maxDocumentBytes {
+			t.Fatalf("over document cap err = %v, want typed media TooLarge with real numbers", err)
+		}
+	}
+}
+
+// TestPrepareMediaRoutesOversizePTTToDocument drives the whole buffered prepare
+// with an over-cap Ogg/Opus payload (one zero-filled slice, no copy): it must
+// upload MediaDocument and build a document leaf, never a PTT that WhatsApp
+// would render as broken.
+func TestPrepareMediaRoutesOversizePTTToDocument(t *testing.T) {
+	size := maxInlineImageAudioBytes + 1
+	data := make([]byte, size)
+	copy(data, "OggS\x00")
+	copy(data[28:], "OpusHead")
+	quote := ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "Q1", Participant: "628111@s.whatsapp.net"}
+	up := &fakeUpload{resp: whatsmeow.UploadResponse{URL: "https://media.example/d", DirectPath: "/d", FileLength: uint64(len(data))}}
+	msg, err := prepareMedia(context.Background(), MediaSpec{
+		Kind: MediaKindAudio, Data: data, PTT: true, Caption: "cap", Quote: &quote,
+	}, up.fn)
+	if err != nil {
+		t.Fatalf("prepareMedia: %v", err)
+	}
+	if up.calls != 1 || up.appInfo != whatsmeow.MediaDocument {
+		t.Fatalf("upload calls=%d appInfo=%v, want one MediaDocument", up.calls, up.appInfo)
+	}
+	dm := msg.GetDocumentMessage()
+	if dm == nil || dm.GetFileName() != "audio.ogg" || dm.GetMimetype() != "audio/ogg" ||
+		dm.GetCaption() != "cap" || dm.GetContextInfo().GetStanzaID() != "Q1" {
+		t.Fatalf("document = %+v", dm)
+	}
+	if msg.GetAudioMessage() != nil {
+		t.Fatal("over-cap PTT must not stay an audio message")
 	}
 }
 

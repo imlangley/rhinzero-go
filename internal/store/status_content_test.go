@@ -95,3 +95,27 @@ func TestStatusContentTTLIsSevenDays(t *testing.T) {
 		t.Fatalf("StatusContentTTL = %v, want 7 days", StatusContentTTL)
 	}
 }
+
+// TestStatusContentDropsOversizeImage pins the small cache guard: a vision
+// image above the 16 MiB status cache cap is dropped (the caption still
+// records), so one status can never park an unbounded blob in the store.
+func TestStatusContentDropsOversizeImage(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	if err := db.RecordStatusContent(ctx, StatusContent{
+		StatusID: "BIG", MediaKind: "image", Caption: "cap",
+		Image: make([]byte, maxStatusImageBytes+1),
+	}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	got, ok, err := db.StatusContent(ctx, "BIG")
+	if err != nil || !ok {
+		t.Fatalf("lookup ok=%v err=%v", ok, err)
+	}
+	if len(got.Image) != 0 {
+		t.Fatalf("stored %d image bytes, want the oversize image dropped", len(got.Image))
+	}
+	if got.Caption != "cap" || got.MediaKind != "image" {
+		t.Fatalf("record = %+v, want the caption kept without the image", got)
+	}
+}

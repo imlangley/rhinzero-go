@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/disintegration/imaging"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
@@ -97,8 +98,9 @@ func encodeThumbnailJPEG(img image.Image) ([]byte, error) {
 	// shortcut: flattenOnWhite borrows the JPEG encoder's RGBA fast path for
 	// opaque 8-bit inputs instead of copying them onto a white canvas.
 	img = flattenOnWhite(img)
+	var buf bytes.Buffer
 	for _, quality := range thumbnailJPEGQualities {
-		var buf bytes.Buffer
+		buf.Reset()
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 			return nil, fmt.Errorf("encode jpeg: %w", err)
 		}
@@ -106,7 +108,7 @@ func encodeThumbnailJPEG(img image.Image) ([]byte, error) {
 			return buf.Bytes(), nil
 		}
 	}
-	return nil, fmt.Errorf("jpeg preview cannot fit %d bytes", maxThumbnailBytes)
+	return nil, fmt.Errorf("jpeg preview: %w", media.TooLarge(uint64(buf.Len()), maxThumbnailBytes))
 }
 
 // flattenOnWhite drops alpha onto an opaque backdrop so a transparent PNG does
@@ -139,7 +141,7 @@ func videoThumbnailJPEG(ctx context.Context, data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("empty video payload")
 	}
 	if int64(len(data)) > maxInlineVideoBytes {
-		return nil, fmt.Errorf("video payload %d bytes exceeds %d", len(data), maxInlineVideoBytes)
+		return nil, fmt.Errorf("video payload: %w", media.TooLarge(uint64(len(data)), maxInlineVideoBytes))
 	}
 	runner := ffmpeg.NewRunner()
 	timeout := thumbnailFFmpegTimeout
@@ -184,14 +186,14 @@ func videoThumbnailJPEG(ctx context.Context, data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(stderr.buf.String()))
 	}
 	if stdout.overflow {
-		return nil, fmt.Errorf("ffmpeg output exceeds %d bytes", maxThumbnailBytes+1)
+		return nil, fmt.Errorf("ffmpeg output: %w", media.AtLeast(uint64(stdout.buf.Len()+1), maxThumbnailBytes))
 	}
 	out := stdout.buf.Bytes()
 	if len(out) == 0 {
 		return nil, fmt.Errorf("ffmpeg produced no JPEG")
 	}
 	if len(out) > maxThumbnailBytes {
-		return nil, fmt.Errorf("ffmpeg output %d bytes exceeds %d", len(out), maxThumbnailBytes)
+		return nil, fmt.Errorf("ffmpeg output: %w", media.TooLarge(uint64(len(out)), maxThumbnailBytes))
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(out))
 	if err != nil {

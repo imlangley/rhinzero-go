@@ -20,6 +20,7 @@ import (
 	"time"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // Constants mirror the v1 tts.js defaults.
@@ -30,8 +31,9 @@ const (
 	PathElevenLabs = "/api/text2speech/elevenlabs"
 	// DefaultSpeed is v1 ELEVENLABS_TTS_SPEED ("0.9").
 	DefaultSpeed = "0.9"
-	// MaxAudioBytes is the v1 ELEVENLABS_MAX_AUDIO_BYTES default (15 MiB).
-	MaxAudioBytes = 15 << 20
+	// MaxAudioBytes is the v1 ELEVENLABS_MAX_AUDIO_BYTES default (15 MiB). It is
+	// the shared TTS bound so the relay and the .gtts path cannot drift.
+	MaxAudioBytes = media.MaxTTSBytes
 	// RequestTimeout is the v1 ELEVENLABS_TIMEOUT_MS (30s).
 	RequestTimeout = 30 * time.Second
 )
@@ -135,7 +137,9 @@ func (c *Client) ElevenLabs(ctx context.Context, voice, text, speed string) ([]b
 		return nil, redactError(err, c.key)
 	}
 	if len(body) > MaxAudioBytes {
-		return nil, ErrTooLarge
+		// The fetch itself is capped, so the total is unknown; the read length
+		// is the minimum that proves it, so report a floor, never a fake total.
+		return nil, fmt.Errorf("%w: %w", ErrTooLarge, media.AtLeast(uint64(len(body)), MaxAudioBytes))
 	}
 	if looksLikeJSON(body) {
 		return nil, ErrProviderLimit

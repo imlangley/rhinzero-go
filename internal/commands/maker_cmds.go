@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/sticker"
@@ -215,10 +216,10 @@ const stickerPhaseBudget = 120 * time.Second
 // ladder has its own budget.
 const soundTranscodeBudget = 180 * time.Second
 
-// maxSoundStickerPCM is exactly 10 s of 16 kHz mono s16le. Opus padding can
-// decode a few samples past the trim point, so the raw PCM is clamped here
-// instead of rejecting the whole sticker for being 16 bytes over.
-const maxSoundStickerPCM = 10 * 16000 * 2
+// maxSoundStickerPCM is exactly the sticker length of 16 kHz mono s16le. Opus
+// padding can decode a few samples past the trim point, so the raw PCM is
+// clamped here instead of rejecting the whole sticker for being 16 bytes over.
+const maxSoundStickerPCM = media.MaxStickerSeconds * 16000 * 2
 
 func clampSoundStickerPCM(pcm []byte) []byte {
 	if len(pcm) > maxSoundStickerPCM {
@@ -229,7 +230,7 @@ func clampSoundStickerPCM(pcm []byte) []byte {
 
 func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) ([]byte, []byte, uint32, []byte, error) {
 	if len(video) == 0 || len(video) > ffmpeg.MaxConvertInputBytes {
-		return nil, nil, 0, nil, fmt.Errorf("video must contain 1..%d bytes", ffmpeg.MaxConvertInputBytes)
+		return nil, nil, 0, nil, fmt.Errorf("video is %d bytes, must contain 1..%d", len(video), ffmpeg.MaxConvertInputBytes)
 	}
 	// 180s: the bounded Opus extraction (plus a re-encode on the shortened-ladder
 	// branch) and the PCM decode share this budget; the sticker ladder has its own.
@@ -253,10 +254,10 @@ func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) 
 	// The ladder may shorten the animation as a last resort; the audio track must
 	// be cut to the exact same length. Only a shortened ladder pays a re-encode.
 	duration := int(used.DurationSeconds)
-	if duration <= 0 || duration > ffmpeg.MaxVideoStickerSeconds {
-		duration = ffmpeg.MaxVideoStickerSeconds
+	if duration <= 0 || duration > media.MaxStickerSeconds {
+		duration = media.MaxStickerSeconds
 	}
-	if duration != ffmpeg.MaxVideoStickerSeconds {
+	if duration != media.MaxStickerSeconds {
 		if opus, err = encodeSoundOpus(jobCtx, video, duration); err != nil {
 			return nil, nil, 0, nil, err
 		}
@@ -273,8 +274,8 @@ func makeSoundSticker(ctx context.Context, video []byte, meta sticker.Metadata) 
 	}
 	// Decoded samples exclude Opus pre-skip/padding; container duration does not.
 	durationMS := uint32((len(pcm)/2*1000 + 15999) / 16000)
-	if durationMS == 0 || durationMS > 10000 {
-		return nil, nil, 0, nil, fmt.Errorf("audio duration %d ms is outside 1..10000", durationMS)
+	if durationMS == 0 || durationMS > media.MaxStickerSeconds*1000 {
+		return nil, nil, 0, nil, fmt.Errorf("audio duration %d ms is outside 1..%d", durationMS, media.MaxStickerSeconds*1000)
 	}
 	return webp, opus, durationMS, soundWaveform(pcm), nil
 }
@@ -410,7 +411,7 @@ var (
 // frame), video/gif -> MP4, audio/voice -> MP3. Reaction never changes the
 // codec: reaction `mtype` is normalized audio, never "ptt", so every audio route
 // stays MP3 non-PTT (no Opus/PTT branch). All audio paths rely on the shared
-// ffmpeg.Burik byte/duration safety (16MiB/600s); there is no reply-only 15s
+// ffmpeg.Burik byte/duration safety (64MiB/600s); there is no reply-only 15s
 // guard because it was inconsistent with attached/reaction and not a real limit.
 func burikPlan(env ingest.Envelope) (target ffmpeg.Format, ok bool) {
 	switch converterMediaKind(env) {

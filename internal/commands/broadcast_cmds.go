@@ -66,6 +66,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -95,15 +96,10 @@ const (
 	broadcastTargetRowRunes  = 48
 	broadcastMaxFailures     = 20
 
-	// SWGC media byte caps, matching the live adapter's structural limits
-	// (internal/app/adapter.go mediaSizeCap): image/sticker/audio 16 MiB,
-	// video 32 MiB, document 16 MiB. Enforced BEFORE the download and again
-	// AFTER the bytes arrive, so a synthetic envelope can never skip the
-	// pre-cap check the adapter would apply.
-	broadcastSWGCImageCap    = 16 << 20
-	broadcastSWGCAudioCap    = 16 << 20
-	broadcastSWGCAVideoCap   = 32 << 20
-	broadcastSWGCDocumentCap = 16 << 20
+	// The status media ceilings live in statusInlineLimit (group_status_media.go);
+	// the precise per-kind check (sticker static vs animated, the 90 s video
+	// limit) runs AFTER the bytes arrive. This pre-download cap only refuses an
+	// obviously oversized source before it is fetched.
 
 	// broadcastMaxWrapperDepth mirrors ingest's own unwrap cap (8). The replay
 	// walk refuses anything deeper rather than approving a crafted loop.
@@ -127,6 +123,7 @@ const (
 	broadcastEmptyDraft      = "Draft broadcast kosong."
 	broadcastReplayBlocked   = "konten view-once/ephemeral ga boleh di-broadcast ulang "
 	broadcastSWGCUnavailable = "mode *SW grup* belum tersedia di adapter ini (butuh sender status grup)."
+	broadcastSWGCDocRefused  = "mode *SW grup* cuma buat teks/foto/video/stiker/audio - dokumen ga bisa jadi status. Pakai mode *chat grup*."
 	broadcastMediaUnavail    = "media buat broadcast ga bisa diunduh."
 	broadcastBusyHint        = "terlalu banyak sesi broadcast aktif, coba lagi nanti."
 	broadcastCancelledHint   = "Broadcast dibatalin."
@@ -204,6 +201,10 @@ type GroupStatusSpec struct {
 	MimeType string
 	// Caption is the owner-typed (or source) caption, newlines preserved.
 	Caption string
+	// DurationSeconds is the SELECTED source's declared video length in seconds
+	// (0 = unknown). The transport uses it only when the payload's own container
+	// duration cannot be read, and refuses a video neither can prove.
+	DurationSeconds uint32
 	// Preview is source-confirmed quoted preview metadata for a TEXT status.
 	// nil means plain text plus the transport's bounded fetch fallback.
 	Preview *GroupStatusPreview
@@ -970,6 +971,23 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 			st.drop(key)
 			return &dispatch.UsageError{Message: broadcastSWGCUnavailable}
 		}
+		// A status has no document kind, so a document draft can never be
+		// relayed as one. Refuse here instead of downloading up to 2 GB and
+		// failing at the transport with an "unsupported media kind" error.
+		if sess.draft.kind == broadcastDraftMedia && sess.draft.mediaKind == "document" {
+			st.drop(key)
+			return &dispatch.UsageError{Message: broadcastSWGCDocRefused}
+		}
+	}
+	// Chat mode only FORWARDS the source's encrypted leaf: its mediaKey is fixed,
+	// so nothing can be re-encoded or turned into a document without downloading
+	// and re-uploading it once per target. Judge it on the leaf's own declared
+	// size only (no download here), and never forward an unprovable inline blob.
+	if mode == broadcastModeChat && sess.draft.kind == broadcastDraftMedia {
+		if err := broadcastForwardCheck(sess.draft); err != nil {
+			st.drop(key)
+			return err
+		}
 	}
 	if deps.GroupLister == nil {
 		st.drop(key)
@@ -1324,6 +1342,19 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 	}
 
 	if sess.mode == broadcastModeSWGC && sess.draft.kind == broadcastDraftMedia {
+		// ONE payload slot from the download through the END of the batch: the
+		// bytes stay alive in sess.mediaData for every target, so a slot released
+		// before sendBatch would let a second 100 MB payload load next to them.
+		// It is taken here, not in the wizard, so no prompt or wait holds it, and
+		// the defer releases it on a full success, a partial batch, an error and a
+		// cancel alike. Reentrant when the dispatcher already admitted this frame.
+		var release func()
+		var err error
+		if ctx, release, err = media.AcquirePayload(ctx); err != nil {
+			st.drop(key)
+			return fmt.Errorf("broadcast swgc media: %w", err)
+		}
+		defer release()
 		if err := st.prepareSWGCMedia(ctx, cc, deps, &sess); err != nil {
 			st.drop(key)
 			return err
@@ -1347,12 +1378,50 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 	return st.sendBatch(ctx, cc, deps, sess)
 }
 
+// broadcastForwardCheck refuses a chat-mode media draft that cannot be forwarded
+// on its own declared metadata. Chat mode re-sends the source's ENCRYPTED leaf,
+// so nothing is downloaded here: the leaf's FileLength is the only evidence.
+//
+// A document is already non-inline. All inline leaves must declare their size.
+func broadcastForwardCheck(draft broadcastDraft) error {
+	limit := int64(media.MaxInlineBytes)
+	switch draft.mediaKind {
+	case "document":
+		limit = media.MaxDocumentBytes
+	case "sticker":
+		limit = media.MaxStickerStaticBytes
+		if draft.media.Kind == ingest.MediaAnimatedSticker {
+			limit = media.MaxStickerAnimatedBytes
+		}
+	}
+	size := draft.media.Size
+	if size > uint64(limit) || (size == 0 && draft.mediaKind != "document") {
+		return &dispatch.UsageError{Message: broadcastForwardSizeHint(size, limit, draft.mediaKind != "document")}
+	}
+	return nil
+}
+
+// broadcastForwardSizeHint names the declared size (or says it cannot be read)
+// and the ceiling, plus the only workable alternative for an inline payload.
+func broadcastForwardSizeHint(size uint64, limit int64, inline bool) string {
+	msg := fmt.Sprintf("Ukuran media ga kebaca dari pesan (batas %s).", media.LimitLabel(limit))
+	if size > 0 {
+		msg = media.SizeHint(size, limit)
+	}
+	if inline {
+		msg += " Broadcast chat ga bisa nerusin media ini inline - kirim sebagai dokumen dari chat ini."
+	}
+	return msg
+}
+
 // prepareSWGCMedia downloads the draft's media once, before the first send, so
 // a download failure aborts the batch instead of producing partial sends. The
 // size/MIME come from the ACTUAL source leaf via ingest.MediaInfoOf, and the
-// byte cap is enforced BOTH before the download (from the declared FileLength)
-// and after the bytes arrive, so a synthetic envelope can never skip the
-// adapter's pre-download size cap.
+// shared status guard is applied BOTH before the download (from the declared
+// FileLength) and after the bytes arrive, so a synthetic envelope can never skip
+// the pre-download size cap and a lying/empty declared length is still caught by
+// the real payload. The caller (confirmSend) already holds the payload slot for
+// the whole batch, so the download runs inside that admission.
 func (st *broadcastState) prepareSWGCMedia(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess *broadcastSession) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("broadcast: %w", err)
@@ -1360,9 +1429,9 @@ func (st *broadcastState) prepareSWGCMedia(ctx context.Context, cc *dispatch.Com
 	if deps.DownloadMedia == nil {
 		return &dispatch.UsageError{Message: broadcastMediaUnavail}
 	}
-	cap := broadcastSWGCByteCap(sess.draft.mediaKind)
+	cap := statusInlineLimit(sess.draft.mediaKind)
 	if declared := sess.draft.media.Size; declared > uint64(cap) {
-		return &dispatch.UsageError{Message: broadcastMediaUnavail}
+		return &dispatch.UsageError{Message: media.SizeHint(declared, cap)}
 	}
 	data, mime, err := deps.DownloadMedia(ctx, ingest.Envelope{
 		ChatJID: "", MessageID: "", Raw: sess.draft.leaf, Media: sess.draft.media,
@@ -1378,8 +1447,11 @@ func (st *broadcastState) prepareSWGCMedia(ctx context.Context, cc *dispatch.Com
 	if len(data) == 0 {
 		return &dispatch.UsageError{Message: broadcastMediaUnavail}
 	}
-	if int64(len(data)) > cap {
-		return &dispatch.UsageError{Message: broadcastMediaUnavail}
+	// Bad input (too big / a video longer than 90 s) is a usage rejection with
+	// the actual value and limit, not a media failure: full refund, one message,
+	// and no target is attempted.
+	if err := groupStatusMediaGuard(sess.draft.mediaKind, data, sess.draft.media.Seconds); err != nil {
+		return err
 	}
 	sess.mediaData = data
 	switch {
@@ -1391,21 +1463,6 @@ func (st *broadcastState) prepareSWGCMedia(ctx context.Context, cc *dispatch.Com
 		sess.mediaMime = sess.draft.mimeType
 	}
 	return nil
-}
-
-// broadcastSWGCByteCap is the structural byte cap for one SWGC media kind,
-// matching the live adapter's mediaSizeCap.
-func broadcastSWGCByteCap(kind string) int64 {
-	switch kind {
-	case "video":
-		return broadcastSWGCAVideoCap
-	case "document":
-		return broadcastSWGCDocumentCap
-	case "audio":
-		return broadcastSWGCAudioCap
-	default: // image, sticker
-		return broadcastSWGCImageCap
-	}
 }
 
 // sendBatch sends sequentially: no goroutine per target, no detached network.
@@ -1522,11 +1579,12 @@ func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandC
 			body = sess.draft.text
 		}
 		if err := sender.SendGroupStatus(ctx, target.JID, GroupStatusSpec{
-			MediaKind: sess.draft.mediaKind,
-			Media:     sess.mediaData,
-			MimeType:  sess.mediaMime,
-			Caption:   joinBroadcastCaption(mention.Passive(body, nil), footer),
-			Preview:   sess.draft.preview,
+			MediaKind:       sess.draft.mediaKind,
+			Media:           sess.mediaData,
+			MimeType:        sess.mediaMime,
+			Caption:         joinBroadcastCaption(mention.Passive(body, nil), footer),
+			DurationSeconds: sess.draft.media.Seconds,
+			Preview:         sess.draft.preview,
 		}); err != nil {
 			// Inside the batch, any failure yields the batch's single truthful
 			// UsageError (full refund, one report), so the per-send error only

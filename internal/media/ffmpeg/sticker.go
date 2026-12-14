@@ -10,6 +10,7 @@ import (
 	"image/png"
 
 	"github.com/HugoSmits86/nativewebp"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/sticker"
 	"golang.org/x/image/webp"
@@ -27,13 +28,13 @@ type TierUsed struct {
 
 // MaxStaticStickerBytes is WhatsApp's published static-sticker ceiling
 // (100 KiB); the animated ceiling is MaxStickerBytes.
-const MaxStaticStickerBytes = sticker.MaxStaticBytes
+const MaxStaticStickerBytes = media.MaxStickerStaticBytes
 
 // MaxStickerBytes is the WhatsApp hard limit for one animated sticker WebP.
-const MaxStickerBytes = sticker.MaxAnimatedBytes
+const MaxStickerBytes = media.MaxStickerAnimatedBytes
 
 // MaxVideoStickerSeconds is WhatsApp's own animated-sticker spec ceiling.
-const MaxVideoStickerSeconds = 10
+const MaxVideoStickerSeconds = media.MaxStickerSeconds
 
 // EXIFSizeReserveBytes is headroom kept for the EXIF chunk when sizing ladder
 // targets (v1: EXIF_SIZE_RESERVE_BYTES).
@@ -51,13 +52,19 @@ func ConvertToSticker(ctx context.Context, inputBytes []byte, isVideo bool, meta
 	if len(inputBytes) == 0 {
 		return nil, TierUsed{}, errors.New("ffmpeg: empty input")
 	}
+	// Same source guard as Convert: every command path pre-filters at this cap,
+	// but a direct caller (AI/search/media tools) must not stage an unbounded
+	// download into the encoder. The source is decoded only to a 512 canvas.
+	if len(inputBytes) > MaxConvertInputBytes {
+		return nil, TierUsed{}, tooLarge(fmt.Sprintf("ffmpeg: sticker input is %d bytes, over the %d byte cap", len(inputBytes), MaxConvertInputBytes), uint64(len(inputBytes)), MaxConvertInputBytes)
+	}
 
 	if !isVideo {
 		if out, tier, ok := staticWebPFastPath(inputBytes, meta); ok {
 			return out, tier, nil
 		}
 		r := NewRunner()
-		if cwebpAvailable() && cwebpSupportsInput(inputBytes) {
+		if cwebpAvailable() && cwebpSupportsInput(inputBytes) && len(inputBytes) <= cwebpMaxInputBytes {
 			// cwebp is the preferred still encoder for formats it can decode.
 			// Small compressible inputs keep the old pure-Go lossless quality by
 			// using cwebp lossless first; only an over-budget lossless result
@@ -161,7 +168,7 @@ func encodeStickerPNG(img image.Image) ([]byte, error) {
 	enc := png.Encoder{CompressionLevel: stickerPNGCompression(img.Bounds())}
 	if err := enc.Encode(w, img); err != nil {
 		if errors.Is(err, errOutputCap) {
-			return nil, fmt.Errorf("ffmpeg: image PNG exceeds the %d byte cap", cwebpMaxInputBytes)
+			return nil, atLeast(fmt.Sprintf("ffmpeg: image PNG exceeds the %d byte cap", cwebpMaxInputBytes), cwebpMaxInputBytes)
 		}
 		return nil, fmt.Errorf("ffmpeg: encode fallback PNG: %w", err)
 	}

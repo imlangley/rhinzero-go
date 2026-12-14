@@ -255,7 +255,8 @@ func (c APIClient) fetchBytes(ctx context.Context, rawURL string, maxBytes int64
 			return nil, fmt.Errorf("%w: %w", ctxErr, context.Cause(ctx))
 		}
 		if errors.Is(err, media.ErrPayloadTooLarge) {
-			return nil, fmt.Errorf("%w: response exceeds cap", ErrFileTooLarge)
+			// Keep the typed size error (exact or minimum) inside the API cause.
+			return nil, fmt.Errorf("%w: %w", ErrFileTooLarge, err)
 		}
 		return nil, fmt.Errorf("%w: read: %w", ErrAPITransient, sanitizeAPIError(err))
 	}
@@ -284,7 +285,8 @@ func (c APIClient) fetchMediaBytes(ctx context.Context, rawURL string, maxBytes 
 		}
 		switch {
 		case errors.Is(err, media.ErrPayloadTooLarge):
-			return nil, fmt.Errorf("%w: %s", ErrFileTooLarge, err)
+			// Keep the typed size error (exact or minimum) instead of %s.
+			return nil, fmt.Errorf("%w: %w", ErrFileTooLarge, err)
 		case errors.Is(err, io.ErrUnexpectedEOF):
 			return nil, fmt.Errorf("download: API read: %w", err)
 		default:

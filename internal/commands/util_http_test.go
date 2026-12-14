@@ -21,6 +21,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -182,6 +183,10 @@ func TestHTTPPostFormBodyCap(t *testing.T) {
 	_, err := httpPostForm(context.Background(), "http://93.184.216.34/upload", big)
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversize body err = %v, want exceeds", err)
+	}
+	var size *media.SizeError
+	if !errors.As(err, &size) || size.Cap != maxUploadBody || size.Size <= uint64(len(big.Fields[0].Data)) {
+		t.Fatalf("missing encoded body size: %v", err)
 	}
 }
 

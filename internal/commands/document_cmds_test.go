@@ -581,11 +581,11 @@ func TestDocAskLongAnswerGoesToTextDocument(t *testing.T) {
 }
 
 func TestDocumentUnavailableCopyIsHonest(t *testing.T) {
-	tooLarge := requireUsage(t, classifyExtractErr(document.ErrTooLarge))
+	tooLarge := requireUsage(t, classifyExtractErr(document.ErrTooLarge, document.MaxPDFBytes+1))
 	if !strings.Contains(tooLarge.Message, "15 MiB") || strings.Contains(tooLarge.Message, "15 MB") {
 		t.Errorf("too-large copy = %q, want honest 15 MiB", tooLarge.Message)
 	}
-	missing := requireUsage(t, classifyExtractErr(document.ErrDependencyMissing))
+	missing := requireUsage(t, classifyExtractErr(document.ErrDependencyMissing, 0))
 	if !strings.Contains(missing.Message, "belum tersedia") || strings.Contains(missing.Message, "pdftotext") {
 		t.Errorf("dependency-missing copy = %q, want feature status without the binary name", missing.Message)
 	}

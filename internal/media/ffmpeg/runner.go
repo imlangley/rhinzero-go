@@ -113,7 +113,9 @@ func (r *Runner) EncodeImageToWebP(ctx context.Context, src []byte, tier Tier) (
 	if len(src) == 0 {
 		return nil, errors.New("ffmpeg: empty image input")
 	}
-	if cwebpAvailable() && cwebpSupportsInput(src) {
+	// A still above cwebp's stage cap must not be handed to cwebp only to fail
+	// there; it takes the ffmpeg route, which reads a file instead of a buffer.
+	if cwebpAvailable() && cwebpSupportsInput(src) && len(src) <= cwebpMaxInputBytes {
 		return encodeImageToWebP(ctx, r, src, tier)
 	}
 	args := []string{

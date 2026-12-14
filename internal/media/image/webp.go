@@ -88,3 +88,43 @@ func ValidateAnimatedWebP(data []byte, maxDimension int) bool {
 	}
 	return width <= maxDimension && height <= maxDimension
 }
+
+// maxWebPDimension is the WebP canvas ceiling (VP8X stores each side minus one
+// in 14 bits). It is a structural bound only; a caller with a smaller policy
+// passes its own limit to ValidateAnimatedWebP.
+const maxWebPDimension = 16384
+
+// WebPDurationMS sums every ANMF frame duration of a structurally valid
+// animated WebP and reports false when the container is not a valid animation.
+// Each duration field is a 24-bit millisecond count, so a real sticker cannot
+// overflow the sum; a crafted container still saturates instead of wrapping.
+func WebPDurationMS(data []byte) (uint64, bool) {
+	if !ValidateAnimatedWebP(data, maxWebPDimension) {
+		return 0, false
+	}
+	end, ok := WebPDeclaredEnd(data)
+	if !ok {
+		return 0, false
+	}
+	var total uint64
+	complete := WebPChunks(data, end, func(c WebPChunk) bool {
+		if c.FourCC != "ANMF" {
+			return true
+		}
+		// X(3) Y(3) W-1(3) H-1(3) duration(3) flags(1). ValidateAnimatedWebP
+		// proves an ANMF exists but not its length, so a short frame is refused.
+		if len(c.Data) < 16 {
+			return false
+		}
+		frame := uint64(c.Data[12]) | uint64(c.Data[13])<<8 | uint64(c.Data[14])<<16
+		if total > ^uint64(0)-frame {
+			return false
+		}
+		total += frame
+		return true
+	})
+	if !complete {
+		return 0, false
+	}
+	return total, true
+}

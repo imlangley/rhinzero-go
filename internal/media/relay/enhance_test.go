@@ -148,7 +148,7 @@ func TestScanEnhanceStreamFailureEventWins(t *testing.T) {
 func TestScanEnhanceStreamByteBoundIsAnError(t *testing.T) {
 	big := strings.Repeat(`{"status":"processing","progress":1}`+"\n", 100)
 	_, err := ScanEnhanceStream(context.Background(), strings.NewReader(big), 512)
-	if err == nil || !strings.Contains(err.Error(), "exceeded") {
+	if err == nil || !strings.Contains(err.Error(), "exceeded") || !strings.Contains(err.Error(), "513") || !strings.Contains(err.Error(), "512") {
 		t.Fatalf("err = %v, want byte-bound error", err)
 	}
 }

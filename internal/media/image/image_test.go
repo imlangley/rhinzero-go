@@ -2,6 +2,8 @@ package image
 
 import (
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -106,4 +108,50 @@ func pngDecode(t *testing.T, b []byte) image.Image {
 		t.Fatal(err)
 	}
 	return img
+}
+
+// pngHeader builds a PNG with a real IHDR (valid CRC) that stops right after it,
+// so the declared dimensions are readable but no pixels exist.
+func pngHeader(w, h int) []byte {
+	hdr := []byte{
+		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0, 0, 0, 0, // width
+		0, 0, 0, 0, // height
+		0x08, 0x06, 0x00, 0x00, 0x00, // 8-bit RGBA
+		0, 0, 0, 0, // CRC
+	}
+	binary.BigEndian.PutUint32(hdr[16:20], uint32(w))
+	binary.BigEndian.PutUint32(hdr[20:24], uint32(h))
+	binary.BigEndian.PutUint32(hdr[29:33], crc32.ChecksumIEEE(hdr[12:29]))
+	return hdr
+}
+
+// TestDecodeBoundedRejectsPixelBombHeader proves the shared pixel budget trips
+// on a header whose sides fit the per-side cap but whose AREA does not, before
+// any pixel allocation.
+func TestDecodeBoundedRejectsPixelBombHeader(t *testing.T) {
+	hdr := pngHeader(8192, 8192) // 67 Mpx, over the 32 Mpx cap
+	if _, _, err := DecodeBounded(bytes.NewReader(hdr), 1<<20, 8192); err == nil || !strings.Contains(err.Error(), "px cap") {
+		t.Fatalf("decode err = %v, want the px cap rejection", err)
+	}
+	if _, _, err := ConfigBounded(bytes.NewReader(hdr), 1<<20, 0); err == nil || !strings.Contains(err.Error(), "px cap") {
+		t.Fatalf("config err = %v, want the px cap rejection with an area-only check", err)
+	}
+}
+
+// TestConfigBoundedReadsHeaderOnly proves the header helper returns the declared
+// size without decoding pixels and still honors the byte cap.
+func TestConfigBoundedReadsHeaderOnly(t *testing.T) {
+	src := solidPNG(t, 64, 48)
+	w, h, err := ConfigBounded(bytes.NewReader(src), int64(len(src)), 0)
+	if err != nil || w != 64 || h != 48 {
+		t.Fatalf("ConfigBounded = %dx%d, %v; want 64x48", w, h, err)
+	}
+	if _, _, err := ConfigBounded(bytes.NewReader(src), 10, 0); err == nil {
+		t.Fatal("byte cap not enforced")
+	}
+	if _, _, err := ConfigBounded(bytes.NewReader(src), -1, 0); err == nil {
+		t.Fatal("negative byte cap accepted")
+	}
 }

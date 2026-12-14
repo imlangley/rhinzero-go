@@ -26,6 +26,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -45,7 +46,7 @@ const (
 	stickerPackMediaHKDFBytes = 80
 	stickerPackMACBytes       = 10
 	stickerPackOrigin         = "https://web.whatsapp.com"
-	maxStickerPackZIPBytes    = 128 << 20
+	maxStickerPackZIPBytes    = media.MaxPackZIPBytes
 	maxStickerPackReplyBytes  = 1 << 20
 	stickerPackUploadTimeout  = 30 * time.Second
 )
@@ -247,12 +248,22 @@ func readStickerPackZIP(b *pack.Bundle) ([]byte, error) {
 		return nil, fmt.Errorf("wa: open sticker pack ZIP: %w", err)
 	}
 	defer f.Close()
+	// Stat first: an oversized file is rejected without ever allocating its
+	// bytes. whatsmeow then encrypts the accepted payload, so a 128 MiB read
+	// just to fail would double the peak for nothing.
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("wa: stat sticker pack ZIP: %w", err)
+	}
+	if info.Size() > maxStickerPackZIPBytes {
+		return nil, fmt.Errorf("wa: sticker pack ZIP is %d bytes, over the %d byte cap", info.Size(), maxStickerPackZIPBytes)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStickerPackZIPBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("wa: read sticker pack ZIP: %w", err)
 	}
 	if len(data) > maxStickerPackZIPBytes {
-		return nil, fmt.Errorf("wa: sticker pack ZIP exceeds %d bytes", maxStickerPackZIPBytes)
+		return nil, fmt.Errorf("wa: sticker pack ZIP grew to %d bytes, over the %d byte cap", len(data), maxStickerPackZIPBytes)
 	}
 	if len(data) == 0 {
 		return nil, errors.New("wa: sticker pack ZIP is empty")

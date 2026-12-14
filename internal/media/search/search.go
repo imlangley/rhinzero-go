@@ -32,6 +32,7 @@ import (
 	"time"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/xterm"
 )
 
@@ -66,15 +67,17 @@ const (
 	// MaxPinterestPicks is v1 pinstik's `data.slice(0, 20)` pool.
 	MaxPinterestPicks = 20
 
-	// maxJSONBytes bounds every JSON API response body.
+	// maxJSONBytes bounds every JSON API response body. It stays local: it is a
+	// parser/response bound, not a media payload size.
 	maxJSONBytes = 4 << 20
 	// MaxImageBytes bounds one candidate image. v1 used 8 MiB
 	// (fetchGuards DEFAULT_MAX_IMAGE_BYTES); that rejected common 10-20 MB
-	// Safebooru/Danbooru originals. 16 MiB matches WhatsApp's own image
-	// limit, so a bigger byte cap would only be recompressed or refused.
-	MaxImageBytes = 16 << 20
-	// MaxVideoBytes keeps one downloaded video inside WhatsApp's media limit.
-	MaxVideoBytes = 16 << 20
+	// Safebooru/Danbooru originals. The shared search bound is 16 MiB: bigger
+	// only inflates the download plus the 4096px decode while the batch holds
+	// three prepared stills at once.
+	MaxImageBytes = media.MaxSearchBytes
+	// MaxVideoBytes keeps one downloaded video inside the shared search bound.
+	MaxVideoBytes = media.MaxSearchBytes
 	// maxImageDimension rejects decompression bombs before pixel allocation.
 	// 4096 keeps the bound compatible with the rest of the media pipeline
 	// (maker_cmds.go DecodeBounded calls use the same 4096): a 4096x4096 RGBA
@@ -205,7 +208,8 @@ func postGuarded(ctx context.Context, base *http.Client, req Request) ([]byte, e
 		return nil, fmt.Errorf("search: read: %w", err)
 	}
 	if len(body) > req.MaxBytes {
-		return nil, fmt.Errorf("search: response exceeded %d bytes", req.MaxBytes)
+		// Capped read: only a floor is known, never the real object size.
+		return nil, fmt.Errorf("search: response too large: %w", media.AtLeast(uint64(len(body)), int64(req.MaxBytes)))
 	}
 	return body, nil
 }
@@ -504,7 +508,8 @@ func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map
 		return nil, resp.StatusCode, c.redact(fmt.Errorf("search: pixiv read: %w", err))
 	}
 	if len(data) > maxBytes {
-		return nil, resp.StatusCode, fmt.Errorf("search: pixiv response exceeded %d bytes", maxBytes)
+		// Capped read: only a floor is known, never the real object size.
+		return nil, resp.StatusCode, fmt.Errorf("search: pixiv response too large: %w", media.AtLeast(uint64(len(data)), int64(maxBytes)))
 	}
 	return data, resp.StatusCode, nil
 }

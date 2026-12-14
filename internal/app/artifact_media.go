@@ -145,7 +145,7 @@ func (w *waAdapter) stageMediaEffect(ctx context.Context, to types.JID, spec wap
 	}
 	reg, _ := ai.ArtifactRegistryFrom(ctx)
 	if _, ok := reg.IssueMedia(kind, spec.Data, spec.MimeType, "prepared "+string(kind), time.Now()); !ok {
-		return wapkg.SendResult{}, fmt.Errorf("wa adapter: internal stage: %s rejected by the %d byte turn cap", kind, ai.MaxTurnArtifactBytes)
+		return wapkg.SendResult{}, fmt.Errorf("wa adapter: internal stage: %s rejected by the %d byte aggregate turn cap (%d bytes already held, this payload is %d)", kind, ai.MaxTurnArtifactBytes, reg.Bytes(), len(spec.Data))
 	}
 	if spec.Sound != nil {
 		// A sound sticker is one artifact with two payloads; a silently dropped
@@ -154,7 +154,7 @@ func (w *waAdapter) stageMediaEffect(ctx context.Context, to types.JID, spec wap
 			return wapkg.SendResult{}, errors.New("wa adapter: internal stage: sound sticker audio is not a declared artifact")
 		}
 		if _, ok := reg.IssueMedia(ai.ArtifactAudio, spec.Sound.Data, "audio/ogg", "prepared audio", time.Now()); !ok {
-			return wapkg.SendResult{}, fmt.Errorf("wa adapter: internal stage: audio rejected by the %d byte turn cap", ai.MaxTurnArtifactBytes)
+			return wapkg.SendResult{}, fmt.Errorf("wa adapter: internal stage: audio rejected by the %d byte aggregate turn cap (%d bytes already held, this payload is %d)", ai.MaxTurnArtifactBytes, reg.Bytes(), len(spec.Sound.Data))
 		}
 	}
 	// The preparation completed; nested dispatch treats that as the effect even

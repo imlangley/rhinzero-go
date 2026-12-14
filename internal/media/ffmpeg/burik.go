@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
@@ -42,7 +43,7 @@ const (
 	// still caps so an ordinary 6K camera JPEG is accepted, while a crafted
 	// header is still refused before the full pixel decode.
 	burikMaxDimension = 8192
-	burikMaxPixels    = 32 << 20
+	burikMaxPixels    = media.MaxInlineImagePixels
 
 	// burikLowResScale is the exact v1 low-res ladder. It keys on input width,
 	// so a portrait source whose height crosses 1280 still uses its width rung.
@@ -72,7 +73,7 @@ func Burik(ctx context.Context, src []byte, target Format, blur bool) ([]byte, e
 		return nil, fmt.Errorf("%w: empty media", ErrBurikInput)
 	}
 	if len(src) > MaxConvertInputBytes {
-		return nil, fmt.Errorf("%w: input is %d bytes, over the %d byte input cap", ErrBurikInput, len(src), MaxConvertInputBytes)
+		return nil, fmt.Errorf("%w: input is %d bytes, over the %d byte input cap: %w", ErrBurikInput, len(src), MaxConvertInputBytes, media.TooLarge(uint64(len(src)), int64(MaxConvertInputBytes)))
 	}
 	switch target {
 	case FormatJPEG, FormatMP4, FormatMP3:
@@ -402,10 +403,10 @@ func burikStillInput(ctx context.Context, src []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: decode animated webp first frame: %w", ErrBurikInput, err)
 	}
-	w := &limitWriter{limit: MaxConvertInputBytes}
+	w := &limitWriter{limit: MaxConvertOutputBytes}
 	if err := png.Encode(w, frame); err != nil {
 		if errors.Is(err, errOutputCap) {
-			return nil, fmt.Errorf("%w: animated first frame exceeds the %d byte input cap", ErrBurikInput, MaxConvertInputBytes)
+			return nil, fmt.Errorf("%w: %w", ErrBurikInput, atLeast(fmt.Sprintf("animated first frame exceeds the %d byte output cap", MaxConvertOutputBytes), MaxConvertOutputBytes))
 		}
 		return nil, fmt.Errorf("ffmpeg: burik encode first frame: %w", err)
 	}

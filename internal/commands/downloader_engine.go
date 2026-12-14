@@ -227,13 +227,19 @@ func (e *downloadEngine) toggleJar(m downloadMode) (string, bool) {
 
 // planForResolver keeps the intentional cross-resolver shapes: gallery always
 // delivers stills, and a gallery-primary URL that falls back to yt-dlp becomes
-// a video.
+// a video. The upgrade never widens the per-file staging cap: a job that was
+// admitted as bulk keeps the bulk cap (the smaller of the two), so a fallback
+// cannot smuggle a document-sized staging into a slot the job never claimed.
 func (e *downloadEngine) planForResolver(resolver download.Resolver) downloadPlan {
 	if resolver == download.ResolverGalleryDL {
 		return planImage
 	}
 	if e.plan.kind == dlImage {
-		return planVideo
+		plan := planVideo
+		if e.plan.maxBytes < plan.maxBytes {
+			plan.maxBytes = e.plan.maxBytes
+		}
+		return plan
 	}
 	return e.plan
 }

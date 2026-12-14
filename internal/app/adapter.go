@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"log/slog"
 	"net/http"
@@ -15,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
@@ -47,7 +48,16 @@ type waAdapter struct {
 	// sendAlbum are the client seams; tests inject them to exercise
 	// selection/polarity/error handling and to capture the outbound shape
 	// without a live socket. Production binds the real client/sender methods.
-	download           func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
+	download func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
+	// downloadToFile is the streaming download seam: the live client writes into
+	// the capped temp file instead of buffering the whole body in RAM.
+	downloadToFile func(context.Context, whatsmeow.DownloadableMessage, whatsmeow.File) error
+	// prepareDocumentReader uploads one document from a reader without sending
+	// it; production binds wa.Sender.PrepareDocumentReader.
+	prepareDocumentReader func(context.Context, wapkg.MediaSpec, io.Reader, int64) (*waE2E.Message, error)
+	// normalizeMedia is the shared oversize policy seam (wa.NormalizeOversizeMedia):
+	// inline until the inline cap, then a document, sticker inline-only.
+	normalizeMedia     func(wapkg.MediaSpec) (wapkg.MediaSpec, error)
 	setAnnounce        func(context.Context, types.JID, bool) error
 	updateParticipants func(context.Context, types.JID, []types.JID, whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
 	leaveGroup         func(context.Context, types.JID) error
@@ -81,7 +91,7 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 		logger = slog.New(slog.DiscardHandler)
 	}
 	sender := svc.Sender()
-	return &waAdapter{sender: sender, client: c, db: db, botJID: botJID, logger: logger, download: func(ctx context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) { return c.Download(ctx, m) }, setAnnounce: c.SetGroupAnnounce,
+	return &waAdapter{sender: sender, client: c, db: db, botJID: botJID, logger: logger, download: func(ctx context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) { return c.Download(ctx, m) }, downloadToFile: c.DownloadToFile, prepareDocumentReader: sender.PrepareDocumentReader, setAnnounce: c.SetGroupAnnounce,
 		updateParticipants: c.UpdateGroupParticipants, leaveGroup: c.LeaveGroup, sendMedia: sender.SendMedia, sendProto: sender.SendProto}
 }
 
@@ -507,14 +517,15 @@ func (w *waAdapter) SendSoundSticker(ctx context.Context, chatJID, quotedID stri
 	return err
 }
 
-// SendMenuMedia sends the active menu media. Its 32 MiB bound is menu-only;
-// the generic image/video sends keep mediaAudioVideoCap.
+// SendMenuMedia sends the active menu media. Its 32 MiB bound is menu-only and
+// never becomes an inline or document ceiling: the generic sends use the shared
+// media policy instead.
 func (w *waAdapter) SendMenuMedia(ctx context.Context, chatJID, caption, kind string, data []byte) error {
 	if len(data) == 0 {
 		return errors.New("wa adapter: send menu media: empty payload")
 	}
 	if int64(len(data)) > menuMediaCap {
-		return fmt.Errorf("wa adapter: send menu media: %d bytes exceeds the %d byte cap", len(data), menuMediaCap)
+		return media.TooLarge(uint64(len(data)), menuMediaCap)
 	}
 	spec := wapkg.MediaSpec{Data: data, Caption: caption, Quote: w.quoteFor(ctx, chatJID, "", "")}
 	if kind == "video" {
@@ -531,17 +542,14 @@ func (w *waAdapter) SendMenuMedia(ctx context.Context, chatJID, caption, kind st
 	return err
 }
 
-// SendImage sends one image message.
+// SendImage sends one image message. The shared oversize policy decides inline
+// vs document from the sniffed payload before any upload (see sendMediaSpec).
 func (w *waAdapter) SendImage(ctx context.Context, chatJID, quotedID, caption string, img []byte) error {
-	if int64(len(img)) > int64(media.MaxInlineImageAudioBytes) {
-		return fmt.Errorf("wa adapter: send image: %d bytes exceeds the %d byte cap", len(img), int64(media.MaxInlineImageAudioBytes))
-	}
-	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	return w.sendMediaSpec(ctx, chatJID, wapkg.MediaSpec{
 		Kind: wapkg.MediaKindImage, Data: img, Caption: caption,
 		MimeType: imageMime(img),
 		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
-	return err
 }
 
 // PrepareMediaLeaf uploads and prepares ONE image or video leaf WITHOUT
@@ -555,7 +563,7 @@ func (w *waAdapter) PrepareMediaLeaf(ctx context.Context, kind string, data []by
 		return nil, errors.New("wa adapter: prepare media: empty payload")
 	}
 	if int64(len(data)) > menuMediaCap {
-		return nil, fmt.Errorf("wa adapter: prepare media: %d bytes exceeds the %d byte cap", len(data), menuMediaCap)
+		return nil, media.TooLarge(uint64(len(data)), menuMediaCap)
 	}
 	spec := wapkg.MediaSpec{Data: data}
 	switch kind {
@@ -604,67 +612,62 @@ func stageMediaLeaf(spec wapkg.MediaSpec) *waE2E.Message {
 }
 
 func (w *waAdapter) SendVideo(ctx context.Context, chatJID, quotedID, caption string, video []byte) error {
-	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	return w.sendMediaSpec(ctx, chatJID, wapkg.MediaSpec{
 		Kind: wapkg.MediaKindVideo, Data: video, Caption: caption,
 		MimeType: videoMime(video),
 		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
-	return err
 }
 
 func (w *waAdapter) SendAudio(ctx context.Context, chatJID, quotedID string, audio []byte, ptt bool) error {
-	if int64(len(audio)) > int64(media.MaxInlineImageAudioBytes) {
-		return fmt.Errorf("wa adapter: send audio: %d bytes exceeds the %d byte cap", len(audio), int64(media.MaxInlineImageAudioBytes))
-	}
 	spec := wapkg.MediaSpec{Kind: wapkg.MediaKindAudio, Data: audio, PTT: ptt, Quote: w.quoteFor(ctx, chatJID, quotedID, "")}
 	if ptt {
 		// A voice note is OGG/Opus only; labelling anything else as a PTT would
-		// make WhatsApp show a broken clip (v1 audioMessage mime gating).
+		// make WhatsApp show a broken clip (v1 audioMessage mime gating). An
+		// oversized voice note still fails that check in the shared policy. The
+		// waveform is only built for a payload that can stay a voice note: the
+		// document fallback carries no waveform, so decoding an over-cap clip
+		// would be wasted work on the largest inputs.
 		spec.MimeType = "audio/ogg; codecs=opus"
-		spec.Waveform = wapkg.WaveformFromOpus(ctx, audio)
+		if int64(len(audio)) <= int64(media.MaxInlineBytes) {
+			spec.Waveform = wapkg.WaveformFromOpus(ctx, audio)
+		}
 	}
-	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), spec)
-	return err
+	return w.sendMediaSpec(ctx, chatJID, spec)
 }
 
 // SendAudioMime sends ordinary (non-PTT) audio carrying an explicit MIME type
 // (v1 mp3/m4a sends label the container; MediaMessenger.SendAudio leaves it
 // empty). The MIME is honoured as declared — ordinary audio here is not a voice
-// note, so no OGG/Opus coercion applies.
+// note, so no OGG/Opus coercion applies. An oversized payload keeps that MIME
+// and rides the shared document fallback.
 func (w *waAdapter) SendAudioMime(ctx context.Context, chatJID, quotedID, mimeType string, audio []byte) error {
 	if len(audio) == 0 {
 		return errors.New("wa adapter: send audio: empty payload")
 	}
-	if int64(len(audio)) > mediaAudioVideoCap {
-		return fmt.Errorf("wa adapter: send audio: %d bytes exceeds the %d byte cap", len(audio), mediaAudioVideoCap)
-	}
-	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	return w.sendMediaSpec(ctx, chatJID, wapkg.MediaSpec{
 		Kind: wapkg.MediaKindAudio, Data: audio, MimeType: mimeType,
 		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
-	return err
 }
 
 // SendVideoGif sends an MP4 as a WhatsApp GIF-playback clip (v1
 // `{ video: { url }, gifPlayback: true }`, the `.togif` intent). The payload
 // must be a real MP4: the gifPlayback flag on a non-video container renders
-// nothing, so a byte cap plus a container sanity check is enforced before the
-// upload. Size is bounded by the shared video cap.
+// nothing. Above the inline cap the shared policy delivers it as a plain MP4
+// document (a document cannot carry the gifPlayback flag), decided before the
+// upload.
 func (w *waAdapter) SendVideoGif(ctx context.Context, chatJID, quotedID string, video []byte) error {
 	if len(video) == 0 {
 		return errors.New("wa adapter: send gif: empty payload")
 	}
-	if int64(len(video)) > mediaAudioVideoCap {
-		return fmt.Errorf("wa adapter: send gif: %d bytes exceeds the %d byte cap", len(video), mediaAudioVideoCap)
-	}
 	if !isMP4(video) {
 		return errors.New("wa adapter: send gif: payload is not an MP4 container")
 	}
-	_, err := w.sendMediaEffect(ctx, parseJID(chatJID), wapkg.MediaSpec{
+	return w.sendMediaSpec(ctx, chatJID, wapkg.MediaSpec{
 		Kind: wapkg.MediaKindVideo, Data: video, MimeType: "video/mp4", GifPlayback: true,
 		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
-	return err
 }
 
 // SendRichHTML sends one pre-built rich-HTML bubble proto (v1 GenAI HTML
@@ -685,13 +688,14 @@ func (w *waAdapter) SendRichHTML(ctx context.Context, chatJID string, msg *waE2E
 // path, e.g. `.ytmp3`), labelled with the caller's file name and MIME. It routes
 // through the same Sender.SendMedia funnel as the sibling media wrappers so the
 // upload and the SendProto hooks (ephemeral stamp) still apply, and re-checks
-// the document byte cap before the upload allocates.
+// the document byte cap before the upload allocates. This []byte path keeps the
+// 200 MB one-payload RAM cap; a larger file goes through SendDocumentReader.
 func (w *waAdapter) SendDocument(ctx context.Context, chatJID, quotedID, fileName, mime string, data []byte) error {
 	if len(data) == 0 {
 		return errors.New("wa adapter: send document: empty payload")
 	}
 	if int64(len(data)) > int64(media.MaxDownloadBytes) {
-		return fmt.Errorf("wa adapter: send document: %d bytes exceeds the %d byte cap", len(data), int64(media.MaxDownloadBytes))
+		return media.TooLarge(uint64(len(data)), int64(media.MaxDownloadBytes))
 	}
 	name := strings.TrimSpace(fileName)
 	if name == "" {
@@ -715,7 +719,7 @@ func (w *waAdapter) SendDocumentCaption(ctx context.Context, chatJID, quotedID, 
 		return errors.New("wa adapter: send document: empty payload")
 	}
 	if int64(len(data)) > int64(media.MaxDownloadBytes) {
-		return fmt.Errorf("wa adapter: send document: %d bytes exceeds the %d byte cap", len(data), int64(media.MaxDownloadBytes))
+		return media.TooLarge(uint64(len(data)), int64(media.MaxDownloadBytes))
 	}
 	name := strings.TrimSpace(fileName)
 	if name == "" {
@@ -729,6 +733,71 @@ func (w *waAdapter) SendDocumentCaption(ctx context.Context, chatJID, quotedID, 
 		Caption:  caption,
 		Quote:    w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
+	return err
+}
+
+// SendDocumentReader sends a document straight from a reader without buffering
+// it: the downloader path stages the file and hands it over with its exact size,
+// and wa.Sender.PrepareDocumentReader streams it through the upload. The size is
+// validated against the document cap before any upload, and an internal AI stage
+// is refused rather than uploading or replaying bytes it cannot capture.
+func (w *waAdapter) SendDocumentReader(ctx context.Context, chatJID, quotedID, fileName, mime, caption string, src io.Reader, size int64) error {
+	if ai.IsInternalStage(ctx) {
+		return errors.New("wa adapter: send document stream: an internal stage cannot stream a document")
+	}
+	if src == nil {
+		return errors.New("wa adapter: send document: empty payload")
+	}
+	if size <= 0 {
+		return errors.New("wa adapter: send document: unknown payload size")
+	}
+	if size > int64(media.MaxDocumentBytes) {
+		return media.TooLarge(uint64(size), int64(media.MaxDocumentBytes))
+	}
+	name := strings.TrimSpace(fileName)
+	if name == "" {
+		return errors.New("wa adapter: send document: empty file name")
+	}
+	if mime == "" {
+		// A reader cannot be sniffed without consuming it; the caller's
+		// declaration is the only label, so an absent one stays generic.
+		mime = "application/octet-stream"
+	}
+	spec := wapkg.MediaSpec{
+		Kind: wapkg.MediaKindDocument, MimeType: mime, FileName: name, Caption: caption,
+		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
+	}
+	prepare := w.prepareDocumentReader
+	if prepare == nil {
+		if w.sender == nil {
+			return errors.New("wa adapter: send document stream: sender unavailable")
+		}
+		prepare = w.sender.PrepareDocumentReader
+	}
+	msg, err := prepare(ctx, spec, src, size)
+	if err != nil {
+		return err
+	}
+	_, err = w.sendProtoEffect(ctx, parseJID(chatJID), msg, nil)
+	return err
+}
+
+// sendMediaSpec routes one inline image/video/audio spec through the shared WA
+// oversize policy (inline until the inline cap, then a document with the same
+// bytes, caption and quote; sticker stays inline-only) and sends the result
+// once. The policy owns the ceiling and returns the typed size cause; the
+// decision happens before any upload, so an ambiguous send is never retried as
+// another kind, and nothing is converted, re-encoded or captioned.
+func (w *waAdapter) sendMediaSpec(ctx context.Context, chatJID string, spec wapkg.MediaSpec) error {
+	normalize := w.normalizeMedia
+	if normalize == nil {
+		normalize = wapkg.NormalizeOversizeMedia
+	}
+	normalized, err := normalize(spec)
+	if err != nil {
+		return err
+	}
+	_, err = w.sendMediaEffect(ctx, parseJID(chatJID), normalized)
 	return err
 }
 
@@ -1012,35 +1081,35 @@ func (w *waAdapter) GroupDemote(ctx context.Context, groupJID, userJID string) e
 // conservative fixed cap instead.
 const mediaFetchTimeout = 80 * time.Second
 
-// Media caps by structural kind for inbound downloads, plus the special menu
-// and GIF/audio send limits: images stay under the vision budget (8 MiB),
-// audio/video under 16 MiB, documents under 32 MiB. The generic outbound caps
-// live in internal/media (200 MB document, 100 MB video, 16 MiB image/audio).
+// Shared caps for the adapter's own guards. Every generic inline cap comes from
+// internal/media; the menu and capture bounds are named here because they are
+// adapter-only policy, not send ceilings.
 const (
-	mediaAudioVideoCap = 16 << 20
+	// mediaAudioVideoCap is the turn-artifact capture bound, not a send cap: a
+	// produced payload above it is sent through the policy but never pinned for
+	// the rest of the turn.
+	mediaAudioVideoCap = media.MaxAITurnBytes
 	// menuMediaCap is the menu-only bound (operator spec: image <=8 MiB, video
-	// <=32 MiB). It stays out of mediaAudioVideoCap so no other send is widened.
-	menuMediaCap     = 32 << 20
-	mediaDocumentCap = 32 << 20
+	// <=32 MiB). It stays out of the inline cap so no other send is widened.
+	menuMediaCap = media.MaxMenuVideoBytes
+	// mediaDocumentCap is the menu PDF/document bound (v1 fidelity payload); the
+	// generic document paths use media.MaxDownloadBytes / MaxDocumentBytes.
+	mediaDocumentCap = media.MaxMenuVideoBytes
 )
 
-// mediaSizeCap returns the byte cap for one downloadable media kind. Kinds
-// that never reach the downloader fall back to the document cap so a future
-// kind stays bounded rather than unbounded.
+// mediaSizeCap returns the byte cap for one downloadable media kind: every
+// generic inline kind shares the inline cap, stickers keep the WA sticker caps,
+// and documents/unknown kinds take the one-payload RAM budget.
 func mediaSizeCap(kind ingest.MediaKind) int64 {
 	switch kind {
-	case ingest.MediaImage, ingest.MediaSticker, ingest.MediaAnimatedSticker:
-		return vision.MaxImageBytes
-	case ingest.MediaVideo, ingest.MediaGif:
-		return commands.MaxInboundVideoBytes
-	case ingest.MediaAudio, ingest.MediaVoiceNote:
-		return mediaAudioVideoCap
-	case ingest.MediaDocument:
-		return mediaDocumentCap
+	case ingest.MediaSticker:
+		return int64(media.MaxStickerStaticBytes)
+	case ingest.MediaAnimatedSticker:
+		return int64(media.MaxStickerAnimatedBytes)
+	case ingest.MediaImage, ingest.MediaVideo, ingest.MediaGif, ingest.MediaAudio, ingest.MediaVoiceNote:
+		return int64(media.MaxInlineBytes)
 	default:
-		// Contact/location carry no downloadable bytes, but a conservative cap
-		// keeps any future kind bounded rather than unbounded.
-		return mediaDocumentCap
+		return int64(media.MaxDownloadBytes)
 	}
 }
 
@@ -1090,11 +1159,12 @@ type mediaDownloader interface {
 }
 
 // downloadMedia resolves the command's media bytes: the quoted target when it
-// carries media, else the attached message. The metadata FileLength is checked
-// against the kind's cap before the download (the typed Download allocates the
-// whole body up front), the fetched size is checked again, and the fetch runs
-// under mediaFetchTimeout. Errors (never empty+nil) so the command layer
-// refunds the user's credits.
+// carries media, else the attached message. The declared FileLength is refused
+// above the kind's cap before any fetch, the body is streamed into a capped
+// private temp file (whatsmeow's in-memory Download is an unbounded ReadAll, so
+// a lying or missing FileLength must not decide RAM), the real plaintext size is
+// checked again after decryption, and the fetch runs under mediaFetchTimeout.
+// Errors (never empty+nil) so the command layer refunds the user's credits.
 func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]byte, string, error) {
 	// A chained consumer stage reads the exact media bytes an earlier stage
 	// produced in this same turn, never a re-fetch and never a page URL.
@@ -1148,12 +1218,18 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	}
 	cap := mediaSizeCap(kind)
 	if size > uint64(cap) {
-		return nil, "", &commands.MediaTooLargeError{Size: size, Cap: cap}
+		return nil, "", media.TooLarge(size, cap)
 	}
 	dctx, cancel := context.WithTimeout(ctx, mediaFetchTimeout)
 	defer cancel()
-	data, err := w.download(dctx, leaf)
+	data, err := w.fetchMedia(dctx, leaf, cap)
 	if err != nil {
+		// The bounded fetch already classified an over-cap body; keep the typed
+		// cause unwrapped so callers can classify and hint.
+		var tooLarge *media.SizeError
+		if errors.As(err, &tooLarge) {
+			return nil, "", err
+		}
 		// A dead URL (404/410) or a vanished path (no url) is unavailable, not a
 		// transient failure: keep both identities so callers can classify while
 		// the real cause survives. Timeouts, cancellations, 403 (auth), HMAC and
@@ -1164,9 +1240,6 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 			return nil, "", fmt.Errorf("wa adapter: download media: %w", errors.Join(commands.ErrMediaUnavailable, err))
 		}
 		return nil, "", fmt.Errorf("wa adapter: download media: %w", err)
-	}
-	if int64(len(data)) > cap {
-		return nil, "", &commands.MediaTooLargeError{Size: uint64(len(data)), Cap: cap}
 	}
 	mime := magicMIME(data)
 	if mime == "" {

@@ -137,3 +137,48 @@ func TestValidateAnimatedWebPContract(t *testing.T) {
 		t.Fatal("9-byte VP8X accepted")
 	}
 }
+
+// testAnimation builds a valid animated container with frames frames of frameMS
+// milliseconds each.
+func testAnimation(canvas, frames, frameMS int) []byte {
+	vp8x := make([]byte, 10)
+	vp8x[0] = 0x02
+	putTestU24(vp8x[4:7], canvas-1)
+	putTestU24(vp8x[7:10], canvas-1)
+	chunks := [][]byte{testChunk("VP8X", vp8x), testChunk("ANIM", make([]byte, 6))}
+	for i := 0; i < frames; i++ {
+		anmf := make([]byte, 16)
+		putTestU24(anmf[6:9], canvas-1)
+		putTestU24(anmf[9:12], canvas-1)
+		putTestU24(anmf[12:15], frameMS)
+		chunks = append(chunks, testChunk("ANMF", anmf))
+	}
+	return testWebP(chunks...)
+}
+
+func TestWebPDurationMS(t *testing.T) {
+	if ms, ok := WebPDurationMS(testAnimation(512, 1, 100)); !ok || ms != 100 {
+		t.Fatalf("single frame = %d,%v; want 100,true", ms, ok)
+	}
+	if ms, ok := WebPDurationMS(testAnimation(512, 3, 2000)); !ok || ms != 6000 {
+		t.Fatalf("three frames = %d,%v; want 6000,true", ms, ok)
+	}
+	still := testWebP(testChunk("VP8 ", make([]byte, 20)))
+	if _, ok := WebPDurationMS(still); ok {
+		t.Fatal("still container reported a duration")
+	}
+	valid := testAnimation(512, 1, 100)
+	if _, ok := WebPDurationMS(valid[:len(valid)-1]); ok {
+		t.Fatal("truncated container reported a duration")
+	}
+	// ValidateAnimatedWebP only proves an ANMF exists; a frame shorter than the
+	// 16-byte header cannot carry a readable duration.
+	shortFrame := testWebP(
+		testChunk("VP8X", append([]byte{0x02}, make([]byte, 9)...)),
+		testChunk("ANIM", make([]byte, 6)),
+		testChunk("ANMF", make([]byte, 12)),
+	)
+	if _, ok := WebPDurationMS(shortFrame); ok {
+		t.Fatal("short ANMF reported a duration")
+	}
+}

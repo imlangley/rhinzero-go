@@ -97,8 +97,9 @@ func writeFakeM4A(t *testing.T, path string, size int64) {
 	writeSparseFile(t, path, size, header)
 }
 
-// TestAudioInlineUnder16MiB proves supported audio at or below the cap still
-// ships as an audio message.
+// TestAudioInlineUnder16MiB (historical name; the cap is now the shared inline
+// cap) proves supported audio at or below the inline cap still ships as an
+// audio message.
 func TestAudioInlineUnder16MiB(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "song.m4a")
@@ -114,8 +115,9 @@ func TestAudioInlineUnder16MiB(t *testing.T) {
 	}
 }
 
-// TestAudioOver16MiBShipsDocument proves a larger audio file keeps its original
-// name and MIME as a document instead of an oversized inline send.
+// TestAudioOver16MiBShipsDocument (historical name; the boundary is now the
+// shared inline cap) proves a larger audio file keeps its original name and
+// MIME as a document instead of an oversized inline send.
 func TestAudioOver16MiBShipsDocument(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "song.m4a")
@@ -165,7 +167,7 @@ func TestOversizedPNGShipsOriginalDocument(t *testing.T) {
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "huge.png")
-	writeSparseFile(t, path, maxSendImageBytes+1, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})
+	writeSparseFile(t, path, maxInlineImageBytes+1, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})
 	media := &routingMedia{fakeMedia: &fakeMedia{}}
 	d := &Deps{Media: media, TempDir: t.TempDir()}
 
@@ -175,7 +177,7 @@ func TestOversizedPNGShipsOriginalDocument(t *testing.T) {
 	if len(media.images) != 0 {
 		t.Fatalf("oversized PNG was sent inline: %d", len(media.images))
 	}
-	if len(media.docs) != 1 || len(media.docs[0].data) != int(maxSendImageBytes)+1 {
+	if len(media.docs) != 1 || len(media.docs[0].data) != int(maxInlineImageBytes)+1 {
 		t.Fatalf("documents = %+v, want the original PNG bytes in RAM", media.docs)
 	}
 	if media.docs[0].mime != "image/png" {
@@ -183,12 +185,14 @@ func TestOversizedPNGShipsOriginalDocument(t *testing.T) {
 	}
 }
 
-// TestImageAboveCompressionCapSkipsToDocument proves the 64 MiB compression
-// safety cap is checked before the file is read into RAM.
+// TestImageAboveCompressionCapSkipsToDocument (historical name; the gate is now
+// the shared inline cap plus the conversion safety cap) proves a still that
+// needs a decode and is above the conversion safety cap is never read into RAM:
+// it ships as a document from its path.
 func TestImageAboveCompressionCapSkipsToDocument(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "massive.png")
-	writeSparseFile(t, path, maxImageCompressBytes+1, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})
+	path := filepath.Join(dir, "massive.gif")
+	writeSparseFile(t, path, maxImageCompressBytes+1, []byte("GIF89a"))
 	d := &Deps{TempDir: t.TempDir()}
 
 	item, err := d.classifyDownloadFile(context.Background(), path)

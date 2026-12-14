@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 )
 
@@ -26,7 +27,7 @@ func (w *waAdapter) SendMenuDocument(ctx context.Context, chatJID, quotedID, fil
 		return errors.New("wa adapter: send menu document: empty payload")
 	}
 	if int64(len(data)) > mediaDocumentCap {
-		return fmt.Errorf("wa adapter: send menu document: %d bytes exceeds the %d byte cap", len(data), mediaDocumentCap)
+		return fmt.Errorf("menu document exceeds size limit: %w", media.TooLarge(uint64(len(data)), mediaDocumentCap))
 	}
 	name := strings.TrimSpace(fileName)
 	if name == "" {

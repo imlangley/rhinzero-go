@@ -60,7 +60,9 @@ func variantSticker(t *testing.T, i int) []byte {
 	return buf.Bytes()
 }
 
-// largeSticker encodes a ~textured 512px WebP so RAM-bound tests are meaningful.
+// largeSticker encodes a full 512px WebP that stays inside the WhatsApp static
+// cap (100 KiB) so the bundle send guard accepts it. A smooth gradient keeps
+// the lossless encode small while still exercising a real 512 canvas.
 func largeSticker(t *testing.T, i int) []byte {
 	t.Helper()
 	const side = 512
@@ -68,9 +70,9 @@ func largeSticker(t *testing.T, i int) []byte {
 	for y := 0; y < side; y++ {
 		for x := 0; x < side; x++ {
 			img.SetNRGBA(x, y, color.NRGBA{
-				R: uint8(x ^ y ^ i),
-				G: uint8((x*3 + y) ^ i),
-				B: uint8((x + y*5) ^ (i * 7)),
+				R: uint8(x / 2),
+				G: uint8(y / 2),
+				B: uint8(i * 3),
 				A: 255,
 			})
 		}
@@ -207,7 +209,7 @@ func TestCaptureRejectsInvalidAndOversize(t *testing.T) {
 	if err := s.Capture(ctx, chatA, []byte("not a webp at all")); err == nil {
 		t.Error("non-WebP accepted")
 	}
-	big := make([]byte, MaxStickerBytes+1)
+	big := make([]byte, MaxStoredStickerBytes+1)
 	copy(big, "RIFF")
 	copy(big[8:], "WEBP")
 	if err := s.Capture(ctx, chatA, big); err == nil {

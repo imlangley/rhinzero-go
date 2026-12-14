@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // StatusContentSchemaSQL is the additive DDL appended as migration 15.
@@ -41,9 +43,10 @@ const (
 	maxStatusMimeBytes   = 255
 	// maxStatusCaptionRunes bounds the stored caption.
 	maxStatusCaptionRunes = 4096
-	// maxStatusImageBytes bounds the stored vision image; the status transport
-	// never uploads an image above 16 MiB, so anything larger is dropped.
-	maxStatusImageBytes = 16 << 20
+	// maxStatusImageBytes bounds the stored vision image to the shared local
+	// status-cache guard; a larger payload is dropped (the caption still
+	// records) instead of parking an unbounded blob in the store.
+	maxStatusImageBytes = media.MaxStatusCacheBytes
 )
 
 // ErrStatusContentInvalid rejects a record missing its status id.

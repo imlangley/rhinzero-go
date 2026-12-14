@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // trace.moe anime-from-image search — port of helpers/Events/search.js:725-790.
@@ -16,9 +18,9 @@ import (
 const traceMoeURL = "https://api.trace.moe/search"
 
 // MaxAnimeImageBytes bounds the probe image. Trace.moe's own multer limit is
-// 25 MiB; this pipeline is stricter and the caller already capped the source
-// at MaxImageBytes.
-const MaxAnimeImageBytes = 8 << 20
+// 25 MiB; this pipeline is stricter by contract (the caller already capped the
+// source at MaxImageBytes, so the probe never needs to be wider).
+const MaxAnimeImageBytes = media.MaxAnimeBytes
 
 // AnimeMatch is one trace.moe result.
 type AnimeMatch struct {
@@ -38,7 +40,7 @@ func (c *Client) TraceMoe(ctx context.Context, imageBytes []byte) ([]AnimeMatch,
 		return nil, nil
 	}
 	if len(imageBytes) > MaxAnimeImageBytes {
-		return nil, fmt.Errorf("search: gambar melebihi %d byte", MaxAnimeImageBytes)
+		return nil, fmt.Errorf("search: %w", media.TooLarge(uint64(len(imageBytes)), MaxAnimeImageBytes))
 	}
 	body, err := c.post(ctx, traceMoeURL, "application/octet-stream", imageBytes, maxJSONBytes)
 	if err != nil {

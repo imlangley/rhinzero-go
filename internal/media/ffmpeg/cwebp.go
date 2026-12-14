@@ -22,16 +22,19 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 	_ "golang.org/x/image/tiff" // register TIFF for header-only dimension validation
 	"golang.org/x/image/webp"
 )
 
 const (
-	// cwebpMaxInputBytes and cwebpMaxOutputBytes mirror the converter caps so a
-	// still cannot force an unbounded stage or read.
-	cwebpMaxInputBytes  = 16 << 20
-	cwebpMaxOutputBytes = 16 << 20
+	// cwebpMaxInputBytes and cwebpMaxOutputBytes bound the still staging buffer
+	// and the encoded WebP at the shared 16 MiB decode guard: a 512px canvas
+	// needs under 1 MiB, so this is already generous. An input above it takes
+	// the ffmpeg route instead of failing inside cwebp.
+	cwebpMaxInputBytes  = media.MaxDecodeBytes
+	cwebpMaxOutputBytes = media.MaxDecodeBytes
 	// cwebpTimeout is the default per-run cap; Runner.Timeout overrides it.
 	cwebpTimeout = 60 * time.Second
 	// cwebpStderrBytes bounds the retained cwebp diagnostics.
@@ -172,7 +175,7 @@ func runCWebP(ctx context.Context, r *Runner, src []byte, build func(inPath, out
 		return nil, errors.New("ffmpeg: empty image input")
 	}
 	if len(src) > cwebpMaxInputBytes {
-		return nil, fmt.Errorf("ffmpeg: cwebp input is %d bytes, over the %d byte cap", len(src), cwebpMaxInputBytes)
+		return nil, tooLarge(fmt.Sprintf("ffmpeg: cwebp input is %d bytes, over the %d byte cap", len(src), cwebpMaxInputBytes), uint64(len(src)), cwebpMaxInputBytes)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ffmpeg: cwebp canceled before staging: %w", err)

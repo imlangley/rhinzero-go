@@ -21,6 +21,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
@@ -828,6 +829,16 @@ func statusContentMediaKind(kind string) ingest.MediaKind {
 	}
 }
 
+// aiImageInputHint explains why AI refused an image: an oversize buffer names
+// its actual size and the shared cap; anything else is a format problem and
+// names only the cap. Keeps both call sites on one honest message.
+func aiImageInputHint(size int) string {
+	if size > vision.MaxImageBytes {
+		return media.SizeHint(uint64(size), int64(vision.MaxImageBytes))
+	}
+	return "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran maksimal " + media.LimitLabel(int64(vision.MaxImageBytes)) + " ya."
+}
+
 // downloadAIImage downloads and validates ONE pinned image leaf. It never
 // decides which leaf: the caller pins it (current leaf or the shared quote).
 func (d *Deps) downloadAIImage(ctx context.Context, target ingest.Envelope) (ai.MediaPart, bool, error) {
@@ -845,7 +856,7 @@ func (d *Deps) downloadAIImage(ctx context.Context, target ingest.Envelope) (ai.
 	// The decoded format is authoritative, never the declared type.
 	mime, err = vision.ValidateImage(data, mime)
 	if err != nil {
-		return ai.MediaPart{}, true, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran < 8MB ya."}
+		return ai.MediaPart{}, true, &dispatch.UsageError{Message: aiImageInputHint(len(data))}
 	}
 	return ai.MediaPart{MimeType: mime, Data: data}, true, nil
 }
@@ -1333,7 +1344,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		}
 		mime, err = vision.ValidateImage(data, mime)
 		if err != nil {
-			return &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran < 8MB ya."}
+			return &dispatch.UsageError{Message: aiImageInputHint(len(data))}
 		}
 		image = data
 		_ = mime

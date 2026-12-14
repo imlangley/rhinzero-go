@@ -108,8 +108,29 @@ func TestAPIFetchMediaBytesRejectsOversize(t *testing.T) {
 	if !errors.Is(err, ErrFileTooLarge) {
 		t.Fatalf("err = %v, want ErrFileTooLarge", err)
 	}
+	var size *media.SizeError
+	if !errors.As(err, &size) || !size.Minimum || size.Size != 17 || size.Cap != 16 {
+		t.Fatalf("err = %v, want the typed at-least 17-byte size kept inside the API cause", err)
+	}
 	if len(data) != 0 {
 		t.Fatalf("oversize fetch returned %d bytes, want none", len(data))
+	}
+}
+
+// TestAPIFetchBytesKeepsTypedOversize proves the metadata fetch keeps the typed
+// size error instead of flattening it to a bare cause.
+func TestAPIFetchBytesKeepsTypedOversize(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), 17)
+	client := apiStreamClient(t, nil, func(r *http.Request) (*http.Response, error) {
+		return apiMediaResponse(r, bytes.NewReader(body), -1), nil
+	})
+	_, err := client.fetchBytes(context.Background(), "https://relay.example/api/x", 16)
+	if !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("err = %v, want ErrFileTooLarge", err)
+	}
+	var size *media.SizeError
+	if !errors.As(err, &size) || !size.Minimum || size.Size != 17 || size.Cap != 16 {
+		t.Fatalf("err = %v, want the typed at-least 17-byte size kept", err)
 	}
 }
 

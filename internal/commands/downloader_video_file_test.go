@@ -88,8 +88,8 @@ func TestVideoOverInlineCapShipsDocument(t *testing.T) {
 	}
 }
 
-// TestVideoOverDownloadCapRejectedBeforeSend proves the per-file 200 MB cap is
-// enforced before any preparation or upload.
+// TestVideoOverDownloadCapRejectedBeforeSend proves a file above the buffered
+// document cap fails before any preparation or upload.
 func TestVideoOverDownloadCapRejectedBeforeSend(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "huge.mp4")

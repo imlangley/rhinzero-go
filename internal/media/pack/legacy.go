@@ -31,6 +31,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 const (
@@ -573,7 +575,7 @@ func ImportLegacy(ctx context.Context, opts LegacyImportOptions) (LegacyImportRe
 		}
 		if rep.Imported >= ActiveEntryCap {
 			rep.Overflow = true
-			return rep, fmt.Errorf("pack: legacy import exceeds %d stickers", ActiveEntryCap)
+			return rep, fmt.Errorf("pack: legacy import reached %d stickers, over the %d cap", rep.Imported+1, ActiveEntryCap)
 		}
 		// v1 keeps owner-disabled / evicted rows in the pool for management but
 		// never serves them. Preserve the same contract: store the file and mark
@@ -581,7 +583,7 @@ func ImportLegacy(ctx context.Context, opts LegacyImportOptions) (LegacyImportRe
 		disabled := item.Disabled || (item.Active != nil && !*item.Active) ||
 			entry.Disabled || (entry.Active != nil && !*entry.Active)
 
-		raw, ferr := readRootFileBounded(src, entry.sourcePath(item.Hash), MaxStickerBytes)
+		raw, ferr := readRootFileBounded(src, entry.sourcePath(item.Hash), MaxStoredStickerBytes)
 		if ferr != nil {
 			if disabled {
 				rep.DisabledMissing++
@@ -691,8 +693,8 @@ func importLegacySound(ctx context.Context, src, target *os.Root, staging string
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	audio, err := readRootFileBounded(src, spec.File, MaxSoundBytes)
-	if err != nil || !isOpusOgg(audio) || spec.DurationMS == 0 || spec.DurationMS > 10000 {
+	audio, err := readRootFileBounded(src, spec.File, MaxStoredSoundBytes)
+	if err != nil || !isOpusOgg(audio) || spec.DurationMS == 0 || spec.DurationMS > media.MaxStickerSeconds*1000 {
 		rep.SoundInvalid++
 		return "", false, nil
 	}

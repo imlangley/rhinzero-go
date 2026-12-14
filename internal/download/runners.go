@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 )
 
@@ -547,7 +548,30 @@ func (YTDLPRunner) Run(ctx context.Context, exec ExecRunner, input, tempDir stri
 	if p == "" {
 		return "", fmt.Errorf("%w: yt-dlp finished but no output file found", ErrSubprocessFailed)
 	}
+	// --max-filesize only skips formats whose size is known before the
+	// download; an unknown size is checked here so an over-cap staging file is
+	// deleted instead of being classified or sent.
+	if err := rejectOversizedOutput(p, opts.MaxFileBytes); err != nil {
+		return "", err
+	}
 	return p, nil
+}
+
+// rejectOversizedOutput deletes a finished staging file above cap and returns
+// the shared size failure, so neither the classifier nor a send ever sees it.
+func rejectOversizedOutput(path string, cap int64) error {
+	if cap <= 0 {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("download: output: %w", err)
+	}
+	if info.Size() <= cap {
+		return nil
+	}
+	_ = os.Remove(path)
+	return fmt.Errorf("%w: %w", ErrFileTooLarge, media.TooLarge(uint64(info.Size()), cap))
 }
 
 // Run executes one gallery-dl download.
@@ -589,6 +613,7 @@ func (GalleryDLRunner) RunAll(ctx context.Context, runner ExecRunner, input, tem
 		return nil, err
 	}
 	var paths []string
+	var skippedOverCap uint64
 	err := filepath.WalkDir(tempDir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -607,6 +632,17 @@ func (GalleryDLRunner) RunAll(ctx context.Context, runner ExecRunner, input, tem
 			info, err := entry.Info()
 			if err != nil {
 				return err
+			}
+			if opts.MaxFileBytes > 0 && info.Size() > opts.MaxFileBytes {
+				// Postflight per-file cap, like v1's galleryDl size skip: an
+				// unknown pre-download size can still land a file over the cap.
+				// A mixed batch keeps the under-cap files; if nothing survives,
+				// the caller gets the real size and cap below.
+				if size := uint64(info.Size()); size > skippedOverCap {
+					skippedOverCap = size
+				}
+				_ = os.Remove(path)
+				return nil
 			}
 			if info.Size() > 0 {
 				paths = append(paths, path)
@@ -628,6 +664,11 @@ func (GalleryDLRunner) RunAll(ctx context.Context, runner ExecRunner, input, tem
 		runErr = withSubprocessDiagnostic(classifyGalleryDLError(runErr), stderr)
 	}
 	if len(paths) == 0 {
+		if skippedOverCap > 0 {
+			// Everything downloaded was above the per-file cap: report the real
+			// size and limit instead of pretending no file was produced.
+			return nil, fmt.Errorf("%w: %w", ErrFileTooLarge, media.TooLarge(skippedOverCap, opts.MaxFileBytes))
+		}
 		return nil, fmt.Errorf("%w: gallery-dl finished but no output file found", ErrSubprocessFailed)
 	}
 	// Stable media order even for galleries containing item 2 and item 10.

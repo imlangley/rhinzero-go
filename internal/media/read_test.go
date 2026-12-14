@@ -37,6 +37,10 @@ func TestReadPayloadKnownExact(t *testing.T) {
 
 func TestReadPayloadKnownOverCapRejectedBeforeRead(t *testing.T) {
 	_, err := ReadPayload(context.Background(), panicReader{t}, 11, 10)
+	var size *SizeError
+	if !errors.As(err, &size) || size.Minimum || size.Size != 11 || size.Cap != 10 {
+		t.Fatalf("declared overflow lost size: %v", err)
+	}
 	if !errors.Is(err, ErrPayloadTooLarge) {
 		t.Fatalf("known over cap err = %v, want ErrPayloadTooLarge", err)
 	}
@@ -71,8 +75,19 @@ func TestReadPayloadUnknownCapExact(t *testing.T) {
 
 func TestReadPayloadUnknownOverCap(t *testing.T) {
 	_, err := ReadPayload(context.Background(), strings.NewReader(strings.Repeat("a", 11)), -1, 10)
+	var size *SizeError
+	if !errors.As(err, &size) || !size.Minimum || size.Size != 11 || size.Cap != 10 {
+		t.Fatalf("stream overflow lost lower bound: %v", err)
+	}
 	if !errors.Is(err, ErrPayloadTooLarge) {
 		t.Fatalf("unknown over cap err = %v, want ErrPayloadTooLarge", err)
+	}
+}
+
+func TestReadPayloadUnknownLargeLimitDoesNotReserveCap(t *testing.T) {
+	got, err := ReadPayload(context.Background(), strings.NewReader("abc"), -1, MaxDownloadBytes)
+	if err != nil || string(got) != "abc" || cap(got) > StreamThresholdBytes {
+		t.Fatalf("unknown large limit: len=%d cap=%d err=%v", len(got), cap(got), err)
 	}
 }
 
