@@ -52,9 +52,10 @@ const (
 	// provider's result download (WA image cap).
 	maxMediaToolImageBytes = 16 << 20
 	// MaxInboundVideoBytes is the WA inbound video cap the adapter enforces
-	// (internal/app mediaSizeCap). It bounds only attached/quoted WA metadata
-	// BEFORE download; the provider/result and chained-artifact cap stays
-	// maxMediaToolVideoBytes (32 MiB).
+	// (internal/app mediaSizeCap). It bounds attached/quoted WA metadata BEFORE
+	// download and, for a non-trusted source, the fetched bytes too; the
+	// provider/result and chained-artifact cap stays maxMediaToolVideoBytes
+	// (32 MiB).
 	MaxInboundVideoBytes = 16 << 20
 	// maxMediaToolVideoBytes bounds one video from the provider/chain result;
 	// it is deliberately wider than the WA inbound cap above.
@@ -79,6 +80,19 @@ const (
 // mediaToolsUnavailableHint is the regular-member copy when the maker provider
 // is not configured. It names the feature, never the env variable.
 const mediaToolsUnavailableHint = "fitur ini belum aktif. hubungi owner buat mengaktifkannya."
+
+// MediaTooLargeError is the WA adapter's typed oversize rejection: Size is the
+// declared FileLength or the fetched byte count, Cap the kind's inbound bound.
+// Error() keeps the adapter's existing text, so logs and any "too large" check
+// stay stable while callers classify with errors.As instead of a string match.
+type MediaTooLargeError struct {
+	Size uint64
+	Cap  int64
+}
+
+func (e *MediaTooLargeError) Error() string {
+	return fmt.Sprintf("wa adapter: media too large (%d bytes > %d cap)", e.Size, e.Cap)
+}
 
 // hhmmRe validates an explicit `.iqc ... --timestamp=HH:MM` value.
 var hhmmRe = regexp.MustCompile(`^\d{2}:\d{2}$`)
@@ -204,19 +218,44 @@ type toolInput struct {
 	// artifact overlay (dispatch.TrustedInput.Media) is exempt: its bytes come
 	// from an earlier chained stage, not from WhatsApp.
 	metaMaxBytes int64
+	// oversizeHint and invalidHint let one command name its real miss (over a
+	// cap vs unreadable bytes) instead of repeating the generic usage text;
+	// nil/empty keeps the single hint every other tool already uses.
+	oversizeHint func(size uint64) string
+	invalidHint  string
+	// downloadNote, when set, names a known typed download rejection (e.g. the
+	// WA adapter's MediaTooLargeError) in the failure message. It never changes
+	// the outcome: MarkMediaFailed and the real-failure refund path stay put.
+	downloadNote func(err error) string
+}
+
+// oversizeMessage and invalidMessage fall back to usage so a tool that only
+// sets one hint keeps its existing text.
+func (in toolInput) oversizeMessage(size uint64) string {
+	if in.oversizeHint != nil {
+		return in.oversizeHint(size)
+	}
+	return in.usage
+}
+
+func (in toolInput) invalidMessage() string {
+	if in.invalidHint != "" {
+		return in.invalidHint
+	}
+	return in.usage
 }
 
 // toolMedia resolves the command's input media under one ordered boundary:
 //
 //	reply surface → media adapter → accepted kind → WA metadata cap →
 //	ctx not canceled → provider key (when required) → download → ctx again →
-//	size cap → kind validation
+//	WA fetched-bytes cap → size cap → kind validation
 //
-// Every miss BEFORE the download is a *dispatch.UsageError (one hint, full
-// refund, no work). A canceled context returns ctx.Err() (a real failure, no
-// work). The kind is resolved QUOTED-FIRST, the exact same source the WA
-// adapter's downloadMedia uses, so the selected kind and the downloaded bytes
-// can never disagree.
+// Every miss BEFORE the download, and a WA over-cap fetched body, is a
+// *dispatch.UsageError (one hint, full refund, no work). A canceled context
+// returns ctx.Err() (a real failure, no work). The kind is resolved
+// QUOTED-FIRST, the exact same source the WA adapter's downloadMedia uses, so
+// the selected kind and the downloaded bytes can never disagree.
 func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.CommandContext, in toolInput) ([]byte, string, bool, error) {
 	if cc == nil || cc.Reply == nil || m.deps.Media == nil || m.deps.DownloadMedia == nil {
 		return nil, "", false, &dispatch.UsageError{Message: in.usage}
@@ -230,16 +269,17 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 	if kind == ingest.MediaNone || !in.accept(kind) {
 		return nil, "", false, &dispatch.UsageError{Message: in.usage}
 	}
+	// A trusted chained artifact keeps the wider provider cap; only WA input
+	// (metadata and fetched bytes) gets the tighter inbound cap.
+	trustedArtifact := false
+	if ti, ok := dispatch.TrustedInputFrom(ctx); ok && ti.Media != nil {
+		trustedArtifact = true
+	}
 	// A WA FileLength over the inbound cap is bad input: fail before the
-	// download with the same usage hint (which names the 16 MiB limit).
-	if in.metaMaxBytes > 0 {
-		trustedArtifact := false
-		if ti, ok := dispatch.TrustedInputFrom(ctx); ok && ti.Media != nil {
-			trustedArtifact = true
-		}
-		if !trustedArtifact && media.Size > uint64(in.metaMaxBytes) {
-			return nil, "", false, &dispatch.UsageError{Message: in.usage}
-		}
+	// download with the command's oversize hint (which names the real size and
+	// the 16 MiB limit).
+	if in.metaMaxBytes > 0 && !trustedArtifact && media.Size > uint64(in.metaMaxBytes) {
+		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(media.Size)}
 	}
 	// Canceled before any work: never open a download/HTTP/CLI after cancel.
 	if err := ctx.Err(); err != nil {
@@ -252,8 +292,16 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 	}
 	data, mime, err := m.deps.DownloadMedia(ctx, env)
 	if err != nil {
+		// A real download failure stays a real failure (MarkMediaFailed and the
+		// same refund path); a command may only replace its generic prefix.
 		cc.MarkMediaFailed()
-		return nil, "", false, fmt.Errorf("media download: %w", err)
+		wrapped := fmt.Errorf("media download: %w", err)
+		if in.downloadNote != nil {
+			if note := in.downloadNote(err); note != "" {
+				return nil, "", false, &dispatch.FailureNote{Note: note, Err: wrapped}
+			}
+		}
+		return nil, "", false, wrapped
 	}
 	// A slow download may have outlived the caller's deadline: honor the
 	// cancellation before sizing/validating the bytes.
@@ -264,14 +312,22 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 		cc.MarkMediaFailed()
 		return nil, "", false, errors.New("media download: empty response")
 	}
+	// The same WA inbound cap applies to the fetched bytes when the declared
+	// FileLength was missing or lied. A trusted chained artifact is exempt.
+	if in.metaMaxBytes > 0 && !trustedArtifact && int64(len(data)) > in.metaMaxBytes {
+		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(uint64(len(data)))}
+	}
 	if in.maxBytes > 0 && int64(len(data)) > in.maxBytes {
-		// Oversized input is bad input, not a provider failure: no charge.
-		return nil, "", false, &dispatch.UsageError{Message: in.usage}
+		// A chained input is not a WA upload; don't advertise the WA cap.
+		if trustedArtifact && in.oversizeHint != nil {
+			return nil, "", false, &dispatch.UsageError{Message: "hasil video sebelumnya kebesaran. coba pakai video yang lebih pendek, ya"}
+		}
+		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(uint64(len(data)))}
 	}
 	if in.validate != nil {
 		if err := in.validate(data); err != nil {
 			// Wrong kind / corrupt / truncated bytes are bad input too.
-			return nil, "", false, &dispatch.UsageError{Message: in.usage}
+			return nil, "", false, &dispatch.UsageError{Message: in.invalidMessage()}
 		}
 	}
 	return data, mime, true, nil
@@ -691,24 +747,51 @@ func (m *mediaToolsRegistry) pollEnhanceTask(ctx context.Context, task enhanceTa
 
 // ── .vhd / .videoenhance / .videohd / .enhancevideo (tools.js:446) ─────────
 
-// videoEnhanceUsage reports only what the user must do next: reply to the
-// video (or attach it as the caption target) with the command they typed.
-// The 32 MiB output cap is a provider detail and stays out of the input hint.
+// videoEnhanceUsage is the "no video" hint: only what the user must do next.
+// The 32 MiB output cap is a provider detail and stays out of every hint.
 func videoEnhanceUsage(prefix, cmd string) string {
-	return "reply videonya pakai " + uiCommand(menuPrefix(prefix)+cmd) + " atau tulis di caption, ya. kalau kebesaran, coba potong dulu atau kirim versi yang lebih pendek, maks 16 MiB"
+	return "reply videonya pakai " + uiCommand(menuPrefix(prefix)+cmd) + " atau tulis di caption, ya"
+}
+
+// videoEnhanceOversizeHint names the real size in exact bytes so a value just
+// over the cap cannot round down to "16 MiB", plus the 16 MiB WA inbound limit.
+func videoEnhanceOversizeHint(prefix, cmd string, size uint64) string {
+	return "videonya kebesaran: " + strconv.FormatUint(size, 10) + " byte (batas 16 MiB). kompres atau potong dulu, lalu kirim/reply ulang pakai " + uiCommand(menuPrefix(prefix)+cmd)
+}
+
+// videoEnhanceInvalidHint mirrors v1's "videonya ga kebaca" for bytes that
+// downloaded but are not a usable video container.
+func videoEnhanceInvalidHint(prefix, cmd string) string {
+	return "videonya ga kebaca. kirim/reply video yang masih valid, atau tulis di caption pakai " + uiCommand(menuPrefix(prefix)+cmd)
 }
 
 func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		// toolMedia's nil-cc guard must stay reachable, so build the hint
+		// toolMedia's nil-cc guard must stay reachable, so build the hints
 		// only after that check has passed on a non-nil context.
-		var usage string
+		var usage, invalid string
+		var oversize func(uint64) string
+		var downloadNote func(error) string
 		if cc != nil {
-			usage = videoEnhanceUsage(cc.Envelope.Prefix, cc.Envelope.Command)
+			prefix, cmd := cc.Envelope.Prefix, cc.Envelope.Command
+			usage = videoEnhanceUsage(prefix, cmd)
+			invalid = videoEnhanceInvalidHint(prefix, cmd)
+			oversize = func(size uint64) string { return videoEnhanceOversizeHint(prefix, cmd, size) }
+			// The adapter's typed oversize rejection (unknown/lying FileLength)
+			// still fails and refunds as before; only its generic prefix is
+			// replaced with the real size.
+			downloadNote = func(err error) string {
+				var tooLarge *MediaTooLargeError
+				if errors.As(err, &tooLarge) {
+					return videoEnhanceOversizeHint(prefix, cmd, tooLarge.Size) + "."
+				}
+				return ""
+			}
 		}
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: usage, accept: isVideoKind, maxBytes: maxMediaToolVideoBytes,
 			needProvider: true, validate: validateVideoInput, metaMaxBytes: MaxInboundVideoBytes,
+			oversizeHint: oversize, invalidHint: invalid, downloadNote: downloadNote,
 		})
 		if !ok {
 			return err

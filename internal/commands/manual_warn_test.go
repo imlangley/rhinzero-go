@@ -39,10 +39,13 @@ const (
 	warnOtherJID    = "628444444444@s.whatsapp.net"
 )
 
-// warnFakeLister is the GroupLister+GroupSnapshotter stub: one live snapshot
-// plus recorded native mentions.
+// warnFakeLister is the GroupLister+GroupSnapshotter+GroupMemberDirectory stub:
+// one live snapshot plus recorded native mentions. snapDetail overrides the
+// snapshot's group (cross-group guard test).
 type warnFakeLister struct {
 	detail      GroupDetail
+	snapDetail  GroupDetail
+	dirReads    int
 	members     []GroupMemberName
 	mentionText string
 	mentionTo   []string
@@ -66,7 +69,15 @@ func (l *warnFakeLister) SendMentions(_ context.Context, _, _, _, text string, m
 	return l.mentionErr
 }
 func (l *warnFakeLister) GroupSnapshot(context.Context, string, string) (GroupSnapshot, error) {
-	return GroupSnapshot{Detail: l.detail, Members: l.members}, nil
+	detail := l.detail
+	if l.snapDetail.JID != "" {
+		detail = l.snapDetail
+	}
+	return GroupSnapshot{Detail: detail, Members: l.members}, nil
+}
+func (l *warnFakeLister) GroupMemberNames(context.Context, string) ([]GroupMemberName, error) {
+	l.dirReads++
+	return l.members, nil
 }
 
 // warnFakeInteractive records the native confirmation protos.
@@ -294,6 +305,232 @@ func TestManualWarnFlow(t *testing.T) {
 	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
 		t.Fatalf("stale sibling reply = %v", msgr.replies)
 	}
+}
+
+// TestManualWarnOfferMentionsTarget proves the 3/3 native prompt tags the same
+// verified target as the 1/3 notice: one @<userpart> body token plus exactly one
+// MentionedJID on the interactive leaf. The live 3/3 prompt rendered only digits
+// because its body carried a bare userpart and the leaf had no mention metadata.
+// Covers an empty roster name (the reported case), a LID target (opaque, never
+// rewritten to a PN) and a device-suffixed JID (stripped).
+func TestManualWarnOfferMentionsTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		jid    string
+		token  string
+		target string
+	}{
+		{"pn-no-name", "628555666777@s.whatsapp.net", "@628555666777", "628555666777@s.whatsapp.net"},
+		{"lid-no-name", "150000000000001@lid", "@150000000000001", "150000000000001@lid"},
+		{"device-suffix", "628555666779:7@s.whatsapp.net", "@628555666779", "628555666779@s.whatsapp.net"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, lister, it := newWarnHarness(t)
+			lister.members[0] = GroupMemberName{JID: tc.jid}
+			quoted := &ingest.QuotedMessage{StanzaID: "q", Participant: tc.jid}
+			for i := 0; i < 3; i++ {
+				if res, _ := h.warnDispatch(t, userJID, "warn", "spam", quoted, nil); res != dispatch.ResultOK {
+					t.Fatalf("warn #%d = %v, want OK", i+1, res)
+				}
+				if i < 2 && (!strings.Contains(lister.mentionText, tc.token) || !strings.Contains(lister.mentionText, fmt.Sprintf("%d/3", i+1)) ||
+					len(lister.mentionTo) != 1 || lister.mentionTo[0] != tc.target) {
+					t.Fatalf("%d/3 notice = %q to %v, want token %q to [%s]", i+1, lister.mentionText, lister.mentionTo, tc.token, tc.target)
+				}
+			}
+			if len(it.msgs) != 1 {
+				t.Fatalf("3/3 sent %d interactive messages, want exactly 1", len(it.msgs))
+			}
+			msg := it.msgs[0]
+			body := msg.GetInteractiveMessage().GetBody().GetText()
+			if !strings.Contains(body, tc.token) {
+				t.Fatalf("3/3 body = %q, want the same mention token %q as 1/3", body, tc.token)
+			}
+			// The visible tag is the bare userpart: a server suffix or device
+			// suffix would render literally instead of the contact name.
+			for _, leaked := range []string{"@lid", "@s.whatsapp.net"} {
+				if strings.Contains(body, leaked) || strings.Contains(lister.mentionText, leaked) {
+					t.Fatalf("mention text leaked %q: body=%q notice=%q", leaked, body, lister.mentionText)
+				}
+			}
+			if strings.Contains(body, tc.token+":") || strings.Contains(lister.mentionText, tc.token+":") {
+				t.Fatalf("mention text kept a device suffix: body=%q notice=%q", body, lister.mentionText)
+			}
+			mentions := msg.GetInteractiveMessage().GetContextInfo().GetMentionedJID()
+			if len(mentions) != 1 || mentions[0] != tc.target {
+				t.Fatalf("3/3 MentionedJID = %v, want exactly [%s]", mentions, tc.target)
+			}
+			if n := strings.Count(body, tc.token); n != 1 || len(mentions) != 1 {
+				t.Fatalf("3/3 body has %d copies of %q for %d MentionedJID, want one target", n, tc.token, len(mentions))
+			}
+			if !strings.Contains(body, "alasan: spam") {
+				t.Fatalf("3/3 body = %q, want the sanitized reason", body)
+			}
+			if buttons := warnButtons(t, msg); len(buttons) != 3 || buttons[0].Title != "Kick" || buttons[2].Title != "Batal" {
+				t.Fatalf("3/3 buttons = %+v, want Kick/Maafkan/Batal", buttons)
+			}
+			if footer := msg.GetInteractiveMessage().GetFooter().GetText(); !strings.Contains(footer, "menit") {
+				t.Fatalf("3/3 footer = %q, want the 5-minute note", footer)
+			}
+		})
+	}
+}
+
+// TestManualWarnFeedbackLabels proves every passive reply (unwarn/resetwarn/
+// Maafkan/kick/warnlist) renders a safe label instead of a bare @number or LID,
+// adds no mention, and the list still distinguishes members without a name.
+func TestManualWarnFeedbackLabels(t *testing.T) {
+	quoted := func() *ingest.QuotedMessage {
+		return &ingest.QuotedMessage{StanzaID: "q", Participant: warnTargetJID}
+	}
+	noPing := func(t *testing.T, text string) {
+		t.Helper()
+		if strings.Contains(text, "@") || strings.Contains(text, jidUser(warnTargetJID)) {
+			t.Fatalf("passive reply leaked a number/LID or mention: %q", text)
+		}
+	}
+	warnN := func(t *testing.T, h *smokeHarness, n int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			if res, _ := h.warnDispatch(t, userJID, "warn", "", quoted(), nil); res != dispatch.ResultOK {
+				t.Fatalf("warn #%d = %v", i+1, res)
+			}
+		}
+	}
+
+	t.Run("notice-fallback", func(t *testing.T) {
+		// No GroupLister: the notice must use the safe label, never a bare
+		// @number that would render without mention context.
+		d := &Deps{}
+		msgr := &captureMessenger{}
+		cc := &dispatch.CommandContext{
+			Envelope: ingest.Envelope{ChatJID: warnGroupJIDStr, MessageID: "m", SenderJID: userJID},
+			Reply:    msgr,
+		}
+		for _, m := range []GroupMemberName{{JID: warnTargetJID, Name: "Target"}, {JID: warnTargetJID}} {
+			if err := d.warnSendNotice(context.Background(), cc, m, 1, ""); err != nil {
+				t.Fatalf("fallback notice: %v", err)
+			}
+			got := msgr.replies[len(msgr.replies)-1]
+			want := "Target"
+			if m.Name == "" {
+				want = "anggota"
+			}
+			if !strings.Contains(got, want) {
+				t.Fatalf("fallback notice = %q, want %q", got, want)
+			}
+			noPing(t, got)
+		}
+	})
+
+	t.Run("unwarn-resetwarn", func(t *testing.T) {
+		h, _, _ := newWarnHarness(t)
+		warnN(t, h, 2)
+		res, msgr := h.warnDispatch(t, userJID, "unwarn", "", quoted(), nil)
+		if res != dispatch.ResultOK || len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "Target") {
+			t.Fatalf("unwarn = %v replies=%v, want the safe name", res, msgr.replies)
+		}
+		noPing(t, msgr.replies[0])
+		res, msgr = h.warnDispatch(t, userJID, "resetwarn", "", quoted(), nil)
+		if res != dispatch.ResultOK || len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "Target") {
+			t.Fatalf("resetwarn = %v replies=%v, want the safe name", res, msgr.replies)
+		}
+		noPing(t, msgr.replies[0])
+	})
+
+	t.Run("forgive", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			strip bool
+			want  string
+		}{
+			{"named", false, "Target"},
+			{"no-name", true, "anggota"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h, lister, it := newWarnHarness(t)
+				if tc.strip {
+					lister.members[0] = GroupMemberName{JID: warnTargetJID}
+				}
+				warnN(t, h, 3)
+				buttons := warnButtons(t, it.msgs[0])
+				res, msgr := h.warnDispatchEnvelope(t, warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[1].ID))
+				if res != dispatch.ResultOK || len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], tc.want) {
+					t.Fatalf("forgive = %v replies=%v, want %q", res, msgr.replies, tc.want)
+				}
+				noPing(t, msgr.replies[0])
+			})
+		}
+	})
+
+	t.Run("kick", func(t *testing.T) {
+		h, _, it := newWarnHarness(t)
+		warnN(t, h, 3)
+		buttons := warnButtons(t, it.msgs[0])
+		res, msgr := h.warnDispatchEnvelope(t, warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID))
+		if res != dispatch.ResultOK || len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "Target") {
+			t.Fatalf("kick = %v replies=%v, want the safe name", res, msgr.replies)
+		}
+		noPing(t, msgr.replies[0])
+		if len(h.groups.calls) != 1 || h.groups.calls[0] != "kick:"+warnTargetJID {
+			t.Fatalf("kick calls = %v", h.groups.calls)
+		}
+	})
+
+	t.Run("warnlist-foreign-snapshot", func(t *testing.T) {
+		// A foreign snapshot must neither supply names nor trigger another IQ.
+		h, lister, _ := newWarnHarness(t)
+		warnN(t, h, 1)
+		lister.snapDetail = GroupDetail{JID: "999@g.us"}
+		lister.dirReads = 0
+		res, msgr := h.warnDispatch(t, userJID, "warnlist", "1", nil, nil)
+		if lister.dirReads != 0 {
+			t.Fatal("warnlist retried a foreign snapshot via the directory")
+		}
+		if res != dispatch.ResultOK || len(msgr.replies) == 0 {
+			t.Fatalf("warnlist = %v replies=%v", res, msgr.replies)
+		}
+		got := msgr.replies[0]
+		if strings.Contains(got, "Target") || !strings.Contains(got, "anggota ") {
+			t.Fatalf("warnlist = %q, want indexes from this group only, no foreign name", got)
+		}
+		noPing(t, got)
+	})
+
+	t.Run("warnlist", func(t *testing.T) {
+		h, _, _ := newWarnHarness(t)
+		warnN(t, h, 1)
+		unknowns := []string{"628999900001@s.whatsapp.net", "628999900002@s.whatsapp.net"}
+		for _, unknown := range unknowns {
+			if _, err := h.deps.DB.ManualWarnAdd(context.Background(), warnGroupJIDStr, unknown, time.Now().UnixMilli()); err != nil {
+				t.Fatalf("seed unknown warn: %v", err)
+			}
+		}
+		res, msgr := h.warnDispatch(t, userJID, "warnlist", "1", nil, nil)
+		if res != dispatch.ResultOK || len(msgr.replies) == 0 {
+			t.Fatalf("warnlist = %v replies=%v", res, msgr.replies)
+		}
+		got := msgr.replies[0]
+		if !strings.Contains(got, "Target") {
+			t.Fatalf("warnlist = %q, want the safe name", got)
+		}
+		noPing(t, got)
+		// Unknown members keep distinct indexes instead of a bare number/LID.
+		indexes := map[string]bool{}
+		fields := strings.Fields(got)
+		for i := 0; i+1 < len(fields); i++ {
+			if fields[i] == "anggota" {
+				indexes[fields[i+1]] = true
+			}
+		}
+		if len(indexes) != len(unknowns) {
+			t.Fatalf("warnlist = %q, want %d distinct anggota indexes, got %v", got, len(unknowns), indexes)
+		}
+		for _, unknown := range unknowns {
+			if strings.Contains(got, jidUser(unknown)) {
+				t.Fatalf("warnlist leaked the unknown member's number: %q", got)
+			}
+		}
+	})
 }
 
 // TestManualWarnForeignAndStale proves a foreign requester cannot use a token

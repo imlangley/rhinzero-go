@@ -27,6 +27,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/sticker"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
 	"go.mau.fi/whatsmeow"
 	wabinary "go.mau.fi/whatsmeow/binary"
@@ -159,6 +160,9 @@ func replyContextInfo(reply ReplyKey) *waE2E.ContextInfo {
 	if participant == "" {
 		participant = reply.RemoteJID // v1: quoted.key?.participant || quoted.key?.remoteJid
 	}
+	if c := mention.Canonical(participant); c != "" {
+		participant = c
+	}
 	quoted := &waE2E.Message{Conversation: proto.String("")}
 	if reply.Quoted != nil {
 		// A quote that cannot be sanitized within the depth cap is dropped to
@@ -190,26 +194,53 @@ var (
 // MessageContextInfo removed, or nil when the tree is too deep to sanitize.
 func quotedLeafWithoutContext(leaf *waE2E.Message) *waE2E.Message {
 	out := proto.Clone(leaf).(*waE2E.Message)
-	if !stripQuotedContext(out.ProtoReflect(), 0) {
+	if !stripQuotedContext(out.ProtoReflect(), 0, nil) {
 		return nil
 	}
 	return out
+}
+
+// quotedContextInfoCarrier is implemented by every waE2E leaf that owns a
+// ContextInfo, so the sanitizer can read that leaf's mention list while it
+// strips the field.
+type quotedContextInfoCarrier interface {
+	GetContextInfo() *waE2E.ContextInfo
 }
 
 // stripQuotedContext clears every ContextInfo/MessageContextInfo field in msg's
 // tree by descriptor, so no generated leaf or wrapper type — present or future —
 // carries the original's mention/status context into a quote. Unknown fields are
 // dropped for the same reason: a future wrapper this build cannot inspect must
-// not smuggle context through. It reports false past maxQuotedContextDepth, and
-// the caller then drops the quote instead of shipping it unsanitized.
-func stripQuotedContext(msg protoreflect.Message, depth int) bool {
+// not smuggle context through. A leaf's own mention list is read once, before
+// the field is cleared, and passed down to its nested text only; siblings never
+// inherit it. Text and captions are additionally made passive: a mention token
+// becomes a neutral label, because a quote is not a mention permission and
+// carries no verified name. It reports false past maxQuotedContextDepth, and the
+// caller then drops the quote instead of shipping it unsanitized.
+func stripQuotedContext(msg protoreflect.Message, depth int, inherited []string) bool {
 	if depth > maxQuotedContextDepth {
 		return false
 	}
 	msg.SetUnknown(nil)
+	if carrier, ok := msg.Interface().(quotedContextInfoCarrier); ok {
+		if jids := carrier.GetContextInfo().GetMentionedJID(); len(jids) > 0 {
+			merged := make([]string, 0, len(inherited)+len(jids))
+			merged = append(merged, inherited...)
+			merged = append(merged, jids...)
+			inherited = merged
+		}
+	}
 	fields := msg.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
+		if fd.Kind() == protoreflect.StringKind && !fd.IsList() && !fd.IsMap() && isQuotedPassiveField(fd.Name()) {
+			if s := msg.Get(fd).String(); strings.ContainsRune(s, '@') {
+				if p := mention.Passive(s, inherited); p != s {
+					msg.Set(fd, protoreflect.ValueOfString(p))
+				}
+			}
+			continue
+		}
 		if fd.Message() == nil {
 			continue
 		}
@@ -221,7 +252,7 @@ func stripQuotedContext(msg protoreflect.Message, depth int) bool {
 		case fd.IsList():
 			list := msg.Get(fd).List()
 			for j := 0; j < list.Len(); j++ {
-				if !stripQuotedContext(list.Get(j).Message(), depth+1) {
+				if !stripQuotedContext(list.Get(j).Message(), depth+1, inherited) {
 					return false
 				}
 			}
@@ -230,12 +261,27 @@ func stripQuotedContext(msg protoreflect.Message, depth int) bool {
 				return false // waE2E has no map fields; never send an uninspected one
 			}
 		case msg.Has(fd):
-			if !stripQuotedContext(msg.Get(fd).Message(), depth+1) {
+			if !stripQuotedContext(msg.Get(fd).Message(), depth+1, inherited) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// isQuotedPassiveField reports the free-text fields a passive quote may carry:
+// plain/extended/interactive text, media captions, and the legacy
+// buttons/template/list labels. "title" is deliberately absent: it also names
+// documents, so rewriting it could change a file name.
+func isQuotedPassiveField(name protoreflect.Name) bool {
+	switch name {
+	case "conversation", "text", "caption",
+		"contentText", "footerText", "buttonText",
+		"hydratedContentText", "hydratedFooterText", "hydratedTitleText",
+		"displayText", "subtitle", "description":
+		return true
+	}
+	return false
 }
 
 // QuoteContextInfo exposes the reply contextInfo builder to callers that merge

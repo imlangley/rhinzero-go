@@ -16,6 +16,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
@@ -99,7 +100,7 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 			// Only real 1:1 identities (phone or LID) can be blacklisted; a group
 			// JID or other server is refused, never derived from digits.
 			if !isPersonalJIDKey(key) {
-				notes = append(notes, uiItem(maskJIDUser(m)+" bukan JID pengguna"))
+				notes = append(notes, uiItem(groupIdentityOr(m, "anggota")+" bukan JID pengguna"))
 				continue
 			}
 			if remove {
@@ -123,11 +124,11 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 			}
 			if len(roles) > 0 {
 				notes = append(notes, uiItem(fmt.Sprintf("%s tidak di-%s karena dia adalah %s",
-					maskJIDUser(m), verb, strings.Join(roles, " & "))))
+					groupIdentityOr(m, "anggota"), verb, strings.Join(roles, " & "))))
 				continue
 			}
 			if !members[key] {
-				notes = append(notes, uiItem(maskJIDUser(m)+" bukan member grup"))
+				notes = append(notes, uiItem(groupIdentityOr(m, "anggota")+" bukan member grup"))
 				continue
 			}
 			if cur[key] {
@@ -151,7 +152,7 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 		// mentions (owner/bot/admin/self/invalid/non-member) are notes without an
 		// @token, so they are never tagged; passing the raw inbound list here used
 		// to tag people the body said were skipped.
-		if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, changed); err != nil {
+		if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, mention.Targets(changed)); err != nil {
 			return fmt.Errorf("blacklist send: %w", err)
 		}
 		cc.MarkEffect()
@@ -170,7 +171,11 @@ func isPersonalJIDKey(key string) bool {
 func blacklistReply(remove bool, filtered, notes []string) string {
 	mentions := make([]string, 0, len(filtered))
 	for _, key := range filtered {
-		mentions = append(mentions, "@"+strings.SplitN(key, "@", 2)[0])
+		token := mention.Token(key)
+		if token == "" {
+			token = mention.Label(key, "")
+		}
+		mentions = append(mentions, token)
 	}
 	var b strings.Builder
 	switch {

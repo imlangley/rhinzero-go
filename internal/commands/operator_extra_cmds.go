@@ -55,6 +55,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -673,7 +674,7 @@ func (oe *operatorExtra) getCmdCmd() dispatch.HandlerFunc {
 // ownerListEntry is one resolved trust-list target.
 type ownerListEntry struct {
 	Key     string // canonical identity key ("<digits>@s.whatsapp.net" | "<user>@lid")
-	Display string // bare user part for the reply
+	Display string // safe, non-mention label for the reply
 }
 
 // Bounds: the file owner list and one command's targets are capped so a single
@@ -704,6 +705,22 @@ func ownerListKey(raw string) string {
 	return ""
 }
 
+// ownerListDisplay renders one trust-list/profile identity for owner feedback
+// without a raw mention: a phone keeps its bare number (v1 style, device suffix
+// stripped), an explicit LID is never printed as digits and shows only the
+// neutral label plus a "(LID)" marker.
+func ownerListDisplay(jid string) string {
+	c := mention.Canonical(jid)
+	switch {
+	case strings.HasSuffix(c, "@s.whatsapp.net"):
+		return strings.SplitN(c, "@", 2)[0]
+	case strings.HasSuffix(c, "@lid"):
+		return mention.Label(c, "") + " (LID)"
+	default:
+		return mention.Label(jid, "")
+	}
+}
+
 // ownerListTargets resolves the SINGLE preferred trust-list target with ingest
 // provenance: explicit mentions first (v1 isMention), otherwise one quoted
 // target - the stanza-paired phone alt when it really is a phone JID, else the
@@ -724,7 +741,7 @@ func ownerListTargets(env ingest.Envelope) []ownerListEntry {
 			return
 		}
 		seen[key] = struct{}{}
-		out = append(out, ownerListEntry{Key: key, Display: strings.SplitN(key, "@", 2)[0]})
+		out = append(out, ownerListEntry{Key: key, Display: ownerListDisplay(key)})
 	}
 	for _, m := range env.MentionedJIDs {
 		add(m)
@@ -796,7 +813,7 @@ func (oe *operatorExtra) ownerListCmd(add bool) dispatch.HandlerFunc {
 					return &dispatch.UsageError{Message: "ga bisa ngehapus diri sendiri dari daftar owner. minta owner lain yang hapus."}
 				}
 				if _, envOwned := envKeys[t.Key]; envOwned {
-					return &dispatch.UsageError{Message: "@" + t.Display + " di-set dari BOT_OWNER_NUMBERS, ga bisa dihapus lewat command. ubah env-nya."}
+					return &dispatch.UsageError{Message: t.Display + " di-set dari BOT_OWNER_NUMBERS, ga bisa dihapus lewat command. ubah env-nya."}
 				}
 			}
 		}
@@ -895,7 +912,7 @@ func (oe *operatorExtra) ownerListCmd(add bool) dispatch.HandlerFunc {
 			verb = "dihapus"
 		}
 		return replyText(ctx, cc, fmt.Sprintf("berhasil %s owner %s!", verb,
-			"@"+strings.Join(applied, ", @")))
+			strings.Join(applied, ", ")))
 	}
 }
 

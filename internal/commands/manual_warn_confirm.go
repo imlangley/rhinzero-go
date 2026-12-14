@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 const (
@@ -35,6 +37,7 @@ type warnPending struct {
 	scope  string // requester chat:sender
 	target string
 	alt    string
+	label  string // safe display label captured at prompt time
 	action string // "kick" | "forgive" | "cancel"
 	exp    time.Time
 }
@@ -166,10 +169,11 @@ func (t *manualWarnTokens) offer(chat, scope, group string, actions []string, m 
 		}
 	}
 	ids := make(map[string]string, len(actions))
+	label := mention.Label(m.JID, m.Name)
 	for i, action := range actions {
 		t.pending[tokens[i]] = &warnPending{
 			group: group, chat: chat, scope: scope, target: m.JID, alt: m.AltJID,
-			action: action, exp: now.Add(warnConfirmTTL),
+			label: label, action: action, exp: now.Add(warnConfirmTTL),
 		}
 		ids[action] = tokens[i]
 	}
@@ -237,7 +241,16 @@ func (d *Deps) warnOffer(ctx context.Context, cc *dispatch.CommandContext, targe
 		{Title: "Maafkan", ID: prefix + "warn_confirm " + ids["forgive"]},
 		{Title: "Batal", ID: prefix + "warn_confirm " + ids["cancel"]},
 	}
-	body := fmt.Sprintf("%s udah kena %d peringatan.", warnSafeLabel(target), store.ManualWarnMax)
+	// Same one-target mention as the 1/3 notice: the body's @token and the
+	// leaf's MentionedJID come from the shared renderer, so a device suffix or
+	// a LID never splits the tagged identity.
+	token := mention.Token(target.JID)
+	targets := mention.Targets([]string{target.JID})
+	who := mention.Label(target.JID, target.Name)
+	if token != "" && len(targets) > 0 {
+		who = token
+	}
+	body := fmt.Sprintf("%s udah kena %d peringatan.", who, store.ManualWarnMax)
 	if reason != "" {
 		body += "\n_alasan: " + reason + "_"
 	}
@@ -247,6 +260,11 @@ func (d *Deps) warnOffer(ctx context.Context, cc *dispatch.CommandContext, targe
 	if err != nil {
 		tokens.drop(group)
 		return fmt.Errorf("warn offer: %w", err)
+	}
+	if token != "" && len(targets) > 0 {
+		if im := msg.GetInteractiveMessage(); im != nil {
+			im.ContextInfo = &waE2E.ContextInfo{MentionedJID: targets}
+		}
 	}
 	dispatch.MarkNoRetry(ctx)
 	if err := d.InteractiveSender.SendInteractive(ctx, env.ChatJID, msg); err != nil {
@@ -305,7 +323,7 @@ func (d *Deps) warnForgive(ctx context.Context, cc *dispatch.CommandContext, p *
 	}
 	cc.MarkEffect()
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-		"warn @"+jidUser(p.target)+" gua reset ke 0. jangan diulang ya.")
+		"warn "+mention.Label(p.target, p.label)+" gua reset ke 0. jangan diulang ya.")
 }
 
 // warnKick re-reads the live roster, re-checks membership/protection and the
@@ -343,8 +361,8 @@ func (d *Deps) warnKick(ctx context.Context, cc *dispatch.CommandContext, p *war
 			d.Logger.Warn("manual_warn_clear_failed", "reason", "counter_clear_failed")
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			"@"+jidUser(m.JID)+" udah dikick, tapi hitungan warn-nya gagal gua bersihin. coba cek warnlist ya.")
+			mention.Label(m.JID, m.Name)+" udah dikick, tapi hitungan warn-nya gagal gua bersihin. coba cek warnlist ya.")
 	}
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-		"@"+jidUser(m.JID)+" udah dikick. warn 3/3 gua tutup.")
+		mention.Label(m.JID, m.Name)+" udah dikick. warn 3/3 gua tutup.")
 }

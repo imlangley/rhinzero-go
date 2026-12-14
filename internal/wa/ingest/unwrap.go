@@ -472,3 +472,9 @@ func ctxInfoOf(msg *waE2E.Message) *waE2E.ContextInfo {
 		return nil
 	}
 }
+
+// MentionedJIDsOf returns the mention targets of msg's leaf ContextInfo, or nil.
+// Read-only: it unwraps for inspection only and never mutates the caller's message.
+func MentionedJIDsOf(msg *waE2E.Message) []string {
+	return ctxInfoOf(msg).GetMentionedJID()
+}

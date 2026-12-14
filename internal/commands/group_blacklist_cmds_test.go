@@ -157,6 +157,41 @@ func TestBlacklistRejectsNonPersonalMentions(t *testing.T) {
 	}
 }
 
+// LID members are eligible targets, and a skipped LID admin is never printed
+// raw nor tagged.
+func TestBlacklistLIDTargetAndSkippedLIDNote(t *testing.T) {
+	d, l := newBlacklistDeps(t)
+	l.members = append(l.members, "abc123@lid")
+	l.detail.Admins = append(l.detail.Admins, "def456@lid")
+	if err := runBlacklist(d, false, blacklistEnv("abc123@lid", "def456@lid", "628111@s.whatsapp.net")); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	got := storedBlacklist(t, d.DB)
+	if len(got) != 2 {
+		t.Fatalf("stored = %v, want the LID and the phone", got)
+	}
+	for _, want := range []string{"abc123@lid", "628111@s.whatsapp.net"} {
+		found := false
+		for _, e := range got {
+			if e == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("stored = %v, missing %q", got, want)
+		}
+	}
+	if !strings.Contains(l.sentText, "@abc123") || !strings.Contains(l.sentText, "@628111") {
+		t.Fatalf("body tokens = %q", l.sentText)
+	}
+	if strings.Contains(l.sentText, "def456") {
+		t.Fatalf("skipped LID admin leaked raw: %q", l.sentText)
+	}
+	if got := strings.Join(l.sentMentions, ","); got != "628111@s.whatsapp.net,abc123@lid" && got != "abc123@lid,628111@s.whatsapp.net" {
+		t.Fatalf("mentions = %q", got)
+	}
+}
+
 func TestBlacklistTrustFailClosed(t *testing.T) {
 	d, l := newBlacklistDeps(t)
 

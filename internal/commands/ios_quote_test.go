@@ -17,6 +17,8 @@ import (
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // localNameMedia is the live-adapter seam for tests: the same fakeMedia plus a
@@ -117,6 +119,64 @@ func TestQCReplyOtherSpeakerResolvesQuotedName(t *testing.T) {
 	}
 	if len(h.media.stickers) != 1 {
 		t.Fatalf("stickers = %d, want 1", len(h.media.stickers))
+	}
+}
+
+// TestQuoteInputNeutralizesMentions proves the rendered bubble text and inner quote
+// never carry a raw "@<number>" (the sticker is an image, so a raw token would
+// just print digits and could expose a LID).
+func TestQuoteInputNeutralizesMentions(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	env := ingest.Envelope{
+		SenderJID:     "628111@s.whatsapp.net",
+		PushName:      "Raka",
+		MentionedJIDs: []string{"555000111@s.whatsapp.net"},
+		Quoted:        &ingest.QuotedMessage{Text: "cek @30168034869324 ya", Participant: "62812@s.whatsapp.net"},
+	}
+	in, err := h.m.deps.iosQuoteInput(context.Background(), env, "halo @555000111", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.Text != "halo anggota" {
+		t.Fatalf("bubble text = %q", in.Text)
+	}
+	if in.Quote == nil || in.Quote.Text != "cek anggota ya" {
+		t.Fatalf("quote text = %+v", in.Quote)
+	}
+	// A reply-sourced bubble (empty text) is neutralized too.
+	in2, err := h.m.deps.iosQuoteInput(context.Background(), env, "", "")
+	if err != nil {
+		t.Fatalf("reply input: %v", err)
+	}
+	if in2.Text != "cek anggota ya" || in2.Quote != nil {
+		t.Fatalf("reply-sourced bubble = %q quote=%v", in2.Text, in2.Quote)
+	}
+}
+
+// TestQuoteInputNeutralizesQuotedMentions proves the quote's OWN mention targets
+// (carried on RawQuoted.ContextInfo) neutralize a short "@<number>" that the
+// digit-length heuristic alone would miss.
+func TestQuoteInputNeutralizesQuotedMentions(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	env := ingest.Envelope{
+		SenderJID: "628111@s.whatsapp.net",
+		Quoted: &ingest.QuotedMessage{
+			Text: "hai @555000111",
+			RawQuoted: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String("hai @555000111"),
+				ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"555000111@s.whatsapp.net"}},
+			}},
+		},
+	}
+	in, err := h.m.deps.iosQuoteInput(context.Background(), env, "", "")
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if in.Text != "hai anggota" {
+		t.Fatalf("quoted bubble text = %q", in.Text)
+	}
+	if env.Quoted.RawQuoted.GetExtendedTextMessage().GetText() != "hai @555000111" {
+		t.Fatal("quoted source must not be mutated")
 	}
 }
 
@@ -290,6 +350,12 @@ func TestQCTextKeepsSenderAndResolvesQuotedName(t *testing.T) {
 	}
 	if in.Quote == nil || in.Quote.SenderName != "Dimas" || in.Quote.Text != "info mabar" {
 		t.Fatalf("inner quote = %+v", in.Quote)
+	}
+	cc.Envelope.PushName = "6281****89"
+	h.m.deps.Media = &localNameMedia{fakeMedia: h.media, names: map[string]string{"998877@lid": "998877"}}
+	in, err = h.m.deps.iosQuoteInput(context.Background(), cc.Envelope, "halo semua", "")
+	if err != nil || in.Quote == nil || in.SenderName != "" || in.Quote.SenderName != "" {
+		t.Fatalf("unsafe speaker labels: %+v, err=%v", in, err)
 	}
 }
 

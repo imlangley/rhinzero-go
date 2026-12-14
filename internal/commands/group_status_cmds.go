@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -126,18 +127,26 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 			}
 		}
 		caption := strings.TrimSpace(env.RawArgs)
+		captionJIDs := env.MentionedJIDs
 		if quotedMedia && caption == "" {
 			caption = strings.TrimSpace(env.Quoted.Text)
+			captionJIDs = ingest.MentionedJIDsOf(env.Quoted.RawQuoted)
 		}
 		if mediaKind == "" {
 			text := strings.TrimSpace(env.RawArgs)
+			textJIDs := env.MentionedJIDs
 			if text == "" && env.Quoted != nil {
 				text = strings.TrimSpace(env.Quoted.Text)
+				textJIDs = ingest.MentionedJIDsOf(env.Quoted.RawQuoted)
 			}
 			if text == "" {
-				text = "Haii semua!! yang buat sw ini adalah " + env.PushName
+				// A status has no mention surface and the greeting is a display
+				// string: an unsafe push name becomes the neutral label.
+				text = "Haii semua!! yang buat sw ini adalah " + mention.Label(env.SenderJID, env.PushName)
+				textJIDs = nil
 			}
 			caption = text
+			captionJIDs = textJIDs
 			// A quoted text source is only reusable when its whole chain is
 			// clean; the same guard also gates preview extraction below.
 			if env.Quoted != nil && env.Quoted.RawQuoted != nil {
@@ -146,6 +155,10 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 				}
 			}
 		}
+		// A status has no mention surface: a copied @number stays passive text.
+		// The caption SOURCE's own mention metadata is used for detection (a
+		// short/opaque "@abc" is invisible without it); no JID is transferred.
+		caption = mention.Passive(caption, captionJIDs)
 		// Everything below may touch the network; answer every configuration
 		// gap first.
 		sender, ok := groupStatusSender(d)

@@ -1148,7 +1148,7 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 	}
 	cap := mediaSizeCap(kind)
 	if size > uint64(cap) {
-		return nil, "", fmt.Errorf("wa adapter: media too large (%d bytes > %d cap)", size, cap)
+		return nil, "", &commands.MediaTooLargeError{Size: size, Cap: cap}
 	}
 	dctx, cancel := context.WithTimeout(ctx, mediaFetchTimeout)
 	defer cancel()
@@ -1166,7 +1166,7 @@ func (w *waAdapter) downloadMedia(ctx context.Context, env ingest.Envelope) ([]b
 		return nil, "", fmt.Errorf("wa adapter: download media: %w", err)
 	}
 	if int64(len(data)) > cap {
-		return nil, "", fmt.Errorf("wa adapter: media too large (%d bytes > %d cap)", len(data), cap)
+		return nil, "", &commands.MediaTooLargeError{Size: uint64(len(data)), Cap: cap}
 	}
 	mime := magicMIME(data)
 	if mime == "" {

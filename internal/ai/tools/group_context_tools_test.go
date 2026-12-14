@@ -946,6 +946,51 @@ func TestAIParityGroupMembersTool(t *testing.T) {
 
 func int64Ptr(v int64) *int64 { return &v }
 
+// TestAIParityMentionHandlesUseCanonicalToken pins the shared mention helper on
+// every tool handle: a device suffix never reaches the model, a roster JID that
+// is not a person never becomes a tag, and a nameless member keeps a usable one.
+func TestAIParityMentionHandlesUseCanonicalToken(t *testing.T) {
+	c := contextCatalog(t)
+	c.opts.GroupMembersBackend = func(context.Context, string) ([]ToolGroupMember, error) {
+		return []ToolGroupMember{
+			{JID: "62811:7@s.whatsapp.net", Name: "Budi"},
+			{JID: "62812@s.whatsapp.net"},
+			{JID: "120363000000000999@g.us", Name: "Not a person"},
+		}, nil
+	}
+	tc := ai.ToolContext{ChatJID: testGroupJID, SenderJID: "62811@s.whatsapp.net", IsGroup: true}
+	res, err := runContextTool(t, c, "get_group_members", tc, `{}`)
+	if err != nil || res.IsError {
+		t.Fatalf("group members = %+v err %v", res, err)
+	}
+	for _, want := range []string{"Budi (@62811)", "@62812"} {
+		if !strings.Contains(res.Content, want) {
+			t.Fatalf("group members missing %q: %q", want, res.Content)
+		}
+	}
+	for _, leak := range []string{"62811:7", "120363000000000999"} {
+		if strings.Contains(res.Content, leak) {
+			t.Fatalf("group members leaked %q: %q", leak, res.Content)
+		}
+	}
+
+	// get_user_info renders the same canonical token for a verified target.
+	info, err := runContextTool(t, c, "get_user_info", tc, `{"user_tag":"62812@s.whatsapp.net"}`)
+	if err != nil || info.IsError || !strings.Contains(info.Content, "User: @62812") {
+		t.Fatalf("user info = %+v err %v", info, err)
+	}
+
+	// The leaderboard handle is built from the stats JID, so a device-suffixed
+	// roster row still advertises the one canonical primary.
+	rows := groupSummaryMembers(
+		ToolGroupInfo{JID: testGroupJID, Members: []string{"62811:7@s.whatsapp.net"}},
+		map[string]groupCounts{"62811@s.whatsapp.net": {Messages: 3}},
+	)
+	if len(rows) != 1 || rows[0]["mention"] != "@62811" || rows[0]["mentionAvailable"] != true {
+		t.Fatalf("leaderboard handle = %+v", rows)
+	}
+}
+
 func TestAIParityDMSelfStatsBackendRich(t *testing.T) {
 	c := contextCatalog(t)
 	calls := 0

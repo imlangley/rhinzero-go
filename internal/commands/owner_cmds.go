@@ -549,7 +549,7 @@ func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
 			total += len(users)
 			fmt.Fprintf(&b, "\n%s (%d)\n", t.Label, len(users))
 			for _, u := range users {
-				fmt.Fprintf(&b, "- %s\n", displayNumber(u.JID))
+				fmt.Fprintf(&b, "- %s\n", ownerListDisplay(u.JID))
 			}
 			if len(users) == perTierLimit {
 				fmt.Fprintf(&b, "  ... maksimal %d per tier\n", perTierLimit)
@@ -656,7 +656,7 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 				ban = " · BANNED"
 			}
 			rows = append(rows,
-				uiItem(fmt.Sprintf("%d. %s%s", offset+i+1, displayNumber(u.JID), ban)),
+				uiItem(fmt.Sprintf("%d. %s%s", offset+i+1, ownerListDisplay(u.JID), ban)),
 				fmt.Sprintf("Plan: %s · Topup: %d · XP: %d", u.Plan, u.Credits, u.XP))
 		}
 		if int64(offset+len(users)) < total {
@@ -739,7 +739,7 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 				}
 			}
 			count++
-			fmt.Fprintf(&b, "%d. %s\n%s", count, displayNumber(u.JID), detail)
+			fmt.Fprintf(&b, "%d. %s\n%s", count, ownerListDisplay(u.JID), detail)
 		}
 		if len(users) < listPageSize {
 			break

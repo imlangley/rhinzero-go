@@ -228,9 +228,10 @@ func TestAIDiagSnapshotIsBoundedAndSanitized(t *testing.T) {
 
 	diagRequireAll(t, out,
 		diagCard, "v1.2.3", "abc123", "1h 30m",
+		"Diambil: 2026-12-08 17:00:00 WIB",
 		"Scheduler: aktif",
 		"AI (antre/jalan/drop): 3/2/7", "Worker/limit: 8/16",
-		"Readiness: degraded", "Sampel readiness: 2026-12-08T09:59:00Z",
+		"Readiness: degraded", "Sampel readiness: 2026-12-08 16:59:00 WIB",
 		"belum diamati", // provider/rate-limit is NOT a health probe
 		"store",
 		"unknown", // hostile first tool name/status and first check are neutralized
@@ -260,6 +261,64 @@ func TestAIDiagUnobservedReadinessIsNotHealth(t *testing.T) {
 	out := d.h.msgr.replies[0]
 	diagRequireAll(t, out, diagCard, "Readiness: belum diamati", "Sampel readiness: belum diamati")
 	diagRequireNone(t, out, "sehat", "aman")
+}
+
+// TestAIDiagTimestampsRenderWIB pins the owner card clock: both the "Diambil"
+// sample time and the cached "Sampel readiness" stamp render as WIB date+time
+// with seconds and an explicit label, including UTC instants that cross the
+// date line into the next WIB day. The stored RFC3339 string is never echoed.
+func TestAIDiagTimestampsRenderWIB(t *testing.T) {
+	d := newDiagHarness(t)
+	// 2026-12-14T20:39:29Z and 20:31:58Z are 2026-12-15 03:39/03:31 WIB.
+	d.snap = RuntimeDiagnostics{
+		GeneratedAt:     time.Date(2026, 12, 14, 20, 39, 29, 0, time.UTC),
+		Version:         "v1",
+		Commit:          "c1",
+		ReadinessStatus: "ok",
+		ReadinessAt:     "2026-12-14T20:31:58Z",
+	}
+	d.h.msgr.replies = nil
+	if err := d.run(context.Background(), diagEnv("aidiag", false), d.h.msgr); err != nil {
+		t.Fatalf("aidiag: %v", err)
+	}
+	if len(d.h.msgr.replies) != 1 {
+		t.Fatalf("replies = %d, want exactly one", len(d.h.msgr.replies))
+	}
+	out := d.h.msgr.replies[0]
+	diagRequireAll(t, out,
+		"Diambil: 2026-12-15 03:39:29 WIB",
+		"Sampel readiness: 2026-12-15 03:31:58 WIB",
+	)
+	diagRequireNone(t, out, "2026-12-14T", "20:39:29Z", "20:31:58Z")
+	d.snap.GeneratedAt = time.Date(2026, 12, 14, 10, 39, 29, 0, time.UTC)
+	d.snap.ReadinessAt = "2026-12-14T10:31:58Z"
+	diagRequireAll(t, renderAIDiag(d.snap, true, time.Time{}),
+		"Diambil: 2026-12-14 17:39:29 WIB", "Sampel readiness: 2026-12-14 17:31:58 WIB")
+}
+
+// TestAIDiagReadinessTimestampFallback keeps the cached stamp safe: an empty,
+// malformed or hostile ReadinessAt renders "belum diamati" and never reaches
+// the card verbatim, so it cannot forge a row or fabricate a time.
+func TestAIDiagReadinessTimestampFallback(t *testing.T) {
+	cases := []string{"", "   ", "not-a-time", "2026-13-99T99:99:99Z", "2026-12-14T10:31:58"}
+	for _, at := range cases {
+		t.Run(fmt.Sprintf("%q", at), func(t *testing.T) {
+			d := newDiagHarness(t)
+			d.snap = RuntimeDiagnostics{GeneratedAt: time.Now(), Version: "v1", Commit: "c1", ReadinessAt: at}
+			d.h.msgr.replies = nil
+			if err := d.run(context.Background(), diagEnv("aidiag", false), d.h.msgr); err != nil {
+				t.Fatalf("aidiag: %v", err)
+			}
+			if len(d.h.msgr.replies) != 1 {
+				t.Fatalf("replies = %d, want exactly one", len(d.h.msgr.replies))
+			}
+			out := d.h.msgr.replies[0]
+			diagRequireAll(t, out, "Sampel readiness: belum diamati")
+			if s := strings.TrimSpace(at); s != "" {
+				diagRequireNone(t, out, s)
+			}
+		})
+	}
 }
 
 // ── dispatcher guards ──────────────────────────────────────────────────────

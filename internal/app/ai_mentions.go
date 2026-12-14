@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
-	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -36,12 +36,17 @@ type aiMentionToken struct {
 type aiMentionOccurrence struct {
 	start, end int
 	token      aiMentionToken
+	passive    bool
 }
 
 // aiMentionReply resolves mention tokens against the verified roster of THIS
 // chat, rewrites each authorized token to the member's primary handle and sends
-// one mention bubble. handled=false (no eligible token, unverifiable roster,
-// nil wiring) keeps the caller's plain ReplyText path. A send failure is
+// one mention bubble. A masked handle ("@6281****89") is never a tag: it becomes
+// one neutral label, alone or beside a real mention, with or without a roster.
+// handled=false (no eligible token, nil wiring) keeps the caller's plain
+// ReplyText path. When the roster cannot be read nothing is tagged, but the
+// reply still goes out once with its mention-like tokens neutralized: a raw or
+// masked number must not reach the group looking like a tag. A send failure is
 // returned so the caller never replays an ambiguous send.
 func (a *App) aiMentionReply(ctx context.Context, env ingest.Envelope, text string) (bool, error) {
 	if !env.IsGroup || env.ChatJID == "" {
@@ -58,28 +63,11 @@ func (a *App) aiMentionReply(ctx context.Context, env ingest.Envelope, text stri
 		return false, nil
 	}
 	lister := wiring.cmdDeps.GroupLister
-	var resolve func(aiMentionToken) string
-	if dir, ok := lister.(commands.GroupMemberDirectory); ok {
-		// The richer roster carries each member's verified PN/LID pair, so a
-		// reply may name either form while the tag itself stays the primary
-		// (sendable) JID.
-		roster, err := dir.GroupMemberNames(ctx, env.ChatJID)
-		if err != nil {
-			return false, nil
-		}
-		members := newAIMentionMembers(roster)
-		resolve = func(tok aiMentionToken) string { return resolveAIMentionMember(members, tok) }
-	} else {
-		members, err := lister.GroupMembers(ctx, env.ChatJID)
-		if err != nil {
-			// Cannot prove membership: a plain reply is honest, a guessed
-			// mention is not.
-			return false, nil
-		}
-		if len(members) > aiMentionMaxMembers {
-			members = members[:aiMentionMaxMembers]
-		}
-		resolve = func(tok aiMentionToken) string { return resolveAIMentionJID(members, tok) }
+	resolve, verified := aiMentionResolver(ctx, lister, env.ChatJID)
+	if !verified {
+		// No roster: nothing may be tagged, so every span resolves to nothing and
+		// the rewrite neutralizes it instead of leaving a fake tag behind.
+		resolve = func(aiMentionToken) string { return "" }
 	}
 	outText, mentions := rewriteAIMentionText(text, occurrences, resolve)
 	if outText == text && len(mentions) == 0 {
@@ -91,48 +79,61 @@ func (a *App) aiMentionReply(ctx context.Context, env ingest.Envelope, text stri
 	return true, nil
 }
 
-// aiMentionOccurrences extracts mention candidates with their byte ranges. It
-// is deliberately conservative: a token inside a code span or a quoted (>)
-// line, glued to a word/email/URL character, longer than 20 digits, or followed
-// by another word character is NOT a mention. That keeps "@628123" from
-// matching inside a longer number and stops emails/URLs from notifying anyone.
+// aiMentionResolver binds one token to the verified roster of THIS chat.
+// verified=false means no roster could be read, so nothing may be tagged.
+func aiMentionResolver(ctx context.Context, lister commands.GroupLister, chatJID string) (func(aiMentionToken) string, bool) {
+	if dir, ok := lister.(commands.GroupMemberDirectory); ok {
+		// The richer roster carries each member's verified PN/LID pair, so a
+		// reply may name either form while the tag itself stays the primary
+		// (sendable) JID.
+		roster, err := dir.GroupMemberNames(ctx, chatJID)
+		if err != nil {
+			return nil, false
+		}
+		members := newAIMentionMembers(roster)
+		return func(tok aiMentionToken) string { return resolveAIMentionMember(members, tok) }, true
+	}
+	members, err := lister.GroupMembers(ctx, chatJID)
+	if err != nil {
+		// Cannot prove membership: a plain reply is honest, a guessed
+		// mention is not.
+		return nil, false
+	}
+	if len(members) > aiMentionMaxMembers {
+		members = members[:aiMentionMaxMembers]
+	}
+	return func(tok aiMentionToken) string { return resolveAIMentionJID(members, tok) }, true
+}
+
+// aiMentionOccurrences maps the shared scanner's spans to the AI mention policy:
+// a bare "@<5-20 digits>" or an explicit personal JID, never glued to '%' (a
+// URL-encoded separator) and never inside a code span or quoted (>) line. A
+// masked handle keeps its mask range so the rewrite neutralizes the whole token
+// as one label. Code, URLs and emails are already excluded by the shared
+// scanner; no identity is guessed here.
 func aiMentionOccurrences(text string) []aiMentionOccurrence {
 	protected := aiMentionProtectedBytes(text)
 	var out []aiMentionOccurrence
-	for i := 0; i < len(text); i++ {
-		if text[i] != '@' || protected[i] {
+	for _, sp := range mention.Spans(text) {
+		if !sp.At || protected[sp.Start] {
 			continue
 		}
-		if i > 0 && aiMentionGlue(text[i-1]) {
+		// The AI only tags digit userparts: a name is text, not a handle.
+		if strings.Trim(sp.User, "0123456789") != "" {
 			continue
 		}
-		j := i + 1
-		for j < len(text) && text[j] >= '0' && text[j] <= '9' {
-			j++
-		}
-		if n := j - i - 1; n < 5 || n > 20 {
+		if !sp.Masked && (len(sp.User) < 5 || len(sp.User) > 20) {
 			continue
 		}
-		server := ""
-		end := j
-		if j < len(text) && text[j] == '@' {
-			k := j + 1
-			for k < len(text) && ((text[k] >= 'a' && text[k] <= 'z') || text[k] == '.') {
-				k++
-			}
-			if k > j+1 {
-				server = text[j+1 : k]
-				end = k
-			}
-		}
-		if end < len(text) && aiMentionWordByte(text[end]) {
+		if sp.Start > 0 && text[sp.Start-1] == '%' {
 			continue
 		}
+		// A device suffix from the model is not evidence of a taggable identity.
+		passive := sp.Masked || strings.ContainsRune(text[sp.Start:sp.End], ':')
 		out = append(out, aiMentionOccurrence{
-			start: i, end: end,
-			token: aiMentionToken{user: text[i+1 : j], server: server},
+			start: sp.Start, end: sp.End, passive: passive,
+			token: aiMentionToken{user: sp.User, server: sp.Server},
 		})
-		i = end - 1
 	}
 	return out
 }
@@ -167,26 +168,6 @@ func aiMentionProtectedBytes(text string) []bool {
 	return protected
 }
 
-// aiMentionGlue reports a byte that binds an '@' to a preceding word, email
-// local part or URL path; such an '@' never starts a mention.
-func aiMentionGlue(b byte) bool {
-	switch {
-	case b >= '0' && b <= '9', b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z':
-		return true
-	}
-	switch b {
-	case '_', '.', '%', '+', '-', '/':
-		return true
-	}
-	return false
-}
-
-// aiMentionWordByte reports a byte that continues a token, so a digit run next
-// to it is not a whole userpart (no prefix matching inside a longer token).
-func aiMentionWordByte(b byte) bool {
-	return b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
 // aiMentionMember is one roster member: its primary (sendable) JID plus every
 // verified form a reply token may name.
 type aiMentionMember struct {
@@ -200,15 +181,15 @@ func newAIMentionMembers(roster []commands.GroupMemberName) []aiMentionMember {
 	}
 	members := make([]aiMentionMember, 0, len(roster))
 	for _, m := range roster {
-		p := credits.SplitJIDParts(m.JID)
-		if p.User == "" || (p.Server != "s.whatsapp.net" && p.Server != "lid") {
+		primary := mention.Canonical(m.JID)
+		if primary == "" {
 			continue
 		}
 		forms := []string{m.JID}
 		if m.AltJID != "" {
 			forms = append(forms, m.AltJID)
 		}
-		members = append(members, aiMentionMember{primary: p.User + "@" + p.Server, forms: forms})
+		members = append(members, aiMentionMember{primary: primary, forms: forms})
 	}
 	return members
 }
@@ -243,19 +224,10 @@ func resolveAIMentionMember(members []aiMentionMember, tok aiMentionToken) strin
 func resolveAIMentionJID(members []string, tok aiMentionToken) string {
 	match := ""
 	for _, member := range members {
-		p := credits.SplitJIDParts(member)
-		switch p.Server {
-		case "s.whatsapp.net", "lid":
-		default:
+		if !aiMentionTokenMatches(tok, member) {
 			continue
 		}
-		if p.User != tok.user {
-			continue
-		}
-		if tok.server != "" && tok.server != p.Server {
-			continue
-		}
-		canonical := p.User + "@" + p.Server
+		canonical := mention.Canonical(member)
 		if match != "" && match != canonical {
 			return ""
 		}
@@ -267,21 +239,22 @@ func resolveAIMentionJID(members []string, tok aiMentionToken) string {
 // aiMentionTokenMatches reports whether one token names this exact roster form.
 // The userpart must match verbatim; an explicit server must match too.
 func aiMentionTokenMatches(tok aiMentionToken, jid string) bool {
-	p := credits.SplitJIDParts(jid)
-	if p.User == "" || (p.Server != "s.whatsapp.net" && p.Server != "lid") {
+	canonical := mention.Canonical(jid)
+	if canonical == "" {
 		return false
 	}
-	if p.User != tok.user {
+	user, server, _ := strings.Cut(canonical, "@")
+	if user != tok.user {
 		return false
 	}
-	return tok.server == "" || tok.server == p.Server
+	return tok.server == "" || tok.server == server
 }
 
 // rewriteAIMentionText replaces each eligible token: an authorized one becomes
-// the primary member's "@userpart" (matching MentionedJID), an unresolved one
-// becomes a neutral label so no raw number is displayed as a fake tag. Mentions
-// keep the reply's own order, dedup by primary JID and stop at the ranking cap;
-// text outside the token ranges is copied untouched.
+// the primary member's "@userpart" (matching MentionedJID), an unresolved or
+// masked one becomes a neutral label so no raw or masked number is displayed as
+// a fake tag. Mentions keep the reply's own order, dedup by primary JID and stop
+// at the ranking cap; text outside the token ranges is copied untouched.
 func rewriteAIMentionText(text string, occurrences []aiMentionOccurrence, resolve func(aiMentionToken) string) (string, []string) {
 	var b strings.Builder
 	b.Grow(len(text) + 8)
@@ -290,12 +263,12 @@ func rewriteAIMentionText(text string, occurrences []aiMentionOccurrence, resolv
 	seen := make(map[string]struct{}, len(occurrences))
 	for _, occ := range occurrences {
 		b.WriteString(text[last:occ.start])
-		primary := resolve(occ.token)
-		user := ""
-		if primary != "" {
-			user = credits.SplitJIDParts(primary).User
+		var primary string
+		if !occ.passive {
+			primary = resolve(occ.token)
 		}
-		if user == "" {
+		token := mention.Token(primary)
+		if token == "" {
 			b.WriteString(aiMentionUnverified)
 			last = occ.end
 			continue
@@ -309,7 +282,7 @@ func rewriteAIMentionText(text string, occurrences []aiMentionOccurrence, resolv
 			seen[primary] = struct{}{}
 			mentions = append(mentions, primary)
 		}
-		b.WriteString("@" + user)
+		b.WriteString(token)
 		last = occ.end
 	}
 	b.WriteString(text[last:])

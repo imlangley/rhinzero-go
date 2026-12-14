@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -58,12 +59,17 @@ var readMore = strings.Repeat("\u036F", 3646)
 
 // welcomeNotice is one rendered join/leave message ready to send.
 type welcomeNotice struct {
-	ChatJID   string
-	Type      string
-	Text      string
-	Members   string
-	Subject   string
-	IsLeave   bool
+	ChatJID string
+	Type    string
+	Text    string
+	// CardMembers is the non-token form of the member list for a card surface
+	// (order/product), which carries no mention ContextInfo.
+	CardMembers string
+	Subject     string
+	IsLeave     bool
+	// Targets is the canonical, device-stripped, de-duplicated participant
+	// list; Mentions is the subset whose @token is actually visible in Text.
+	Targets   []string
 	Mentions  []string
 	Photo     []byte
 	PhotoMIME string
@@ -179,7 +185,13 @@ func (w *welcomer) buildNotice(ctx context.Context, groupJID types.JID, particip
 	n.ChatJID, n.Type = groupJID.String(), typ
 	n.IsLeave = isLeave
 	if typ == noticeTypeText {
+		// A text bubble carries the native @token and its MentionedJID.
 		return n, true
+	}
+	if typ == noticeTypeOrder || typ == noticeTypeProduct {
+		// A card has no mention ContextInfo: its greeting uses a trusted name
+		// (DB profile, no IQ) or a bare handle, never an @token.
+		n.CardMembers = strings.Join(w.noticeDisplayNames(ctx, n.Targets), ", ")
 	}
 	if typ == noticeTypeLinkPreview {
 		snap := w.snapshot()
@@ -199,7 +211,7 @@ func (w *welcomer) buildNotice(ctx context.Context, groupJID types.JID, particip
 			w.logger.Info("group_notice_linkpreview_missing_source", "jid", groupJID.String(), "missing", "ownerContactJID")
 			return welcomeNotice{}, false
 		}
-		url, err := w.welcomePhotoURL(ctx, parseJID(n.Mentions[0]))
+		url, err := w.welcomePhotoURL(ctx, parseJID(n.Targets[0]))
 		if err != nil {
 			w.logger.Warn("group_notice_linkpreview_photo_failed", "jid", groupJID.String(), "err", err.Error())
 			return welcomeNotice{}, false
@@ -208,13 +220,13 @@ func (w *welcomer) buildNotice(ctx context.Context, groupJID types.JID, particip
 			w.logger.Info("group_notice_linkpreview_missing_source", "jid", groupJID.String(), "missing", "thumbnailURL")
 			return welcomeNotice{}, false
 		}
-		n.ThumbnailURL, n.DisplayNames = url, w.noticeDisplayNames(ctx, n.Mentions)
+		n.ThumbnailURL, n.DisplayNames = url, w.noticeDisplayNames(ctx, n.Targets)
 		return n, true
 	}
 	// v1 uses the first joiner's profile photo for image, order thumbnail and
 	// product image. No photo is a no-send: there is no trusted fallback bytes
 	// source in Go.
-	photo, mime, err := w.welcomePhoto(ctx, parseJID(n.Mentions[0]))
+	photo, mime, err := w.welcomePhoto(ctx, parseJID(n.Targets[0]))
 	if err != nil {
 		w.logger.Warn("group_notice_photo_failed", "jid", groupJID.String(), "err", err.Error())
 		return welcomeNotice{}, false
@@ -275,22 +287,34 @@ func (w *welcomer) welcomePhotoURL(ctx context.Context, jid types.JID) (string, 
 	return fetchWelcomeProfileURL(ctx, w.client, jid)
 }
 
-// noticeDisplayNames mirrors v1 func.getName (toolkit/func.js:760-773): a
-// trusted stored push name when present, otherwise the JID user. No digits are
-// derived from LID or socket metadata.
+// noticeDisplayNames mirrors v1 func.getName (toolkit/func.js:760-773) for a
+// card surface: a trusted stored push name, else the PN user (v1 parity), else
+// the neutral label. No digits are derived from LID or socket metadata.
 func (w *welcomer) noticeDisplayNames(ctx context.Context, mentions []string) []string {
 	names := make([]string, 0, len(mentions))
 	for _, raw := range mentions {
-		jid := parseJID(raw)
-		name := jid.User
+		name := ""
 		if w.db != nil {
 			if p, err := w.db.GetProfile(ctx, raw); err == nil && strings.TrimSpace(p.PushName) != "" {
 				name = p.PushName
 			}
 		}
-		names = append(names, name)
+		names = append(names, noticeDisplayName(raw, name))
 	}
 	return names
+}
+
+// noticeDisplayName is v1 getName for a card title: the trusted push name, else
+// the PN user (v1 parity), else the neutral label. LID digits never render.
+func noticeDisplayName(jid, name string) string {
+	if strings.TrimSpace(name) != "" {
+		return mention.Label(jid, name)
+	}
+	if canonical := mention.Canonical(jid); strings.HasSuffix(canonical, "@s.whatsapp.net") {
+		user, _, _ := strings.Cut(canonical, "@")
+		return user
+	}
+	return mention.Label(jid, "")
 }
 
 // welcomeNewsletterMeta reads only the typed public config fields that back
@@ -409,10 +433,11 @@ func noticeFor(gs store.GroupSettings, feats store.GroupFeatures, isLeave bool, 
 }
 
 func noticeText(gs store.GroupSettings, isLeave bool, participants []types.JID, subject, desc string) (welcomeNotice, bool) {
-	members, mentions := memberText(participants)
-	if len(mentions) == 0 {
+	targets := noticeTargets(participants)
+	if len(targets) == 0 {
 		return welcomeNotice{}, false
 	}
+	members, cardMembers, mentions := noticeMembers(targets)
 	tmpl := gs.WelcomeText
 	if isLeave {
 		tmpl = gs.LeaveText
@@ -428,12 +453,21 @@ func noticeText(gs store.GroupSettings, isLeave bool, participants []types.JID, 
 	if desc != "" {
 		descBlock = "\n" + readMore + "\n" + desc
 	}
+	// Passive sources are neutralized BEFORE the member tokens go in: an
+	// admin-typed template, subject or description can never ping an outsider.
+	// The template then decides the mention list: without <members> there is no
+	// token, so no hidden MentionedJID.
+	tmpl = mention.Passive(tmpl, nil)
+	subject = mention.Passive(subject, nil)
+	descBlock = mention.Passive(descBlock, nil)
+	text := renderNotice(tmpl, members, subject, descBlock)
 	return welcomeNotice{
-		Text:     renderNotice(tmpl, members, subject, descBlock),
-		Members:  members,
-		Subject:  subject,
-		IsLeave:  isLeave,
-		Mentions: mentions,
+		Text:        text,
+		CardMembers: cardMembers,
+		Subject:     subject,
+		IsLeave:     isLeave,
+		Targets:     targets,
+		Mentions:    mention.Visible(text, mentions),
 	}, true
 }
 
@@ -456,20 +490,35 @@ func renderNotice(tmpl, members, subject, desc string) string {
 
 var noticeTag = regexp.MustCompile(`<([^>]+)>`)
 
-// memberText builds "@user, @user" and the mention JID list (v1
-// stubTypeMsg.js:40).
-func memberText(participants []types.JID) (string, []string) {
-	mentions := make([]string, 0, len(participants))
-	parts := make([]string, 0, len(participants))
+// noticeTargets is the canonical, device-stripped, de-duplicated participant
+// list (one member may be reported twice by the event).
+func noticeTargets(participants []types.JID) []string {
+	raw := make([]string, 0, len(participants))
 	for _, jid := range participants {
-		j := jid.ToNonAD()
-		if j.IsEmpty() {
-			continue
+		if canonical := mention.Canonical(jid.String()); canonical != "" {
+			raw = append(raw, canonical)
 		}
-		mentions = append(mentions, j.String())
-		parts = append(parts, "@"+j.User)
 	}
-	return strings.Join(parts, ", "), mentions
+	return mention.Targets(raw)
+}
+
+// noticeMembers builds the visible "@user" list (a bubble with a mention
+// ContextInfo resolves a token) and the non-token card list, plus the mention
+// candidates the visible text may keep.
+func noticeMembers(targets []string) (members, cardMembers string, mentions []string) {
+	parts := make([]string, 0, len(targets))
+	cards := make([]string, 0, len(targets))
+	for _, jid := range targets {
+		token := mention.Token(jid)
+		if token == "" {
+			token = mention.Label(jid, "")
+		} else {
+			mentions = append(mentions, jid)
+		}
+		parts = append(parts, token)
+		cards = append(cards, noticeDisplayName(jid, ""))
+	}
+	return strings.Join(parts, ", "), strings.Join(cards, ", "), mentions
 }
 
 func containsJID(jids []types.JID, want types.JID) bool {
@@ -714,12 +763,13 @@ func noticeOwnerMediaURL(ownerJID, suffix string) string {
 }
 
 // noticeGreeting/noticeCatalogSubject are the exact v1 order/product strings
-// (stubTypeMsg.js:100-101,113-116,186-187,199-202).
+// (stubTypeMsg.js:100-101,113-116,186-187,199-202). The greeting is a card
+// field, not a mention surface, so it uses the label form.
 func noticeGreeting(n welcomeNotice) string {
 	if n.IsLeave {
-		return "Byee " + n.Members
+		return "Byee " + n.CardMembers
 	}
-	return "Hai " + n.Members
+	return "Hai " + n.CardMembers
 }
 
 func noticeCatalogSubject(n welcomeNotice) string {
@@ -754,15 +804,15 @@ func noticeOrderProto(n welcomeNotice, sellerJID, token string) *waE2E.OrderMess
 }
 
 func noticeProductProto(n welcomeNotice, businessJID string, image *waE2E.ImageMessage) *waE2E.ProductMessage {
-	description := "Hai " + n.Members
+	description := "Hai " + n.CardMembers
 	if n.IsLeave {
-		description = "Byee " + n.Members
+		description = "Byee " + n.CardMembers
 	}
 	return &waE2E.ProductMessage{
 		Product: &waE2E.ProductMessage_ProductSnapshot{
 			ProductImage:      image,
 			ProductID:         proto.String(noticeProductID),
-			Title:             proto.String("Hai " + n.Members),
+			Title:             proto.String("Hai " + n.CardMembers),
 			Description:       proto.String(description),
 			CurrencyCode:      proto.String(noticeCurrencyCode),
 			PriceAmount1000:   proto.Int64(noticePriceAmount1000(n.Subject)),

@@ -86,6 +86,9 @@ func TestUIClampAndMask(t *testing.T) {
 		"628123456789":                "6281****89",
 		"628123456789@s.whatsapp.net": "6281****89",
 		"12345":                       "12345",
+		"30168034869324@lid":          "anggota",
+		"12345@lid":                   "anggota",
+		"abc123@lid":                  "anggota",
 	} {
 		if got := maskJIDUser(in); got != want {
 			t.Errorf("maskJIDUser(%q) = %q, want %q", in, got, want)

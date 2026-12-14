@@ -113,6 +113,15 @@ func TestValidateAFKReason(t *testing.T) {
 	}
 }
 
+func TestAFKBackTextUsesSharedToken(t *testing.T) {
+	if got := AFKBackText("@6281", "1 mnt"); got != "@6281 balik lagi abis afk selama 1 mnt" {
+		t.Fatalf("token text = %q", got)
+	}
+	if got := AFKBackText("", "1 mnt"); got != "balik lagi abis afk selama 1 mnt" {
+		t.Fatalf("plain text = %q", got)
+	}
+}
+
 func TestScheduleActionAndHHMM(t *testing.T) {
 	for in, want := range map[string]string{"open": "open", "buka": "open", "close": "close", "tutup": "close", "none": "none", "-": "none"} {
 		if got, ok := ScheduleAction(in); !ok || got != want {

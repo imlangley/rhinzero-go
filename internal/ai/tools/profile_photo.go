@@ -22,6 +22,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 )
 
 const (
@@ -204,7 +205,7 @@ func resolveProfilePhotoTarget(ctx context.Context, c *Catalog, tc ai.ToolContex
 		if !profileTagMatches(tag, primary) && (alt == "" || !profileTagMatches(tag, alt)) {
 			continue
 		}
-		label := "@" + jidUserLocal(primary)
+		label := mention.Token(primary)
 		if name := sanitizeChatField(m.Name, groupMemberNameMax); name != "" {
 			label = name + " (" + label + ")"
 		}
@@ -244,10 +245,4 @@ func profileTagMatches(tag, jid string) bool {
 		return false
 	}
 	return server == "" || server == ns
-}
-
-// jidUserLocal returns the user half of a canonical JID for a mention label.
-func jidUserLocal(jid string) string {
-	local, _ := jidNamespace(canonicalJID(jid))
-	return local
 }

@@ -389,7 +389,7 @@ func TestOrderNoticeExactTypedPayload(t *testing.T) {
 		order.GetStatus() != waE2E.OrderMessage_INQUIRY || order.GetSurface() != waE2E.OrderMessage_CATALOG {
 		t.Fatalf("order identity = %q/%d/%v/%v", order.GetOrderID(), order.GetItemCount(), order.GetStatus(), order.GetSurface())
 	}
-	if order.GetMessage() != "Hai @628111" || order.GetTotalCurrencyCode() != "Selamat datang di group Grup" {
+	if order.GetMessage() != "Hai 628111" || order.GetTotalCurrencyCode() != "Selamat datang di group Grup" {
 		t.Fatalf("order text = %q / %q", order.GetMessage(), order.GetTotalCurrencyCode())
 	}
 	if order.GetSellerJID() != owner || order.GetToken() != token {
@@ -433,7 +433,7 @@ func TestLeaveOrderUsesByeGreetingAndSubject(t *testing.T) {
 		t.Fatalf("leave order notice not sent: %d sends", len(sends))
 	}
 	order := sends[0].GetOrderMessage()
-	if order.GetMessage() != "Byee @628111" || order.GetTotalCurrencyCode() != "Selamat tinggal dari group Grup" {
+	if order.GetMessage() != "Byee 628111" || order.GetTotalCurrencyCode() != "Selamat tinggal dari group Grup" {
 		t.Fatalf("leave order text = %q / %q", order.GetMessage(), order.GetTotalCurrencyCode())
 	}
 }
@@ -479,7 +479,7 @@ func TestProductNoticeExactTypedPayload(t *testing.T) {
 		p.GetProductImageCount() != noticeProductImages || p.GetPriceAmount1000() != 0 {
 		t.Fatalf("product fields = %q/%q/%d/%d", p.GetProductID(), p.GetCurrencyCode(), p.GetProductImageCount(), p.GetPriceAmount1000())
 	}
-	if p.GetTitle() != "Hai @628111" || p.GetDescription() != "Hai @628111" {
+	if p.GetTitle() != "Hai 628111" || p.GetDescription() != "Hai 628111" {
 		t.Fatalf("product text = %q / %q", p.GetTitle(), p.GetDescription())
 	}
 	if product.GetBusinessOwnerJID() != owner || p.GetProductImage() == nil ||
@@ -523,7 +523,7 @@ func TestLeaveProductUsesByeDescription(t *testing.T) {
 		t.Fatalf("leave product notice not sent: %d sends", len(sends))
 	}
 	p := sends[0].GetProductMessage().GetProduct()
-	if p.GetTitle() != "Hai @628111" || p.GetDescription() != "Byee @628111" || p.GetPriceAmount1000() != 0 {
+	if p.GetTitle() != "Hai 628111" || p.GetDescription() != "Byee 628111" || p.GetPriceAmount1000() != 0 {
 		t.Fatalf("leave product = %q / %q / %d", p.GetTitle(), p.GetDescription(), p.GetPriceAmount1000())
 	}
 }
@@ -602,7 +602,7 @@ func TestCanceledOrderProductNoticeNeverPreparesOrSends(t *testing.T) {
 			cancel()
 			w.send(ctx, welcomeNotice{
 				ChatJID: types.NewJID("1203630", types.GroupServer).String(), Type: typ,
-				Members: "@628111", Subject: "Grup", Photo: noticeTestPNG(t), PhotoMIME: "image/png",
+				Subject: "Grup", Photo: noticeTestPNG(t), PhotoMIME: "image/png",
 			})
 			if prepares != 0 || sends != 0 {
 				t.Fatalf("canceled typed notice: prepares=%d sends=%d", prepares, sends)
@@ -1006,5 +1006,101 @@ func TestWelcomeLinkSuffixIsFreshBoundedDecimal(t *testing.T) {
 		if !ok || len(suffix) > 17 || n.Sign() < 0 || n.Cmp(limit) >= 0 {
 			t.Fatalf("suffix %q outside v1 range", suffix)
 		}
+	}
+}
+
+// ---------- shared mention standard ----------
+
+// TestWelcomeTemplateWithoutMembersAddsNoMention proves a template that never
+// shows a token cannot leave a hidden MentionedJID behind, for either event.
+func TestWelcomeTemplateWithoutMembersAddsNoMention(t *testing.T) {
+	for _, isLeave := range []bool{false, true} {
+		gs := store.GroupSettings{
+			WelcomeEnabled: true,
+			WelcomeText:    "Hai semua",
+			LeaveText:      "Sampai jumpa",
+		}
+		feats := store.GroupFeatures{WelcomeType: "text", LeaveType: "text"}
+		n, ok := noticeFor(gs, feats, isLeave, []types.JID{jid("628111")}, "Grup", "")
+		if !ok {
+			t.Fatalf("leave=%v: no notice rendered", isLeave)
+		}
+		if len(n.Mentions) != 0 {
+			t.Fatalf("leave=%v hidden mention: %v", isLeave, n.Mentions)
+		}
+		if strings.Contains(n.Text, "@628111") {
+			t.Fatalf("leave=%v token without a tag: %q", isLeave, n.Text)
+		}
+	}
+}
+
+// TestWelcomeDuplicateParticipantsMentionOnce proves the participant list is
+// canonicalized and de-duplicated, including a device-suffixed duplicate.
+func TestWelcomeDuplicateParticipantsMentionOnce(t *testing.T) {
+	device := types.JID{User: "628111", Server: types.DefaultUserServer, Device: 4}
+	n, ok := noticeText(store.GroupSettings{WelcomeEnabled: true}, false,
+		[]types.JID{jid("628111"), device, jid("628111")}, "Grup", "")
+	if !ok {
+		t.Fatal("expected a notice")
+	}
+	if len(n.Mentions) != 1 || n.Mentions[0] != "628111@s.whatsapp.net" {
+		t.Fatalf("mentions = %v, want one canonical member", n.Mentions)
+	}
+	if strings.Count(n.Text, "@628111") != 1 {
+		t.Fatalf("duplicate token in body: %q", n.Text)
+	}
+}
+
+// TestWelcomeLeaveDuplicateParticipantsMentionOnce covers the leave template.
+func TestWelcomeLeaveDuplicateParticipantsMentionOnce(t *testing.T) {
+	n, ok := noticeText(store.GroupSettings{WelcomeEnabled: true}, true,
+		[]types.JID{jid("628333"), jid("628333")}, "Grup", "")
+	if !ok {
+		t.Fatal("expected a leave notice")
+	}
+	if len(n.Mentions) != 1 || n.Mentions[0] != "628333@s.whatsapp.net" {
+		t.Fatalf("leave mentions = %v", n.Mentions)
+	}
+	if strings.Count(n.Text, "@628333") != 1 {
+		t.Fatalf("duplicate leave token: %q", n.Text)
+	}
+}
+
+// TestWelcomeImageCaptionKeepsNativeMention proves an image caption (a bubble
+// with a mention ContextInfo) keeps the native @token + MentionedJID, while a
+// card greeting has neither a token nor LID digits.
+func TestWelcomeImageCaptionKeepsNativeMention(t *testing.T) {
+	lid := types.NewJID("301234", types.HiddenUserServer)
+	n, ok := noticeText(store.GroupSettings{WelcomeEnabled: true}, false, []types.JID{lid}, "Grup", "")
+	if !ok {
+		t.Fatal("expected a notice")
+	}
+	if !strings.Contains(n.Text, "@301234") || len(n.Mentions) != 1 || n.Mentions[0] != "301234@lid" {
+		t.Fatalf("caption lost its native mention: %q %v", n.Text, n.Mentions)
+	}
+	if strings.Contains(n.CardMembers, "301234") || strings.Contains(n.CardMembers, "@") {
+		t.Fatalf("card list rendered a token/LID: %q", n.CardMembers)
+	}
+	if strings.Contains(noticeGreeting(n), "301234") || strings.Contains(noticeGreeting(n), "@") {
+		t.Fatalf("card greeting rendered a token/LID: %q", noticeGreeting(n))
+	}
+}
+
+// TestWelcomeForeignDigitsInMetadataBecomeLabels proves an admin-typed subject
+// or description carrying @digits cannot ping an outsider through a welcome.
+func TestWelcomeForeignDigitsInMetadataBecomeLabels(t *testing.T) {
+	n, ok := noticeText(store.GroupSettings{WelcomeEnabled: true}, false,
+		[]types.JID{jid("628111")}, "Grup @628777777777", "hubungi @628888888888")
+	if !ok {
+		t.Fatal("expected a notice")
+	}
+	if len(n.Mentions) != 1 || n.Mentions[0] != "628111@s.whatsapp.net" {
+		t.Fatalf("metadata granted a mention: %v", n.Mentions)
+	}
+	if strings.Contains(n.Text, "hubungi @628888888888") {
+		t.Fatalf("description token survived: %q", n.Text)
+	}
+	if !strings.Contains(n.Text, "anggota") {
+		t.Fatalf("description token not neutralized: %q", n.Text)
 	}
 }

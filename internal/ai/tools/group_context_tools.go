@@ -26,6 +26,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
@@ -435,9 +436,8 @@ func newUserInfoTool(c *Catalog) ai.Tool {
 			if !info.Allowed || canonicalJID(info.JID) == "" || canonicalJID(info.JID) != target {
 				return "", fmt.Errorf("user info denied: unverified target")
 			}
-			local, _ := jidNamespace(target)
-			out := fmt.Sprintf("User: @%s (%s)\nRole: %s\nAbout: %s",
-				truncateRunes(local, 40), sanitizeChatField(info.Name, 80),
+			out := fmt.Sprintf("User: %s (%s)\nRole: %s\nAbout: %s",
+				truncateRunes(mention.Token(target), 41), sanitizeChatField(info.Name, 80),
 				truncateRunes(first(info.Role, "member"), 40), sanitizeChatField(info.About, 600))
 			return truncateRunes(out, chatToolOutputMax), nil
 		},
@@ -729,15 +729,15 @@ func groupSummaryMembers(info ToolGroupInfo, activity map[string]groupCounts) []
 	}
 	out := make([]map[string]any, 0, len(byJID))
 	for jid, m := range byJID {
-		local, _ := jidNamespace(jid)
-		taggable := m.authorized && local != ""
+		tag := mention.Token(jid)
+		taggable := m.authorized && tag != ""
 		entry := map[string]any{
 			"jid": jid, "isAdmin": m.admin, "mentionAvailable": taggable,
 			"messages": m.counts.Messages, "commands": m.counts.Commands,
 			"stickers": m.counts.Stickers, "lastSeen": m.counts.LastSeen,
 		}
 		if taggable {
-			entry["mention"] = "@" + local
+			entry["mention"] = tag
 		}
 		if name := sanitizeChatField(info.MemberNames[jid], groupMemberNameMax); name != "" {
 			entry["name"] = name
@@ -837,14 +837,11 @@ func newGroupMembersTool(c *Catalog) ai.Tool {
 			lines := make([]string, 0, limit)
 			total := 0
 			for _, m := range members {
-				jid := canonicalJID(m.JID)
-				if jid == "" {
+				tag := mention.Token(m.JID)
+				if tag == "" {
 					continue
 				}
-				local, ns := jidNamespace(jid)
-				if ns != "s.whatsapp.net" && ns != "lid" {
-					continue
-				}
+				local := strings.TrimPrefix(tag, "@")
 				name := sanitizeChatField(m.Name, groupMemberNameMax)
 				if query != "" && !strings.Contains(strings.ToLower(name), query) && !strings.Contains(strings.ToLower(local), query) {
 					continue
@@ -853,9 +850,9 @@ func newGroupMembersTool(c *Catalog) ai.Tool {
 				if len(lines) >= limit {
 					continue
 				}
-				line := "@" + local
+				line := tag
 				if name != "" {
-					line = fmt.Sprintf("%s (@%s)", name, local)
+					line = fmt.Sprintf("%s (%s)", name, tag)
 				}
 				if m.Admin {
 					line += " (admin)"

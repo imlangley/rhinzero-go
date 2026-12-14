@@ -227,6 +227,53 @@ func TestProfilePhotoMentionedTargetResolvesPrimary(t *testing.T) {
 	}
 }
 
+// TestProfilePhotoLabelUsesCanonicalToken proves the model-facing label carries
+// the canonical handle: a device-suffixed primary is stripped, and a nameless
+// member still gets a usable @token instead of an empty label.
+func TestProfilePhotoLabelUsesCanonicalToken(t *testing.T) {
+	c, got := photoCatalog(t, profilePhotoPNG(t), true)
+	c.opts.GroupMembersBackend = func(context.Context, string) ([]ToolGroupMember, error) {
+		return []ToolGroupMember{{JID: "62812:4@s.whatsapp.net", AltJID: "777@lid"}}, nil
+	}
+	tc := ai.ToolContext{ChatJID: photoChat, SenderJID: "62811@s.whatsapp.net", IsGroup: true, MentionedJIDs: []string{"777@lid"}}
+	res, err := runContextTool(t, c, "get_profile_photo", tc, `{"user_tag":"@62812"}`)
+	if err != nil || res.IsError {
+		t.Fatalf("photo = %+v err=%v", res, err)
+	}
+	if *got != "62812@s.whatsapp.net" {
+		t.Fatalf("target = %q, want the canonical primary", *got)
+	}
+	if !strings.Contains(res.Content, "@62812") || strings.Contains(res.Content, "62812:4") {
+		t.Fatalf("label = %q, want the canonical handle", res.Content)
+	}
+}
+
+// TestProfilePhotoMentionCapCountsRawEntries proves the 20-entry cap applies to
+// the raw stanza list BEFORE dedup: padding with duplicates cannot smuggle a
+// 21st mentioned person past the cap.
+func TestProfilePhotoMentionCapCountsRawEntries(t *testing.T) {
+	c, got := photoCatalog(t, profilePhotoPNG(t), true)
+	c.opts.GroupMembersBackend = func(context.Context, string) ([]ToolGroupMember, error) {
+		return []ToolGroupMember{
+			{JID: "62812@s.whatsapp.net", AltJID: "777@lid"},
+			{JID: "62813@s.whatsapp.net", AltJID: "888@lid"},
+		}, nil
+	}
+	mentions := make([]string, 0, profilePhotoMaxMentioned+1)
+	for i := 0; i < profilePhotoMaxMentioned; i++ {
+		mentions = append(mentions, "777@lid")
+	}
+	mentions = append(mentions, "888@lid")
+	tc := ai.ToolContext{ChatJID: photoChat, SenderJID: "62811@s.whatsapp.net", IsGroup: true, MentionedJIDs: mentions}
+	res, err := runContextTool(t, c, "get_profile_photo", tc, `{"user_tag":"@62813"}`)
+	if err != nil || !res.IsError {
+		t.Fatalf("padded cap = %+v err=%v, want a denial", res, err)
+	}
+	if *got != "" {
+		t.Fatalf("backend called for a mention beyond the raw cap: %q", *got)
+	}
+}
+
 func TestProfilePhotoForeignTargetsDeniedBeforeBackend(t *testing.T) {
 	c, got := photoCatalog(t, profilePhotoPNG(t), true)
 	cases := []struct {

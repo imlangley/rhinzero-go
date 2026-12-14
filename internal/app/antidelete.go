@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -227,12 +228,40 @@ func antideleteCapture(features store.GroupFeatures, isGroup bool, leaf *waE2E.M
 // it is not retainable: view-once/ephemeral anywhere (including a private quote)
 // is refused (ingest.HasPrivateWrapper), and an unsupported/protocol leaf yields
 // nil. CloneAllowedLeaf also strips the leaf's ContextInfo, so no unrelated quote
-// (and no private-quote content) survives into RAM.
+// (and no private-quote content) survives into RAM. Because that clone loses the
+// mention metadata, any raw "@<number>" in the retained text is rewritten to the
+// neutral label first: it can never re-ping or expose a raw LID on resurrection.
 func prepareAntidelete(msg *waE2E.Message) *waE2E.Message {
 	if msg == nil || ingest.HasPrivateWrapper(msg) {
 		return nil
 	}
-	return ingest.CloneAllowedLeaf(msg)
+	leaf := ingest.CloneAllowedLeaf(msg)
+	if leaf == nil {
+		return nil
+	}
+	neutralizeAntideleteMentions(leaf, ingest.MentionedJIDsOf(msg))
+	return leaf
+}
+
+// neutralizeAntideleteMentions rewrites mention tokens in the retained text and
+// captions to the neutral label. The resurrected frame carries no mention
+// metadata, so leaving "@<number>" would just print digits (and leak a LID).
+func neutralizeAntideleteMentions(leaf *waE2E.Message, jids []string) {
+	if leaf.GetConversation() != "" {
+		leaf.Conversation = proto.String(mention.Passive(leaf.GetConversation(), jids))
+	}
+	if m := leaf.GetExtendedTextMessage(); m != nil && m.GetText() != "" {
+		m.Text = proto.String(mention.Passive(m.GetText(), jids))
+	}
+	if m := leaf.GetImageMessage(); m != nil && m.GetCaption() != "" {
+		m.Caption = proto.String(mention.Passive(m.GetCaption(), jids))
+	}
+	if m := leaf.GetVideoMessage(); m != nil && m.GetCaption() != "" {
+		m.Caption = proto.String(mention.Passive(m.GetCaption(), jids))
+	}
+	if m := leaf.GetDocumentMessage(); m != nil && m.GetCaption() != "" {
+		m.Caption = proto.String(mention.Passive(m.GetCaption(), jids))
+	}
 }
 
 // markForwarded stamps the retained leaf with v1's `contextInfo.isForwarded`
@@ -279,12 +308,18 @@ func antideleteTypeLabel(leaf *waE2E.Message) string {
 }
 
 // antideleteBody renders the v1 body ("*anti delete*\n\nuser: <n> / <name>\ntipe: <t>").
+// A phone sender keeps its bare number (v1 printed the number, no '@'); an
+// opaque LID sender never shows its raw user part, only the neutral label.
 func antideleteBody(senderJID, pushName string, leaf *waE2E.Message) string {
-	name := strings.TrimSpace(pushName)
-	if name == "" {
-		name = jidUserPart(senderJID)
+	user := mention.Label(senderJID, "")
+	if c := mention.Canonical(senderJID); strings.HasSuffix(c, "@s.whatsapp.net") {
+		user = jidUserPart(c)
 	}
-	return "*anti delete*\n\nuser: " + jidUserPart(senderJID) + " / " + name + "\ntipe: " + antideleteTypeLabel(leaf)
+	name := mention.Label(senderJID, pushName)
+	if strings.TrimSpace(pushName) == "" {
+		name = user
+	}
+	return "*anti delete*\n\nuser: " + user + " / " + name + "\ntipe: " + antideleteTypeLabel(leaf)
 }
 
 // antideleteNoteText is v1's locale antiDeleteNote (id.js:513).

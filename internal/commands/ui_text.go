@@ -16,6 +16,8 @@ package commands
 import (
 	"strings"
 	"unicode/utf8"
+
+	"github.com/imlangley/rhinzero-go/internal/mention"
 )
 
 // uiCard renders one card. Empty rows are skipped so callers can pass optional
@@ -77,9 +79,17 @@ func clampRunes(s string, n int) string {
 }
 
 // maskJIDUser hides the middle of a phone number for user-facing cards:
-// 628123456789 → 6281****89. Opaque LIDs pass through unchanged.
+// 628123456789 → 6281****89. An explicit LID (any numeric form) and any other
+// non-phone user part never reach the card raw: they fall back to the neutral
+// label instead of printing a number.
 func maskJIDUser(jid string) string {
+	if strings.HasSuffix(mention.Canonical(jid), "@lid") {
+		return mention.Label(jid, "")
+	}
 	user := jidUser(jid)
+	if !isDigits(user) {
+		return mention.Label(jid, "")
+	}
 	r := []rune(user)
 	if len(r) <= 6 {
 		return user

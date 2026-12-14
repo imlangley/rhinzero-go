@@ -73,25 +73,22 @@ func diagCleanToken(s string, max int, fallback string) string {
 	return boundRunes(s, max)
 }
 
-// diagCleanTime bounds a cached timestamp string. It allows the RFC3339
-// punctuation but rejects anything else, so a hostile value cannot forge a row.
-func diagCleanTime(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
+// diagWIB renders a diagnostic timestamp on the operator's WIB clock (fixed
+// +7, no DST) with an explicit label. Seconds are kept so two samples stay
+// distinguishable. Runtime keeps storing UTC; only this card is WIB.
+func diagWIB(t time.Time) string {
+	return t.In(wibZone).Format("2006-01-02 15:04:05 WIB")
+}
+
+// diagCleanWIB parses a cached RFC3339 stamp and renders it in WIB. A missing
+// or unparseable value stays "belum diamati": the stored runtime string is
+// never echoed, rewritten or guessed.
+func diagCleanWIB(s string) string {
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(s))
+	if err != nil {
 		return "belum diamati"
 	}
-	for _, r := range s {
-		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
-			(r >= '0' && r <= '9') || r == '-' || r == '+' || r == ':' || r == '.'
-		if !ok {
-			return "belum diamati"
-		}
-	}
-	// A timestamp always carries digits; a digitless token is not one.
-	if !strings.ContainsAny(s, "0123456789") {
-		return "belum diamati"
-	}
-	return boundRunes(s, diagMaxSimple)
+	return diagWIB(t)
 }
 
 // diagCleanStatus maps a stored status onto the fixed vocabulary.
@@ -157,7 +154,7 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 			uptime = formatDuration(snap.Uptime)
 		}
 		if !snap.GeneratedAt.IsZero() {
-			takenAt = snap.GeneratedAt.UTC().Format(time.RFC3339)
+			takenAt = diagWIB(snap.GeneratedAt)
 		}
 		if snap.SchedulerAvailable {
 			scheduler = "aktif"
@@ -167,7 +164,7 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 		if s := diagCleanToken(snap.ReadinessStatus, diagMaxSimple, ""); s != "" {
 			readiness = s
 		}
-		readinessAt = diagCleanTime(snap.ReadinessAt)
+		readinessAt = diagCleanWIB(snap.ReadinessAt)
 	}
 	if version == "" {
 		version = "belum diamati"

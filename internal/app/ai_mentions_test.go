@@ -24,6 +24,7 @@ type mentionLister struct {
 	chat, quotedID, quotedSender, text string
 	mentions                           []string
 	sent                               bool
+	sends                              int
 }
 
 func (l *mentionLister) GroupMembers(context.Context, string) ([]string, error) {
@@ -33,6 +34,7 @@ func (l *mentionLister) GroupMembers(context.Context, string) ([]string, error) 
 func (l *mentionLister) SendMentions(_ context.Context, chat, quotedID, quotedSender, text string, mentions []string) error {
 	l.sent, l.chat, l.quotedID, l.quotedSender, l.text = true, chat, quotedID, quotedSender, text
 	l.mentions = mentions
+	l.sends++
 	return l.sendErr
 }
 
@@ -305,8 +307,9 @@ func TestAIMentionReplyBoundariesDoNotTag(t *testing.T) {
 	}
 	env := ingest.Envelope{ChatJID: group, SenderJID: sender, MessageID: "m", IsGroup: true}
 	// None of these is a mention: email local part, URL path, code span,
-	// quoted line, a run longer than 20 digits, a glued suffix, and plain
-	// digits without '@'. The text must be left byte-for-byte untouched.
+	// quoted line, a run longer than 20 digits, a glued suffix, a '%' separator
+	// (URL-encoded) and plain digits without '@'. The text must be left
+	// byte-for-byte untouched.
 	for _, text := range []string{
 		"kirim ke budi@6281111111111 ya",
 		"lihat https://wa.me/@6281111111111",
@@ -314,6 +317,7 @@ func TestAIMentionReplyBoundariesDoNotTag(t *testing.T) {
 		"> @6281111111111 kutipan orang",
 		"nomor @628111111111122222222222 panjang",
 		"awalan @6281111111111x bukan token",
+		"diskon 50%@6281111111111 saja",
 		"harga 6281111111111 tanpa at",
 	} {
 		l := &mentionDirLister{roster: roster}
@@ -336,13 +340,163 @@ func TestAIMentionReplyBoundariesDoNotTag(t *testing.T) {
 	}
 }
 
+// TestAIMentionReplyMaskedFakeTokensNeverTag proves a look-alike the shared
+// scanner does not read as a token (fullwidth digits, a split number, a name, a
+// glued server) is never sent as a mention: a fake tag notifies nobody and stays
+// plain. Masked handles are neutralized instead - see the mask test below.
+func TestAIMentionReplyMaskedFakeTokensNeverTag(t *testing.T) {
+	const group = "120363000000000111@g.us"
+	roster := []commands.GroupMemberName{
+		{JID: "1111111111@lid", AltJID: "6281111111111@s.whatsapp.net", Name: "Budi"},
+	}
+	for _, text := range []string{
+		"halo @６２８１１１１１１１１１",
+		"halo @6281 1111 1111",
+		"halo @Budi",
+		"halo @6281111111111s.whatsapp.net",
+	} {
+		l := &mentionDirLister{roster: roster}
+		a := &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}
+		env := ingest.Envelope{ChatJID: group, SenderJID: "6289999999999@s.whatsapp.net", MessageID: "m", IsGroup: true}
+		handled, err := a.aiMentionReply(context.Background(), env, text)
+		if err != nil || handled || l.sent {
+			t.Fatalf("%q handled=%v err=%v sent=%v", text, handled, err, l.sent)
+		}
+	}
+}
+
+// TestAIMentionReplyStripsRosterDeviceSuffix pins the shared canonical form: a
+// roster row carrying a device suffix still tags its one canonical primary.
+func TestAIMentionReplyStripsRosterDeviceSuffix(t *testing.T) {
+	l := &mentionLister{members: []string{"6281111111111:7@s.whatsapp.net"}}
+	a := &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}
+	env := ingest.Envelope{ChatJID: "120363000000000111@g.us", SenderJID: "6289999999999@s.whatsapp.net", MessageID: "m", IsGroup: true}
+	handled, err := a.aiMentionReply(context.Background(), env, "halo @6281111111111")
+	if err != nil || !handled || len(l.mentions) != 1 || l.mentions[0] != "6281111111111@s.whatsapp.net" {
+		t.Fatalf("handled=%v err=%v mentions=%v", handled, err, l.mentions)
+	}
+	if l.text != "halo @6281111111111" {
+		t.Fatalf("body = %q", l.text)
+	}
+}
+
+// TestAIMentionReplyUnverifiedKeepsProtectedSpans proves the no-roster fallback
+// neutralizes mention-like tokens through the shared passive rule while a code
+// span and a quoted line keep their text byte-for-byte.
+func TestAIMentionReplyUnverifiedKeepsProtectedSpans(t *testing.T) {
+	text := "pakai `@6281111111111` saja\n> @6282222222222 kutipan\nhalo @6283333333333"
+	l := &mentionLister{listErr: errors.New("iq failed")}
+	a := &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}
+	env := ingest.Envelope{ChatJID: "120363000000000111@g.us", SenderJID: "6289999999999@s.whatsapp.net", MessageID: "m", IsGroup: true}
+	handled, err := a.aiMentionReply(context.Background(), env, text)
+	if err != nil || !handled || l.sends != 1 || len(l.mentions) != 0 {
+		t.Fatalf("handled=%v err=%v sends=%d mentions=%v", handled, err, l.sends, l.mentions)
+	}
+	for _, keep := range []string{"`@6281111111111`", "> @6282222222222 kutipan"} {
+		if !strings.Contains(l.text, keep) {
+			t.Fatalf("protected span changed: %q in %q", keep, l.text)
+		}
+	}
+	if strings.Contains(l.text, "@6283333333333") {
+		t.Fatalf("selected token not neutralized: %q", l.text)
+	}
+}
+
+// TestAIMentionReplyMaskedAndURLTokensNeverActivate pins the mask/URL boundary: a
+// masked handle never tags a member whose digits it carries and becomes one
+// neutral label, alone or beside a real mention; a URL-query token is not mention
+// territory and stays byte-identical.
+func TestAIMentionReplyMaskedAndURLTokensNeverActivate(t *testing.T) {
+	const group = "120363000000000111@g.us"
+	env := ingest.Envelope{ChatJID: group, SenderJID: "6289999999999@s.whatsapp.net", MessageID: "m", IsGroup: true}
+	newApp := func() (*App, *mentionLister) {
+		l := &mentionLister{members: []string{"6281111111@s.whatsapp.net"}}
+		return &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}, l
+	}
+
+	// Alone, a masked handle is one neutral label and no MentionedJID rides, even
+	// though its digits name a roster member.
+	for _, text := range []string{
+		"halo @6281****89",
+		"halo @6281111111****89",
+		"halo @6281111111••••89",
+		"halo @6281111111:7@s.whatsapp.net",
+	} {
+		a, l := newApp()
+		handled, err := a.aiMentionReply(context.Background(), env, text)
+		if err != nil || !handled || l.sends != 1 || len(l.mentions) != 0 {
+			t.Fatalf("%q handled=%v err=%v sends=%d mentions=%v", text, handled, err, l.sends, l.mentions)
+		}
+		if strings.ContainsAny(l.text, "@*•") || !strings.Contains(l.text, "halo ") {
+			t.Fatalf("%q body = %q, want one neutral label", text, l.text)
+		}
+	}
+
+	// A URL-query token is not mention territory: the plain bubble keeps it.
+	a, l := newApp()
+	if handled, err := a.aiMentionReply(context.Background(), env, "lihat https://x.com/p?u=@6281111111"); err != nil || handled || l.sent {
+		t.Fatalf("url handled=%v err=%v sent=%v", handled, err, l.sent)
+	}
+
+	// Mixed: the real mention tags, the masked handle is neutralized, the URL
+	// stays byte-identical.
+	for _, tc := range []struct{ text, keep string }{
+		{"1. Budi @6281111111; 2. @6281111111****89", "1. Budi @6281111111; 2. anggota tidak terverifikasi"},
+		{"lihat https://x.com/p?u=@6281111111 dan halo @6281111111", "https://x.com/p?u=@6281111111"},
+	} {
+		a, l := newApp()
+		handled, err := a.aiMentionReply(context.Background(), env, tc.text)
+		if err != nil || !handled || l.sends != 1 {
+			t.Fatalf("%q handled=%v err=%v sends=%d", tc.text, handled, err, l.sends)
+		}
+		if len(l.mentions) != 1 || l.mentions[0] != "6281111111@s.whatsapp.net" {
+			t.Fatalf("%q mentions = %v, want only the real mention", tc.text, l.mentions)
+		}
+		if !strings.Contains(l.text, tc.keep) {
+			t.Fatalf("%q body = %q, want %q", tc.text, l.text, tc.keep)
+		}
+	}
+}
+
+// TestAIMentionReplyFallbackNeutralizesMaskedHandles proves the no-roster plain
+// fallback neutralizes a masked handle as a whole, mixed with a token that would
+// otherwise have been a valid mention, and still sends exactly once.
+func TestAIMentionReplyFallbackNeutralizesMaskedHandles(t *testing.T) {
+	l := &mentionLister{members: []string{"6281111111@s.whatsapp.net"}, listErr: errors.New("iq failed")}
+	a := &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}
+	env := ingest.Envelope{ChatJID: "120363000000000111@g.us", SenderJID: "6289999999999@s.whatsapp.net", MessageID: "m", IsGroup: true}
+	handled, err := a.aiMentionReply(context.Background(), env, "halo @6281111111 dan @6281111111****89")
+	if err != nil || !handled || l.sends != 1 || len(l.mentions) != 0 {
+		t.Fatalf("handled=%v err=%v sends=%d mentions=%v", handled, err, l.sends, l.mentions)
+	}
+	if strings.ContainsAny(l.text, "@*") || !strings.Contains(l.text, "halo") {
+		t.Fatalf("fallback body = %q, want both handles neutralized as a whole", l.text)
+	}
+}
+
 func TestAIMentionReplyUnverifiableRosterOrSend(t *testing.T) {
 	env := ingest.Envelope{ChatJID: "g@g.us", SenderJID: "u@s.whatsapp.net", MessageID: "m", IsGroup: true}
 
+	// No roster means no tag, but the reply still goes out exactly once with the
+	// numeric token neutralized instead of looking like a mention in plain text.
 	l := &mentionLister{members: []string{"6281111111111@s.whatsapp.net"}, listErr: errors.New("iq failed")}
 	a := &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}
-	if handled, err := a.aiMentionReply(context.Background(), env, "halo @6281111111111"); err != nil || handled || l.sent {
-		t.Fatalf("unverified roster handled=%v err=%v sent=%v", handled, err, l.sent)
+	handled, err := a.aiMentionReply(context.Background(), env, "halo @6281111111111")
+	if err != nil || !handled || l.sends != 1 {
+		t.Fatalf("unverified roster handled=%v err=%v sends=%d", handled, err, l.sends)
+	}
+	if len(l.mentions) != 0 {
+		t.Fatalf("unverified roster tagged %v", l.mentions)
+	}
+	if strings.Contains(l.text, "@6281111111111") || !strings.Contains(l.text, "halo") {
+		t.Fatalf("unverified roster body = %q, want the numeric token neutralized", l.text)
+	}
+
+	// Without a token there is nothing to neutralize: the plain path stays.
+	l = &mentionLister{listErr: errors.New("iq failed")}
+	a = &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}
+	if handled, err := a.aiMentionReply(context.Background(), env, "halo semuanya"); err != nil || handled || l.sent {
+		t.Fatalf("no-token unverified roster handled=%v err=%v sent=%v", handled, err, l.sent)
 	}
 
 	cause := errors.New("send rejected")
@@ -350,6 +504,13 @@ func TestAIMentionReplyUnverifiableRosterOrSend(t *testing.T) {
 	a = &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}
 	if handled, err := a.aiMentionReply(context.Background(), env, "halo @6281111111111"); handled || !errors.Is(err, cause) {
 		t.Fatalf("send failure handled=%v err=%v", handled, err)
+	}
+
+	// The neutralized send is not retried either: one attempt, cause kept.
+	l = &mentionLister{listErr: errors.New("iq failed"), sendErr: cause}
+	a = &App{pending: &pendingWiring{cmdDeps: &commands.Deps{GroupLister: l}}}
+	if handled, err := a.aiMentionReply(context.Background(), env, "halo @6281111111111"); handled || !errors.Is(err, cause) || l.sends != 1 {
+		t.Fatalf("neutralized send failure handled=%v err=%v sends=%d", handled, err, l.sends)
 	}
 
 	// DM never mentions, even with a roster wired.

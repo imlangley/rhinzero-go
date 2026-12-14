@@ -418,8 +418,10 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 			}
 			// A group reply whose text names a verified member's @userpart is
 			// upgraded to one native mention send so WhatsApp renders the tag.
-			// handled=false (no token, unverifiable member, nil seam) keeps the
-			// plain bubble; an error never replays after an ambiguous send.
+			// With no readable roster the same seam still sends once, with the
+			// selected tokens neutralized. handled=false (no token, nil seam)
+			// keeps the plain bubble; an error never replays after an ambiguous
+			// send.
 			if env.IsGroup && d.AIMentionReply != nil {
 				handled, err := d.AIMentionReply(sendCtx, env, part)
 				if err != nil {

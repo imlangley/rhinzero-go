@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
@@ -305,6 +306,10 @@ func TestDownloadMediaRejectsOversizeByMetadata(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("err = %v, want a too-large rejection", err)
 	}
+	var tooLarge *commands.MediaTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Size != 17<<20 || tooLarge.Cap != 16<<20 {
+		t.Fatalf("typed cause = %+v, want 17 MiB over the 16 MiB video cap", tooLarge)
+	}
 	if called {
 		t.Fatal("download ran despite oversize metadata")
 	}
@@ -324,6 +329,10 @@ func TestDownloadMediaRejectsOversizeByLength(t *testing.T) {
 	_, _, err := w.downloadMedia(context.Background(), env)
 	if err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("err = %v, want a too-large rejection on actual length", err)
+	}
+	var tooLarge *commands.MediaTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Size != (16<<20)+1 || tooLarge.Cap != 16<<20 {
+		t.Fatalf("typed cause = %+v, want the fetched %d bytes over the 16 MiB cap", tooLarge, (16<<20)+1)
 	}
 }
 
@@ -614,6 +623,39 @@ func TestSendMentionsKeepsExactTargets(t *testing.T) {
 	}
 	if ci.GetParticipant() != "30168034869324@lid" {
 		t.Fatalf("quote participant = %q, want the group wire sender", ci.GetParticipant())
+	}
+}
+
+func TestSendMentionsMatchesVisibleOrExplicitHidetag(t *testing.T) {
+	const chat = "120363000000000001@g.us"
+	const member = "628111@s.whatsapp.net"
+	candidates := []string{member, "628111:3@s.whatsapp.net", "12345@lid", chat}
+	for _, tc := range []struct{ cmd, text, want string }{
+		{"tagall", "halo @628111, bukan @123456", member},
+		{"rhin", "halo semua", ""},
+		{"h", "pengumuman", member + ",12345@lid"},
+		{"hidetag", "pengumuman", member + ",12345@lid"},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			var sent *waE2E.Message
+			w := &waAdapter{sendProto: revokeCapture(&sent)}
+			env := ingest.Envelope{MessageID: "CMD", ChatJID: chat, IsGroup: true, Command: tc.cmd,
+				SenderAddress: "12346:1@lid", Raw: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+					Text: proto.String("@12345 bangun"), ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"12345@lid"}},
+				}}}
+			ctx := dispatch.WithReplyEnvelope(context.Background(), env)
+			if err := w.SendMentions(ctx, chat, env.MessageID, "", tc.text, candidates); err != nil {
+				t.Fatal(err)
+			}
+			ci := sent.GetExtendedTextMessage().GetContextInfo()
+			if got := strings.Join(ci.GetMentionedJID(), ","); got != tc.want {
+				t.Errorf("mentions = %q, want %q", got, tc.want)
+			}
+			q := ci.GetQuotedMessage().GetExtendedTextMessage()
+			if q.GetText() != "anggota bangun" || q.GetContextInfo() != nil || ci.GetParticipant() != "12346@lid" {
+				t.Errorf("quote text=%q participant=%q", q.GetText(), ci.GetParticipant())
+			}
+		})
 	}
 }
 

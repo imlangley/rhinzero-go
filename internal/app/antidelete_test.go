@@ -166,6 +166,43 @@ func TestAntideleteBodyAndLabel(t *testing.T) {
 	}
 }
 
+// TestAntideleteBodyHidesLID proves the notice never prints a raw LID user part
+// while a phone sender keeps v1's bare number (no '@').
+func TestAntideleteBodyHidesLID(t *testing.T) {
+	img := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
+	if pn := antideleteBody("628111@s.whatsapp.net", "Budi", img); !strings.Contains(pn, "user: 628111 / Budi") {
+		t.Fatalf("phone body = %q", pn)
+	}
+	lid := antideleteBody("30168034869324@lid", "Budi", img)
+	if strings.Contains(lid, "30168034869324") || !strings.Contains(lid, "user: anggota / Budi") {
+		t.Fatalf("lid body leaked raw id: %q", lid)
+	}
+	// A hostile push name is not echoed raw either.
+	if bad := antideleteBody("628111@s.whatsapp.net", "@30168034869324", img); strings.Contains(bad, "30168034869324") {
+		t.Fatalf("push name leaked: %q", bad)
+	}
+}
+
+// TestAntideleteCloneNeutralizesMentions proves the retained clone rewrites
+// mention tokens to the neutral label (its ContextInfo is stripped) without
+// mutating the original frame.
+func TestAntideleteCloneNeutralizesMentions(t *testing.T) {
+	original := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String("cek @555000111 dan @30168034869324"),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"555000111@s.whatsapp.net"}},
+	}}
+	got := prepareAntidelete(original)
+	if got == nil {
+		t.Fatal("clone = nil")
+	}
+	if text := got.GetExtendedTextMessage().GetText(); text != "cek anggota dan anggota" {
+		t.Fatalf("clone text = %q", text)
+	}
+	if original.GetExtendedTextMessage().GetText() != "cek @555000111 dan @30168034869324" {
+		t.Fatal("original frame must not be mutated")
+	}
+}
+
 // itoa is a tiny local int formatter (keeps the test free of strconv noise).
 func itoa(i int) string {
 	if i == 0 {

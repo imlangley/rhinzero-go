@@ -19,6 +19,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/jobs"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -191,6 +192,266 @@ func TestHidetagSendsRawTextOnly(t *testing.T) {
 	}
 	if len(lister.sentMentions) != 2 {
 		t.Fatalf("hidetag mentions = %v", lister.sentMentions)
+	}
+}
+
+// tagAllEnvelope builds the same envelope runHandler builds, so quote tests do
+// not have to go through the dispatcher.
+func tagAllEnvelope(cmd, rawArgs string) ingest.Envelope {
+	return ingest.Envelope{
+		MessageID: "t-" + cmd, ChatJID: "1203@g.us", SenderJID: "628999@s.whatsapp.net",
+		Timestamp: time.Now(), Kind: ingest.KindMessage, IsGroup: true,
+		Prefix: ".", Command: cmd, RawArgs: rawArgs, Args: strings.Fields(rawArgs),
+	}
+}
+
+func runTagAllEnvelope(t *testing.T, deps *Deps, msgr *captureMessenger, env ingest.Envelope) error {
+	t.Helper()
+	return deps.tagAllCmd()(context.Background(), &dispatch.CommandContext{Envelope: env, Reply: msgr})
+}
+
+// A bare .h relays the quoted text (v1 cht.q) and still mentions every
+// canonical member, including the long alias.
+func TestHidetagUsesQuotedText(t *testing.T) {
+	for _, cmd := range []string{"h", "hidetag"} {
+		t.Run(cmd, func(t *testing.T) {
+			deps, lister, msgr := newGroupTestDeps(t)
+			lister.members = []string{"628111:3@s.whatsapp.net", "628222@s.whatsapp.net", "123@g.us"}
+			env := tagAllEnvelope(cmd, "")
+			env.Quoted = &ingest.QuotedMessage{
+				StanzaID: "q1", Participant: "628777@s.whatsapp.net",
+				Text:      "halo dari kutipan",
+				RawQuoted: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("halo dari kutipan")}},
+			}
+			if err := runTagAllEnvelope(t, deps, msgr, env); err != nil {
+				t.Fatalf("%s: %v", cmd, err)
+			}
+			if lister.sentText != "halo dari kutipan" {
+				t.Fatalf("%s text = %q", cmd, lister.sentText)
+			}
+			if len(lister.sentMentions) != 2 || lister.sentMentions[0] != "628111@s.whatsapp.net" || lister.sentMentions[1] != "628222@s.whatsapp.net" {
+				t.Fatalf("%s mentions = %v", cmd, lister.sentMentions)
+			}
+		})
+	}
+}
+
+func TestHidetagUsesQuotedCaption(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	env := tagAllEnvelope("h", "")
+	env.Quoted = &ingest.QuotedMessage{
+		Media: ingest.MediaInfo{Kind: ingest.MediaImage}, Text: "caption gambar",
+		RawQuoted: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("caption gambar")}},
+	}
+	if err := runTagAllEnvelope(t, deps, msgr, env); err != nil {
+		t.Fatalf("h: %v", err)
+	}
+	if lister.sentText != "caption gambar" || len(lister.sentMentions) != 2 {
+		t.Fatalf("caption text=%q mentions=%v", lister.sentText, lister.sentMentions)
+	}
+}
+
+func TestHidetagOwnArgsBeatQuote(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	env := tagAllEnvelope("h", "oi")
+	env.Quoted = &ingest.QuotedMessage{
+		RawQuoted: &waE2E.Message{Conversation: proto.String("dari kutipan")},
+	}
+	if err := runTagAllEnvelope(t, deps, msgr, env); err != nil {
+		t.Fatalf("h: %v", err)
+	}
+	if lister.sentText != "oi" {
+		t.Fatalf("own args lost: %q", lister.sentText)
+	}
+}
+
+// No own args and nothing readable in the quote is a no-work usage outcome:
+// never an empty mention send.
+func TestHidetagEmptyQuoteIsUsageNoWork(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	hint := requireUsage(t, runTagAllEnvelope(t, deps, msgr, tagAllEnvelope("h", "")))
+	if !strings.Contains(hint.Message, "Tulis teks") {
+		t.Fatalf("hint = %q", hint.Message)
+	}
+	if lister.sentText != "" || lister.sentMentions != nil || len(msgr.replies) != 0 {
+		t.Fatalf("sent text=%q mentions=%v replies=%v", lister.sentText, lister.sentMentions, msgr.replies)
+	}
+}
+
+func TestHidetagQuotedMediaWithoutCaptionHint(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	env := tagAllEnvelope("h", "")
+	env.Quoted = &ingest.QuotedMessage{
+		Media:     ingest.MediaInfo{Kind: ingest.MediaImage},
+		RawQuoted: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}},
+	}
+	hint := requireUsage(t, runTagAllEnvelope(t, deps, msgr, env))
+	if !strings.Contains(hint.Message, "caption") {
+		t.Fatalf("media hint = %q", hint.Message)
+	}
+	if lister.sentText != "" || lister.sentMentions != nil {
+		t.Fatalf("media-only quote sent text=%q mentions=%v", lister.sentText, lister.sentMentions)
+	}
+}
+
+// A quoted button/list tap id is command input, not text to broadcast.
+func TestHidetagIgnoresQuotedButtonID(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	env := tagAllEnvelope("h", "")
+	env.Quoted = &ingest.QuotedMessage{
+		Text:      "menu:secret",
+		RawQuoted: &waE2E.Message{ButtonsResponseMessage: &waE2E.ButtonsResponseMessage{SelectedButtonID: proto.String("menu:secret")}},
+	}
+	hint := requireUsage(t, runTagAllEnvelope(t, deps, msgr, env))
+	if strings.Contains(hint.Message, "menu:secret") || lister.sentText != "" || lister.sentMentions != nil {
+		t.Fatalf("button id leaked: hint=%q text=%q mentions=%v", hint.Message, lister.sentText, lister.sentMentions)
+	}
+}
+
+// View-once/ephemeral quote content is private and must not be relayed.
+func TestHidetagRefusesPrivateQuote(t *testing.T) {
+	cases := map[string]*waE2E.Message{
+		"viewonce": {ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			ImageMessage: &waE2E.ImageMessage{Caption: proto.String("rahasia")},
+		}}},
+		"ephemeral": {EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			Conversation: proto.String("rahasia"),
+		}}},
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			deps, lister, msgr := newGroupTestDeps(t)
+			env := tagAllEnvelope("h", "")
+			env.Quoted = &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaImage}, RawQuoted: raw}
+			hint := requireUsage(t, runTagAllEnvelope(t, deps, msgr, env))
+			if strings.Contains(hint.Message, "rahasia") || lister.sentText != "" || lister.sentMentions != nil {
+				t.Fatalf("private quote leaked: hint=%q text=%q mentions=%v", hint.Message, lister.sentText, lister.sentMentions)
+			}
+		})
+	}
+}
+
+// A synthesized envelope may carry the extracted quote text without a raw
+// leaf; ingest never does, so that text is real content and may be relayed.
+func TestHidetagSynthesizedQuoteTextWithoutRawLeaf(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	env := tagAllEnvelope("h", "")
+	env.Quoted = &ingest.QuotedMessage{Text: "teks dari envelope sintetis"}
+	if err := runTagAllEnvelope(t, deps, msgr, env); err != nil {
+		t.Fatalf("h: %v", err)
+	}
+	if lister.sentText != "teks dari envelope sintetis" {
+		t.Fatalf("synthesized quote text = %q", lister.sentText)
+	}
+	if len(lister.sentMentions) != 2 {
+		t.Fatalf("mentions = %v", lister.sentMentions)
+	}
+}
+
+// Legacy @digits inside a quoted body are normalized through the shared helper
+// instead of inheriting the hidden target list as pings.
+func TestHidetagNormalizesQuotedLegacyMentions(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	targets := mention.Targets(lister.members)
+	env := tagAllEnvelope("h", "")
+	env.Quoted = &ingest.QuotedMessage{
+		Text: "pagi @628111 dan @abc semua",
+		RawQuoted: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:        proto.String("pagi @628111 dan @abc semua"),
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"abc@lid"}},
+		}},
+	}
+	if err := runTagAllEnvelope(t, deps, msgr, env); err != nil {
+		t.Fatalf("h: %v", err)
+	}
+	if want := "pagi anggota dan anggota semua"; lister.sentText != want {
+		t.Fatalf("quoted body = %q, want %q", lister.sentText, want)
+	}
+	if strings.Join(lister.sentMentions, ",") != strings.Join(targets, ",") {
+		t.Fatalf("mentions = %v, want hidden targets %v", lister.sentMentions, targets)
+	}
+}
+
+// Tagall renders every member through the shared token helper, including a LID
+// and a device-suffixed phone, and sends the same canonical targets.
+func TestTagAllUsesSharedTokensForLIDAndDevice(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	lister.members = []string{"628111:4@s.whatsapp.net", "abc123@lid", "123@g.us", "456@newsletter"}
+	if err := runHandler(t, deps, msgr, "tagall", "Halo", true); err != nil {
+		t.Fatalf("tagall: %v", err)
+	}
+	targets := mention.Targets(lister.members)
+	want := "`Halo`\n"
+	for i, m := range targets {
+		want += fmt.Sprintf("\n%d. %s", i+1, mention.Token(m))
+	}
+	if lister.sentText != want {
+		t.Fatalf("tagall text = %q, want %q", lister.sentText, want)
+	}
+	if got := strings.Join(lister.sentMentions, ","); got != strings.Join(targets, ",") {
+		t.Fatalf("tagall mentions = %q, want %q", got, strings.Join(targets, ","))
+	}
+	if !strings.Contains(lister.sentText, "@abc123") || strings.Contains(lister.sentText, "123@g.us") {
+		t.Fatalf("LID/group handling = %q", lister.sentText)
+	}
+}
+
+// Group info must never print a raw LID for an admin or the owner.
+func TestInfoGCHidesRawLID(t *testing.T) {
+	deps, lister, msgr := newGroupTestDeps(t)
+	lister.detail = GroupDetail{
+		JID: "1203@g.us", Subject: "Grup X", Owner: "owner123@lid",
+		Admins: []string{"admin456@lid", "628000:2@s.whatsapp.net"},
+	}
+	if err := runHandler(t, deps, msgr, "infogc", "", true); err != nil {
+		t.Fatalf("infogc: %v", err)
+	}
+	out := msgr.replies[len(msgr.replies)-1]
+	for _, leaked := range []string{"owner123", "admin456"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("raw LID %q leaked: %q", leaked, out)
+		}
+	}
+	if !strings.Contains(out, "anggota") || !strings.Contains(out, "628000") {
+		t.Fatalf("identity labels = %q", out)
+	}
+}
+
+// AFK set uses the shared token for both a LID wire address and a device suffix.
+func TestAFKSetLIDAndDeviceTokens(t *testing.T) {
+	for _, name := range []string{"abc", "123456", "6281****89", "@628111", "123@lid"} {
+		if got := AFKDisplayName("abc@lid", name); got != "" {
+			t.Errorf("AFK accepted identity as display name: %q", got)
+		}
+	}
+	deps, lister, msgr := newGroupTestDeps(t)
+	env := ingest.Envelope{
+		MessageID: "afk-lid", ChatJID: "1203@g.us", IsGroup: true,
+		SenderJID: "628999000111@s.whatsapp.net", SenderAddress: "abc123@lid",
+		Command: "afk", RawArgs: "x",
+	}
+	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
+	if err := deps.afkCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("afk lid: %v", err)
+	}
+	if got := strings.Join(lister.sentMentions, ","); got != "abc123@lid" {
+		t.Fatalf("lid mention = %q", got)
+	}
+	if !strings.Contains(lister.sentText, "@abc123") || strings.Contains(lister.sentText, "628999000111") {
+		t.Fatalf("lid text leaked the paired PN: %q", lister.sentText)
+	}
+
+	lister.sentMentions, lister.sentText = nil, ""
+	env.SenderAddress = "628999000111:7@s.whatsapp.net"
+	cc = &dispatch.CommandContext{Envelope: env, Reply: msgr}
+	if err := deps.afkCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("afk device: %v", err)
+	}
+	if got := strings.Join(lister.sentMentions, ","); got != "628999000111@s.whatsapp.net" {
+		t.Fatalf("device mention = %q", got)
+	}
+	if !strings.Contains(lister.sentText, "@628999000111") || strings.Contains(lister.sentText, ":7") {
+		t.Fatalf("device suffix leaked: %q", lister.sentText)
 	}
 }
 

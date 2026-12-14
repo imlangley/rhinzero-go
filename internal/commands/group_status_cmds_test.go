@@ -7,6 +7,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -515,5 +516,87 @@ func TestGroupStatusRefusesReplayQuotePreview(t *testing.T) {
 	}
 	if len(sender.sent) != 0 {
 		t.Fatal("replay quote still published a status")
+	}
+}
+
+// ---------- shared mention standard ----------
+
+// A copied @number is passive text: a group status has no mention surface, so
+// the raw token must never reach the caption.
+func TestGroupStatusTextNeutralizesCopiedMention(t *testing.T) {
+	sender := &fakeStatusSender{}
+	dl := &fakeStatusMedia{}
+	d := &Deps{GroupLister: &gsStatusLister{GroupLister: &fakeNative{}, sender: sender}, DownloadMedia: dl.fn}
+	env := statusEnv("mention-text", ingest.MediaNone, "promo @628123456789")
+	env.Raw = nil
+	if err := d.groupStatusCmd()(context.Background(), grpCC(env, &captureMessenger{})); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("publishes = %+v", sender.sent)
+	}
+	got := sender.sent[0].Caption
+	if !strings.HasPrefix(got, "promo anggota") {
+		t.Fatalf("caption not neutralized: %q", got)
+	}
+	if strings.Contains(got, "@628123456789") {
+		t.Fatalf("raw mention in status caption: %q", got)
+	}
+}
+
+// The quoted-text fallback follows the same rule, including a short opaque
+// token whose JID is only known from the quote's own ContextInfo.
+func TestGroupStatusQuotedTextNeutralizesCopiedMention(t *testing.T) {
+	sender := &fakeStatusSender{}
+	d := &Deps{GroupLister: &gsStatusLister{GroupLister: &fakeNative{}, sender: sender}}
+	const quoted = "halo @628123456789 @abc"
+	env := statusEnv("mention-quote", ingest.MediaNone, "")
+	env.Raw = nil
+	env.Quoted = &ingest.QuotedMessage{
+		Text: quoted,
+		RawQuoted: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:        proto.String(quoted),
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"abc@lid"}},
+		}},
+	}
+	if err := d.groupStatusCmd()(context.Background(), grpCC(env, &captureMessenger{})); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("publishes = %+v", sender.sent)
+	}
+	got := sender.sent[0].Caption
+	if !strings.HasPrefix(got, "halo anggota anggota") {
+		t.Fatalf("quoted caption = %q", got)
+	}
+	if strings.Contains(got, "@628123456789") || strings.Contains(got, "@abc") {
+		t.Fatalf("raw mention in status caption: %q", got)
+	}
+}
+
+// A quoted preview is a display card, not a mention surface: its copy must not
+// carry a raw token either.
+func TestGroupStatusPreviewNeutralizesCopiedMention(t *testing.T) {
+	const link = "https://public.example/story"
+	leaf := &waE2E.ExtendedTextMessage{
+		Text:        proto.String(link),
+		MatchedText: proto.String(link),
+		Title:       proto.String("@628123456789 judul"),
+		Description: proto.String("hubungi @628777777777 dan @abc"),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"abc@lid"}},
+	}
+	q := &ingest.QuotedMessage{
+		Text:      link,
+		RawQuoted: &waE2E.Message{ExtendedTextMessage: leaf},
+	}
+	p := groupStatusSourcePreview(q, link)
+	if p == nil {
+		t.Fatal("preview dropped")
+	}
+	if strings.Contains(p.Title, "@628") || strings.Contains(p.Description, "@") {
+		t.Fatalf("raw token in preview: %+v", p)
+	}
+	if !strings.Contains(p.Title, "anggota") || !strings.Contains(p.Description, "anggota") {
+		t.Fatalf("preview copy not neutralized: %+v", p)
 	}
 }

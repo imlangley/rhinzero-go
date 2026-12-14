@@ -14,6 +14,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/media/quote"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -73,7 +74,7 @@ func (d *Deps) iosQuoteInput(ctx context.Context, env ingest.Envelope, text, tim
 		if env.Quoted == nil {
 			return quote.Input{}, &dispatch.UsageError{Message: iqcUsage}
 		}
-		content := strings.TrimSpace(env.Quoted.Text)
+		content := mention.Passive(strings.TrimSpace(env.Quoted.Text), ingest.MentionedJIDsOf(env.Quoted.RawQuoted))
 		if content == "" {
 			content = strings.TrimSpace(ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted))
 		}
@@ -87,13 +88,14 @@ func (d *Deps) iosQuoteInput(ctx context.Context, env ingest.Envelope, text, tim
 	if len([]rune(text)) > maxMediaToolText {
 		return quote.Input{}, &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(maxMediaToolText) + " karakter"}
 	}
-	in.Text = text
-	in.SenderName = env.PushName
+	in.Text = mention.Passive(text, env.MentionedJIDs)
+	in.SenderName = quoteDisplayName(env.SenderJID, env.PushName)
 	if env.Quoted != nil {
-		q := &quote.Quote{Text: env.Quoted.Text}
-		if strings.TrimSpace(q.Text) == "" {
-			q.Text = ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted)
+		qText := mention.Passive(env.Quoted.Text, ingest.MentionedJIDsOf(env.Quoted.RawQuoted))
+		if strings.TrimSpace(qText) == "" {
+			qText = ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted)
 		}
+		q := &quote.Quote{Text: qText}
 		q.SenderName = d.iosQuoteName(ctx, env)
 		in.Quote = q
 	}
@@ -108,6 +110,15 @@ func truncateRunes(s string, max int) string {
 		return s
 	}
 	return string(r[:max]) + "…"
+}
+
+// The sticker omits an unknown name instead of drawing a placeholder.
+func quoteDisplayName(jid, raw string) string {
+	name := strings.TrimSpace(raw)
+	if mention.Label(jid, name) != name {
+		return ""
+	}
+	return name
 }
 
 // iosQuoteName resolves the quoted speaker's own display name from trusted
@@ -142,19 +153,19 @@ func (d *Deps) iosQuoteName(ctx context.Context, env ingest.Envelope) string {
 			return ""
 		}
 		if sameQuoteUser(who, env.SenderJID) || sameQuoteUser(who, env.SenderLID) {
-			if name := strings.TrimSpace(env.PushName); name != "" {
+			if name := quoteDisplayName(who, env.PushName); name != "" {
 				return name
 			}
 		}
 		if d.DB != nil {
 			if p, err := d.DB.GetProfile(ctx, who); err == nil && p != nil {
-				if name := strings.TrimSpace(p.PushName); name != "" {
+				if name := quoteDisplayName(who, p.PushName); name != "" {
 					return name
 				}
 			}
 		}
 		if src, ok := d.Media.(localNameSource); ok {
-			if name := strings.TrimSpace(src.LocalDisplayName(ctx, who)); name != "" {
+			if name := quoteDisplayName(who, src.LocalDisplayName(ctx, who)); name != "" {
 				return name
 			}
 		}

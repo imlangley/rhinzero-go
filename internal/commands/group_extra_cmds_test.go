@@ -472,14 +472,15 @@ func TestInviteInfoOperationFailureWrapsCause(t *testing.T) {
 
 // ---------- rendering ----------
 
-// TestInviteOwnerLabelNamespaceAware proves the creator label is a masked,
-// non-mention label: the card sets no ContextInfo, so a raw @handle would just
-// print digits. An opaque LID is never presented as a phone number.
+// TestInviteOwnerLabelNamespaceAware proves the creator label is a non-mention
+// label: the card sets no ContextInfo, so a raw @handle would just print digits.
+// A phone shows masked digits; an opaque LID is never presented as a number.
 func TestInviteOwnerLabelNamespaceAware(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{grpPN, "6281****11"},
 		{"628111111111:9@s.whatsapp.net", "6281****11"},
-		{grpLID, "3016****24 (LID)"},
+		{grpLID, "anggota (LID)"},
+		{"abc123@lid", "anggota (LID)"},
 		{"", "-"},
 		{grpGroupJID, "-"},
 	}

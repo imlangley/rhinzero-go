@@ -8,9 +8,9 @@ import (
 	"context"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
-	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -25,10 +25,10 @@ func (a *App) sendAFKBack(ctx context.Context, wiring *pendingWiring, env ingest
 	}
 	deps := wiring.cmdDeps
 	target := commands.AFKMentionTarget(env)
-	name := commands.AFKDisplayName(env.PushName)
+	name := commands.AFKDisplayName(target, env.PushName)
 	duration := groups.FormatDuration(elapsedMS)
 	if target != "" && deps.GroupLister != nil {
-		text := commands.AFKBackNotice(name, credits.SplitJIDParts(target).User, duration)
+		text := commands.AFKBackNotice(name, mention.Token(target), duration)
 		if err := deps.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, []string{target}); err != nil {
 			if a.Logger != nil {
 				a.Logger.Warn("afk_back_send_failed", "err", err)

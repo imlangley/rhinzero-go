@@ -22,6 +22,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/groups"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -1213,7 +1214,7 @@ func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
 		// Fakes/adapters may still hand back device suffixes or non-user JIDs;
 		// the mention token, the ContextInfo target and the listed @name must be
 		// the same canonical personal JID or the client leaves raw digits.
-		members = canonicalMentionTargets(members)
+		members = mention.Targets(members)
 		if len(members) == 0 {
 			return &dispatch.UsageError{Message: "Tidak ada member yang bisa di-tag."}
 		}
@@ -1221,14 +1222,33 @@ func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
 		// v1: "h" is a shorthand for hidetag, never tagall.
 		hidetag := strings.EqualFold(env.Command, "hidetag") || strings.EqualFold(env.Command, "h")
 		text := q
-		if !hidetag {
+		if hidetag {
+			// v1 cht.q falls back to the quoted text (utils.js:504); own args win.
+			if text == "" {
+				var hasMedia bool
+				text, hasMedia = hidetagQuoteText(env)
+				if text == "" {
+					if hasMedia {
+						return &dispatch.UsageError{Message: "Pesan yang dibales cuma media tanpa caption. Tulis teksnya setelah .h atau bales pesan teks."}
+					}
+					return &dispatch.UsageError{Message: "Tulis teks setelah .h atau bales pesan teks/caption yang mau dikirim."}
+				}
+				// Legacy @digits in an old quote must not inherit ping semantics
+				// from this send's hidden target list.
+				text = mention.Passive(text, ingest.MentionedJIDsOf(env.Quoted.RawQuoted))
+			}
+		} else {
 			label := q
 			if label == "" {
 				label = "TAG ALL"
 			}
 			text = "`" + label + "`\n"
 			for i, m := range members {
-				text += fmt.Sprintf("\n%d. @%s", i+1, jidUser(m))
+				token := mention.Token(m)
+				if token == "" {
+					token = mention.Label(m, "")
+				}
+				text += fmt.Sprintf("\n%d. %s", i+1, token)
 			}
 		}
 		if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, members); err != nil {
@@ -1237,6 +1257,28 @@ func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
 		cc.MarkEffect()
 		return nil
 	}
+}
+
+// hidetagQuoteText returns the quoted message's own text or media caption for a
+// bare .h/.hidetag. Only text the quote actually showed is relayed: button/list
+// ids, protocol payloads and view-once/ephemeral content are refused (the
+// shared privacy helper also covers a private nested quote).
+func hidetagQuoteText(env ingest.Envelope) (text string, hasMedia bool) {
+	q := env.Quoted
+	if q == nil {
+		return "", false
+	}
+	if q.RawQuoted != nil {
+		if ingest.HasPrivateWrapper(q.RawQuoted) {
+			return "", false
+		}
+		text, _ = ingest.ExtractText(q.RawQuoted)
+		return strings.TrimSpace(text), q.Media.Kind != ingest.MediaNone
+	}
+	// A synthesized envelope (no raw leaf) may carry the already-extracted text.
+	// Ingest never fills Text without RawQuoted, and the reaction path takes the
+	// real text (not a button id), so this is safe to relay.
+	return strings.TrimSpace(q.Text), q.Media.Kind != ingest.MediaNone
 }
 
 // ── .listgc / .listgroup — owner group list (v1 owner.js:2128). ─────────────
@@ -1286,7 +1328,7 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 		if len(rec.Admins) > 0 {
 			adminRows = make([]string, 0, len(rec.Admins))
 			for _, a := range rec.Admins {
-				adminRows = append(adminRows, uiItem(jidUser(a)))
+				adminRows = append(adminRows, uiItem(groupIdentityOr(a, "anggota")))
 			}
 		}
 		text := uiJoin(
@@ -1295,7 +1337,7 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 				uiFact("ID Grup", rec.JID),
 				uiFact("Topik", topicOr(rec.Topic)),
 				uiFact("Jumlah Member", fmt.Sprintf("%d", rec.Size)),
-				uiFact("Pembuat Grup", jidUserOr(rec.Owner, "Tak diketahui")),
+				uiFact("Pembuat Grup", groupIdentityOr(rec.Owner, "Tak diketahui")),
 				uiFact("Dibuat pada", jakartaDateTime(rec.Created, "2006-01-02 15:04:05")),
 				uiFact("Bot admin", boolMark(rec.IsBotAdmin)),
 			),
@@ -1730,13 +1772,13 @@ func (d *Deps) afkCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("afk save: %w", err)
 		}
 		target := AFKMentionTarget(env)
-		name := AFKDisplayName(env.PushName)
+		name := AFKDisplayName(target, env.PushName)
 		when := groups.FormatJakartaTime(nowMS) + " WIB"
 		// Native mention of the original sender (v1 group.js:836-840 passes
 		// mentions:[sender]); the @token and the ContextInfo target share one
 		// canonical form so the client resolves it to a name instead of digits.
 		if target != "" && d.GroupLister != nil {
-			text := afkSetNotice(name, credits.SplitJIDParts(target).User, reason, when)
+			text := afkSetNotice(name, mention.Token(target), reason, when)
 			if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, []string{target}); err != nil {
 				return err
 			}
@@ -1755,14 +1797,15 @@ func (d *Deps) afkCmd() dispatch.HandlerFunc {
 }
 
 // afkSetNotice renders the AFK confirmation. name is an optional sanitized
-// PushName; user is the canonical mention userpart (empty in the plain fallback).
-func afkSetNotice(name, user, reason, when string) string {
+// PushName; token is the shared mention token ("@user", empty in the plain
+// fallback), never assembled here.
+func afkSetNotice(name, token, reason, when string) string {
 	head := "Sekarang *AFK!*"
 	switch {
-	case name != "" && user != "":
-		head = name + " (@" + user + ") Sekarang *AFK!*"
-	case user != "":
-		head = "@" + user + " Sekarang *AFK!*"
+	case name != "" && token != "":
+		head = name + " (" + token + ") Sekarang *AFK!*"
+	case token != "":
+		head = token + " Sekarang *AFK!*"
 	case name != "":
 		head = name + " Sekarang *AFK!*"
 	}
@@ -1777,20 +1820,14 @@ func AFKMentionTarget(env ingest.Envelope) string {
 	if env.IsGroup && strings.TrimSpace(env.SenderAddress) != "" {
 		raw = env.SenderAddress
 	}
-	key := credits.CanonicalUserJID(raw)
-	if key == "" || !isPersonalJIDKey(key) {
-		return ""
-	}
-	return key
+	return mention.Canonical(raw)
 }
 
 // AFKDisplayName sanitizes a PushName for one AFK notice: no control chars, no
 // '@' (a second mention-looking token), collapsed spaces, bounded length.
-func AFKDisplayName(raw string) string {
+func AFKDisplayName(target, raw string) string {
 	cleaned := strings.Map(func(r rune) rune {
 		switch {
-		case r == '@':
-			return -1
 		case r == '\n' || r == '\r' || r == '\t':
 			return ' '
 		case r < 0x20 || r == 0x7f:
@@ -1798,18 +1835,22 @@ func AFKDisplayName(raw string) string {
 		}
 		return r
 	}, raw)
-	return clampRunes(strings.Join(strings.Fields(cleaned), " "), 40)
+	name := strings.Join(strings.Fields(cleaned), " ")
+	if mention.Label(target, name) != name {
+		return ""
+	}
+	return clampRunes(name, 40)
 }
 
 // AFKBackNotice renders v1's afkBack line (locale id.js:507-508) with an
-// optional readable name. user is the canonical mention userpart; empty means
-// the plain fallback, which never prints a fake @handle.
-func AFKBackNotice(name, user, duration string) string {
+// optional readable name. token is the shared mention token ("@user"); empty
+// means the plain fallback, which never prints a fake @handle.
+func AFKBackNotice(name, token, duration string) string {
 	switch {
-	case name != "" && user != "":
-		return fmt.Sprintf("%s (@%s) balik lagi abis afk selama %s", name, user, duration)
-	case user != "":
-		return groups.AFKBackText(user, duration)
+	case name != "" && token != "":
+		return name + " (" + token + ") balik lagi abis afk selama " + duration
+	case token != "":
+		return groups.AFKBackText(token, duration)
 	case name != "":
 		return name + " balik lagi abis afk selama " + duration
 	default:
@@ -1817,23 +1858,25 @@ func AFKBackNotice(name, user, duration string) string {
 	}
 }
 
-// canonicalMentionTargets maps a member list to canonical personal JIDs, drops
-// non-user/invalid entries and dedupes. It keeps the input order.
-func canonicalMentionTargets(members []string) []string {
-	out := make([]string, 0, len(members))
-	seen := make(map[string]struct{}, len(members))
-	for _, m := range members {
-		key := credits.CanonicalUserJID(m)
-		if key == "" || !isPersonalJIDKey(key) {
-			continue
-		}
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, key)
+// groupIdentityOr renders one group identity, falling back when it has none.
+func groupIdentityOr(jid, fallback string) string {
+	if s := groupIdentityDisplay(jid); s != "" {
+		return s
 	}
-	return out
+	return fallback
+}
+
+// groupIdentityDisplay renders one group identity without a raw LID: a phone
+// JID stays masked (never a mention), anything else uses the shared neutral
+// label. Empty input renders empty.
+func groupIdentityDisplay(jid string) string {
+	if strings.TrimSpace(jid) == "" {
+		return ""
+	}
+	if strings.HasSuffix(strings.ToLower(jid), "@s.whatsapp.net") {
+		return maskJIDUser(jid)
+	}
+	return mention.Label(jid, "")
 }
 
 // jakartaDateTime renders a user-facing timestamp in the schedule zone (WIB)

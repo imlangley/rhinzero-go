@@ -14,6 +14,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -334,6 +335,14 @@ func (w *waAdapter) GroupSnapshot(ctx context.Context, groupJID, viewerJID strin
 // (leaf + participant) is resolved from the dispatch envelope via quoteFor so a
 // mention reply bubbles under the real message, not a fabricated one.
 func (w *waAdapter) SendMentions(ctx context.Context, chatJID, quotedID, quotedSender, text string, mentions []string) error {
+	// Only an admitted hidetag may notify members absent from the body.
+	env, ok := dispatch.ReplyEnvelope(ctx)
+	if ok && env.IsGroup && env.ChatJID == chatJID && quotedID != "" && env.MessageID == quotedID &&
+		(env.Command == "h" || env.Command == "hidetag") {
+		mentions = mention.Targets(mentions)
+	} else {
+		mentions = mention.Visible(text, mentions)
+	}
 	ci := &waE2E.ContextInfo{MentionedJID: mentions}
 	if quote := w.quoteFor(ctx, chatJID, quotedID, quotedSender); quote != nil {
 		// Reuse the shared builder so the quote shape stays owned by wa.

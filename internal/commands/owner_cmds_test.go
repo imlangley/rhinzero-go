@@ -447,6 +447,31 @@ func TestListUserPagesAreBounded(t *testing.T) {
 	}
 }
 
+// TestOwnerListHidesRawLID proves the owner user list shows a phone number bare
+// but never prints an explicit LID's digits (the list path bypasses the PN-only
+// resolver, so it must use the shared display helper).
+func TestOwnerListHidesRawLID(t *testing.T) {
+	h := newOwnerHarness(t)
+	ctx := context.Background()
+	pn := "628111000001@s.whatsapp.net"
+	lid := "30168034869324@lid"
+	for _, jid := range []string{pn, lid} {
+		if _, err := h.db.GetOrCreateProfile(ctx, jid, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := h.reply(ownerEnv("listuser"))
+	if !strings.Contains(out, "628111000001") {
+		t.Fatalf("phone number not shown bare: %q", out)
+	}
+	if strings.Contains(out, "30168034869324") || strings.Contains(out, "@lid") {
+		t.Fatalf("raw LID leaked: %q", out)
+	}
+	if !strings.Contains(out, "anggota (LID)") {
+		t.Fatalf("LID not rendered as neutral label: %q", out)
+	}
+}
+
 func TestListUserRejectsBadPage(t *testing.T) {
 	h := newOwnerHarness(t)
 	for _, arg := range []string{"0", "-2", "abc"} {

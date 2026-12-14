@@ -67,6 +67,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
@@ -517,13 +518,23 @@ func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, err
 			return broadcastDraft{}, &dispatch.UsageError{Message: broadcastEmptyDraft}
 		}
 		caption := cleanBroadcastText(typed)
+		captionJIDs := env.MentionedJIDs
 		if caption == "" {
 			leafText, _ := ingest.ExtractText(inner)
 			caption = cleanBroadcastText(leafText)
+			captionJIDs = ingest.MentionedJIDsOf(raw)
 		}
 		if caption == "" && env.Quoted != nil {
 			caption = cleanBroadcastText(env.Quoted.Text)
+			captionJIDs = ingest.MentionedJIDsOf(env.Quoted.RawQuoted)
 		}
+		if len(caption) > broadcastMaxCaptionBytes {
+			return broadcastDraft{}, &dispatch.UsageError{Message: "caption broadcast kegedean (maks 1 KB)."}
+		}
+		// Neutralize with the caption SOURCE's own mention metadata: a short or
+		// opaque "@abc" is only detectable when its JID is known. The JIDs are
+		// never forwarded to a target, and the result stays inside the same cap.
+		caption = mention.Passive(caption, captionJIDs)
 		if len(caption) > broadcastMaxCaptionBytes {
 			return broadcastDraft{}, &dispatch.UsageError{Message: "caption broadcast kegedean (maks 1 KB)."}
 		}
@@ -531,6 +542,9 @@ func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, err
 		if approved == nil {
 			return broadcastDraft{}, &dispatch.UsageError{Message: broadcastEmptyDraft}
 		}
+		// The source caption may win pickRicherCaption at send time, so it is
+		// neutralized here while its metadata is still available.
+		broadcastPassiveLeafCaption(approved, ingest.MentionedJIDsOf(raw))
 		if size := proto.Size(approved); size > broadcastMaxLeafBytes {
 			return broadcastDraft{}, &dispatch.UsageError{Message: "media broadcast kegedean buat diteruskan."}
 		}
@@ -545,6 +559,7 @@ func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, err
 	}
 
 	text := cleanBroadcastText(typed)
+	textJIDs := env.MentionedJIDs
 	if text == "" && env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaNone {
 		// v1 createTextBroadcastDraft: `text || cht.quoted?.text`. The quote's
 		// own replay provenance (view-once/ephemeral anywhere in its chain) is
@@ -553,6 +568,7 @@ func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, err
 			return broadcastDraft{}, err
 		}
 		text = cleanBroadcastText(env.Quoted.Text)
+		textJIDs = ingest.MentionedJIDsOf(env.Quoted.RawQuoted)
 	}
 	if text == "" {
 		return broadcastDraft{}, &dispatch.UsageError{Message: broadcastUsageHint}
@@ -560,7 +576,29 @@ func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, err
 	if len(text) > broadcastMaxDraftBytes {
 		return broadcastDraft{}, &dispatch.UsageError{Message: "teks broadcast kegedean (maks 4 KB)."}
 	}
+	// Neutralize with the text SOURCE's own mention metadata (typed stanza vs
+	// quoted leaf); no JID is transferred to a target, and the result stays
+	// inside the same cap.
+	text = mention.Passive(text, textJIDs)
+	if len(text) > broadcastMaxDraftBytes {
+		return broadcastDraft{}, &dispatch.UsageError{Message: "teks broadcast kegedean (maks 4 KB)."}
+	}
 	return broadcastDraft{kind: broadcastDraftText, text: text, preview: groupStatusSourcePreview(env.Quoted, text)}, nil
+}
+
+// broadcastPassiveLeafCaption neutralizes the source caption on the approved
+// clone: pickRicherCaption may choose it at send time, and a copied @token must
+// never ping anyone. The source's own mention metadata is passed for detection;
+// nothing is forwarded.
+func broadcastPassiveLeafCaption(leaf *waE2E.Message, jids []string) {
+	switch {
+	case leaf.GetImageMessage() != nil:
+		leaf.ImageMessage.Caption = proto.String(mention.Passive(leaf.ImageMessage.GetCaption(), jids))
+	case leaf.GetVideoMessage() != nil:
+		leaf.VideoMessage.Caption = proto.String(mention.Passive(leaf.VideoMessage.GetCaption(), jids))
+	case leaf.GetDocumentMessage() != nil:
+		leaf.DocumentMessage.Caption = proto.String(mention.Passive(leaf.DocumentMessage.GetCaption(), jids))
+	}
 }
 
 // broadcastIsMediaKind reports whether a store-kind word is a media payload this
@@ -782,12 +820,11 @@ func groupStatusSourcePreview(q *ingest.QuotedMessage, text string) *GroupStatus
 		return nil
 	}
 	p := &GroupStatusPreview{MatchedText: link, PreviewType: waE2E.ExtendedTextMessage_NONE}
-	if title := cleanGroupStatusString(leaf.GetTitle(), groupStatusPreviewTitleCap); title != "" {
-		p.Title = title
-	}
-	if description := cleanGroupStatusString(leaf.GetDescription(), groupStatusPreviewDescriptionCap); description != "" {
-		p.Description = description
-	}
+	// Preview copy is a display surface with no mention list: a copied @number
+	// is passive text, never a tag.
+	jids := leaf.GetContextInfo().GetMentionedJID()
+	p.Title = cleanGroupStatusString(mention.Passive(leaf.GetTitle(), jids), groupStatusPreviewTitleCap)
+	p.Description = cleanGroupStatusString(mention.Passive(leaf.GetDescription(), jids), groupStatusPreviewDescriptionCap)
 	if leaf.PreviewType != nil {
 		p.PreviewType = *leaf.PreviewType
 	}
@@ -844,9 +881,7 @@ func groupStatusSourcePreview(q *ingest.QuotedMessage, text string) *GroupStatus
 		if u := groupStatusURLCandidate(md.GetVideoContentURL()); u != "" {
 			p.MetadataVideoContentURL = u
 		}
-		if caption := cleanGroupStatusString(md.GetVideoContentCaption(), groupStatusPreviewDescriptionCap); caption != "" {
-			p.VideoContentCaption = caption
-		}
+		p.VideoContentCaption = cleanGroupStatusString(mention.Passive(md.GetVideoContentCaption(), jids), groupStatusPreviewDescriptionCap)
 	}
 	// v1 filterExtendedTextPreview refuses a metadata-only matchedText: without
 	// title/description/inline thumb/HQ path there is no card to send.
@@ -1490,7 +1525,7 @@ func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandC
 			MediaKind: sess.draft.mediaKind,
 			Media:     sess.mediaData,
 			MimeType:  sess.mediaMime,
-			Caption:   joinBroadcastCaption(body, footer),
+			Caption:   joinBroadcastCaption(mention.Passive(body, nil), footer),
 			Preview:   sess.draft.preview,
 		}); err != nil {
 			// Inside the batch, any failure yields the batch's single truthful
@@ -1551,23 +1586,36 @@ func broadcastSoundSticker(ctx context.Context, deps *Deps, chatJID string, draf
 // buildBroadcastChatMessage builds one chat-mode broadcast payload
 // (v1 buildChatMessage + buildForwardedContent, broadcastService.js:355-430).
 func buildBroadcastChatMessage(draft broadcastDraft, ownerJID, ownerName string) *waE2E.Message {
-	footer, mention := broadcastFooter(ownerJID, ownerName, broadcastModeChat)
+	footer, ownerMention := broadcastFooter(ownerJID, ownerName, broadcastModeChat)
 	if draft.kind == broadcastDraftText {
+		// The draft text is passive: a copied @number is never a tag, so it is
+		// neutralized unless the owner footer token is the one in view.
+		text := joinBroadcastCaption(mention.Passive(draft.text, nil), footer)
 		msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text: proto.String(joinBroadcastCaption(draft.text, footer)),
+			Text: proto.String(text),
 		}}
-		if mention != "" {
-			msg.ExtendedTextMessage.ContextInfo = &waE2E.ContextInfo{MentionedJID: []string{mention}}
+		if targets := broadcastMentionTargets(ownerMention, text); len(targets) > 0 {
+			msg.ExtendedTextMessage.ContextInfo = &waE2E.ContextInfo{MentionedJID: targets}
 		}
 		return msg
 	}
-	return buildForwardedLeaf(draft, footer, mention)
+	return buildForwardedLeaf(draft, footer, ownerMention)
+}
+
+// broadcastMentionTargets keeps the owner mention ONLY when its @token is
+// visible in the text that actually goes out (exact token, not a prefix). A
+// footer dropped by an audio/sticker leaf therefore leaves no hidden mention.
+func broadcastMentionTargets(jid, text string) []string {
+	if jid == "" {
+		return nil
+	}
+	return mention.Visible(text, []string{jid})
 }
 
 // buildForwardedLeaf deep-copies the source leaf, strips every foreign
 // context/mention, marks it forwarded (v1 forwardingScore +5) and appends the
 // owner footer. The original proto is never mutated.
-func buildForwardedLeaf(draft broadcastDraft, footer, mention string) *waE2E.Message {
+func buildForwardedLeaf(draft broadcastDraft, footer, ownerMention string) *waE2E.Message {
 	if draft.leaf == nil {
 		return nil
 	}
@@ -1581,31 +1629,35 @@ func buildForwardedLeaf(draft broadcastDraft, footer, mention string) *waE2E.Mes
 		ForwardingScore: proto.Uint32(5),
 		IsForwarded:     proto.Bool(true),
 	}
-	if mention != "" {
-		ci.MentionedJID = []string{mention}
-	}
 	switch {
 	case cloned.GetImageMessage() != nil:
+		caption := joinBroadcastCaption(mention.Passive(
+			pickRicherBroadcastCaption(cloned.ImageMessage.GetCaption(), draft.caption), nil), footer)
+		ci.MentionedJID = broadcastMentionTargets(ownerMention, caption)
 		cloned.ImageMessage.ContextInfo = ci
-		cloned.ImageMessage.Caption = proto.String(joinBroadcastCaption(
-			pickRicherBroadcastCaption(cloned.ImageMessage.GetCaption(), draft.caption), footer))
+		cloned.ImageMessage.Caption = proto.String(caption)
 		cloned.ImageMessage.ViewOnce = nil
 	case cloned.GetVideoMessage() != nil:
+		caption := joinBroadcastCaption(mention.Passive(
+			pickRicherBroadcastCaption(cloned.VideoMessage.GetCaption(), draft.caption), nil), footer)
+		ci.MentionedJID = broadcastMentionTargets(ownerMention, caption)
 		cloned.VideoMessage.ContextInfo = ci
-		cloned.VideoMessage.Caption = proto.String(joinBroadcastCaption(
-			pickRicherBroadcastCaption(cloned.VideoMessage.GetCaption(), draft.caption), footer))
+		cloned.VideoMessage.Caption = proto.String(caption)
 		cloned.VideoMessage.ViewOnce = nil
 	case cloned.GetAudioMessage() != nil:
 		// audioMessage carries no caption field, so the footer text is dropped
-		// exactly like v1's `if (caption) message.caption = caption`.
+		// exactly like v1's `if (caption) message.caption = caption`. Without a
+		// visible token the owner mention is dropped with it.
 		cloned.AudioMessage.ContextInfo = ci
 		cloned.AudioMessage.ViewOnce = nil
 	case cloned.GetStickerMessage() != nil:
 		cloned.StickerMessage.ContextInfo = ci
 	case cloned.GetDocumentMessage() != nil:
+		caption := joinBroadcastCaption(mention.Passive(
+			pickRicherBroadcastCaption(cloned.DocumentMessage.GetCaption(), draft.caption), nil), footer)
+		ci.MentionedJID = broadcastMentionTargets(ownerMention, caption)
 		cloned.DocumentMessage.ContextInfo = ci
-		cloned.DocumentMessage.Caption = proto.String(joinBroadcastCaption(
-			pickRicherBroadcastCaption(cloned.DocumentMessage.GetCaption(), draft.caption), footer))
+		cloned.DocumentMessage.Caption = proto.String(caption)
 	default:
 		return nil
 	}
@@ -1632,33 +1684,32 @@ func broadcastCaptionScore(s string) int {
 	return strings.Count(s, "\n")*1000 + len(s)
 }
 
-// broadcastFooter mirrors v1 buildBroadcastFooter. The mention is only emitted
-// for a real phone identity: an @lid is opaque and is never rendered as digits.
+// broadcastFooter mirrors v1 buildBroadcastFooter. The chat footer carries the
+// owner mention only for a real phone identity: an @lid is opaque and is never
+// rendered as digits. A group status has no mention surface, so SWGC renders the
+// safe owner label only (never an @token, never LID digits).
 func broadcastFooter(ownerJID, ownerName string, mode broadcastMode) (string, string) {
-	mention := broadcastOwnerMention(ownerJID)
-	label := strings.TrimSpace(ownerName)
-	if label == "" {
-		label = strings.TrimPrefix(mention, "@")
-		if i := strings.IndexByte(label, '@'); i >= 0 {
-			label = label[:i]
-		}
-	}
 	if mode == broadcastModeSWGC {
-		if label == "" {
-			return "", ""
-		}
-		return "\n\n> _*Broadcast from*_ " + label, ""
+		return "\n\n> _*Broadcast from*_ " + mention.Label(ownerJID, ownerName), ""
 	}
 	// v1 chat mode returns no footer at all without a phone number, so an
 	// opaque @lid owner never renders a digits-looking mention.
-	if mention == "" {
+	ownerMention := broadcastOwnerMention(ownerJID)
+	if ownerMention == "" {
 		return "", ""
 	}
-	return "\n\n> _*Broadcast from*_ @" + strings.TrimSuffix(mention, "@s.whatsapp.net"), mention
+	token := mention.Token(ownerMention)
+	if token == "" {
+		return "", ""
+	}
+	return "\n\n> _*Broadcast from*_ " + token, ownerMention
 }
 
+// broadcastOwnerMention is the PN-only owner identity behind the footer mention.
+// mention.Canonical is explicit-namespace only: a bare value or LID never
+// becomes a phone number here.
 func broadcastOwnerMention(ownerJID string) string {
-	canonical := credits.CanonicalUserJID(ownerJID)
+	canonical := mention.Canonical(ownerJID)
 	if !strings.HasSuffix(canonical, "@s.whatsapp.net") {
 		return ""
 	}
@@ -1909,26 +1960,19 @@ func broadcastTargetLabel(target broadcastTarget) string {
 
 func broadcastDraftLabel(draft broadcastDraft) string {
 	if draft.kind == broadcastDraftText {
-		return truncateBroadcastText(draft.text, 160)
+		return truncateBroadcastText(mention.Passive(draft.text, nil), 160)
 	}
 	label := draft.mediaKind
-	if caption := truncateBroadcastText(draft.caption, 160); caption != "" {
+	if caption := truncateBroadcastText(mention.Passive(draft.caption, nil), 160); caption != "" {
 		label += " + " + caption
 	}
 	return label
 }
 
+// broadcastOwnerLabel is the preview's owner fact: a safe name, never a token,
+// so the preview itself cannot look like a native mention.
 func broadcastOwnerLabel(sess broadcastSession) string {
-	if sess.mode == broadcastModeSWGC {
-		if sess.ownerName != "" {
-			return sess.ownerName
-		}
-		return "-"
-	}
-	if mention := broadcastOwnerMention(sess.ownerJID); mention != "" {
-		return "@" + strings.TrimSuffix(mention, "@s.whatsapp.net")
-	}
-	return "-"
+	return mention.Label(sess.ownerJID, sess.ownerName)
 }
 
 // broadcastFailureLabel keeps the report truthful without echoing a transport

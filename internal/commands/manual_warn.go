@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -233,37 +234,26 @@ func manualWarnReason(raw string) string {
 	return clampRunes(strings.Join(strings.Fields(cleaned), " "), 120)
 }
 
-// warnSafeLabel renders a bounded, sanitized display name; the raw stanza name
-// is never trusted (it could carry '@' or control characters).
-func warnSafeLabel(m GroupMemberName) string {
-	cleaned := strings.Map(func(r rune) rune {
-		switch {
-		case r == '@' || r == '*' || r == '_' || r == '~' || r == '`':
-			return -1
-		case r == '\n' || r == '\r' || r == '\t':
-			return ' '
-		case r < 0x20 || r == 0x7f:
-			return -1
-		}
-		return r
-	}, m.Name)
-	if label := clampRunes(strings.Join(strings.Fields(cleaned), " "), 40); label != "" {
-		return label
-	}
-	return jidUser(m.JID)
-}
-
-// warnSendNotice sends the counted warning as ONE native mention bubble.
+// warnSendNotice sends the counted warning as ONE native mention bubble. The
+// token and target list come from the shared renderer, so the 1/3 notice and
+// the 3/3 prompt tag exactly the same verified identity.
 func (d *Deps) warnSendNotice(ctx context.Context, cc *dispatch.CommandContext, m GroupMemberName, count int, reason string) error {
 	env := cc.Envelope
-	text := fmt.Sprintf("@%s, ini peringatan %d/%d ya. jangan diulang lagi.", jidUser(m.JID), count, store.ManualWarnMax)
-	if reason != "" {
-		text += "\n_alasan: " + reason + "_"
+	say := func(who string) string {
+		text := fmt.Sprintf("%s, ini peringatan %d/%d ya. jangan diulang lagi.", who, count, store.ManualWarnMax)
+		if reason != "" {
+			text += "\n_alasan: " + reason + "_"
+		}
+		return text
 	}
-	if d.GroupLister == nil {
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
+	token := mention.Token(m.JID)
+	targets := mention.Targets([]string{m.JID})
+	if d.GroupLister == nil || token == "" || len(targets) == 0 {
+		// No native mention available: a bare @number without context is not
+		// a mention, so fall back to the safe label.
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, say(mention.Label(m.JID, m.Name)))
 	}
-	if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, []string{m.JID}); err != nil {
+	if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, say(token), targets); err != nil {
 		return fmt.Errorf("warn notice: %w", err)
 	}
 	cc.MarkEffect()
@@ -323,6 +313,38 @@ func (d *Deps) warnCmd() dispatch.HandlerFunc {
 	}
 }
 
+// warnNameIndex maps canonical member JIDs to trusted display names from ONE
+// optional group read; nil when metadata is unavailable. A snapshot is used only
+// when it names this group; use the directory only on adapters without snapshots.
+// GroupMembers is never queried: it carries no names. Never one read per row.
+func (d *Deps) warnNameIndex(ctx context.Context, chatJID string) map[string]string {
+	if d == nil || d.GroupLister == nil {
+		return nil
+	}
+	var members []GroupMemberName
+	if snap, ok := d.GroupLister.(GroupSnapshotter); ok {
+		if s, err := snap.GroupSnapshot(ctx, chatJID, ""); err == nil && warnSameGroup(s.Detail.JID, chatJID) == nil {
+			members = s.Members
+		}
+	} else if dir, ok := d.GroupLister.(GroupMemberDirectory); ok {
+		if m, err := dir.GroupMemberNames(ctx, chatJID); err == nil {
+			members = m
+		}
+	}
+	idx := make(map[string]string, len(members))
+	for _, m := range members {
+		if m.Name == "" {
+			continue
+		}
+		for _, form := range []string{m.JID, m.AltJID} {
+			if c := mention.Canonical(form); c != "" {
+				idx[c] = m.Name
+			}
+		}
+	}
+	return idx
+}
+
 // warnListCmd lists a group's manual warnings with bounded paging.
 func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -359,9 +381,16 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 				"belum ada member yang kena warn manual di grup ini.")
 		}
+		names := d.warnNameIndex(ctx, env.ChatJID)
 		items := []string{uiFact("Total", fmt.Sprintf("%d member", total))}
-		for _, row := range rows {
-			items = append(items, uiItem(fmt.Sprintf("%s — %d/%d", jidUser(row.MemberJID), row.Count, store.ManualWarnMax)))
+		for i, row := range rows {
+			who := mention.Label(row.MemberJID, names[mention.Canonical(row.MemberJID)])
+			if who == "anggota" {
+				// No trusted name: an index keeps rows distinguishable, unlike a
+				// bare number or LID.
+				who = fmt.Sprintf("anggota %d", (page-1)*manualWarnListPage+i+1)
+			}
+			items = append(items, uiItem(fmt.Sprintf("%s — %d/%d", who, row.Count, store.ManualWarnMax)))
 		}
 		if pages > 1 {
 			items = append(items, uiNote(fmt.Sprintf("halaman %d/%d", page, pages)))
@@ -431,9 +460,9 @@ func (d *Deps) warnAdjustCmd(clear bool) dispatch.HandlerFunc {
 		d.warnInvalidate(env, target.JID)
 		if count == 0 {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"warn @"+jidUser(target.JID)+" udah bersih.")
+				"warn "+mention.Label(target.JID, target.Name)+" udah bersih.")
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("warn @%s dikurangi, sekarang %d/%d.", jidUser(target.JID), count, store.ManualWarnMax))
+			fmt.Sprintf("warn %s dikurangi, sekarang %d/%d.", mention.Label(target.JID, target.Name), count, store.ManualWarnMax))
 	}
 }

@@ -232,6 +232,41 @@ func TestDelOwnerRemovesValidTarget(t *testing.T) {
 	}
 }
 
+// TestOwnerFeedbackOmitsRawMentions proves the owner reply never prints a raw
+// @handle: a phone keeps its bare number and an opaque LID is only "anggota (LID)".
+func TestOwnerFeedbackOmitsRawMentions(t *testing.T) {
+	h := newExtraHarness(t)
+	h.seedOwnerConfig([]string{"628111111111@s.whatsapp.net"}, nil)
+	out := h.reply(ingest.Envelope{
+		ChatJID: "c", Command: "addowner", SenderJID: "628111111111@s.whatsapp.net",
+		MentionedJIDs: []string{"6281299998888@s.whatsapp.net", "555000111@lid"},
+	})
+	if strings.Contains(out, "@") {
+		t.Fatalf("reply still prints a raw mention: %q", out)
+	}
+	if !strings.Contains(out, "6281299998888") {
+		t.Fatalf("phone number missing from reply: %q", out)
+	}
+	if strings.Contains(out, "555000111") || !strings.Contains(out, "anggota (LID)") {
+		t.Fatalf("raw LID leaked or not labelled: %q", out)
+	}
+}
+
+// TestDelOwnerEnvHintOmitsRawHandle proves the env-owner refusal also avoids a
+// raw @handle for an opaque LID target.
+func TestDelOwnerEnvHintOmitsRawHandle(t *testing.T) {
+	h := newExtraHarness(t)
+	h.seedOwnerConfig([]string{"628111111111@s.whatsapp.net"}, []string{"555000111@lid"})
+	_, err := h.call(ingest.Envelope{
+		ChatJID: "c", Command: "delowner", SenderJID: "628111111111@s.whatsapp.net",
+		MentionedJIDs: []string{"555000111@lid"},
+	})
+	hint := requireUsage(t, err)
+	if strings.Contains(hint.Message, "@") || strings.Contains(hint.Message, "555000111") {
+		t.Fatalf("env hint leaked raw identity: %q", hint.Message)
+	}
+}
+
 func TestAddOwnerMissingTargetUsage(t *testing.T) {
 	h := newExtraHarness(t)
 	h.seedOwnerConfig([]string{"628111111111@s.whatsapp.net"}, nil)

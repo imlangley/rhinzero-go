@@ -562,9 +562,14 @@ func AFKTaggedText(reason, since string, count, max int) string {
 		reason, since, count, max)
 }
 
-// AFKBackText renders v1 afkBack (locale id.js:507-508).
-func AFKBackText(user, duration string) string {
-	return fmt.Sprintf("@%s balik lagi abis afk selama %s", user, duration)
+// AFKBackText renders v1 afkBack (locale id.js:507-508) with an already-built
+// mention token ("@user"); it never assembles an @handle itself. Empty token
+// means the plain fallback.
+func AFKBackText(token, duration string) string {
+	if token == "" {
+		return "balik lagi abis afk selama " + duration
+	}
+	return token + " balik lagi abis afk selama " + duration
 }
 
 // AFKBanText renders v1 bannedTagAfk (locale id.js:503).
