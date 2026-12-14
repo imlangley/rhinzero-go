@@ -110,10 +110,50 @@ func TestHumanizeEnhanceError(t *testing.T) {
 	if got := HumanizeEnhanceError("something else"); strings.Contains(got, "something else") || !strings.Contains(got, "detail disembunyikan") {
 		t.Fatalf("unknown must be a safe generic label, got %q", got)
 	}
-	// A provider body that echoes the key/private text must never be surfaced.
+	// An unknown failure carries only the safe generic label.
 	leak := "ea4ff-key-SECRET private prompt"
 	if got := HumanizeEnhanceError(leak); strings.Contains(got, "SECRET") || strings.Contains(got, "ea4ff-key") {
 		t.Fatalf("humanize leaked provider body: %q", got)
+	}
+	if got := HumanizeEnhanceError("wink tokens are exhausted"); strings.Contains(strings.ToLower(got), "ganti api key") {
+		t.Fatalf("wink note must not tell the user to replace the API key: %q", got)
+	}
+}
+
+// TestEnhanceFailureIsTypedSafe proves terminal provider failures carry a
+// whitelisted Note via a typed error (including status-only 524 and stream cut)
+// while Error() preserves the safe cause and never echoes provider text.
+func TestEnhanceFailureIsTypedSafe(t *testing.T) {
+	cases := []struct {
+		name       string
+		body       string
+		wantNote   string
+		wantErrSub string
+	}{
+		{"status-524", `{"status":524}` + "\n", "Cloudflare", "Cloudflare"},
+		{"unknown-secret", `{"status":"failed","msg":"secret-key https://provider.invalid"}` + "\n", "detail disembunyikan", "detail disembunyikan"},
+		{"stream-cut", `{"status":"processing","progress":10}` + "\n", "putus koneksi", "without result"},
+		{"completed-no-url", `{"status":"done"}` + "\n", "detail disembunyikan", "without video url"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ScanEnhanceStream(context.Background(), strings.NewReader(tc.body), 1<<20)
+			var ef *EnhanceFailure
+			if !errors.As(err, &ef) {
+				t.Fatalf("err = %v, want typed *EnhanceFailure", err)
+			}
+			if !strings.Contains(ef.Note, tc.wantNote) {
+				t.Fatalf("note = %q, want %q", ef.Note, tc.wantNote)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrSub) {
+				t.Fatalf("err.Error = %q, want %q", err.Error(), tc.wantErrSub)
+			}
+			for _, leak := range []string{"secret-key", "provider.invalid"} {
+				if strings.Contains(ef.Note, leak) || strings.Contains(err.Error(), leak) {
+					t.Fatalf("typed failure leaked %q: note=%q err=%q", leak, ef.Note, err.Error())
+				}
+			}
+		})
 	}
 }
 

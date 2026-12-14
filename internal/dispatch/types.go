@@ -114,6 +114,9 @@ func (e *UsageError) Error() string {
 type FailureNote struct {
 	Note string
 	Err  error
+	// ExplainNoop opts this note into the explicit no-charge sentence on an
+	// actual Noop lease (owner / cost-0). Paid leases keep the real refund text.
+	ExplainNoop bool
 }
 
 // Error implements error.

@@ -586,11 +586,11 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 		displayName = specName
 	}
 	prefix := "proses media gagal."
+	var note *FailureNote
 	var size *media.SizeError
 	hasSize := errors.As(handlerErr, &size)
 	if handlerErr != nil {
 		prefix = fmt.Sprintf("command *%s* gagal diproses.", displayName)
-		var note *FailureNote
 		if errors.As(handlerErr, &note) && strings.TrimSpace(note.Note) != "" {
 			prefix = note.Note
 		} else if hasSize {
@@ -615,6 +615,8 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 		default:
 			msg += fmt.Sprintf(" credit sudah direfund penuh (%d dari %d).", amount, cost)
 		}
+	} else if note != nil && note.ExplainNoop {
+		msg += " credit lu ga dipotong, jadi ga perlu refund."
 	}
 	// Detach from a possibly-canceled request ctx with a short bounded budget:
 	// this is the final financial feedback for an already-admitted command, so

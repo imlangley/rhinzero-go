@@ -139,7 +139,7 @@ func IsEnhanceComplete(ev map[string]any) bool {
 func HumanizeEnhanceError(msg string) string {
 	switch {
 	case rxWinkToken.MatchString(msg):
-		return "provider Wink token abis (sisi Termai/Meitu). bukan bug bot — coba lagi nanti atau ganti API key plan yang masih ada kuota enhance video."
+		return "provider Wink token abis (sisi Termai/Meitu). bukan bug bot — coba lagi nanti."
 	case rxCloudflare524.MatchString(msg):
 		return "provider timeout di Cloudflare (job terlalu lama). coba video lebih pendek (<30s)."
 	case rxStreamCut.MatchString(msg):
@@ -147,6 +147,46 @@ func HumanizeEnhanceError(msg string) string {
 	default:
 		return "provider gagal memproses video (detail disembunyikan). coba video pendek / lagi nanti."
 	}
+}
+
+// EnhanceFailure is a typed terminal provider failure carrying the already-safe
+// user reason separately from its internal cause. Provider text is never kept.
+type EnhanceFailure struct {
+	Note string
+	Err  error
+}
+
+// Error implements error.
+func (e *EnhanceFailure) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Note
+}
+
+// Unwrap exposes the internal cause for errors.Is/As.
+func (e *EnhanceFailure) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func enhanceFailureEvent(ev map[string]any) error {
+	raw := firstString(ev, "msg", "message", "detail", "error")
+	note := HumanizeEnhanceError(raw)
+	if raw == "" && (enhanceStatusIs524(ev["status"]) || enhanceStatusIs524(ev["error_code"])) {
+		note = HumanizeEnhanceError("cloudflare 524")
+	}
+	return &EnhanceFailure{Note: note, Err: errors.New(note)}
+}
+
+func enhanceStatusIs524(v any) bool {
+	n, ok := toFloat(v)
+	return ok && n == 524
 }
 
 // ScanEnhanceStream reads an NDJSON/SSE body until a terminal event and returns
@@ -175,13 +215,15 @@ func ScanEnhanceStream(ctx context.Context, r io.Reader, maxBytes int64) (string
 		for _, ev := range events {
 			sawEvent = true
 			if IsEnhanceFailure(ev) {
-				return "", false, errors.New(HumanizeEnhanceError(
-					firstString(ev, "msg", "message", "detail", "error", "status")))
+				return "", false, enhanceFailureEvent(ev)
 			}
 			if IsEnhanceComplete(ev) {
 				u := PickEnhanceVideoURL(ev)
 				if u == "" {
-					return "", false, errors.New("enhance completed without video url")
+					return "", false, &EnhanceFailure{
+						Note: HumanizeEnhanceError("enhance completed without video url"),
+						Err:  errors.New("enhance completed without video url"),
+					}
 				}
 				return u, true, nil
 			}
@@ -248,7 +290,10 @@ func ScanEnhanceStream(ctx context.Context, r io.Reader, maxBytes int64) (string
 			}
 		}
 	}
-	return "", errors.New("enhance stream ended without result")
+	return "", &EnhanceFailure{
+		Note: HumanizeEnhanceError("stream ended without result"),
+		Err:  errors.New("enhance stream ended without result"),
+	}
 }
 
 // nested walks keys through nested JSON objects, returning nil when any level

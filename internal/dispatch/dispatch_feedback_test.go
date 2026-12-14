@@ -313,6 +313,101 @@ func TestDispatchFailureNoteKeepsRefund(t *testing.T) {
 	}
 }
 
+// TestDispatchFailureNoteNoopStatusIsOptIn proves a handler note stays
+// unchanged on a Noop lease unless FailureNote.ExplainNoop opts in; an opted-in
+// .vhd note states explicitly that no credit was charged/refunded, while the
+// wrapped provider cause stays out of the reply.
+func TestDispatchFailureNoteNoopStatusIsOptIn(t *testing.T) {
+	const note = "provider gagal memproses video (detail disembunyikan). coba video pendek / lagi nanti."
+	const noopStatus = "credit lu ga dipotong, jadi ga perlu refund."
+	for _, tc := range []struct {
+		name        string
+		explainNoop bool
+		wantStatus  bool
+	}{
+		{"default-note-unchanged", false, false},
+		{"opt-in-vhd-status", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
+				return &FailureNote{
+					Note:        note,
+					Err:         errors.New("upstream secret https://provider.example/key=sk-LEAK"),
+					ExplainNoop: tc.explainNoop,
+				}
+			}))
+			env := dmEnv("note-owner", "paid")
+			env.SenderJID = ownerJID
+			if got := p.d.Dispatch(context.Background(), env, time.Now()); got != ResultFailed {
+				t.Fatalf("owner note dispatch = %v, want Failed", got)
+			}
+			if n := p.txCount(t); n != 0 {
+				t.Fatalf("owner wrote %d ledger rows, want 0 (Noop)", n)
+			}
+			if len(p.msgr.replies) != 1 {
+				t.Fatalf("replies = %q, want exactly one note", p.msgr.replies)
+			}
+			reply := p.msgr.replies[0]
+			if !strings.Contains(reply, note) {
+				t.Fatalf("owner reply = %q, want note %q", reply, note)
+			}
+			if got := strings.Contains(reply, noopStatus); got != tc.wantStatus {
+				t.Fatalf("owner reply %q noop-status=%v, want %v", reply, got, tc.wantStatus)
+			}
+			for _, banned := range []string{"credit sudah direfund", "direfund penuh", "dari 1", "provider.example", "sk-LEAK", "https://"} {
+				if strings.Contains(reply, banned) {
+					t.Fatalf("owner reply %q contains banned %q", reply, banned)
+				}
+			}
+		})
+	}
+}
+
+// TestDispatchFailureNotePaidLedgerRefundedTruth proves an opted-in media note
+// on a paid lease still refunds the real lease exactly once, reports the real
+// refund sentence (never the Noop sentence), and the ledger records it.
+func TestDispatchFailureNotePaidLedgerRefundedTruth(t *testing.T) {
+	const note = "provider gagal memproses video (detail disembunyikan). coba video pendek / lagi nanti."
+	p := newPipeline(t, paidRoute(func(_ context.Context, cc *CommandContext) error {
+		cc.MarkMediaFailed()
+		return &FailureNote{
+			Note:        note,
+			Err:         errors.New("cause https://provider.example/key=sk-LEAK"),
+			ExplainNoop: true,
+		}
+	}))
+	p.grantCredits(t, 100)
+	if got := p.d.Dispatch(context.Background(), dmEnv("note-paid", "paid"), time.Now()); got != ResultFailed {
+		t.Fatalf("paid note dispatch = %v, want Failed", got)
+	}
+	status, refunded := p.txStatusAndRefunded(t)
+	cost := p.txCost(t)
+	if status != "refunded" || refunded != cost {
+		t.Fatalf("ledger = status %s refunded %d cost %d, want refunded in full", status, refunded, cost)
+	}
+	if got := p.credits(t); got != 100 {
+		t.Fatalf("credits = %d, want restored 100", got)
+	}
+	if len(p.msgr.replies) != 1 {
+		t.Fatalf("replies = %q, want exactly one outcome", p.msgr.replies)
+	}
+	reply := p.msgr.replies[0]
+	if !strings.Contains(reply, note) || !strings.Contains(reply, "direfund penuh") {
+		t.Fatalf("paid reply = %q, want note plus truthful refund", reply)
+	}
+	if strings.Contains(reply, "credit lu ga dipotong") {
+		t.Fatalf("paid reply %q must not use the Noop sentence", reply)
+	}
+	if strings.Contains(reply, "command *paid* gagal diproses") {
+		t.Fatalf("paid reply kept the generic prefix: %q", reply)
+	}
+	for _, leak := range []string{"provider.example", "sk-LEAK", "https://"} {
+		if strings.Contains(reply, leak) {
+			t.Fatalf("paid reply leaked %q: %q", leak, reply)
+		}
+	}
+}
+
 // TestUserFacingFeedbackUsesTypedAlias proves refund, credit and rate-limit
 // text names the command the user actually typed, not the canonical route.
 func TestUserFacingFeedbackUsesTypedAlias(t *testing.T) {

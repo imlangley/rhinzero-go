@@ -39,6 +39,7 @@ type warnPending struct {
 	alt    string
 	label  string // safe display label captured at prompt time
 	action string // "kick" | "forgive" | "cancel"
+	msgID  string // actual accepted outbound prompt message ID (quote binding)
 	exp    time.Time
 }
 
@@ -90,20 +91,47 @@ func warnStaleError() error {
 	return &dispatch.UsageError{Message: "tombol ini udah nggak berlaku. cek warnlist dulu ya."}
 }
 
-// warnNativeTap rejects a typed ".warn_confirm <token>" even when the token is
-// real: the action must come from the native-flow button the bot sent, with
-// exactly one argument.
+// warnNativeTap rejects typed text even when the token is real: the action
+// must come from a button/list response leaf the inbound normalizer already
+// parsed, with the exact command id. Phones may deliver a quick-reply tap as
+// any ingress response proto; the visible label is never trusted.
 func warnNativeTap(env ingest.Envelope) bool {
 	if len(env.Args) != 1 {
 		return false
 	}
-	nf := env.Raw.GetInteractiveResponseMessage().GetNativeFlowResponseMessage()
-	if nf == nil {
+	text, id := ingest.ExtractText(env.Raw)
+	if text != "" || strings.TrimSpace(id) == "" {
 		return false
 	}
-	_, id := ingest.ExtractText(env.Raw)
 	fields := strings.Fields(id)
 	return len(fields) == 2 && fields[0] == menuPrefix(env.Prefix)+"warn_confirm" && fields[1] == env.Args[0]
+}
+
+// bind attaches the accepted outbound message ID to every sibling token of one
+// prompt. Tokens stay unusable until bound (empty msgID never matches a quote).
+func (t *manualWarnTokens) bind(group, msgID string) bool {
+	if t == nil || strings.TrimSpace(msgID) == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	found := false
+	for _, e := range t.pending {
+		if e.group == group {
+			e.msgID = msgID
+			found = true
+		}
+	}
+	return found
+}
+
+// warnQuoteMatches requires the tap to quote the exact prompt stanza that was
+// actually sent for this token (the phone replies to that prompt).
+func warnQuoteMatches(env ingest.Envelope, e *warnPending) bool {
+	if e == nil || e.msgID == "" || env.Quoted == nil {
+		return false
+	}
+	return env.Quoted.StanzaID != "" && env.Quoted.StanzaID == e.msgID
 }
 
 // drop removes every sibling token of one prompt.
@@ -191,7 +219,7 @@ func (t *manualWarnTokens) take(env ingest.Envelope, token string) (*warnPending
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, ok := t.pending[token]
-	if !ok || e.scope != scope || !time.Now().Before(e.exp) {
+	if !ok || e.scope != scope || !time.Now().Before(e.exp) || !warnQuoteMatches(env, e) {
 		return nil, warnStaleError()
 	}
 	key := warnTargetKey(e.chat, e.target)
@@ -219,7 +247,8 @@ func (d *Deps) warnInvalidate(env ingest.Envelope, target string) {
 // is marked no-retry BEFORE sending and every token is dropped on failure.
 func (d *Deps) warnOffer(ctx context.Context, cc *dispatch.CommandContext, target GroupMemberName, reason string) error {
 	env := cc.Envelope
-	if d.InteractiveSender == nil {
+	idSender, ok := d.InteractiveSender.(InteractiveIDSender)
+	if d.InteractiveSender == nil || !ok {
 		return &dispatch.UsageError{Message: "tombol konfirmasi warn belum tersedia, coba lagi nanti."}
 	}
 	scope := confirmScope(env)
@@ -267,9 +296,18 @@ func (d *Deps) warnOffer(ctx context.Context, cc *dispatch.CommandContext, targe
 		}
 	}
 	dispatch.MarkNoRetry(ctx)
-	if err := d.InteractiveSender.SendInteractive(ctx, env.ChatJID, msg); err != nil {
+	sentID, err := idSender.SendInteractiveID(ctx, env.ChatJID, msg)
+	if err != nil {
 		tokens.drop(group)
 		return fmt.Errorf("warn offer: %w", err)
+	}
+	if strings.TrimSpace(sentID) == "" {
+		tokens.drop(group)
+		return fmt.Errorf("warn offer: interactive send returned no message id")
+	}
+	if !tokens.bind(group, sentID) {
+		tokens.drop(group)
+		return fmt.Errorf("warn offer: confirmation expired before send completed")
 	}
 	cc.MarkEffect()
 	return nil

@@ -313,11 +313,12 @@ func (d *Deps) warnCmd() dispatch.HandlerFunc {
 	}
 }
 
-// warnNameIndex maps canonical member JIDs to trusted display names from ONE
-// optional group read; nil when metadata is unavailable. A snapshot is used only
-// when it names this group; use the directory only on adapters without snapshots.
-// GroupMembers is never queried: it carries no names. Never one read per row.
-func (d *Deps) warnNameIndex(ctx context.Context, chatJID string) map[string]string {
+// warnRosterIndex maps each verified PN/LID form (canonical, device stripped)
+// to its roster member from ONE optional group read; nil when metadata is
+// unavailable. A snapshot is used only when it names this group; use the
+// directory only on adapters without snapshots. GroupMembers is never queried:
+// it carries no names. Never one read per row.
+func (d *Deps) warnRosterIndex(ctx context.Context, chatJID string) map[string]GroupMemberName {
 	if d == nil || d.GroupLister == nil {
 		return nil
 	}
@@ -331,18 +332,38 @@ func (d *Deps) warnNameIndex(ctx context.Context, chatJID string) map[string]str
 			members = m
 		}
 	}
-	idx := make(map[string]string, len(members))
+	idx := make(map[string]GroupMemberName, len(members))
 	for _, m := range members {
-		if m.Name == "" {
-			continue
-		}
 		for _, form := range []string{m.JID, m.AltJID} {
 			if c := mention.Canonical(form); c != "" {
-				idx[c] = m.Name
+				if _, dup := idx[c]; !dup {
+					idx[c] = m
+				}
 			}
 		}
 	}
 	return idx
+}
+
+// warnListIdentity resolves one stored ledger JID to a verified roster member.
+// An active mention uses the roster's primary sendable JID; when mentions are
+// unavailable or the row is unverified it returns only a safe display label.
+func warnListIdentity(rowJID string, idx map[string]GroupMemberName, mentionsOK bool) (label, target string) {
+	m, ok := idx[mention.Canonical(rowJID)]
+	if !ok {
+		return "", ""
+	}
+	if mentionsOK {
+		if token := mention.Token(m.JID); token != "" {
+			if targets := mention.Targets([]string{m.JID}); len(targets) == 1 {
+				return token, targets[0]
+			}
+		}
+	}
+	if name := mention.Label(m.JID, m.Name); name != "anggota" {
+		return name, ""
+	}
+	return "", ""
 }
 
 // warnListCmd lists a group's manual warnings with bounded paging.
@@ -381,13 +402,18 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 				"belum ada member yang kena warn manual di grup ini.")
 		}
-		names := d.warnNameIndex(ctx, env.ChatJID)
+		roster := d.warnRosterIndex(ctx, env.ChatJID)
+		mentionsOK := d.GroupLister != nil
+		targets := make([]string, 0, len(rows))
 		items := []string{uiFact("Total", fmt.Sprintf("%d member", total))}
 		for i, row := range rows {
-			who := mention.Label(row.MemberJID, names[mention.Canonical(row.MemberJID)])
-			if who == "anggota" {
-				// No trusted name: an index keeps rows distinguishable, unlike a
-				// bare number or LID.
+			who, target := warnListIdentity(row.MemberJID, roster, mentionsOK)
+			if target != "" {
+				targets = append(targets, target)
+			}
+			if who == "" {
+				// No verified member/name: an index keeps rows distinguishable,
+				// unlike a bare number or LID.
 				who = fmt.Sprintf("anggota %d", (page-1)*manualWarnListPage+i+1)
 			}
 			items = append(items, uiItem(fmt.Sprintf("%s — %d/%d", who, row.Count, store.ManualWarnMax)))
@@ -395,7 +421,15 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 		if pages > 1 {
 			items = append(items, uiNote(fmt.Sprintf("halaman %d/%d", page, pages)))
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiCard("WARN MANUAL", items...))
+		text := uiCard("WARN MANUAL", items...)
+		if len(targets) > 0 {
+			if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, mention.Targets(targets)); err != nil {
+				return fmt.Errorf("warn list: %w", err)
+			}
+			cc.MarkEffect()
+			return nil
+		}
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
 	}
 }
 

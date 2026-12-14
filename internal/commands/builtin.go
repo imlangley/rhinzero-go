@@ -206,6 +206,13 @@ type InteractiveSender interface {
 	SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error
 }
 
+// InteractiveIDSender is the optional InteractiveSender capability that reports
+// the accepted outbound message ID. A one-tap flow that binds tokens to the
+// actual sent prompt stanza requires it; a sender without it fails closed.
+type InteractiveIDSender interface {
+	SendInteractiveID(ctx context.Context, chatJID string, msg *waE2E.Message) (string, error)
+}
+
 // GroupActionTransport is the WhatsApp group-mutation surface the admin
 // commands drive (v1 client.group.*).
 type GroupActionTransport interface {

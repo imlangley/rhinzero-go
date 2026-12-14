@@ -80,15 +80,27 @@ func (l *warnFakeLister) GroupMemberNames(context.Context, string) ([]GroupMembe
 	return l.members, nil
 }
 
-// warnFakeInteractive records the native confirmation protos.
+// warnFakeInteractive records the native confirmation protos and reports the
+// accepted message ID (bound to the prompt's quote stanza).
 type warnFakeInteractive struct {
 	msgs []*waE2E.Message
+	ids  []string
 	err  error
 }
 
-func (f *warnFakeInteractive) SendInteractive(_ context.Context, _ string, msg *waE2E.Message) error {
+func (f *warnFakeInteractive) SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error {
+	_, err := f.SendInteractiveID(ctx, chatJID, msg)
+	return err
+}
+
+func (f *warnFakeInteractive) SendInteractiveID(_ context.Context, _ string, msg *waE2E.Message) (string, error) {
 	f.msgs = append(f.msgs, msg)
-	return f.err
+	if f.err != nil {
+		return "", f.err
+	}
+	id := fmt.Sprintf("warn-prompt-%d", len(f.msgs))
+	f.ids = append(f.ids, id)
+	return id, nil
 }
 
 // warnKickFailGroups fails the kick while keeping the fake's call log.
@@ -185,8 +197,8 @@ func warnButtons(t *testing.T, msg *waE2E.Message) []warnButton {
 }
 
 // warnTapEnvelope turns one actually-sent button ID into the envelope the real
-// ingest parser produces for a native-flow tap.
-func warnTapEnvelope(t *testing.T, chat, sender, id string) ingest.Envelope {
+// ingest parser produces for a phone tap quoting the prompt stanza.
+func warnTapEnvelope(t *testing.T, chat, sender, id, promptID string) ingest.Envelope {
 	t.Helper()
 	chatJID, err := types.ParseJID(chat)
 	if err != nil {
@@ -202,6 +214,7 @@ func warnTapEnvelope(t *testing.T, chat, sender, id string) ingest.Envelope {
 			ID:            "tap-" + id, PushName: "tapper", Timestamp: time.Now(),
 		},
 		Message: &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+			ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String(promptID)},
 			InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
 				NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
 					ParamsJSON: proto.String(fmt.Sprintf(`{"id":%q}`, id)),
@@ -270,7 +283,7 @@ func TestManualWarnFlow(t *testing.T) {
 		t.Fatalf("buttons = %+v, want Kick/Maafkan/Batal", buttons)
 	}
 
-	kickEnv := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID)
+	kickEnv := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID, it.ids[1])
 	for _, roles := range [][2]bool{{false, true}, {true, false}} {
 		denied := kickEnv
 		denied.MessageID = fmt.Sprintf("denied-%t-%t", roles[0], roles[1])
@@ -294,7 +307,7 @@ func TestManualWarnFlow(t *testing.T) {
 	}
 
 	// The Batal sibling of the SAME prompt is already consumed: no second kick.
-	cancelEnv := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[2].ID)
+	cancelEnv := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[2].ID, it.ids[1])
 	res, msgr = h.warnDispatchEnvelope(t, cancelEnv)
 	if res != dispatch.ResultOK {
 		t.Fatalf("sibling tap = %v, want usage outcome", res)
@@ -375,9 +388,7 @@ func TestManualWarnOfferMentionsTarget(t *testing.T) {
 	}
 }
 
-// TestManualWarnFeedbackLabels proves every passive reply (unwarn/resetwarn/
-// Maafkan/kick/warnlist) renders a safe label instead of a bare @number or LID,
-// adds no mention, and the list still distinguishes members without a name.
+// Adjustment and action feedback stays passive. Only verified list members are tagged.
 func TestManualWarnFeedbackLabels(t *testing.T) {
 	quoted := func() *ingest.QuotedMessage {
 		return &ingest.QuotedMessage{StanzaID: "q", Participant: warnTargetJID}
@@ -453,7 +464,7 @@ func TestManualWarnFeedbackLabels(t *testing.T) {
 				}
 				warnN(t, h, 3)
 				buttons := warnButtons(t, it.msgs[0])
-				res, msgr := h.warnDispatchEnvelope(t, warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[1].ID))
+				res, msgr := h.warnDispatchEnvelope(t, warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[1].ID, it.ids[0]))
 				if res != dispatch.ResultOK || len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], tc.want) {
 					t.Fatalf("forgive = %v replies=%v, want %q", res, msgr.replies, tc.want)
 				}
@@ -466,7 +477,7 @@ func TestManualWarnFeedbackLabels(t *testing.T) {
 		h, _, it := newWarnHarness(t)
 		warnN(t, h, 3)
 		buttons := warnButtons(t, it.msgs[0])
-		res, msgr := h.warnDispatchEnvelope(t, warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID))
+		res, msgr := h.warnDispatchEnvelope(t, warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID, it.ids[0]))
 		if res != dispatch.ResultOK || len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "Target") {
 			t.Fatalf("kick = %v replies=%v, want the safe name", res, msgr.replies)
 		}
@@ -497,8 +508,9 @@ func TestManualWarnFeedbackLabels(t *testing.T) {
 	})
 
 	t.Run("warnlist", func(t *testing.T) {
-		h, _, _ := newWarnHarness(t)
+		h, lister, _ := newWarnHarness(t)
 		warnN(t, h, 1)
+		lister.mentionText, lister.mentionTo = "", nil
 		unknowns := []string{"628999900001@s.whatsapp.net", "628999900002@s.whatsapp.net"}
 		for _, unknown := range unknowns {
 			if _, err := h.deps.DB.ManualWarnAdd(context.Background(), warnGroupJIDStr, unknown, time.Now().UnixMilli()); err != nil {
@@ -506,14 +518,13 @@ func TestManualWarnFeedbackLabels(t *testing.T) {
 			}
 		}
 		res, msgr := h.warnDispatch(t, userJID, "warnlist", "1", nil, nil)
-		if res != dispatch.ResultOK || len(msgr.replies) == 0 {
+		if res != dispatch.ResultOK || len(msgr.replies) != 0 {
 			t.Fatalf("warnlist = %v replies=%v", res, msgr.replies)
 		}
-		got := msgr.replies[0]
-		if !strings.Contains(got, "Target") {
-			t.Fatalf("warnlist = %q, want the safe name", got)
+		got := lister.mentionText
+		if !strings.Contains(got, "@"+jidUser(warnTargetJID)+" — 1/3") || len(lister.mentionTo) != 1 || lister.mentionTo[0] != warnTargetJID {
+			t.Fatalf("warnlist = %q to %v, want one verified target", got, lister.mentionTo)
 		}
-		noPing(t, got)
 		// Unknown members keep distinct indexes instead of a bare number/LID.
 		indexes := map[string]bool{}
 		fields := strings.Fields(got)
@@ -546,7 +557,7 @@ func TestManualWarnForeignAndStale(t *testing.T) {
 	buttons := warnButtons(t, it.msgs[0])
 
 	// Foreign sender: same chat, different requester.
-	foreign := warnTapEnvelope(t, warnGroupJIDStr, warnOtherJID, buttons[0].ID)
+	foreign := warnTapEnvelope(t, warnGroupJIDStr, warnOtherJID, buttons[0].ID, it.ids[0])
 	res, msgr := h.warnDispatchEnvelope(t, foreign)
 	if res != dispatch.ResultOK || len(h.groups.calls) != 0 {
 		t.Fatalf("foreign tap result=%v kicks=%v", res, h.groups.calls)
@@ -562,7 +573,7 @@ func TestManualWarnForeignAndStale(t *testing.T) {
 	if got := warnCount(t, h, warnTargetJID); got != 2 {
 		t.Fatalf("count after unwarn = %d, want 2", got)
 	}
-	stale := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID)
+	stale := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID, it.ids[0])
 	res, _ = h.warnDispatchEnvelope(t, stale)
 	if res != dispatch.ResultOK || len(h.groups.calls) != 0 {
 		t.Fatalf("stale tap result=%v kicks=%v", res, h.groups.calls)
@@ -633,7 +644,7 @@ func TestManualWarnKickFailureKeepsCount(t *testing.T) {
 	buttons := warnButtons(t, it.msgs[0])
 	h.deps.GroupsTransport = &warnKickFailGroups{err: errors.New("kick refused")}
 
-	kickEnv := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID)
+	kickEnv := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID, it.ids[0])
 	res, _ := h.warnDispatchEnvelope(t, kickEnv)
 	if res != dispatch.ResultFailed {
 		t.Fatalf("failed kick = %v, want Failed", res)
@@ -713,7 +724,7 @@ func TestManualWarnCrossAdminStale(t *testing.T) {
 	if len(it.msgs) != 2 {
 		t.Fatalf("offers = %d, want 2", len(it.msgs))
 	}
-	oldKick := warnTapEnvelope(t, warnGroupJIDStr, userJID, oldButtons[0].ID)
+	oldKick := warnTapEnvelope(t, warnGroupJIDStr, userJID, oldButtons[0].ID, it.ids[0])
 	res, msgr := h.warnDispatchEnvelope(t, oldKick)
 	if res != dispatch.ResultOK || len(h.groups.calls) != 0 {
 		t.Fatalf("old prompt kick result=%v calls=%v", res, h.groups.calls)
@@ -724,7 +735,7 @@ func TestManualWarnCrossAdminStale(t *testing.T) {
 
 	// B's Maafkan resets to 0, and no kick ever ran.
 	newButtons := warnButtons(t, it.msgs[1])
-	forgive := warnTapEnvelope(t, warnGroupJIDStr, warnOtherJID, newButtons[1].ID)
+	forgive := warnTapEnvelope(t, warnGroupJIDStr, warnOtherJID, newButtons[1].ID, it.ids[1])
 	if res, _ := h.warnDispatchEnvelope(t, forgive); res != dispatch.ResultOK {
 		t.Fatalf("forgive = %v", res)
 	}
@@ -764,7 +775,7 @@ func TestManualWarnPlainTextAndCancel(t *testing.T) {
 	}
 
 	// The real Batal tap still works because the plain text did not consume it.
-	cancel := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[2].ID)
+	cancel := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[2].ID, it.ids[0])
 	res, msgr = h.warnDispatchEnvelope(t, cancel)
 	if res != dispatch.ResultOK || warnCount(t, h, warnTargetJID) != store.ManualWarnMax {
 		t.Fatalf("cancel result=%v count=%d", res, warnCount(t, h, warnTargetJID))

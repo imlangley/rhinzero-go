@@ -455,6 +455,10 @@ func (m *mediaToolsRegistry) postRaw(ctx context.Context, rawURL string, body []
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16)) //nolint:errcheck // drain for reuse
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, maxResp+1))
 	if err != nil {
 		return nil, fmt.Errorf("read: %w", err)
@@ -507,11 +511,6 @@ func (m *mediaToolsRegistry) openPost(ctx context.Context, rawURL string, body [
 	resp, err := uploadClientFor(m.providerHTTPClient(), m.providerLookup()).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", sanitizeFetchError(err))
-	}
-	if resp.StatusCode != http.StatusOK {
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16)) //nolint:errcheck // drain for reuse
-		resp.Body.Close()
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -818,13 +817,25 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 		if postErr != nil {
 			cc.MarkMediaFailed()
 			if streamCtx.Err() != nil {
-				return fmt.Errorf("video enhance: %w", streamCtx.Err())
+				cause := fmt.Errorf("video enhance: %w", streamCtx.Err())
+				if errors.Is(streamCtx.Err(), context.DeadlineExceeded) {
+					return videoEnhanceFailureNote(videoEnhanceTimeoutNote, cause)
+				}
+				return cause
 			}
-			return fmt.Errorf("video enhance: %w", postErr)
+			if errors.Is(postErr, context.DeadlineExceeded) {
+				return videoEnhanceFailureNote(videoEnhanceTimeoutNote, fmt.Errorf("video enhance: %w", postErr))
+			}
+			if errors.Is(postErr, context.Canceled) {
+				return fmt.Errorf("video enhance: %w", postErr)
+			}
+			return videoEnhancePostFailure(postErr)
 		}
 		if !isPublicHTTPURL(resultURL) {
 			cc.MarkMediaFailed()
-			return errors.New("video enhance: provider mengembalikan URL tidak valid")
+			return videoEnhanceFailureNote(
+				"provider mengembalikan URL video yang tidak valid. coba lagi nanti.",
+				errors.New("video enhance: provider mengembalikan URL tidak valid"))
 		}
 		// The input buffer is unreachable once postVideoEnhance returned, so the
 		// result is fetched with only one payload live. Delivery is the adapter's
@@ -833,11 +844,15 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 		video, err := m.u.ud.fetchGet(ctx, resultURL, media.MaxDownloadBytes, mediaToolAnyRe)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("video enhance download: %w", sanitizeFetchError(err))
+			return videoEnhanceFailureNote(
+				"video hasil enhance gagal diunduh dari provider. coba lagi nanti.",
+				fmt.Errorf("video enhance download: %w", sanitizeFetchError(err)))
 		}
 		if ct := http.DetectContentType(video); !strings.HasPrefix(ct, "video/") {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("video enhance: hasil bukan video (content-type %q)", ct)
+			return videoEnhanceFailureNote(
+				"hasil enhance dari provider bukan video. coba lagi nanti.",
+				fmt.Errorf("video enhance: hasil bukan video (content-type %q)", ct))
 		}
 		if err := m.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "nih, coba bandingin sama yang tadi 👀", video); err != nil {
 			return mediaSendFailed(cc, "video enhance send", err)
@@ -856,7 +871,73 @@ func (m *mediaToolsRegistry) postVideoEnhance(ctx context.Context, endpoint stri
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", videoEnhanceHTTPError(resp)
+	}
 	return relay.ScanEnhanceStream(ctx, resp.Body, media.MaxProviderStreamBytes)
+}
+
+const videoEnhanceTimeoutNote = "provider belum selesai memproses video sampai batas waktu. coba video lebih pendek / lagi nanti."
+
+// videoEnhanceFailureNote builds the safe FailureNote while preserving a typed
+// SizeError as a plain wrapped error so the dispatcher's size.Hint() precedence
+// stays identical to before the FailureNote seam.
+func videoEnhanceFailureNote(note string, err error) error {
+	var size *media.SizeError
+	if errors.As(err, &size) {
+		return err
+	}
+	return &dispatch.FailureNote{Note: note, Err: err, ExplainNoop: true}
+}
+
+func videoEnhancePostFailure(postErr error) error {
+	wrapped := fmt.Errorf("video enhance: %w", postErr)
+	note := relay.HumanizeEnhanceError("")
+	var provider *relay.EnhanceFailure
+	if errors.As(postErr, &provider) && strings.TrimSpace(provider.Note) != "" {
+		note = provider.Note
+	}
+	return videoEnhanceFailureNote(note, wrapped)
+}
+
+// videoEnhanceHTTPError rejects every non-2xx status (3xx included) without
+// echoing provider text: only the known Cloudflare 524 timeout is named; other
+// statuses state the safe HTTP code. The body is read bounded solely to spot
+// JSON 524 fields when needed.
+func videoEnhanceHTTPError(resp *http.Response) error {
+	status := resp.StatusCode
+	if status == 524 {
+		return &relay.EnhanceFailure{
+			Note: relay.HumanizeEnhanceError("cloudflare 524"),
+			Err:  fmt.Errorf("HTTP %d: cloudflare 524", status),
+		}
+	}
+	if status >= 400 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2000))
+		var parsed map[string]any
+		if json.Unmarshal(body, &parsed) == nil &&
+			(enhanceStatusIs524(parsed["status"]) || enhanceStatusIs524(parsed["error_code"])) {
+			return &relay.EnhanceFailure{
+				Note: relay.HumanizeEnhanceError("cloudflare 524"),
+				Err:  fmt.Errorf("HTTP %d: cloudflare 524", status),
+			}
+		}
+	}
+	return &relay.EnhanceFailure{
+		Note: fmt.Sprintf("provider membalas HTTP %d (detail disembunyikan). coba lagi nanti.", status),
+		Err:  fmt.Errorf("HTTP %d", status),
+	}
+}
+
+func enhanceStatusIs524(v any) bool {
+	switch n := v.(type) {
+	case float64:
+		return n == 524
+	case string:
+		return strings.TrimSpace(n) == "524"
+	default:
+		return false
+	}
 }
 
 // ── .removebg / .rbg / .rmbg (tools.js:760) ────────────────────────────────

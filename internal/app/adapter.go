@@ -1501,11 +1501,19 @@ func buildEphemeralToggle(svc *wapkg.Service, botJID string) ephemeral.ToggleFun
 // SendInteractive sends a pre-built interactive proto (list menu) with the
 // biz/bot nodes the payload needs (v1 carousel.js resolveInteractiveNodes).
 func (w *waAdapter) SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error {
+	_, err := w.SendInteractiveID(ctx, chatJID, msg)
+	return err
+}
+
+// SendInteractiveID is SendInteractive returning the accepted stanza ID so a
+// one-tap prompt can bind its tokens to the actual sent message.
+func (w *waAdapter) SendInteractiveID(ctx context.Context, chatJID string, msg *waE2E.Message) (string, error) {
 	extra := interactive.SendRequestExtraOf(parseJID(chatJID), msg)
-	if _, err := w.sendProtoEffect(ctx, parseJID(chatJID), msg, &extra); err != nil {
-		return fmt.Errorf("wa adapter: send interactive: %w", err)
+	res, err := w.sendProtoEffect(ctx, parseJID(chatJID), msg, &extra)
+	if err != nil {
+		return "", fmt.Errorf("wa adapter: send interactive: %w", err)
 	}
-	return nil
+	return string(res.ID), nil
 }
 
 // ephemeralSendHook stamps the resolved ephemeral expiration onto every
