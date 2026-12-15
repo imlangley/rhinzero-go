@@ -254,6 +254,78 @@ func TestFullInventoryMenuChunksToOneTextBubble(t *testing.T) {
 	}
 }
 
+// TestVisibleMenuCategoriesOwnerGroupMatrix pins owner/group visibility across
+// all four combinations and proves filtering never mutates the router catalog.
+func TestVisibleMenuCategoriesOwnerGroupMatrix(t *testing.T) {
+	noop := func(context.Context, *dispatch.CommandContext) error { return nil }
+	reg := dispatch.NewRegistry()
+	for _, spec := range []dispatch.RouteSpec{
+		{Name: "z-public", Category: "umum", Handler: noop},
+		{Name: "a-owner", Category: "owner", OwnerOnly: true, Handler: noop},
+		{Name: "b-group", Category: "group", Handler: noop},
+		{Name: "c-group-owner", Category: "group", OwnerOnly: true, Handler: noop},
+		{Name: "d-hidden", Category: "owner", Hidden: true, Handler: noop},
+	} {
+		if err := reg.Register(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := reg.Freeze()
+	cases := []struct {
+		name         string
+		owner, group bool
+		want         map[string][]string
+	}{
+		{"owner group", true, true, map[string][]string{"group": {"b-group", "c-group-owner"}, "owner": {"a-owner"}, "umum": {"z-public"}}},
+		{"owner private", true, false, map[string][]string{"owner": {"a-owner"}, "umum": {"z-public"}}},
+		{"user group", false, true, map[string][]string{"group": {"b-group"}, "umum": {"z-public"}}},
+		{"user private", false, false, map[string][]string{"umum": {"z-public"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := visibleMenuCategories(router, tc.owner, tc.group)
+			if len(got) != len(tc.want) {
+				t.Fatalf("categories = %+v, want %v", got, tc.want)
+			}
+			for _, cat := range got {
+				names, ok := tc.want[cat.Category]
+				if !ok {
+					t.Fatalf("unexpected category %q", cat.Category)
+				}
+				if len(cat.Commands) != len(names) {
+					t.Fatalf("%s commands = %+v, want %v", cat.Category, cat.Commands, names)
+				}
+				for i, cmd := range cat.Commands {
+					if cmd.Name != names[i] {
+						t.Fatalf("%s order = %+v, want %v", cat.Category, cat.Commands, names)
+					}
+					if !tc.owner && cmd.OwnerOnly {
+						t.Fatalf("owner-only command %q leaked to non-owner", cmd.Name)
+					}
+				}
+			}
+		})
+	}
+	// Owner+group reuses the immutable catalog; a category filter in menu()
+	// must not overwrite its backing array.
+	before := renderMenuList(".", "all", router.Categories())
+	got := visibleMenuCategories(router, true, true)
+	if &got[0] != &router.Categories()[0] {
+		t.Fatal("unfiltered owner+group view must reuse the router catalog")
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: ingest.Envelope{ChatJID: "g@g.us", SenderJID: ownerJID, IsGroup: true, Prefix: ".", Command: "menu", Args: []string{"umum"}},
+		IsOwner:  true,
+		Reply:    &captureMessenger{},
+	}
+	if err := (&Deps{Router: router}).menu()(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	if after := renderMenuList(".", "all", router.Categories()); after != before {
+		t.Fatalf("menu category filter mutated router catalog:\nbefore=%s\nafter=%s", before, after)
+	}
+}
+
 // A media-caption-only send does not pass through the tracked text Reply, so
 // the handler must mark its own delivery effect or the dispatcher would append
 // a generic failure message after the single successful bubble.

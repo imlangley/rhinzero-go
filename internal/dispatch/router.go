@@ -149,7 +149,7 @@ func buildCatalog(routes []CompiledRoute) []CatalogEntry {
 		for _, n := range names {
 			entry.Commands = append(entry.Commands, CommandInfo{
 				Name: cmds[n].Name, Aliases: cmds[n].Aliases,
-				Description: cmds[n].Description,
+				Description: cmds[n].Description, OwnerOnly: cmds[n].OwnerOnly,
 			})
 		}
 		out = append(out, entry)
@@ -163,6 +163,7 @@ type CommandInfo struct {
 	Name        string
 	Aliases     []string
 	Description string
+	OwnerOnly   bool
 }
 
 // CatalogEntry groups one category's commands for .menu.

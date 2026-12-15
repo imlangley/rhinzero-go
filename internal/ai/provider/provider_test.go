@@ -17,6 +17,28 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 )
 
+func TestEmptyCaptionAndToolContent(t *testing.T) {
+	msg := ai.Message{ToolCalls: []ai.ToolCall{{ID: "call_1"}}}
+	if got := string(textOrParts(msg)); got != `""` {
+		t.Fatalf("tool content = %s", got)
+	}
+	msg.ImageInputs = []ai.MediaPart{{URL: "first"}, {URL: "second"}}
+	want := `[{"image_url":{"url":"first"},"type":"image_url"},{"image_url":{"url":"second"},"type":"image_url"},{"text":"","type":"text"}]`
+	if got := string(textOrParts(msg)); got != want {
+		t.Fatalf("vision content = %s", got)
+	}
+}
+
+func TestToolArgumentsObjectBoundary(t *testing.T) {
+	for _, raw := range []string{"", " \n{}\t", `{"a":[null,1e999],"a":{}}`, " ", "\u00a0{}", "{}{}", "null", "[]", "{]"} {
+		var obj map[string]json.RawMessage
+		want := raw == "" || (json.Unmarshal([]byte(raw), &obj) == nil && obj != nil)
+		if got := validToolArguments([]byte(raw)); got != want {
+			t.Errorf("validToolArguments(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
 func testEnv(baseURL string) config.Env {
 	env := config.LoadEnv(func(string) (string, bool) { return "", false })
 	env.APIBaseURL = baseURL

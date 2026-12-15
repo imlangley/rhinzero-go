@@ -102,6 +102,75 @@ func TestUnwrapMessageDepthCap(t *testing.T) {
 	}
 }
 
+// TestNormalizeMixedWrappedLeafOnce proves a mixed wrapper chain within the
+// depth cap is still peeled to the image leaf for media/caption while privacy
+// flags come from the whole chain.
+func TestNormalizeMixedWrappedLeafOnce(t *testing.T) {
+	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Caption:    proto.String(".s"),
+		Mimetype:   proto.String("image/jpeg"),
+		FileLength: proto.Uint64(55),
+	}}
+	wrapped := &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+		DeviceSentMessage: &waE2E.DeviceSentMessage{Message: &waE2E.Message{
+			ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: leaf},
+		}},
+	}}}
+	env, decision, reason := Normalize(msgEvent(groupJID(), userJID("628111"), false, wrapped), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("decision = %v (%s), want next", decision, reason)
+	}
+	if !env.IsViewOnce || env.Raw != leaf || env.Command != "s" ||
+		env.Media.Kind != MediaImage || env.Media.Size != 55 || env.Media.MimeType != "image/jpeg" {
+		t.Fatalf("viewOnce=%v raw=%v cmd=%q media=%+v, want leaf image with .s caption",
+			env.IsViewOnce, env.Raw == leaf, env.Command, env.Media)
+	}
+}
+
+// TestNormalizeDeepChainPreservesRepeatedUnwrap pins the depth-cap contract:
+// once UnwrapMessage stops at maxUnwrapDepth with wrappers remaining, Normalize
+// must keep the old re-unwrap results for text/media/context instead of reading
+// the still-wrapped capped message as a leaf.
+func TestNormalizeDeepChainPreservesRepeatedUnwrap(t *testing.T) {
+	leaf := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Caption:    proto.String(".sticker"),
+		Mimetype:   proto.String("image/jpeg"),
+		FileLength: proto.Uint64(77),
+	}}
+	wrap := func(msg *waE2E.Message, n int) *waE2E.Message {
+		for i := 0; i < n; i++ {
+			msg = &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: msg}}
+		}
+		return msg
+	}
+	// Exactly maxUnwrapDepth wrappers: reaches the leaf directly.
+	env, decision, reason := Normalize(msgEvent(groupJID(), userJID("628111"), false, wrap(leaf, maxUnwrapDepth)), defaultOpts)
+	if decision != DecisionNext || env.Raw != leaf || env.Media.Kind != MediaImage || env.RawText != ".sticker" {
+		t.Fatalf("boundary: decision=%v reason=%s rawLeaf=%v media=%+v text=%q",
+			decision, reason, env.Raw == leaf, env.Media, env.RawText)
+	}
+	// Beyond the cap: Raw stays at the capped wrapper, yet text/media still
+	// resolve through the old repeated unwrap behavior.
+	deep := wrap(leaf, maxUnwrapDepth+2)
+	capped, _ := UnwrapMessage(deep)
+	if capped == leaf {
+		t.Fatal("fixture must exceed maxUnwrapDepth")
+	}
+	env, decision, reason = Normalize(msgEvent(groupJID(), userJID("628111"), false, deep), defaultOpts)
+	if decision != DecisionNext {
+		t.Fatalf("deep decision = %v (%s), want next", decision, reason)
+	}
+	if env.Raw != capped {
+		t.Error("deep Raw should remain the depth-capped message")
+	}
+	if env.RawText != ".sticker" || env.Command != "sticker" {
+		t.Errorf("deep text=%q command=%q, want .sticker/sticker", env.RawText, env.Command)
+	}
+	if env.Media.Kind != MediaImage || env.Media.Size != 77 || env.Media.MimeType != "image/jpeg" {
+		t.Errorf("deep media = %+v, want image/jpeg 77", env.Media)
+	}
+}
+
 // TestUnwrapAudioStickerMessage proves the modern sound-sticker wrapper (Message
 // field 134) is peeled to the sticker leaf, so a quoted sound sticker still
 // classifies as a sticker instead of an empty frame. WhatsApp Web/Android wrap

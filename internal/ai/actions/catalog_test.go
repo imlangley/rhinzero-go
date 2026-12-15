@@ -579,3 +579,47 @@ func TestAIParityActionMenuOptionalMsg(t *testing.T) {
 		t.Errorf("menu schema properties = %+v", schema.Properties)
 	}
 }
+
+// TestBuildSharedObjectPeekPreservesValidation locks the single-parse ref /
+// continue peek against decodeObject's closed-object, duplicate-key and error
+// precedence behavior.
+func TestBuildSharedObjectPeekPreservesValidation(t *testing.T) {
+	req := mustBuild(t, "text2img", `{"args":"cat","ref":" prev ","continue":true,"stage_only":true}`)
+	if req.Ref != "prev" || !req.Continue || !req.ContinueSet || !req.StageOnly {
+		t.Fatalf("valid peek = %+v", req)
+	}
+	req = mustBuild(t, "text2img", `{"args":"cat"}`)
+	if req.Continue || req.ContinueSet {
+		t.Fatalf("omitted continue = %+v", req)
+	}
+	req = mustBuild(t, "text2img", `{"args":"cat","continue":false}`)
+	if req.Continue || !req.ContinueSet {
+		t.Fatalf("explicit continue=false = %+v", req)
+	}
+	// encoding/json keeps the last duplicate key; the shared parse must too.
+	req = mustBuild(t, "text2img", `{"args":"cat","continue":false,"continue":true,"ref":"bogus","ref":"prev"}`)
+	if req.Ref != "prev" || !req.Continue || !req.ContinueSet {
+		t.Fatalf("duplicate keys = %+v", req)
+	}
+	cases := []struct {
+		name, raw, want string
+	}{
+		{"null payload", `null`, "null payload is not allowed"},
+		{"invalid JSON", `{`, "invalid JSON object"},
+		{"trailing", `{"args":"cat","continue":true} {}`, "trailing JSON data"},
+		{"null ref", `{"args":"cat","ref":null}`, "null is not allowed"},
+		{"wrong ref type", `{"args":"cat","ref":123}`, "must be a string"},
+		{"null continue", `{"args":"cat","continue":null}`, "null is not allowed"},
+		{"wrong continue type", `{"args":"cat","continue":"true"}`, "must be a boolean"},
+		{"unknown after peek", `{"args":"cat","ref":"prev","bogus":1}`, "unknown field"},
+		{"unknown precedes field error", `{"args":"cat","ref":123,"bogus":1}`, "unknown field"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := descriptor(t, "text2img").Build(json.RawMessage(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

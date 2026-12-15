@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"path"
 	"regexp"
@@ -131,24 +130,29 @@ type Descriptor struct {
 
 // Build validates raw model JSON and maps it to a Request.
 func (d Descriptor) Build(raw json.RawMessage) (Request, error) {
-	// Keep decodeObject's whitespace-only default, but bound JSON before peeking.
+	// Keep decodeObject's whitespace-only default, but bound JSON before parsing.
 	if len(raw) > MaxPayloadBytes && len(bytes.TrimSpace(raw)) != 0 {
 		return Request{}, fmt.Errorf("payload exceeds %d bytes", MaxPayloadBytes)
 	}
+	// One object decode feeds both composition peeks and closed-field validation.
+	obj, err := decodeRawObject(raw)
+	if err != nil {
+		return Request{}, err
+	}
 	ref := ""
 	if len(d.Consumes) > 0 {
-		ref = peekRef(raw)
+		ref = peekRef(obj)
 	}
 	cont := false
 	contSet := false
 	if d.offersContinue {
-		cont, contSet = peekContinue(raw)
+		cont, contSet = peekContinue(obj)
 	}
 	fields := d.fields
 	if ref != "" && d.refPayload != "" {
 		fields = relaxRequired(d.fields, d.refPayload)
 	}
-	values, err := decodeObject(raw, fields)
+	values, err := decodeFields(obj, fields)
 	if err != nil {
 		return Request{}, err
 	}
@@ -380,25 +384,38 @@ func genField() Field {
 // ── JSON validation ────────────────────────────────────────────────────────
 
 func decodeObject(raw json.RawMessage, fields []Field) (map[string]any, error) {
+	obj, err := decodeRawObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	return decodeFields(obj, fields)
+}
+
+func decodeRawObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
 	if len(raw) > MaxPayloadBytes {
 		return nil, fmt.Errorf("payload exceeds %d bytes", MaxPayloadBytes)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
 	var obj map[string]json.RawMessage
-	if err := dec.Decode(&obj); err != nil {
-		return nil, fmt.Errorf("invalid JSON object: %w", err)
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		// On malformed input distinguish a bad first object from trailing data.
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		if err := dec.Decode(&obj); err != nil {
+			return nil, fmt.Errorf("invalid JSON object: %w", err)
+		}
+		if obj != nil {
+			return nil, errors.New("trailing JSON data")
+		}
 	}
 	if obj == nil {
 		return nil, errors.New("null payload is not allowed")
 	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, errors.New("trailing JSON data")
-	}
+	return obj, nil
+}
+
+func decodeFields(obj map[string]json.RawMessage, fields []Field) (map[string]any, error) {
 	// Field sets are small and schema-fixed; a linear scan avoids one map per
 	// decoded object and keeps the same closed-object rejection.
 	for name := range obj {
@@ -569,13 +586,10 @@ func valueStrings(v any) []string {
 	return out
 }
 
-// peekRef extracts a non-empty "ref" from raw JSON without validating the rest;
-// decodeObject still rejects unknown/malformed fields. A missing ref yields "".
-func peekRef(raw json.RawMessage) string {
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(raw, &obj) != nil {
-		return ""
-	}
+// peekRef extracts a non-empty "ref" from the decoded object without validating
+// the rest; decodeFields still rejects unknown/malformed fields. A missing ref
+// yields "".
+func peekRef(obj map[string]json.RawMessage) string {
 	var s string
 	if json.Unmarshal(obj["ref"], &s) != nil {
 		return ""
@@ -583,14 +597,11 @@ func peekRef(raw json.RawMessage) string {
 	return strings.TrimSpace(s)
 }
 
-// peekContinue extracts the optional producer "continue" opt-in. It only ever
-// turns a producer stage into a next-round handoff; absence is false and is
-// reported as not-set so the engine can auto-continue a media producer.
-func peekContinue(raw json.RawMessage) (bool, bool) {
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(raw, &obj) != nil {
-		return false, false
-	}
+// peekContinue extracts the optional producer "continue" opt-in from the
+// decoded object. It only ever turns a producer stage into a next-round
+// handoff; absence is false and is reported as not-set so the engine can
+// auto-continue a media producer.
+func peekContinue(obj map[string]json.RawMessage) (bool, bool) {
 	var b bool
 	if json.Unmarshal(obj["continue"], &b) != nil {
 		return false, false

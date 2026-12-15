@@ -550,8 +550,8 @@ func TestBenchToolInventory(t *testing.T) {
 		}
 	}
 	inv.Counts.Total = len(inv.Tools)
-	if inv.Counts.Total != 78 || inv.Counts.Bridge != 64 || inv.Counts.Base != 13 || inv.Counts.Lyrics != 1 {
-		t.Fatalf("inventory counts = %+v, want total 78 (64 bridge + 13 base + 1 lyrics)", inv.Counts)
+	if inv.Counts.Total != 79 || inv.Counts.Bridge != 64 || inv.Counts.Base != 14 || inv.Counts.Lyrics != 1 {
+		t.Fatalf("inventory counts = %+v, want total 79 (64 bridge + 14 base + 1 lyrics)", inv.Counts)
 	}
 
 	for _, d := range actions.All() {

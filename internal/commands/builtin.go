@@ -706,33 +706,34 @@ func affinityLabel(st credits.UserCreditStatus) string {
 // ---------- .pricing / .affinity ----------
 
 func (dp *Deps) pricing() dispatch.HandlerFunc {
+	plans := make([]credits.Plan, 0, len(credits.Plans))
+	for _, p := range credits.Plans {
+		if p.Key == "owner" {
+			continue
+		}
+		plans = append(plans, p)
+	}
+	sort.Slice(plans, func(i, j int) bool { return plans[i].Price < plans[j].Price })
+	planRows := make([]string, 0, len(plans))
+	for _, p := range plans {
+		planRows = append(planRows, uiItem(fmt.Sprintf("%s - Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)))
+	}
+	pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
+	for _, p := range credits.TopupPackages {
+		pkgs = append(pkgs, p)
+	}
+	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
+	topupRows := make([]string, 0, len(pkgs))
+	for _, p := range pkgs {
+		topupRows = append(topupRows, uiItem(fmt.Sprintf("%s - Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)))
+	}
+	text := uiJoin(
+		uiCard("PAKET", planRows...),
+		uiCard("TOPUP", topupRows...),
+		uiNote("Topup credit ga ikut reset."),
+	)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		plans := make([]credits.Plan, 0, len(credits.Plans))
-		for _, p := range credits.Plans {
-			if p.Key == "owner" {
-				continue
-			}
-			plans = append(plans, p)
-		}
-		sort.Slice(plans, func(i, j int) bool { return plans[i].Price < plans[j].Price })
-		planRows := make([]string, 0, len(plans))
-		for _, p := range plans {
-			planRows = append(planRows, uiItem(fmt.Sprintf("%s - Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)))
-		}
-		pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
-		for _, p := range credits.TopupPackages {
-			pkgs = append(pkgs, p)
-		}
-		sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
-		topupRows := make([]string, 0, len(pkgs))
-		for _, p := range pkgs {
-			topupRows = append(topupRows, uiItem(fmt.Sprintf("%s - Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)))
-		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, uiJoin(
-			uiCard("PAKET", planRows...),
-			uiCard("TOPUP", topupRows...),
-			uiNote("Topup credit ga ikut reset."),
-		))
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 	}
 }
 

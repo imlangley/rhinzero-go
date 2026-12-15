@@ -71,6 +71,7 @@ type personaFile struct {
 	modTime   time.Time
 	size      int64
 	core      string // SOUL.md only
+	voice     string // compact samples for tool planning
 	capsule   string // IDENTITY.md only: bounded Runtime Capsule
 	operating string // AGENTS.md only: bounded Runtime Constraints
 }
@@ -234,7 +235,10 @@ func (c *PersonaCache) SelfLore(compact bool) string {
 // form.
 func (c *PersonaCache) VoiceSamples(compact bool) string {
 	if pf := c.load(fileSoul); pf != nil {
-		return extractVoiceSamplesSection(pf.content, compact)
+		if compact {
+			return pf.voice
+		}
+		return extractVoiceSamplesSection(pf.content, false)
 	}
 	return ""
 }
@@ -384,6 +388,7 @@ func parsePersona(name, raw string) *personaFile {
 	switch name {
 	case fileSoul:
 		pf.core = ExtractCoreSection(content)
+		pf.voice = extractVoiceSamplesSection(content, true)
 	case fileIdentity:
 		pf.capsule = extractMarkdownSection(content, identityCapsuleHeading, identityCapsuleBytes)
 	case fileAgents:

@@ -248,6 +248,24 @@ func TestIdentityWithoutCapsuleDoesNotFallBackToSOUL(t *testing.T) {
 	}
 }
 
+func TestCompactVoiceSamplesReloadWithSoul(t *testing.T) {
+	dir := t.TempDir()
+	c, err := NewPersonaCache(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.root.Close() })
+	for _, line := range []string{"first", "second longer example"} {
+		body := "# SOUL\n\ncontoh suara:\nuser: " + line + "\nrhin: reply"
+		if err := os.WriteFile(filepath.Join(dir, fileSoul), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.VoiceSamples(true); !strings.Contains(got, line) || got != extractVoiceSamplesSection(body, true) {
+			t.Fatalf("stale or altered compact samples: %q", got)
+		}
+	}
+}
+
 // Cache invalidation must pick up a rewritten IDENTITY capsule.
 func TestPersonaCacheReloadsIdentityCapsule(t *testing.T) {
 	dir := t.TempDir()

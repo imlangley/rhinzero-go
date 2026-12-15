@@ -181,19 +181,27 @@ type wireResponse struct {
 // multimodal parts array when images are attached (vision payload).
 func textOrParts(m ai.Message) json.RawMessage {
 	if len(m.ImageInputs) == 0 {
+		if m.Text == "" && len(m.ToolCalls) != 0 {
+			return json.RawMessage(`""`)
+		}
 		b, _ := json.Marshal(m.Text)
 		return b
 	}
-	parts := make([]map[string]any, 0, len(m.ImageInputs)+1)
-	for _, img := range m.ImageInputs {
-		parts = append(parts, map[string]any{
-			"type": "image_url",
-			"image_url": map[string]string{
-				"url": imageDataURI(img),
-			},
-		})
+	// Keep the old JSON key order and the text part even for an empty caption.
+	type imageURL struct {
+		URL string `json:"url"`
 	}
-	parts = append(parts, map[string]any{"type": "text", "text": m.Text})
+	type part struct {
+		Image *imageURL `json:"image_url,omitempty"`
+		Text  *string   `json:"text,omitempty"`
+		Type  string    `json:"type"`
+	}
+	parts := make([]part, 0, len(m.ImageInputs)+1)
+	for _, img := range m.ImageInputs {
+		parts = append(parts, part{Image: &imageURL{URL: imageDataURI(img)}, Type: "image_url"})
+	}
+	text := m.Text
+	parts = append(parts, part{Text: &text, Type: "text"})
 	b, _ := json.Marshal(parts)
 	return b
 }
@@ -528,8 +536,8 @@ func validToolArguments(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return true
 	}
-	var obj map[string]json.RawMessage
-	return json.Unmarshal(raw, &obj) == nil && obj != nil
+	// Validate the original bytes; trimming first would accept non-JSON space.
+	return json.Valid(raw) && bytes.TrimSpace(raw)[0] == '{'
 }
 
 // postChat performs one /chat/completions POST and returns the bounded body

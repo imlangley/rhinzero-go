@@ -86,7 +86,7 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, dp.activeMenuType(), categories)
 		}
 
-		filtered := categories[:0]
+		filtered := make([]dispatch.CatalogEntry, 0, 1)
 		category := strings.ToLower(strings.TrimSpace(arg))
 		for _, cat := range categories {
 			if strings.EqualFold(cat.Category, category) {
@@ -708,15 +708,22 @@ func (dp *Deps) sendMenuMedia(ctx context.Context, cc *dispatch.CommandContext, 
 }
 
 func visibleMenuCategories(router *dispatch.Router, owner, group bool) []dispatch.CatalogEntry {
-	var visible []dispatch.CatalogEntry
-	for _, cat := range router.Categories() {
+	if owner && group {
+		return router.Categories()
+	}
+	cats := router.Categories()
+	visible := make([]dispatch.CatalogEntry, 0, len(cats))
+	for _, cat := range cats {
 		if strings.EqualFold(cat.Category, "group") && !group {
+			continue
+		}
+		if owner {
+			visible = append(visible, cat)
 			continue
 		}
 		entry := dispatch.CatalogEntry{Category: cat.Category}
 		for _, cmd := range cat.Commands {
-			route, ok := router.Lookup(cmd.Name)
-			if ok && route.Spec.OwnerOnly && !owner {
+			if cmd.OwnerOnly {
 				continue
 			}
 			entry.Commands = append(entry.Commands, cmd)
