@@ -60,6 +60,17 @@ venv/
 *.orig
 *.rej
 
+# Operator-local: never commit these workspace artifacts
+/spikes/
+/plans/
+/dist/
+/deploy/
+/benchmark/
+/benchmarks/
+
+# Any dot-prefixed local directory is local-only.
+.*/
+
 # Throwaway spikes
 /tmp/
 /spikes/
