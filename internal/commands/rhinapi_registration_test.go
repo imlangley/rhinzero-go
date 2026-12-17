@@ -14,13 +14,18 @@ func TestRegisterAllRhinAPIRoutesOnce(t *testing.T) {
 	router := reg.Freeze()
 	for _, name := range []string{
 		"stalk", "cari", "carivideo", "kbbi",
-		"apianime", "apikomik", "apifilm", "apidrama",
+		"anime", "komik", "film", "drama", "apianime", "apikomik", "apifilm", "apidrama",
 		"cuaca", "gempa", "libur", "krl", "tv", "berita", "shalat", "quran", "hadis", "kitab", "alkitab", "islami", "islamic", "lokasi", "bola", "kripto", "primbon", "radio", "random", "qr", "whois", "aksara",
-		"ocr", "deskripsikan", "terjemahkan", "translate", "deteksaiteks", "colorize", "unblur", "clay", "zombie", "baby", "editfilter", "kompresvideo", "subtitleyt", "canvas", "igqc", "ttqc", "textpro", "photooxy", "ephoto360",
-		"kuis", "jawab", "batalkuis", "mlbbapi", "gameapi",
+		"ocr", "deskripsikan", "terjemahkan", "translate", "deteksi", "deteksaiteks", "colorize", "unblur", "clay", "zombie", "baby", "editfilter", "kompresvideo", "subtitleyt", "canvas", "igqc", "ttqc", "textpro", "photooxy", "ephoto360",
+		"kuis", "jawab", "batalkuis", "mlbb", "kataloggame", "mlbbapi", "gameapi",
 	} {
 		if _, ok := router.Lookup(name); !ok {
 			t.Errorf("route %q not registered", name)
+		}
+	}
+	for _, target := range rhinapiStalkTargets {
+		if _, ok := router.Lookup(target.command); !ok {
+			t.Errorf("stalk command %q not registered", target.command)
 		}
 	}
 	if _, ok := router.Lookup("samp"); ok {
@@ -32,7 +37,10 @@ func TestRegisterAllRhinAPIRoutesOnce(t *testing.T) {
 			catalogNames[command.Name] = true
 		}
 	}
-	for _, name := range []string{"stalk", "carivideo", "apianime", "cuaca", "ocr", "baby", "canvas"} {
+	for _, name := range []string{
+		"carivideo", "anime", "komik", "film", "drama", "mlbb", "kataloggame", "deteksi",
+		"cektiktok", "cekmlbb", "cekstumbleguys", "cuaca", "ocr", "baby", "canvas",
+	} {
 		if !catalogNames[name] {
 			t.Errorf("route %q missing from menu catalog", name)
 		}
@@ -44,6 +52,11 @@ func TestRegisterAllRhinAPIRoutesOnce(t *testing.T) {
 		}
 		if found != 1 {
 			t.Errorf("canonical route %q registered %d times", name, found)
+		}
+	}
+	for _, name := range []string{"stalk", "apianime", "mlbbapi", "gameapi", "deteksaiteks"} {
+		if catalogNames[name] {
+			t.Errorf("legacy/alias route %q must stay out of the menu catalog", name)
 		}
 	}
 }

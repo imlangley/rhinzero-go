@@ -101,7 +101,7 @@ func TestRhinAPIInfoWireRoutesAndProviderMetadata(t *testing.T) {
 		{"lokasi", "/v1/info/place", map[string]string{"mode": "city", "q": "Jakarta"}, `{"items":[{"name":"Jakarta"}]}`, "Jakarta"},
 		{"bola", "/v1/info/football", map[string]string{"mode": "live"}, `{"items":[{"title":"A 1-0 B"}]}`, "A 1-0 B"},
 		{"kripto", "/v1/info/crypto", map[string]string{"q": "bitcoin"}, `{"items":[{"title":"BTC"}]}`, "bukan nasihat investasi"},
-		{"primbon", "/v1/info/primbon", map[string]string{"type": "zodiak"}, `{"type":"zodiak","text":"Capricorn"}`, "Capricorn"},
+		{"primbon", "/v1/info/primbon", map[string]string{"type": "zodiak", "date": "1990-01-01"}, `{"type":"zodiak","text":"Capricorn"}`, "Capricorn"},
 		{"radio", "/v1/radio/stations", map[string]string{"tag": "news"}, `{"source":"otakudesu-community","stations":[{"name":"Radio","stream_url":"https://radio.example/stream"}]}`, "otakudesu-community"},
 		{"random", "/v1/random/item", map[string]string{"source": "anime-quote"}, `{"source":"provider","title":"Quote","text":"Teks quote"}`, "Teks quote"},
 		{"whois", "/v1/tools/whois", map[string]string{"domain": "example.com"}, `{"domain":"example.com","registrar":"Registrar"}`, "Registrar"},
@@ -197,7 +197,7 @@ func infoArgs(name string) []string {
 	case "kripto":
 		return []string{"bitcoin"}
 	case "primbon":
-		return []string{"--type", "zodiak"}
+		return []string{"--type", "zodiak", "--date", "1990-01-01"}
 	case "radio":
 		return []string{"--tag", "news"}
 	case "random":

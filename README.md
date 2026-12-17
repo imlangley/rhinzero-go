@@ -41,7 +41,9 @@ Check `./dist/rhinzero -version`, or hit `http://localhost:8080/health` once run
 `RHINAPI_BASE_URL` and `RHINAPI_API_KEY` configure the standalone capability
 gateway, independently of RhinAI's `RHIN_API_BASE_URL` / `RHIN_API_KEY`. Set the
 gateway URL explicitly; neither its URL nor its key inherits another provider's
-settings. A blank URL disables the gateway without a startup network probe.
+settings. A blank URL disables the gateway without a startup network probe;
+migrated commands then report the feature unavailable (for example
+`fitur ini belum aktif...` or `RhinAPI belum tersedia.`).
 The key is optional only when the gateway itself permits keyless access; use
 authenticated HTTPS for remote access or a trusted same-host loopback endpoint.
 

@@ -43,6 +43,9 @@ type gameDataItem struct {
 	Subtitle string          `json:"subtitle"`
 	Poster   string          `json:"poster"`
 	URL      string          `json:"url"`
+	Type     string          `json:"type"`
+	Rating   string          `json:"rating"`
+	Day      string          `json:"day"`
 	Fields   []gameDataField `json:"fields"`
 }
 
@@ -55,12 +58,16 @@ func (item *gameDataItem) UnmarshalJSON(data []byte) error {
 		Subtitle string                     `json:"subtitle"`
 		Poster   string                     `json:"poster"`
 		URL      string                     `json:"url"`
+		Type     string                     `json:"type"`
+		Rating   string                     `json:"rating"`
+		Day      string                     `json:"day"`
 		Fields   map[string]json.RawMessage `json:"fields"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	item.ID, item.Title, item.Subtitle, item.Poster, item.URL = raw.ID, raw.Title, raw.Subtitle, raw.Poster, raw.URL
+	item.Type, item.Rating, item.Day = raw.Type, raw.Rating, raw.Day
 	keys := make([]string, 0, len(raw.Fields))
 	for k := range raw.Fields {
 		keys = append(keys, k)
@@ -93,37 +100,41 @@ type gameDataResponse struct {
 	Items  []gameDataItem `json:"items"`
 }
 
-// Actual service field names: jere MLBB uses roles/lanes/win_rate/pick_rate/
-// ban_rate (jere_extra.go:673); public catalog uses the keys below.
+// Field names below mirror live payloads (2026-12-17 probe): MLBB items carry
+// rating/day plus fields{score,ban_rate,...}; catalog sources use their own
+// provider field names (dragonball maxki/ki, giveaway worth, free-game
+// developer) rather than guessed aliases.
 var gameDataFieldsAllowed = map[string][]string{
-	"build":      {"roles", "lanes", "win_rate", "pick_rate", "ban_rate"},
-	"counter":    {"roles", "lanes", "win_rate", "pick_rate", "ban_rate"},
-	"tier":       {"tier", "roles", "lanes", "win_rate", "pick_rate", "ban_rate"},
-	"equipment":  {"build", "items", "emblem", "battle_spell", "spell"},
-	"synergy":    {"synergy", "roles", "lanes", "win_rate"},
-	"damage":     {"damage", "category", "score", "win_rate"},
-	"pokemon":    {"types", "abilities", "height", "weight"},
-	"dragonball": {"race", "affiliation", "ki", "transformation"},
-	"giveaway":   {"platforms", "end_date", "value", "type"},
-	"free-game":  {"genre", "platform", "release_date", "publisher"},
+	"build":      {"roles", "lanes", "win_rate", "pick_rate", "ban_rate", "damage", "category", "score"},
+	"counter":    {"roles", "lanes", "win_rate", "pick_rate", "ban_rate", "damage", "category", "score"},
+	"tier":       {"roles", "lanes", "win_rate", "pick_rate", "ban_rate", "damage", "category", "score"},
+	"equipment":  {"roles", "lanes", "win_rate", "pick_rate", "ban_rate", "damage", "category", "score"},
+	"synergy":    {"roles", "lanes", "win_rate", "pick_rate", "ban_rate", "damage", "category", "score"},
+	"damage":     {"roles", "lanes", "win_rate", "pick_rate", "ban_rate", "damage", "category", "score"},
+	"pokemon":    {"types", "abilities", "height", "weight", "base_experience", "stats"},
+	"dragonball": {"race", "affiliation", "gender", "ki", "maxki"},
+	"giveaway":   {"platforms", "end_date", "worth", "type", "status", "users"},
+	"free-game":  {"genre", "platform", "release_date", "publisher", "developer"},
 }
 
-// RegisterRhinAPIGameDataCommands registers .mlbbapi and .gameapi.
-// Cost is parent-owned; noarg static mode/source pickers are free because they
+// RegisterRhinAPIGameDataCommands registers .mlbb and .kataloggame (legacy
+// .mlbbapi/.gameapi stay as hidden aliases).// Cost is parent-owned; noarg static mode/source pickers are free because they
 // make no service call and return an empty UsageError after successful delivery
 // to suppress billed-usage accounting.
 func RegisterRhinAPIGameDataCommands(reg *dispatch.Registry, deps *Deps) error {
 	g := &rhinAPIGameData{deps: deps}
 	for _, spec := range []dispatch.RouteSpec{
 		{
-			Name:         "mlbbapi",
+			Name:         "mlbb",
+			Aliases:      []string{"mlbbapi"},
 			Category:     "games",
 			Description:  "Data MLBB: build/counter/tier/equipment/synergy/damage",
 			FreeMenuArgs: []string{""},
 			Handler:      g.mlbbCmd(),
 		},
 		{
-			Name:         "gameapi",
+			Name:         "kataloggame",
+			Aliases:      []string{"gameapi"},
 			Category:     "games",
 			Description:  "Katalog game: pokemon/dragonball/giveaway/free-game",
 			FreeMenuArgs: []string{""},
@@ -160,18 +171,21 @@ func (g *rhinAPIGameData) mlbbCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		args := strings.Fields(strings.TrimSpace(cc.Envelope.RawArgs))
 		if len(args) == 0 {
-			return g.showPicker(ctx, cc, "MODE MLBB", gameDataMLBBModes, "mlbbapi")
+			return g.showPicker(ctx, cc, "MODE MLBB", gameDataMLBBModes, "mlbb")
 		}
 		if err := g.ready(ctx); err != nil {
 			return err
 		}
 		mode := strings.ToLower(args[0])
 		if !containsGameDataValue(gameDataMLBBModes, mode) {
-			return &dispatch.UsageError{Message: "mode mlbbapi: " + strings.Join(gameDataMLBBModes, "/")}
+			return &dispatch.UsageError{Message: "mode mlbb: " + strings.Join(gameDataMLBBModes, "/")}
 		}
 		q, _, err := gameDataQuery(args[1:], nil)
 		if err != nil {
 			return err
+		}
+		if q == "" && (mode == "build" || mode == "counter" || mode == "synergy") {
+			return &dispatch.UsageError{Message: "mode " + mode + " butuh nama hero/query. Contoh: .mlbb " + mode + " layla"}
 		}
 		params := url.Values{"mode": {mode}}
 		if q != "" {
@@ -189,18 +203,24 @@ func (g *rhinAPIGameData) gameCatalogCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		args := strings.Fields(strings.TrimSpace(cc.Envelope.RawArgs))
 		if len(args) == 0 {
-			return g.showPicker(ctx, cc, "SUMBER GAME", gameDataCatalogSources, "gameapi")
+			return g.showPicker(ctx, cc, "SUMBER GAME", gameDataCatalogSources, "kataloggame")
 		}
 		if err := g.ready(ctx); err != nil {
 			return err
 		}
 		source := strings.ToLower(args[0])
 		if !containsGameDataValue(gameDataCatalogSources, source) {
-			return &dispatch.UsageError{Message: "sumber gameapi: " + strings.Join(gameDataCatalogSources, "/")}
+			return &dispatch.UsageError{Message: "sumber kataloggame: " + strings.Join(gameDataCatalogSources, "/")}
 		}
 		q, platform, err := gameDataQuery(args[1:], gameDataPlatforms)
 		if err != nil {
 			return err
+		}
+		if q != "" && source != "pokemon" && source != "dragonball" {
+			return &dispatch.UsageError{Message: "kataloggame: query hanya untuk source pokemon dan dragonball."}
+		}
+		if platform != "" && source != "giveaway" && source != "free-game" {
+			return &dispatch.UsageError{Message: "kataloggame: --platform hanya untuk source giveaway dan free-game."}
 		}
 		params := url.Values{"source": {source}}
 		if q != "" {
@@ -233,12 +253,12 @@ func gameDataQuery(args []string, platformValues []string) (q, platform string, 
 			continue
 		}
 		if seenPlatform || platformValues == nil || i+1 >= len(args) {
-			return "", "", &dispatch.UsageError{Message: "gameapi: --platform " + strings.Join(gameDataPlatforms, "|")}
+			return "", "", &dispatch.UsageError{Message: "kataloggame: --platform " + strings.Join(gameDataPlatforms, "|")}
 		}
 		seenPlatform = true
 		platform = strings.ToLower(args[i+1])
 		if !containsGameDataValue(platformValues, platform) {
-			return "", "", &dispatch.UsageError{Message: "gameapi: --platform " + strings.Join(gameDataPlatforms, "|")}
+			return "", "", &dispatch.UsageError{Message: "kataloggame: --platform " + strings.Join(gameDataPlatforms, "|")}
 		}
 		i++
 	}
@@ -366,6 +386,13 @@ func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
 	if subtitle := gameDataClean(item.Subtitle, 200); subtitle != "" {
 		row += " " + clampRunes(subtitle, 160)
 	}
+	for _, fact := range []struct{ label, value string }{
+		{"jenis", item.Type}, {"rating", item.Rating}, {"grup", item.Day},
+	} {
+		if value := gameDataClean(fact.value, gameDataMaxValue); !rhinapiPlaceholderValue(value) {
+			row += "\n  " + uiFact(fact.label, clampRunes(value, 160))
+		}
+	}
 	shown := 0
 	for _, f := range item.Fields {
 		if shown >= gameDataMaxFields {
@@ -375,7 +402,7 @@ func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
 			continue
 		}
 		value := gameDataClean(f.Value, gameDataMaxValue)
-		if value == "" {
+		if rhinapiPlaceholderValue(value) {
 			continue
 		}
 		row += "\n  " + uiFact(f.Key, clampRunes(value, 160))

@@ -40,7 +40,7 @@ const (
 	ocrUsage        = "reply/attach gambar dengan caption `.ocr` buat baca teks di gambar"
 	describeUsage   = "reply/attach gambar dengan caption `.deskripsikan` buat dapet deskripsi gambar"
 	translateUsage  = "cara pake: `.terjemahkan <id|en|ja|ko|ar|zh|ms|es|fr|de> <teks>`\ncontoh: `.terjemahkan en halo dunia`"
-	detectTextUsage = "cara pake: `.deteksaiteks <teks>` buat cek apakah teks ditulis AI"
+	detectTextUsage = "cara pake: `.deteksi <teks>` buat cek apakah teks ditulis AI"
 	colorizeUsage   = "reply/attach gambar dengan caption `.colorize` buat pewarnaan otomatis"
 	unblurUsage     = "reply/attach gambar dengan caption `.unblur` buat pertajam gambar"
 	clayUsage       = "reply/attach gambar dengan caption `.clay` buat efek tanah liat"
@@ -66,7 +66,7 @@ func RegisterRhinAPIMediaCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "ocr", Category: "media", Description: "OCR teks pada gambar", Handler: m.aiTextCmd("ocr", ocrUsage)},
 		{Name: "deskripsikan", Category: "media", Description: "Deskripsikan gambar", Handler: m.aiTextCmd("describe", describeUsage)},
 		{Name: "terjemahkan", Aliases: []string{"translate"}, Category: "media", Description: "Terjemahkan teks", Handler: m.translateCmd()},
-		{Name: "deteksaiteks", Category: "media", Description: "Deteksi teks AI pada teks", Handler: m.detectTextCmd()},
+		{Name: "deteksi", Aliases: []string{"deteksaiteks"}, Category: "media", Description: "Deteksi teks AI pada teks", Handler: m.detectTextCmd()},
 
 		{Name: "colorize", Category: "media", Description: "Colorize gambar", Handler: m.imageEditCmd("colorize", colorizeUsage)},
 		{Name: "unblur", Category: "media", Description: "Unblur gambar", Handler: m.imageEditCmd("unblur", unblurUsage)},

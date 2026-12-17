@@ -1,4 +1,5 @@
-// rhinapi_research.go — R7 RhinAPI research commands (.stalk/.cari/.carivideo/.kbbi).
+// rhinapi_research.go — R7 RhinAPI research commands (.cek<platform> profiles,
+// legacy hidden .stalk, .cari/.carivideo/.kbbi).
 //
 // This file is deliberately self-contained: the parent owns registration into
 // the live runtime and the price map. Only the four bounded capabilities in
@@ -40,12 +41,54 @@ const (
 	rhinapiResearchMaxWordRunes     = 64
 )
 
+const (
+	rhinapiStalkArgsUsername = iota
+	rhinapiStalkArgsGameID
+	rhinapiStalkArgsGameZoneOptional
+	rhinapiStalkArgsGameZoneRequired
+)
+
+type rhinapiStalkTarget struct {
+	platform string
+	command  string
+	label    string
+	argsHint string
+	argKind  int
+}
+
+// rhinapiStalkTargets is the one source of truth for the split per-platform
+// profile commands, legacy .stalk compatibility and menu/help text. Social
+// platforms take a username only; game platforms take an ID (plus zone when
+// the provider accepts one) so a zone can never be sent to a social lookup.
+var rhinapiStalkTargets = []rhinapiStalkTarget{
+	{platform: "tiktok", command: "cektiktok", label: "TikTok", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "instagram", command: "cekinstagram", label: "Instagram", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "twitter", command: "cektwitter", label: "Twitter/X", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "github", command: "cekgithub", label: "GitHub", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "youtube", command: "cekyoutube", label: "YouTube", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "discord", command: "cekdiscord", label: "Discord", argsHint: "<id>", argKind: rhinapiStalkArgsUsername},
+	{platform: "mlbb", command: "cekmlbb", label: "MLBB", argsHint: "<id> <zone>", argKind: rhinapiStalkArgsGameZoneRequired},
+	{platform: "facebook", command: "cekfacebook", label: "Facebook", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "roblox", command: "cekroblox", label: "Roblox", argsHint: "<username|id>", argKind: rhinapiStalkArgsUsername},
+	{platform: "freefire", command: "cekfreefire", label: "Free Fire", argsHint: "<id> [zone]", argKind: rhinapiStalkArgsGameZoneOptional},
+	{platform: "pinterest", command: "cekpinterest", label: "Pinterest", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "threads", command: "cekthreads", label: "Threads", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "spotify", command: "cekspotify", label: "Spotify", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
+	{platform: "genshin", command: "cekgenshin", label: "Genshin Impact", argsHint: "<uid> [server]", argKind: rhinapiStalkArgsGameZoneOptional},
+	{platform: "hok", command: "cekhok", label: "Honor of Kings", argsHint: "<id> [zone]", argKind: rhinapiStalkArgsGameZoneOptional},
+	{platform: "coc", command: "cekcoc", label: "Clash of Clans", argsHint: "<tag>", argKind: rhinapiStalkArgsGameID},
+	{platform: "8ballpool", command: "cek8ballpool", label: "8 Ball Pool", argsHint: "<id>", argKind: rhinapiStalkArgsGameID},
+	{platform: "stumbleguys", command: "cekstumbleguys", label: "Stumble Guys", argsHint: "<id>", argKind: rhinapiStalkArgsGameID},
+}
+
 var (
-	rhinapiResearchPlatforms = []string{
-		"tiktok", "instagram", "twitter", "github", "youtube", "discord",
-		"mlbb", "facebook", "roblox", "freefire", "pinterest", "threads",
-		"spotify", "genshin", "hok", "coc", "8ballpool", "stumbleguys",
-	}
+	rhinapiResearchPlatforms = func() []string {
+		out := make([]string, 0, len(rhinapiStalkTargets))
+		for _, target := range rhinapiStalkTargets {
+			out = append(out, target.platform)
+		}
+		return out
+	}()
 	rhinapiResearchCatalogSources = []string{
 		"spotify", "soundcloud", "applemusic", "recipe", "npm", "pypi",
 		"device", "font", "sticker", "job", "chord", "sound",
@@ -94,6 +137,7 @@ type rhinapiResearchProfile struct {
 	Following rhinapiResearchScalar `json:"following"`
 	Level     rhinapiResearchScalar `json:"level"`
 	Region    string                `json:"region"`
+	Server    string                `json:"server"`
 	Verified  rhinapiResearchScalar `json:"verified"`
 }
 
@@ -180,10 +224,21 @@ func RegisterRhinAPIResearchCommands(reg *dispatch.Registry, deps *Deps) error {
 	cariFree := append([]string{""}, rhinapiResearchCatalogSources...)
 	videoFree := append([]string{""}, rhinapiResearchVideoSources...)
 	specs := []dispatch.RouteSpec{
-		{Name: "stalk", FreeMenuArgs: stalkFree, Handler: rhinapiStalkHandler(deps)},
+		// Hidden legacy route keeps `.stalk <platform> ...` and the AI action
+		// working; the visible catalog lists the unambiguous per-platform words.
+		{Name: "stalk", Category: "profil", Hidden: true, FreeMenuArgs: stalkFree, Handler: rhinapiStalkHandler(deps)},
 		{Name: "cari", FreeMenuArgs: cariFree, Handler: rhinapiCariHandler(deps)},
 		{Name: "carivideo", FreeMenuArgs: videoFree, Handler: rhinapiCariVideoHandler(deps)},
 		{Name: "kbbi", Handler: rhinapiKBBIHandler(deps)},
+	}
+	for _, target := range rhinapiStalkTargets {
+		specs = append(specs, dispatch.RouteSpec{
+			Name:         target.command,
+			Category:     "profil",
+			Description:  "Profil publik " + target.label,
+			FreeMenuArgs: []string{""},
+			Handler:      rhinapiStalkTargetHandler(deps, target),
+		})
 	}
 	for _, spec := range specs {
 		if err := reg.Register(spec); err != nil {
@@ -191,6 +246,19 @@ func RegisterRhinAPIResearchCommands(reg *dispatch.Registry, deps *Deps) error {
 		}
 	}
 	return nil
+}
+
+func rhinapiStalkTargetByPlatform(platform string) (rhinapiStalkTarget, bool) {
+	for _, target := range rhinapiStalkTargets {
+		if target.platform == platform {
+			return target, true
+		}
+	}
+	return rhinapiStalkTarget{}, false
+}
+
+func rhinapiStalkUsage(prefix string, target rhinapiStalkTarget) string {
+	return prefix + target.command + " " + target.argsHint
 }
 
 func rhinapiResearchClient(deps *Deps) (*rhinapi.Client, error) {
@@ -216,52 +284,85 @@ func rhinapiStalkHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("PILIH PLATFORM", prefix+"stalk <platform> <username> [zone]", "stalk", rhinapiResearchPlatforms)
+			pages := rhinapiStalkLegacyMenuPages()
 			if err := picker.Show(ctx, cc, "Stalk RhinAPI", pages); err != nil {
 				return err
 			}
 			return &dispatch.UsageError{}
 		}
-		if len(args) == 1 && rhinapiResearchContains(rhinapiResearchPlatforms, strings.ToLower(strings.TrimSpace(args[0]))) {
-			return &dispatch.UsageError{Message: prefix + "stalk <platform> <username> [zone]"}
+		target, ok := rhinapiStalkTargetByPlatform(strings.ToLower(strings.TrimSpace(args[0])))
+		if !ok {
+			if len(args) == 1 {
+				return &dispatch.UsageError{Message: "Platform tidak dikenal. Ketik " + prefix + "stalk untuk daftar perintah."}
+			}
+			return &dispatch.UsageError{Message: "Platform tidak dikenal. Format: " + prefix + "stalk <platform> <username|id> [zone]"}
 		}
-		if len(args) < 2 || len(args) > 3 {
-			return &dispatch.UsageError{Message: "Format: " + prefix + "stalk <platform> <username> [zone]"}
+		if len(args) == 1 {
+			return &dispatch.UsageError{Message: "Format: " + rhinapiStalkUsage(prefix, target)}
 		}
-		platform := strings.ToLower(strings.TrimSpace(args[0]))
-		username := strings.TrimSpace(args[1])
-		zone := ""
-		if len(args) == 3 {
-			zone = strings.TrimSpace(args[2])
-		}
-		if !rhinapiResearchContains(rhinapiResearchPlatforms, platform) || !rhinapiResearchASCII(platform) ||
-			!rhinapiResearchHandle(username, rhinapiResearchMaxUsernameRunes) ||
-			(zone != "" && !rhinapiResearchHandle(zone, rhinapiResearchMaxZoneRunes)) {
-			return &dispatch.UsageError{Message: "Platform atau username tidak valid."}
-		}
-		picker, err := rhinapiResearchPicker(deps)
-		if err != nil {
-			return err
-		}
-		client, err := rhinapiResearchClient(deps)
-		if err != nil {
-			return err
-		}
-		params := url.Values{"platform": {platform}, "username": {username}}
-		if zone != "" {
-			params.Set("zone", zone)
-		}
-		var payload rhinapiResearchProfile
-		meta, err := client.Get(ctx, rhinapiResearchCapabilityProfile, params, rhinapiResearchMaxOutputBytes, &payload)
-		if err != nil {
-			return fmt.Errorf("stalk: %w", err)
-		}
-		pages, err := rhinapiResearchProfilePages(payload, meta.Provider)
-		if err != nil {
-			return rhinapiResearchPageError(err)
-		}
-		return picker.Show(ctx, cc, "Stalk RhinAPI", pages)
+		return rhinapiStalkLookup(ctx, cc, deps, target, args[1:])
 	}
+}
+
+func rhinapiStalkTargetHandler(deps *Deps, target rhinapiStalkTarget) dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		return rhinapiStalkLookup(ctx, cc, deps, target, cc.Envelope.Args)
+	}
+}
+
+func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, target rhinapiStalkTarget, args []string) error {
+	prefix := menuPrefix(cc.Envelope.Prefix)
+	hint := rhinapiStalkUsage(prefix, target)
+	switch target.argKind {
+	case rhinapiStalkArgsUsername, rhinapiStalkArgsGameID:
+		if len(args) != 1 {
+			return &dispatch.UsageError{Message: "Format: " + hint}
+		}
+	case rhinapiStalkArgsGameZoneOptional:
+		if len(args) < 1 || len(args) > 2 {
+			return &dispatch.UsageError{Message: "Format: " + hint}
+		}
+	case rhinapiStalkArgsGameZoneRequired:
+		if len(args) != 2 {
+			return &dispatch.UsageError{Message: "Format: " + hint + " (zone wajib)"}
+		}
+	default:
+		return &dispatch.UsageError{Message: "Format: " + hint}
+	}
+	username := strings.TrimSpace(args[0])
+	zone := ""
+	if len(args) == 2 {
+		zone = strings.TrimSpace(args[1])
+	}
+	if target.platform == "coc" {
+		username = strings.TrimPrefix(username, "#")
+	}
+	if !rhinapiResearchHandle(username, rhinapiResearchMaxUsernameRunes) ||
+		(zone != "" && !rhinapiResearchHandle(zone, rhinapiResearchMaxZoneRunes)) {
+		return &dispatch.UsageError{Message: "Username, ID, atau zona tidak valid. Format: " + hint}
+	}
+	picker, err := rhinapiResearchPicker(deps)
+	if err != nil {
+		return err
+	}
+	client, err := rhinapiResearchClient(deps)
+	if err != nil {
+		return err
+	}
+	params := url.Values{"platform": {target.platform}, "username": {username}}
+	if zone != "" {
+		params.Set("zone", zone)
+	}
+	var payload rhinapiResearchProfile
+	meta, err := client.Get(ctx, rhinapiResearchCapabilityProfile, params, rhinapiResearchMaxOutputBytes, &payload)
+	if err != nil {
+		return fmt.Errorf("stalk %s: %w", target.platform, err)
+	}
+	pages, err := rhinapiResearchProfilePages(target, payload, meta.Provider)
+	if err != nil {
+		return rhinapiResearchPageError(err)
+	}
+	return picker.Show(ctx, cc, "Stalk "+target.label, pages)
 }
 
 func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
@@ -509,10 +610,30 @@ func rhinapiResearchPage(heading string, rows []string, choices []RhinAPIChoice)
 	return RhinAPIPage{Body: body, Choices: choices}, nil
 }
 
-func rhinapiResearchProfilePages(profile rhinapiResearchProfile, provider string) ([]RhinAPIPage, error) {
+func rhinapiStalkLegacyMenuPages() []RhinAPIPage {
+	var pages []RhinAPIPage
+	for start := 0; start < len(rhinapiStalkTargets); start += rhinapiResearchMenuRows {
+		end := start + rhinapiResearchMenuRows
+		if end > len(rhinapiStalkTargets) {
+			end = len(rhinapiStalkTargets)
+		}
+		choices := make([]RhinAPIChoice, 0, end-start)
+		for _, target := range rhinapiStalkTargets[start:end] {
+			choices = append(choices, RhinAPIChoice{Title: target.command, Command: target.command, RawArgs: ""})
+		}
+		pages = append(pages, RhinAPIPage{
+			Body:    uiCard("PILIH PLATFORM", uiCommand("Pilih platform di bawah, lalu kirim username/ID sesuai format.")),
+			Choices: choices,
+		})
+	}
+	return pages
+}
+
+func rhinapiResearchProfilePages(target rhinapiStalkTarget, profile rhinapiResearchProfile, provider string) ([]RhinAPIPage, error) {
+	bio := rhinapiResearchRealText(profile.Bio)
 	fields := []string{
-		profile.Platform, profile.Username, profile.Name, profile.Bio,
-		profile.Region, string(profile.Followers), string(profile.Following),
+		profile.Platform, profile.Username, profile.Name, bio,
+		profile.Region, profile.Server, string(profile.Followers), string(profile.Following),
 		string(profile.Level), string(profile.Verified), provider,
 	}
 	for _, field := range fields {
@@ -521,8 +642,9 @@ func rhinapiResearchProfilePages(profile rhinapiResearchProfile, provider string
 		}
 	}
 	if profile.Platform == "" && profile.Username == "" && profile.AvatarURL == "" &&
-		profile.Name == "" && profile.Bio == "" && profile.Followers == "" &&
-		profile.Following == "" && profile.Level == "" && profile.Region == "" && profile.Verified == "" {
+		profile.Name == "" && bio == "" && profile.Followers == "" &&
+		profile.Following == "" && profile.Level == "" && profile.Region == "" &&
+		profile.Server == "" && profile.Verified == "" {
 		return nil, errResearchEmpty
 	}
 	avatarURL, err := rhinapiResearchPublicURL(profile.AvatarURL)
@@ -542,6 +664,9 @@ func rhinapiResearchProfilePages(profile rhinapiResearchProfile, provider string
 	if profile.Region != "" {
 		rows = append(rows, uiFact("region", profile.Region))
 	}
+	if profile.Server != "" {
+		rows = append(rows, uiFact("server", profile.Server))
+	}
 	if profile.Followers != "" {
 		rows = append(rows, uiFact("pengikut", string(profile.Followers)))
 	}
@@ -557,17 +682,37 @@ func rhinapiResearchProfilePages(profile rhinapiResearchProfile, provider string
 	if avatarURL != "" {
 		rows = append(rows, uiFact("avatar", avatarURL))
 	}
-	if profile.Bio != "" {
-		rows = append(rows, uiFact("bio", profile.Bio))
+	if bio != "" {
+		rows = append(rows, uiFact("bio", bio))
 	}
 	if provider != "" {
 		rows = append(rows, uiFact("penyedia", provider))
 	}
-	page, err := rhinapiResearchPage("STALK RHINAPI", rows, nil)
+	heading := "STALK " + strings.ToUpper(target.platform)
+	if heading == "STALK " {
+		heading = "STALK RHINAPI"
+	}
+	page, err := rhinapiResearchPage(heading, rows, nil)
 	if err != nil {
 		return nil, err
 	}
 	return []RhinAPIPage{page}, nil
+}
+
+// rhinapiResearchRealText drops the service's empty-slot credit (and generic
+// "unknown" filler) so it is never presented as real metadata.
+func rhinapiResearchRealText(value string) string {
+	value = strings.TrimSpace(value)
+	if rhinapiPlaceholderValue(value) {
+		return ""
+	}
+	return value
+}
+
+// rhinapiPlaceholderValue reports provider filler values that carry no fact.
+func rhinapiPlaceholderValue(value string) bool {
+	value = strings.TrimSpace(value)
+	return value == "" || strings.EqualFold(value, "unknown") || strings.EqualFold(value, "by rhinzu")
 }
 
 func rhinapiResearchItemPages(heading, source, provider, hint string, items []rhinapiResearchItem) ([]RhinAPIPage, error) {
@@ -705,7 +850,7 @@ func rhinapiResearchFieldFacts(fields rhinapiResearchFields) []rhinapiResearchFa
 	}
 	var facts []rhinapiResearchFact
 	for _, pair := range pairs {
-		if value := strings.TrimSpace(string(pair.value)); value != "" {
+		if value := strings.TrimSpace(string(pair.value)); !rhinapiPlaceholderValue(value) {
 			facts = append(facts, rhinapiResearchFact{label: pair.label, value: value})
 		}
 	}
@@ -730,16 +875,16 @@ func rhinapiResearchVideoPages(provider, hint string, items []rhinapiResearchVid
 		}
 		var rows []string
 		for index, item := range items[start:end] {
-			author := item.Author
+			author := rhinapiResearchRealText(string(item.Author))
 			if author == "" {
-				author = item.Fields.Author
+				author = rhinapiResearchRealText(string(item.Fields.Author))
 			}
 			duration := item.Duration
 			if duration == "" {
 				duration = item.Fields.Duration
 			}
 			for _, field := range []string{
-				item.Title, item.URL, item.Poster, string(author), string(duration),
+				item.Title, item.URL, item.Poster, author, string(duration),
 				string(item.Fields.Source),
 			} {
 				if field != "" && !rhinapiResearchField(field) {

@@ -10,10 +10,10 @@ import (
 // Aliases share their canonical command and are intentionally not duplicated.
 var rhinapiExpectedCommands = map[string]string{
 	"rhinapi_stalk": "stalk", "rhinapi_cari": "cari", "rhinapi_carivideo": "carivideo", "rhinapi_kbbi": "kbbi", "rhinapi_carigambar": "carigambar",
-	"rhinapi_catalog_anime": "apianime", "rhinapi_catalog_komik": "apikomik", "rhinapi_catalog_film": "apifilm", "rhinapi_catalog_drama": "apidrama",
-	"rhinapi_mlbbapi": "mlbbapi", "rhinapi_gameapi": "gameapi", "rhinapi_kuis": "kuis", "rhinapi_jawab": "jawab", "rhinapi_batalkuis": "batalkuis",
+	"rhinapi_catalog_anime": "anime", "rhinapi_catalog_komik": "komik", "rhinapi_catalog_film": "film", "rhinapi_catalog_drama": "drama",
+	"rhinapi_mlbbapi": "mlbb", "rhinapi_gameapi": "kataloggame", "rhinapi_kuis": "kuis", "rhinapi_jawab": "jawab", "rhinapi_batalkuis": "batalkuis",
 	"rhinapi_info_cuaca": "cuaca", "rhinapi_info_gempa": "gempa", "rhinapi_info_libur": "libur", "rhinapi_info_krl": "krl", "rhinapi_info_tv": "tv", "rhinapi_info_berita": "berita", "rhinapi_info_shalat": "shalat", "rhinapi_info_quran": "quran", "rhinapi_info_hadis": "hadis", "rhinapi_info_kitab": "kitab", "rhinapi_info_islami": "islami", "rhinapi_info_lokasi": "lokasi", "rhinapi_info_bola": "bola", "rhinapi_info_kripto": "kripto", "rhinapi_info_primbon": "primbon", "rhinapi_info_radio": "radio", "rhinapi_info_random": "random", "rhinapi_info_whois": "whois", "rhinapi_info_aksara": "aksara", "rhinapi_info_qr": "qr",
-	"rhinapi_media_ocr": "ocr", "rhinapi_media_describe": "deskripsikan", "rhinapi_media_translate": "terjemahkan", "rhinapi_media_detect_text": "deteksaiteks", "rhinapi_media_colorize": "colorize", "rhinapi_media_unblur": "unblur", "rhinapi_media_clay": "clay", "rhinapi_media_zombie": "zombie", "rhinapi_media_baby": "baby", "rhinapi_media_editfilter": "editfilter", "rhinapi_media_compress_video": "kompresvideo", "rhinapi_media_subtitle_youtube": "subtitleyt", "rhinapi_media_canvas": "canvas", "rhinapi_media_igqc": "igqc", "rhinapi_media_ttqc": "ttqc", "rhinapi_media_textpro": "textpro", "rhinapi_media_photooxy": "photooxy", "rhinapi_media_ephoto360": "ephoto360", "rhinapi_threads": "threadsdl",
+	"rhinapi_media_ocr": "ocr", "rhinapi_media_describe": "deskripsikan", "rhinapi_media_translate": "terjemahkan", "rhinapi_media_detect_text": "deteksi", "rhinapi_media_colorize": "colorize", "rhinapi_media_unblur": "unblur", "rhinapi_media_clay": "clay", "rhinapi_media_zombie": "zombie", "rhinapi_media_baby": "baby", "rhinapi_media_editfilter": "editfilter", "rhinapi_media_compress_video": "kompresvideo", "rhinapi_media_subtitle_youtube": "subtitleyt", "rhinapi_media_canvas": "canvas", "rhinapi_media_igqc": "igqc", "rhinapi_media_ttqc": "ttqc", "rhinapi_media_textpro": "textpro", "rhinapi_media_photooxy": "photooxy", "rhinapi_media_ephoto360": "ephoto360", "rhinapi_threads": "threadsdl",
 }
 
 func rhinapiActions() []Descriptor {
@@ -68,14 +68,14 @@ func rhinapiActions() []Descriptor {
 		"film":  {"search", "list", "detail", "sources"},
 		"drama": {"search", "trending", "latest", "recommended", "detail"},
 	}
-	catalogCmd := map[string]string{"anime": "apianime", "komik": "apikomik", "film": "apifilm", "drama": "apidrama"}
+	catalogCmd := map[string]string{"anime": "anime", "komik": "komik", "film": "film", "drama": "drama"}
 	for _, key := range []string{"anime", "komik", "film", "drama"} {
 		fields := []Field{msgField(), enumField("op", "registered operation", true, catalogOps[key]...), boundedText("q", "search/trailer text when required", false, qmax), boundedText("id", "item ID where operation requires it", false, 128), boundedText("url", "public item URL where operation permits it", false, 512), boundedText("source", "registered source where operation permits it", false, 64), boundedText("platform", "registered drama platform where operation permits it", false, 32), boundedText("mode", "registered list mode where operation permits it", false, 32), boundedText("day", "supported schedule day", false, 16), boundedText("chapter", "comic chapter ID where required", false, 64), boundedText("server", "server filter where supported", false, 64), boundedText("title", "title where operation requires it", false, 128), boundedText("episode", "episode where operation requires it", false, 32), boundedText("season", "season where supported", false, 32)}
 		d = append(d, action("rhinapi_catalog_"+key, catalogCmd[key], "Run a registered catalog operation only; item/episode data availability depends on the provider.", always, catalogArgs, fields...))
 	}
 	d = append(d,
-		action("rhinapi_mlbbapi", "mlbbapi", "Look up Mobile Legends data with a finite mode; no gameplay/session action.", always, joined("mode", "query"), msgField(), enumField("mode", "MLBB mode", true, "build", "counter", "tier", "equipment", "synergy", "damage"), boundedText("query", "hero or query", false, 64)),
-		action("rhinapi_gameapi", "gameapi", "Search supported game catalog metadata; SAMP is not available.", always, gameCatalogArgs, msgField(), enumField("source", "game catalog source", true, "pokemon", "dragonball", "giveaway", "free-game"), boundedText("query", "optional search text", false, 64), enumField("platform", "optional platform filter", false, "steam", "pc", "epic", "all")),
+		action("rhinapi_mlbbapi", "mlbb", "Look up Mobile Legends data with a finite mode; no gameplay/session action.", always, joined("mode", "query"), msgField(), enumField("mode", "MLBB mode", true, "build", "counter", "tier", "equipment", "synergy", "damage"), boundedText("query", "hero or query", false, 64)),
+		action("rhinapi_gameapi", "kataloggame", "Search supported game catalog metadata; SAMP is not available.", always, gameCatalogArgs, msgField(), enumField("source", "game catalog source", true, "pokemon", "dragonball", "giveaway", "free-game"), boundedText("query", "optional search text", false, 64), enumField("platform", "optional platform filter", false, "steam", "pc", "epic", "all")),
 		action("rhinapi_kuis", "kuis", "Start one registered quiz type; answer/cancel are separate actions.", always, joined("type"), msgField(), enumField("type", "quiz type", true, "family100", "tebakgambar", "tebaklontong", "tebakbendera", "asahotak", "tebakkata", "tebakkalimat", "tebakkimia", "tebaklogo", "surah", "siapakahaku", "tebakhewan", "tebaklirik", "lengkapikalimat", "maths", "cc-sd", "tebaktebakan", "tebakgame", "karakter-freefire", "tebakkartun", "tebakheroml", "tebakjkt", "tebaklagu", "tekateki", "susunkata", "kabupaten", "tebakwarna", "tebakbenda", "tebakemoji")),
 		action("rhinapi_jawab", "jawab", "Submit a free-text answer to the current quiz in this chat.", always, text, msgField(), boundedText("text", "answer", true, 200)))
 
@@ -114,7 +114,7 @@ func rhinapiActions() []Descriptor {
 		{"ocr", "ocr", "Read text only from an explicitly supplied attached/quoted image.", imageEligible, []Field{msgField()}, image},
 		{"describe", "deskripsikan", "Describe an explicitly supplied attached/quoted image.", imageEligible, []Field{msgField()}, image},
 		{"translate", "terjemahkan", "Translate user text to a supported target language.", always, []Field{msgField(), enumField("language", "target language", true, "id", "en", "ja", "ko", "ar", "zh", "ms", "es", "fr", "de"), boundedText("text", "translation text", true, 1000)}, joined("language", "text")},
-		{"detect_text", "deteksaiteks", "Classify explicitly supplied text for AI-generated indicators; not proof of authorship.", always, []Field{msgField(), boundedText("text", "text to classify", true, 1000)}, text},
+		{"detect_text", "deteksi", "Classify explicitly supplied text for AI-generated indicators; not proof of authorship.", always, []Field{msgField(), boundedText("text", "text to classify", true, 1000)}, text},
 		{"colorize", "colorize", "Colorize an explicitly supplied image.", imageEligible, []Field{msgField()}, image},
 		{"unblur", "unblur", "Attempt restoration on an explicitly supplied image.", imageEligible, []Field{msgField()}, image},
 		{"clay", "clay", "Apply clay style to an explicitly supplied image.", imageEligible, []Field{msgField()}, image},

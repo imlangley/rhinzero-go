@@ -267,7 +267,7 @@ func parseAPIDownload(data apiDownloadData, platform Platform, provider string) 
 // as an actual upstream title or author.
 func apiRealText(value string) string {
 	value = strings.TrimSpace(value)
-	if strings.EqualFold(value, "by rhinzu") {
+	if strings.EqualFold(value, "by rhinzu") || strings.EqualFold(value, "unknown") {
 		return ""
 	}
 	return value
@@ -301,11 +301,36 @@ func apiNumber(value any) float64 {
 			return f
 		}
 	case string:
-		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f > 0 {
+		s := strings.TrimSpace(v)
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
 			return f
+		}
+		if seconds, ok := apiClockSeconds(s); ok {
+			return seconds
 		}
 	}
 	return 0
+}
+
+// apiClockSeconds parses provider duration strings such as "3:33" or
+// "1:02:03" into seconds for the canonical metadata shape.
+func apiClockSeconds(value string) (float64, bool) {
+	parts := strings.Split(strings.TrimSpace(value), ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+	var total float64
+	for _, part := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		total = total*60 + float64(n)
+	}
+	if total <= 0 {
+		return 0, false
+	}
+	return total, true
 }
 
 func apiStatistics(value any) (views, likes int64) {

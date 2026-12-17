@@ -260,7 +260,7 @@ func BenchmarkRhinAPIPerfMediaNew(b *testing.B) {
 			}, 1, 1},
 		{"detect_text", func(h *mediaPerfHarness) dispatch.HandlerFunc { return newM(h).detectTextCmd() },
 			func(h *mediaPerfHarness) *dispatch.CommandContext {
-				return h.cc("deteksaiteks", ingest.MediaNone, "benchmark teks")
+				return h.cc("deteksi", ingest.MediaNone, "benchmark teks")
 			}, 1, 1},
 		{"edit_filter", func(h *mediaPerfHarness) dispatch.HandlerFunc { return newM(h).imageEditCmd("filter", editFilterUsage) },
 			func(h *mediaPerfHarness) *dispatch.CommandContext {

@@ -38,7 +38,7 @@ func gameDataDeps(t *testing.T, transport http.RoundTripper) (*Deps, *captureMes
 func gameDataCC(raw string, msgr dispatch.ReplyMessenger) *dispatch.CommandContext {
 	return &dispatch.CommandContext{
 		Envelope: ingest.Envelope{
-			ChatJID: userJID, SenderJID: userJID, Command: "gameapi", RawArgs: raw,
+			ChatJID: userJID, SenderJID: userJID, Command: "kataloggame", RawArgs: raw,
 		},
 		Reply: msgr,
 	}
@@ -50,13 +50,15 @@ func TestRhinAPIGameDataRegistration(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	router := reg.Freeze()
-	for _, name := range []string{"mlbbapi", "gameapi"} {
+	for _, name := range []string{"mlbb", "kataloggame", "mlbbapi", "gameapi"} {
 		route, ok := router.Lookup(name)
 		if !ok || route.Spec.Handler == nil {
 			t.Fatalf("route %q missing", name)
 		}
-		if len(route.Spec.FreeMenuArgs) != 1 || route.Spec.FreeMenuArgs[0] != "" {
-			t.Fatalf("route %q FreeMenuArgs = %v, want only the no-fetch noarg", name, route.Spec.FreeMenuArgs)
+		if name == "mlbb" || name == "kataloggame" {
+			if len(route.Spec.FreeMenuArgs) != 1 || route.Spec.FreeMenuArgs[0] != "" {
+				t.Fatalf("route %q FreeMenuArgs = %v, want only the no-fetch noarg", name, route.Spec.FreeMenuArgs)
+			}
 		}
 	}
 	if err := RegisterRhinAPIGameDataCommands(dispatch.NewRegistry(), &Deps{}); err != nil {
@@ -72,16 +74,16 @@ func TestRhinAPIGameDataModesAndSources(t *testing.T) {
 		route   string
 		params  map[string]string
 	}{
-		{"mlbb build", "mlbbapi", "build fanny", "/v1/games/mlbb", map[string]string{"mode": "build", "q": "fanny"}},
-		{"mlbb counter", "mlbbapi", "counter", "/v1/games/mlbb", map[string]string{"mode": "counter"}},
-		{"mlbb tier", "mlbbapi", "tier", "/v1/games/mlbb", map[string]string{"mode": "tier"}},
-		{"mlbb equipment", "mlbbapi", "equipment", "/v1/games/mlbb", map[string]string{"mode": "equipment"}},
-		{"mlbb synergy", "mlbbapi", "synergy", "/v1/games/mlbb", map[string]string{"mode": "synergy"}},
-		{"mlbb damage", "mlbbapi", "damage", "/v1/games/mlbb", map[string]string{"mode": "damage"}},
-		{"pokemon", "gameapi", "pokemon pikachu", "/v1/games/catalog", map[string]string{"source": "pokemon", "q": "pikachu"}},
-		{"dragonball", "gameapi", "dragonball goku", "/v1/games/catalog", map[string]string{"source": "dragonball", "q": "goku"}},
-		{"giveaway", "gameapi", "giveaway", "/v1/games/catalog", map[string]string{"source": "giveaway"}},
-		{"free game platform", "gameapi", "free-game --platform epic", "/v1/games/catalog", map[string]string{"source": "free-game", "platform": "epic"}},
+		{"mlbb build", "mlbb", "build fanny", "/v1/games/mlbb", map[string]string{"mode": "build", "q": "fanny"}},
+		{"mlbb counter", "mlbb", "counter layla", "/v1/games/mlbb", map[string]string{"mode": "counter", "q": "layla"}},
+		{"mlbb tier", "mlbb", "tier", "/v1/games/mlbb", map[string]string{"mode": "tier"}},
+		{"mlbb equipment", "mlbb", "equipment", "/v1/games/mlbb", map[string]string{"mode": "equipment"}},
+		{"mlbb synergy", "mlbb", "synergy layla", "/v1/games/mlbb", map[string]string{"mode": "synergy", "q": "layla"}},
+		{"mlbb damage", "mlbb", "damage layla", "/v1/games/mlbb", map[string]string{"mode": "damage", "q": "layla"}},
+		{"pokemon", "kataloggame", "pokemon pikachu", "/v1/games/catalog", map[string]string{"source": "pokemon", "q": "pikachu"}},
+		{"dragonball", "kataloggame", "dragonball goku", "/v1/games/catalog", map[string]string{"source": "dragonball", "q": "goku"}},
+		{"giveaway", "kataloggame", "giveaway", "/v1/games/catalog", map[string]string{"source": "giveaway"}},
+		{"free game platform", "kataloggame", "free-game --platform epic", "/v1/games/catalog", map[string]string{"source": "free-game", "platform": "epic"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,7 +94,7 @@ func TestRhinAPIGameDataModesAndSources(t *testing.T) {
 			}))
 			g := &rhinAPIGameData{deps: deps}
 			handler := map[string]func(context.Context, *dispatch.CommandContext) error{
-				"mlbbapi": g.mlbbCmd(), "gameapi": g.gameCatalogCmd(),
+				"mlbb": g.mlbbCmd(), "kataloggame": g.gameCatalogCmd(),
 			}[tc.command]
 			if err := handler(context.Background(), gameDataCC(tc.raw, msgr)); err != nil {
 				t.Fatalf("handler: %v", err)
@@ -118,8 +120,8 @@ func TestRhinAPIGameDataModesAndSources(t *testing.T) {
 
 func TestRhinAPIGameDataNoArgPickerFree(t *testing.T) {
 	for _, tc := range []struct{ command, raw, want string }{
-		{"mlbbapi", "", "MODE MLBB"},
-		{"gameapi", "", "SUMBER GAME"},
+		{"mlbb", "", "MODE MLBB"},
+		{"kataloggame", "", "SUMBER GAME"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			deps, _ := gameDataDeps(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -130,7 +132,7 @@ func TestRhinAPIGameDataNoArgPickerFree(t *testing.T) {
 			deps.RhinAPIPicker = NewRhinAPIPicker(&Deps{InteractiveSender: sender})
 			g := &rhinAPIGameData{deps: deps}
 			handler := map[string]func(context.Context, *dispatch.CommandContext) error{
-				"mlbbapi": g.mlbbCmd(), "gameapi": g.gameCatalogCmd(),
+				"mlbb": g.mlbbCmd(), "kataloggame": g.gameCatalogCmd(),
 			}[tc.command]
 			cc := pickerCC(userJID, userJID, &pickerTestMessenger{})
 			// Empty UsageError is the dispatcher's silent-skip signal: the menu
@@ -178,7 +180,7 @@ func TestRhinAPIGameDataBadInputAndTypedErrors(t *testing.T) {
 				t.Fatalf("long query err = %v", err)
 			}
 		}},
-		{"rate limited", "build", true, func(t *testing.T, err error) {
+		{"rate limited", "build layla", true, func(t *testing.T, err error) {
 			var apiErr *rhinapi.Error
 			if !errors.As(err, &apiErr) || apiErr.Code != "rate_limited" || apiErr.Status != http.StatusTooManyRequests {
 				t.Fatalf("typed rate limit not preserved: %v", err)
@@ -264,7 +266,7 @@ func TestRhinAPIGameDataAmbiguousSendNoReplay(t *testing.T) {
 	ambiguous := errors.New("ambiguous send")
 	msgr := &failingGameDataMessenger{err: ambiguous}
 	g := &rhinAPIGameData{deps: deps}
-	cc := gameDataCC("build", &captureMessenger{})
+	cc := gameDataCC("build layla", &captureMessenger{})
 	cc.Reply = msgr
 	err := g.mlbbCmd()(context.Background(), cc)
 	if !errors.Is(err, ambiguous) {
@@ -296,7 +298,7 @@ func TestRhinAPIGameDataNoRawJSONDump(t *testing.T) {
 		return rhinAPIJSONResponse(r, http.StatusOK, body), nil
 	}))
 	g := &rhinAPIGameData{deps: deps}
-	if err := g.mlbbCmd()(context.Background(), gameDataCC("build", msgr)); err != nil {
+	if err := g.mlbbCmd()(context.Background(), gameDataCC("build layla", msgr)); err != nil {
 		t.Fatalf("handler: %v", err)
 	}
 	got := msgr.replies[0]
@@ -405,10 +407,10 @@ func TestRhinAPIGameDataRealDispatcherCosts(t *testing.T) {
 	// No provider and zero balance: static menu is still sent, with no ledger
 	// row or usage increment because the handler returns empty UsageError.
 	deps.RhinAPI = nil
-	if got := dispatchOne("game-menu", "mlbbapi", "", nil); got != dispatch.ResultOK {
+	if got := dispatchOne("game-menu", "mlbb", "", nil); got != dispatch.ResultOK {
 		t.Fatalf("MLBB menu result = %v", got)
 	}
-	if got := dispatchOne("catalog-menu", "gameapi", "", nil); got != dispatch.ResultOK {
+	if got := dispatchOne("catalog-menu", "kataloggame", "", nil); got != dispatch.ResultOK {
 		t.Fatalf("catalog menu result = %v", got)
 	}
 	profile, err := db.GetProfile(ctx, credits.CanonicalUserJID(userJID))
@@ -424,7 +426,7 @@ func TestRhinAPIGameDataRealDispatcherCosts(t *testing.T) {
 	if err := db.AddCredits(ctx, userJID, 1); err != nil {
 		t.Fatalf("grant fetch credit: %v", err)
 	}
-	if got := dispatchOne("game-fetch", "mlbbapi", "build", []string{"build"}); got != dispatch.ResultOK {
+	if got := dispatchOne("game-fetch", "mlbb", "build fanny", []string{"build", "fanny"}); got != dispatch.ResultOK {
 		t.Fatalf("fetch result = %v", got)
 	}
 	profile, err = db.GetProfile(ctx, credits.CanonicalUserJID(userJID))
@@ -504,8 +506,8 @@ func TestRhinAPIGameDataCachedPagingOneFetch(t *testing.T) {
 	router := pickerRouter(t, p)
 	msgr := &pickerTestMessenger{}
 	cc := pickerCC(userJID, userJID, msgr)
-	cc.Envelope.Command = "mlbbapi"
-	cc.Envelope.RawArgs = "build"
+	cc.Envelope.Command = "mlbb"
+	cc.Envelope.RawArgs = "build layla"
 	g := &rhinAPIGameData{deps: deps}
 	if err := g.mlbbCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("handler: %v", err)

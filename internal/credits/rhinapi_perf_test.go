@@ -18,8 +18,28 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"kuis", "kuis", 1, "utility"},
 		{"mlbbapi", "mlbbapi", 1, "utility"},
 		{"gameapi", "gameapi", 1, "utility"},
+		{"mlbb", "mlbb", 1, "utility"},
+		{"kataloggame", "kataloggame", 1, "utility"},
 		{"carigambar", "carigambar", 2, "media"},
 		{"stalk", "stalk", 2, "utility"},
+		{"cektiktok", "cektiktok", 2, "utility"},
+		{"cekinstagram", "cekinstagram", 2, "utility"},
+		{"cektwitter", "cektwitter", 2, "utility"},
+		{"cekgithub", "cekgithub", 2, "utility"},
+		{"cekyoutube", "cekyoutube", 2, "utility"},
+		{"cekdiscord", "cekdiscord", 2, "utility"},
+		{"cekmlbb", "cekmlbb", 2, "utility"},
+		{"cekfacebook", "cekfacebook", 2, "utility"},
+		{"cekroblox", "cekroblox", 2, "utility"},
+		{"cekfreefire", "cekfreefire", 2, "utility"},
+		{"cekpinterest", "cekpinterest", 2, "utility"},
+		{"cekthreads", "cekthreads", 2, "utility"},
+		{"cekspotify", "cekspotify", 2, "utility"},
+		{"cekgenshin", "cekgenshin", 2, "utility"},
+		{"cekhok", "cekhok", 2, "utility"},
+		{"cekcoc", "cekcoc", 2, "utility"},
+		{"cek8ballpool", "cek8ballpool", 2, "utility"},
+		{"cekstumbleguys", "cekstumbleguys", 2, "utility"},
 		{"cari", "cari", 1, "utility"},
 		{"carivideo", "carivideo", 3, "download"},
 		{"kbbi", "kbbi", 1, "utility"},
@@ -27,6 +47,10 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"apikomik", "apikomik", 1, "utility"},
 		{"apifilm", "apifilm", 1, "utility"},
 		{"apidrama", "apidrama", 1, "utility"},
+		{"anime", "anime", 1, "utility"},
+		{"komik", "komik", 1, "utility"},
+		{"film", "film", 1, "utility"},
+		{"drama", "drama", 1, "utility"},
 		{"cuaca", "cuaca", 1, "utility"},
 		{"gempa", "gempa", 1, "utility"},
 		{"libur", "libur", 1, "utility"},
@@ -54,6 +78,7 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"deskripsikan", "deskripsikan", 5, "media"},
 		{"terjemahkan", "terjemahkan", 5, "media"},
 		{"translate", "translate", 5, "media"},
+		{"deteksi", "deteksi", 5, "media"},
 		{"deteksaiteks", "deteksaiteks", 5, "media"},
 		{"subtitleyt", "subtitleyt", 5, "media"},
 		{"colorize", "colorize", 8, "media"},
@@ -72,8 +97,8 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"threadsdl", "threadsdl", 3, "download"},
 		{"threaddl", "threaddl", 3, "download"},
 	}
-	if len(cases) != 59 {
-		b.Fatalf("tariff case count=%d, want 59", len(cases))
+	if len(cases) != 84 {
+		b.Fatalf("tariff case count=%d, want 84", len(cases))
 	}
 	for _, tc := range cases {
 		tc := tc

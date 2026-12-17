@@ -459,28 +459,28 @@ func perfCatalogCases() []rhinapiPerfCase {
 		cmd  string
 		args []string
 	}{
-		{"apianime", []string{"search", "naruto", "--source", "otakudesu"}},
-		{"apianime", []string{"latest", "--source", "samehadaku"}},
-		{"apianime", []string{"schedule", "--day", "senin", "--source", "anichin"}},
-		{"apianime", []string{"list", "--mode", "popular", "--source", "oploverz"}},
-		{"apianime", []string{"detail", "--id", "x", "--source", "auratail"}},
-		{"apianime", []string{"episode", "--id", "e1", "--source", "donghua"}},
-		{"apianime", []string{"batch", "--id", "x", "--source", "animasu"}},
-		{"apianime", []string{"sources", "--title", "Naruto", "--episode", "1", "--source", "auto"}},
-		{"apianime", []string{"trailer", "Boruto"}},
-		{"apikomik", []string{"search", "manga", "--source", "komikindo"}},
-		{"apikomik", []string{"list", "--mode", "latest"}},
-		{"apikomik", []string{"detail", "--id", "manga", "--source", "shinigami"}},
-		{"apikomik", []string{"chapter", "--id", "manga", "--chapter", "1"}},
-		{"apifilm", []string{"search", "film", "--source", "imdb"}},
-		{"apifilm", []string{"list", "--mode", "trending"}},
-		{"apifilm", []string{"detail", "--id", "123", "--source", "moviebox"}},
-		{"apifilm", []string{"sources", "--id", "123", "--season", "1", "--episode", "2"}},
-		{"apidrama", []string{"search", "drama", "--platform", "pinedrama"}},
-		{"apidrama", []string{"trending", "--platform", "dramabox"}},
-		{"apidrama", []string{"latest", "--platform", "reelshort"}},
-		{"apidrama", []string{"recommended", "--platform", "shortmax"}},
-		{"apidrama", []string{"detail", "--id", "x", "--platform", "goodshort"}},
+		{"anime", []string{"search", "naruto", "--source", "otakudesu"}},
+		{"anime", []string{"latest", "--source", "samehadaku"}},
+		{"anime", []string{"schedule", "--day", "senin", "--source", "anichin"}},
+		{"anime", []string{"list", "--mode", "popular", "--source", "oploverz"}},
+		{"anime", []string{"detail", "--id", "x", "--source", "auratail"}},
+		{"anime", []string{"episode", "--id", "e1", "--source", "donghua"}},
+		{"anime", []string{"batch", "--id", "x", "--source", "animasu"}},
+		{"anime", []string{"sources", "--title", "Naruto", "--episode", "1", "--source", "auto"}},
+		{"anime", []string{"trailer", "Boruto"}},
+		{"komik", []string{"search", "manga", "--source", "komikindo"}},
+		{"komik", []string{"list", "--mode", "latest"}},
+		{"komik", []string{"detail", "--id", "manga", "--source", "shinigami"}},
+		{"komik", []string{"chapter", "--id", "manga", "--chapter", "1"}},
+		{"film", []string{"search", "film", "--source", "imdb"}},
+		{"film", []string{"list", "--mode", "trending"}},
+		{"film", []string{"detail", "--id", "123", "--source", "moviebox"}},
+		{"film", []string{"sources", "--id", "123", "--season", "1", "--episode", "2"}},
+		{"drama", []string{"search", "drama", "--platform", "pinedrama"}},
+		{"drama", []string{"trending", "--platform", "dramabox"}},
+		{"drama", []string{"latest", "--platform", "reelshort"}},
+		{"drama", []string{"recommended", "--platform", "shortmax"}},
+		{"drama", []string{"detail", "--id", "x", "--platform", "goodshort"}},
 	}
 	out := make([]rhinapiPerfCase, 0, 80)
 	for _, op := range ops {
@@ -492,22 +492,22 @@ func perfCatalogCases() []rhinapiPerfCase {
 		if src == "auto" {
 			continue
 		}
-		out = append(out, perfCase("command/catalog/apianime/source-"+src, "apianime",
+		out = append(out, perfCase("command/catalog/apianime/source-"+src, "anime",
 			[]string{"latest", "--source", src}, 1))
 	}
 	for _, src := range catalogComicSources {
-		out = append(out, perfCase("command/catalog/apikomik/source-"+src, "apikomik",
+		out = append(out, perfCase("command/catalog/apikomik/source-"+src, "komik",
 			[]string{"search", "N", "--source", src}, 1))
 	}
 	for _, src := range catalogMovieSourceValues {
 		if src == "auto" {
 			continue
 		}
-		out = append(out, perfCase("command/catalog/apifilm/source-"+src, "apifilm",
+		out = append(out, perfCase("command/catalog/apifilm/source-"+src, "film",
 			[]string{"search", "film", "--source", src}, 1))
 	}
 	for _, plat := range catalogDramaPlats {
-		out = append(out, perfCase("command/catalog/apidrama/platform-"+plat, "apidrama",
+		out = append(out, perfCase("command/catalog/apidrama/platform-"+plat, "drama",
 			[]string{"search", "N", "--platform", plat}, 1))
 	}
 	return out
@@ -548,10 +548,10 @@ func perfQuizCases() []rhinapiPerfCase {
 func perfGameCases() []rhinapiPerfCase {
 	out := make([]rhinapiPerfCase, 0, len(gameDataMLBBModes)+len(gameDataCatalogSources))
 	for _, mode := range gameDataMLBBModes {
-		out = append(out, perfCase("command/game/mlbb/"+mode, "mlbbapi", []string{mode}, 1))
+		out = append(out, perfCase("command/game/mlbb/"+mode, "mlbb", []string{mode}, 1))
 	}
 	for _, source := range gameDataCatalogSources {
-		out = append(out, perfCase("command/game/source/"+source, "gameapi", []string{source, "hero"}, 1))
+		out = append(out, perfCase("command/game/source/"+source, "kataloggame", []string{source, "hero"}, 1))
 	}
 	return out
 }
@@ -583,13 +583,13 @@ func perfMenuCases() []rhinapiPerfCase {
 		{name: "command/menu/stalk", cmd: "stalk", args: []string{}},
 		{name: "command/menu/cari", cmd: "cari", args: []string{}},
 		{name: "command/menu/carivideo", cmd: "carivideo", args: []string{}},
-		{name: "command/menu/apianime", cmd: "apianime", args: []string{}},
-		{name: "command/menu/apikomik", cmd: "apikomik", args: []string{}},
-		{name: "command/menu/apifilm", cmd: "apifilm", args: []string{}},
-		{name: "command/menu/apidrama", cmd: "apidrama", args: []string{}},
+		{name: "command/menu/apianime", cmd: "anime", args: []string{}},
+		{name: "command/menu/apikomik", cmd: "komik", args: []string{}},
+		{name: "command/menu/apifilm", cmd: "film", args: []string{}},
+		{name: "command/menu/apidrama", cmd: "drama", args: []string{}},
 		{name: "command/menu/kuis", router: "quiz", cmd: "kuis", args: []string{}},
-		{name: "command/menu/mlbbapi", cmd: "mlbbapi", args: []string{}},
-		{name: "command/menu/gameapi", cmd: "gameapi", args: []string{}},
+		{name: "command/menu/mlbbapi", cmd: "mlbb", args: []string{}},
+		{name: "command/menu/gameapi", cmd: "kataloggame", args: []string{}},
 		{name: "command/menu/carigambar", router: "image", cmd: "carigambar", args: []string{}},
 		{name: "command/menu/cuaca", cmd: "cuaca", args: []string{}},
 		{name: "command/menu/quran", cmd: "quran", args: []string{}},

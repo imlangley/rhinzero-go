@@ -152,28 +152,28 @@ func TestCatalogAllOpsRoutes(t *testing.T) {
 		path string
 		want url.Values
 	}{
-		{"apianime", []string{"search", "naruto", "--source", "otakudesu"}, "/v1/anime/search", url.Values{"q": {"naruto"}, "source": {"otakudesu"}}},
-		{"apianime", []string{"latest", "--source", "samehadaku"}, "/v1/anime/latest", url.Values{"source": {"samehadaku"}}},
-		{"apianime", []string{"schedule", "--day", "senin", "--source", "anichin"}, "/v1/anime/schedule", url.Values{"day": {"senin"}, "source": {"anichin"}}},
-		{"apianime", []string{"list", "--mode", "popular", "--source", "oploverz"}, "/v1/anime/list", url.Values{"mode": {"popular"}, "source": {"oploverz"}}},
-		{"apianime", []string{"detail", "--id", "x", "--source", "auratail"}, "/v1/anime/detail", url.Values{"id": {"x"}, "source": {"auratail"}}},
-		{"apianime", []string{"episode", "--id", "e1", "--source", "donghua"}, "/v1/anime/episode", url.Values{"id": {"e1"}, "source": {"donghua"}}},
-		{"apianime", []string{"batch", "--id", "x", "--source", "animasu"}, "/v1/anime/batch", url.Values{"id": {"x"}, "source": {"animasu"}}},
-		{"apianime", []string{"sources", "--title", "Naruto Shippuden", "--episode", "1", "--source", "auto"}, "/v1/anime/sources", url.Values{"title": {"Naruto Shippuden"}, "episode": {"1"}, "source": {"auto"}}},
-		{"apianime", []string{"trailer", "Boruto"}, "/v1/anime/trailer", url.Values{"title": {"Boruto"}}},
-		{"apikomik", []string{"search", "manga", "--source", "komikindo"}, "/v1/comic/search", url.Values{"q": {"manga"}, "source": {"komikindo"}}},
-		{"apikomik", []string{"list", "--mode", "latest"}, "/v1/comic/list", url.Values{"mode": {"latest"}}},
-		{"apikomik", []string{"detail", "--id", "manga", "--source", "shinigami"}, "/v1/comic/detail", url.Values{"id": {"manga"}, "source": {"shinigami"}}},
-		{"apikomik", []string{"chapter", "--id", "manga", "--chapter", "1"}, "/v1/comic/chapter", url.Values{"id": {"manga"}, "chapter": {"1"}}},
-		{"apifilm", []string{"search", "film", "--source", "imdb"}, "/v1/movie/search", url.Values{"q": {"film"}, "source": {"imdb"}}},
-		{"apifilm", []string{"list", "--mode", "trending"}, "/v1/movie/list", url.Values{"mode": {"trending"}}},
-		{"apifilm", []string{"detail", "--id", "123", "--source", "moviebox"}, "/v1/movie/detail", url.Values{"id": {"123"}, "source": {"moviebox"}}},
-		{"apifilm", []string{"sources", "--id", "123", "--season", "1", "--episode", "2"}, "/v1/movie/sources", url.Values{"id": {"123"}, "season": {"1"}, "episode": {"2"}}},
-		{"apidrama", []string{"search", "drama", "--platform", "pinedrama"}, "/v1/drama/search", url.Values{"q": {"drama"}, "platform": {"pinedrama"}}},
-		{"apidrama", []string{"trending", "--platform", "dramabox"}, "/v1/drama/trending", url.Values{"platform": {"dramabox"}}},
-		{"apidrama", []string{"latest", "--platform", "reelshort"}, "/v1/drama/latest", url.Values{"platform": {"reelshort"}}},
-		{"apidrama", []string{"recommended", "--platform", "shortmax"}, "/v1/drama/recommended", url.Values{"platform": {"shortmax"}}},
-		{"apidrama", []string{"detail", "--id", "x", "--platform", "goodshort"}, "/v1/drama/detail", url.Values{"id": {"x"}, "platform": {"goodshort"}}},
+		{"anime", []string{"search", "naruto", "--source", "otakudesu"}, "/v1/anime/search", url.Values{"q": {"naruto"}, "source": {"otakudesu"}}},
+		{"anime", []string{"latest", "--source", "samehadaku"}, "/v1/anime/latest", url.Values{"source": {"samehadaku"}}},
+		{"anime", []string{"schedule", "--day", "senin", "--source", "anichin"}, "/v1/anime/schedule", url.Values{"day": {"senin"}, "source": {"anichin"}}},
+		{"anime", []string{"list", "--mode", "popular", "--source", "oploverz"}, "/v1/anime/list", url.Values{"mode": {"popular"}, "source": {"oploverz"}}},
+		{"anime", []string{"detail", "--id", "x", "--source", "auratail"}, "/v1/anime/detail", url.Values{"id": {"x"}, "source": {"auratail"}}},
+		{"anime", []string{"episode", "--id", "e1", "--source", "donghua"}, "/v1/anime/episode", url.Values{"id": {"e1"}, "source": {"donghua"}}},
+		{"anime", []string{"batch", "--id", "x", "--source", "animasu"}, "/v1/anime/batch", url.Values{"id": {"x"}, "source": {"animasu"}}},
+		{"anime", []string{"sources", "--title", "Naruto Shippuden", "--episode", "1", "--source", "auto"}, "/v1/anime/sources", url.Values{"title": {"Naruto Shippuden"}, "episode": {"1"}, "source": {"auto"}}},
+		{"anime", []string{"trailer", "Boruto"}, "/v1/anime/trailer", url.Values{"title": {"Boruto"}}},
+		{"komik", []string{"search", "manga", "--source", "komikindo"}, "/v1/comic/search", url.Values{"q": {"manga"}, "source": {"komikindo"}}},
+		{"komik", []string{"list", "--mode", "latest"}, "/v1/comic/list", url.Values{"mode": {"latest"}}},
+		{"komik", []string{"detail", "--id", "manga", "--source", "shinigami"}, "/v1/comic/detail", url.Values{"id": {"manga"}, "source": {"shinigami"}}},
+		{"komik", []string{"chapter", "--id", "manga", "--chapter", "1"}, "/v1/comic/chapter", url.Values{"id": {"manga"}, "chapter": {"1"}}},
+		{"film", []string{"search", "film", "--source", "imdb"}, "/v1/movie/search", url.Values{"q": {"film"}, "source": {"imdb"}}},
+		{"film", []string{"list", "--mode", "trending"}, "/v1/movie/list", url.Values{"mode": {"trending"}}},
+		{"film", []string{"detail", "--id", "123", "--source", "moviebox"}, "/v1/movie/detail", url.Values{"id": {"123"}, "source": {"moviebox"}}},
+		{"film", []string{"sources", "--id", "123", "--season", "1", "--episode", "2"}, "/v1/movie/sources", url.Values{"id": {"123"}, "season": {"1"}, "episode": {"2"}}},
+		{"drama", []string{"search", "drama", "--platform", "pinedrama"}, "/v1/drama/search", url.Values{"q": {"drama"}, "platform": {"pinedrama"}}},
+		{"drama", []string{"trending", "--platform", "dramabox"}, "/v1/drama/trending", url.Values{"platform": {"dramabox"}}},
+		{"drama", []string{"latest", "--platform", "reelshort"}, "/v1/drama/latest", url.Values{"platform": {"reelshort"}}},
+		{"drama", []string{"recommended", "--platform", "shortmax"}, "/v1/drama/recommended", url.Values{"platform": {"shortmax"}}},
+		{"drama", []string{"detail", "--id", "x", "--platform", "goodshort"}, "/v1/drama/detail", url.Values{"id": {"x"}, "platform": {"goodshort"}}},
 	}
 	if len(cases) != 22 {
 		t.Fatalf("inventory has %d ops, want 22", len(cases))
@@ -212,7 +212,7 @@ func TestCatalogAllOpsRoutes(t *testing.T) {
 // ---- CP2/CP3: no-arg menu is static, delivered, and free --------------
 
 func TestCatalogNoArgMenuStaticAndFree(t *testing.T) {
-	for _, cmd := range []string{"apianime", "apikomik", "apifilm", "apidrama"} {
+	for _, cmd := range []string{"anime", "komik", "film", "drama"} {
 		t.Run(cmd, func(t *testing.T) {
 			h := newCatHarness(t, func(*http.Request) (*http.Response, error) {
 				t.Fatal("no-arg menu must not fetch")
@@ -254,7 +254,7 @@ func TestCatalogNoArgMenuStaticAndFree(t *testing.T) {
 func TestCatalogUsageAndTypedErrors(t *testing.T) {
 	t.Run("unsupported option", func(t *testing.T) {
 		h := newCatHarness(t, nil)
-		err := h.invoke("apianime", "search", "x", "--page", "2")
+		err := h.invoke("anime", "search", "x", "--page", "2")
 		var usage *dispatch.UsageError
 		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak didukung") {
 			t.Fatalf("err = %v, want unsupported-option usage", err)
@@ -265,7 +265,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 	})
 	t.Run("bad enum", func(t *testing.T) {
 		h := newCatHarness(t, nil)
-		err := h.invoke("apianime", "search", "x", "--source", "bogus")
+		err := h.invoke("anime", "search", "x", "--source", "bogus")
 		var usage *dispatch.UsageError
 		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "nilai tidak dikenal") {
 			t.Fatalf("err = %v, want enum usage", err)
@@ -273,7 +273,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 	})
 	t.Run("movie detail rejects search-only source", func(t *testing.T) {
 		h := newCatHarness(t, nil)
-		err := h.invoke("apifilm", "detail", "--id", "123", "--source", "imdb")
+		err := h.invoke("film", "detail", "--id", "123", "--source", "imdb")
 		var usage *dispatch.UsageError
 		if !errors.As(err, &usage) || len(h.rt.snapshot()) != 0 {
 			t.Fatalf("err = %v, want pre-fetch usage", err)
@@ -281,7 +281,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 	})
 	t.Run("private detail URL rejected before fetch", func(t *testing.T) {
 		h := newCatHarness(t, nil)
-		err := h.invoke("apianime", "detail", "--url", "http://127.0.0.1/anime")
+		err := h.invoke("anime", "detail", "--url", "http://127.0.0.1/anime")
 		var usage *dispatch.UsageError
 		if !errors.As(err, &usage) || len(h.rt.snapshot()) != 0 {
 			t.Fatalf("err = %v, want pre-fetch URL usage", err)
@@ -289,7 +289,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 	})
 	t.Run("missing required", func(t *testing.T) {
 		h := newCatHarness(t, nil)
-		err := h.invoke("apikomik", "chapter", "--id", "manga")
+		err := h.invoke("komik", "chapter", "--id", "manga")
 		var usage *dispatch.UsageError
 		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "chapter") {
 			t.Fatalf("err = %v, want required usage", err)
@@ -297,7 +297,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 	})
 	t.Run("oversize query", func(t *testing.T) {
 		h := newCatHarness(t, nil)
-		err := h.invoke("apianime", "search", strings.Repeat("x", 101))
+		err := h.invoke("anime", "search", strings.Repeat("x", 101))
 		var usage *dispatch.UsageError
 		if !errors.As(err, &usage) {
 			t.Fatalf("err = %v, want UsageError", err)
@@ -307,7 +307,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 		h := newCatHarness(t, func(*http.Request) (*http.Response, error) {
 			return rhinAPIJSONResponse(nil, 404, `{"ok":false,"error":{"code":"not_found","message":"missing"}}`), nil
 		})
-		err := h.invoke("apianime", "detail", "--id", "x")
+		err := h.invoke("anime", "detail", "--id", "x")
 		var usage *dispatch.UsageError
 		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak menemukan hasil") {
 			t.Fatalf("err = %v, want empty usage", err)
@@ -318,7 +318,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 	})
 	t.Run("empty items is usage", func(t *testing.T) {
 		h := newCatHarness(t, func(*http.Request) (*http.Response, error) { return catOK(`{"items":[]}`), nil })
-		err := h.invoke("apianime", "search", "none")
+		err := h.invoke("anime", "search", "none")
 		var usage *dispatch.UsageError
 		if !errors.As(err, &usage) {
 			t.Fatalf("err = %v, want UsageError", err)
@@ -328,7 +328,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 		h := newCatHarness(t, func(*http.Request) (*http.Response, error) {
 			return rhinAPIJSONResponse(nil, 429, `{"ok":false,"error":{"code":"rate_limited","message":"slow"}}`), nil
 		})
-		err := h.invoke("apianime", "search", "x")
+		err := h.invoke("anime", "search", "x")
 		var usage *dispatch.UsageError
 		if errors.As(err, &usage) {
 			t.Fatalf("429 must be a real error, got usage: %v", err)
@@ -344,12 +344,12 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 			t.Fatalf("register: %v", err)
 		}
 		router := reg.Freeze()
-		route, ok := router.Lookup("apianime")
+		route, ok := router.Lookup("anime")
 		if !ok {
-			t.Fatal("no apianime route")
+			t.Fatal("no anime route")
 		}
 		env := pickerEnvelope("chat@g.us", "sender@s.whatsapp.net")
-		env.Command = "apianime"
+		env.Command = "anime"
 		env.Args = []string{"search", "x"}
 		cc := &dispatch.CommandContext{Envelope: env, Reply: &pickerTestMessenger{}}
 		err := route.Spec.Handler(context.Background(), cc)
@@ -374,7 +374,7 @@ func TestCatalogPickerNavCachedDetailPaidNoReplay(t *testing.T) {
 		}
 		return catOK(data), nil
 	})
-	if err := h.invoke("apianime", "search", "x", "--source", "otakudesu"); err != nil {
+	if err := h.invoke("anime", "search", "x", "--source", "otakudesu"); err != nil {
 		t.Fatalf("search: %v", err)
 	}
 	first := h.messages()[0]
@@ -427,7 +427,7 @@ func TestCatalogUnsafeIDTextOnlyAndAttribution(t *testing.T) {
 		{"id":"safe-id","title":"B","url":"https://example.invalid/b"}
 	]}`
 	h := newCatHarness(t, func(*http.Request) (*http.Response, error) { return catOK(data), nil })
-	if err := h.invoke("apianime", "search", "x", "--source", "otakudesu"); err != nil {
+	if err := h.invoke("anime", "search", "x", "--source", "otakudesu"); err != nil {
 		t.Fatalf("invoke: %v", err)
 	}
 	rows := nativeListRowIDs(t, h.messages()[0])
@@ -459,7 +459,7 @@ func TestCatalogChapterPagesNotDiscarded(t *testing.T) {
 	}
 	data := `{"id":"c1","title":"Chapter 1","chapter":"1","pages":[` + strings.Join(pages, ",") + `]}`
 	h := newCatHarness(t, func(*http.Request) (*http.Response, error) { return catOK(data), nil })
-	if err := h.invoke("apikomik", "chapter", "--id", "manga", "--chapter", "1"); err != nil {
+	if err := h.invoke("komik", "chapter", "--id", "manga", "--chapter", "1"); err != nil {
 		t.Fatalf("invoke: %v", err)
 	}
 	seen := map[string]bool{}

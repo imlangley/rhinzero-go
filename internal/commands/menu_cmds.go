@@ -740,7 +740,7 @@ func visibleMenuCategories(router *dispatch.Router, owner, group bool) []dispatc
 var menuCategoryLabels = map[string]string{
 	"umum": "Umum", "owner": "Owner", "ai": "AI & gambar", "maker": "Stiker & gambar",
 	"download": "Unduhan", "utility": "Alat & utilitas", "group": "Grup", "media": "Media",
-	"game": "Permainan", "lainnya": "Lainnya",
+	"game": "Permainan", "lainnya": "Lainnya", "profil": "Profil publik",
 }
 
 func menuCategoryLabel(category string) string {

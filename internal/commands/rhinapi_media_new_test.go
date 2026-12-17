@@ -177,9 +177,9 @@ func TestRhinAPIDetectTextActualMetadataAndDisclaimer(t *testing.T) {
 		return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found","message":"unexpected route"}}`), nil
 	}))
 	m := &rhinapiNewMedia{mediaToolsRegistry: h.m}
-	cc := h.cc("deteksaiteks", ingest.MediaNone, "halo dunia")
+	cc := h.cc("deteksi", ingest.MediaNone, "halo dunia")
 	if err := m.detectTextCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("deteksaiteks: %v", err)
+		t.Fatalf("deteksi: %v", err)
 	}
 	if len(h.msgr.replies) != 1 {
 		t.Fatalf("detect replies = %d, want 1", len(h.msgr.replies))

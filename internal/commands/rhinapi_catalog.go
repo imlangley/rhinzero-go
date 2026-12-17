@@ -1,4 +1,5 @@
-// rhinapi_catalog.go — R9 catalog commands (.apianime/.apikomik/.apifilm/.apidrama).
+// rhinapi_catalog.go — R9 catalog commands (.anime/.komik/.film/.drama
+// with legacy .apianime/.apikomik/.apifilm/.apidrama aliases).
 //
 // Every op is a typed RhinAPI catalog call (no generic JSON dump, no invented
 // route, no cross-catalog metadata join). Attribution comes from Meta.Provider.
@@ -110,6 +111,7 @@ type catalogMirror struct {
 	Provider catalogText `json:"provider"`
 	Name     catalogText `json:"name"`
 	Quality  catalogText `json:"quality"`
+	Format   catalogText `json:"format"`
 	URL      catalogText `json:"url"`
 }
 
@@ -189,8 +191,12 @@ type catalogComicDetail struct {
 	Poster   catalogText   `json:"poster"`
 	Synopsis catalogText   `json:"synopsis"`
 	Status   catalogText   `json:"status"`
+	Type     catalogText   `json:"type"`
 	Genres   []catalogText `json:"genres"`
 	Chapters []catalogRef  `json:"chapters"`
+	// Some providers return the chapter list under episodes; both keys are
+	// decoded and rendered as the comic's chapter list.
+	Episodes []catalogRef `json:"episodes"`
 }
 
 type catalogComicChapter struct {
@@ -205,14 +211,16 @@ type catalogComicChapter struct {
 }
 
 type catalogMovieDetail struct {
-	ID       catalogText   `json:"id"`
-	Title    catalogText   `json:"title"`
-	URL      catalogText   `json:"url"`
-	Poster   catalogText   `json:"poster"`
-	Synopsis catalogText   `json:"synopsis"`
-	Status   catalogText   `json:"status"`
-	Genres   []catalogText `json:"genres"`
-	Episodes []catalogRef  `json:"episodes"`
+	ID          catalogText   `json:"id"`
+	Title       catalogText   `json:"title"`
+	URL         catalogText   `json:"url"`
+	Poster      catalogText   `json:"poster"`
+	Synopsis    catalogText   `json:"synopsis"`
+	Status      catalogText   `json:"status"`
+	Rating      catalogText   `json:"rating"`
+	ReleaseDate catalogText   `json:"release_date"`
+	Genres      []catalogText `json:"genres"`
+	Episodes    []catalogRef  `json:"episodes"`
 }
 
 type catalogMovieSources struct {
@@ -225,13 +233,14 @@ type catalogMovieSources struct {
 }
 
 type catalogDramaDetail struct {
-	Platform catalogText  `json:"platform"`
-	ID       catalogText  `json:"id"`
-	Title    catalogText  `json:"title"`
-	URL      catalogText  `json:"url"`
-	Poster   catalogText  `json:"poster"`
-	Synopsis catalogText  `json:"synopsis"`
-	Episodes []catalogRef `json:"episodes"`
+	Platform catalogText   `json:"platform"`
+	ID       catalogText   `json:"id"`
+	Title    catalogText   `json:"title"`
+	URL      catalogText   `json:"url"`
+	Poster   catalogText   `json:"poster"`
+	Synopsis catalogText   `json:"synopsis"`
+	Genres   []catalogText `json:"genres"`
+	Episodes []catalogRef  `json:"episodes"`
 }
 
 type catalogParam struct {
@@ -278,6 +287,7 @@ func catalogSet(vals ...string) map[string]bool {
 
 type catalogDomain struct {
 	command    string
+	aliases    []string
 	title      string
 	ops        map[string]catalogOp
 	detailTap  string
@@ -312,7 +322,7 @@ var (
 )
 
 var catalogAnimeDomain = catalogDomain{
-	command: "apianime", title: "ANIME · RHINAPI",
+	command: "anime", aliases: []string{"apianime"}, title: "ANIME · RHINAPI",
 	detailTap: "detail", detailFlag: "source",
 	detailOK: catalogSet(catalogAnimeSourceValues[1:]...),
 	ops: catalogOps(
@@ -329,7 +339,7 @@ var catalogAnimeDomain = catalogDomain{
 }
 
 var catalogComicDomain = catalogDomain{
-	command: "apikomik", title: "KOMIK · RHINAPI",
+	command: "komik", aliases: []string{"apikomik"}, title: "KOMIK · RHINAPI",
 	detailTap: "detail", detailFlag: "source",
 	detailOK: catalogSet(catalogComicSources[1:]...),
 	ops: catalogOps(
@@ -341,7 +351,7 @@ var catalogComicDomain = catalogDomain{
 }
 
 var catalogMovieDomain = catalogDomain{
-	command: "apifilm", title: "FILM · RHINAPI",
+	command: "film", aliases: []string{"apifilm"}, title: "FILM · RHINAPI",
 	detailTap: "detail", detailFlag: "source",
 	detailOK: catalogSet("moviebox", "hurawatch"),
 	ops: catalogOps(
@@ -353,7 +363,7 @@ var catalogMovieDomain = catalogDomain{
 }
 
 var catalogDramaDomain = catalogDomain{
-	command: "apidrama", title: "DRAMA · RHINAPI",
+	command: "drama", aliases: []string{"apidrama"}, title: "DRAMA · RHINAPI",
 	detailTap: "detail", detailFlag: "platform",
 	detailOK: catalogSet(catalogDramaPlats...),
 	ops: catalogOps(
@@ -380,9 +390,10 @@ func RegisterRhinAPICatalogCommands(reg *dispatch.Registry, deps *Deps) error {
 	domains := []*catalogDomain{&catalogAnimeDomain, &catalogComicDomain, &catalogMovieDomain, &catalogDramaDomain}
 	for _, d := range domains {
 		domain := d
-		desc := "katalog " + strings.TrimPrefix(domain.command, "api") + " RhinAPI (" + strings.Join(catalogOpsNames(domain.ops), "/") + ")"
+		desc := "katalog " + domain.command + " RhinAPI (" + strings.Join(catalogOpsNames(domain.ops), "/") + ")"
 		if err := reg.Register(dispatch.RouteSpec{
 			Name:         domain.command,
+			Aliases:      domain.aliases,
 			Category:     "rhinapi",
 			Description:  desc,
 			FreeMenuArgs: []string{"", "menu", "help", "ops"},
@@ -524,6 +535,19 @@ func parseCatalogArgs(prefix string, op catalogOp, tokens []string) (catalogRequ
 	}
 	if op.idOrURL && r.params.Get("id") == "" && r.params.Get("url") == "" {
 		return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --id atau --url."}
+	}
+	if op.idOrURL && r.params.Get("id") != "" && r.params.Get("url") != "" {
+		return r, &dispatch.UsageError{Message: prefix + op.name + " isi tepat satu --id atau --url."}
+	}
+	switch op.route {
+	case "/v1/anime/sources":
+		if r.params.Get("server") == "" && (r.params.Get("title") == "" || r.params.Get("episode") == "") {
+			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --server, atau --title dan --episode."}
+		}
+	case "/v1/movie/sources":
+		if (r.params.Get("season") == "") != (r.params.Get("episode") == "") {
+			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --season dan --episode bersama."}
+		}
 	}
 	return r, nil
 }
@@ -805,7 +829,7 @@ func catalogAppendFields(p *catalogPaginator, f catalogFields) {
 	sort.Strings(keys)
 	for _, k := range keys {
 		v := strings.TrimSpace(f[k].String())
-		if v == "" {
+		if rhinapiPlaceholderValue(v) {
 			continue
 		}
 		p.segments = append(p.segments, catalogSegment{text: "  " + k + ": " + v})
@@ -888,12 +912,12 @@ func (c *catalogDomain) rawChoice(opName, title, raw string) (RhinAPIChoice, boo
 func (c *catalogDomain) detailChoice(flags map[string]string, id, itemURL, title string) (RhinAPIChoice, bool) {
 	value, param := "", "id"
 	switch {
+	case catalogSafeURL(itemURL) != "":
+		value, param = itemURL, "url"
 	case catalogSafeURL(id) != "":
 		value, param = id, "url"
 	case catalogSafeArg(id):
 		value = id
-	case catalogSafeURL(itemURL) != "":
-		value, param = itemURL, "url"
 	default:
 		return RhinAPIChoice{}, false
 	}
@@ -902,6 +926,17 @@ func (c *catalogDomain) detailChoice(flags map[string]string, id, itemURL, title
 		raw += " --" + c.detailFlag + " " + flag
 	}
 	return c.rawChoice(c.detailTap, title, raw)
+}
+
+func (c *catalogDomain) detailChoiceAllowed(concrete string) bool {
+	return concrete == "" || c.detailOK[concrete]
+}
+
+func (c *catalogDomain) detailSourceSuffix(concrete string) string {
+	if concrete != "" && c.detailOK[concrete] {
+		return " --source " + concrete
+	}
+	return ""
 }
 
 func catalogFirstNonEmpty(vals ...string) string {
@@ -939,6 +974,9 @@ func catalogMirrorSegments(mirrors []catalogMirror) []catalogSegment {
 		if q := m.Quality.String(); q != "" {
 			label += " · " + q
 		}
+		if f := m.Format.String(); f != "" {
+			label += " · " + f
+		}
 		if seg, ok := catalogLinkSegment(label, m.URL.String()); ok {
 			out = append(out, seg)
 		}
@@ -972,7 +1010,7 @@ func (c *catalogDomain) listPage(op catalogOp, meta rhinapi.Meta, flags map[stri
 			row += " · " + day
 		}
 		var choice *RhinAPIChoice
-		if c.detailOK[concrete] {
+		if c.detailChoiceAllowed(concrete) {
 			if ch, ok := c.detailChoice(flags, it.ID.String(), it.URL.String(), title); ok {
 				choice = &ch
 			}
@@ -1010,8 +1048,8 @@ func (c *catalogDomain) animeDetailPage(op catalogOp, meta rhinapi.Meta, flags m
 		p.segments = append(p.segments, seg)
 	}
 	concrete := flags["source"]
-	if c.detailOK[concrete] && catalogSafeArg(d.ID.String()) {
-		if ch, ok := c.rawChoice("batch", "Batch "+d.Title.String(), "--id "+d.ID.String()+" --source "+concrete); ok {
+	if c.detailChoiceAllowed(concrete) && catalogSafeArg(d.ID.String()) {
+		if ch, ok := c.rawChoice("batch", "Batch "+d.Title.String(), "--id "+d.ID.String()+c.detailSourceSuffix(concrete)); ok {
 			p.segments = append(p.segments, catalogSegment{text: "- Buka batch episode", choice: &ch})
 		}
 	}
@@ -1024,8 +1062,8 @@ func (c *catalogDomain) animeDetailPage(op catalogOp, meta rhinapi.Meta, flags m
 			row += " · " + ep.Date.String()
 		}
 		var choice *RhinAPIChoice
-		if c.detailOK[concrete] && catalogSafeArg(ep.ID.String()) {
-			if ch, ok := c.rawChoice("episode", catalogFirstNonEmpty(ep.Title.String(), ep.Number.String()), "--id "+ep.ID.String()+" --source "+concrete); ok {
+		if c.detailChoiceAllowed(concrete) && catalogSafeArg(ep.ID.String()) {
+			if ch, ok := c.rawChoice("episode", catalogFirstNonEmpty(ep.Title.String(), ep.Number.String()), "--id "+ep.ID.String()+c.detailSourceSuffix(concrete)); ok {
 				choice = &ch
 			}
 		}
@@ -1130,7 +1168,7 @@ func (c *catalogDomain) animeTrailerPage(op catalogOp, meta rhinapi.Meta, flags 
 func (c *catalogDomain) comicDetailPage(op catalogOp, meta rhinapi.Meta, flags map[string]string, d catalogComicDetail) catalogPaginator {
 	p := catalogPaginator{title: c.title, header: catalogHeader(op, meta, flags)}
 	for _, fact := range [][2]string{
-		{"Judul", d.Title.String()}, {"Status", d.Status.String()},
+		{"Judul", d.Title.String()}, {"Status", d.Status.String()}, {"Jenis", d.Type.String()},
 		{"Genre", strings.Join(plainTexts(d.Genres), ", ")}, {"Sinopsis", d.Synopsis.String()},
 		{"ID", d.ID.String()},
 	} {
@@ -1144,20 +1182,60 @@ func (c *catalogDomain) comicDetailPage(op catalogOp, meta rhinapi.Meta, flags m
 	if seg, ok := catalogLinkSegment("Poster", d.Poster.String()); ok {
 		p.segments = append(p.segments, seg)
 	}
-	for i, ch := range d.Chapters {
-		row := fmt.Sprintf("%d. %s", i+1, catalogFirstNonEmpty(ch.Title.String(), "Chapter "+ch.Number.String(), ch.ID.String()))
-		if ch.Number.String() != "" {
-			row += " · #" + ch.Number.String()
+	for i, ch := range catalogComicChapters(d) {
+		number := catalogComicChapterNumber(ch)
+		row := fmt.Sprintf("%d. %s", i+1, catalogFirstNonEmpty(ch.Title.String(), "Chapter "+number, ch.ID.String()))
+		if number != "" {
+			row += " · #" + number
 		}
 		var choice *RhinAPIChoice
-		if catalogPathSegment(d.ID.String(), 128) && catalogPathSegment(ch.Number.String(), 32) {
-			if tapped, ok := c.rawChoice("chapter", catalogFirstNonEmpty(ch.Title.String(), ch.Number.String()), "--id "+d.ID.String()+" --chapter "+ch.Number.String()); ok {
+		if catalogPathSegment(d.ID.String(), 128) && catalogPathSegment(number, 32) {
+			if tapped, ok := c.rawChoice("chapter", catalogFirstNonEmpty(ch.Title.String(), number), "--id "+d.ID.String()+" --chapter "+number); ok {
 				choice = &tapped
 			}
 		}
 		p.segments = append(p.segments, catalogSegment{text: row, choice: choice})
 	}
 	return p
+}
+
+// catalogComicChapters accepts both the documented chapters[] key and the
+// episodes[] key returned by live providers.
+func catalogComicChapters(d catalogComicDetail) []catalogRef {
+	out := append([]catalogRef(nil), d.Chapters...)
+	seen := make(map[string]struct{}, len(out))
+	for _, ch := range out {
+		if id := strings.TrimSpace(ch.ID.String()); id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	for _, ch := range d.Episodes {
+		id := strings.TrimSpace(ch.ID.String())
+		if id != "" {
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+		}
+		out = append(out, ch)
+	}
+	return out
+}
+
+func catalogComicChapterNumber(ch catalogRef) string {
+	if number := strings.TrimSpace(ch.Number.String()); number != "" {
+		return number
+	}
+	if title := strings.TrimSpace(ch.Title.String()); strings.HasPrefix(strings.ToLower(title), "chapter") {
+		if number := strings.TrimSpace(title[len("chapter"):]); number != "" {
+			return number
+		}
+	}
+	id := strings.TrimSpace(ch.ID.String())
+	if i := strings.LastIndex(strings.ToLower(id), "-chapter-"); i >= 0 {
+		return strings.TrimSpace(id[i+len("-chapter-"):])
+	}
+	return ""
 }
 
 func (c *catalogDomain) comicChapterPage(op catalogOp, meta rhinapi.Meta, flags map[string]string, d catalogComicChapter) catalogPaginator {
@@ -1192,9 +1270,9 @@ func (c *catalogDomain) comicChapterPage(op catalogOp, meta rhinapi.Meta, flags 
 func (c *catalogDomain) movieDetailPage(op catalogOp, meta rhinapi.Meta, flags map[string]string, d catalogMovieDetail) catalogPaginator {
 	p := catalogPaginator{title: c.title, header: catalogHeader(op, meta, flags)}
 	for _, fact := range [][2]string{
-		{"Judul", d.Title.String()}, {"Status", d.Status.String()},
-		{"Genre", strings.Join(plainTexts(d.Genres), ", ")}, {"Sinopsis", d.Synopsis.String()},
-		{"ID", d.ID.String()},
+		{"Judul", d.Title.String()}, {"Status", d.Status.String()}, {"Rating", d.Rating.String()},
+		{"Rilis", d.ReleaseDate.String()}, {"Genre", strings.Join(plainTexts(d.Genres), ", ")},
+		{"Sinopsis", d.Synopsis.String()}, {"ID", d.ID.String()},
 	} {
 		if fact[1] != "" {
 			p.segments = append(p.segments, catalogSegment{text: uiFact(fact[0], fact[1])})
@@ -1251,6 +1329,7 @@ func (c *catalogDomain) dramaDetailPage(op catalogOp, meta rhinapi.Meta, flags m
 	p := catalogPaginator{title: c.title, header: catalogHeader(op, meta, flags)}
 	for _, fact := range [][2]string{
 		{"Judul", d.Title.String()}, {"Platform", d.Platform.String()},
+		{"Genre", strings.Join(plainTexts(d.Genres), ", ")},
 		{"Sinopsis", d.Synopsis.String()}, {"ID", d.ID.String()},
 	} {
 		if fact[1] != "" {

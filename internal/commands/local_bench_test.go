@@ -37,7 +37,7 @@ import (
 )
 
 // Includes four manual warning commands and the hidden confirmation route.
-const localExpectedRouteCount = 212
+const localExpectedRouteCount = 230
 
 // localBenchHarness is the benchmark-side equivalent of newHarness: it uses
 // testing.TB (the test harness helpers take *testing.T) and keeps every write in
@@ -1118,12 +1118,16 @@ func localRouteCoverage(name string) (string, bool) {
 	case "rhinapi_pick":
 		return "shared picker token dispatch; provider fetch is network boundary; runtime tap covered by focused picker tests", true
 	case "threadsdl", "stalk", "cari", "carivideo", "kbbi", "carigambar",
-		"apianime", "apikomik", "apifilm", "apidrama", "mlbbapi", "gameapi",
+		"cektiktok", "cekinstagram", "cektwitter", "cekgithub", "cekyoutube",
+		"cekdiscord", "cekmlbb", "cekfacebook", "cekroblox", "cekfreefire",
+		"cekpinterest", "cekthreads", "cekspotify", "cekgenshin", "cekhok",
+		"cekcoc", "cek8ballpool", "cekstumbleguys",
+		"anime", "komik", "film", "drama", "mlbb", "kataloggame",
 		"kuis", "jawab", "batalkuis",
 		"cuaca", "gempa", "libur", "krl", "tv", "berita", "shalat", "quran",
 		"hadis", "islami", "kitab", "lokasi", "bola", "kripto", "primbon",
 		"radio", "random", "whois", "aksara", "qr",
-		"ocr", "deskripsikan", "terjemahkan", "deteksaiteks", "colorize",
+		"ocr", "deskripsikan", "terjemahkan", "deteksi", "colorize",
 		"unblur", "clay", "zombie", "baby", "editfilter", "kompresvideo",
 		"subtitleyt", "canvas", "igqc", "ttqc", "textpro", "photooxy", "ephoto360":
 		return "provider/network/host-tool boundary; RhinAPI fetch/render requires live service; handlers exercised by focused offline tests", true
