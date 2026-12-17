@@ -310,7 +310,7 @@ func (c *Client) do(ctx context.Context, method, route string, params url.Values
 	}
 	defer resp.Body.Close()
 
-	body, tooLarge, readErr := readBounded(resp.Body, maxBytes)
+	body, tooLarge, readErr := readBounded(resp.Body, maxBytes, resp.ContentLength)
 	if readErr != nil {
 		return nil, &Error{Code: "transport_error", OutcomeUnknown: post, cause: &scrubbedErr{err: readErr}}
 	}
@@ -415,10 +415,40 @@ func validateRoute(route string) error {
 	return nil
 }
 
-func readBounded(r io.Reader, maxBytes int64) ([]byte, bool, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
-	if err != nil {
-		return nil, false, err
+// maxReadAllocHint caps eager response buffering from an untrusted
+// Content-Length; the byte bound is still enforced by LimitReader.
+const maxReadAllocHint = 1 << 20
+
+func readBounded(r io.Reader, maxBytes, contentLength int64) ([]byte, bool, error) {
+	initialCap := 512
+	if contentLength > 0 && maxBytes > 0 {
+		hint := contentLength
+		if hint > maxBytes {
+			hint = maxBytes
+		}
+		if hint > maxReadAllocHint {
+			hint = maxReadAllocHint
+		}
+		// One extra byte probes EOF for a truthful length without growing.
+		initialCap = int(hint) + 1
+	}
+	data := make([]byte, 0, initialCap)
+	bounded := io.LimitReader(r, maxBytes+1)
+	for {
+		if len(data) == cap(data) {
+			data = append(data, 0)[:len(data)]
+		}
+		n, err := bounded.Read(data[len(data):cap(data)])
+		data = data[:len(data)+n]
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, false, err
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, true, nil
+		}
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, true, nil

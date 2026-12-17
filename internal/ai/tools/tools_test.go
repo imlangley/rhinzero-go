@@ -77,7 +77,7 @@ func TestSafeFetchHappyPath(t *testing.T) {
 			Body: respBody("<html><body><h1>halo</h1><script>alert(1)</script></body></html>"),
 		}, nil
 	})}
-	body, _, err := SafeFetch(context.Background(), client, "https://example.com/page", 4096)
+	body, _, err := SafeFetchWithLookup(context.Background(), client, "https://example.com/page", 4096, fixedLookup("93.184.216.34"))
 	if err != nil {
 		t.Fatalf("safe fetch: %v", err)
 	}
