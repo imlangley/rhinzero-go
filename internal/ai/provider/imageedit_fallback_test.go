@@ -14,6 +14,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
 
 func tinyPNG(t *testing.T) []byte {
@@ -25,20 +26,15 @@ func tinyPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestEditImageFallbackOnTransient proves a 5xx Langley failure falls back to
-// the Termai img2img endpoint (v1 rhinImageEdit.js:355-365) and returns the
-// fallback bytes.
-func TestEditImageFallbackOnTransient(t *testing.T) {
-	var termaiHits atomic.Int32
-	termai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		termaiHits.Add(1)
-		if r.URL.Path != "/api/img2img/edit" || r.URL.Query().Get("key") != "termai-key" {
-			t.Errorf("termai request = %s?%s", r.URL.Path, r.URL.RawQuery)
-		}
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write(tinyPNG(t))
+// TestEditImageNoFallbackOnServerError proves a 5xx primary failure is terminal
+// (RhinAI may have billed work), so it never calls the RhinAPI fallback.
+func TestEditImageNoFallbackOnServerError(t *testing.T) {
+	var gatewayHits atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gatewayHits.Add(1)
+		w.WriteHeader(http.StatusOK)
 	}))
-	defer termai.Close()
+	defer gateway.Close()
 
 	langley := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/images/generations" {
@@ -48,55 +44,54 @@ func TestEditImageFallbackOnTransient(t *testing.T) {
 	}))
 	defer langley.Close()
 
-	c := New(config.Env{
-		APIBaseURL:  langley.URL,
-		XTermAPIURL: termai.URL,
-		XTermAPIKey: "termai-key",
-	})
-	out, err := c.EditImage(context.Background(), ai.ImageEditRequest{
+	rc, err := rhinapi.New(gateway.URL, "rhinapi-key", nil)
+	if err != nil {
+		t.Fatalf("rhinapi.New: %v", err)
+	}
+	c := New(testEnv(langley.URL))
+	c.RhinAPI = rc
+	_, err = c.EditImage(context.Background(), ai.ImageEditRequest{
 		Prompt: "p",
 		Image:  ai.MediaPart{Data: tinyPNG(t), MimeType: "image/png"},
 	})
-	if err != nil {
-		t.Fatalf("EditImage with fallback: %v", err)
+	if err == nil {
+		t.Fatal("expected 5xx error, got nil")
 	}
-	if termaiHits.Load() != 1 {
-		t.Fatalf("termai hits = %d, want 1", termaiHits.Load())
-	}
-	if out.MimeType != "image/png" || len(out.Data) == 0 {
-		t.Fatalf("fallback output = %+v", out)
+	if gatewayHits.Load() != 0 {
+		t.Fatalf("gateway hits = %d, want 0 (5xx is not proof of no work)", gatewayHits.Load())
 	}
 }
 
 // TestEditImageNoFallbackOnFixedError proves a 400 answer stops without the
-// Termai fallback (v1 rhinImageEdit.js:350-354).
+// RhinAPI fallback.
 func TestEditImageNoFallbackOnFixedError(t *testing.T) {
-	var termaiHits atomic.Int32
-	termai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		termaiHits.Add(1)
+	var gatewayHits atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gatewayHits.Add(1)
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer termai.Close()
+	defer gateway.Close()
 
 	langley := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 	}))
 	defer langley.Close()
 
-	c := New(config.Env{
-		APIBaseURL:  langley.URL,
-		XTermAPIURL: termai.URL,
-		XTermAPIKey: "termai-key",
-	})
-	_, err := c.EditImage(context.Background(), ai.ImageEditRequest{
+	rc, err := rhinapi.New(gateway.URL, "rhinapi-key", nil)
+	if err != nil {
+		t.Fatalf("rhinapi.New: %v", err)
+	}
+	c := New(testEnv(langley.URL))
+	c.RhinAPI = rc
+	_, err = c.EditImage(context.Background(), ai.ImageEditRequest{
 		Prompt: "p",
 		Image:  ai.MediaPart{Data: tinyPNG(t), MimeType: "image/png"},
 	})
 	if err == nil {
 		t.Fatal("expected fixed error, got nil")
 	}
-	if termaiHits.Load() != 0 {
-		t.Fatalf("termai hits = %d, want 0 (no fallback on 4xx)", termaiHits.Load())
+	if gatewayHits.Load() != 0 {
+		t.Fatalf("gateway hits = %d, want 0 (no fallback on 4xx)", gatewayHits.Load())
 	}
 }
 

@@ -1,0 +1,682 @@
+package commands
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+)
+
+type pickerTestSend struct {
+	chat string
+	msg  *waE2E.Message
+}
+
+type pickerTestSender struct {
+	sent []pickerTestSend
+	err  error
+}
+
+func (s *pickerTestSender) SendInteractive(ctx context.Context, chat string, msg *waE2E.Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.sent = append(s.sent, pickerTestSend{chat: chat, msg: msg})
+	return s.err
+}
+
+type pickerTestMessenger struct {
+	replies []string
+}
+
+func (m *pickerTestMessenger) ReplyText(ctx context.Context, _, _, _, text string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.replies = append(m.replies, text)
+	return nil
+}
+
+func (m *pickerTestMessenger) React(context.Context, string, string, string) error { return nil }
+
+func (m *pickerTestMessenger) RevokeMessage(context.Context, string, string, string) error {
+	return nil
+}
+
+func (m *pickerTestMessenger) Send(context.Context, string, *waE2E.Message) error { return nil }
+
+var (
+	errPickerSendDown = errors.New("picker send ambiguous")
+	errPickerExecBoom = errors.New("picker executor outcome unknown")
+)
+
+func pickerEnvelope(chat, sender string) ingest.Envelope {
+	return ingest.Envelope{
+		MessageID: "rhinapi-msg", ChatJID: chat, SenderJID: sender,
+		Prefix: ".", Kind: ingest.KindMessage,
+	}
+}
+
+func pickerCC(chat, sender string, reply dispatch.ReplyMessenger) *dispatch.CommandContext {
+	return &dispatch.CommandContext{Envelope: pickerEnvelope(chat, sender), Reply: reply}
+}
+
+func pickerRouter(t *testing.T, p *RhinAPIPicker) *dispatch.Router {
+	t.Helper()
+	reg := dispatch.NewRegistry()
+	if err := p.Register(reg); err != nil {
+		t.Fatalf("register picker: %v", err)
+	}
+	return reg.Freeze()
+}
+
+func pickerQuickIDs(t *testing.T, msg *waE2E.Message) []string {
+	t.Helper()
+	var ids []string
+	for _, b := range nativeButtons(t, msg) {
+		if b.GetName() != "quick_reply" {
+			continue
+		}
+		var params struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(b.GetButtonParamsJSON()), &params); err != nil {
+			t.Fatalf("button params: %v", err)
+		}
+		ids = append(ids, params.ID)
+	}
+	return ids
+}
+
+func pickerTap(t *testing.T, router *dispatch.Router, reply dispatch.ReplyMessenger, env ingest.Envelope, id string) (*dispatch.CommandContext, error) {
+	t.Helper()
+	fields := strings.Fields(id)
+	if len(fields) != 2 || fields[0] != ".rhinapi_pick" {
+		t.Fatalf("tap id = %q, want .rhinapi_pick <token>", id)
+	}
+	route, ok := router.Lookup("rhinapi_pick")
+	if !ok {
+		t.Fatal("rhinapi_pick route not registered")
+	}
+	env.MessageID = "tap-" + fields[1]
+	env.Command = "rhinapi_pick"
+	env.RawArgs = fields[1]
+	env.Args = []string{fields[1]}
+	cc := &dispatch.CommandContext{Envelope: env, Reply: reply}
+	return cc, route.Spec.Handler(context.Background(), cc)
+}
+
+func pickerRequireUsage(t *testing.T, err error, what string) {
+	t.Helper()
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("%s: err=%v, want UsageError", what, err)
+	}
+}
+
+func pickerCounts(p *RhinAPIPicker) (sessions, tokens, bytes int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.sessions), len(p.tokens), p.bytes
+}
+
+func pickerExpireAll(p *RhinAPIPicker) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	past := time.Now().Add(-time.Minute)
+	for _, session := range p.sessions {
+		session.exp = past
+	}
+}
+
+func pickerTextIDs(text string) []string {
+	parts := strings.Split(text, "`")
+	var ids []string
+	for i := 1; i < len(parts); i += 2 {
+		part := strings.TrimSpace(parts[i])
+		if strings.HasPrefix(part, ".rhinapi_pick ") && len(strings.Fields(part)) == 2 {
+			ids = append(ids, part)
+		}
+	}
+	return ids
+}
+
+// TestRhinAPIPickerTenRowsAndCachedPaging covers the 10-row native page, the
+// complete body (not the clamped UI title), and free cached navigation that
+// never invokes the action executor or builds a second session.
+func TestRhinAPIPickerTenRowsAndCachedPaging(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	router := pickerRouter(t, p)
+	execCalls := 0
+	p.SetExecutor(func(context.Context, dispatch.NestedInvocation) error {
+		execCalls++
+		return nil
+	})
+
+	choices := make([]RhinAPIChoice, 10)
+	for i := range choices {
+		choices[i] = RhinAPIChoice{
+			Title:   fmt.Sprintf("Pilihan %d", i+1),
+			Command: "testop",
+			RawArgs: fmt.Sprintf("arg-%d", i+1),
+		}
+	}
+	body := "ISI HALAMAN PERTAMA LENGKAP: " + strings.Repeat("isi ", 59) + "isi"
+	title := strings.Repeat("JUDUL PANJANG ", 10)
+	pages := []RhinAPIPage{
+		{Body: body, Choices: choices},
+		{Body: "HALAMAN KEDUA LENGKAP"},
+	}
+	ctx := context.Background()
+	if err := p.Show(ctx, pickerCC(userJID, userJID, msgr), title, pages); err != nil {
+		t.Fatalf("Show page 1: %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("page 1 sends = %d, want 1", len(sender.sent))
+	}
+	page1 := sender.sent[0].msg
+	if got := nativeBody(t, page1); got != body {
+		t.Fatalf("page 1 body changed/truncated:\n got: %q\nwant: %q", got, body)
+	}
+	rows := nativeListRowIDs(t, page1)
+	if len(rows) != 10 {
+		t.Fatalf("page 1 rows = %d, want 10", len(rows))
+	}
+	quick := pickerQuickIDs(t, page1)
+	if len(quick) != 1 {
+		t.Fatalf("page 1 quick replies = %v, want only next", quick)
+	}
+	sessions, tokens, _ := pickerCounts(p)
+	if sessions != 1 {
+		t.Fatalf("sessions after page 1 = %d, want 1", sessions)
+	}
+	beforeTokens := tokens
+
+	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), quick[0]); err != nil {
+		t.Fatalf("tap next: %v", err)
+	}
+	if len(sender.sent) != 2 {
+		t.Fatalf("after next sends = %d, want 2", len(sender.sent))
+	}
+	page2 := sender.sent[1].msg
+	if got := nativeBody(t, page2); got != "HALAMAN KEDUA LENGKAP" {
+		t.Fatalf("page 2 body = %q, want cached page 2", got)
+	}
+	quick2 := pickerQuickIDs(t, page2)
+	if len(quick2) != 1 {
+		t.Fatalf("page 2 quick replies = %v, want only prev", quick2)
+	}
+	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), quick2[0]); err != nil {
+		t.Fatalf("tap prev: %v", err)
+	}
+	if len(sender.sent) != 3 {
+		t.Fatalf("after prev sends = %d, want 3", len(sender.sent))
+	}
+	if got := nativeBody(t, sender.sent[2].msg); got != body {
+		t.Fatalf("returned page 1 body mismatch: %q", got)
+	}
+	if got := len(nativeListRowIDs(t, sender.sent[2].msg)); got != 10 {
+		t.Fatalf("returned page 1 rows = %d, want 10", got)
+	}
+	if execCalls != 0 {
+		t.Fatalf("navigation invoked executor %d times, want 0", execCalls)
+	}
+	sessions, tokens, _ = pickerCounts(p)
+	if sessions != 1 || tokens != beforeTokens {
+		t.Fatalf("navigation changed store: sessions=%d tokens=%d, want 1/%d", sessions, tokens, beforeTokens)
+	}
+}
+
+// TestRhinAPIPickerActionOnceAndScoped proves a row tap runs the trusted stored
+// invocation exactly once, consumes that action token before the nested call,
+// and rejects another chat or sender without consuming the real owner's menu.
+func TestRhinAPIPickerActionOnceAndScoped(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	router := pickerRouter(t, p)
+	calls := 0
+	var gotInv dispatch.NestedInvocation
+	p.SetExecutor(func(_ context.Context, inv dispatch.NestedInvocation) error {
+		calls++
+		gotInv = inv
+		return nil
+	})
+
+	cc := pickerCC(userJID, userJID, msgr)
+	if err := p.Offer(context.Background(), cc, "JUDUL", "BODY LENGKAP", []RhinAPIChoice{
+		{Title: "Satu", Command: "testop", RawArgs: "satu arg"},
+		{Title: "Dua", Command: "testop", RawArgs: "dua arg"},
+	}); err != nil {
+		t.Fatalf("Offer: %v", err)
+	}
+	rows := nativeListRowIDs(t, sender.sent[0].msg)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(rows))
+	}
+
+	// A foreign sender or foreign chat sees the same stale answer and does not
+	// consume the real row token.
+	_, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, "628222222222@s.whatsapp.net"), rows[0])
+	pickerRequireUsage(t, err, "foreign sender")
+	_, err = pickerTap(t, router, msgr, pickerEnvelope("120363000000000001@g.us", userJID), rows[0])
+	pickerRequireUsage(t, err, "foreign chat")
+	if calls != 0 {
+		t.Fatalf("foreign taps invoked executor %d times, want 0", calls)
+	}
+
+	gotCC, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[0])
+	if err != nil {
+		t.Fatalf("valid row tap: %v", err)
+	}
+	if calls != 1 || gotInv.Command != "testop" || gotInv.RawArgs != "satu arg" {
+		t.Fatalf("executor calls=%d inv=%+v, want 1 testop/satu arg", calls, gotInv)
+	}
+	if !gotCC.NoRetry() {
+		t.Fatal("action tap did not mark no-retry before nested execution")
+	}
+
+	// The same row token is one-shot.
+	_, err = pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[0])
+	pickerRequireUsage(t, err, "replay row token")
+	if calls != 1 {
+		t.Fatalf("replay invoked executor again: calls=%d", calls)
+	}
+}
+
+// TestRhinAPIPickerAwaitingExecutorKeepsMenu proves an unwired executor is a
+// usage outcome with no consumed state; once wired, the same row still runs.
+func TestRhinAPIPickerAwaitingExecutorKeepsMenu(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	router := pickerRouter(t, p)
+	cc := pickerCC(userJID, userJID, msgr)
+	if err := p.Offer(context.Background(), cc, "JUDUL", "BODY", []RhinAPIChoice{
+		{Title: "Satu", Command: "testop", RawArgs: "x"},
+	}); err != nil {
+		t.Fatalf("Offer: %v", err)
+	}
+	rows := nativeListRowIDs(t, sender.sent[0].msg)
+	_, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[0])
+	pickerRequireUsage(t, err, "unwired executor")
+
+	calls := 0
+	p.SetExecutor(func(context.Context, dispatch.NestedInvocation) error {
+		calls++
+		return nil
+	})
+	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[0]); err != nil {
+		t.Fatalf("tap after wiring executor: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("executor calls = %d, want 1", calls)
+	}
+}
+
+// TestRhinAPIPickerExecutorFailureNeverReplays proves a token is consumed
+// before the nested attempt: an ambiguous/unknown executor failure never lets
+// the same tap run again or trigger a text fallback.
+func TestRhinAPIPickerExecutorFailureNeverReplays(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	router := pickerRouter(t, p)
+	calls := 0
+	p.SetExecutor(func(context.Context, dispatch.NestedInvocation) error {
+		calls++
+		return errPickerExecBoom
+	})
+	cc := pickerCC(userJID, userJID, msgr)
+	if err := p.Offer(context.Background(), cc, "JUDUL", "BODY", []RhinAPIChoice{
+		{Title: "Satu", Command: "testop", RawArgs: "x"},
+	}); err != nil {
+		t.Fatalf("Offer: %v", err)
+	}
+	rows := nativeListRowIDs(t, sender.sent[0].msg)
+	gotCC, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[0])
+	if !errors.Is(err, errPickerExecBoom) {
+		t.Fatalf("executor failure = %v, want %v", err, errPickerExecBoom)
+	}
+	if !gotCC.NoRetry() {
+		t.Fatal("failed action tap did not mark no-retry")
+	}
+	_, err = pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[0])
+	pickerRequireUsage(t, err, "replay after executor failure")
+	if calls != 1 {
+		t.Fatalf("executor calls = %d, want 1", calls)
+	}
+	if len(msgr.replies) != 0 {
+		t.Fatalf("executor failure emitted text fallback: %v", msgr.replies)
+	}
+}
+
+// TestRhinAPIPickerExpiredAndCancel proves expired sessions and canceled
+// contexts reject before any send/execution; cancellation does not consume a
+// still-live menu.
+func TestRhinAPIPickerExpiredAndCancel(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	router := pickerRouter(t, p)
+	calls := 0
+	p.SetExecutor(func(context.Context, dispatch.NestedInvocation) error {
+		calls++
+		return nil
+	})
+
+	// Canceled offer: no send and no state.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := p.Offer(canceled, pickerCC(userJID, userJID, msgr), "JUDUL", "BODY", []RhinAPIChoice{
+		{Title: "Satu", Command: "testop", RawArgs: "x"},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Offer = %v, want context.Canceled", err)
+	}
+	if len(sender.sent) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("canceled Offer sent something: interactive=%d text=%d", len(sender.sent), len(msgr.replies))
+	}
+	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+		t.Fatalf("canceled Offer left state: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+
+	// Live offer, then a canceled tap must not execute or consume.
+	cc := pickerCC(userJID, userJID, msgr)
+	if err := p.Offer(context.Background(), cc, "JUDUL", "BODY", []RhinAPIChoice{
+		{Title: "Satu", Command: "testop", RawArgs: "x"},
+	}); err != nil {
+		t.Fatalf("Offer: %v", err)
+	}
+	rows := nativeListRowIDs(t, sender.sent[0].msg)
+	fields := strings.Fields(rows[0])
+	if len(fields) != 2 {
+		t.Fatalf("row id = %q", rows[0])
+	}
+	route, ok := router.Lookup("rhinapi_pick")
+	if !ok {
+		t.Fatal("rhinapi_pick route missing")
+	}
+	env := pickerEnvelope(userJID, userJID)
+	env.Command = "rhinapi_pick"
+	env.RawArgs = fields[1]
+	env.Args = []string{fields[1]}
+	canceledTap, cancelTap := context.WithCancel(context.Background())
+	cancelTap()
+	tapCC := &dispatch.CommandContext{Envelope: env, Reply: msgr}
+	if err := route.Spec.Handler(canceledTap, tapCC); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled tap = %v, want context.Canceled", err)
+	}
+	if calls != 0 {
+		t.Fatalf("canceled tap executed %d times", calls)
+	}
+	// The canceled tap did not consume the row.
+	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[0]); err != nil {
+		t.Fatalf("tap after canceled attempt: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("executor calls after live tap = %d, want 1", calls)
+	}
+
+	// A second session expires lazily on lookup: stale answer, no execution,
+	// and the bytes are reclaimed.
+	if err := p.Offer(context.Background(), pickerCC(userJID, userJID, msgr), "JUDUL2", "BODY2", []RhinAPIChoice{
+		{Title: "Satu", Command: "testop", RawArgs: "y"},
+	}); err != nil {
+		t.Fatalf("Offer 2: %v", err)
+	}
+	rows2 := nativeListRowIDs(t, sender.sent[len(sender.sent)-1].msg)
+	pickerExpireAll(p)
+	_, err = pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows2[0])
+	pickerRequireUsage(t, err, "expired row")
+	if calls != 1 {
+		t.Fatalf("expired row executed: calls=%d", calls)
+	}
+	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+		t.Fatalf("expired state not reclaimed: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+}
+
+// TestRhinAPIPickerAmbigSendNoFallbackDropsState proves an ambiguous native
+// send has no text fallback, keeps the cause, marks no-retry and drops every
+// token from the failed offer.
+func TestRhinAPIPickerAmbigSendNoFallbackDropsState(t *testing.T) {
+	sender := &pickerTestSender{err: errPickerSendDown}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	router := pickerRouter(t, p)
+	calls := 0
+	p.SetExecutor(func(context.Context, dispatch.NestedInvocation) error {
+		calls++
+		return nil
+	})
+	cc := pickerCC(userJID, userJID, msgr)
+	err := p.Offer(context.Background(), cc, "JUDUL", "BODY LENGKAP", []RhinAPIChoice{
+		{Title: "Satu", Command: "testop", RawArgs: "x"},
+	})
+	if !errors.Is(err, errPickerSendDown) {
+		t.Fatalf("ambiguous Offer = %v, want cause %v", err, errPickerSendDown)
+	}
+	if !cc.NoRetry() {
+		t.Fatal("ambiguous native send did not mark no-retry")
+	}
+	if len(msgr.replies) != 0 {
+		t.Fatalf("ambiguous native send fell back to text: %v", msgr.replies)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("native send attempts = %d, want 1", len(sender.sent))
+	}
+	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+		t.Fatalf("ambiguous send left state: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+	rows := nativeListRowIDs(t, sender.sent[0].msg)
+	_, err = pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[0])
+	pickerRequireUsage(t, err, "row from ambiguous send")
+	if calls != 0 {
+		t.Fatalf("row from ambiguous send executed %d times", calls)
+	}
+}
+
+// TestRhinAPIPickerMissingSenderFallbackComplete proves the pre-send fallback
+// carries the whole body, every current choice and navigation in command
+// syntax, and that those ids still work (free navigation, one-shot action).
+func TestRhinAPIPickerMissingSenderFallbackComplete(t *testing.T) {
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{})
+	router := pickerRouter(t, p)
+	calls := 0
+	var gotInv dispatch.NestedInvocation
+	p.SetExecutor(func(_ context.Context, inv dispatch.NestedInvocation) error {
+		calls++
+		gotInv = inv
+		return nil
+	})
+	cc := pickerCC(userJID, userJID, msgr)
+	body1 := "BADAN PERTAMA LENGKAP " + strings.Repeat("z", 120)
+	pages := []RhinAPIPage{
+		{Body: body1, Choices: []RhinAPIChoice{{Title: "Aksi", Command: "testop", RawArgs: "x"}}},
+		{Body: "BADAN KEDUA LENGKAP"},
+	}
+	if err := p.Show(context.Background(), cc, "JUDUL", pages); err != nil {
+		t.Fatalf("Show fallback: %v", err)
+	}
+	if len(msgr.replies) != 1 {
+		t.Fatalf("fallback replies = %d, want 1", len(msgr.replies))
+	}
+	text := msgr.replies[0]
+	if !strings.Contains(text, body1) {
+		t.Fatalf("fallback missing complete body: %q", text)
+	}
+	if !strings.Contains(text, "Aksi") {
+		t.Fatalf("fallback missing choice label: %q", text)
+	}
+	ids := pickerTextIDs(text)
+	if len(ids) != 2 {
+		t.Fatalf("fallback ids = %v, want choice + next", ids)
+	}
+	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), ids[1]); err != nil {
+		t.Fatalf("tap fallback next: %v", err)
+	}
+	if len(msgr.replies) != 2 || !strings.Contains(msgr.replies[1], "BADAN KEDUA LENGKAP") {
+		t.Fatalf("fallback next reply = %v", msgr.replies)
+	}
+	if calls != 0 {
+		t.Fatalf("fallback navigation invoked executor %d times", calls)
+	}
+	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), ids[0]); err != nil {
+		t.Fatalf("tap fallback action: %v", err)
+	}
+	if calls != 1 || gotInv.Command != "testop" || gotInv.RawArgs != "x" {
+		t.Fatalf("fallback action calls=%d inv=%+v, want 1 testop/x", calls, gotInv)
+	}
+	if len(msgr.replies) != 2 {
+		t.Fatalf("fallback action added replies: %v", msgr.replies)
+	}
+}
+
+// TestRhinAPIPickerNoChoicesSinglePageText proves a body-only single page is
+// one plain complete reply (no session, no native payload); oversized input and
+// bad commands are rejected before any state or send exists.
+func TestRhinAPIPickerNoChoicesSinglePageText(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	ctx := context.Background()
+	cc := pickerCC(userJID, userJID, msgr)
+	if err := p.Offer(ctx, cc, "JUDUL", "TEKS LENGKAP", nil); err != nil {
+		t.Fatalf("Offer text-only: %v", err)
+	}
+	if len(sender.sent) != 0 {
+		t.Fatalf("text-only page sent interactive: %d", len(sender.sent))
+	}
+	if len(msgr.replies) != 1 || msgr.replies[0] != "TEKS LENGKAP" {
+		t.Fatalf("text-only replies = %v", msgr.replies)
+	}
+	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+		t.Fatalf("text-only offer left state: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+
+	// Empty body and URL-shaped command are refused at the boundary.
+	err := p.Offer(ctx, cc, "JUDUL", "   ", nil)
+	pickerRequireUsage(t, err, "empty body")
+	err = p.Offer(ctx, cc, "JUDUL", "BODY", []RhinAPIChoice{
+		{Title: "URL", Command: "https://example.com/x", RawArgs: ""},
+	})
+	pickerRequireUsage(t, err, "url command")
+	if len(sender.sent) != 0 || len(msgr.replies) != 1 {
+		t.Fatalf("invalid offers sent something: interactive=%d text=%d", len(sender.sent), len(msgr.replies))
+	}
+	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+		t.Fatalf("invalid offer left state: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+}
+
+// TestRhinAPIPickerRejectsOversizePayload proves no silent truncation: 11
+// choices, a >8000-rune body and >100 pages are refused before state/send.
+func TestRhinAPIPickerRejectsOversizePayload(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	ctx := context.Background()
+	cc := pickerCC(userJID, userJID, msgr)
+
+	choices11 := make([]RhinAPIChoice, rhinapiPickMaxChoices+1)
+	for i := range choices11 {
+		choices11[i] = RhinAPIChoice{Title: fmt.Sprintf("C%d", i+1), Command: "testop"}
+	}
+	pickerRequireUsage(t, p.Offer(ctx, cc, "J", "BODY", choices11), "11 choices")
+
+	oversizeBody := strings.Repeat("a", rhinapiPickMaxBody+1)
+	pickerRequireUsage(t, p.Offer(ctx, cc, "J", oversizeBody, nil), "oversize body")
+
+	tooManyPages := make([]RhinAPIPage, rhinapiPickMaxPages+1)
+	for i := range tooManyPages {
+		tooManyPages[i] = RhinAPIPage{Body: "x"}
+	}
+	pickerRequireUsage(t, p.Show(ctx, cc, "J", tooManyPages), "101 pages")
+
+	if len(sender.sent) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("rejected payload sent something: interactive=%d text=%d", len(sender.sent), len(msgr.replies))
+	}
+	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+		t.Fatalf("rejected payload left state: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+}
+
+// TestRhinAPIPickerSessionAndByteCapsReclaim proves both admission caps are
+// enforced under the lock and that lazy expiry genuinely frees the budget.
+func TestRhinAPIPickerSessionAndByteCapsReclaim(t *testing.T) {
+	ctx := context.Background()
+
+	// Session cap: 128 tiny 2-page documents fit; #129 is refused until expiry
+	// reclaims the store.
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	cc := pickerCC(userJID, userJID, msgr)
+	tinyPages := []RhinAPIPage{{Body: "A"}, {Body: "B"}}
+	for i := 0; i < rhinapiPickMaxSessions; i++ {
+		if err := p.Show(ctx, cc, "CAP", tinyPages); err != nil {
+			t.Fatalf("session %d: %v", i+1, err)
+		}
+	}
+	pickerRequireUsage(t, p.Show(ctx, cc, "CAP", tinyPages), "129th session")
+	if got := len(sender.sent); got != rhinapiPickMaxSessions {
+		t.Fatalf("sends after cap = %d, want %d", got, rhinapiPickMaxSessions)
+	}
+	if s, _, _ := pickerCounts(p); s != rhinapiPickMaxSessions {
+		t.Fatalf("sessions after cap = %d, want %d", s, rhinapiPickMaxSessions)
+	}
+	pickerExpireAll(p)
+	if err := p.Show(ctx, cc, "CAP", tinyPages); err != nil {
+		t.Fatalf("offer after expiry reclaim: %v", err)
+	}
+	if s, _, _ := pickerCounts(p); s != 1 {
+		t.Fatalf("sessions after reclaim = %d, want 1", s)
+	}
+
+	// Byte cap: ~800 KiB per 100-page document, so the third offer exceeds 2 MiB
+	// and is refused; after lazy expiry the byte counter is freed for a new one.
+	bigSender := &pickerTestSender{}
+	bigMsgr := &pickerTestMessenger{}
+	bp := NewRhinAPIPicker(&Deps{InteractiveSender: bigSender})
+	bcc := pickerCC(userJID, userJID, bigMsgr)
+	bigBody := strings.Repeat("b", rhinapiPickMaxBody)
+	bigPages := make([]RhinAPIPage, rhinapiPickMaxPages)
+	for i := range bigPages {
+		bigPages[i] = RhinAPIPage{Body: bigBody}
+	}
+	for i := 0; i < 2; i++ {
+		if err := bp.Show(ctx, bcc, "CAP", bigPages); err != nil {
+			t.Fatalf("big session %d: %v", i+1, err)
+		}
+	}
+	if _, _, b := pickerCounts(bp); b <= 0 || b > rhinapiPickMaxBytes {
+		t.Fatalf("byte counter = %d, want within (0,%d]", b, rhinapiPickMaxBytes)
+	}
+	pickerRequireUsage(t, bp.Show(ctx, bcc, "CAP", bigPages), "byte cap")
+	if got := len(bigSender.sent); got != 2 {
+		t.Fatalf("sends after byte cap = %d, want 2", got)
+	}
+	pickerExpireAll(bp)
+	smallPages := []RhinAPIPage{{Body: "kecil", Choices: []RhinAPIChoice{{Title: "Satu", Command: "testop"}}}}
+	if err := bp.Show(ctx, bcc, "CAP", smallPages); err != nil {
+		t.Fatalf("small offer after byte expiry: %v", err)
+	}
+	s, tok, b := pickerCounts(bp)
+	if s != 1 || tok != 2 {
+		t.Fatalf("after byte reclaim sessions=%d tokens=%d, want 1/2", s, tok)
+	}
+	if b >= len(bigBody) {
+		t.Fatalf("byte counter not reclaimed: %d, want well below %d", b, len(bigBody))
+	}
+}

@@ -585,7 +585,7 @@ func (c *Catalog) runSearchBatch(ctx context.Context, models, queries []string, 
 	return merged, nil
 }
 
-func (c *Catalog) searchDetailed(ctx context.Context, opts searchOpts) (string, error) {
+func (c *Catalog) searchDetailedPrimary(ctx context.Context, opts searchOpts) (string, error) {
 	reqOpts := c.buildSearchRequestOptions(opts)
 	person := isPersonOsintQuery(reqOpts.original)
 	queries := buildSearchQueryVariants(reqOpts.original, c.now())
@@ -662,6 +662,11 @@ func (c *Catalog) searchDetailed(ctx context.Context, opts searchOpts) (string, 
 		}
 		return "", fmt.Errorf("no useful web results found for %q", reqOpts.original)
 	}
+	issueSearchArtifacts(ctx, results)
+	return formatSearchContext(results, reqOpts.original), nil
+}
+
+func issueSearchArtifacts(ctx context.Context, results []gatewaySearchResult) {
 	if reg, ok := ai.ArtifactRegistryFrom(ctx); ok {
 		for i, candidate := range extractSearchCandidates(results) {
 			if i >= 6 {
@@ -670,7 +675,6 @@ func (c *Catalog) searchDetailed(ctx context.Context, opts searchOpts) (string, 
 			reg.Issue(ai.ArtifactURL, candidate.URL, candidate.Title, time.Now())
 		}
 	}
-	return formatSearchContext(results, reqOpts.original), nil
 }
 
 func triedOrDefault(primary, fallback []string) []string {

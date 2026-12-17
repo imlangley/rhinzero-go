@@ -3,7 +3,7 @@ package commands
 import (
 	"bytes"
 	"context"
-	"net/url"
+	"net/http"
 	"path/filepath"
 	"testing"
 
@@ -28,13 +28,10 @@ func TestAIParityVoiceUsesConfiguredAIAndOpusPTT(t *testing.T) {
 		t.Fatalf("load config: %v", err)
 	}
 
-	var wire string
-	h := newVoiceHarness(t, VoiceOptions{
-		Voices: syntheticVoices,
-		Env:    &config.Env{XTermAPIURL: "https://relay.example", XTermAPIKey: "synthetic-key"},
-		Fetch:  fetchStub(&wire, mp3, nil),
-	})
+	var req *http.Request
+	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
 	h.deps.Config = config.NewManager(cfgPath, loaded)
+	h.deps.RhinAPI = voiceMP3Client(t, &req, mp3)
 
 	route, ok := h.router.Lookup("voice")
 	if !ok {
@@ -49,9 +46,9 @@ func TestAIParityVoiceUsesConfiguredAIAndOpusPTT(t *testing.T) {
 	if err := route.Spec.Handler(AIVoiceContext(context.Background()), cc); err != nil {
 		t.Fatal(err)
 	}
-	u, err := url.Parse(wire)
-	if err != nil || u.Query().Get("voice") != "jokowi" || u.Query().Get("text") != "halo, apa kabar" {
-		t.Fatalf("relay wire = %q (err=%v), want the configured AI voice", wire, err)
+	if req == nil || req.URL.Path != "/v1/ai/tts" ||
+		req.URL.Query().Get("voice") != "jokowi" || req.URL.Query().Get("text") != "halo, apa kabar" {
+		t.Fatalf("RhinAPI request = %v, want configured AI voice on /v1/ai/tts", req)
 	}
 	if len(h.media.audios) != 1 || h.media.ptts != 1 {
 		t.Fatalf("audios=%d ptt=%d, want one voice note", len(h.media.audios), h.media.ptts)

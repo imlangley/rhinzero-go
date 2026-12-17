@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -33,13 +34,34 @@ func TestSearchGISCountStateMachine(t *testing.T) {
 		urls[i] = fmt.Sprintf("https://i.googleimg.test/%02d.jpg", i)
 		images[urls[i]] = pagerPNG(t, i)
 	}
+	serviceCalls := 0
 	sc := a.pending.search
-	sc.XTermURL = "https://xterm.test"
-	sc.XTermKey = "k"
-	sc.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
-		if strings.Contains(req.URL, "/api/search/google-image") {
-			return json.Marshal(map[string][]string{"data": urls})
+	sc.RhinAPI = newAppRhinAPITestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		serviceCalls++
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/search/image" ||
+			r.URL.Query().Get("q") != "sakura" || r.URL.Query().Get("source") != "google" {
+			t.Errorf("unexpected service request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
+		if r.URL.Query().Has("key") || strings.Contains(r.URL.RawQuery, "synthetic-rhinapi-key") ||
+			r.Header.Get("Authorization") != "Bearer synthetic-rhinapi-key" {
+			t.Errorf("service auth wrong: auth=%q query=%q", r.Header.Get("Authorization"), r.URL.RawQuery)
+		}
+		items := make([]map[string]any, 0, len(urls))
+		for i, u := range urls {
+			source := fmt.Sprintf("https://googlepage.example/%02d", i)
+			items = append(items, map[string]any{
+				"title": fmt.Sprintf("GIS %02d", i),
+				"url":   source,
+				"fields": map[string]any{
+					"image_url":  u,
+					"source_url": source,
+				},
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": items}})
+	})
+	sc.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
 		if img, ok := images[req.URL]; ok {
 			return img, nil
 		}
@@ -59,6 +81,9 @@ func TestSearchGISCountStateMachine(t *testing.T) {
 	}
 	if len(media.images) != 10 {
 		t.Fatalf(".gis --geser 10 sent %d images, want 10", len(media.images))
+	}
+	if serviceCalls != 1 {
+		t.Fatalf(".gis --geser 10 service calls = %d, want 1", serviceCalls)
 	}
 	seen := make(map[string]bool, len(media.images))
 	for _, img := range media.images {
@@ -85,6 +110,9 @@ func TestSearchGISCountStateMachine(t *testing.T) {
 	}
 	if len(media.images) != search.DefaultAmount {
 		t.Fatalf(".gis default sent %d images, want %d", len(media.images), search.DefaultAmount)
+	}
+	if serviceCalls != 2 {
+		t.Fatalf(".gis default service calls = %d, want 2", serviceCalls)
 	}
 	if !strings.Contains(media.captions[0], "1-5") {
 		t.Fatalf("default caption = %q, want the 1-5 range", media.captions[0])

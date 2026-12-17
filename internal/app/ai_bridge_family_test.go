@@ -20,7 +20,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/actions"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -396,17 +395,8 @@ func (bridgeGroupActions) GroupDemote(context.Context, string, string) error  { 
 
 func TestAIParityBridgeFamilySearch(t *testing.T) {
 	a, _, media := bridgeApp(t)
-	png := bridgePNG(t)
-	a.pending.search.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
-		switch {
-		case strings.Contains(req.URL, "/api/search/pinterest-image"):
-			return []byte(`{"data":["https://example.com/pin.png"]}`), nil
-		case strings.Contains(req.URL, "pin.png"):
-			return png, nil
-		default:
-			return nil, errors.New("unexpected fetch")
-		}
-	}
+	tr := newSearchTransport(t)
+	tr.attach(t, a)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_pinterest", `{"query":"sakura"}`))
 	bridgeDispatch(t, a, dmEvent("search-1", passiveChat, passiveUser, "cari gambar sakura"))
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_pinterest") {

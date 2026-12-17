@@ -428,13 +428,16 @@ func TestAINativeRuntimeCatalogExposure(t *testing.T) {
 	cat := a.pending.cmdDeps.AI.Tools
 	for _, name := range []string{
 		"web_search", "web_fetch", "time_current_time", "get_time_wib",
-		"anime_manga_lookup", "anime_search", "search_lyrics",
+		"anime_manga_lookup", "anime_search",
 		"get_user_stats", "get_group_info", "get_user_info",
 		"get_group_stats", "get_group_leaderboard", "get_group_members", "memory_save", "action_checklist",
 	} {
 		if _, ok := cat.Get(name); !ok {
 			t.Fatalf("boot catalog missing %s", name)
 		}
+	}
+	if _, ok := cat.Get("search_lyrics"); ok {
+		t.Fatal("search_lyrics offered without configured RhinAPI backend")
 	}
 	if _, ok := cat.Get("checklist"); ok {
 		t.Fatal("native checklist registered alongside the action_checklist bridge")

@@ -30,22 +30,29 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
 
 // bridgeMediaToolApp wires the media-tool family offline. The XTerm key is
-// present (v1 ships a public default key, so the handler's provider gate always
+// present (v1 ships a public default key, so the legacy provider gate always
 // passes), and the base URL is a private literal so a keyed POST is refused by
-// the SSRF pre-check before any dial. TERMAI_CDN_KEY stays empty: the CDN
-// uploader then refuses with its own usage hint, still before any HTTP.
+// the SSRF pre-check before any dial. The RhinAPI gateway stays unconfigured
+// (RHINAPI_BASE_URL empty): migrated tools refuse with the feature hint before
+// download; the legacy uploader refuses with its own upload hint, still before
+// any HTTP.
 func bridgeMediaToolApp(t *testing.T) (*App, *captureReply, *bridgeMedia) {
 	t.Helper()
 	a, replies, media := bridgeApp(t)
 	a.Env.XTermAPIKey = "test-xterm-key"
 	a.Env.XTermAPIURL = "http://127.0.0.1:9"
-	a.Env.TermauCDNKey = ""
+	a.Env.RhinAPIBaseURL = ""
+	a.Env.RhinAPIAPIKey = ""
+	if a.pending.cmdDeps != nil {
+		a.pending.cmdDeps.RhinAPI = nil
+	}
 	return a, replies, media
 }
 
@@ -90,26 +97,29 @@ func bridgeTextEvent(id, text string) *waE2E.Message {
 	return &waE2E.Message{Conversation: proto.String(text)}
 }
 
-// TestAIBridgeMediaToolsInboundNoWork proves the four image tools and .tourl are
-// reachable from a model action, that the child lease carries the exact child
-// command + price, and that an unconfigured operator key is one honest hint with
-// a full refund on BOTH leases (never a silent charge, never a failure bubble).
-// Every download the frame made came from the quoted leaf, never from the
-// model's arguments.
+// TestAIBridgeMediaToolsInboundNoWork proves the media tools are reachable from
+// a model action, that the child lease carries the exact child command + price,
+// and that an unconfigured backend is one honest hint with a full refund on BOTH
+// leases (never a silent charge, never a failure bubble). Migrated routes
+// (removebg/objectdetection/img2prompt/remini) refuse before download; the
+// uploader refuses with its own hint. Every download the frame made came from
+// the quoted leaf, never from the model's arguments.
 func TestAIBridgeMediaToolsInboundNoWork(t *testing.T) {
 	for _, tc := range []struct {
-		action  string
-		child   string
-		cost    int64
-		aiCost  int64
-		message string
+		action        string
+		child         string
+		cost          int64
+		aiCost        int64
+		message       string
+		wantHint      string
+		wantDownloads int
 	}{
-		{"action_removebg", "removebg", 8, 5, "hapus background gambar ini"},
-		{"action_objectdetection", "objectdetection", 5, 5, "deteksi objek di gambar ini"},
-		{"action_img2prompt", "img2prompt", 1, 5, "bikin prompt dari gambar ini"},
-		{"action_remini", "remini", 8, 5, "naikin kualitas gambar ini"},
-		// .tourl refuses at the missing CDN key before its own download.
-		{"action_tourl", "tourl", 2, 5, "jadiin link gambar ini"},
+		{"action_removebg", "removebg", 8, 5, "hapus background gambar ini", "fitur ini belum aktif", 1},
+		{"action_objectdetection", "objectdetection", 5, 5, "deteksi objek di gambar ini", "fitur ini belum aktif", 1},
+		{"action_img2prompt", "img2prompt", 1, 5, "bikin prompt dari gambar ini", "fitur ini belum aktif", 1},
+		{"action_remini", "remini", 8, 5, "naikin kualitas gambar ini", "fitur ini belum aktif", 1},
+		// .tourl refuses at the unconfigured RhinAPI gateway before its own download.
+		{"action_tourl", "tourl", 2, 5, "jadiin link gambar ini", "fitur upload ini belum aktif", 1},
 	} {
 		t.Run(tc.child, func(t *testing.T) {
 			a, replies, media := bridgeMediaToolApp(t)
@@ -132,8 +142,8 @@ func TestAIBridgeMediaToolsInboundNoWork(t *testing.T) {
 			if rows[1].Command != tc.child || rows[1].Cost != tc.cost || rows[1].Status != "refunded" || rows[1].Refunded != tc.cost {
 				t.Fatalf("child lease = %+v, want %s refunded %d", rows[1], tc.child, tc.cost)
 			}
-			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "fitur upload ini belum aktif") {
-				t.Fatalf("replies = %q, want one unconfigured-uploader hint", replies.texts)
+			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], tc.wantHint) {
+				t.Fatalf("replies = %q, want one %q hint", replies.texts, tc.wantHint)
 			}
 			if passiveCommandCount(t, a, passiveUser) != 0 {
 				t.Fatal("no-work media action counted a command")
@@ -141,7 +151,15 @@ func TestAIBridgeMediaToolsInboundNoWork(t *testing.T) {
 			if media.count(func(m *bridgeMedia) int { return m.images + m.videos + m.stickers }) != 0 {
 				t.Fatal("no-work media action sent media")
 			}
-			dl.assertQuotedMedia(t, ingest.MediaImage)
+			// Offline AI vision prepares the actual quoted image before PEL
+			// chooses/actions; that one download is existing user input, not
+			// child-work duplication or a model-supplied path.
+			if len(dl.envelopes) != tc.wantDownloads {
+				t.Fatalf("downloads = %d, want %d", len(dl.envelopes), tc.wantDownloads)
+			}
+			if tc.wantDownloads > 0 {
+				dl.assertQuotedMedia(t, ingest.MediaImage)
+			}
 		})
 	}
 }
@@ -159,6 +177,9 @@ func TestAIBridgeMediaToolsIgnoreModelSuppliedPath(t *testing.T) {
 		bridgeWireAction(t, a, bridgeActionCall(t, "action_removebg", args))
 		bridgeDispatch(t, a, passiveEvent("media-args", passiveChat, passiveUser,
 			passiveQuoted("hapus background", passiveImage(""))))
+		if len(dl.envelopes) != 1 {
+			t.Fatalf("pre-AI quoted image download = %d, want exactly 1 trusted input", len(dl.envelopes))
+		}
 		dl.assertQuotedMedia(t, ingest.MediaImage)
 		rows := bridgeLedger(t, a)
 		if len(rows) != 2 {
@@ -184,16 +205,20 @@ func TestAIBridgeMediaToolsIgnoreModelSuppliedPath(t *testing.T) {
 
 // TestAIBridgeVideoEnhanceUsesQuotedVideo proves action_videoenhance reaches the
 // .vhd handler with the quoted video (not a model path), takes the 20-credit
-// child lease, and refunds it fully when the provider is unreachable.
+// child lease, and refunds it fully when the RhinAPI provider fails.
 func TestAIBridgeVideoEnhanceUsesQuotedVideo(t *testing.T) {
-	a, replies, media := bridgeMediaToolApp(t)
+	a, replies, sent, fake := bridgeProviderApp(t)
 	dl := &bridgeMediaDownload{}
 	a.pending.cmdDeps.DownloadMedia = dl.fn(bridgeTinyMP4(), "video/mp4")
+	fake.serve = func(req *http.Request, _ []byte) *http.Response {
+		return bridgeHTTPResponse(req, http.StatusServiceUnavailable, "application/json",
+			[]byte(`{"error":{"code":"upstream_unavailable","message":"SECRET","retryable":false,"outcome_unknown":true},"meta":{"request_id":"req-vhd-fail"}}`))
+	}
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_videoenhance", `{}`))
-	// The child fails on the unreachable provider, so the frame is a failure.
+	// The child fails on the provider error, so the frame is a failure.
 	if got := a.HandleInboundMessage(context.Background(), passiveEvent("media-vhd", passiveChat, passiveUser,
 		passiveQuoted("enhance video ini", passiveVideo("")))); got == dispatch.ResultOK {
-		t.Fatalf("unreachable video provider reported OK")
+		t.Fatalf("failed video provider reported OK")
 	}
 
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_videoenhance") {
@@ -208,8 +233,8 @@ func TestAIBridgeVideoEnhanceUsesQuotedVideo(t *testing.T) {
 	if rows[0].Status != "refunded" || rows[0].Refunded != rows[0].Cost {
 		t.Fatalf("AI lease = %+v, want a full refund", rows[0])
 	}
-	if media.count(func(m *bridgeMedia) int { return m.videos }) != 0 {
-		t.Fatal("unreachable provider still produced a video")
+	if len(sent.videoBytes()) != 0 {
+		t.Fatal("failed provider still produced a video")
 	}
 	if len(replies.texts) != 1 {
 		t.Fatalf("replies = %q, want one truthful failure line (child bubble suppressed)", replies.texts)
@@ -218,8 +243,8 @@ func TestAIBridgeVideoEnhanceUsesQuotedVideo(t *testing.T) {
 		if !strings.Contains(text, "direfund penuh") {
 			t.Fatalf("reply %q does not state the real refund", text)
 		}
-		if strings.Contains(text, "test-xterm-key") {
-			t.Fatalf("provider key leaked into a reply: %q", text)
+		if strings.Contains(text, "test-xterm-key") || strings.Contains(text, "SECRET") {
+			t.Fatalf("provider secret leaked into a reply: %q", text)
 		}
 	}
 	if passiveCommandCount(t, a, passiveUser) != 0 {
@@ -228,22 +253,37 @@ func TestAIBridgeVideoEnhanceUsesQuotedVideo(t *testing.T) {
 }
 
 // TestAIBridgeAnimeSearchInbound is the full green path: the quoted image bytes
-// (and nothing the model wrote) reach trace.moe, the framed caption is the
-// deliverable, and both leases commit.
+// (and nothing the model wrote) reach the canonical RhinAPI anime.identify
+// endpoint, the framed caption is the deliverable, and both leases commit.
 func TestAIBridgeAnimeSearchInbound(t *testing.T) {
 	a, replies, _ := bridgeMediaToolApp(t)
 	quoted := bridgePNG(t)
 	dl := &bridgeMediaDownload{}
 	a.pending.cmdDeps.DownloadMedia = dl.fn(quoted, "image/png")
-	var traceBody []byte
-	tracePosts := 0
-	a.pending.search.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
-		if req.Method == "POST" && strings.Contains(req.URL, "trace.moe") {
-			tracePosts++
-			traceBody = req.Body
-			return []byte(`{"result":[{"anilist":21,"filename":"x.mkv","episode":3,"similarity":0.94,` +
-				`"video":"https://trace.moe/v","image":"https://trace.moe/i.jpg"}]}`), nil
+	var identifyBody []byte
+	identifyPosts := 0
+	var fetchURLs []string
+	a.pending.search.RhinAPI = newAppRhinAPITestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		identifyPosts++
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/anime/identify" {
+			t.Errorf("identify request = %s %s, want POST /v1/anime/identify", r.Method, r.URL.Path)
 		}
+		if r.URL.Query().Has("key") || strings.Contains(r.URL.RawQuery, "synthetic-rhinapi-key") ||
+			r.Header.Get("Authorization") != "Bearer synthetic-rhinapi-key" {
+			t.Errorf("identify auth wrong: auth=%q query=%q", r.Header.Get("Authorization"), r.URL.RawQuery)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("identify body read: %v", err)
+		}
+		identifyBody = body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"items":[{"id":"21","title":"x.mkv","poster":"http://93.184.216.34/prov/preview.png","url":"https://trace.moe/v","fields":{"filename":"x.mkv","episode":3,"similarity":0.94,"anilist":21}}]},"meta":{"request_id":"req-anime","provider":"termai"}}`))
+	})
+	// Fetch is preview-only now: the identify probe is the RhinAPI POST above.
+	// A failing preview keeps the handler on its caption-text fallback.
+	a.pending.search.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
+		fetchURLs = append(fetchURLs, req.URL)
 		return nil, errors.New("preview unavailable")
 	}
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_animesearch", `{}`))
@@ -254,8 +294,13 @@ func TestAIBridgeAnimeSearchInbound(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_animesearch") {
 		t.Fatal("action_animesearch not offered")
 	}
-	if !bytes.Equal(traceBody, quoted) {
-		t.Fatalf("trace.moe probe = %d bytes, want the %d quoted image bytes", len(traceBody), len(quoted))
+	if !bytes.Equal(identifyBody, quoted) {
+		t.Fatalf("anime identify probe = %d bytes, want the %d quoted image bytes", len(identifyBody), len(quoted))
+	}
+	for _, u := range fetchURLs {
+		if !strings.Contains(u, "prov/preview.png") {
+			t.Fatalf("search.Fetch used for non-preview URL %q", u)
+		}
 	}
 	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "ANIME FOUND") ||
 		!strings.Contains(replies.texts[0], "Episode: 3") {
@@ -272,30 +317,51 @@ func TestAIBridgeAnimeSearchInbound(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if tracePosts != 1 {
-		t.Fatalf("redelivery replayed trace.moe: %d POSTs", tracePosts)
+	if identifyPosts != 1 {
+		t.Fatalf("redelivery replayed anime identify: %d POSTs", identifyPosts)
 	}
 }
 
 // TestAIBridgeAnimeSearchIgnoresModelURL proves the same action with a
-// model-supplied path still probes trace.moe with the quoted image.
+// model-supplied path still probes anime.identify with the quoted image.
 func TestAIBridgeAnimeSearchIgnoresModelURL(t *testing.T) {
 	a, _, _ := bridgeMediaToolApp(t)
 	quoted := bridgePNG(t)
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(quoted, "image/png")
-	var traceBody []byte
-	a.pending.search.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
-		if req.Method == "POST" && strings.Contains(req.URL, "trace.moe") {
-			traceBody = req.Body
-			return []byte(`{"result":[{"anilist":21,"filename":"x.mkv","episode":3,"similarity":0.9}]}`), nil
+	var identifyBody []byte
+	identifyPosts := 0
+	var fetchURLs []string
+	a.pending.search.RhinAPI = newAppRhinAPITestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		identifyPosts++
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/anime/identify" {
+			t.Errorf("identify request = %s %s, want POST /v1/anime/identify", r.Method, r.URL.Path)
 		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("identify body read: %v", err)
+		}
+		identifyBody = body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"items":[{"id":"21","title":"x.mkv","poster":"http://93.184.216.34/prov/preview.png","url":"https://trace.moe/v","fields":{"filename":"x.mkv","episode":3,"similarity":0.9,"anilist":21}}]},"meta":{"request_id":"req-anime","provider":"termai"}}`))
+	})
+	// Fetch is preview-only now: the identify probe is the RhinAPI POST above.
+	a.pending.search.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
+		fetchURLs = append(fetchURLs, req.URL)
 		return nil, errors.New("preview unavailable")
 	}
 	bridgeWireAction(t, a, bridgeActionCall(t, "action_animesearch", `{"args":"https://evil.example/x.png"}`))
 	bridgeDispatch(t, a, passiveEvent("media-anime-url", passiveChat, passiveUser,
 		passiveQuoted("anime apa ini", passiveImage(""))))
-	if !bytes.Equal(traceBody, quoted) {
-		t.Fatalf("trace.moe probe = %d bytes, want the quoted image", len(traceBody))
+	if !bytes.Equal(identifyBody, quoted) {
+		t.Fatalf("anime identify probe = %d bytes, want the quoted image", len(identifyBody))
+	}
+	if identifyPosts != 1 {
+		t.Fatalf("anime identify POSTs = %d, want one", identifyPosts)
+	}
+	for _, u := range fetchURLs {
+		if !strings.Contains(u, "prov/preview.png") {
+			t.Fatalf("search.Fetch used for non-preview URL %q", u)
+		}
 	}
 }
 
@@ -356,16 +422,22 @@ func TestAIBridgeSSWebURLMustComeFromMessage(t *testing.T) {
 func TestAIBridgeAudioActionsNeedLiveTranscription(t *testing.T) {
 	for _, action := range []string{"action_transcribe", "action_whatmusic"} {
 		t.Run(action, func(t *testing.T) {
-			a, replies, _ := bridgeMediaToolApp(t)
+			a, replies, _, fake := bridgeProviderApp(t)
 			a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn([]byte("ID3voice-note"), "audio/mpeg")
+			fake.serve = func(req *http.Request, _ []byte) *http.Response {
+				return bridgeHTTPResponse(req, http.StatusServiceUnavailable, "application/json",
+					[]byte(`{"error":{"code":"upstream_unavailable","message":"SECRET","retryable":false,"outcome_unknown":true},"meta":{"request_id":"req-audio-fail"}}`))
+			}
 			p := bridgeWireAction(t, a, bridgeActionCall(t, action, `{}`))
 			// The quoted voice note must be transcribed before the AI turn; with
-			// no reachable provider that is a real failure, not a silent skip.
+			// a failing provider that is a real failure, not a silent skip.
 			if got := a.HandleInboundMessage(context.Background(), passiveEvent("media-"+action, passiveChat, passiveUser,
 				passiveQuoted("apa lagu ini", passiveAudio()))); got == dispatch.ResultOK {
 				t.Fatalf("untranscribable audio reported OK")
 			}
-
+			if len(fake.posts("/v1/ai/audio")) != 1 {
+				t.Fatalf("pre-AI transcription POSTs = %d, want one RhinAPI audio call", len(fake.posts("/v1/ai/audio")))
+			}
 			if len(p.reqs) != 0 {
 				t.Fatalf("AI turn ran without a transcript: %d provider calls", len(p.reqs))
 			}
@@ -535,28 +607,31 @@ func bridgePublicLookup() tools.LookupFunc {
 	}
 }
 
-// bridgeMediaProviderRoutes serves every provider request the image tools and
-// .ssweb make, always with literal public-IP result URLs.
+// bridgeMediaProviderRoutes serves the RhinAPI routes the migrated media tools
+// use. Image staging is RhinAPI tools.tourl; remini returns binary with the
+// X-Rhin-Processing-Time header, and objectdetection returns canonical
+// ai.detect data plus an annotated image URL downloaded through the guarded GET.
 func bridgeMediaProviderRoutes(png []byte) func(*http.Request, []byte) *http.Response {
 	return func(req *http.Request, _ []byte) *http.Response {
 		path := req.URL.Path
 		switch {
-		case req.Method == http.MethodPost && strings.HasSuffix(path, "/api/upload"):
+		case req.Method == http.MethodPost && path == "/v1/tools/tourl":
 			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-				[]byte(`{"path":"http://93.184.216.34/up/file.png"}`))
-		case strings.HasSuffix(path, "/api/tools/remini"):
+				[]byte(`{"data":{"url":"https://93.184.216.34/up/file.png","filename":"file.png","size":4},"meta":{"request_id":"req-tourl","provider":"catbox","attempts":1,"cached":false,"latency_ms":1}}`))
+		case req.Method == http.MethodGet && path == "/v1/ai/image-edit":
+			resp := bridgeHTTPResponse(req, http.StatusOK, "image/png", png)
+			if req.URL.Query().Get("style") == "remini" {
+				resp.Header.Set("X-Rhin-Processing-Time", "1.2s")
+			}
+			return resp
+		case req.Method == http.MethodGet && path == "/v1/ai/image-text":
 			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-				[]byte(`{"data":{"url":"http://93.184.216.34/prov/remini.png","run_Time":"1.2s"}}`))
-		case strings.HasSuffix(path, "/api/tools/image-removebg"):
+				[]byte(`{"data":{"text":"a small red square","mode":"prompt"},"meta":{"request_id":"req-imgtext","provider":"termai","attempts":1,"cached":false,"latency_ms":1}}`))
+		case req.Method == http.MethodGet && path == "/v1/ai/detect":
 			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-				[]byte(`{"data":{"url":"http://93.184.216.34/prov/nobg.png"}}`))
-		case strings.HasSuffix(path, "/api/tools/object-detection"):
-			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-				[]byte(`{"status":"ok","url":"http://93.184.216.34/prov/obj.png",`+
-					`"DetectedObjects":[{"Label":"cat","Score":0.91,"Bounds":{"X":1,"Y":2,"Width":3,"Height":4}}]}`))
-		case strings.HasSuffix(path, "/api/img2txt/instant-describe"):
-			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-				[]byte(`{"prompt":"a small red square"}`))
+				[]byte(`{"data":{"mode":"object","status":"ok","image_url":"http://93.184.216.34/prov/obj.png",`+
+					`"items":[{"label":"cat","score":0.91,"bounds":{"x":1,"y":2,"width":3,"height":4}}]},`+
+					`"meta":{"request_id":"req-detect","provider":"termai","attempts":1,"cached":false,"latency_ms":1}}`))
 		case strings.Contains(path, "/get/"):
 			return bridgeHTTPResponse(req, http.StatusOK, "image/png", png)
 		case strings.HasPrefix(path, "/prov/"), strings.HasPrefix(path, "/up/"):
@@ -569,6 +644,9 @@ func bridgeMediaProviderRoutes(png []byte) func(*http.Request, []byte) *http.Res
 // bridgeProviderApp builds a headless App whose provider calls run through the
 // injected transport. Every provider URL is a public LITERAL IP so the real
 // guards resolve no DNS; the fake transport is the only provider "socket".
+// The shared RhinAPI client is built from the test env pair and the same
+// ProviderHTTPClient transport, so migrated media tools go through the real
+// client.
 func bridgeProviderApp(t *testing.T) (*App, *captureReply, *bridgeSentMedia, *bridgeProviderHTTP) {
 	t.Helper()
 	a, replies := e2eApp(t)
@@ -576,28 +654,30 @@ func bridgeProviderApp(t *testing.T) (*App, *captureReply, *bridgeSentMedia, *br
 	a.pending.cmdDeps.Media = sent
 	a.Env.XTermAPIKey = "test-xterm-key"
 	a.Env.XTermAPIURL = "http://93.184.216.34"
-	a.Env.TermauCDNKey = "test-cdn-key"
 	fake := &bridgeProviderHTTP{}
 	a.pending.cmdDeps.ProviderHTTPClient = &http.Client{Transport: fake}
 	a.pending.cmdDeps.ProviderLookup = bridgePublicLookup()
+	a.Env.RhinAPIBaseURL = "http://rhinapi.test:8090"
+	a.Env.RhinAPIAPIKey = "synthetic-rhinapi-key"
+	rhinClient, err := rhinapi.New(a.Env.RhinAPIBaseURL, a.Env.RhinAPIAPIKey, a.pending.cmdDeps.ProviderHTTPClient)
+	if err != nil {
+		t.Fatalf("rhinapi test client: %v", err)
+	}
+	a.pending.cmdDeps.RhinAPI = rhinClient
 	return a, replies, sent, fake
 }
 
 // TestAIBridgeVideoEnhanceSendsProviderResult is the .vhd happy path: the model
-// action reaches the real handler, the quoted video bytes are POSTed to the
-// enhancer endpoint, the enhanced bytes come back through the guarded GET and are
-// sent once, and both leases commit exactly once.
+// action reaches the real handler, the quoted video bytes are POSTed to RhinAPI
+// /v1/ai/video-enhance, the binary video comes back directly and is sent once,
+// and both leases commit exactly once.
 func TestAIBridgeVideoEnhanceSendsProviderResult(t *testing.T) {
 	a, replies, sent, fake := bridgeProviderApp(t)
 	quoted := bridgeTinyMP4()
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(quoted, "video/mp4")
 	enhanced := append(bridgeTinyMP4(), []byte("enhanced")...)
 	fake.serve = func(req *http.Request, _ []byte) *http.Response {
-		switch {
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/api/tools/video-enhancer"):
-			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-				[]byte(`{"status":"done","video":{"url":"http://93.184.216.34/out.mp4"}}`))
-		case req.Method == http.MethodGet && req.URL.Path == "/out.mp4":
+		if req.Method == http.MethodPost && req.URL.Path == "/v1/ai/video-enhance" {
 			return bridgeHTTPResponse(req, http.StatusOK, "video/mp4", enhanced)
 		}
 		return bridgeHTTPResponse(req, http.StatusNotFound, "text/plain", nil)
@@ -609,13 +689,12 @@ func TestAIBridgeVideoEnhanceSendsProviderResult(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_videoenhance") {
 		t.Fatal("action_videoenhance not offered")
 	}
-	if got := fake.recorded(); len(got) != 2 ||
-		got[0] != "POST /api/tools/video-enhancer" || got[1] != "GET /out.mp4" {
+	if got := fake.recorded(); len(got) != 1 || got[0] != "POST /v1/ai/video-enhance" {
 		t.Fatalf("provider requests = %q", got)
 	}
-	posts := fake.posts("/api/tools/video-enhancer")
+	posts := fake.posts("/v1/ai/video-enhance")
 	if len(posts) != 1 || !bytes.Equal(posts[0], quoted) {
-		t.Fatalf("video-enhancer upload = %d bytes, want the %d quoted bytes", len(posts), len(quoted))
+		t.Fatalf("video-enhance upload = %d bytes, want the %d quoted bytes", len(posts), len(quoted))
 	}
 	videos := sent.videoBytes()
 	if len(videos) != 1 || !bytes.Equal(videos[0], enhanced) {
@@ -640,22 +719,24 @@ func TestAIBridgeVideoEnhanceSendsProviderResult(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if fake.count() != 2 || len(sent.videoBytes()) != 1 || len(bridgeLedger(t, a)) != 2 {
+	if fake.count() != 1 || len(sent.videoBytes()) != 1 || len(bridgeLedger(t, a)) != 2 {
 		t.Fatal("redelivery replayed provider work, resent media or charged again")
 	}
 }
 
 // TestAIBridgeTranscribeReturnsRealTranscript is the .transcribe happy path: the
-// quoted voice note is transcribed BEFORE the AI turn (the real runtime gate),
-// the model action then runs the real handler, and the transcript is the reply.
-// The model's own `args` URL is never fetched.
+// quoted voice note is transcribed BEFORE the AI turn by the existing offline
+// path, the model action then runs the real RhinAPI .transcribe handler, and the
+// transcript is the reply. Both steps use the same canonical RhinAPI audio POST;
+// the model's own `args` URL is never fetched.
 func TestAIBridgeTranscribeReturnsRealTranscript(t *testing.T) {
 	a, replies, _, fake := bridgeProviderApp(t)
 	audio := []byte("ID3voice-note-bytes")
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(audio, "audio/mpeg")
 	fake.serve = func(req *http.Request, _ []byte) *http.Response {
-		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/api/audioProcessing/transcribe") {
-			return bridgeHTTPResponse(req, http.StatusOK, "application/json", []byte(`{"text":"halo dunia"}`))
+		if req.Method == http.MethodPost && req.URL.Path == "/v1/ai/audio" {
+			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
+				[]byte(`{"data":{"mode":"transcribe","text":"halo dunia"},"meta":{"request_id":"req-audio","provider":"termai","attempts":1,"cached":false,"latency_ms":1}}`))
 		}
 		return bridgeHTTPResponse(req, http.StatusNotFound, "text/plain", nil)
 	}
@@ -666,11 +747,14 @@ func TestAIBridgeTranscribeReturnsRealTranscript(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_transcribe") {
 		t.Fatal("action_transcribe not offered")
 	}
-	posts := fake.posts("/api/audioProcessing/transcribe")
-	if len(posts) != 2 {
-		t.Fatalf("transcribe POSTs = %d, want the pre-AI transcript and the action", len(posts))
+	if legacy := fake.posts("/api/audioProcessing/transcribe"); len(legacy) != 0 {
+		t.Fatalf("legacy transcribe POSTs = %d, want 0", len(legacy))
 	}
-	for i, body := range posts {
+	service := fake.posts("/v1/ai/audio")
+	if len(service) != 2 {
+		t.Fatalf("RhinAPI transcribe POSTs = %d, want 2 (pre-AI + action)", len(service))
+	}
+	for i, body := range service {
 		if !bytes.Equal(body, audio) {
 			t.Fatalf("transcribe POST %d body = %d bytes, want the quoted %d", i, len(body), len(audio))
 		}
@@ -695,25 +779,26 @@ func TestAIBridgeTranscribeReturnsRealTranscript(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if len(fake.posts("/api/audioProcessing/transcribe")) != 2 || len(replies.texts) != 1 ||
-		len(bridgeLedger(t, a)) != 2 {
+	if len(fake.posts("/v1/ai/audio")) != 2 ||
+		len(replies.texts) != 1 || len(bridgeLedger(t, a)) != 2 {
 		t.Fatal("redelivery replayed transcription, replied again or charged again")
 	}
 }
 
 // TestAIBridgeWhatMusicReturnsRealMatch is the .whatmusic happy path: the same
-// pre-AI transcript gate, then the real audio POST and a text reply.
+// pre-AI transcript gate, then the real RhinAPI audio POST and a text reply.
 func TestAIBridgeWhatMusicReturnsRealMatch(t *testing.T) {
 	a, replies, _, fake := bridgeProviderApp(t)
 	audio := []byte("ID3voice-note-bytes")
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(audio, "audio/mpeg")
 	fake.serve = func(req *http.Request, _ []byte) *http.Response {
-		switch {
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/api/audioProcessing/transcribe"):
-			return bridgeHTTPResponse(req, http.StatusOK, "application/json", []byte(`{"text":"lirik lagu ini"}`))
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/api/audioProcessing/whatmusic"):
+		if req.Method == http.MethodPost && req.URL.Path == "/v1/ai/audio" {
+			if req.URL.Query().Get("mode") == "transcribe" {
+				return bridgeHTTPResponse(req, http.StatusOK, "application/json",
+					[]byte(`{"data":{"mode":"transcribe","text":"lirik lagu ini"},"meta":{"request_id":"req-audio-pre","provider":"termai","attempts":1,"cached":false,"latency_ms":1}}`))
+			}
 			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-				[]byte(`{"data":{"artists":"Nadin","title":"Hati"}}`))
+				[]byte(`{"data":{"mode":"whatmusic","title":"Hati","artist":"Nadin"},"meta":{"request_id":"req-audio","provider":"termai","attempts":1,"cached":false,"latency_ms":1}}`))
 		}
 		return bridgeHTTPResponse(req, http.StatusNotFound, "text/plain", nil)
 	}
@@ -724,9 +809,17 @@ func TestAIBridgeWhatMusicReturnsRealMatch(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_whatmusic") {
 		t.Fatal("action_whatmusic not offered")
 	}
-	posts := fake.posts("/api/audioProcessing/whatmusic")
-	if len(posts) != 1 || !bytes.Equal(posts[0], audio) {
-		t.Fatalf("whatmusic upload = %d POSTs, want the quoted audio once", len(posts))
+	posts := fake.posts("/v1/ai/audio")
+	if len(posts) != 2 {
+		t.Fatalf("audio POSTs = %d, want pre-AI transcribe + whatmusic", len(posts))
+	}
+	for i, body := range posts {
+		if !bytes.Equal(body, audio) {
+			t.Fatalf("audio POST %d body = %d bytes, want the quoted audio", i, len(body))
+		}
+	}
+	if len(fake.posts("/api/audioProcessing/whatmusic")) != 0 {
+		t.Fatal("legacy whatmusic endpoint was called")
 	}
 	if len(replies.texts) != 1 || replies.texts[0] != "Nadin, Hati" {
 		t.Fatalf("replies = %q, want the matched song", replies.texts)
@@ -739,7 +832,7 @@ func TestAIBridgeWhatMusicReturnsRealMatch(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if len(fake.posts("/api/audioProcessing/whatmusic")) != 1 || len(replies.texts) != 1 {
+	if len(fake.posts("/v1/ai/audio")) != 2 || len(replies.texts) != 1 {
 		t.Fatal("redelivery replayed the recognition or replied again")
 	}
 }
@@ -772,8 +865,8 @@ func TestAIBridgeVideoEnhanceFailureSendsOneLine(t *testing.T) {
 }
 
 // TestAIBridgeRemoveBgSendsGuardedResult is the .removebg happy path: the model
-// action uploads the quoted image to the CDN seam, reads the provider result URL
-// through the guarded GET and sends that image once.
+// action uploads the quoted image through RhinAPI tools.tourl, calls RhinAPI
+// image-edit style=removebg and sends that binary image once.
 func TestAIBridgeRemoveBgSendsGuardedResult(t *testing.T) {
 	a, replies, sent, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
@@ -789,12 +882,13 @@ func TestAIBridgeRemoveBgSendsGuardedResult(t *testing.T) {
 	}
 	dl.assertQuotedMedia(t, ingest.MediaImage)
 	reqs := fake.recorded()
-	if len(reqs) != 3 || reqs[0] != "POST /api/upload" ||
-		reqs[1] != "GET /api/tools/image-removebg" || reqs[2] != "GET /prov/nobg.png" {
+	if len(reqs) != 2 || reqs[0] != "POST /v1/tools/tourl" ||
+		reqs[1] != "GET /v1/ai/image-edit" {
 		t.Fatalf("provider requests = %q", reqs)
 	}
-	if len(fake.posts("/api/upload")) != 1 {
-		t.Fatal("quoted image was not uploaded once")
+	posts := fake.posts("/v1/tools/tourl")
+	if len(posts) != 1 || !bytes.Equal(posts[0], png) {
+		t.Fatalf("upload POSTs = %d, want one raw quoted image body", len(posts))
 	}
 	images := sent.imageBytes()
 	if len(images) != 1 || !bytes.Equal(images[0], png) {
@@ -814,13 +908,13 @@ func TestAIBridgeRemoveBgSendsGuardedResult(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if fake.count() != 3 || len(sent.imageBytes()) != 1 || len(bridgeLedger(t, a)) != 2 {
+	if fake.count() != 2 || len(sent.imageBytes()) != 1 || len(bridgeLedger(t, a)) != 2 {
 		t.Fatal("redelivery replayed provider work, resent media or charged again")
 	}
 }
 
 // TestAIBridgeReminiSendsGuardedResult is the .remini happy path, including the
-// provider response-time caption.
+// actual processing-time caption from X-Rhin-Processing-Time metadata.
 func TestAIBridgeReminiSendsGuardedResult(t *testing.T) {
 	a, _, sent, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
@@ -834,7 +928,8 @@ func TestAIBridgeReminiSendsGuardedResult(t *testing.T) {
 		t.Fatal("action_remini not offered")
 	}
 	reqs := fake.recorded()
-	if len(reqs) != 3 || reqs[1] != "GET /api/tools/remini" || reqs[2] != "GET /prov/remini.png" {
+	if len(reqs) != 2 || reqs[0] != "POST /v1/tools/tourl" ||
+		reqs[1] != "GET /v1/ai/image-edit" {
 		t.Fatalf("provider requests = %q", reqs)
 	}
 	if images := sent.imageBytes(); len(images) != 1 || !bytes.Equal(images[0], png) {
@@ -850,7 +945,7 @@ func TestAIBridgeReminiSendsGuardedResult(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if fake.count() != 3 || len(sent.imageBytes()) != 1 {
+	if fake.count() != 2 || len(sent.imageBytes()) != 1 {
 		t.Fatal("redelivery replayed the provider")
 	}
 }
@@ -870,14 +965,16 @@ func TestAIBridgeObjectDetectionSendsCaption(t *testing.T) {
 		t.Fatal("action_objectdetection not offered")
 	}
 	reqs := fake.recorded()
-	if len(reqs) != 3 || reqs[1] != "GET /api/tools/object-detection" || reqs[2] != "GET /prov/obj.png" {
+	if len(reqs) != 3 || reqs[0] != "POST /v1/tools/tourl" ||
+		reqs[1] != "GET /v1/ai/detect" || reqs[2] != "GET /prov/obj.png" {
 		t.Fatalf("provider requests = %q", reqs)
 	}
 	if images := sent.imageBytes(); len(images) != 1 || !bytes.Equal(images[0], png) {
 		t.Fatalf("sent images = %d", len(images))
 	}
 	caps := sent.captionsCopy()
-	if len(caps) != 1 || !strings.Contains(caps[0], "Status: ok") || !strings.Contains(caps[0], "Label  : cat") {
+	if len(caps) != 1 || !strings.Contains(caps[0], "Status: ok") || !strings.Contains(caps[0], "Label  : cat") ||
+		!strings.Contains(caps[0], "X     : 1") {
 		t.Fatalf("captions = %q", caps)
 	}
 	if len(replies.texts) != 0 {
@@ -910,7 +1007,8 @@ func TestAIBridgeImg2PromptReturnsRealPrompt(t *testing.T) {
 		t.Fatal("action_img2prompt not offered")
 	}
 	reqs := fake.recorded()
-	if len(reqs) != 2 || reqs[1] != "GET /api/img2txt/instant-describe" {
+	if len(reqs) != 2 || reqs[0] != "POST /v1/tools/tourl" ||
+		reqs[1] != "GET /v1/ai/image-text" {
 		t.Fatalf("provider requests = %q", reqs)
 	}
 	if len(replies.texts) != 1 || replies.texts[0] != "a small red square" {
@@ -932,7 +1030,8 @@ func TestAIBridgeImg2PromptReturnsRealPrompt(t *testing.T) {
 }
 
 // TestAIBridgeToURLReturnsUploadedLink is the .tourl happy path: the quoted media
-// is uploaded through the keyed CDN seam and the returned link is the reply.
+// is uploaded through RhinAPI tools.tourl and the reply carries the actual URL
+// plus the actual provider from the service meta.
 func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 	a, replies, _, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
@@ -945,17 +1044,20 @@ func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_tourl") {
 		t.Fatal("action_tourl not offered")
 	}
-	posts := fake.posts("/api/upload")
+	reqs := fake.recorded()
+	if len(reqs) != 1 || reqs[0] != "POST /v1/tools/tourl" {
+		t.Fatalf("provider requests = %q, want one POST /v1/tools/tourl", reqs)
+	}
+	posts := fake.posts("/v1/tools/tourl")
 	if len(posts) != 1 {
-		t.Fatalf("upload POSTs = %d, want one multipart body", len(posts))
+		t.Fatalf("upload POSTs = %d, want one raw body", len(posts))
 	}
-	// The multipart part carries the quoted bytes verbatim; the uploader sniffs
-	// the real format from them instead of trusting the envelope metadata.
-	if !bytes.Contains(posts[0], png) {
-		t.Fatal("uploaded body does not carry the quoted media bytes")
+	if !bytes.Equal(posts[0], png) {
+		t.Fatalf("upload body = %d bytes, want the exact %d quoted media bytes", len(posts[0]), len(png))
 	}
-	if len(replies.texts) != 1 || replies.texts[0] != "http://93.184.216.34/up/file.png" {
-		t.Fatalf("replies = %q, want the uploaded link", replies.texts)
+	wantReply := "https://93.184.216.34/up/file.png\nprovider: catbox"
+	if len(replies.texts) != 1 || replies.texts[0] != wantReply {
+		t.Fatalf("replies = %q, want the uploaded link and actual provider", replies.texts)
 	}
 	if rows := bridgeLedger(t, a); len(rows) != 2 || rows[1].Command != "tourl" ||
 		rows[1].Cost != 2 || rows[1].Status != "committed" {
@@ -964,7 +1066,7 @@ func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if len(fake.posts("/api/upload")) != 1 || len(replies.texts) != 1 {
+	if len(fake.posts("/v1/tools/tourl")) != 1 || len(replies.texts) != 1 {
 		t.Fatal("redelivery replayed the upload or replied again")
 	}
 }

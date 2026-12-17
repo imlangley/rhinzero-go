@@ -25,6 +25,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow/types"
@@ -203,13 +204,15 @@ var (
 )
 
 // downloadAPIResolver is the command-side seam; download.APIClient owns the
-// real endpoint/client and never imports commands (no cycle).
+// real canonical gateway adapter and never imports commands (no cycle).
 type downloadAPIResolver interface {
 	Resolve(ctx context.Context, raw string, platform download.Platform, requested download.MediaMode, dir string) (download.APIResult, error)
 }
 
-var newDownloadAPI = func(baseURL, key string) downloadAPIResolver {
-	return &download.APIClient{BaseURL: baseURL, Key: key}
+// newDownloadAPI wraps the one shared RhinAPI client built at boot; it never
+// fabricates a client from env/config per request.
+var newDownloadAPI = func(client *rhinapi.Client) downloadAPIResolver {
+	return &download.APIClient{RhinAPI: client}
 }
 
 // downloadExec builds the process runner every job uses. It is a package
@@ -273,6 +276,9 @@ func registerDownloaderCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "pinterestdl", Aliases: []string{"pindl", "pinsearch"},
 			Category: "download", AllowReaction: true, Description: "Pinterest media (gallery-dl)",
 			Handler: deps.galleryDLCmd()},
+		{Name: "threadsdl", Aliases: []string{"threaddl"},
+			Category: "download", AllowReaction: true, Description: "Threads media (RhinAPI)",
+			Handler: deps.ytdlpCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -363,6 +369,7 @@ var downloaderTypedUsage = map[string]struct{}{
 	"mc":       {}, "mixcloud": {},
 	"ytm": {}, "ytmusic": {},
 	"pinterestdl": {}, "pindl": {}, "pinsearch": {},
+	"threadsdl": {}, "threaddl": {},
 }
 
 // usageForCommand prefers the typed trigger over the output shape, so `.tt` or
@@ -439,6 +446,9 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	if err := download.ValidatePublicURL(url); err != nil {
 		return &dispatch.UsageError{Message: "URL download tidak valid atau tidak aman."}
 	}
+	if (env.Command == "threadsdl" || env.Command == "threaddl") && download.PlanForURL(url).Platform != download.PlatformThreads {
+		return &dispatch.UsageError{Message: "Kasih link Threads dari threads.net atau threads.com ya."}
+	}
 	if plan.kind == dlAudioDoc {
 		if _, doc := d.Media.(DocumentMessenger); !doc {
 			return &dispatch.UsageError{Message: "Adapter belum bisa kirim dokumen."}
@@ -473,6 +483,9 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 		extraReact(ctx, cc, download.ReactError)
 		if errors.Is(err, download.ErrNoResolver) {
 			return &dispatch.UsageError{Message: "link ini belum didukung untuk download. Coba link media dari platform lain."}
+		}
+		if errors.Is(err, rhinapi.ErrNotConfigured) && download.PlanForURL(url).Platform == download.PlatformThreads {
+			return &dispatch.UsageError{Message: "Downloader Threads belum dikonfigurasi."}
 		}
 		cc.MarkMediaFailed()
 		return fmt.Errorf("download: %w", err)

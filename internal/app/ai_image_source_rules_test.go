@@ -90,7 +90,7 @@ func TestAIImageChooserGroupNSFWPickDenied(t *testing.T) {
 	interactive := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	bridgeWireAction(t, a, bridgeActionCall(t, "action_image_source_chooser",
 		`{"msg":"pilih source","query":"sakura --nsfw","amount":10}`))
 	bridgeDispatch(t, a, groupEvent("chooser-group-nsfw-src", passiveGroup, passiveUser, ".rhin cari danbooru nsfw sakura"))

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -107,15 +108,11 @@ func TestAIParityVoiceAliasDispatchMatrix(t *testing.T) {
 	voices := ResolveVoices(nil)
 	var requested url.Values
 	reg := dispatch.NewRegistry()
-	if err := RegisterVoiceCommands(reg, h.deps, VoiceOptions{Voices: voices,
-		Fetch: func(_ context.Context, raw string, _ int) ([]byte, error) {
-			u, err := url.Parse(raw)
-			if err != nil {
-				return nil, err
-			}
-			requested = u.Query()
-			return sampleMP3, nil
-		}}); err != nil {
+	h.deps.RhinAPI = newVoiceRhinAPIClient(t, func(r *http.Request) (*http.Response, error) {
+		requested = r.URL.Query()
+		return voiceMP3Response(r, sampleMP3), nil
+	})
+	if err := RegisterVoiceCommands(reg, h.deps, VoiceOptions{Voices: voices}); err != nil {
 		t.Fatal(err)
 	}
 	d := &dispatch.Dispatcher{Router: reg.Freeze(), DB: h.deps.DB, Credits: h.deps.Credits,

@@ -2,7 +2,7 @@ package commands
 
 import (
 	"context"
-	"net/url"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,17 +28,18 @@ func TestXTermEnvironmentPriorityIsIndependent(t *testing.T) {
 	if base, key, ok := u.xterm(); !ok || base != "https://env.example" || key != "env-key" {
 		t.Fatal("env URL/key must override config independently")
 	}
-	var got string
-	v := &voiceCommands{deps: h.deps, env: h.deps.Env, fetch: func(_ context.Context, raw string, _ int) ([]byte, error) {
-		got = raw
-		return []byte("ID3fixture"), nil
-	}}
+	var got *http.Request
+	h.deps.RhinAPI = newVoiceRhinAPIClient(t, func(r *http.Request) (*http.Response, error) {
+		got = r
+		return voiceMP3Response(r, []byte("ID3fixture")), nil
+	})
+	v := &voiceCommands{deps: h.deps}
 	if _, err := v.client().ElevenLabs(context.Background(), "bella", "fixture", "1"); err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := url.Parse(got)
-	if err != nil || parsed.Host != "env.example" || parsed.Query().Get("key") != "env-key" {
-		t.Fatal("voice provider did not use environment priority")
+	if got == nil || got.URL.Host != "rhinapi.test:8090" || got.URL.Path != "/v1/ai/tts" ||
+		got.URL.Query().Get("key") != "" || got.Header.Get("Authorization") != "Bearer synthetic-rhinapi-key" {
+		t.Fatal("voice provider must use injected RhinAPI, not xterm env/config")
 	}
 }
 

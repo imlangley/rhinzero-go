@@ -12,8 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +19,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
+	"github.com/imlangley/rhinzero-go/internal/media/relay"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -42,13 +41,14 @@ func newVHDDispatchHarness(t *testing.T, owner bool) (*harness, *mediaToolsHarne
 	return h, mh, d
 }
 
-func vhdFixtureFailureResponse(t *testing.T, mh *mediaToolsHarness, body string) {
+func vhdFixtureFailureResponse(t *testing.T, mh *mediaToolsHarness, status int, body string) {
 	t.Helper()
-	mh.m.postDo = func(req *http.Request) (*http.Response, error) {
-		b, _ := io.ReadAll(req.Body)
-		mh.postBodies = append(mh.postBodies, b)
-		return jsonResponse(200, body), nil
-	}
+	mh.setRhinAPI(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/ai/video-enhance" {
+			return rhinAPIJSONResponse(req, status, body), nil
+		}
+		return mh.routeRhinAPI(req), nil
+	}))
 }
 
 func vhdFailureNote(t *testing.T, err error) *dispatch.FailureNote {
@@ -65,8 +65,8 @@ const vhdNoopStatus = "credit lu ga dipotong, jadi ga perlu refund."
 
 func TestVideoEnhanceProviderFailureOwnerNoopStatus(t *testing.T) {
 	h, mh, d := newVHDDispatchHarness(t, true)
-	vhdFixtureFailureResponse(t, mh,
-		`{"status":"failed","msg":"decode failed key=fixture-key-LEAK url=https://provider.invalid/private?key=sk-FIXTURE"}`+"\n")
+	vhdFixtureFailureResponse(t, mh, http.StatusInternalServerError,
+		`{"error":{"code":"upstream_unavailable","message":"decode failed key=fixture-key-LEAK url=https://provider.invalid/private?key=sk-FIXTURE","retryable":false,"outcome_unknown":true},"meta":{"request_id":"req-vhd"}}`)
 	if _, err := h.deps.DB.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {
 		t.Fatal(err)
 	}
@@ -111,8 +111,8 @@ func TestVideoEnhanceProviderFailurePaidStatus(t *testing.T) {
 	h, mh, d := newVHDDispatchHarness(t, false)
 	var logs bytes.Buffer
 	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	vhdFixtureFailureResponse(t, mh,
-		`{"status":"failed","msg":"decode failed key=fixture-key-LEAK url=https://provider.invalid/private?key=sk-FIXTURE"}`+"\n")
+	vhdFixtureFailureResponse(t, mh, http.StatusInternalServerError,
+		`{"error":{"code":"upstream_unavailable","message":"decode failed key=fixture-key-LEAK url=https://provider.invalid/private?key=sk-FIXTURE","retryable":false,"outcome_unknown":true},"meta":{"request_id":"req-vhd"}}`)
 	if _, err := h.deps.DB.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {
 		t.Fatal(err)
 	}
@@ -182,26 +182,40 @@ func TestVideoEnhanceProviderFailurePaidStatus(t *testing.T) {
 
 func TestVideoEnhanceProviderFailureNotes(t *testing.T) {
 	boom := errors.New("connection reset by peer")
+	wink := &relay.EnhanceFailure{
+		Note: relay.HumanizeEnhanceError("wink tokens are exhausted"),
+		Err:  errors.New("wink tokens are exhausted"),
+	}
+	streamCut := &relay.EnhanceFailure{
+		Note: relay.HumanizeEnhanceError("stream ended without result"),
+		Err:  errors.New("stream ended without result"),
+	}
 	cases := []struct {
 		name      string
+		status    int
 		body      string
 		postErr   error
 		wantNote  string
 		wantCause error
 	}{
-		{"unknown-secret", `{"status":"failed","msg":"decode failed key=fixture-key-LEAK url=https://provider.invalid?key=sk-FIXTURE"}` + "\n", nil, "detail disembunyikan", nil},
-		{"wink", `{"status":"failed","msg":"wink tokens are exhausted"}` + "\n", nil, "Wink token abis", nil},
-		{"cloudflare", `{"status":"failed","msg":"cloudflare 524 timeout"}` + "\n", nil, "Cloudflare", nil},
-		{"stream-cut", `{"status":"processing","progress":10}` + "\n", nil, "putus koneksi", nil},
-		{"transport-cause", "", boom, "detail disembunyikan", boom},
+		{"unknown-secret", http.StatusInternalServerError, `{"error":{"code":"upstream_unavailable","message":"decode failed key=fixture-key-LEAK url=https://provider.invalid?key=sk-FIXTURE","retryable":false,"outcome_unknown":true}}`, nil, "detail disembunyikan", nil},
+		{"wink", 0, "", wink, "Wink token abis", nil},
+		{"cloudflare", 524, `{"status":524,"detail":"cloudflare 524 timeout"}`, nil, "Cloudflare", nil},
+		{"stream-cut", 0, "", streamCut, "putus koneksi", nil},
+		{"transport-cause", 0, "", boom, "detail disembunyikan", boom},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMediaToolsHarness(t)
 			if tc.postErr != nil {
-				h.m.postDo = func(*http.Request) (*http.Response, error) { return nil, tc.postErr }
+				h.setRhinAPI(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/v1/ai/video-enhance" {
+						return nil, tc.postErr
+					}
+					return h.routeRhinAPI(req), nil
+				}))
 			} else {
-				vhdFixtureFailureResponse(t, h, tc.body)
+				vhdFixtureFailureResponse(t, h, tc.status, tc.body)
 			}
 			cc := h.cc("vhd", ingest.MediaVideo, "")
 			err := h.m.videoEnhanceCmd()(context.Background(), cc)
@@ -230,10 +244,13 @@ func TestVideoEnhanceProviderFailureNotes(t *testing.T) {
 func TestVideoEnhanceProviderTimeoutNote(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	h.m.videoEnhanceLimit = 10 * time.Millisecond
-	h.m.postDo = func(req *http.Request) (*http.Response, error) {
-		<-req.Context().Done()
-		return nil, req.Context().Err()
-	}
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/ai/video-enhance" {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+		return h.routeRhinAPI(req), nil
+	}))
 	cc := h.cc("vhd", ingest.MediaVideo, "")
 	err := h.m.videoEnhanceCmd()(context.Background(), cc)
 	note := vhdFailureNote(t, err)
@@ -261,34 +278,35 @@ func (c *countingReadCloser) Close() error { return nil }
 func TestVideoEnhanceHTTPStatusIsSafeAndKnown524(t *testing.T) {
 	const secretBody = `{"status":524,"detail":"secret-body fixture-key-LEAK https://provider.invalid/private?key=sk-FIXTURE"}`
 	cases := []struct {
-		name         string
-		status       int
-		body         string
-		wantNote     string
-		wantErrSub   string
-		wantMaxBytes int
+		name       string
+		status     int
+		body       string
+		wantNote   string
+		wantErrSub string
 	}{
-		{"cloudflare524", 524, secretBody, "Cloudflare", "HTTP 524", 0},
-		{"json-status-524", 400, secretBody, "Cloudflare", "HTTP 400", 2000},
-		{"other-status", 500, strings.Repeat("x", 5000), "HTTP 500", "HTTP 500", 2000},
-		{"redirect-not-success", 302, `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`, "HTTP 302", "HTTP 302", 0},
+		{"cloudflare524", 524, secretBody, "Cloudflare", "HTTP 524"},
+		{"json-status-400", 400, secretBody, "HTTP 400", "HTTP 400"},
+		{"other-status", 500, strings.Repeat("x", 5000), "HTTP 500", "HTTP 500"},
+		{"redirect-not-success", 302, `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`, "HTTP 302", "HTTP 302"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMediaToolsHarness(t)
-			h.m.postDo = nil
 			calls := 0
 			var body *countingReadCloser
-			h.m.deps.ProviderHTTPClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			h.setRhinAPI(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
+				if req.URL.Path != "/v1/ai/video-enhance" {
+					t.Errorf("provider path = %q, want /v1/ai/video-enhance", req.URL.Path)
+				}
 				body = &countingReadCloser{r: strings.NewReader(tc.body)}
 				return &http.Response{
 					StatusCode: tc.status,
-					Header:     make(http.Header),
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
 					Body:       body,
 					Request:    req,
 				}, nil
-			})}
+			}))
 			cc := h.cc("vhd", ingest.MediaVideo, "")
 			err := h.m.videoEnhanceCmd()(context.Background(), cc)
 			note := vhdFailureNote(t, err)
@@ -298,8 +316,10 @@ func TestVideoEnhanceHTTPStatusIsSafeAndKnown524(t *testing.T) {
 			if body == nil {
 				t.Fatal("provider response body was not captured")
 			}
-			if body.n > tc.wantMaxBytes {
-				t.Fatalf("body read = %d bytes, want <= %d", body.n, tc.wantMaxBytes)
+			// The shared client reads the error body once, bounded by the service
+			// response cap, and never echoes it.
+			if body.n <= 0 || body.n > len(tc.body) || int64(body.n) > media.MaxDownloadBytes {
+				t.Fatalf("body read = %d bytes, want 1..%d bounded by the service cap", body.n, len(tc.body))
 			}
 			for _, leak := range []string{"secret-body", "fixture-key-LEAK", "sk-FIXTURE", "provider.invalid"} {
 				if strings.Contains(note.Note, leak) || strings.Contains(err.Error(), leak) {
@@ -316,53 +336,50 @@ func TestVideoEnhanceHTTPStatusIsSafeAndKnown524(t *testing.T) {
 
 func TestVideoEnhanceResultStageFailuresAreSafe(t *testing.T) {
 	cases := []struct {
-		name     string
-		postBody string
-		fetch    func(rawURL string) ([]byte, error)
-		wantNote string
+		name        string
+		status      int
+		contentType string
+		body        []byte
+		wantNote    string
 	}{
 		{
-			name:     "invalid-result-url",
-			postBody: `{"status":"done","video":{"url":"http://user:pass@cdn.example/out.mp4"}}`,
-			fetch:    func(string) ([]byte, error) { return toolVideo(), nil },
-			wantNote: "URL video yang tidak valid",
+			name:        "result-not-video",
+			status:      http.StatusOK,
+			contentType: "video/mp4",
+			body:        []byte("<html>not video secret sk-LEAK https://user:pass@cdn.example/out.mp4</html>"),
+			wantNote:    "bukan video",
 		},
 		{
-			name:     "result-download",
-			postBody: `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`,
-			fetch: func(string) ([]byte, error) {
-				return nil, &url.Error{Op: "Get", URL: "https://secret.example/key=sk-LEAK", Err: errors.New("dial failed")}
-			},
-			wantNote: "gagal diunduh",
-		},
-		{
-			name:     "result-not-video",
-			postBody: `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`,
-			fetch:    func(string) ([]byte, error) { return []byte("<html>not video secret</html>"), nil },
-			wantNote: "bukan video",
+			name:        "invalid-service-response",
+			status:      http.StatusOK,
+			contentType: "application/json",
+			body:        []byte(`{"status":"done","video":{"url":"http://user:pass@cdn.example/out.mp4"},"secret":"sk-LEAK"}`),
+			wantNote:    "detail disembunyikan",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMediaToolsHarness(t)
-			vhdFixtureFailureResponse(t, h, tc.postBody)
-			h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-				return tc.fetch(rawURL)
-			}
+			h.setRhinAPI(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/v1/ai/video-enhance" {
+					return rhinAPIBinaryResponse(req, tc.status, tc.contentType, tc.body), nil
+				}
+				return h.routeRhinAPI(req), nil
+			}))
 			cc := h.cc("vhd", ingest.MediaVideo, "")
 			err := h.m.videoEnhanceCmd()(context.Background(), cc)
 			note := vhdFailureNote(t, err)
 			if !strings.Contains(note.Note, tc.wantNote) || !note.ExplainNoop {
 				t.Fatalf("note = %+v, want %q with ExplainNoop", note, tc.wantNote)
 			}
-			for _, leak := range []string{"secret", "sk-LEAK", "user:pass", "https://"} {
+			for _, leak := range []string{"secret", "sk-LEAK", "user:pass", "https://", "cdn.example"} {
 				if strings.Contains(note.Note, leak) || strings.Contains(err.Error(), leak) {
 					t.Fatalf("stage error leaked %q: note=%q err=%q", leak, note.Note, err.Error())
 				}
 			}
-			if !cc.MediaFailed() || len(h.media.videos) != 0 || len(h.postBodies) != 1 {
-				t.Fatalf("failed=%v videos=%d posts=%d, want media_failed, no send, one POST",
-					cc.MediaFailed(), len(h.media.videos), len(h.postBodies))
+			if !cc.MediaFailed() || len(h.media.videos) != 0 || len(h.postBodies) != 1 || h.gets != 0 {
+				t.Fatalf("failed=%v videos=%d posts=%d gets=%d, want media_failed, no send, one POST, no legacy GET",
+					cc.MediaFailed(), len(h.media.videos), len(h.postBodies), h.gets)
 			}
 		})
 	}
@@ -394,12 +411,7 @@ func TestVideoEnhanceSizeErrorPrecedence(t *testing.T) {
 		{"result-minimum", media.AtLeast(200000001, media.MaxDownloadBytes), true, []string{"setidaknya", "200000001", "200 MB"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newMediaToolsHarness(t)
-			h.m.u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-				return nil, tc.err
-			}
-			cc := h.cc("vhd", ingest.MediaVideo, "")
-			err := h.m.videoEnhanceCmd()(context.Background(), cc)
+			err := videoEnhancePostFailure(tc.err)
 			requireNotUsage(t, err)
 			var resultNote *dispatch.FailureNote
 			if errors.As(err, &resultNote) {
@@ -418,8 +430,71 @@ func TestVideoEnhanceSizeErrorPrecedence(t *testing.T) {
 			if tc.ban != "" && strings.Contains(hint, tc.ban) {
 				t.Fatalf("result size hint = %q, must not contain %q", hint, tc.ban)
 			}
-			if !cc.MediaFailed() || len(h.media.videos) != 0 {
-				t.Fatalf("failed=%v videos=%d, want media_failed and no send", cc.MediaFailed(), len(h.media.videos))
+		})
+	}
+}
+
+func TestMediaToolsAmbiguousPostRedeliveryIsDuplicateNoDoubleBilling(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		kind ingest.MediaKind
+		path string
+		cost int64
+	}{
+		{"video", "vhd", ingest.MediaVideo, "/v1/ai/video-enhance", 20},
+		{"audio", "transcribe", ingest.MediaAudio, "/v1/ai/audio", 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, mh, d := newVHDDispatchHarness(t, false)
+			mh.setRhinAPI(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost && req.URL.Path == tc.path {
+					return rhinAPIJSONResponse(req, http.StatusServiceUnavailable,
+						`{"error":{"code":"upstream_unavailable","message":"SECRET","retryable":false,"outcome_unknown":true},"meta":{"request_id":"req-ambiguous"}}`), nil
+				}
+				return mh.routeRhinAPI(req), nil
+			}))
+			if _, err := h.deps.DB.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.deps.DB.AddCredits(context.Background(), userJID, 100); err != nil {
+				t.Fatal(err)
+			}
+			env := converterEnvelope(tc.cmd, tc.kind, nil, "")
+			env.MessageID = "ambiguous-" + tc.cmd
+			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultFailed {
+				t.Fatalf("first dispatch = %v, want Failed", got)
+			}
+			if len(mh.postBodies) != 1 {
+				t.Fatalf("provider POSTs=%d, want 1", len(mh.postBodies))
+			}
+			var rows int
+			if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM credit_transactions`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 {
+				t.Fatalf("ledger rows=%d, want 1", rows)
+			}
+			var lCost, lRefunded int64
+			var lStatus, lTrigger string
+			if err := h.deps.DB.QueryRow(`SELECT command, cost, refunded, status FROM credit_transactions`).
+				Scan(&lTrigger, &lCost, &lRefunded, &lStatus); err != nil {
+				t.Fatalf("ledger: %v", err)
+			}
+			if lTrigger != tc.cmd || lCost != tc.cost || lRefunded != tc.cost || lStatus != "refunded" {
+				t.Fatalf("ledger = %s/%d/refunded=%d/%s, want %s/%d/%d/refunded", lTrigger, lCost, lRefunded, lStatus, tc.cmd, tc.cost, tc.cost)
+			}
+			if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
+				t.Fatalf("redelivery dispatch = %v, want Duplicate", got)
+			}
+			if len(mh.postBodies) != 1 || mh.downloads != 1 {
+				t.Fatalf("redelivery replayed work: posts=%d downloads=%d, want 1/1", len(mh.postBodies), mh.downloads)
+			}
+			if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM credit_transactions`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 {
+				t.Fatalf("ledger rows after redelivery=%d, want 1 (no double billing)", rows)
 			}
 		})
 	}

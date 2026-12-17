@@ -2,8 +2,7 @@ package actions
 
 // Local-only benchmarks for the finite AI action catalog. These exercise the
 // REAL Build validators and eligibility closures; no dispatcher, provider,
-// network, store or model is involved. Every offered source (63 of the 73
-// declarations) has one valid request fixture.
+// network, store or model is involved. Every offered source has one valid request fixture.
 
 import (
 	"encoding/json"
@@ -48,24 +47,77 @@ func localBenchActionFixtures() map[string]string {
 		"docask":       `{"question":"ringkas","pages":"1-2"}`,
 
 		// Image search / media tools (offered static family).
-		"pinterest":      `{"query":"raiden shogun"}`,
-		"pinsticker":     `{"args":"bench cat"}`,
-		"pinterestvideo": `{"query":"bench cat"}`,
-		"pinterestdl":    `{"url":"https://pin.it/bench"}`,
-		"googleimage":    `{"query":"mount fuji"}`,
-		"safebooru":      `{"query":"miku"}`,
-		"danbooru":       `{"query":"miku"}`,
-		"waifu":          `{"query":"maid"}`,
-		"neko":           `{}`,
-		"openimg":        `{"query":"fuji"}`,
-		"pixiv_safe":     `{"query":"hatsune miku"}`,
-		"pixiv_nsfw":     `{"query":"hatsune miku"}`,
-		"sticker":        `{}`,
-		"soundsticker":   `{}`,
-		"smeme":          `{"text":"atas|bawah"}`,
-		"convert_media":  `{"to":"gif"}`,
-		"ytdlp":          `{"url":"https://youtu.be/bench"}`,
-		"lyrics":         `{"query":"lagu bench"}`,
+		"pinterest":                      `{"query":"raiden shogun"}`,
+		"pinsticker":                     `{"args":"bench cat"}`,
+		"pinterestvideo":                 `{"query":"bench cat"}`,
+		"pinterestdl":                    `{"url":"https://pin.it/bench"}`,
+		"googleimage":                    `{"query":"mount fuji"}`,
+		"safebooru":                      `{"query":"miku"}`,
+		"danbooru":                       `{"query":"miku"}`,
+		"waifu":                          `{"query":"maid"}`,
+		"neko":                           `{}`,
+		"openimg":                        `{"query":"fuji"}`,
+		"pixiv_safe":                     `{"query":"hatsune miku"}`,
+		"pixiv_nsfw":                     `{"query":"hatsune miku"}`,
+		"sticker":                        `{}`,
+		"soundsticker":                   `{}`,
+		"smeme":                          `{"text":"atas|bawah"}`,
+		"convert_media":                  `{"to":"gif"}`,
+		"ytdlp":                          `{"url":"https://youtu.be/bench"}`,
+		"lyrics":                         `{"query":"lagu bench"}`,
+		"rhinapi_stalk":                  `{"msg":"m","platform":"threads","username":"rhin"}`,
+		"rhinapi_cari":                   `{"msg":"m","source":"spotify","query":"frieren"}`,
+		"rhinapi_carivideo":              `{"msg":"m","source":"youtube","query":"music"}`,
+		"rhinapi_kbbi":                   `{"msg":"m","query":"kata"}`,
+		"rhinapi_carigambar":             `{"msg":"m","source":"bing","query":"mountain","count":"1"}`,
+		"rhinapi_catalog_anime":          `{"msg":"m","op":"search","q":"frieren"}`,
+		"rhinapi_catalog_komik":          `{"msg":"m","op":"search","q":"comic"}`,
+		"rhinapi_catalog_film":           `{"msg":"m","op":"search","q":"film"}`,
+		"rhinapi_catalog_drama":          `{"msg":"m","op":"search","q":"drama"}`,
+		"rhinapi_mlbbapi":                `{"msg":"m","mode":"build","query":"hero"}`,
+		"rhinapi_gameapi":                `{"msg":"m","source":"pokemon","query":"pika"}`,
+		"rhinapi_kuis":                   `{"msg":"m","type":"family100"}`,
+		"rhinapi_jawab":                  `{"msg":"m","text":"answer"}`,
+		"rhinapi_batalkuis":              `{"msg":"m"}`,
+		"rhinapi_info_cuaca":             `{"msg":"m","q":"Jakarta"}`,
+		"rhinapi_info_gempa":             `{"msg":"m"}`,
+		"rhinapi_info_libur":             `{"msg":"m","date":"2026"}`,
+		"rhinapi_info_krl":               `{"msg":"m","from":"A","to":"B"}`,
+		"rhinapi_info_tv":                `{"msg":"m","channel":"tv"}`,
+		"rhinapi_info_berita":            `{"msg":"m","source":"kompas","q":"nasional"}`,
+		"rhinapi_info_shalat":            `{"msg":"m","city":"Jakarta"}`,
+		"rhinapi_info_quran":             `{"msg":"m","mode":"surah","number":"1"}`,
+		"rhinapi_info_hadis":             `{"msg":"m","mode":"books"}`,
+		"rhinapi_info_kitab":             `{"msg":"m","q":"John 3:16"}`,
+		"rhinapi_info_islami":            `{"msg":"m","type":"doa"}`,
+		"rhinapi_info_lokasi":            `{"msg":"m","mode":"city","q":"Jakarta"}`,
+		"rhinapi_info_bola":              `{"msg":"m","mode":"live"}`,
+		"rhinapi_info_kripto":            `{"msg":"m","q":"BTC"}`,
+		"rhinapi_info_primbon":           `{"msg":"m","type":"zodiak"}`,
+		"rhinapi_info_radio":             `{"msg":"m","tag":"rock"}`,
+		"rhinapi_info_random":            `{"msg":"m","source":"cat"}`,
+		"rhinapi_info_whois":             `{"msg":"m","domain":"example.com"}`,
+		"rhinapi_info_aksara":            `{"msg":"m","direction":"latin-jawa","text":"halo"}`,
+		"rhinapi_info_qr":                `{"msg":"m","text":"https://example.com"}`,
+		"rhinapi_media_ocr":              `{"msg":"m"}`,
+		"rhinapi_media_describe":         `{"msg":"m"}`,
+		"rhinapi_media_translate":        `{"msg":"m","language":"en","text":"halo"}`,
+		"rhinapi_media_detect_text":      `{"msg":"m","text":"test"}`,
+		"rhinapi_media_colorize":         `{"msg":"m"}`,
+		"rhinapi_media_unblur":           `{"msg":"m"}`,
+		"rhinapi_media_clay":             `{"msg":"m"}`,
+		"rhinapi_media_zombie":           `{"msg":"m"}`,
+		"rhinapi_media_baby":             `{"msg":"m","gender":"girl"}`,
+		"rhinapi_media_editfilter":       `{"msg":"m","prompt":"soft glow"}`,
+		"rhinapi_media_compress_video":   `{"msg":"m"}`,
+		"rhinapi_media_subtitle_youtube": `{"msg":"m","url":"https://youtube.com/watch?v=abc"}`,
+		"rhinapi_media_canvas":           `{"msg":"m","style":"quote","text":"hi"}`,
+		"rhinapi_media_igqc":             `{"msg":"m","text":"hi"}`,
+		"rhinapi_media_ttqc":             `{"msg":"m","text":"hi"}`,
+		"rhinapi_media_textpro":          `{"msg":"m","theme":"neon","text":"hi"}`,
+		"rhinapi_media_photooxy":         `{"msg":"m","theme":"neon","text":"hi"}`,
+		"rhinapi_media_ephoto360":        `{"msg":"m","theme":"neon","text":"hi"}`,
+		"rhinapi_threads":                `{"msg":"m","url":"https://threads.net/@a/post/b"}`,
 
 		// Personal / group / interactive.
 		"menu":                   `{}`,
@@ -111,8 +163,14 @@ func localBenchOfferedDescriptors() []Descriptor {
 func TestLocalActionBenchFixtureCoverage(t *testing.T) {
 	fixtures := localBenchActionFixtures()
 	offered := localBenchOfferedDescriptors()
-	if len(offered) != 64 {
-		t.Fatalf("offered descriptors = %d, want 64", len(offered))
+	legacyOffered := 0
+	for _, d := range offered {
+		if _, added := rhinapiExpectedCommands[d.Source]; !added {
+			legacyOffered++
+		}
+	}
+	if legacyOffered != 64 {
+		t.Fatalf("legacy offered descriptors = %d, want 64", legacyOffered)
 	}
 	if len(fixtures) != len(offered) {
 		t.Fatalf("fixture count = %d, offered = %d", len(fixtures), len(offered))
@@ -133,8 +191,8 @@ func BenchmarkLocalActionCatalogAll(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if len(All()) != 73 {
-			b.Fatalf("manifest size changed: %d", len(All()))
+		if len(All()) != 73+len(rhinapiExpectedCommands) {
+			b.Fatalf("manifest size changed: %d (want 73 legacy + %d approved RhinAPI actions)", len(All()), len(rhinapiExpectedCommands))
 		}
 	}
 }

@@ -1,0 +1,421 @@
+// rhinapi_game_data.go — R11 non-quiz game data commands backed by the shared
+// RhinAPI gateway only. No quiz state, no join/connect/socket, no giveaway
+// participation, no auth/DRM handling: these are catalog/list lookups.
+package commands
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
+)
+
+const (
+	gameDataMaxQ      = 64
+	gameDataMaxFields = 12
+	gameDataMaxValue  = 512
+	gameDataMaxURL    = 1024
+	gameDataMaxBody   = 2 << 20
+	gameDataPageSize  = 10
+	gameDataPageBody  = 7500 // RhinAPIPicker.Show hard cap is 8000 runes
+)
+
+var gameDataMLBBModes = []string{"build", "counter", "tier", "equipment", "synergy", "damage"}
+var gameDataCatalogSources = []string{"pokemon", "dragonball", "giveaway", "free-game"}
+var gameDataPlatforms = []string{"steam", "pc", "epic", "all"}
+
+type gameDataField struct {
+	Key   string
+	Value string
+}
+
+type gameDataItem struct {
+	ID       string          `json:"id"`
+	Title    string          `json:"title"`
+	Subtitle string          `json:"subtitle"`
+	Poster   string          `json:"poster"`
+	URL      string          `json:"url"`
+	Fields   []gameDataField `json:"fields"`
+}
+
+// UnmarshalJSON keeps every provider field in typed form; the allowlist and
+// field cap are applied at display time so unknown keys cannot starve real ones.
+func (item *gameDataItem) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ID       string                     `json:"id"`
+		Title    string                     `json:"title"`
+		Subtitle string                     `json:"subtitle"`
+		Poster   string                     `json:"poster"`
+		URL      string                     `json:"url"`
+		Fields   map[string]json.RawMessage `json:"fields"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	item.ID, item.Title, item.Subtitle, item.Poster, item.URL = raw.ID, raw.Title, raw.Subtitle, raw.Poster, raw.URL
+	keys := make([]string, 0, len(raw.Fields))
+	for k := range raw.Fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		var value string
+		if err := json.Unmarshal(raw.Fields[key], &value); err != nil {
+			var number float64
+			if err2 := json.Unmarshal(raw.Fields[key], &number); err2 == nil {
+				value = strconv.FormatFloat(number, 'f', -1, 64)
+			} else {
+				var boolean bool
+				if err3 := json.Unmarshal(raw.Fields[key], &boolean); err3 == nil {
+					value = strconv.FormatBool(boolean)
+				} else {
+					continue
+				}
+			}
+		}
+		item.Fields = append(item.Fields, gameDataField{Key: key, Value: value})
+	}
+	return nil
+}
+
+type gameDataResponse struct {
+	Mode   string         `json:"mode"`
+	Source string         `json:"source"`
+	Game   string         `json:"game"`
+	Items  []gameDataItem `json:"items"`
+}
+
+// Actual service field names: jere MLBB uses roles/lanes/win_rate/pick_rate/
+// ban_rate (jere_extra.go:673); public catalog uses the keys below.
+var gameDataFieldsAllowed = map[string][]string{
+	"build":      {"roles", "lanes", "win_rate", "pick_rate", "ban_rate"},
+	"counter":    {"roles", "lanes", "win_rate", "pick_rate", "ban_rate"},
+	"tier":       {"tier", "roles", "lanes", "win_rate", "pick_rate", "ban_rate"},
+	"equipment":  {"build", "items", "emblem", "battle_spell", "spell"},
+	"synergy":    {"synergy", "roles", "lanes", "win_rate"},
+	"damage":     {"damage", "category", "score", "win_rate"},
+	"pokemon":    {"types", "abilities", "height", "weight"},
+	"dragonball": {"race", "affiliation", "ki", "transformation"},
+	"giveaway":   {"platforms", "end_date", "value", "type"},
+	"free-game":  {"genre", "platform", "release_date", "publisher"},
+}
+
+// RegisterRhinAPIGameDataCommands registers .mlbbapi and .gameapi.
+// Cost is parent-owned; noarg static mode/source pickers are free because they
+// make no service call and return an empty UsageError after successful delivery
+// to suppress billed-usage accounting.
+func RegisterRhinAPIGameDataCommands(reg *dispatch.Registry, deps *Deps) error {
+	g := &rhinAPIGameData{deps: deps}
+	for _, spec := range []dispatch.RouteSpec{
+		{
+			Name:         "mlbbapi",
+			Category:     "games",
+			Description:  "Data MLBB: build/counter/tier/equipment/synergy/damage",
+			FreeMenuArgs: []string{""},
+			Handler:      g.mlbbCmd(),
+		},
+		{
+			Name:         "gameapi",
+			Category:     "games",
+			Description:  "Katalog game: pokemon/dragonball/giveaway/free-game",
+			FreeMenuArgs: []string{""},
+			Handler:      g.gameCatalogCmd(),
+		},
+	} {
+		if err := reg.Register(spec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type rhinAPIGameData struct{ deps *Deps }
+
+func (g *rhinAPIGameData) client() *rhinapi.Client {
+	if g == nil || g.deps == nil {
+		return nil
+	}
+	return g.deps.RhinAPI
+}
+
+func (g *rhinAPIGameData) ready(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("game data: %w", err)
+	}
+	if g == nil || g.deps == nil || g.deps.RhinAPI == nil {
+		return &dispatch.UsageError{Message: "RhinAPI belum tersedia"}
+	}
+	return nil
+}
+
+func (g *rhinAPIGameData) mlbbCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		args := strings.Fields(strings.TrimSpace(cc.Envelope.RawArgs))
+		if len(args) == 0 {
+			return g.showPicker(ctx, cc, "MODE MLBB", gameDataMLBBModes, "mlbbapi")
+		}
+		if err := g.ready(ctx); err != nil {
+			return err
+		}
+		mode := strings.ToLower(args[0])
+		if !containsGameDataValue(gameDataMLBBModes, mode) {
+			return &dispatch.UsageError{Message: "mode mlbbapi: " + strings.Join(gameDataMLBBModes, "/")}
+		}
+		q, _, err := gameDataQuery(args[1:], nil)
+		if err != nil {
+			return err
+		}
+		params := url.Values{"mode": {mode}}
+		if q != "" {
+			params.Set("q", q)
+		}
+		resp, meta, err := g.fetch(ctx, "/v1/games/mlbb", params)
+		if err != nil {
+			return err
+		}
+		return g.render(ctx, cc, "MLBB · "+mode, resp, meta.Provider, mode)
+	}
+}
+
+func (g *rhinAPIGameData) gameCatalogCmd() dispatch.HandlerFunc {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		args := strings.Fields(strings.TrimSpace(cc.Envelope.RawArgs))
+		if len(args) == 0 {
+			return g.showPicker(ctx, cc, "SUMBER GAME", gameDataCatalogSources, "gameapi")
+		}
+		if err := g.ready(ctx); err != nil {
+			return err
+		}
+		source := strings.ToLower(args[0])
+		if !containsGameDataValue(gameDataCatalogSources, source) {
+			return &dispatch.UsageError{Message: "sumber gameapi: " + strings.Join(gameDataCatalogSources, "/")}
+		}
+		q, platform, err := gameDataQuery(args[1:], gameDataPlatforms)
+		if err != nil {
+			return err
+		}
+		params := url.Values{"source": {source}}
+		if q != "" {
+			params.Set("q", q)
+		}
+		if platform != "" {
+			params.Set("platform", platform)
+		}
+		resp, meta, err := g.fetch(ctx, "/v1/games/catalog", params)
+		if err != nil {
+			return err
+		}
+		return g.render(ctx, cc, "Katalog · "+source, resp, meta.Provider, source)
+	}
+}
+
+// gameDataQuery parses optional q and --platform. platformValues == nil means
+// --platform is not accepted. q length is measured in Unicode characters, and
+// unknown/repeated options are rejected instead of leaking into the query.
+func gameDataQuery(args []string, platformValues []string) (q, platform string, err error) {
+	var words []string
+	seenPlatform := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg != "--platform" {
+			if strings.HasPrefix(arg, "-") {
+				return "", "", &dispatch.UsageError{Message: "argumen tidak dikenal: " + gameDataClean(arg, 32)}
+			}
+			words = append(words, arg)
+			continue
+		}
+		if seenPlatform || platformValues == nil || i+1 >= len(args) {
+			return "", "", &dispatch.UsageError{Message: "gameapi: --platform " + strings.Join(gameDataPlatforms, "|")}
+		}
+		seenPlatform = true
+		platform = strings.ToLower(args[i+1])
+		if !containsGameDataValue(platformValues, platform) {
+			return "", "", &dispatch.UsageError{Message: "gameapi: --platform " + strings.Join(gameDataPlatforms, "|")}
+		}
+		i++
+	}
+	q = strings.Join(words, " ")
+	if utf8.RuneCountInString(q) > gameDataMaxQ {
+		return "", "", &dispatch.UsageError{Message: fmt.Sprintf("query terlalu panjang (maks %d karakter)", gameDataMaxQ)}
+	}
+	return q, platform, nil
+}
+
+func containsGameDataValue(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+// showPicker offers only static choices and never calls the service. Show marks
+// effect/no-retry on the successful send; the empty UsageError then suppresses
+// usage counting and any false refund message from dispatch.
+func (g *rhinAPIGameData) showPicker(ctx context.Context, cc *dispatch.CommandContext, title string, values []string, command string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("game data picker: %w", err)
+	}
+	if g == nil || g.deps == nil {
+		return &dispatch.UsageError{Message: "pilihan belum tersedia"}
+	}
+	p := g.deps.RhinAPIPicker
+	if p == nil {
+		return &dispatch.UsageError{Message: "pilihan belum tersedia"}
+	}
+	pages := []RhinAPIPage{{Body: title}}
+	for _, v := range values {
+		pages[0].Choices = append(pages[0].Choices, RhinAPIChoice{
+			Title: v, Command: command, RawArgs: v,
+		})
+	}
+	if err := p.Show(ctx, cc, title, pages); err != nil {
+		return fmt.Errorf("game data picker: %w", err)
+	}
+	return &dispatch.UsageError{}
+}
+
+func (g *rhinAPIGameData) fetch(ctx context.Context, route string, params url.Values) (gameDataResponse, rhinapi.Meta, error) {
+	var out gameDataResponse
+	client := g.client()
+	if client == nil {
+		return out, rhinapi.Meta{}, &dispatch.UsageError{Message: "RhinAPI belum tersedia"}
+	}
+	if err := ctx.Err(); err != nil {
+		return out, rhinapi.Meta{}, fmt.Errorf("game data %s: %w", route, err)
+	}
+	// Get returns (Meta, error). All items are paginated by render; a genuine
+	// transport/body-limit failure keeps its typed cause through %w.
+	meta, err := client.Get(ctx, route, params, gameDataMaxBody, &out)
+	if err != nil {
+		return out, meta, fmt.Errorf("game data %s: %w", route, err)
+	}
+	if len(out.Items) == 0 {
+		return out, meta, &dispatch.UsageError{Message: "tidak ada data untuk query itu"}
+	}
+	return out, meta, nil
+}
+
+// render paginates every returned item through the shared picker: at most ten
+// items per page and 7500 runes per body. No choices are offered because there
+// is no per-item detail route; navigation is the picker's opaque cached IDs.
+func (g *rhinAPIGameData) render(ctx context.Context, cc *dispatch.CommandContext, heading string, resp gameDataResponse, provider, fieldKey string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("game data reply: %w", err)
+	}
+	p := g.deps.RhinAPIPicker
+	if p == nil {
+		return &dispatch.UsageError{Message: "pilihan belum tersedia"}
+	}
+	pages := gameDataPages(heading, resp, provider, fieldKey)
+	if len(pages) == 0 {
+		return &dispatch.UsageError{Message: "tidak ada data untuk query itu"}
+	}
+	if err := p.Show(ctx, cc, heading, pages); err != nil {
+		return fmt.Errorf("game data reply: %w", err)
+	}
+	return nil
+}
+
+func gameDataPages(heading string, resp gameDataResponse, provider, fieldKey string) []RhinAPIPage {
+	allowed := gameDataFieldsAllowed[fieldKey]
+	var pages []RhinAPIPage
+	var rows []string
+	flush := func() {
+		if len(rows) == 0 {
+			return
+		}
+		body := uiCard(heading, rows...)
+		pages = append(pages, RhinAPIPage{Body: body})
+		rows = nil
+	}
+	if provider != "" {
+		rows = append(rows, uiFact("Sumber", gameDataClean(provider, gameDataMaxValue)))
+	}
+	for i, item := range resp.Items {
+		candidate := gameDataItemRow(i+1, item, allowed)
+		body := uiCard(heading, append(append([]string{}, rows...), candidate)...)
+		if len(rows) > 0 && (len(rows) >= gameDataPageSize || utf8.RuneCountInString(body) > gameDataPageBody) {
+			flush()
+			body = uiCard(heading, candidate)
+		}
+		rows = append(rows, candidate)
+		if len(rows) >= gameDataPageSize || utf8.RuneCountInString(body) > gameDataPageBody {
+			flush()
+		}
+	}
+	flush()
+	return pages
+}
+
+func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
+	title := gameDataClean(item.Title, 160)
+	if title == "" {
+		title = gameDataClean(item.ID, 160)
+	}
+	row := uiItem(fmt.Sprintf("%d. %s", n, title))
+	if subtitle := gameDataClean(item.Subtitle, 200); subtitle != "" {
+		row += " " + clampRunes(subtitle, 160)
+	}
+	shown := 0
+	for _, f := range item.Fields {
+		if shown >= gameDataMaxFields {
+			break
+		}
+		if !containsGameDataValue(allowed, f.Key) {
+			continue
+		}
+		value := gameDataClean(f.Value, gameDataMaxValue)
+		if value == "" {
+			continue
+		}
+		row += "\n  " + uiFact(f.Key, clampRunes(value, 160))
+		shown++
+	}
+	if u := gameDataClean(item.URL, gameDataMaxURL); u != "" && gameDataPublicURL(u) {
+		row += "\n  " + uiFact("URL", u)
+	}
+	if poster := gameDataClean(item.Poster, gameDataMaxURL); poster != "" && gameDataPublicURL(poster) {
+		row += "\n  " + uiFact("Poster", poster)
+	}
+	return row
+}
+
+// gameDataClean bounds text by runes so UTF-8 is never cut mid-character.
+func gameDataClean(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	return clampRunes(s, max)
+}
+
+func gameDataPublicURL(raw string) bool {
+	if !isHTTPSPublicURL(raw) {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return false
+		}
+	}
+	return true
+}

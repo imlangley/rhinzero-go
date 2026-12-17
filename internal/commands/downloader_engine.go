@@ -1,5 +1,5 @@
 // downloader_engine.go — one bounded resolver chain: at most two local CLI
-// attempts and at most one Termai resolve, then a single send of the winner.
+// attempts and at most one RhinAPI resolve, then a single send of the winner.
 // It replaces the retry storm (3 attempts × 2 transports × 2 resolvers + API)
 // with one recovery choice driven by the first typed failure.
 package commands
@@ -467,12 +467,11 @@ func (e *downloadEngine) commitPendingCache() {
 
 func (e *downloadEngine) dropPendingCache() { e.pendingCacheSet = false }
 
+// resolveAPI uses the shared RhinAPI client injected into Deps; nil stays
+// unconfigured (APIClient returns ErrAPINoEndpoint + rhinapi.ErrNotConfigured)
+// with no xterm/Termai fallback and no extra client construction per call.
 func (e *downloadEngine) resolveAPI(ctx context.Context, dir string) (downloadResolution, error) {
-	base, key, ok := (&utilRegistry{deps: e.deps}).xterm()
-	if !ok {
-		return downloadResolution{}, fmt.Errorf("download: API: %w", download.ErrAPINoEndpoint)
-	}
-	api := newDownloadAPI(base, key)
+	api := newDownloadAPI(e.deps.RhinAPI)
 	result, err := api.Resolve(ctx, e.raw, e.platform, apiRequestedMode(e.plan), dir)
 	if err != nil {
 		return downloadResolution{}, fmt.Errorf("download: API: %w", err)
@@ -505,6 +504,19 @@ func apiEligible(err error) bool {
 
 // resolve runs the bounded chain and returns an unsent result.
 func (e *downloadEngine) resolve(ctx context.Context) (downloadResolution, error) {
+	// API-only platforms (Threads) have no permitted local CLI. The single
+	// RhinAPI resolve is the sole backend and runs before any send; a failed
+	// resolve never replays as a local attempt or a second API call.
+	if e.route.Primary == download.ResolverAPI {
+		apiDir, err := os.MkdirTemp(e.jobDir, "api-")
+		if err != nil {
+			return downloadResolution{}, err
+		}
+		start := time.Now()
+		res, apiErr := e.resolveAPI(ctx, apiDir)
+		e.logAttempt(ctx, "api", false, false, 1, res, apiErr, start)
+		return res, apiErr
+	}
 	attempt := 0
 	initial, cached := e.initialMode(e.route.Primary)
 	key := e.cacheKey(e.route.Primary)

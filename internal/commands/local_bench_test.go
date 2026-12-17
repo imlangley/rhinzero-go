@@ -37,7 +37,7 @@ import (
 )
 
 // Includes four manual warning commands and the hidden confirmation route.
-const localExpectedRouteCount = 159
+const localExpectedRouteCount = 212
 
 // localBenchHarness is the benchmark-side equivalent of newHarness: it uses
 // testing.TB (the test harness helpers take *testing.T) and keeps every write in
@@ -1115,6 +1115,18 @@ func localRouteCoverage(name string) (string, bool) {
 		return "provider/network/host-tool boundary; HTTP/media provider not invoked", true
 	case "colong", "colongplay":
 		return "component: BenchmarkLocalCommandParsers/payload-validation (real relayPayloadSupported validation; WA send boundary); one-shot quote handler not measured", true
+	case "rhinapi_pick":
+		return "shared picker token dispatch; provider fetch is network boundary; runtime tap covered by focused picker tests", true
+	case "threadsdl", "stalk", "cari", "carivideo", "kbbi", "carigambar",
+		"apianime", "apikomik", "apifilm", "apidrama", "mlbbapi", "gameapi",
+		"kuis", "jawab", "batalkuis",
+		"cuaca", "gempa", "libur", "krl", "tv", "berita", "shalat", "quran",
+		"hadis", "islami", "kitab", "lokasi", "bola", "kripto", "primbon",
+		"radio", "random", "whois", "aksara", "qr",
+		"ocr", "deskripsikan", "terjemahkan", "deteksaiteks", "colorize",
+		"unblur", "clay", "zombie", "baby", "editfilter", "kompresvideo",
+		"subtitleyt", "canvas", "igqc", "ttqc", "textpro", "photooxy", "ephoto360":
+		return "provider/network/host-tool boundary; RhinAPI fetch/render requires live service; handlers exercised by focused offline tests", true
 	}
 	return "UNMAPPED: inventory gap (no local benchmark and no boundary reason recorded)", true
 }

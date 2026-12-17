@@ -34,6 +34,7 @@ const (
 	PlatformMediaFire  Platform = "mediafire"
 	PlatformGitHub     Platform = "github"
 	PlatformRednote    Platform = "rednote"
+	PlatformThreads    Platform = "threads"
 )
 
 // Resolver names the local downloader a plan may select. ResolverNone means
@@ -45,6 +46,9 @@ const (
 	ResolverYTDLP     Resolver = "yt-dlp"
 	ResolverGalleryDL Resolver = "gallery-dl"
 	ResolverCustom    Resolver = "custom-only"
+	// ResolverAPI marks an API-only platform: there is no permitted local CLI,
+	// the one RhinAPI resolve is the only backend and it runs before any send.
+	ResolverAPI Resolver = "api"
 )
 
 type ResolverStatus string
@@ -355,6 +359,10 @@ func PlanForURL(raw string) ResolverPlan {
 	switch platform {
 	case PlatformSpotify, PlatformMediaFire, PlatformGitHub:
 		return ResolverPlan{Platform: platform, Status: StatusCustomOnly, Reason: "custom-only", Mode: customMode(platform)}
+	case PlatformThreads:
+		// API-only: no local CLI may claim success for a Threads URL. The
+		// single RhinAPI download.social resolve is the sole backend.
+		return ResolverPlan{Platform: platform, Status: StatusSupported, Mode: ModeMixed, Primary: ResolverAPI, Reason: "api-only"}
 	}
 
 	primary, fallback := ResolverYTDLP, ResolverNone
@@ -405,6 +413,8 @@ func platformForHost(host string) Platform {
 		return PlatformMediaFire
 	case hostMatches(host, []string{"github.com"}):
 		return PlatformGitHub
+	case hostMatches(host, []string{"threads.net", "threads.com"}):
+		return PlatformThreads
 	case hostMatches(host, []string{"xiaohongshu.com", "xhslink.com"}):
 		return PlatformRednote
 	}

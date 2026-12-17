@@ -24,7 +24,7 @@ func TestAINekoRealCatIntentNoWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, replies, media := bridgeApp(t)
 			tr := newSearchTransport(t)
-			a.pending.search.Fetch = tr.fetch
+			tr.attach(t, a)
 			bridgeWireAction(t, a, bridgeActionCall(t, "action_neko", tc.args))
 			bridgeDispatch(t, a, dmEvent("neko-cat-"+tc.name, passiveUser, passiveUser, tc.text))
 
@@ -58,12 +58,12 @@ func TestAINekoAnimeIntentAllowed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, replies, media := bridgeApp(t)
 			tr := newSearchTransport(t)
-			a.pending.search.Fetch = tr.fetch
+			tr.attach(t, a)
 			bridgeWireAction(t, a, bridgeActionCall(t, "action_neko", tc.args))
 			event := dmEvent("neko-anime-"+tc.name, passiveUser, passiveUser, tc.text)
 			bridgeDispatch(t, a, event)
 			assertSearchCountTurn(t, a, replies, media, tr, event, tc.want, -1)
-			if tr.param("api.nekosapi.com", "limit") == "" {
+			if tr.param("source=neko", "count") == "" {
 				t.Fatal("NekosAPI was not queried")
 			}
 		})
@@ -74,7 +74,7 @@ func TestAINekoAnimeIntentAllowed(t *testing.T) {
 func TestAIOpenImageRealCatAllowed(t *testing.T) {
 	a, replies, media := bridgeApp(t)
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	bridgeWireAction(t, a, bridgeActionCall(t, "action_openimg", `{"query":"kucing","amount":2}`))
 	event := dmEvent("openimg-real-cat", passiveUser, passiveUser, "kirim 2 gambar kucing random")
 	bridgeDispatch(t, a, event)
@@ -88,7 +88,7 @@ func TestAINekoChooserTapUnaffected(t *testing.T) {
 	interactive := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	bridgeWireAction(t, a, bridgeActionCall(t, "action_image_source_chooser",
 		`{"msg":"pilih source dulu","query":"kucing","amount":2}`))
 	bridgeDispatch(t, a, dmEvent("neko-chooser-src", passiveUser, passiveUser, "kirim 2 gambar kucing random"))
@@ -103,8 +103,8 @@ func TestAINekoChooserTapUnaffected(t *testing.T) {
 	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 2 {
 		t.Fatalf("images sent=%d, want the picked Neko amount 2", got)
 	}
-	if tr.param("api.nekosapi.com", "limit") != "2" {
-		t.Fatalf("picked provider limit=%q, want 2", tr.param("api.nekosapi.com", "limit"))
+	if tr.param("source=neko", "count") != "2" {
+		t.Fatalf("picked provider limit=%q, want 2", tr.param("source=neko", "count"))
 	}
 }
 
@@ -113,9 +113,9 @@ func TestExplicitNekoRealCatUnaffected(t *testing.T) {
 	a, _, media := bridgeApp(t)
 	wirePassive(t, a, "unused", false)
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	bridgeDispatch(t, a, dmEvent("explicit-neko-cat", passiveUser, passiveUser, ".neko kucing"))
-	if tr.param("api.nekosapi.com", "limit") == "" {
+	if tr.param("source=neko", "count") == "" {
 		t.Fatal("explicit .neko did not query NekosAPI")
 	}
 	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 5 {

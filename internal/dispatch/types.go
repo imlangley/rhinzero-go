@@ -158,7 +158,13 @@ type RouteSpec struct {
 	// dispatcher.js:168-183 `badword: true`): when the argument text contains a
 	// listed word the command never reserves credit or runs. Set via
 	// Registry.MarkBadword before Freeze, never by editing the route's file.
-	BadwordGuard    bool
+	BadwordGuard bool
+	// FreeMenuArgs is a declarative, code-owned exemption from this route's
+	// price: nil/empty keeps the normal price. Each entry is an EXACT whole
+	// trimmed RawArgs word (case-insensitive); "" matches a no-argument
+	// trigger. A charged fetch must never opt in by prefix — list only its
+	// exact no-fetch words. A caller-supplied cost override still wins.
+	FreeMenuArgs    []string
 	RateLimitPerMin int // 0 = unlimited
 	Handler         HandlerFunc
 }

@@ -33,7 +33,7 @@ func nsfwSetup(t *testing.T, source, args string) nsfwFixture {
 	interactive := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, source, args))
 	return nsfwFixture{a: a, replies: replies, interactive: interactive, media: media, tr: tr, provider: p}
 }
@@ -104,7 +104,7 @@ func TestAISearchNSFWTapRunsProvider(t *testing.T) {
 	if fetches == 0 {
 		t.Fatal("confirmed tap made no provider request")
 	}
-	if got := f.tr.param("danbooru.donmai.us", "limit"); got != "10" {
+	if got := f.tr.param("source=danbooru", "limit"); got != "10" {
 		t.Fatalf("confirmed provider limit=%q, want preserved amount 10", got)
 	}
 	rows := passiveLedger(t, f.a)
@@ -271,7 +271,7 @@ func TestAIImageChooserNSFWTapConsent(t *testing.T) {
 	interactive := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	// danbooru NSFW in private is owner/admin-gated; this user owns the bot.
 	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
 		fc.Owner = []string{passiveUser}
@@ -309,7 +309,7 @@ func TestAIImageChooserNSFWTapConsent(t *testing.T) {
 	if fetches == 0 {
 		t.Fatal("confirmed tap made no provider request")
 	}
-	if got := tr.param("danbooru.donmai.us", "limit"); got != "10" {
+	if got := tr.param("source=danbooru", "limit"); got != "10" {
 		t.Fatalf("provider limit=%q, want 10", got)
 	}
 	ledgerRows := len(passiveLedger(t, a))
@@ -326,7 +326,7 @@ func TestAIImageChooserNSFWCancel(t *testing.T) {
 	interactive := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	bridgeWireAction(t, a, bridgeActionCall(t, "action_image_source_chooser",
 		`{"msg":"pilih source dulu","query":"sakura"}`))
 	bridgeDispatch(t, a, dmEvent("chooser-nsfw-cancel-src", passiveUser, passiveUser, "cari pixiv nsfw sakura"))

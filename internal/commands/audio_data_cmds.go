@@ -8,10 +8,8 @@ package commands
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
@@ -31,7 +29,7 @@ type audioDataRegistry struct {
 	deps        *Deps
 	validateURL func(context.Context, string) error
 	convertMP3  func(context.Context, []byte) ([]byte, error)
-	upload      func(context.Context, []byte) (string, error)
+	upload      func(context.Context, []byte) (uploadResult, error)
 }
 
 func newAudioDataRegistry(deps *Deps) *audioDataRegistry {
@@ -44,8 +42,8 @@ func newAudioDataRegistry(deps *Deps) *audioDataRegistry {
 		convertMP3: func(ctx context.Context, data []byte) ([]byte, error) {
 			return ffmpeg.Convert(ctx, data, ffmpeg.FormatMP3)
 		},
-		upload: func(ctx context.Context, data []byte) (string, error) {
-			return audioDataTermaiUpload(ctx, deps, data)
+		upload: func(ctx context.Context, data []byte) (uploadResult, error) {
+			return audioDataRhinAPIUpload(ctx, deps, data)
 		},
 	}
 }
@@ -135,17 +133,34 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 				cc.MarkMediaFailed()
 				return fmt.Errorf("setdata audio: %w", media.TooLarge(uint64(len(mp3)), audioDataMaxBytes))
 			}
-			audioURL, err = a.upload(ctx, mp3)
+			res, err := a.upload(ctx, mp3)
 			if err != nil {
+				var usage *dispatch.UsageError
+				if errors.As(err, &usage) {
+					return err
+				}
 				cc.MarkMediaFailed()
 				return fmt.Errorf("setdata audio upload: %w", err)
 			}
+			if !durableUploadProvider(res.Provider) {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("setdata audio upload: provider %s tidak menjamin link permanen", uploadProviderLabel(res.Provider))
+			}
+			if !isHTTPSPublicURL(res.URL) {
+				cc.MarkMediaFailed()
+				return errors.New("setdata audio upload: hasil provider bukan URL HTTPS publik")
+			}
+			audioURL = res.URL
 		}
 
 		// Public-address/DNS check happens at the write boundary: a private or
 		// credential-bearing URL can never become a stored notice URL. The
 		// event-time fetch re-validates every hop.
 		if err := a.validateURL(ctx, audioURL); err != nil {
+			if len(args) == 2 {
+				cc.MarkMediaFailed()
+				return fmt.Errorf("setdata audio upload URL: %w", err)
+			}
 			return &dispatch.UsageError{Message: "URL audio tidak valid / bukan alamat publik."}
 		}
 		if err := a.deps.DB.AppendAudioURL(ctx, list, audioURL); err != nil {
@@ -288,32 +303,15 @@ func audioDataIsMP3(data []byte) bool {
 	return len(data) >= 2 && data[0] == 0xff && data[1]&0xe0 == 0xe0
 }
 
-// audioDataTermaiUpload mirrors v1 toolkit/uploaders/cdnTermai.js: the key is
-// read only from TERMAI_CDN_KEY, the field is named "file", and the returned
-// JSON "path" is the URL. Only the key name reaches the URL; its value is
-// query-escaped and never copied into a reply or log by this function.
-func audioDataTermaiUpload(ctx context.Context, deps *Deps, data []byte) (string, error) {
-	key := ""
-	if deps != nil && deps.Env != nil {
-		key = strings.TrimSpace(deps.Env.TermauCDNKey)
-	}
-	if key == "" {
-		return "", &dispatch.UsageError{Message: "Upload belum dikonfigurasi operator (TERMAI_CDN_KEY)."}
-	}
-	out, err := httpPostForm(ctx, "https://c.termai.cc/api/upload?key="+url.QueryEscape(key), &formBody{Fields: []formField{
-		{Name: "file", FileName: boundedUploadName("file", "mp3"), MimeType: "audio/mpeg", Data: data},
-	}})
-	if err != nil {
-		return "", err
-	}
-	var payload struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(out, &payload); err != nil {
-		return "", fmt.Errorf("termaicdn response: %w", err)
-	}
-	if payload.Path == "" {
-		return "", errors.New("termaicdn returned no path")
-	}
-	return payload.Path, nil
+// audioDataRhinAPIUpload is the shared .setdata audio upload binding: one raw
+// POST to RhinAPI tools.tourl; no legacy Termai CDN endpoint remains.
+func audioDataRhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, error) {
+	return rhinAPIUpload(ctx, deps, data)
+}
+
+// durableUploadProvider whitelists only providers whose result is known to be
+// durable: catbox (no expiry guarantee, but not temporary); tmpfiles is
+// temporary and irengcloud/unknown providers are refused before persistence.
+func durableUploadProvider(provider string) bool {
+	return strings.TrimSpace(provider) == "catbox"
 }

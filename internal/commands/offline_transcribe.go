@@ -6,6 +6,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -42,25 +43,32 @@ func transcribeOfflineAudio(ctx context.Context, m *mediaToolsRegistry, env inge
 	if env.Media.Seconds > maxOfflineTranscribeSeconds {
 		return "", usage
 	}
-	if len(data) > media.MaxMediaToolBytes {
-		return "", &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), media.MaxMediaToolBytes)}
+	// The service's canonical /v1/ai/audio input cap is the real bound here;
+	// using the global 100 MB media cap would let 17 MB audio pass preflight and
+	// fail as a provider error instead of an upfront usage hint.
+	if len(data) > rhinAPIAudioMaxInput {
+		return "", &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), rhinAPIAudioMaxInput)}
 	}
 	if len(data) == 0 || validateAudioInput(data) != nil {
 		return "", usage
 	}
-	base, key, ok := m.u.xterm()
-	if !ok {
+	if m.deps.RhinAPI == nil {
 		return "", usage
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	body, err := m.postRaw(ctx, base+"/api/audioProcessing/transcribe?key="+url.QueryEscape(key), data, maxMediaToolJSON)
-	if err != nil {
+	// The audio POST below is the remote generative attempt; once it starts, a
+	// same-message redelivery must not replay it (typed OutcomeUnknown alone
+	// does not stop the dispatcher's retry-once journal).
+	dispatch.MarkNoRetry(ctx)
+	var out canonicalTextResult
+	if _, err := m.deps.RhinAPI.Post(ctx, "/v1/ai/audio", url.Values{"mode": {"transcribe"}},
+		data, rhinAPIAudioMaxInput, maxMediaToolJSON, &out); err != nil {
 		return "", fmt.Errorf("offline transcribe provider: %w", err)
 	}
-	text, err := parseTranscribe(body)
-	if err != nil {
-		return "", fmt.Errorf("offline transcribe response: %w", err)
+	text := strings.TrimSpace(out.Text)
+	if text == "" {
+		return "", fmt.Errorf("offline transcribe response: %w", errors.New("provider tidak mengembalikan transkrip"))
 	}
 	text = strings.TrimSpace(m.redactKey(text))
 	if _, ok := boundReply(text); !ok {

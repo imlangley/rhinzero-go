@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/download"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -490,7 +491,7 @@ func apiJPEGBytes(t *testing.T) []byte {
 func withFakeAPI(t *testing.T, api *fakeAPIResolver) {
 	t.Helper()
 	prev := newDownloadAPI
-	newDownloadAPI = func(_, _ string) downloadAPIResolver { return api }
+	newDownloadAPI = func(*rhinapi.Client) downloadAPIResolver { return api }
 	t.Cleanup(func() { newDownloadAPI = prev })
 }
 

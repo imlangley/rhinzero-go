@@ -218,8 +218,8 @@ func TestMenuInteractiveFullInventory(t *testing.T) {
 		t.Fatalf("decode menu params: %v", err)
 	}
 	// Final UI mandate: one category picker section whose rows select a
-	// category (".menu <kategori>"), not one section per category. 9 categories
-	// remain visible in a non-owner DM (owner+group are hidden).
+	// category (".menu <kategori>"), not one section per category. Every
+	// non-owner DM category registered in the router must appear.
 	if len(bp.Sections) != 1 {
 		t.Fatalf("menu sections = %d, want 1 category picker", len(bp.Sections))
 	}
@@ -237,8 +237,8 @@ func TestMenuInteractiveFullInventory(t *testing.T) {
 			}
 		}
 	}
-	if total != 9 {
-		t.Fatalf("menu rows = %d, want the 9 visible categories (117 registered routes, owner-only and group hidden in a DM)", total)
+	if want := len(visibleMenuCategories(sh.router, false, false)); total != want {
+		t.Fatalf("menu rows = %d, want %d visible router categories", total, want)
 	}
 }
 

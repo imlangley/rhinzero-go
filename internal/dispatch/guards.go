@@ -356,6 +356,12 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 		costTrigger = spec.Name
 	}
 	costSpec := routeCostSpec(spec, costTrigger)
+	if freeMenuArgsMatch(spec, env.RawArgs, env.Args) {
+		// A code-owned, exact no-fetch menu word. The lease still uses the real
+		// trigger name so the ledger stays honest; its cost is the free
+		// empty-command spec, so no balance is needed.
+		costSpec = credits.CommandCost("")
+	}
 	if opts.costSpec != nil {
 		costSpec = *opts.costSpec
 	}
@@ -551,6 +557,25 @@ func logCommandLatency(ctx context.Context, logger *slog.Logger, env ingest.Enve
 		slog.String("outcome", outcome),
 		slog.Int64("elapsed_ms", elapsed),
 	)
+}
+
+// freeMenuArgsMatch is exact by whole trimmed word, never by prefix or
+// substring. RawArgs is authoritative; when it is empty but Args were already
+// parsed the joined words are compared honestly instead of inventing a match.
+func freeMenuArgsMatch(spec *RouteSpec, rawArgs string, args []string) bool {
+	if spec == nil || len(spec.FreeMenuArgs) == 0 {
+		return false
+	}
+	got := strings.TrimSpace(rawArgs)
+	if got == "" && len(args) > 0 {
+		got = strings.TrimSpace(strings.Join(args, " "))
+	}
+	for _, allowed := range spec.FreeMenuArgs {
+		if strings.EqualFold(got, strings.TrimSpace(allowed)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Voice aliases share one synthesis price; other routes retain explicit trigger costs.

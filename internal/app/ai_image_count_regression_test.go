@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,103 +42,73 @@ func actionBySource(t *testing.T, source string) actions.Descriptor {
 // searchTransport answers every provider call with a fixture that has more
 // rows than MaxAmount, so the child's own bound (not the fixture) decides the
 // real send count. Image/video bytes are real decodable/sniffable fixtures.
+//
+// Shared operations go through the canonical RhinAPI gateway: the fake
+// gateway handler serves search.image / search.video / download.social /
+// random.item and records each request's path+query; Fetch only downloads
+// candidate media bytes. total() and param() read the recorded gateway requests.
 type searchTransport struct {
 	mu   sync.Mutex
-	urls []string
+	urls []string // captured candidate-media fetches, oldest first
 
-	png, mp4                                    []byte
-	openverse, safebooru, danbooru, waifu, neko []byte
-	pinterest, pins, pinDownload, google        []byte
+	png, mp4 []byte
+	mp4Set   bool
+
+	muReq sync.Mutex
+	reqs  []gatewayRequest
+	calls int
+}
+
+type gatewayRequest struct {
+	method string
+	path   string
+	query  url.Values
 }
 
 func newSearchTransport(t *testing.T) *searchTransport {
 	t.Helper()
-	urls := func(prefix string, n int) []string {
-		out := make([]string, n)
-		for i := range out {
-			out[i] = fmt.Sprintf("https://img.example/%s-%02d.png", prefix, i)
-		}
-		return out
-	}
-	pins := make([]map[string]string, 12)
-	for i := range pins {
-		pins[i] = map[string]string{"link": fmt.Sprintf("https://pin.example/%02d", i), "title": "pin"}
-	}
-	safebooru := make([]map[string]any, 12)
-	danbooru := make([]map[string]any, 12)
-	waifu := make([]map[string]any, 12)
-	neko := make([]map[string]any, 12)
-	openverse := make([]map[string]any, 12)
-	for i := 0; i < 12; i++ {
-		safebooru[i] = map[string]any{"id": i, "sample_url": fmt.Sprintf("https://img.example/safe-%02d.png", i), "tags": "sakura"}
-		danbooru[i] = map[string]any{"id": i, "file_url": fmt.Sprintf("https://img.example/dan-%02d.png", i), "rating": "g", "score": 1, "tag_string": "sakura"}
-		waifu[i] = map[string]any{"id": i, "url": fmt.Sprintf("https://img.example/waifu-%02d.png", i), "isNsfw": false, "artists": []map[string]string{{"name": "a"}}}
-		neko[i] = map[string]any{"id": i, "url": fmt.Sprintf("https://img.example/neko-%02d.png", i), "rating": "safe"}
-		openverse[i] = map[string]any{"url": fmt.Sprintf("https://img.example/open-%02d.png", i), "title": "sakura"}
-	}
-	return &searchTransport{
-		png: bridgePNG(t),
-		// 24-byte MP4 container header: passes the app's ftyp guard; the test
-		// asserts delivery count, not playback.
-		mp4:         []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"),
-		openverse:   mustJSON(t, map[string]any{"results": openverse}),
-		safebooru:   mustJSON(t, safebooru),
-		danbooru:    mustJSON(t, danbooru),
-		waifu:       mustJSON(t, map[string]any{"items": waifu}),
-		neko:        mustJSON(t, neko),
-		pinterest:   mustJSON(t, map[string]any{"data": urls("pin", 20)}),
-		pins:        mustJSON(t, map[string]any{"data": map[string]any{"pins": pins}}),
-		pinDownload: mustJSON(t, map[string]any{"data": map[string]any{"videos": map[string]any{"720p": map[string]string{"url": "https://vid.example/v.mp4"}}}}),
-		google:      mustJSON(t, map[string]any{"data": urls("gis", 12)}),
-	}
+	return &searchTransport{png: bridgePNG(t)}
 }
 
-func mustJSON(t *testing.T, v any) []byte {
+// attach wires canonical gateway operations through an in-memory RhinAPI
+// client and uses Fetch only for candidate media bytes.
+func (s *searchTransport) attach(t *testing.T, a *App) {
 	t.Helper()
-	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatalf("fixture JSON: %v", err)
-	}
-	return raw
+	a.pending.search.RhinAPI = newAppRhinAPITestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		s.muReq.Lock()
+		s.reqs = append(s.reqs, gatewayRequest{method: r.Method, path: r.URL.Path, query: r.URL.Query()})
+		s.calls++
+		s.muReq.Unlock()
+		s.serveGateway(w, r)
+	})
+	a.pending.search.Fetch = s.fetch
 }
 
-func (s *searchTransport) fetch(_ context.Context, req search.Request) ([]byte, error) {
-	s.mu.Lock()
-	s.urls = append(s.urls, req.URL)
-	s.mu.Unlock()
-	switch {
-	case strings.Contains(req.URL, "/api/search/pinterest-image"):
-		return s.pinterest, nil
-	case strings.Contains(req.URL, "/api/search/pinterest-video"):
-		return s.pins, nil
-	case strings.Contains(req.URL, "/api/downloader/pinterest"):
-		return s.pinDownload, nil
-	case strings.Contains(req.URL, "/api/search/google-image"):
-		return s.google, nil
-	case strings.Contains(req.URL, "api.openverse.org"):
-		return s.openverse, nil
-	case strings.Contains(req.URL, "safebooru.org"):
-		return s.safebooru, nil
-	case strings.Contains(req.URL, "danbooru.donmai.us"):
-		return s.danbooru, nil
-	case strings.Contains(req.URL, "api.waifu.im"):
-		return s.waifu, nil
-	case strings.Contains(req.URL, "api.nekosapi.com"):
-		return s.neko, nil
-	case strings.Contains(req.URL, "vid.example"):
-		return s.mp4, nil
-	default:
-		return s.png, nil
-	}
+func (s *searchTransport) gatewayCalls() int {
+	s.muReq.Lock()
+	defer s.muReq.Unlock()
+	return s.calls
 }
 
-func (s *searchTransport) total() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.urls)
-}
+func (s *searchTransport) total() int { return s.gatewayCalls() }
 
+// param returns the first recorded gateway param matching (sub, key): sub
+// matches the gateway path ("search/image") or a distinctive (source,key)
+// discriminator ("source=pinterest"); key selects the query value.
 func (s *searchTransport) param(sub, key string) string {
+	if sub == "" || strings.Contains(sub, "=") {
+		if v := s.gatewayParam(sub, key); v != "" {
+			return v
+		}
+	}
+	// For a path fragment, a gateway match wins; otherwise retain the
+	// fetch-URL fallback used by media-download fixture assertions.
+	if sub != "" && !strings.Contains(sub, "=") {
+		if v := s.gatewayParam(sub, key); v != "" {
+			return v
+		}
+	}
+	// Captured fetch URL match.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, raw := range s.urls {
@@ -150,6 +122,145 @@ func (s *searchTransport) param(sub, key string) string {
 		return u.Query().Get(key)
 	}
 	return ""
+}
+
+func (s *searchTransport) gatewayParam(sub, key string) string {
+	s.muReq.Lock()
+	defer s.muReq.Unlock()
+	for _, req := range s.reqs {
+		if sub != "" && strings.Contains(req.path, sub) && req.query.Has(key) {
+			return req.query.Get(key)
+		}
+		if sub == "source="+req.query.Get("source") || sub == "platform="+req.query.Get("platform") {
+			return req.query.Get(key)
+		}
+	}
+	return ""
+}
+
+func (s *searchTransport) serveGateway(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	write := func(status int, provider string, data map[string]any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": data,
+			"meta": map[string]any{"provider": provider},
+		})
+	}
+	switch r.URL.Path {
+	case "/v1/search/image":
+		items := searchImageFixtureItems(q.Get("source"), q)
+		write(http.StatusOK, map[string]string{
+			"openverse": "openverse", "danbooru": "danbooru", "safebooru": "safebooru",
+			"pinterest": "pinterest", "google": "google",
+		}[q.Get("source")], map[string]any{"items": items, "returned": len(items), "page": 1, "limit": 50})
+	case "/v1/random/item":
+		source := q.Get("source")
+		provider := map[string]string{"waifu": "waifu-im", "neko": "nekosapi"}[source]
+		count, _ := strconv.Atoi(q.Get("count"))
+		items := randomFixtureItems(source, count)
+		if count <= 1 {
+			write(http.StatusOK, provider, map[string]any{
+				"source": source, "image_url": items[0]["image_url"].(string),
+				"url": items[0]["url"].(string), "fields": items[0]["fields"],
+			})
+			return
+		}
+		write(http.StatusOK, provider, map[string]any{"source": source, "items": items, "returned": len(items)})
+	case "/v1/search/video":
+		items := make([]map[string]any, 12)
+		for i := range items {
+			items[i] = map[string]any{"title": "pin", "url": fmt.Sprintf("https://pin.example/%02d", i)}
+		}
+		write(http.StatusOK, "pinterest", map[string]any{"items": items, "returned": len(items)})
+	case "/v1/download/social":
+		write(http.StatusOK, "pinterest", map[string]any{
+			"platform": "pinterest", "url": q.Get("url"),
+			"medias": []map[string]any{{"type": "video", "format": "mp4", "url": "https://vid.example/v.mp4"}},
+		})
+	default:
+		write(http.StatusNotFound, "", map[string]any{})
+	}
+}
+
+// searchImageFixtureItems builds canonical search.image items with more rows
+// than MaxAmount; each item's fields carry the real direct image URL so the
+// command layer's own trim/count decides the sends.
+func searchImageFixtureItems(source string, q url.Values) []map[string]any {
+	urlFor := func(i int) string {
+		switch source {
+		case "danbooru":
+			return fmt.Sprintf("https://img.example/dan-%02d.png", i)
+		case "openverse":
+			return fmt.Sprintf("https://img.example/open-%02d.png", i)
+		case "pinterest":
+			return fmt.Sprintf("https://i.pinimg.com/pin-%02d.jpg", i)
+		case "google":
+			return fmt.Sprintf("https://img.example/gis-%02d.png", i)
+		default:
+			return fmt.Sprintf("https://img.example/%s-%02d.png", source, i)
+		}
+	}
+	items := make([]map[string]any, 12)
+	for i := range items {
+		img := urlFor(i)
+		fields := map[string]any{"image_url": img, "source_url": img, "width": 100, "height": 100}
+		switch source {
+		case "danbooru":
+			fields["rating"] = "g"
+			fields["score"] = 1
+		case "openverse":
+			fields["provider"] = "flickr"
+			fields["license"] = "by"
+			fields["license_version"] = "4.0"
+		}
+		itemURL := img
+		if source == "safebooru" {
+			itemURL = fmt.Sprintf("https://safebooru.org/index.php?page=post&s=view&id=%d", i)
+			fields["sample_url"] = img
+			fields["source_url"] = itemURL
+			fields["rating"] = 0
+		}
+		items[i] = map[string]any{
+			"id": strconv.Itoa(i), "title": "sakura", "url": itemURL, "poster": img,
+			"fields": fields,
+		}
+	}
+	return items
+}
+
+func randomFixtureItems(source string, count int) []map[string]any {
+	if count < 1 {
+		count = 1
+	}
+	items := make([]map[string]any, count)
+	for i := range items {
+		img := fmt.Sprintf("https://img.example/%s-%02d.png", source, i)
+		items[i] = map[string]any{
+			"image_url": img,
+			"url":       fmt.Sprintf("https://pixiv.example/%s/%d", source, i),
+			"fields":    map[string]any{"source": source, "artist": "a", "id": strconv.Itoa(i), "rating": "safe", "nsfw": false},
+		}
+	}
+	return items
+}
+
+func (s *searchTransport) fetch(_ context.Context, req search.Request) ([]byte, error) {
+	s.mu.Lock()
+	s.urls = append(s.urls, req.URL)
+	s.mu.Unlock()
+	switch {
+	case strings.Contains(req.URL, "vid.example"):
+		if s.mp4Set {
+			return s.mp4, nil
+		}
+		return []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"), nil
+	default:
+		// Candidate image bytes (pin/img.example) and any other guarded
+		// download: one real PNG fixture.
+		return s.png, nil
+	}
 }
 
 // ── bridge mapping (all advertised sources, including the blocked-inbound pixiv) ──
@@ -240,7 +351,7 @@ func runSearchCountTurn(t *testing.T, id, source, actionArgs string) (*App, *cap
 	t.Helper()
 	a, replies, media := bridgeApp(t)
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	bridgeWireAction(t, a, bridgeActionCall(t, source, actionArgs))
 	event := dmEvent(id, passiveUser, passiveUser, "kirim banyak gambar sakura")
 	bridgeDispatch(t, a, event)
@@ -294,10 +405,13 @@ func TestAIImageSearchCountOpenverse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, replies, media, tr, event := runSearchCountTurn(t, "count-open-"+tc.name, "action_openimg", tc.args)
 			assertSearchCountTurn(t, a, replies, media, tr, event, tc.want, -1)
-			if got := tr.param("api.openverse.org", "page_size"); got != tc.count {
-				t.Fatalf("provider page_size=%q, want %q", got, tc.count)
+			if got := tr.param("source=openverse", "limit"); got != tc.count {
+				t.Fatalf("provider limit=%q, want %q", got, tc.count)
 			}
-			if got := tr.param("api.openverse.org", "q"); got != "sakura" {
+			if got := tr.param("source=openverse", "source"); got != "openverse" {
+				t.Fatalf("provider source=%q, want openverse", got)
+			}
+			if got := tr.param("source=openverse", "q"); got != "sakura" {
 				t.Fatalf("provider q=%q, want clean query", got)
 			}
 		})
@@ -319,15 +433,15 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 		wantQ    string
 	}{
 		{"safebooru", "action_safebooru", `{"query":"sakura","amount":10}`, 10, -1,
-			"safebooru.org", "limit", "10", "safebooru.org", "tags", "sakura"},
+			"source=safebooru", "limit", "10", "source=safebooru", "q", "sakura"},
 		{"danbooru", "action_danbooru", `{"query":"sakura","amount":10}`, 10, -1,
-			"danbooru.donmai.us", "limit", "10", "danbooru.donmai.us", "tags", "rating:general sakura"},
+			"source=danbooru", "limit", "10", "source=danbooru", "q", "rating:general sakura"},
 		{"waifu", "action_waifu", `{"query":"sakura","amount":10}`, 10, -1,
-			"api.waifu.im", "limit", "10", "api.waifu.im", "included_tags", "sakura"},
+			"source=waifu", "count", "10", "source=waifu", "tags", "sakura"},
 		{"neko", "action_neko", `{"query":"sakura","amount":10}`, 10, -1,
-			"api.nekosapi.com", "limit", "10", "", "", ""},
+			"source=neko", "count", "10", "", "", ""},
 		{"pinterest", "action_pinterest", `{"query":"sakura","amount":10}`, 10, -1,
-			"", "", "", "/api/search/pinterest-image", "query", "sakura"},
+			"", "", "", "source=pinterest", "q", "sakura"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,6 +457,11 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 					t.Fatalf("provider %s=%q, want %q", tc.queryKey, got, tc.wantQ)
 				}
 			}
+			if tc.source == "action_safebooru" {
+				if got := tr.param("source=safebooru", "safety"); got != "sfw" {
+					t.Fatalf("Safebooru safety=%q, want sfw", got)
+				}
+			}
 		})
 	}
 }
@@ -352,7 +471,10 @@ func TestAIImageSearchCountGoogleBlocked(t *testing.T) {
 	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 10 {
 		t.Fatalf("google images sent=%d, want 10", got)
 	}
-	if got := tr.param("/api/search/google-image", "query"); got != "sakura" {
+	if got := tr.param("source=google", "source"); got != "google" {
+		t.Fatalf("google provider source=%q, want google", got)
+	}
+	if got := tr.param("source=google", "q"); got != "sakura" {
 		t.Fatalf("google provider query=%q, want clean query", got)
 	}
 }
@@ -412,7 +534,8 @@ func TestAIImageSearchPinvidCarousel(t *testing.T) {
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
 	tr.mp4 = bridgeVideoMP4(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.mp4Set = true
+	tr.attach(t, a)
 	bridgeWireAction(t, a, bridgeActionCall(t, "action_pinterestvideo", `{"query":"sakura","amount":10}`))
 	event := dmEvent("count-pinvid", passiveUser, passiveUser, "kirim video sakura")
 	bridgeDispatch(t, a, event)
@@ -435,7 +558,7 @@ func TestAIImageSearchPinvidCarousel(t *testing.T) {
 			t.Fatalf("card %d has no video header", i)
 		}
 	}
-	if got := tr.param("/api/search/pinterest-video", "query"); got != "sakura" {
+	if got := tr.param("platform=pinterest", "q"); got != "sakura" {
 		t.Fatalf("pinvid provider query=%q, want clean query", got)
 	}
 	if len(replies.texts) != 0 {
@@ -452,7 +575,7 @@ func TestAIImageSourceChooserPreservesLegacyCount(t *testing.T) {
 	interactive := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	bridgeWireAction(t, a, bridgeActionCall(t, "action_image_source_chooser",
 		`{"msg":"pilih source","query":"sakura --geser 7"}`))
 	bridgeDispatch(t, a, dmEvent("chooser-count", passiveUser, passiveUser, "kirim 7 gambar sakura"))
@@ -481,7 +604,7 @@ func TestAIImageSourceChooserPreservesLegacyCount(t *testing.T) {
 	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 7 {
 		t.Fatalf("selected source sent %d images, want legacy count 7", got)
 	}
-	if got := tr.param("/api/search/pinterest-image", "query"); got != "sakura" {
+	if got := tr.param("source=pinterest", "q"); got != "sakura" {
 		t.Fatalf("selected provider query=%q, want clean query", got)
 	}
 	if len(replies.texts) != 0 {
@@ -497,7 +620,7 @@ func TestAIImageSourceChooserExplicitCount(t *testing.T) {
 	interactive := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	bridgeWireAction(t, a, bridgeActionCall(t, "action_image_source_chooser",
 		`{"msg":"pilih source dulu","query":"sakura","amount":10}`))
 	bridgeDispatch(t, a, dmEvent("chooser-amount", passiveUser, passiveUser, "kirim 10 gambar sakura"))
@@ -526,7 +649,7 @@ func TestAIImageSourceChooserExplicitCount(t *testing.T) {
 	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 10 {
 		t.Fatalf("selected source sent %d images, want 10", got)
 	}
-	if got := tr.param("/api/search/pinterest-image", "query"); got != "sakura" {
+	if got := tr.param("source=pinterest", "q"); got != "sakura" {
 		t.Fatalf("selected provider query=%q, want clean query", got)
 	}
 	if len(replies.texts) != 0 {

@@ -52,7 +52,8 @@ func TestAIMediaProducerAutoContinuesWithoutFlag(t *testing.T) {
 	media := &chainMedia{bridgeMedia: base}
 	a.pending.cmdDeps.Media = media
 	a.pending.cmdDeps.DownloadMedia = (&waAdapter{}).downloadMedia
-	a.pending.search.Fetch = newSearchTransport(t).fetch
+	tr := newSearchTransport(t)
+	tr.attach(t, a)
 	wirePassive(t, a, "unused", false)
 	p := &autoChainProvider{}
 	wireChainProvider(t, a, p)
@@ -107,7 +108,8 @@ func TestAIMediaProducerExplicitFalseStops(t *testing.T) {
 	media := &chainMedia{bridgeMedia: base}
 	a.pending.cmdDeps.Media = media
 	a.pending.cmdDeps.DownloadMedia = (&waAdapter{}).downloadMedia
-	a.pending.search.Fetch = newSearchTransport(t).fetch
+	tr := newSearchTransport(t)
+	tr.attach(t, a)
 	wirePassive(t, a, "unused", false)
 	p := &stopChainProvider{}
 	wireChainProvider(t, a, p)

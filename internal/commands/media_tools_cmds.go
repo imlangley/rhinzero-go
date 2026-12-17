@@ -1,22 +1,21 @@
 // media_tools_cmds.go — the remaining v1 tools.js/maker.js media-tool family:
 //
-//	.remini/.hd                        (tools.js:218)  XTerm /api/tools/remini
-//	.enhance/.upscale                  (tools.js:359)  createTask + taskStatus poll
-//	.vhd/.videoenhance/.videohd/...    (tools.js:446 + services/media/videoEnhancer.js)
-//	.removebg/.rbg/.rmbg               (tools.js:760)  XTerm /api/tools/image-removebg
-//	.objectdetection                   (tools.js:794)  XTerm /api/tools/object-detection
-//	.img2prompt/...                    (tools.js:327)  XTerm /api/img2txt/instant-describe
-//	.whatmusic/...                     (tools.js:554 + services/media/musixsearch.js)
-//	.transcribe/...                    (tools.js:582 + services/media/transcribe.js)
-//	.iqc/.iqc-wa                       (maker.js:746)  XTerm /api/maker/iqc
-//	.ngl/.fake-ngl                     (maker.js:788)  XTerm /api/maker/ngl
-//	.bratv family                      (maker.js:821)  XTerm /api/maker/brat-animate
+//	.remini/.hd                        (tools.js:218)  RhinAPI /v1/ai/image-edit style=remini
+//	.enhance/.upscale                  (tools.js:359)  RhinAPI /v1/ai/image-edit style=enhance
+//	.vhd/.videoenhance/.videohd/...    (tools.js:446)  RhinAPI /v1/ai/video-enhance
+//	.removebg/.rbg/.rmbg               (tools.js:760)  RhinAPI /v1/ai/image-edit style=removebg
+//	.objectdetection                   (tools.js:794)  RhinAPI /v1/ai/detect mode=object
+//	.img2prompt/...                    (tools.js:327)  RhinAPI /v1/ai/image-text mode=prompt
+//	.whatmusic/...                     (tools.js:554)  RhinAPI /v1/ai/audio mode=whatmusic
+//	.transcribe/...                    (tools.js:582)  RhinAPI /v1/ai/audio mode=transcribe
+//	.iqc/.iqc-wa                       (maker.js:746)  local sticker renderer
+//	.ngl/.fake-ngl                     (maker.js:788)  RhinAPI /v1/maker/chat style=ngl
+//	.brat/.bratv families              (maker.js:821)  RhinAPI /v1/maker/brat
 //	.pinkgreen                         (maker.js:903)  pure ffmpeg -vf, no key
 //
-// Every outbound call reuses the existing utility seams: the SSRF-safe GET
-// (httpGetBounded), the keyed same-origin POST client (uploadClient), the
-// Termai CDN uploader (utilRegistry.upload), and the XTerm base/key resolver
-// (utilRegistry.xterm). Nothing here builds its own HTTP client.
+// Migrated routes call the shared RhinAPI client; image staging still uses
+// utilRegistry.upload (RhinAPI tools.tourl). Legacy parser helpers remain for
+// the parser/benchmark tests only.
 //
 // Outcome contract: missing/wrong media, unconfigured key, bad mode or bad text
 // is a *dispatch.UsageError (one hint, full refund); a real provider, parse,
@@ -29,13 +28,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -43,6 +42,7 @@ import (
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/relay"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -68,10 +68,18 @@ const (
 	maxDetectionLabel   = 80
 	// mediaToolImageDimension is the decode cap before any pixel allocation.
 	mediaToolImageDimension = 4096
+	// RhinAPI service input bounds mirrored locally so bad input is a usage miss
+	// before any upload/POST. Video keeps the 100 MB WA inbound gate above and
+	// rejects bytes over this service cap after download.
+	rhinAPIAudioMaxInput        = 16 << 20
+	rhinAPIVideoEnhanceMaxInput = 64 << 20
+	rhinAPIMakerChatMaxText     = 500
+	rhinAPIMakerBratMaxText     = 200
+	rhinAPIMakerOptionMaxLen    = 16
 )
 
-// mediaToolsUnavailableHint is the regular-member copy when the maker provider
-// is not configured. It names the feature, never the env variable.
+// mediaToolsUnavailableHint is the regular-member copy when the RhinAPI or
+// maker provider is not configured. It names the feature, never the env variable.
 const mediaToolsUnavailableHint = "fitur ini belum aktif. hubungi owner buat mengaktifkannya."
 
 // MediaTooLargeError is the WA adapter's typed oversize rejection: Size is the
@@ -80,6 +88,32 @@ const mediaToolsUnavailableHint = "fitur ini belum aktif. hubungi owner buat men
 // the dispatcher's wrap while callers classify with errors.As instead of a
 // string match.
 type MediaTooLargeError = media.SizeError
+
+// canonicalTextResult is the subset of RhinAPI's canonical text-shaped data
+// envelope this family decodes (ai.detect, ai.image-text, ai.audio).
+type canonicalTextResult struct {
+	Title    string              `json:"title"`
+	Artist   string              `json:"artist"`
+	Text     string              `json:"text"`
+	Mode     string              `json:"mode"`
+	Status   string              `json:"status"`
+	ImageURL string              `json:"image_url"`
+	Items    []canonicalTextItem `json:"items"`
+}
+
+type canonicalTextItem struct {
+	Label  string               `json:"label"`
+	Score  float64              `json:"score"`
+	Bounds *canonicalTextBounds `json:"bounds"`
+}
+
+// canonicalTextBounds keeps absent coordinates nil; they are never rendered as 0.
+type canonicalTextBounds struct {
+	X      *float64 `json:"x"`
+	Y      *float64 `json:"y"`
+	Width  *float64 `json:"width"`
+	Height *float64 `json:"height"`
+}
 
 // hhmmRe validates an explicit `.iqc ... --timestamp=HH:MM` value.
 var hhmmRe = regexp.MustCompile(`^\d{2}:\d{2}$`)
@@ -100,26 +134,17 @@ const enhanceInfo = "*Enhance Image*\n\n" +
 	"Contoh: .enhance phox4"
 
 var (
-	imageAcceptRe  = regexp.MustCompile(`(?i)^image/`)
-	mediaToolAnyRe = regexp.MustCompile(`(?i)^(image/|video/)`)
+	imageAcceptRe = regexp.MustCompile(`(?i)^image/`)
 )
 
 // mediaToolsRegistry is the command provider. It embeds the util registry so
-// the XTerm resolver, the bounded GET seam, the CDN uploader and the POST form
-// seam are the SAME instances the utility family already uses.
+// the RhinAPI uploader and filter runner are shared with the utility family.
 type mediaToolsRegistry struct {
 	u    *utilRegistry
 	deps *Deps
 
-	// pollDelay / enhanceMaxChecks bound the .enhance status poll loop (v1:
-	// 3s × 40 attempts). Tests shrink both so no case sleeps for minutes.
-	pollDelay         time.Duration
-	enhanceMaxChecks  int
 	videoEnhanceLimit time.Duration
 
-	// postDo performs one keyed POST; nil → the shared keyed client. Tests
-	// replace it with a fake so the raw-body POST commands run offline.
-	postDo func(req *http.Request) (*http.Response, error)
 	// applyFilter runs one ffmpeg -vf pass; nil → the real relay runner. Tests
 	// replace it so .pinkgreen needs no ffmpeg binary.
 	applyFilter func(ctx context.Context, src []byte, vf string) ([]byte, error)
@@ -129,8 +154,6 @@ func newMediaToolsRegistry(deps *Deps) *mediaToolsRegistry {
 	return &mediaToolsRegistry{
 		u:                 &utilRegistry{deps: deps, ud: newUtilDeps(deps)},
 		deps:              deps,
-		pollDelay:         3 * time.Second,
-		enhanceMaxChecks:  40,
 		videoEnhanceLimit: 12 * time.Minute,
 	}
 }
@@ -189,9 +212,9 @@ func registerMediaToolsSpecs(reg *dispatch.Registry, m *mediaToolsRegistry) erro
 // ── shared input + transport helpers ───────────────────────────────────────
 
 // toolInput is one command's input contract: the usage hint, the accepted media
-// kinds, the byte cap and whether an XTerm provider key is required (false only
-// for the local `.pinkgreen` filter). It is the minimal common boundary every
-// route runs BEFORE any download, HTTP request or CLI process.
+// kinds, the byte cap and whether RhinAPI is required (false only for the local
+// `.pinkgreen` filter). It is the minimal common boundary every route runs
+// BEFORE any download, HTTP request or CLI process.
 type toolInput struct {
 	usage  string
 	accept func(ingest.MediaKind) bool
@@ -202,8 +225,10 @@ type toolInput struct {
 	// DecodeBounded), the ffmpeg/sticker ladder (relay filter input is
 	// media.MaxDecodeBytes) and one provider round-trip. V1 forwarded the same raw
 	// buffer with no size gate of its own.
-	maxBytes     int64
-	needProvider bool
+	maxBytes int64
+	// needRhinAPI gates migrated routes on the shared RhinAPI client before
+	// any download or provider work.
+	needRhinAPI bool
 	// validate checks the downloaded bytes for this kind (magic + bounded
 	// decode) before any provider call; nil means "no extra check".
 	validate func([]byte) error
@@ -284,9 +309,9 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 	if err := ctx.Err(); err != nil {
 		return nil, "", false, err
 	}
-	if in.needProvider {
-		if _, _, ok := m.u.xterm(); !ok {
-			return nil, "", false, &dispatch.UsageError{Message: mediaToolsUnavailableHint}
+	if in.needRhinAPI {
+		if _, err := m.rhinAPIClient(); err != nil {
+			return nil, "", false, err
 		}
 	}
 	data, mime, err := m.deps.DownloadMedia(ctx, env)
@@ -377,32 +402,17 @@ func validateVideoInput(data []byte) error {
 	return errors.New("bukan video yang valid")
 }
 
-// xtermGet calls one XTerm endpoint (key appended once by url.Values) through
-// the shared bounded GET seam, and returns the body.
-func (m *mediaToolsRegistry) xtermGet(ctx context.Context, path string, params url.Values, maxBytes int64) ([]byte, error) {
-	base, key, ok := m.u.xterm()
-	if !ok {
-		return nil, errXtermUnconfigured
+// rhinAPIClient returns the shared RhinAPI client or a single usage hint when
+// the service is not configured. Migrated routes call this before any download.
+func (m *mediaToolsRegistry) rhinAPIClient() (*rhinapi.Client, error) {
+	if m == nil || m.deps == nil || m.deps.RhinAPI == nil {
+		return nil, &dispatch.UsageError{Message: mediaToolsUnavailableHint}
 	}
-	q := url.Values{}
-	for k, vs := range params {
-		q[k] = append([]string(nil), vs...)
-	}
-	q.Set("key", key)
-	body, err := m.u.ud.fetchGet(ctx, base+path+"?"+q.Encode(), maxBytes, nil)
-	if err != nil {
-		return nil, sanitizeFetchError(err)
-	}
-	return body, nil
+	return m.deps.RhinAPI, nil
 }
 
-// errXtermUnconfigured is the "no provider key" sentinel; callers turn it into
-// a single usage hint.
-var errXtermUnconfigured = errors.New("xterm api key belum dikonfigurasi")
-
-// termaiCDNURL uploads media to the Termai CDN and returns the public URL. The
-// image tools need a URL the provider can fetch, exactly like v1's
-// `TermaiCdn(minimized)` step.
+// termaiCDNURL stages media through the shared RhinAPI tools.tourl uploader
+// (utilRegistry.upload) and returns the public URL the image tools need.
 func (m *mediaToolsRegistry) termaiCDNURL(ctx context.Context, data []byte, mime string) (string, error) {
 	link, err := m.u.upload(ctx, "termaicdn", data, mime)
 	if err != nil {
@@ -446,75 +456,6 @@ func validateImageBytes(data []byte) error {
 	return nil
 }
 
-// postRaw sends one raw octet-stream POST through the shared keyed client
-// (tools.NewPublicHTTPClient transport + the same-origin redirect policy from
-// util_http.go) and returns the bounded reply body.
-func (m *mediaToolsRegistry) postRaw(ctx context.Context, rawURL string, body []byte, maxResp int64) ([]byte, error) {
-	resp, err := m.openPost(ctx, rawURL, body)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16)) //nolint:errcheck // drain for reuse
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	out, err := io.ReadAll(io.LimitReader(resp.Body, maxResp+1))
-	if err != nil {
-		return nil, fmt.Errorf("read: %w", err)
-	}
-	if int64(len(out)) > maxResp {
-		return nil, fmt.Errorf("respons provider: %w", media.AtLeast(uint64(len(out)), maxResp))
-	}
-	return out, nil
-}
-
-// providerHTTPClient is the optional per-instance provider client
-// (Deps.ProviderHTTPClient). nil keeps the process-wide production client.
-func (m *mediaToolsRegistry) providerHTTPClient() *http.Client {
-	if m == nil || m.deps == nil {
-		return nil
-	}
-	return m.deps.ProviderHTTPClient
-}
-
-// providerLookup is the optional per-instance provider resolver
-// (Deps.ProviderLookup). nil keeps the system resolver.
-func (m *mediaToolsRegistry) providerLookup() tools.LookupFunc {
-	if m == nil || m.deps == nil {
-		return nil
-	}
-	return m.deps.ProviderLookup
-}
-
-// openPost performs the request and returns the live response so the video
-// enhancer can consume its body as a stream. Callers own Body.Close.
-func (m *mediaToolsRegistry) openPost(ctx context.Context, rawURL string, body []byte) (*http.Response, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	validated, err := validatePublicToolURL(ctx, m.providerLookup(), rawURL)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, validated, bytes.NewReader(body))
-	if err != nil {
-		// NewRequest wraps parse failures in *url.Error, which echoes the URL
-		// (and its key); report a generic cause instead.
-		return nil, errors.New("request provider tidak valid")
-	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Accept", "application/json, text/event-stream, text/plain, */*")
-	if m.postDo != nil {
-		return m.postDo(req)
-	}
-	resp, err := uploadClientFor(m.providerHTTPClient(), m.providerLookup()).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch: %w", sanitizeFetchError(err))
-	}
-	return resp, nil
-}
-
 // ── .remini / .hd (tools.js:218) ────────────────────────────────────────────
 
 const reminiUsage = "reply/attach gambar dengan caption `.remini` biar gua naikin kualitasnya"
@@ -523,7 +464,7 @@ func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: reminiUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
-			needProvider: true, validate: validateImageBytes,
+			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
@@ -532,26 +473,23 @@ func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return mediaToolProviderFailed(cc, "remini", err)
 		}
-		body, err := m.xtermGet(ctx, "/api/tools/remini", url.Values{"url": {link}}, maxMediaToolJSON)
+		cc.MarkNoRetry()
+		out, meta, err := m.deps.RhinAPI.GetBinary(ctx, "/v1/ai/image-edit", url.Values{
+			"image_url": {link}, "style": {"remini"},
+		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("remini: %w", err)
 		}
-		resultURL, runTime, err := parseRemini(body)
-		if err != nil {
+		if err := validateImageBytes(out.Data); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("remini: %w", err)
-		}
-		img, err := m.downloadProviderImage(ctx, resultURL)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("remini download: %w", err)
 		}
 		caption := ""
-		if runTime != "" {
-			caption = "Response Time: " + m.redactKey(runTime)
+		if meta.ProcessingTime != "" {
+			caption = "Response Time: " + m.redactKey(meta.ProcessingTime)
 		}
-		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, img); err != nil {
+		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, out.Data); err != nil {
 			return mediaSendFailed(cc, "remini send", err)
 		}
 		return nil
@@ -592,7 +530,7 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 		defer cancel()
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: enhanceUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
-			needProvider: true, validate: validateImageBytes,
+			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
@@ -601,28 +539,19 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return mediaToolProviderFailed(cc, "enhance", err)
 		}
-		createBody, err := m.xtermGet(ctx, "/api/tools/enhance/createTask",
-			url.Values{"url": {link}, "type": {mode}}, maxMediaToolJSON)
+		cc.MarkNoRetry()
+		out, _, err := m.deps.RhinAPI.GetBinary(ctx, "/v1/ai/image-edit", url.Values{
+			"image_url": {link}, "style": {"enhance"}, "enhance_type": {mode},
+		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("enhance create: %w", err)
+			return fmt.Errorf("enhance: %w", err)
 		}
-		task, err := parseEnhanceCreate(createBody)
-		if err != nil {
+		if err := validateImageBytes(out.Data); err != nil {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("enhance create: %w", err)
+			return fmt.Errorf("enhance: %w", err)
 		}
-		output, err := m.pollEnhanceTask(ctx, task)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return err
-		}
-		img, err := m.downloadProviderImage(ctx, output)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("enhance download: %w", err)
-		}
-		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "", img); err != nil {
+		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "", out.Data); err != nil {
 			return mediaSendFailed(cc, "enhance send", err)
 		}
 		return nil
@@ -646,104 +575,6 @@ func parseEnhanceMode(raw string) (string, error) {
 	return mode, nil
 }
 
-// enhanceTask is the v1 createTask reply: `{status, id, cht}`.
-type enhanceTask struct {
-	ID string
-}
-
-func parseEnhanceCreate(body []byte) (enhanceTask, error) {
-	var payload struct {
-		Status bool   `json:"status"`
-		ID     string `json:"id"`
-		CHT    string `json:"cht"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return enhanceTask{}, fmt.Errorf("respons provider tidak valid: %w", err)
-	}
-	if !payload.Status {
-		// The provider's own message (often in `cht`) is NOT surfaced raw: it
-		// can echo the key. Return a safe label; the caller wraps it with %w.
-		return enhanceTask{}, errors.New("provider menolak task enhance")
-	}
-	if strings.TrimSpace(payload.ID) == "" {
-		return enhanceTask{}, errors.New("provider tidak mengembalikan id task")
-	}
-	return enhanceTask{ID: strings.TrimSpace(payload.ID)}, nil
-}
-
-// enhanceStatus is the v1 taskStatus reply.
-type enhanceStatus struct {
-	OK         bool
-	TaskStatus string
-	Output     string
-	Progress   float64
-}
-
-func parseEnhanceStatus(body []byte) (enhanceStatus, error) {
-	var payload struct {
-		Status     bool    `json:"status"`
-		TaskStatus string  `json:"task_status"`
-		Output     string  `json:"output"`
-		Progress   float64 `json:"progress"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return enhanceStatus{}, fmt.Errorf("respons provider tidak valid: %w", err)
-	}
-	return enhanceStatus{
-		OK:         payload.Status,
-		TaskStatus: strings.ToLower(strings.TrimSpace(payload.TaskStatus)),
-		Output:     strings.TrimSpace(payload.Output),
-		Progress:   payload.Progress,
-	}, nil
-}
-
-// pollEnhanceTask mirrors v1's bounded poll loop: up to enhanceMaxChecks status
-// reads with a cancellable delay between them, returning the first output URL.
-// The delay is a timer in the calling goroutine — never a detached sleep — so a
-// canceled ctx stops the loop immediately.
-func (m *mediaToolsRegistry) pollEnhanceTask(ctx context.Context, task enhanceTask) (string, error) {
-	for attempt := 1; attempt <= m.enhanceMaxChecks; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		body, err := m.xtermGet(ctx, "/api/tools/enhance/taskStatus", url.Values{"id": {task.ID}}, maxMediaToolJSON)
-		if err != nil {
-			return "", fmt.Errorf("enhance status: %w", err)
-		}
-		st, err := parseEnhanceStatus(body)
-		if err != nil {
-			return "", fmt.Errorf("enhance status: %w", err)
-		}
-		if !st.OK {
-			return "", errors.New("enhance status: provider melaporkan gagal")
-		}
-		switch st.TaskStatus {
-		case "failed":
-			return "", errors.New("enhance gagal; coba type lain atau gambar lain")
-		case "done":
-			if st.Output == "" {
-				return "", errors.New("enhance selesai tanpa URL output")
-			}
-			return st.Output, nil
-		}
-		if attempt == m.enhanceMaxChecks {
-			break
-		}
-		delay := m.pollDelay
-		if delay <= 0 {
-			delay = time.Millisecond
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return "", ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return "", errors.New("enhance belum selesai setelah batas waktu; coba lagi nanti")
-}
-
 // ── .vhd / .videoenhance / .videohd / .enhancevideo (tools.js:446) ─────────
 
 // videoEnhanceUsage is the "no video" hint: only what the user must do next.
@@ -765,8 +596,14 @@ func videoEnhanceOversizeNote(prefix, cmd string, e *MediaTooLargeError) string 
 	return e.Hint() + videoEnhanceOversizeTail(prefix, cmd)
 }
 
+// videoEnhanceOversizeTail renders the shared trim advice for one over-cap input.
 func videoEnhanceOversizeTail(prefix, cmd string) string {
 	return " kompres atau potong dulu, lalu kirim/reply ulang pakai " + uiCommand(menuPrefix(prefix)+cmd) + "."
+}
+
+// videoEnhanceServiceOversizeHint names the RhinAPI video-enhance upload cap.
+func videoEnhanceServiceOversizeHint(prefix, cmd string, size uint64) string {
+	return media.SizeHint(size, rhinAPIVideoEnhanceMaxInput) + videoEnhanceOversizeTail(prefix, cmd)
 }
 
 // videoEnhanceInvalidHint mirrors v1's "videonya ga kebaca" for bytes that
@@ -800,25 +637,25 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 		}
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: usage, accept: isVideoKind, maxBytes: MaxInboundVideoBytes,
-			needProvider: true, validate: validateVideoInput, metaMaxBytes: MaxInboundVideoBytes,
+			needRhinAPI: true, validate: validateVideoInput, metaMaxBytes: MaxInboundVideoBytes,
 			oversizeHint: oversize, invalidHint: invalid, downloadNote: downloadNote,
 		})
 		if !ok {
 			return err
 		}
-		base, key, _ := m.u.xterm()
-		endpoint := base + "/api/tools/video-enhancer?key=" + url.QueryEscape(key)
-
-		// One bounded stream: the ctx deadline caps the whole job, and the
-		// scanner caps the event bytes and stops at the first terminal event.
-		streamCtx, cancel := context.WithTimeout(ctx, m.videoEnhanceLimit)
+		if int64(len(data)) > rhinAPIVideoEnhanceMaxInput {
+			return &dispatch.UsageError{Message: videoEnhanceServiceOversizeHint(cc.Envelope.Prefix, cc.Envelope.Command, uint64(len(data)))}
+		}
+		serviceCtx, cancel := context.WithTimeout(ctx, m.videoEnhanceLimit)
 		defer cancel()
-		resultURL, postErr := m.postVideoEnhance(streamCtx, endpoint, data)
+		cc.MarkNoRetry()
+		out, _, postErr := m.deps.RhinAPI.PostBinary(serviceCtx, "/v1/ai/video-enhance", nil,
+			data, rhinAPIVideoEnhanceMaxInput, media.MaxDownloadBytes)
 		if postErr != nil {
 			cc.MarkMediaFailed()
-			if streamCtx.Err() != nil {
-				cause := fmt.Errorf("video enhance: %w", streamCtx.Err())
-				if errors.Is(streamCtx.Err(), context.DeadlineExceeded) {
+			if serviceCtx.Err() != nil {
+				cause := fmt.Errorf("video enhance: %w", serviceCtx.Err())
+				if errors.Is(serviceCtx.Err(), context.DeadlineExceeded) {
 					return videoEnhanceFailureNote(videoEnhanceTimeoutNote, cause)
 				}
 				return cause
@@ -831,23 +668,7 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 			}
 			return videoEnhancePostFailure(postErr)
 		}
-		if !isPublicHTTPURL(resultURL) {
-			cc.MarkMediaFailed()
-			return videoEnhanceFailureNote(
-				"provider mengembalikan URL video yang tidak valid. coba lagi nanti.",
-				errors.New("video enhance: provider mengembalikan URL tidak valid"))
-		}
-		// The input buffer is unreachable once postVideoEnhance returned, so the
-		// result is fetched with only one payload live. Delivery is the adapter's
-		// call: an inline video up to the inline cap, a document above it, and a
-		// refusal over the shared 200 MB cap instead of a truncation.
-		video, err := m.u.ud.fetchGet(ctx, resultURL, media.MaxDownloadBytes, mediaToolAnyRe)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return videoEnhanceFailureNote(
-				"video hasil enhance gagal diunduh dari provider. coba lagi nanti.",
-				fmt.Errorf("video enhance download: %w", sanitizeFetchError(err)))
-		}
+		video := out.Data
 		if ct := http.DetectContentType(video); !strings.HasPrefix(ct, "video/") {
 			cc.MarkMediaFailed()
 			return videoEnhanceFailureNote(
@@ -859,22 +680,6 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 		}
 		return nil
 	}
-}
-
-// postVideoEnhance streams one video to the provider and returns the result
-// URL. It is a method so the request/response (and the input buffer they keep
-// reachable) are gone before the result is fetched. The stream bound is
-// media.MaxProviderStreamBytes: it caps provider EVENT bytes, never the video.
-func (m *mediaToolsRegistry) postVideoEnhance(ctx context.Context, endpoint string, video []byte) (string, error) {
-	resp, err := m.openPost(ctx, endpoint, video)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", videoEnhanceHTTPError(resp)
-	}
-	return relay.ScanEnhanceStream(ctx, resp.Body, media.MaxProviderStreamBytes)
 }
 
 const videoEnhanceTimeoutNote = "provider belum selesai memproses video sampai batas waktu. coba video lebih pendek / lagi nanti."
@@ -897,47 +702,16 @@ func videoEnhancePostFailure(postErr error) error {
 	if errors.As(postErr, &provider) && strings.TrimSpace(provider.Note) != "" {
 		note = provider.Note
 	}
+	var apiErr *rhinapi.Error
+	if errors.As(postErr, &apiErr) {
+		switch {
+		case apiErr.Status == 524:
+			note = relay.HumanizeEnhanceError("cloudflare 524")
+		case apiErr.Status >= 300:
+			note = fmt.Sprintf("provider gagal memproses video: provider membalas HTTP %d (detail disembunyikan). coba video pendek / lagi nanti.", apiErr.Status)
+		}
+	}
 	return videoEnhanceFailureNote(note, wrapped)
-}
-
-// videoEnhanceHTTPError rejects every non-2xx status (3xx included) without
-// echoing provider text: only the known Cloudflare 524 timeout is named; other
-// statuses state the safe HTTP code. The body is read bounded solely to spot
-// JSON 524 fields when needed.
-func videoEnhanceHTTPError(resp *http.Response) error {
-	status := resp.StatusCode
-	if status == 524 {
-		return &relay.EnhanceFailure{
-			Note: relay.HumanizeEnhanceError("cloudflare 524"),
-			Err:  fmt.Errorf("HTTP %d: cloudflare 524", status),
-		}
-	}
-	if status >= 400 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2000))
-		var parsed map[string]any
-		if json.Unmarshal(body, &parsed) == nil &&
-			(enhanceStatusIs524(parsed["status"]) || enhanceStatusIs524(parsed["error_code"])) {
-			return &relay.EnhanceFailure{
-				Note: relay.HumanizeEnhanceError("cloudflare 524"),
-				Err:  fmt.Errorf("HTTP %d: cloudflare 524", status),
-			}
-		}
-	}
-	return &relay.EnhanceFailure{
-		Note: fmt.Sprintf("provider membalas HTTP %d (detail disembunyikan). coba lagi nanti.", status),
-		Err:  fmt.Errorf("HTTP %d", status),
-	}
-}
-
-func enhanceStatusIs524(v any) bool {
-	switch n := v.(type) {
-	case float64:
-		return n == 524
-	case string:
-		return strings.TrimSpace(n) == "524"
-	default:
-		return false
-	}
 }
 
 // ── .removebg / .rbg / .rmbg (tools.js:760) ────────────────────────────────
@@ -948,7 +722,7 @@ func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: removeBgUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
-			needProvider: true, validate: validateImageBytes,
+			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
@@ -957,42 +731,23 @@ func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return mediaToolProviderFailed(cc, "removebg", err)
 		}
-		body, err := m.xtermGet(ctx, "/api/tools/image-removebg", url.Values{"url": {link}}, maxMediaToolJSON)
+		cc.MarkNoRetry()
+		out, _, err := m.deps.RhinAPI.GetBinary(ctx, "/v1/ai/image-edit", url.Values{
+			"image_url": {link}, "style": {"removebg"},
+		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("removebg: %w", err)
 		}
-		resultURL, err := parseDataURLEnvelope(body)
-		if err != nil {
+		if err := validateImageBytes(out.Data); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("removebg: %w", err)
 		}
-		img, err := m.downloadProviderImage(ctx, resultURL)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return fmt.Errorf("removebg download: %w", err)
-		}
-		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "", img); err != nil {
+		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "", out.Data); err != nil {
 			return mediaSendFailed(cc, "removebg send", err)
 		}
 		return nil
 	}
-}
-
-// parseDataURLEnvelope reads the shared `{data:{url}}` provider envelope.
-func parseDataURLEnvelope(body []byte) (string, error) {
-	var payload struct {
-		Data *struct {
-			URL string `json:"url"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", fmt.Errorf("respons provider tidak valid: %w", err)
-	}
-	if payload.Data == nil || strings.TrimSpace(payload.Data.URL) == "" {
-		return "", errors.New("provider tidak mengembalikan gambar")
-	}
-	return strings.TrimSpace(payload.Data.URL), nil
 }
 
 // ── .objectdetection (tools.js:794) ────────────────────────────────────────
@@ -1003,7 +758,7 @@ func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: objectDetectionUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
-			needProvider: true, validate: validateImageBytes,
+			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
@@ -1012,12 +767,15 @@ func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return mediaToolProviderFailed(cc, "objectdetection", err)
 		}
-		body, err := m.xtermGet(ctx, "/api/tools/object-detection", url.Values{"url": {link}}, maxMediaToolJSON)
-		if err != nil {
+		cc.MarkNoRetry()
+		var out canonicalTextResult
+		if _, err := m.deps.RhinAPI.Get(ctx, "/v1/ai/detect", url.Values{
+			"image_url": {link}, "mode": {"object"},
+		}, maxMediaToolJSON, &out); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("objectdetection: %w", err)
 		}
-		det, err := parseObjectDetection(body)
+		det, err := detectionFromCanonical(out)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("objectdetection: %w", err)
@@ -1036,14 +794,14 @@ func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 	}
 }
 
-// detectionResult mirrors v1's `{status, url, DetectedObjects[]}` body. The
-// provider image URL is kept ONLY for the download; it is never echoed in the
-// caption (it can carry the key), so Caption replaces it with a static label.
+// detectionResult mirrors the canonical ai.detect object result plus the
+// annotated image URL. The URL is kept ONLY for the guarded download; the
+// caption replaces it with a static label so a provider key can never echo.
 type detectionResult struct {
 	Status  string
 	URL     string
 	Objects []detectedObject
-	// Truncated reports that the provider sent more objects than
+	// Truncated reports that the service sent more objects than
 	// maxDetectionObjects; the caption says so instead of silently dropping them.
 	Truncated bool
 }
@@ -1051,13 +809,50 @@ type detectionResult struct {
 type detectedObject struct {
 	Label  string
 	Score  float64
-	Bounds detectionBounds
+	Bounds *detectionBounds
 }
 
+// detectionBounds keeps only coordinates actually reported by the service;
+// absent coordinates stay nil and are omitted from the caption (never printed as 0).
 type detectionBounds struct {
-	X, Y, Width, Height float64
+	X, Y, Width, Height *float64
 }
 
+func detectionFromCanonical(out canonicalTextResult) (detectionResult, error) {
+	imageURL := strings.TrimSpace(out.ImageURL)
+	if imageURL == "" {
+		return detectionResult{}, errors.New("provider tidak mengembalikan URL gambar")
+	}
+	det := detectionResult{Status: boundLabel(out.Status), URL: imageURL}
+	items := out.Items
+	if len(items) > maxDetectionObjects {
+		det.Truncated = true
+		items = items[:maxDetectionObjects]
+	}
+	for _, item := range items {
+		det.Objects = append(det.Objects, detectedObject{
+			Label:  boundLabel(item.Label),
+			Score:  item.Score,
+			Bounds: detectionBoundsFromCanonical(item.Bounds),
+		})
+	}
+	return det, nil
+}
+
+func detectionBoundsFromCanonical(b *canonicalTextBounds) *detectionBounds {
+	if b == nil {
+		return nil
+	}
+	out := &detectionBounds{X: b.X, Y: b.Y, Width: b.Width, Height: b.Height}
+	if out.X == nil && out.Y == nil && out.Width == nil && out.Height == nil {
+		return nil
+	}
+	return out
+}
+
+// parseObjectDetection reads the legacy `{status, url, DetectedObjects[]}` body
+// for parser coverage only; the live handler consumes the canonical ai.detect
+// TextResult via detectionFromCanonical.
 func parseObjectDetection(body []byte) (detectionResult, error) {
 	var payload struct {
 		Status  string `json:"status"`
@@ -1065,11 +860,11 @@ func parseObjectDetection(body []byte) (detectionResult, error) {
 		Objects []struct {
 			Label  string  `json:"Label"`
 			Score  float64 `json:"Score"`
-			Bounds struct {
-				X      float64 `json:"X"`
-				Y      float64 `json:"Y"`
-				Width  float64 `json:"Width"`
-				Height float64 `json:"Height"`
+			Bounds *struct {
+				X      *float64 `json:"X"`
+				Y      *float64 `json:"Y"`
+				Width  *float64 `json:"Width"`
+				Height *float64 `json:"Height"`
 			} `json:"Bounds"`
 		} `json:"DetectedObjects"`
 	}
@@ -1085,12 +880,17 @@ func parseObjectDetection(body []byte) (detectionResult, error) {
 		payload.Objects = payload.Objects[:maxDetectionObjects]
 	}
 	for _, o := range payload.Objects {
-		out.Objects = append(out.Objects, detectedObject{
-			Label: boundLabel(o.Label),
-			Score: o.Score,
-			Bounds: detectionBounds{
+		var bounds *detectionBounds
+		if o.Bounds != nil {
+			bounds = &detectionBounds{
 				X: o.Bounds.X, Y: o.Bounds.Y, Width: o.Bounds.Width, Height: o.Bounds.Height,
-			},
+			}
+			if bounds.X == nil && bounds.Y == nil && bounds.Width == nil && bounds.Height == nil {
+				bounds = nil
+			}
+		}
+		out.Objects = append(out.Objects, detectedObject{
+			Label: boundLabel(o.Label), Score: o.Score, Bounds: bounds,
 		})
 	}
 	return out, nil
@@ -1107,6 +907,7 @@ func boundLabel(s string) string {
 
 // Caption renders v1 tools.js:824-836's status/object blocks. The provider image
 // URL is deliberately omitted (it may carry the key); a static label stands in.
+// Missing bounds coordinates are omitted rather than rendered as 0.
 func (d detectionResult) Caption() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Status: %s\n", d.Status)
@@ -1115,11 +916,22 @@ func (d detectionResult) Caption() string {
 		fmt.Fprintf(&b, "Object %d:\n", i+1)
 		fmt.Fprintf(&b, "  Label  : %s\n", o.Label)
 		fmt.Fprintf(&b, "  Score  : %.2f%%\n", o.Score*100)
-		b.WriteString("  Bounds :\n")
-		fmt.Fprintf(&b, "    X     : %g\n", o.Bounds.X)
-		fmt.Fprintf(&b, "    Y     : %g\n", o.Bounds.Y)
-		fmt.Fprintf(&b, "    Width : %g\n", o.Bounds.Width)
-		fmt.Fprintf(&b, "    Height: %g\n\n", o.Bounds.Height)
+		if o.Bounds != nil {
+			b.WriteString("  Bounds :\n")
+			if o.Bounds.X != nil {
+				fmt.Fprintf(&b, "    X     : %g\n", *o.Bounds.X)
+			}
+			if o.Bounds.Y != nil {
+				fmt.Fprintf(&b, "    Y     : %g\n", *o.Bounds.Y)
+			}
+			if o.Bounds.Width != nil {
+				fmt.Fprintf(&b, "    Width : %g\n", *o.Bounds.Width)
+			}
+			if o.Bounds.Height != nil {
+				fmt.Fprintf(&b, "    Height: %g\n", *o.Bounds.Height)
+			}
+		}
+		b.WriteString("\n")
 	}
 	if d.Truncated {
 		fmt.Fprintf(&b, "(objek lain dipotong, maks %d)\n", maxDetectionObjects)
@@ -1135,7 +947,7 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: img2PromptUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
-			needProvider: true, validate: validateImageBytes,
+			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
@@ -1144,15 +956,18 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return mediaToolProviderFailed(cc, "img2prompt", err)
 		}
-		body, err := m.xtermGet(ctx, "/api/img2txt/instant-describe", url.Values{"url": {link}}, maxMediaToolJSON)
-		if err != nil {
+		cc.MarkNoRetry()
+		var out canonicalTextResult
+		if _, err := m.deps.RhinAPI.Get(ctx, "/v1/ai/image-text", url.Values{
+			"image_url": {link}, "mode": {"prompt"},
+		}, maxMediaToolJSON, &out); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("img2prompt: %w", err)
 		}
-		prompt, err := parseImg2Prompt(body)
-		if err != nil {
+		prompt := strings.TrimSpace(out.Text)
+		if prompt == "" {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("img2prompt: %w", err)
+			return errors.New("img2prompt: layanan tidak mengembalikan deskripsi")
 		}
 		prompt = m.redactKey(prompt)
 		if _, ok := boundReply(prompt); !ok {
@@ -1168,21 +983,6 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 	}
 }
 
-// parseImg2Prompt reads v1's top-level `{prompt}` field.
-func parseImg2Prompt(body []byte) (string, error) {
-	var payload struct {
-		Prompt string `json:"prompt"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", fmt.Errorf("respons provider tidak valid: %w", err)
-	}
-	prompt := strings.TrimSpace(payload.Prompt)
-	if prompt == "" {
-		return "", errors.New("provider tidak mengembalikan deskripsi")
-	}
-	return prompt, nil
-}
-
 // ── .whatmusic family (tools.js:554 + services/media/musixsearch.js) ───────
 
 const whatMusicUsage = "reply/attach audio dengan caption `.whatmusic` biar gua tebak lagunya"
@@ -1190,22 +990,23 @@ const whatMusicUsage = "reply/attach audio dengan caption `.whatmusic` biar gua 
 func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: whatMusicUsage, accept: isAudioKind, maxBytes: media.MaxMediaToolBytes,
-			needProvider: true, validate: validateAudioInput,
+			usage: whatMusicUsage, accept: isAudioKind, maxBytes: rhinAPIAudioMaxInput,
+			needRhinAPI: true, validate: validateAudioInput,
 		})
 		if !ok {
 			return err
 		}
-		base, key, _ := m.u.xterm()
-		body, err := m.postRaw(ctx, base+"/api/audioProcessing/whatmusic?key="+url.QueryEscape(key), data, maxMediaToolJSON)
-		if err != nil {
+		cc.MarkNoRetry()
+		var out canonicalTextResult
+		if _, err := m.deps.RhinAPI.Post(ctx, "/v1/ai/audio", url.Values{"mode": {"whatmusic"}},
+			data, rhinAPIAudioMaxInput, maxMediaToolJSON, &out); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("whatmusic: %w", err)
 		}
-		title, err := parseWhatMusic(body)
-		if err != nil {
+		title := whatMusicTitle(out.Artist, out.Title)
+		if title == "" {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("whatmusic: %w", err)
+			return errors.New("whatmusic: layanan tidak mengembalikan judul")
 		}
 		title = m.redactKey(title)
 		if _, ok := boundReply(title); !ok {
@@ -1221,8 +1022,21 @@ func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
 	}
 }
 
-// parseWhatMusic reads v1's `{data:{artists,title}}` body. A present `data`
-// without either field is v1's "Gatau deh" outcome, not an error.
+// whatMusicTitle renders the canonical artist/title pair in the v1 order.
+func whatMusicTitle(artist, title string) string {
+	var parts []string
+	if a := strings.TrimSpace(artist); a != "" {
+		parts = append(parts, a)
+	}
+	if t := strings.TrimSpace(title); t != "" {
+		parts = append(parts, t)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// parseWhatMusic reads v1's `{data:{artists,title}}` body for the legacy parser
+// test only; the live .whatmusic handler consumes the canonical RhinAPI
+// TextResult and rejects an empty artist/title instead of fabricating "Gatau deh".
 func parseWhatMusic(body []byte) (string, error) {
 	var payload struct {
 		Data *struct {
@@ -1236,17 +1050,10 @@ func parseWhatMusic(body []byte) (string, error) {
 	if payload.Data == nil {
 		return "Gatau deh", nil
 	}
-	var parts []string
-	if a := strings.TrimSpace(payload.Data.Artists); a != "" {
-		parts = append(parts, a)
+	if title := whatMusicTitle(payload.Data.Artists, payload.Data.Title); title != "" {
+		return title, nil
 	}
-	if t := strings.TrimSpace(payload.Data.Title); t != "" {
-		parts = append(parts, t)
-	}
-	if len(parts) == 0 {
-		return "Gatau deh", nil
-	}
-	return strings.Join(parts, ", "), nil
+	return "Gatau deh", nil
 }
 
 // ── .transcribe family (tools.js:582 + services/media/transcribe.js) ───────
@@ -1256,22 +1063,23 @@ const transcribeUsage = "reply/attach audio dengan caption `.transcribe` biar gu
 func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: transcribeUsage, accept: isAudioKind, maxBytes: media.MaxMediaToolBytes,
-			needProvider: true, validate: validateAudioInput,
+			usage: transcribeUsage, accept: isAudioKind, maxBytes: rhinAPIAudioMaxInput,
+			needRhinAPI: true, validate: validateAudioInput,
 		})
 		if !ok {
 			return err
 		}
-		base, key, _ := m.u.xterm()
-		body, err := m.postRaw(ctx, base+"/api/audioProcessing/transcribe?key="+url.QueryEscape(key), data, maxMediaToolJSON)
-		if err != nil {
+		cc.MarkNoRetry()
+		var out canonicalTextResult
+		if _, err := m.deps.RhinAPI.Post(ctx, "/v1/ai/audio", url.Values{"mode": {"transcribe"}},
+			data, rhinAPIAudioMaxInput, maxMediaToolJSON, &out); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("transcribe: %w", err)
 		}
-		text, err := parseTranscribe(body)
-		if err != nil {
+		text := strings.TrimSpace(out.Text)
+		if text == "" {
 			cc.MarkMediaFailed()
-			return fmt.Errorf("transcribe: %w", err)
+			return errors.New("transcribe: layanan tidak mengembalikan transkrip")
 		}
 		text = m.redactKey(text)
 		if _, ok := boundReply(text); !ok {
@@ -1402,21 +1210,23 @@ func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, _, configured := m.u.xterm(); !configured {
-			return &dispatch.UsageError{Message: mediaToolsUnavailableHint}
+		client, err := m.rhinAPIClient()
+		if err != nil {
+			return err
 		}
-		body, err := m.xtermGet(ctx, "/api/maker/ngl", url.Values{
-			"text": {text}, "emojiType": {emoji}, "backgroundColor": {background},
+		cc.MarkNoRetry()
+		out, _, err := client.GetBinary(ctx, "/v1/maker/chat", url.Values{
+			"text": {text}, "style": {"ngl"}, "emoji_type": {emoji}, "background": {background},
 		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("ngl: %w", err)
 		}
-		if err := validateImageBytes(body); err != nil {
+		if err := validateImageBytes(out.Data); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("ngl: %w", err)
 		}
-		if err := m.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "", body); err != nil {
+		if err := m.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "", out.Data); err != nil {
 			return mediaSendFailed(cc, "ngl send", err)
 		}
 		return nil
@@ -1425,20 +1235,20 @@ func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 
 // parseNGLArgs splits v1's `text --emoji=... --backgroundColor=...` shape. Text
 // is required and bounded (refused, never truncated). v1 has no allowlist for
-// the two flags, so values are passed through but byte-bounded; nothing is
-// invented.
+// the two flags, so values are passed through but bounded to the service cap.
 func parseNGLArgs(raw string) (text, emoji, background string, err error) {
 	text = strings.TrimSpace(strings.SplitN(raw, "--", 2)[0])
 	if text == "" {
 		return "", "", "", &dispatch.UsageError{Message: nglUsage}
 	}
-	if len(text) > maxMediaToolText {
-		return "", "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(maxMediaToolText) + " karakter"}
+	if utf8.RuneCountInString(text) > rhinAPIMakerChatMaxText {
+		return "", "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(rhinAPIMakerChatMaxText) + " karakter"}
 	}
 	emoji = flagValue(raw, "--emoji=", "ios")
 	background = flagValue(raw, "--backgroundColor=", "light")
-	if len(emoji) > 64 || len(background) > 64 {
-		return "", "", "", &dispatch.UsageError{Message: "opsi NGL terlalu panjang"}
+	if utf8.RuneCountInString(emoji) > rhinAPIMakerOptionMaxLen ||
+		utf8.RuneCountInString(background) > rhinAPIMakerOptionMaxLen {
+		return "", "", "", &dispatch.UsageError{Message: "opsi NGL terlalu panjang, maks " + strconv.Itoa(rhinAPIMakerOptionMaxLen) + " karakter"}
 	}
 	return text, emoji, background, nil
 }
@@ -1474,21 +1284,23 @@ func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, _, configured := m.u.xterm(); !configured {
-			return &dispatch.UsageError{Message: mediaToolsUnavailableHint}
+		client, err := m.rhinAPIClient()
+		if err != nil {
+			return err
 		}
-		body, err := m.xtermGet(ctx, "/api/maker/brat", url.Values{
-			"text": {text}, "emojiType": {emoji}, "hd": {strconv.FormatBool(hd)},
+		cc.MarkNoRetry()
+		out, _, err := client.GetBinary(ctx, "/v1/maker/brat", url.Values{
+			"text": {text}, "animated": {"0"}, "hd": {strconv.FormatBool(hd)}, "emoji_type": {emoji},
 		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("brat: %w", err)
 		}
-		if len(body) == 0 {
+		if len(out.Data) == 0 {
 			cc.MarkMediaFailed()
 			return errors.New("brat: provider mengembalikan body kosong")
 		}
-		webp, _, err := ffmpeg.ConvertToSticker(ctx, body, stickerInputIsAnimated(body), m.deps.stickerMetadata())
+		webp, _, err := ffmpeg.ConvertToSticker(ctx, out.Data, stickerInputIsAnimated(out.Data), m.deps.stickerMetadata())
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("brat sticker: %w", err)
@@ -1513,22 +1325,24 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, _, configured := m.u.xterm(); !configured {
-			return &dispatch.UsageError{Message: mediaToolsUnavailableHint}
+		client, err := m.rhinAPIClient()
+		if err != nil {
+			return err
 		}
-		body, err := m.xtermGet(ctx, "/api/maker/brat-animate", url.Values{
-			"text": {text}, "emojiType": {emoji}, "hd": {strconv.FormatBool(hd)},
+		cc.MarkNoRetry()
+		out, _, err := client.GetBinary(ctx, "/v1/maker/brat", url.Values{
+			"text": {text}, "animated": {"1"}, "hd": {strconv.FormatBool(hd)}, "emoji_type": {emoji},
 		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("bratv: %w", err)
 		}
-		if len(body) == 0 {
+		if len(out.Data) == 0 {
 			cc.MarkMediaFailed()
 			return errors.New("bratv: provider mengembalikan body kosong")
 		}
-		isVideo := stickerInputIsAnimated(body)
-		webp, _, err := ffmpeg.ConvertToSticker(ctx, body, isVideo, m.deps.stickerMetadata())
+		isVideo := stickerInputIsAnimated(out.Data)
+		webp, _, err := ffmpeg.ConvertToSticker(ctx, out.Data, isVideo, m.deps.stickerMetadata())
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("bratv sticker: %w", err)
@@ -1552,12 +1366,12 @@ func parseBratArgs(raw, cmd, usage string) (text, emoji string, hd bool, err err
 	if text == "" {
 		return "", "", false, &dispatch.UsageError{Message: usage}
 	}
-	if len(text) > maxMediaToolText {
-		return "", "", false, &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(maxMediaToolText) + " karakter"}
+	if utf8.RuneCountInString(text) > rhinAPIMakerBratMaxText {
+		return "", "", false, &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(rhinAPIMakerBratMaxText) + " karakter"}
 	}
 	emoji = flagValue(raw, "--emoji=", "ios")
-	if len(emoji) > 64 {
-		return "", "", false, &dispatch.UsageError{Message: "opsi emoji terlalu panjang"}
+	if utf8.RuneCountInString(emoji) > rhinAPIMakerOptionMaxLen {
+		return "", "", false, &dispatch.UsageError{Message: "opsi emoji terlalu panjang, maks " + strconv.Itoa(rhinAPIMakerOptionMaxLen) + " karakter"}
 	}
 	hd = strings.Contains(strings.ToLower(cmd), "hd")
 	return text, emoji, hd, nil
@@ -1578,7 +1392,7 @@ func (m *mediaToolsRegistry) pinkGreenCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: pinkGreenUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
-			needProvider: false, validate: validateImageBytes,
+			validate: validateImageBytes,
 		})
 		if !ok {
 			return err

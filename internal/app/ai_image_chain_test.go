@@ -97,7 +97,7 @@ func TestAIImageSearchContinuesToStickerOneTurn(t *testing.T) {
 	// in-turn artifact (not a re-download) is what the sticker stage converts.
 	a.pending.cmdDeps.DownloadMedia = (&waAdapter{}).downloadMedia
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	wirePassive(t, a, "unused", false)
 	p := &chainProvider{}
 	wireChainProvider(t, a, p)
@@ -114,7 +114,7 @@ func TestAIImageSearchContinuesToStickerOneTurn(t *testing.T) {
 	if got := media.count(func(m *bridgeMedia) int { return m.stickers }); got != 1 {
 		t.Fatalf("stickers sent=%d, want one", got)
 	}
-	if got := tr.param("/api/search/google-image", "query"); got != "sakura" {
+	if got := tr.param("source=google", "q"); got != "sakura" {
 		t.Fatalf("search query=%q, want sakura", got)
 	}
 	if len(replies.texts) != 0 {

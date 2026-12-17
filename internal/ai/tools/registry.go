@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
@@ -41,7 +42,10 @@ type CatalogOptions struct {
 	DB            *store.DB     // for get_user_stats and owner-scoped checklists
 	HTTPClient    *http.Client  // for web tools; nil → http.DefaultClient
 	SearchBackend SearchBackend // nil → default Rhin gateway /search
-	ResultBudget  int           // chars per result; 0 = DefaultResultBudget
+	// RhinAPI is the shared RhinAPI gateway client used only as the last-resort
+	// web_search fallback after the default primary search fails. Nil disables it.
+	RhinAPI      *rhinapi.Client
+	ResultBudget int // chars per result; 0 = DefaultResultBudget
 	// WebFetchContextBudget is the per-page web_fetch context cap (V1
 	// WEB_FETCH_CONTEXT_CHAR_BUDGET). Multi-page results may use twice this.
 	WebFetchContextBudget int

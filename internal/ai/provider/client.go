@@ -19,7 +19,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
-	"github.com/imlangley/rhinzero-go/internal/xterm"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
 
 // DefaultTimeout bounds one completion when the request carries none
@@ -42,10 +42,8 @@ type Client struct {
 	maxTokens    int          // AI_MAX_TOKENS (v1 chatClient.js:383 default 4096)
 	imageOpts    imageOptions // IMAGE_EDIT_* generation options
 	imageTimeout time.Duration
-	// xtermURL/xtermKey back the Termai img2img fallback (v1 rhinImageEdit.js
-	// getXtermApi: env first, then the public defaults).
-	xtermURL string
-	xtermKey string
+	// RhinAPI, when set, is the no-work-only fallback for image generation/edit.
+	RhinAPI *rhinapi.Client
 	// Logger, when set, gets one "completion_attempt" record per real c.call
 	// attempt. It never carries message bodies, keys, URLs, error text, names or
 	// JIDs; nil disables diagnostic logging.
@@ -57,7 +55,6 @@ type Client struct {
 // TierFast fall back through FastModel then FallbackModel, matching v1
 // modelForRole resolution order).
 func New(env config.Env) *Client {
-	xtermURL, xtermKey := xterm.Resolve(env.XTermAPIURL, env.XTermAPIKey, "", "")
 	c := &Client{
 		baseURL: strings.TrimRight(env.APIBaseURL, "/"),
 		apiKey:  env.APIKey,
@@ -85,8 +82,6 @@ func New(env config.Env) *Client {
 			maxOutputMB: env.ImageEditMaxOutputMB,
 		}),
 		imageTimeout: defaultImageTimeout,
-		xtermURL:     xtermURL,
-		xtermKey:     xtermKey,
 	}
 	return c
 }
@@ -352,36 +347,56 @@ func (c *Client) logAttempt(ctx context.Context, tier ai.ModelTier, model string
 // EditImage implements ai.ImageEditProvider via the real v1 image endpoint:
 // POST {RHIN_BASE_URL}/images/generations with the IMAGE_EDIT_* generation
 // options (rhinImageEdit.js:164-212,315). Prompt-only when no image is attached.
-// On a transient Langley failure with a source image, it falls back to the
-// Termai img2img endpoint exactly like v1 (rhinImageEdit.js:341-365).
+// On safe no-work failure (unconfigured or 401/403/429 rejection) with a
+// compatible request it falls back once to RhinAPI; every other failure stays
+// terminal so billed generation work is never duplicated.
 func (c *Client) EditImage(ctx context.Context, req ai.ImageEditRequest) (ai.ImageEditResponse, error) {
-	if strings.TrimSpace(c.baseURL) == "" {
-		return ai.ImageEditResponse{}, ErrAPINotConfigured
-	}
-	model := c.models[ai.TierImageEdit]
-	if model == "" {
-		model = defaultImageEditModel // v1:22 falls back to this exact model
+	gen, err := ai.NormalizeImageGeneration(req.Generation)
+	if err != nil {
+		// Trust-boundary validation: no HTTP request and no fallback.
+		return ai.ImageEditResponse{}, err
 	}
 	prompt := req.Prompt
 	if req.Preset != "" {
 		prompt = req.Preset + "\n\n" + req.Prompt
 	}
-	gen, err := ai.NormalizeImageGeneration(req.Generation)
-	if err != nil {
-		// Trust-boundary validation: no HTTP request and no Termai fallback.
+	if err := ctx.Err(); err != nil {
 		return ai.ImageEditResponse{}, err
 	}
-	resp, err := c.generateImage(ctx, model, prompt, req.Image, gen)
-	if err == nil {
-		return resp, nil
+	var primaryErr error
+	primaryUnconfigured := false
+	if strings.TrimSpace(c.baseURL) == "" {
+		primaryUnconfigured = true
+		primaryErr = ErrAPINotConfigured
+	} else {
+		model := c.models[ai.TierImageEdit]
+		if model == "" {
+			model = defaultImageEditModel // v1:22 falls back to this exact model
+		}
+		resp, gerr := c.generateImage(ctx, model, prompt, req.Image, gen)
+		if gerr == nil {
+			return resp, nil
+		}
+		primaryErr = gerr
 	}
-	hasImage := req.Image.URL != "" || len(req.Image.Data) > 0
-	if !hasImage || !imageEditTransient(err) {
-		// v1:350-354 answers fixed 4xx "Gagal memproses gambar" without fallback.
-		return ai.ImageEditResponse{}, err
+	if ctx.Err() != nil || !imageFallbackEligible(primaryErr) || c.RhinAPI == nil ||
+		strings.TrimSpace(req.Preset) != "" || !c.rhinAPIImageCompatible(prompt, gen) {
+		return ai.ImageEditResponse{}, primaryErr
 	}
-	// v1:355-365: transient Langley failure falls back to Termai img2img.
-	return c.termaiEdit(ctx, req.Image, prompt)
+	resp, ferr := c.rhinAPIImageFallback(ctx, req.Image, prompt)
+	if ferr != nil {
+		if primaryUnconfigured {
+			// The fallback was actually attempted: its real failure must not be
+			// hidden behind the primary-unset config hint. Only an unconfigured
+			// fallback itself remains a no-work config error.
+			if errors.Is(ferr, rhinapi.ErrNotConfigured) {
+				return ai.ImageEditResponse{}, ErrAPINotConfigured
+			}
+			return ai.ImageEditResponse{}, ferr
+		}
+		return ai.ImageEditResponse{}, errors.Join(primaryErr, ferr)
+	}
+	return resp, nil
 }
 
 // call does one HTTP round-trip (no failover inside).

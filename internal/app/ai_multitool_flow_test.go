@@ -53,7 +53,7 @@ func TestAIMultiToolConfirmationStopsBatch(t *testing.T) {
 	}
 	a.pending.dispatcher.Groups = bridgeAdminInspector{}
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	wirePassive(t, a, "unused", false)
 	p := &batchCallProvider{calls: []ai.ToolCall{
 		*bridgeActionCall(t, "action_kick", `{"target":"6283333333333"}`),
@@ -93,7 +93,7 @@ func TestAIMultiToolOutputAwaitingStopsBatch(t *testing.T) {
 	interactive := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = interactive
 	tr := newSearchTransport(t)
-	a.pending.search.Fetch = tr.fetch
+	tr.attach(t, a)
 	wirePassive(t, a, "unused", false)
 	p := &batchCallProvider{calls: []ai.ToolCall{
 		*bridgeActionCall(t, "action_image_source_chooser", `{"msg":"pilih sumber","query":"sakura"}`),

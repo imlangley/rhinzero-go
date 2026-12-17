@@ -406,7 +406,7 @@ func (e *scrubbedErr) Error() string { return "provider: upstream request failed
 func (e *scrubbedErr) Unwrap() error { return e.err }
 
 // imageHTTPError tags a non-2xx image response with its status so EditImage can
-// tell transient (429/5xx) from fixed (4xx) failures (v1 error.status).
+// tell a safe no-work rejection from terminal failures.
 type imageHTTPError struct {
 	status int
 	err    error
@@ -415,91 +415,127 @@ type imageHTTPError struct {
 func (e *imageHTTPError) Error() string { return e.err.Error() }
 func (e *imageHTTPError) Unwrap() error { return e.err }
 
-// imageEditTransient mirrors v1 rhinImageEdit.js:350: only 429/5xx (or no HTTP
-// status at all: transport/decode failures) fall back to Termai.
-func imageEditTransient(err error) bool {
+// imageFallbackEligible reports whether a primary failure is safe proof of no
+// work: unconfigured primary or an explicit 401/403/429 rejection. Bad input,
+// 5xx, timeout/cancel, transport/read/decode and result-fetch failures are
+// terminal because RhinAI may already have produced (and billed) the image.
+func imageFallbackEligible(err error) bool {
+	if errors.Is(err, ErrAPINotConfigured) {
+		return true
+	}
 	var he *imageHTTPError
 	if errors.As(err, &he) {
-		return he.status == http.StatusTooManyRequests || he.status >= 500
-	}
-	return true // no status → read/timeout/transport failure → transient
-}
-
-// termaiEditRequest is the /api/img2img/edit body (v1 rhinImageEdit.js:253).
-type termaiEditRequest struct {
-	Image  string `json:"image"` // data URI of the source image
-	Prompt string `json:"prompt"`
-}
-
-// termaiEdit is v1's img2img fallback (rhinImageEdit.js:236-275): POST
-// {api.xterm.url}/api/img2img/edit?key= with {image, prompt}; the response is a
-// bounded image body. The key rides in the query string, so error text stays
-// generic and never echoes URL or key.
-func (c *Client) termaiEdit(ctx context.Context, img ai.MediaPart, prompt string) (ai.ImageEditResponse, error) {
-	if strings.TrimSpace(c.xtermURL) == "" || strings.TrimSpace(c.xtermKey) == "" {
-		return ai.ImageEditResponse{}, errors.New("provider: image edit fallback (termai) not configured")
-	}
-	body, err := json.Marshal(termaiEditRequest{Image: imageDataURI(img), Prompt: prompt})
-	if err != nil {
-		return ai.ImageEditResponse{}, errors.New("provider: image edit fallback encode failed")
-	}
-	timeout := c.imageTimeout
-	if timeout <= 0 {
-		timeout = defaultImageTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.xtermURL+"/api/img2img/edit?key="+url.QueryEscape(c.xtermKey), bytes.NewReader(body))
-	if err != nil {
-		return ai.ImageEditResponse{}, errors.New("provider: image edit fallback request build failed")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "rhinzero-go")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ai.ImageEditResponse{}, fmt.Errorf("provider: image edit fallback: %w", ctxErr)
+		switch he.status {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+			return true
 		}
-		return ai.ImageEditResponse{}, errCause("provider: image edit fallback request failed", err)
 	}
-	defer resp.Body.Close()
-	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, jsonWireCap(c.imageOpts.maxOutput)+1))
-	if rerr != nil {
-		return ai.ImageEditResponse{}, errCause("provider: image edit fallback read failed", rerr)
+	return false
+}
+
+// rhinAPIImageCompatible keeps the fallback honest: every explicit per-request
+// generation option (including NegativePrompt, which RhinAPI only supports for
+// an explicit anime style we do not have) and every non-default output option
+// the operator configured for the primary must be honored by the primary, not
+// silently dropped by the fallback.
+func (c *Client) rhinAPIImageCompatible(prompt string, gen *ai.ImageGenerationOptions) bool {
+	if strings.TrimSpace(prompt) == "" {
+		return false
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ai.ImageEditResponse{}, fmt.Errorf("provider: image edit fallback failed: HTTP %d", resp.StatusCode)
+	if gen != nil && (gen.Size != nil || gen.NegativePrompt != nil || gen.Seed != nil ||
+		gen.PromptExtend != nil || gen.Watermark != nil || gen.PromptExtendMode != nil ||
+		gen.EnableThinking != nil || gen.ThinkingMode != nil) {
+		return false
 	}
+	o := c.imageOpts
+	return imageOptionDefault(o.size, defaultImageSize) &&
+		imageOptionDefault(o.quality, defaultImageQuality) &&
+		imageOptionDefault(o.background, defaultImageBackground) &&
+		imageOptionDefault(o.detail, defaultImageDetail) &&
+		imageOptionDefault(o.codec, defaultImageCodec)
+}
+
+func imageOptionDefault(v, def string) bool { return v == "" || v == def }
+
+const (
+	rhinAPIImageUploadMax  = 64 << 20 // RhinAPI tools.tourl upload cap
+	rhinAPIImageTourlMax   = 1 << 20  // bounded JSON envelope for one upload URL
+	rhinAPIImageDefaultMax = 15 << 20 // v1 IMAGE_EDIT_MAX_OUTPUT_MB default
+)
+
+// rhinAPIImageFallback performs one RhinAPI call for a compatible request:
+// prompt-only generation uses /v1/ai/image style=auto; a source image uses
+// /v1/ai/image-edit style=edit. Source bytes are staged at most once through
+// tools.tourl; a public HTTPS source URL is reused after the public-URL guard.
+func (c *Client) rhinAPIImageFallback(ctx context.Context, img ai.MediaPart, prompt string) (ai.ImageEditResponse, error) {
 	maxOut := c.imageOpts.maxOutput
 	if maxOut <= 0 {
-		maxOut = 15 << 20 // v1 IMAGE_EDIT_MAX_OUTPUT_MB default 15
+		maxOut = rhinAPIImageDefaultMax
 	}
-	if int64(len(raw)) > jsonWireCap(maxOut) {
-		return ai.ImageEditResponse{}, fmt.Errorf("provider: image edit fallback exceeds %d bytes", jsonWireCap(maxOut))
-	}
-	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
-	if !strings.Contains(contentType, "application/json") {
-		mime, verr := validateResultImage(raw, maxOut)
-		if verr != nil {
-			return ai.ImageEditResponse{}, verr
+	params := url.Values{}
+	route := "/v1/ai/image"
+	if img.URL != "" || len(img.Data) > 0 {
+		sourceURL, err := c.rhinAPIImageSourceURL(ctx, img)
+		if err != nil {
+			return ai.ImageEditResponse{}, err
 		}
-		return ai.ImageEditResponse{Data: raw, MimeType: mime}, nil
+		route = "/v1/ai/image-edit"
+		params.Set("image_url", sourceURL)
+		params.Set("style", "edit")
+		params.Set("prompt", prompt)
+	} else {
+		params.Set("prompt", prompt)
+		params.Set("style", "auto")
 	}
-	data, url, derr := decodeImageResult(raw, maxOut)
-	if derr != nil {
-		return ai.ImageEditResponse{}, derr
+	media, _, err := c.RhinAPI.GetBinary(ctx, route, params, maxOut)
+	if err != nil {
+		return ai.ImageEditResponse{}, err
 	}
-	if url != "" {
-		fetched, ferr := c.fetchResultURL(ctx, url, maxOut)
-		if ferr != nil {
-			return ai.ImageEditResponse{}, ferr
+	// The service's declared Content-Type is never proof; sniff+decode the bytes.
+	mime, err := validateResultImage(media.Data, maxOut)
+	if err != nil {
+		return ai.ImageEditResponse{}, err
+	}
+	return ai.ImageEditResponse{Data: media.Data, MimeType: mime}, nil
+}
+
+// rhinAPIImageSourceURL returns a public HTTPS image URL for RhinAPI: an input
+// URL is validated by the shared SSRF guard and reused directly; source bytes
+// are uploaded once to tools.tourl and the returned URL is re-validated.
+func (c *Client) rhinAPIImageSourceURL(ctx context.Context, img ai.MediaPart) (string, error) {
+	if strings.TrimSpace(img.URL) != "" {
+		u, err := aitools.ValidatePublicURL(ctx, img.URL, nil)
+		if err != nil {
+			return "", errCause("provider: rhinapi image source URL rejected", err)
 		}
-		data = fetched
+		if u.Scheme != "https" {
+			return "", errors.New("provider: rhinapi image source URL must be https")
+		}
+		return u.String(), nil
 	}
-	mime, verr := validateResultImage(data, maxOut)
-	if verr != nil {
-		return ai.ImageEditResponse{}, verr
+	if len(img.Data) == 0 {
+		return "", errors.New("provider: rhinapi image source is empty")
 	}
-	return ai.ImageEditResponse{Data: data, MimeType: mime}, nil
+	if len(img.Data) > rhinAPIImageUploadMax {
+		return "", fmt.Errorf("provider: rhinapi image upload exceeds %d bytes", rhinAPIImageUploadMax)
+	}
+	var out struct {
+		URL string `json:"url"`
+	}
+	_, err := c.RhinAPI.Post(ctx, "/v1/tools/tourl", nil, img.Data,
+		rhinAPIImageUploadMax, rhinAPIImageTourlMax, &out)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out.URL) == "" {
+		return "", errors.New("provider: rhinapi upload response carried no URL")
+	}
+	u, err := aitools.ValidatePublicURL(ctx, out.URL, nil)
+	if err != nil {
+		return "", errCause("provider: rhinapi upload URL rejected", err)
+	}
+	if u.Scheme != "https" {
+		return "", errors.New("provider: rhinapi upload URL must be https")
+	}
+	return u.String(), nil
 }

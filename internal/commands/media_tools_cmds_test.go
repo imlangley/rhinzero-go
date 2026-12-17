@@ -2,10 +2,11 @@
 // family (.remini/.enhance/.vhd/.removebg/.objectdetection/.img2prompt/
 // .whatmusic/.transcribe/.iqc/.ngl/.bratv/.pinkgreen).
 //
-// Everything runs against fake seams: the bounded GET (fetchGet), the keyed POST
-// (postDo) and the ffmpeg filter (applyFilter). No socket, no ffmpeg binary and
-// no provider key is ever real, and every case asserts the exact v1 trigger
-// table plus the UsageError/failure outcome split.
+// Everything runs against fake seams: the shared RhinAPI transport, the
+// bounded GET for provider result URLs (fetchGet) and the ffmpeg filter
+// (applyFilter). No socket, no ffmpeg binary and no provider key is ever real,
+// and every case asserts the exact v1 trigger table plus the
+// UsageError/failure outcome split.
 package commands
 
 import (
@@ -16,6 +17,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -34,6 +36,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -50,8 +53,18 @@ type mediaToolsHarness struct {
 	// downloads counts every DownloadMedia call, so validation-before-work is
 	// proven by zero downloads rather than by reading the handler.
 	downloads int
-	// postBodies records every raw POST body (audio bytes must arrive intact).
+	// postBodies records every raw POST body (audio/video/upload bytes must
+	// arrive intact).
 	postBodies [][]byte
+	// rhinRequests records every call made through the shared RhinAPI client.
+	rhinRequests []rhinAPIRequestRecord
+}
+
+type rhinAPIRequestRecord struct {
+	Method string
+	Path   string
+	Query  string
+	Body   []byte
 }
 
 // harnessDownload returns kind-appropriate bytes so a vhd/audio route gets a
@@ -102,67 +115,79 @@ func newMediaToolsHarness(t *testing.T) *mediaToolsHarness {
 			XTermAPIKey: "test-xterm-key",
 			// A public literal IP: the POST seam's SSRF pre-check resolves no
 			// DNS for a literal, so the offline fake never touches the network.
-			XTermAPIURL:  "http://93.184.216.34",
-			TermauCDNKey: "test-cdn-key",
+			XTermAPIURL: "http://93.184.216.34",
+		},
+		ProviderLookup: func(context.Context, string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("93.184.216.34")}, nil
 		},
 	}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rec := rhinAPIRequestRecord{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery}
+		if r.Body != nil {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			rec.Body = body
+			if r.Method == http.MethodPost {
+				h.postBodies = append(h.postBodies, body)
+			}
+		}
+		h.rhinRequests = append(h.rhinRequests, rec)
+		return h.routeRhinAPI(r), nil
+	}))
 	m := newMediaToolsRegistry(deps)
-	// Poll loop: one check with no delay (production is 3s × 40).
-	m.pollDelay = 0
-	m.enhanceMaxChecks = 3
 	h.m = m
 
 	m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
 		h.gets++
 		return h.routeGet(rawURL)
 	}
-	m.u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
-		return []byte(`{"path":"https://cdn.termai.cc/f/upload.png"}`), nil
-	}
-	m.postDo = func(req *http.Request) (*http.Response, error) {
-		body, _ := io.ReadAll(req.Body)
-		h.postBodies = append(h.postBodies, body)
-		switch {
-		case strings.Contains(req.URL.Path, "video-enhancer"):
-			return jsonResponse(200, `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`), nil
-		case strings.Contains(req.URL.Path, "transcribe"):
-			return jsonResponse(200, `{"text":"halo dunia"}`), nil
-		default:
-			return jsonResponse(200, `{"data":{"artists":"Nadin","title":"Hati"}}`), nil
-		}
-	}
 	return h
 }
 
-// routeGet is the default fake for every provider URL: a valid PNG for image
-// downloads, a small JSON envelope otherwise (each test overrides what it needs).
-func (h *mediaToolsHarness) routeGet(rawURL string) ([]byte, error) {
+// routeRhinAPI is the default fake for the migrated RhinAPI routes.
+func (h *mediaToolsHarness) routeRhinAPI(r *http.Request) *http.Response {
 	switch {
-	case strings.Contains(rawURL, "video-enhancer"):
-		return []byte(`{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`), nil
-	case strings.Contains(rawURL, "/api/tools/remini"):
-		return []byte(`{"data":{"url":"https://cdn.termai.cc/r.png","run_Time":"1.2s"}}`), nil
-	case strings.Contains(rawURL, "/api/tools/enhance/createTask"):
-		return []byte(`{"status":true,"id":"task-1"}`), nil
-	case strings.Contains(rawURL, "/api/tools/enhance/taskStatus"):
-		return []byte(`{"status":true,"task_status":"done","output":"https://cdn.termai.cc/e.png","progress":100}`), nil
-	case strings.Contains(rawURL, "/api/tools/image-removebg"):
-		return []byte(`{"data":{"url":"https://cdn.termai.cc/nobg.png"}}`), nil
-	case strings.Contains(rawURL, "/api/tools/object-detection"):
-		return []byte(`{"status":"ok","url":"https://cdn.termai.cc/obj.png","DetectedObjects":[{"Label":"cat","Score":0.91,"Bounds":{"X":1,"Y":2,"Width":3,"Height":4}}]}`), nil
-	case strings.Contains(rawURL, "/api/img2txt/instant-describe"):
-		return []byte(`{"prompt":"a small red square"}`), nil
-	case strings.Contains(rawURL, "/api/maker/iqc"), strings.Contains(rawURL, "/api/maker/ngl"),
-		strings.Contains(rawURL, "/api/maker/brat"):
-		return toolPNG(), nil
-	default:
-		// A provider result URL: an image (remini/removebg/enhance/everything
-		// but .vhd is image, so the video case is asserted via .mp4).
-		if strings.HasSuffix(rawURL, ".mp4") {
-			return toolVideo(), nil
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/tools/tourl":
+		return rhinAPIJSONResponse(r, http.StatusOK,
+			rhinAPIUploadJSON("https://cdn.termai.cc/f/upload.png", "catbox"))
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/ai/image-edit":
+		resp := rhinAPIBinaryResponse(r, http.StatusOK, "image/png", toolPNG())
+		if r.URL.Query().Get("style") == "remini" {
+			resp.Header.Set("X-Rhin-Processing-Time", "1.2s")
 		}
-		return toolPNG(), nil
+		return resp
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/ai/image-text":
+		return rhinAPIJSONResponse(r, http.StatusOK,
+			`{"data":{"text":"a small red square","mode":"prompt"},"meta":{"request_id":"req-imgtext","provider":"termai"}}`)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/ai/detect":
+		return rhinAPIJSONResponse(r, http.StatusOK,
+			`{"data":{"mode":"object","status":"ok","image_url":"https://cdn.termai.cc/obj.png","items":[{"label":"cat","score":0.91,"bounds":{"x":1,"y":2,"width":3,"height":4}}]},"meta":{"request_id":"req-detect","provider":"termai"}}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/ai/audio":
+		if r.URL.Query().Get("mode") == "transcribe" {
+			return rhinAPIJSONResponse(r, http.StatusOK,
+				`{"data":{"mode":"transcribe","text":"halo dunia"},"meta":{"request_id":"req-audio","provider":"termai"}}`)
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK,
+			`{"data":{"mode":"whatmusic","title":"Hati","artist":"Nadin"},"meta":{"request_id":"req-audio","provider":"termai"}}`)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/maker/chat":
+		return rhinAPIBinaryResponse(r, http.StatusOK, "image/png", toolPNG())
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/maker/brat":
+		return rhinAPIBinaryResponse(r, http.StatusOK, "image/png", toolPNG())
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/ai/video-enhance":
+		return rhinAPIBinaryResponse(r, http.StatusOK, "video/mp4", toolVideo())
 	}
+	return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found","message":"unexpected route"}}`)
+}
+
+// routeGet is the default fake for provider-supplied result URLs downloaded
+// through the guarded GET seam (e.g. the annotated objectdetection image).
+func (h *mediaToolsHarness) routeGet(rawURL string) ([]byte, error) {
+	if strings.HasSuffix(rawURL, ".mp4") {
+		return toolVideo(), nil
+	}
+	return toolPNG(), nil
 }
 
 // toolPNG builds an 8x8 PNG fixture without needing a *testing.T (the provider
@@ -199,15 +224,6 @@ func (m *errMessenger) ReplyText(context.Context, string, string, string, string
 func (m *errMessenger) React(context.Context, string, string, string) error         { return nil }
 func (m *errMessenger) RevokeMessage(context.Context, string, string, string) error { return nil }
 func (m *errMessenger) Send(context.Context, string, *waE2E.Message) error          { return nil }
-
-// jsonResponse builds a minimal *http.Response for the POST fake.
-func jsonResponse(status int, body string) *http.Response {
-	return &http.Response{
-		StatusCode: status,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
-	}
-}
 
 // cc builds one command context for cmd with the given media kind.
 func (h *mediaToolsHarness) cc(cmd string, kind ingest.MediaKind, rawArgs string) *dispatch.CommandContext {
@@ -341,8 +357,9 @@ func TestMediaToolsNoWorkIsUsageWithNoNetwork(t *testing.T) {
 			if cc.MediaFailed() {
 				t.Error("usage outcome must not mark the media failed")
 			}
-			if h.gets != 0 || len(h.postBodies) != 0 {
-				t.Errorf("usage path touched the network: gets=%d posts=%d", h.gets, len(h.postBodies))
+			if h.gets != 0 || len(h.postBodies) != 0 || len(h.rhinRequests) != 0 {
+				t.Errorf("usage path touched the network: gets=%d posts=%d rhinapi=%d",
+					h.gets, len(h.postBodies), len(h.rhinRequests))
 			}
 			if n := len(h.media.images) + len(h.media.videos) + len(h.media.audios) + len(h.media.stickers); n != 0 {
 				t.Errorf("usage path sent %d media", n)
@@ -375,51 +392,85 @@ func (h *mediaToolsHarness) brat() dispatch.HandlerFunc       { return h.m.bratC
 func (h *mediaToolsHarness) bratv() dispatch.HandlerFunc      { return h.m.bratvCmd() }
 func (h *mediaToolsHarness) pinkGreen() dispatch.HandlerFunc  { return h.m.pinkGreenCmd() }
 
-// TestReminiSendsProviderImage: v1 tools.js:239-251 reads `data.url` and sends
-// it as an image with the `run_Time` caption.
-func TestReminiSendsProviderImage(t *testing.T) {
+// TestReminiUsesRhinAPIImageEditAndProcessingTime: the staged image goes to
+// RhinAPI image-edit style=remini, the binary result is sent, and the actual
+// X-Rhin-Processing-Time metadata becomes the caption.
+func TestReminiUsesRhinAPIImageEditAndProcessingTime(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	var seen []string
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		seen = append(seen, rawURL)
-		return h.routeGet(rawURL)
-	}
 	cc := h.cc("remini", ingest.MediaImage, "")
 	if err := h.m.reminiCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("remini: %v", err)
 	}
+	if len(h.rhinRequests) != 2 ||
+		h.rhinRequests[0].Method != http.MethodPost || h.rhinRequests[0].Path != "/v1/tools/tourl" ||
+		h.rhinRequests[1].Method != http.MethodGet || h.rhinRequests[1].Path != "/v1/ai/image-edit" {
+		t.Fatalf("RhinAPI requests = %+v, want upload then image-edit", h.rhinRequests)
+	}
+	q := h.rhinRequests[1].query()
+	if q.Get("style") != "remini" || q.Get("image_url") != "https://cdn.termai.cc/f/upload.png" {
+		t.Fatalf("image-edit query = %v, want style=remini and the staged url", q)
+	}
 	if len(h.media.images) != 1 {
 		t.Fatalf("images sent = %d, want 1", len(h.media.images))
 	}
-	joined := strings.Join(seen, "\n")
-	if !strings.Contains(joined, "/api/tools/remini?") || !strings.Contains(joined, "key=test-xterm-key") {
-		t.Fatalf("remini endpoint/key missing: %s", joined)
-	}
-	if !strings.Contains(joined, "url=https%3A%2F%2Fcdn.termai.cc%2Ff%2Fupload.png") {
-		t.Fatalf("remini must pass the CDN url: %s", joined)
+	if len(h.media.imageCaptions) != 1 || h.media.imageCaptions[0] != "Response Time: 1.2s" {
+		t.Fatalf("captions = %q, want the actual processing time", h.media.imageCaptions)
 	}
 	if len(h.msgr.replies) != 0 {
 		t.Errorf("remini should caption the image, not reply text: %v", h.msgr.replies)
 	}
+	if h.gets != 0 {
+		t.Fatalf("legacy provider GETs = %d, want 0", h.gets)
+	}
 }
 
-// TestReminiMalformedBodyFails proves a non-JSON / URL-less provider body is a
-// real failure (media failed, %w cause) and nothing is sent.
+// TestReminiWithoutProcessingTimeHasNoCaption: absent service metadata must not
+// fabricate a response-time caption.
+func TestReminiWithoutProcessingTimeHasNoCaption(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/image-edit" {
+			return rhinAPIBinaryResponse(r, http.StatusOK, "image/png", toolPNG()), nil
+		}
+		return h.routeRhinAPI(r), nil
+	}))
+	cc := h.cc("remini", ingest.MediaImage, "")
+	if err := h.m.reminiCmd()(context.Background(), cc); err != nil {
+		t.Fatalf("remini: %v", err)
+	}
+	if len(h.media.imageCaptions) != 1 || h.media.imageCaptions[0] != "" {
+		t.Fatalf("captions = %q, want empty when metadata is absent", h.media.imageCaptions)
+	}
+}
+
+// TestReminiMalformedBodyFails proves invalid/empty/error service responses are
+// real failures (media failed, %w cause) and nothing is sent.
 func TestReminiMalformedBodyFails(t *testing.T) {
-	for name, body := range map[string]string{
-		"not-json":  `<html>rate limited</html>`,
-		"no-url":    `{"data":{}}`,
-		"nil-data":  `{"data":null}`,
-		"empty-obj": `{}`,
-	} {
-		t.Run(name, func(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+	}{
+		{"not-json", http.StatusOK, "text/html", `<html>rate limited</html>`},
+		{"json-envelope", http.StatusOK, "application/json", `{"data":{}}`},
+		{"empty-binary", http.StatusOK, "image/png", ``},
+		{"error-status", http.StatusBadGateway, "application/json", `{"error":{"code":"upstream_unavailable","message":"SECRET"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newMediaToolsHarness(t)
-			h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-				if strings.Contains(rawURL, "/api/tools/remini") {
-					return []byte(body), nil
+			h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/v1/ai/image-edit" {
+					return &http.Response{
+						StatusCode: tc.status,
+						Header:     http.Header{"Content-Type": []string{tc.contentType}},
+						Body:       io.NopCloser(strings.NewReader(tc.body)),
+						Request:    r,
+					}, nil
 				}
-				return h.routeGet(rawURL)
-			}
+				return h.routeRhinAPI(r), nil
+			}))
 			cc := h.cc("remini", ingest.MediaImage, "")
 			err := h.m.reminiCmd()(context.Background(), cc)
 			requireNotUsage(t, err)
@@ -433,18 +484,16 @@ func TestReminiMalformedBodyFails(t *testing.T) {
 	}
 }
 
-// TestReminiProviderImageMustBeImage: a provider `url` that returns JSON must
-// never be sent as an image (magic-byte + decode validation).
+// TestReminiProviderImageMustBeImage: a service binary that is actually JSON
+// must never be sent as an image (magic-byte + decode validation).
 func TestReminiProviderImageMustBeImage(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		switch {
-		case strings.Contains(rawURL, "/api/tools/remini"):
-			return []byte(`{"data":{"url":"https://cdn.termai.cc/lies.json"}}`), nil
-		default:
-			return []byte(`{"error":"not an image"}`), nil
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/image-edit" {
+			return rhinAPIBinaryResponse(r, http.StatusOK, "image/png", []byte(`{"error":"not an image"}`)), nil
 		}
-	}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("remini", ingest.MediaImage, "")
 	err := h.m.reminiCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
@@ -466,26 +515,28 @@ func TestReminiSendFailurePreserved(t *testing.T) {
 	}
 }
 
-// TestReminiFetchErrorHidesKey: the seam error is sanitized before it reaches
-// the handler's wrapped error (no URL/query/key echo).
+// TestReminiFetchErrorHidesKey: a RhinAPI transport error keeps its cause
+// reachable through errors.Is while the rendered error never echoes the URL,
+// query or key.
 func TestReminiFetchErrorHidesKey(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "/api/tools/remini") {
-			return nil, &url.Error{Op: "Get", URL: rawURL, Err: errors.New("dial refused")}
+	boom := errors.New("dial refused")
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/image-edit" {
+			return nil, &url.Error{Op: "Get", URL: "http://rhinapi.test:8090/v1/ai/image-edit?key=test-xterm-key", Err: boom}
 		}
-		return h.routeGet(rawURL)
-	}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("remini", ingest.MediaImage, "")
 	err := h.m.reminiCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
-	for _, secret := range []string{"test-xterm-key", "key="} {
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want errors.Is the transport cause", err)
+	}
+	for _, secret := range []string{"test-xterm-key", "key=", "image-edit?"} {
 		if strings.Contains(err.Error(), secret) {
 			t.Fatalf("error leaked %q: %v", secret, err)
 		}
-	}
-	if !strings.Contains(err.Error(), "dial refused") {
-		t.Fatalf("error dropped the cause: %v", err)
 	}
 }
 
@@ -531,100 +582,78 @@ func TestEnhanceListReturnsUsageWithoutMediaOrProvider(t *testing.T) {
 	}
 }
 
-// TestEnhancePollSuccessAndModePassthrough proves the createTask → taskStatus
-// loop sends the provider output and forwards the exact mode.
-func TestEnhancePollSuccessAndModePassthrough(t *testing.T) {
+// TestEnhanceUsesRhinAPIImageEditAndModePassthrough proves the staged image is
+// sent to RhinAPI image-edit with the exact mode and the binary result is sent.
+func TestEnhanceUsesRhinAPIImageEditAndModePassthrough(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	var mode string
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "/api/tools/enhance/createTask") {
-			u, _ := url.Parse(rawURL)
-			mode = u.Query().Get("type")
-		}
-		return h.routeGet(rawURL)
-	}
 	cc := h.cc("enhance", ingest.MediaImage, "anix2")
 	if err := h.m.enhanceCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("enhance: %v", err)
 	}
-	if mode != "anix2" {
-		t.Fatalf("createTask type = %q, want anix2", mode)
+	if len(h.rhinRequests) != 2 ||
+		h.rhinRequests[0].Method != http.MethodPost || h.rhinRequests[0].Path != "/v1/tools/tourl" ||
+		h.rhinRequests[1].Method != http.MethodGet || h.rhinRequests[1].Path != "/v1/ai/image-edit" {
+		t.Fatalf("RhinAPI requests = %+v, want upload then image-edit", h.rhinRequests)
+	}
+	q := h.rhinRequests[1].query()
+	if q.Get("style") != "enhance" || q.Get("enhance_type") != "anix2" ||
+		q.Get("image_url") != "https://cdn.termai.cc/f/upload.png" {
+		t.Fatalf("image-edit query = %v, want style=enhance enhance_type=anix2 staged url", q)
+	}
+	if h.gets != 0 {
+		t.Fatalf("legacy provider GETs = %d, want 0", h.gets)
 	}
 	if len(h.media.images) != 1 {
 		t.Fatalf("images = %d, want 1", len(h.media.images))
 	}
 }
 
-// TestEnhancePollFailedAndExhausted proves both terminal poll outcomes are real
-// failures (media failed, no send), never a fabricated image.
-func TestEnhancePollFailedAndExhausted(t *testing.T) {
-	t.Run("task-failed", func(t *testing.T) {
-		h := newMediaToolsHarness(t)
-		h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-			if strings.Contains(rawURL, "/taskStatus") {
-				return []byte(`{"status":true,"task_status":"failed"}`), nil
-			}
-			return h.routeGet(rawURL)
+// TestEnhanceServiceFailureMarksMediaFailed proves a RhinAPI image-edit error
+// is a real failure (media failed, no send), preserving the typed service error.
+func TestEnhanceServiceFailureMarksMediaFailed(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/image-edit" {
+			return rhinAPIJSONResponse(r, http.StatusBadGateway,
+				`{"error":{"code":"upstream_unavailable","message":"SECRET","retryable":false,"outcome_unknown":true},"meta":{"request_id":"req-fail"}}`), nil
 		}
-		cc := h.cc("enhance", ingest.MediaImage, "")
-		err := h.m.enhanceCmd()(context.Background(), cc)
-		requireNotUsage(t, err)
-		if !cc.MediaFailed() || len(h.media.images) != 0 {
-			t.Fatalf("failed=%v images=%d", cc.MediaFailed(), len(h.media.images))
-		}
-	})
-	t.Run("still-processing", func(t *testing.T) {
-		h := newMediaToolsHarness(t)
-		h.m.enhanceMaxChecks = 2
-		checks := 0
-		h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-			if strings.Contains(rawURL, "/taskStatus") {
-				checks++
-				return []byte(`{"status":true,"task_status":"processing","progress":10}`), nil
-			}
-			return h.routeGet(rawURL)
-		}
-		cc := h.cc("enhance", ingest.MediaImage, "")
-		err := h.m.enhanceCmd()(context.Background(), cc)
-		requireNotUsage(t, err)
-		if checks != 2 {
-			t.Fatalf("status checks = %d, want the bounded 2", checks)
-		}
-		if !cc.MediaFailed() {
-			t.Error("exhausted poll must mark the media failed")
-		}
-	})
-	t.Run("status-false", func(t *testing.T) {
-		h := newMediaToolsHarness(t)
-		h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-			if strings.Contains(rawURL, "/taskStatus") {
-				return []byte(`{"status":false,"task_status":"failed"}`), nil
-			}
-			return h.routeGet(rawURL)
-		}
-		cc := h.cc("enhance", ingest.MediaImage, "")
-		requireNotUsage(t, h.m.enhanceCmd()(context.Background(), cc))
-	})
+		return h.routeRhinAPI(r), nil
+	}))
+	cc := h.cc("enhance", ingest.MediaImage, "")
+	err := h.m.enhanceCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	if !cc.MediaFailed() || len(h.media.images) != 0 {
+		t.Fatalf("failed=%v images=%d", cc.MediaFailed(), len(h.media.images))
+	}
+	var apiErr *rhinapi.Error
+	if !errors.As(err, &apiErr) || apiErr.OutcomeUnknown != true {
+		t.Fatalf("err = %v, want *rhinapi.Error preserving outcome_unknown", err)
+	}
+	if len(h.rhinRequests) != 2 {
+		t.Fatalf("RhinAPI calls = %d, want upload + one image-edit (no retry)", len(h.rhinRequests))
+	}
 }
 
-// TestEnhancePollCancelStopsImmediately: a canceled ctx ends the poll on the
-// next check and preserves context.Canceled (no detached sleep, no retry).
-func TestEnhancePollCancelStopsImmediately(t *testing.T) {
+// TestEnhanceCancelStopsImmediately: a canceled ctx ends the request and
+// preserves context.Canceled (no retry).
+func TestEnhanceCancelStopsImmediately(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	h.m.pollDelay = time.Hour // would hang if the cancel were not honored
-	h.m.enhanceMaxChecks = 40
 	ctx, cancel := context.WithCancel(context.Background())
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "/taskStatus") {
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/image-edit" {
 			cancel()
-			return []byte(`{"status":true,"task_status":"processing"}`), nil
+			return nil, r.Context().Err()
 		}
-		return h.routeGet(rawURL)
-	}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("enhance", ingest.MediaImage, "")
 	err := h.m.enhanceCmd()(ctx, cc)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(h.rhinRequests) != 2 || len(h.media.images) != 0 {
+		t.Fatalf("RhinAPI calls=%d images=%d, want upload+one canceled call and no send",
+			len(h.rhinRequests), len(h.media.images))
 	}
 }
 
@@ -645,9 +674,9 @@ func TestVideoEnhanceSuccess(t *testing.T) {
 }
 
 // TestVideoEnhanceResultFetchCap pins the numeric contract without allocating a
-// 100 MB slice: a 100 MB WA input and inline result, and a 200 MB result fetch
-// (the adapter then picks inline video vs document; the split itself is the
-// adapter's planMediaSend, proven by its own tests).
+// 100 MB slice: a 100 MB WA input and inline result, and a 200 MB service
+// response cap (the adapter then picks inline video vs document; the split
+// itself is the adapter's planMediaSend, proven by its own tests).
 func TestVideoEnhanceResultFetchCap(t *testing.T) {
 	if MaxInboundVideoBytes != 100_000_000 {
 		t.Fatalf("MaxInboundVideoBytes = %d, want 100000000", MaxInboundVideoBytes)
@@ -657,20 +686,16 @@ func TestVideoEnhanceResultFetchCap(t *testing.T) {
 			media.MaxInlineVideoBytes, media.MaxDownloadBytes)
 	}
 	h := newMediaToolsHarness(t)
-	var gotCap int64
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, maxBytes int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.HasSuffix(rawURL, ".mp4") {
-			gotCap = maxBytes
-			return toolVideo(), nil
-		}
-		return h.routeGet(rawURL)
-	}
 	cc := h.cc("vhd", ingest.MediaVideo, "")
 	if err := h.m.videoEnhanceCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("vhd: %v", err)
 	}
-	if gotCap != media.MaxDownloadBytes {
-		t.Fatalf("result fetch cap = %d, want %d", gotCap, media.MaxDownloadBytes)
+	if h.gets != 0 {
+		t.Fatalf("legacy provider GETs = %d, want 0 (service returns binary)", h.gets)
+	}
+	if len(h.rhinRequests) != 1 || h.rhinRequests[0].Method != http.MethodPost ||
+		h.rhinRequests[0].Path != "/v1/ai/video-enhance" {
+		t.Fatalf("RhinAPI requests = %+v, want one POST /v1/ai/video-enhance", h.rhinRequests)
 	}
 	if len(h.media.videos) != 1 || len(h.postBodies) != 1 {
 		t.Fatalf("videos=%d posts=%d, want one video send", len(h.media.videos), len(h.postBodies))
@@ -785,45 +810,59 @@ func TestVideoEnhanceNormalizedGroupVideo(t *testing.T) {
 	})
 }
 
-// TestVideoEnhanceTruncatedStreamFails: an EOF before any terminal event is a
-// real failure, never an empty/fabricated video send.
-func TestVideoEnhanceTruncatedStreamFails(t *testing.T) {
+// TestVideoEnhanceInvalidServiceResponseFails: a non-binary/empty service reply
+// is a real failure, never an empty/fabricated video send.
+func TestVideoEnhanceInvalidServiceResponseFails(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	h.m.postDo = func(*http.Request) (*http.Response, error) {
-		return jsonResponse(200, `{"status":"processing","progress":30}`), nil
-	}
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/video-enhance" {
+			return rhinAPIJSONResponse(r, http.StatusOK, `{"status":"processing","progress":30}`), nil
+		}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("vhd", ingest.MediaVideo, "")
 	err := h.m.videoEnhanceCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
-	if !strings.Contains(err.Error(), "without result") {
-		t.Fatalf("err = %v, want the honest no-result cause", err)
+	if !cc.MediaFailed() || len(h.media.videos) != 0 {
+		t.Fatalf("failed=%v videos=%d", cc.MediaFailed(), len(h.media.videos))
+	}
+	if len(h.rhinRequests) != 1 {
+		t.Fatalf("RhinAPI calls = %d, want one POST (no retry)", len(h.rhinRequests))
+	}
+}
+
+// TestVideoEnhanceRejectsNonVideoServiceBody: a binary response that is not a
+// video container is rejected before send.
+func TestVideoEnhanceRejectsNonVideoServiceBody(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/video-enhance" {
+			return rhinAPIBinaryResponse(r, http.StatusOK, "application/octet-stream", []byte("<html>not video secret</html>")), nil
+		}
+		return h.routeRhinAPI(r), nil
+	}))
+	cc := h.cc("vhd", ingest.MediaVideo, "")
+	err := h.m.videoEnhanceCmd()(context.Background(), cc)
+	note := vhdFailureNote(t, err)
+	if !strings.Contains(note.Note, "bukan video") || !note.ExplainNoop {
+		t.Fatalf("note = %+v, want non-video note", note)
 	}
 	if !cc.MediaFailed() || len(h.media.videos) != 0 {
 		t.Fatalf("failed=%v videos=%d", cc.MediaFailed(), len(h.media.videos))
 	}
 }
 
-// TestVideoEnhanceStreamLimiter: a body over the stream byte cap fails instead
-// of being silently truncated.
-func TestVideoEnhanceStreamLimiter(t *testing.T) {
-	h := newMediaToolsHarness(t)
-	h.m.postDo = func(*http.Request) (*http.Response, error) {
-		// One line per 32 bytes, well past the 8 MiB stream cap.
-		return jsonResponse(200, strings.Repeat(`{"status":"processing","progress":1}`+"\n", 400000)), nil
-	}
-	cc := h.cc("vhd", ingest.MediaVideo, "")
-	err := h.m.videoEnhanceCmd()(context.Background(), cc)
-	requireNotUsage(t, err)
-	if !strings.Contains(err.Error(), "exceeded") {
-		t.Fatalf("err = %v, want the byte-limit cause", err)
-	}
-}
-
-// TestVideoEnhanceProviderSendFailure: a failed keyed POST preserves its cause.
+// TestVideoEnhanceProviderSendFailure: a failed service POST preserves its
+// transport cause through the typed RhinAPI error.
 func TestVideoEnhanceProviderSendFailure(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	boom := errors.New("connection reset")
-	h.m.postDo = func(*http.Request) (*http.Response, error) { return nil, boom }
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/video-enhance" {
+			return nil, boom
+		}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("vhd", ingest.MediaVideo, "")
 	err := h.m.videoEnhanceCmd()(context.Background(), cc)
 	if !errors.Is(err, boom) {
@@ -1265,12 +1304,13 @@ func TestObjectDetectionCaptionMatchesV1(t *testing.T) {
 
 func TestObjectDetectionMissingURLFails(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "/object-detection") {
-			return []byte(`{"status":"ok","DetectedObjects":[]}`), nil
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/detect" {
+			return rhinAPIJSONResponse(r, http.StatusOK,
+				`{"data":{"mode":"object","status":"ok","items":[]},"meta":{"request_id":"req-no-url","provider":"termai"}}`), nil
 		}
-		return h.routeGet(rawURL)
-	}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("objectdetection", ingest.MediaImage, "")
 	err := h.m.objectDetectionCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
@@ -1295,14 +1335,19 @@ func TestImg2PromptRepliesText(t *testing.T) {
 
 func TestImg2PromptEmptyPromptFails(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "instant-describe") {
-			return []byte(`{"prompt":"  "}`), nil
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/image-text" {
+			return rhinAPIJSONResponse(r, http.StatusOK,
+				`{"data":{"text":"  ","mode":"prompt"},"meta":{"request_id":"req-empty","provider":"termai"}}`), nil
 		}
-		return h.routeGet(rawURL)
-	}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("img2prompt", ingest.MediaImage, "")
-	requireNotUsage(t, h.m.img2PromptCmd()(context.Background(), cc))
+	err := h.m.img2PromptCmd()(context.Background(), cc)
+	requireNotUsage(t, err)
+	if !cc.MediaFailed() || len(h.msgr.replies) != 0 {
+		t.Fatalf("failed=%v replies=%v", cc.MediaFailed(), h.msgr.replies)
+	}
 }
 
 // ── .whatmusic / .transcribe ───────────────────────────────────────────────
@@ -1360,9 +1405,12 @@ func TestTranscribeAcceptsEveryV1Shape(t *testing.T) {
 
 func TestTranscribeNonJSONFails(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	h.m.postDo = func(*http.Request) (*http.Response, error) {
-		return jsonResponse(200, `<html>rate limited</html>`), nil
-	}
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/audio" {
+			return rhinAPIJSONResponse(r, http.StatusOK, `<html>rate limited</html>`), nil
+		}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("transcribe", ingest.MediaAudio, "")
 	err := h.m.transcribeCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
@@ -1620,12 +1668,13 @@ func TestMediaToolsRedactsKeyInRenderedText(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	key := "test-xterm-key"
 	leaky := "desc mentions " + key + " and " + url.QueryEscape(key)
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "instant-describe") {
-			return []byte(`{"prompt":"` + leaky + `"}`), nil
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/image-text" {
+			return rhinAPIJSONResponse(r, http.StatusOK,
+				`{"data":{"text":"`+leaky+`","mode":"prompt"},"meta":{"request_id":"req-leak","provider":"termai"}}`), nil
 		}
-		return h.routeGet(rawURL)
-	}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("img2prompt", ingest.MediaImage, "")
 	if err := h.m.img2PromptCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("img2prompt: %v", err)
@@ -1643,12 +1692,14 @@ func TestMediaToolsRedactsKeyInObjectDetectionCaption(t *testing.T) {
 	captioner := &captionMedia{}
 	h.m.deps.Media = captioner
 	key := "test-xterm-key"
-	h.m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "/object-detection") {
-			return []byte(`{"status":"ok","url":"https://cdn.termai.cc/obj.png","DetectedObjects":[{"Label":"cat ` + key + `","Score":0.9,"Bounds":{}}]}`), nil
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/detect" {
+			return rhinAPIJSONResponse(r, http.StatusOK,
+				`{"data":{"mode":"object","status":"ok","image_url":"https://cdn.termai.cc/obj.png",`+
+					`"items":[{"label":"cat `+key+`","score":0.9,"bounds":{}}]},"meta":{"request_id":"req-leak","provider":"termai"}}`), nil
 		}
-		return h.routeGet(rawURL)
-	}
+		return h.routeRhinAPI(r), nil
+	}))
 	cc := h.cc("objectdetection", ingest.MediaImage, "")
 	if err := h.m.objectDetectionCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("objectdetection: %v", err)
@@ -1829,9 +1880,12 @@ func TestBratSendsStickerAndRequiresConfiguredKey(t *testing.T) {
 	}
 
 	empty := newMediaToolsHarness(t)
-	empty.m.u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		return nil, nil
-	}
+	empty.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/maker/brat" {
+			return rhinAPIBinaryResponse(r, http.StatusOK, "image/png", nil), nil
+		}
+		return empty.routeRhinAPI(r), nil
+	}))
 	cc = empty.cc("brat", ingest.MediaNone, "halo")
 	if err := empty.m.bratCmd()(context.Background(), cc); err == nil {
 		t.Fatal("empty provider body must fail, not send a blank image")
@@ -1962,19 +2016,25 @@ func TestMediaToolsHDAliasUsesReminiPrice(t *testing.T) {
 			// refund would leave the reserved cost unobservable).
 			DownloadMedia: fakeDownloader,
 			Env: &config.Env{
-				XTermAPIKey: "k", XTermAPIURL: "http://93.184.216.34", TermauCDNKey: "c",
+				XTermAPIKey: "k", XTermAPIURL: "http://93.184.216.34",
 			},
+			ProviderLookup: func(context.Context, string) ([]net.IP, error) {
+				return []net.IP{net.ParseIP("93.184.216.34")}, nil
+			},
+			RhinAPI: newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/tools/tourl":
+					return rhinAPIJSONResponse(r, http.StatusOK,
+						`{"data":{"url":"https://cdn.termai.cc/f/u.png","filename":"u.png","size":4},"meta":{"request_id":"req-upload","provider":"catbox"}}`), nil
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/ai/image-edit":
+					resp := rhinAPIBinaryResponse(r, http.StatusOK, "image/png", toolPNG())
+					resp.Header.Set("X-Rhin-Processing-Time", "1s")
+					return resp, nil
+				}
+				return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found","message":"unexpected"}}`), nil
+			})),
 		}
 		m := newMediaToolsRegistry(deps)
-		m.u.ud.fetchGet = func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-			if strings.Contains(rawURL, "/api/tools/remini") {
-				return []byte(`{"data":{"url":"https://cdn.termai.cc/r.png","run_Time":"1s"}}`), nil
-			}
-			return toolPNG(), nil
-		}
-		m.u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
-			return []byte(`{"path":"https://cdn.termai.cc/f/u.png"}`), nil
-		}
 		reg := dispatch.NewRegistry()
 		if err := registerMediaToolsSpecs(reg, m); err != nil {
 			t.Fatalf("register: %v", err)
@@ -2022,39 +2082,6 @@ func TestParseReminiEnvelope(t *testing.T) {
 	u, rt, err := parseRemini([]byte(`{"data":{"url":"https://x/y.png","run_Time":"2.5s"}}`))
 	if err != nil || u != "https://x/y.png" || rt != "2.5s" {
 		t.Fatalf("parseRemini = (%q,%q,%v)", u, rt, err)
-	}
-}
-
-func TestParseEnhanceCreateAndStatus(t *testing.T) {
-	task, err := parseEnhanceCreate([]byte(`{"status":true,"id":"abc"}`))
-	if err != nil || task.ID != "abc" {
-		t.Fatalf("create = (%+v,%v)", task, err)
-	}
-	// A rejected create must NOT surface the raw CHT (it can echo the key).
-	secret := "key-ea4ff-leak in cht"
-	_, err = parseEnhanceCreate([]byte(`{"status":false,"cht":"` + secret + `"}`))
-	if err == nil {
-		t.Fatal("status:false must fail")
-	}
-	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "ea4ff") {
-		t.Fatalf("create error leaked the provider CHT: %v", err)
-	}
-	if _, err := parseEnhanceCreate([]byte(`{"status":true}`)); err == nil {
-		t.Fatal("missing id must fail")
-	}
-	st, err := parseEnhanceStatus([]byte(`{"status":true,"task_status":"DONE","output":"https://x/o.png","progress":100}`))
-	if err != nil || st.TaskStatus != "done" || st.Output != "https://x/o.png" {
-		t.Fatalf("status = (%+v,%v)", st, err)
-	}
-}
-
-func TestParseDataURLEnvelope(t *testing.T) {
-	u, err := parseDataURLEnvelope([]byte(`{"data":{"url":"https://x/n.png"}}`))
-	if err != nil || u != "https://x/n.png" {
-		t.Fatalf("= (%q,%v)", u, err)
-	}
-	if _, err := parseDataURLEnvelope([]byte(`{"data":null}`)); err == nil {
-		t.Fatal("nil data must fail")
 	}
 }
 

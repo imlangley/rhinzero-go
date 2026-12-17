@@ -34,6 +34,27 @@ var noCompatibleReason = map[string]string{
 	"resetlink":  "role-gated group mutation, terminal",
 }
 
+func init() {
+	const reason = "RhinAPI terminal chat delivery; no compatible artifact/ref contract declared"
+	for _, source := range []string{
+		"rhinapi_stalk", "rhinapi_cari", "rhinapi_carivideo", "rhinapi_kbbi", "rhinapi_carigambar",
+		"rhinapi_catalog_anime", "rhinapi_catalog_komik", "rhinapi_catalog_film", "rhinapi_catalog_drama",
+		"rhinapi_mlbbapi", "rhinapi_gameapi", "rhinapi_kuis", "rhinapi_jawab", "rhinapi_batalkuis",
+		"rhinapi_info_cuaca", "rhinapi_info_gempa", "rhinapi_info_libur", "rhinapi_info_krl", "rhinapi_info_tv",
+		"rhinapi_info_berita", "rhinapi_info_shalat", "rhinapi_info_quran", "rhinapi_info_hadis",
+		"rhinapi_info_kitab", "rhinapi_info_islami", "rhinapi_info_lokasi", "rhinapi_info_bola",
+		"rhinapi_info_kripto", "rhinapi_info_primbon", "rhinapi_info_radio", "rhinapi_info_random",
+		"rhinapi_info_whois", "rhinapi_info_aksara", "rhinapi_info_qr",
+		"rhinapi_media_ocr", "rhinapi_media_describe", "rhinapi_media_translate", "rhinapi_media_detect_text",
+		"rhinapi_media_colorize", "rhinapi_media_unblur", "rhinapi_media_clay", "rhinapi_media_zombie",
+		"rhinapi_media_baby", "rhinapi_media_editfilter", "rhinapi_media_compress_video",
+		"rhinapi_media_subtitle_youtube", "rhinapi_media_canvas", "rhinapi_media_igqc", "rhinapi_media_ttqc",
+		"rhinapi_media_textpro", "rhinapi_media_photooxy", "rhinapi_media_ephoto360", "rhinapi_threads",
+	} {
+		noCompatibleReason[source] = reason
+	}
+}
+
 func TestCompositionMatrixCoverage(t *testing.T) {
 	// Every consumer/producer kind must be a known artifact kind.
 	for _, d := range All() {

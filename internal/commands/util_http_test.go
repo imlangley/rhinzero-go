@@ -22,6 +22,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -102,73 +103,8 @@ func TestIsAudioBytes(t *testing.T) {
 }
 
 // ── upload extension + filename derivation ──────────────────────────────────
-func TestUploadExtUsesActualBytes(t *testing.T) {
-	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 32)...)
-	if ext, mime := uploadExt(png); ext != "png" || mime != "image/png" {
-		t.Errorf("uploadExt(png) = (%q,%q)", ext, mime)
-	}
-	// A claimed MIME the bytes do not support must not produce a real ext.
-	if ext, _ := uploadExt([]byte("<html>")); ext != "" {
-		t.Errorf("uploadExt(html) ext = %q, want empty (falls back to bin)", ext)
-	}
-}
-
-func TestBoundedUploadNameCaps(t *testing.T) {
-	if got := boundedUploadName("file", "png"); got != "file.png" {
-		t.Errorf("boundedUploadName = %q", got)
-	}
-	long := strings.Repeat("A", 500)
-	if got := boundedUploadName(long, "mp4"); len(got) > 64 {
-		t.Errorf("boundedUploadName len = %d, want <= 64", len(got))
-	}
-	if got := boundedUploadName("", "bin"); got != "file.bin" {
-		t.Errorf("empty hint = %q, want file.bin", got)
-	}
-}
-
-// TestUploadFilenamesMatchV1: catbox/tmpfiles send "<unix-ms>.<ext>"; the
-// Termai CDN sends "file.<ext>" (v1 uploaders).
-func TestUploadFilenamesMatchV1(t *testing.T) {
-	check := func(provider, wantPrefix string, exact bool) {
-		u, _, msgr := newTestUtilDeps(t)
-		var seen string
-		u.ud.fetchPostForm = func(_ context.Context, _ string, f *formBody) ([]byte, error) {
-			for _, fld := range f.Fields {
-				if fld.FileName != "" {
-					seen = fld.FileName
-				}
-			}
-			switch provider {
-			case "catbox":
-				return []byte("https://catbox.moe/x.png"), nil
-			case "tmpfiles":
-				return []byte(`{"data":{"url":"https://tmpfiles.org/1/x.png"}}`), nil
-			default:
-				return []byte(`{"path":"https://c.termai.cc/f/x.png"}`), nil
-			}
-		}
-		if provider == "termaicdn" {
-			u.deps.Env = &config.Env{TermauCDNKey: "k"}
-		}
-		env := ingest.Envelope{ChatJID: "c", Command: provider, Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
-		cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
-		if err := u.uploadCmd(provider)(context.Background(), cc); err != nil {
-			t.Fatalf("%s: %v", provider, err)
-		}
-		if exact {
-			if seen != wantPrefix {
-				t.Errorf("%s filename = %q, want %q", provider, seen, wantPrefix)
-			}
-			return
-		}
-		if !strings.HasSuffix(seen, wantPrefix) {
-			t.Errorf("%s filename = %q, want suffix %q", provider, seen, wantPrefix)
-		}
-	}
-	check("termaicdn", "file.png", true)
-	check("catbox", ".png", false)
-	check("tmpfiles", ".png", false)
-}
+// Removed with the legacy multipart uploader: RhinAPI tools.tourl receives raw
+// bytes and derives the stored filename itself.
 
 // ── multipart body cap + cross-host 307/308 refusal ─────────────────────────
 
@@ -313,42 +249,50 @@ func TestGttsSendsNormalAudioNotPtt(t *testing.T) {
 	}
 }
 
-// TestTermaiCDNUsesOwnKeyWithoutXTerm: v1 getTermaiCdnKey reads only
-// TERMAI_CDN_KEY; uploading must not require XTERM_API_KEY.
-func TestTermaiCDNUsesOwnKeyWithoutXTerm(t *testing.T) {
+// TestTermaiCDNUsesRhinAPIWithoutLegacyKey: the upload aliases require no
+// TERMAI_CDN_KEY/XTERM_API_KEY; one raw POST goes to RhinAPI tools.tourl.
+func TestTermaiCDNUsesRhinAPIWithoutLegacyKey(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.deps.Env = &config.Env{TermauCDNKey: "cdn-key"} // XTermAPIKey deliberately empty
-	var gotKey string
-	u.ud.fetchPostForm = func(_ context.Context, url string, _ *formBody) ([]byte, error) {
-		if i := strings.Index(url, "key="); i >= 0 {
-			gotKey = url[i+len("key="):]
-		}
-		return []byte(`{"path":"https://c.termai.cc/f/x.png"}`), nil
+	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
+		t.Error("legacy multipart uploader must not be called")
+		return nil, errors.New("legacy")
 	}
+	var gotPath, gotQuery string
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		return rhinAPIJSONResponse(r, http.StatusOK,
+			`{"data":{"url":"https://93.184.216.34/f/x.png","filename":"x.png","size":3},"meta":{"request_id":"req","provider":"tmpfiles"}}`), nil
+	}))
 	env := ingest.Envelope{ChatJID: "c", Command: "tourl", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
 	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
 	if err := u.uploadCmd("termaicdn")(context.Background(), cc); err != nil {
 		t.Fatalf("termaicdn: %v", err)
 	}
-	if gotKey != "cdn-key" {
-		t.Fatalf("cdn key = %q, want cdn-key (XTerm must not gate it)", gotKey)
+	if gotPath != "/v1/tools/tourl" || gotQuery != "" {
+		t.Fatalf("upload request path=%q query=%q, want /v1/tools/tourl without key query", gotPath, gotQuery)
 	}
-	if got := msgr.replies[len(msgr.replies)-1]; got != "https://c.termai.cc/f/x.png" {
-		t.Fatalf("reply = %q", got)
+	out := msgr.replies[len(msgr.replies)-1]
+	if !strings.Contains(out, "https://93.184.216.34/f/x.png") || !strings.Contains(out, "tmpfiles") {
+		t.Fatalf("reply = %q, want URL + actual provider", out)
 	}
 }
 
-// TestLyricsParsesStatusDataEnvelope: v1 search.js:813 + services/lyrics.js
-// read the {status, data:{...}} envelope; root-level fields must NOT render.
+// TestLyricsParsesStatusDataEnvelope: the .lyrics command now reads the
+// canonical RhinAPI GET /v1/search/lyrics envelope through the injected client;
+// the old xterm fetch seam must not be used.
 func TestLyricsParsesStatusDataEnvelope(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.deps.Env = &config.Env{XTermAPIKey: "k"}
-	u.ud.fetchGet = func(_ context.Context, url string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if !strings.Contains(url, "/api/search/lyrics?query=") {
-			t.Fatalf("lyrics url = %q", url)
-		}
-		return []byte(`{"status":true,"data":{"track_name":"Lagu","artist_name":"Artis","track_length":125,"lyrics":"la la"}}`), nil
+	u.deps.Env = &config.Env{XTermAPIKey: "xterm-must-not-be-used"}
+	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		t.Error("legacy xterm lyrics fetch must not be called")
+		return nil, errors.New("xterm fallback")
 	}
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/v1/search/lyrics" || r.URL.Query().Get("q") != "Lagu Artis" {
+			t.Errorf("lyrics request = %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"title":"Lagu","artist":"Artis","text":"la la","fields":{"track_length":125}},"meta":{"request_id":"req-lyrics"}}`), nil
+	}))
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "Lagu Artis"}, Reply: msgr}
 	if err := u.lyricsCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("lyrics: %v", err)
@@ -359,17 +303,25 @@ func TestLyricsParsesStatusDataEnvelope(t *testing.T) {
 	}
 }
 
-// TestLyricsFlatBodyRejected: a flat body (old wrong shape) must not render.
+// TestLyricsFlatBodyRejected: a flat body (old wrong shape) must not render and
+// must preserve the client's bad-envelope error instead of becoming NotFound.
 func TestLyricsFlatBodyRejected(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.deps.Env = &config.Env{XTermAPIKey: "k"}
-	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		return []byte(`{"status":true,"track_name":"Lagu","lyrics":"la la"}`), nil
-	}
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"status":true,"track_name":"Lagu","lyrics":"la la"}`), nil
+	}))
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "x"}, Reply: msgr}
 	err := u.lyricsCmd()(context.Background(), cc)
-	if !isUsageErr(err, "ga nemu liriknya") {
-		t.Fatalf("flat lyrics body err = %v, want usage not-found", err)
+	var apiErr *rhinapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != "invalid_response" {
+		t.Fatalf("flat lyrics body err = %v, want preserved invalid_response *rhinapi.Error", err)
+	}
+	var ue *dispatch.UsageError
+	if errors.As(err, &ue) {
+		t.Fatalf("flat lyrics body masked as UsageError: %v", err)
+	}
+	if len(msgr.replies) != 0 {
+		t.Fatalf("flat lyrics body rendered replies: %v", msgr.replies)
 	}
 }
 
@@ -721,10 +673,9 @@ func TestHTTPPostFormPropagatesContextCause(t *testing.T) {
 // cancellation, not a "no lyrics found" usage miss; the ctx cause must survive.
 func TestLyricsCanceledContextNotMaskedAsNotFound(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.deps.Env = &config.Env{XTermAPIKey: "k"}
-	u.ud.fetchGet = func(ctx context.Context, _ string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		return nil, ctx.Err()
-	}
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, r.Context().Err()
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "x"}, Reply: msgr}
@@ -732,20 +683,31 @@ func TestLyricsCanceledContextNotMaskedAsNotFound(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want errors.Is context.Canceled (not a usage miss)", err)
 	}
+	var ue *dispatch.UsageError
+	if errors.As(err, &ue) {
+		t.Fatalf("canceled lyrics masked as UsageError: %v", err)
+	}
+	if len(msgr.replies) != 0 {
+		t.Fatalf("canceled lyrics rendered replies: %v", msgr.replies)
+	}
 }
 
-// TestUploadProviderErrorWrapped: a provider fetch failure from the POST seam
-// is returned wrapped (%w) so the dispatcher keeps the cause, never a bare err.
+// TestUploadProviderErrorWrapped: a RhinAPI transport failure from the POST is
+// returned wrapped (%w) so the dispatcher keeps the typed cause/OutcomeUnknown.
 func TestUploadProviderErrorWrapped(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	boom := errors.New("dial refused")
-	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, boom
-	}
+	}))
 	env := ingest.Envelope{ChatJID: "c", Command: "catbox", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
 	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
 	err := u.uploadCmd("catbox")(context.Background(), cc)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want errors.Is the provider cause", err)
+	}
+	var apiErr *rhinapi.Error
+	if !errors.As(err, &apiErr) || !apiErr.OutcomeUnknown {
+		t.Fatalf("err = %v, want preserved *rhinapi.Error with OutcomeUnknown", err)
 	}
 }

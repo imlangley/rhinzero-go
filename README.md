@@ -36,6 +36,30 @@ make build
 
 Check `./dist/rhinzero -version`, or hit `http://localhost:8080/health` once running.
 
+### RhinAPI integration
+
+`RHINAPI_BASE_URL` and `RHINAPI_API_KEY` configure the standalone capability
+gateway, independently of RhinAI's `RHIN_API_BASE_URL` / `RHIN_API_KEY`. Set the
+gateway URL explicitly; neither its URL nor its key inherits another provider's
+settings. A blank URL disables the gateway without a startup network probe.
+The key is optional only when the gateway itself permits keyless access; use
+authenticated HTTPS for remote access or a trusted same-host loopback endpoint.
+
+Lyrics commands and the AI `search_lyrics` tool share the gateway client, as do
+the unified upload aliases, supported downloader fallbacks, media tools, TTS,
+public search, stalk/catalog/info utilities, quiz/game data, and Threads
+delivery. Upload replies name the actual provider; `.catbox` and `.tmpfiles`
+no longer select a particular host. Saved quoted-audio URLs require a known
+durable provider.
+
+RhinAI stays primary for web search and image generation/editing. RhinAPI is a
+compatible fallback, not a second generation attempt after an ambiguous failure.
+Unsupported semantic options skip that fallback. Chat remains RhinAI-only, and
+web fetch keeps its existing implementation. Each integrated route keeps its
+explicit tariff and existing local fallback/guard contract. Client calls are
+bounded, cancellable, do not retry automatically, and never follow redirects
+carrying credentials.
+
 ### Cross-compile (Linux/amd64, static)
 
 ```bash

@@ -10,24 +10,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 	"unicode/utf16"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/xterm"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-// uploadUnavailableHint is the regular-member copy when the upload provider
-// credential is absent. It names the feature, never the env variable.
+// uploadUnavailableHint is the regular-member copy when the upload service is
+// absent/unconfigured. It names the feature, never the env variable.
 const uploadUnavailableHint = "fitur upload ini belum aktif. hubungi owner buat mengaktifkannya."
 
 // utilDeps is the per-handler fetch seam: tests override the func fields,
@@ -86,11 +85,11 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "ssweb", Category: "download", AllowReaction: true,
 			Description: "Screenshot halaman web", Handler: u.ssCmd()},
 		{Name: "tourl", Aliases: []string{"termaicdn", "upload", "cdn"}, Category: "utility", AllowReaction: true,
-			Description: "Upload media jadi link (Termai CDN)", Handler: u.uploadCmd("termaicdn")},
+			Description: "Upload media jadi link", Handler: u.uploadCmd("termaicdn")},
 		{Name: "catbox", Category: "utility",
-			Description: "Upload media ke catbox", Handler: u.uploadCmd("catbox")},
+			Description: "Upload media jadi link", Handler: u.uploadCmd("catbox")},
 		{Name: "tmpfile", Aliases: []string{"tmpfiles"}, Category: "utility",
-			Description: "Upload media ke temporary link", Handler: u.uploadCmd("tmpfiles")},
+			Description: "Upload media jadi link", Handler: u.uploadCmd("tmpfiles")},
 		{Name: "emojimix", Category: "media",
 			Description: "Gabungin dua emoji jadi sticker", Handler: u.emojiMixCmd()},
 		{Name: "gtts", Category: "utility",
@@ -161,27 +160,42 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 	}
 }
 
-// ── uploaders: .tourl (Termai CDN), .catbox, .tmpfile/.tmpfiles ─────────────
+// ── uploaders: .tourl/.termaicdn/.upload/.cdn, .catbox, .tmpfile/.tmpfiles ──
+
+const (
+	// uploadServiceMaxInput mirrors RhinAPI tools.tourl's 64 MiB upload cap.
+	uploadServiceMaxInput  = 64 << 20
+	uploadServiceMaxOutput = 1 << 20
+)
+
+// uploadResult is the canonical RhinAPI tools.tourl result plus the actual
+// provider reported by the service meta.
+type uploadResult struct {
+	URL      string
+	Provider string
+	Filename string
+	Size     int64
+}
 
 func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 	usages := map[string]string{
 		"termaicdn": usageText("rhin bakal ubah media kamu jadi link",
-			[]string{".tourl (reply media)"}, []string{".termaicdn (reply media)"}),
-		"catbox": usageText("rhin bakal upload media kamu ke catbox",
+			[]string{".tourl (reply media)"}, []string{".termaicdn (reply media)", ".upload (reply media)", ".cdn (reply media)"}),
+		"catbox": usageText("rhin bakal ubah media kamu jadi link",
 			[]string{".catbox (reply media)"}, nil),
-		"tmpfiles": usageText("rhin bakal upload file kamu ke temporary link",
+		"tmpfiles": usageText("rhin bakal ubah media kamu jadi link",
 			[]string{".tmpfiles (reply media)"}, []string{".tmpfile (reply media)"}),
 	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
-		if !hasMedia || u.deps.DownloadMedia == nil {
+		if !hasMedia || u.deps == nil || u.deps.DownloadMedia == nil {
 			return &dispatch.UsageError{Message: usages[provider]}
 		}
-		if provider == "termaicdn" && u.termaiCDNKey() == "" {
+		if u.deps.RhinAPI == nil {
 			return &dispatch.UsageError{Message: uploadUnavailableHint}
 		}
-		data, mimeType, err := u.deps.DownloadMedia(ctx, env)
+		data, _, err := u.deps.DownloadMedia(ctx, env)
 		if err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("%s media download: %w", provider, err)
@@ -190,153 +204,93 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("%s: empty media", provider)
 		}
-		link, err := u.upload(ctx, provider, data, mimeType)
+		res, err := rhinAPIUpload(ctx, u.deps, data)
 		if err != nil {
+			var usage *dispatch.UsageError
+			if errors.As(err, &usage) {
+				return err
+			}
 			cc.MarkMediaFailed()
 			return fmt.Errorf("%s upload: %w", provider, err)
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, link)
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
+			fmt.Sprintf("%s\nprovider: %s", res.URL, uploadProviderLabel(res.Provider)))
 	}
 }
 
-// upload drives one provider (v1 toolkit/uploaders/*.js). The extension comes
-// from the bytes themselves (http.DetectContentType), never the caller's MIME
-// claim, and the uploaded filename is bounded — v1 file-type also sniffs the
-// buffer rather than trusting the message metadata.
-func (u *utilRegistry) upload(ctx context.Context, provider string, data []byte, mimeType string) (string, error) {
-	ext, sniffed := uploadExt(data)
-	if ext == "" {
-		ext = "bin"
+// upload keeps the staging helper signature; the legacy provider argument no
+// longer selects a host, every caller uses the shared RhinAPI tools.tourl.
+func (u *utilRegistry) upload(ctx context.Context, _ string, data []byte, _ string) (string, error) {
+	res, err := rhinAPIUpload(ctx, u.deps, data)
+	if err != nil {
+		return "", err
 	}
-	// Prefer the sniffed MIME for the blob part; fall back to the envelope's.
-	partMime := sniffed
-	if partMime == "" {
-		partMime = mimeType
-	}
-	// v1 filenames: catbox/tmpFiles use "<unix-ms>.<ext>" (new Date()*1), the
-	// Termai CDN uses "file.<ext>". No caller text is ever part of the name.
-	stampedName := boundedUploadName(fmt.Sprintf("%d", time.Now().UnixMilli()), ext)
-	filetName := boundedUploadName("file", ext)
-	switch provider {
-	case "catbox":
-		// v1: POST https://catbox.moe/user/api.php, fields fileToUpload +
-		// reqtype=fileupload; response is the plain URL.
-		form := &formBody{Fields: []formField{
-			{Name: "fileToUpload", FileName: stampedName, MimeType: partMime, Data: data},
-			{Name: "reqtype", FileName: "", MimeType: "", Data: []byte("fileupload")},
-		}}
-		out, err := u.ud.fetchPostForm(ctx, "https://catbox.moe/user/api.php", form)
-		if err != nil {
-			return "", fmt.Errorf("catbox request: %w", err)
-		}
-		link := strings.TrimSpace(string(out))
-		if link == "" || link == "failed" {
-			return "", fmt.Errorf("catbox returned no url")
-		}
-		return link, nil
-	case "tmpfiles":
-		// v1: POST https://tmpfiles.org/api/v1/upload, field file; the
-		// response JSON data.url gets s.org/ → s.org/dl/.
-		form := &formBody{Fields: []formField{
-			{Name: "file", FileName: stampedName, MimeType: partMime, Data: data},
-		}}
-		out, err := u.ud.fetchPostForm(ctx, "https://tmpfiles.org/api/v1/upload", form)
-		if err != nil {
-			return "", fmt.Errorf("tmpfiles request: %w", err)
-		}
-		var payload struct {
-			Data struct {
-				URL string `json:"url"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(out, &payload); err != nil {
-			return "", fmt.Errorf("tmpfiles response: %w", err)
-		}
-		if payload.Data.URL == "" {
-			return "", fmt.Errorf("tmpfiles returned no url")
-		}
-		return strings.Replace(payload.Data.URL, "s.org/", "s.org/dl/", 1), nil
-	default: // termaicdn
-		// v1 toolkit/uploaders/cdnTermai.js: POST
-		// https://c.termai.cc/api/upload?key=<key>, field file named
-		// "file.<ext>"; the key comes ONLY from TERMAI_CDN_KEY
-		// (getTermaiCdnKey throws missing_termai_cdn_key otherwise); the
-		// response JSON has a path field (the URL).
-		cdnKey := u.termaiCDNKey()
-		if cdnKey == "" {
-			return "", &dispatch.UsageError{Message: uploadUnavailableHint}
-		}
-		form := &formBody{Fields: []formField{
-			{Name: "file", FileName: filetName, MimeType: partMime, Data: data},
-		}}
-		out, err := u.ud.fetchPostForm(ctx, "https://c.termai.cc/api/upload?key="+url.QueryEscape(cdnKey), form)
-		if err != nil {
-			return "", fmt.Errorf("termaicdn request: %w", err)
-		}
-		var payload struct {
-			Path string `json:"path"`
-		}
-		if err := json.Unmarshal(out, &payload); err != nil {
-			return "", fmt.Errorf("termaicdn response: %w", err)
-		}
-		if payload.Path == "" {
-			return "", fmt.Errorf("termaicdn returned no path")
-		}
-		return payload.Path, nil
-	}
+	return res.URL, nil
 }
 
-// termaiCDNKey resolves the Termai CDN upload key on its own (v1
-// getTermaiCdnKey reads only TERMAI_CDN_KEY from the environment). It is a
-// separate credential from the XTerm API key and must not be gated on XTerm
-// being configured.
-func (u *utilRegistry) termaiCDNKey() string {
-	if u.deps.Env == nil {
-		return ""
+// rhinAPIUpload performs one bounded raw POST to RhinAPI tools.tourl. It never
+// retries or falls back after the POST; typed service errors keep their cause
+// and outcome_unknown, and a result URL that fails the public-HTTPS guard is a
+// terminal error after that one POST.
+func rhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, error) {
+	if deps == nil || deps.RhinAPI == nil {
+		return uploadResult{}, &dispatch.UsageError{Message: uploadUnavailableHint}
 	}
-	return strings.TrimSpace(u.deps.Env.TermauCDNKey)
+	if len(data) == 0 {
+		return uploadResult{}, errors.New("upload: media kosong")
+	}
+	if int64(len(data)) > uploadServiceMaxInput {
+		return uploadResult{}, fmt.Errorf("upload: %w", media.TooLarge(uint64(len(data)), uploadServiceMaxInput))
+	}
+	// Actual generative/POST attempt starts next; a same-message redelivery
+	// after any failure must not replay the upload.
+	dispatch.MarkNoRetry(ctx)
+	var payload struct {
+		URL      string `json:"url"`
+		Filename string `json:"filename"`
+		Size     int64  `json:"size"`
+	}
+	meta, err := deps.RhinAPI.Post(ctx, "/v1/tools/tourl", nil, data, uploadServiceMaxInput, uploadServiceMaxOutput, &payload)
+	if err != nil {
+		if errors.Is(err, rhinapi.ErrNotConfigured) {
+			return uploadResult{}, &dispatch.UsageError{Message: uploadUnavailableHint}
+		}
+		return uploadResult{}, err
+	}
+	rawURL := strings.TrimSpace(payload.URL)
+	if rawURL == "" {
+		return uploadResult{}, errors.New("upload: layanan tidak mengembalikan URL")
+	}
+	cleaned, err := validatePublicToolURL(ctx, deps.ProviderLookup, rawURL)
+	if err != nil {
+		return uploadResult{}, fmt.Errorf("upload: hasil provider tidak valid: %w", err)
+	}
+	parsed, err := url.Parse(cleaned)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
+		return uploadResult{}, errors.New("upload: hasil provider bukan URL HTTPS publik")
+	}
+	return uploadResult{
+		URL:      cleaned,
+		Provider: strings.TrimSpace(meta.Provider),
+		Filename: strings.TrimSpace(payload.Filename),
+		Size:     payload.Size,
+	}, nil
 }
 
-// uploadExt maps sniffed bytes to an extension + MIME. Only the formats the
-// uploaders actually receive map to a real extension; anything else falls back
-// to a generic binary name.
-func uploadExt(data []byte) (ext, mimeType string) {
-	switch http.DetectContentType(data) {
-	case "image/png":
-		return "png", "image/png"
-	case "image/jpeg":
-		return "jpg", "image/jpeg"
-	case "image/gif":
-		return "gif", "image/gif"
-	case "image/webp":
-		return "webp", "image/webp"
-	case "video/mp4":
-		return "mp4", "video/mp4"
-	case "audio/mpeg":
-		return "mp3", "audio/mpeg"
-	case "audio/wave", "audio/x-wav":
-		return "wav", "audio/wav"
-	case "application/ogg":
-		return "ogg", "audio/ogg"
-	case "application/pdf":
-		return "pdf", "application/pdf"
+func uploadProviderLabel(provider string) string {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return "unknown"
 	}
-	return "", ""
+	return provider
 }
 
-// boundedUploadName caps the multipart filename so a megabyte of provider/user
-// text can never become a multipart header. Trust boundary: only the extension
-// (never caller text) reaches it.
-func boundedUploadName(hint, ext string) string {
-	if hint == "" {
-		hint = "file"
+func isHTTPSPublicURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
 	}
-	const max = 64
-	name := hint + "." + ext
-	if len(name) > max {
-		name = name[:max]
-	}
-	return name
+	return strings.EqualFold(u.Scheme, "https")
 }
 
 // ── .emojimix / .mix — tenor emoji kitchen (v1 maker.js:870). ───────────────
@@ -636,10 +590,10 @@ func isAudioBytes(data []byte) bool {
 	return false
 }
 
-// ── .lyrics / .lirik — Termai lyrics search (v1 search.js:792). ─────────────
+// ── .lyrics / .lirik — RhinAPI lyrics search ────────────────────────────────
 
-// lyricsTrack is the subset of the v1 lyrics envelope surfaced by both the
-// .lyrics card and the AI search_lyrics tool.
+// lyricsTrack is the subset of the lyrics result surfaced by both the .lyrics
+// card and the AI search_lyrics tool (canonical RhinAPI TextResult shape).
 type lyricsTrack struct {
 	TrackName        string `json:"track_name"`
 	ArtistName       string `json:"artist_name"`
@@ -654,34 +608,55 @@ type lyricsTrack struct {
 // transport/credential failure so the AI tool can stay honest.
 var errLyricsNotFound = errors.New("lyrics: not found")
 
-// errLyricsUnconfigured marks a missing xterm credential. The user-facing copy
-// names the feature, not the env variable.
+// errLyricsUnconfigured marks a missing RhinAPI lyrics backend. The user-facing
+// copy names the feature, not the env variable.
 var errLyricsUnconfigured = errors.New("lyrics: layanan lirik belum dikonfigurasi")
 
-// fetchLyrics is one bounded Termai lyrics lookup (v1 search.js:792). The
-// envelope is {status, data}; anything without status:true and data is a miss.
+// fetchLyrics is one bounded RhinAPI GET /v1/search/lyrics lookup. Bad
+// envelopes, transport failures and typed service errors keep their original
+// type/cause; only a real empty text or typed not_found becomes errLyricsNotFound.
 func (u *utilRegistry) fetchLyrics(ctx context.Context, query string) (lyricsTrack, error) {
-	base, key, ok := u.xterm()
-	if !ok {
+	if u.deps == nil || u.deps.RhinAPI == nil {
 		return lyricsTrack{}, errLyricsUnconfigured
 	}
-	api := base + "/api/search/lyrics?query=" + url.QueryEscape(query) + "&key=" + url.QueryEscape(key)
-	out, err := u.ud.fetchGet(ctx, api, 1<<20, nil)
+	var data struct {
+		Title     string `json:"title"`
+		Artist    string `json:"artist"`
+		Text      string `json:"text"`
+		SourceURL string `json:"source_url"`
+		Fields    struct {
+			AlbumName        string `json:"album_name"`
+			FirstReleaseDate string `json:"first_release_date"`
+			TrackLength      int    `json:"track_length"`
+		} `json:"fields"`
+	}
+	_, err := u.deps.RhinAPI.Get(ctx, "/v1/search/lyrics", url.Values{"q": {query}}, 1<<20, &data)
 	if err != nil {
+		if errors.Is(err, rhinapi.ErrNotConfigured) {
+			return lyricsTrack{}, errLyricsUnconfigured
+		}
+		var apiErr *rhinapi.Error
+		if errors.As(err, &apiErr) && apiErr.Code == "not_found" {
+			return lyricsTrack{}, errLyricsNotFound
+		}
 		return lyricsTrack{}, err
 	}
-	var data struct {
-		Status bool         `json:"status"`
-		Data   *lyricsTrack `json:"data"`
-	}
-	if err := json.Unmarshal(out, &data); err != nil || !data.Status || data.Data == nil {
+	if strings.TrimSpace(data.Text) == "" {
 		return lyricsTrack{}, errLyricsNotFound
 	}
-	return *data.Data, nil
+	return lyricsTrack{
+		TrackName:        data.Title,
+		ArtistName:       data.Artist,
+		AlbumName:        data.Fields.AlbumName,
+		FirstReleaseDate: data.Fields.FirstReleaseDate,
+		TrackLength:      data.Fields.TrackLength,
+		TrackShareURL:    data.SourceURL,
+		Lyrics:           data.Text,
+	}, nil
 }
 
 // LyricsLookupText is the AI tool backend for search_lyrics: the same bounded
-// Termai lookup .lyrics uses, as plain attributed text for the model.
+// RhinAPI lookup .lyrics uses, as plain attributed text for the model.
 func LyricsLookupText(ctx context.Context, deps *Deps, query string) (string, error) {
 	t, err := (&utilRegistry{deps: deps, ud: newUtilDeps(deps)}).fetchLyrics(ctx, query)
 	if errors.Is(err, errLyricsNotFound) {
@@ -722,12 +697,12 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 			if errors.Is(err, errLyricsUnconfigured) {
 				return &dispatch.UsageError{Message: "fitur lirik belum aktif. hubungi owner buat mengaktifkannya."}
 			}
-			// A cancellation/deadline is not "no lyrics found": propagate the
-			// ctx error (%w at the caller) instead of masking it as a miss.
-			if cerr := ctx.Err(); cerr != nil {
-				return cerr
+			if errors.Is(err, errLyricsNotFound) {
+				return &dispatch.UsageError{Message: "ga nemu liriknya. mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
 			}
-			return &dispatch.UsageError{Message: "ga nemu liriknya. mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
+			// Preserve transport/context/bad-envelope/service errors and their
+			// cause chain instead of masking them as "not found".
+			return err
 		}
 		m, s := t.TrackLength/60, t.TrackLength%60
 		var b strings.Builder

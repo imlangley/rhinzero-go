@@ -12,12 +12,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/media"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
 
 // Typed API-stage failures. Bad/no-media/rejected bytes are permanent for the
@@ -39,140 +39,321 @@ const (
 	apiFetchTimeout  = 60 * time.Second
 )
 
-// APIFetchFunc is the single outbound seam for JSON and media bytes. Tests
-// inject it; production uses bounded public GET below.
+// APIFetchFunc is the media outbound seam. Tests inject it; production uses
+// the bounded public GET below without the service credential.
 type APIFetchFunc func(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error)
 
-// APIClient carries the resolved XTerm/Termai base+key explicitly. It must not
-// import commands; the command layer owns config/env resolution.
+// APIClient resolves download links through the injected RhinAPI gateway client
+// and materializes only public media bytes itself. Fetch/LookupIP/HTTPClient are
+// media-only seams; the service base/key live in RhinAPI and never reach media
+// requests. It must not import commands.
 type APIClient struct {
-	BaseURL  string
-	Key      string
+	RhinAPI  *rhinapi.Client
 	Fetch    APIFetchFunc
 	LookupIP func(context.Context, string) ([]net.IP, error)
-	// HTTPClient is an optional offline transport seam for fetchBytes; nil
+	// HTTPClient is an optional offline transport seam for media fetches; nil
 	// uses the bounded public client below.
 	HTTPClient *http.Client
 }
 
 // APIItem is one materialized file. URL is never handed to WhatsApp: Path is
-// a bounded local file whose bytes already passed the kind/MIME check.
+// a bounded local file whose bytes already passed the kind/MIME check. Format
+// and Quality are the canonical service values when reported, never guessed
+// from URL field names; Format is reported metadata, not byte proof, while
+// MimeType and FileName are derived from the validated bytes.
 type APIItem struct {
 	Mode     MediaMode
 	URL      string
 	Path     string
 	MimeType string
 	FileName string
+	Format   string
+	Quality  string
 }
 
 type APIResult struct {
 	Platform Platform
 	Items    []APIItem
 	Metadata MediaMetadata
+	// Source is the gateway's actual provider (or canonical fields.source)
+	// when reported, kept separate from the source URL.
+	Source string
 }
 
 type apiRawItem struct {
 	mode     MediaMode
 	url      string
-	fileName string
-	mimeType string
+	format   string
+	quality  string
+	required string
 }
 
-// APIPlatformSupported reports whether v1 has a Termai downloader endpoint for
-// this platform. YouTube/SoundCloud/Reddit/X do NOT share one: only YouTube has
-// /api/downloader/youtube.
-func APIPlatformSupported(platform Platform) bool {
+type apiDownloadData struct {
+	Title    string             `json:"title"`
+	Duration any                `json:"duration"`
+	Medias   []apiDownloadMedia `json:"medias"`
+	Fields   map[string]any     `json:"fields"`
+}
+
+type apiDownloadMedia struct {
+	Type    string `json:"type"`
+	Quality string `json:"quality"`
+	Format  string `json:"format"`
+	URL     string `json:"url"`
+}
+
+// apiPlatformParam maps the bot's platform identity onto RhinAPI's
+// download.social platform enum. Platforms without a service route stay out.
+// MediaFire is intentionally not advertised here: its real payloads are
+// arbitrary documents (pdf/zip/...), which this media-only adapter cannot
+// stage or send; it needs a separate document resolver contract.
+func apiPlatformParam(platform Platform) (string, bool) {
 	switch platform {
-	case PlatformYouTube, PlatformTikTok, PlatformFacebook, PlatformInstagram, PlatformPinterest:
-		return true
+	case PlatformYouTube:
+		return "youtube", true
+	case PlatformTikTok:
+		return "tiktok", true
+	case PlatformFacebook:
+		return "facebook", true
+	case PlatformInstagram:
+		return "instagram", true
+	case PlatformPinterest:
+		return "pinterest", true
+	case PlatformX:
+		return "twitter", true
+	case PlatformThreads:
+		return "threads", true
 	}
-	return false
+	return "", false
 }
 
-// Resolve parses one exact v1 endpoint envelope and materializes every item
-// into dir. requested picks YouTube's mp4 vs mp3 shape; other platforms ignore
-// it and use the provider's returned kind.
+// APIPlatformSupported reports whether RhinAPI's download.social capability
+// covers this platform.
+func APIPlatformSupported(platform Platform) bool {
+	_, ok := apiPlatformParam(platform)
+	return ok
+}
+
+// Resolve fetches one canonical download.social result through RhinAPI and
+// materializes every returned media item into dir in canonical order. requested
+// selects YouTube's mp4 vs mp3 format; other platforms do not send format.
 func (c APIClient) Resolve(ctx context.Context, raw string, platform Platform, requested MediaMode, dir string) (APIResult, error) {
-	if !APIPlatformSupported(platform) {
+	svcPlatform, ok := apiPlatformParam(platform)
+	if !ok {
 		return APIResult{}, fmt.Errorf("%w: %s", ErrAPINoEndpoint, platform)
 	}
 	if err := ctx.Err(); err != nil {
 		return APIResult{}, err
 	}
-	var path string
-	params := url.Values{"url": {raw}}
-	switch platform {
-	case PlatformYouTube:
-		path = "/api/downloader/youtube"
-		kind := "mp4"
-		if requested != ModeVideo {
-			kind = "mp3"
+	if c.RhinAPI == nil {
+		return APIResult{}, fmt.Errorf("%w: %w", ErrAPINoEndpoint, rhinapi.ErrNotConfigured)
+	}
+	params := url.Values{"platform": {svcPlatform}, "url": {raw}}
+	requiredFormat := ""
+	if platform == PlatformYouTube {
+		requiredFormat = "mp3"
+		if requested == ModeVideo {
+			requiredFormat = "mp4"
 		}
-		params.Set("type", kind)
-	case PlatformTikTok:
-		path = "/api/downloader/tiktok"
-	case PlatformFacebook:
-		path = "/api/downloader/facebook"
-	case PlatformInstagram:
-		path = "/api/downloader/instagram"
-	case PlatformPinterest:
-		path = "/api/downloader/pinterest"
+		params.Set("format", requiredFormat)
 	}
-	endpoint, err := c.endpoint(path, params)
+	var data apiDownloadData
+	meta, err := c.RhinAPI.Get(ctx, "/v1/download/social", params, maxAPIJSONBytes, &data)
+	if err != nil {
+		return APIResult{}, apiResolveError(err)
+	}
+	rawItems, mediaMeta, source, err := parseAPIDownload(data, platform, meta.Provider)
 	if err != nil {
 		return APIResult{}, err
 	}
-	fetch := c.Fetch
-	if fetch == nil {
-		fetch = c.fetchBytes
-	}
-	body, err := fetch(ctx, endpoint, maxAPIJSONBytes)
-	if err != nil {
-		return APIResult{}, fmt.Errorf("download: API fetch: %w", err)
-	}
-	if int64(len(body)) > maxAPIJSONBytes {
-		return APIResult{}, fmt.Errorf("%w: response too large", ErrAPIBadResponse)
-	}
-	data, message, err := decodeAPIEnvelope(body)
-	if err != nil {
-		return APIResult{}, err
-	}
-	if data == nil {
-		return APIResult{}, fmt.Errorf("%w: %s", ErrAPINoMedia, apiFailureMessage(message, "API tidak mengembalikan media"))
-	}
-
-	rawItems, meta, err := parseAPIPlatform(platform, data, requested)
-	if err != nil {
-		return APIResult{}, err
-	}
-	return c.materialize(ctx, platform, rawItems, meta, dir)
-}
-
-// endpoint mirrors v1 xtermUrl(path, params): resolve against api.xterm.url,
-// encode once with url.Values, then add key (helpers/Events/downloader.js:81-87).
-func (c APIClient) endpoint(path string, params url.Values) (string, error) {
-	base, err := url.Parse(strings.TrimSpace(c.BaseURL))
-	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
-		return "", fmt.Errorf("%w: invalid API base", ErrAPIBadResponse)
-	}
-	ref, err := url.Parse(path)
-	if err != nil {
-		return "", fmt.Errorf("%w: invalid API path", ErrAPIBadResponse)
-	}
-	u := base.ResolveReference(ref)
-	q := u.Query()
-	for key, values := range params {
-		for _, value := range values {
-			q.Add(key, value)
+	if requiredFormat != "" {
+		for i := range rawItems {
+			rawItems[i].required = requiredFormat
 		}
 	}
-	q.Set("key", c.Key)
-	u.RawQuery = q.Encode()
-	return u.String(), nil
+	result, err := c.materialize(ctx, platform, rawItems, mediaMeta, dir)
+	if err != nil {
+		return APIResult{}, err
+	}
+	result.Source = source
+	return result, nil
 }
 
-// apiDirectClient keeps Termai traffic off any ambient HTTP proxy. Downloader
-// proxy configuration is for yt-dlp/gallery-dl, not an implicit API route.
+// apiResolveError keeps the typed download failure, the *rhinapi.Error and any
+// sanitized transport/context cause reachable through errors.Is/As.
+func apiResolveError(err error) error {
+	if errors.Is(err, rhinapi.ErrNotConfigured) {
+		return fmt.Errorf("%w: %w", ErrAPINoEndpoint, err)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("download: API fetch: %w", err)
+	}
+	var apiErr *rhinapi.Error
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.Code == "rate_limited" || apiErr.Status == http.StatusTooManyRequests:
+			return fmt.Errorf("%w: %w", ErrRateLimited, err)
+		case apiErr.Code == "transport_error" || apiErr.Code == "redirect_blocked" ||
+			apiErr.Code == "upstream_unavailable" || apiErr.Code == "internal_error" ||
+			(apiErr.Code == "http_error" && apiErr.Status >= 500):
+			return fmt.Errorf("%w: %w", ErrAPITransient, err)
+		default:
+			return fmt.Errorf("%w: %w", ErrAPIBadResponse, err)
+		}
+	}
+	return fmt.Errorf("download: API fetch: %w", err)
+}
+
+func parseAPIDownload(data apiDownloadData, platform Platform, provider string) ([]apiRawItem, MediaMetadata, string, error) {
+	fields := data.Fields
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	rawItems := make([]apiRawItem, 0, len(data.Medias))
+	for _, m := range data.Medias {
+		u := strings.TrimSpace(m.URL)
+		if u == "" {
+			continue
+		}
+		rawItems = append(rawItems, apiRawItem{
+			mode:    apiMediaMode(m.Type),
+			url:     u,
+			format:  apiNormalizeFormat(m.Format),
+			quality: strings.TrimSpace(m.Quality),
+		})
+	}
+	if len(rawItems) == 0 {
+		return nil, MediaMetadata{}, "", fmt.Errorf("%w: %s media missing", ErrAPINoMedia, platform)
+	}
+
+	title := apiRealText(data.Title)
+	if title == "" {
+		title = apiRealText(metaText(fields, "title"))
+	}
+	uploader := apiRealText(metaText(fields, "author"))
+	if uploader == "" {
+		uploader = apiRealText(metaText(fields, "uploader"))
+	}
+	duration := apiNumber(data.Duration)
+	if duration <= 0 {
+		duration = metaNumber(fields, "duration", "trackDuration")
+	}
+	views, likes := apiStatistics(fields["statistics"])
+	if views <= 0 {
+		views = metaInt(fields, "view_count", "viewCount", "views")
+	}
+	if likes <= 0 {
+		likes = metaInt(fields, "like_count", "likeCount", "likes")
+	}
+	source := strings.TrimSpace(provider)
+	if source == "" {
+		source = metaText(fields, "source")
+	}
+	meta := MediaMetadata{
+		Title:      title,
+		Uploader:   uploader,
+		Channel:    apiRealText(metaText(fields, "channel")),
+		Duration:   duration,
+		ViewCount:  views,
+		LikeCount:  likes,
+		UploadDate: metaText(fields, "upload_date", "uploadDate", "date", "timestamp"),
+		Format:     metaText(fields, "format"),
+		FileSize:   metaInt(fields, "filesize", "file_size", "sizeBytes", "size"),
+	}
+	return rawItems, meta, source, nil
+}
+
+// apiRealText rejects the service's empty-slot credit so it is never presented
+// as an actual upstream title or author.
+func apiRealText(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.EqualFold(value, "by rhinzu") {
+		return ""
+	}
+	return value
+}
+
+func apiMediaMode(kind string) MediaMode {
+	lower := strings.ToLower(strings.TrimSpace(kind))
+	switch {
+	case lower == "video" || strings.HasPrefix(lower, "video/"):
+		return ModeVideo
+	case lower == "audio" || strings.HasPrefix(lower, "audio/"):
+		return ModeAudio
+	case lower == "image" || strings.HasPrefix(lower, "image/"):
+		return ModeImage
+	}
+	return ModeUnknown
+}
+
+func apiNormalizeFormat(format string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(format), "."))
+}
+
+func apiNumber(value any) float64 {
+	switch v := value.(type) {
+	case float64:
+		if v > 0 {
+			return v
+		}
+	case json.Number:
+		if f, err := v.Float64(); err == nil && f > 0 {
+			return f
+		}
+	case string:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f > 0 {
+			return f
+		}
+	}
+	return 0
+}
+
+func apiStatistics(value any) (views, likes int64) {
+	add := func(key string, n int64) {
+		key = strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(strings.TrimSpace(key)))
+		switch key {
+		case "playcount", "viewcount", "views":
+			if n > views {
+				views = n
+			}
+		case "diggcount", "likecount", "likes":
+			if n > likes {
+				likes = n
+			}
+		}
+	}
+	parse := func(key, raw string) {
+		if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+			add(key, n)
+		}
+	}
+	switch stats := value.(type) {
+	case string:
+		for _, part := range strings.Split(stats, ",") {
+			if key, raw, ok := strings.Cut(part, "="); ok {
+				parse(key, raw)
+			}
+		}
+	case map[string]any:
+		for key, raw := range stats {
+			switch v := raw.(type) {
+			case float64:
+				add(key, int64(v))
+			case json.Number:
+				if n, err := v.Int64(); err == nil {
+					add(key, n)
+				}
+			case string:
+				parse(key, v)
+			}
+		}
+	}
+	return views, likes
+}
+
+// apiDirectClient keeps API media traffic off any ambient HTTP proxy.
+// Downloader proxy configuration is for yt-dlp/gallery-dl, not an implicit
+// media route.
 var apiDirectClient = &http.Client{
 	Timeout: apiFetchTimeout,
 	Transport: func() *http.Transport {
@@ -182,9 +363,10 @@ var apiDirectClient = &http.Client{
 	}(),
 }
 
-// openAPIGet is the shared production GET: public-URL validation per hop, 60s
-// timeout like v1 apiMediaMaterialize.js:4, and status-to-error classification.
-// The caller owns resp.Body.
+// openAPIGet is the shared production media GET: public-URL validation per hop,
+// 60s timeout like v1 apiMediaMaterialize.js:4, and status-to-error
+// classification. The caller owns resp.Body. It never attaches the service
+// bearer credential.
 func (c APIClient) openAPIGet(ctx context.Context, rawURL string) (*http.Response, error) {
 	cleaned, err := validateHopURL(ctx, rawURL, c.LookupIP)
 	if err != nil {
@@ -236,36 +418,6 @@ func (c APIClient) openAPIGet(ctx context.Context, rawURL string) (*http.Respons
 	return resp, nil
 }
 
-// fetchBytes is the bounded in-memory GET for the JSON envelope and injected
-// APIFetchFunc tests. It delegates the preallocation/content-length/truncation
-// policy to the shared media.ReadPayload and maps its typed failures onto the
-// API-stage causes; fetchMediaBytes shares the same policy for media bodies.
-func (c APIClient) fetchBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
-	if maxBytes <= 0 {
-		return nil, fmt.Errorf("%w: non-positive cap", ErrAPIMediaRejected)
-	}
-	resp, err := c.openAPIGet(ctx, rawURL)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	data, err := media.ReadPayload(ctx, resp.Body, resp.ContentLength, maxBytes)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("%w: %w", ctxErr, context.Cause(ctx))
-		}
-		if errors.Is(err, media.ErrPayloadTooLarge) {
-			// Keep the typed size error (exact or minimum) inside the API cause.
-			return nil, fmt.Errorf("%w: %w", ErrFileTooLarge, err)
-		}
-		return nil, fmt.Errorf("%w: read: %w", ErrAPITransient, sanitizeAPIError(err))
-	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("%w: empty response", ErrAPIBadResponse)
-	}
-	return data, nil
-}
-
 // fetchMediaBytes is the bounded in-memory GET for one API media item. It
 // delegates the preallocation/content-length/truncation policy to the shared
 // media.ReadPayload and maps its typed failures onto the API-stage causes.
@@ -305,195 +457,6 @@ func sanitizeAPIError(err error) error {
 		return ue.Err
 	}
 	return err
-}
-
-func decodeAPIEnvelope(body []byte) (any, string, error) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var env map[string]any
-	if err := dec.Decode(&env); err != nil {
-		return nil, "", fmt.Errorf("%w: invalid JSON: %v", ErrAPIBadResponse, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, "", fmt.Errorf("%w: trailing JSON", ErrAPIBadResponse)
-	}
-	data := env["data"]
-	if data == nil {
-		return nil, apiFailureMessage(apiText(env, "msg", "message"), ""), nil
-	}
-	if s, ok := data.(string); ok && strings.TrimSpace(s) == "" {
-		return nil, apiFailureMessage(apiText(env, "msg", "message"), ""), nil
-	}
-	return data, apiText(env, "msg", "message"), nil
-}
-
-func apiFailureMessage(msg, fallback string) string {
-	if s := strings.TrimSpace(msg); s != "" {
-		return s
-	}
-	return fallback
-}
-
-func parseAPIPlatform(platform Platform, data any, requested MediaMode) ([]apiRawItem, MediaMetadata, error) {
-	switch platform {
-	case PlatformYouTube:
-		return parseYouTubeAPI(data, requested)
-	case PlatformTikTok:
-		return parseTikTokAPI(data)
-	case PlatformFacebook:
-		return parseFacebookAPI(data)
-	case PlatformInstagram:
-		return parseInstagramAPI(data)
-	case PlatformPinterest:
-		return parsePinterestAPI(data)
-	}
-	return nil, MediaMetadata{}, fmt.Errorf("%w: %s", ErrAPINoEndpoint, platform)
-}
-
-func parseYouTubeAPI(data any, requested MediaMode) ([]apiRawItem, MediaMetadata, error) {
-	m := asMap(data)
-	u := apiText(m, "dlink", "downloadUrl", "download_url", "url")
-	if u == "" {
-		return nil, MediaMetadata{}, fmt.Errorf("%w: YouTube URL missing", ErrAPINoMedia)
-	}
-	mode, ext := ModeVideo, ".mp4"
-	if requested != ModeVideo {
-		mode, ext = ModeAudio, ".mp3"
-	}
-	items := []apiRawItem{{mode: mode, url: u, fileName: "youtube" + ext, mimeType: apiMime(mode)}}
-	return items, metadataFromObject(m), nil
-}
-
-func parseTikTokAPI(data any) ([]apiRawItem, MediaMetadata, error) {
-	m := asMap(data)
-	values := asValues(m["media"])
-	kind := strings.ToLower(apiText(m, "type"))
-	var items []apiRawItem
-	if kind == "image" {
-		for i, value := range values {
-			u := apiText(value, "url", "downloadUrl", "download_url", "hd", "sd")
-			if u == "" {
-				u = scalarText(value)
-			}
-			if u == "" {
-				continue
-			}
-			items = append(items, apiRawItem{
-				mode: ModeImage, url: u,
-				fileName: fmt.Sprintf("tiktok-%02d.jpg", i+1), mimeType: "image/jpeg",
-			})
-		}
-	} else {
-		u := apiText(m["video"], "url", "downloadUrl", "download_url")
-		if u == "" {
-			u = apiText(m, "downloadUrl", "download_url", "play")
-		}
-		if u == "" && len(values) > 1 {
-			u = apiText(values[1], "url", "download_url")
-		}
-		if u == "" && len(values) > 0 {
-			u = apiText(values[0], "url", "download_url")
-		}
-		if u == "" && len(values) > 1 {
-			u = scalarText(values[1])
-		}
-		if u == "" && len(values) > 0 {
-			u = scalarText(values[0])
-		}
-		if u != "" {
-			items = append(items, apiRawItem{mode: ModeVideo, url: u, fileName: "tiktok.mp4", mimeType: "video/mp4"})
-		}
-	}
-	if audio := apiText(m["audio"], "url", "downloadUrl", "download_url"); audio != "" {
-		items = append(items, apiRawItem{mode: ModeAudio, url: audio, fileName: "tiktok-audio.mp3", mimeType: "audio/mpeg"})
-	} else if music := apiText(m["music"], "url", "playUrl", "play_url"); music != "" {
-		items = append(items, apiRawItem{mode: ModeAudio, url: music, fileName: "tiktok-audio.mp3", mimeType: "audio/mpeg"})
-	} else if audio := scalarText(m["audio"]); audio != "" {
-		items = append(items, apiRawItem{mode: ModeAudio, url: audio, fileName: "tiktok-audio.mp3", mimeType: "audio/mpeg"})
-	} else if music := scalarText(m["music"]); music != "" {
-		items = append(items, apiRawItem{mode: ModeAudio, url: music, fileName: "tiktok-audio.mp3", mimeType: "audio/mpeg"})
-	}
-	if len(items) == 0 {
-		return nil, MediaMetadata{}, fmt.Errorf("%w: TikTok media missing", ErrAPINoMedia)
-	}
-	meta := metadataFromObject(m)
-	meta.Uploader = apiText(m["author"], "nickname", "username")
-	meta.LikeCount = metaInt(asMap(m["stats"]), "diggCount", "likeCount", "likes")
-	meta.ViewCount = metaInt(asMap(m["stats"]), "playCount", "views")
-	return items, meta, nil
-}
-
-func parseFacebookAPI(data any) ([]apiRawItem, MediaMetadata, error) {
-	m := asMap(data)
-	urls := asMap(m["urls"])
-	u := apiText(urls, "hd", "sd")
-	if u == "" {
-		u = apiText(m, "hd", "sd", "downloadUrl", "download_url", "url")
-	}
-	if u == "" {
-		return nil, MediaMetadata{}, fmt.Errorf("%w: Facebook URL missing", ErrAPINoMedia)
-	}
-	items := []apiRawItem{{mode: ModeVideo, url: u, fileName: "facebook.mp4", mimeType: "video/mp4"}}
-	meta := metadataFromObject(m)
-	return items, meta, nil
-}
-
-func parseInstagramAPI(data any) ([]apiRawItem, MediaMetadata, error) {
-	m := asMap(data)
-	content := m["content"]
-	if content == nil {
-		content = m["media"]
-	}
-	values := asValues(content)
-	var items []apiRawItem
-	for i, value := range values {
-		u := apiText(value, "url", "downloadUrl", "download_url", "hd", "sd")
-		if u == "" {
-			u = scalarText(value)
-		}
-		if u == "" {
-			continue
-		}
-		vm := asMap(value)
-		isVideo := strings.Contains(strings.ToLower(apiText(vm, "type", "kind")), "video") || mediaURLIsVideo(u)
-		mode, ext, mime := ModeImage, ".jpg", "image/jpeg"
-		if isVideo {
-			mode, ext, mime = ModeVideo, ".mp4", "video/mp4"
-		}
-		items = append(items, apiRawItem{mode: mode, url: u, fileName: fmt.Sprintf("instagram-%02d%s", i+1, ext), mimeType: mime})
-	}
-	if len(items) == 0 {
-		return nil, MediaMetadata{}, fmt.Errorf("%w: Instagram media missing", ErrAPINoMedia)
-	}
-	meta := metadataFromObject(m)
-	meta.Uploader = apiText(m, "accountName")
-	meta.LikeCount = metaInt(m, "likes")
-	return items, meta, nil
-}
-
-func parsePinterestAPI(data any) ([]apiRawItem, MediaMetadata, error) {
-	m := asMap(data)
-	values := asValues(m["videos"])
-	for _, value := range values {
-		u := apiText(value, "url")
-		if u == "" {
-			u = scalarText(value)
-		}
-		if u != "" {
-			items := []apiRawItem{{mode: ModeVideo, url: u, fileName: "pinterest.mp4", mimeType: "video/mp4"}}
-			return items, metadataFromObject(m), nil
-		}
-	}
-	return nil, MediaMetadata{}, fmt.Errorf("%w: Pinterest video missing", ErrAPINoMedia)
-}
-
-func mediaURLIsVideo(raw string) bool {
-	lower := strings.ToLower(raw)
-	if i := strings.IndexAny(lower, "?#"); i >= 0 {
-		lower = lower[:i]
-	}
-	return strings.HasSuffix(lower, ".mp4") || strings.HasSuffix(lower, ".mov") || strings.HasSuffix(lower, ".webm")
 }
 
 // maxAPIBatchBytes bounds the total staging bytes of one API materialize, so a
@@ -566,18 +529,29 @@ func (c APIClient) materializeOne(ctx context.Context, platform Platform, rawIte
 			return APIItem{}, 0, fmt.Errorf("%w: media: %w", ErrAPIMediaRejected, err)
 		}
 	}
-	if !apiKindMatches(rawItem.mode, data) {
+	mode := rawItem.mode
+	if mode == ModeUnknown {
+		mode = apiDetectMode(data)
+	}
+	if mode == ModeUnknown || !apiKindMatches(mode, data) {
 		return APIItem{}, 0, fmt.Errorf("%w: %s bytes rejected", ErrAPIMediaRejected, rawItem.mode)
 	}
-	name := fmt.Sprintf("api-%s-%02d%s", platform, index, apiExtension(data, rawItem.mode))
+	ext, mime := apiMediaType(data, mode, rawItem.format)
+	if rawItem.format != "" && !apiFormatMatches(rawItem.format, ext, mime) {
+		return APIItem{}, 0, fmt.Errorf("%w: declared %s bytes mismatch", ErrAPIMediaRejected, rawItem.format)
+	}
+	if rawItem.required != "" && !apiRequestedFormatMatches(rawItem.required, ext, mime) {
+		return APIItem{}, 0, fmt.Errorf("%w: requested %s bytes mismatch", ErrAPIMediaRejected, rawItem.required)
+	}
+	name := fmt.Sprintf("api-%s-%02d%s", platform, index, ext)
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		_ = os.Remove(path)
 		return APIItem{}, 0, fmt.Errorf("download: API write: %w", err)
 	}
 	return APIItem{
-		Mode: rawItem.mode, URL: urlString, Path: path,
-		MimeType: apiMime(rawItem.mode), FileName: name,
+		Mode: mode, URL: urlString, Path: path, MimeType: mime, FileName: name,
+		Format: rawItem.format, Quality: rawItem.quality,
 	}, int64(len(data)), nil
 }
 
@@ -585,29 +559,223 @@ func (c APIClient) materializeOne(ctx context.Context, platform Platform, rawIte
 // bounded RAM fetch up to the 200 MB per-file cap.
 func apiByteCap(MediaMode) int64 { return int64(media.MaxDownloadBytes) }
 
-func apiMime(mode MediaMode) string {
+func apiIsWebP(data []byte) bool {
+	return len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP"
+}
+
+// apiIsMP3Frame recognizes a valid MPEG audio frame header (Layer I/II/III)
+// and rejects AAC ADTS sync words such as FF F1/F9 whose layer bits are 0.
+func apiIsMP3Frame(data []byte) bool {
+	if len(data) < 2 || data[0] != 0xFF || data[1]&0xE0 != 0xE0 {
+		return false
+	}
+	if (data[1]>>3)&0x03 == 0x01 { // reserved MPEG version
+		return false
+	}
+	return (data[1]>>1)&0x03 != 0 // reserved layer / AAC ADTS
+}
+
+// apiIsAACADTS recognizes an ADTS AAC sync word (layer bits must be 0).
+func apiIsAACADTS(data []byte) bool {
+	return len(data) >= 2 && data[0] == 0xFF && data[1]&0xF6 == 0xF0
+}
+
+func apiDetectMode(data []byte) MediaMode {
+	if len(data) == 0 {
+		return ModeUnknown
+	}
+	sniff := http.DetectContentType(data[:min(len(data), 512)])
+	switch {
+	case strings.HasPrefix(sniff, "image/") || apiIsWebP(data):
+		return ModeImage
+	case bytes.HasPrefix(data, []byte("ID3")) || bytes.HasPrefix(data, []byte("OggS")) ||
+		bytes.HasPrefix(data, []byte("fLaC")) || apiIsMP3Frame(data) || apiIsAACADTS(data) ||
+		strings.HasPrefix(sniff, "audio/"):
+		return ModeAudio
+	case hasMP4Brand(data):
+		// Brand wins over Go's generic ftyp/video sniff: M4A is audio, not video.
+		brand := string(data[8:12])
+		if brand == "M4A " || brand == "M4B " {
+			return ModeAudio
+		}
+		return ModeVideo
+	case strings.HasPrefix(sniff, "video/"):
+		return ModeVideo
+	}
+	return ModeUnknown
+}
+
+// apiMediaType derives the staging extension/MIME from the actual bytes first;
+// the canonical reported format is only a fallback when bytes do not identify a
+// container. This never relabels Ogg/M4A audio as MP3 or GIF/WebP as JPEG.
+func apiMediaType(data []byte, mode MediaMode, format string) (string, string) {
+	sniff := http.DetectContentType(data[:min(len(data), 512)])
+	f := apiNormalizeFormat(format)
 	switch mode {
 	case ModeImage:
-		return "image/jpeg"
+		if apiIsWebP(data) {
+			return ".webp", "image/webp"
+		}
+		switch sniff {
+		case "image/png":
+			return ".png", "image/png"
+		case "image/gif":
+			return ".gif", "image/gif"
+		case "image/webp":
+			return ".webp", "image/webp"
+		case "image/jpeg":
+			return ".jpg", "image/jpeg"
+		}
+		if strings.HasPrefix(sniff, "image/") {
+			sub := strings.TrimPrefix(strings.SplitN(sniff, ";", 2)[0], "image/")
+			if sub != "" {
+				return "." + sub, "image/" + sub
+			}
+		}
+		if ext, mime := apiFormatType(f); strings.HasPrefix(mime, "image/") {
+			return ext, mime
+		}
+		return ".jpg", "image/jpeg"
 	case ModeAudio:
-		return "audio/mpeg"
+		switch {
+		case bytes.HasPrefix(data, []byte("ID3")) || apiIsMP3Frame(data):
+			return ".mp3", "audio/mpeg"
+		case apiIsAACADTS(data):
+			return ".aac", "audio/aac"
+		case bytes.HasPrefix(data, []byte("OggS")):
+			if f == "opus" {
+				return ".opus", "audio/ogg"
+			}
+			return ".ogg", "audio/ogg"
+		case bytes.HasPrefix(data, []byte("fLaC")) || strings.HasPrefix(sniff, "audio/flac"):
+			return ".flac", "audio/flac"
+		case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE":
+			return ".wav", "audio/wav"
+		case hasMP4Brand(data) || strings.HasPrefix(sniff, "audio/mp4"):
+			return ".m4a", "audio/mp4"
+		case strings.HasPrefix(sniff, "audio/"):
+			sub := strings.TrimPrefix(strings.SplitN(sniff, ";", 2)[0], "audio/")
+			if sub == "wave" || sub == "x-wav" {
+				return ".wav", "audio/wav"
+			}
+			if sub != "" && sub != "mpeg" {
+				return "." + sub, "audio/" + sub
+			}
+		}
+		if ext, mime := apiFormatType(f); strings.HasPrefix(mime, "audio/") {
+			return ext, mime
+		}
+		return ".bin", "application/octet-stream"
 	default:
-		return "video/mp4"
+		switch sniff {
+		case "video/webm":
+			return ".webm", "video/webm"
+		case "video/quicktime":
+			return ".mov", "video/quicktime"
+		case "video/mp4":
+			return ".mp4", "video/mp4"
+		}
+		if strings.HasPrefix(sniff, "video/") {
+			sub := strings.TrimPrefix(strings.SplitN(sniff, ";", 2)[0], "video/")
+			if sub != "" {
+				return "." + sub, "video/" + sub
+			}
+		}
+		if hasMP4Brand(data) {
+			return ".mp4", "video/mp4"
+		}
+		if ext, mime := apiFormatType(f); strings.HasPrefix(mime, "video/") {
+			return ext, mime
+		}
+		return ".mp4", "video/mp4"
 	}
 }
 
-func apiExtension(data []byte, mode MediaMode) string {
-	if mode == ModeImage && http.DetectContentType(data[:min(len(data), 512)]) == "image/png" {
-		return ".png"
+func apiFormatType(format string) (string, string) {
+	switch format {
+	case "mp4", "m4v":
+		return "." + format, "video/mp4"
+	case "webm":
+		return ".webm", "video/webm"
+	case "mov":
+		return ".mov", "video/quicktime"
+	case "mkv":
+		return ".mkv", "video/x-matroska"
+	case "mp3":
+		return ".mp3", "audio/mpeg"
+	case "aac":
+		return ".aac", "audio/aac"
+	case "m4a":
+		return ".m4a", "audio/mp4"
+	case "ogg":
+		return ".ogg", "audio/ogg"
+	case "opus":
+		return ".opus", "audio/ogg"
+	case "flac":
+		return ".flac", "audio/flac"
+	case "wav":
+		return ".wav", "audio/wav"
+	case "jpg", "jpeg":
+		return ".jpg", "image/jpeg"
+	case "png":
+		return ".png", "image/png"
+	case "gif":
+		return ".gif", "image/gif"
+	case "webp":
+		return ".webp", "image/webp"
 	}
-	switch mode {
-	case ModeImage:
-		return ".jpg"
-	case ModeAudio:
-		return ".mp3"
-	default:
-		return ".mp4"
+	return "", ""
+}
+
+// apiFormatMatches compares a reported canonical format with the bytes-derived
+// staging type. Unknown reported formats are left alone (bytes still validated).
+func apiFormatMatches(format, ext, mime string) bool {
+	switch format {
+	case "jpg", "jpeg":
+		return ext == ".jpg" && mime == "image/jpeg"
+	case "png":
+		return ext == ".png" && mime == "image/png"
+	case "gif":
+		return ext == ".gif" && mime == "image/gif"
+	case "webp":
+		return ext == ".webp" && mime == "image/webp"
+	case "mp4":
+		return (ext == ".mp4" && mime == "video/mp4") || (ext == ".m4a" && mime == "audio/mp4")
+	case "m4v":
+		return (ext == ".mp4" || ext == ".m4v") && mime == "video/mp4"
+	case "webm":
+		return ext == ".webm" && mime == "video/webm"
+	case "mov":
+		return ext == ".mov" && mime == "video/quicktime"
+	case "mkv":
+		return ext == ".mkv"
+	case "mp3":
+		return ext == ".mp3" && mime == "audio/mpeg"
+	case "aac":
+		return ext == ".aac" && mime == "audio/aac"
+	case "m4a":
+		return ext == ".m4a" && mime == "audio/mp4"
+	case "ogg", "opus":
+		return mime == "audio/ogg" && (ext == ".ogg" || ext == ".opus")
+	case "flac":
+		return ext == ".flac" && mime == "audio/flac"
+	case "wav":
+		return ext == ".wav" && (mime == "audio/wav" || mime == "audio/wave")
 	}
+	return true
+}
+
+// apiRequestedFormatMatches enforces an explicit YouTube mp3/mp4 request on
+// actual bytes, so a provider metadata hint or mismatched body cannot be
+// staged under the requested format.
+func apiRequestedFormatMatches(format, ext, mime string) bool {
+	switch format {
+	case "mp3":
+		return ext == ".mp3" && mime == "audio/mpeg"
+	case "mp4":
+		return ext == ".mp4" && mime == "video/mp4"
+	}
+	return true
 }
 
 // apiKindMatches rejects an HTML/JSON limiter payload before it reaches the
@@ -620,11 +788,15 @@ func apiKindMatches(mode MediaMode, data []byte) bool {
 	switch mode {
 	case ModeImage:
 		return strings.HasPrefix(sniff, "image/jpeg") || strings.HasPrefix(sniff, "image/png") ||
-			strings.HasPrefix(sniff, "image/gif") || strings.HasPrefix(sniff, "image/webp")
+			strings.HasPrefix(sniff, "image/gif") || strings.HasPrefix(sniff, "image/webp") || apiIsWebP(data)
 	case ModeAudio:
-		return bytes.HasPrefix(data, []byte("ID3")) || bytes.HasPrefix(data, []byte("OggS")) ||
-			bytes.HasPrefix(data, []byte("fLaC")) || hasMP4Brand(data) ||
-			(strings.HasPrefix(sniff, "audio/") && !strings.Contains(sniff, "html"))
+		if bytes.HasPrefix(data, []byte("ID3")) || bytes.HasPrefix(data, []byte("OggS")) ||
+			bytes.HasPrefix(data, []byte("fLaC")) || apiIsMP3Frame(data) || apiIsAACADTS(data) ||
+			hasMP4Brand(data) {
+			return true
+		}
+		return strings.HasPrefix(sniff, "audio/") && !strings.Contains(sniff, "html") &&
+			!strings.HasPrefix(sniff, "audio/mpeg")
 	default:
 		return strings.HasPrefix(sniff, "video/") || hasMP4Brand(data)
 	}
@@ -632,64 +804,4 @@ func apiKindMatches(mode MediaMode, data []byte) bool {
 
 func hasMP4Brand(data []byte) bool {
 	return len(data) >= 12 && string(data[4:8]) == "ftyp"
-}
-
-func asMap(value any) map[string]any {
-	if m, ok := value.(map[string]any); ok {
-		return m
-	}
-	return map[string]any{}
-}
-
-// asValues mirrors Object.values with sorted object keys: Go maps are random,
-// and v1 relied on insertion order. Sorted order keeps tests deterministic.
-func asValues(value any) []any {
-	switch v := value.(type) {
-	case []any:
-		return v
-	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for key := range v {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		out := make([]any, 0, len(keys))
-		for _, key := range keys {
-			out = append(out, v[key])
-		}
-		return out
-	}
-	return nil
-}
-
-func apiText(value any, keys ...string) string {
-	switch v := value.(type) {
-	case string:
-		return strings.TrimSpace(v)
-	case json.Number:
-		return v.String()
-	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64)
-	case bool:
-		return strconv.FormatBool(v)
-	case []any:
-		for _, item := range v {
-			if s := apiText(item, keys...); s != "" {
-				return s
-			}
-		}
-	case map[string]any:
-		for _, key := range keys {
-			if nested, ok := v[key]; ok {
-				if s := apiText(nested, keys...); s != "" {
-					return s
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func scalarText(value any) string {
-	return apiText(value, "url", "downloadUrl", "download_url")
 }

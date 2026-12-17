@@ -5,13 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -312,26 +313,33 @@ func TestMediaFireDocumentFailureEmitsErrorNotSuccess(t *testing.T) {
 
 // ── .spotify ────────────────────────────────────────────────────────────────
 
-func spotifyJSON(track map[string]any) []byte {
-	out, _ := json.Marshal(map[string]any{"data": track})
-	return out
-}
-
 func TestSpotifyFetchesInfoAndAudio(t *testing.T) {
 	media := &fakeMedia{}
 	deps := extraDeps(t, media)
-	track := map[string]any{
-		"downloadUrl": "https://cdn.example/audio.mp3", "trackName": "Lagu",
-		"artists": []string{"A", "B"}, "albumName": "Album",
-		"albumImageUrl": "https://cdn.example/a.jpg", "albumReleaseDate": "2024-01-01",
-		"trackDuration": 125.0, "trackPopularity": 77, "trackUrl": "https://open.spotify.com/track/x",
-	}
-	countingFetch(t, func(rawURL string, _ int) ([]byte, error) {
-		if strings.Contains(rawURL, "api/downloader/spotify") {
-			if !strings.Contains(rawURL, "key=xterm-key") {
-				return nil, errors.New("provider key missing")
-			}
-			return spotifyJSON(track), nil
+	body := canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"url":      "https://open.spotify.com/track/x",
+		"title":    "Lagu",
+		"duration": "125",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "mp3", "url": "https://cdn.example/audio.mp3",
+		}},
+		"fields": map[string]any{
+			"title":              "Lagu",
+			"author":             "A, B",
+			"album_name":         "Album",
+			"album_release_date": "2024-01-01",
+			"track_popularity":   "77",
+			"track_url":          "https://open.spotify.com/track/x",
+			"track_duration":     "125",
+		},
+	})
+	apiCalls := setExtraRhinAPIJSON(t, deps, http.StatusOK, body)
+	mediaCalls := 0
+	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
+		mediaCalls++
+		if rawURL != "https://cdn.example/audio.mp3" {
+			t.Fatalf("media fetch URL = %q", rawURL)
 		}
 		return []byte("ID3audio-body"), nil
 	})
@@ -339,6 +347,9 @@ func TestSpotifyFetchesInfoAndAudio(t *testing.T) {
 	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
 	if err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("spotify: %v", err)
+	}
+	if atomic.LoadInt32(apiCalls) != 1 || mediaCalls != 1 {
+		t.Fatalf("API calls=%d media calls=%d, want one each", *apiCalls, mediaCalls)
 	}
 	if len(media.audios) != 1 || string(media.audios[0]) != "ID3audio-body" {
 		t.Fatalf("audio not sent: %v", media.audios)
@@ -360,10 +371,15 @@ func TestSpotifyFetchesInfoAndAudio(t *testing.T) {
 func TestSpotifyRejectsNonAudioBody(t *testing.T) {
 	media := &fakeMedia{}
 	deps := extraDeps(t, media)
-	countingFetch(t, func(rawURL string, _ int) ([]byte, error) {
-		if strings.Contains(rawURL, "api/downloader/spotify") {
-			return spotifyJSON(map[string]any{"downloadUrl": "https://cdn.example/a.mp3", "trackName": "x"}), nil
-		}
+	body := canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"title":    "x",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "mp3", "url": "https://cdn.example/a.mp3",
+		}},
+	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, body)
+	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
 		return rateLimitedJSON, nil // limiter payload served as the "audio"
 	})
 
@@ -380,28 +396,39 @@ func TestSpotifyRejectsNonAudioBody(t *testing.T) {
 	}
 }
 
-// The bounded seam must reject a body over the cap even if the underlying fake
-// ignores the cap (the fallback guard in extraFetchBounded).
+// The bounded RhinAPI client must reject an oversized info body before any
+// media fetch or send.
 func TestSpotifyRejectsOverCapInfoBody(t *testing.T) {
 	media := &fakeMedia{}
 	deps := extraDeps(t, media)
+	apiCalls := setExtraRhinAPIJSON(t, deps, http.StatusOK, make([]byte, maxSpotifyInfoBytes+1))
 	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		return make([]byte, maxSpotifyInfoBytes+1), nil
+		t.Fatal("media fetch must not run after oversized metadata")
+		return nil, nil
 	})
 	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
 	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
-	if !errors.Is(err, download.ErrFileTooLarge) {
-		t.Fatalf("err = %v, want ErrFileTooLarge", err)
+	requireRhinAPIError(t, err, "response_too_large")
+	if atomic.LoadInt32(apiCalls) != 1 || len(media.audios) != 0 {
+		t.Fatalf("API calls=%d audios=%d", *apiCalls, len(media.audios))
 	}
 }
 
-// A body the reader rejected at cap+1 keeps the typed lower bound ReadPayload
-// reported, instead of degrading to a bare "too large" cause.
+// A media body the reader rejected at cap+1 keeps the typed lower bound
+// ReadPayload reported, instead of degrading to a bare "too large" cause.
 func TestSpotifyOverCapReaderFailureCarriesSizeHint(t *testing.T) {
 	deps := extraDeps(t, &fakeMedia{})
+	body := canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"title":    "x",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "mp3", "url": "https://cdn.example/a.mp3",
+		}},
+	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, body)
 	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
 		return nil, errors.Join(media.ErrPayloadTooLarge,
-			media.AtLeast(uint64(maxSpotifyInfoBytes)+1, maxSpotifyInfoBytes))
+			media.AtLeast(uint64(media.MaxDownloadBytes)+1, media.MaxDownloadBytes))
 	})
 	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
 	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
@@ -409,8 +436,8 @@ func TestSpotifyOverCapReaderFailureCarriesSizeHint(t *testing.T) {
 		t.Fatalf("err = %v, want ErrFileTooLarge", err)
 	}
 	var size *media.SizeError
-	if !errors.As(err, &size) || !size.Minimum || size.Cap != maxSpotifyInfoBytes || size.Size != uint64(maxSpotifyInfoBytes)+1 {
-		t.Fatalf("err = %v, want the preserved minimum size error at the %d-byte cap", err, maxSpotifyInfoBytes)
+	if !errors.As(err, &size) || !size.Minimum || size.Cap != media.MaxDownloadBytes || size.Size != uint64(media.MaxDownloadBytes)+1 {
+		t.Fatalf("err = %v, want the preserved minimum size error at the %d-byte cap", err, media.MaxDownloadBytes)
 	}
 }
 
@@ -418,24 +445,32 @@ func TestSpotifyRejectsBadProviderShapes(t *testing.T) {
 	deps := extraDeps(t, &fakeMedia{})
 	handler := newExtraDownloader(deps).spotifyCmd()
 	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
-
 	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		return []byte("{not json"), nil
+		t.Fatal("media fetch must not run for invalid metadata")
+		return nil, nil
 	})
-	if err := handler(context.Background(), cc); err == nil {
+
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, []byte("{not json"))
+	err := handler(context.Background(), cc)
+	if err == nil {
 		t.Fatal("malformed provider JSON must fail")
 	}
+	requireRhinAPIError(t, err, "invalid_response")
 
-	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		return spotifyJSON(map[string]any{"trackName": "x"}), nil
-	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify", "title": "x", "medias": []any{},
+	}))
 	if err := handler(context.Background(), cc); err == nil {
-		t.Fatal("missing downloadUrl must fail")
+		t.Fatal("missing media must fail")
 	}
 
-	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		return spotifyJSON(map[string]any{"downloadUrl": "https://user:pass@cdn.example/a.mp3"}), nil
-	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"title":    "x",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "mp3", "url": "https://user:pass@cdn.example/a.mp3",
+		}},
+	}))
 	if err := handler(context.Background(), cc); !errors.Is(err, download.ErrURLRejected) {
 		t.Fatalf("err = %v, want ErrURLRejected", err)
 	}
@@ -443,6 +478,7 @@ func TestSpotifyRejectsBadProviderShapes(t *testing.T) {
 
 func TestSpotifyCanceledContextStopsBeforeFetch(t *testing.T) {
 	deps := extraDeps(t, &fakeMedia{})
+	apiCalls := setExtraRhinAPITrap(t, deps)
 	n := countingFetch(t, func(string, int) ([]byte, error) { return nil, nil })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -451,8 +487,8 @@ func TestSpotifyCanceledContextStopsBeforeFetch(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
-	if *n != 0 {
-		t.Fatalf("fetch called %d times on canceled ctx, want 0", *n)
+	if *n != 0 || atomic.LoadInt32(apiCalls) != 0 {
+		t.Fatalf("fetch called %d times API %d times on canceled ctx, want 0", *n, *apiCalls)
 	}
 }
 
@@ -462,15 +498,21 @@ func TestSpotifyLargeAudioShipsOneDocumentWithCaption(t *testing.T) {
 	inlineCap := media.MaxInlineImageAudioBytes
 	media := &captionDocMedia{docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}}}
 	deps := extraDeps(t, media)
-	track := map[string]any{
-		"downloadUrl": "https://cdn.example/stream", "trackName": "Lagu Besar",
-		"artists": []string{"A"}, "albumName": "Album", "trackDuration": 125.0,
-	}
+	data := canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"title":    "Lagu Besar",
+		"duration": "125",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "mp3", "url": "https://cdn.example/stream",
+		}},
+		"fields": map[string]any{"title": "Lagu Besar", "author": "A", "track_duration": "125"},
+	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, data)
 	big := make([]byte, inlineCap+1)
 	copy(big, "ID3")
 	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "api/downloader/spotify") {
-			return spotifyJSON(track), nil
+		if rawURL != "https://cdn.example/stream" {
+			t.Fatalf("media fetch URL = %q", rawURL)
 		}
 		return big, nil
 	})
@@ -510,11 +552,21 @@ func TestSpotifyLargeAudioDocumentFailureNoRetry(t *testing.T) {
 		captionErr:    errors.New("doc send down"),
 	}
 	deps := extraDeps(t, media)
+	data := canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"title":    "x",
+		"duration": "125",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "mp3", "url": "https://cdn.example/a.mp3",
+		}},
+		"fields": map[string]any{"title": "x", "author": "A", "track_duration": "125"},
+	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, data)
 	big := make([]byte, inlineCap+1)
 	copy(big, "ID3")
 	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "api/downloader/spotify") {
-			return spotifyJSON(map[string]any{"downloadUrl": "https://cdn.example/a.mp3", "trackName": "x"}), nil
+		if rawURL != "https://cdn.example/a.mp3" {
+			t.Fatalf("media fetch URL = %q", rawURL)
 		}
 		return big, nil
 	})
@@ -543,15 +595,21 @@ func TestSpotifyLargeOggShipsDocumentWithOggName(t *testing.T) {
 	inlineCap := media.MaxInlineImageAudioBytes
 	media := &captionDocMedia{docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}}}
 	deps := extraDeps(t, media)
-	track := map[string]any{
-		"downloadUrl": "https://cdn.example/stream", "trackName": "Lagu Ogg",
-		"artists": []string{"A"}, "trackDuration": 125.0,
-	}
+	data := canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"title":    "Lagu Ogg",
+		"duration": "125",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "ogg", "url": "https://cdn.example/stream",
+		}},
+		"fields": map[string]any{"title": "Lagu Ogg", "author": "A", "track_duration": "125"},
+	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, data)
 	big := make([]byte, inlineCap+1)
 	copy(big, "OggS")
 	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "api/downloader/spotify") {
-			return spotifyJSON(track), nil
+		if rawURL != "https://cdn.example/stream" {
+			t.Fatalf("media fetch URL = %q", rawURL)
 		}
 		return big, nil
 	})
@@ -580,13 +638,19 @@ func TestSpotifyLargeOggShipsDocumentWithOggName(t *testing.T) {
 func TestSpotifyUnsupportedSmallAudioShipsDocumentBeforeSend(t *testing.T) {
 	media := &captionDocMedia{docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}}}
 	deps := extraDeps(t, media)
-	track := map[string]any{
-		"downloadUrl": "https://cdn.example/stream", "trackName": "Lagu Flac",
-		"artists": []string{"A"}, "trackDuration": 125.0,
-	}
+	data := canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"title":    "Lagu Flac",
+		"duration": "125",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "flac", "url": "https://cdn.example/stream",
+		}},
+		"fields": map[string]any{"title": "Lagu Flac", "author": "A", "track_duration": "125"},
+	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, data)
 	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "api/downloader/spotify") {
-			return spotifyJSON(track), nil
+		if rawURL != "https://cdn.example/stream" {
+			t.Fatalf("media fetch URL = %q", rawURL)
 		}
 		return []byte("fLaC\x00\x00fixture"), nil
 	})
@@ -618,13 +682,19 @@ func TestSpotifyUnsupportedSmallAudioShipsDocumentBeforeSend(t *testing.T) {
 func TestSpotifySmallUnsupportedMp4ShipsDocumentBeforeSend(t *testing.T) {
 	media := &captionDocMedia{docReactMedia: &docReactMedia{fakeMedia: &fakeMedia{}}}
 	deps := extraDeps(t, media)
-	track := map[string]any{
-		"downloadUrl": "https://cdn.example/stream", "trackName": "Lagu Mp4",
-		"artists": []string{"A"}, "trackDuration": 125.0,
-	}
+	data := canonicalDownloadJSON(t, map[string]any{
+		"platform": "spotify",
+		"title":    "Lagu Mp4",
+		"duration": "125",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "", "url": "https://cdn.example/stream",
+		}},
+		"fields": map[string]any{"title": "Lagu Mp4", "author": "A", "track_duration": "125"},
+	})
+	setExtraRhinAPIJSON(t, deps, http.StatusOK, data)
 	withExtraFetch(t, func(_ context.Context, rawURL string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if strings.Contains(rawURL, "api/downloader/spotify") {
-			return spotifyJSON(track), nil
+		if rawURL != "https://cdn.example/stream" {
+			t.Fatalf("media fetch URL = %q", rawURL)
 		}
 		return []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, nil
 	})
@@ -645,15 +715,20 @@ func TestSpotifySmallUnsupportedMp4ShipsDocumentBeforeSend(t *testing.T) {
 	}
 }
 
-// TestSpotifyUnreachableProviderIsRealFailure proves the public default key
-// (v1 config.json api.xterm.key) means a bare install is configured; an
-// unreachable provider is a REAL failure (media ratio), never a fake
-// no-work usage outcome. Uses a dead local port so the test stays hermetic.
+// A configured RhinAPI provider failure is a REAL failure (media ratio), never
+// a fake no-work usage outcome; the typed *rhinapi.Error cause stays reachable.
 func TestSpotifyUnreachableProviderIsRealFailure(t *testing.T) {
-	deps, _, _ := newGroupTestDeps(t)
-	deps.Media = &fakeMedia{}
-	deps.Env = &config.Env{XTermAPIURL: "http://127.0.0.1:1", XTermAPIKey: "fixture"}
-	cc, _ := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
+	deps := extraDeps(t, &fakeMedia{})
+	var apiCalls int32
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		atomic.AddInt32(&apiCalls, 1)
+		return nil, errors.New("dial down")
+	}))
+	withExtraFetch(t, func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		t.Fatal("media fetch must not run after provider failure")
+		return nil, nil
+	})
+	cc, msgr := extraCommandContext("spotify", "", "https://open.spotify.com/track/x")
 	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
 	if err == nil {
 		t.Fatal("want provider failure, got nil")
@@ -661,6 +736,10 @@ func TestSpotifyUnreachableProviderIsRealFailure(t *testing.T) {
 	var ue *dispatch.UsageError
 	if errors.As(err, &ue) {
 		t.Fatalf("provider failure must be a real error, got UsageError: %v", ue)
+	}
+	requireRhinAPIError(t, err, "transport_error")
+	if atomic.LoadInt32(&apiCalls) != 1 || msgr.lastReact() != download.ReactError {
+		t.Fatalf("API calls=%d reaction=%q, want 1/error", apiCalls, msgr.lastReact())
 	}
 }
 
@@ -777,6 +856,11 @@ func TestSpotifyAudioMime(t *testing.T) {
 	}{
 		{"mp3-id3", []byte("ID3audio"), "audio/mpeg"},
 		{"mp3-sync", []byte{0xFF, 0xFB, 0x90, 0x64}, "audio/mpeg"},
+		{"mp3-layer3-frame", []byte{0xFF, 0xFB, 0x90, 0x64}, "audio/mpeg"},
+		{"aac-adts", []byte{0xFF, 0xF1, 0x50, 0x80}, "audio/aac"},
+		{"aac-adts-id", []byte{0xFF, 0xF9, 0x50, 0x80}, "audio/aac"},
+		{"mpeg-layer2", []byte{0xFF, 0xFD, 0x90, 0x64}, ""},
+		{"mpeg-layer1", []byte{0xFF, 0xFF, 0x90, 0x64}, ""},
 		{"ogg", []byte("OggS\x00\x02"), "audio/ogg"},
 		{"wav", []byte("RIFF\x24\x00\x00\x00WAVEfmt "), "audio/wave"},
 		{"m4a", []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}, "audio/mp4"},
@@ -788,6 +872,49 @@ func TestSpotifyAudioMime(t *testing.T) {
 		if got := spotifyAudioMime(tc.head); got != tc.mime {
 			t.Errorf("%s: spotifyAudioMime = %q, want %q", tc.name, got, tc.mime)
 		}
+	}
+
+	// A canonical mp3 claim must never relabel AAC ADTS or Layer II bytes as
+	// MP3/.mp3; the actual container wins for both MIME and filename.
+	adts := []byte{0xFF, 0xF1, 0x50, 0x80}
+	trackAAC := &spotifyTrack{DownloadURL: "https://cdn.example/stream.mp3", TrackName: "Real AAC", Format: "mp3"}
+	if got := spotifyDocMime(trackAAC, adts); got != "audio/aac" {
+		t.Errorf("canonical mp3 over ADTS: spotifyDocMime = %q, want audio/aac", got)
+	}
+	if got := spotifyFileName(trackAAC, "audio/aac"); got != "stream.aac" {
+		t.Errorf("canonical mp3 over ADTS: spotifyFileName = %q, want stream.aac", got)
+	}
+	layer2 := []byte{0xFF, 0xFD, 0x90, 0x64}
+	if got := spotifyDocMime(trackAAC, layer2); got != "application/octet-stream" {
+		t.Errorf("canonical mp3 over Layer II: spotifyDocMime = %q, want application/octet-stream", got)
+	}
+}
+
+func TestSpotifyDocMimeCanonicalClaimVsActualBytes(t *testing.T) {
+	adts := []byte{0xFF, 0xF1, 0x50, 0x80}
+	layer2 := []byte{0xFF, 0xFD, 0x90, 0x64}
+	layer3 := []byte{0xFF, 0xFB, 0x90, 0x64}
+	for _, tc := range []struct {
+		name   string
+		format string
+		url    string
+		data   []byte
+		want   string
+	}{
+		{"mp3 claim over adts", "mp3", "https://cdn.example/x.mp3", adts, "audio/aac"},
+		{"mp3 claim over layer2", "mp3", "https://cdn.example/x.mp3", layer2, "application/octet-stream"},
+		{"mp3 claim without magic", "mp3", "https://cdn.example/x.mp3", []byte{0, 1, 2, 3}, "application/octet-stream"},
+		{"aac claim without magic", "aac", "https://cdn.example/x.aac", []byte{0, 1, 2, 3}, "application/octet-stream"},
+		{"mp3 claim over layer3", "mp3", "https://cdn.example/x.mp3", layer3, "audio/mpeg"},
+		{"aac claim over layer3", "aac", "https://cdn.example/x.aac", layer3, "audio/mpeg"},
+		{"unknown format over layer3", "", "https://cdn.example/x.mp3", layer3, "audio/mpeg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			track := &spotifyTrack{DownloadURL: tc.url, TrackName: "T", Format: tc.format}
+			if got := spotifyDocMime(track, tc.data); got != tc.want {
+				t.Fatalf("spotifyDocMime(format=%q url=%q) = %q, want %q", tc.format, tc.url, got, tc.want)
+			}
+		})
 	}
 }
 

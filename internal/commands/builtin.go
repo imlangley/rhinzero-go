@@ -27,7 +27,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
-	"github.com/imlangley/rhinzero-go/internal/media/tts"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ephemeral"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -51,6 +51,14 @@ type Deps struct {
 	// Env carries the typed environment (provider keys: XTERM_API_KEY,
 	// TENOR_API_KEY, TERMAI_CDN_KEY) for the utility commands.
 	Env *config.Env
+	// RhinAPI is the one shared RhinAPI gateway client built once at boot from
+	// RHINAPI_BASE_URL/RHINAPI_API_KEY. nil ⇒ lyrics is unconfigured; there is
+	// no fallback to the old Termai/xterm credentials.
+	RhinAPI *rhinapi.Client
+	// RhinAPIPicker is the shared opaque picker for cached RhinAPI menus.
+	// Constructed and registered by the boot shell; nil keeps domain offers
+	// fail-closed rather than inventing a second picker.
+	RhinAPIPicker *RhinAPIPicker
 	// ProviderHTTPClient is a per-instance HTTP test seam for the utility/media
 	// provider calls. nil keeps production clients unchanged. The URL publicness
 	// check, redirect policy, body caps, MIME checks and key redaction stay real;
@@ -80,9 +88,6 @@ type Deps struct {
 	// retained by the runtime. WhatsApp omits quoted view-once media, so a reply
 	// needs this store. nil ⇒ only a quote that still carries its payload works.
 	ViewOnceLookup func(ctx context.Context, chatJID, stanzaID string) (*waE2E.Message, error)
-	// VoiceFetch overrides the TTS relay transport for this instance. A nil
-	// value keeps the SSRF-safe production fetcher.
-	VoiceFetch tts.FetchFunc
 	// BotJID is the bot's own canonical user JID (group admin checks).
 	BotJID string
 
@@ -307,6 +312,12 @@ type GroupDetail struct {
 // degrades to usage hints, it never fails boot when the live adapter or the
 // AI provider is absent — only duplicate/alias collisions abort the boot.
 func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
+	if deps.RhinAPIPicker == nil {
+		deps.RhinAPIPicker = NewRhinAPIPicker(deps)
+	}
+	if err := deps.RhinAPIPicker.Register(reg); err != nil {
+		return err
+	}
 	if err := Register(reg, deps); err != nil {
 		return err
 	}
@@ -337,6 +348,22 @@ func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
 	if err := registerGameCommands(reg, deps); err != nil {
 		return err
 	}
+	if err := RegisterRhinAPIQuizCommands(reg, deps); err != nil {
+		return err
+	}
+	if err := RegisterRhinAPIGameDataCommands(reg, deps); err != nil {
+		return err
+	}
+	for _, register := range []func(*dispatch.Registry, *Deps) error{
+		RegisterRhinAPIResearchCommands,
+		RegisterRhinAPICatalogCommands,
+		RegisterRhinAPIInfoCommands,
+		RegisterRhinAPIMediaCommands,
+	} {
+		if err := register(reg, deps); err != nil {
+			return err
+		}
+	}
 	if err := RegisterPersonalCommands(reg, deps); err != nil {
 		return err
 	}
@@ -357,16 +384,14 @@ func RegisterAll(reg *dispatch.Registry, deps *Deps) error {
 			return err
 		}
 	}
-	voiceOpts := VoiceOptions{Env: deps.Env}
+	voiceOpts := VoiceOptions{}
 	if deps.Config != nil {
 		if snap := deps.Config.Snapshot(); snap != nil {
 			voiceOpts.Voices = snap.TTSVoices
 		}
 	}
-	// Independent families were written with "parent wires me after RegisterAll"
-	// comments but the parent only ever called RegisterAll: without these three
-	// lines .hd/.remini/.transcribe, broadcast and owner-extra commands fall
-	// through as unknown commands and the user gets no reply at all.
+	// Independent families require explicit boot wiring; keep them in RegisterAll
+	// so every declared route is available before the registry freezes.
 	if err := RegisterMediaToolsCommands(reg, deps); err != nil {
 		return err
 	}

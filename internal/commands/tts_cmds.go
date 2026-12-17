@@ -28,11 +28,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/media/tts"
-	"github.com/imlangley/rhinzero-go/internal/xterm"
 )
 
 // ttsCategory groups the family in .menu (media).
@@ -48,15 +46,11 @@ var DefaultVoices = []string{
 	"keqing", "anya", "yanami_anna", "MasKhanID", "Myka", "raiden", "CelzoID",
 }
 
-// VoiceOptions carries the operator-resolved voice catalog plus the env view
-// the relay needs. Voices comes from FileConfig.TTSVoices; Env supplies the
-// XTERM_API_KEY/URL that outrank config.json api.xterm (v1 xtermApi.js).
+// VoiceOptions carries the operator-resolved voice catalog. Speech always uses
+// the shared injected Deps.RhinAPI client; legacy xterm env/config keys do not
+// unlock this family.
 type VoiceOptions struct {
 	Voices []string
-	Env    *config.Env
-	// Fetch overrides the relay transport; nil uses the SSRF-safe default.
-	// Tests inject a fake so the family runs 100% offline.
-	Fetch tts.FetchFunc
 }
 
 // ResolveVoices returns the operator-supplied catalog, or
@@ -76,7 +70,7 @@ func ResolveVoices(configured []string) []string {
 // Cost: all voice aliases use one eight-credit synthesis reservation.
 func RegisterVoiceCommands(reg *dispatch.Registry, deps *Deps, opts VoiceOptions) error {
 	voices := ResolveVoices(opts.Voices)
-	v := &voiceCommands{deps: deps, voices: voices, env: opts.Env, fetch: opts.Fetch}
+	v := &voiceCommands{deps: deps, voices: voices}
 	specs := []dispatch.RouteSpec{
 		{Name: "voice", Aliases: append([]string{"tts", "vn"}, dynamicVoiceAliases(voices)...),
 			Category: ttsCategory, AllowReaction: true, Description: "Teks jadi suara (multi voice ElevenLabs)",
@@ -118,42 +112,19 @@ func dynamicVoiceAliases(voices []string) []string {
 	return out
 }
 
-// voiceCommands is the handler set: Deps plus the resolved catalog/env.
+// voiceCommands is the handler set: Deps plus the resolved catalog.
 type voiceCommands struct {
 	deps   *Deps
 	voices []string
-	env    *config.Env
-	fetch  tts.FetchFunc
 }
 
-// client builds the relay client. Priority matches v1 xtermApi.js: the env key
-// and URL win independently over config.json api.xterm, then defaults.
+// client builds the speech client over the shared injected RhinAPI client.
+// No legacy Termai/xterm key or URL can configure or unlock speech.
 func (v *voiceCommands) client() *tts.Client {
-	var envURL, envKey, cfgURL, cfgKey string
-	if v.deps != nil && v.deps.Config != nil {
-		if snap := v.deps.Config.Snapshot(); snap != nil {
-			cfgURL, cfgKey = snap.API.Xterm.URL, snap.API.Xterm.Key
-		}
+	if v.deps == nil {
+		return tts.NewClient(tts.Options{})
 	}
-	if v.env != nil {
-		envURL, envKey = v.env.XTermAPIURL, v.env.XTermAPIKey
-	}
-	base, key := xterm.Resolve(envURL, envKey, cfgURL, cfgKey)
-	return tts.NewClient(tts.Options{BaseURL: base, APIKey: key, Fetch: v.fetchFn()})
-}
-
-// fetchFn resolves the relay transport per call: the registration-time option
-// wins, then the per-instance Deps seam, then nil (the SSRF-safe production
-// default). Reading Deps here keeps the seam injectable after boot without a
-// second network path.
-func (v *voiceCommands) fetchFn() tts.FetchFunc {
-	if v.fetch != nil {
-		return v.fetch
-	}
-	if v.deps != nil {
-		return v.deps.VoiceFetch
-	}
-	return nil
+	return tts.NewClient(tts.Options{RhinAPI: v.deps.RhinAPI})
 }
 
 // voiceUnavailableHint is the regular-member copy when the provider credential
@@ -198,8 +169,14 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 	if !client.Configured() {
 		return &dispatch.UsageError{Message: voiceUnavailableHint}
 	}
+	// Actual synthesis attempt starts next; a same-message redelivery after
+	// any failure must not replay the generative call.
+	cc.MarkNoRetry()
 	audio, err := client.ElevenLabs(ctx, voice, clean, tts.DefaultSpeed)
 	if err != nil {
+		if errors.Is(err, tts.ErrTextTooLong) {
+			return &dispatch.UsageError{Message: "teksnya terlalu panjang (maks 350 karakter), coba persingkat dulu."}
+		}
 		if errors.Is(err, tts.ErrUsage) {
 			// Config-shaped, not a transient failure: no charge, one hint.
 			return &dispatch.UsageError{Message: voiceUnavailableHint}

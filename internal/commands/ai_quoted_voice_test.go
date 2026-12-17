@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -11,16 +10,13 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
-	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-// Offline seams only: the provider URL is a literal public IP and the shared
-// upload client gets a fake RoundTripper, so no DNS, socket or live XTerm call.
-const quotedVoiceProviderURL = "http://93.184.216.34"
-
+// Offline seams only: the provider is a fake RhinAPI transport, so no DNS,
+// socket or live provider call.
 func quotedAudioBytes() []byte { return []byte("OggS-fake-audio") }
 
 func quotedAudioMessage() *waE2E.Message {
@@ -50,27 +46,20 @@ func quotedVoiceEnv(id string, seconds uint32) ingest.Envelope {
 	}
 }
 
-func fakeQuotedVoiceProvider(t *testing.T, h *harness, body string, postErr error, calls *int) {
+func fakeQuotedVoiceProvider(t *testing.T, h *harness, textJSON string, postErr error, calls *int) {
 	t.Helper()
-	h.deps.Env = &config.Env{XTermAPIKey: "fixture-key", XTermAPIURL: quotedVoiceProviderURL}
-	client := uploadClient()
-	old := client.Transport
-	client.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		(*calls)++
-		if req.URL.Path != "/api/audioProcessing/transcribe" {
-			t.Errorf("provider path = %q", req.URL.Path)
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/ai/audio" || req.URL.Query().Get("mode") != "transcribe" {
+			t.Errorf("provider request = %s %s?%s, want POST /v1/ai/audio?mode=transcribe",
+				req.Method, req.URL.Path, req.URL.RawQuery)
 		}
 		if postErr != nil {
 			return nil, postErr
 		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Request:    req,
-		}, nil
-	})
-	t.Cleanup(func() { client.Transport = old })
+		return rhinAPIJSONResponse(req, http.StatusOK,
+			`{"data":{"mode":"transcribe","text":`+textJSON+`},"meta":{"request_id":"req-quoted","provider":"termai"}}`), nil
+	}))
 }
 
 func quotedVoiceDownloader(t *testing.T, data []byte, calls *int) DownloadMediaFunc {
@@ -113,7 +102,7 @@ func TestTruncateAICharsUsesV1UTF16Cap(t *testing.T) {
 func TestRhinQuotedVoiceTranscriptEntersPromptOnce(t *testing.T) {
 	h, provider := rhinHarness(t)
 	var providerCalls, downloads int
-	fakeQuotedVoiceProvider(t, h, `{"text":"isi voice note"}`, nil, &providerCalls)
+	fakeQuotedVoiceProvider(t, h, `"isi voice note"`, nil, &providerCalls)
 	h.deps.DownloadMedia = quotedVoiceDownloader(t, quotedAudioBytes(), &downloads)
 
 	env := quotedVoiceEnv("rhin-quoted-voice", 4)
@@ -150,7 +139,7 @@ func TestRhinQuotedVoiceTranscriptEntersPromptOnce(t *testing.T) {
 func TestRhinQuotedVoiceWithTextAndCurrentImage(t *testing.T) {
 	h, provider := rhinHarness(t)
 	var providerCalls, downloads int
-	fakeQuotedVoiceProvider(t, h, `{"text":"dari voice"}`, nil, &providerCalls)
+	fakeQuotedVoiceProvider(t, h, `"dari voice"`, nil, &providerCalls)
 	current := realPNG(t, 24, 24)
 	h.deps.DownloadMedia = func(_ context.Context, env ingest.Envelope) ([]byte, string, error) {
 		downloads++
@@ -202,7 +191,7 @@ func TestRhinQuotedVoiceBadInputIsUsageNoAI(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, provider := rhinHarness(t)
 			var providerCalls, downloads int
-			fakeQuotedVoiceProvider(t, h, `{"text":"must not happen"}`, nil, &providerCalls)
+			fakeQuotedVoiceProvider(t, h, `"must not happen"`, nil, &providerCalls)
 			if !tc.missingDownload {
 				h.deps.DownloadMedia = quotedVoiceDownloader(t, tc.data, &downloads)
 			}
@@ -257,7 +246,7 @@ func TestRhinQuotedVoiceRefundOutcomes(t *testing.T) {
 		wantRefund int64
 		wantReason string
 	}{
-		{name: "usage", body: `{"text":"x"}`, wantResult: dispatch.ResultOK, wantRefund: 1, wantReason: "usage"},
+		{name: "usage", body: `"x"`, wantResult: dispatch.ResultOK, wantRefund: 1, wantReason: "usage"},
 		{name: "provider", postErr: boom, wantResult: dispatch.ResultFailed, wantRefund: 1, wantReason: "media_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

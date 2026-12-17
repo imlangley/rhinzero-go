@@ -202,6 +202,7 @@ func buildCatalog() []Descriptor {
 		action("resetlink", "group", "Reset the group invite link; admin/owner and bot admin only.", groupManager, fixedArgs("resetlink"),
 			msgField()),
 	}
+	list = append(list, rhinapiActions()...)
 	applyActionRefs(list)
 	for i := range list {
 		list[i].Name = "action_" + list[i].Source

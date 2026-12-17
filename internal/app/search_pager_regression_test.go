@@ -8,6 +8,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +23,31 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
+
+type appRhinAPITransportFunc func(*http.Request) (*http.Response, error)
+
+func (f appRhinAPITransportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// newAppRhinAPITestClient serves synthetic RhinAPI responses in-memory through
+// the public client constructor; no listener or network is opened.
+func newAppRhinAPITestClient(t *testing.T, handler http.HandlerFunc) *rhinapi.Client {
+	t.Helper()
+	rt := appRhinAPITransportFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		handler(rec, r)
+		resp := rec.Result()
+		resp.Request = r
+		return resp, nil
+	})
+	c, err := rhinapi.New("http://rhinapi.test:8090", "synthetic-rhinapi-key", &http.Client{Transport: rt})
+	if err != nil {
+		t.Fatalf("rhinapi test client: %v", err)
+	}
+	return c
+}
 
 // pagerMedia is the image surface the search family needs. It deliberately
 // implements neither GalleryAlbumMessenger nor menuHeaderPreparer, so the batch
@@ -139,17 +164,36 @@ func TestPinLagiTapServesTheNextPins(t *testing.T) {
 	rotated := append(append([]string{}, urls[5:]...), urls[:5]...)
 	pinterestCalls := 0
 	sc := a.pending.search
-	sc.XTermURL = "https://xterm.test"
-	sc.XTermKey = "k"
-	sc.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
-		if strings.Contains(req.URL, "/api/search/pinterest-image") {
-			list := urls
-			if pinterestCalls > 0 {
-				list = rotated
-			}
-			pinterestCalls++
-			return json.Marshal(map[string][]string{"data": list})
+	sc.RhinAPI = newAppRhinAPITestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/search/image" ||
+			r.URL.Query().Get("q") != "kucing" || r.URL.Query().Get("source") != "pinterest" {
+			t.Errorf("unexpected service request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
+		if r.URL.Query().Has("key") || strings.Contains(r.URL.RawQuery, "synthetic-rhinapi-key") ||
+			r.Header.Get("Authorization") != "Bearer synthetic-rhinapi-key" {
+			t.Errorf("service auth wrong: auth=%q query=%q", r.Header.Get("Authorization"), r.URL.RawQuery)
+		}
+		list := urls
+		if pinterestCalls > 0 {
+			list = rotated
+		}
+		pinterestCalls++
+		items := make([]map[string]any, 0, len(list))
+		for i, u := range list {
+			source := fmt.Sprintf("https://pinpage.example/%02d", i)
+			items = append(items, map[string]any{
+				"title": fmt.Sprintf("Pin %02d", i),
+				"url":   source,
+				"fields": map[string]any{
+					"image_url":  u,
+					"source_url": source,
+				},
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": items}})
+	})
+	sc.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
 		if img, ok := images[req.URL]; ok {
 			return img, nil
 		}
@@ -170,6 +214,9 @@ func TestPinLagiTapServesTheNextPins(t *testing.T) {
 	if len(media.images) != 5 || len(interactive.sent) != 1 {
 		t.Fatalf("page 1 images=%d interactive=%d, want 5/1", len(media.images), len(interactive.sent))
 	}
+	if pinterestCalls != 1 {
+		t.Fatalf("page 1 service calls = %d, want 1", pinterestCalls)
+	}
 	if !strings.Contains(media.captions[0], "1-5") {
 		t.Fatalf("page 1 caption = %q, want the 1-5 range", media.captions[0])
 	}
@@ -184,6 +231,9 @@ func TestPinLagiTapServesTheNextPins(t *testing.T) {
 	}
 	if len(media.images) != 10 {
 		t.Fatalf("after tap images=%d, want 10", len(media.images))
+	}
+	if pinterestCalls != 1 {
+		t.Fatalf("Lagi tap called service again: calls=%d, want cached pool", pinterestCalls)
 	}
 	if len(interactive.sent) != 2 {
 		t.Fatalf("after tap interactive=%d, want the page-2 pager", len(interactive.sent))

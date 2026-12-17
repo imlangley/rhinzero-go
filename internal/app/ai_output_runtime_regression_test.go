@@ -16,7 +16,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"net/url"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/tts"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -448,12 +450,12 @@ func TestAIOutputRuntimeVoiceLimitOfferedOnlyTrustedState(t *testing.T) {
 // TestAIOutputRuntimeVoiceActionSendsOpusPTT.
 func TestAIOutputRuntimeVoiceActionReachesTTSFamily(t *testing.T) {
 	a, replies, media, _ := outputRuntimeApp(t)
-	// The harness carries a live-shaped relay config, so pin the config-shaped
-	// provider outcome explicitly: this case is about the unconfigured/usage
-	// path, while the Opus happy path is covered separately.
-	a.pending.cmdDeps.VoiceFetch = func(context.Context, string, int) ([]byte, error) {
-		return nil, tts.ErrUsage
-	}
+	// The harness has no RhinAPI client; legacy xterm keys must not unlock
+	// speech. This case pins the config-shaped usage outcome; the Opus happy
+	// path is covered separately.
+	a.pending.cmdDeps.RhinAPI = nil
+	a.Env.XTermAPIKey = "legacy-key"
+	a.Env.XTermAPIURL = "https://legacy.invalid"
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_voice",
 		`{"msg":"halo, apa kabar"}`))
 	bridgeDispatch(t, a, dmEvent("voice-ai-1", passiveUser, passiveUser, "balas pake suara"))
@@ -535,12 +537,22 @@ func TestAIOutputRuntimeVoiceActionSendsOpusPTT(t *testing.T) {
 	a, replies, _, _ := outputRuntimeApp(t)
 	capture := &audioSpecCapture{}
 	a.pending.cmdDeps.Media = &waAdapter{sendMedia: capture.fn}
-	a.Env.XTermAPIKey = "synthetic-key"
-	var wire string
-	a.pending.cmdDeps.VoiceFetch = func(_ context.Context, rawURL string, _ int) ([]byte, error) {
-		wire = rawURL
-		return mp3, nil
+	var req *http.Request
+	api, err := rhinapi.New("http://rhinapi.test:8090", "synthetic-rhinapi-key", &http.Client{Transport: sourceURLRoundTrip(func(r *http.Request) (*http.Response, error) {
+		req = r
+		h := make(http.Header)
+		h.Set("Content-Type", "audio/mpeg")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     h,
+			Request:    r,
+			Body:       io.NopCloser(bytes.NewReader(mp3)),
+		}, nil
+	})})
+	if err != nil {
+		t.Fatalf("rhinapi.New: %v", err)
 	}
+	a.pending.cmdDeps.RhinAPI = api
 	if err := a.ConfigMgr.Update(func(fc *config.FileConfig) error {
 		fc.Cfg.AIVoice = "jokowi"
 		return nil
@@ -572,9 +584,16 @@ func TestAIOutputRuntimeVoiceActionSendsOpusPTT(t *testing.T) {
 	if spec.Quote == nil || spec.Quote.ID != "voice-opus-1" {
 		t.Fatalf("quote = %+v, want the inbound command quote", spec.Quote)
 	}
-	u, err := url.Parse(wire)
-	if err != nil || u.Query().Get("voice") != "jokowi" || u.Query().Get("text") != "halo, apa kabar" {
-		t.Fatalf("relay wire = %q (err=%v), want cfg.ai_voice", wire, err)
+	if req == nil || req.URL.Path != "/v1/ai/tts" {
+		t.Fatalf("RhinAPI request = %v, want GET /v1/ai/tts", req)
+	}
+	q := req.URL.Query()
+	if q.Get("voice") != "jokowi" || q.Get("text") != "halo, apa kabar" ||
+		q.Get("speed") != "0.9" || q.Get("pitch") != "0" || q.Get("format") != "mp3" || q.Has("key") {
+		t.Fatalf("RhinAPI query = %v, want cfg.ai_voice explicit params", q)
+	}
+	if auth := req.Header.Get("Authorization"); auth != "Bearer synthetic-rhinapi-key" {
+		t.Fatalf("Authorization = %q, want RhinAPI bearer", auth)
 	}
 	ledger := passiveLedger(t, a)
 	if len(ledger) != 2 || ledger[0].Command != "rhin" || ledger[1].Command != "voice" ||

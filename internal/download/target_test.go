@@ -78,6 +78,10 @@ func TestResolverPlanMatrix(t *testing.T) {
 		{"https://open.spotify.com/track/x", PlatformSpotify, StatusCustomOnly, ModeAudio, ResolverNone, ResolverNone, false},
 		{"https://mediafire.com/x", PlatformMediaFire, StatusCustomOnly, ModeUnknown, ResolverNone, ResolverNone, false},
 		{"https://github.com/a/b", PlatformGitHub, StatusCustomOnly, ModeUnknown, ResolverNone, ResolverNone, false},
+		{"https://www.threads.net/@a/post/x", PlatformThreads, StatusSupported, ModeMixed, ResolverAPI, ResolverNone, false},
+		{"https://threads.com/@a/post/x", PlatformThreads, StatusSupported, ModeMixed, ResolverAPI, ResolverNone, false},
+		{"https://threads.net.evil.example/@a", PlatformUnknown, StatusUnknown, ModeUnknown, ResolverNone, ResolverNone, false},
+		{"https://notthreads.net/@a", PlatformUnknown, StatusUnknown, ModeUnknown, ResolverNone, ResolverNone, false},
 		{"https://xhslink.com/x", PlatformRednote, StatusUnsupported, ModeUnknown, ResolverNone, ResolverNone, false},
 		{"https://example.com/x", PlatformUnknown, StatusUnknown, ModeUnknown, ResolverNone, ResolverNone, false},
 	} {

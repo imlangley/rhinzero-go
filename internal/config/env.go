@@ -111,6 +111,11 @@ type Env struct {
 	GalleryDLAutoUpdateInitialSeconds int    // GALLERY_DL_AUTO_UPDATE_INITIAL_SECONDS (default 180)
 	ToolBinDir                        string // RHIN_TOOL_BIN_DIR (default /opt/rhinzero-go/.bin)
 
+	// RhinAPI gateway (separate service; independent from RhinAI chat API).
+	// Empty base means unconfigured; no fallback to other provider env names.
+	RhinAPIBaseURL string // RHINAPI_BASE_URL
+	RhinAPIAPIKey  string // RHINAPI_API_KEY
+
 	// Keys
 	XTermAPIKey       string // XTERM_API_KEY / TERMAI_API_KEY
 	XTermAPIURL       string // XTERM_API_URL / TERMAI_API_URL
@@ -293,6 +298,9 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		GalleryDLAutoUpdateHours:          gi("GALLERY_DL_AUTO_UPDATE_HOURS", 24),
 		GalleryDLAutoUpdateInitialSeconds: gi("GALLERY_DL_AUTO_UPDATE_INITIAL_SECONDS", 180),
 		ToolBinDir:                        firstNonEmpty(strings.TrimSpace(g("RHIN_TOOL_BIN_DIR")), "/opt/rhinzero-go/.bin"),
+
+		RhinAPIBaseURL: g("RHINAPI_BASE_URL"),
+		RhinAPIAPIKey:  g("RHINAPI_API_KEY"),
 
 		XTermAPIKey:       firstNonEmpty(g("XTERM_API_KEY"), g("TERMAI_API_KEY")),
 		XTermAPIURL:       strings.TrimSpace(firstNonEmpty(g("XTERM_API_URL"), g("TERMAI_API_URL"))),

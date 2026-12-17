@@ -11,14 +11,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net/url"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -59,12 +58,9 @@ func voiceAIContext(cmd, args string) *dispatch.CommandContext {
 
 func TestAIOutputVoiceAIConvertsProviderMP3ToOpusPTT(t *testing.T) {
 	mp3 := voiceMP3Fixture(t)
-	var wire string
-	h := newVoiceHarness(t, VoiceOptions{
-		Voices: syntheticVoices,
-		Env:    &config.Env{XTermAPIURL: "https://relay.example", XTermAPIKey: "synthetic-key"},
-		Fetch:  fetchStub(&wire, mp3, nil),
-	})
+	var req *http.Request
+	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
+	h.deps.RhinAPI = voiceMP3Client(t, &req, mp3)
 	route, ok := h.router.Lookup("voice")
 	if !ok {
 		t.Fatal("voice route missing")
@@ -83,20 +79,16 @@ func TestAIOutputVoiceAIConvertsProviderMP3ToOpusPTT(t *testing.T) {
 	if bytes.Equal(sent, mp3) {
 		t.Fatal("provider MP3 was sent unconverted as a PTT")
 	}
-	u, err := url.Parse(wire)
-	if err != nil || u.Query().Get("voice") != "Bella" || u.Query().Get("text") != "halo dunia" {
-		t.Fatalf("relay wire = %q (err=%v), want configured AI voice", wire, err)
+	if req == nil || req.URL.Path != "/v1/ai/tts" ||
+		req.URL.Query().Get("voice") != "Bella" || req.URL.Query().Get("text") != "halo dunia" {
+		t.Fatalf("RhinAPI request = %v, want configured AI voice", req)
 	}
 }
 
 func TestAIOutputVoiceOrdinaryStaysProviderMP3NoPTT(t *testing.T) {
 	mp3 := voiceMP3Fixture(t)
-	var wire string
-	h := newVoiceHarness(t, VoiceOptions{
-		Voices: syntheticVoices,
-		Env:    &config.Env{XTermAPIURL: "https://relay.example", XTermAPIKey: "synthetic-key"},
-		Fetch:  fetchStub(&wire, mp3, nil),
-	})
+	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
+	h.deps.RhinAPI = voiceMP3Client(t, nil, mp3)
 	if err := h.run(t, "voice", "bella halo dunia"); err != nil {
 		t.Fatalf("ordinary voice: %v", err)
 	}
@@ -109,15 +101,12 @@ func TestAIOutputVoiceOrdinaryStaysProviderMP3NoPTT(t *testing.T) {
 }
 
 func TestAIOutputVoiceAIConversionFailureNoSendMediaFailed(t *testing.T) {
-	// Passes the relay's audio sniff (MPEG frame sync) but cannot be decoded:
+	// Passes the strict MP3 sniff (MPEG frame sync) but cannot be decoded:
 	// a real local-encoder failure, not a fake SendAudio rejection.
 	corrupt := []byte{0xFF, 0xFB, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00}
-	h := newVoiceHarness(t, VoiceOptions{
-		Voices: syntheticVoices,
-		Env:    &config.Env{XTermAPIURL: "https://relay.example", XTermAPIKey: "synthetic-key"},
-		Fetch: func(context.Context, string, int) ([]byte, error) {
-			return corrupt, nil
-		},
+	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
+	h.deps.RhinAPI = newVoiceRhinAPIClient(t, func(r *http.Request) (*http.Response, error) {
+		return voiceMP3Response(r, corrupt), nil
 	})
 	route, ok := h.router.Lookup("voice")
 	if !ok {

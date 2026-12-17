@@ -923,7 +923,7 @@ func (d *Deps) transcribeCurrentAudio(ctx context.Context, env ingest.Envelope) 
 }
 
 // transcribeQuotedVoice downloads and transcribes a replied-to audio bubble
-// (v1 helpers/interactive/aiInput.js:285-301). It reuses the existing XTerm
+// (v1 helpers/interactive/aiInput.js:285-301). It reuses the existing
 // offline-transcribe helper, including its 16 MiB, 2h, 30s and 4096-byte caps,
 // and adds v1's 1500-character transcript cap before the prompt.
 func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (string, error) {
@@ -1358,6 +1358,10 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		}
 		image = pngBytes
 	}
+	// Actual generation/edit attempt starts next; a same-message redelivery
+	// after any failure must not replay the generative call. The context is
+	// the dispatcher handler ctx, so cc and ctx share the same mark.
+	dispatch.MarkNoRetry(ctx)
 	resp, err := vision.RunImageEdit(ctx, d.ImageEditP, presetOrEdit, freeText, image)
 	if err != nil {
 		if mapped := aiConfigError(err); mapped != err {

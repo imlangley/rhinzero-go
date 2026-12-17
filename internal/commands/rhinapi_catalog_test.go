@@ -1,0 +1,501 @@
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+)
+
+// ---- harness -----------------------------------------------------------
+
+type catCall struct {
+	path  string
+	query url.Values
+}
+
+type catTransport struct {
+	mu      sync.Mutex
+	calls   []catCall
+	respond func(*http.Request) (*http.Response, error)
+}
+
+func (rt *catTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	rt.calls = append(rt.calls, catCall{path: r.URL.Path, query: r.URL.Query()})
+	fn := rt.respond
+	rt.mu.Unlock()
+	if fn == nil {
+		return rhinAPIJSONResponse(r, 200, `{"ok":true,"data":{"items":[]}}`), nil
+	}
+	return fn(r)
+}
+
+func (rt *catTransport) snapshot() []catCall {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]catCall(nil), rt.calls...)
+}
+
+type catHarness struct {
+	t       *testing.T
+	rt      *catTransport
+	router  *dispatch.Router
+	picker  *RhinAPIPicker
+	sender  *pickerTestSender
+	reply   *pickerTestMessenger
+	deps    *Deps
+	env     ingest.Envelope
+	execErr error
+	execRaw []string
+}
+
+func newCatHarness(t *testing.T, respond func(*http.Request) (*http.Response, error)) *catHarness {
+	t.Helper()
+	h := &catHarness{t: t, sender: &pickerTestSender{}, reply: &pickerTestMessenger{}}
+	h.rt = &catTransport{respond: respond}
+	client, err := rhinapi.New("http://rhinapi.invalid", "unit-key", &http.Client{Transport: h.rt})
+	if err != nil {
+		t.Fatalf("rhinapi.New: %v", err)
+	}
+	h.deps = &Deps{RhinAPI: client, InteractiveSender: h.sender}
+	h.picker = NewRhinAPIPicker(h.deps)
+	h.deps.RhinAPIPicker = h.picker
+	reg := dispatch.NewRegistry()
+	if err := RegisterRhinAPICatalogCommands(reg, h.deps); err != nil {
+		t.Fatalf("register catalog: %v", err)
+	}
+	if err := h.picker.Register(reg); err != nil {
+		t.Fatalf("register picker: %v", err)
+	}
+	h.router = reg.Freeze()
+	h.env = pickerEnvelope("chat@g.us", "sender@s.whatsapp.net")
+	h.picker.SetExecutor(func(ctx context.Context, inv dispatch.NestedInvocation) error {
+		h.execRaw = append(h.execRaw, inv.RawArgs)
+		route, ok := h.router.Lookup(inv.Command)
+		if !ok {
+			return fmt.Errorf("unknown nested command %q", inv.Command)
+		}
+		env := pickerEnvelope("chat@g.us", "sender@s.whatsapp.net")
+		env.Command = inv.Command
+		if len(inv.Args) > 0 {
+			env.Args = inv.Args
+		} else {
+			env.RawArgs = inv.RawArgs
+		}
+		cc := &dispatch.CommandContext{Envelope: env, Reply: h.reply}
+		err := route.Spec.Handler(ctx, cc)
+		if err != nil {
+			h.execErr = err
+		}
+		return err
+	})
+	return h
+}
+
+func (h *catHarness) invoke(command string, args ...string) error {
+	h.t.Helper()
+	route, ok := h.router.Lookup(command)
+	if !ok {
+		h.t.Fatalf("no route %q", command)
+	}
+	env := h.env
+	env.Command = command
+	env.Args = append([]string(nil), args...)
+	env.RawArgs = strings.Join(args, " ")
+	cc := &dispatch.CommandContext{Envelope: env, Reply: h.reply}
+	return route.Spec.Handler(context.Background(), cc)
+}
+
+func (h *catHarness) messages() []*waE2E.Message {
+	h.t.Helper()
+	var out []*waE2E.Message
+	for _, sent := range h.sender.sent {
+		out = append(out, sent.msg)
+	}
+	return out
+}
+
+func (h *catHarness) bodies() []string {
+	h.t.Helper()
+	var out []string
+	for _, msg := range h.messages() {
+		out = append(out, nativeBody(h.t, msg))
+	}
+	return out
+}
+
+func catOK(data string) *http.Response {
+	return rhinAPIJSONResponse(nil, 200, `{"ok":true,"meta":{"provider":"unit-test","request_id":"req-cat"},"data":`+data+`}`)
+}
+
+// Universal fixture: every typed struct decodes at least one known field.
+const catFixture = `{"id":"x","title":"Judul","provider":"unit-test","items":[{"id":"e1","title":"Episode","number":"1","url":"https://example.invalid/a"}],"episodes":[{"id":"e1","title":"Episode","number":"1","stream_url":"https://example.invalid/s"}],"chapters":[{"id":"c1","title":"Chapter 1","number":"1"}],"pages":["https://example.invalid/p1"],"mirrors":[{"provider":"p","url":"https://example.invalid/m"}]}`
+
+// ---- CP2: every actual route, no invented option -----------------------
+
+func TestCatalogAllOpsRoutes(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		args []string
+		path string
+		want url.Values
+	}{
+		{"apianime", []string{"search", "naruto", "--source", "otakudesu"}, "/v1/anime/search", url.Values{"q": {"naruto"}, "source": {"otakudesu"}}},
+		{"apianime", []string{"latest", "--source", "samehadaku"}, "/v1/anime/latest", url.Values{"source": {"samehadaku"}}},
+		{"apianime", []string{"schedule", "--day", "senin", "--source", "anichin"}, "/v1/anime/schedule", url.Values{"day": {"senin"}, "source": {"anichin"}}},
+		{"apianime", []string{"list", "--mode", "popular", "--source", "oploverz"}, "/v1/anime/list", url.Values{"mode": {"popular"}, "source": {"oploverz"}}},
+		{"apianime", []string{"detail", "--id", "x", "--source", "auratail"}, "/v1/anime/detail", url.Values{"id": {"x"}, "source": {"auratail"}}},
+		{"apianime", []string{"episode", "--id", "e1", "--source", "donghua"}, "/v1/anime/episode", url.Values{"id": {"e1"}, "source": {"donghua"}}},
+		{"apianime", []string{"batch", "--id", "x", "--source", "animasu"}, "/v1/anime/batch", url.Values{"id": {"x"}, "source": {"animasu"}}},
+		{"apianime", []string{"sources", "--title", "Naruto Shippuden", "--episode", "1", "--source", "auto"}, "/v1/anime/sources", url.Values{"title": {"Naruto Shippuden"}, "episode": {"1"}, "source": {"auto"}}},
+		{"apianime", []string{"trailer", "Boruto"}, "/v1/anime/trailer", url.Values{"title": {"Boruto"}}},
+		{"apikomik", []string{"search", "manga", "--source", "komikindo"}, "/v1/comic/search", url.Values{"q": {"manga"}, "source": {"komikindo"}}},
+		{"apikomik", []string{"list", "--mode", "latest"}, "/v1/comic/list", url.Values{"mode": {"latest"}}},
+		{"apikomik", []string{"detail", "--id", "manga", "--source", "shinigami"}, "/v1/comic/detail", url.Values{"id": {"manga"}, "source": {"shinigami"}}},
+		{"apikomik", []string{"chapter", "--id", "manga", "--chapter", "1"}, "/v1/comic/chapter", url.Values{"id": {"manga"}, "chapter": {"1"}}},
+		{"apifilm", []string{"search", "film", "--source", "imdb"}, "/v1/movie/search", url.Values{"q": {"film"}, "source": {"imdb"}}},
+		{"apifilm", []string{"list", "--mode", "trending"}, "/v1/movie/list", url.Values{"mode": {"trending"}}},
+		{"apifilm", []string{"detail", "--id", "123", "--source", "moviebox"}, "/v1/movie/detail", url.Values{"id": {"123"}, "source": {"moviebox"}}},
+		{"apifilm", []string{"sources", "--id", "123", "--season", "1", "--episode", "2"}, "/v1/movie/sources", url.Values{"id": {"123"}, "season": {"1"}, "episode": {"2"}}},
+		{"apidrama", []string{"search", "drama", "--platform", "pinedrama"}, "/v1/drama/search", url.Values{"q": {"drama"}, "platform": {"pinedrama"}}},
+		{"apidrama", []string{"trending", "--platform", "dramabox"}, "/v1/drama/trending", url.Values{"platform": {"dramabox"}}},
+		{"apidrama", []string{"latest", "--platform", "reelshort"}, "/v1/drama/latest", url.Values{"platform": {"reelshort"}}},
+		{"apidrama", []string{"recommended", "--platform", "shortmax"}, "/v1/drama/recommended", url.Values{"platform": {"shortmax"}}},
+		{"apidrama", []string{"detail", "--id", "x", "--platform", "goodshort"}, "/v1/drama/detail", url.Values{"id": {"x"}, "platform": {"goodshort"}}},
+	}
+	if len(cases) != 22 {
+		t.Fatalf("inventory has %d ops, want 22", len(cases))
+	}
+	for _, tc := range cases {
+		t.Run(tc.cmd+"_"+strings.Join(tc.args[:1], ""), func(t *testing.T) {
+			h := newCatHarness(t, func(*http.Request) (*http.Response, error) { return catOK(catFixture), nil })
+			if err := h.invoke(tc.cmd, tc.args...); err != nil {
+				t.Fatalf("invoke: %v", err)
+			}
+			calls := h.rt.snapshot()
+			if len(calls) != 1 {
+				t.Fatalf("calls = %d, want 1 paid fetch", len(calls))
+			}
+			if calls[0].path != tc.path {
+				t.Fatalf("path = %s, want %s", calls[0].path, tc.path)
+			}
+			for k, vals := range tc.want {
+				if got := calls[0].query.Get(k); got != vals[0] {
+					t.Errorf("query[%s] = %q, want %q", k, got, vals[0])
+				}
+			}
+			// No option is silently dropped: every query key was requested.
+			for k := range calls[0].query {
+				if _, ok := tc.want[k]; !ok {
+					t.Errorf("unexpected query key %s", k)
+				}
+			}
+			if len(h.messages())+len(h.reply.replies) != 1 {
+				t.Fatalf("frames = %d, want 1 delivered text/picker", len(h.messages())+len(h.reply.replies))
+			}
+		})
+	}
+}
+
+// ---- CP2/CP3: no-arg menu is static, delivered, and free --------------
+
+func TestCatalogNoArgMenuStaticAndFree(t *testing.T) {
+	for _, cmd := range []string{"apianime", "apikomik", "apifilm", "apidrama"} {
+		t.Run(cmd, func(t *testing.T) {
+			h := newCatHarness(t, func(*http.Request) (*http.Response, error) {
+				t.Fatal("no-arg menu must not fetch")
+				return nil, nil
+			})
+			err := h.invoke(cmd)
+			if err != nil {
+				t.Fatalf("no-arg menu = %v, want successful delivery", err)
+			}
+			route, ok := h.router.Lookup(cmd)
+			if !ok {
+				t.Fatalf("missing route %q", cmd)
+			}
+			wantFree := []string{"", "menu", "help", "ops"}
+			if !reflect.DeepEqual(route.Spec.FreeMenuArgs, wantFree) {
+				t.Fatalf("FreeMenuArgs = %v, want %v", route.Spec.FreeMenuArgs, wantFree)
+			}
+			if got := len(h.rt.snapshot()); got != 0 {
+				t.Fatalf("fetches = %d, want 0", got)
+			}
+			msgs := h.messages()
+			if len(msgs) != 1 {
+				t.Fatalf("frames = %d, want 1", len(msgs))
+			}
+			rows := nativeListRowIDs(t, msgs[0])
+			if len(rows) == 0 || len(rows) > rhinapiPickMaxChoices {
+				t.Fatalf("choices = %d, want 1..10", len(rows))
+			}
+			body := nativeBody(t, msgs[0])
+			if !strings.Contains(body, "cara pake") && !strings.Contains(body, "Pilih") {
+				t.Errorf("menu body missing guidance: %q", body)
+			}
+		})
+	}
+}
+
+// ---- CP3: usage, empty and typed failures -----------------------------
+
+func TestCatalogUsageAndTypedErrors(t *testing.T) {
+	t.Run("unsupported option", func(t *testing.T) {
+		h := newCatHarness(t, nil)
+		err := h.invoke("apianime", "search", "x", "--page", "2")
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak didukung") {
+			t.Fatalf("err = %v, want unsupported-option usage", err)
+		}
+		if len(h.rt.snapshot()) != 0 {
+			t.Fatal("unsupported option must not fetch")
+		}
+	})
+	t.Run("bad enum", func(t *testing.T) {
+		h := newCatHarness(t, nil)
+		err := h.invoke("apianime", "search", "x", "--source", "bogus")
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "nilai tidak dikenal") {
+			t.Fatalf("err = %v, want enum usage", err)
+		}
+	})
+	t.Run("movie detail rejects search-only source", func(t *testing.T) {
+		h := newCatHarness(t, nil)
+		err := h.invoke("apifilm", "detail", "--id", "123", "--source", "imdb")
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || len(h.rt.snapshot()) != 0 {
+			t.Fatalf("err = %v, want pre-fetch usage", err)
+		}
+	})
+	t.Run("private detail URL rejected before fetch", func(t *testing.T) {
+		h := newCatHarness(t, nil)
+		err := h.invoke("apianime", "detail", "--url", "http://127.0.0.1/anime")
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || len(h.rt.snapshot()) != 0 {
+			t.Fatalf("err = %v, want pre-fetch URL usage", err)
+		}
+	})
+	t.Run("missing required", func(t *testing.T) {
+		h := newCatHarness(t, nil)
+		err := h.invoke("apikomik", "chapter", "--id", "manga")
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "chapter") {
+			t.Fatalf("err = %v, want required usage", err)
+		}
+	})
+	t.Run("oversize query", func(t *testing.T) {
+		h := newCatHarness(t, nil)
+		err := h.invoke("apianime", "search", strings.Repeat("x", 101))
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) {
+			t.Fatalf("err = %v, want UsageError", err)
+		}
+	})
+	t.Run("not found is empty usage", func(t *testing.T) {
+		h := newCatHarness(t, func(*http.Request) (*http.Response, error) {
+			return rhinAPIJSONResponse(nil, 404, `{"ok":false,"error":{"code":"not_found","message":"missing"}}`), nil
+		})
+		err := h.invoke("apianime", "detail", "--id", "x")
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak menemukan hasil") {
+			t.Fatalf("err = %v, want empty usage", err)
+		}
+		if len(h.messages()) != 0 {
+			t.Fatal("empty result must not deliver a picker")
+		}
+	})
+	t.Run("empty items is usage", func(t *testing.T) {
+		h := newCatHarness(t, func(*http.Request) (*http.Response, error) { return catOK(`{"items":[]}`), nil })
+		err := h.invoke("apianime", "search", "none")
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) {
+			t.Fatalf("err = %v, want UsageError", err)
+		}
+	})
+	t.Run("rate limit keeps cause", func(t *testing.T) {
+		h := newCatHarness(t, func(*http.Request) (*http.Response, error) {
+			return rhinAPIJSONResponse(nil, 429, `{"ok":false,"error":{"code":"rate_limited","message":"slow"}}`), nil
+		})
+		err := h.invoke("apianime", "search", "x")
+		var usage *dispatch.UsageError
+		if errors.As(err, &usage) {
+			t.Fatalf("429 must be a real error, got usage: %v", err)
+		}
+		var apiErr *rhinapi.Error
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("err = %v, want *rhinapi.Error cause", err)
+		}
+	})
+	t.Run("unconfigured is usage", func(t *testing.T) {
+		reg := dispatch.NewRegistry()
+		if err := RegisterRhinAPICatalogCommands(reg, &Deps{}); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		router := reg.Freeze()
+		route, ok := router.Lookup("apianime")
+		if !ok {
+			t.Fatal("no apianime route")
+		}
+		env := pickerEnvelope("chat@g.us", "sender@s.whatsapp.net")
+		env.Command = "apianime"
+		env.Args = []string{"search", "x"}
+		cc := &dispatch.CommandContext{Envelope: env, Reply: &pickerTestMessenger{}}
+		err := route.Spec.Handler(context.Background(), cc)
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "belum terkonfigurasi") {
+			t.Fatalf("err = %v, want unconfigured usage", err)
+		}
+	})
+}
+
+// ---- CP3: picker nav cache vs paid detail, no replay ------------------
+
+func TestCatalogPickerNavCachedDetailPaidNoReplay(t *testing.T) {
+	items := make([]string, 0, 11)
+	for i := 0; i < 11; i++ {
+		items = append(items, fmt.Sprintf(`{"id":"id%d","title":"Judul %d","url":"https://example.invalid/i%d"}`, i, i, i))
+	}
+	data := `{"items":[` + strings.Join(items, ",") + `]}`
+	h := newCatHarness(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/anime/detail" {
+			return catOK(`{"id":"id0","title":"Judul 0","url":"https://example.invalid/i0","episodes":[{"id":"e0","title":"Episode 0","number":"1"}]}`), nil
+		}
+		return catOK(data), nil
+	})
+	if err := h.invoke("apianime", "search", "x", "--source", "otakudesu"); err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	first := h.messages()[0]
+	rows := nativeListRowIDs(t, first)
+	if len(rows) != rhinapiPickMaxChoices {
+		t.Fatalf("page 0 choices = %d, want %d", len(rows), rhinapiPickMaxChoices)
+	}
+	nav := pickerQuickIDs(t, first)
+	if len(nav) == 0 {
+		t.Fatal("no next navigation quick reply")
+	}
+	nextID := nav[len(nav)-1]
+	if _, err := pickerTap(t, h.router, h.reply, h.env, nextID); err != nil {
+		t.Fatalf("nav tap: %v", err)
+	}
+	if got := len(h.rt.snapshot()); got != 1 {
+		t.Fatalf("nav tap caused %d fetches, want 1 (cached)", got)
+	}
+	if len(h.messages()) != 2 {
+		t.Fatalf("frames after nav = %d, want 2", len(h.messages()))
+	}
+	var detailID string
+	for _, id := range rows {
+		detailID = id
+		break
+	}
+	if _, err := pickerTap(t, h.router, h.reply, h.env, detailID); err != nil {
+		t.Fatalf("detail tap: %v", err)
+	}
+	if got := len(h.rt.snapshot()); got != 2 {
+		t.Fatalf("detail tap caused %d total fetches, want 2", got)
+	}
+	if len(h.execRaw) != 1 || !strings.HasPrefix(h.execRaw[0], "detail ") {
+		t.Fatalf("nested invocations = %v, want one detail fetch", h.execRaw)
+	}
+	before := len(h.rt.snapshot())
+	if _, err := pickerTap(t, h.router, h.reply, h.env, detailID); err == nil {
+		t.Fatal("replaying consumed detail token must fail")
+	}
+	if got := len(h.rt.snapshot()); got != before {
+		t.Fatalf("replay caused %d extra fetches", got-before)
+	}
+}
+
+// ---- CP3: unsafe id/url is text-only, body keeps attribution ----------
+
+func TestCatalogUnsafeIDTextOnlyAndAttribution(t *testing.T) {
+	data := `{"items":[
+		{"id":"bad id with space","title":"A","url":"https://example.invalid/a?x=1 2","api_key":"LEAK","secret":"LEAK2"},
+		{"id":"safe-id","title":"B","url":"https://example.invalid/b"}
+	]}`
+	h := newCatHarness(t, func(*http.Request) (*http.Response, error) { return catOK(data), nil })
+	if err := h.invoke("apianime", "search", "x", "--source", "otakudesu"); err != nil {
+		t.Fatalf("invoke: %v", err)
+	}
+	rows := nativeListRowIDs(t, h.messages()[0])
+	if len(rows) != 1 {
+		t.Fatalf("choices = %d, want 1 (unsafe row must not be offered)", len(rows))
+	}
+	body := strings.Join(h.bodies(), "\n")
+	if !strings.Contains(body, "unit-test") {
+		t.Errorf("body missing provider attribution: %q", body)
+	}
+	if !strings.Contains(body, "https://example.invalid/a") {
+		t.Errorf("unsafe URL should still be shown as text: %q", body)
+	}
+	if strings.Contains(body, "LEAK") {
+		t.Errorf("body leaked secret-like field: %q", body)
+	}
+	if utf8.RuneCountInString(body) > rhinapiPickMaxBody {
+		t.Errorf("body too long: %d", utf8.RuneCountInString(body))
+	}
+}
+
+// ---- CP3: no chapter page is discarded across pages -------------------
+
+func TestCatalogChapterPagesNotDiscarded(t *testing.T) {
+	const pageCount = 6
+	pages := make([]string, 0, pageCount)
+	for i := 0; i < pageCount; i++ {
+		pages = append(pages, fmt.Sprintf(`"https://example.invalid/page/%d/%s"`, i, strings.Repeat("x", 1900)))
+	}
+	data := `{"id":"c1","title":"Chapter 1","chapter":"1","pages":[` + strings.Join(pages, ",") + `]}`
+	h := newCatHarness(t, func(*http.Request) (*http.Response, error) { return catOK(data), nil })
+	if err := h.invoke("apikomik", "chapter", "--id", "manga", "--chapter", "1"); err != nil {
+		t.Fatalf("invoke: %v", err)
+	}
+	seen := map[string]bool{}
+	for pageIndex := 0; pageIndex < 2; pageIndex++ {
+		msgs := h.messages()
+		if len(msgs) != pageIndex+1 {
+			t.Fatalf("frames = %d at page %d, want %d", len(msgs), pageIndex, pageIndex+1)
+		}
+		msg := msgs[pageIndex]
+		body := nativeBody(t, msg)
+		if utf8.RuneCountInString(body) > rhinapiPickMaxBody {
+			t.Fatalf("page %d body = %d runes > %d", pageIndex, utf8.RuneCountInString(body), rhinapiPickMaxBody)
+		}
+		for i := 0; i < pageCount; i++ {
+			needle := fmt.Sprintf("https://example.invalid/page/%d/", i)
+			if strings.Contains(body, needle) {
+				if seen[needle] {
+					t.Errorf("chapter page %d rendered twice", i)
+				}
+				seen[needle] = true
+			}
+		}
+		if pageIndex == 0 {
+			nav := pickerQuickIDs(t, msg)
+			if len(nav) != 1 {
+				t.Fatalf("first page nav = %v, want only next", nav)
+			}
+			if _, err := pickerTap(t, h.router, h.reply, h.env, nav[0]); err != nil {
+				t.Fatalf("next tap: %v", err)
+			}
+		}
+	}
+	if len(seen) != pageCount {
+		t.Fatalf("rendered %d/%d chapter pages", len(seen), pageCount)
+	}
+	if got := len(h.rt.snapshot()); got != 1 {
+		t.Fatalf("pagination caused %d fetches, want 1", got)
+	}
+}

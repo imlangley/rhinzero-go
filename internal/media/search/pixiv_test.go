@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -366,27 +367,33 @@ func TestPixivConcurrentRefreshAndErrorNoSecretLeak(t *testing.T) {
 	}
 }
 
-// ── trace.moe ──────────────────────────────────────────────────────────────
+// ── anime identify via RhinAPI ─────────────────────────────────────────────
 
 func TestTraceMoeParsesEnvelopeAndPostsBody(t *testing.T) {
-	var method, ctype string
+	var method, path, ctype, auth string
 	var body []byte
-	c := NewClient(ClientOptions{Fetch: func(_ context.Context, req Request) ([]byte, error) {
-		method, ctype, body = req.Method, req.ContentType, req.Body
-		return []byte(`{"frameCount":1,"error":"","result":[{"anilist":21,"filename":"ep1.mkv","episode":1,"similarity":0.98,"video":"https://api.trace.moe/video/x","image":"https://api.trace.moe/image/x"}]}`), nil
-	}})
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		body, _ = io.ReadAll(r.Body)
+		method, path = r.Method, r.URL.Path
+		ctype, auth = r.Header.Get("Content-Type"), r.Header.Get("Authorization")
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[{"id":"21","title":"ep1.mkv","poster":"https://api.trace.moe/image/x","url":"https://api.trace.moe/video/x","fields":{"filename":"ep1.mkv","episode":1,"similarity":0.98,"anilist":21}}]},"meta":{"provider":"trace-moe"}}`), nil
+	})})
 	got, err := c.TraceMoe(context.Background(), []byte("probe-bytes"))
 	if err != nil {
 		t.Fatalf("TraceMoe: %v", err)
 	}
-	if method != http.MethodPost || ctype != "application/octet-stream" {
-		t.Errorf("method=%q ctype=%q", method, ctype)
+	if method != http.MethodPost || path != "/v1/anime/identify" || ctype != "application/octet-stream" || auth != "Bearer synthetic-rhinapi-key" {
+		t.Errorf("method=%q path=%q ctype=%q auth=%q", method, path, ctype, auth)
 	}
 	if string(body) != "probe-bytes" {
 		t.Errorf("body = %q", body)
 	}
-	if len(got) != 1 || got[0].Anilist != 21 || got[0].Similarity != 0.98 {
+	if len(got) != 1 || got[0].Anilist != 21 || got[0].Similarity != 0.98 || got[0].Filename != "ep1.mkv" ||
+		got[0].Image != "https://api.trace.moe/image/x" || got[0].Video != "https://api.trace.moe/video/x" {
 		t.Fatalf("matches = %+v", got)
+	}
+	if ep, ok := got[0].Episode.(int64); !ok || ep != 1 {
+		t.Fatalf("episode = %#v, want int64(1)", got[0].Episode)
 	}
 	caption := AnimeCaption(got[0])
 	if !strings.HasPrefix(caption, "╭─ *ANIME FOUND*\n") || !strings.Contains(caption, "98.00%") || !strings.Contains(caption, "anilist.co/anime/21") {
@@ -401,20 +408,20 @@ func TestTraceMoeParsesEnvelopeAndPostsBody(t *testing.T) {
 }
 
 func TestTraceMoeInBodyError(t *testing.T) {
-	c := NewClient(ClientOptions{Fetch: func(context.Context, Request) ([]byte, error) {
-		return []byte(`{"error":"Failed to fetch image"}`), nil
-	}})
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusBadGateway, `{"error":{"code":"upstream_invalid","retryable":false,"outcome_unknown":false}}`), nil
+	})})
 	if _, err := c.TraceMoe(context.Background(), []byte("x")); err == nil {
-		t.Fatal("in-body error not surfaced")
+		t.Fatal("service error not surfaced")
 	}
 }
 
 func TestTraceMoeEmptyInputCallsNoProvider(t *testing.T) {
 	called := false
-	c := NewClient(ClientOptions{Fetch: func(context.Context, Request) ([]byte, error) {
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
 		called = true
-		return nil, nil
-	}})
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[]}}`), nil
+	})})
 	if _, err := c.TraceMoe(context.Background(), nil); err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -423,22 +430,24 @@ func TestTraceMoeEmptyInputCallsNoProvider(t *testing.T) {
 	}
 }
 
-// ── Request URL sanity for XTerm ───────────────────────────────────────────
+// ── Request URL sanity for RhinAPI image search ────────────────────────────
 
-func TestXTermURLKeepsUTF8Query(t *testing.T) {
-	c := NewClient(ClientOptions{XTermURL: "https://xterm.test", XTermKey: "k"})
-	raw, err := c.xtermURL("/api/search/pinterest-image", url.Values{"query": {"café senja"}})
-	if err != nil {
-		t.Fatalf("xtermURL: %v", err)
+func TestRhinAPISearchImageKeepsUTF8Query(t *testing.T) {
+	var gotQuery, rawQuery string
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		gotQuery, rawQuery = r.URL.Query().Get("q"), r.URL.RawQuery
+		if r.URL.Path != "/v1/search/image" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[]}}`), nil
+	})})
+	if _, err := c.Pinterest(context.Background(), "café senja"); err != nil {
+		t.Fatalf("Pinterest: %v", err)
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+	if gotQuery != "café senja" {
+		t.Errorf("query roundtrip = %q, raw %q", gotQuery, rawQuery)
 	}
-	if got := u.Query().Get("query"); got != "café senja" {
-		t.Errorf("query roundtrip = %q", got)
-	}
-	if u.Path != "/api/search/pinterest-image" {
-		t.Errorf("path = %q", u.Path)
+	if strings.Contains(rawQuery, "key=") {
+		t.Errorf("key leaked into query: %q", rawQuery)
 	}
 }

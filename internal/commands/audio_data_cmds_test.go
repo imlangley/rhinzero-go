@@ -56,9 +56,9 @@ func newAudioDataHarness(t *testing.T) *audioDataHarness {
 			h.convert = append(h.convert, append([]byte(nil), data...))
 			return []byte("ID3\x04\x00\x00\x00\x00\x00\x00"), nil
 		},
-		upload: func(ctx context.Context, data []byte) (string, error) {
+		upload: func(ctx context.Context, data []byte) (uploadResult, error) {
 			h.uploads = append(h.uploads, append([]byte(nil), data...))
-			return "https://cdn.example/uploaded.mp3", nil
+			return uploadResult{URL: "https://cdn.example/uploaded.mp3", Provider: "catbox"}, nil
 		},
 	}
 	if err := registerAudioData(reg, ad); err != nil {

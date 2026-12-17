@@ -1,160 +1,114 @@
 // Package tts is the voice/TTS engine behind .voice/.elevenlabs: it cleans
 // user text the way v1 helpers/Events/tts.js did, resolves a voice name
-// against the operator's catalog, and calls the ElevenLabs relay endpoint
-// (v1: api.xterm.url + /api/text2speech/elevenlabs?voice&key&text&speed).
-//
-// Fetching defaults to the existing SSRF-safe tools.SafeFetch (public
-// http/https only, redirect re-validation), so no bespoke HTTP layer or cache
-// is introduced here.
+// against the operator's catalog, and calls the shared RhinAPI gateway
+// GET /v1/ai/tts endpoint.
 package tts
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
+	"unicode/utf8"
 
-	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/media"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
 
-// Constants mirror the v1 tts.js defaults.
+// Constants mirror the v1 tts.js defaults and the service contract.
 const (
-	// DefaultBaseURL is v1's DEFAULT_XTERM_URL (toolkit/set/xtermApi.js).
-	DefaultBaseURL = "https://api.termai.cc"
-	// PathElevenLabs is the relay path v1 builds a URL against.
-	PathElevenLabs = "/api/text2speech/elevenlabs"
 	// DefaultSpeed is v1 ELEVENLABS_TTS_SPEED ("0.9").
 	DefaultSpeed = "0.9"
 	// MaxAudioBytes is the v1 ELEVENLABS_MAX_AUDIO_BYTES default (15 MiB). It is
 	// the shared TTS bound so the relay and the .gtts path cannot drift.
 	MaxAudioBytes = media.MaxTTSBytes
-	// RequestTimeout is the v1 ELEVENLABS_TIMEOUT_MS (30s).
-	RequestTimeout = 30 * time.Second
+	// MaxTextRunes is the ElevenLabs provider cap for explicit voice requests.
+	MaxTextRunes = 350
 )
 
 // Sentinel errors let callers map a failure to one user-facing message (and,
 // later, to the parent's usage seam for no-charge replies).
 var (
 	// ErrUsage means the request itself is unusable (missing voice/text, no
-	// provider key, or a body that cleaned down to nothing).
+	// configured RhinAPI client, or a body that cleaned down to nothing).
 	ErrUsage = errors.New("tts: usage")
-	// ErrProviderLimit means the relay answered 200 with a JSON limiter body
-	// (v1 elevenlabs_json_failed) — not audio.
+	// ErrTextTooLong means the cleaned text exceeds MaxTextRunes.
+	ErrTextTooLong = errors.New("tts: text too long")
+	// ErrProviderLimit is kept as the voice-breaker failure class; the new
+	// RhinAPI path returns typed *rhinapi.Error values instead.
 	ErrProviderLimit = errors.New("tts: provider limit")
-	// ErrNotAudio means the 200 body was neither JSON nor a known audio
-	// container (v1 responseToBoundedBuffer expectedContentType guard).
+	// ErrNotAudio means the response was not strict MP3 audio/mpeg bytes.
 	ErrNotAudio = errors.New("tts: response was not audio")
 	// ErrTooLarge means the body exceeded MaxAudioBytes.
 	ErrTooLarge = errors.New("tts: response too large")
 )
 
-// FetchFunc is the HTTP seam. Production leaves Options.Fetch nil and gets the
-// SSRF-safe tools.SafeFetch; tests inject a fake so no socket is opened.
-type FetchFunc func(ctx context.Context, rawURL string, maxBytes int) ([]byte, error)
-
-// Options configures a Client. Zero values are safe: BaseURL falls back to
-// DefaultBaseURL and HTTP to a 30s-timeout client.
+// Options configures a Client. RhinAPI is the shared gateway client; nil means
+// the voice feature is unconfigured and synthesis refuses without a request.
 type Options struct {
-	BaseURL string
-	// APIKey is the XTerm/Termai relay key. Empty ⇒ Configured reports false
-	// and synthesis refuses without a request.
-	APIKey string
-	// HTTP is the transport seam (tests inject a fake RoundTripper).
-	HTTP *http.Client
-	// Fetch overrides the default SafeFetch transport.
-	Fetch FetchFunc
+	RhinAPI *rhinapi.Client
 }
 
-// Client synthesizes ElevenLabs speech through the Termai relay.
+// Client synthesizes ElevenLabs speech through the shared RhinAPI gateway.
 type Client struct {
-	base  string
-	key   string
-	fetch FetchFunc
+	api *rhinapi.Client
 }
 
-// NewClient builds a Client, normalizing the base URL and fetcher.
+// NewClient builds a Client around the injected shared RhinAPI client.
 func NewClient(o Options) *Client {
-	base := strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
-	if base == "" {
-		base = DefaultBaseURL
-	}
-	f := o.Fetch
-	if f == nil {
-		h := o.HTTP
-		if h == nil {
-			h = &http.Client{Timeout: RequestTimeout}
-		}
-		f = func(ctx context.Context, rawURL string, maxBytes int) ([]byte, error) {
-			body, _, err := aitools.SafeFetch(ctx, h, rawURL, maxBytes)
-			return body, err
-		}
-	}
-	return &Client{base: base, key: strings.TrimSpace(o.APIKey), fetch: f}
+	return &Client{api: o.RhinAPI}
 }
 
-// Configured reports whether a provider key is present.
+// Configured reports whether the shared RhinAPI client is present.
 func (c *Client) Configured() bool {
-	return c != nil && c.key != ""
+	return c != nil && c.api != nil
 }
 
-// ElevenLabs requests voice/text/speed as audio bytes. The body is capped at
-// MaxAudioBytes and validated by container magic (ID3/MPEG sync/OggS/ftyp),
-// so a 200 JSON limiter body can never be mistaken for audio. ErrUsage,
-// ErrProviderLimit, ErrTooLarge and ErrNotAudio classify the outcome;
-// transport errors are returned scrubbed of the API key. Deadline/cancel
-// errors stay inspectable through errors.Is.
+// ElevenLabs requests text/voice/speed/pitch/format as strict MP3 bytes via
+// GET /v1/ai/tts. Local validation rejects missing voice/text and text over
+// MaxTextRunes before any network call; exactly one request is made and the
+// service owns provider fallback. The body is capped at MaxAudioBytes and must
+// be declared audio/mpeg with actual MPEG/ID3 bytes (never AAC ADTS, WAV, Ogg
+// or MP4 relabeled as MP3).
 func (c *Client) ElevenLabs(ctx context.Context, voice, text, speed string) ([]byte, error) {
 	if !c.Configured() {
-		return nil, fmt.Errorf("%w: elevenlabs key not configured", ErrUsage)
+		return nil, fmt.Errorf("%w: rhinapi client not configured", ErrUsage)
 	}
 	voice = strings.TrimSpace(voice)
 	text = strings.TrimSpace(text)
 	if voice == "" || text == "" {
 		return nil, fmt.Errorf("%w: voice and text are required", ErrUsage)
 	}
+	if utf8.RuneCountInString(text) > MaxTextRunes {
+		return nil, fmt.Errorf("%w: %w: maks %d karakter", ErrUsage, ErrTextTooLong, MaxTextRunes)
+	}
 	if strings.TrimSpace(speed) == "" {
 		speed = DefaultSpeed
 	}
-	u, err := url.Parse(c.base + PathElevenLabs)
+	params := url.Values{
+		"text":   {text},
+		"voice":  {voice},
+		"speed":  {speed},
+		"pitch":  {"0"},
+		"format": {"mp3"},
+	}
+	mediaResp, _, err := c.api.GetBinary(ctx, "/v1/ai/tts", params, MaxAudioBytes)
 	if err != nil {
-		return nil, fmt.Errorf("tts: build url: %w", err)
+		if errors.Is(err, rhinapi.ErrNotConfigured) {
+			return nil, fmt.Errorf("%w: %w", ErrUsage, err)
+		}
+		var apiErr *rhinapi.Error
+		if errors.As(err, &apiErr) && apiErr.Code == "response_too_large" {
+			return nil, fmt.Errorf("%w: %w", ErrTooLarge, err)
+		}
+		return nil, err
 	}
-	q := u.Query()
-	q.Set("voice", voice)
-	q.Set("key", c.key)
-	q.Set("text", text)
-	q.Set("speed", speed)
-	u.RawQuery = q.Encode()
-
-	body, err := c.fetch(ctx, u.String(), MaxAudioBytes)
-	if err != nil {
-		return nil, redactError(err, c.key)
-	}
-	if len(body) > MaxAudioBytes {
-		// The fetch itself is capped, so the total is unknown; the read length
-		// is the minimum that proves it, so report a floor, never a fake total.
-		return nil, fmt.Errorf("%w: %w", ErrTooLarge, media.AtLeast(uint64(len(body)), MaxAudioBytes))
-	}
-	if looksLikeJSON(body) {
-		return nil, ErrProviderLimit
-	}
-	if !IsAudio(body) {
+	if mediaResp.ContentType != "audio/mpeg" || len(mediaResp.Data) == 0 || !IsMP3(mediaResp.Data) {
 		return nil, ErrNotAudio
 	}
-	return body, nil
-}
-
-// looksLikeJSON reports whether a response body opens as a JSON object — the
-// relay's limiter error is served as a 200 JSON payload, which is never audio.
-func looksLikeJSON(b []byte) bool {
-	t := bytes.TrimSpace(b)
-	return len(t) > 0 && t[0] == '{'
+	return mediaResp.Data, nil
 }
 
 // IsAudio reports whether a response body opens as a known audio container by
@@ -174,26 +128,33 @@ func IsAudio(b []byte) bool {
 	return false
 }
 
-// redactedError preserves errors.Is/As through Unwrap while its message never
-// carries the relay key (SafeFetch echoes the failing URL, query string and
-// all). Both the raw and percent-encoded key forms are scrubbed.
-func redactError(err error, key string) error {
-	msg := err.Error()
-	if key != "" {
-		msg = strings.ReplaceAll(msg, key, "***")
-		msg = strings.ReplaceAll(msg, url.QueryEscape(key), "***")
-		msg = strings.ReplaceAll(msg, url.PathEscape(key), "***")
+// IsMP3 reports strict MP3 bytes: an ID3v2 tag or an MPEG audio frame header
+// with a non-reserved version and Layer III. AAC ADTS and MPEG Layer I/II
+// are not MP3; WAV/Ogg/MP4 are rejected too.
+func IsMP3(b []byte) bool {
+	if len(b) >= 3 && string(b[:3]) == "ID3" {
+		return true
 	}
-	return fmt.Errorf("tts: fetch: %w", &scrubbed{msg: msg, err: err})
+	if len(b) < 4 {
+		return false
+	}
+	if b[0] != 0xFF || b[1]&0xE0 != 0xE0 {
+		return false
+	}
+	if (b[1]>>3)&0x03 == 0x01 { // MPEG version reserved
+		return false
+	}
+	if (b[1]>>1)&0x03 != 0x01 { // Layer III only
+		return false
+	}
+	if (b[2]>>4)&0x0F == 0x0F { // bitrate index bad
+		return false
+	}
+	if (b[2]>>2)&0x03 == 0x03 { // sample-rate index reserved
+		return false
+	}
+	return true
 }
-
-type scrubbed struct {
-	msg string
-	err error
-}
-
-func (e *scrubbed) Error() string { return e.msg }
-func (e *scrubbed) Unwrap() error { return e.err }
 
 var (
 	laughRE     = regexp.MustCompile(`(?i)\bw+k+w+k\w*\b`)

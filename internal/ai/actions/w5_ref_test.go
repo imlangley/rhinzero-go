@@ -162,8 +162,8 @@ func TestW5RefSchemaAdvertisedButNotOnMenu(t *testing.T) {
 // boundary intact: composition adds a field, never a descriptor or a hidden
 // offered tool.
 func TestW5RefManifestReconciled(t *testing.T) {
-	if len(All()) != 73 {
-		t.Fatalf("manifest = %d, want 73", len(All()))
+	if len(All()) != 73+len(rhinapiExpectedCommands) {
+		t.Fatalf("manifest = %d, want 73 legacy + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
 	}
 	notOffered := 0
 	for _, d := range All() {

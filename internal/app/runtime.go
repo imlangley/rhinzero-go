@@ -31,6 +31,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -85,7 +86,7 @@ type pendingWiring struct {
 	// offlineOrder mirrors v1's Object.keys(offresponse)[0] eviction order.
 	offlineOrder []string
 	// transcribeAudio is the offline DM audio seam; production uses the same
-	// XTerm route as .transcribe, tests swap it to stay hermetic.
+	// RhinAPI audio route as .transcribe, tests swap it to stay hermetic.
 	transcribeAudio func(context.Context, ingest.Envelope, []byte) (string, error)
 	// botLID is the bot's own LID as reported by the live client store; empty
 	// when unpaired/headless. Group mention/reply matching accepts either the
@@ -161,6 +162,16 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	}
 	aiProvider := provider.New(a.Env)
 	aiProvider.Logger = a.Logger
+	// RhinAPI gateway client: built once from its own env pair (never RhinAI),
+	// no startup request; empty base leaves it nil, invalid base fails safely.
+	rhinClient, err := rhinapi.New(a.Env.RhinAPIBaseURL, a.Env.RhinAPIAPIKey, nil)
+	if errors.Is(err, rhinapi.ErrNotConfigured) {
+		rhinClient, err = nil, nil
+	}
+	if err != nil {
+		return fmt.Errorf("app: rhinapi client: %w", err)
+	}
+	aiProvider.RhinAPI = rhinClient
 	// Lyrics service: the AI search_lyrics tool reuses the exact .lyrics
 	// lookup. cmdDeps is created below (it needs the engine), so the tool reads
 	// this once-boot-assigned reference; no dispatch happens before wiring.
@@ -174,6 +185,12 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	commandTools := aitools.NewCommandTools(func(ctx context.Context, tc ai.ToolContext, req actions.Request) (ai.ToolResult, error) {
 		return a.executeAICommand(ctx, toolDeps, actionDispatcher, aiOutputs, tc, req)
 	})
+	var lyricsBackend func(context.Context, string) (string, error)
+	if rhinClient != nil {
+		lyricsBackend = func(ctx context.Context, query string) (string, error) {
+			return commands.LyricsLookupText(ctx, lyricsDeps, query)
+		}
+	}
 	toolCatalog := aitools.NewCatalog(commandTools, aitools.CatalogOptions{
 		DB:                    db,
 		APIBaseURL:            a.Env.APIBaseURL,
@@ -201,9 +218,8 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		ProfilePhotoBackend: func(ctx context.Context, jid string) ([]byte, string, bool, error) {
 			return a.aiProfilePhotoBackend(ctx, toolDeps, jid)
 		},
-		LyricsBackend: func(ctx context.Context, query string) (string, error) {
-			return commands.LyricsLookupText(ctx, lyricsDeps, query)
-		},
+		LyricsBackend: lyricsBackend,
+		RhinAPI:       rhinClient,
 	})
 	engine := &pel.Engine{
 		Provider: aiProvider,
@@ -234,6 +250,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		DB:           db,
 		Config:       a.ConfigMgr,
 		Env:          &a.Env,
+		RhinAPI:      rhinClient,
 		Tiers:        tiers,
 		StartedAt:    time.Now(),
 		AI:           engine,
@@ -253,22 +270,15 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	if err := commands.RegisterOwnerCommands(registry, cmdDeps, ownerCheck); err != nil {
 		return fmt.Errorf("app: register owner commands: %w", err)
 	}
-	// Env wins; config is an independent fallback per field (env URL set +
-	// config key set is valid — never let one clobber the other).
-	searchOpts := search.ClientOptions{XTermKey: a.Env.XTermAPIKey, XTermURL: a.Env.XTermAPIURL, PixivRefreshToken: a.Env.PixivRefreshToken}
-	if a.ConfigMgr != nil {
-		api := a.ConfigMgr.Snapshot().API.Xterm
-		if searchOpts.XTermURL == "" {
-			searchOpts.XTermURL = api.URL
-		}
-		if searchOpts.XTermKey == "" {
-			searchOpts.XTermKey = api.Key
-		}
-	}
+	searchOpts := search.ClientOptions{RhinAPI: rhinClient, PixivRefreshToken: a.Env.PixivRefreshToken}
 	searchClient := search.NewClient(searchOpts)
 	if err := commands.RegisterSearchCommands(registry, cmdDeps, searchClient); err != nil {
 		searchClient.Close()
 		return fmt.Errorf("app: register search commands: %w", err)
+	}
+	if err := commands.RegisterRhinAPIImageSearchCommands(registry, cmdDeps, searchClient); err != nil {
+		searchClient.Close()
+		return fmt.Errorf("app: register RhinAPI image search: %w", err)
 	}
 	packDeps := &commands.PackDeps{Store: a.packCache}
 	if err := commands.RegisterPackCommands(registry, packDeps); err != nil {
@@ -345,6 +355,26 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	}
 	actionDispatcher = dispatcher
 	a.wireAIOutputResume(aiOutputs, cmdDeps, dispatcher)
+	cmdDeps.RhinAPIPicker.SetExecutor(func(ctx context.Context, inv dispatch.NestedInvocation) error {
+		res := dispatcher.ExecuteNested(dispatch.SuppressFailureFeedback(ctx), inv, time.Now())
+		if res.Err != nil {
+			return res.Err
+		}
+		if res.MediaFailed || res.Result == dispatch.ResultFailed {
+			return errors.New("app: RhinAPI action failed")
+		}
+		if res.Usage || res.Result == dispatch.ResultGuardRejected ||
+			res.Result == dispatch.ResultInsufficientCredits || res.Result == dispatch.ResultUnknownCommand {
+			if res.FeedbackSent {
+				return &dispatch.UsageError{}
+			}
+			return &dispatch.UsageError{Message: "aksi belum bisa dijalankan, coba lagi ya."}
+		}
+		if !res.EffectDone {
+			return errors.New("app: RhinAPI action completed without an effect")
+		}
+		return nil
+	})
 	// Confirmed actions re-run guards on the click. The click owns propagated
 	// failure feedback, so the child must not send a duplicate generic bubble.
 	confirms.SetGroupExecutor(func(ctx context.Context, inv dispatch.NestedInvocation) error {

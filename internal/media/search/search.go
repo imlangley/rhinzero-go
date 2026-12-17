@@ -10,10 +10,11 @@
 //     the user's own words reach the provider — v1's own
 //     `usedOriginalQueryFallback` path. Indonesian/UTF-8 text is preserved
 //     verbatim and url.Values does the encoding.
-//   - XTerm query params are encoded once. v1 passed encodeURIComponent(query)
-//     into searchParams.set (googleimage.js:5), i.e. double-encoded.
+//   - Pinterest, GoogleImages, PinterestVideos and PinterestVideoDownload use
+//     the shared RhinAPI service canonical contracts instead of the legacy
+//     Termai/XTerm endpoints. Queries are encoded once by url.Values.
 //   - Pinterest local gallery-dl scraping (pinterest.js:96-112) is not
-//     ported; only the XTerm remote contract is used.
+//     ported; only the service remote contract is used.
 package search
 
 import (
@@ -33,7 +34,7 @@ import (
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/media"
-	"github.com/imlangley/rhinzero-go/internal/xterm"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
 
 // Result is one normalized image hit (v1 provider result shape).
@@ -92,16 +93,16 @@ const (
 
 // Provider/transport errors. Callers translate these into user text.
 var (
-	// ErrProviderUnavailable means the provider is not configured (no XTerm
-	// base URL/key, no Pixiv refresh token). Callers must fail truthfully
-	// instead of reporting an empty result set.
+	// ErrProviderUnavailable means the provider is not configured (no RhinAPI
+	// client, no Pixiv refresh token). Callers must fail truthfully instead of
+	// reporting an empty result set.
 	ErrProviderUnavailable = errors.New("search: provider not configured")
 	// ErrUnsupportedMedia means a downloaded body is not an image/video the
 	// guarded pipeline accepts.
 	ErrUnsupportedMedia = errors.New("search: unsupported media body")
-	// errMissingData is v1's "Response missing data" (googleimage.js:8): an
-	// XTerm envelope without the expected field is a provider fault, not an
-	// empty result set.
+	// errMissingData is v1's "Response missing data" (googleimage.js:8): a
+	// RhinAPI envelope without the expected items/medias field is a provider
+	// fault, not an empty result set.
 	errMissingData = errors.New("search: response missing data")
 )
 
@@ -224,8 +225,7 @@ type ClientOptions struct {
 	// fixed-host header-bearing calls. nil uses the stdlib default (still
 	// guarded by ai/tools.ValidatePublicURL in the fetch wrappers).
 	PublicHTTPClient  *http.Client
-	XTermURL          string
-	XTermKey          string
+	RhinAPI           *rhinapi.Client
 	PixivRefreshToken string
 	PixivAPIBase      string
 	PixivAuthURL      string
@@ -237,10 +237,10 @@ type ClientOptions struct {
 type Client struct {
 	// Fetch is the SSRF-guarded fetch used for every user/provider URL.
 	Fetch FetchFunc
-	// XTerm is the v1 `api.xterm` base URL + key (config.json api.xterm,
-	// overridden by XTERM_API_URL / XTERM_API_KEY in v1's global.js:77-80).
-	XTermURL string
-	XTermKey string
+	// RhinAPI is the shared RhinAPI gateway client used by the Pinterest and
+	// Google image/video search adapters. Nil leaves those providers
+	// unconfigured instead of falling back to a direct Termai call.
+	RhinAPI *rhinapi.Client
 
 	// PixivRefreshToken is PIXIV_REFRESH_TOKEN. It is never hardcoded.
 	PixivRefreshToken string
@@ -270,20 +270,10 @@ type Client struct {
 	tokenExpiry time.Time
 }
 
-// xtermFallback applies v1's public defaults when a field is unset
-// (xtermApi.js:8 config default), so an unconfigured install still resolves.
-func xtermFallback(v, def string) string {
-	if strings.TrimSpace(v) == "" {
-		return def
-	}
-	return v
-}
-
 // NewClient fills the documented defaults.
 func NewClient(opts ClientOptions) *Client {
 	c := &Client{
-		XTermURL:          xtermFallback(opts.XTermURL, xterm.DefaultURL),
-		XTermKey:          xtermFallback(opts.XTermKey, xterm.DefaultKey),
+		RhinAPI:           opts.RhinAPI,
 		PixivRefreshToken: opts.PixivRefreshToken,
 		PixivAPIBase:      opts.PixivAPIBase,
 		PixivAuthURL:      opts.PixivAuthURL,
@@ -357,27 +347,6 @@ func (c *Client) post(ctx context.Context, rawURL, contentType string, body []by
 	return out, nil
 }
 
-// getJSON fetches and decodes one JSON document. Empty bodies are an error
-// (v1 fetchJsonWithTimeout: "Empty response body").
-func (c *Client) getJSON(ctx context.Context, rawURL string, out any) error {
-	body, err := c.get(ctx, rawURL, maxJSONBytes)
-	if err != nil {
-		return err
-	}
-	return unmarshalJSON(body, out)
-}
-
-// unmarshalJSON decodes a JSON document, rejecting empty bodies.
-func unmarshalJSON(body []byte, out any) error {
-	if len(bytes.TrimSpace(body)) == 0 {
-		return errors.New("search: empty response body")
-	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("search: invalid JSON response: %w", err)
-	}
-	return nil
-}
-
 // Image downloads one candidate image, bounded by MaxImageBytes.
 func (c *Client) Image(ctx context.Context, rawURL string) ([]byte, error) {
 	return c.get(ctx, rawURL, MaxImageBytes)
@@ -389,46 +358,14 @@ func (c *Client) Video(ctx context.Context, rawURL string) ([]byte, error) {
 	return c.get(ctx, rawURL, MaxVideoBytes)
 }
 
-// xtermURL builds an XTerm endpoint URL the way v1 does
-// (`new URL("/api/search/...", api.xterm.url)`), then attaches the key.
-func (c *Client) xtermURL(path string, params url.Values) (string, error) {
-	base := strings.TrimSpace(c.XTermURL)
-	if base == "" {
-		return "", fmt.Errorf("%w: api.xterm.url kosong", ErrProviderUnavailable)
-	}
-	u, err := url.Parse(base)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("%w: api.xterm.url tidak valid", ErrProviderUnavailable)
-	}
-	u.Path = path
-	u.RawPath = ""
-	q := url.Values{}
-	for k, vs := range params {
-		q[k] = append([]string(nil), vs...)
-	}
-	q.Set("key", c.XTermKey)
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
-
-// xterm calls one XTerm endpoint. Errors are redacted: the key rides in the
-// query string, so a raw transport error would leak it.
-func (c *Client) xterm(ctx context.Context, path string, params url.Values, out any) error {
-	rawURL, err := c.xtermURL(path, params)
-	if err != nil {
-		return err
-	}
-	return c.getJSON(ctx, rawURL, out)
-}
-
 // redact strips configured secrets out of an error message. Provider errors
-// are surfaced to users, so a key or refresh token must never survive.
+// are surfaced to users, so a refresh token must never survive.
 //
-// The immutable config secrets (XTermKey / PixivRefreshToken) are safe to read
-// without the mutex. The CACHED access token is deliberately NOT inspected:
-// accessToken holds tokenMu while calling pixivDo → redact, so locking here
-// would deadlock, and the token only ever rides an Authorization header that a
-// transport *url.Error* never echoes (the URL itself is sanitized before this).
+// The immutable config secrets (PixivRefreshToken) are safe to read without the
+// mutex. The CACHED access token is deliberately NOT inspected: accessToken
+// holds tokenMu while calling pixivDo → redact, so locking here would deadlock,
+// and the token only ever rides an Authorization header that a transport
+// *url.Error* never echoes (the URL itself is sanitized before this).
 func (c *Client) redact(err error) error {
 	if err == nil {
 		return nil
@@ -440,7 +377,7 @@ func (c *Client) redact(err error) error {
 	}
 	msg := err.Error()
 	changed := false
-	for _, secret := range []string{c.XTermKey, c.PixivRefreshToken} {
+	for _, secret := range []string{c.PixivRefreshToken} {
 		if len(secret) >= 6 && strings.Contains(msg, secret) {
 			msg = strings.ReplaceAll(msg, secret, "[redacted]")
 			changed = true

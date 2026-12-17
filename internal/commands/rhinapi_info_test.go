@@ -1,0 +1,259 @@
+package commands
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+)
+
+func infoTestRouter(t *testing.T, deps *Deps) *dispatch.Router {
+	t.Helper()
+	reg := dispatch.NewRegistry()
+	if err := deps.RhinAPIPicker.Register(reg); err != nil {
+		t.Fatalf("picker register: %v", err)
+	}
+	if err := RegisterRhinAPIInfoCommands(reg, deps); err != nil {
+		t.Fatalf("info register: %v", err)
+	}
+	return reg.Freeze()
+}
+
+func infoTestCall(t *testing.T, ctx context.Context, router *dispatch.Router, name string, args []string, reply *pickerTestMessenger, group bool) error {
+	t.Helper()
+	route, ok := router.Lookup(name)
+	if !ok {
+		t.Fatalf("route %s absent", name)
+	}
+	env := pickerEnvelope("chat@s.whatsapp.net", "sender@s.whatsapp.net")
+	env.Command, env.Args, env.IsGroup = name, args, group
+	cc := &dispatch.CommandContext{Envelope: env, Reply: reply}
+	return route.Spec.Handler(ctx, cc)
+}
+
+func TestRhinAPIInfoRoutesSharedPickerFreeMenusAndPaidGempa(t *testing.T) {
+	var calls atomic.Int32
+	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return rhinAPIJSONResponse(nil, http.StatusOK, `{"success":true,"code":200,"message":"ok","data":{"items":[{"magnitude":"5.1","location":"Jawa"}]}}`), nil
+	}))
+	router := infoTestRouter(t, deps)
+	for _, name := range []string{"cuaca", "gempa", "libur", "krl", "tv", "berita", "shalat", "quran", "hadis", "islami", "kitab", "lokasi", "bola", "kripto", "primbon", "radio", "random", "whois", "aksara", "qr"} {
+		route, ok := router.Lookup(name)
+		if !ok {
+			t.Errorf("missing route %s", name)
+			continue
+		}
+		if name == "gempa" {
+			if len(route.Spec.FreeMenuArgs) != 0 {
+				t.Errorf("gempa free args %v", route.Spec.FreeMenuArgs)
+			}
+		} else if len(route.Spec.FreeMenuArgs) != 1 || route.Spec.FreeMenuArgs[0] != "" {
+			t.Errorf("%s free args %v", name, route.Spec.FreeMenuArgs)
+		}
+	}
+	for _, alias := range []struct{ a, canonical string }{{"alkitab", "kitab"}, {"islamic", "islami"}, {"news", "berita"}} {
+		r, ok := router.Lookup(alias.a)
+		if !ok || r.Spec.Name != alias.canonical {
+			t.Errorf("%s alias route=%v ok=%v", alias.a, r, ok)
+		}
+	}
+	for _, name := range []string{"kitab", "lokasi", "kripto", "primbon", "random", "qr"} {
+		before := calls.Load()
+		err := infoTestCall(t, context.Background(), router, name, nil, &pickerTestMessenger{}, false)
+		if err != nil {
+			t.Errorf("%s menu err=%v", name, err)
+		}
+		if calls.Load() != before {
+			t.Errorf("%s menu fetched", name)
+		}
+	}
+	before := calls.Load()
+	if err := infoTestCall(t, context.Background(), router, "gempa", nil, &pickerTestMessenger{}, false); err != nil {
+		t.Fatalf("gempa fetch: %v", err)
+	}
+	if calls.Load() != before+1 {
+		t.Fatalf("gempa requests=%d, want 1", calls.Load()-before)
+	}
+}
+
+func TestRhinAPIInfoWireRoutesAndProviderMetadata(t *testing.T) {
+	cases := []struct {
+		name, path string
+		params     map[string]string
+		data, want string
+	}{
+		{"cuaca", "/v1/info/weather", map[string]string{"adm4": "31.71.01.1001"}, `{"location":"Jakarta","items":[{"condition":"Cerah","temperature_c":30}]}`, "Cerah"},
+		{"gempa", "/v1/info/earthquake", nil, `{"items":[{"magnitude":"5.2","location":"Jawa"}]}`, "5.2"},
+		{"libur", "/v1/info/holiday", map[string]string{"date": "2026"}, `{"items":[{"title":"Libur"}]}`, "Libur"},
+		{"krl", "/v1/info/krl", map[string]string{"from": "A", "to": "B"}, `{"items":[{"name":"Jadwal","time":"07:00"}]}`, "Jadwal"},
+		{"tv", "/v1/info/tv", map[string]string{"channel": "antv"}, `{"items":[{"title":"Program","channel":"antv"}]}`, "Program"},
+		{"berita", "/v1/info/news", map[string]string{"source": "kompas"}, `{"items":[{"title":"Headline"}]}`, "Headline"},
+		{"shalat", "/v1/info/prayer", map[string]string{"mode": "cities"}, `{"items":[{"name":"Jakarta"}]}`, "Jakarta"},
+		{"quran", "/v1/info/quran", map[string]string{"mode": "daily"}, `{"source":"quran-provider","text":"Teks ayat"}`, "Teks ayat"},
+		{"hadis", "/v1/info/hadith", map[string]string{"mode": "books"}, `{"source":"hadith-provider","items":[{"name":"Kitab asli"}]}`, "Kitab asli"},
+		{"islami", "/v1/info/islamic-text", map[string]string{"type": "doa"}, `{"source":"provider","text":"Doa provider"}`, "Doa provider"},
+		{"kitab", "/v1/info/scripture", map[string]string{"q": "Yohanes 1:1"}, `{"source":"scripture-provider","text":"Hasil scripture"}`, "Hasil scripture"},
+		{"lokasi", "/v1/info/place", map[string]string{"mode": "city", "q": "Jakarta"}, `{"items":[{"name":"Jakarta"}]}`, "Jakarta"},
+		{"bola", "/v1/info/football", map[string]string{"mode": "live"}, `{"items":[{"title":"A 1-0 B"}]}`, "A 1-0 B"},
+		{"kripto", "/v1/info/crypto", map[string]string{"q": "bitcoin"}, `{"items":[{"title":"BTC"}]}`, "bukan nasihat investasi"},
+		{"primbon", "/v1/info/primbon", map[string]string{"type": "zodiak"}, `{"type":"zodiak","text":"Capricorn"}`, "Capricorn"},
+		{"radio", "/v1/radio/stations", map[string]string{"tag": "news"}, `{"source":"otakudesu-community","stations":[{"name":"Radio","stream_url":"https://radio.example/stream"}]}`, "otakudesu-community"},
+		{"random", "/v1/random/item", map[string]string{"source": "anime-quote"}, `{"source":"provider","title":"Quote","text":"Teks quote"}`, "Teks quote"},
+		{"whois", "/v1/tools/whois", map[string]string{"domain": "example.com"}, `{"domain":"example.com","registrar":"Registrar"}`, "Registrar"},
+		{"aksara", "/v1/tools/aksara", map[string]string{"text": "Halo", "direction": "latin-jawa"}, `{"direction":"latin-jawa","text":"Hasil"}`, "Hasil"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+			deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				if r.URL.Path != tc.path {
+					t.Errorf("path=%q want %q", r.URL.Path, tc.path)
+				}
+				for k, v := range tc.params {
+					if got := r.URL.Query().Get(k); got != v {
+						t.Errorf("%s=%q want %q", k, got, v)
+					}
+				}
+				return rhinAPIJSONResponse(nil, http.StatusOK, `{"success":true,"code":200,"message":"ok","data":`+tc.data+`}`), nil
+			}))
+			reply := &pickerTestMessenger{}
+			if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), tc.name, infoArgs(tc.name), reply, false); err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("calls=%d", calls.Load())
+			}
+			if !strings.Contains(strings.Join(reply.replies, "\n"), tc.want) {
+				t.Errorf("reply missing %q: %v", tc.want, reply.replies)
+			}
+		})
+	}
+}
+
+func TestRhinAPIInfoFlagsJoinFreeText(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		key  string
+		want string
+	}{
+		{"cuaca", []string{"--q", "Jakarta", "Selatan"}, "q", "Jakarta Selatan"},
+		{"quran", []string{"--mode", "search", "--q", "hati", "tenang"}, "q", "hati tenang"},
+		{"primbon", []string{"--type", "artinama", "--name", "Budi", "Santoso"}, "name", "Budi Santoso"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+			deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				got = r.URL.Query().Get(tc.key)
+				return rhinAPIJSONResponse(nil, http.StatusOK, `{"data":{"items":[{"title":"ok"}]}}`), nil
+			}))
+			if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), tc.name, tc.args, &pickerTestMessenger{}, false); err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("%s = %q, want %q", tc.key, got, tc.want)
+			}
+		})
+	}
+}
+
+func infoArgs(name string) []string {
+	switch name {
+	case "cuaca":
+		return []string{"--adm4", "31.71.01.1001"}
+	case "gempa":
+		return nil
+	case "libur":
+		return []string{"2026"}
+	case "krl":
+		return []string{"--from", "A", "--to", "B"}
+	case "tv":
+		return []string{"antv"}
+	case "berita":
+		return []string{"kompas"}
+	case "shalat":
+		return []string{"cities"}
+	case "quran":
+		return []string{"daily"}
+	case "hadis":
+		return []string{"books"}
+	case "islami":
+		return []string{"doa"}
+	case "kitab":
+		return []string{"--q", "Yohanes 1:1"}
+	case "lokasi":
+		return []string{"city", "Jakarta"}
+	case "bola":
+		return []string{"live"}
+	case "kripto":
+		return []string{"bitcoin"}
+	case "primbon":
+		return []string{"--type", "zodiak"}
+	case "radio":
+		return []string{"--tag", "news"}
+	case "random":
+		return []string{"anime-quote"}
+	case "whois":
+		return []string{"example.com"}
+	case "aksara":
+		return []string{"l2j", "Halo"}
+	}
+	return nil
+}
+
+func TestRhinAPIInfoSharedPickerCachedNavNoRefetch(t *testing.T) {
+	var calls atomic.Int32
+	deps := &Deps{}
+	deps.RhinAPIPicker = NewRhinAPIPicker(deps)
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		items := make([]string, 25)
+		for i := range items {
+			items[i] = `{"title":"Berita ` + string(rune('A'+i)) + `"}`
+		}
+		return rhinAPIJSONResponse(nil, http.StatusOK, `{"success":true,"code":200,"message":"ok","data":{"items":[`+strings.Join(items, ",")+`]}}`), nil
+	}))
+	sender := &pickerTestSender{}
+	deps.InteractiveSender = sender
+	router := infoTestRouter(t, deps)
+	route, _ := router.Lookup("berita")
+	env := pickerEnvelope("chat@s.whatsapp.net", "sender@s.whatsapp.net")
+	env.Command, env.Args = "berita", []string{"kompas"}
+	reply := &pickerTestMessenger{}
+	cc := &dispatch.CommandContext{Envelope: env, Reply: reply}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatalf("berita: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("initial calls=%d", calls.Load())
+	}
+	if len(sender.sent) == 0 {
+		t.Fatal("no interactive menu sent")
+	}
+	var token string
+	for _, id := range pickerQuickIDs(t, sender.sent[0].msg) {
+		if strings.HasPrefix(id, ".rhinapi_pick ") {
+			token = id
+			break
+		}
+	}
+	if token == "" {
+		t.Fatal("no cached navigation token")
+	}
+	before := calls.Load()
+	if _, err := pickerTap(t, router, reply, env, token); err != nil {
+		t.Fatalf("tap: %v", err)
+	}
+	if calls.Load() != before {
+		t.Fatalf("tap refetched: %d -> %d", before, calls.Load())
+	}
+}

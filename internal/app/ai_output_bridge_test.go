@@ -9,7 +9,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -94,13 +93,8 @@ func TestAIParityOutputImageChooserExecutesSelectedSource(t *testing.T) {
 	a, _, media := bridgeApp(t)
 	sender := &captureInteractive{}
 	a.pending.cmdDeps.InteractiveSender = sender
-	png := bridgePNG(t)
-	a.pending.search.Fetch = func(_ context.Context, req search.Request) ([]byte, error) {
-		if strings.Contains(req.URL, "/api/search/pinterest-image") {
-			return []byte(`{"data":["https://example.com/pin.png"]}`), nil
-		}
-		return png, nil
-	}
+	tr := newSearchTransport(t)
+	tr.attach(t, a)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_image_source_chooser", `{"msg":"pilih source","query":"sakura"}`))
 	bridgeDispatch(t, a, dmEvent("chooser-source", passiveUser, passiveUser, "cari gambar sakura"))
 	if len(sender.sent) != 1 {

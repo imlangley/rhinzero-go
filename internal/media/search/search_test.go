@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
 
 // routeFunc is a FetchFunc that answers from a URL→body table and records
@@ -29,15 +31,6 @@ func (r *routeFunc) fetch(_ context.Context, req Request) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("search: no fixture for " + req.URL)
-}
-
-func (r *routeFunc) called(substr string) bool {
-	for _, u := range r.calls {
-		if strings.Contains(u, substr) {
-			return true
-		}
-	}
-	return false
 }
 
 func itoa(n int) string {
@@ -62,75 +55,97 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-func newTestClient(r *routeFunc) *Client {
-	return NewClient(ClientOptions{
-		Fetch:    r.fetch,
-		XTermURL: "https://xterm.test",
-		XTermKey: "secret-key",
-	})
-}
+// ── safebooru: canonical search.image with sample + rating provenance ────────
 
-// ── safebooru: real dapi shape (fixture trimmed from a live response) ───────
-
-const safebooruFixture = `[
- {"id":7296360,"file_url":"https://safebooru.org/images/88/a.jpg","sample_url":"https://safebooru.org/samples/88/s.jpg",
-  "width":3133,"height":4432,"rating":"general","tags":"1girl hatsune_miku vocaloid"},
- {"id":7296130,"file_url":"","sample_url":"https://safebooru.org/samples/88/b.jpg",
-  "rating":"general","tags":"hatsune_miku"},
- {"id":7296120,"file_url":"https://safebooru.org/images/88/c.png","sample_url":"",
-  "rating":"general","tags":"hatsune_miku"}
-]`
-
-func TestSafebooruParsesRealShape(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://safebooru.org/index.php": safebooruFixture}}
-	c := newTestClient(r)
-	got, err := c.Safebooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1})
+func TestSafebooruCanonicalSearchUsesSampleAndRequiresSafeRating(t *testing.T) {
+	var queries []url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/search/image" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		q := r.URL.Query()
+		queries = append(queries, q)
+		items := `[]`
+		switch q.Get("q") {
+		case "hatsune_miku":
+			items = `[{"id":"first","title":"hatsune_miku","url":"https://safebooru.org/index.php?page=post&s=view&id=first","fields":{"image_url":"https://cdn.example/first.png","sample_url":"https://cdn.example/first-sample.jpg","rating":0}}]`
+		case "miku_hatsune":
+			items = `[
+				{"id":"7296360","title":"1girl hatsune_miku vocaloid","url":"https://safebooru.org/index.php?page=post&s=view&id=7296360","fields":{"image_url":"https://cdn.example/original.png","sample_url":"https://cdn.example/sample.jpg","rating":0}},
+				{"id":"7296130","title":"hatsune_miku","url":"https://safebooru.org/index.php?page=post&s=view&id=7296130","fields":{"image_url":"https://cdn.example/file-only.png","rating":"0"}},
+				{"id":"unsafe","title":"untrusted rating","url":"https://safebooru.org/index.php?page=post&s=view&id=unsafe","fields":{"image_url":"https://cdn.example/unsafe.png","rating":"1"}},
+				{"id":"unknown","title":"missing rating","url":"https://safebooru.org/index.php?page=post&s=view&id=unknown","fields":{"image_url":"https://cdn.example/unknown.png"}}
+			]`
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":`+items+`},"meta":{"provider":"safebooru"}}`), nil
+	})})
+	got, err := c.Safebooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 2})
 	if err != nil {
 		t.Fatalf("Safebooru: %v", err)
 	}
-	if len(got) != 3 {
-		t.Fatalf("got %d results, want 3", len(got))
+	if len(got) != 2 {
+		t.Fatalf("got %d results, want only the two rating-0 items", len(got))
 	}
-	// Both URLs present → the sample wins: file_url is often a huge original.
-	if got[0].URL != "https://safebooru.org/samples/88/s.jpg" {
-		t.Errorf("sample preference = %q", got[0].URL)
+	if got[0].URL != "https://cdn.example/sample.jpg" || got[1].URL != "https://cdn.example/file-only.png" {
+		t.Fatalf("sample/image preference = %+v", got)
 	}
-	// sample_url empty → falls back to file_url (never invented).
-	if got[1].URL != "https://safebooru.org/samples/88/b.jpg" {
-		t.Errorf("sample fallback = %q", got[1].URL)
+	if got[0].Source != "https://safebooru.org/index.php?page=post&s=view&id=7296360" ||
+		!strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Tags: 1girl hatsune_miku vocaloid") {
+		t.Fatalf("canonical metadata/provenance = %+v", got[0])
 	}
-	if got[2].URL != "https://safebooru.org/images/88/c.png" {
-		t.Errorf("file-only fallback = %q", got[2].URL)
+	wantQueries := []string{"hatsune_miku", "miku_hatsune", "hatsune*"}
+	if len(queries) != len(wantQueries) {
+		t.Fatalf("query variants = %d, want %d: %v", len(queries), len(wantQueries), queries)
 	}
-	if !strings.Contains(got[0].Body, "Rating: safe") {
-		t.Errorf("body = %q", got[0].Body)
+	for i, q := range queries {
+		if q.Get("source") != "safebooru" || q.Get("q") != wantQueries[i] ||
+			q.Get("page") != "2" || q.Get("limit") != "5" || q.Get("safety") != "sfw" {
+			t.Fatalf("canonical request %d = %v", i, q)
+		}
+	}
+}
+
+func TestSafebooruEmptyResultsStayEmpty(t *testing.T) {
+	var calls int
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[]},"meta":{"provider":"safebooru"}}`), nil
+	})})
+	got, err := c.Safebooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got (%v,%v), want empty results", got, err)
+	}
+	if calls != 3 {
+		t.Fatalf("query variants called %d times, want 3", calls)
 	}
 }
 
 func TestSafebooruEmptyQueryCallsNoProvider(t *testing.T) {
-	r := &routeFunc{}
-	c := newTestClient(r)
+	var calls int
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[]}}`), nil
+	})})
 	got, err := c.Safebooru(context.Background(), Args{Text: "   ", Amount: 5, Page: 1})
 	if err != nil || got != nil {
 		t.Fatalf("got (%v,%v)", got, err)
 	}
-	if len(r.calls) != 0 {
-		t.Fatalf("provider called for empty query: %v", r.calls)
+	if calls != 0 {
+		t.Fatalf("provider called for empty query: %d", calls)
 	}
 }
 
 // ── danbooru: SAFE by default, filtered even when the provider ignores it ───
 
-// maliciousDanbooru returns explicit posts even though a rating filter was
-// requested — the SAFE default must still drop them.
-const maliciousDanbooru = `[
- {"id":1,"file_url":"https://cdn.example/a.jpg","rating":"g","score":10,"tag_string":"safe one"},
- {"id":2,"file_url":"https://cdn.example/b.jpg","rating":"e","score":5,"tag_string":"explicit one"}
-]`
-
 func TestDanbooruDropsExplicitByDefault(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://danbooru.donmai.us/posts.json": maliciousDanbooru}}
-	c := newTestClient(r)
+	var queries []url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		queries = append(queries, r.URL.Query())
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[
+			{"id":"1","title":"safe one","url":"https://danbooru.donmai.us/posts/1","fields":{"image_url":"https://cdn.example/a.jpg","rating":"g","score":10}},
+			{"id":"2","title":"explicit one","url":"https://danbooru.donmai.us/posts/2","fields":{"image_url":"https://cdn.example/b.jpg","rating":"e","score":5}}
+		]},"meta":{"provider":"danbooru"}}`), nil
+	})})
 	got, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1}, false)
 	if err != nil {
 		t.Fatalf("Danbooru: %v", err)
@@ -138,15 +153,29 @@ func TestDanbooruDropsExplicitByDefault(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://cdn.example/a.jpg" {
 		t.Fatalf("SAFE filter leaked: %+v", got)
 	}
-	// The request must carry an explicit general-rating tag.
-	if !r.called("rating%3Ageneral") && !r.called("rating:general") {
-		t.Errorf("no rating:general in request: %v", r.calls)
+	if !strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Score: 10") {
+		t.Fatalf("body = %q", got[0].Body)
+	}
+	if len(queries) == 0 {
+		t.Fatal("service not called")
+	}
+	for _, q := range queries {
+		if q.Get("source") != "danbooru" || q.Get("safety") != "sfw" ||
+			!strings.HasPrefix(q.Get("q"), "rating:general ") || q.Get("page") != "1" || q.Get("limit") != "5" {
+			t.Fatalf("safe request = %v", q)
+		}
 	}
 }
 
 func TestDanbooruExplicitOptInKeepsExplicit(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://danbooru.donmai.us/posts.json": maliciousDanbooru}}
-	c := newTestClient(r)
+	var queries []url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		queries = append(queries, r.URL.Query())
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[
+			{"id":"1","title":"safe one","url":"https://danbooru.donmai.us/posts/1","fields":{"image_url":"https://cdn.example/a.jpg","rating":"g","score":10}},
+			{"id":"2","title":"explicit one","url":"https://danbooru.donmai.us/posts/2","fields":{"image_url":"https://cdn.example/b.jpg","rating":"e","score":5}}
+		]},"meta":{"provider":"danbooru"}}`), nil
+	})})
 	got, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1}, true)
 	if err != nil {
 		t.Fatalf("Danbooru: %v", err)
@@ -154,22 +183,27 @@ func TestDanbooruExplicitOptInKeepsExplicit(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("explicit opt-in dropped posts: %+v", got)
 	}
-	// The explicit path must NOT pin rating:general.
-	if r.called("rating%3Ageneral") || r.called("rating:general") {
-		t.Errorf("opt-in path still pinned rating:general: %v", r.calls)
+	if len(queries) == 0 || queries[0].Has("safety") || strings.Contains(queries[0].Get("q"), "rating:general") {
+		t.Fatalf("opt-in request still pinned safety: %v", queries)
+	}
+	if !strings.Contains(got[1].Body, "Rating: explicit") {
+		t.Fatalf("explicit rating label = %q", got[1].Body)
 	}
 }
 
-// ── waifu.im: real items envelope; nsfw items never leak without opt-in ─────
+// ── waifu.im: canonical random.item; nsfw items never leak without opt-in ───
 
-const waifuFixture = `{"items":[
- {"id":1,"url":"https://cdn.waifu.im/a.png","source":"https://pixiv.net/a","isNsfw":false,"artists":[{"name":"Artist A"}]},
- {"id":2,"url":"https://cdn.waifu.im/b.png","isNsfw":true,"artists":[]}
-]}`
+const waifuServiceItems = `{"data":{"source":"waifu","items":[
+ {"image_url":"https://cdn.waifu.im/a.png","url":"https://pixiv.net/a","fields":{"source":"waifu","artist":"Artist A","id":"1","nsfw":false}},
+ {"image_url":"https://cdn.waifu.im/b.png","fields":{"source":"waifu","artist":"by rhinzu","id":"2","nsfw":true}}
+],"returned":2},"meta":{"provider":"waifu-im"}}`
 
 func TestWaifuImFiltersNsfwByDefault(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://api.waifu.im/images": waifuFixture}}
-	c := newTestClient(r)
+	var query url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		query = r.URL.Query()
+		return rhinAPIJSONResponse(r, http.StatusOK, waifuServiceItems), nil
+	})})
 	got, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false)
 	if err != nil {
 		t.Fatalf("WaifuIm: %v", err)
@@ -177,15 +211,18 @@ func TestWaifuImFiltersNsfwByDefault(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://cdn.waifu.im/a.png" {
 		t.Fatalf("nsfw leak: %+v", got)
 	}
-	if !r.called("is_nsfw=false") {
-		t.Errorf("request not SFW: %v", r.calls)
+	if query.Get("source") != "waifu" || query.Get("count") != "5" || query.Get("nsfw") != "false" || query.Get("tags") != "waifu" {
+		t.Errorf("random.item request = %v", query)
 	}
 }
 
-// A provider that ignores is_nsfw=false must still be filtered by response.
+// A provider that ignores nsfw=false must still be filtered by response.
 func TestWaifuImResponseFilterEvenWhenProviderLeaks(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://api.waifu.im/images": waifuFixture}}
-	c := newTestClient(r)
+	var query url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		query = r.URL.Query()
+		return rhinAPIJSONResponse(r, http.StatusOK, waifuServiceItems), nil
+	})})
 	got, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, true)
 	if err != nil {
 		t.Fatalf("WaifuIm: %v", err)
@@ -193,148 +230,152 @@ func TestWaifuImResponseFilterEvenWhenProviderLeaks(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("explicit opt-in dropped items: %+v", got)
 	}
-	if !r.called("is_nsfw=true") {
-		t.Errorf("request not NSFW: %v", r.calls)
+	if query.Get("nsfw") != "true" {
+		t.Errorf("request not NSFW: %v", query)
+	}
+	if strings.Contains(got[1].Body, "by rhinzu") || !strings.Contains(got[1].Body, "Artist: Unknown") || !strings.Contains(got[1].Body, "Rating: nsfw") {
+		t.Errorf("nsfw metadata = %q", got[1].Body)
 	}
 }
 
 func TestWaifuImFallsBackToNekosBest(t *testing.T) {
-	// Only nekos.best answers: the waifu.im call fails (missing fixture), and
-	// the SFW path must still return real nekos.best waifu results.
-	r := &routeFunc{responses: map[string]string{"https://nekos.best": nekosBestFixture}}
-	c := newTestClient(r)
-	got, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false)
+	var query url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		query = r.URL.Query()
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"source":"waifu","items":[
+			{"image_url":"https://nekos.best/api/v2/neko/x.png","url":"https://pixiv.net/a","fields":{"source":"waifu","artist":"フィア"}}
+		],"returned":1},"meta":{"provider":"nekos-best"}}`), nil
+	})})
+	got, err := c.WaifuIm(context.Background(), Args{Amount: 5}, false)
 	if err != nil {
 		t.Fatalf("WaifuIm fallback: %v", err)
 	}
 	if len(got) != 1 || got[0].URL != "https://nekos.best/api/v2/neko/x.png" {
 		t.Fatalf("fallback results = %+v", got)
 	}
-	if !r.called("nekos.best/api/v2/waifu") {
-		t.Errorf("wrong fallback category: %v", r.calls)
-	}
 	if !strings.Contains(got[0].Title, "Nekos.best waifu") {
-		t.Errorf("title does not name fallback provider: %q", got[0].Title)
+		t.Errorf("title does not name actual provider: %q", got[0].Title)
 	}
-	if r.called("nekos.life") {
-		t.Errorf("second fallback hit despite nekos.best success: %v", r.calls)
+	if query.Has("tags") {
+		t.Errorf("default waifu request must omit tags so fallback stays eligible: %v", query)
 	}
 }
 
-// nekos.life answers one URL per call; its real v2 shape is a bare object.
-const nekosLifeFixture = `{"url":"https://cdn.nekos.life/waifu/x.jpg"}`
-
 func TestWaifuImFallsBackToNekosLife(t *testing.T) {
-	r := &routeFunc{
-		// nekos.best blocks some ASNs with 403 (seen live from the VPS).
-		status:    map[string]int{"https://nekos.best/api/v2/waifu?amount=5": http.StatusForbidden},
-		responses: map[string]string{"https://nekos.life": nekosLifeFixture},
-	}
-	c := newTestClient(r)
-	got, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false)
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"source":"waifu","image_url":"https://cdn.nekos.life/waifu/x.jpg","fields":{"source":"waifu"}},"meta":{"provider":"nekos-life"}}`), nil
+	})})
+	got, err := c.WaifuIm(context.Background(), Args{Amount: 1}, false)
 	if err != nil {
 		t.Fatalf("WaifuIm second fallback: %v", err)
 	}
-	// One upstream URL means one honest result, not a padded batch of 5.
 	if len(got) != 1 || got[0].URL != "https://cdn.nekos.life/waifu/x.jpg" {
 		t.Fatalf("nekos.life results = %+v", got)
 	}
-	if !strings.Contains(got[0].Title, "Nekos.life") {
-		t.Errorf("title does not name fallback provider: %q", got[0].Title)
-	}
-	if !r.called("nekos.life/api/v2/img/waifu") {
-		t.Errorf("nekos.life endpoint not called: %v", r.calls)
+	if !strings.Contains(got[0].Title, "Nekos.life") || got[0].Body != "Rating: safe" {
+		t.Errorf("nekos.life mapping = title %q body %q", got[0].Title, got[0].Body)
 	}
 }
 
 func TestWaifuImNSFWDoesNotFallback(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://nekos.best": nekosBestFixture}}
-	c := newTestClient(r)
+	var calls int
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Query().Get("nsfw") != "true" {
+			t.Errorf("nsfw request = %v", r.URL.Query())
+		}
+		return rhinAPIJSONResponse(r, http.StatusServiceUnavailable, `{"error":{"code":"upstream_unavailable","retryable":true,"outcome_unknown":false}}`), nil
+	})})
 	if _, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, true); err == nil {
-		t.Fatal("NSFW primary error was swallowed by a fallback")
+		t.Fatal("NSFW service error was swallowed")
 	}
-	if r.called("nekos.best") || r.called("nekos.life") {
-		t.Errorf("NSFW path called SFW fallback: %v", r.calls)
+	if calls != 1 {
+		t.Fatalf("service calls = %d, want 1 (no client fallback/retry)", calls)
 	}
 }
 
 func TestWaifuImNekosLifeRejectsMalformedURL(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{
-		"https://nekos.life": `{"url":"javascript:alert(1)"}`,
-	}}
-	c := newTestClient(r)
-	got, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false)
-	if err == nil || got != nil {
-		t.Fatalf("malformed fallback URL accepted: (%+v, %v)", got, err)
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"source":"waifu","image_url":"javascript:alert(1)","fields":{"source":"waifu"}},"meta":{"provider":"nekos-life"}}`), nil
+	})})
+	got, err := c.WaifuIm(context.Background(), Args{Amount: 1}, false)
+	if err != nil {
+		t.Fatalf("malformed URL mapping err = %v", err)
 	}
-	if !strings.Contains(err.Error(), "URL tidak valid") {
-		t.Errorf("error does not name the bad URL: %v", err)
+	if len(got) != 0 {
+		t.Fatalf("malformed URL accepted: %+v", got)
 	}
 }
 
 func TestWaifuImAllFallbacksFailKeepsCause(t *testing.T) {
-	r := &routeFunc{}
-	c := newTestClient(r)
-	if _, err := c.WaifuIm(context.Background(), Args{Text: "waifu", Amount: 5}, false); err == nil {
+	var calls int
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		return rhinAPIJSONResponse(r, http.StatusServiceUnavailable, `{"error":{"code":"upstream_unavailable","retryable":true,"outcome_unknown":false}}`), nil
+	})})
+	_, err := c.WaifuIm(context.Background(), Args{Amount: 5}, false)
+	if err == nil {
 		t.Fatal("all providers failed but no error returned")
-	} else {
-		// errors.Join keeps every cause, so a DNS/403 distinction stays visible.
-		for _, want := range []string{"api.waifu.im", "nekos.best", "nekos.life"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("error lost %s cause: %v", want, err)
-			}
-		}
+	}
+	var apiErr *rhinapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != "upstream_unavailable" {
+		t.Fatalf("typed service cause lost: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("service calls = %d, want 1", calls)
 	}
 }
 
-// ── neko: nekosapi primary, nekos.best fallback (both real shapes) ──────────
-
-const nekosAPIFixture = `[{"id":12782,"url":"https://cdn.nekosapi.com/a.webp","rating":"safe","artist_name":null,"source_url":null}]`
-
-const nekosBestFixture = `{"results":[{"artist_name":"フィア","artist_href":"https://pixiv.net/u","source_url":"https://pixiv.net/a","url":"https://nekos.best/api/v2/neko/x.png"}]}`
+// ── neko: canonical random.item; provider fallback owned by service ─────────
 
 func TestNekoPrimaryFallback(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{
-		"https://api.nekosapi.com": nekosAPIFixture,
-		"https://nekos.best":       nekosBestFixture,
-	}}
-	c := newTestClient(r)
+	var query url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		query = r.URL.Query()
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"source":"neko","items":[
+			{"image_url":"https://cdn.nekosapi.com/a.webp","url":"https://pixiv.net/a","fields":{"source":"neko","rating":"safe","artist":"Artist N"}}
+		],"returned":1},"meta":{"provider":"nekosapi"}}`), nil
+	})})
 	got, err := c.Neko(context.Background(), Args{Amount: 3})
 	if err != nil {
 		t.Fatalf("Neko: %v", err)
 	}
-	if len(got) != 1 || got[0].URL != "https://cdn.nekosapi.com/a.webp" {
+	if len(got) != 1 || got[0].URL != "https://cdn.nekosapi.com/a.webp" || got[0].Title != "NekosAPI #1" {
 		t.Fatalf("primary not used: %+v", got)
 	}
-	if r.called("nekos.best") {
-		t.Errorf("fallback hit despite primary success")
+	if !strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Artist: Artist N") {
+		t.Fatalf("neko body = %q", got[0].Body)
+	}
+	if query.Get("source") != "neko" || query.Get("count") != "3" || query.Has("tags") || query.Has("nsfw") {
+		t.Fatalf("neko request = %v", query)
 	}
 }
 
 func TestNekoFallsBackWhenPrimaryEmpty(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{
-		"https://api.nekosapi.com": "[]",
-		"https://nekos.best":       nekosBestFixture,
-	}}
-	c := newTestClient(r)
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"source":"neko","items":[
+			{"image_url":"https://nekos.best/api/v2/neko/x.png","url":"https://pixiv.net/a","fields":{"source":"neko","artist":"フィア"}}
+		],"returned":1},"meta":{"provider":"nekos-best"}}`), nil
+	})})
 	got, err := c.Neko(context.Background(), Args{Amount: 3})
 	if err != nil {
 		t.Fatalf("Neko: %v", err)
 	}
-	if len(got) != 1 || len(got[0].URL) == 0 {
+	if len(got) != 1 || len(got[0].URL) == 0 || !strings.Contains(got[0].Title, "Nekos.best") {
 		t.Fatalf("fallback empty: %+v", got)
 	}
 }
 
-// ── openverse: real response shape ──────────────────────────────────────────
-
-const openverseFixture = `{"result_count":240,"page_count":240,"page_size":1,"page":1,"results":[
- {"id":"x","title":"Orange sunset","foreign_landing_url":"https://flickr.com/x",
-  "url":"https://live.staticflickr.com/x.jpg","provider":"flickr","license":"by-nc-sa","license_version":"2.0","mature":false}]}`
+// ── openverse: canonical search.image; Commons fallback via meta.Provider ────
 
 func TestOpenverseParsesRealShape(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://api.openverse.org/v1/images/": openverseFixture}}
-	c := newTestClient(r)
+	var query url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		query = r.URL.Query()
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[
+			{"title":"Orange sunset","url":"https://flickr.com/x","fields":{"image_url":"https://live.staticflickr.com/x.jpg","source_url":"https://flickr.com/x","provider":"flickr","license":"by-nc-sa","license_version":"2.0","mature":false}}
+		]},"meta":{"provider":"openverse"}}`), nil
+	})})
 	got, err := c.Openverse(context.Background(), Args{Text: "sunset", Amount: 5, Page: 1})
 	if err != nil {
 		t.Fatalf("Openverse: %v", err)
@@ -342,32 +383,24 @@ func TestOpenverseParsesRealShape(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d", len(got))
 	}
-	if got[0].Source != "https://flickr.com/x" || !strings.Contains(got[0].Body, "flickr") {
+	if got[0].Source != "https://flickr.com/x" || !strings.Contains(got[0].Body, "flickr") ||
+		!strings.Contains(got[0].Body, "by-nc-sa 2.0") {
 		t.Fatalf("result = %+v", got[0])
+	}
+	if query.Get("source") != "openverse" || query.Get("q") != "sunset" || query.Get("page") != "1" ||
+		query.Get("limit") != "5" || query.Has("safety") {
+		t.Fatalf("openverse request = %v", query)
 	}
 }
 
-// Commons Action API shape: pages is an object; thumburl preferred over url.
-const commonsFixture = `{"query":{"pages":{
- "42":{"pageid":42,"title":"File:Sunset.jpg","imageinfo":[
-   {"url":"https://upload.wikimedia.org/a.jpg","thumburl":"https://upload.wikimedia.org/thumb/a.jpg",
-    "descriptionurl":"https://commons.wikimedia.org/wiki/File:Sunset.jpg"}]}}}}`
-
-func openverse429Client(commonsBody string) *Client {
-	return NewClient(ClientOptions{Fetch: func(_ context.Context, req Request) ([]byte, error) {
-		switch {
-		case strings.HasPrefix(req.URL, "https://api.openverse.org"):
-			return nil, errors.New("search: HTTP 429")
-		case strings.HasPrefix(req.URL, "https://commons.wikimedia.org"):
-			return []byte(commonsBody), nil
-		default:
-			return nil, errors.New("unexpected provider " + req.URL)
-		}
-	}})
-}
-
 func TestOpenverse429FallsBackToCommons(t *testing.T) {
-	c := openverse429Client(commonsFixture)
+	var query url.Values
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		query = r.URL.Query()
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[
+			{"title":"Sunset.jpg","url":"https://commons.wikimedia.org/wiki/File:Sunset.jpg","fields":{"image_url":"https://upload.wikimedia.org/a.jpg","thumbnail_url":"https://upload.wikimedia.org/thumb/a.jpg","source_url":"https://commons.wikimedia.org/wiki/File:Sunset.jpg"}}
+		]},"meta":{"provider":"wikimedia-commons"}}`), nil
+	})})
 	got, err := c.Openverse(context.Background(), Args{Text: "sunset", Amount: 5, Page: 1})
 	if err != nil {
 		t.Fatalf("Openverse fallback: %v", err)
@@ -381,58 +414,106 @@ func TestOpenverse429FallsBackToCommons(t *testing.T) {
 	if got[0].Source != "https://commons.wikimedia.org/wiki/File:Sunset.jpg" {
 		t.Errorf("source = %q", got[0].Source)
 	}
-	if !strings.Contains(got[0].Body, "Wikimedia Commons") {
-		t.Errorf("body must name real provider: %q", got[0].Body)
+	if !strings.Contains(got[0].Body, "Wikimedia Commons") || strings.Contains(got[0].Body, "License:") {
+		t.Errorf("body must name real provider without Openverse license claim: %q", got[0].Body)
+	}
+	if query.Get("source") != "openverse" || query.Has("safety") {
+		t.Fatalf("openverse request = %v", query)
 	}
 }
 
 func TestOpenverse429KeepsOriginalErrorWhenCommonsEmpty(t *testing.T) {
-	c := openverse429Client(`{"query":{"pages":{}}}`)
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusTooManyRequests, `{"error":{"code":"rate_limited","retryable":true,"outcome_unknown":false}}`), nil
+	})})
 	got, err := c.Openverse(context.Background(), Args{Text: "sunset", Amount: 5, Page: 1})
 	if got != nil {
-		t.Fatalf("empty Commons fabricated results: %+v", got)
+		t.Fatalf("empty service fabricated results: %+v", got)
 	}
-	if err == nil || !strings.Contains(err.Error(), "HTTP 429") {
-		t.Fatalf("original 429 not preserved: %v", err)
+	var apiErr *rhinapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusTooManyRequests || apiErr.Code != "rate_limited" {
+		t.Fatalf("typed service error not preserved: %v", err)
 	}
 }
 
-// ── XTerm providers: real v1 envelopes ─────────────────────────────────────
+// ── RhinAPI search providers: canonical envelopes ──────────────────────────
 
 func TestPinterestParsesDataArray(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://xterm.test/api/search/pinterest-image": `{"data":["https://i.pinimg.com/a.jpg","https://i.pinimg.com/b.jpg"]}`}}
-	c := newTestClient(r)
+	var gotPath, gotQuery, gotSource, gotPage, gotLimit, gotAuth string
+	var hasSafety, hasKey bool
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		gotPath, gotQuery = r.URL.Path, r.URL.Query().Get("q")
+		gotSource, gotPage, gotLimit = r.URL.Query().Get("source"), r.URL.Query().Get("page"), r.URL.Query().Get("limit")
+		hasSafety = r.URL.Query().Has("safety")
+		hasKey = r.URL.Query().Has("key")
+		gotAuth = r.Header.Get("Authorization")
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[
+			{"title":"A","url":"https://i.pinimg.com/a.jpg","fields":{"image_url":"https://i.pinimg.com/a.jpg"}},
+			{"title":"B","url":"https://i.pinimg.com/b.jpg","fields":{"image_url":"https://i.pinimg.com/b.jpg"}}
+		]}}`), nil
+	})})
 	got, err := c.Pinterest(context.Background(), "anime")
 	if err != nil {
 		t.Fatalf("Pinterest: %v", err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("got %d", len(got))
+	if len(got) != 2 || got[0] != "https://i.pinimg.com/a.jpg" || got[1] != "https://i.pinimg.com/b.jpg" {
+		t.Fatalf("got %v", got)
 	}
-	if !r.called("key=secret-key") || !r.called("query=anime") {
-		t.Errorf("request params wrong: %v", r.calls)
+	if gotPath != "/v1/search/image" || gotQuery != "anime" || gotSource != "pinterest" ||
+		gotPage != "1" || gotLimit != "50" || hasSafety || hasKey {
+		t.Fatalf("request params wrong: path=%q q=%q source=%q page=%q limit=%q safety=%t key=%t",
+			gotPath, gotQuery, gotSource, gotPage, gotLimit, hasSafety, hasKey)
+	}
+	if gotAuth != "Bearer synthetic-rhinapi-key" {
+		t.Fatalf("Authorization = %q", gotAuth)
 	}
 }
 
 func TestPinterestVideosAndDownload(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{
-		"https://xterm.test/api/search/pinterest-video": `{"data":{"pins":[{"link":"https://pin.it/x","title":"a pin"}]}}`,
-		"https://xterm.test/api/downloader/pinterest":   `{"data":{"videos":{"v1":{"url":"https://cdn.example/v.mp4"}}}}`,
-	}}
-	c := newTestClient(r)
+	var paths, queries, auths []string
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.Path)
+		queries = append(queries, r.URL.RawQuery)
+		auths = append(auths, r.Header.Get("Authorization"))
+		if r.URL.Path == "/v1/search/video" {
+			if r.URL.Query().Get("q") != "anime" || r.URL.Query().Get("platform") != "pinterest" {
+				t.Errorf("video params = %q", r.URL.RawQuery)
+			}
+			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[{"title":"a pin","url":"https://pin.it/x"}]}}`), nil
+		}
+		if r.URL.Path == "/v1/download/social" {
+			if r.URL.Query().Get("platform") != "pinterest" || r.URL.Query().Get("url") != "https://pin.it/x" {
+				t.Errorf("download params = %q", r.URL.RawQuery)
+			}
+			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"platform":"pinterest","medias":[
+				{"type":"audio","url":"https://cdn.example/a.mp3"},
+				{"type":"video","format":"mp4","url":"https://cdn.example/v.mp4"}
+			]}}`), nil
+		}
+		return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found"}}`), nil
+	})})
 	pins, err := c.PinterestVideos(context.Background(), "anime")
-	if err != nil || len(pins) != 1 {
+	if err != nil || len(pins) != 1 || pins[0].Link != "https://pin.it/x" || pins[0].Title != "a pin" {
 		t.Fatalf("PinterestVideos: %v %+v", err, pins)
 	}
 	url, err := c.PinterestVideoDownload(context.Background(), pins[0].Link)
 	if err != nil || url != "https://cdn.example/v.mp4" {
 		t.Fatalf("download url = %q err=%v", url, err)
 	}
+	if len(paths) != 2 || paths[0] != "/v1/search/video" || paths[1] != "/v1/download/social" {
+		t.Fatalf("service calls = %v", paths)
+	}
+	for i := range paths {
+		if strings.Contains(queries[i], "synthetic-rhinapi-key") || auths[i] != "Bearer synthetic-rhinapi-key" {
+			t.Fatalf("call %d leaked/missing key: query=%q auth=%q", i, queries[i], auths[i])
+		}
+	}
 }
 
 func TestGoogleImagesMissingDataIsError(t *testing.T) {
-	r := &routeFunc{responses: map[string]string{"https://xterm.test/api/search/google-image": `{"ok":true}`}}
-	c := newTestClient(r)
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"ok":true}}`), nil
+	})})
 	_, err := c.GoogleImages(context.Background(), "cat")
 	if !errors.Is(err, errMissingData) {
 		t.Fatalf("want errMissingData, got %v", err)
@@ -440,20 +521,24 @@ func TestGoogleImagesMissingDataIsError(t *testing.T) {
 }
 
 func TestGoogleImagesEmptyQueryCallsNoProvider(t *testing.T) {
-	r := &routeFunc{}
-	c := newTestClient(r)
+	var calls int
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[]}}`), nil
+	})})
 	if _, err := c.GoogleImages(context.Background(), "  "); err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if len(r.calls) != 0 {
-		t.Fatalf("called for empty query: %v", r.calls)
+	if calls != 0 {
+		t.Fatalf("called for empty query: %d", calls)
 	}
 }
 
 func TestXTermUnconfiguredFailsTruthfully(t *testing.T) {
-	c := NewClient(ClientOptions{Fetch: (&routeFunc{}).fetch, XTermURL: "://bad"})
-	if _, err := c.Pinterest(context.Background(), "anime"); !errors.Is(err, ErrProviderUnavailable) {
-		t.Fatalf("want ErrProviderUnavailable, got %v", err)
+	c := NewClient(ClientOptions{Fetch: (&routeFunc{}).fetch})
+	_, err := c.Pinterest(context.Background(), "anime")
+	if !errors.Is(err, ErrProviderUnavailable) || !errors.Is(err, rhinapi.ErrNotConfigured) {
+		t.Fatalf("want ErrProviderUnavailable + rhinapi.ErrNotConfigured, got %v", err)
 	}
 }
 
@@ -464,10 +549,9 @@ func TestSecretRedactedFromProviderError(t *testing.T) {
 		Fetch: func(context.Context, Request) ([]byte, error) {
 			return nil, errors.New("boom key=secret-key")
 		},
-		XTermURL: "https://xterm.test",
-		XTermKey: "secret-key",
+		PixivRefreshToken: "secret-key",
 	})
-	_, err := c.Pinterest(context.Background(), "anime")
+	_, err := c.Image(context.Background(), "https://example.test/x.jpg")
 	if err == nil {
 		t.Fatal("expected error")
 	}

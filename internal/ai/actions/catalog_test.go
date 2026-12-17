@@ -56,9 +56,21 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 	special := []string{"imageedit", "videoenhance", "docask"}
 	interactive := []string{"send_button", "send_list"}
 	want := append(append(append(append(urlTools, runtimeTools...), staticTools...), special...), interactive...)
+	if len(rhinapiExpectedCommands) != len(rhinapiActions()) {
+		t.Fatalf("approved RhinAPI inventory=%d descriptors=%d", len(rhinapiExpectedCommands), len(rhinapiActions()))
+	}
+	for source := range rhinapiExpectedCommands {
+		want = append(want, source)
+	}
 
-	if len(All()) != 73 {
-		t.Fatalf("manifest size = %d, want 73", len(All()))
+	if len(All()) != 73+len(rhinapiExpectedCommands) {
+		t.Fatalf("manifest size = %d, want 73 legacy + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
+	}
+	for source, command := range rhinapiExpectedCommands {
+		d, ok := lookupDescriptor(source)
+		if !ok || d.Command != command {
+			t.Errorf("RhinAPI action %q = (%v, command %q), want fixed command %q", source, ok, d.Command, command)
+		}
 	}
 	if len(urlTools) != 7 || len(runtimeTools) != 22 || len(staticTools) != 39 || len(special) != 3 || len(interactive) != 2 {
 		t.Fatalf("source family counts changed: %d/%d/%d/%d/%d", len(urlTools), len(runtimeTools), len(staticTools), len(special), len(interactive))

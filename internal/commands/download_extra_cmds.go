@@ -16,13 +16,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
+	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media"
@@ -32,7 +37,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
-// maxSpotifyInfoBytes bounds the provider JSON reply.
+// maxSpotifyInfoBytes bounds the RhinAPI download.social JSON reply.
 const maxSpotifyInfoBytes = 1 << 20
 
 // extraFetchGet is the package default SSRF-safe GET seam; tests replace it
@@ -136,6 +141,246 @@ func extraFetchBounded(ctx context.Context, rawURL string, cap int64, acceptRe *
 
 const mediaFireUsage = "`.mediafire <url>` - kasih link MediaFire yang mau diunduh ya"
 
+// extraDownloadData is the minimal canonical download.social data shape this
+// file consumes; it deliberately does not import service packages/types.
+type extraDownloadData struct {
+	Title     string               `json:"title"`
+	Thumbnail string               `json:"thumbnail"`
+	Duration  string               `json:"duration"`
+	Medias    []extraDownloadMedia `json:"medias"`
+	Fields    map[string]any       `json:"fields"`
+}
+
+type extraDownloadMedia struct {
+	Type   string `json:"type"`
+	Format string `json:"format"`
+	URL    string `json:"url"`
+	Size   int64  `json:"size"`
+}
+
+// extraRealMetadata strips the service's empty-slot credit so it is never
+// presented as an actual title, author or other upstream fact.
+func extraRealMetadata(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.EqualFold(value, "by rhinzu") {
+		return ""
+	}
+	return value
+}
+
+func extraFieldString(fields map[string]any, key string) string {
+	value, ok := fields[key]
+	if !ok {
+		return ""
+	}
+	s, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func extraFieldScalar(fields map[string]any, key string) string {
+	value, ok := fields[key]
+	if !ok {
+		return ""
+	}
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return ""
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case json.Number:
+		return v.String()
+	}
+	return ""
+}
+
+func extraParseSeconds(raw string) (float64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false
+	}
+	seconds, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 {
+		return 0, false
+	}
+	return seconds, true
+}
+
+func extraReportedSize(raw any) int64 {
+	switch v := raw.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+			return n
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 && f < math.MaxInt64 && f == math.Trunc(f) {
+			return int64(f)
+		}
+		if n, ok := download.ParseMediaFireSize(s); ok {
+			return n
+		}
+	case float64:
+		if v > 0 && v < math.MaxInt64 {
+			return int64(v)
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+type mediaFireMeta struct {
+	URL      string
+	Title    string
+	Ext      string
+	Fallback bool
+}
+
+// mediaFireFallbackEligible permits the one RhinAPI fallback only for a
+// pre-download page read/extraction failure. Cancellation, oversize, URL guard
+// failures and later download/send failures stay on the original path.
+func mediaFireFallbackEligible(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, download.ErrOutputTruncated) ||
+		errors.Is(err, download.ErrMediaPartial) || errors.Is(err, download.ErrAlbumPartial) {
+		return false
+	}
+	if errors.Is(err, download.ErrFileTooLarge) || errors.Is(err, media.ErrPayloadTooLarge) {
+		return false
+	}
+	var size *media.SizeError
+	if errors.As(err, &size) {
+		return false
+	}
+	for _, blocked := range []error{
+		download.ErrURLRejected, download.ErrMediaFireBadLink, download.ErrMediaFireTooLarge,
+		tools.ErrPrivateAddress,
+	} {
+		if errors.Is(err, blocked) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *extraDownloader) mediaFirePrimaryMeta(ctx context.Context, raw string) (mediaFireMeta, error) {
+	page, err := extraFetchBounded(ctx, raw, download.MediaFireMaxHTMLBytes, extraHTMLRe)
+	if err != nil {
+		return mediaFireMeta{}, err
+	}
+	file, err := download.ParseMediaFireHTML(page)
+	if err != nil {
+		return mediaFireMeta{}, err
+	}
+	if file.SizeBytes > media.MaxDownloadBytes {
+		return mediaFireMeta{}, sizeReject(media.TooLarge(uint64(file.SizeBytes), media.MaxDownloadBytes))
+	}
+	if extraURLValid(file.Link) != nil {
+		return mediaFireMeta{}, download.ErrURLRejected
+	}
+	return mediaFireMeta{URL: file.Link, Title: file.Title, Ext: file.Mime}, nil
+}
+
+func (e *extraDownloader) mediaFireFallbackMeta(ctx context.Context, raw string) (mediaFireMeta, error) {
+	var data extraDownloadData
+	if _, err := e.deps.RhinAPI.Get(ctx, "/v1/download/social", url.Values{
+		"platform": {"mediafire"},
+		"url":      {raw},
+	}, maxSpotifyInfoBytes, &data); err != nil {
+		return mediaFireMeta{}, err
+	}
+	var chosen *extraDownloadMedia
+	for i := range data.Medias {
+		if strings.TrimSpace(data.Medias[i].URL) != "" {
+			chosen = &data.Medias[i]
+			break
+		}
+	}
+	if chosen == nil {
+		return mediaFireMeta{}, errors.New("mediafire: provider tidak mengembalikan file")
+	}
+	link := strings.TrimSpace(chosen.URL)
+	if extraURLValid(link) != nil {
+		return mediaFireMeta{}, download.ErrURLRejected
+	}
+	size := chosen.Size
+	if reported := extraReportedSize(data.Fields["filesize"]); reported > size {
+		size = reported
+	}
+	if size > media.MaxDownloadBytes {
+		return mediaFireMeta{}, sizeReject(media.TooLarge(uint64(size), media.MaxDownloadBytes))
+	}
+	title := extraRealMetadata(extraFieldString(data.Fields, "title"))
+	if title == "" {
+		title = extraRealMetadata(data.Title)
+	}
+	return mediaFireMeta{URL: link, Title: title, Fallback: true}, nil
+}
+
+func mediaFireZipMagic(data []byte) bool {
+	return bytes.HasPrefix(data, []byte("PK\x03\x04")) ||
+		bytes.HasPrefix(data, []byte("PK\x05\x06")) ||
+		bytes.HasPrefix(data, []byte("PK\x07\x08"))
+}
+
+// mediaFireDocumentMime labels the fallback document from actual bytes only:
+// PDF/ZIP magic or generic octet-stream. Service media type/format hints never
+// turn an arbitrary document into fake video/audio.
+func mediaFireDocumentMime(data []byte) string {
+	if document.IsPDFBuffer(data) {
+		return "application/pdf"
+	}
+	if mediaFireZipMagic(data) {
+		return "application/zip"
+	}
+	return "application/octet-stream"
+}
+
+func mediaFireDocumentName(meta mediaFireMeta, mime string) string {
+	name := extraRealMetadata(meta.Title)
+	if name == "" {
+		if u, err := url.Parse(meta.URL); err == nil {
+			base := path.Base(u.Path)
+			if base != "." && base != "/" && base != "" {
+				if decoded, derr := url.PathUnescape(base); derr == nil {
+					base = decoded
+				}
+				name = base
+			}
+		}
+	}
+	name = document.SanitizeMeta(name, "mediafire-file")
+	ext := ""
+	switch mime {
+	case "application/pdf":
+		ext = ".pdf"
+	case "application/zip":
+		ext = ".zip"
+	}
+	if ext != "" && !strings.EqualFold(filepath.Ext(name), ext) {
+		if current := filepath.Ext(name); current != "" {
+			name = strings.TrimSuffix(name, current)
+		}
+		name += ext
+	}
+	return name
+}
+
 func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if err := ctx.Err(); err != nil {
@@ -157,19 +402,16 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 		}
 		extraReact(ctx, cc, download.ReactPending)
 
-		page, err := extraFetchBounded(ctx, raw, download.MediaFireMaxHTMLBytes, extraHTMLRe)
+		meta, err := e.mediaFirePrimaryMeta(ctx, raw)
 		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
-		}
-		file, err := download.ParseMediaFireHTML(page)
-		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
-		}
-		if file.SizeBytes > media.MaxDownloadBytes {
-			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", sizeReject(media.TooLarge(uint64(file.SizeBytes), media.MaxDownloadBytes))))
-		}
-		if extraURLValid(file.Link) != nil {
-			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", download.ErrURLRejected))
+			if !mediaFireFallbackEligible(err) || e.deps.RhinAPI == nil {
+				return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
+			}
+			fallbackMeta, fallbackErr := e.mediaFireFallbackMeta(ctx, raw)
+			if fallbackErr != nil {
+				return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", errors.Join(err, fallbackErr)))
+			}
+			meta = fallbackMeta
 		}
 		// Bounded RAM fetch replaces v1's HEAD probe: the cap is enforced at
 		// read time, so an oversized direct link fails before it is sent.
@@ -178,17 +420,24 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
 		}
 		defer release()
-		data, err := extraFetchBounded(ctx, file.Link, media.MaxDownloadBytes, nil)
+		data, err := extraFetchBounded(ctx, meta.URL, media.MaxDownloadBytes, nil)
 		if err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
 		}
 		if len(data) == 0 {
 			return extraFail(ctx, cc, errors.New("mediafire: file kosong"))
 		}
-		name := document.SanitizeMeta(file.Title, "mediafire-file")
-		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, name, documentMime(file.Mime), "", data); err != nil {
+		name := document.SanitizeMeta(meta.Title, "mediafire-file")
+		mime := documentMime(meta.Ext)
+		if meta.Fallback {
+			mime = mediaFireDocumentMime(data)
+			name = mediaFireDocumentName(meta, mime)
+		}
+		cc.MarkNoRetry()
+		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, name, mime, "", data); err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("mediafire send: %w", err))
 		}
+		cc.MarkEffect()
 		extraReact(ctx, cc, download.ReactSuccess)
 		return nil
 	}
@@ -207,24 +456,87 @@ func extraFail(ctx context.Context, cc *dispatch.CommandContext, err error) erro
 
 const spotifyUsage = "`.spotify <url>` - kasih link lagu Spotify yang mau diunduh ya"
 
-// spotifyUnavailableHint is the regular-member copy when the provider
-// credential is absent. It names the feature, never the env variable.
+// spotifyUnavailableHint is the regular-member copy when the shared RhinAPI
+// client is absent. It names the feature, never the env variable.
 const spotifyUnavailableHint = "fitur Spotify belum aktif. hubungi owner buat mengaktifkannya."
 
-// spotifyTrack mirrors the v1 provider payload (downloader.js:852): `data`
-// carries downloadUrl, trackName, artists (array or string), albumName,
-// albumImageUrl, albumReleaseDate, trackDuration (SECONDS), trackPopularity and
-// trackUrl.
+// spotifyTrack is the local card/document view built from the canonical
+// download.social data+fields. TrackDuration follows v1's seconds policy using
+// the raw service track_duration when reported; DurationKnown distinguishes an
+// absent duration from a real 0.
 type spotifyTrack struct {
-	DownloadURL      string          `json:"downloadUrl"`
-	TrackName        string          `json:"trackName"`
-	Artists          json.RawMessage `json:"artists"`
-	AlbumName        string          `json:"albumName"`
-	AlbumImageURL    string          `json:"albumImageUrl"`
-	AlbumReleaseDate string          `json:"albumReleaseDate"`
-	TrackDuration    float64         `json:"trackDuration"`
-	TrackPopularity  json.RawMessage `json:"trackPopularity"`
-	TrackURL         string          `json:"trackUrl"`
+	DownloadURL        string          `json:"-"`
+	TrackName          string          `json:"-"`
+	Artists            json.RawMessage `json:"-"`
+	AlbumName          string          `json:"-"`
+	AlbumImageURL      string          `json:"-"`
+	AlbumReleaseDate   string          `json:"-"`
+	TrackDuration      float64         `json:"-"`
+	TrackDurationKnown bool            `json:"-"`
+	TrackPopularity    json.RawMessage `json:"-"`
+	TrackURL           string          `json:"-"`
+	Format             string          `json:"-"`
+}
+
+func spotifyCanonicalAudio(data extraDownloadData) (extraDownloadMedia, bool) {
+	for _, item := range data.Medias {
+		if strings.TrimSpace(item.URL) == "" {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(item.Type))
+		if kind == "audio" || strings.HasPrefix(kind, "audio/") {
+			return item, true
+		}
+	}
+	for _, item := range data.Medias {
+		if strings.TrimSpace(item.URL) != "" && strings.TrimSpace(item.Type) == "" {
+			return item, true
+		}
+	}
+	return extraDownloadMedia{}, false
+}
+
+func spotifyTrackFromCanonical(data extraDownloadData, chosen extraDownloadMedia) spotifyTrack {
+	fields := data.Fields
+	title := extraRealMetadata(extraFieldString(fields, "title"))
+	if title == "" {
+		title = extraRealMetadata(data.Title)
+	}
+	author := extraRealMetadata(extraFieldString(fields, "author"))
+	var artists json.RawMessage
+	if author != "" {
+		if raw, err := json.Marshal(author); err == nil {
+			artists = raw
+		}
+	}
+	popularity := extraRealMetadata(extraFieldScalar(fields, "track_popularity"))
+	var popularityRaw json.RawMessage
+	if popularity != "" {
+		if raw, err := json.Marshal(popularity); err == nil {
+			popularityRaw = raw
+		}
+	}
+	duration, durationKnown := extraParseSeconds(extraFieldScalar(fields, "track_duration"))
+	if !durationKnown {
+		duration, durationKnown = extraParseSeconds(data.Duration)
+	}
+	thumbnail := strings.TrimSpace(data.Thumbnail)
+	if thumbnail == "" {
+		thumbnail = extraFieldString(fields, "thumbnail")
+	}
+	return spotifyTrack{
+		DownloadURL:        strings.TrimSpace(chosen.URL),
+		TrackName:          title,
+		Artists:            artists,
+		AlbumName:          extraRealMetadata(extraFieldString(fields, "album_name")),
+		AlbumImageURL:      thumbnail,
+		AlbumReleaseDate:   extraRealMetadata(extraFieldString(fields, "album_release_date")),
+		TrackDuration:      duration,
+		TrackDurationKnown: durationKnown,
+		TrackPopularity:    popularityRaw,
+		TrackURL:           extraRealMetadata(extraFieldString(fields, "track_url")),
+		Format:             strings.ToLower(strings.TrimPrefix(strings.TrimSpace(chosen.Format), ".")),
+	}
 }
 
 func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
@@ -237,8 +549,7 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		if raw == "" {
 			return &dispatch.UsageError{Message: spotifyUsage}
 		}
-		base, key, ok := (&utilRegistry{deps: e.deps}).xterm()
-		if !ok {
+		if e.deps.RhinAPI == nil {
 			return &dispatch.UsageError{Message: spotifyUnavailableHint}
 		}
 		if e.deps.Media == nil {
@@ -249,23 +560,21 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		}
 		extraReact(ctx, cc, download.ReactPending)
 
-		api := base + "/api/downloader/spotify?url=" + url.QueryEscape(raw) + "&key=" + url.QueryEscape(key)
-		body, err := extraFetchBounded(ctx, api, maxSpotifyInfoBytes, nil)
-		if err != nil {
+		var data extraDownloadData
+		if _, err := e.deps.RhinAPI.Get(ctx, "/v1/download/social", url.Values{
+			"platform": {"spotify"},
+			"url":      {raw},
+		}, maxSpotifyInfoBytes, &data); err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", err))
 		}
-		var payload struct {
-			Data *spotifyTrack `json:"data"`
-		}
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("spotify: respons provider tidak valid: %w", err))
-		}
-		if payload.Data == nil || strings.TrimSpace(payload.Data.DownloadURL) == "" {
+		chosen, ok := spotifyCanonicalAudio(data)
+		if !ok {
 			return extraFail(ctx, cc, errors.New("spotify: provider tidak mengembalikan audio"))
 		}
-		if extraURLValid(payload.Data.DownloadURL) != nil {
+		if extraURLValid(chosen.URL) != nil {
 			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", download.ErrURLRejected))
 		}
+		track := spotifyTrackFromCanonical(data, chosen)
 		// Bounded RAM fetch: 200 MB max for the file, with the full body kept
 		// for the send. Only a 512-byte header is used for sniffing; a 200
 		// JSON/HTML limiter body must never be shipped as audio/document.
@@ -274,7 +583,7 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", err))
 		}
 		defer release()
-		audio, err := extraFetchBounded(ctx, payload.Data.DownloadURL, media.MaxDownloadBytes, nil)
+		audio, err := extraFetchBounded(ctx, track.DownloadURL, media.MaxDownloadBytes, nil)
 		if err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", err))
 		}
@@ -288,7 +597,7 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		if spotifyBodyIsText(head) {
 			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", errNotAudio))
 		}
-		info := formatSpotifyTrack(payload.Data)
+		info := formatSpotifyTrack(&track)
 		probe := head
 		if len(audio) <= media.MaxInlineImageAudioBytes {
 			// The full body is required: wa.ValidateInlineAudio is the exact
@@ -296,25 +605,30 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 			// end of a generic MP4). Only its success may reach the info card
 			// and SendAudio; any error falls back to one document.
 			if _, err := wa.ValidateInlineAudio(audio, false); err == nil {
+				cc.MarkNoRetry()
 				if err := extraReplyText(ctx, cc, info); err != nil {
 					return extraFail(ctx, cc, fmt.Errorf("spotify info: %w", err))
 				}
+				cc.MarkEffect()
 				if err := e.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, false); err != nil {
 					return extraFail(ctx, cc, fmt.Errorf("spotify send: %w", err))
 				}
+				cc.MarkEffect()
 				extraReact(ctx, cc, download.ReactSuccess)
 				return nil
 			}
 			probe = audio
 		}
 		// Above the inline cap the capped parser is not proof of playability.
-		// Document metadata comes from the known magic or a cautious URL
-		// extension.
-		mime := spotifyDocMime(payload.Data, probe)
-		name := spotifyFileName(payload.Data, mime)
+		// Document metadata comes from the known magic, canonical format or a
+		// cautious URL extension.
+		mime := spotifyDocMime(&track, probe)
+		name := spotifyFileName(&track, mime)
+		cc.MarkNoRetry()
 		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, name, mime, info, audio); err != nil {
 			return extraFail(ctx, cc, fmt.Errorf("spotify send: %w", err))
 		}
+		cc.MarkEffect()
 		extraReact(ctx, cc, download.ReactSuccess)
 		return nil
 	}
@@ -341,12 +655,15 @@ func spotifyBodyIsText(head []byte) bool {
 
 // spotifyAudioMime names a known audio container from magic/sniff for document
 // metadata only; it is never proof that wa.ValidateInlineAudio would accept it.
+// The MPEG frame-sync lead is claimed narrowly: tts.IsMP3 (ID3 or strict
+// Layer III) for MP3, a 12-bit ADTS sync for AAC, and nothing for Layer I/II
+// or reserved-version sync, so sniffing can never relabel those as MP3.
 func spotifyAudioMime(data []byte) string {
 	switch {
-	case len(data) >= 3 && string(data[:3]) == "ID3":
+	case tts.IsMP3(data):
 		return "audio/mpeg"
-	case len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0:
-		return "audio/mpeg"
+	case spotifyIsAACADTS(data):
+		return "audio/aac"
 	case len(data) >= 4 && string(data[:4]) == "OggS":
 		return "audio/ogg"
 	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE":
@@ -356,40 +673,94 @@ func spotifyAudioMime(data []byte) string {
 	case len(data) >= 4 && string(data[:4]) == "fLaC":
 		return "audio/flac"
 	}
+	if spotifyIsMPEGFrameSync(data) {
+		return ""
+	}
 	if ct := http.DetectContentType(data); strings.HasPrefix(ct, "audio/") {
 		return ct
 	}
 	return ""
 }
 
-// spotifyDocMime prefers sniffed container magic, then a known URL extension,
-// then the generic document type. It never claims an unverified audio codec.
+// spotifyIsAACADTS reports an ADTS AAC frame sync: the 12-bit sync lead with
+// the layer bits zero, which share the 0xFF sync byte with MPEG audio.
+func spotifyIsAACADTS(data []byte) bool {
+	return len(data) >= 2 && data[0] == 0xFF && data[1]&0xF0 == 0xF0 && (data[1]>>1)&0x03 == 0x00
+}
+
+// spotifyIsMPEGFrameSync reports the 11-bit MPEG audio frame sync lead.
+func spotifyIsMPEGFrameSync(data []byte) bool {
+	return len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0
+}
+
+// spotifyDocMime prefers actual bytes (strict MP3/AAC/container magic), then
+// the canonical reported format only when it agrees with the bytes — a
+// canonical mp3 claim over AAC/Layer II/unknown bytes never produces a fake
+// .mp3 document — then a known URL extension under the same check, then the
+// generic document type. Actual ADTS/Layer I/II magic keeps its real
+// audio/aac (or octet-stream for Layer I/II) label.
 func spotifyDocMime(t *spotifyTrack, data []byte) string {
 	if m := spotifyAudioMime(data); m != "" {
 		return m
 	}
-	if m := spotifyURLMime(t.DownloadURL); m != "" {
-		return m
+	if !spotifyIsMPEGFrameSync(data) {
+		if m := spotifyFormatMimeCompat(t.Format, data); m != "" {
+			return m
+		}
+		if m := spotifyURLMimeCompat(t.DownloadURL, data); m != "" {
+			return m
+		}
 	}
 	return "application/octet-stream"
 }
 
-func spotifyURLMime(raw string) string {
+// spotifyFormatMimeCompat returns a canonical-format MIME only when the bytes
+// do not contradict it: MP3 claims require strict Layer III bytes, AAC claims
+// require ADTS bytes, and any other claimed audio format requires the bytes
+// to sniff as that same container.
+func spotifyFormatMimeCompat(format string, data []byte) string {
+	m := spotifyFormatMime(format)
+	if m == "" {
+		return ""
+	}
+	if sniffed := spotifyAudioMime(data); sniffed != "" {
+		return sniffed
+	}
+	switch m {
+	case "audio/mpeg":
+		return "" // strict MP3 bytes were already checked above
+	case "audio/aac":
+		return "" // an unverified AAC claim is not ADTS evidence
+	}
+	if !spotifyIsMPEGFrameSync(data) {
+		return m
+	}
+	return ""
+}
+
+// spotifyURLMimeCompat is spotifyFormatMimeCompat for the media URL extension.
+func spotifyURLMimeCompat(raw string, data []byte) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
 	}
-	switch strings.ToLower(filepath.Ext(u.Path)) {
-	case ".mp3":
+	return spotifyFormatMimeCompat(strings.TrimPrefix(filepath.Ext(u.Path), "."), data)
+}
+
+func spotifyFormatMime(format string) string {
+	switch strings.ToLower(strings.TrimPrefix(strings.TrimSpace(format), ".")) {
+	case "mp3":
 		return "audio/mpeg"
-	case ".m4a", ".mp4":
+	case "m4a", "mp4":
 		return "audio/mp4"
-	case ".ogg", ".opus":
+	case "ogg", "opus":
 		return "audio/ogg"
-	case ".flac":
+	case "flac":
 		return "audio/flac"
-	case ".wav":
+	case "wav":
 		return "audio/wave"
+	case "aac":
+		return "audio/aac"
 	}
 	return ""
 }
@@ -426,6 +797,8 @@ func spotifyAudioExt(mime string) string {
 		return ".wav"
 	case "audio/mp4":
 		return ".m4a"
+	case "audio/aac":
+		return ".aac"
 	default:
 		if sub := strings.TrimPrefix(mime, "audio/"); sub != mime && sub != "" {
 			return "." + sub
@@ -439,7 +812,7 @@ func spotifyAudioExt(mime string) string {
 func spotifyAudioStem(name string) (string, bool) {
 	ext := strings.ToLower(filepath.Ext(name))
 	switch ext {
-	case ".mp3", ".m4a", ".mp4", ".ogg", ".opus", ".flac", ".wav":
+	case ".mp3", ".m4a", ".mp4", ".ogg", ".opus", ".flac", ".wav", ".aac":
 		return strings.TrimSuffix(name, filepath.Ext(name)), true
 	}
 	return name, false
@@ -452,15 +825,18 @@ var errNotAudio = errors.New("spotify: respons provider bukan audio")
 func formatSpotifyTrack(t *spotifyTrack) string {
 	// v1 downloader.js:852 treats trackDuration as SECONDS and formats
 	// minutes = floor((duration % 3600) / 60), seconds = duration % 60.
-	duration := int64(t.TrackDuration)
-	if duration < 0 {
-		duration = 0
+	// Missing duration stays "-" instead of claiming a false 0:00.
+	duration := "-"
+	if t.TrackDurationKnown {
+		seconds := int64(t.TrackDuration)
+		if seconds < 0 {
+			seconds = 0
+		}
+		duration = fmt.Sprintf("%d:%02d", (seconds%3600)/60, seconds%60)
 	}
-	minutes := (duration % 3600) / 60
-	seconds := duration % 60
-	return fmt.Sprintf("*SPOTIFY*\ntrack: %s\nartists: %s\nalbum: %s\nreleased: %s\nduration: %d:%02d\npopularity: %s\nurl: %s",
+	return fmt.Sprintf("*SPOTIFY*\ntrack: %s\nartists: %s\nalbum: %s\nreleased: %s\nduration: %s\npopularity: %s\nurl: %s",
 		dash(t.TrackName), spotifyArtists(t.Artists), dash(t.AlbumName), dash(t.AlbumReleaseDate),
-		minutes, seconds, dash(spotifyScalar(t.TrackPopularity)), dash(t.TrackURL))
+		duration, dash(spotifyScalar(t.TrackPopularity)), dash(t.TrackURL))
 }
 
 func spotifyArtists(raw json.RawMessage) string {

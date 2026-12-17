@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/media"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
 
 // apiErrReader fails every read with err.
@@ -28,19 +28,21 @@ func (r *apiErrReader) Read([]byte) (int, error) {
 
 func apiStreamClient(t *testing.T, jsonBody []byte, media func(*http.Request) (*http.Response, error)) APIClient {
 	t.Helper()
+	service, err := rhinapi.New("https://relay.example", "fixture-key", &http.Client{Transport: apiRoundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(jsonBody)),
+			Body:          io.NopCloser(bytes.NewReader(jsonBody)),
+			Request:       r,
+		}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return APIClient{
-		BaseURL:  "https://relay.example",
-		Key:      "fixture-key",
+		RhinAPI:  service,
 		LookupIP: publicAPILookup,
 		HTTPClient: &http.Client{Transport: apiRoundTrip(func(r *http.Request) (*http.Response, error) {
-			if strings.Contains(r.URL.Path, "/api/downloader/") {
-				return &http.Response{
-					StatusCode:    http.StatusOK,
-					ContentLength: int64(len(jsonBody)),
-					Body:          io.NopCloser(bytes.NewReader(jsonBody)),
-					Request:       r,
-				}, nil
-			}
 			return media(r)
 		})},
 	}
@@ -48,7 +50,10 @@ func apiStreamClient(t *testing.T, jsonBody []byte, media func(*http.Request) (*
 
 func apiYouTubeEnvelope(t *testing.T) []byte {
 	t.Helper()
-	return apiJSON(t, map[string]any{"data": map[string]any{"dlink": "https://cdn.example/x.mp4"}})
+	return apiJSON(t, map[string]any{"data": map[string]any{
+		"platform": "youtube",
+		"medias":   []any{map[string]any{"type": "video", "format": "mp4", "url": "https://cdn.example/x.mp4"}},
+	}})
 }
 
 func apiMediaResponse(r *http.Request, body io.Reader, length int64) *http.Response {
@@ -117,14 +122,14 @@ func TestAPIFetchMediaBytesRejectsOversize(t *testing.T) {
 	}
 }
 
-// TestAPIFetchBytesKeepsTypedOversize proves the metadata fetch keeps the typed
+// TestAPIFetchMediaBytesKeepsTypedOversize proves the media fetch keeps the typed
 // size error instead of flattening it to a bare cause.
-func TestAPIFetchBytesKeepsTypedOversize(t *testing.T) {
+func TestAPIFetchMediaBytesKeepsTypedOversize(t *testing.T) {
 	body := bytes.Repeat([]byte("x"), 17)
 	client := apiStreamClient(t, nil, func(r *http.Request) (*http.Response, error) {
 		return apiMediaResponse(r, bytes.NewReader(body), -1), nil
 	})
-	_, err := client.fetchBytes(context.Background(), "https://relay.example/api/x", 16)
+	_, err := client.fetchMediaBytes(context.Background(), "https://relay.example/media/x", 16)
 	if !errors.Is(err, ErrFileTooLarge) {
 		t.Fatalf("err = %v, want ErrFileTooLarge", err)
 	}

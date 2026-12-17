@@ -35,31 +35,33 @@ func window(ids []int, start, limit int) []int {
 	return ids[start:end]
 }
 
-// TestSafebooruPageStrideKeepsEveryItem proves the shared pager's page 2 asks
-// for the next `limit` items (pid*limit stride) with the SAME limit page 1 used.
-// v1 fetched amount+1 then sliced, so its page 2 started at (limit=amount+1) and
-// skipped the item at index `amount` - that lookahead is deliberately not
-// ported.
+// TestSafebooruPageStrideKeepsEveryItem proves canonical page 2 requests the
+// next `limit` items with the same limit as page 1 (no amount+1 lookahead).
 func TestSafebooruPageStrideKeepsEveryItem(t *testing.T) {
 	ids := orderedIDs(12)
 	var requests []url.Values
-	c := NewClient(ClientOptions{Fetch: func(_ context.Context, req Request) ([]byte, error) {
-		u, err := url.Parse(req.URL)
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		requests = append(requests, q)
+		page, _ := strconv.Atoi(q.Get("page"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		var items []map[string]any
+		for _, id := range window(ids, (page-1)*limit, limit) {
+			imageURL := fmt.Sprintf("https://safebooru.org/img/%d.jpg", id)
+			items = append(items, map[string]any{
+				"id": strconv.Itoa(id), "title": "miku",
+				"url":    fmt.Sprintf("https://safebooru.org/index.php?page=post&s=view&id=%d", id),
+				"fields": map[string]any{"image_url": imageURL, "rating": 0},
+			})
+		}
+		body, err := json.Marshal(map[string]any{
+			"data": map[string]any{"items": items}, "meta": map[string]any{"provider": "safebooru"},
+		})
 		if err != nil {
 			return nil, err
 		}
-		q := u.Query()
-		requests = append(requests, q)
-		pid, _ := strconv.Atoi(q.Get("pid"))
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		var posts []map[string]any
-		for _, id := range window(ids, pid*limit, limit) {
-			posts = append(posts, map[string]any{
-				"id": id, "file_url": fmt.Sprintf("https://safebooru.org/img/%d.jpg", id),
-			})
-		}
-		return json.Marshal(posts)
-	}})
+		return rhinAPIJSONResponse(r, http.StatusOK, string(body)), nil
+	})})
 
 	page1, err := c.Safebooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1})
 	if err != nil {
@@ -73,31 +75,43 @@ func TestSafebooruPageStrideKeepsEveryItem(t *testing.T) {
 	if len(requests) != 2 || requests[0].Get("limit") != "5" || requests[1].Get("limit") != "5" {
 		t.Fatalf("limits = %v, want 5 on both pages (no amount+1 lookahead)", requests)
 	}
-	if requests[0].Get("pid") != "0" || requests[1].Get("pid") != "1" {
-		t.Fatalf("pid = %q/%q, want 0/1", requests[0].Get("pid"), requests[1].Get("pid"))
+	if requests[0].Get("page") != "1" || requests[1].Get("page") != "2" {
+		t.Fatalf("page = %q/%q, want 1/2", requests[0].Get("page"), requests[1].Get("page"))
+	}
+	for _, q := range requests {
+		if q.Get("source") != "safebooru" || q.Get("safety") != "sfw" || q.Get("q") != "miku" {
+			t.Fatalf("safebooru request = %v", q)
+		}
 	}
 }
 
 // TestDanbooruPageStrideKeepsEveryItem is the same proof for danbooru's 1-based
-// `page` + `limit`.
+// `page` + `limit` through canonical search.image.
 func TestDanbooruPageStrideKeepsEveryItem(t *testing.T) {
 	ids := orderedIDs(12)
 	var requests []url.Values
-	c := NewClient(ClientOptions{Fetch: func(_ context.Context, req Request) ([]byte, error) {
-		u, _ := url.Parse(req.URL)
-		q := u.Query()
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
 		requests = append(requests, q)
 		page, _ := strconv.Atoi(q.Get("page"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		var posts []map[string]any
+		items := make([]map[string]any, 0, limit)
 		for _, id := range window(ids, (page-1)*limit, limit) {
-			posts = append(posts, map[string]any{
-				"id": id, "file_url": fmt.Sprintf("https://cdn.example/%d.jpg", id), "rating": "g",
+			items = append(items, map[string]any{
+				"id": strconv.Itoa(id), "title": "tag",
+				"url": fmt.Sprintf("https://danbooru.donmai.us/posts/%d", id),
+				"fields": map[string]any{
+					"image_url": fmt.Sprintf("https://cdn.example/%d.jpg", id),
+					"rating":    "g", "score": 1,
+				},
 			})
 		}
-		return json.Marshal(posts)
-	}})
-
+		body, _ := json.Marshal(map[string]any{
+			"data": map[string]any{"items": items},
+			"meta": map[string]any{"provider": "danbooru"},
+		})
+		return rhinAPIJSONResponse(r, http.StatusOK, string(body)), nil
+	})})
 	page1, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1}, false)
 	if err != nil {
 		t.Fatalf("page 1: %v", err)
@@ -113,33 +127,41 @@ func TestDanbooruPageStrideKeepsEveryItem(t *testing.T) {
 	if requests[0].Get("page") != "1" || requests[1].Get("page") != "2" {
 		t.Fatalf("page = %q/%q, want 1/2", requests[0].Get("page"), requests[1].Get("page"))
 	}
+	if requests[0].Get("source") != "danbooru" || requests[0].Get("safety") != "sfw" {
+		t.Fatalf("danbooru options = %v", requests[0])
+	}
 }
 
-// TestOpenversePageStrideKeepsEveryItem proves openverse's page_size/page window
-// (and the Commons fallback's gsrlimit/gsroffset) stays gap-free with the same
-// page size on both pages.
+// TestOpenversePageStrideKeepsEveryItem proves openverse's page/limit window
+// through canonical search.image stays gap-free with the same size on both pages.
 func TestOpenversePageStrideKeepsEveryItem(t *testing.T) {
 	ids := orderedIDs(12)
 	var requests []url.Values
-	c := NewClient(ClientOptions{Fetch: func(_ context.Context, req Request) ([]byte, error) {
-		u, _ := url.Parse(req.URL)
-		q := u.Query()
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
 		requests = append(requests, q)
 		page, _ := strconv.Atoi(q.Get("page"))
-		size, _ := strconv.Atoi(q.Get("page_size"))
+		size, _ := strconv.Atoi(q.Get("limit"))
 		items := make([]map[string]any, 0, size)
 		for _, id := range window(ids, (page-1)*size, size) {
 			items = append(items, map[string]any{
-				"url":                 fmt.Sprintf("https://cdn.example/%d.jpg", id),
-				"foreign_landing_url": fmt.Sprintf("https://src.example/%d", id),
-				"title":               fmt.Sprintf("item %d", id),
-				"provider":            "test",
-				"license":             "cc0",
+				"title": fmt.Sprintf("item %d", id),
+				"url":   fmt.Sprintf("https://src.example/%d", id),
+				"fields": map[string]any{
+					"image_url":       fmt.Sprintf("https://cdn.example/%d.jpg", id),
+					"source_url":      fmt.Sprintf("https://src.example/%d", id),
+					"provider":        "test",
+					"license":         "cc0",
+					"license_version": "1.0",
+				},
 			})
 		}
-		return json.Marshal(map[string]any{"results": items})
-	}})
-
+		body, _ := json.Marshal(map[string]any{
+			"data": map[string]any{"items": items},
+			"meta": map[string]any{"provider": "openverse"},
+		})
+		return rhinAPIJSONResponse(r, http.StatusOK, string(body)), nil
+	})})
 	page1, err := c.Openverse(context.Background(), Args{Text: "sunset", Amount: 5, Page: 1})
 	if err != nil {
 		t.Fatalf("page 1: %v", err)
@@ -149,32 +171,42 @@ func TestOpenversePageStrideKeepsEveryItem(t *testing.T) {
 		t.Fatalf("page 2: %v", err)
 	}
 	wantWindow(t, "openverse", page1, page2, ids, 5)
-	if len(requests) != 2 || requests[0].Get("page_size") != "5" || requests[1].Get("page_size") != "5" {
-		t.Fatalf("page_size = %v, want 5 on both pages", requests)
+	if len(requests) != 2 || requests[0].Get("limit") != "5" || requests[1].Get("limit") != "5" {
+		t.Fatalf("limit = %v, want 5 on both pages", requests)
 	}
 	if requests[0].Get("page") != "1" || requests[1].Get("page") != "2" {
 		t.Fatalf("page = %q/%q, want 1/2", requests[0].Get("page"), requests[1].Get("page"))
 	}
+	if requests[0].Get("source") != "openverse" || requests[0].Has("safety") {
+		t.Fatalf("openverse options = %v", requests[0])
+	}
 }
 
-// TestCommonsFallbackOffsetMatchesPage proves the Openverse 429 fallback pages
-// Commons with gsrlimit=amount and gsroffset=(page-1)*amount (same stride).
+// TestCommonsFallbackOffsetMatchesPage proves the Openverse request keeps the
+// page/limit stride and the service-owned Commons fallback is labeled honestly.
 func TestCommonsFallbackOffsetMatchesPage(t *testing.T) {
 	var got url.Values
-	c := NewClient(ClientOptions{Fetch: func(_ context.Context, req Request) ([]byte, error) {
-		u, _ := url.Parse(req.URL)
-		got = u.Query()
-		return []byte(`{"query":{"pages":{"7":{"pageid":7,"title":"File:b.jpg","imageinfo":[{"url":"https://commons.example/b.jpg"}]},"3":{"pageid":3,"title":"File:a.jpg","imageinfo":[{"url":"https://commons.example/a.jpg"}]}}}}`), nil
-	}})
-	res, err := c.commonsSearch(context.Background(), Args{Text: "sunset", Amount: 5, Page: 2})
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		got = r.URL.Query()
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":[
+			{"title":"a.jpg","url":"https://commons.example/a","fields":{"image_url":"https://commons.example/a.jpg","thumbnail_url":"https://commons.example/thumb/a.jpg","source_url":"https://commons.example/a"}},
+			{"title":"b.jpg","url":"https://commons.example/b","fields":{"image_url":"https://commons.example/b.jpg","thumbnail_url":"https://commons.example/thumb/b.jpg","source_url":"https://commons.example/b"}}
+		]},"meta":{"provider":"wikimedia-commons"}}`), nil
+	})})
+	res, err := c.Openverse(context.Background(), Args{Text: "sunset", Amount: 5, Page: 2})
 	if err != nil {
-		t.Fatalf("commonsSearch: %v", err)
+		t.Fatalf("Openverse: %v", err)
 	}
-	if got.Get("gsrlimit") != "5" || got.Get("gsroffset") != "5" {
-		t.Fatalf("limit/offset = %q/%q, want 5/5", got.Get("gsrlimit"), got.Get("gsroffset"))
+	if got.Get("limit") != "5" || got.Get("page") != "2" || got.Get("source") != "openverse" {
+		t.Fatalf("request = %v, want page 2 limit 5 source openverse", got)
 	}
 	if len(res) != 2 || !strings.HasSuffix(res[0].URL, "/a.jpg") || !strings.HasSuffix(res[1].URL, "/b.jpg") {
-		t.Fatalf("pageid order = %+v, want stable 3 then 7", res)
+		t.Fatalf("order = %+v, want a then b", res)
+	}
+	for _, r := range res {
+		if !strings.Contains(r.Body, "Wikimedia Commons") || strings.Contains(r.Body, "License:") {
+			t.Fatalf("body = %q, want Wikimedia Commons attribution", r.Body)
+		}
 	}
 }
 

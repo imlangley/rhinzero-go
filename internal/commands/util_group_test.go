@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -597,17 +598,18 @@ func TestCloseTimeOneShotHHMMUsesJakarta(t *testing.T) {
 	deps, _, msgr := newGroupTestDeps(t)
 	deps.GroupsTransport = &fakeGroups{}
 	loc := groups.LocationForTimeZone(store.DefaultGroupTimeZone)
-	before := time.Now().In(loc).Format("15:04")
+	before := time.Now()
 	if err := runHandler(t, deps, msgr, "closetime", "1s", true); err != nil {
 		t.Fatalf("closetime: %v", err)
 	}
-	after := time.Now().In(loc).Format("15:04")
+	after := time.Now()
+	wantAt := func(t time.Time) string { return t.Add(time.Second).In(loc).Format("15:04") }
 	rows, err := deps.DB.ListGroupSchedules(context.Background(), "1203@g.us")
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rows=%d err=%v", len(rows), err)
 	}
-	if got := rows[0].TimeHHMM; got != before && got != after {
-		t.Fatalf("stored hh:mm = %q, want Jakarta %q/%q (UTC clock = %q)", got, before, after, time.Now().UTC().Format("15:04"))
+	if got, beforeWant, afterWant := rows[0].TimeHHMM, wantAt(before), wantAt(after); got != beforeWant && got != afterWant {
+		t.Fatalf("stored hh:mm = %q, want Jakarta target %q/%q (UTC target = %q)", got, beforeWant, afterWant, after.Add(time.Second).UTC().Format("15:04"))
 	}
 }
 
@@ -686,14 +688,21 @@ func TestSSWebFetchesAndSendsImage(t *testing.T) {
 	}
 }
 
-func TestUploadTmpFilesRewritesDLURL(t *testing.T) {
+// TestUploadTmpFilesUsesRhinAPI: the tmpfile alias posts raw bytes through the
+// shared RhinAPI tools.tourl and replies with the actual URL + provider.
+func TestUploadTmpFilesUsesRhinAPI(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.ud.fetchPostForm = func(_ context.Context, url string, _ *formBody) ([]byte, error) {
-		if !strings.Contains(url, "tmpfiles.org/api/v1/upload") {
-			t.Fatalf("wrong upload url %q", url)
-		}
-		return []byte(`{"data":{"url":"https://tmpfiles.org/12345/x.png"}}`), nil
+	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
+		t.Error("legacy multipart uploader must not be called")
+		return nil, errors.New("legacy")
 	}
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/tools/tourl" {
+			t.Fatalf("upload request = %s %s, want POST /v1/tools/tourl", r.Method, r.URL.Path)
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK,
+			`{"data":{"url":"https://93.184.216.34/dl/12345/x.png","filename":"x.png","size":4},"meta":{"request_id":"req","provider":"tmpfiles"}}`), nil
+	}))
 	cc := &dispatch.CommandContext{
 		Envelope: ingest.Envelope{ChatJID: "c", Command: "tmpfile", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}},
 		Reply:    msgr,
@@ -702,16 +711,24 @@ func TestUploadTmpFilesRewritesDLURL(t *testing.T) {
 		t.Fatalf("tmpfile: %v", err)
 	}
 	got := msgr.replies[len(msgr.replies)-1]
-	if got != "https://tmpfiles.org/dl/12345/x.png" {
-		t.Fatalf("tmpfile url = %q", got)
+	if !strings.Contains(got, "https://93.184.216.34/dl/12345/x.png") || !strings.Contains(got, "tmpfiles") {
+		t.Fatalf("tmpfile reply = %q, want URL + actual provider", got)
 	}
 }
 
-func TestUploadCatboxReturnsPlainURL(t *testing.T) {
+func TestUploadCatboxUsesRhinAPI(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.ud.fetchPostForm = func(_ context.Context, _ string, _ *formBody) ([]byte, error) {
-		return []byte("https://catbox.moe/abc.png\n"), nil
+	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
+		t.Error("legacy multipart uploader must not be called")
+		return nil, errors.New("legacy")
 	}
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/tools/tourl" {
+			t.Fatalf("upload request = %s %s, want POST /v1/tools/tourl", r.Method, r.URL.Path)
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK,
+			`{"data":{"url":"https://93.184.216.34/abc.png","filename":"abc.png","size":4},"meta":{"request_id":"req","provider":"catbox"}}`), nil
+	}))
 	cc := &dispatch.CommandContext{
 		Envelope: ingest.Envelope{ChatJID: "c", Command: "catbox", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}},
 		Reply:    msgr,
@@ -719,16 +736,17 @@ func TestUploadCatboxReturnsPlainURL(t *testing.T) {
 	if err := u.uploadCmd("catbox")(context.Background(), cc); err != nil {
 		t.Fatalf("catbox: %v", err)
 	}
-	if got := msgr.replies[len(msgr.replies)-1]; got != "https://catbox.moe/abc.png" {
-		t.Fatalf("catbox url = %q", got)
+	got := msgr.replies[len(msgr.replies)-1]
+	if !strings.Contains(got, "https://93.184.216.34/abc.png") || !strings.Contains(got, "catbox") {
+		t.Fatalf("catbox reply = %q, want URL + actual provider", got)
 	}
 }
 
 func TestUploadFailureMarksMediaFailed(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("boom")
-	}
+	}))
 	env := ingest.Envelope{ChatJID: "c", Command: "catbox", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
 	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
 	err := u.uploadCmd("catbox")(context.Background(), cc)
@@ -832,13 +850,17 @@ func TestTTSUsageOnMissingPipe(t *testing.T) {
 func TestLyricsRendersTrack(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	deps := u.deps
-	deps.Env = &config.Env{XTermAPIKey: "k"}
-	u.ud.fetchGet = func(_ context.Context, url string, _ int64, _ *regexp.Regexp) ([]byte, error) {
-		if !strings.Contains(url, "/api/search/lyrics?query=") {
-			t.Fatalf("lyrics url = %q", url)
-		}
-		return []byte(`{"status":true,"data":{"track_name":"Lagu","artist_name":"Artis","track_length":125,"lyrics":"la la"}}`), nil
+	deps.Env = &config.Env{XTermAPIKey: "xterm-must-not-be-used"}
+	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
+		t.Error("legacy xterm lyrics fetch must not be called")
+		return nil, errors.New("xterm fallback")
 	}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/v1/search/lyrics" || r.URL.Query().Get("q") != "Lagu Artis" {
+			t.Errorf("lyrics request = %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"title":"Lagu","artist":"Artis","text":"la la","fields":{"track_length":125}},"meta":{"request_id":"req-lyrics"}}`), nil
+	}))
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "Lagu Artis"}, Reply: msgr}
 	if err := u.lyricsCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("lyrics: %v", err)
@@ -851,10 +873,9 @@ func TestLyricsRendersTrack(t *testing.T) {
 
 func TestLyricsNotFoundReply(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.deps.Env = &config.Env{XTermAPIKey: "k"}
-	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		return nil, errors.New("404")
-	}
+	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found","message":"SECRET_UPSTREAM","retryable":false},"meta":{"request_id":"req-404"}}`), nil
+	}))
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "x"}, Reply: msgr}
 	if hint := requireUsage(t, u.lyricsCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "ga nemu liriknya") || len(msgr.replies) != 0 {
 		t.Fatalf("lyrics not-found reply = %v", msgr.replies)

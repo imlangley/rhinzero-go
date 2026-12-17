@@ -35,11 +35,11 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 	tools := NewCommandTools(func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error) {
 		return ai.ToolResult{Content: "ok"}, nil
 	})
-	// 73 source actions (76 minus the removed Vimeo/Dailymotion/Twitch URL
-	// rules) minus native memory_save and 8 inventory-only rows; pinsticker is
-	// offered now (v1 command promoted to a model tool).
-	if len(tools) != 64 {
-		t.Fatalf("tools = %d, want 64", len(tools))
+	// 73 legacy source actions + 53 approved RhinAPI actions, minus native
+	// memory_save and 8 inventory-only legacy rows; pinsticker is offered now
+	// (v1 command promoted to a model tool).
+	if len(tools) != 117 {
+		t.Fatalf("tools = %d, want 117", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
