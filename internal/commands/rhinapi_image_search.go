@@ -4,7 +4,7 @@
 //
 // Contract (plans/rhinapi-contract-specs-20261216.json):
 //
-//	GET /v1/search/image?q=&source=bing|wallpaper|yande|konachan&page=&limit=&safety=sfw
+//	GET /v1/search/image?q=&source=bing|wallpaper|yande|konachan&page=&limit=[&safety=sfw]
 //	data.items[]{title,url,poster,fields{image_url,thumbnail_url,source_url,rating,nsfw,...}}
 //
 // One gateway call per command. Candidate bytes still go through the shared
@@ -107,7 +107,12 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 			"source": {source},
 			"page":   {strconv.Itoa(q.Page)},
 			"limit":  {strconv.Itoa(q.Amount)},
-			"safety": {"sfw"},
+		}
+		// Rated booru providers can enforce the safe rating server-side. Bing
+		// and wallpaper have no provider that can honor safety=sfw, so sending it
+		// guarantees a 400; the local rating filter below stays fail-closed.
+		if carigambarMoebooruSources[source] {
+			params.Set("safety", "sfw")
 		}
 		var data struct {
 			Items    json.RawMessage `json:"items"`
@@ -219,8 +224,9 @@ type carigambarItem struct {
 var carigambarMoebooruSources = map[string]bool{"yande": true, "konachan": true}
 
 // carigambarResults maps typed canonical items onto search.Result and applies
-// the safety filter before any image is fetched. Every request carries
-// safety=sfw.
+// the safety filter before any image is fetched. Rated Moebooru requests carry
+// safety=sfw; bing/wallpaper omit it because no provider can enforce it, while
+// the local rating policy below still fails closed.
 //
 // Rating policy (fail closed):
 //   - yande/konachan: only "s" (the Moebooru safe marker); a missing or other

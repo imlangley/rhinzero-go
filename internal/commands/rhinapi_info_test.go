@@ -2,8 +2,8 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -156,20 +156,61 @@ func assertNoProviderAttribution(t *testing.T, reply string) {
 	}
 }
 
-func TestRhinAPIInfoQuranDailyDisabledWithoutFetch(t *testing.T) {
-	var calls atomic.Int32
-	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
-	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		calls.Add(1)
-		return rhinAPIJSONResponse(nil, http.StatusOK, `{"data":{"mode":"daily","text":"Efesus 2:8"}}`), nil
-	}))
-	err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "quran", []string{"daily"}, &pickerTestMessenger{}, false)
-	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "daily dinonaktifkan") {
-		t.Fatalf("quran daily err = %v, want disabled usage", err)
+func TestCarigambarOmitsSafetyForUnratedSources(t *testing.T) {
+	for _, source := range []string{"bing", "wallpaper"} {
+		t.Run(source, func(t *testing.T) {
+			h := newCgHarness(t, func(url.Values) (int, string) {
+				return http.StatusOK, cgEnvelope(`[` + cgOKItem(t, 1, "g") + `]`)
+			})
+			if _, err := runCg(t, h, source+" cat"); err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+			if len(h.reqs) != 1 {
+				t.Fatalf("gateway requests = %d, want 1", len(h.reqs))
+			}
+			if h.reqs[0].Has("safety") {
+				t.Fatalf("%s request forced safety=%q; unrated source must not send it", source, h.reqs[0].Get("safety"))
+			}
+			if h.client.imageCalls != 1 {
+				t.Fatalf("imageRequests = %d, want 1", h.client.imageCalls)
+			}
+		})
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("quran daily fetched %d times, want 0", calls.Load())
+}
+
+func TestRhinAPIInfoQuranDailyRendersLiveShape(t *testing.T) {
+	const live = `{"data":{"mode":"daily","title":"QS. Al-Ma'arij: 44","text":"خَاشِعَةً اَبْصَارُهُمْ","translation":"Pandangan mereka tertunduk (serta) diliputi kehinaan."}}`
+	var gotPath string
+	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotPath = r.URL.Path + "?" + r.URL.RawQuery
+		return rhinAPIJSONResponse(nil, http.StatusOK, live), nil
+	}))
+	router := infoTestRouter(t, deps)
+	reply := &pickerTestMessenger{}
+	if err := infoTestCall(t, context.Background(), router, "quran", []string{"daily"}, reply, false); err != nil {
+		t.Fatalf("quran daily: %v", err)
+	}
+	if gotPath != "/v1/info/quran?mode=daily" {
+		t.Fatalf("gateway request = %q, want mode=daily", gotPath)
+	}
+	joined := strings.Join(reply.replies, "\n")
+	for _, want := range []string{"QS. Al-Ma'arij: 44", "خَاشِعَةً اَبْصَارُهُمْ", "Pandangan mereka tertunduk"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("daily reply missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Index(joined, "خَاشِعَةً") > strings.Index(joined, "Pandangan mereka tertunduk") {
+		t.Fatalf("daily reply should render the verse before its translation:\n%s", joined)
+	}
+	assertNoProviderAttribution(t, joined)
+	// The menu must offer daily again.
+	menu := &pickerTestMessenger{}
+	if err := infoTestCall(t, context.Background(), router, "quran", nil, menu, false); err != nil {
+		t.Fatalf("quran menu: %v", err)
+	}
+	if menuText := strings.Join(menu.replies, "\n"); !strings.Contains(menuText, ".quran daily") {
+		t.Fatalf("quran menu missing .quran daily:\n%s", menuText)
 	}
 }
 

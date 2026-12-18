@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -74,8 +75,8 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		wants []string
 		ban   []string
 	}{
-		{"cuaca", []string{"--adm4", "31.71.01.1001"}, `{"items":[{"title":"Gambir","fields":{"adm4":"31.71.01.1001","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","lat":"-6.17","lon":"106.82","timezone":"+0700","weather":"Cerah","temperature_c":"30","humidity":"70","wind":"5 km/j"}}]}`,
-			[]string{"Lokasi: Gambir", "Provinsi: DKI Jakarta", "Cuaca: Cerah", "Suhu: 30"}, []string{"request", "provider:"}},
+		{"cuaca", []string{"--adm4", "31.71.01.1001"}, `{"items":[{"title":"Gambir","fields":{"adm4":"31.71.01.1001","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","lat":"-6.17","lon":"106.82","timezone":"Asia/Jakarta","weather_desc":"Hujan Ringan","local_datetime":"2026-12-18 13:00:00","temperature_c":"29","humidity":"81","ws":"4.6","wd":"N"}}]}`,
+			[]string{"Lokasi: Gambir", "Provinsi: DKI Jakarta", "- 2026-12-18 13:00 · Hujan Ringan · 29°C · kelembapan 81% · angin 4.6 N"}, []string{"request", "provider:", "Cuaca:"}},
 		{"gempa", nil, `{"items":[{"title":"Pusat gempa di Kolaka Timur","date":"2026-12-17T02:48:19+00:00","fields":{"magnitude":"2.8","kedalaman":"10 km","tanggal":"17 Des 2026","jam":"09:48:19 WIB","lintang":"4.07 LS","bujur":"121.81 BT","dirasakan":"II - III Kolaka Timur","potensi":"Gempa ini dirasakan","attribution":"BMKG","datetime":"2026-12-17T02:48:19+00:00"}}]}`,
 			[]string{"Magnitudo: 2.8", "Kedalaman: 10 km", "Dirasakan: II - III Kolaka Timur", "Potensi: Gempa ini dirasakan"}, []string{"BMKG", "attribution", "datetime:"}},
 		{"berita", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Berita","url":"https://example.com/news","type":"News","date":"18 Desember 2026","published_at":"18 Desember 2026"}]}`,
@@ -88,6 +89,8 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 			[]string{"Al-Fatihah", "Pembukaan", "Ayat 1", "Dengan nama Allah"}, []string{"teks:", "terjemahan:"}},
 		{"quran tafsir", []string{"tafsir", "1"}, `{"mode":"tafsir","title":"Al-Fatihah","items":[{"number":"1","text":"` + longTafsir + `"}]}`,
 			[]string{"Tafsir lengkap ayat.", strings.TrimSpace(longTafsir[:120])}, []string{"..."}},
+		{"quran daily", []string{"daily"}, `{"mode":"daily","title":"QS. Al-Ma'arij: 44","text":"خَاشِعَةً اَبْصَارُهُمْ","translation":"Pandangan mereka tertunduk (serta) diliputi kehinaan."}`,
+			[]string{"QS. Al-Ma'arij: 44", "خَاشِعَةً اَبْصَارُهُمْ", "Pandangan mereka tertunduk"}, []string{"Efesus", "request", "provider:"}},
 		{"kitab", []string{"kejadian"}, `{"items":[{"title":"Kejadian","fields":{"nomor":"1","perjanjian":"Perjanjian Lama","singkatan":"Kej","total_pasal":"50"}}]}`,
 			[]string{"Kejadian (Kej) · Perjanjian Lama · 50 pasal"}, []string{"total_pasal:", "nomor:"}},
 		{"islami", []string{"doa"}, `{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"}]}`,
@@ -100,10 +103,14 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 			[]string{"Bitcoin (BTC)", "US$ 45685.65", "Rp 840268582", "+3.77%", "bukan nasihat investasi"}, []string{"change_24h_percent:", "price_usd:"}},
 		{"primbon", []string{"--type", "zodiak", "--date", "2020-01-01"}, `{"type":"zodiak","title":"zodiak","fields":{"zodiak":"` + longPrimbon + `"}}`,
 			[]string{"Ramalan panjang Capricorn.", strings.TrimSpace(longPrimbon[:80])}, []string{"request", "provider:"}},
+		{"primbon tafsir", []string{"--type", "tafsirmimpi", "--q", "ular"}, `{"title":"ular","text":"Solusi - Menanggulangi akibat dari tafsir mimpi yang buruk","type":"tafsirmimpi","fields":{"keyword":"ular","total":"0"}}`,
+			[]string{"ular", "Solusi - Menanggulangi"}, []string{"keyword", "total:", "request", "provider:"}},
 		{"radio", []string{"--q", "prambors"}, `{"stations":[{"id":"uuid","name":"Prambors FM","stream_url":"https://radio.example/stream","codec":"AAC","homepage":"https://radio.example","tags":"pop","fields":{"bitrate":"64","codec":"AAC","homepage":"https://radio.example","popularity":"783","source":"otakudesu-community","tags":"pop"}}]}`,
 			[]string{"- Prambors FM", "Stream: https://radio.example/stream", "Codec AAC", "64 kbps", "Popularitas 783", "Tag: pop"}, []string{"uuid", "otakudesu-community", "source:"}},
 		{"whois", []string{"example.com"}, `{"domain":"example.com","registrar":"Registrar","created_at":"1995-08-14","expires_at":"2027-08-13","status":["client delete prohibitedclient transfer prohibited"],"nameservers":["ns1.example.com"]}`,
 			[]string{"Domain: example.com", "Status: client delete prohibited", "Status: client transfer prohibited", "Nameserver: ns1.example.com"}, []string{"request", "provider:"}},
+		{"whois live", []string{"example.com"}, `{"domain":"example.com","registrar":"Registrar","status":["client delete prohibited","client transfer prohibited","client update prohibited"],"nameservers":["elliott.ns.cloudflare.com","hera.ns.cloudflare.com"]}`,
+			[]string{"Status: client delete prohibited", "Status: client transfer prohibited", "Status: client update prohibited", "Nameserver: elliott.ns.cloudflare.com", "Nameserver: hera.ns.cloudflare.com"}, []string{"request", "provider:", "Status: client delete prohibitedclient"}},
 		{"aksara", []string{"l2j", "aku"}, `{"direction":"latin-jawa","text":"ꦲꦏꦸ"}`,
 			[]string{"Arah: Latin → Jawa", "ꦲꦏꦸ"}, []string{"request", "provider:"}},
 		{"random meal", []string{"meal"}, `{"source":"meal","title":"Paella","text":"Langkah memasak.","url":"https://example.com/meal","fields":{"idmeal":"53151","strcategory":"Seafood","strcountry":"Spain","strarea":"Spanish","stryoutube":"https://youtube.com/watch?v=x","strtags":"unknown"}}`,
@@ -140,6 +147,82 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 			assertNoProviderAttribution(t, joined)
 		})
 	}
+}
+
+func TestRhinAPIInfoWeatherForecastLiveShape(t *testing.T) {
+	body := `{"items":[` +
+		`{"title":"Gambir","fields":{"adm4":"31.71.01.1001","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","lat":"-6.17","lon":"106.82","timezone":"Asia/Jakarta","weather_desc":"Hujan Ringan","weather":"61","local_datetime":"2026-12-18 13:00:00","temperature_c":"29","humidity":"81","ws":"4.6","wd":"N"}},` +
+		`{"title":"Gambir","fields":{"adm4":"31.71.01.1001","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","lat":"-6.17","lon":"106.82","timezone":"Asia/Jakarta","weather_desc":"Berawan","weather":"3","local_datetime":"2026-12-18 16:00:00","temperature_c":"28","humidity":"83","ws":"1","wd":"SW"}}` +
+		`]}`
+	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":`+body+`,"meta":{"request_id":"req-w","provider":"irengcloud"}}`), nil
+	}))
+	reply := &pickerTestMessenger{}
+	if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "cuaca", []string{"--adm4", "31.71.01.1001"}, reply, false); err != nil {
+		t.Fatalf("cuaca: %v", err)
+	}
+	joined := strings.Join(reply.replies, "\n")
+	if got := strings.Count(joined, "Lokasi: Gambir"); got != 1 {
+		t.Fatalf("location header count = %d, want 1 (not repeated per forecast item):\n%s", got, joined)
+	}
+	for _, want := range []string{
+		"Provinsi: DKI Jakarta",
+		"- 2026-12-18 13:00 · Hujan Ringan · 29°C · kelembapan 81% · angin 4.6 N",
+		"- 2026-12-18 16:00 · Berawan · 28°C · kelembapan 83% · angin 1 SW",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("weather reply missing %q:\n%s", want, joined)
+		}
+	}
+	for _, banned := range []string{"Cuaca: 61", "request", "provider:", "irengcloud"} {
+		if strings.Contains(joined, banned) {
+			t.Errorf("weather reply leaked %q:\n%s", banned, joined)
+		}
+	}
+	assertNoProviderAttribution(t, joined)
+}
+
+func TestRhinAPIInfoIslamiDoaIDRejectedBeforeFetch(t *testing.T) {
+	var calls atomic.Int32
+	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return rhinAPIJSONResponse(nil, http.StatusOK, `{"data":{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"}]}}`), nil
+	}))
+	router := infoTestRouter(t, deps)
+	err := infoTestCall(t, context.Background(), router, "islami", []string{"doa", "1"}, &pickerTestMessenger{}, false)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tanpa id") {
+		t.Fatalf("islami doa 1 err = %v, want usage hint about no id", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("islami doa 1 fetched %d times, want 0", calls.Load())
+	}
+	reply := &pickerTestMessenger{}
+	if err := infoTestCall(t, context.Background(), router, "islami", []string{"doa"}, reply, false); err != nil {
+		t.Fatalf("islami doa list: %v", err)
+	}
+	joined := strings.Join(reply.replies, "\n")
+	if !strings.Contains(joined, "Doa Bangun Tidur") {
+		t.Fatalf("islami doa list missing item:\n%s", joined)
+	}
+	assertNoProviderAttribution(t, joined)
+}
+
+func TestRhinAPIProviderFailureNoteUnsupportedIsHonest(t *testing.T) {
+	apiErr := &rhinapi.Error{Status: http.StatusBadRequest, Code: "unsupported_capability"}
+	err := providerFailureNote("proses media", apiErr)
+	var note *dispatch.FailureNote
+	if !errors.As(err, &note) || !strings.Contains(note.Note, "belum didukung layanan") {
+		t.Fatalf("err = %v, want honest unsupported FailureNote", err)
+	}
+	var gotErr *rhinapi.Error
+	if !errors.As(err, &gotErr) || gotErr.Status != http.StatusBadRequest {
+		t.Fatalf("typed cause lost: %v", err)
+	}
+	assertNoProviderAttribution(t, note.Error())
+	assertNoProviderAttribution(t, note.Note)
 }
 
 func TestRhinAPIInfoValidationHintsAndPositionalSearch(t *testing.T) {

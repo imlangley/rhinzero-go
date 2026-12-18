@@ -254,7 +254,6 @@ func rhinapiInfoCommandPages(spec rhinapiInfoSpec, data rhinapiInfoData, flags m
 }
 
 func infoWeatherSections(data rhinapiInfoData) []string {
-	var out []string
 	if len(data.Items) == 0 {
 		rows := []string{}
 		for _, line := range []string{
@@ -266,95 +265,136 @@ func infoWeatherSections(data rhinapiInfoData) []string {
 		}
 		return rows
 	}
+	first := data.Items[0]
+	loc := []string{}
+	desa := infoItemField(first, "desa")
+	kecamatan := infoItemField(first, "kecamatan")
+	kotkab := infoItemField(first, "kotkab", "kota", "kabupaten")
+	provinsi := infoItemField(first, "provinsi")
+	title := infoClean(first.Title)
+	if title == "" {
+		title = infoClean(first.Location)
+	}
+	if title == "" {
+		title = desa
+	}
+	if title == "" {
+		title = infoClean(data.Location)
+	}
+	if line := infoFieldLine("Lokasi", title); line != "" {
+		loc = append(loc, line)
+	}
+	if kecamatan != "" && kecamatan != title {
+		loc = append(loc, uiFact("Kecamatan", kecamatan))
+	}
+	if kotkab != "" && kotkab != title {
+		loc = append(loc, uiFact("Kota/Kabupaten", kotkab))
+	}
+	if provinsi != "" {
+		loc = append(loc, uiFact("Provinsi", provinsi))
+	}
+	if v := infoItemField(first, "adm4"); v != "" {
+		loc = append(loc, uiFact("Kode wilayah", v))
+	}
+	lat, lon := infoItemField(first, "lat"), infoItemField(first, "lon")
+	if lat != "" && lon != "" {
+		loc = append(loc, uiFact("Koordinat", lat+", "+lon))
+	}
+	if v := infoItemField(first, "timezone"); v != "" {
+		loc = append(loc, uiFact("Zona waktu", v))
+	}
+	out := []string{}
+	if len(loc) > 0 {
+		out = append(out, strings.Join(loc, "\n"))
+	}
+	forecast := []string{}
 	for _, it := range data.Items {
-		lines := []string{}
-		desa := infoItemField(it, "desa")
-		kecamatan := infoItemField(it, "kecamatan")
-		kotkab := infoItemField(it, "kotkab", "kota", "kabupaten")
-		provinsi := infoItemField(it, "provinsi")
-		title := infoClean(it.Title)
-		if title == "" {
-			title = infoClean(it.Location)
+		condition := infoItemField(it, "weather_desc", "cuaca", "condition", "kondisi")
+		if condition == "" {
+			condition = infoClean(it.Condition)
 		}
-		if title == "" {
-			title = desa
-		}
-		if title == "" {
-			title = infoClean(data.Location)
-		}
-		if line := infoFieldLine("Lokasi", title); line != "" {
-			lines = append(lines, line)
-		}
-		if v := kecamatan; v != "" && v != title {
-			lines = append(lines, uiFact("Kecamatan", v))
-		}
-		if v := kotkab; v != "" && v != title {
-			lines = append(lines, uiFact("Kota/Kabupaten", v))
-		}
-		if v := provinsi; v != "" {
-			lines = append(lines, uiFact("Provinsi", v))
-		}
-		if v := infoItemField(it, "adm4"); v != "" {
-			lines = append(lines, uiFact("Kode wilayah", v))
-		}
-		lat, lon := infoItemField(it, "lat"), infoItemField(it, "lon")
-		if lat != "" && lon != "" {
-			lines = append(lines, uiFact("Koordinat", lat+", "+lon))
-		}
-		if v := infoItemField(it, "timezone"); v != "" {
-			lines = append(lines, uiFact("Zona waktu", v))
-		}
-		forecast := []string{
-			infoItemField(it, "weather", "weather_desc", "cuaca", "condition", "kondisi"),
-			infoItemField(it, "temperature_c", "temperature", "suhu", "t"),
-			infoItemField(it, "humidity", "kelembapan", "hu"),
-			infoItemField(it, "wind", "angin", "ws"),
-			infoItemField(it, "datetime", "local_datetime", "time", "waktu"),
-		}
-		if forecast[0] == "" {
-			forecast[0] = infoClean(it.Condition)
-		}
-		if forecast[1] == "" {
-			forecast[1] = infoClean(string(it.Temperature))
-		}
-		if forecast[2] == "" {
-			forecast[2] = infoClean(string(it.Humidity))
-		}
-		if forecast[3] == "" {
-			forecast[3] = infoClean(string(it.Wind))
-		}
-		if forecast[4] == "" {
-			forecast[4] = infoClean(it.Time)
-		}
-		hasForecast := false
-		for _, v := range forecast {
-			if v != "" {
-				hasForecast = true
-				break
+		if condition == "" {
+			if raw := infoItemField(it, "weather"); raw != "" && !infoIsNumeric(raw) {
+				condition = raw
 			}
 		}
-		if hasForecast {
-			if v := forecast[0]; v != "" {
-				lines = append(lines, uiFact("Cuaca", v))
-			}
-			if v := forecast[1]; v != "" {
-				lines = append(lines, uiFact("Suhu", v))
-			}
-			if v := forecast[2]; v != "" {
-				lines = append(lines, uiFact("Kelembapan", v))
-			}
-			if v := forecast[3]; v != "" {
-				lines = append(lines, uiFact("Angin", v))
-			}
-			if v := forecast[4]; v != "" {
-				lines = append(lines, uiFact("Waktu", v))
-			}
-		} else {
-			lines = append(lines, uiFact("Catatan", "prakiraan cuaca belum tersedia dari layanan; data di atas hanya lokasi."))
+		temp := infoItemField(it, "temperature_c", "temperature", "suhu", "t")
+		if temp == "" {
+			temp = infoClean(string(it.Temperature))
 		}
-		out = append(out, strings.Join(lines, "\n"))
+		temp = infoNumberUnit(temp, "°C")
+		humidity := infoItemField(it, "humidity", "kelembapan", "hu")
+		if humidity == "" {
+			humidity = infoClean(string(it.Humidity))
+		}
+		humidity = infoNumberUnit(humidity, "%")
+		wind := infoItemField(it, "ws", "wind", "angin")
+		if wind == "" {
+			wind = infoClean(string(it.Wind))
+		}
+		if dir := infoItemField(it, "wd", "wind_direction"); wind != "" && dir != "" {
+			wind += " " + dir
+		}
+		when := infoItemField(it, "local_datetime", "time", "datetime", "waktu")
+		if when == "" {
+			when = infoClean(it.Time)
+		}
+		when = infoWeatherClock(when)
+		parts := []string{}
+		if when != "" {
+			parts = append(parts, when)
+		}
+		if condition != "" {
+			parts = append(parts, condition)
+		}
+		if temp != "" {
+			parts = append(parts, temp)
+		}
+		if humidity != "" {
+			parts = append(parts, "kelembapan "+humidity)
+		}
+		if wind != "" {
+			parts = append(parts, "angin "+wind)
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		forecast = append(forecast, "- "+strings.Join(parts, " · "))
+	}
+	if len(forecast) > 0 {
+		out = append(out, strings.Join(forecast, "\n"))
+	} else {
+		out = append(out, uiFact("Catatan", "prakiraan cuaca belum tersedia dari layanan; data di atas hanya lokasi."))
 	}
 	return out
+}
+
+func infoIsNumeric(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	_, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	return err == nil
+}
+
+func infoNumberUnit(raw, unit string) string {
+	raw = strings.TrimSpace(infoClean(raw))
+	if raw == "" || !infoIsNumeric(raw) {
+		return raw
+	}
+	return raw + unit
+}
+
+func infoWeatherClock(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	raw = strings.TrimSuffix(strings.Replace(raw, "T", " ", 1), "Z")
+	if len(raw) >= 19 && strings.HasSuffix(raw, ":00") {
+		raw = raw[:len(raw)-3]
+	}
+	return raw
 }
 
 func infoEarthquakeSections(data rhinapiInfoData) []string {
@@ -632,6 +672,19 @@ func infoPrayerSections(data rhinapiInfoData) []string {
 }
 
 func infoQuranSections(data rhinapiInfoData) []string {
+	if strings.EqualFold(infoClean(data.Mode), "daily") {
+		out := []string{}
+		if title := infoClean(data.Title); title != "" {
+			out = append(out, "*"+title+"*")
+		}
+		if text := infoClean(data.Text); text != "" {
+			out = append(out, text)
+		}
+		if tr := infoClean(data.Translation); tr != "" {
+			out = append(out, tr)
+		}
+		return out
+	}
 	var out []string
 	head := []string{}
 	if title := infoClean(data.Title); title != "" {
@@ -941,7 +994,7 @@ func infoPrimbonSections(data rhinapiInfoData) []string {
 	}
 	for _, k := range sortedInfoFieldKeys(data.Fields) {
 		lk := strings.ToLower(strings.TrimSpace(k))
-		if lk == "source" || lk == "provider" {
+		if lk == "source" || lk == "provider" || lk == "keyword" || lk == "total" {
 			continue
 		}
 		v := infoClean(string(data.Fields[k]))

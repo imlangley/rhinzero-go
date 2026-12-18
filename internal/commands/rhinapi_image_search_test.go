@@ -152,8 +152,8 @@ func TestCarigambarNoArgPickerIsFree(t *testing.T) {
 }
 
 // CP2/CP3: every approved source reaches the same route with q/source/page/
-// limit/safety and exactly one gateway call. The service owns the page window;
-// the command never applies a second local offset.
+// limit and exactly one gateway call. safety=sfw is sent only for rated booru
+// sources (yande/konachan) that can enforce it; bing/wallpaper must omit it.
 func TestCarigambarRequestParamsForAllSources(t *testing.T) {
 	for _, source := range carigambarSources {
 		t.Run(source, func(t *testing.T) {
@@ -172,11 +172,18 @@ func TestCarigambarRequestParamsForAllSources(t *testing.T) {
 			}
 			q := h.reqs[0]
 			for key, want := range map[string]string{
-				"q": "pemandangan", "source": source, "page": "4", "limit": "3", "safety": "sfw",
+				"q": "pemandangan", "source": source, "page": "4", "limit": "3",
 			} {
 				if got := q.Get(key); got != want {
 					t.Errorf("%s = %q, want %q", key, got, want)
 				}
+			}
+			if carigambarMoebooruSources[source] {
+				if got := q.Get("safety"); got != "sfw" {
+					t.Errorf("safety = %q, want sfw for rated booru source %s", got, source)
+				}
+			} else if q.Has("safety") {
+				t.Errorf("safety = %q, want omitted for %s (no provider can enforce it)", q.Get("safety"), source)
 			}
 			if h.client.imageCalls != 1 {
 				t.Fatalf("imageRequests = %d, want one guarded fetch", h.client.imageCalls)

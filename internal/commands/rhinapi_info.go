@@ -190,7 +190,7 @@ func RegisterRhinAPIInfoCommands(reg *dispatch.Registry, deps *Deps) error {
 			default:
 				return []string{"mode", "number"}
 			}
-		}, menu: []string{".quran surah-list", ".quran surah <number>", ".quran tafsir <number>", ".quran search <query>"}},
+		}, menu: []string{".quran surah-list", ".quran surah <number>", ".quran tafsir <number>", ".quran search <query>", ".quran daily"}},
 		{name: "hadis", capability: "info.hadith", route: "/v1/info/hadith", category: "religi", descr: "Hadis RhinAPI.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"books", "hadith", "search"}}, {name: "book", maxLen: 64, pattern: `^[A-Za-z0-9._-]{1,64}$`}, {name: "number", maxLen: 4, pattern: `^[0-9]{1,4}$`}, {name: "q", maxLen: 100}}, positional: func(f map[string]string) []string {
 			switch f["mode"] {
 			case "books":
@@ -201,7 +201,7 @@ func RegisterRhinAPIInfoCommands(reg *dispatch.Registry, deps *Deps) error {
 				return []string{"mode", "book", "number"}
 			}
 		}, menu: []string{".hadis books", ".hadis hadith <book> <number>", ".hadis search <query>"}},
-		{name: "islami", capability: "info.islamic-text", route: "/v1/info/islamic-text", category: "religi", descr: "Teks Islami RhinAPI.", flags: []rhinapiInfoFlag{{name: "type", maxLen: 16, required: true, enum: []string{"doa", "wirid", "khutbah", "maulid", "tahlil"}}, {name: "id", maxLen: 64, pattern: `^[A-Za-z0-9._:-]{1,64}$`}}, positional: fixedInfoPositional("type", "id"), menu: []string{".islami <type> [id]", "Alias: .islamic"}},
+		{name: "islami", capability: "info.islamic-text", route: "/v1/info/islamic-text", category: "religi", descr: "Teks Islami RhinAPI.", flags: []rhinapiInfoFlag{{name: "type", maxLen: 16, required: true, enum: []string{"doa", "wirid", "khutbah", "maulid", "tahlil"}}, {name: "id", maxLen: 64, pattern: `^[A-Za-z0-9._:-]{1,64}$`}}, positional: fixedInfoPositional("type", "id"), menu: []string{".islami <type> [id]", "Untuk daftar doa pakai `.islami doa` tanpa id.", "Alias: .islamic"}},
 		{name: "kitab", capability: "info.scripture", route: "/v1/info/scripture", category: "religi", descr: "Pencarian scripture RhinAPI.", flags: []rhinapiInfoFlag{{name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("q"), menu: []string{".kitab <query>", "Alias: .alkitab"}},
 		{name: "lokasi", capability: "info.place", route: "/v1/info/place", category: "info", descr: "Lookup tempat RhinAPI.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, required: true, enum: []string{"country", "city", "postal"}}, {name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("mode", "q"), menu: []string{".lokasi <country|city|postal> <query>"}},
 		{name: "bola", capability: "info.football", route: "/v1/info/football", category: "info", descr: "Skor dan jadwal bola RhinAPI.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"tv", "live"}}}, positional: fixedInfoPositional("mode"), menu: []string{".bola tv", ".bola live"}},
@@ -546,8 +546,6 @@ func rhinapiInfoValidateCombo(name string, flags map[string]string) error {
 		}
 	case "quran":
 		switch flags["mode"] {
-		case "daily":
-			return &dispatch.UsageError{Message: "mode daily dinonaktifkan karena layanan mengembalikan konten yang bukan Al-Qur'an."}
 		case "surah", "tafsir":
 			n, err := strconv.Atoi(flags["number"])
 			if err != nil || n < 1 || n > 114 {
@@ -567,6 +565,10 @@ func rhinapiInfoValidateCombo(name string, flags map[string]string) error {
 			if flags["number"] != "" || flags["q"] != "" {
 				return &dispatch.UsageError{Message: "mode ini tidak memakai --number atau --q."}
 			}
+		}
+	case "islami":
+		if flags["type"] == "doa" && flags["id"] != "" {
+			return &dispatch.UsageError{Message: "daftar doa tidak mendukung id; pakai `.islami doa` tanpa id."}
 		}
 	case "hadis":
 		switch flags["mode"] {
