@@ -105,6 +105,34 @@ func TestSafebooruCanonicalSearchUsesSampleAndRequiresSafeRating(t *testing.T) {
 	}
 }
 
+func TestSafebooruAcceptsCanonicalSFWRatings(t *testing.T) {
+	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
+		items := `[
+			{"id":"general","title":"a","url":"https://safebooru.org/index.php?page=post&s=view&id=1","fields":{"image_url":"https://cdn.example/general.jpg","rating":"general"}},
+			{"id":"zero","title":"b","url":"https://safebooru.org/index.php?page=post&s=view&id=2","fields":{"image_url":"https://cdn.example/zero.jpg","rating":0}},
+			{"id":"safe","title":"c","url":"https://safebooru.org/index.php?page=post&s=view&id=3","fields":{"image_url":"https://cdn.example/safe.jpg","rating":"safe"}},
+			{"id":"g","title":"d","url":"https://safebooru.org/index.php?page=post&s=view&id=4","fields":{"image_url":"https://cdn.example/g.jpg","rating":"G"}},
+			{"id":"questionable","title":"e","url":"https://safebooru.org/index.php?page=post&s=view&id=5","fields":{"image_url":"https://cdn.example/q.jpg","rating":"questionable"}},
+			{"id":"sensitive","title":"f","url":"https://safebooru.org/index.php?page=post&s=view&id=6","fields":{"image_url":"https://cdn.example/s.jpg","rating":"sensitive"}},
+			{"id":"missing","title":"g","url":"https://safebooru.org/index.php?page=post&s=view&id=7","fields":{"image_url":"https://cdn.example/m.jpg"}}
+		]`
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"items":`+items+`},"meta":{"provider":"safebooru"}}`), nil
+	})})
+	got, err := c.Safebooru(context.Background(), Args{Text: "miku", Amount: 10, Page: 1})
+	if err != nil {
+		t.Fatalf("Safebooru: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %d results, want 4 canonical safe ratings", len(got))
+	}
+	wantURLs := []string{"https://cdn.example/general.jpg", "https://cdn.example/zero.jpg", "https://cdn.example/safe.jpg", "https://cdn.example/g.jpg"}
+	for i, want := range wantURLs {
+		if got[i].URL != want {
+			t.Errorf("result %d URL = %q, want %q", i, got[i].URL, want)
+		}
+	}
+}
+
 func TestSafebooruEmptyResultsStayEmpty(t *testing.T) {
 	var calls int
 	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {

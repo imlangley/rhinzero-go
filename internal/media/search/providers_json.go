@@ -60,8 +60,8 @@ func (c *Client) Safebooru(ctx context.Context, args Args) ([]Result, error) {
 	out := make([]Result, 0, len(posts))
 	for _, post := range posts {
 		// Recheck the upstream rating before making a safety claim; missing
-		// provenance is not equivalent to Safebooru's rating 0.
-		if rhinAPIFieldString(post.Fields, "rating") != "0" {
+		// provenance is never treated as safe.
+		if !safebooruSafeRating(rhinAPIFieldString(post.Fields, "rating")) {
 			continue
 		}
 		imageURL := rhinAPIFieldString(post.Fields, "sample_url")
@@ -89,6 +89,17 @@ func (c *Client) Safebooru(ctx context.Context, args Args) ([]Result, error) {
 		})
 	}
 	return trimResults(dedupeResults(out), args.Amount), nil
+}
+
+// safebooruSafeRating accepts the gateway's canonical SFW rating values:
+// legacy numeric 0 plus the string forms emitted by the Safebooru adapter.
+// Missing or unknown ratings stay fail-closed.
+func safebooruSafeRating(rating string) bool {
+	switch strings.ToLower(strings.TrimSpace(rating)) {
+	case "0", "g", "general", "safe":
+		return true
+	}
+	return false
 }
 
 // ── shared RhinAPI canonical helpers ────────────────────────────────────────

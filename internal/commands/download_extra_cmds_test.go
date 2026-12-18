@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -312,6 +313,46 @@ func TestMediaFireDocumentFailureEmitsErrorNotSuccess(t *testing.T) {
 }
 
 // ── .spotify ────────────────────────────────────────────────────────────────
+
+func TestSpotifyPrexzyCanonicalAudioShape(t *testing.T) {
+	body := canonicalDownloadJSON(t, map[string]any{
+		"platform":  "spotify",
+		"url":       "https://open.spotify.com/track/x",
+		"title":     "Speak To Me - 2011 Remastered Version",
+		"thumbnail": "https://i.scdn.co/image/cover",
+		"duration":  "65",
+		"medias": []any{map[string]any{
+			"type": "audio", "format": "mp3", "url": "https://master.dlapi.app/audio.mp3",
+		}},
+		"fields": map[string]any{
+			"platform":  "spotify",
+			"title":     "Speak To Me - 2011 Remastered Version",
+			"author":    "Pink Floyd",
+			"duration":  "65",
+			"thumbnail": "https://i.scdn.co/image/cover",
+		},
+	})
+	var env struct {
+		Data extraDownloadData `json:"data"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatalf("decode canonical spotify: %v", err)
+	}
+	data := env.Data
+	chosen, ok := spotifyCanonicalAudio(data)
+	if !ok || chosen.Format != "mp3" || chosen.URL != "https://master.dlapi.app/audio.mp3" {
+		t.Fatalf("chosen = %+v ok=%v, want canonical audio/mp3", chosen, ok)
+	}
+	track := spotifyTrackFromCanonical(data, chosen)
+	if track.TrackName != "Speak To Me - 2011 Remastered Version" || !track.TrackDurationKnown || track.TrackDuration != 65 ||
+		track.AlbumImageURL != "https://i.scdn.co/image/cover" || track.Format != "mp3" {
+		t.Fatalf("track = %+v", track)
+	}
+	var artistText string
+	if err := json.Unmarshal(track.Artists, &artistText); err != nil || artistText != "Pink Floyd" {
+		t.Fatalf("artists = %s err=%v", track.Artists, err)
+	}
+}
 
 func TestSpotifyFetchesInfoAndAudio(t *testing.T) {
 	media := &fakeMedia{}

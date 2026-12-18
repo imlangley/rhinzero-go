@@ -327,7 +327,10 @@ func (i *rhinapiInfo) fetchAndRender(ctx context.Context, cc *dispatch.CommandCo
 
 func rhinapiInfoFetchError(spec rhinapiInfoSpec, err error) error {
 	var apiErr *rhinapi.Error
-	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Code == "not_found") {
+		if spec.name == "berita" {
+			return &dispatch.UsageError{Message: "kanal berita ini tidak tersedia atau tidak ditemukan."}
+		}
 		return &dispatch.UsageError{Message: "data tidak ditemukan."}
 	}
 	return providerFailureNote(spec.name, fmt.Errorf("%s: %w", spec.capability, err))
@@ -357,9 +360,9 @@ func (i *rhinapiInfo) showIslamiMenu(ctx context.Context, cc *dispatch.CommandCo
 type rhinapiIslamiCategory struct{ title, id string }
 
 // renderIslami turns doa/wirid/maulid category lists into an interactive
-// category picker. Gateway detail is only available for khutbah/tahlil, so a
-// category name is matched against the list and reported honestly instead of
-// being sent as an unsupported id.
+// category picker. A selector is resolved against the list first, then the
+// detail is fetched with the canonical category slug; an empty upstream detail
+// reaches the bot as gateway 502 upstream_invalid and is reported honestly.
 func (i *rhinapiInfo) renderIslami(ctx context.Context, cc *dispatch.CommandContext, spec rhinapiInfoSpec, data rhinapiInfoData, meta rhinapi.Meta, flags map[string]string, selector string) error {
 	kind := strings.ToLower(strings.TrimSpace(flags["type"]))
 	if (kind == "doa" || kind == "wirid" || kind == "maulid") && len(data.Items) > 0 {
@@ -381,10 +384,21 @@ func (i *rhinapiInfo) renderIslami(ctx context.Context, cc *dispatch.CommandCont
 				if idx < 0 {
 					return &dispatch.UsageError{Message: "kategori " + kind + " tidak ditemukan; pilih dari `.islami " + kind + "`."}
 				}
-				body := uiCard("KATEGORI "+strings.ToUpper(kind),
-					uiFact("kategori", categories[idx].title),
-					uiFact("catatan", "Rincian isi kategori belum didukung layanan; pilih kategori lain lewat `.islami "+kind+"`."))
-				return i.picker.Show(ctx, cc, "Teks Islami", []RhinAPIPage{{Body: body}})
+				var detail rhinapiInfoData
+				detailMeta, err := i.deps.RhinAPI.Get(ctx, spec.route, url.Values{
+					"type": {kind},
+					"id":   {categories[idx].id},
+				}, rhinapiInfoMaxOutputBytes, &detail)
+				if err != nil {
+					if rhinapiErrorCodeIs(err, "upstream_invalid") {
+						return rhinapiIslamiDetailUnavailable(kind, fmt.Errorf("%s: %w", spec.capability, err))
+					}
+					return rhinapiInfoFetchError(spec, err)
+				}
+				if rhinapiInfoEmpty(detail) {
+					return rhinapiIslamiDetailUnavailable(kind, errors.New(spec.capability+": detail kosong"))
+				}
+				return i.renderInfo(ctx, cc, spec, detail, detailMeta, flags)
 			}
 			const perPage = rhinapiPickMaxChoices
 			var pages []RhinAPIPage
@@ -404,13 +418,23 @@ func (i *rhinapiInfo) renderIslami(ctx context.Context, cc *dispatch.CommandCont
 				body := uiCard("DAFTAR "+strings.ToUpper(kind),
 					uiFact("judul", infoClean(data.Title)),
 					uiFact("kategori", fmt.Sprintf("%d pilihan", len(categories))),
-					"Rincian isi belum didukung layanan. Pilih kategori untuk detail.")
+					"Pilih kategori untuk melihat detail.")
 				pages = append(pages, RhinAPIPage{Body: body, Choices: choices})
 			}
 			return i.picker.Show(ctx, cc, "Teks Islami", pages)
 		}
 	}
 	return i.renderInfo(ctx, cc, spec, data, meta, flags)
+}
+
+// rhinapiIslamiDetailUnavailable reports an empty or invalid upstream detail
+// without claiming the whole service is down or inventing content.
+func rhinapiIslamiDetailUnavailable(kind string, err error) error {
+	return &dispatch.FailureNote{
+		Note:        "detail " + kind + " belum tersedia dari sumber; pilih kategori lain atau coba lagi nanti.",
+		Err:         err,
+		ExplainNoop: true,
+	}
 }
 
 func rhinapiIslamiCategoryIndex(selector string, categories []rhinapiIslamiCategory) int {
@@ -686,8 +710,8 @@ func rhinapiInfoValidateCombo(name string, flags map[string]string) error {
 			if rhinapiInfoAllDigits(slug) {
 				return &dispatch.UsageError{Message: "daftar " + flags["type"] + " tidak memakai id angka; pakai nama kategori seperti `.islami " + flags["type"] + " ilmu` atau pilih dari `.islami " + flags["type"] + "`."}
 			}
-			// The category name is resolved against the list response; the
-			// gateway only serves detail ids for khutbah/tahlil.
+			// The category slug is resolved against the list response before
+			// the detail request is made with the canonical id.
 			flags["id"] = slug
 		case "khutbah", "tahlil":
 			// detail lookup id is passed through unchanged

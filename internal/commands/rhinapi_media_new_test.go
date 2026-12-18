@@ -167,6 +167,29 @@ func TestRhinAPICanvasNoArgMenuIsFreeAndOffline(t *testing.T) {
 	}
 }
 
+func TestRhinAPITranslateUpstreamInvalidHonest(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/translate" {
+			return rhinAPIJSONResponse(r, http.StatusBadGateway,
+				`{"error":{"code":"upstream_invalid","message":"terjemahan upstream identik dengan teks sumber"},"meta":{"request_id":"req-tr","provider":"siputzx"}}`), nil
+		}
+		return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found","message":"unexpected route"}}`), nil
+	}))
+	m := &rhinapiNewMedia{mediaToolsRegistry: h.m}
+	cc := h.cc("terjemahkan", ingest.MediaNone, "en halo dunia")
+	err := m.translateCmd()(context.Background(), cc)
+	var note *dispatch.FailureNote
+	if !errors.As(err, &note) || !strings.Contains(note.Note, "terjemahan gagal: belum ada terjemahan yang valid") || strings.Contains(note.Note, "HTTP 502") {
+		t.Fatalf("err = %v, want honest translate FailureNote", err)
+	}
+	if !cc.MediaFailed() {
+		t.Fatal("translate failure lost its media-failure contract")
+	}
+	assertNoProviderAttribution(t, note.Note)
+	assertNoProviderAttribution(t, note.Error())
+}
+
 func TestRhinAPIDetectTextActualMetadataAndDisclaimer(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {

@@ -162,6 +162,14 @@ func (m *rhinapiNewMedia) translateCmd() dispatch.HandlerFunc {
 		if _, err := m.deps.RhinAPI.Get(ctx, "/v1/ai/translate", url.Values{
 			"text": {text}, "to": {to}, "from": {"auto"},
 		}, maxMediaToolJSON, &out); err != nil {
+			if rhinapiErrorCodeIs(err, "upstream_invalid") {
+				cc.MarkMediaFailed()
+				return &dispatch.FailureNote{
+					Note:        "terjemahan gagal: belum ada terjemahan yang valid untuk teks atau bahasa ini, coba teks lain.",
+					Err:         fmt.Errorf("ai.translate: %w", err),
+					ExplainNoop: true,
+				}
+			}
 			return mediaToolProviderFailed(cc, "ai.translate", err)
 		}
 		if strings.TrimSpace(out.Text) == "" {

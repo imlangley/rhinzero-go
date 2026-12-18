@@ -59,6 +59,8 @@ func providerFailureNote(subject string, err error) error {
 			message = subject + " gagal: permintaan ditolak layanan (parameter atau format tidak didukung)."
 		case apiErr.Status == 404 || apiErr.Code == "not_found":
 			message = subject + " gagal: data tidak ditemukan di layanan."
+		case apiErr.Code == "upstream_invalid":
+			message = subject + " gagal: data dari sumber belum tersedia atau tidak sesuai, coba lagi nanti."
 		case apiErr.Status >= 500:
 			message = subject + " gagal: layanan sedang bermasalah (HTTP " + strconv.Itoa(apiErr.Status) + "), coba lagi nanti."
 		case apiErr.Status == 0:
@@ -66,6 +68,12 @@ func providerFailureNote(subject string, err error) error {
 		}
 	}
 	return &dispatch.FailureNote{Note: message, Err: err, ExplainNoop: true}
+}
+
+// rhinapiErrorCodeIs reports whether err wraps a typed RhinAPI error with code.
+func rhinapiErrorCodeIs(err error, code string) bool {
+	var apiErr *rhinapi.Error
+	return errors.As(err, &apiErr) && apiErr.Code == code
 }
 
 // uploadFailureNote is the tools.tourl variant: name the upload phase so the

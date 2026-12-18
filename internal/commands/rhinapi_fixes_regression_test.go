@@ -83,6 +83,12 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 			[]string{"Judul Berita", "18 Desember 2026", "Ringkasan berita singkat.", "https://example.com/news"}, []string{"published_at", "provider:"}},
 		{"berita fields only", []string{"cnn"}, `{"source":"cnn","items":[{"title":"Judul Lain","url":"https://example.com/other","fields":{"published_at":"19 Desember 2026","summary":"Isi ringkasan."}}]}`,
 			[]string{"Judul Lain", "19 Desember 2026", "Isi ringkasan.", "https://example.com/other"}, []string{"published_at", "summary:", "provider:"}},
+		{"berita date type", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","date":"19 Desember 2026","type":"News","fields":{"published_at":"19 Desember 2026"}}]}`,
+			[]string{"Judul Kompas", "19 Desember 2026 · News", "Ringkasan tidak disertakan"}, []string{"Tanggal tidak disertakan", "published_at"}},
+		{"tv live", []string{"antv"}, `{"items":[{"title":"Sinema Spesial Horor : Tumbal 97","fields":{"program":"Sinema Spesial Horor : Tumbal 97","time":"19:00"}}]}`,
+			[]string{"Sinema Spesial Horor : Tumbal 97", "Tayang: 19:00"}, []string{"program:", "time:", "Acara:"}},
+		{"tv program", []string{"antv"}, `{"items":[{"title":"Jadwal Malam","fields":{"program":"Sinema Spesial","time":"20:00"}}]}`,
+			[]string{"Jadwal Malam", "Acara: Sinema Spesial", "Tayang: 20:00"}, []string{"program:", "time:"}},
 		{"shalat schedule", []string{"schedule", "Jakarta", "2026-12-17"}, `{"city":"Jakarta","date":"2026-12-17","items":[{"title":"imsak","text":"04:02"},{"title":"subuh","text":"04:12"}]}`,
 			[]string{"Kota: Jakarta", "Imsak: 04:02", "Subuh: 04:12"}, []string{"judul:", "teks:"}},
 		{"shalat cities", []string{"cities"}, `{"items":[{"id":"317","title":"Aceh Barat"}]}`,
@@ -209,7 +215,7 @@ func TestRhinAPIInfoIslamiDoaRejectsNumericIDAndListsCategories(t *testing.T) {
 		t.Fatalf("islami doa list: %v", err)
 	}
 	joined := strings.Join(reply.replies, "\n")
-	for _, want := range []string{"Doa Keseharian", "Doa Bangun Tidur", "belum didukung layanan"} {
+	for _, want := range []string{"Doa Keseharian", "Doa Bangun Tidur", "Pilih kategori untuk melihat detail."} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("islami doa list missing %q:\n%s", want, joined)
 		}
@@ -218,49 +224,85 @@ func TestRhinAPIInfoIslamiDoaRejectsNumericIDAndListsCategories(t *testing.T) {
 }
 
 func TestRhinAPIInfoIslamiCategorySelectorAndDetailIDs(t *testing.T) {
-	var calls atomic.Int32
-	var gotType, gotID string
+	var seen []string
 	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
 	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		calls.Add(1)
-		gotType, gotID = r.URL.Query().Get("type"), r.URL.Query().Get("id")
+		q := r.URL.Query()
+		gotType, gotID := q.Get("type"), q.Get("id")
+		seen = append(seen, gotType+":"+gotID)
 		switch gotType {
 		case "khutbah", "tahlil":
 			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"`+gotType+`","title":"`+gotType+` Contoh","text":"Isi `+gotType+`"}}`), nil
+		case "wirid":
+			if gotID == "hizib" {
+				return rhinAPIJSONResponse(r, http.StatusBadGateway, `{"error":{"code":"upstream_invalid","message":"detail wirid upstream kosong"}}`), nil
+			}
+			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"wirid","title":"Daftar Wirid","items":[{"id":"hizib","title":"Hizib"}]}}`), nil
 		default:
 			if gotID != "" {
-				return rhinAPIJSONResponse(r, http.StatusBadRequest, `{"error":{"code":"unsupported_capability","message":"unsupported"}}`), nil
+				return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"doa","title":"Doa Ilmu","items":[{"id":"1","title":"Doa memohon ilmu","text":"Allahumma inni as'aluka ilman nafi'an"}]}}`), nil
 			}
 			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"`+gotType+`","title":"Daftar","items":[{"id":"doa-ilmu","title":"Doa Ilmu"},{"id":"hizib","title":"Hizib"},{"id":"maulid-dibai","title":"Maulid Diba'i"}]}}`), nil
 		}
 	}))
 	router := infoTestRouter(t, deps)
+
+	// Selector resolves against the list, then fetches detail with the
+	// canonical category slug and renders the real content.
 	reply := &pickerTestMessenger{}
 	if err := infoTestCall(t, context.Background(), router, "islami", []string{"doa", "ilmu"}, reply, false); err != nil {
 		t.Fatalf("islami doa ilmu: %v", err)
 	}
-	if gotType != "doa" || gotID != "" || calls.Load() != 1 {
-		t.Fatalf("islami doa ilmu request type=%q id=%q calls=%d", gotType, gotID, calls.Load())
+	if len(seen) != 2 || seen[0] != "doa:" || seen[1] != "doa:doa-ilmu" {
+		t.Fatalf("islami doa ilmu requests = %v, want list then detail doa:doa-ilmu", seen)
 	}
 	joined := strings.Join(reply.replies, "\n")
-	for _, want := range []string{"Doa Ilmu", "belum didukung layanan"} {
+	for _, want := range []string{"Doa Ilmu", "Doa memohon ilmu", "Allahumma inni as'aluka ilman nafi'an"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("islami doa ilmu missing %q:\n%s", want, joined)
 		}
 	}
-	err := infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "tidak-ada"}, &pickerTestMessenger{}, false)
+	if strings.Contains(joined, "belum didukung layanan") || strings.Contains(joined, "belum tersedia dari sumber") {
+		t.Fatalf("islami doa ilmu detail rendered as unavailable:\n%s", joined)
+	}
+	assertNoProviderAttribution(t, joined)
+
+	// Gateway fail-closed 502 upstream_invalid for empty upstream detail is a
+	// typed FailureNote with an honest note, not an HTTP outage or success card.
+	seen = nil
+	err := infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "hizib"}, &pickerTestMessenger{}, false)
+	var note *dispatch.FailureNote
+	if !errors.As(err, &note) || !strings.Contains(note.Note, "detail wirid belum tersedia dari sumber") || strings.Contains(note.Note, "HTTP 502") {
+		t.Fatalf("islami wirid hizib err = %v, want honest detail-unavailable FailureNote", err)
+	}
+	if len(seen) != 2 || seen[0] != "wirid:" || seen[1] != "wirid:hizib" {
+		t.Fatalf("islami wirid hizib requests = %v, want list then detail wirid:hizib", seen)
+	}
+	var apiErr *rhinapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadGateway || apiErr.Code != "upstream_invalid" {
+		t.Fatalf("typed 502 cause lost: %v", err)
+	}
+	assertNoProviderAttribution(t, note.Note)
+
+	// Unknown category never fetches detail.
+	seen = nil
+	err = infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "tidak-ada"}, &pickerTestMessenger{}, false)
 	var usage *dispatch.UsageError
 	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak ditemukan") {
 		t.Fatalf("islami wirid unknown err = %v, want not-found hint", err)
 	}
+	if len(seen) != 1 || seen[0] != "wirid:" {
+		t.Fatalf("unknown selector requests = %v, want list only", seen)
+	}
+
 	for _, typ := range []string{"khutbah", "tahlil"} {
-		calls.Store(0)
+		seen = nil
 		reply := &pickerTestMessenger{}
 		if err := infoTestCall(t, context.Background(), router, "islami", []string{typ, "k1"}, reply, false); err != nil {
 			t.Fatalf("islami %s k1: %v", typ, err)
 		}
-		if calls.Load() != 1 || gotType != typ || gotID != "k1" {
-			t.Fatalf("islami %s k1 request type=%q id=%q calls=%d", typ, gotType, gotID, calls.Load())
+		if len(seen) != 1 || seen[0] != typ+":k1" {
+			t.Fatalf("islami %s k1 requests = %v, want detail only", typ, seen)
 		}
 		if !strings.Contains(strings.Join(reply.replies, "\n"), "Isi "+typ) {
 			t.Fatalf("islami %s k1 missing detail body: %v", typ, reply.replies)
@@ -358,7 +400,7 @@ func TestRhinAPIInfoInteractiveLongNewsAndIslamiCategories(t *testing.T) {
 	}
 	doaMsg := sender.sent[1].msg
 	doaText := nativeBody(t, doaMsg)
-	if utf8Len(doaText) > 900 || !strings.Contains(doaText, "belum didukung layanan") {
+	if utf8Len(doaText) > 900 || !strings.Contains(doaText, "Pilih kategori untuk melihat detail.") {
 		t.Fatalf("islami doa body len=%d body=%q", utf8Len(doaText), doaText)
 	}
 	if rows := nativeListRowIDs(t, doaMsg); len(rows) != 10 {
@@ -379,6 +421,34 @@ func TestRhinAPIProviderFailureNoteUnsupportedIsHonest(t *testing.T) {
 	}
 	assertNoProviderAttribution(t, note.Error())
 	assertNoProviderAttribution(t, note.Note)
+}
+
+func TestRhinAPIProviderFailureNoteUpstreamInvalidIsHonest(t *testing.T) {
+	apiErr := &rhinapi.Error{Status: http.StatusBadGateway, Code: "upstream_invalid"}
+	err := providerFailureNote("berita", apiErr)
+	var note *dispatch.FailureNote
+	if !errors.As(err, &note) || !strings.Contains(note.Note, "belum tersedia atau tidak sesuai") || strings.Contains(note.Note, "HTTP 502") {
+		t.Fatalf("err = %v, want honest upstream_invalid FailureNote", err)
+	}
+	var gotErr *rhinapi.Error
+	if !errors.As(err, &gotErr) || gotErr.Code != "upstream_invalid" {
+		t.Fatalf("typed cause lost: %v", err)
+	}
+	assertNoProviderAttribution(t, note.Error())
+	assertNoProviderAttribution(t, note.Note)
+}
+
+func TestRhinAPIInfoNewsUnavailableChannelHonest(t *testing.T) {
+	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found","message":"Route not found"}}`), nil
+	}))
+	err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "berita", []string{"jkt48"}, &pickerTestMessenger{}, false)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "kanal berita ini tidak tersedia") {
+		t.Fatalf("berita 404 err = %v, want honest channel-unavailable hint", err)
+	}
+	assertNoProviderAttribution(t, usage.Message)
 }
 
 func TestRhinAPIInfoValidationHintsAndPositionalSearch(t *testing.T) {

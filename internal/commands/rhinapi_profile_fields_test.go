@@ -180,6 +180,72 @@ func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
 	}
 }
 
+func TestRhinAPIProfileFlattenedLiveShapes(t *testing.T) {
+	mlbbTarget, _ := rhinapiStalkTargetByPlatform("mlbb")
+	mlbb := decodeProfile(t, `{
+		"platform":"mlbb","username":"1334399109","name":"_M7_","verified":"true","server":"15492",
+		"region":"ID (Indonesia, Jawa Timur)",
+		"fields":{"region_code":"ID","account_status":"Verified"}
+	}`)
+	mlbbText := profilePagesText(t, mlbbTarget, mlbb)
+	for _, want := range []string{"wilayah: ID (Indonesia, Jawa Timur)", "server: 15492", "status akun: Verified"} {
+		if !strings.Contains(mlbbText, want) {
+			t.Errorf("mlbb live shape missing %q:\n%s", want, mlbbText)
+		}
+	}
+	for _, banned := range []string{"region_code", "ID (Indonesia, Jawa Timur) (Indonesia"} {
+		if strings.Contains(mlbbText, banned) {
+			t.Errorf("mlbb live shape leaked %q:\n%s", banned, mlbbText)
+		}
+	}
+
+	githubTarget, _ := rhinapiStalkTargetByPlatform("github")
+	github := decodeProfile(t, `{
+		"platform":"github","username":"torvalds","name":"Linus Torvalds","bio":"Linux",
+		"followers":"200000","following":"0",
+		"fields":{
+			"api_url":"https://api.github.com/users/torvalds","url":"https://github.com/torvalds",
+			"public_repos":10,"public_gists":2,"blog":"https://example.com","created_at":"2010-01-01","updated_at":"2026-01-01",
+			"repositories":[{"name":"linux","description":"kernel","forks":100,"language":"C","stars":200,"url":"https://github.com/torvalds/linux"}]
+		}
+	}`)
+	gh := profilePagesText(t, githubTarget, github)
+	for _, want := range []string{
+		"pengikut: 200000", "mengikuti: 0", "repo publik: 10", "gist publik: 2", "situs: https://example.com",
+		"dibuat: 2010-01-01", "diperbarui: 2026-01-01",
+		"repo 1: linux · C · ★ 200 · fork 100 · kernel",
+	} {
+		if !strings.Contains(gh, want) {
+			t.Errorf("github flattened live shape missing %q:\n%s", want, gh)
+		}
+	}
+	for _, banned := range []string{"api_url", "api.github.com", "public_repos", "public_gists"} {
+		if strings.Contains(gh, banned) {
+			t.Errorf("github flattened live shape leaked %q:\n%s", banned, gh)
+		}
+	}
+
+	igTarget, _ := rhinapiStalkTargetByPlatform("instagram")
+	ig := decodeProfile(t, `{
+		"platform":"instagram","username":"natgeo","name":"National Geographic","bio":"Bio",
+		"avatar_url":"https://cdn.example/avatar.jpg","followers":"1000","following":"5","verified":"true",
+		"fields":{
+			"analytics":{"avg_likes":10,"avg_comments":2,"engagement_rate":"0.5%"},
+			"category":"mega influencer","posts":12,"profile_picture_url":"https://cdn.example/pic.jpg"
+		}
+	}`)
+	igText := profilePagesText(t, igTarget, ig)
+	for _, want := range []string{"kategori: mega influencer", "pengikut: 1000", "postingan: 12", "rata-rata suka: 10", "tingkat interaksi: 0.5%"} {
+		if !strings.Contains(igText, want) {
+			t.Errorf("instagram flattened live shape missing %q:\n%s", want, igText)
+		}
+	}
+	candidates := rhinapiProfilePhotoCandidates(ig)
+	if len(candidates) != 2 || candidates[0] != "https://cdn.example/avatar.jpg" || candidates[1] != "https://cdn.example/pic.jpg" {
+		t.Errorf("instagram photo candidates = %v", candidates)
+	}
+}
+
 func TestRhinAPIProfileBuildPagesBoundedAndJumps(t *testing.T) {
 	rows := make([]string, 30)
 	for i := range rows {
