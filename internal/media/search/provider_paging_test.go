@@ -204,8 +204,8 @@ func TestCommonsFallbackOffsetMatchesPage(t *testing.T) {
 		t.Fatalf("order = %+v, want a then b", res)
 	}
 	for _, r := range res {
-		if !strings.Contains(r.Body, "Wikimedia Commons") || strings.Contains(r.Body, "License:") {
-			t.Fatalf("body = %q, want Wikimedia Commons attribution", r.Body)
+		if r.Body != "" || strings.Contains(r.Body, "License:") {
+			t.Fatalf("body = %q, want no provider attribution or Openverse license claim", r.Body)
 		}
 	}
 }

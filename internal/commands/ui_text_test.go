@@ -155,10 +155,11 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 // family. Functional passthrough (reaction glyphs, AI source markers, pack
 // watermark) is intentionally outside this set.
 func TestConvertedScreensUseThemeGlyphs(t *testing.T) {
-	var kc keyCheckerData
-	kc.Limit, kc.Usage, kc.Remaining = 100, 3, 97
-	kc.Features = map[string]keyCheckerFeature{"tts": {Max: 10, Use: 1, Hit: 1}}
-	assertThemeCodepoints(t, "keychecker", renderKeyChecker(kc, "k"))
+	var kc keyStatusResponse
+	kc.Valid, kc.Enabled, kc.ID = true, true, "primary"
+	kc.Requests.Total, kc.Requests.Success, kc.Requests.Failed = 3, 2, 1
+	kc.RateLimit.ClientPerMinute, kc.RateLimit.ProfilePerMinute, kc.RateLimit.MaxConcurrent = 120, 10, 64
+	assertThemeCodepoints(t, "keychecker", renderKeyStatus(kc, "k"))
 	assertThemeCodepoints(t, "newsletter", renderNewsletterInfo(NewsletterInfo{Name: "Kanal", Subscribers: 3}))
 	assertThemeCodepoints(t, "download", buildDownloadCaption(download.MediaMetadata{Title: "Judul", ViewCount: 12}, download.PlatformTikTok, 2048, "video.mp4"))
 }

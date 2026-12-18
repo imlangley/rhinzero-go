@@ -6,6 +6,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -444,31 +445,36 @@ func TestReloadEventsNoFakeReload(t *testing.T) {
 
 // ── .cekapikey ─────────────────────────────────────────────────────────────
 
-// TestApiKeyRedactedUsageReport: the reply carries usage metrics but never the
-// key, and the request reaches the key-checker path.
+// TestApiKeyRedactedUsageReport: the reply carries canonical key-status metrics
+// but never the key or provider names, and a typed key overrides the header key.
 func TestApiKeyRedactedUsageReport(t *testing.T) {
 	h := newExtraHarness(t)
-	h.deps.Env = &config.Env{XTermAPIURL: "https://relay.example", XTermAPIKey: "super-secret-key"}
-	var seenURL string
-	h.oe.fetchKeyed = func(_ context.Context, url string, _ int64) ([]byte, error) {
-		seenURL = url
-		return []byte(`{"data":{"limit":100,"usage":3,"totalHit":9,"remaining":97,
-			"reset":"besok","expired":"2030-01-01","isExpired":false,
-			"resetEvery":{"format":{"days":1,"hours":2,"minutes":3,"seconds":4}},
-			"features":{"tts":{"max":50,"use":1,"hit":1}},"secret":"leak-me"}}`), nil
-	}
+	var seenPath, seenAuth string
+	body := `{"data":{"id":"primary","valid":true,"enabled":true,"created_at":"2026-01-01T00:00:00Z",` +
+		`"recorded_since":"2026-12-18T16:46:58Z","last_used_at":"2026-12-19T01:00:00Z",` +
+		`"requests":{"total":12,"success":11,"failed":1,"success_rate":0.9167,"failure_rate":0.0833},` +
+		`"capabilities":[{"capability":"search.web","requests":5,"success":4,"failed":1},` +
+		`{"capability":"auth.key-status","requests":7,"success":7,"failed":0}],` +
+		`"providers":[{"provider":"jere","attempts":3,"success":3,"failed":0}],` +
+		`"rate_limit":{"client_per_minute":120,"profile_per_minute":10,"max_concurrent":64,"window_requests":12,"window_resets_at":"2026-12-19T01:01:00Z"}},` +
+		`"meta":{"request_id":"req-leak","provider":"jere"}}`
+	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seenPath = r.URL.Path
+		seenAuth = r.Header.Get("Authorization")
+		return rhinAPIJSONResponse(r, http.StatusOK, body), nil
+	}))
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "cekapikey", RawArgs: "typed-key"})
-	if !strings.Contains(seenURL, "/api/tools/key-checker?key=typed-key") {
-		t.Fatalf("key-checker url = %q", seenURL)
+	if seenPath != "/v1/auth/key-status" || seenAuth != "Bearer typed-key" {
+		t.Fatalf("key-status request path=%q auth=%q", seenPath, seenAuth)
 	}
-	for _, want := range []string{"Batas Harian", "100", "Penggunaan", "Sisa Hit", "tts", "50"} {
+	for _, want := range []string{"Aktif", "Total Panggilan", "12", "Berhasil", "11", "Gagal", "91.7%", "120", "search web", "7"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report missing %q: %q", want, out)
 		}
 	}
-	for _, leak := range []string{"super-secret-key", "typed-key", "leak-me"} {
+	for _, leak := range []string{"synthetic-rhinapi-key", "typed-key", "jere", "req-leak", "provider"} {
 		if strings.Contains(out, leak) {
-			t.Errorf("report leaked %q", leak)
+			t.Errorf("report leaked %q: %q", leak, out)
 		}
 	}
 }
@@ -477,17 +483,16 @@ func TestApiKeyRedactedUsageReport(t *testing.T) {
 // wrapped cause (errors.Is) and neither the key nor the URL reaches the error.
 func TestApiKeyFetchErrorPreservesCauseAndHidesKey(t *testing.T) {
 	h := newExtraHarness(t)
-	h.deps.Env = &config.Env{XTermAPIKey: "secret-key-xyz"}
 	sentinel := errors.New("boom")
-	h.oe.fetchKeyed = func(context.Context, string, int64) ([]byte, error) {
+	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, sentinel
-	}
+	}))
 	_, err := h.call(ingest.Envelope{ChatJID: "c", Command: "cekapikey"})
 	requireNotUsage(t, err)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("cause not preserved: %v", err)
 	}
-	if strings.Contains(err.Error(), "secret-key-xyz") || strings.Contains(err.Error(), "key=") {
+	if strings.Contains(err.Error(), "synthetic-rhinapi-key") || strings.Contains(err.Error(), "key=") {
 		t.Fatalf("error leaked the key: %v", err)
 	}
 }
@@ -496,10 +501,6 @@ func TestApiKeyFetchErrorPreservesCauseAndHidesKey(t *testing.T) {
 // not masked as a not-found usage.
 func TestApiKeyCancelledContextPropagates(t *testing.T) {
 	h := newExtraHarness(t)
-	h.deps.Env = &config.Env{XTermAPIKey: "k"}
-	h.oe.fetchKeyed = func(ctx context.Context, _ string, _ int64) ([]byte, error) {
-		return nil, ctx.Err()
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	route, _ := h.router.Lookup("cekapikey")
@@ -509,6 +510,29 @@ func TestApiKeyCancelledContextPropagates(t *testing.T) {
 	}
 	if err := route.Spec.Handler(ctx, cc); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled ctx err = %v, want context.Canceled", err)
+	}
+}
+
+// TestApiKeyUnauthorizedAndUnconfiguredAreHonest: a rejected key is a usage
+// hint, and a missing RhinAPI client never pretends to check anything.
+func TestApiKeyUnauthorizedAndUnconfiguredAreHonest(t *testing.T) {
+	h := newExtraHarness(t)
+	if hint := requireUsage(t, h.oe.apiKeyCmd()(context.Background(), ownerCC(h, "cekapikey"))); !strings.Contains(hint.Message, "belum aktif") {
+		t.Fatalf("unconfigured hint = %q", hint.Message)
+	}
+	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusUnauthorized, `{"error":{"code":"unauthorized","message":"bad key","retryable":false,"outcome_unknown":false},"meta":{"request_id":"req-unauth"}}`), nil
+	}))
+	hint := requireUsage(t, h.oe.apiKeyCmd()(context.Background(), ownerCC(h, "cekapikey")))
+	if !strings.Contains(hint.Message, "ditolak") || strings.Contains(hint.Message, "bad key") {
+		t.Fatalf("unauthorized hint = %q", hint.Message)
+	}
+}
+
+func ownerCC(h *extraHarness, command string) *dispatch.CommandContext {
+	return &dispatch.CommandContext{
+		Envelope: ingest.Envelope{ChatJID: "c", Command: command},
+		IsOwner:  true, Reply: h.msgr,
 	}
 }
 
@@ -1036,30 +1060,29 @@ func TestJoinNoTransportTruthfulError(t *testing.T) {
 
 // ── .cekapikey redaction hardening ─────────────────────────────────────────
 
-// TestApiKeyRedactsEscapedKeyAndBoundsFeatures: a hostile provider that echoes
-// the key (raw AND URL-escaped) through a whitelisted string, and floods the
-// feature map, cannot leak the key or blow up the reply.
-func TestApiKeyRedactsEscapedKeyAndBoundsFeatures(t *testing.T) {
+// TestApiKeyRedactsEscapedKeyAndBoundsCapabilities: a hostile service that
+// echoes the owner-typed key through string fields, and returns more
+// capabilities than the cap, cannot leak the key or blow up the reply.
+func TestApiKeyRedactsEscapedKeyAndBoundsCapabilities(t *testing.T) {
 	h := newExtraHarness(t)
 	secret := "a b/c+d"
-	h.deps.Env = &config.Env{XTermAPIKey: secret}
-	features := make([]string, 0, maxKeyCheckerFeatures+20)
+	caps := make([]string, 0, maxKeyCheckerFeatures+20)
 	for i := 0; i < maxKeyCheckerFeatures+20; i++ {
-		features = append(features, `"feat`+strconv.Itoa(i)+`":{"max":1,"use":1,"hit":1}`)
+		caps = append(caps, `{"capability":"feat`+strconv.Itoa(i)+`","requests":1,"success":1,"failed":0}`)
 	}
 	esc := url.QueryEscape(secret)
-	body := `{"data":{"limit":1,"usage":1,"totalHit":1,"remaining":0,` +
-		`"reset":"` + secret + `","expired":"` + esc + `",` +
-		`"features":{` + strings.Join(features, ",") + `}}}`
-	h.oe.fetchKeyed = func(context.Context, string, int64) ([]byte, error) {
-		return []byte(body), nil
-	}
-	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "cekapikey"})
+	body := `{"data":{"id":"` + secret + `","valid":true,"enabled":true,` +
+		`"recorded_since":"` + esc + `","requests":{"total":1,"success":1,"failed":0},` +
+		`"capabilities":[` + strings.Join(caps, ",") + `]},` +
+		`"meta":{"request_id":"req-secret"}}`
+	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, body), nil
+	}))
+	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "cekapikey", RawArgs: secret})
 	if strings.Contains(out, secret) || strings.Contains(out, esc) {
 		t.Fatalf("report leaked the key: %q", out)
 	}
-	// Feature count bounded.
-	if n := strings.Count(out, "Maksimal:"); n > maxKeyCheckerFeatures {
+	if n := strings.Count(out, "\n- feat"); n > maxKeyCheckerFeatures {
 		t.Fatalf("rendered %d feature rows, want <= %d", n, maxKeyCheckerFeatures)
 	}
 }
@@ -1068,10 +1091,9 @@ func TestApiKeyRedactsEscapedKeyAndBoundsFeatures(t *testing.T) {
 // empty-data usage reply, and no raw provider body reaches it.
 func TestApiKeyMalformedJSONGenericError(t *testing.T) {
 	h := newExtraHarness(t)
-	h.deps.Env = &config.Env{XTermAPIKey: "k-secret"}
-	h.oe.fetchKeyed = func(context.Context, string, int64) ([]byte, error) {
-		return []byte(`{"data":{"limit": "not-a-number","echo":"k-secret"}}`), nil
-	}
+	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"limit":"not-a-number","echo":"k-secret"}}`), nil
+	}))
 	_, err := h.call(ingest.Envelope{ChatJID: "c", Command: "cekapikey"})
 	if err == nil || !strings.Contains(err.Error(), "kosong") {
 		t.Fatalf("want empty-data usage error, got %v", err)
@@ -1112,14 +1134,13 @@ func TestParseChannelURLRejectsCredentialsPortsAndExtraSegments(t *testing.T) {
 	}
 }
 
-func TestApiKeyAcceptsNumericStrings(t *testing.T) {
+func TestApiKeyShowsDisabledStatus(t *testing.T) {
 	h := newExtraHarness(t)
-	h.deps.Env = &config.Env{XTermAPIKey: "k"}
-	h.oe.fetchKeyed = func(context.Context, string, int64) ([]byte, error) {
-		return []byte(`{"data":{"limit":"100","usage":"3","totalHit":"9","remaining":"97","isExpired":"true","features":{"tts":{"max":"50","use":"1","hit":"1"}}}}`), nil
-	}
+	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"id":"primary","valid":true,"enabled":false,"requests":{"total":0,"success":0,"failed":0},"rate_limit":{"client_per_minute":120,"profile_per_minute":10,"max_concurrent":64}}}`), nil
+	}))
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "cekapikey"})
-	for _, want := range []string{"100", "97", "Kedaluwarsa", "tts", "50"} {
+	for _, want := range []string{"Dinonaktifkan", "primary", "120"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %q", want, out)
 		}

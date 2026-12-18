@@ -146,6 +146,23 @@ func New(baseURL, key string, httpClient *http.Client) (*Client, error) {
 	}, nil
 }
 
+// WithKey returns a shallow clone that sends another key (auth.key-status
+// introspects the presented key). The original client is unchanged.
+func (c *Client) WithKey(key string) (*Client, error) {
+	if c == nil {
+		return nil, ErrNotConfigured
+	}
+	key = strings.TrimSpace(key)
+	for _, r := range key {
+		if r < 0x20 || r == 0x7f {
+			return nil, errors.New("rhinapi: API key tidak valid")
+		}
+	}
+	clone := *c
+	clone.key = key
+	return &clone, nil
+}
+
 // Get performs one bounded GET JSON request against the configured service.
 // It rejects unsafe routes, non-2xx responses, oversized/truncated/trailing or
 // malformed JSON, and a success envelope without data.

@@ -267,7 +267,8 @@ func parseAPIDownload(data apiDownloadData, platform Platform, provider string) 
 // as an actual upstream title or author.
 func apiRealText(value string) string {
 	value = strings.TrimSpace(value)
-	if strings.EqualFold(value, "by rhinzu") || strings.EqualFold(value, "unknown") {
+	if strings.EqualFold(value, "by rhinzu") || strings.EqualFold(value, "unknown") ||
+		strings.EqualFold(value, "n/a") || strings.EqualFold(value, "no title") {
 		return ""
 	}
 	return value

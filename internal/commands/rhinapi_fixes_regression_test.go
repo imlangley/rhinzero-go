@@ -79,8 +79,10 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 			[]string{"Lokasi: Gambir", "Provinsi: DKI Jakarta", "- 2026-12-18 13:00 · Hujan Ringan · 29°C · kelembapan 81% · angin 4.6 N"}, []string{"request", "provider:", "Cuaca:"}},
 		{"gempa", nil, `{"items":[{"title":"Pusat gempa di Kolaka Timur","date":"2026-12-17T02:48:19+00:00","fields":{"magnitude":"2.8","kedalaman":"10 km","tanggal":"17 Des 2026","jam":"09:48:19 WIB","lintang":"4.07 LS","bujur":"121.81 BT","dirasakan":"II - III Kolaka Timur","potensi":"Gempa ini dirasakan","attribution":"BMKG","datetime":"2026-12-17T02:48:19+00:00"}}]}`,
 			[]string{"Magnitudo: 2.8", "Kedalaman: 10 km", "Dirasakan: II - III Kolaka Timur", "Potensi: Gempa ini dirasakan"}, []string{"BMKG", "attribution", "datetime:"}},
-		{"berita", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Berita","url":"https://example.com/news","type":"News","date":"18 Desember 2026","published_at":"18 Desember 2026"}]}`,
-			[]string{"Judul Berita", "18 Desember 2026", "https://example.com/news"}, []string{"published_at", "provider:"}},
+		{"berita", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Berita","url":"https://example.com/news","type":"News","date":"18 Desember 2026","fields":{"published_at":"18 Desember 2026","summary":"Ringkasan berita singkat."}}]}`,
+			[]string{"Judul Berita", "18 Desember 2026", "Ringkasan berita singkat.", "https://example.com/news"}, []string{"published_at", "provider:"}},
+		{"berita fields only", []string{"cnn"}, `{"source":"cnn","items":[{"title":"Judul Lain","url":"https://example.com/other","fields":{"published_at":"19 Desember 2026","summary":"Isi ringkasan."}}]}`,
+			[]string{"Judul Lain", "19 Desember 2026", "Isi ringkasan.", "https://example.com/other"}, []string{"published_at", "summary:", "provider:"}},
 		{"shalat schedule", []string{"schedule", "Jakarta", "2026-12-17"}, `{"city":"Jakarta","date":"2026-12-17","items":[{"title":"imsak","text":"04:02"},{"title":"subuh","text":"04:12"}]}`,
 			[]string{"Kota: Jakarta", "Imsak: 04:02", "Subuh: 04:12"}, []string{"judul:", "teks:"}},
 		{"shalat cities", []string{"cities"}, `{"items":[{"id":"317","title":"Aceh Barat"}]}`,
@@ -208,6 +210,38 @@ func TestRhinAPIInfoIslamiDoaIDRejectedBeforeFetch(t *testing.T) {
 		t.Fatalf("islami doa list missing item:\n%s", joined)
 	}
 	assertNoProviderAttribution(t, joined)
+}
+
+func TestRhinAPIInfoIslamiIDOnlyForKhutbahTahlil(t *testing.T) {
+	var calls atomic.Int32
+	var gotType, gotID string
+	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		gotType, gotID = r.URL.Query().Get("type"), r.URL.Query().Get("id")
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"khutbah","title":"Khutbah Contoh","text":"Isi khutbah"}}`), nil
+	}))
+	router := infoTestRouter(t, deps)
+	for _, typ := range []string{"doa", "wirid", "maulid"} {
+		err := infoTestCall(t, context.Background(), router, "islami", []string{typ, "abc"}, &pickerTestMessenger{}, false)
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tanpa id") {
+			t.Fatalf("islami %s abc err = %v, want usage hint about no id", typ, err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("rejected islami ids fetched %d times, want 0", calls.Load())
+	}
+	for _, typ := range []string{"khutbah", "tahlil"} {
+		calls.Store(0)
+		reply := &pickerTestMessenger{}
+		if err := infoTestCall(t, context.Background(), router, "islami", []string{typ, "k1"}, reply, false); err != nil {
+			t.Fatalf("islami %s k1: %v", typ, err)
+		}
+		if calls.Load() != 1 || gotType != typ || gotID != "k1" {
+			t.Fatalf("islami %s k1 request type=%q id=%q calls=%d", typ, gotType, gotID, calls.Load())
+		}
+	}
 }
 
 func TestRhinAPIProviderFailureNoteUnsupportedIsHonest(t *testing.T) {

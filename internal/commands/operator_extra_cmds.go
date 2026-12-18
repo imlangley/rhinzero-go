@@ -20,8 +20,9 @@
 //     event-source dump (no filesystem read, no code exfiltration).
 //   - .reloadevents and .update are honest UsageErrors: Go has no JS hot
 //     reload and v1 disabled remote updates permanently.
-//   - .cekapikey renders a whitelist of usage/limit metrics only; the key and
-//     any unlisted provider field never reach the reply.
+//   - .cekapikey renders a whitelist of key-status usage/limit metrics from
+//     RhinAPI auth.key-status only; the key and gateway provider names never
+//     reach the reply.
 //   - .statistic reports Go runtime memory/uptime/goroutines and deliberately
 //     omits v1's PID, process title and exec path (no host layout leak).
 //   - .rgbatohex parses numeric components (v1 fed strings through
@@ -37,10 +38,8 @@ package commands
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -51,29 +50,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/mention"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
-// maxKeyCheckerResponse bounds the key-checker body (a small usage report).
+// maxKeyCheckerResponse bounds the key-status body (a small usage report).
 const maxKeyCheckerResponse = 256 << 10
 
-// Key-checker render bounds: a hostile/odd provider response cannot inflate the
+// Key-status render bounds: a hostile/odd service response cannot inflate the
 // reply or smuggle a giant string. Feature count and every rendered string are
-// capped, and the configured key is redacted from ALL rendered text.
+// capped, and any owner-typed key is redacted from ALL rendered text.
 const (
 	maxKeyCheckerFeatures = 64
 	maxKeyCheckerString   = 256
 )
-
-// errKeyCheckerShape is the generic, non-echoing cause for a malformed
-// key-checker response: the raw provider body (which may echo the key) is never
-// embedded in the error.
-var errKeyCheckerShape = errors.New("cekapikey: invalid key-checker response")
 
 // reactionMenuText is v1 toolkit/set/locale/id.js Data.infos.reaction.menu
 // verbatim (emoji escapes kept so the source file stays ASCII-safe).
@@ -157,12 +151,11 @@ func newsletterTransport(deps *Deps, cc *dispatch.CommandContext) (NewsletterTra
 
 // operatorExtra holds the injectable seams for this family.
 type operatorExtra struct {
-	deps       *Deps
-	fetchKeyed func(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error)
+	deps *Deps
 }
 
 func newOperatorExtra(deps *Deps) *operatorExtra {
-	return &operatorExtra{deps: deps, fetchKeyed: operatorGetKeyed}
+	return &operatorExtra{deps: deps}
 }
 
 // RegisterOperatorExtraCommands registers the bounded owner/utility parity
@@ -176,7 +169,7 @@ func RegisterOperatorExtraCommands(reg *dispatch.Registry, deps *Deps) error {
 func registerOperatorExtra(reg *dispatch.Registry, oe *operatorExtra) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "cekapikey", Category: "owner", OwnerOnly: true,
-			Description: "Cek pemakaian API key xterm (owner)",
+			Description: "Cek status & pemakaian API key layanan (owner)",
 			Handler:     oe.apiKeyCmd()},
 		{Name: "update", Category: "owner", OwnerOnly: true,
 			Description: "Update remote sudah dimatikan permanen",
@@ -306,125 +299,41 @@ func (oe *operatorExtra) setProfilePhotoCmd() dispatch.HandlerFunc {
 
 // ── .cekapikey ─────────────────────────────────────────────────────────────
 
-// keyCheckerFeature is one entry of res.data.features.
-type keyCheckerFeature struct {
-	Max int `json:"max"`
-	Use int `json:"use"`
-	Hit int `json:"hit"`
-}
-
-// keyCheckerData carries only the metrics v1 renders. Nothing else in the
-// provider response - in particular the API key - is ever decoded or stored.
-type keyCheckerData struct {
-	Limit      int    `json:"limit"`
-	Usage      int    `json:"usage"`
-	TotalHit   int    `json:"totalHit"`
-	Remaining  int    `json:"remaining"`
-	Reset      string `json:"reset"`
-	Expired    string `json:"expired"`
-	IsExpired  bool   `json:"isExpired"`
-	ResetEvery struct {
-		Format struct {
-			Days    int `json:"days"`
-			Hours   int `json:"hours"`
-			Minutes int `json:"minutes"`
-			Seconds int `json:"seconds"`
-		} `json:"format"`
-	} `json:"resetEvery"`
-	Features map[string]keyCheckerFeature `json:"features"`
-}
-
-// keyCheckerDataFrom decodes only the whitelisted fields, accepting a number
-// sent as a JSON string. v1 rendered whatever it received; a strict struct made
-// a shape change look like an invalid key.
-func keyCheckerDataFrom(body []byte) (keyCheckerData, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(body, &top); err != nil {
-		return keyCheckerData{}, errKeyCheckerShape
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(top["data"], &m); err != nil {
-		return keyCheckerData{}, errKeyCheckerShape
-	}
-	var d keyCheckerData
-	d.Limit = jsonInt(m["limit"])
-	d.Usage = jsonInt(m["usage"])
-	d.TotalHit = jsonInt(m["totalHit"])
-	d.Remaining = jsonInt(m["remaining"])
-	d.Reset = jsonString(m["reset"])
-	d.Expired = jsonString(m["expired"])
-	d.IsExpired = jsonBool(m["isExpired"])
-	var every map[string]json.RawMessage
-	if json.Unmarshal(m["resetEvery"], &every) == nil {
-		var format map[string]json.RawMessage
-		if json.Unmarshal(every["format"], &format) == nil {
-			d.ResetEvery.Format.Days = jsonInt(format["days"])
-			d.ResetEvery.Format.Hours = jsonInt(format["hours"])
-			d.ResetEvery.Format.Minutes = jsonInt(format["minutes"])
-			d.ResetEvery.Format.Seconds = jsonInt(format["seconds"])
-		}
-	}
-	var features map[string]map[string]json.RawMessage
-	if json.Unmarshal(m["features"], &features) == nil && len(features) > 0 {
-		d.Features = make(map[string]keyCheckerFeature, len(features))
-		for name, f := range features {
-			d.Features[name] = keyCheckerFeature{
-				Max: jsonInt(f["max"]), Use: jsonInt(f["use"]), Hit: jsonInt(f["hit"]),
-			}
-		}
-	}
-	return d, nil
-}
-
-// jsonInt accepts a JSON number or a numeric string; anything else is zero.
-func jsonInt(raw json.RawMessage) int {
-	if len(raw) == 0 {
-		return 0
-	}
-	var n int
-	if err := json.Unmarshal(raw, &n); err == nil {
-		return n
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		if v, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
-			return v
-		}
-	}
-	return 0
-}
-
-// jsonString accepts a JSON string or a bare number.
-func jsonString(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s
-	}
-	var n json.Number
-	if err := json.Unmarshal(raw, &n); err == nil {
-		return n.String()
-	}
-	return ""
-}
-
-// jsonBool accepts a JSON bool or its "true"/"false" string form.
-func jsonBool(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	var b bool
-	if err := json.Unmarshal(raw, &b); err == nil {
-		return b
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		v, err := strconv.ParseBool(strings.TrimSpace(s))
-		return err == nil && v
-	}
-	return false
+// keyStatusResponse is the canonical /v1/auth/key-status data payload. Only
+// whitelisted metrics are rendered; provider names stay internal.
+type keyStatusResponse struct {
+	ID            string `json:"id"`
+	Valid         bool   `json:"valid"`
+	Enabled       bool   `json:"enabled"`
+	CreatedAt     string `json:"created_at"`
+	ExpiresAt     string `json:"expires_at"`
+	LastUsedAt    string `json:"last_used_at"`
+	RecordedSince string `json:"recorded_since"`
+	Requests      struct {
+		Total       int     `json:"total"`
+		Success     int     `json:"success"`
+		Failed      int     `json:"failed"`
+		SuccessRate float64 `json:"success_rate"`
+	} `json:"requests"`
+	Capabilities []struct {
+		Capability string `json:"capability"`
+		Requests   int    `json:"requests"`
+		Success    int    `json:"success"`
+		Failed     int    `json:"failed"`
+		LastUsedAt string `json:"last_used_at"`
+	} `json:"capabilities"`
+	Providers []struct {
+		Attempts int `json:"attempts"`
+		Success  int `json:"success"`
+		Failed   int `json:"failed"`
+	} `json:"providers"`
+	RateLimit struct {
+		ClientPerMinute  int    `json:"client_per_minute"`
+		ProfilePerMinute int    `json:"profile_per_minute"`
+		MaxConcurrent    int    `json:"max_concurrent"`
+		WindowRequests   int    `json:"window_requests"`
+		WindowResetsAt   string `json:"window_resets_at"`
+	} `json:"rate_limit"`
 }
 
 func (oe *operatorExtra) apiKeyCmd() dispatch.HandlerFunc {
@@ -433,44 +342,38 @@ func (oe *operatorExtra) apiKeyCmd() dispatch.HandlerFunc {
 			return err
 		}
 		// Canceled admission or a missing reply surface is checked BEFORE the
-		// keyed fetch: no request is issued that could not be answered.
+		// service call: no request is issued that could not be answered.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if cc == nil || cc.Reply == nil {
 			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
 		}
-		// Reuse the shared xterm resolver: an explicitly typed arg wins, then
-		// XTERM_API_KEY env, then config.json api.xterm.key.
-		base, configured, _ := (&utilRegistry{deps: oe.deps}).xterm()
+		if oe == nil || oe.deps == nil || oe.deps.RhinAPI == nil {
+			return &dispatch.UsageError{Message: "layanan cek API key belum aktif."}
+		}
+		client := oe.deps.RhinAPI
 		key := strings.TrimSpace(cc.Envelope.RawArgs)
-		if key == "" {
-			key = strings.TrimSpace(configured)
-		}
-		if key == "" {
-			return &dispatch.UsageError{Message: "XTERM_API_KEY belum dikonfigurasi dan ga ada key yang diketik. contoh: .cekapikey <key>"}
-		}
-		api := base + "/api/tools/key-checker?key=" + url.QueryEscape(key)
-		body, err := oe.fetchKeyed(ctx, api, maxKeyCheckerResponse)
-		if err != nil {
-			// Reuse the shared SSRF-pinned fetch; its errors never echo the
-			// URL/key. Keep the cause so errors.Is still matches ctx.
-			if cerr := ctx.Err(); cerr != nil {
-				return cerr
+		if key != "" {
+			typed, err := client.WithKey(key)
+			if err != nil {
+				return &dispatch.UsageError{Message: "key yang diketik tidak valid."}
 			}
-			return fmt.Errorf("cekapikey: %w", err)
+			client = typed
 		}
-		d, err := keyCheckerDataFrom(body)
-		if err != nil {
-			// The raw provider body may echo the key; never wrap the decode
-			// error into the reply.
-			return errKeyCheckerShape
+		var d keyStatusResponse
+		if _, err := client.Get(ctx, "/v1/auth/key-status", nil, maxKeyCheckerResponse, &d); err != nil {
+			var apiErr *rhinapi.Error
+			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Code == "unauthorized") {
+				return &dispatch.UsageError{Message: "API key ditolak layanan. cek lagi key-nya."}
+			}
+			return providerFailureNote("cek API key", err)
 		}
-		if d.Limit == 0 && d.Usage == 0 && d.TotalHit == 0 && d.Remaining == 0 &&
-			len(d.Features) == 0 && d.Reset == "" && d.Expired == "" {
-			return &dispatch.UsageError{Message: "respons key-checker kosong, key-nya ga kebaca. cek lagi key/limitnya."}
+		if strings.TrimSpace(d.ID) == "" && d.RecordedSince == "" &&
+			d.Requests.Total == 0 && len(d.Capabilities) == 0 {
+			return &dispatch.UsageError{Message: "respons status API key kosong. cek lagi key-nya."}
 		}
-		return replyText(ctx, cc, renderKeyChecker(d, key))
+		return replyText(ctx, cc, renderKeyStatus(d, key))
 	}
 }
 
@@ -493,103 +396,79 @@ func boundKeyString(s, key string) string {
 	return redactKey(boundRunes(strings.TrimSpace(s), maxKeyCheckerString), key)
 }
 
-// renderKeyChecker builds the v1 report from whitelisted metrics only. The key
-// is redacted from every rendered string, including URL-escaped occurrences and
-// the feature names; the whole card collapses to at most maxKeyCheckerFeatures
-// feature rows with each field bounded.
-func renderKeyChecker(d keyCheckerData, key string) string {
+// renderKeyStatus builds the owner report from whitelisted metrics only. The
+// key is redacted from every rendered string; capability rows are capped and
+// each string bounded. Provider attribution is never shown.
+func renderKeyStatus(d keyStatusResponse, key string) string {
 	status := "Aktif"
-	expiry := "Belum kedaluwarsa"
-	if d.IsExpired {
-		status = "Kedaluwarsa"
-		expiry = "Sudah kedaluwarsa"
+	if !d.Valid {
+		status = "Tidak valid"
+	} else if !d.Enabled {
+		status = "Dinonaktifkan"
 	}
-	summary := uiCard("API KEY",
-		uiFact("Status API Key", status),
-		uiFact("Batas Harian", fmt.Sprintf("%d hit", d.Limit)),
-		uiFact("Penggunaan", fmt.Sprintf("%d hit", d.Usage)),
-		uiFact("Total Hit", fmt.Sprintf("%d hit", d.TotalHit)),
-		uiFact("Sisa Hit", fmt.Sprintf("%d hit", d.Remaining)),
-	)
-	reset := uiCard("RESET",
-		uiFact("Waktu Reset", boundKeyString(d.Reset, key)),
-		uiFact("Interval Reset", fmt.Sprintf("%d hari %d jam %d menit %d detik",
-			d.ResetEvery.Format.Days, d.ResetEvery.Format.Hours,
-			d.ResetEvery.Format.Minutes, d.ResetEvery.Format.Seconds)),
-		uiFact("Berakhir Pada", boundKeyString(d.Expired, key)),
-		uiFact("Status Kedaluwarsa", expiry),
-	)
-	names := make([]string, 0, len(d.Features))
-	for name := range d.Features {
-		names = append(names, name)
+	rows := []string{uiFact("Status API Key", status)}
+	if id := boundKeyString(d.ID, key); id != "" {
+		rows = append(rows, uiFact("Nama Key", id))
 	}
-	sort.Strings(names)
-	if len(names) > maxKeyCheckerFeatures {
-		names = names[:maxKeyCheckerFeatures]
+	if since := boundKeyString(d.RecordedSince, key); since != "" {
+		rows = append(rows, uiFact("Mulai Dicatat", since))
 	}
-	cards := []string{summary, reset}
-	if len(names) > 0 {
-		rows := make([]string, 0, len(names))
-		for _, name := range names {
-			f := d.Features[name]
-			rows = append(rows, uiItem(fmt.Sprintf("%s: maks %d/hari, dipakai %d, total %d",
-				boundKeyString(name, key), f.Max, f.Use, f.Hit)))
-		}
-		cards = append(cards, uiCard("FITUR", rows...))
+	if last := boundKeyString(d.LastUsedAt, key); last != "" {
+		rows = append(rows, uiFact("Terakhir Dipakai", last))
 	}
-	cards = append(cards, uiNote("Gunakan API secara bijak dan sesuai batas penggunaan."))
-	return uiJoin(cards...)
-}
+	if exp := boundKeyString(d.ExpiresAt, key); exp != "" {
+		rows = append(rows, uiFact("Berakhir Pada", exp))
+	}
+	summary := uiCard("API KEY", rows...)
 
-// operatorGetKeyed GETs a credential-bearing URL with the shared SSRF-pinned
-// transport, capped body and a same-origin-only redirect policy: the key in
-// the query can never be replayed to another host.
-func operatorGetKeyed(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if _, err := tools.ValidatePublicURL(ctx, rawURL, nil); err != nil {
-		return nil, err
-	}
-	client := tools.NewPublicHTTPClient(nil)
-	defer client.CloseIdleConnections()
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= tools.MaxRedirectHops {
-			return fmt.Errorf("redirect chain exceeded %d hops", tools.MaxRedirectHops)
+	usage := uiCard("PEMAKAIAN",
+		uiFact("Total Panggilan", fmt.Sprintf("%d", d.Requests.Total)),
+		uiFact("Berhasil", fmt.Sprintf("%d", d.Requests.Success)),
+		uiFact("Gagal", fmt.Sprintf("%d", d.Requests.Failed)),
+	)
+	if d.Requests.Total > 0 {
+		rate := d.Requests.SuccessRate
+		if rate == 0 && d.Requests.Success > 0 && d.Requests.Success+d.Requests.Failed > 0 {
+			rate = float64(d.Requests.Success) / float64(d.Requests.Success+d.Requests.Failed)
 		}
-		prev := via[len(via)-1]
-		if !sameOrigin(prev.URL, req.URL) {
-			return errors.New("keyed redirect refused: origin changed")
+		usage = uiCard("PEMAKAIAN",
+			uiFact("Total Panggilan", fmt.Sprintf("%d", d.Requests.Total)),
+			uiFact("Berhasil", fmt.Sprintf("%d", d.Requests.Success)),
+			uiFact("Gagal", fmt.Sprintf("%d", d.Requests.Failed)),
+			uiFact("Tingkat Berhasil", fmt.Sprintf("%.1f%%", rate*100)),
+		)
+	}
+	limits := uiCard("BATAS",
+		uiFact("Per Menit", fmt.Sprintf("%d panggilan", d.RateLimit.ClientPerMinute)),
+		uiFact("Profil Per Menit", fmt.Sprintf("%d panggilan", d.RateLimit.ProfilePerMinute)),
+		uiFact("Maksimal Bersamaan", fmt.Sprintf("%d panggilan", d.RateLimit.MaxConcurrent)),
+	)
+	cards := []string{summary, usage, limits}
+	if len(d.Capabilities) > 0 {
+		caps := append([]struct {
+			Capability string `json:"capability"`
+			Requests   int    `json:"requests"`
+			Success    int    `json:"success"`
+			Failed     int    `json:"failed"`
+			LastUsedAt string `json:"last_used_at"`
+		}(nil), d.Capabilities...)
+		sort.Slice(caps, func(i, j int) bool { return caps[i].Requests > caps[j].Requests })
+		if len(caps) > maxKeyCheckerFeatures {
+			caps = caps[:maxKeyCheckerFeatures]
 		}
-		_, err := tools.ValidatePublicURL(req.Context(), req.URL.String(), nil)
-		return err
+		rows := make([]string, 0, len(caps))
+		for _, c := range caps {
+			name := boundKeyString(strings.NewReplacer("-", " ", ".", " ").Replace(c.Capability), key)
+			if name == "" {
+				continue
+			}
+			rows = append(rows, uiItem(fmt.Sprintf("%s: %d panggilan, %d gagal", name, c.Requests, c.Failed)))
+		}
+		if len(rows) > 0 {
+			cards = append(cards, uiCard("FITUR PALING DIPAKAI", rows...))
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, errors.New("invalid request URL")
-	}
-	// The Go default UA is refused by some WAF paths; v1 sent a bot UA and
-	// expected JSON, so match it before parsing the payload.
-	req.Header.Set("User-Agent", "rhinzero-bot/1.0")
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch: %w", sanitizeFetchError(err))
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	out, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read: %w", err)
-	}
-	if int64(len(out)) > maxBytes {
-		return nil, fmt.Errorf("response exceeded %d bytes", maxBytes)
-	}
-	return out, nil
+	return uiJoin(cards...)
 }
 
 // ── .update / .reloadevents ────────────────────────────────────────────────

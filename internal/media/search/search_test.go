@@ -233,7 +233,8 @@ func TestWaifuImResponseFilterEvenWhenProviderLeaks(t *testing.T) {
 	if query.Get("nsfw") != "true" {
 		t.Errorf("request not NSFW: %v", query)
 	}
-	if strings.Contains(got[1].Body, "by rhinzu") || !strings.Contains(got[1].Body, "Artist: Unknown") || !strings.Contains(got[1].Body, "Rating: nsfw") {
+	if strings.Contains(got[1].Body, "by rhinzu") || strings.Contains(got[1].Body, "Artist:") ||
+		strings.Contains(got[1].Body, "Unknown") || !strings.Contains(got[1].Body, "Rating: nsfw") {
 		t.Errorf("nsfw metadata = %q", got[1].Body)
 	}
 }
@@ -253,8 +254,8 @@ func TestWaifuImFallsBackToNekosBest(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://nekos.best/api/v2/neko/x.png" {
 		t.Fatalf("fallback results = %+v", got)
 	}
-	if !strings.Contains(got[0].Title, "Nekos.best waifu") {
-		t.Errorf("title does not name actual provider: %q", got[0].Title)
+	if got[0].Title != "Waifu #1" || strings.Contains(got[0].Title, "Nekos") {
+		t.Errorf("title must not expose fallback provider: %q", got[0].Title)
 	}
 	if query.Has("tags") {
 		t.Errorf("default waifu request must omit tags so fallback stays eligible: %v", query)
@@ -272,7 +273,7 @@ func TestWaifuImFallsBackToNekosLife(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://cdn.nekos.life/waifu/x.jpg" {
 		t.Fatalf("nekos.life results = %+v", got)
 	}
-	if !strings.Contains(got[0].Title, "Nekos.life") || got[0].Body != "Rating: safe" {
+	if got[0].Title != "Waifu #1" || got[0].Body != "Rating: safe" {
 		t.Errorf("nekos.life mapping = title %q body %q", got[0].Title, got[0].Body)
 	}
 }
@@ -340,7 +341,7 @@ func TestNekoPrimaryFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Neko: %v", err)
 	}
-	if len(got) != 1 || got[0].URL != "https://cdn.nekosapi.com/a.webp" || got[0].Title != "NekosAPI #1" {
+	if len(got) != 1 || got[0].URL != "https://cdn.nekosapi.com/a.webp" || got[0].Title != "Neko #1" {
 		t.Fatalf("primary not used: %+v", got)
 	}
 	if !strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Artist: Artist N") {
@@ -361,7 +362,7 @@ func TestNekoFallsBackWhenPrimaryEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Neko: %v", err)
 	}
-	if len(got) != 1 || len(got[0].URL) == 0 || !strings.Contains(got[0].Title, "Nekos.best") {
+	if len(got) != 1 || len(got[0].URL) == 0 || got[0].Title != "Neko #1" {
 		t.Fatalf("fallback empty: %+v", got)
 	}
 }
@@ -383,7 +384,8 @@ func TestOpenverseParsesRealShape(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d", len(got))
 	}
-	if got[0].Source != "https://flickr.com/x" || !strings.Contains(got[0].Body, "flickr") ||
+	if got[0].Source != "https://flickr.com/x" || strings.Contains(got[0].Body, "Provider:") ||
+		strings.Contains(got[0].Body, "flickr") ||
 		!strings.Contains(got[0].Body, "by-nc-sa 2.0") {
 		t.Fatalf("result = %+v", got[0])
 	}
@@ -414,8 +416,8 @@ func TestOpenverse429FallsBackToCommons(t *testing.T) {
 	if got[0].Source != "https://commons.wikimedia.org/wiki/File:Sunset.jpg" {
 		t.Errorf("source = %q", got[0].Source)
 	}
-	if !strings.Contains(got[0].Body, "Wikimedia Commons") || strings.Contains(got[0].Body, "License:") {
-		t.Errorf("body must name real provider without Openverse license claim: %q", got[0].Body)
+	if got[0].Body != "" {
+		t.Errorf("body must not name fallback provider or claim an Openverse license: %q", got[0].Body)
 	}
 	if query.Get("source") != "openverse" || query.Has("safety") {
 		t.Fatalf("openverse request = %v", query)

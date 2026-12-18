@@ -201,7 +201,7 @@ func RegisterRhinAPIInfoCommands(reg *dispatch.Registry, deps *Deps) error {
 				return []string{"mode", "book", "number"}
 			}
 		}, menu: []string{".hadis books", ".hadis hadith <book> <number>", ".hadis search <query>"}},
-		{name: "islami", capability: "info.islamic-text", route: "/v1/info/islamic-text", category: "religi", descr: "Teks Islami RhinAPI.", flags: []rhinapiInfoFlag{{name: "type", maxLen: 16, required: true, enum: []string{"doa", "wirid", "khutbah", "maulid", "tahlil"}}, {name: "id", maxLen: 64, pattern: `^[A-Za-z0-9._:-]{1,64}$`}}, positional: fixedInfoPositional("type", "id"), menu: []string{".islami <type> [id]", "Untuk daftar doa pakai `.islami doa` tanpa id.", "Alias: .islamic"}},
+		{name: "islami", capability: "info.islamic-text", route: "/v1/info/islamic-text", category: "religi", descr: "Teks Islami RhinAPI.", flags: []rhinapiInfoFlag{{name: "type", maxLen: 16, required: true, enum: []string{"doa", "wirid", "khutbah", "maulid", "tahlil"}}, {name: "id", maxLen: 64, pattern: `^[A-Za-z0-9._:-]{1,64}$`}}, positional: fixedInfoPositional("type", "id"), menu: []string{".islami <type> [id]", "id hanya untuk khutbah/tahlil; doa/wirid/maulid cukup `.islami <type>` tanpa id.", "Alias: .islamic"}},
 		{name: "kitab", capability: "info.scripture", route: "/v1/info/scripture", category: "religi", descr: "Pencarian scripture RhinAPI.", flags: []rhinapiInfoFlag{{name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("q"), menu: []string{".kitab <query>", "Alias: .alkitab"}},
 		{name: "lokasi", capability: "info.place", route: "/v1/info/place", category: "info", descr: "Lookup tempat RhinAPI.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, required: true, enum: []string{"country", "city", "postal"}}, {name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("mode", "q"), menu: []string{".lokasi <country|city|postal> <query>"}},
 		{name: "bola", capability: "info.football", route: "/v1/info/football", category: "info", descr: "Skor dan jadwal bola RhinAPI.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"tv", "live"}}}, positional: fixedInfoPositional("mode"), menu: []string{".bola tv", ".bola live"}},
@@ -567,8 +567,8 @@ func rhinapiInfoValidateCombo(name string, flags map[string]string) error {
 			}
 		}
 	case "islami":
-		if flags["type"] == "doa" && flags["id"] != "" {
-			return &dispatch.UsageError{Message: "daftar doa tidak mendukung id; pakai `.islami doa` tanpa id."}
+		if flags["id"] != "" && flags["type"] != "khutbah" && flags["type"] != "tahlil" {
+			return &dispatch.UsageError{Message: "daftar " + flags["type"] + " tidak mendukung id; pakai `.islami " + flags["type"] + "` tanpa id."}
 		}
 	case "hadis":
 		switch flags["mode"] {

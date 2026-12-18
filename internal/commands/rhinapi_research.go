@@ -139,6 +139,7 @@ type rhinapiResearchProfile struct {
 	Region    string                `json:"region"`
 	Server    string                `json:"server"`
 	Verified  rhinapiResearchScalar `json:"verified"`
+	Fields    map[string]any        `json:"fields"`
 }
 
 type rhinapiResearchFields struct {
@@ -632,7 +633,7 @@ func rhinapiResearchProfilePages(target rhinapiStalkTarget, profile rhinapiResea
 	if platform == "" && username == "" && profile.AvatarURL == "" &&
 		name == "" && bio == "" && followers == "" &&
 		following == "" && level == "" && region == "" &&
-		server == "" && verified == "" {
+		server == "" && verified == "" && len(profile.Fields) == 0 {
 		return nil, errResearchEmpty
 	}
 	avatarURL, err := rhinapiResearchPublicURL(profile.AvatarURL)
@@ -673,15 +674,12 @@ func rhinapiResearchProfilePages(target rhinapiStalkTarget, profile rhinapiResea
 	if bio != "" {
 		rows = append(rows, uiFact("bio", bio))
 	}
+	rows = append(rows, rhinapiProfileFieldRows(profile.Fields)...)
 	heading := "STALK " + strings.ToUpper(target.platform)
 	if heading == "STALK " {
 		heading = "STALK RHINAPI"
 	}
-	page, err := rhinapiResearchPage(heading, rows, nil)
-	if err != nil {
-		return nil, err
-	}
-	return []RhinAPIPage{page}, nil
+	return rhinapiResearchProfileCardPages(heading, rows)
 }
 
 // rhinapiResearchDisplay turns provider text into one clean single-line cell:
@@ -712,7 +710,8 @@ func rhinapiResearchRealText(value string) string {
 // rhinapiPlaceholderValue reports provider filler values that carry no fact.
 func rhinapiPlaceholderValue(value string) bool {
 	value = strings.TrimSpace(value)
-	return value == "" || strings.EqualFold(value, "unknown") || strings.EqualFold(value, "by rhinzu")
+	return value == "" || strings.EqualFold(value, "unknown") || strings.EqualFold(value, "by rhinzu") ||
+		strings.EqualFold(value, "n/a") || strings.EqualFold(value, "no title")
 }
 
 func rhinapiResearchItemPages(heading string, _, _ string, hint string, items []rhinapiResearchItem) ([]RhinAPIPage, error) {

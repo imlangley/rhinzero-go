@@ -134,7 +134,7 @@ func TestRhinAPIWaifuExplicitTagCountAndSingleShape(t *testing.T) {
 		t.Fatalf("request = %v", query)
 	}
 	if len(got) != 1 || got[0].URL != "https://cdn.waifu.im/one.png" || got[0].Source != "https://pixiv.net/a" ||
-		got[0].Title != "Waifu.im #42" || !strings.Contains(got[0].Body, "Rating: safe") ||
+		got[0].Title != "Waifu #42" || !strings.Contains(got[0].Body, "Rating: safe") ||
 		!strings.Contains(got[0].Body, "Artist: Artist One") {
 		t.Fatalf("result = %+v", got)
 	}
@@ -151,7 +151,8 @@ func TestRhinAPIWaifuExplicitTagCountAndSingleShape(t *testing.T) {
 		t.Fatalf("nsfw request = %v", query)
 	}
 	if len(got2) != 1 || !strings.Contains(got2[0].Body, "Rating: nsfw") ||
-		!strings.Contains(got2[0].Body, "Artist: Unknown") || strings.Contains(got2[0].Body, "by rhinzu") {
+		strings.Contains(got2[0].Body, "Artist:") || strings.Contains(got2[0].Body, "Unknown") ||
+		strings.Contains(got2[0].Body, "by rhinzu") {
 		t.Fatalf("nsfw result = %+v", got2)
 	}
 
@@ -181,7 +182,7 @@ func TestRhinAPINekoSingleShapeAndParams(t *testing.T) {
 		t.Fatalf("request = %v", query)
 	}
 	if len(got) != 1 || got[0].URL != "https://cdn.nekosapi.com/a.webp" || got[0].Source != "https://pixiv.net/a" ||
-		got[0].Title != "NekosAPI #77" || !strings.Contains(got[0].Body, "Rating: safe") ||
+		got[0].Title != "Neko #77" || !strings.Contains(got[0].Body, "Rating: safe") ||
 		!strings.Contains(got[0].Body, "Artist: Artist N") {
 		t.Fatalf("result = %+v", got)
 	}

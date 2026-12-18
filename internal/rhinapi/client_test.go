@@ -98,6 +98,41 @@ func TestRhinAPIClientNoStartupRequestAndClone(t *testing.T) {
 	}
 }
 
+func TestRhinAPIClientWithKeyOverridesOnlyClone(t *testing.T) {
+	var seen []string
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		h := make(http.Header)
+		h.Set("Content-Type", "application/json")
+		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(`{"data":{"id":"primary"}}`))}, nil
+	})
+	c, err := New("http://127.0.0.1:8090", "base-key", &http.Client{Transport: transport})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	typed, err := c.WithKey("typed-key")
+	if err != nil {
+		t.Fatalf("WithKey: %v", err)
+	}
+	var out map[string]any
+	if _, err := typed.Get(context.Background(), "/v1/auth/key-status", nil, 1024, &out); err != nil {
+		t.Fatalf("typed Get: %v", err)
+	}
+	if _, err := c.Get(context.Background(), "/v1/auth/key-status", nil, 1024, &out); err != nil {
+		t.Fatalf("base Get: %v", err)
+	}
+	if len(seen) != 2 || seen[0] != "Bearer typed-key" || seen[1] != "Bearer base-key" {
+		t.Fatalf("authorization headers = %v", seen)
+	}
+	if _, err := c.WithKey("bad\nkey"); err == nil {
+		t.Fatal("WithKey accepted a control character")
+	}
+	var nilClient *Client
+	if _, err := nilClient.WithKey("x"); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("nil WithKey err = %v", err)
+	}
+}
+
 func TestRhinAPIClientGetWire(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

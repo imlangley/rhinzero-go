@@ -613,6 +613,9 @@ func infoNewsSections(data rhinapiInfoData) []string {
 		if len(meta) > 0 {
 			lines = append(lines, "  "+strings.Join(meta, " · "))
 		}
+		if summary := infoItemField(it, "summary", "description"); summary != "" {
+			lines = append(lines, "  "+summary)
+		}
 		if link := rhinapiInfoSafeURL(it.URL); link != "" {
 			lines = append(lines, "  "+link)
 		}

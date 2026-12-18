@@ -317,8 +317,8 @@ func (c *Client) rhinAPIRandomItems(ctx context.Context, params url.Values) ([]r
 
 func rhinAPIRandomArtist(fields map[string]any) string {
 	artist := rhinAPIFieldString(fields, "artist")
-	if artist == "" || strings.EqualFold(artist, "by rhinzu") {
-		return "Unknown"
+	if artist == "" || strings.EqualFold(artist, "by rhinzu") || strings.EqualFold(artist, "unknown") {
+		return ""
 	}
 	return artist
 }
@@ -392,35 +392,23 @@ func rhinAPIRandomProviderSFW(provider, source string) bool {
 	}
 }
 
-func rhinAPIRandomTitle(kind, provider string, fields map[string]any, idx int) string {
-	id := rhinAPIFieldString(fields, "id")
+// rhinAPIRandomTitle prefers the canonical item title when the gateway sends
+// one, else builds a neutral kind+id label. Gateway provider names are never
+// exposed to the user.
+func rhinAPIRandomTitle(item rhinAPIRandomItem, kind string, idx int) string {
+	title := strings.TrimSpace(item.Title)
+	if title != "" && !strings.EqualFold(title, "unknown") && !strings.EqualFold(title, "by rhinzu") {
+		return compactText(title, 60)
+	}
+	id := strings.TrimSpace(rhinAPIFieldString(item.Fields, "id"))
 	if id == "" {
 		id = strconv.Itoa(idx + 1)
 	}
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "waifu-im":
-		return "Waifu.im #" + id
-	case "nekos-best":
-		if kind == "waifu" {
-			return "Nekos.best waifu #" + id
-		}
-		return "Nekos.best #" + id
-	case "nekos-life":
-		return "Nekos.life waifu #1"
-	case "nekosapi":
-		return "NekosAPI #" + id
-	case "siputzx":
-		if kind == "waifu" {
-			return "Siputzx waifu #" + id
-		}
-		return "Siputzx neko #" + id
-	default:
-		label := strings.TrimSpace(provider)
-		if label == "" {
-			label = "Random"
-		}
-		return label + " " + kind + " #" + id
+	label := "Waifu"
+	if kind == "neko" {
+		label = "Neko"
 	}
+	return label + " #" + id
 }
 
 // WaifuIm fetches random images by tag through RhinAPI random.item source=waifu.
@@ -456,13 +444,13 @@ func (c *Client) WaifuIm(ctx context.Context, args Args, allowNSFW bool) ([]Resu
 			source = imageURL
 		}
 		body := "Rating: " + rating
-		if !strings.EqualFold(strings.TrimSpace(provider), "nekos-life") {
-			body += "\nArtist: " + compactText(rhinAPIRandomArtist(fields), 80)
+		if artist := compactText(rhinAPIRandomArtist(fields), 80); artist != "" {
+			body += "\nArtist: " + artist
 		}
 		out = append(out, Result{
 			URL:    imageURL,
 			Source: source,
-			Title:  rhinAPIRandomTitle("waifu", provider, fields, i),
+			Title:  rhinAPIRandomTitle(item, "waifu", i),
 			Body:   body,
 		})
 	}
@@ -495,11 +483,15 @@ func (c *Client) Neko(ctx context.Context, args Args) ([]Result, error) {
 		if source == "" {
 			source = imageURL
 		}
+		body := "Rating: " + rating
+		if artist := compactText(rhinAPIRandomArtist(fields), 80); artist != "" {
+			body += "\nArtist: " + artist
+		}
 		out = append(out, Result{
 			URL:    imageURL,
 			Source: source,
-			Title:  rhinAPIRandomTitle("neko", provider, fields, i),
-			Body:   fmt.Sprintf("Rating: %s\nArtist: %s", rating, compactText(rhinAPIRandomArtist(fields), 80)),
+			Title:  rhinAPIRandomTitle(item, "neko", i),
+			Body:   body,
 		})
 	}
 	return trimResults(dedupeResults(out), args.Amount), nil
@@ -564,13 +556,12 @@ func (c *Client) Openverse(ctx context.Context, args Args) ([]Result, error) {
 					url.PathEscape(strings.ReplaceAll(fileTitle, " ", "_"))
 			}
 			if title == "" {
-				title = "Wikimedia Commons image"
+				title = "Gambar"
 			}
 			out = append(out, Result{
 				URL:    imageURL,
 				Source: source,
 				Title:  compactText(title, 60),
-				Body:   "Provider: Wikimedia Commons",
 			})
 			continue
 		}
@@ -587,22 +578,24 @@ func (c *Client) Openverse(ctx context.Context, args Args) ([]Result, error) {
 		}
 		title := strings.TrimSpace(item.Title)
 		if title == "" {
-			title = "Openverse image"
-		}
-		provider := rhinAPIFieldString(fields, "provider")
-		if provider == "" {
-			provider = "unknown"
+			title = "Gambar"
 		}
 		license := strings.TrimSpace(strings.Join([]string{
 			rhinAPIFieldString(fields, "license"),
 			rhinAPIFieldString(fields, "license_version"),
 		}, " "))
-		if license == "" {
-			license = "unknown"
+		if strings.EqualFold(license, "unknown") {
+			license = ""
 		}
-		body := fmt.Sprintf("Provider: %s\nLicense: %s", provider, license)
+		body := ""
+		if license != "" {
+			body = "License: " + license
+		}
 		if mature, ok := rhinAPIFieldBool(fields, "mature"); ok && mature {
-			body += "\nMature: yes"
+			if body != "" {
+				body += "\n"
+			}
+			body += "Mature: yes"
 		}
 		out = append(out, Result{
 			URL:    imageURL,

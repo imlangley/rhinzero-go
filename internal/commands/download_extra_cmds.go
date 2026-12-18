@@ -162,7 +162,8 @@ type extraDownloadMedia struct {
 // presented as an actual title, author or other upstream fact.
 func extraRealMetadata(value string) string {
 	value = strings.TrimSpace(value)
-	if strings.EqualFold(value, "by rhinzu") || strings.EqualFold(value, "unknown") {
+	if strings.EqualFold(value, "by rhinzu") || strings.EqualFold(value, "unknown") ||
+		strings.EqualFold(value, "n/a") || strings.EqualFold(value, "no title") {
 		return ""
 	}
 	return value
