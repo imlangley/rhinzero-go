@@ -355,11 +355,45 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 		params.Set("zone", zone)
 	}
 	var payload rhinapiResearchProfile
-	meta, err := client.Get(ctx, rhinapiResearchCapabilityProfile, params, rhinapiResearchMaxOutputBytes, &payload)
-	if err != nil {
+	if _, err := client.Get(ctx, rhinapiResearchCapabilityProfile, params, rhinapiResearchMaxOutputBytes, &payload); err != nil {
 		return providerFailureNote("layanan profil publik", fmt.Errorf("stalk %s: %w", target.platform, err))
 	}
-	pages, err := rhinapiResearchProfilePages(target, payload, meta.Provider)
+	return rhinapiStalkDeliver(ctx, cc, deps, picker, target, payload)
+}
+
+// rhinapiStalkDeliver sends the profile photo with the complete Ringkasan
+// caption when available, then the cached section picker. A photo fetch error
+// falls back to the complete text card; a failed media send is never replayed.
+func rhinapiStalkDeliver(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, picker *RhinAPIPicker, target rhinapiStalkTarget, profile rhinapiResearchProfile) error {
+	if err := rhinapiProfileValidate(profile); err != nil {
+		return rhinapiResearchPageError(err)
+	}
+	sections := rhinapiProfileNonEmptySections(target, profile)
+	if len(sections) == 0 {
+		return rhinapiResearchPageError(errResearchEmpty)
+	}
+	heading := rhinapiProfileHeading(target)
+	mediaSent := false
+	if caption, ok := rhinapiProfileSummaryCaption(target, sections); ok && deps != nil && deps.Media != nil {
+		if candidates := rhinapiProfilePhotoCandidates(profile); len(candidates) > 0 {
+			body, err := httpGetBoundedVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, candidates[0], maxSendImageBytes, nil)
+			if err == nil && validateImageBytes(body) == nil {
+				cc.MarkNoRetry()
+				if err := deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, body); err != nil {
+					return fmt.Errorf("stalk avatar: %w", err)
+				}
+				cc.MarkEffect()
+				mediaSent = true
+			}
+		}
+	}
+	if mediaSent {
+		if len(sections) == 1 && sections[0].Title == "Ringkasan" {
+			return nil
+		}
+		sections = rhinapiProfileSummaryLast(sections)
+	}
+	pages, err := rhinapiProfileBuildPages(heading, sections)
 	if err != nil {
 		return rhinapiResearchPageError(err)
 	}
@@ -616,70 +650,6 @@ func rhinapiStalkLegacyMenuPages() []RhinAPIPage {
 		})
 	}
 	return pages
-}
-
-func rhinapiResearchProfilePages(target rhinapiStalkTarget, profile rhinapiResearchProfile, _ string) ([]RhinAPIPage, error) {
-	clean := rhinapiResearchDisplay
-	name := clean(profile.Name, rhinapiResearchMaxFieldRunes)
-	username := clean(profile.Username, rhinapiResearchMaxUsernameRunes)
-	platform := clean(profile.Platform, 32)
-	bio := clean(rhinapiResearchRealText(profile.Bio), rhinapiResearchMaxFieldRunes)
-	region := clean(profile.Region, rhinapiResearchMaxFieldRunes)
-	server := clean(profile.Server, rhinapiResearchMaxFieldRunes)
-	followers := clean(string(profile.Followers), 32)
-	following := clean(string(profile.Following), 32)
-	level := clean(string(profile.Level), 32)
-	verified := clean(string(profile.Verified), 32)
-	if platform == "" && username == "" && profile.AvatarURL == "" &&
-		name == "" && bio == "" && followers == "" &&
-		following == "" && level == "" && region == "" &&
-		server == "" && verified == "" && len(profile.Fields) == 0 {
-		return nil, errResearchEmpty
-	}
-	avatarURL, err := rhinapiResearchPublicURL(profile.AvatarURL)
-	if err != nil {
-		return nil, err
-	}
-	var rows []string
-	if name != "" {
-		rows = append(rows, uiFact("nama", name))
-	}
-	if username != "" {
-		rows = append(rows, uiFact("username", username))
-	}
-	if platform != "" {
-		rows = append(rows, uiFact("platform", platform))
-	}
-	if region != "" {
-		rows = append(rows, uiFact("wilayah", region))
-	}
-	if server != "" {
-		rows = append(rows, uiFact("server", server))
-	}
-	if followers != "" {
-		rows = append(rows, uiFact("pengikut", followers))
-	}
-	if following != "" {
-		rows = append(rows, uiFact("mengikuti", following))
-	}
-	if level != "" {
-		rows = append(rows, uiFact("level", level))
-	}
-	if verified != "" {
-		rows = append(rows, uiFact("verifikasi", verified))
-	}
-	if avatarURL != "" {
-		rows = append(rows, uiFact("avatar", avatarURL))
-	}
-	if bio != "" {
-		rows = append(rows, uiFact("bio", bio))
-	}
-	rows = append(rows, rhinapiProfileFieldRows(profile.Fields)...)
-	heading := "STALK " + strings.ToUpper(target.platform)
-	if heading == "STALK " {
-		heading = "STALK RHINAPI"
-	}
-	return rhinapiResearchProfileCardPages(heading, rows)
 }
 
 // rhinapiResearchDisplay turns provider text into one clean single-line cell:

@@ -1,88 +1,331 @@
 package commands
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
 
-func TestRhinAPIProfileFieldsRenderLiveShapes(t *testing.T) {
-	mlbbBody := `{"data":{"platform":"mlbb","username":"34032190","name":"Player Satu","region":"ID","server":"2048","fields":{` +
-		`"rank":{"display":"Grandmaster II","name":"Grandmaster","division":"II","badge_url":"https://cdn.example/badge.png"},` +
-		`"highest_rank":{"display":"Mythical Glory (\u260577)","name":"Mythical Glory","stars":77},` +
-		`"collection":{"total_heroes":132,"total_skins":349,"collector":{"tier":"Kolektor Terhormat IV","level":27},"estimated_value":{"diamonds":171595,"rupiah":45472675}},` +
-		`"career":{"matches":7769,"wins":3834,"losses":3935,"win_rate":49.35,"mvp":592,"averages":{"kda":2.88,"team_fight":46.7},"multi_kill":{"savage":37},"records":{"max_kills":32}},` +
-		`"modes":[{"mode":"Classic","matches":607,"wins":285,"win_rate":47,"mvp":25}],` +
-		`"recent_matches":[{"number":1,"mode":"Ranked","hero":"Helcurt","kda":"11/7/5","result":"WIN","win":true,"duration_display":"15m42s"}],` +
-		`"top_heroes":[{"hero":"Layla","role":"Marksman","matches":521,"win_rate":60.65,"image_url":"https://cdn.example/hero.png"}],` +
-		`"role_emblems":[{"name":"Marksman","share_pct":32.1,"matches":1827,"win_rate":54.2,"icon_url":"https://cdn.example/icon.png"}],` +
-		`"account_age":{"text":"4 Tahun 13 Hari","days":13},` +
-		`"face_path":"dist/face/secret.jpg","skin_ids":[1,2,3],"mcl":{"season":["1","2"]},` +
-		`"source":"internal-label","provider":"internal-label"}},"meta":{"provider":"jere","request_id":"req-secret"}}`
-	target, _ := rhinapiStalkTargetByPlatform("mlbb")
-	deps := researchDeps(researchAPI(t, mlbbBody, nil), NewRhinAPIPicker(nil))
-	cc, reply := researchContext("34032190", "2048")
-	if err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc); err != nil {
-		t.Fatalf("cekmlbb: %v", err)
+func decodeProfile(t *testing.T, raw string) rhinapiResearchProfile {
+	t.Helper()
+	var profile rhinapiResearchProfile
+	if err := json.Unmarshal([]byte(raw), &profile); err != nil {
+		t.Fatalf("decode profile: %v", err)
 	}
-	joined := strings.Join(reply.replies, "\n")
-	for _, want := range []string{
-		"Grandmaster II", "Mythical Glory", "Kolektor Terhormat IV", "Rp 45472675",
-		"7769 match", "WR 49.35%", "mode Classic: 607 main", "Helcurt",
-		"hero teratas 1: Layla", "role Marksman: 32.1%", "umur akun: 4 Tahun 13 Hari",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("profile fields reply missing %q:\n%s", want, joined)
-		}
-	}
-	for _, banned := range []string{"secret.jpg", "skin_ids", "badge_url", "icon.png", "hero.png", "internal-label", "jere", "req-secret"} {
-		if strings.Contains(joined, banned) {
-			t.Errorf("profile fields reply leaked %q:\n%s", banned, joined)
-		}
-	}
-	assertNoProviderAttribution(t, joined)
-
-	githubBody := `{"data":{"platform":"github","username":"golang","name":"Go","followers":13182,"following":0,"fields":{` +
-		`"url":"https://github.com/golang","public_repos":62,"blog":"https://go.dev",` +
-		`"repositories":[{"name":"go","language":"Go","stars":0,"forks":19,"description":"The Go programming language","url":"https://github.com/golang/go"}],` +
-		`"stats":{"public_repos":62},"profile":{"bio":"dup"},"face_id":9}},"meta":{"provider":"vamx"}}`
-	ghTarget, _ := rhinapiStalkTargetByPlatform("github")
-	ghDeps := researchDeps(researchAPI(t, githubBody, nil), NewRhinAPIPicker(nil))
-	ghCC, ghReply := researchContext("golang")
-	if err := rhinapiStalkTargetHandler(ghDeps, ghTarget)(context.Background(), ghCC); err != nil {
-		t.Fatalf("cekgithub: %v", err)
-	}
-	ghJoined := strings.Join(ghReply.replies, "\n")
-	for _, want := range []string{"repo publik: 62", "repositori 1:", "bahasa: Go", "The Go programming language"} {
-		if !strings.Contains(ghJoined, want) {
-			t.Errorf("github reply missing %q:\n%s", want, ghJoined)
-		}
-	}
-	if strings.Contains(ghJoined, "dup") || strings.Contains(ghJoined, "face_id") {
-		t.Errorf("github reply leaked skipped field:\n%s", ghJoined)
-	}
-	assertNoProviderAttribution(t, ghJoined)
+	return profile
 }
 
-func TestRhinAPIProfileFieldsPaginateWithinBodyBound(t *testing.T) {
-	fields := make(map[string]any, 40)
-	for i := 0; i < 40; i++ {
-		fields[fmt.Sprintf("custom_%d", i)] = strings.Repeat("x", 260)
-	}
-	profile := rhinapiResearchProfile{Platform: "mlbb", Username: "123", Fields: fields}
-	target, _ := rhinapiStalkTargetByPlatform("mlbb")
-	pages, err := rhinapiResearchProfilePages(target, profile, "")
+func profilePagesText(t *testing.T, target rhinapiStalkTarget, profile rhinapiResearchProfile) string {
+	t.Helper()
+	pages, err := rhinapiProfilePages(target, profile)
 	if err != nil {
 		t.Fatalf("profile pages: %v", err)
+	}
+	var parts []string
+	for _, page := range pages {
+		parts = append(parts, page.Body)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func TestRhinAPIProfileMLBBTrimAndTailoring(t *testing.T) {
+	profile := decodeProfile(t, `{
+		"platform":"mlbb","username":"1334399109","name":"_M7_","avatar_url":"https://cdn.example/avatar.png","bio":"by rhinzu",
+		"followers":"44444","following":"33333","level":"88888","region":"ID","server":"15492","verified":"true",
+		"fields":{
+			"region_display":"ID (Indonesia, Jawa Timur)",
+			"account_status":"Verified",
+			"rank":{"display":"Grandmaster II","name":"Grandmaster","division":"II","badge_url":"https://cdn.example/badge.png"},
+			"highest_rank":{"display":"Mythical Glory (?77)","name":"Mythical Glory","stars":77},
+			"collection":{"total_heroes":132,"total_skins":349,"collector":{"tier":"Kolektor Terhormat IV","level":27},"estimated_value":{"diamonds":171595,"rupiah":45472675}},
+			"career":{"matches":7769,"wins":3834,"losses":3935,"win_rate":49.35,"mvp":592,"averages":{"kda":2.88,"team_fight":46.7},"multi_kill":{"savage":37},"records":{"max_kills":32}},
+			"modes":[{"mode":"Classic","matches":607,"wins":285,"win_rate":47,"mvp":25},{"mode":"Ranked","matches":5085,"win_rate":51.8,"mvp":400},{"mode":"Brawl","matches":2072,"win_rate":44.1,"mvp":10},{"mode":"Magic Chess","matches":20,"win_rate":65,"mvp":1},{"mode":"Mode #17","matches":50,"win_rate":40,"mvp":0}],
+			"recent_matches":[{"number":1,"mode":"Ranked","hero":"Helcurt","kda":"11/7/5","result":"WIN","win":true,"duration_display":"15m42s"}],
+			"top_heroes":[{"hero":"Layla","role":"Marksman","matches":521,"win_rate":60.65,"image_url":"https://cdn.example/hero.png"}],
+			"role_emblems":[{"name":"Marksman","share_pct":32.1,"matches":1827,"win_rate":54.2,"icon_url":"https://cdn.example/icon.png"}],
+			"pvp_rank":4047,"rank_points":65,"last_login_display":"29/10/2026, 08.06.47",
+			"account_age":{"text":"4 Tahun 13 Hari","days":13,"years":4},
+			"credit_score":987654,"likes":123456,"live_popularity":654321,"watchers":777,"total_heroes_played":555,
+			"face_path":"secret.jpg","skin_ids":[1,2,3],"source":"internal-label","provider":"internal-label"
+		}
+	}`)
+	target, _ := rhinapiStalkTargetByPlatform("mlbb")
+	joined := profilePagesText(t, target, profile)
+	for _, want := range []string{
+		"STALK MLBB - RINGKASAN", "STALK MLBB - KOLEKSI", "STALK MLBB - STATISTIK", "STALK MLBB - AKTIVITAS", "STALK MLBB - MODE",
+		"_M7_", "1334399109", "ID (Indonesia, Jawa Timur)", "server: 15492", "status akun: Verified",
+		"peringkat: Grandmaster II", "peringkat tertinggi: Mythical Glory", "peringkat pvp: 4047", "poin peringkat: 65",
+		"umur akun: 4 Tahun 13 Hari",
+		"Kolektor Terhormat IV", "Rp 45472675", "hero: 132", "skin: 349",
+		"7769 match", "WR 49.35%", "mode Classic: 607 main", "mode Ranked: 5085 main", "mode Brawl: 2072 main",
+		"Helcurt", "hero teratas 1: Layla", "role Marksman: 32.1%",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("profile reply missing %q:\n%s", want, joined)
+		}
+	}
+	for _, banned := range []string{
+		"secret.jpg", "skin_ids", "badge_url", "icon.png", "hero.png", "internal-label",
+		"44444", "33333", "88888", "987654", "123456", "654321", "watchers", "total_heroes_played",
+		"Magic Chess", "Mode #17", "by rhinzu",
+	} {
+		if strings.Contains(joined, banned) {
+			t.Errorf("profile reply leaked %q:\n%s", banned, joined)
+		}
+	}
+}
+
+func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
+	githubTarget, _ := rhinapiStalkTargetByPlatform("github")
+	github := decodeProfile(t, `{
+		"platform":"github","username":"golang","name":"Go","followers":"13182","following":"0",
+		"fields":{
+			"url":"https://github.com/golang","public_repos":62,"public_gists":0,
+			"blog":"https://go.dev","website":"https://go.dev",
+			"created_at":"05/01/2013 18:00:52","updated_at":"10/16/2025 16:15:40",
+			"repositories":[{"name":"go","language":"Go","stars":0,"forks":19,"description":"The Go programming language","url":"https://github.com/golang/go"}],
+			"stats":{"public_repos":62,"followers":13182,"following":0,"public_gists":0},
+			"profile":{"bio":"dup-bio","stats":{"public_repos":62}},
+			"urls":{"profile":"https://github.com/golang"},"face_id":9
+		}
+	}`)
+	gh := profilePagesText(t, githubTarget, github)
+	for _, want := range []string{
+		"STALK GITHUB - RINGKASAN", "STALK GITHUB - AKTIVITAS",
+		"pengikut: 13182", "mengikuti: 0", "repo publik: 62", "gist publik: 0",
+		"situs: https://go.dev", "dibuat: 05/01/2013 18:00:52",
+		"repo 1:", "Go", "The Go programming language",
+	} {
+		if !strings.Contains(gh, want) {
+			t.Errorf("github reply missing %q:\n%s", want, gh)
+		}
+	}
+	if strings.Count(gh, "13182") != 1 || strings.Count(gh, "repo publik: 62") != 1 {
+		t.Errorf("github stats duplicated:\n%s", gh)
+	}
+	for _, banned := range []string{"dup-bio", "urls", "api.github.com", "face_id", "followers:", "public_repos"} {
+		if strings.Contains(gh, banned) {
+			t.Errorf("github reply leaked %q:\n%s", banned, gh)
+		}
+	}
+
+	igTarget, _ := rhinapiStalkTargetByPlatform("instagram")
+	ig := decodeProfile(t, `{
+		"platform":"instagram","username":"instagram","name":"Instagram","bio":"Discover what's new on Instagram",
+		"avatar_url":"https://signed.example/avatar?token=secret","followers":"680000000","following":"1","verified":"true",
+		"fields":{
+			"analytics":{"avg_comments":0,"avg_likes":0,"engagement_rate":"0.00%"},
+			"category":"mega influencer","posts":12,"profile_picture_url":"https://signed.example/avatar?token=secret",
+			"statistics":{"posts":12}
+		}
+	}`)
+	igText := profilePagesText(t, igTarget, ig)
+	for _, want := range []string{
+		"STALK INSTAGRAM - RINGKASAN", "STALK INSTAGRAM - STATISTIK",
+		"Instagram", "instagram", "Discover what's new on Instagram", "kategori: mega influencer",
+		"pengikut: 680000000", "mengikuti: 1", "postingan: 12", "verifikasi: true",
+		"rata-rata suka: 0", "rata-rata komentar: 0", "tingkat interaksi: 0.00%",
+	} {
+		if !strings.Contains(igText, want) {
+			t.Errorf("instagram reply missing %q:\n%s", want, igText)
+		}
+	}
+	for _, banned := range []string{"signed.example", "token=secret", "profile_picture_url", "statistics"} {
+		if strings.Contains(igText, banned) {
+			t.Errorf("instagram reply leaked %q:\n%s", banned, igText)
+		}
+	}
+
+	ttTarget, _ := rhinapiStalkTargetByPlatform("tiktok")
+	tiktok := decodeProfile(t, `{
+		"platform":"tiktok","username":"tiktok","name":"TikTok","bio":"Make Your Day",
+		"avatar_url":"https://signed.example/avatar?token=secret","followers":"98038352","following":"2","verified":"true",
+		"fields":{
+			"commerce":{"category":"Others","commerce_user":true},"created":"02/28/2015 17:22:29","digg":5,
+			"display_name":"TikTok","following_visibility":"public","friends":2,"handle":"tiktok","id":"123",
+			"is_private":false,"likes":472963505,"open_favorite":false,"posts":1654,
+			"recent_videos":[{"caption":"Video satu tentang aplikasi","url":"https://www.tiktok.com/@tiktok/video/1","views":"40K"},{"caption":"Video dua","url":"https://www.tiktok.com/@tiktok/video/2","views":"12K"},{"caption":"Video tiga","url":"https://www.tiktok.com/@tiktok/video/3","views":"5K"},{"caption":"Video empat","url":"https://www.tiktok.com/@tiktok/video/4","views":"1K"}],
+			"sec_uid":"SECRETSEC","share":{"desc":"share secret desc","title":"share title"},
+			"stats":{"digg":5,"followers":98051818,"following":2,"friends":2,"likes":473024786,"videos":1528},
+			"tt_seller":{"a":1},"url":"https://www.tiktok.com/@tiktok",
+			"user":{"signature":"raw-map-bio","avatar":"https://signed.example/x"},"user_id":"abc","videos_blocked":0
+		}
+	}`)
+	tt := profilePagesText(t, ttTarget, tiktok)
+	for _, want := range []string{
+		"STALK TIKTOK - RINGKASAN", "STALK TIKTOK - MEDIA",
+		"pengikut: 98038352", "mengikuti: 2", "suka: 472963505", "postingan: 1654", "teman: 2",
+		"dibuat: 02/28/2015 17:22:29", "terverifikasi: ya",
+		"video 1: Video satu", "video 2: Video dua", "video 3: Video tiga",
+	} {
+		if !strings.Contains(tt, want) {
+			t.Errorf("tiktok reply missing %q:\n%s", want, tt)
+		}
+	}
+	for _, banned := range []string{
+		"Video empat", "SECRETSEC", "share secret desc", "following_visibility", "raw-map-bio",
+		"signed.example", "digg", "sec_uid", "user_id", "tt_seller", "videos_blocked", "473024786",
+	} {
+		if strings.Contains(tt, banned) {
+			t.Errorf("tiktok reply leaked %q:\n%s", banned, tt)
+		}
+	}
+}
+
+func TestRhinAPIProfileBuildPagesBoundedAndJumps(t *testing.T) {
+	rows := make([]string, 30)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("baris %d: %s", i+1, strings.Repeat("x", 200))
+	}
+	sections := []rhinapiProfileSection{{Title: "Aktivitas", Rows: rows}}
+	pages, err := rhinapiProfileBuildPages("STALK TEST", sections)
+	if err != nil {
+		t.Fatalf("build pages: %v", err)
 	}
 	if len(pages) < 2 {
 		t.Fatalf("pages = %d, want multiple bounded pages", len(pages))
 	}
 	for i, page := range pages {
-		if n := utf8.RuneCountInString(page.Body); n > rhinapiResearchMaxBodyRunes {
-			t.Fatalf("page %d body = %d runes, want <= %d", i+1, n, rhinapiResearchMaxBodyRunes)
+		if n := utf8.RuneCountInString(page.Body); n > rhinapiProfileMaxBody {
+			t.Fatalf("page %d body = %d runes, want <= %d", i+1, n, rhinapiProfileMaxBody)
+		}
+		for _, choice := range page.Choices {
+			if choice.Jump < 1 || choice.Jump > len(pages) || choice.Jump == i+1 {
+				t.Fatalf("page %d bad jump %d of %d", i+1, choice.Jump, len(pages))
+			}
 		}
 	}
+}
+
+type profileFakeMedia struct {
+	captions []string
+	images   [][]byte
+	err      error
+}
+
+func (m *profileFakeMedia) SendImage(_ context.Context, _, _, caption string, img []byte) error {
+	if m.err != nil {
+		return m.err
+	}
+	m.captions = append(m.captions, caption)
+	m.images = append(m.images, img)
+	return nil
+}
+func (m *profileFakeMedia) SendSticker(context.Context, string, string, []byte) error { return nil }
+func (m *profileFakeMedia) SendVideo(context.Context, string, string, string, []byte) error {
+	return nil
+}
+func (m *profileFakeMedia) SendAudio(context.Context, string, string, []byte, bool) error {
+	return nil
+}
+
+func profileMediaDeps(t *testing.T, body string, media *profileFakeMedia, imageErr error) (*Deps, *pickerTestSender, *pickerTestMessenger) {
+	t.Helper()
+	sender := &pickerTestSender{}
+	base := &Deps{InteractiveSender: sender}
+	picker := NewRhinAPIPicker(base)
+	deps := &Deps{
+		RhinAPI:       researchAPI(t, body, nil),
+		RhinAPIPicker: picker,
+		Media:         media,
+		ProviderLookup: func(context.Context, string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("93.184.216.34")}, nil
+		},
+	}
+	deps.ProviderHTTPClient = &http.Client{Transport: researchTransport(func(*http.Request) (*http.Response, error) {
+		if imageErr != nil {
+			return nil, imageErr
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/png"}},
+			Body:       io.NopCloser(bytes.NewReader(toolPNG())),
+		}, nil
+	})}
+	return deps, sender, &pickerTestMessenger{}
+}
+
+func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
+	body := `{"data":{"platform":"mlbb","username":"1334399109","name":"_M7_","avatar_url":"https://cdn.example/avatar.png","region":"ID","server":"15492","fields":{` +
+		`"region_display":"ID (Indonesia, Jawa Timur)","account_status":"Verified",` +
+		`"rank":{"display":"Grandmaster II"},"highest_rank":{"display":"Mythical Glory","stars":77},` +
+		`"collection":{"total_heroes":132,"total_skins":349},"career":{"matches":7769,"win_rate":49.35}}},` +
+		`"meta":{"provider":"jere"}}`
+	target, _ := rhinapiStalkTargetByPlatform("mlbb")
+
+	t.Run("photo then section picker", func(t *testing.T) {
+		media := &profileFakeMedia{}
+		deps, sender, reply := profileMediaDeps(t, body, media, nil)
+		cc, _ := researchContext("1334399109", "15492")
+		cc.Reply = reply
+		if err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc); err != nil {
+			t.Fatalf("handler: %v", err)
+		}
+		if len(media.captions) != 1 {
+			t.Fatalf("media sends = %d, want 1", len(media.captions))
+		}
+		caption := media.captions[0]
+		for _, want := range []string{"STALK MLBB - RINGKASAN", "_M7_", "ID (Indonesia, Jawa Timur)", "Grandmaster II"} {
+			if !strings.Contains(caption, want) {
+				t.Errorf("caption missing %q:\n%s", want, caption)
+			}
+		}
+		if len(sender.sent) != 1 {
+			t.Fatalf("picker sends = %d, want 1", len(sender.sent))
+		}
+		first := nativeBody(t, sender.sent[0].msg)
+		if !strings.Contains(first, "STALK MLBB - KOLEKSI") || strings.Contains(first, "RINGKASAN") {
+			t.Fatalf("picker first page = %q, want non-summary section", first)
+		}
+		if len(nativeListRowIDs(t, sender.sent[0].msg)) == 0 {
+			t.Fatal("picker first page has no section rows")
+		}
+		assertNoProviderAttribution(t, caption+"\n"+first)
+	})
+
+	t.Run("image fetch failure keeps complete text card", func(t *testing.T) {
+		media := &profileFakeMedia{}
+		deps, sender, reply := profileMediaDeps(t, body, media, errors.New("avatar fetch down"))
+		cc, _ := researchContext("1334399109", "15492")
+		cc.Reply = reply
+		if err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc); err != nil {
+			t.Fatalf("handler: %v", err)
+		}
+		if len(media.captions) != 0 {
+			t.Fatalf("media sends = %d, want 0", len(media.captions))
+		}
+		if len(sender.sent) != 1 {
+			t.Fatalf("picker sends = %d, want 1", len(sender.sent))
+		}
+		first := nativeBody(t, sender.sent[0].msg)
+		if !strings.Contains(first, "STALK MLBB - RINGKASAN") || !strings.Contains(first, "ID (Indonesia, Jawa Timur)") {
+			t.Fatalf("fallback first page = %q, want complete summary", first)
+		}
+	})
+
+	t.Run("media send failure never replays", func(t *testing.T) {
+		sendErr := errors.New("send ambiguous")
+		media := &profileFakeMedia{err: sendErr}
+		deps, sender, reply := profileMediaDeps(t, body, media, nil)
+		cc, _ := researchContext("1334399109", "15492")
+		cc.Reply = reply
+		err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc)
+		if !errors.Is(err, sendErr) {
+			t.Fatalf("handler err = %v, want wrapped send error", err)
+		}
+		if len(sender.sent) != 0 || len(reply.replies) != 0 {
+			t.Fatalf("ambiguous media send replayed: interactive=%d text=%d", len(sender.sent), len(reply.replies))
+		}
+		if !cc.NoRetry() {
+			t.Fatal("ambiguous media send did not mark no-retry")
+		}
+	})
 }

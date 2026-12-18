@@ -185,18 +185,21 @@ func TestRhinAPIInfoWeatherForecastLiveShape(t *testing.T) {
 	assertNoProviderAttribution(t, joined)
 }
 
-func TestRhinAPIInfoIslamiDoaIDRejectedBeforeFetch(t *testing.T) {
+func TestRhinAPIInfoIslamiDoaRejectsNumericIDAndListsCategories(t *testing.T) {
 	var calls atomic.Int32
 	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
-	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		return rhinAPIJSONResponse(nil, http.StatusOK, `{"data":{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"}]}}`), nil
+		if id := r.URL.Query().Get("id"); id != "" {
+			t.Errorf("islami list request sent unsupported id=%q", id)
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"},{"id":"doa-ilmu","title":"Doa Ilmu"}]}}`), nil
 	}))
 	router := infoTestRouter(t, deps)
 	err := infoTestCall(t, context.Background(), router, "islami", []string{"doa", "1"}, &pickerTestMessenger{}, false)
 	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tanpa id") {
-		t.Fatalf("islami doa 1 err = %v, want usage hint about no id", err)
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "id angka") {
+		t.Fatalf("islami doa 1 err = %v, want usage hint about numeric id", err)
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("islami doa 1 fetched %d times, want 0", calls.Load())
@@ -206,31 +209,49 @@ func TestRhinAPIInfoIslamiDoaIDRejectedBeforeFetch(t *testing.T) {
 		t.Fatalf("islami doa list: %v", err)
 	}
 	joined := strings.Join(reply.replies, "\n")
-	if !strings.Contains(joined, "Doa Bangun Tidur") {
-		t.Fatalf("islami doa list missing item:\n%s", joined)
+	for _, want := range []string{"Doa Keseharian", "Doa Bangun Tidur", "belum didukung layanan"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("islami doa list missing %q:\n%s", want, joined)
+		}
 	}
 	assertNoProviderAttribution(t, joined)
 }
 
-func TestRhinAPIInfoIslamiIDOnlyForKhutbahTahlil(t *testing.T) {
+func TestRhinAPIInfoIslamiCategorySelectorAndDetailIDs(t *testing.T) {
 	var calls atomic.Int32
 	var gotType, gotID string
 	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
 	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		gotType, gotID = r.URL.Query().Get("type"), r.URL.Query().Get("id")
-		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"khutbah","title":"Khutbah Contoh","text":"Isi khutbah"}}`), nil
+		switch gotType {
+		case "khutbah", "tahlil":
+			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"`+gotType+`","title":"`+gotType+` Contoh","text":"Isi `+gotType+`"}}`), nil
+		default:
+			if gotID != "" {
+				return rhinAPIJSONResponse(r, http.StatusBadRequest, `{"error":{"code":"unsupported_capability","message":"unsupported"}}`), nil
+			}
+			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"`+gotType+`","title":"Daftar","items":[{"id":"doa-ilmu","title":"Doa Ilmu"},{"id":"hizib","title":"Hizib"},{"id":"maulid-dibai","title":"Maulid Diba'i"}]}}`), nil
+		}
 	}))
 	router := infoTestRouter(t, deps)
-	for _, typ := range []string{"doa", "wirid", "maulid"} {
-		err := infoTestCall(t, context.Background(), router, "islami", []string{typ, "abc"}, &pickerTestMessenger{}, false)
-		var usage *dispatch.UsageError
-		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tanpa id") {
-			t.Fatalf("islami %s abc err = %v, want usage hint about no id", typ, err)
+	reply := &pickerTestMessenger{}
+	if err := infoTestCall(t, context.Background(), router, "islami", []string{"doa", "ilmu"}, reply, false); err != nil {
+		t.Fatalf("islami doa ilmu: %v", err)
+	}
+	if gotType != "doa" || gotID != "" || calls.Load() != 1 {
+		t.Fatalf("islami doa ilmu request type=%q id=%q calls=%d", gotType, gotID, calls.Load())
+	}
+	joined := strings.Join(reply.replies, "\n")
+	for _, want := range []string{"Doa Ilmu", "belum didukung layanan"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("islami doa ilmu missing %q:\n%s", want, joined)
 		}
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("rejected islami ids fetched %d times, want 0", calls.Load())
+	err := infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "tidak-ada"}, &pickerTestMessenger{}, false)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak ditemukan") {
+		t.Fatalf("islami wirid unknown err = %v, want not-found hint", err)
 	}
 	for _, typ := range []string{"khutbah", "tahlil"} {
 		calls.Store(0)
@@ -241,6 +262,107 @@ func TestRhinAPIInfoIslamiIDOnlyForKhutbahTahlil(t *testing.T) {
 		if calls.Load() != 1 || gotType != typ || gotID != "k1" {
 			t.Fatalf("islami %s k1 request type=%q id=%q calls=%d", typ, gotType, gotID, calls.Load())
 		}
+		if !strings.Contains(strings.Join(reply.replies, "\n"), "Isi "+typ) {
+			t.Fatalf("islami %s k1 missing detail body: %v", typ, reply.replies)
+		}
+	}
+}
+
+func TestRhinAPIInfoNewsMissingDateSummaryStatedHonestly(t *testing.T) {
+	cases := []struct {
+		name, source, body string
+		wants, bans        []string
+	}{
+		{
+			"antara no date summary", "antara",
+			`{"data":{"source":"antara","items":[{"title":"Judul Antara","url":"https://example.com/a","poster":"https://example.com/p.jpg"}]}}`,
+			[]string{"Judul Antara", "https://example.com/a", "Tanggal tidak disertakan", "Ringkasan tidak disertakan"},
+			[]string{"Ringkasan:", "Tanggal:"},
+		},
+		{
+			"kompas date only", "kompas",
+			`{"data":{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","fields":{"published_at":"19 Desember 2026"}}]}}`,
+			[]string{"Judul Kompas", "19 Desember 2026", "Ringkasan tidak disertakan"},
+			[]string{"Tanggal tidak disertakan"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+			deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return rhinAPIJSONResponse(r, http.StatusOK, tc.body), nil
+			}))
+			reply := &pickerTestMessenger{}
+			if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "berita", []string{tc.source}, reply, false); err != nil {
+				t.Fatalf("berita: %v", err)
+			}
+			joined := strings.Join(reply.replies, "\n")
+			for _, want := range tc.wants {
+				if !strings.Contains(joined, want) {
+					t.Errorf("berita missing %q:\n%s", want, joined)
+				}
+			}
+			for _, ban := range tc.bans {
+				if strings.Contains(joined, ban) {
+					t.Errorf("berita unexpectedly has %q:\n%s", ban, joined)
+				}
+			}
+		})
+	}
+}
+
+func TestRhinAPIInfoInteractiveLongNewsAndIslamiCategories(t *testing.T) {
+	items := make([]string, 0, 14)
+	for i := 0; i < 14; i++ {
+		items = append(items, `{"title":"Judul berita panjang nomor `+strconv.Itoa(i+1)+` yang tetap utuh","url":"https://example.com/news/`+strconv.Itoa(i+1)+`/`+strings.Repeat("u", 90)+`","fields":{"published_at":"19 Desember 2026"}}`)
+	}
+	newsBody := `{"data":{"source":"kompas","items":[` + strings.Join(items, ",") + `]}}`
+	doaBody := `{"data":{"type":"doa","title":"Doa Keseharian","items":[` +
+		`{"id":"doa-1","title":"Doa Baca Al-Quran"},{"id":"doa-2","title":"Doa Haji & Umrah"},{"id":"doa-3","title":"Doa Hamil & Persalinan"},` +
+		`{"id":"doa-4","title":"Doa Ilmu"},{"id":"doa-5","title":"Doa Kematian"},{"id":"doa-6","title":"Doa Keseharian"},` +
+		`{"id":"doa-7","title":"Doa Keluarga"},{"id":"doa-8","title":"Doa Keselamatan"},{"id":"doa-9","title":"Doa Perjalanan"},` +
+		`{"id":"doa-10","title":"Doa Pernikahan & Rumah Tangga"},{"id":"doa-11","title":"Doa Rezeki"},{"id":"doa-12","title":"Doa Shalat"}]}}`
+	sender := &pickerTestSender{}
+	deps := &Deps{InteractiveSender: sender}
+	deps.RhinAPIPicker = NewRhinAPIPicker(deps)
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/info/islamic-text" {
+			return rhinAPIJSONResponse(r, http.StatusOK, doaBody), nil
+		}
+		return rhinAPIJSONResponse(r, http.StatusOK, newsBody), nil
+	}))
+	router := infoTestRouter(t, deps)
+	reply := &pickerTestMessenger{}
+	if err := infoTestCall(t, context.Background(), router, "berita", []string{"kompas"}, reply, false); err != nil {
+		t.Fatalf("berita: %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("berita interactive sends = %d, want 1", len(sender.sent))
+	}
+	newsMsg := sender.sent[0].msg
+	newsText := nativeBody(t, newsMsg)
+	if utf8Len(newsText) > 900 || strings.Contains(newsText, "Halaman 1") {
+		t.Fatalf("berita page 1 body len=%d body=%q", utf8Len(newsText), newsText)
+	}
+	if len(nativeListRowIDs(t, newsMsg)) == 0 {
+		t.Fatal("berita page 1 has no interactive page rows")
+	}
+	if !strings.Contains(newsText, "Judul berita panjang nomor 1") {
+		t.Fatalf("berita page 1 did not show first item: %q", newsText)
+	}
+	if err := infoTestCall(t, context.Background(), router, "islami", []string{"doa"}, reply, false); err != nil {
+		t.Fatalf("islami doa: %v", err)
+	}
+	if len(sender.sent) != 2 {
+		t.Fatalf("islami interactive sends = %d, want 2", len(sender.sent))
+	}
+	doaMsg := sender.sent[1].msg
+	doaText := nativeBody(t, doaMsg)
+	if utf8Len(doaText) > 900 || !strings.Contains(doaText, "belum didukung layanan") {
+		t.Fatalf("islami doa body len=%d body=%q", utf8Len(doaText), doaText)
+	}
+	if rows := nativeListRowIDs(t, doaMsg); len(rows) != 10 {
+		t.Fatalf("islami doa category rows = %d, want 10 on page 1", len(rows))
 	}
 }
 

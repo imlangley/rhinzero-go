@@ -201,7 +201,7 @@ func RegisterRhinAPIInfoCommands(reg *dispatch.Registry, deps *Deps) error {
 				return []string{"mode", "book", "number"}
 			}
 		}, menu: []string{".hadis books", ".hadis hadith <book> <number>", ".hadis search <query>"}},
-		{name: "islami", capability: "info.islamic-text", route: "/v1/info/islamic-text", category: "religi", descr: "Teks Islami RhinAPI.", flags: []rhinapiInfoFlag{{name: "type", maxLen: 16, required: true, enum: []string{"doa", "wirid", "khutbah", "maulid", "tahlil"}}, {name: "id", maxLen: 64, pattern: `^[A-Za-z0-9._:-]{1,64}$`}}, positional: fixedInfoPositional("type", "id"), menu: []string{".islami <type> [id]", "id hanya untuk khutbah/tahlil; doa/wirid/maulid cukup `.islami <type>` tanpa id.", "Alias: .islamic"}},
+		{name: "islami", capability: "info.islamic-text", route: "/v1/info/islamic-text", category: "religi", descr: "Teks Islami RhinAPI.", flags: []rhinapiInfoFlag{{name: "type", maxLen: 16, required: true, enum: []string{"doa", "wirid", "khutbah", "maulid", "tahlil"}}, {name: "id", maxLen: 64, pattern: `^[A-Za-z0-9._:-]{1,64}$`}}, positional: fixedInfoPositional("type", "id"), menu: []string{".islami <doa|wirid|khutbah|maulid|tahlil> [kategori]", "Contoh: `.islami doa ilmu`, `.islami doa` untuk pilih kategori.", "Alias: .islamic"}},
 		{name: "kitab", capability: "info.scripture", route: "/v1/info/scripture", category: "religi", descr: "Pencarian scripture RhinAPI.", flags: []rhinapiInfoFlag{{name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("q"), menu: []string{".kitab <query>", "Alias: .alkitab"}},
 		{name: "lokasi", capability: "info.place", route: "/v1/info/place", category: "info", descr: "Lookup tempat RhinAPI.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, required: true, enum: []string{"country", "city", "postal"}}, {name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("mode", "q"), menu: []string{".lokasi <country|city|postal> <query>"}},
 		{name: "bola", capability: "info.football", route: "/v1/info/football", category: "info", descr: "Skor dan jadwal bola RhinAPI.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"tv", "live"}}}, positional: fixedInfoPositional("mode"), menu: []string{".bola tv", ".bola live"}},
@@ -250,6 +250,9 @@ func (i *rhinapiInfo) command(spec rhinapiInfoSpec) dispatch.HandlerFunc {
 			return i.fetchAndRender(ctx, cc, spec, map[string]string{})
 		}
 		if len(cc.Envelope.Args) == 0 {
+			if spec.name == "islami" {
+				return i.showIslamiMenu(ctx, cc)
+			}
 			return i.showMenu(ctx, cc, spec)
 		}
 		if spec.binary {
@@ -297,6 +300,14 @@ func (i *rhinapiInfo) fetchAndRender(ctx context.Context, cc *dispatch.CommandCo
 	if i.deps.RhinAPI == nil {
 		return &dispatch.UsageError{Message: "RhinAPI belum tersedia."}
 	}
+	selector := ""
+	if spec.name == "islami" {
+		switch strings.ToLower(strings.TrimSpace(flags["type"])) {
+		case "doa", "wirid", "maulid":
+			selector = strings.ToLower(strings.TrimSpace(flags["id"]))
+			delete(flags, "id")
+		}
+	}
 	var data rhinapiInfoData
 	meta, err := i.deps.RhinAPI.Get(ctx, spec.route, rhinapiInfoValues(flags), rhinapiInfoMaxOutputBytes, &data)
 	if err != nil {
@@ -307,6 +318,9 @@ func (i *rhinapiInfo) fetchAndRender(ctx context.Context, cc *dispatch.CommandCo
 	}
 	if spec.name == "random" {
 		return i.renderRandom(ctx, cc, spec, data, meta)
+	}
+	if spec.name == "islami" {
+		return i.renderIslami(ctx, cc, spec, data, meta, flags, selector)
 	}
 	return i.renderInfo(ctx, cc, spec, data, meta, flags)
 }
@@ -322,6 +336,101 @@ func rhinapiInfoFetchError(spec rhinapiInfoSpec, err error) error {
 func (i *rhinapiInfo) showMenu(ctx context.Context, cc *dispatch.CommandContext, spec rhinapiInfoSpec) error {
 	rows := append([]string(nil), spec.menu...)
 	return i.picker.Show(ctx, cc, "Menu "+spec.name, rhinapiInfoMenuPages(rows))
+}
+
+func (i *rhinapiInfo) showIslamiMenu(ctx context.Context, cc *dispatch.CommandContext) error {
+	types := []struct{ title, raw string }{
+		{"Doa", "doa"},
+		{"Wirid", "wirid"},
+		{"Khutbah", "khutbah"},
+		{"Maulid", "maulid"},
+		{"Tahlil", "tahlil"},
+	}
+	choices := make([]RhinAPIChoice, 0, len(types))
+	for _, t := range types {
+		choices = append(choices, RhinAPIChoice{Title: t.title, Command: "islami", RawArgs: t.raw})
+	}
+	body := uiCard("TEKS ISLAMI", uiFact("pilihan", "Pilih jenis teks islami di bawah."))
+	return i.picker.Show(ctx, cc, "Teks Islami", []RhinAPIPage{{Body: body, Choices: choices}})
+}
+
+type rhinapiIslamiCategory struct{ title, id string }
+
+// renderIslami turns doa/wirid/maulid category lists into an interactive
+// category picker. Gateway detail is only available for khutbah/tahlil, so a
+// category name is matched against the list and reported honestly instead of
+// being sent as an unsupported id.
+func (i *rhinapiInfo) renderIslami(ctx context.Context, cc *dispatch.CommandContext, spec rhinapiInfoSpec, data rhinapiInfoData, meta rhinapi.Meta, flags map[string]string, selector string) error {
+	kind := strings.ToLower(strings.TrimSpace(flags["type"]))
+	if (kind == "doa" || kind == "wirid" || kind == "maulid") && len(data.Items) > 0 {
+		categories := make([]rhinapiIslamiCategory, 0, len(data.Items))
+		for _, it := range data.Items {
+			title := strings.TrimSpace(decodeProviderText(it.Title))
+			if title == "" {
+				title = strings.TrimSpace(it.Name)
+			}
+			id := strings.TrimSpace(it.ID)
+			if title == "" || id == "" {
+				continue
+			}
+			categories = append(categories, rhinapiIslamiCategory{title: title, id: id})
+		}
+		if len(categories) > 0 {
+			if selector != "" {
+				idx := rhinapiIslamiCategoryIndex(selector, categories)
+				if idx < 0 {
+					return &dispatch.UsageError{Message: "kategori " + kind + " tidak ditemukan; pilih dari `.islami " + kind + "`."}
+				}
+				body := uiCard("KATEGORI "+strings.ToUpper(kind),
+					uiFact("kategori", categories[idx].title),
+					uiFact("catatan", "Rincian isi kategori belum didukung layanan; pilih kategori lain lewat `.islami "+kind+"`."))
+				return i.picker.Show(ctx, cc, "Teks Islami", []RhinAPIPage{{Body: body}})
+			}
+			const perPage = rhinapiPickMaxChoices
+			var pages []RhinAPIPage
+			for start := 0; start < len(categories); start += perPage {
+				end := start + perPage
+				if end > len(categories) {
+					end = len(categories)
+				}
+				choices := make([]RhinAPIChoice, 0, end-start)
+				for _, cat := range categories[start:end] {
+					choices = append(choices, RhinAPIChoice{
+						Title:   rhinapiInfoCell(cat.title, 24),
+						Command: "islami",
+						RawArgs: kind + " " + cat.id,
+					})
+				}
+				body := uiCard("DAFTAR "+strings.ToUpper(kind),
+					uiFact("judul", infoClean(data.Title)),
+					uiFact("kategori", fmt.Sprintf("%d pilihan", len(categories))),
+					"Rincian isi belum didukung layanan. Pilih kategori untuk detail.")
+				pages = append(pages, RhinAPIPage{Body: body, Choices: choices})
+			}
+			return i.picker.Show(ctx, cc, "Teks Islami", pages)
+		}
+	}
+	return i.renderInfo(ctx, cc, spec, data, meta, flags)
+}
+
+func rhinapiIslamiCategoryIndex(selector string, categories []rhinapiIslamiCategory) int {
+	selector = strings.ToLower(strings.TrimSpace(selector))
+	if selector == "" {
+		return -1
+	}
+	for idx, cat := range categories {
+		if selector == strings.ToLower(cat.id) || selector == strings.ToLower(cat.title) {
+			return idx
+		}
+	}
+	for idx, cat := range categories {
+		for _, token := range strings.FieldsFunc(strings.ToLower(cat.id), func(r rune) bool { return r == '-' || r == '_' || r == ' ' }) {
+			if token == selector {
+				return idx
+			}
+		}
+	}
+	return -1
 }
 
 func (i *rhinapiInfo) renderInfo(ctx context.Context, cc *dispatch.CommandContext, spec rhinapiInfoSpec, data rhinapiInfoData, meta rhinapi.Meta, flags map[string]string) error {
@@ -567,8 +676,23 @@ func rhinapiInfoValidateCombo(name string, flags map[string]string) error {
 			}
 		}
 	case "islami":
-		if flags["id"] != "" && flags["type"] != "khutbah" && flags["type"] != "tahlil" {
-			return &dispatch.UsageError{Message: "daftar " + flags["type"] + " tidak mendukung id; pakai `.islami " + flags["type"] + "` tanpa id."}
+		id := strings.TrimSpace(flags["id"])
+		if id == "" {
+			return nil
+		}
+		switch flags["type"] {
+		case "doa", "wirid", "maulid":
+			slug := strings.ToLower(id)
+			if rhinapiInfoAllDigits(slug) {
+				return &dispatch.UsageError{Message: "daftar " + flags["type"] + " tidak memakai id angka; pakai nama kategori seperti `.islami " + flags["type"] + " ilmu` atau pilih dari `.islami " + flags["type"] + "`."}
+			}
+			// The category name is resolved against the list response; the
+			// gateway only serves detail ids for khutbah/tahlil.
+			flags["id"] = slug
+		case "khutbah", "tahlil":
+			// detail lookup id is passed through unchanged
+		default:
+			return &dispatch.UsageError{Message: "tipe teks islami tidak dikenal."}
 		}
 	case "hadis":
 		switch flags["mode"] {
@@ -637,6 +761,18 @@ func rhinapiInfoHasEnum(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func rhinapiInfoAllDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // rhinapiInfoFormatHint turns pattern failures into the command's real usage

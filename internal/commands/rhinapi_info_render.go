@@ -76,7 +76,10 @@ func infoFieldLine(label, value string) string {
 // infoPaginateSections builds pages without truncating long text: sections are
 // packed per page and an oversized section is split on line/word boundaries.
 func infoPaginateSections(title string, sections []string) []RhinAPIPage {
-	limit := rhinapiPickMaxBody - 200
+	// Keep each interactive page small enough to render reliably as a native
+	// list card; longer bodies are split across cached pages, never truncated.
+	const pageLimit = 800
+	limit := pageLimit
 	var pages []RhinAPIPage
 	var rows []string
 	flush := func() {
@@ -101,6 +104,22 @@ func infoPaginateSections(title string, sections []string) []RhinAPIPage {
 		}
 	}
 	flush()
+	const maxPageChoices = rhinapiPickMaxChoices - 2
+	if len(pages) > 1 {
+		for i := range pages {
+			var choices []RhinAPIChoice
+			for j := range pages {
+				if j == i {
+					continue
+				}
+				choices = append(choices, RhinAPIChoice{Title: "Halaman " + strconv.Itoa(j+1), Jump: j + 1})
+				if len(choices) >= maxPageChoices {
+					break
+				}
+			}
+			pages[i].Choices = choices
+		}
+	}
 	return pages
 }
 
@@ -589,6 +608,7 @@ func infoTVSections(data rhinapiInfoData) []string {
 
 func infoNewsSections(data rhinapiInfoData) []string {
 	var out []string
+	hasDate, hasSummary := false, false
 	for _, it := range data.Items {
 		title := infoClean(it.Title)
 		if title == "" {
@@ -600,7 +620,10 @@ func infoNewsSections(data rhinapiInfoData) []string {
 			date = infoClean(it.PublishedAt)
 		}
 		if date == "" {
-			date = infoItemField(it, "published_at")
+			date = infoItemField(it, "published_at", "date", "tanggal")
+		}
+		if date != "" {
+			hasDate = true
 		}
 		kind := infoClean(it.Type)
 		meta := []string{}
@@ -613,13 +636,28 @@ func infoNewsSections(data rhinapiInfoData) []string {
 		if len(meta) > 0 {
 			lines = append(lines, "  "+strings.Join(meta, " · "))
 		}
-		if summary := infoItemField(it, "summary", "description"); summary != "" {
+		summary := infoItemField(it, "summary", "description")
+		if summary == "" {
+			summary = infoClean(it.Description)
+		}
+		if summary != "" {
+			hasSummary = true
 			lines = append(lines, "  "+summary)
 		}
 		if link := rhinapiInfoSafeURL(it.URL); link != "" {
 			lines = append(lines, "  "+link)
 		}
 		out = append(out, strings.Join(lines, "\n"))
+	}
+	if len(out) > 0 {
+		var notes []string
+		if !hasDate {
+			notes = append(notes, "_Tanggal tidak disertakan layanan untuk kanal ini._")
+		}
+		if !hasSummary {
+			notes = append(notes, "_Ringkasan tidak disertakan layanan untuk kanal ini._")
+		}
+		out = append(notes, out...)
 	}
 	return out
 }

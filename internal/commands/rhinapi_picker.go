@@ -90,6 +90,10 @@ type RhinAPIChoice struct {
 	Title   string
 	Command string
 	RawArgs string
+	// Jump is a 1-based cached page number. When set (and Command/RawArgs are
+	// empty) tapping the row navigates to that already-offered page without
+	// refetching or running a nested command.
+	Jump int
 }
 
 // RhinAPIPage is one bounded page of a cached read: a complete body plus the
@@ -125,6 +129,7 @@ type rhinapiRowState struct {
 	title string
 	token string
 	inv   dispatch.NestedInvocation
+	jump  int // 0 = action; >0 = 1-based cached page target
 }
 
 type rhinapiSession struct {
@@ -268,6 +273,24 @@ func rhinapiFreezePages(pages []RhinAPIPage) ([]rhinapiPageState, int, error) {
 					Message: fmt.Sprintf("pilihan %d di halaman %d tanpa judul.", j+1, i+1),
 				}
 			}
+			if choice.Jump != 0 {
+				if choice.Jump < 1 || choice.Jump > len(pages) || choice.Jump == i+1 {
+					return nil, 0, &dispatch.UsageError{
+						Message: fmt.Sprintf("pilihan %d di halaman %d menuju halaman tidak valid.", j+1, i+1),
+					}
+				}
+				if strings.TrimSpace(choice.Command) != "" || strings.TrimSpace(choice.RawArgs) != "" {
+					return nil, 0, &dispatch.UsageError{
+						Message: fmt.Sprintf("pilihan %d di halaman %d mencampur navigasi dan aksi.", j+1, i+1),
+					}
+				}
+				state.rows = append(state.rows, rhinapiRowState{
+					title: clampRunes(label, rhinapiPickRowTitle),
+					jump:  choice.Jump,
+				})
+				cost += len(label)
+				continue
+			}
 			inv, err := rhinapiTrustedInvocation(choice)
 			if err != nil {
 				return nil, 0, err
@@ -357,6 +380,10 @@ func (p *RhinAPIPicker) addSession(scope, title string, pages []rhinapiPageState
 		page := &session.pages[i]
 		p.tokens[page.nav] = &rhinapiToken{session: id, page: i, nav: true, exp: session.exp}
 		for _, row := range page.rows {
+			if row.jump > 0 {
+				p.tokens[row.token] = &rhinapiToken{session: id, page: row.jump - 1, nav: true, exp: session.exp}
+				continue
+			}
 			p.tokens[row.token] = &rhinapiToken{
 				session: id, page: i, inv: row.inv, exp: session.exp,
 			}
