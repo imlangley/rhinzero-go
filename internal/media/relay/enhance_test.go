@@ -101,10 +101,10 @@ func TestEnhanceCompleteClassification(t *testing.T) {
 }
 
 func TestHumanizeEnhanceError(t *testing.T) {
-	if got := HumanizeEnhanceError("Wink token are exhausted: add new meitu/wink"); !strings.Contains(got, "Wink token abis") {
+	if got := HumanizeEnhanceError("Wink token are exhausted: add new meitu/wink"); !strings.Contains(got, "kuota layanan edit video") {
 		t.Fatalf("wink humanize = %q", got)
 	}
-	if got := HumanizeEnhanceError("cloudflare 524 timeout"); !strings.Contains(got, "Cloudflare") {
+	if got := HumanizeEnhanceError("cloudflare 524 timeout"); !strings.Contains(got, "layanan edit video timeout") {
 		t.Fatalf("524 humanize = %q", got)
 	}
 	if got := HumanizeEnhanceError("something else"); strings.Contains(got, "something else") || !strings.Contains(got, "detail disembunyikan") {
@@ -118,6 +118,19 @@ func TestHumanizeEnhanceError(t *testing.T) {
 	if got := HumanizeEnhanceError("wink tokens are exhausted"); strings.Contains(strings.ToLower(got), "ganti api key") {
 		t.Fatalf("wink note must not tell the user to replace the API key: %q", got)
 	}
+	for _, raw := range []string{
+		"Wink token are exhausted: add new meitu/wink",
+		"cloudflare 524 timeout",
+		"stream putus",
+		"something else",
+	} {
+		got := strings.ToLower(HumanizeEnhanceError(raw))
+		for _, banned := range []string{"provider", "termai", "meitu", "wink", "cloudflare"} {
+			if strings.Contains(got, banned) {
+				t.Fatalf("humanize(%q) leaked %q: %q", raw, banned, got)
+			}
+		}
+	}
 }
 
 // TestEnhanceFailureIsTypedSafe proves terminal provider failures carry a
@@ -130,7 +143,7 @@ func TestEnhanceFailureIsTypedSafe(t *testing.T) {
 		wantNote   string
 		wantErrSub string
 	}{
-		{"status-524", `{"status":524}` + "\n", "Cloudflare", "Cloudflare"},
+		{"status-524", `{"status":524}` + "\n", "layanan edit video timeout", "layanan edit video timeout"},
 		{"unknown-secret", `{"status":"failed","msg":"secret-key https://provider.invalid"}` + "\n", "detail disembunyikan", "detail disembunyikan"},
 		{"stream-cut", `{"status":"processing","progress":10}` + "\n", "putus koneksi", "without result"},
 		{"completed-no-url", `{"status":"done"}` + "\n", "detail disembunyikan", "without video url"},
@@ -180,7 +193,7 @@ func TestScanEnhanceStreamWholeBodyJSONNoNewlines(t *testing.T) {
 
 func TestScanEnhanceStreamFailureEventWins(t *testing.T) {
 	_, err := ScanEnhanceStream(context.Background(), strings.NewReader("{\"status\":\"failed\",\"msg\":\"wink tokens are exhausted\"}\n"), 1<<20)
-	if err == nil || !strings.Contains(err.Error(), "Wink token abis") {
+	if err == nil || !strings.Contains(err.Error(), "kuota layanan edit video") {
 		t.Fatalf("err = %v, want humanized wink failure", err)
 	}
 }

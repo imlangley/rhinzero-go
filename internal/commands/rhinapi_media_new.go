@@ -52,9 +52,9 @@ const (
 	canvasUsage     = "cara pake: `.canvas <style> [teks]` — `.canvas` tanpa argumen buat lihat daftar style"
 	igqcUsage       = "cara pake: `.igqc <teks>` buat chat QC gaya Instagram"
 	ttqcUsage       = "cara pake: `.ttqc <teks>` buat chat QC gaya TikTok"
-	textProUsage    = "cara pake: `.textpro <theme> <teks>` (theme bebas, maks 512 karakter)"
-	photoOxyUsage   = "cara pake: `.photooxy <theme> <teks>` (theme bebas, maks 512 karakter)"
-	ephoto360Usage  = "cara pake: `.ephoto360 <theme> <teks>` (theme bebas, maks 512 karakter)"
+	textProUsage    = "cara pake: `.textpro <url-tema> <teks>` (url halaman efek https, maks 512 karakter)\ncontoh: `.textpro https://textpro.me/neon-text-effect-online-879.html halo`"
+	photoOxyUsage   = "cara pake: `.photooxy <url-tema> <teks>` (url halaman efek https, maks 512 karakter)"
+	ephoto360Usage  = "cara pake: `.ephoto360 <url-tema> <teks>` (url halaman efek https, maks 512 karakter)"
 )
 
 // RegisterRhinAPIMediaCommands registers the R8 new ops. The parent calls this
@@ -136,7 +136,7 @@ func (m *rhinapiNewMedia) aiTextCmd(mode, usage string) dispatch.HandlerFunc {
 			return mediaToolProviderFailed(cc, "ai.image-text", err)
 		}
 		if strings.TrimSpace(out.Text) == "" {
-			return &dispatch.FailureNote{Note: "ai.image-text: respons kosong", Err: errors.New("empty ai.image-text result")}
+			return &dispatch.FailureNote{Note: "layanan tidak mengembalikan teks dari gambar ini.", Err: errors.New("empty ai.image-text result"), ExplainNoop: true}
 		}
 		return m.sendResultText(ctx, cc, out.Text, "result")
 	}
@@ -165,7 +165,7 @@ func (m *rhinapiNewMedia) translateCmd() dispatch.HandlerFunc {
 			return mediaToolProviderFailed(cc, "ai.translate", err)
 		}
 		if strings.TrimSpace(out.Text) == "" {
-			return &dispatch.FailureNote{Note: "ai.translate: respons kosong", Err: errors.New("empty ai.translate result")}
+			return &dispatch.FailureNote{Note: "layanan tidak mengembalikan hasil terjemahan.", Err: errors.New("empty ai.translate result"), ExplainNoop: true}
 		}
 		return m.sendResultText(ctx, cc, out.Text, "result")
 	}
@@ -214,7 +214,7 @@ func (m *rhinapiNewMedia) detectTextCmd() dispatch.HandlerFunc {
 			if label == "" {
 				label = "skor"
 			}
-			lines = append(lines, label+": "+strconv.FormatFloat(it.Score, 'g', -1, 64))
+			lines = append(lines, label+": "+formatDetectScore(it.Score))
 		}
 		if v := strings.TrimSpace(out.Text); v != "" {
 			lines = append(lines, "teks: "+v)
@@ -421,7 +421,7 @@ func (m *rhinapiNewMedia) subtitleCmd() dispatch.HandlerFunc {
 		}
 		rendered := renderTranscript(out.Title, out.Channel, out.Text, out.Lines)
 		if rendered == "" {
-			return &dispatch.FailureNote{Note: "tools.transcript: respons kosong", Err: errors.New("empty transcript result")}
+			return &dispatch.FailureNote{Note: "layanan tidak mengembalikan transkrip untuk video ini.", Err: errors.New("empty transcript result"), ExplainNoop: true}
 		}
 		return m.sendResultText(ctx, cc, rendered, "subtitle")
 	}
@@ -452,12 +452,20 @@ func transcriptStamp(raw string) string {
 // when the provider returns no lines. It never claims official subtitles.
 func renderTranscript(title, channel, text string, lines []ytTranscriptLine) string {
 	var b strings.Builder
-	header := strings.TrimSpace(title)
-	if ch := strings.TrimSpace(channel); ch != "" {
+	titleText := strings.TrimSpace(decodeProviderText(title))
+	channelText := strings.TrimSpace(decodeProviderText(channel))
+	if transcriptPlaceholder(titleText, "no title", "unknown", "untitled") {
+		titleText = ""
+	}
+	if transcriptPlaceholder(channelText, "unknown channel", "unknown") {
+		channelText = ""
+	}
+	header := titleText
+	if channelText != "" {
 		if header != "" {
-			header += " · " + ch
+			header += " · " + channelText
 		} else {
-			header = ch
+			header = channelText
 		}
 	}
 	if header != "" {
@@ -466,7 +474,7 @@ func renderTranscript(title, channel, text string, lines []ytTranscriptLine) str
 	}
 	wrote := false
 	for _, line := range lines {
-		t := strings.TrimSpace(line.Text)
+		t := strings.TrimSpace(decodeProviderText(line.Text))
 		if t == "" {
 			continue
 		}
@@ -480,13 +488,29 @@ func renderTranscript(title, channel, text string, lines []ytTranscriptLine) str
 		wrote = true
 	}
 	if !wrote {
-		b.WriteString(strings.TrimSpace(text))
+		b.WriteString(strings.TrimSpace(decodeProviderText(text)))
 	}
 	out := strings.TrimSpace(b.String())
 	if out == "" {
 		return ""
 	}
 	return out + "\n\nTranskrip YouTube (bukan subtitle resmi)."
+}
+
+func transcriptPlaceholder(value string, names ...string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	for _, name := range names {
+		if value == name {
+			return true
+		}
+	}
+	return false
+}
+
+// formatDetectScore keeps the provider's score readable instead of dumping a
+// 15-digit float; two decimals preserve the signal without noise.
+func formatDetectScore(score float64) string {
+	return strconv.FormatFloat(score, 'f', 2, 64)
 }
 
 // canvasCmd renders a static style list (no fetch free) and calls maker.image
@@ -573,7 +597,7 @@ func (m *rhinapiNewMedia) textEffectCmd(style, usage string) dispatch.HandlerFun
 			return err
 		}
 		theme, text, err := parseThemeTextArgs(cc.Envelope.RawArgs, 512, 100)
-		if err != nil {
+		if err != nil || catalogSafeURL(theme) == "" || !strings.HasPrefix(strings.ToLower(theme), "https://") {
 			return &dispatch.UsageError{Message: usage}
 		}
 		cc.MarkNoRetry()

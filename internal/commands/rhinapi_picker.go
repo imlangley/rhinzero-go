@@ -537,11 +537,31 @@ func (p *RhinAPIPicker) pickHandler() dispatch.HandlerFunc {
 		}
 		cc.MarkNoRetry()
 		if err := p.executor(ctx, entry.inv); err != nil {
-			return err
+			return rhinapiPickActionFailure(entry.inv, err)
 		}
 		cc.MarkEffect()
 		return nil
 	}
+}
+
+// rhinapiPickActionFailure keeps the nested command's honest FailureNote (or
+// names the failed action) instead of letting the parent dispatcher emit a
+// generic "command rhinapi_pick gagal diproses" bubble.
+func rhinapiPickActionFailure(inv dispatch.NestedInvocation, err error) error {
+	var usage *dispatch.UsageError
+	if errors.As(err, &usage) {
+		return err
+	}
+	label := strings.TrimSpace(inv.Command)
+	if raw := strings.TrimSpace(inv.RawArgs); raw != "" {
+		label += " " + raw
+	}
+	note := "aksi " + uiCommand(clampRunes(label, 60)) + " gagal dijalankan."
+	var child *dispatch.FailureNote
+	if errors.As(err, &child) && strings.TrimSpace(child.Note) != "" {
+		note = "aksi " + uiCommand(clampRunes(label, 60)) + " gagal: " + child.Note
+	}
+	return &dispatch.FailureNote{Note: note, Err: err, ExplainNoop: true}
 }
 
 // takeActionToken removes exactly one action token after re-checking

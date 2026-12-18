@@ -399,7 +399,7 @@ func TestTraceMoeParsesEnvelopeAndPostsBody(t *testing.T) {
 	if !strings.HasPrefix(caption, "╭─ *ANIME FOUND*\n") || !strings.Contains(caption, "98.00%") || !strings.Contains(caption, "anilist.co/anime/21") {
 		t.Errorf("caption = %q", caption)
 	}
-	if !strings.Contains(caption, "\n│ Episode: 1\n") || !strings.Contains(caption, "\n│ Source: ep1.mkv\n") {
+	if !strings.Contains(caption, "\n│ Episode: 1\n") || !strings.Contains(caption, "\n│ File: ep1.mkv\n") {
 		t.Errorf("caption lost framed fields: %q", caption)
 	}
 	if !strings.HasSuffix(caption, "\n╰─") {

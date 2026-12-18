@@ -525,9 +525,9 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		return true, nil
 	case "voice_limit":
 		if cfg.VoiceLimit <= 0 {
-			return false, &dispatch.UsageError{Message: "batas voice AI belum tersedia dari konfigurasi provider."}
+			return false, &dispatch.UsageError{Message: "batas voice AI belum tersedia dari konfigurasi."}
 		}
-		return true, o.replyText(ctx, reply, env, fmt.Sprintf("batas voice AI dari provider: %d karakter sekali kirim.", cfg.VoiceLimit))
+		return true, o.replyText(ctx, reply, env, fmt.Sprintf("batas voice AI: %d karakter sekali kirim.", cfg.VoiceLimit))
 	}
 	return false, &dispatch.UsageError{Message: "jenis keluaran AI tidak dikenal."}
 }

@@ -1031,7 +1031,7 @@ func TestAIBridgeImg2PromptReturnsRealPrompt(t *testing.T) {
 
 // TestAIBridgeToURLReturnsUploadedLink is the .tourl happy path: the quoted media
 // is uploaded through RhinAPI tools.tourl and the reply carries the actual URL
-// plus the actual provider from the service meta.
+// without provider attribution.
 func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 	a, replies, _, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
@@ -1055,9 +1055,9 @@ func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 	if !bytes.Equal(posts[0], png) {
 		t.Fatalf("upload body = %d bytes, want the exact %d quoted media bytes", len(posts[0]), len(png))
 	}
-	wantReply := "https://93.184.216.34/up/file.png\nprovider: catbox"
+	wantReply := "https://93.184.216.34/up/file.png"
 	if len(replies.texts) != 1 || replies.texts[0] != wantReply {
-		t.Fatalf("replies = %q, want the uploaded link and actual provider", replies.texts)
+		t.Fatalf("replies = %q, want the uploaded link only", replies.texts)
 	}
 	if rows := bridgeLedger(t, a); len(rows) != 2 || rows[1].Command != "tourl" ||
 		rows[1].Cost != 2 || rows[1].Status != "committed" {

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -94,7 +95,7 @@ func TestRhinAPIInfoWireRoutesAndProviderMetadata(t *testing.T) {
 		{"tv", "/v1/info/tv", map[string]string{"channel": "antv"}, `{"items":[{"title":"Program","channel":"antv"}]}`, "Program"},
 		{"berita", "/v1/info/news", map[string]string{"source": "kompas"}, `{"items":[{"title":"Headline"}]}`, "Headline"},
 		{"shalat", "/v1/info/prayer", map[string]string{"mode": "cities"}, `{"items":[{"name":"Jakarta"}]}`, "Jakarta"},
-		{"quran", "/v1/info/quran", map[string]string{"mode": "daily"}, `{"source":"quran-provider","text":"Teks ayat"}`, "Teks ayat"},
+		{"quran", "/v1/info/quran", map[string]string{"mode": "surah", "number": "1"}, `{"mode":"surah","title":"Al-Fatihah","items":[{"number":"1","text":"Bismillah"}]}`, "Bismillah"},
 		{"hadis", "/v1/info/hadith", map[string]string{"mode": "books"}, `{"source":"hadith-provider","items":[{"name":"Kitab asli"}]}`, "Kitab asli"},
 		{"islami", "/v1/info/islamic-text", map[string]string{"type": "doa"}, `{"source":"provider","text":"Doa provider"}`, "Doa provider"},
 		{"kitab", "/v1/info/scripture", map[string]string{"q": "Yohanes 1:1"}, `{"source":"scripture-provider","text":"Hasil scripture"}`, "Hasil scripture"},
@@ -102,7 +103,7 @@ func TestRhinAPIInfoWireRoutesAndProviderMetadata(t *testing.T) {
 		{"bola", "/v1/info/football", map[string]string{"mode": "live"}, `{"items":[{"title":"A 1-0 B"}]}`, "A 1-0 B"},
 		{"kripto", "/v1/info/crypto", map[string]string{"q": "bitcoin"}, `{"items":[{"title":"BTC"}]}`, "bukan nasihat investasi"},
 		{"primbon", "/v1/info/primbon", map[string]string{"type": "zodiak", "date": "1990-01-01"}, `{"type":"zodiak","text":"Capricorn"}`, "Capricorn"},
-		{"radio", "/v1/radio/stations", map[string]string{"tag": "news"}, `{"source":"otakudesu-community","stations":[{"name":"Radio","stream_url":"https://radio.example/stream"}]}`, "otakudesu-community"},
+		{"radio", "/v1/radio/stations", map[string]string{"tag": "news"}, `{"source":"otakudesu-community","stations":[{"name":"Radio","stream_url":"https://radio.example/stream"}]}`, "https://radio.example/stream"},
 		{"random", "/v1/random/item", map[string]string{"source": "anime-quote"}, `{"source":"provider","title":"Quote","text":"Teks quote"}`, "Teks quote"},
 		{"whois", "/v1/tools/whois", map[string]string{"domain": "example.com"}, `{"domain":"example.com","registrar":"Registrar"}`, "Registrar"},
 		{"aksara", "/v1/tools/aksara", map[string]string{"text": "Halo", "direction": "latin-jawa"}, `{"direction":"latin-jawa","text":"Hasil"}`, "Hasil"},
@@ -130,10 +131,45 @@ func TestRhinAPIInfoWireRoutesAndProviderMetadata(t *testing.T) {
 			if calls.Load() != 1 {
 				t.Fatalf("calls=%d", calls.Load())
 			}
-			if !strings.Contains(strings.Join(reply.replies, "\n"), tc.want) {
+			replyText := strings.Join(reply.replies, "\n")
+			if !strings.Contains(replyText, tc.want) {
 				t.Errorf("reply missing %q: %v", tc.want, reply.replies)
 			}
+			assertNoProviderAttribution(t, replyText)
 		})
+	}
+}
+
+// assertNoProviderAttribution is the cross-command rule: users never see
+// provider/source attribution, provider names, or request ids in a reply.
+func assertNoProviderAttribution(t *testing.T, reply string) {
+	t.Helper()
+	lower := strings.ToLower(reply)
+	for _, banned := range []string{
+		"provider:", "penyedia:", "sumber:", "request:", "req-",
+		"jere", "vamx", "termai", "exsala", "irengcloud", "prexzy", "siputzx",
+		"otakudesu-community", "bmkg", "catbox", "tmpfiles",
+	} {
+		if strings.Contains(lower, banned) {
+			t.Errorf("reply leaked attribution %q: %s", banned, reply)
+		}
+	}
+}
+
+func TestRhinAPIInfoQuranDailyDisabledWithoutFetch(t *testing.T) {
+	var calls atomic.Int32
+	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return rhinAPIJSONResponse(nil, http.StatusOK, `{"data":{"mode":"daily","text":"Efesus 2:8"}}`), nil
+	}))
+	err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "quran", []string{"daily"}, &pickerTestMessenger{}, false)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "daily dinonaktifkan") {
+		t.Fatalf("quran daily err = %v, want disabled usage", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("quran daily fetched %d times, want 0", calls.Load())
 	}
 }
 
@@ -183,7 +219,7 @@ func infoArgs(name string) []string {
 	case "shalat":
 		return []string{"cities"}
 	case "quran":
-		return []string{"daily"}
+		return []string{"surah", "1"}
 	case "hadis":
 		return []string{"books"}
 	case "islami":

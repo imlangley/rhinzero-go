@@ -79,12 +79,12 @@ func TestVideoEnhanceProviderFailureOwnerNoopStatus(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one outcome message", h.msgr.replies)
 	}
 	reply := h.msgr.replies[0]
-	for _, want := range []string{"provider gagal memproses video", "detail disembunyikan", vhdNoopStatus} {
+	for _, want := range []string{"layanan gagal memproses video", "detail disembunyikan", vhdNoopStatus} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("owner reply = %q, want %q", reply, want)
 		}
 	}
-	for _, banned := range []string{"command *vhd* gagal diproses", "credit sudah direfund", "direfund penuh", "dari 20", "refund belum berhasil"} {
+	for _, banned := range []string{"command *vhd* gagal diproses", "credit sudah direfund", "direfund penuh", "dari 20", "refund belum berhasil", "provider"} {
 		if strings.Contains(reply, banned) {
 			t.Fatalf("owner Noop reply %q must not claim a refund (%q)", reply, banned)
 		}
@@ -151,12 +151,12 @@ func TestVideoEnhanceProviderFailurePaidStatus(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one outcome message", h.msgr.replies)
 	}
 	reply := h.msgr.replies[0]
-	for _, want := range []string{"provider gagal memproses video", "credit sudah direfund penuh (20 dari 20)."} {
+	for _, want := range []string{"layanan gagal memproses video", "credit sudah direfund penuh (20 dari 20)."} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("paid reply = %q, want %q", reply, want)
 		}
 	}
-	for _, banned := range []string{"command *vhd* gagal diproses", "credit lu ga dipotong"} {
+	for _, banned := range []string{"command *vhd* gagal diproses", "credit lu ga dipotong", "provider"} {
 		if strings.Contains(reply, banned) {
 			t.Fatalf("paid reply %q must not contain %q", reply, banned)
 		}
@@ -199,8 +199,8 @@ func TestVideoEnhanceProviderFailureNotes(t *testing.T) {
 		wantCause error
 	}{
 		{"unknown-secret", http.StatusInternalServerError, `{"error":{"code":"upstream_unavailable","message":"decode failed key=fixture-key-LEAK url=https://provider.invalid?key=sk-FIXTURE","retryable":false,"outcome_unknown":true}}`, nil, "detail disembunyikan", nil},
-		{"wink", 0, "", wink, "Wink token abis", nil},
-		{"cloudflare", 524, `{"status":524,"detail":"cloudflare 524 timeout"}`, nil, "Cloudflare", nil},
+		{"wink", 0, "", wink, "kuota layanan edit video", nil},
+		{"cloudflare", 524, `{"status":524,"detail":"cloudflare 524 timeout"}`, nil, "layanan edit video timeout", nil},
 		{"stream-cut", 0, "", streamCut, "putus koneksi", nil},
 		{"transport-cause", 0, "", boom, "detail disembunyikan", boom},
 	}
@@ -284,7 +284,7 @@ func TestVideoEnhanceHTTPStatusIsSafeAndKnown524(t *testing.T) {
 		wantNote   string
 		wantErrSub string
 	}{
-		{"cloudflare524", 524, secretBody, "Cloudflare", "HTTP 524"},
+		{"cloudflare524", 524, secretBody, "layanan edit video timeout", "HTTP 524"},
 		{"json-status-400", 400, secretBody, "HTTP 400", "HTTP 400"},
 		{"other-status", 500, strings.Repeat("x", 5000), "HTTP 500", "HTTP 500"},
 		{"redirect-not-success", 302, `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`, "HTTP 302", "HTTP 302"},

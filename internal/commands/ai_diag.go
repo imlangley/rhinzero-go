@@ -206,7 +206,7 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 	readinessCard := uiCard("READINESS",
 		uiFact("Readiness", readiness),
 		uiFact("Sampel readiness", readinessAt),
-		uiFact("Provider/rate-limit", "belum diamati"),
+		uiFact("Rate-limit layanan", "belum diamati"),
 	)
 	readinessCard = uiJoin(readinessCard, uiCard("CHECK GAGAL", checkRows...))
 

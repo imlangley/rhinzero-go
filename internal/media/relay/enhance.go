@@ -139,13 +139,13 @@ func IsEnhanceComplete(ev map[string]any) bool {
 func HumanizeEnhanceError(msg string) string {
 	switch {
 	case rxWinkToken.MatchString(msg):
-		return "provider Wink token abis (sisi Termai/Meitu). bukan bug bot — coba lagi nanti."
+		return "kuota layanan edit video sedang habis. bukan bug bot — coba lagi nanti."
 	case rxCloudflare524.MatchString(msg):
-		return "provider timeout di Cloudflare (job terlalu lama). coba video lebih pendek (<30s)."
+		return "layanan edit video timeout karena prosesnya terlalu lama. coba video lebih pendek (<30s)."
 	case rxStreamCut.MatchString(msg):
-		return "biasanya provider putus koneksi di job panjang / antrean. coba video pendek."
+		return "layanan edit video putus koneksi di job panjang / antrean. coba video pendek."
 	default:
-		return "provider gagal memproses video (detail disembunyikan). coba video pendek / lagi nanti."
+		return "layanan gagal memproses video (detail disembunyikan). coba video pendek / lagi nanti."
 	}
 }
 

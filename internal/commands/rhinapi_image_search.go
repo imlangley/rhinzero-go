@@ -120,10 +120,10 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 			}
 			var apiErr *rhinapi.Error
 			if errors.As(err, &apiErr) && apiErr.Code == "not_found" {
-				return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", source)}
+				return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
 			}
 			cc.MarkMediaFailed()
-			return fmt.Errorf("carigambar: %w", err)
+			return providerFailureNote("carigambar", fmt.Errorf("carigambar: %w", err))
 		}
 		trimmed := bytes.TrimSpace(data.Items)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '[' {
@@ -137,7 +137,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		}
 		results := carigambarResults(source, items, q.Amount)
 		if len(results) == 0 {
-			return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", source)}
+			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
 		}
 
 		// The service reports an actual end; a full-looking page must not offer
@@ -158,7 +158,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		cc.MarkNoRetry()
 		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Cari Gambar "+source, q.Text,
 			results, 0, pager, hasNext, 0); err != nil {
-			return fmt.Errorf("carigambar: %w", err)
+			return providerFailureNote("carigambar", fmt.Errorf("carigambar: %w", err))
 		}
 		return nil
 	}

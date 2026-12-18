@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -203,14 +204,14 @@ func (g *rhinAPIGameData) gameCatalogCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		args := strings.Fields(strings.TrimSpace(cc.Envelope.RawArgs))
 		if len(args) == 0 {
-			return g.showPicker(ctx, cc, "SUMBER GAME", gameDataCatalogSources, "kataloggame")
+			return g.showPicker(ctx, cc, "KATALOG GAME", gameDataCatalogSources, "kataloggame")
 		}
 		if err := g.ready(ctx); err != nil {
 			return err
 		}
 		source := strings.ToLower(args[0])
 		if !containsGameDataValue(gameDataCatalogSources, source) {
-			return &dispatch.UsageError{Message: "sumber kataloggame: " + strings.Join(gameDataCatalogSources, "/")}
+			return &dispatch.UsageError{Message: "pilihan kataloggame: " + strings.Join(gameDataCatalogSources, "/")}
 		}
 		q, platform, err := gameDataQuery(args[1:], gameDataPlatforms)
 		if err != nil {
@@ -317,7 +318,7 @@ func (g *rhinAPIGameData) fetch(ctx context.Context, route string, params url.Va
 	// transport/body-limit failure keeps its typed cause through %w.
 	meta, err := client.Get(ctx, route, params, gameDataMaxBody, &out)
 	if err != nil {
-		return out, meta, fmt.Errorf("game data %s: %w", route, err)
+		return out, meta, providerFailureNote("data game", fmt.Errorf("game data %s: %w", route, err))
 	}
 	if len(out.Items) == 0 {
 		return out, meta, &dispatch.UsageError{Message: "tidak ada data untuk query itu"}
@@ -347,6 +348,7 @@ func (g *rhinAPIGameData) render(ctx context.Context, cc *dispatch.CommandContex
 }
 
 func gameDataPages(heading string, resp gameDataResponse, provider, fieldKey string) []RhinAPIPage {
+	_ = provider // provider identity stays in logs, never in user cards
 	allowed := gameDataFieldsAllowed[fieldKey]
 	var pages []RhinAPIPage
 	var rows []string
@@ -357,9 +359,6 @@ func gameDataPages(heading string, resp gameDataResponse, provider, fieldKey str
 		body := uiCard(heading, rows...)
 		pages = append(pages, RhinAPIPage{Body: body})
 		rows = nil
-	}
-	if provider != "" {
-		rows = append(rows, uiFact("Sumber", gameDataClean(provider, gameDataMaxValue)))
 	}
 	for i, item := range resp.Items {
 		candidate := gameDataItemRow(i+1, item, allowed)
@@ -383,38 +382,170 @@ func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
 		title = gameDataClean(item.ID, 160)
 	}
 	row := uiItem(fmt.Sprintf("%d. %s", n, title))
-	if subtitle := gameDataClean(item.Subtitle, 200); subtitle != "" {
-		row += " " + clampRunes(subtitle, 160)
+	seenValues := map[string]bool{}
+	if title != "" {
+		seenValues[strings.ToLower(strings.TrimSpace(title))] = true
+	}
+	addRowFact := func(label, value string) {
+		key := strings.ToLower(strings.TrimSpace(value))
+		if key == "" || rhinapiPlaceholderValue(value) || seenValues[key] {
+			return
+		}
+		seenValues[key] = true
+		row += "\n  " + uiFact(label, clampRunes(value, 160))
+	}
+	if subtitle := gameDataClean(decodeProviderText(item.Subtitle), 220); subtitle != "" && subtitle != title {
+		row += "\n  " + uiFact("Deskripsi", gameDataTrimWords(subtitle, 180))
+	}
+	fieldValues := make(map[string]string, len(item.Fields))
+	for _, f := range item.Fields {
+		fieldValues[strings.ToLower(strings.TrimSpace(f.Key))] = f.Value
+	}
+	typeDuplicated := false
+	if t := strings.ToLower(strings.TrimSpace(item.Type)); t != "" {
+		for _, v := range fieldValues {
+			if strings.ToLower(strings.TrimSpace(v)) == t {
+				typeDuplicated = true
+				break
+			}
+		}
 	}
 	for _, fact := range []struct{ label, value string }{
-		{"jenis", item.Type}, {"rating", item.Rating}, {"grup", item.Day},
+		{"Jenis", item.Type}, {"Peringkat", item.Rating}, {"Grup", item.Day},
 	} {
-		if value := gameDataClean(fact.value, gameDataMaxValue); !rhinapiPlaceholderValue(value) {
-			row += "\n  " + uiFact(fact.label, clampRunes(value, 160))
+		if fact.label == "Jenis" && typeDuplicated {
+			continue
+		}
+		if value := gameDataClean(fact.value, gameDataMaxValue); value != "" {
+			addRowFact(fact.label, value)
 		}
 	}
 	shown := 0
-	for _, f := range item.Fields {
+	order := allowed
+	if len(order) == 0 {
+		order = make([]string, 0, len(fieldValues))
+		for key := range fieldValues {
+			order = append(order, key)
+		}
+		sort.Strings(order)
+	}
+	seen := map[string]bool{}
+	for _, key := range order {
+		lk := strings.ToLower(strings.TrimSpace(key))
+		if seen[lk] {
+			continue
+		}
+		seen[lk] = true
 		if shown >= gameDataMaxFields {
 			break
 		}
-		if !containsGameDataValue(allowed, f.Key) {
+		value, ok := fieldValues[lk]
+		if !ok {
 			continue
 		}
-		value := gameDataClean(f.Value, gameDataMaxValue)
+		value = gameDataFieldPretty(lk, lk, gameDataClean(decodeProviderText(value), gameDataMaxValue))
 		if rhinapiPlaceholderValue(value) {
 			continue
 		}
-		row += "\n  " + uiFact(f.Key, clampRunes(value, 160))
-		shown++
+		before := len(row)
+		addRowFact(gameDataFieldLabel(lk), value)
+		if len(row) > before {
+			shown++
+		}
 	}
 	if u := gameDataClean(item.URL, gameDataMaxURL); u != "" && gameDataPublicURL(u) {
-		row += "\n  " + uiFact("URL", u)
+		row += "\n  " + uiFact("Tautan", u)
 	}
 	if poster := gameDataClean(item.Poster, gameDataMaxURL); poster != "" && gameDataPublicURL(poster) {
 		row += "\n  " + uiFact("Poster", poster)
 	}
 	return row
+}
+
+func gameDataFieldLabel(key string) string {
+	labels := map[string]string{
+		"roles": "Peran", "lanes": "Lane", "win_rate": "Win rate", "pick_rate": "Pick rate",
+		"ban_rate": "Ban rate", "damage": "Damage", "category": "Kategori", "score": "Skor",
+		"types": "Tipe", "abilities": "Kemampuan", "height": "Tinggi", "weight": "Berat",
+		"base_experience": "Pengalaman dasar", "stats": "Statistik",
+		"race": "Ras", "affiliation": "Afiliasi", "gender": "Gender", "ki": "Ki", "maxki": "Ki maksimum",
+		"platforms": "Platform", "end_date": "Berakhir", "worth": "Nilai", "type": "Tipe",
+		"status": "Status", "users": "Pengguna", "genre": "Genre", "platform": "Platform",
+		"release_date": "Rilis", "publisher": "Penerbit", "developer": "Pengembang",
+	}
+	if label, ok := labels[strings.ToLower(strings.TrimSpace(key))]; ok {
+		return label
+	}
+	key = strings.ReplaceAll(key, "_", " ")
+	if key == "" {
+		return "Keterangan"
+	}
+	r := []rune(key)
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
+}
+
+func gameDataFieldPretty(_ string, key, value string) string {
+	switch key {
+	case "stats":
+		parts := strings.Split(value, ",")
+		for i, part := range parts {
+			parts[i] = gameDataStatLabel(strings.TrimSpace(part))
+		}
+		return strings.Join(parts, ", ")
+	case "abilities", "types", "genre", "platforms":
+		parts := strings.Split(value, ",")
+		for i, part := range parts {
+			part = strings.TrimSpace(part)
+			if key == "abilities" {
+				part = strings.ReplaceAll(part, "-", " ")
+			}
+			parts[i] = part
+		}
+		return strings.Join(parts, ", ")
+	case "height":
+		if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && f > 0 {
+			return strconv.FormatFloat(f/10, 'f', -1, 64) + " m"
+		}
+	case "weight":
+		if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && f > 0 {
+			return strconv.FormatFloat(f/10, 'f', -1, 64) + " kg"
+		}
+	}
+	return value
+}
+
+func gameDataStatLabel(stat string) string {
+	switch strings.ToLower(strings.TrimSpace(stat)) {
+	case "hp":
+		return "HP"
+	case "attack":
+		return "Serangan"
+	case "defense":
+		return "Pertahanan"
+	case "special-attack":
+		return "Serangan spesial"
+	case "special-defense":
+		return "Pertahanan spesial"
+	case "speed":
+		return "Kecepatan"
+	}
+	return stat
+}
+
+// gameDataTrimWords clips on a word boundary with an ellipsis so provider
+// descriptions never end mid-word like "c...".
+func gameDataTrimWords(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	cut := r[:max]
+	if i := strings.LastIndex(string(cut), " "); i > max/2 {
+		cut = []rune(string(cut)[:i])
+	}
+	return strings.TrimRight(string(cut), " ,.;:") + "..."
 }
 
 // gameDataClean bounds text by runes so UTF-8 is never cut mid-character.

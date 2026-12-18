@@ -90,7 +90,7 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 			Description: "Upload media jadi link", Handler: u.uploadCmd("catbox")},
 		{Name: "tmpfile", Aliases: []string{"tmpfiles"}, Category: "utility",
 			Description: "Upload media jadi link", Handler: u.uploadCmd("tmpfiles")},
-		{Name: "emojimix", Category: "media",
+		{Name: "emojimix", Hidden: true, Category: "media",
 			Description: "Gabungin dua emoji jadi sticker", Handler: u.emojiMixCmd()},
 		{Name: "gtts", Category: "utility",
 			Description: "Teks jadi suara (Google TTS)", Handler: u.ttsCmd()},
@@ -213,8 +213,7 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("%s upload: %w", provider, err)
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("%s\nprovider: %s", res.URL, uploadProviderLabel(res.Provider)))
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, res.URL)
 	}
 }
 
@@ -255,19 +254,19 @@ func rhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, 
 		if errors.Is(err, rhinapi.ErrNotConfigured) {
 			return uploadResult{}, &dispatch.UsageError{Message: uploadUnavailableHint}
 		}
-		return uploadResult{}, err
+		return uploadResult{}, uploadFailureNote(err)
 	}
 	rawURL := strings.TrimSpace(payload.URL)
 	if rawURL == "" {
-		return uploadResult{}, errors.New("upload: layanan tidak mengembalikan URL")
+		return uploadResult{}, uploadFailureNote(errors.New("upload: layanan tidak mengembalikan URL"))
 	}
 	cleaned, err := validatePublicToolURL(ctx, deps.ProviderLookup, rawURL)
 	if err != nil {
-		return uploadResult{}, fmt.Errorf("upload: hasil provider tidak valid: %w", err)
+		return uploadResult{}, uploadFailureNote(fmt.Errorf("upload: hasil provider tidak valid: %w", err))
 	}
 	parsed, err := url.Parse(cleaned)
 	if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
-		return uploadResult{}, errors.New("upload: hasil provider bukan URL HTTPS publik")
+		return uploadResult{}, uploadFailureNote(errors.New("upload: hasil provider bukan URL HTTPS publik"))
 	}
 	return uploadResult{
 		URL:      cleaned,
@@ -275,14 +274,6 @@ func rhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, 
 		Filename: strings.TrimSpace(payload.Filename),
 		Size:     payload.Size,
 	}, nil
-}
-
-func uploadProviderLabel(provider string) string {
-	provider = strings.TrimSpace(provider)
-	if provider == "" {
-		return "unknown"
-	}
-	return provider
 }
 
 func isHTTPSPublicURL(raw string) bool {
@@ -702,20 +693,31 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 			}
 			// Preserve transport/context/bad-envelope/service errors and their
 			// cause chain instead of masking them as "not found".
-			return err
+			return providerFailureNote("lirik", err)
 		}
-		m, s := t.TrackLength/60, t.TrackLength%60
-		var b strings.Builder
-		card := uiCard("LIRIK",
-			uiFact("Judul", orDash(t.TrackName)),
-			uiFact("Penyanyi", t.ArtistName),
-			uiFact("Album", t.AlbumName),
-			uiFact("Rilis", t.FirstReleaseDate),
-			uiFact("Durasi", fmt.Sprintf("%d:%02d", m, s)),
-			uiFact("URL", t.TrackShareURL),
-		)
-		b.WriteString(uiJoin(card, truncate(t.Lyrics, 6000)))
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b.String())
+		var rows []string
+		if v := strings.TrimSpace(decodeProviderText(t.TrackName)); v != "" {
+			rows = append(rows, uiFact("Judul", v))
+		}
+		if v := strings.TrimSpace(decodeProviderText(t.ArtistName)); v != "" {
+			rows = append(rows, uiFact("Penyanyi", v))
+		}
+		if v := strings.TrimSpace(decodeProviderText(t.AlbumName)); v != "" {
+			rows = append(rows, uiFact("Album", v))
+		}
+		if v := strings.TrimSpace(t.FirstReleaseDate); v != "" {
+			rows = append(rows, uiFact("Rilis", v))
+		}
+		if t.TrackLength > 0 {
+			rows = append(rows, uiFact("Durasi", fmt.Sprintf("%d:%02d", t.TrackLength/60, t.TrackLength%60)))
+		}
+		if v := strings.TrimSpace(t.TrackShareURL); v != "" && isHTTPSPublicURL(v) {
+			rows = append(rows, uiFact("URL", v))
+		}
+		card := uiCard("LIRIK", rows...)
+		lyrics := truncate(decodeProviderText(t.Lyrics), 6000)
+		b := uiJoin(card, lyrics)
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b)
 	}
 }
 

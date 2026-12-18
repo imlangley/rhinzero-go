@@ -309,7 +309,7 @@ var setHubCategories = []setHubCategory{
 		{key: "max_tool_rounds"}, {key: "compaction_token_threshold"},
 		{key: "max_history_tokens"}, {key: "recent_messages_after_compact"},
 	}, hint: func(string) string {
-		return "Berlaku pada giliran AI berikutnya. Model, provider dan environment tidak berubah; 0 mengembalikan default."
+		return "Berlaku pada giliran AI berikutnya. Model dan environment tidak berubah; 0 mengembalikan default."
 	}},
 	{id: "grup", title: "Grup", items: []setHubItem{
 		{label: "Welcome/leave", key: "setwelcome"},
@@ -556,7 +556,7 @@ func (dp *Deps) sendAITuningPicker(ctx context.Context, cc *dispatch.CommandCont
 		uiCard("PENGATURAN AI",
 			uiItem(uiFact(option.label, current)),
 			uiItem(fmt.Sprintf("Rentang %d–%d; 0 = default.", option.min, option.max))),
-		uiNote("Berlaku pada giliran AI berikutnya. Model, provider dan environment tidak berubah."),
+		uiNote("Berlaku pada giliran AI berikutnya. Model dan environment tidak berubah."),
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		rows := make([]interactive.ListRow, 0, len(option.choices)+2)
@@ -855,10 +855,10 @@ func (dp *Deps) setChIDFromLink(ctx context.Context, cc *dispatch.CommandContext
 	}
 	jid, err := types.ParseJID(strings.TrimSpace(info.JID))
 	if err != nil || jid.Server != types.NewsletterServer || jid.User == "" {
-		return &dispatch.UsageError{Message: "provider tidak mengembalikan id channel yang valid. Konfigurasi tidak diubah."}
+		return &dispatch.UsageError{Message: "layanan tidak mengembalikan id channel yang valid. Konfigurasi tidak diubah."}
 	}
 	if strings.TrimSpace(info.Name) == "" {
-		return &dispatch.UsageError{Message: "provider tidak mengembalikan nama channel. Konfigurasi tidak diubah."}
+		return &dispatch.UsageError{Message: "layanan tidak mengembalikan nama channel. Konfigurasi tidak diubah."}
 	}
 	serverID := 0
 	if len(parts) == 3 {

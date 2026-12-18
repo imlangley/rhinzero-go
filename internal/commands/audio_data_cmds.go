@@ -144,11 +144,11 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 			}
 			if !durableUploadProvider(res.Provider) {
 				cc.MarkMediaFailed()
-				return fmt.Errorf("setdata audio upload: provider %s tidak menjamin link permanen", uploadProviderLabel(res.Provider))
+				return errors.New("setdata audio upload: layanan upload tidak menjamin link permanen")
 			}
 			if !isHTTPSPublicURL(res.URL) {
 				cc.MarkMediaFailed()
-				return errors.New("setdata audio upload: hasil provider bukan URL HTTPS publik")
+				return errors.New("setdata audio upload: layanan tidak mengembalikan URL HTTPS publik")
 			}
 			audioURL = res.URL
 		}

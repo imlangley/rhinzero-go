@@ -121,7 +121,7 @@ func TestRhinAPIGameDataModesAndSources(t *testing.T) {
 func TestRhinAPIGameDataNoArgPickerFree(t *testing.T) {
 	for _, tc := range []struct{ command, raw, want string }{
 		{"mlbb", "", "MODE MLBB"},
-		{"kataloggame", "", "SUMBER GAME"},
+		{"kataloggame", "", "KATALOG GAME"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			deps, _ := gameDataDeps(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -305,11 +305,13 @@ func TestRhinAPIGameDataNoRawJSONDump(t *testing.T) {
 	if strings.Contains(got, "rahasia") || strings.Contains(got, "{") || strings.Contains(got, `"win_rate"`) {
 		t.Fatalf("raw/unknown field dumped: %s", got)
 	}
-	if !strings.Contains(got, "win_rate: 0.53") || !strings.Contains(got, "pick_rate: 12") {
+	if !strings.Contains(got, "Win rate: 0.53") || !strings.Contains(got, "Pick rate: 12") {
 		t.Fatalf("typed provider fields missing: %s", got)
 	}
-	if !strings.Contains(got, "Sumber: jere") {
-		t.Fatalf("actual provider attribution missing: %s", got)
+	for _, banned := range []string{"Sumber:", "Penyedia:", "jere", "provider:"} {
+		if strings.Contains(got, banned) {
+			t.Fatalf("provider attribution leaked %q: %s", banned, got)
+		}
 	}
 }
 

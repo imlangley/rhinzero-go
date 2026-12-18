@@ -272,8 +272,8 @@ func TestTermaiCDNUsesRhinAPIWithoutLegacyKey(t *testing.T) {
 		t.Fatalf("upload request path=%q query=%q, want /v1/tools/tourl without key query", gotPath, gotQuery)
 	}
 	out := msgr.replies[len(msgr.replies)-1]
-	if !strings.Contains(out, "https://93.184.216.34/f/x.png") || !strings.Contains(out, "tmpfiles") {
-		t.Fatalf("reply = %q, want URL + actual provider", out)
+	if !strings.Contains(out, "https://93.184.216.34/f/x.png") || strings.Contains(strings.ToLower(out), "tmpfiles") || strings.Contains(strings.ToLower(out), "provider") {
+		t.Fatalf("reply = %q, want URL without provider attribution", out)
 	}
 }
 

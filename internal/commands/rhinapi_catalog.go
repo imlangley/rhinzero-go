@@ -442,11 +442,11 @@ func (c *catalogDomain) handler(deps *Deps) dispatch.HandlerFunc {
 		if !ok {
 			return &dispatch.UsageError{Message: prefix + c.command + " tidak punya operasi " + clampRunes(name, 32) + ".\n" + c.usageHint(prefix)}
 		}
-		req, err := parseCatalogArgs(prefix, op, tokens[1:])
+		req, err := parseCatalogArgs(prefix+c.command+" ", op, tokens[1:])
 		if err != nil {
 			return err
 		}
-		return c.runOp(ctx, cc, deps, prefix, op, req)
+		return c.runOp(ctx, cc, deps, prefix+c.command+" ", op, req)
 	}
 }
 
@@ -598,7 +598,7 @@ func catalogFetchError(err error, prefix, opName string) error {
 	case errors.Is(err, rhinapi.ErrNotConfigured):
 		return &dispatch.UsageError{Message: "RhinAPI belum terkonfigurasi."}
 	default:
-		return err // typed 429 / transport keep their cause
+		return providerFailureNote("katalog", err)
 	}
 }
 
@@ -735,11 +735,18 @@ type catalogPaginator struct {
 	title    string
 	header   []string
 	segments []catalogSegment
+	// maxBody optionally caps one page below the picker hard limit; long link
+	// lists (e.g. comic chapter pages) use it to paginate instead of one dump.
+	maxBody int
 }
 
 func (p catalogPaginator) pages() ([]RhinAPIPage, error) {
 	if len(p.segments) == 0 {
 		p.segments = []catalogSegment{{text: "- tidak ada hasil"}}
+	}
+	limit := p.maxBody
+	if limit <= 0 || limit > rhinapiPickMaxBody {
+		limit = rhinapiPickMaxBody
 	}
 	body := func(rows []string) string { return uiCard(p.title, rows...) }
 	var pages []RhinAPIPage
@@ -747,12 +754,12 @@ func (p catalogPaginator) pages() ([]RhinAPIPage, error) {
 	choices := make([]RhinAPIChoice, 0, rhinapiPickMaxChoices)
 	for _, seg := range p.segments {
 		trial := append(append([]string(nil), rows...), seg.text)
-		if utf8.RuneCountInString(body(trial)) > rhinapiPickMaxBody || len(choices) >= rhinapiPickMaxChoices {
+		if utf8.RuneCountInString(body(trial)) > limit || len(choices) >= rhinapiPickMaxChoices {
 			pages = append(pages, RhinAPIPage{Body: body(rows), Choices: append([]RhinAPIChoice(nil), choices...)})
 			rows = append([]string(nil), p.header...)
 			choices = choices[:0]
 			trial = append(append([]string(nil), rows...), seg.text)
-			if utf8.RuneCountInString(body(trial)) > rhinapiPickMaxBody {
+			if utf8.RuneCountInString(body(trial)) > limit {
 				return nil, errors.New("rhinapi catalog: baris terlalu besar untuk satu halaman")
 			}
 		}
@@ -781,12 +788,18 @@ func (c *catalogDomain) deliver(ctx context.Context, cc *dispatch.CommandContext
 }
 
 func catalogHeader(op catalogOp, meta rhinapi.Meta, flags map[string]string) []string {
-	rows := []string{uiFact("Operasi", op.name)}
-	if provider := strings.TrimSpace(meta.Provider); provider != "" {
-		rows = append(rows, uiFact("Penyedia", provider))
+	_ = meta // provider identity stays in logs, never in user cards
+	rows := []string{uiFact("Operasi", catalogOperationLabel(op.name))}
+	// List pages keep their query context; detail pages render the real facts
+	// in the body, so echoing --id/--title/--source here only duplicates them.
+	if op.kind != catRenderList {
+		return rows
 	}
 	keys := make([]string, 0, len(flags))
 	for k := range flags {
+		if k == "id" || k == "url" || k == "source" {
+			continue
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
@@ -794,6 +807,19 @@ func catalogHeader(op catalogOp, meta rhinapi.Meta, flags map[string]string) []s
 		rows = append(rows, uiFact(catalogLabel(k), flags[k]))
 	}
 	return rows
+}
+
+func catalogOperationLabel(name string) string {
+	labels := map[string]string{
+		"search": "Cari", "latest": "Terbaru", "schedule": "Jadwal", "list": "Daftar",
+		"detail": "Detail", "episode": "Episode", "batch": "Batch", "sources": "Sumber",
+		"chapter": "Chapter", "trailer": "Trailer", "trending": "Trending",
+		"recommended": "Rekomendasi",
+	}
+	if label, ok := labels[name]; ok {
+		return label
+	}
+	return name
 }
 
 func catalogLabel(k string) string {
@@ -806,6 +832,39 @@ func catalogLabel(k string) string {
 		return v
 	}
 	return k
+}
+
+// catalogFieldLabel maps provider field keys to Indonesian labels; raw
+// snake_case keys never reach a user card.
+func catalogFieldLabel(k string) string {
+	labels := map[string]string{
+		"source": "Sumber", "title": "Judul", "episode": "Episode", "posted_at": "Diterbitkan",
+		"published_at": "Diterbitkan", "year": "Tahun", "rating": "Rating", "status": "Status",
+		"type": "Jenis", "genres": "Genre", "total_episodes": "Total episode",
+		"total_chapters": "Total chapter", "release_date": "Rilis", "aired": "Tayang",
+		"duration": "Durasi", "studio": "Studio", "author": "Penulis", "artist": "Artis",
+		"album": "Album", "score": "Skor", "synonyms": "Nama lain", "description": "Deskripsi",
+		"license": "Lisensi", "poster": "Poster", "url": "Tautan", "youtube_id": "YouTube ID", "matched_title": "Judul cocok",
+	}
+	if v, ok := labels[strings.ToLower(strings.TrimSpace(k))]; ok {
+		return v
+	}
+	key := strings.ReplaceAll(strings.TrimSpace(k), "_", " ")
+	if key == "" {
+		return "Keterangan"
+	}
+	r := []rune(key)
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
+}
+
+// catalogDuplicateFieldKeys are already rendered by the typed body renderer;
+// appending them again only produces raw duplicate lines.
+var catalogDuplicateFieldKeys = map[string]bool{
+	"id": true, "title": true, "source": true, "episode": true, "url": true,
+	"poster": true, "chapter": true, "platform": true, "season": true, "status": true,
+	"youtube_id": true, "youtube_url": true, "matched_title": true, "type": true,
+	"name": true, "provider": true, "server": true, "number": true,
 }
 
 func catalogSecretKey(k string) bool {
@@ -822,17 +881,18 @@ func catalogAppendFields(p *catalogPaginator, f catalogFields) {
 	}
 	keys := make([]string, 0, len(f))
 	for k := range f {
-		if !catalogSecretKey(k) {
-			keys = append(keys, k)
+		if catalogSecretKey(k) || catalogDuplicateFieldKeys[strings.ToLower(strings.TrimSpace(k))] {
+			continue
 		}
+		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		v := strings.TrimSpace(f[k].String())
+		v := strings.TrimSpace(decodeProviderText(f[k].String()))
 		if rhinapiPlaceholderValue(v) {
 			continue
 		}
-		p.segments = append(p.segments, catalogSegment{text: "  " + k + ": " + v})
+		p.segments = append(p.segments, catalogSegment{text: "  " + uiFact(catalogFieldLabel(k), clampRunes(v, 300))})
 	}
 }
 
@@ -984,7 +1044,7 @@ func catalogMirrorSegments(mirrors []catalogMirror) []catalogSegment {
 	return out
 }
 
-const catalogLinkNote = "_Tautan berasal dari penyedia; bot tidak mengunduh atau memutar otomatis._"
+const catalogLinkNote = "_Tautan eksternal; bot tidak mengunduh atau memutar otomatis._"
 
 // --- renderers ---------------------------------------------------------
 
@@ -997,16 +1057,20 @@ func (c *catalogDomain) listPage(op catalogOp, meta rhinapi.Meta, flags map[stri
 	for _, it := range data.Items {
 		title := it.Title.String()
 		row := "- " + catalogFirstNonEmpty(title, "(tanpa judul)")
-		if ep := it.Episode.String(); ep != "" {
-			row += " · Eps " + ep
+		if ep := strings.TrimSpace(it.Episode.String()); ep != "" {
+			if strings.HasPrefix(strings.ToLower(ep), "episode") {
+				row += " · " + ep
+			} else {
+				row += " · Eps " + ep
+			}
 		}
-		if typ := it.Type.String(); typ != "" {
-			row += " · " + typ
+		if typ := strings.TrimSpace(it.Type.String()); typ != "" {
+			row += " · " + infoTitleCase(strings.ReplaceAll(typ, "_", " "))
 		}
-		if rating := it.Rating.String(); rating != "" {
+		if rating := strings.TrimSpace(it.Rating.String()); rating != "" {
 			row += " · ★" + rating
 		}
-		if day := it.Day.String(); day != "" {
+		if day := strings.TrimSpace(it.Day.String()); day != "" {
 			row += " · " + day
 		}
 		var choice *RhinAPIChoice
@@ -1016,11 +1080,8 @@ func (c *catalogDomain) listPage(op catalogOp, meta rhinapi.Meta, flags map[stri
 			}
 		}
 		p.segments = append(p.segments, catalogSegment{text: row, choice: choice})
-		if seg, ok := catalogLinkSegment("URL", it.URL.String()); ok {
+		if seg, ok := catalogLinkSegment("Tautan", it.URL.String()); ok {
 			p.segments = append(p.segments, seg)
-		}
-		if id := strings.TrimSpace(it.ID.String()); id != "" {
-			p.segments = append(p.segments, catalogSegment{text: "  id: " + id})
 		}
 		catalogAppendFields(&p, it.Fields)
 	}
@@ -1111,11 +1172,18 @@ func (c *catalogDomain) animeEpisodePage(op catalogOp, meta rhinapi.Meta, flags 
 
 func (c *catalogDomain) animeBatchPage(op catalogOp, meta rhinapi.Meta, flags map[string]string, d catalogAnimeBatch) catalogPaginator {
 	p := catalogPaginator{title: c.title, header: catalogHeader(op, meta, flags)}
-	for _, fact := range [][2]string{{"Judul", d.Title.String()}, {"ID", d.ID.String()}, {"ID anime", d.AnimeID.String()}} {
-		if fact[1] != "" {
-			p.segments = append(p.segments, catalogSegment{text: uiFact(fact[0], fact[1])})
+	seen := map[string]bool{}
+	addFact := func(label, value string) {
+		value = strings.TrimSpace(decodeProviderText(value))
+		if value == "" || rhinapiPlaceholderValue(value) || seen[value] {
+			return
 		}
+		seen[value] = true
+		p.segments = append(p.segments, catalogSegment{text: uiFact(label, value)})
 	}
+	addFact("Judul", d.Title.String())
+	addFact("ID anime", d.AnimeID.String())
+	addFact("ID", d.ID.String())
 	if seg, ok := catalogLinkSegment("Anime", d.AnimeURL.String()); ok {
 		p.segments = append(p.segments, seg)
 	}
@@ -1142,8 +1210,10 @@ func (c *catalogDomain) animeBatchPage(op catalogOp, meta rhinapi.Meta, flags ma
 
 func (c *catalogDomain) animeSourcesPage(op catalogOp, meta rhinapi.Meta, flags map[string]string, d catalogAnimeSources) catalogPaginator {
 	p := catalogPaginator{title: c.title, header: catalogHeader(op, meta, flags)}
-	if d.Source.String() != "" {
-		p.segments = append(p.segments, catalogSegment{text: uiFact("Sumber", d.Source.String())})
+	for _, pair := range [][2]string{{"Judul", flags["title"]}, {"Episode", flags["episode"]}} {
+		if v := strings.TrimSpace(decodeProviderText(pair[1])); v != "" {
+			p.segments = append(p.segments, catalogSegment{text: uiFact(pair[0], v)})
+		}
 	}
 	p.segments = append(p.segments, catalogMirrorSegments(d.Items)...)
 	catalogAppendFields(&p, d.Fields)
@@ -1240,14 +1310,24 @@ func catalogComicChapterNumber(ch catalogRef) string {
 
 func (c *catalogDomain) comicChapterPage(op catalogOp, meta rhinapi.Meta, flags map[string]string, d catalogComicChapter) catalogPaginator {
 	p := catalogPaginator{title: c.title, header: catalogHeader(op, meta, flags)}
-	for _, fact := range [][2]string{
-		{"Judul", d.Title.String()}, {"Komik", d.ComicSlug.String()},
-		{"Chapter", d.Chapter.String()}, {"ID", d.ID.String()},
-	} {
-		if fact[1] != "" {
-			p.segments = append(p.segments, catalogSegment{text: uiFact(fact[0], fact[1])})
-		}
+	if len(d.Pages) > 20 {
+		// Long chapter link lists paginate instead of dumping dozens of URLs
+		// into one WhatsApp bubble.
+		p.maxBody = 2000
 	}
+	seen := map[string]bool{}
+	addFact := func(label, value string) {
+		value = strings.TrimSpace(decodeProviderText(value))
+		if value == "" || rhinapiPlaceholderValue(value) || seen[value] {
+			return
+		}
+		seen[value] = true
+		p.segments = append(p.segments, catalogSegment{text: uiFact(label, value)})
+	}
+	addFact("Judul", d.Title.String())
+	addFact("Chapter", d.Chapter.String())
+	addFact("ID", d.ID.String())
+	addFact("Komik", d.ComicSlug.String())
 	for i, page := range d.Pages {
 		label := fmt.Sprintf("Halaman %d", i+1)
 		if seg, ok := catalogLinkSegment(label, page.String()); ok {

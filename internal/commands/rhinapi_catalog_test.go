@@ -435,8 +435,13 @@ func TestCatalogUnsafeIDTextOnlyAndAttribution(t *testing.T) {
 		t.Fatalf("choices = %d, want 1 (unsafe row must not be offered)", len(rows))
 	}
 	body := strings.Join(h.bodies(), "\n")
-	if !strings.Contains(body, "unit-test") {
-		t.Errorf("body missing provider attribution: %q", body)
+	if !strings.Contains(body, "https://example.invalid/b") {
+		t.Errorf("body missing result link: %q", body)
+	}
+	for _, banned := range []string{"unit-test", "provider", "penyedia", "sumber", "req-"} {
+		if strings.Contains(strings.ToLower(body), banned) {
+			t.Errorf("body leaked attribution %q: %q", banned, body)
+		}
 	}
 	if !strings.Contains(body, "https://example.invalid/a") {
 		t.Errorf("unsafe URL should still be shown as text: %q", body)

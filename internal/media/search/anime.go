@@ -179,7 +179,7 @@ func AnimeCaption(match AnimeMatch) string {
 	if filename == "" {
 		filename = "Unknown"
 	}
-	return fmt.Sprintf("╭─ *ANIME FOUND*\n│ Episode: %s\n│ Similarity: %.2f%%\n│ Source: %s\n│ Preview Video: `%s`\n│ Anilist Link: `%s`\n╰─",
+	return fmt.Sprintf("╭─ *ANIME FOUND*\n│ Episode: %s\n│ Similarity: %.2f%%\n│ File: %s\n│ Preview Video: `%s`\n│ Anilist Link: `%s`\n╰─",
 		episode, match.Similarity*100, filename, match.Video, anilistLink(match.Anilist))
 }
 

@@ -497,7 +497,8 @@ func failProvider(cc *dispatch.CommandContext, label, reason string, err error) 
 		return unavailable(reason)
 	}
 	cc.MarkMediaFailed()
-	return fmt.Errorf("%s: %w", label, err)
+	wrapped := fmt.Errorf("%s: %w", label, err)
+	return providerFailureNote("pencarian gambar", wrapped)
 }
 
 // ready reports whether the provider client and media messenger are wired.
@@ -959,7 +960,7 @@ func (sc *searchCmds) imageResults(
 	if len(results) == 0 {
 		// A real, succeeded query with zero hits is an honest no-work outcome;
 		// the frame is refunded and the single hint explains it.
-		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
+		return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
 	}
 	// hasNext is "more MAY exist": a full last page looks identical to a full
 	// page with a successor because these APIs expose no total. A proven-more
@@ -970,7 +971,8 @@ func (sc *searchCmds) imageResults(
 	if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, args.Text, results, 0, searchPager{
 		text: args.Text, amount: args.Amount, page: args.Page,
 	}, len(results) >= args.Amount, 0); err != nil {
-		return fmt.Errorf("%s: %w", title, err)
+		cc.MarkMediaFailed()
+		return providerFailureNote("pengiriman gambar", fmt.Errorf("%s: %w", title, err))
 	}
 	return nil
 }
@@ -1018,13 +1020,13 @@ func (sc *searchCmds) randomResults(
 		if continuation {
 			return &dispatch.UsageError{Message: "ga ada gambar baru yang belum dikirim, coba lagi nanti ya."}
 		}
-		return &dispatch.UsageError{Message: fmt.Sprintf("ga nemu gambar yang cocok di %s.", title)}
+		return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
 	}
 	sent, _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
 		text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
 	}, len(results) >= q.Amount, 0)
 	if err != nil {
-		return fmt.Errorf("%s: %w", title, err)
+		return providerFailureNote("pengiriman gambar", fmt.Errorf("%s: %w", title, err))
 	}
 	if sent == len(results) {
 		urls := make([]string, 0, len(results))
@@ -1630,16 +1632,16 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 			// NSFW is private-only in code. A group request is refused before any
 			// roster lookup, consent prompt or provider call, even for an admin.
 			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "Danbooru NSFW cuma bisa di private chat, bukan di grup."}
+				return &dispatch.UsageError{Message: "Mode NSFW cuma bisa di private chat, bukan di grup."}
 			}
 			// v1 search.js:949 gates private use to owner/admin. The route is not
 			// AdminOnly, so cc.IsGroupAdmin is never filled here; resolve the
 			// trusted roster state instead (re-checked on every tap replay).
 			if !sc.actorIsGroupAdmin(ctx, cc) {
-				return &dispatch.UsageError{Message: "Danbooru mode R-18 cuma bisa dipakai owner bot atau admin grup."}
+				return &dispatch.UsageError{Message: "Mode R-18 cuma bisa dipakai owner bot atau admin grup."}
 			}
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: "Danbooru bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: "Mode ini bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
@@ -1648,7 +1650,7 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 			return failProvider(cc, "danbooru", "", err)
 		}
 		if len(results) == 0 {
-			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok di Danbooru."}
+			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
 		}
 		extra := ""
 		if allowNSFW {
@@ -1678,10 +1680,10 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 			// NSFW is private-only in code; a group request never reaches the
 			// consent step or the provider.
 			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "Waifu.im NSFW cuma bisa di private chat, bukan di grup."}
+				return &dispatch.UsageError{Message: "Mode NSFW cuma bisa di private chat, bukan di grup."}
 			}
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: "Waifu.im mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: "Mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
@@ -1738,9 +1740,9 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 		title = "Pixiv NSFW"
 	}
 	usageText := searchUsage(description, usageLines...)
-	emptyText := "ga nemu artwork safe yang cocok di Pixiv."
+	emptyText := "ga nemu artwork safe yang cocok."
 	if nsfw {
-		emptyText = "ga nemu artwork NSFW yang cocok di Pixiv."
+		emptyText = "ga nemu artwork NSFW yang cocok."
 	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
@@ -1754,7 +1756,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			// NSFW is private-only in code: a group request is refused before any
 			// consent prompt or provider call, even for an admin.
 			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "Pixiv NSFW cuma bisa di private chat, bukan di grup."}
+				return &dispatch.UsageError{Message: "Mode NSFW cuma bisa di private chat, bukan di grup."}
 			}
 			// Every fresh request needs one Ya/Batal tap, even when the legacy
 			// --confirm flag or an interactive frame type is present. Only the

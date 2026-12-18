@@ -356,7 +356,7 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 	var payload rhinapiResearchProfile
 	meta, err := client.Get(ctx, rhinapiResearchCapabilityProfile, params, rhinapiResearchMaxOutputBytes, &payload)
 	if err != nil {
-		return fmt.Errorf("stalk %s: %w", target.platform, err)
+		return providerFailureNote("layanan profil publik", fmt.Errorf("stalk %s: %w", target.platform, err))
 	}
 	pages, err := rhinapiResearchProfilePages(target, payload, meta.Provider)
 	if err != nil {
@@ -374,23 +374,23 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("PILIH SUMBER KATALOG", prefix+"cari <sumber> <kata kunci>", "cari", rhinapiResearchCatalogSources)
+			pages := rhinapiResearchMenuPages("PILIH KATALOG", prefix+"cari <katalog> <kata kunci>", "cari", rhinapiResearchCatalogSources)
 			if err := picker.Show(ctx, cc, "Cari RhinAPI", pages); err != nil {
 				return err
 			}
 			return &dispatch.UsageError{}
 		}
 		if len(args) == 1 && rhinapiResearchContains(rhinapiResearchCatalogSources, strings.ToLower(strings.TrimSpace(args[0]))) {
-			return &dispatch.UsageError{Message: prefix + "cari <sumber> <kata kunci>"}
+			return &dispatch.UsageError{Message: prefix + "cari <katalog> <kata kunci>"}
 		}
 		if len(args) < 2 {
-			return &dispatch.UsageError{Message: "Format: " + prefix + "cari <sumber> <kata kunci>"}
+			return &dispatch.UsageError{Message: "Format: " + prefix + "cari <katalog> <kata kunci>"}
 		}
 		source := strings.ToLower(strings.TrimSpace(args[0]))
 		query := strings.TrimSpace(strings.Join(args[1:], " "))
 		if !rhinapiResearchContains(rhinapiResearchCatalogSources, source) || !rhinapiResearchASCII(source) ||
 			!rhinapiResearchValidField(query, rhinapiResearchMaxQueryRunes) {
-			return &dispatch.UsageError{Message: "Sumber atau kata kunci tidak valid."}
+			return &dispatch.UsageError{Message: "Katalog atau kata kunci tidak valid."}
 		}
 		picker, err := rhinapiResearchPicker(deps)
 		if err != nil {
@@ -404,9 +404,9 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 		params := url.Values{"source": {source}, "q": {query}}
 		meta, err := client.Get(ctx, rhinapiResearchCapabilityCatalog, params, rhinapiResearchMaxOutputBytes, &payload)
 		if err != nil {
-			return fmt.Errorf("cari: %w", err)
+			return providerFailureNote("pencarian katalog", fmt.Errorf("cari: %w", err))
 		}
-		pages, err := rhinapiResearchItemPages("KATALOG RHINAPI", payload.Source, meta.Provider, prefix+"cari <sumber> <kata kunci>", payload.Items)
+		pages, err := rhinapiResearchItemPages("KATALOG RHINAPI", payload.Source, meta.Provider, prefix+"cari <katalog> <kata kunci>", payload.Items)
 		if err != nil {
 			return rhinapiResearchPageError(err)
 		}
@@ -423,7 +423,7 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("PILIH SUMBER VIDEO", prefix+"carivideo <youtube|tiktok> <kata kunci>", "carivideo", rhinapiResearchVideoSources)
+			pages := rhinapiResearchMenuPages("PILIH PLATFORM VIDEO", prefix+"carivideo <youtube|tiktok> <kata kunci>", "carivideo", rhinapiResearchVideoSources)
 			if err := picker.Show(ctx, cc, "Cari Video RhinAPI", pages); err != nil {
 				return err
 			}
@@ -439,7 +439,7 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 		query := strings.TrimSpace(strings.Join(args[1:], " "))
 		if !rhinapiResearchContains(rhinapiResearchVideoSources, source) ||
 			!rhinapiResearchValidField(query, rhinapiResearchMaxQueryRunes) {
-			return &dispatch.UsageError{Message: "Sumber atau kata kunci video tidak valid."}
+			return &dispatch.UsageError{Message: "Platform atau kata kunci video tidak valid."}
 		}
 		picker, err := rhinapiResearchPicker(deps)
 		if err != nil {
@@ -453,7 +453,7 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 		params := url.Values{"platform": {source}, "q": {query}}
 		meta, err := client.Get(ctx, rhinapiResearchCapabilityVideo, params, rhinapiResearchMaxOutputBytes, &payload)
 		if err != nil {
-			return fmt.Errorf("carivideo: %w", err)
+			return providerFailureNote("pencarian video", fmt.Errorf("carivideo: %w", err))
 		}
 		pages, err := rhinapiResearchVideoPages(meta.Provider, prefix+"carivideo <youtube|tiktok> <kata kunci>", payload.Items)
 		if err != nil {
@@ -486,7 +486,7 @@ func rhinapiKBBIHandler(deps *Deps) dispatch.HandlerFunc {
 		params := url.Values{"q": {word}}
 		meta, err := client.Get(ctx, rhinapiResearchCapabilityDictionary, params, rhinapiResearchMaxOutputBytes, &payload)
 		if err != nil {
-			return fmt.Errorf("kbbi: %w", err)
+			return providerFailureNote("kamus KBBI", fmt.Errorf("kbbi: %w", err))
 		}
 		pages, err := rhinapiResearchDictionaryPages(prefix+"kbbi <kata>", payload, meta.Provider)
 		if err != nil {
@@ -550,18 +550,6 @@ func rhinapiResearchHandle(value string, maxRunes int) bool {
 	return true
 }
 
-func rhinapiResearchField(value string) bool {
-	if value == "" || utf8.RuneCountInString(value) > rhinapiResearchMaxFieldRunes {
-		return false
-	}
-	for _, r := range value {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
-}
-
 func rhinapiResearchPublicURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -580,7 +568,7 @@ func rhinapiResearchPageError(err error) error {
 	if errors.Is(err, errResearchEmpty) {
 		return &dispatch.UsageError{Message: "RhinAPI tidak mengembalikan hasil."}
 	}
-	return fmt.Errorf("rhinapi research payload: %w", err)
+	return providerFailureNote("hasil layanan", fmt.Errorf("rhinapi research payload: %w", err))
 }
 
 func rhinapiResearchMenuPages(heading, hint, command string, values []string) []RhinAPIPage {
@@ -629,22 +617,22 @@ func rhinapiStalkLegacyMenuPages() []RhinAPIPage {
 	return pages
 }
 
-func rhinapiResearchProfilePages(target rhinapiStalkTarget, profile rhinapiResearchProfile, provider string) ([]RhinAPIPage, error) {
-	bio := rhinapiResearchRealText(profile.Bio)
-	fields := []string{
-		profile.Platform, profile.Username, profile.Name, bio,
-		profile.Region, profile.Server, string(profile.Followers), string(profile.Following),
-		string(profile.Level), string(profile.Verified), provider,
-	}
-	for _, field := range fields {
-		if field != "" && !rhinapiResearchField(field) {
-			return nil, errResearchTooLarge
-		}
-	}
-	if profile.Platform == "" && profile.Username == "" && profile.AvatarURL == "" &&
-		profile.Name == "" && bio == "" && profile.Followers == "" &&
-		profile.Following == "" && profile.Level == "" && profile.Region == "" &&
-		profile.Server == "" && profile.Verified == "" {
+func rhinapiResearchProfilePages(target rhinapiStalkTarget, profile rhinapiResearchProfile, _ string) ([]RhinAPIPage, error) {
+	clean := rhinapiResearchDisplay
+	name := clean(profile.Name, rhinapiResearchMaxFieldRunes)
+	username := clean(profile.Username, rhinapiResearchMaxUsernameRunes)
+	platform := clean(profile.Platform, 32)
+	bio := clean(rhinapiResearchRealText(profile.Bio), rhinapiResearchMaxFieldRunes)
+	region := clean(profile.Region, rhinapiResearchMaxFieldRunes)
+	server := clean(profile.Server, rhinapiResearchMaxFieldRunes)
+	followers := clean(string(profile.Followers), 32)
+	following := clean(string(profile.Following), 32)
+	level := clean(string(profile.Level), 32)
+	verified := clean(string(profile.Verified), 32)
+	if platform == "" && username == "" && profile.AvatarURL == "" &&
+		name == "" && bio == "" && followers == "" &&
+		following == "" && level == "" && region == "" &&
+		server == "" && verified == "" {
 		return nil, errResearchEmpty
 	}
 	avatarURL, err := rhinapiResearchPublicURL(profile.AvatarURL)
@@ -652,41 +640,38 @@ func rhinapiResearchProfilePages(target rhinapiStalkTarget, profile rhinapiResea
 		return nil, err
 	}
 	var rows []string
-	if profile.Name != "" {
-		rows = append(rows, uiFact("nama", profile.Name))
+	if name != "" {
+		rows = append(rows, uiFact("nama", name))
 	}
-	if profile.Username != "" {
-		rows = append(rows, uiFact("username", profile.Username))
+	if username != "" {
+		rows = append(rows, uiFact("username", username))
 	}
-	if profile.Platform != "" {
-		rows = append(rows, uiFact("platform", profile.Platform))
+	if platform != "" {
+		rows = append(rows, uiFact("platform", platform))
 	}
-	if profile.Region != "" {
-		rows = append(rows, uiFact("region", profile.Region))
+	if region != "" {
+		rows = append(rows, uiFact("wilayah", region))
 	}
-	if profile.Server != "" {
-		rows = append(rows, uiFact("server", profile.Server))
+	if server != "" {
+		rows = append(rows, uiFact("server", server))
 	}
-	if profile.Followers != "" {
-		rows = append(rows, uiFact("pengikut", string(profile.Followers)))
+	if followers != "" {
+		rows = append(rows, uiFact("pengikut", followers))
 	}
-	if profile.Following != "" {
-		rows = append(rows, uiFact("mengikuti", string(profile.Following)))
+	if following != "" {
+		rows = append(rows, uiFact("mengikuti", following))
 	}
-	if profile.Level != "" {
-		rows = append(rows, uiFact("level", string(profile.Level)))
+	if level != "" {
+		rows = append(rows, uiFact("level", level))
 	}
-	if profile.Verified != "" {
-		rows = append(rows, uiFact("verifikasi", string(profile.Verified)))
+	if verified != "" {
+		rows = append(rows, uiFact("verifikasi", verified))
 	}
 	if avatarURL != "" {
 		rows = append(rows, uiFact("avatar", avatarURL))
 	}
 	if bio != "" {
 		rows = append(rows, uiFact("bio", bio))
-	}
-	if provider != "" {
-		rows = append(rows, uiFact("penyedia", provider))
 	}
 	heading := "STALK " + strings.ToUpper(target.platform)
 	if heading == "STALK " {
@@ -699,10 +684,25 @@ func rhinapiResearchProfilePages(target rhinapiStalkTarget, profile rhinapiResea
 	return []RhinAPIPage{page}, nil
 }
 
+// rhinapiResearchDisplay turns provider text into one clean single-line cell:
+// HTML entities decoded, control characters/whitespace collapsed, filler
+// values dropped, and long values bounded instead of failing the whole lookup.
+func rhinapiResearchDisplay(value string, maxRunes int) string {
+	value = decodeProviderText(value)
+	value = strings.Join(strings.Fields(value), " ")
+	if value == "" || rhinapiPlaceholderValue(value) {
+		return ""
+	}
+	if maxRunes > 0 {
+		value = clampRunes(value, maxRunes)
+	}
+	return value
+}
+
 // rhinapiResearchRealText drops the service's empty-slot credit (and generic
 // "unknown" filler) so it is never presented as real metadata.
 func rhinapiResearchRealText(value string) string {
-	value = strings.TrimSpace(value)
+	value = strings.TrimSpace(decodeProviderText(value))
 	if rhinapiPlaceholderValue(value) {
 		return ""
 	}
@@ -715,71 +715,65 @@ func rhinapiPlaceholderValue(value string) bool {
 	return value == "" || strings.EqualFold(value, "unknown") || strings.EqualFold(value, "by rhinzu")
 }
 
-func rhinapiResearchItemPages(heading, source, provider, hint string, items []rhinapiResearchItem) ([]RhinAPIPage, error) {
+func rhinapiResearchItemPages(heading string, _, _ string, hint string, items []rhinapiResearchItem) ([]RhinAPIPage, error) {
 	if len(items) == 0 {
 		return nil, errResearchEmpty
 	}
 	if len(items) > rhinapiResearchMaxItems {
 		return nil, errResearchTooLarge
 	}
-	for _, field := range []string{source, provider} {
-		if field != "" && !rhinapiResearchField(field) {
-			return nil, errResearchTooLarge
+	var pageRows [][]string
+	var rows []string
+	flush := func() {
+		if len(rows) > 0 {
+			pageRows = append(pageRows, rows)
+			rows = nil
 		}
 	}
-	var pages []RhinAPIPage
-	for start := 0; start < len(items); start += rhinapiResearchRowsPerPage {
-		end := start + rhinapiResearchRowsPerPage
-		if end > len(items) {
-			end = len(items)
+	for index, item := range items {
+		title := rhinapiResearchDisplay(item.Title, 120)
+		if title == "" {
+			title = rhinapiResearchDisplay(item.Subtitle, 120)
 		}
-		var rows []string
-		for index, item := range items[start:end] {
-			for _, field := range rhinapiResearchItemTexts(item) {
-				if field != "" && !rhinapiResearchField(field) {
-					return nil, errResearchTooLarge
-				}
-			}
-			url, err := rhinapiResearchPublicURL(item.URL)
-			if err != nil {
-				return nil, err
-			}
-			poster, err := rhinapiResearchPublicURL(item.Poster)
-			if err != nil {
-				return nil, err
-			}
-			title := strings.TrimSpace(item.Title)
-			if title == "" {
-				title = strings.TrimSpace(item.Subtitle)
-			}
-			if title == "" {
-				title = "Tanpa judul"
-			}
-			rows = append(rows, uiItem(fmt.Sprintf("%d. %s", start+index+1, title)))
-			if subtitle := strings.TrimSpace(item.Subtitle); subtitle != "" && subtitle != title {
-				rows = append(rows, "   "+uiFact("sub", subtitle))
-			}
-			for _, fact := range rhinapiResearchItemFacts(item) {
-				rows = append(rows, "   "+uiFact(fact.label, fact.value))
-			}
-			if url != "" {
-				rows = append(rows, "   "+uiFact("tautan", url))
-			}
-			if poster != "" {
-				rows = append(rows, "   "+uiFact("poster", poster))
-			}
-			rows = append(rows, "")
+		if title == "" {
+			title = "Tanpa judul"
 		}
-		if len(pages) == 0 {
-			rows = append(rows, uiCommand(hint))
-			if source != "" {
-				rows = append(rows, uiFact("sumber", source))
-			}
-			if provider != "" {
-				rows = append(rows, uiFact("penyedia", provider))
-			}
+		itemRows := []string{uiItem(fmt.Sprintf("%d. %s", index+1, title))}
+		if subtitle := rhinapiResearchDisplay(item.Subtitle, 160); subtitle != "" && subtitle != title {
+			itemRows = append(itemRows, "   "+uiFact("sub", subtitle))
 		}
-		page, err := rhinapiResearchPage(heading, rows, nil)
+		for factIndex, fact := range rhinapiResearchItemFacts(item) {
+			if factIndex >= 8 {
+				break
+			}
+			value := rhinapiResearchDisplay(fact.value, 160)
+			if value == "" {
+				continue
+			}
+			itemRows = append(itemRows, "   "+uiFact(fact.label, value))
+		}
+		if url, err := rhinapiResearchPublicURL(item.URL); err == nil && url != "" {
+			itemRows = append(itemRows, "   "+uiFact("tautan", url))
+		}
+		if poster, err := rhinapiResearchPublicURL(item.Poster); err == nil && poster != "" {
+			itemRows = append(itemRows, "   "+uiFact("poster", poster))
+		}
+		itemRows = append(itemRows, "")
+		trial := append(append([]string(nil), rows...), itemRows...)
+		if len(rows) > 0 && utf8.RuneCountInString(uiCard(heading, trial...)) > rhinapiResearchMaxBodyRunes {
+			flush()
+		}
+		rows = append(rows, itemRows...)
+	}
+	flush()
+	if len(pageRows) == 0 {
+		return nil, errResearchEmpty
+	}
+	last := &pageRows[len(pageRows)-1]
+	*last = append(*last, uiCommand(hint))
+	pages := make([]RhinAPIPage, 0, len(pageRows))
+	for _, pr := range pageRows {
+		page, err := rhinapiResearchPage(heading, pr, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -791,24 +785,6 @@ func rhinapiResearchItemPages(heading, source, provider, hint string, items []rh
 type rhinapiResearchFact struct {
 	label string
 	value string
-}
-
-func rhinapiResearchItemTexts(item rhinapiResearchItem) []string {
-	fields := item.Fields
-	return []string{
-		item.Title, item.Subtitle, item.URL, item.Poster, item.Episode, item.Rating,
-		item.Type, item.Day, item.Date, string(fields.Artist), string(fields.Album),
-		string(fields.Duration), string(fields.Version), string(fields.Downloads),
-		string(fields.Rating), string(fields.Year), string(fields.Genre),
-		string(fields.Author), string(fields.Publisher), string(fields.License),
-		string(fields.Language), string(fields.Stars), string(fields.Forks),
-		string(fields.Servings), string(fields.Difficulty), string(fields.Time),
-		string(fields.PrepTime), string(fields.CookTime), string(fields.Price),
-		string(fields.Currency), string(fields.Platform), string(fields.Format),
-		string(fields.Size), string(fields.Developer), string(fields.ReleaseDate),
-		string(fields.UpdatedAt), string(fields.CreatedAt), string(fields.Source),
-		string(fields.Region), string(fields.Server),
-	}
 }
 
 func rhinapiResearchItemFacts(item rhinapiResearchItem) []rhinapiResearchFact {
@@ -846,7 +822,7 @@ func rhinapiResearchFieldFacts(fields rhinapiResearchFields) []rhinapiResearchFa
 		{"platform", fields.Platform}, {"format", fields.Format}, {"ukuran", fields.Size},
 		{"pengembang", fields.Developer}, {"rilis", fields.ReleaseDate},
 		{"diperbarui", fields.UpdatedAt}, {"dibuat", fields.CreatedAt},
-		{"sumber", fields.Source}, {"region", fields.Region}, {"server", fields.Server},
+		{"wilayah", fields.Region}, {"server", fields.Server},
 	}
 	var facts []rhinapiResearchFact
 	for _, pair := range pairs {
@@ -857,109 +833,94 @@ func rhinapiResearchFieldFacts(fields rhinapiResearchFields) []rhinapiResearchFa
 	return facts
 }
 
-func rhinapiResearchVideoPages(provider, hint string, items []rhinapiResearchVideoItem) ([]RhinAPIPage, error) {
+func rhinapiResearchVideoPages(_ string, hint string, items []rhinapiResearchVideoItem) ([]RhinAPIPage, error) {
 	if len(items) == 0 {
 		return nil, errResearchEmpty
 	}
 	if len(items) > rhinapiResearchMaxItems {
 		return nil, errResearchTooLarge
 	}
-	if provider != "" && !rhinapiResearchField(provider) {
-		return nil, errResearchTooLarge
-	}
 	var pages []RhinAPIPage
-	for start := 0; start < len(items); start += rhinapiResearchRowsPerPage {
-		end := start + rhinapiResearchRowsPerPage
-		if end > len(items) {
-			end = len(items)
-		}
-		var rows []string
-		for index, item := range items[start:end] {
-			author := rhinapiResearchRealText(string(item.Author))
-			if author == "" {
-				author = rhinapiResearchRealText(string(item.Fields.Author))
-			}
-			duration := item.Duration
-			if duration == "" {
-				duration = item.Fields.Duration
-			}
-			for _, field := range []string{
-				item.Title, item.URL, item.Poster, author, string(duration),
-				string(item.Fields.Source),
-			} {
-				if field != "" && !rhinapiResearchField(field) {
-					return nil, errResearchTooLarge
-				}
-			}
-			url, err := rhinapiResearchPublicURL(item.URL)
-			if err != nil {
-				return nil, err
-			}
-			poster, err := rhinapiResearchPublicURL(item.Poster)
-			if err != nil {
-				return nil, err
-			}
-			title := strings.TrimSpace(item.Title)
-			if title == "" {
-				title = "Tanpa judul"
-			}
-			rows = append(rows, uiItem(fmt.Sprintf("%d. %s", start+index+1, title)))
-			if author != "" {
-				rows = append(rows, "   "+uiFact("penulis", string(author)))
-			}
-			if duration != "" {
-				rows = append(rows, "   "+uiFact("durasi", string(duration)))
-			}
-			if item.Fields.Source != "" {
-				rows = append(rows, "   "+uiFact("sumber", string(item.Fields.Source)))
-			}
-			if url != "" {
-				rows = append(rows, "   "+uiFact("tautan", url))
-			}
-			if poster != "" {
-				rows = append(rows, "   "+uiFact("thumb", poster))
-			}
-			rows = append(rows, "")
-		}
-		if len(pages) == 0 {
-			rows = append(rows, uiCommand(hint))
-			if provider != "" {
-				rows = append(rows, uiFact("penyedia", provider))
-			}
+	var rows []string
+	flush := func() error {
+		if len(rows) == 0 {
+			return nil
 		}
 		page, err := rhinapiResearchPage("VIDEO RHINAPI", rows, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		pages = append(pages, page)
+		rows = nil
+		return nil
+	}
+	for index, item := range items {
+		title := rhinapiResearchDisplay(item.Title, 120)
+		if title == "" {
+			title = "Tanpa judul"
+		}
+		author := rhinapiResearchDisplay(string(item.Author), 80)
+		if author == "" {
+			author = rhinapiResearchDisplay(string(item.Fields.Author), 80)
+		}
+		duration := rhinapiResearchDisplay(string(item.Duration), 40)
+		if duration == "" {
+			duration = rhinapiResearchDisplay(string(item.Fields.Duration), 40)
+		}
+		itemRows := []string{uiItem(fmt.Sprintf("%d. %s", index+1, title))}
+		if author != "" {
+			itemRows = append(itemRows, "   "+uiFact("penulis", author))
+		}
+		if duration != "" {
+			itemRows = append(itemRows, "   "+uiFact("durasi", duration))
+		}
+		if url, err := rhinapiResearchPublicURL(item.URL); err == nil && url != "" {
+			itemRows = append(itemRows, "   "+uiFact("tautan", url))
+		}
+		if poster, err := rhinapiResearchPublicURL(item.Poster); err == nil && poster != "" {
+			itemRows = append(itemRows, "   "+uiFact("thumb", poster))
+		}
+		itemRows = append(itemRows, "")
+		trial := append(append([]string(nil), rows...), itemRows...)
+		if len(rows) > 0 && utf8.RuneCountInString(uiCard("VIDEO RHINAPI", trial...)) > rhinapiResearchMaxBodyRunes {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+		rows = append(rows, itemRows...)
+	}
+	if len(pages) == 0 && len(rows) > 0 {
+		rows = append(rows, uiCommand(hint))
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	if len(pages) == 0 {
+		return nil, errResearchEmpty
 	}
 	return pages, nil
 }
 
-func rhinapiResearchDictionaryPages(hint string, data rhinapiResearchDictionary, provider string) ([]RhinAPIPage, error) {
+func rhinapiResearchDictionaryPages(hint string, data rhinapiResearchDictionary, _ string) ([]RhinAPIPage, error) {
 	if len(data.Definitions) == 0 {
 		return nil, errResearchEmpty
 	}
 	if len(data.Definitions) > rhinapiResearchMaxItems {
 		return nil, errResearchTooLarge
 	}
-	for _, field := range append([]string{data.Title, data.Source, provider}, data.Definitions...) {
-		if field != "" && !rhinapiResearchField(field) {
-			return nil, errResearchTooLarge
-		}
-	}
 	var rows []string
-	if data.Title != "" {
-		rows = append(rows, uiFact("kata", data.Title))
+	if title := rhinapiResearchDisplay(data.Title, 100); title != "" {
+		rows = append(rows, uiFact("kata", title))
 	}
 	for index, definition := range data.Definitions {
-		rows = append(rows, uiItem(fmt.Sprintf("%d. %s", index+1, definition)))
+		value := rhinapiResearchDisplay(definition, rhinapiResearchMaxFieldRunes)
+		if value == "" {
+			continue
+		}
+		rows = append(rows, uiItem(fmt.Sprintf("%d. %s", index+1, value)))
 	}
-	if data.Source != "" {
-		rows = append(rows, uiFact("sumber", data.Source))
-	}
-	if provider != "" {
-		rows = append(rows, uiFact("penyedia", provider))
+	if len(rows) == 0 {
+		return nil, errResearchEmpty
 	}
 	rows = append(rows, uiCommand(hint))
 	page, err := rhinapiResearchPage("KBBI RHINAPI", rows, nil)

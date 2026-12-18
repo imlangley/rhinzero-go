@@ -90,8 +90,13 @@ func TestRhinAPIUploadAliasesUseSharedTourlAndShowActualProvider(t *testing.T) {
 				t.Fatal("successful upload marked media failed")
 			}
 			out := msgr.replies[len(msgr.replies)-1]
-			if !strings.Contains(out, tc.rawURL) || !strings.Contains(out, "provider: "+tc.actualProvider) {
-				t.Fatalf("reply = %q, want actual URL + provider %q", out, tc.actualProvider)
+			if out != tc.rawURL {
+				t.Fatalf("reply = %q, want URL only %q", out, tc.rawURL)
+			}
+			for _, banned := range []string{"provider", "penyedia", "provider:"} {
+				if strings.Contains(strings.ToLower(out), strings.ToLower(banned)) {
+					t.Fatalf("reply %q leaked provider attribution %q", out, banned)
+				}
 			}
 		})
 	}

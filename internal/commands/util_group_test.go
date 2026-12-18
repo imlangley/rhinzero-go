@@ -711,8 +711,8 @@ func TestUploadTmpFilesUsesRhinAPI(t *testing.T) {
 		t.Fatalf("tmpfile: %v", err)
 	}
 	got := msgr.replies[len(msgr.replies)-1]
-	if !strings.Contains(got, "https://93.184.216.34/dl/12345/x.png") || !strings.Contains(got, "tmpfiles") {
-		t.Fatalf("tmpfile reply = %q, want URL + actual provider", got)
+	if !strings.Contains(got, "https://93.184.216.34/dl/12345/x.png") || strings.Contains(strings.ToLower(got), "tmpfiles") || strings.Contains(strings.ToLower(got), "provider") {
+		t.Fatalf("tmpfile reply = %q, want URL without provider attribution", got)
 	}
 }
 
@@ -737,8 +737,8 @@ func TestUploadCatboxUsesRhinAPI(t *testing.T) {
 		t.Fatalf("catbox: %v", err)
 	}
 	got := msgr.replies[len(msgr.replies)-1]
-	if !strings.Contains(got, "https://93.184.216.34/abc.png") || !strings.Contains(got, "catbox") {
-		t.Fatalf("catbox reply = %q, want URL + actual provider", got)
+	if !strings.Contains(got, "https://93.184.216.34/abc.png") || strings.Contains(strings.ToLower(got), "catbox") || strings.Contains(strings.ToLower(got), "provider") {
+		t.Fatalf("catbox reply = %q, want URL without provider attribution", got)
 	}
 }
 
