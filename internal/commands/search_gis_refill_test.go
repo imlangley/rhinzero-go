@@ -161,7 +161,7 @@ func TestGISAlbumShortPoolReportsActualCount(t *testing.T) {
 		t.Fatalf("album calls/specs = %d/%d, want 1/3", media.calls, len(media.specs))
 	}
 	caption := media.specs[0].Caption
-	if !strings.Contains(caption, "gambar 1-3 dari 3") {
+	if !strings.Contains(caption, "gambar 1-3") {
 		t.Fatalf("caption = %q, want the actual 1-3 dari 3", caption)
 	}
 	if strings.Contains(caption, "1-5 dari 5") {
@@ -194,7 +194,7 @@ func TestGISAlbumCursorSkipsConsumedReserves(t *testing.T) {
 	if media.calls != 1 || len(media.specs) != 5 {
 		t.Fatalf("page 1 album calls/specs = %d/%d, want 1/5", media.calls, len(media.specs))
 	}
-	if !strings.Contains(media.specs[0].Caption, "gambar 1-5 dari 5") {
+	if !strings.Contains(media.specs[0].Caption, "gambar 1-5") {
 		t.Fatalf("page 1 caption = %q", media.specs[0].Caption)
 	}
 	page1 := make([][]byte, len(media.specs))
@@ -219,7 +219,7 @@ func TestGISAlbumCursorSkipsConsumedReserves(t *testing.T) {
 		page2 = append(page2, spec.Data)
 	}
 	noOverlap(t, page1, page2, "gis page 2")
-	if !strings.Contains(media.specs[5].Caption, "gambar 6-7 dari 7") {
+	if !strings.Contains(media.specs[5].Caption, "gambar 6-7") {
 		t.Fatalf("page 2 caption = %q, want 6-7 dari 7", media.specs[5].Caption)
 	}
 }
@@ -395,7 +395,7 @@ func TestGISBoundedCapNote(t *testing.T) {
 		t.Fatalf("sent/consumed = %d/%d, want 2/%d", sent, consumed, len(results))
 	}
 	caption := media.imageCaptions[0]
-	if !strings.Contains(caption, "gambar 1-2 dari 2") || !strings.Contains(caption, "sebagian URL gagal, coba lagi") {
+	if !strings.Contains(caption, "gambar 1-2") || !strings.Contains(caption, "sebagian URL gagal, coba lagi") {
 		t.Fatalf("caption = %q, want actual count + cap note", caption)
 	}
 }

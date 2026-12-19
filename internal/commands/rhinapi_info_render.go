@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -568,6 +569,61 @@ func infoGenericItemSections(data rhinapiInfoData, labels map[string]string) []s
 	return out
 }
 
+// infoNewsType normalizes known lowercase feed labels without rewriting
+// proper category names.
+func infoNewsType(kind string) string {
+	kind = infoClean(kind)
+	if strings.EqualFold(kind, "article") {
+		return "Artikel"
+	}
+	return infoTitleCase(kind)
+}
+
+// infoNewsURL keeps the article link safe while dropping tracking parameters
+// (utm_*, fbclid, ...) that only wrap the URL across many chat lines.
+func infoNewsURL(raw string) string {
+	safe := rhinapiInfoSafeURL(raw)
+	if safe == "" {
+		return ""
+	}
+	u, err := url.Parse(safe)
+	if err != nil {
+		return safe
+	}
+	q := u.Query()
+	if len(q) > 0 {
+		changed := false
+		for key := range q {
+			lower := strings.ToLower(key)
+			if strings.HasPrefix(lower, "utm_") || lower == "fbclid" || lower == "gclid" ||
+				lower == "yclid" || lower == "igshid" || lower == "mc_cid" || lower == "mc_eid" {
+				q.Del(key)
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = q.Encode()
+		}
+	}
+	return u.String()
+}
+
+// infoNewsTimeStyle puts a readable space before Indonesian timezone suffixes
+// (00:00WIB -> 00:00 WIB).
+func infoNewsTimeStyle(value string) string {
+	value = infoClean(value)
+	for _, suffix := range []string{"WIB", "WITA", "WIT"} {
+		if strings.HasSuffix(value, suffix) && len(value) > len(suffix) {
+			head := value[:len(value)-len(suffix)]
+			if !strings.HasSuffix(head, " ") {
+				return head + " " + suffix
+			}
+			return value
+		}
+	}
+	return value
+}
+
 func infoTVSections(data rhinapiInfoData) []string {
 	var out []string
 	for _, it := range data.Items {
@@ -591,10 +647,11 @@ func infoTVSections(data rhinapiInfoData) []string {
 			timeValue = infoClean(it.Time)
 		}
 		if timeValue != "" {
+			timeValue = infoNewsTimeStyle(timeValue)
 			lines = append(lines, "  "+uiFact("Tayang", timeValue))
 		}
 		if end := infoItemField(it, "end", "selesai"); end != "" {
-			lines = append(lines, "  "+uiFact("Selesai", end))
+			lines = append(lines, "  "+uiFact("Selesai", infoNewsTimeStyle(end)))
 		}
 		if genre := infoItemField(it, "genre"); genre != "" {
 			lines = append(lines, "  "+uiFact("Genre", genre))
@@ -625,7 +682,10 @@ func infoNewsSections(data rhinapiInfoData) []string {
 		if date != "" {
 			hasDate = true
 		}
-		kind := infoClean(it.Type)
+		kind := infoNewsType(it.Type)
+		if kind == "" {
+			kind = infoNewsType(infoItemField(it, "type", "kind", "category"))
+		}
 		meta := []string{}
 		if date != "" {
 			meta = append(meta, date)
@@ -644,7 +704,7 @@ func infoNewsSections(data rhinapiInfoData) []string {
 			hasSummary = true
 			lines = append(lines, "  "+summary)
 		}
-		if link := rhinapiInfoSafeURL(it.URL); link != "" {
+		if link := infoNewsURL(it.URL); link != "" {
 			lines = append(lines, "  "+link)
 		}
 		out = append(out, strings.Join(lines, "\n"))

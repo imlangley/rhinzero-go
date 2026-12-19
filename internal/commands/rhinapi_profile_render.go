@@ -720,6 +720,7 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 		rhinapiProfileAddFact(&summary, "situs", site)
 	}
 	rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
+	rhinapiProfileAddField(&summary, f, "updated_at", "diperbarui")
 	rhinapiProfileAddFact(&summary, "verifikasi", rhinapiProfileText(string(profile.Verified)))
 	if len(summary) > 0 {
 		sections = append(sections, rhinapiProfileSection{Title: "Ringkasan", Rows: summary})
@@ -764,11 +765,6 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 		}
 	}
 
-	var account []string
-	rhinapiProfileAddField(&account, f, "updated_at", "diperbarui")
-	if len(account) > 0 {
-		sections = append(sections, rhinapiProfileSection{Title: "Akun", Rows: account})
-	}
 	return sections
 }
 

@@ -106,7 +106,7 @@ func TestSearchAlbumPagerIsOnlySecondBubble(t *testing.T) {
 	if len(media.replies) != 0 || len(media.images) != 0 {
 		t.Fatalf("extra text/sequential bubbles: replies=%v images=%d", media.replies, len(media.images))
 	}
-	if !strings.Contains(media.specs[0].Caption, "gambar 1-5 dari 5") {
+	if !strings.Contains(media.specs[0].Caption, "gambar 1-5") {
 		t.Fatalf("first caption = %q, want merged detail", media.specs[0].Caption)
 	}
 	if len(sent) != 1 {

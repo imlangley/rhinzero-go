@@ -47,7 +47,7 @@ func TestSearchBatchSkipsUnsupportedImage(t *testing.T) {
 		t.Fatalf("replies = %v, want none: detail belongs in the first caption", media.replies)
 	}
 	first := media.imageCaptions[0]
-	if !strings.Contains(first, `hasil "cats"`) || !strings.Contains(first, "gambar 1-5 dari 5") {
+	if !strings.Contains(first, `hasil "cats"`) || !strings.Contains(first, "gambar 1-5") {
 		t.Fatalf("first caption %q missing query/planned range", first)
 	}
 	for _, caption := range media.imageCaptions[1:] {
@@ -100,7 +100,7 @@ func TestSearchBatchCaptionNamesQueryAndRange(t *testing.T) {
 		t.Fatalf("captions = %v, want 3", media.imageCaptions)
 	}
 	got := media.imageCaptions[0]
-	if !strings.Contains(got, "Safebooru #1") || !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3 dari 3") {
+	if !strings.Contains(got, "Safebooru #1") || !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3") {
 		t.Fatalf("first caption = %q, want title/query/range", got)
 	}
 	if strings.Contains(got, "https://") || strings.Contains(got, "dilewati") {
@@ -155,7 +155,7 @@ func TestSearchAlbumSkipsUnsupportedImage(t *testing.T) {
 		t.Fatalf("replies = %v, want none", media.replies)
 	}
 	first := media.specs[0].Caption
-	if !strings.Contains(first, "gambar 1-5 dari 5") || strings.Contains(first, boom.Error()) {
+	if !strings.Contains(first, "gambar 1-5") || strings.Contains(first, boom.Error()) {
 		t.Fatalf("first caption = %q, want the planned range and no raw error", first)
 	}
 }
@@ -175,7 +175,7 @@ func TestSearchAlbumCaptionMergesDetail(t *testing.T) {
 		t.Fatalf("replies = %v, want none", media.replies)
 	}
 	got := media.specs[0].Caption
-	if !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3 dari 3") || strings.Contains(got, "https://") {
+	if !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3") || strings.Contains(got, "https://") {
 		t.Fatalf("first caption = %q wrong", got)
 	}
 	if media.specs[1].Caption != "" || media.specs[2].Caption != "" {

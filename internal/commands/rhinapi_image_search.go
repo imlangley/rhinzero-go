@@ -1,6 +1,7 @@
-// rhinapi_image_search.go — .carigambar <source> <query> through RhinAPI
-// search.image. Only the four approved SFW sources are exposed here; the
-// existing RhinAI-first image commands and their guards stay untouched.
+// rhinapi_image_search.go - .carigambar <source> <query> through RhinAPI
+// search.image. The SFW source set follows the gateway contract (bing,
+// wallpaper, yande, konachan, google, pinterest, auto) and keeps the local
+// rating filter; the existing RhinAI-first image commands stay untouched.
 //
 // Contract (plans/rhinapi-contract-specs-20261216.json):
 //
@@ -30,14 +31,14 @@ import (
 
 const (
 	carigambarRoute     = "carigambar"
-	carigambarUsageText = "cari gambar dari Bing/wallpaper/Yande.re/Konachan (RhinAPI, SFW)"
+	carigambarUsageText = "cari gambar dari Bing/wallpaper/Yande.re/Konachan/Google/Pinterest/Auto (RhinAPI, SFW)"
 	carigambarMaxQ      = 100 // search.image q max_len in the contract spec
 	carigambarMaxJSON   = 4 << 20
 )
 
-// Fixed, in picker order. The service enum also has google/pinterest/etc.;
-// those stay on the existing RhinAI commands, they are not duplicated here.
-var carigambarSources = []string{"bing", "wallpaper", "yande", "konachan"}
+// Fixed, in picker order. Google/Pinterest/Auto are part of the gateway's
+// search.image contract and use the same local SFW rating policy as bing.
+var carigambarSources = []string{"bing", "wallpaper", "yande", "konachan", "google", "pinterest", "auto"}
 
 var carigambarSourceSet = func() map[string]bool {
 	m := make(map[string]bool, len(carigambarSources))
@@ -62,7 +63,7 @@ func RegisterRhinAPIImageSearchCommands(reg *dispatch.Registry, deps *Deps, clie
 		// Exact no-fetch words only: the empty trigger (picker) and each source
 		// alone (no query -> guidance). A real query never matches and still
 		// costs the approved 2 credits.
-		FreeMenuArgs: []string{"", "bing", "wallpaper", "yande", "konachan"},
+		FreeMenuArgs: []string{"", "bing", "wallpaper", "yande", "konachan", "google", "pinterest", "auto"},
 		Handler:      sc.carigambarCmd(),
 	})
 }
@@ -78,7 +79,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		}
 		if !carigambarSourceSet[source] {
 			return &dispatch.UsageError{Message: searchUsage(carigambarUsageText,
-				".carigambar <bing|wallpaper|yande|konachan> [kata kunci]",
+				".carigambar <bing|wallpaper|yande|konachan|google|pinterest|auto> [kata kunci]",
 				".carigambar bing pemandangan --geser 3 --page 2")}
 		}
 		if sc.deps.RhinAPI == nil {
@@ -175,7 +176,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 // the catalog families' showMenu).
 func (sc *searchCmds) carigambarPicker(ctx context.Context, cc *dispatch.CommandContext) error {
 	usage := searchUsage(carigambarUsageText,
-		".carigambar <bing|wallpaper|yande|konachan> [kata kunci]")
+		".carigambar <bing|wallpaper|yande|konachan|google|pinterest|auto> [kata kunci]")
 	if sc.deps == nil || sc.deps.RhinAPIPicker == nil {
 		return &dispatch.UsageError{Message: usage}
 	}
@@ -225,14 +226,15 @@ var carigambarMoebooruSources = map[string]bool{"yande": true, "konachan": true}
 
 // carigambarResults maps typed canonical items onto search.Result and applies
 // the safety filter before any image is fetched. Rated Moebooru requests carry
-// safety=sfw; bing/wallpaper omit it because no provider can enforce it, while
-// the local rating policy below still fails closed.
+// safety=sfw; bing/wallpaper/google/pinterest/auto omit it because no provider
+// can enforce it, while the local rating policy below still fails closed.
 //
 // Rating policy (fail closed):
 //   - yande/konachan: only "s" (the Moebooru safe marker); a missing or other
 //     rating is dropped rather than guessed safe.
-//   - bing/wallpaper: g/general/safe or a missing rating; "s" is NOT safe here
-//     and is dropped, as are q/questionable, sensitive and explicit.
+//   - bing/wallpaper/google/pinterest/auto: g/general/safe or a missing rating;
+//     "s" is NOT safe here and is dropped, as are q/questionable, sensitive
+//     and explicit.
 //   - nsfw=true and non-http(s) image URLs are always dropped.
 //
 // A missing rating is never labelled "safe" in the caption; reported metadata

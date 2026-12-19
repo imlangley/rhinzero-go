@@ -85,10 +85,47 @@ func (c *Client) Safebooru(ctx context.Context, args Args) ([]Result, error) {
 			URL:    imageURL,
 			Source: source,
 			Title:  title,
-			Body:   "Rating: safe\nTags: " + compactText(post.Title, 120),
+			Body:   safebooruResultBody(post.Title),
 		})
 	}
 	return trimResults(dedupeResults(out), args.Amount), nil
+}
+
+// safebooruResultBody formats the tag list on whole-tag boundaries so the
+// caption never cuts a tag in the middle, and reports how many tags were left
+// out instead of silently dropping them.
+func safebooruResultBody(rawTags string) string {
+	const maxTags = 8
+	const maxRunes = 120
+	tags := strings.Fields(rawTags)
+	if len(tags) == 0 {
+		return "Rating: safe"
+	}
+	shown := make([]string, 0, maxTags)
+	used := 0
+	limit := len(tags)
+	if limit > maxTags {
+		limit = maxTags
+	}
+	for _, tag := range tags[:limit] {
+		add := len([]rune(tag))
+		if len(shown) > 0 {
+			add += 2 // ", "
+		}
+		if used+add > maxRunes {
+			break
+		}
+		shown = append(shown, tag)
+		used += add
+	}
+	if len(shown) == 0 {
+		shown = append(shown, compactText(tags[0], maxRunes))
+	}
+	line := "Tags: " + strings.Join(shown, ", ")
+	if len(shown) < len(tags) {
+		line += fmt.Sprintf(" (+%d lainnya)", len(tags)-len(shown))
+	}
+	return "Rating: safe\n" + line
 }
 
 // safebooruSafeRating accepts the gateway's canonical SFW rating values:

@@ -68,6 +68,25 @@ func requireRhinAPIError(t *testing.T, err error, code string) {
 	}
 }
 
+func TestSpotifyQueryIsClarifiedNotCalledInvalidLink(t *testing.T) {
+	media := &fakeMedia{}
+	deps := extraDeps(t, media)
+	apiCalls := 0
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		apiCalls++
+		return rhinAPIJSONResponse(r, http.StatusInternalServerError, `{"error":{"code":"internal_error"}}`), nil
+	}))
+	cc, msgr := extraCommandContext("spotify", "", "a sorrowful reunion")
+	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "butuh link lagu Spotify") {
+		t.Fatalf("spotify query err = %v, want link-only usage hint", err)
+	}
+	if apiCalls != 0 || len(msgr.replies) != 0 || len(media.audios) != 0 {
+		t.Fatalf("query must fail before work: api=%d replies=%d audio=%d", apiCalls, len(msgr.replies), len(media.audios))
+	}
+}
+
 func TestRhinAPIDownloadExtraSpotifyCanonicalWireAndCard(t *testing.T) {
 	media := &fakeMedia{}
 	deps := extraDeps(t, media)
@@ -169,7 +188,7 @@ func TestRhinAPIDownloadExtraSpotifyDurationFallbackAndMissingFields(t *testing.
 		}
 	})
 
-	t.Run("missing fields and credit are dashes not fabricated facts", func(t *testing.T) {
+	t.Run("missing fields are omitted instead of dashes", func(t *testing.T) {
 		media := &fakeMedia{}
 		deps := extraDeps(t, media)
 		data := canonicalDownloadJSON(t, map[string]any{
@@ -192,12 +211,12 @@ func TestRhinAPIDownloadExtraSpotifyDurationFallbackAndMissingFields(t *testing.
 			t.Fatal(err)
 		}
 		info := msgr.replies[len(msgr.replies)-1]
-		for _, want := range []string{
-			"track: -", "artists: -", "album: -", "released: -",
-			"duration: -", "popularity: -", "url: -",
-		} {
-			if !strings.Contains(info, want) {
-				t.Fatalf("missing field %q not rendered as dash:\n%s", want, info)
+		if !strings.Contains(info, "*SPOTIFY*") {
+			t.Fatalf("missing SPOTIFY header:\n%s", info)
+		}
+		for _, want := range []string{"track: -", "artists: -", "album: -", "released: -", "duration: -", "popularity: -", "url: -"} {
+			if strings.Contains(info, want) {
+				t.Fatalf("missing metadata rendered placeholder %q:\n%s", want, info)
 			}
 		}
 		for _, bad := range []string{"by rhinzu", "0:00", "duration: 0"} {

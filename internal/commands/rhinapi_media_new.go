@@ -170,7 +170,17 @@ func (m *rhinapiNewMedia) translateCmd() dispatch.HandlerFunc {
 					ExplainNoop: true,
 				}
 			}
-			return mediaToolProviderFailed(cc, "ai.translate", err)
+			var usage *dispatch.UsageError
+			if errors.As(err, &usage) {
+				return err
+			}
+			cc.MarkMediaFailed()
+			wrapped := fmt.Errorf("ai.translate: %w", err)
+			var note *dispatch.FailureNote
+			if errors.As(err, &note) {
+				return wrapped
+			}
+			return providerFailureNote("terjemahan", wrapped)
 		}
 		if strings.TrimSpace(out.Text) == "" {
 			return &dispatch.FailureNote{Note: "layanan tidak mengembalikan hasil terjemahan.", Err: errors.New("empty ai.translate result"), ExplainNoop: true}

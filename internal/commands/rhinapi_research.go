@@ -375,15 +375,26 @@ func rhinapiStalkDeliver(ctx context.Context, cc *dispatch.CommandContext, deps 
 	heading := rhinapiProfileHeading(target)
 	mediaSent := false
 	if caption, ok := rhinapiProfileSummaryCaption(target, sections); ok && deps != nil && deps.Media != nil {
-		if candidates := rhinapiProfilePhotoCandidates(profile); len(candidates) > 0 {
-			body, err := httpGetBoundedVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, candidates[0], maxSendImageBytes, nil)
-			if err == nil && validateImageBytes(body) == nil {
+		handled, err := rhinapiStalkSendCarousel(ctx, cc, deps, target, caption, rhinapiProfileMediaItems(profile))
+		if err != nil {
+			return err
+		}
+		if handled {
+			mediaSent = true
+		}
+		if !mediaSent {
+			for _, candidate := range rhinapiProfilePhotoCandidates(profile) {
+				body, err := httpGetBoundedVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, candidate, maxSendImageBytes, nil)
+				if err != nil || validateImageBytes(body) != nil {
+					continue
+				}
 				cc.MarkNoRetry()
 				if err := deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, body); err != nil {
 					return fmt.Errorf("stalk avatar: %w", err)
 				}
 				cc.MarkEffect()
 				mediaSent = true
+				break
 			}
 		}
 	}

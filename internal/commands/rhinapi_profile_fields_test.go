@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 func decodeProfile(t *testing.T, raw string) rhinapiResearchProfile {
@@ -317,6 +320,89 @@ func profileMediaDeps(t *testing.T, body string, media *profileFakeMedia, imageE
 		}, nil
 	})}
 	return deps, sender, &pickerTestMessenger{}
+}
+
+type profileCarouselMedia struct {
+	*profileFakeMedia
+	leaves int
+}
+
+func (m *profileCarouselMedia) PrepareMediaLeaf(_ context.Context, kind string, data []byte) (*waE2E.Message, error) {
+	if kind != "image" || len(data) == 0 {
+		return nil, errors.New("bad image leaf input")
+	}
+	m.leaves++
+	return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{URL: proto.String(fmt.Sprintf("https://cdn/card-%d.png", m.leaves))}}, nil
+}
+
+func TestRhinAPIProfileMediaCarouselUsesExistingCarousel(t *testing.T) {
+	body := `{"data":{"platform":"github","username":"imlangley","name":"Langley","bio":"bio",` +
+		`"avatar_url":"https://cdn.example/avatar.png","followers":"10","following":"2",` +
+		`"fields":{"public_repos":4,"public_gists":0,"banner_url":"https://cdn.example/banner.png",` +
+		`"created_at":"2020-11-12T15:10:35Z","updated_at":"2026-11-25T07:04:54Z",` +
+		`"rank":{"display":"Epic I","badge_url":"https://cdn.example/rank-badge.png"},` +
+		`"highest_rank":{"display":"Mythical Glory","icon_url":"https://cdn.example/highest-icon.png"},` +
+		`"achievements":[{"name":"Achievement: Quickdraw","image_url":"https://cdn.example/ach.png"}]}},"meta":{"provider":"unit-test"}}`
+	media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
+	sender := &pickerTestSender{}
+	deps := &Deps{
+		RhinAPIPicker:     NewRhinAPIPicker(&Deps{InteractiveSender: sender}),
+		InteractiveSender: sender,
+		Media:             media,
+		ProviderLookup: func(context.Context, string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("93.184.216.34")}, nil
+		},
+	}
+	deps.RhinAPI = researchAPI(t, body, nil)
+	deps.ProviderHTTPClient = &http.Client{Transport: researchTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/png"}},
+			Body:       io.NopCloser(bytes.NewReader(toolPNG())),
+		}, nil
+	})}
+	cc, reply := researchContext("imlangley")
+	cc.Reply = reply
+	target, _ := rhinapiStalkTargetByPlatform("github")
+	if err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("interactive sends = %d, want only the carousel", len(sender.sent))
+	}
+	carousel := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage()
+	if carousel == nil {
+		t.Fatalf("sent message is not a carousel")
+	}
+	if len(carousel.GetCards()) != 5 {
+		t.Fatalf("carousel cards = %d, leaves=%d, want 5 (foto, banner, rank badge/icon, achievement)", len(carousel.GetCards()), media.leaves)
+	}
+	labels := make([]string, 0, len(carousel.GetCards()))
+	for _, card := range carousel.GetCards() {
+		if card.GetHeader().GetImageMessage() == nil {
+			t.Fatalf("card missing image header: %v", card)
+		}
+		labels = append(labels, card.GetBody().GetText())
+	}
+	joined := strings.Join(labels, " | ")
+	for _, want := range []string{"Foto profil", "Banner", "Lencana peringkat", "Ikon peringkat tertinggi", "Pencapaian: Quickdraw"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("carousel card labels %q missing %q", joined, want)
+		}
+	}
+	outer := sender.sent[0].msg.GetInteractiveMessage().GetBody().GetText()
+	for _, want := range []string{"STALK GITHUB - RINGKASAN", "diperbarui: 2026-11-25T07:04:54Z", "dibuat: 2020-11-12T15:10:35Z"} {
+		if !strings.Contains(outer, want) {
+			t.Errorf("carousel summary missing %q:\n%s", want, outer)
+		}
+	}
+	if strings.Contains(joined, "Akun") || strings.Contains(outer, "STALK GITHUB - AKUN") {
+		t.Errorf("near-empty Akun page still rendered: %q / %q", outer, joined)
+	}
+	if len(media.images) != 0 || len(reply.replies) != 0 {
+		t.Fatalf("carousel path fell back to image/text: images=%d text=%d", len(media.images), len(reply.replies))
+	}
+	assertNoProviderAttribution(t, outer+" "+joined)
 }
 
 func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {

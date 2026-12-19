@@ -85,8 +85,8 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 			[]string{"Judul Lain", "19 Desember 2026", "Isi ringkasan.", "https://example.com/other"}, []string{"published_at", "summary:", "provider:"}},
 		{"berita date type", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","date":"19 Desember 2026","type":"News","fields":{"published_at":"19 Desember 2026"}}]}`,
 			[]string{"Judul Kompas", "19 Desember 2026 · News", "Ringkasan tidak disertakan"}, []string{"Tanggal tidak disertakan", "published_at"}},
-		{"tv live", []string{"antv"}, `{"items":[{"title":"Sinema Spesial Horor : Tumbal 97","fields":{"program":"Sinema Spesial Horor : Tumbal 97","time":"19:00"}}]}`,
-			[]string{"Sinema Spesial Horor : Tumbal 97", "Tayang: 19:00"}, []string{"program:", "time:", "Acara:"}},
+		{"tv live", []string{"antv"}, `{"items":[{"title":"Sinema Spesial Horor : Tumbal 97","fields":{"program":"Sinema Spesial Horor : Tumbal 97","time":"00:00WIB"}}]}`,
+			[]string{"Sinema Spesial Horor : Tumbal 97", "Tayang: 00:00 WIB"}, []string{"program:", "time:", "Acara:", "00:00WIB"}},
 		{"tv program", []string{"antv"}, `{"items":[{"title":"Jadwal Malam","fields":{"program":"Sinema Spesial","time":"20:00"}}]}`,
 			[]string{"Jadwal Malam", "Acara: Sinema Spesial", "Tayang: 20:00"}, []string{"program:", "time:"}},
 		{"shalat schedule", []string{"schedule", "Jakarta", "2026-12-17"}, `{"city":"Jakarta","date":"2026-12-17","items":[{"title":"imsak","text":"04:02"},{"title":"subuh","text":"04:12"}]}`,
@@ -237,7 +237,10 @@ func TestRhinAPIInfoIslamiCategorySelectorAndDetailIDs(t *testing.T) {
 			if gotID == "hizib" {
 				return rhinAPIJSONResponse(r, http.StatusBadGateway, `{"error":{"code":"upstream_invalid","message":"detail wirid upstream kosong"}}`), nil
 			}
-			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"wirid","title":"Daftar Wirid","items":[{"id":"hizib","title":"Hizib"}]}}`), nil
+			if gotID == "hizib503" {
+				return rhinAPIJSONResponse(r, http.StatusServiceUnavailable, `{"error":{"code":"upstream_unavailable","message":"circuit open"}}`), nil
+			}
+			return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"wirid","title":"Daftar Wirid","items":[{"id":"hizib","title":"Hizib"},{"id":"hizib503","title":"Hizib 503"}]}}`), nil
 		default:
 			if gotID != "" {
 				return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"type":"doa","title":"Doa Ilmu","items":[{"id":"1","title":"Doa memohon ilmu","text":"Allahumma inni as'aluka ilman nafi'an"}]}}`), nil
@@ -284,6 +287,22 @@ func TestRhinAPIInfoIslamiCategorySelectorAndDetailIDs(t *testing.T) {
 	}
 	assertNoProviderAttribution(t, note.Note)
 
+	// A circuit-open 503 on the detail request is the same unavailable detail
+	// from the user's point of view; never surface a bare HTTP outage note.
+	seen = nil
+	err = infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "hizib503"}, &pickerTestMessenger{}, false)
+	var note503 *dispatch.FailureNote
+	if !errors.As(err, &note503) || !strings.Contains(note503.Note, "detail wirid belum tersedia dari sumber") || strings.Contains(note503.Note, "HTTP 503") {
+		t.Fatalf("islami wirid hizib503 err = %v, want same honest detail-unavailable FailureNote", err)
+	}
+	if len(seen) != 2 || seen[0] != "wirid:" || seen[1] != "wirid:hizib503" {
+		t.Fatalf("islami wirid hizib503 requests = %v", seen)
+	}
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "upstream_unavailable" {
+		t.Fatalf("typed 503 cause lost: %v", err)
+	}
+	assertNoProviderAttribution(t, note503.Note)
+
 	// Unknown category never fetches detail.
 	seen = nil
 	err = infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "tidak-ada"}, &pickerTestMessenger{}, false)
@@ -326,6 +345,12 @@ func TestRhinAPIInfoNewsMissingDateSummaryStatedHonestly(t *testing.T) {
 			`{"data":{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","fields":{"published_at":"19 Desember 2026"}}]}}`,
 			[]string{"Judul Kompas", "19 Desember 2026", "Ringkasan tidak disertakan"},
 			[]string{"Tanggal tidak disertakan"},
+		},
+		{
+			"antara article utm stripped", "antara",
+			`{"data":{"source":"antara","items":[{"title":"Judul Antara","url":"https://www.antaranews.com/berita/5928353/gulkarmat?utm_source=antaranews&utm_medium=desktop&utm_campaign=editor_picks&id=7","type":"article","date":"19 Desember 2026"}]}}`,
+			[]string{"Judul Antara", "https://www.antaranews.com/berita/5928353/gulkarmat?id=7", "19 Desember 2026 · Artikel"},
+			[]string{"utm_", "· article"},
 		},
 	}
 	for _, tc := range cases {

@@ -90,7 +90,7 @@ func TestSafebooruCanonicalSearchUsesSampleAndRequiresSafeRating(t *testing.T) {
 		t.Fatalf("sample/image preference = %+v", got)
 	}
 	if got[0].Source != "https://safebooru.org/index.php?page=post&s=view&id=7296360" ||
-		!strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Tags: 1girl hatsune_miku vocaloid") {
+		!strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Tags: 1girl, hatsune_miku, vocaloid") {
 		t.Fatalf("canonical metadata/provenance = %+v", got[0])
 	}
 	wantQueries := []string{"hatsune_miku", "miku_hatsune", "hatsune*"}
@@ -102,6 +102,16 @@ func TestSafebooruCanonicalSearchUsesSampleAndRequiresSafeRating(t *testing.T) {
 			q.Get("page") != "2" || q.Get("limit") != "5" || q.Get("safety") != "sfw" {
 			t.Fatalf("canonical request %d = %v", i, q)
 		}
+	}
+}
+
+func TestSafebooruResultBodyKeepsWholeTags(t *testing.T) {
+	body := safebooruResultBody("1girl hatsune_miku vocaloid very_long_tag_that_still_fits absurdres blue_eyes long_hair twintails smile open_mouth")
+	if !strings.Contains(body, "Tags: 1girl, hatsune_miku, vocaloid") {
+		t.Fatalf("body = %q, want comma-separated whole tags", body)
+	}
+	if strings.Contains(body, "very_long_tag_that_still_fi.") || !strings.Contains(body, "lainnya)") {
+		t.Fatalf("body = %q, want complete tags plus omitted count", body)
 	}
 }
 

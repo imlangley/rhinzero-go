@@ -131,7 +131,7 @@ func TestCarigambarNoArgPickerIsFree(t *testing.T) {
 	if !ok {
 		t.Fatal("carigambar route missing")
 	}
-	wantFree := []string{"", "bing", "wallpaper", "yande", "konachan"}
+	wantFree := []string{"", "bing", "wallpaper", "yande", "konachan", "google", "pinterest", "auto"}
 	if got := route.Spec.FreeMenuArgs; len(got) != len(wantFree) {
 		t.Fatalf("FreeMenuArgs = %v, want %v", got, wantFree)
 	} else {

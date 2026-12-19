@@ -167,6 +167,28 @@ func TestRhinAPICanvasNoArgMenuIsFreeAndOffline(t *testing.T) {
 	}
 }
 
+func TestRhinAPITranslateUnavailableHonest(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/ai/translate" {
+			return rhinAPIJSONResponse(r, http.StatusServiceUnavailable,
+				`{"error":{"code":"upstream_unavailable","message":"circuit open"}}`), nil
+		}
+		return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found","message":"unexpected route"}}`), nil
+	}))
+	m := &rhinapiNewMedia{mediaToolsRegistry: h.m}
+	cc := h.cc("terjemahkan", ingest.MediaNone, "id how are you")
+	err := m.translateCmd()(context.Background(), cc)
+	var note *dispatch.FailureNote
+	if !errors.As(err, &note) || !strings.Contains(note.Note, "terjemahan gagal: layanan sedang bermasalah (HTTP 503)") || strings.Contains(note.Note, "proses media") {
+		t.Fatalf("err = %v, want translate-specific 503 FailureNote", err)
+	}
+	if !cc.MediaFailed() {
+		t.Fatal("translate 503 lost its media-failure contract")
+	}
+	assertNoProviderAttribution(t, note.Note)
+}
+
 func TestRhinAPITranslateUpstreamInvalidHonest(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {

@@ -1284,7 +1284,7 @@ func TestCaptionEmptyFallbackHasNoSyntheticHead(t *testing.T) {
 		t.Fatalf("caption = %q, want empty", got)
 	}
 	got := batchCaption("", "cats", search.Result{URL: "https://x"}, 1, 2, 2)
-	if got != `hasil "cats" · gambar 1-2 dari 2` {
+	if got != `hasil "cats" · gambar 1-2` {
 		t.Fatalf("batch caption = %q", got)
 	}
 }
@@ -1294,11 +1294,11 @@ func TestCaptionEmptyFallbackHasNoSyntheticHead(t *testing.T) {
 func TestBatchCaptionMergesDetailIntoFirstImage(t *testing.T) {
 	pick := search.Result{Title: "Pick"}
 	got := batchCaption("Fallback", "cats", pick, 1, 3, 3)
-	if got != "Pick\nhasil \"cats\" · gambar 1-3 dari 3" {
+	if got != "Pick\nhasil \"cats\" · gambar 1-3" {
 		t.Errorf("caption = %q", got)
 	}
 	got = batchCaption("Fallback", "", pick, 1, 3, 3)
-	if got != "Pick\ngambar 1-3 dari 3" {
+	if got != "Pick\ngambar 1-3" {
 		t.Errorf("caption without query = %q", got)
 	}
 	got = batchCaption("Fallback", "cats", pick, 1, 1, 1)
@@ -1324,7 +1324,7 @@ func TestSearchBatchCaptionOmitsEmptyQuery(t *testing.T) {
 		t.Fatalf("captions = %v, want 2", media.imageCaptions)
 	}
 	got := media.imageCaptions[0]
-	if strings.Contains(got, "hasil") || !strings.Contains(got, "gambar 1-2 dari 2") {
+	if strings.Contains(got, "hasil") || !strings.Contains(got, "gambar 1-2") {
 		t.Fatalf("first caption = %q, want range only", got)
 	}
 	if strings.Contains(media.imageCaptions[1], "gambar ") {

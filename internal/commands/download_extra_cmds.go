@@ -556,6 +556,9 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		if e.deps.Media == nil {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
+		if !strings.Contains(raw, "://") {
+			return &dispatch.UsageError{Message: "`.spotify` butuh link lagu Spotify, bukan kata kunci; contoh `.spotify https://open.spotify.com/track/...`"}
+		}
 		if !urlHostIs(raw, "spotify.com") || extraURLValid(raw) != nil {
 			return &dispatch.UsageError{Message: "link Spotify-nya ga valid atau ga aman"}
 		}
@@ -826,18 +829,34 @@ var errNotAudio = errors.New("spotify: respons provider bukan audio")
 func formatSpotifyTrack(t *spotifyTrack) string {
 	// v1 downloader.js:852 treats trackDuration as SECONDS and formats
 	// minutes = floor((duration % 3600) / 60), seconds = duration % 60.
-	// Missing duration stays "-" instead of claiming a false 0:00.
-	duration := "-"
+	// Missing optional fields are omitted instead of printed as "-".
+	lines := []string{"*SPOTIFY*"}
+	if v := strings.TrimSpace(t.TrackName); v != "" {
+		lines = append(lines, "track: "+v)
+	}
+	if v := spotifyArtists(t.Artists); v != "" {
+		lines = append(lines, "artists: "+v)
+	}
+	if v := strings.TrimSpace(t.AlbumName); v != "" {
+		lines = append(lines, "album: "+v)
+	}
+	if v := strings.TrimSpace(t.AlbumReleaseDate); v != "" {
+		lines = append(lines, "released: "+v)
+	}
 	if t.TrackDurationKnown {
 		seconds := int64(t.TrackDuration)
 		if seconds < 0 {
 			seconds = 0
 		}
-		duration = fmt.Sprintf("%d:%02d", (seconds%3600)/60, seconds%60)
+		lines = append(lines, fmt.Sprintf("duration: %d:%02d", (seconds%3600)/60, seconds%60))
 	}
-	return fmt.Sprintf("*SPOTIFY*\ntrack: %s\nartists: %s\nalbum: %s\nreleased: %s\nduration: %s\npopularity: %s\nurl: %s",
-		dash(t.TrackName), spotifyArtists(t.Artists), dash(t.AlbumName), dash(t.AlbumReleaseDate),
-		duration, dash(spotifyScalar(t.TrackPopularity)), dash(t.TrackURL))
+	if v := strings.TrimSpace(spotifyScalar(t.TrackPopularity)); v != "" {
+		lines = append(lines, "popularity: "+v)
+	}
+	if v := strings.TrimSpace(t.TrackURL); v != "" {
+		lines = append(lines, "url: "+v)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func spotifyArtists(raw json.RawMessage) string {
@@ -845,10 +864,7 @@ func spotifyArtists(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
 		return strings.Join(list, ", ")
 	}
-	if scalar := spotifyScalar(raw); scalar != "" {
-		return scalar
-	}
-	return "-"
+	return spotifyScalar(raw)
 }
 
 func spotifyScalar(raw json.RawMessage) string {
@@ -865,13 +881,6 @@ func spotifyScalar(raw json.RawMessage) string {
 		return n.String()
 	}
 	return ""
-}
-
-func dash(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "-"
-	}
-	return s
 }
 
 // ── .gitclone ───────────────────────────────────────────────────────────────

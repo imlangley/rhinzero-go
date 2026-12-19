@@ -563,14 +563,15 @@ func sendWithResultRef(ctx context.Context, ref dispatch.ResultRef) context.Cont
 	return dispatch.ResultRefsContext(ctx, []dispatch.ResultRef{ref})
 }
 
-// batchCaption merges the batch range into the first item's caption. last is
-// the absolute end, so page 2 of 8x2 reads "9-16 dari 16", not "dari 8".
+// batchCaption merges the shown range into the first item's caption. It does
+// not claim a remote total: when another page may exist, "gambar 1-5" avoids
+// the false "dari 5" that contradicted the Lagi button.
 func batchCaption(title, query string, result search.Result, first, last, total int) string {
 	caption := resultCaption(title, result, first)
 	if total <= 1 {
 		return caption
 	}
-	detail := fmt.Sprintf("gambar %d-%d dari %d", first, last, last)
+	detail := fmt.Sprintf("gambar %d-%d", first, last)
 	if query != "" {
 		detail = fmt.Sprintf("hasil %q · %s", query, detail)
 	}

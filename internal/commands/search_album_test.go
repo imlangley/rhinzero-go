@@ -39,7 +39,7 @@ func TestSearchAlbumReplacesSequentialFanout(t *testing.T) {
 			t.Fatalf("source %d = %+v, want normalized JPEG", i, spec)
 		}
 	}
-	if media.specs[0].Caption != "Album image\nhasil \"cats\" · gambar 1-3 dari 3" {
+	if media.specs[0].Caption != "Album image\nhasil \"cats\" · gambar 1-3" {
 		t.Fatalf("first caption = %q, want title + detail", media.specs[0].Caption)
 	}
 	if strings.Contains(media.specs[0].Caption, "src") {
@@ -153,7 +153,7 @@ func TestPinAlbumKeepsPaginationCaption(t *testing.T) {
 	if !strings.Contains(media.specs[0].Caption, "gambar ") {
 		t.Fatalf("first caption = %q, want the batch range", media.specs[0].Caption)
 	}
-	if !strings.Contains(media.specs[0].Caption, `hasil "kucing" · gambar 3-4 dari 4`) {
+	if !strings.Contains(media.specs[0].Caption, `hasil "kucing" · gambar 3-4`) {
 		t.Fatalf("first caption = %q, want the page range merged in", media.specs[0].Caption)
 	}
 	if media.specs[1].Caption != "" {
@@ -182,8 +182,8 @@ func TestPinAlbumCaptionDenominatorAbsolute(t *testing.T) {
 	if media.calls != 1 || len(media.specs) != 8 {
 		t.Fatalf("album calls/sources = %d/%d, want 1/8", media.calls, len(media.specs))
 	}
-	if !strings.Contains(media.specs[0].Caption, "gambar 9-16 dari 16") {
-		t.Fatalf("first caption = %q, want gambar 9-16 dari 16", media.specs[0].Caption)
+	if !strings.Contains(media.specs[0].Caption, "gambar 9-16") {
+		t.Fatalf("first caption = %q, want gambar 9-16", media.specs[0].Caption)
 	}
 	if strings.Contains(media.specs[0].Caption, "dari 8") {
 		t.Fatalf("first caption = %q, still uses the page size as denominator", media.specs[0].Caption)

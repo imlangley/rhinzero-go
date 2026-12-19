@@ -362,7 +362,8 @@ type rhinapiIslamiCategory struct{ title, id string }
 // renderIslami turns doa/wirid/maulid category lists into an interactive
 // category picker. A selector is resolved against the list first, then the
 // detail is fetched with the canonical category slug; an empty upstream detail
-// reaches the bot as gateway 502 upstream_invalid and is reported honestly.
+// reaches the bot as gateway 502 upstream_invalid (or 503 when the gateway
+// circuit is open) and both are reported with the same honest note.
 func (i *rhinapiInfo) renderIslami(ctx context.Context, cc *dispatch.CommandContext, spec rhinapiInfoSpec, data rhinapiInfoData, meta rhinapi.Meta, flags map[string]string, selector string) error {
 	kind := strings.ToLower(strings.TrimSpace(flags["type"]))
 	if (kind == "doa" || kind == "wirid" || kind == "maulid") && len(data.Items) > 0 {
@@ -390,7 +391,7 @@ func (i *rhinapiInfo) renderIslami(ctx context.Context, cc *dispatch.CommandCont
 					"id":   {categories[idx].id},
 				}, rhinapiInfoMaxOutputBytes, &detail)
 				if err != nil {
-					if rhinapiErrorCodeIs(err, "upstream_invalid") {
+					if rhinapiErrorCodeIs(err, "upstream_invalid") || rhinapiErrorCodeIs(err, "upstream_unavailable") {
 						return rhinapiIslamiDetailUnavailable(kind, fmt.Errorf("%s: %w", spec.capability, err))
 					}
 					return rhinapiInfoFetchError(spec, err)
