@@ -429,17 +429,17 @@ func TestListUserPagesAreBounded(t *testing.T) {
 	if strings.Count(first, "@s.whatsapp.net") != 0 {
 		t.Fatalf("listuser leaked raw JIDs: %q", first)
 	}
-	if n := strings.Count(first, "│ Plan:"); n != listPageSize {
+	if n := strings.Count(first, "- Plan:"); n != listPageSize {
 		t.Fatalf("page 1 rows = %d, want %d", n, listPageSize)
 	}
 	if !strings.Contains(first, ".listuser 2") {
 		t.Fatalf("page 1 missing next-page hint: %q", first)
 	}
-	if !strings.HasPrefix(first, "╭─ *LIST USER*") {
+	if !strings.HasPrefix(first, "*LIST USER*") {
 		t.Fatalf("page 1 missing bold heading: %q", first)
 	}
 	second := h.reply(ownerEnv("listuser", "2"))
-	if n := strings.Count(second, "│ Plan:"); n != 3 {
+	if n := strings.Count(second, "- Plan:"); n != 3 {
 		t.Fatalf("page 2 rows = %d, want 3", n)
 	}
 	if strings.Contains(second, ".listuser 3") {

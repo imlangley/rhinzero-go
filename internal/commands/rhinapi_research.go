@@ -264,14 +264,14 @@ func rhinapiStalkUsage(prefix string, target rhinapiStalkTarget) string {
 
 func rhinapiResearchClient(deps *Deps) (*rhinapi.Client, error) {
 	if deps == nil || deps.RhinAPI == nil {
-		return nil, &dispatch.UsageError{Message: "RhinAPI belum tersedia."}
+		return nil, &dispatch.UsageError{Message: "Layanan belum tersedia."}
 	}
 	return deps.RhinAPI, nil
 }
 
 func rhinapiResearchPicker(deps *Deps) (*RhinAPIPicker, error) {
 	if deps == nil || deps.RhinAPIPicker == nil {
-		return nil, &dispatch.UsageError{Message: "Menu RhinAPI belum tersedia."}
+		return nil, &dispatch.UsageError{Message: "Menu pilihan belum tersedia."}
 	}
 	return deps.RhinAPIPicker, nil
 }
@@ -286,7 +286,7 @@ func rhinapiStalkHandler(deps *Deps) dispatch.HandlerFunc {
 				return err
 			}
 			pages := rhinapiStalkLegacyMenuPages()
-			if err := picker.Show(ctx, cc, "Stalk RhinAPI", pages); err != nil {
+			if err := picker.Show(ctx, cc, "Stalk", pages); err != nil {
 				return err
 			}
 			return &dispatch.UsageError{}
@@ -388,8 +388,8 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("PILIH KATALOG", prefix+"cari <katalog> <kata kunci>", "cari", rhinapiResearchCatalogSources)
-			if err := picker.Show(ctx, cc, "Cari RhinAPI", pages); err != nil {
+			pages := rhinapiResearchMenuPages("Pilih Katalog", prefix+"cari <katalog> <kata kunci>", "cari", rhinapiResearchCatalogSources)
+			if err := picker.Show(ctx, cc, "Cari", pages); err != nil {
 				return err
 			}
 			return &dispatch.UsageError{}
@@ -420,11 +420,11 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 		if err != nil {
 			return providerFailureNote("pencarian katalog", fmt.Errorf("cari: %w", err))
 		}
-		pages, err := rhinapiResearchItemPages("KATALOG RHINAPI", payload.Source, meta.Provider, prefix+"cari <katalog> <kata kunci>", payload.Items)
+		pages, err := rhinapiResearchItemPages("Katalog", payload.Source, meta.Provider, prefix+"cari <katalog> <kata kunci>", payload.Items)
 		if err != nil {
 			return rhinapiResearchPageError(err)
 		}
-		return picker.Show(ctx, cc, "Cari RhinAPI", pages)
+		return picker.Show(ctx, cc, "Cari", pages)
 	}
 }
 
@@ -437,8 +437,8 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("PILIH PLATFORM VIDEO", prefix+"carivideo <youtube|tiktok> <kata kunci>", "carivideo", rhinapiResearchVideoSources)
-			if err := picker.Show(ctx, cc, "Cari Video RhinAPI", pages); err != nil {
+			pages := rhinapiResearchMenuPages("Pilih Platform Video", prefix+"carivideo <youtube|tiktok> <kata kunci>", "carivideo", rhinapiResearchVideoSources)
+			if err := picker.Show(ctx, cc, "Cari Video", pages); err != nil {
 				return err
 			}
 			return &dispatch.UsageError{}
@@ -473,7 +473,7 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 		if err != nil {
 			return rhinapiResearchPageError(err)
 		}
-		return picker.Show(ctx, cc, "Cari Video RhinAPI", pages)
+		return picker.Show(ctx, cc, "Cari Video", pages)
 	}
 }
 
@@ -506,7 +506,7 @@ func rhinapiKBBIHandler(deps *Deps) dispatch.HandlerFunc {
 		if err != nil {
 			return rhinapiResearchPageError(err)
 		}
-		return picker.Show(ctx, cc, "KBBI RhinAPI", pages)
+		return picker.Show(ctx, cc, "KBBI", pages)
 	}
 }
 
@@ -580,7 +580,7 @@ func rhinapiResearchPublicURL(raw string) (string, error) {
 
 func rhinapiResearchPageError(err error) error {
 	if errors.Is(err, errResearchEmpty) {
-		return &dispatch.UsageError{Message: "RhinAPI tidak mengembalikan hasil."}
+		return &dispatch.UsageError{Message: "Layanan tidak mengembalikan hasil."}
 	}
 	return providerFailureNote("hasil layanan", fmt.Errorf("rhinapi research payload: %w", err))
 }
@@ -794,7 +794,7 @@ func rhinapiResearchVideoPages(_ string, hint string, items []rhinapiResearchVid
 		if len(rows) == 0 {
 			return nil
 		}
-		page, err := rhinapiResearchPage("VIDEO RHINAPI", rows, nil)
+		page, err := rhinapiResearchPage("Video", rows, nil)
 		if err != nil {
 			return err
 		}
@@ -830,7 +830,7 @@ func rhinapiResearchVideoPages(_ string, hint string, items []rhinapiResearchVid
 		}
 		itemRows = append(itemRows, "")
 		trial := append(append([]string(nil), rows...), itemRows...)
-		if len(rows) > 0 && utf8.RuneCountInString(uiCard("VIDEO RHINAPI", trial...)) > rhinapiResearchMaxBodyRunes {
+		if len(rows) > 0 && utf8.RuneCountInString(uiCard("Video", trial...)) > rhinapiResearchMaxBodyRunes {
 			if err := flush(); err != nil {
 				return nil, err
 			}
@@ -871,7 +871,7 @@ func rhinapiResearchDictionaryPages(hint string, data rhinapiResearchDictionary,
 		return nil, errResearchEmpty
 	}
 	rows = append(rows, uiCommand(hint))
-	page, err := rhinapiResearchPage("KBBI RHINAPI", rows, nil)
+	page, err := rhinapiResearchPage("KBBI", rows, nil)
 	if err != nil {
 		return nil, err
 	}

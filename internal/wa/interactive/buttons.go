@@ -112,6 +112,45 @@ func BuildListMessage(title, description, buttonText, footer string, sections []
 	return msg, nil
 }
 
+// BuildNativeFlowActions builds a bare native-flow message carrying quick
+// replies and/or URL CTAs (for pages with no selectable list rows).
+func BuildNativeFlowActions(header, body, footer string, buttons []QuickReply, ctas []CTA) (*waE2E.Message, error) {
+	if len(buttons) == 0 && len(ctas) == 0 {
+		return nil, fmt.Errorf("interactive: at least one action is required")
+	}
+	nativeButtons, err := quickReplyButtons(buttons)
+	if err != nil {
+		return nil, err
+	}
+	for _, cta := range ctas {
+		if cta.Text == "" || cta.URL == "" {
+			return nil, fmt.Errorf("interactive: cta text and url are required")
+		}
+		params, err := json.Marshal(map[string]string{
+			"display_text": cta.Text, "url": cta.URL, "merchant_url": cta.URL,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("interactive: marshal cta: %w", err)
+		}
+		nativeButtons = append(nativeButtons, &waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+			Name: proto.String("cta_url"), ButtonParamsJSON: proto.String(string(params)),
+		})
+	}
+	im := &waE2E.InteractiveMessage{
+		Header: &waE2E.InteractiveMessage_Header{Title: proto.String(header)},
+		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(body)},
+		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+				Buttons: nativeButtons, MessageVersion: proto.Int32(1),
+			},
+		},
+	}
+	if footer != "" {
+		im.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(footer)}
+	}
+	return &waE2E.Message{InteractiveMessage: im}, nil
+}
+
 // BuildListMessageWithActions is BuildListMessage plus native-flow actions:
 // route-backed quick replies and URL CTAs. When any extra button is present a
 // has_multiple_buttons companion single_select is prepended (v1

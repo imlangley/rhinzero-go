@@ -99,7 +99,7 @@ func TestRhinAPIProfileTikTokSingleSectionFallbackAndMediaCarousel(t *testing.T)
 			t.Fatalf("TikTok carousel = %v, want 2 media cards", carousel)
 		}
 		first, second := carousel.GetCards()[0], carousel.GetCards()[1]
-		if first.GetHeader().GetImageMessage() == nil || !strings.Contains(first.GetBody().GetText(), "*RINGKASAN*") {
+		if first.GetHeader().GetImageMessage() == nil || !strings.Contains(first.GetBody().GetText(), "*Ringkasan*") {
 			t.Errorf("first media card = %+v", first)
 		}
 		buttons := first.GetNativeFlowMessage().GetButtons()

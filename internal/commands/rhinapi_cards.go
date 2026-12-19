@@ -16,8 +16,10 @@ import (
 
 const (
 	rhinapiCardMaxCards = 10
-	rhinapiCardMaxBody  = 900
+	rhinapiCardMaxBody  = resultCardMaxRunes
+	rhinapiCardMaxLines = resultCardMaxLines
 	rhinapiCardMaxTitle = 60
+	rhinapiCardMaxIntro = 900
 )
 
 // rhinapiCard is one swipeable carousel card. CTAURL/CTALabel render as a
@@ -29,6 +31,7 @@ type rhinapiCard struct {
 	CTAURL    string
 	CTALabel  string
 	MediaURLs []string
+	Buttons   []interactive.QuickReply
 
 	image           *waE2E.ImageMessage
 	mediaOnly       bool
@@ -54,14 +57,15 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 		heading = "Hasil"
 	}
 	intro = strings.TrimSpace(intro)
-	if intro != "" && utf8.RuneCountInString(intro) > rhinapiCardMaxBody {
+	if intro != "" && utf8.RuneCountInString(intro) > rhinapiCardMaxIntro {
 		return false, nil
 	}
 	prepared := make([]rhinapiCard, len(cards))
 	for i, card := range cards {
 		card.Title = strings.TrimSpace(card.Title)
 		card.Body = strings.TrimSpace(card.Body)
-		if card.Title == "" || utf8.RuneCountInString(card.Body) > rhinapiCardMaxBody {
+		if card.Title == "" || utf8.RuneCountInString(card.Body) > rhinapiCardMaxBody ||
+			strings.Count(card.Body, "\n")+1 > rhinapiCardMaxLines {
 			return false, nil
 		}
 		if card.CTAURL != "" {
@@ -122,7 +126,8 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
-			header, err := rhinapiCardHeaderJPEG(heading, clampRunes(prepared[i].Title, rhinapiCardMaxTitle))
+			brand := deps.botDisplayName()
+			header, err := rhinapiCardHeaderJPEG(heading, clampRunes(prepared[i].Title, rhinapiCardMaxTitle), brand)
 			if err != nil {
 				return false, nil
 			}
@@ -150,6 +155,7 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 			Title:     title,
 			Body:      card.Body,
 			ImageLeaf: card.image,
+			Buttons:   append([]interactive.QuickReply(nil), card.Buttons...),
 			CTAURL:    card.CTAURL,
 			CTALabel:  card.CTALabel,
 		}
@@ -171,13 +177,13 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 	}
 
 	outerBody := intro
-	hint := "Geser kartu untuk melihat tiap bagian."
+	hint := "_Geser kartu untuk melihat tiap bagian._"
 	if outerBody != "" {
 		outerBody += "\n\n" + hint
 	} else {
 		outerBody = hint
 	}
-	if utf8.RuneCountInString(outerBody) > rhinapiCardMaxBody {
+	if utf8.RuneCountInString(outerBody) > rhinapiCardMaxIntro {
 		return false, nil
 	}
 	msg, err := interactive.BuildCarousel(clampRunes(heading, rhinapiCardMaxTitle), outerBody, footer, built)

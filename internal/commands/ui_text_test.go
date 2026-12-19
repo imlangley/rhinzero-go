@@ -33,7 +33,7 @@ func assertThemeCodepoints(t *testing.T, name, out string) {
 // A change here changes the whole bot's look, so it must be deliberate.
 func TestUICardFrame(t *testing.T) {
 	got := uiCard("STATUS", uiFact("Plan", "Free"), uiFact("Kosong", ""), uiItem("Umum · 7 perintah"))
-	want := "╭─ *STATUS*\n│ Plan: Free\n│ Kosong\n│ - Umum · 7 perintah\n╰─"
+	want := "*STATUS*\n- Plan: Free\n- Kosong\n- Umum · 7 perintah"
 	if got != want {
 		t.Fatalf("card = %q, want %q", got, want)
 	}
@@ -45,7 +45,7 @@ func TestUICardFrame(t *testing.T) {
 // line and a heading is bolded exactly once.
 func TestUICardFramesMultilineRows(t *testing.T) {
 	got := uiCard("STATUS", "baris satu\nbaris dua")
-	want := "╭─ *STATUS*\n│ baris satu\n│ baris dua\n╰─"
+	want := "*STATUS*\n- baris satu\n- baris dua"
 	if got != want {
 		t.Fatalf("multiline card = %q, want %q", got, want)
 	}
@@ -60,15 +60,15 @@ func TestUICardFramesMultilineRows(t *testing.T) {
 func assertFramedCard(t *testing.T, name, out string) {
 	t.Helper()
 	lines := strings.Split(out, "\n")
-	if len(lines) < 2 || !strings.HasPrefix(lines[0], "╭─ *") || !strings.HasSuffix(lines[0], "*") {
+	if len(lines) < 2 || !strings.HasPrefix(lines[0], "*") || !strings.HasSuffix(lines[0], "*") || strings.HasPrefix(lines[0], "- ") {
 		t.Fatalf("%s frame header = %q", name, lines[0])
 	}
-	if lines[len(lines)-1] != "╰─" {
-		t.Fatalf("%s frame closer = %q", name, lines[len(lines)-1])
-	}
-	for _, line := range lines[1 : len(lines)-1] {
-		if !strings.HasPrefix(line, "│ ") {
-			t.Fatalf("%s body line %q lacks the frame prefix", name, line)
+	for _, line := range lines[1:] {
+		native := strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "> ") || strings.HasPrefix(line, "! ") ||
+			strings.HasPrefix(line, "_") || strings.HasPrefix(line, "`") ||
+			(strings.HasPrefix(line, "*") && strings.HasSuffix(line, "*") && len(line) > 2)
+		if !native {
+			t.Fatalf("%s body line %q is not WhatsApp-native", name, line)
 		}
 	}
 }
@@ -117,11 +117,11 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 		{Category: "group", Commands: []dispatch.CommandInfo{{Name: "kick"}}},
 	}
 	summary := renderMenuSummary("TestBot", "Teman", "Pengguna", "!", categories)
-	if !strings.HasPrefix(summary, "╭─ *MENU*\n") {
+	if !strings.HasPrefix(summary, "*MENU*\n") {
 		t.Fatalf("summary lacks the framed header:\n%s", summary)
 	}
 	for _, want := range []string{
-		"╭─ *MENU*",
+		"*MENU*",
 		"TestBot · Pengguna",
 		"*KATEGORI*",
 		"- Umum · 1 perintah",
@@ -140,7 +140,7 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 	assertThemeCodepoints(t, "summary", summary)
 
 	list := renderMenuList("!", "all", categories)
-	if !strings.HasPrefix(list, "╭─ *MENU*\n│ *UMUM*\n│ - `!menu` · Daftar semua perintah\n│ *GRUP*\n") {
+	if !strings.HasPrefix(list, "*MENU*\n*UMUM*\n- `!menu` · Daftar semua perintah\n*GRUP*\n") {
 		t.Fatalf("list card shape changed:\n%s", list)
 	}
 	if !strings.Contains(list, "Ketik `!menu <kategori>` buat filter.") {

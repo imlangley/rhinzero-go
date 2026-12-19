@@ -20,31 +20,49 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/mention"
 )
 
-// uiCard renders one card. Empty rows are skipped so callers can pass optional
-// lines without branching. The heading is wrapped in WhatsApp bold; pass the
-// brand verbatim, pass an uppercase label for section cards.
+// uiCard renders one card in the shared WhatsApp-native theme: bold heading,
+// native bullet rows, italic hints, quotes and monospace left untouched.
+// Empty rows are skipped so callers can pass optional lines without branching.
 func uiCard(heading string, rows ...string) string {
 	heading = strings.TrimSpace(heading)
-	var b strings.Builder
-	b.WriteString("╭─")
+	lines := make([]string, 0, 1+len(rows))
 	if heading != "" {
-		b.WriteString(" *")
-		b.WriteString(heading)
-		b.WriteString("*")
+		lines = append(lines, "*"+heading+"*")
 	}
 	for _, row := range rows {
 		if row == "" {
 			continue
 		}
-		// A caller-supplied multiline row still frames every logical line.
-		// SplitSeq keeps Split's empty/trailing-line behavior without the slice.
 		for line := range strings.SplitSeq(row, "\n") {
-			b.WriteString("\n│ ")
-			b.WriteString(line)
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			lines = append(lines, uiCardLine(trimmed))
 		}
 	}
-	b.WriteString("\n╰─")
-	return b.String()
+	return strings.Join(lines, "\n")
+}
+
+func uiCardLine(line string) string {
+	if strings.HasPrefix(line, "- ") {
+		body := strings.TrimSpace(strings.TrimPrefix(line, "- "))
+		if label, value, ok := resultCardSplitFact(body); ok {
+			return resultCardFact(label, value)
+		}
+		return line
+	}
+	switch {
+	case strings.HasPrefix(line, "> "), strings.HasPrefix(line, "! "),
+		strings.HasPrefix(line, "```"), strings.HasPrefix(line, "`"),
+		strings.HasPrefix(line, "_") && strings.HasSuffix(line, "_") && len(line) > 2,
+		strings.HasPrefix(line, "*") && strings.HasSuffix(line, "*") && len(line) > 2:
+		return line
+	}
+	if label, value, ok := resultCardSplitFact(line); ok {
+		return resultCardFact(label, value)
+	}
+	return "- " + line
 }
 
 // uiFact renders one "Label: value" row; an empty value collapses to the label

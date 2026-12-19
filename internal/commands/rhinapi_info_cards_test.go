@@ -82,7 +82,7 @@ func TestRhinAPIInfoNewsAndRadioCardsUseCTAs(t *testing.T) {
 	if radioCards[0].GetHeader().GetImageMessage() == nil {
 		t.Error("radio card missing generated header image")
 	}
-	if body := radioCards[0].GetBody().GetText(); strings.Contains(body, "https://") || !strings.Contains(body, "Codec AAC") {
+	if body := radioCards[0].GetBody().GetText(); strings.Contains(body, "https://") || !strings.Contains(body, "Codec: AAC") {
 		t.Errorf("radio card body = %q", body)
 	}
 	streamButtons := infoCarouselCardButtons(t, radioCards[0])

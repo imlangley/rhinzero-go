@@ -63,7 +63,7 @@ func TestRhinAPIProfileMLBBTrimAndTailoring(t *testing.T) {
 	target, _ := rhinapiStalkTargetByPlatform("mlbb")
 	joined := profilePagesText(t, target, profile)
 	for _, want := range []string{
-		"STALK MLBB - RINGKASAN", "STALK MLBB - KOLEKSI", "STALK MLBB - STATISTIK", "STALK MLBB - AKTIVITAS", "STALK MLBB - MODE",
+		"STALK MLBB · Ringkasan", "STALK MLBB · Koleksi", "STALK MLBB · Statistik", "STALK MLBB · Aktivitas", "STALK MLBB · Mode",
 		"_M7_", "1334399109", "ID (Indonesia, Jawa Timur)", "server: 15492", "status akun: Verified",
 		"peringkat: Grandmaster II", "peringkat tertinggi: Mythical Glory", "peringkat pvp: 4047", "poin peringkat: 65",
 		"umur akun: 4 Tahun 13 Hari",
@@ -102,7 +102,7 @@ func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
 	}`)
 	gh := profilePagesText(t, githubTarget, github)
 	for _, want := range []string{
-		"STALK GITHUB - RINGKASAN", "STALK GITHUB - AKTIVITAS",
+		"STALK GITHUB · Ringkasan", "STALK GITHUB · Aktivitas",
 		"pengikut: 13182", "mengikuti: 0", "repo publik: 62", "gist publik: 0",
 		"tautan: https://go.dev", "dibuat: 05/01/2013 18:00:52",
 		"repo 1:", "Go", "The Go programming language",
@@ -132,7 +132,7 @@ func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
 	}`)
 	igText := profilePagesText(t, igTarget, ig)
 	for _, want := range []string{
-		"STALK INSTAGRAM - RINGKASAN", "STALK INSTAGRAM - STATISTIK",
+		"STALK INSTAGRAM · Ringkasan", "STALK INSTAGRAM · Statistik",
 		"Instagram", "instagram", "Discover what's new on Instagram", "kategori: mega influencer",
 		"pengikut: 680000000", "mengikuti: 1", "postingan: 12", "verifikasi: true",
 		"rata-rata suka: 0", "rata-rata komentar: 0", "tingkat interaksi: 0.00%",
@@ -164,7 +164,7 @@ func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
 	}`)
 	tt := profilePagesText(t, ttTarget, tiktok)
 	for _, want := range []string{
-		"STALK TIKTOK - RINGKASAN", "STALK TIKTOK - MEDIA",
+		"STALK TIKTOK · Ringkasan", "STALK TIKTOK · Media",
 		"pengikut: 98038352", "mengikuti: 2", "suka: 472963505", "postingan: 1654", "teman: 2",
 		"dibuat: 02/28/2015 17:22:29", "terverifikasi: ya",
 		"video 1: Video satu", "video 2: Video dua", "video 3: Video tiga",
@@ -375,8 +375,8 @@ func TestRhinAPIProfileMediaCarouselUsesExistingCarousel(t *testing.T) {
 	if carousel == nil {
 		t.Fatalf("sent message is not a carousel")
 	}
-	if len(carousel.GetCards()) != 5 {
-		t.Fatalf("carousel cards = %d, leaves=%d, want 5 (foto, banner, rank badge/icon, achievement)", len(carousel.GetCards()), media.leaves)
+	if len(carousel.GetCards()) < 5 || len(carousel.GetCards()) > 6 {
+		t.Fatalf("carousel cards = %d, leaves=%d, want 5 media cards plus optional summary continuation", len(carousel.GetCards()), media.leaves)
 	}
 	labels := make([]string, 0, len(carousel.GetCards()))
 	for _, card := range carousel.GetCards() {
@@ -386,7 +386,7 @@ func TestRhinAPIProfileMediaCarouselUsesExistingCarousel(t *testing.T) {
 		labels = append(labels, card.GetBody().GetText())
 	}
 	joined := strings.Join(labels, " | ")
-	for _, want := range []string{"*RINGKASAN*", "nama: Langley", "Banner", "Lencana peringkat", "Ikon peringkat tertinggi", "Pencapaian: Quickdraw"} {
+	for _, want := range []string{"*Ringkasan", "nama: Langley", "Banner", "Lencana peringkat", "Ikon peringkat tertinggi", "Pencapaian: Quickdraw"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("carousel card text %q missing %q", joined, want)
 		}
@@ -396,7 +396,7 @@ func TestRhinAPIProfileMediaCarouselUsesExistingCarousel(t *testing.T) {
 			t.Errorf("carousel summary card missing %q:\n%s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "STALK GITHUB - AKUN") || strings.Contains(joined, "Akun") {
+	if strings.Contains(joined, "STALK GITHUB · Akun") || strings.Contains(joined, "Akun") {
 		t.Errorf("near-empty Akun page still rendered: %q", joined)
 	}
 	if len(media.images) != 0 || len(reply.replies) != 0 {
@@ -431,37 +431,32 @@ func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 			t.Fatal("sent message is not a carousel")
 		}
 		cards := carousel.GetCards()
-		if len(cards) != 3 {
-			t.Fatalf("cards = %d, want Ringkasan/Koleksi/Statistik", len(cards))
+		if len(cards) < 3 {
+			t.Fatalf("cards = %d, want Ringkasan/Koleksi/Statistik cards", len(cards))
 		}
-		if cards[0].GetHeader().GetImageMessage() == nil {
-			t.Fatal("summary card missing profile image")
+		joined := ""
+		for _, card := range cards {
+			if card.GetHeader().GetImageMessage() == nil {
+				t.Fatalf("card missing media header: %v", card)
+			}
+			joined += card.GetBody().GetText() + "\n"
 		}
-		first := cards[0].GetBody().GetText()
-		for _, want := range []string{"*RINGKASAN*", "_M7_", "ID (Indonesia, Jawa Timur)", "Grandmaster II"} {
-			if !strings.Contains(first, want) {
-				t.Errorf("summary card missing %q:\n%s", want, first)
+		for _, want := range []string{"*Ringkasan", "_M7_", "ID (Indonesia, Jawa Timur)", "Grandmaster II", "hero: 132", "7769 match"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("cards missing %q:\n%s", want, joined)
 			}
 		}
-		if cards[1].GetHeader().GetImageMessage() == nil || !strings.Contains(cards[1].GetBody().GetText(), "hero: 132") {
-			t.Errorf("generated Koleksi header/body = %v / %q", cards[1].GetHeader(), cards[1].GetBody().GetText())
-		}
-		if cards[2].GetHeader().GetImageMessage() == nil || !strings.Contains(cards[2].GetBody().GetText(), "7769 match") {
-			t.Errorf("generated Statistik header/body = %v / %q", cards[2].GetHeader(), cards[2].GetBody().GetText())
+		if strings.Contains(joined, "https://") {
+			t.Fatalf("card body still prints raw URL: %q", joined)
 		}
 		buttons := cards[0].GetNativeFlowMessage().GetButtons()
 		if len(buttons) != 1 || buttons[0].GetName() != "cta_url" || !strings.Contains(buttons[0].GetButtonParamsJSON(), `https://example.com/u/1334399109`) {
 			t.Fatalf("summary card CTA buttons = %v", buttons)
 		}
-		for _, card := range cards {
-			if strings.Contains(card.GetBody().GetText(), "https://") {
-				t.Fatalf("card body still prints raw URL: %q", card.GetBody().GetText())
-			}
-		}
 		if len(media.images) != 0 || len(reply.replies) != 0 {
 			t.Fatalf("carousel path fell back to image/text: images=%d text=%d", len(media.images), len(reply.replies))
 		}
-		assertNoProviderAttribution(t, first)
+		assertNoProviderAttribution(t, joined)
 	})
 
 	t.Run("image fetch failure uses generated banner", func(t *testing.T) {
@@ -476,21 +471,27 @@ func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 			t.Fatalf("interactive sends = %d, want one carousel with generated headers", len(sender.sent))
 		}
 		cards := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage().GetCards()
-		if len(cards) != 3 || cards[0].GetHeader().GetImageMessage() == nil {
-			t.Fatalf("cards=%d firstImage=%v, want 3 media-header cards", len(cards), cards[0].GetHeader().GetImageMessage())
+		if len(cards) < 3 || cards[0].GetHeader().GetImageMessage() == nil {
+			t.Fatalf("cards=%d firstImage=%v, want >=3 media-header cards", len(cards), cards[0].GetHeader().GetImageMessage())
 		}
 		if got := cards[0].GetHeader().GetTitle(); got != "" {
 			t.Fatalf("generated summary card title header = %q, want image header", got)
 		}
-		bodyText := cards[0].GetBody().GetText()
-		if !strings.Contains(bodyText, "ID (Indonesia, Jawa Timur)") {
-			t.Fatalf("summary body = %q", bodyText)
+		joined := ""
+		for _, card := range cards {
+			if card.GetHeader().GetImageMessage() == nil {
+				t.Fatalf("generated card missing header image: %v", card)
+			}
+			joined += card.GetBody().GetText() + "\n"
 		}
-		if strings.Contains(bodyText, "*RINGKASAN*") {
-			t.Fatalf("generated header body duplicates baked title: %q", bodyText)
+		if !strings.Contains(joined, "ID (Indonesia, Jawa Timur)") {
+			t.Fatalf("summary body = %q", joined)
 		}
-		if media.leaves != 3 {
-			t.Fatalf("generated leaves = %d, want 3 section banners", media.leaves)
+		if strings.Contains(joined, "*Ringkasan") {
+			t.Fatalf("generated header body duplicates baked title: %q", joined)
+		}
+		if media.leaves < 3 {
+			t.Fatalf("generated leaves = %d, want >=3 section banners", media.leaves)
 		}
 	})
 
@@ -510,7 +511,7 @@ func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 			t.Fatalf("text replies = %d, want one complete message", len(reply.replies))
 		}
 		joined := reply.replies[0]
-		for _, want := range []string{"STALK MLBB - RINGKASAN", "STALK MLBB - KOLEKSI", "STALK MLBB - STATISTIK", "tautan: https://example.com/u/1334399109", "Grandmaster II"} {
+		for _, want := range []string{"STALK MLBB · Ringkasan", "STALK MLBB · Koleksi", "STALK MLBB · Statistik", "tautan: https://example.com/u/1334399109", "Grandmaster II"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("fallback missing %q:\n%s", want, joined)
 			}
@@ -563,7 +564,7 @@ func TestRhinAPIProfileCardsAllPlatformsCTAAndNoRawURLs(t *testing.T) {
 			if cards[0].CTAURL != link || cards[0].CTALabel != "Buka profil" {
 				t.Errorf("summary CTA = %q/%q, want profile link", cards[0].CTAURL, cards[0].CTALabel)
 			}
-			for _, want := range []string{"RINGKASAN", "User", "user"} {
+			for _, want := range []string{"Ringkasan", "User", "user"} {
 				if !strings.Contains(joined, want) {
 					t.Errorf("cards missing %q:\n%s", want, joined)
 				}
@@ -589,7 +590,7 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 	if igCards[0].CTAURL != "https://www.instagram.com/natgeo/" || igCards[0].CTALabel != "Buka profil" {
 		t.Errorf("instagram summary CTA = %q/%q", igCards[0].CTAURL, igCards[0].CTALabel)
 	}
-	if igCards[1].Title != "AKUN" || igCards[1].CTAURL != "https://www.nationalgeographic.com/" || igCards[1].CTALabel != "Buka tautan" {
+	if igCards[1].Title != "Akun" || igCards[1].CTAURL != "https://www.nationalgeographic.com/" || igCards[1].CTALabel != "Buka tautan" {
 		t.Errorf("instagram account CTA = %#v", igCards[1])
 	}
 	for _, card := range igCards {
@@ -639,7 +640,7 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 	if ttCards[0].CTAURL != "https://www.tiktok.com/@tiktok" || ttCards[0].CTALabel != "Buka profil" {
 		t.Errorf("tiktok summary CTA = %q/%q", ttCards[0].CTAURL, ttCards[0].CTALabel)
 	}
-	if len(ttCards) < 2 || ttCards[1].Title != "MEDIA" || ttCards[1].CTAURL != "https://www.tiktok.com/@tiktok/video/1" || ttCards[1].CTALabel != "Buka video" {
+	if len(ttCards) < 2 || ttCards[1].Title != "Media" || ttCards[1].CTAURL != "https://www.tiktok.com/@tiktok/video/1" || ttCards[1].CTALabel != "Buka video" {
 		t.Errorf("tiktok media CTA = %#v", ttCards)
 	}
 }

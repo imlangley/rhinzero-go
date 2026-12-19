@@ -15,24 +15,23 @@ import (
 
 func legacyUICard(heading string, rows ...string) string {
 	heading = strings.TrimSpace(heading)
-	var b strings.Builder
-	b.WriteString("╭─")
+	lines := make([]string, 0, 1+len(rows))
 	if heading != "" {
-		b.WriteString(" *")
-		b.WriteString(heading)
-		b.WriteString("*")
+		lines = append(lines, "*"+heading+"*")
 	}
 	for _, row := range rows {
 		if row == "" {
 			continue
 		}
 		for _, line := range strings.Split(row, "\n") {
-			b.WriteString("\n│ ")
-			b.WriteString(line)
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			lines = append(lines, uiCardLine(trimmed))
 		}
 	}
-	b.WriteString("\n╰─")
-	return b.String()
+	return strings.Join(lines, "\n")
 }
 
 func legacyClampRunes(s string, n int) string {
@@ -123,14 +122,13 @@ func TestTextPerfRenderMenuListPreallocOutput(t *testing.T) {
 		}},
 		{Category: "custom", Commands: []dispatch.CommandInfo{{Name: "x"}}},
 	}
-	want := "╭─ *MENU*\n" +
-		"│ *UMUM*\n" +
-		"│ - `!menu` · Daftar semua perintah\n" +
-		"│ - `!about` · Info\n" +
-		"│ *CUSTOM*\n" +
-		"│ - `!x`\n" +
-		"│ Ketik `!menu <kategori>` buat filter.\n" +
-		"╰─"
+	want := "*MENU*\n" +
+		"*UMUM*\n" +
+		"- `!menu` · Daftar semua perintah\n" +
+		"- `!about` · Info\n" +
+		"*CUSTOM*\n" +
+		"- `!x`\n" +
+		"- Ketik `!menu <kategori>` buat filter."
 	if got := renderMenuList("!", "all", categories); got != want {
 		t.Fatalf("renderMenuList = %q, want %q", got, want)
 	}

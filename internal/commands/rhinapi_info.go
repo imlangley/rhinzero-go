@@ -470,7 +470,7 @@ func (i *rhinapiInfo) renderInfo(ctx context.Context, cc *dispatch.CommandContex
 	}
 	title, pages := rhinapiInfoCommandPages(spec, data, flags)
 	if len(pages) == 0 {
-		return &dispatch.UsageError{Message: "RhinAPI tidak mengembalikan rincian yang bisa ditampilkan."}
+		return &dispatch.UsageError{Message: "Layanan tidak mengembalikan rincian yang bisa ditampilkan."}
 	}
 	return i.picker.Show(ctx, cc, title, pages)
 }

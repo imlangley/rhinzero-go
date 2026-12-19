@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 )
@@ -125,7 +124,7 @@ func rhinapiProfileBuildCards(target rhinapiStalkTarget, profile rhinapiResearch
 			}
 			cards := make([]rhinapiCard, 0, min(len(media), rhinapiCardMaxCards))
 			first := rhinapiCard{
-				Title:     strings.ToUpper(strings.TrimSpace(sections[0].Title)),
+				Title:     strings.TrimSpace(sections[0].Title),
 				Body:      body,
 				CTAURL:    sections[0].CTAURL,
 				CTALabel:  sections[0].CTALabel,
@@ -152,7 +151,7 @@ func rhinapiProfileBuildCards(target rhinapiStalkTarget, profile rhinapiResearch
 			chunks = []string{""}
 		}
 		for i, chunk := range chunks {
-			title := strings.ToUpper(strings.TrimSpace(section.Title))
+			title := strings.TrimSpace(section.Title)
 			if len(chunks) > 1 {
 				title = fmt.Sprintf("%s %d/%d", title, i+1, len(chunks))
 			}
@@ -182,46 +181,7 @@ func rhinapiProfileBuildCards(target rhinapiStalkTarget, profile rhinapiResearch
 }
 
 func rhinapiProfileCardChunks(rows []string) []string {
-	const limit = rhinapiCardMaxBody
-	var chunks []string
-	var current []string
-	curRunes := 0
-	flush := func() {
-		if len(current) == 0 {
-			return
-		}
-		chunks = append(chunks, strings.Join(current, "\n"))
-		current = nil
-		curRunes = 0
-	}
-	add := func(row string) {
-		rowRunes := utf8.RuneCountInString(row)
-		if curRunes > 0 && curRunes+1+rowRunes > limit {
-			flush()
-		}
-		if curRunes > 0 {
-			curRunes++
-		}
-		current = append(current, row)
-		curRunes += rowRunes
-	}
-	for _, row := range rows {
-		row = strings.TrimSpace(row)
-		if row == "" {
-			continue
-		}
-		if utf8.RuneCountInString(row) <= limit {
-			add(row)
-			continue
-		}
-		for _, part := range rhinapiProfileSplitRow(row, limit) {
-			if part = strings.TrimSpace(part); part != "" {
-				add(part)
-			}
-		}
-	}
-	flush()
-	return chunks
+	return resultCardChunks(strings.Join(rows, "\n"))
 }
 
 // rhinapiStalkSendCards sends the profile carousel. handled=false means nothing

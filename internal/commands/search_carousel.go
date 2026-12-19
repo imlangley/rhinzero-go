@@ -177,9 +177,15 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		if result.Body != "" {
 			cardBody += "\n" + result.Body
 		}
+		chunks := resultCardChunks(cardBody)
+		if len(chunks) != 1 {
+			// The card body would exceed the shared card standard; keep the
+			// caller's full sequential/album fallback instead of truncating.
+			return 0, 0, false, nil
+		}
 		built = append(built, interactive.CarouselCard{
 			ImageLeaf: image,
-			Body:      cardBody,
+			Body:      chunks[0],
 			Footer:    query,
 			CTAURL:    httpSourceURL(result.Source),
 		})

@@ -19,7 +19,7 @@ func TestRhinapiCardHeaderJPEGDesign(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode header: %v", err)
 	}
-	if img.Bounds().Dx() != rhinapiHeaderWidth || img.Bounds().Dy() != rhinapiHeaderHeight {
+	if img.Bounds().Dx() != 1000 || img.Bounds().Dy() != 750 || rhinapiHeaderWidth != 1000 || rhinapiHeaderHeight != 750 || float64(rhinapiHeaderWidth)/float64(rhinapiHeaderHeight) != 4.0/3.0 {
 		t.Fatalf("header bounds = %v", img.Bounds())
 	}
 	colors := map[uint32]bool{}
@@ -51,6 +51,18 @@ func TestRhinapiCardHeaderJPEGDesign(t *testing.T) {
 	if err != nil || bytes.Equal(data, other) {
 		t.Fatalf("different header input produced identical image: err=%v", err)
 	}
+	branded, err := rhinapiCardHeaderJPEG("STALK MLBB", "RINGKASAN", "Rhinzero")
+	if err != nil || !bytes.Equal(data, branded) {
+		t.Fatalf("default and explicit brand output differ: err=%v", err)
+	}
+	custom, err := rhinapiCardHeaderJPEG("STALK MLBB", "RINGKASAN", "Example")
+	if err != nil || bytes.Equal(data, custom) {
+		t.Fatalf("brand variance not reflected: err=%v", err)
+	}
+	blankBrand, err := rhinapiCardHeaderJPEG("STALK MLBB", "RINGKASAN", "  ")
+	if err != nil || !bytes.Equal(data, blankBrand) {
+		t.Fatalf("blank brand should use default: err=%v", err)
+	}
 }
 
 func TestRhinapiHeaderLongTitleStaysReadable(t *testing.T) {
@@ -64,5 +76,12 @@ func TestRhinapiHeaderLongTitleStaysReadable(t *testing.T) {
 	}
 	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
 		t.Fatalf("image.Decode header: %v", err)
+	}
+	if len(data) > 256<<10 {
+		t.Fatalf("long-title header size = %d bytes, want <=256KiB", len(data))
+	}
+	again, err := rhinapiCardHeaderJPEG("Berita", long)
+	if err != nil || !bytes.Equal(data, again) {
+		t.Fatalf("long-title header not deterministic: err=%v", err)
 	}
 }

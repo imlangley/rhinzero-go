@@ -24,8 +24,8 @@ import (
 
 const (
 	rhinapiHeaderWidth  = 1000
-	rhinapiHeaderHeight = 500
-	rhinapiHeaderTextW  = 680
+	rhinapiHeaderHeight = 750
+	rhinapiHeaderTextW  = 700
 )
 
 type rhinapiHeaderPalette struct {
@@ -78,10 +78,10 @@ func rhinapiHeaderPaletteFor(theme string) rhinapiHeaderPalette {
 	return rhinapiHeaderPalettes[int(h.Sum32())%len(rhinapiHeaderPalettes)]
 }
 
-// rhinapiCardHeaderJPEG renders a thin (2:1) themed banner with the outer
-// heading as kicker and the section title as the main visual. Only the title
-// and identity are drawn; all result body copy stays in the card body.
-func rhinapiCardHeaderJPEG(theme, title string) ([]byte, error) {
+// rhinapiCardHeaderJPEG renders a tall themed banner with the outer heading as
+// kicker and the section title as the main visual. Only identity and title are
+// drawn; all result body copy stays in the card body.
+func rhinapiCardHeaderJPEG(theme, title string, brand ...string) ([]byte, error) {
 	boldFont, regularFont, err := rhinapiHeaderFonts()
 	if err != nil {
 		return nil, err
@@ -93,6 +93,10 @@ func rhinapiCardHeaderJPEG(theme, title string) ([]byte, error) {
 	}
 	if title == "" {
 		title = theme
+	}
+	brandName := "Rhinzero"
+	if len(brand) > 0 && strings.TrimSpace(brand[0]) != "" {
+		brandName = strings.Join(strings.Fields(brand[0]), " ")
 	}
 	theme = strings.ToUpper(theme)
 	palette := rhinapiHeaderPaletteFor(theme)
@@ -106,9 +110,10 @@ func rhinapiCardHeaderJPEG(theme, title string) ([]byte, error) {
 	}
 	rhinapiHeaderCircle(img, float64(rhinapiHeaderWidth)*0.88, float64(rhinapiHeaderHeight)*0.08, 280, rhinapiHeaderWithAlpha(palette.accent, 34))
 	rhinapiHeaderCircle(img, float64(rhinapiHeaderWidth)*0.08, float64(rhinapiHeaderHeight)*0.94, 210, rhinapiHeaderWithAlpha(palette.accent, 22))
-	rhinapiHeaderRect(img, rhinapiHeaderWidth/2-38, 142, rhinapiHeaderWidth/2+38, 148, palette.accent)
+	rhinapiHeaderRect(img, 96, 120, 104, 630, palette.accent)
+	rhinapiHeaderRect(img, rhinapiHeaderWidth/2-30, 210, rhinapiHeaderWidth/2+30, 216, palette.accent)
 	for i := -1; i <= 1; i++ {
-		rhinapiHeaderCircle(img, float64(rhinapiHeaderWidth/2+i*18), 460, 3.5, rhinapiHeaderWithAlpha(palette.accent, 190))
+		rhinapiHeaderCircle(img, float64(rhinapiHeaderWidth/2+i*18), 620, 3.5, rhinapiHeaderWithAlpha(palette.accent, 190))
 	}
 
 	kickerFace, err := rhinapiHeaderFace(regularFont, 27)
@@ -120,8 +125,13 @@ func rhinapiCardHeaderJPEG(theme, title string) ([]byte, error) {
 		kickerLines = rhinapiHeaderEllipsize(kickerLines, kickerFace, 760)
 	}
 	if len(kickerLines) > 0 && kickerLines[0] != "" {
-		rhinapiHeaderCentered(img, kickerFace, kickerLines[0], 114, color.NRGBA{235, 245, 255, 230}, true)
+		rhinapiHeaderCentered(img, kickerFace, kickerLines[0], 170, color.NRGBA{235, 245, 255, 230}, true)
 	}
+	brandFace, err := rhinapiHeaderFace(boldFont, 20)
+	if err != nil {
+		return nil, err
+	}
+	rhinapiHeaderCentered(img, brandFace, strings.ToUpper(brandName), 690, color.NRGBA{230, 245, 255, 225}, false)
 
 	var face font.Face
 	var lines []string
@@ -131,7 +141,7 @@ func rhinapiCardHeaderJPEG(theme, title string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		lines, truncated = rhinapiHeaderWrap(title, face, rhinapiHeaderTextW, 3)
+		lines, truncated = rhinapiHeaderWrap(title, face, rhinapiHeaderTextW, 5)
 		if !truncated {
 			break
 		}
@@ -142,7 +152,7 @@ func rhinapiCardHeaderJPEG(theme, title string) ([]byte, error) {
 	metrics := face.Metrics()
 	lineH := metrics.Height.Ceil() + 8
 	blockH := len(lines)*lineH - 8
-	top := 176 + (252-blockH)/2
+	top := 250 + (350-blockH)/2
 	for i, line := range lines {
 		baseline := top + metrics.Ascent.Ceil() + i*lineH
 		rhinapiHeaderCentered(img, face, line, baseline, color.NRGBA{255, 255, 255, 255}, true)

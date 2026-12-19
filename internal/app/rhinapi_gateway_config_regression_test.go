@@ -1,7 +1,7 @@
 // rhinapi_gateway_config_regression_test.go pins the 2026-12-18 device report:
 // .removebg answered "fitur ini belum aktif..." because the runtime had no
 // RhinAPI client (RHINAPI_BASE_URL/RHINAPI_API_KEY missing from the deployed
-// env), the same cause behind .stalk/.kbbi "RhinAPI belum tersedia.". These
+// env), the same cause behind .stalk/.kbbi "Layanan belum tersedia.". These
 // tests boot through the real env -> client wiring and exercise the same three
 // command families; they also pin the unconfigured copy and prove no provider
 // work starts before the missing-client gate.
@@ -169,8 +169,8 @@ func TestRhinAPIGatewayMissingEnvReportsUnavailableWithoutWork(t *testing.T) {
 		image                bool
 	}{
 		{"removebg", "removebg-missing-env", ".removebg", "fitur ini belum aktif", true},
-		{"cekmlbb", "cekmlbb-missing-env", ".cekmlbb 34032190 2048", "RhinAPI belum tersedia.", false},
-		{"kbbi", "kbbi-missing-env", ".kbbi hebat", "RhinAPI belum tersedia.", false},
+		{"cekmlbb", "cekmlbb-missing-env", ".cekmlbb 34032190 2048", "Layanan belum tersedia.", false},
+		{"kbbi", "kbbi-missing-env", ".kbbi hebat", "Layanan belum tersedia.", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			replies.texts = nil

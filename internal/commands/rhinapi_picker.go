@@ -73,14 +73,14 @@ const (
 )
 
 const (
-	rhinapiPickDefaultTitle = "RHINAPI"
+	rhinapiPickDefaultTitle = "Rhinzero"
 	rhinapiPickButton       = "Pilih"
 )
 
 const (
-	rhinapiPickStale      = "pilihan RhinAPI tidak dikenal atau sudah kadaluarsa."
-	rhinapiPickNoMenu     = "menu pilihan RhinAPI belum tersedia."
-	rhinapiPickNoExecutor = "aksi RhinAPI belum bisa dijalankan dari tombol ini."
+	rhinapiPickStale      = "Pilihan ini tidak dikenal atau sudah kedaluwarsa. Mulai lagi dari menu command."
+	rhinapiPickNoMenu     = "Menu pilihan belum tersedia."
+	rhinapiPickNoExecutor = "Aksi ini belum bisa dijalankan dari tombol."
 )
 
 // RhinAPIChoice is one trusted selectable action. Command is the registered
@@ -101,6 +101,12 @@ type RhinAPIChoice struct {
 type RhinAPIPage struct {
 	Body    string
 	Choices []RhinAPIChoice
+	// CTAs optionally attach one validated external link button to this page.
+	CTAs []interactive.CTA
+	// Cards optionally hold a cached visual deck (2-10 items) shown for free
+	// through the "Lihat kartu" quick reply. Every card still needs a media
+	// header; invalid/insufficient decks are ignored and the picker stays.
+	Cards []rhinapiCard
 }
 
 // RhinAPIPicker owns the opaque session/token store. Deps is read only; the
@@ -120,9 +126,12 @@ type RhinAPIPicker struct {
 // at creation: a live entry is never mutated, only deleted, so a handler can
 // read its copy without holding the lock.
 type rhinapiPageState struct {
-	body string
-	nav  string
-	rows []rhinapiRowState
+	body    string
+	nav     string
+	cardNav string
+	rows    []rhinapiRowState
+	ctas    []interactive.CTA
+	cards   []rhinapiCard
 }
 
 type rhinapiRowState struct {
@@ -145,6 +154,7 @@ type rhinapiToken struct {
 	session string
 	page    int
 	nav     bool
+	cards   bool
 	inv     dispatch.NestedInvocation
 	exp     time.Time
 }
@@ -177,7 +187,7 @@ func (p *RhinAPIPicker) Register(reg *dispatch.Registry) error {
 	}
 	return reg.Register(dispatch.RouteSpec{
 		Name: "rhinapi_pick", Category: "rhinapi", Hidden: true,
-		Description: "Pilih hasil RhinAPI (token sekali pakai)",
+		Description: "Pilih hasil layanan (token sekali pakai)",
 		Handler:     p.pickHandler(),
 	})
 }
@@ -214,9 +224,9 @@ func (p *RhinAPIPicker) Show(ctx context.Context, cc *dispatch.CommandContext, t
 	if err != nil {
 		return err
 	}
-	// A single page with nothing to choose is pure text: no session, no token,
-	// one complete reply even when the native sender exists.
-	if len(frozen) == 1 && len(frozen[0].rows) == 0 {
+	// A single page with nothing to choose, link, or show as cards is pure text:
+	// no session, no token, one complete reply even when the native sender exists.
+	if len(frozen) == 1 && len(frozen[0].rows) == 0 && len(frozen[0].ctas) == 0 && len(frozen[0].cards) < 2 {
 		return p.replyComplete(ctx, cc, frozen[0].body)
 	}
 	cost += len(title)
@@ -238,11 +248,11 @@ func (p *RhinAPIPicker) Show(ctx context.Context, cc *dispatch.CommandContext, t
 // usage error before any state or send exists.
 func rhinapiFreezePages(pages []RhinAPIPage) ([]rhinapiPageState, int, error) {
 	if len(pages) == 0 {
-		return nil, 0, &dispatch.UsageError{Message: "tidak ada halaman RhinAPI untuk ditampilkan."}
+		return nil, 0, &dispatch.UsageError{Message: "tidak ada halaman pilihan untuk ditampilkan."}
 	}
 	if len(pages) > rhinapiPickMaxPages {
 		return nil, 0, &dispatch.UsageError{
-			Message: fmt.Sprintf("halaman RhinAPI kebanyakan (maks %d).", rhinapiPickMaxPages),
+			Message: fmt.Sprintf("halaman pilihan kebanyakan (maks %d).", rhinapiPickMaxPages),
 		}
 	}
 	out := make([]rhinapiPageState, len(pages))
@@ -266,6 +276,54 @@ func rhinapiFreezePages(pages []RhinAPIPage) ([]rhinapiPageState, int, error) {
 		}
 		state := rhinapiPageState{body: body, rows: make([]rhinapiRowState, 0, len(page.Choices))}
 		cost += len(body)
+		for _, cta := range page.CTAs {
+			if len(state.ctas) >= 1 {
+				break
+			}
+			label := strings.TrimSpace(cta.Text)
+			safeURL, err := rhinapiResearchPublicURL(cta.URL)
+			if label == "" || err != nil || safeURL == "" {
+				continue
+			}
+			state.ctas = append(state.ctas, interactive.CTA{Text: clampRunes(label, 30), URL: safeURL})
+			cost += len(label) + len(safeURL)
+		}
+		if len(page.Cards) >= 2 && len(page.Cards) <= rhinapiCardMaxCards {
+			valid := true
+			copied := make([]rhinapiCard, 0, len(page.Cards))
+			for _, card := range page.Cards {
+				title := strings.TrimSpace(card.Title)
+				body := strings.TrimSpace(card.Body)
+				if title == "" || utf8.RuneCountInString(body) > rhinapiCardMaxBody ||
+					strings.Count(body, "\n")+1 > rhinapiCardMaxLines {
+					valid = false
+					break
+				}
+				if card.CTAURL != "" {
+					safe, err := rhinapiResearchPublicURL(card.CTAURL)
+					if err != nil || safe == "" {
+						valid = false
+						break
+					}
+					card.CTAURL = safe
+					if strings.TrimSpace(card.CTALabel) == "" {
+						card.CTALabel = "Buka tautan"
+					}
+				}
+				card.Title = title
+				card.Body = body
+				card.image = nil
+				card.mediaOnly = false
+				card.generatedHeader = false
+				card.MediaURLs = append([]string(nil), card.MediaURLs...)
+				card.Buttons = nil
+				copied = append(copied, card)
+				cost += len(title) + len(body) + len(card.CTAURL)
+			}
+			if valid {
+				state.cards = copied
+			}
+		}
 		for j, choice := range page.Choices {
 			label := strings.TrimSpace(choice.Title)
 			if label == "" {
@@ -312,11 +370,11 @@ func rhinapiFreezePages(pages []RhinAPIPage) ([]rhinapiPageState, int, error) {
 func rhinapiTrustedInvocation(choice RhinAPIChoice) (dispatch.NestedInvocation, error) {
 	command := strings.ToLower(strings.TrimSpace(choice.Command))
 	if !rhinapiCommandWord(command) {
-		return dispatch.NestedInvocation{}, &dispatch.UsageError{Message: "operasi pilihan RhinAPI tidak valid."}
+		return dispatch.NestedInvocation{}, &dispatch.UsageError{Message: "operasi pilihan tidak valid."}
 	}
 	raw := strings.TrimSpace(choice.RawArgs)
 	if len(raw) > rhinapiPickMaxRawArgs {
-		return dispatch.NestedInvocation{}, &dispatch.UsageError{Message: "argumen pilihan RhinAPI kepanjangan."}
+		return dispatch.NestedInvocation{}, &dispatch.UsageError{Message: "argumen pilihan kepanjangan."}
 	}
 	return dispatch.NestedInvocation{Command: command, RawArgs: raw}, nil
 }
@@ -355,6 +413,14 @@ func (p *RhinAPIPicker) addSession(scope, title string, pages []rhinapiPageState
 		}
 		session.pages[i].nav = nav
 		cost += len(nav)
+		if len(session.pages[i].cards) >= 2 {
+			cardNav, err := newOpaqueToken()
+			if err != nil {
+				return nil, err
+			}
+			session.pages[i].cardNav = cardNav
+			cost += len(cardNav)
+		}
 		for j := range session.pages[i].rows {
 			token, err := newOpaqueToken()
 			if err != nil {
@@ -371,7 +437,7 @@ func (p *RhinAPIPicker) addSession(scope, title string, pages []rhinapiPageState
 	p.pruneLocked(now)
 	if len(p.sessions) >= rhinapiPickMaxSessions || p.bytes+cost > rhinapiPickMaxBytes {
 		return nil, &dispatch.UsageError{
-			Message: "terlalu banyak menu RhinAPI yang menunggu. coba lagi nanti ya.",
+			Message: "terlalu banyak menu yang menunggu. coba lagi nanti ya.",
 		}
 	}
 	p.sessions[id] = session
@@ -379,6 +445,9 @@ func (p *RhinAPIPicker) addSession(scope, title string, pages []rhinapiPageState
 	for i := range session.pages {
 		page := &session.pages[i]
 		p.tokens[page.nav] = &rhinapiToken{session: id, page: i, nav: true, exp: session.exp}
+		if page.cardNav != "" {
+			p.tokens[page.cardNav] = &rhinapiToken{session: id, page: i, cards: true, exp: session.exp}
+		}
 		for _, row := range page.rows {
 			if row.jump > 0 {
 				p.tokens[row.token] = &rhinapiToken{session: id, page: row.jump - 1, nav: true, exp: session.exp}
@@ -407,7 +476,7 @@ func (p *RhinAPIPicker) sendPage(ctx context.Context, cc *dispatch.CommandContex
 	if p.deps == nil || p.deps.InteractiveSender == nil {
 		return p.replyComplete(ctx, cc, rhinapiFallbackText(prefix, session.pages, page))
 	}
-	msg, err := rhinapiPageMessage(prefix, session.title, session.pages, page)
+	msg, err := rhinapiPageMessageWithFooter(prefix, session.title, session.pages, page, rhinapiPickChatFooter(cc))
 	if err != nil {
 		// The builder refused before any send: the text card is still complete.
 		return p.replyComplete(ctx, cc, rhinapiFallbackText(prefix, session.pages, page))
@@ -419,6 +488,37 @@ func (p *RhinAPIPicker) sendPage(ctx context.Context, cc *dispatch.CommandContex
 	}
 	cc.MarkEffect()
 	return nil
+}
+
+// sendCards shows the cached visual deck for one page for free. If the deck
+// cannot be prepared as a valid carousel before any send, the picker page is
+// shown instead; an ambiguous send is never replayed.
+func (p *RhinAPIPicker) sendCards(ctx context.Context, cc *dispatch.CommandContext, session *rhinapiSession, page int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if session == nil || page < 0 || page >= len(session.pages) || len(session.pages[page].cards) < 2 {
+		return &dispatch.UsageError{Message: rhinapiPickStale}
+	}
+	state := session.pages[page]
+	cards := append([]rhinapiCard(nil), state.cards...)
+	if len(cards) == len(state.rows) {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		for i := range cards {
+			cards[i].Buttons = []interactive.QuickReply{{
+				Title: "Detail",
+				ID:    rhinapiPickID(prefix, state.rows[i].token),
+			}}
+		}
+	}
+	handled, err := rhinapiSendCardCarousel(ctx, cc, p.deps, session.title, "", "", cards)
+	if err != nil {
+		return err
+	}
+	if handled {
+		return nil
+	}
+	return p.sendPage(ctx, cc, session, page)
 }
 
 // replyComplete sends the one complete text message of this request.
@@ -439,9 +539,26 @@ func (p *RhinAPIPicker) replyComplete(ctx context.Context, cc *dispatch.CommandC
 // payload as quick replies. A body-only page of a longer document keeps just the
 // two navigation actions.
 func rhinapiPageMessage(prefix, title string, pages []rhinapiPageState, page int) (*waE2E.Message, error) {
+	return rhinapiPageMessageWithFooter(prefix, title, pages, page, "")
+}
+
+func rhinapiPickChatFooter(cc *dispatch.CommandContext) string {
+	if cc != nil && strings.HasSuffix(cc.Envelope.ChatJID, "@g.us") {
+		return "Tombol untuk yang mencari."
+	}
+	return ""
+}
+
+func rhinapiPageMessageWithFooter(prefix, title string, pages []rhinapiPageState, page int, extraFooter string) (*waE2E.Message, error) {
 	state := pages[page]
 	header := clampRunes(title, rhinapiPickMaxTitle)
 	var nav []interactive.QuickReply
+	if state.cardNav != "" {
+		nav = append(nav, interactive.QuickReply{
+			Title: "Lihat kartu",
+			ID:    rhinapiPickID(prefix, state.cardNav),
+		})
+	}
 	if page > 0 {
 		nav = append(nav, interactive.QuickReply{
 			Title: "Sebelumnya",
@@ -454,18 +571,29 @@ func rhinapiPageMessage(prefix, title string, pages []rhinapiPageState, page int
 			ID:    rhinapiPickID(prefix, pages[page+1].nav),
 		})
 	}
+	footer := rhinapiPickPageFooter(pages, page)
+	if extraFooter != "" {
+		if footer != "" {
+			footer += " · " + extraFooter
+		} else {
+			footer = extraFooter
+		}
+	}
 	if len(state.rows) == 0 {
-		if len(nav) == 0 {
+		if len(nav) == 0 && len(state.ctas) == 0 {
 			return nil, errors.New("rhinapi picker: page has no action")
 		}
-		return interactive.BuildNativeFlowQuickReplies(header, state.body, rhinapiPickPageFooter(pages, page), nav)
+		if len(state.ctas) == 0 {
+			return interactive.BuildNativeFlowQuickReplies(header, state.body, footer, nav)
+		}
+		return interactive.BuildNativeFlowActions(header, state.body, footer, nav, state.ctas)
 	}
 	rows := make([]interactive.ListRow, 0, len(state.rows))
 	for _, row := range state.rows {
 		rows = append(rows, interactive.ListRow{Title: row.title, RowID: rhinapiPickID(prefix, row.token)})
 	}
 	sections := []interactive.ListSection{{Title: "Pilihan", Rows: rows}}
-	return interactive.BuildListMessageWithActions(header, state.body, rhinapiPickButton, "", sections, nav, nil)
+	return interactive.BuildListMessageWithActions(header, state.body, rhinapiPickButton, footer, sections, nav, state.ctas)
 }
 
 // rhinapiPickPageFooter is UI-only page chrome for a navigation-only page.
@@ -491,6 +619,9 @@ func rhinapiFallbackText(prefix string, pages []rhinapiPageState, page int) stri
 	}
 	if page+1 < len(pages) {
 		nav = append(nav, uiCommand(rhinapiPickID(prefix, pages[page+1].nav)))
+	}
+	for _, cta := range state.ctas {
+		lines = append(lines, uiItem(cta.Text+": "+cta.URL))
 	}
 	if len(nav) > 0 {
 		lines = append(lines, uiFact("Navigasi", strings.Join(nav, " · ")))
@@ -551,6 +682,9 @@ func (p *RhinAPIPicker) pickHandler() dispatch.HandlerFunc {
 		if entry.nav {
 			return p.sendPage(ctx, cc, session, entry.page)
 		}
+		if entry.cards {
+			return p.sendCards(ctx, cc, session, entry.page)
+		}
 		if p.executor == nil {
 			// Nothing was attempted, so the menu stays usable once the parent
 			// wires the nested runner.
@@ -604,7 +738,7 @@ func (p *RhinAPIPicker) takeActionToken(env ingest.Envelope, token string) bool 
 	now := time.Now()
 	p.pruneLocked(now)
 	entry, ok := p.tokens[token]
-	if !ok || entry.nav || !now.Before(entry.exp) {
+	if !ok || entry.nav || entry.cards || !now.Before(entry.exp) {
 		return false
 	}
 	session, ok := p.sessions[entry.session]

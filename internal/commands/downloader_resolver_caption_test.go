@@ -36,8 +36,8 @@ func TestDownloadCaptionFieldsClampAndControlStrip(t *testing.T) {
 			t.Errorf("caption missing %q: %s", want, caption)
 		}
 	}
-	if !strings.HasPrefix(caption, "╭─ *TIKTOK*\n") {
-		t.Fatalf("caption heading not on the frame header: %s", caption)
+	if !strings.HasPrefix(caption, "*TIKTOK*\n") {
+		t.Fatalf("caption heading not on the shared bold header: %s", caption)
 	}
 	assertFramedCard(t, "download caption", caption)
 	for _, r := range caption {

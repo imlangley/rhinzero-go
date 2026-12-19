@@ -59,7 +59,7 @@ func infoGenericCarouselCards(specName, title string, sections []string) ([]rhin
 		}
 		chunks := []string{""}
 		if strings.TrimSpace(body) != "" {
-			chunks = infoSplitSection(body, rhinapiCardMaxBody)
+			chunks = resultCardChunks(body)
 		}
 		for i, chunk := range chunks {
 			cardTitle := heading
@@ -129,9 +129,8 @@ func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard,
 		if kind != "" {
 			meta = append(meta, kind)
 		}
-		var rows []string
-		if len(meta) > 0 {
-			rows = append(rows, strings.Join(meta, " · "))
+		if date != "" {
+			hasDate = true
 		}
 		summary := infoItemField(it, "summary", "description")
 		if summary == "" {
@@ -139,21 +138,40 @@ func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard,
 		}
 		if summary != "" {
 			hasSummary = true
-			rows = append(rows, summary)
 		}
-		card := rhinapiCard{Title: title, Body: strings.Join(rows, "\n")}
-		if link := infoNewsURL(it.URL); link != "" {
-			card.CTAURL = link
-			card.CTALabel = "Baca berita"
+		var bodyLines []string
+		if len(meta) > 0 {
+			bodyLines = append(bodyLines, "_"+strings.Join(meta, " · ")+"_")
 		}
+		if summary != "" {
+			bodyLines = append(bodyLines, summary)
+		}
+		link := infoNewsURL(it.URL)
 		image := rhinapiInfoSafeURL(it.ImageURL)
 		if image == "" {
 			image = rhinapiInfoSafeURL(infoItemField(it, "image_url", "image", "thumbnail"))
 		}
-		if image != "" {
-			card.MediaURLs = []string{image}
+		chunks := resultCardChunks(strings.Join(bodyLines, "\n"))
+		for i, chunk := range chunks {
+			cardTitle := title
+			if len(chunks) > 1 {
+				cardTitle = fmt.Sprintf("%s %d/%d", title, i+1, len(chunks))
+			}
+			card := rhinapiCard{Title: cardTitle, Body: chunk}
+			if i == 0 {
+				if link != "" {
+					card.CTAURL = link
+					card.CTALabel = "Baca berita"
+				}
+				if image != "" {
+					card.MediaURLs = []string{image}
+				}
+			}
+			cards = append(cards, card)
+			if len(cards) > rhinapiCardMaxCards {
+				return "", "", nil, false
+			}
 		}
-		cards = append(cards, card)
 	}
 	if len(cards) == 0 || len(cards) > rhinapiCardMaxCards {
 		return "", "", nil, false
@@ -184,26 +202,21 @@ func infoRadioCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard
 			codec = infoItemField(it, "codec")
 		}
 		if codec != "" {
-			meta = append(meta, "Codec "+codec)
+			meta = append(meta, uiFact("Codec", codec))
 		}
 		bitrate := infoClean(it.Bitrate)
 		if bitrate == "" || strings.EqualFold(bitrate, "unknown") {
 			bitrate = infoItemField(it, "bitrate")
 		}
 		if bitrate != "" && !strings.EqualFold(bitrate, "unknown") {
-			meta = append(meta, bitrate+" kbps")
+			meta = append(meta, uiFact("Bitrate", bitrate+" kbps"))
 		}
 		if popularity := infoItemField(it, "popularity"); popularity != "" {
-			meta = append(meta, "Popularitas "+popularity)
-		}
-		var rows []string
-		if len(meta) > 0 {
-			rows = append(rows, strings.Join(meta, " · "))
+			meta = append(meta, uiFact("Popularitas", popularity))
 		}
 		if tags := infoItemField(it, "tags"); tags != "" {
-			rows = append(rows, uiFact("Tag", tags))
+			meta = append(meta, uiFact("Tag", tags))
 		}
-		card := rhinapiCard{Title: name, Body: strings.Join(rows, "\n")}
 		stream := rhinapiInfoSafeURL(it.StreamURL)
 		if stream == "" {
 			stream = rhinapiInfoSafeURL(infoItemField(it, "stream_url", "stream"))
@@ -212,15 +225,28 @@ func infoRadioCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard
 		if home == "" {
 			home = rhinapiInfoSafeURL(infoItemField(it, "homepage", "situs"))
 		}
-		switch {
-		case stream != "":
-			card.CTAURL = stream
-			card.CTALabel = "Putar radio"
-		case home != "":
-			card.CTAURL = home
-			card.CTALabel = "Buka situs"
+		chunks := resultCardChunks(strings.Join(meta, "\n"))
+		for i, chunk := range chunks {
+			cardTitle := name
+			if len(chunks) > 1 {
+				cardTitle = fmt.Sprintf("%s %d/%d", name, i+1, len(chunks))
+			}
+			card := rhinapiCard{Title: cardTitle, Body: chunk}
+			if i == 0 {
+				switch {
+				case stream != "":
+					card.CTAURL = stream
+					card.CTALabel = "Putar radio"
+				case home != "":
+					card.CTAURL = home
+					card.CTALabel = "Buka situs"
+				}
+			}
+			cards = append(cards, card)
+			if len(cards) > rhinapiCardMaxCards {
+				return "", "", nil, false
+			}
 		}
-		cards = append(cards, card)
 	}
 	if len(cards) == 0 || len(cards) > rhinapiCardMaxCards {
 		return "", "", nil, false

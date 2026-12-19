@@ -1081,7 +1081,7 @@ func rhinapiProfileFallbackRows(section rhinapiProfileSection) []string {
 func rhinapiProfileCompleteText(heading string, sections []rhinapiProfileSection) string {
 	blocks := make([]string, 0, len(sections))
 	for _, section := range sections {
-		blocks = append(blocks, uiCard(heading+" - "+strings.ToUpper(section.Title), rhinapiProfileFallbackRows(section)...))
+		blocks = append(blocks, uiCard(heading+" · "+section.Title, rhinapiProfileFallbackRows(section)...))
 	}
 	return strings.Join(blocks, "\n\n")
 }
@@ -1107,7 +1107,7 @@ func rhinapiProfileBuildPages(heading string, sections []rhinapiProfileSection) 
 	firstPage := make([]int, len(sections))
 	for si, section := range sections {
 		firstPage[si] = len(built) + 1
-		cardHeading := heading + " - " + strings.ToUpper(section.Title)
+		cardHeading := heading + " · " + section.Title
 		var current []string
 		flush := func() error {
 			if len(current) == 0 {
