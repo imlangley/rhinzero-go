@@ -198,8 +198,8 @@ func infoTitleCase(value string) string {
 	return string(r)
 }
 
-// rhinapiInfoCommandPages selects a schema-aware renderer for one info command.
-func rhinapiInfoCommandPages(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[string]string) (string, []RhinAPIPage) {
+// rhinapiInfoSections selects a schema-aware renderer for one info command.
+func rhinapiInfoSections(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[string]string) (string, []string) {
 	title := "Hasil " + spec.name
 	var sections []string
 	switch spec.name {
@@ -267,6 +267,12 @@ func rhinapiInfoCommandPages(spec rhinapiInfoSpec, data rhinapiInfoData, flags m
 	default:
 		sections = infoGenericItemSections(data, nil)
 	}
+	return title, sections
+}
+
+// rhinapiInfoCommandPages selects a schema-aware renderer for one info command.
+func rhinapiInfoCommandPages(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[string]string) (string, []RhinAPIPage) {
+	title, sections := rhinapiInfoSections(spec, data, flags)
 	if len(sections) == 0 {
 		return title, nil
 	}

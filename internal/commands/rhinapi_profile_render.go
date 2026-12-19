@@ -1,7 +1,6 @@
 // rhinapi_profile_render.go turns the canonical profile.public payload into
-// tailored, bounded sections per platform. Profile media is sent separately by
-// rhinapiStalkSendPhoto; cards never print raw avatar/media URLs or provider
-// internals.
+// tailored, bounded sections per platform. Section source links become CTA
+// buttons; raw media URLs are never printed in card bodies.
 package commands
 
 import (
@@ -12,8 +11,10 @@ import (
 )
 
 type rhinapiProfileSection struct {
-	Title string
-	Rows  []string
+	Title    string
+	Rows     []string
+	CTAURL   string
+	CTALabel string
 }
 
 // rhinapiProfileMaxBody keeps each native profile card safely under WhatsApp's
@@ -23,18 +24,31 @@ const rhinapiProfileMaxBody = 900
 // rhinapiProfileSections dispatches on the stalk platform so each format shows
 // only the relevant fields instead of dumping every canonical key.
 func rhinapiProfileSections(target rhinapiStalkTarget, profile rhinapiResearchProfile) []rhinapiProfileSection {
+	var sections []rhinapiProfileSection
 	switch target.platform {
 	case "mlbb":
-		return rhinapiProfileMLBBSections(profile)
+		sections = rhinapiProfileMLBBSections(profile)
 	case "instagram":
-		return rhinapiProfileInstagramSections(profile)
+		sections = rhinapiProfileInstagramSections(profile)
 	case "tiktok":
-		return rhinapiProfileTikTokSections(profile)
+		sections = rhinapiProfileTikTokSections(profile)
 	case "github":
-		return rhinapiProfileGitHubSections(profile)
+		sections = rhinapiProfileGitHubSections(profile)
 	default:
-		return rhinapiProfileGenericSections(target, profile)
+		sections = rhinapiProfileGenericSections(target, profile)
 	}
+	// Every platform's canonical profile URL becomes a Source CTA on the
+	// summary card unless that card already carries a richer site/link CTA.
+	for i := range sections {
+		if sections[i].Title != "Ringkasan" || sections[i].CTAURL != "" {
+			continue
+		}
+		if link := rhinapiProfilePublicLink(profile.Fields, "url", "profile_url"); link != "" {
+			sections[i].CTAURL = link
+			sections[i].CTALabel = "Buka profil"
+		}
+	}
+	return sections
 }
 
 func rhinapiProfileScalarText(value any) string {
@@ -540,11 +554,14 @@ func rhinapiProfileInstagramSections(profile rhinapiResearchProfile) []rhinapiPr
 	if business, ok := rhinapiProfileBoolField(f, "is_business"); ok && business {
 		rhinapiProfileAddFact(&account, "akun bisnis", "ya")
 	}
-	if link := rhinapiProfilePublicLink(f, "external_url", "url"); link != "" {
-		rhinapiProfileAddFact(&account, "tautan", link)
-	}
-	if len(account) > 0 {
-		sections = append(sections, rhinapiProfileSection{Title: "Akun", Rows: account})
+	accountLink := rhinapiProfilePublicLink(f, "external_url")
+	if len(account) > 0 || accountLink != "" {
+		section := rhinapiProfileSection{Title: "Akun", Rows: account}
+		if accountLink != "" {
+			section.CTAURL = accountLink
+			section.CTALabel = "Buka tautan"
+		}
+		sections = append(sections, section)
 	}
 	return sections
 }
@@ -652,6 +669,7 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 
 	if videos := rhinapiProfileListField(f, "recent_videos"); len(videos) > 0 {
 		var rows []string
+		var mediaLink string
 		shown := 0
 		for _, raw := range videos {
 			if shown >= 3 {
@@ -665,6 +683,9 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 			if caption == "" {
 				continue
 			}
+			if mediaLink == "" {
+				mediaLink = rhinapiProfilePublicLink(m, "url")
+			}
 			value := caption
 			if views := rhinapiProfileStringField(m, "views"); views != "" {
 				value += " · " + views + " tayangan"
@@ -673,7 +694,12 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 			shown++
 		}
 		if len(rows) > 0 {
-			sections = append(sections, rhinapiProfileSection{Title: "Media", Rows: rows})
+			section := rhinapiProfileSection{Title: "Media", Rows: rows}
+			if mediaLink != "" {
+				section.CTAURL = mediaLink
+				section.CTALabel = "Buka video"
+			}
+			sections = append(sections, section)
 		}
 	}
 
@@ -716,14 +742,18 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 	rhinapiProfileAddFact(&summary, "gist publik", gists)
 	rhinapiProfileAddField(&summary, f, "company", "perusahaan")
 	rhinapiProfileAddField(&summary, f, "location", "lokasi")
+	var summaryLink, summaryCTALabel string
 	if site := rhinapiProfilePublicLink(f, "blog", "website"); site != "" {
-		rhinapiProfileAddFact(&summary, "situs", site)
+		summaryLink = site
+		summaryCTALabel = "Buka situs"
 	}
 	rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 	rhinapiProfileAddField(&summary, f, "updated_at", "diperbarui")
 	rhinapiProfileAddFact(&summary, "verifikasi", rhinapiProfileText(string(profile.Verified)))
-	if len(summary) > 0 {
-		sections = append(sections, rhinapiProfileSection{Title: "Ringkasan", Rows: summary})
+	if len(summary) > 0 || summaryLink != "" {
+		sections = append(sections, rhinapiProfileSection{
+			Title: "Ringkasan", Rows: summary, CTAURL: summaryLink, CTALabel: summaryCTALabel,
+		})
 	}
 
 	if repos := rhinapiProfileListField(f, "repositories"); len(repos) > 0 {
@@ -803,6 +833,7 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 	var statsRows []string
 	var activityRows []string
 	var accountRows []string
+	var summaryLink, summaryCTALabel string
 
 	switch target.platform {
 	case "youtube":
@@ -833,7 +864,8 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 		rhinapiProfileAddFact(&summary, "board", rhinapiProfileStringField(f, "boards"))
 		rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 		if link := rhinapiProfilePublicLink(f, "external_url"); link != "" {
-			rhinapiProfileAddFact(&summary, "situs", link)
+			summaryLink = link
+			summaryCTALabel = "Buka situs"
 		}
 		if boards := rhinapiProfileListField(f, "sample_boards"); len(boards) > 0 {
 			var names []string
@@ -931,8 +963,10 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 			rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
 		}
 	}
-	if len(summary) > 0 {
-		sections = append(sections, rhinapiProfileSection{Title: "Ringkasan", Rows: summary})
+	if len(summary) > 0 || summaryLink != "" {
+		sections = append(sections, rhinapiProfileSection{
+			Title: "Ringkasan", Rows: summary, CTAURL: summaryLink, CTALabel: summaryCTALabel,
+		})
 	}
 	if len(statsRows) > 0 {
 		sections = append(sections, rhinapiProfileSection{Title: "Statistik", Rows: statsRows})
@@ -1029,39 +1063,27 @@ func rhinapiProfileNonEmptySections(target rhinapiStalkTarget, profile rhinapiRe
 	raw := rhinapiProfileSections(target, profile)
 	out := make([]rhinapiProfileSection, 0, len(raw))
 	for _, section := range raw {
-		if len(section.Rows) > 0 {
+		if len(section.Rows) > 0 || section.CTAURL != "" {
 			out = append(out, section)
 		}
 	}
 	return out
 }
 
-func rhinapiProfileSummaryCaption(target rhinapiStalkTarget, sections []rhinapiProfileSection) (string, bool) {
-	heading := rhinapiProfileHeading(target)
-	for _, section := range sections {
-		if section.Title != "Ringkasan" {
-			continue
-		}
-		body := uiCard(heading+" - RINGKASAN", section.Rows...)
-		if utf8.RuneCountInString(body) > rhinapiProfileMaxBody {
-			return "", false
-		}
-		return body, true
+func rhinapiProfileFallbackRows(section rhinapiProfileSection) []string {
+	rows := append([]string(nil), section.Rows...)
+	if section.CTAURL != "" {
+		rows = append(rows, uiFact("tautan", section.CTAURL))
 	}
-	return "", false
+	return rows
 }
 
-func rhinapiProfileSummaryLast(sections []rhinapiProfileSection) []rhinapiProfileSection {
-	out := make([]rhinapiProfileSection, 0, len(sections))
-	var summary []rhinapiProfileSection
+func rhinapiProfileCompleteText(heading string, sections []rhinapiProfileSection) string {
+	blocks := make([]string, 0, len(sections))
 	for _, section := range sections {
-		if section.Title == "Ringkasan" {
-			summary = append(summary, section)
-			continue
-		}
-		out = append(out, section)
+		blocks = append(blocks, uiCard(heading+" - "+strings.ToUpper(section.Title), rhinapiProfileFallbackRows(section)...))
 	}
-	return append(out, summary...)
+	return strings.Join(blocks, "\n\n")
 }
 
 func rhinapiProfilePages(target rhinapiStalkTarget, profile rhinapiResearchProfile) ([]RhinAPIPage, error) {
@@ -1099,7 +1121,7 @@ func rhinapiProfileBuildPages(heading string, sections []rhinapiProfileSection) 
 			current = nil
 			return nil
 		}
-		for _, row := range section.Rows {
+		for _, row := range rhinapiProfileFallbackRows(section) {
 			if strings.TrimSpace(row) == "" {
 				continue
 			}

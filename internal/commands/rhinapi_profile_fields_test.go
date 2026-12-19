@@ -104,7 +104,7 @@ func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
 	for _, want := range []string{
 		"STALK GITHUB - RINGKASAN", "STALK GITHUB - AKTIVITAS",
 		"pengikut: 13182", "mengikuti: 0", "repo publik: 62", "gist publik: 0",
-		"situs: https://go.dev", "dibuat: 05/01/2013 18:00:52",
+		"tautan: https://go.dev", "dibuat: 05/01/2013 18:00:52",
 		"repo 1:", "Go", "The Go programming language",
 	} {
 		if !strings.Contains(gh, want) {
@@ -214,7 +214,7 @@ func TestRhinAPIProfileFlattenedLiveShapes(t *testing.T) {
 	}`)
 	gh := profilePagesText(t, githubTarget, github)
 	for _, want := range []string{
-		"pengikut: 200000", "mengikuti: 0", "repo publik: 10", "gist publik: 2", "situs: https://example.com",
+		"pengikut: 200000", "mengikuti: 0", "repo publik: 10", "gist publik: 2", "tautan: https://example.com",
 		"dibuat: 2010-01-01", "diperbarui: 2026-01-01",
 		"repo 1: linux · C · ★ 200 · fork 100 · kernel",
 	} {
@@ -296,15 +296,16 @@ func (m *profileFakeMedia) SendAudio(context.Context, string, string, []byte, bo
 	return nil
 }
 
-func profileMediaDeps(t *testing.T, body string, media *profileFakeMedia, imageErr error) (*Deps, *pickerTestSender, *pickerTestMessenger) {
+func profileMediaDeps(t *testing.T, body string, media MediaMessenger, imageErr error) (*Deps, *pickerTestSender, *pickerTestMessenger) {
 	t.Helper()
 	sender := &pickerTestSender{}
 	base := &Deps{InteractiveSender: sender}
 	picker := NewRhinAPIPicker(base)
 	deps := &Deps{
-		RhinAPI:       researchAPI(t, body, nil),
-		RhinAPIPicker: picker,
-		Media:         media,
+		RhinAPI:           researchAPI(t, body, nil),
+		RhinAPIPicker:     picker,
+		InteractiveSender: sender,
+		Media:             media,
 		ProviderLookup: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("93.184.216.34")}, nil
 		},
@@ -385,99 +386,275 @@ func TestRhinAPIProfileMediaCarouselUsesExistingCarousel(t *testing.T) {
 		labels = append(labels, card.GetBody().GetText())
 	}
 	joined := strings.Join(labels, " | ")
-	for _, want := range []string{"Foto profil", "Banner", "Lencana peringkat", "Ikon peringkat tertinggi", "Pencapaian: Quickdraw"} {
+	for _, want := range []string{"*RINGKASAN*", "nama: Langley", "Banner", "Lencana peringkat", "Ikon peringkat tertinggi", "Pencapaian: Quickdraw"} {
 		if !strings.Contains(joined, want) {
-			t.Errorf("carousel card labels %q missing %q", joined, want)
+			t.Errorf("carousel card text %q missing %q", joined, want)
 		}
 	}
-	outer := sender.sent[0].msg.GetInteractiveMessage().GetBody().GetText()
-	for _, want := range []string{"STALK GITHUB - RINGKASAN", "diperbarui: 2026-11-25T07:04:54Z", "dibuat: 2020-11-12T15:10:35Z"} {
-		if !strings.Contains(outer, want) {
-			t.Errorf("carousel summary missing %q:\n%s", want, outer)
+	for _, want := range []string{"diperbarui: 2026-11-25T07:04:54Z", "dibuat: 2020-11-12T15:10:35Z"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("carousel summary card missing %q:\n%s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "Akun") || strings.Contains(outer, "STALK GITHUB - AKUN") {
-		t.Errorf("near-empty Akun page still rendered: %q / %q", outer, joined)
+	if strings.Contains(joined, "STALK GITHUB - AKUN") || strings.Contains(joined, "Akun") {
+		t.Errorf("near-empty Akun page still rendered: %q", joined)
 	}
 	if len(media.images) != 0 || len(reply.replies) != 0 {
 		t.Fatalf("carousel path fell back to image/text: images=%d text=%d", len(media.images), len(reply.replies))
 	}
+	outer := sender.sent[0].msg.GetInteractiveMessage().GetBody().GetText()
 	assertNoProviderAttribution(t, outer+" "+joined)
 }
 
 func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 	body := `{"data":{"platform":"mlbb","username":"1334399109","name":"_M7_","avatar_url":"https://cdn.example/avatar.png","region":"ID","server":"15492","fields":{` +
+		`"url":"https://example.com/u/1334399109",` +
 		`"region_display":"ID (Indonesia, Jawa Timur)","account_status":"Verified",` +
 		`"rank":{"display":"Grandmaster II"},"highest_rank":{"display":"Mythical Glory","stars":77},` +
 		`"collection":{"total_heroes":132,"total_skins":349},"career":{"matches":7769,"win_rate":49.35}}},` +
 		`"meta":{"provider":"jere"}}`
 	target, _ := rhinapiStalkTargetByPlatform("mlbb")
 
-	t.Run("photo then section picker", func(t *testing.T) {
-		media := &profileFakeMedia{}
+	t.Run("section cards with avatar and CTA", func(t *testing.T) {
+		media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
 		deps, sender, reply := profileMediaDeps(t, body, media, nil)
 		cc, _ := researchContext("1334399109", "15492")
 		cc.Reply = reply
 		if err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc); err != nil {
 			t.Fatalf("handler: %v", err)
 		}
-		if len(media.captions) != 1 {
-			t.Fatalf("media sends = %d, want 1", len(media.captions))
+		if len(sender.sent) != 1 {
+			t.Fatalf("interactive sends = %d, want one carousel", len(sender.sent))
 		}
-		caption := media.captions[0]
-		for _, want := range []string{"STALK MLBB - RINGKASAN", "_M7_", "ID (Indonesia, Jawa Timur)", "Grandmaster II"} {
-			if !strings.Contains(caption, want) {
-				t.Errorf("caption missing %q:\n%s", want, caption)
+		carousel := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage()
+		if carousel == nil {
+			t.Fatal("sent message is not a carousel")
+		}
+		cards := carousel.GetCards()
+		if len(cards) != 3 {
+			t.Fatalf("cards = %d, want Ringkasan/Koleksi/Statistik", len(cards))
+		}
+		if cards[0].GetHeader().GetImageMessage() == nil {
+			t.Fatal("summary card missing profile image")
+		}
+		if got := cards[1].GetHeader().GetTitle(); got != "KOLEKSI" {
+			t.Fatalf("second card header = %q, want KOLEKSI", got)
+		}
+		if got := cards[2].GetHeader().GetTitle(); got != "STATISTIK" {
+			t.Fatalf("third card header = %q, want STATISTIK", got)
+		}
+		first := cards[0].GetBody().GetText()
+		for _, want := range []string{"*RINGKASAN*", "_M7_", "ID (Indonesia, Jawa Timur)", "Grandmaster II"} {
+			if !strings.Contains(first, want) {
+				t.Errorf("summary card missing %q:\n%s", want, first)
 			}
 		}
-		if len(sender.sent) != 1 {
-			t.Fatalf("picker sends = %d, want 1", len(sender.sent))
+		buttons := cards[0].GetNativeFlowMessage().GetButtons()
+		if len(buttons) != 1 || buttons[0].GetName() != "cta_url" || !strings.Contains(buttons[0].GetButtonParamsJSON(), `https://example.com/u/1334399109`) {
+			t.Fatalf("summary card CTA buttons = %v", buttons)
 		}
-		first := nativeBody(t, sender.sent[0].msg)
-		if !strings.Contains(first, "STALK MLBB - KOLEKSI") || strings.Contains(first, "RINGKASAN") {
-			t.Fatalf("picker first page = %q, want non-summary section", first)
+		for _, card := range cards {
+			if strings.Contains(card.GetBody().GetText(), "https://") {
+				t.Fatalf("card body still prints raw URL: %q", card.GetBody().GetText())
+			}
 		}
-		if len(nativeListRowIDs(t, sender.sent[0].msg)) == 0 {
-			t.Fatal("picker first page has no section rows")
+		if len(media.images) != 0 || len(reply.replies) != 0 {
+			t.Fatalf("carousel path fell back to image/text: images=%d text=%d", len(media.images), len(reply.replies))
 		}
-		assertNoProviderAttribution(t, caption+"\n"+first)
+		assertNoProviderAttribution(t, first)
 	})
 
-	t.Run("image fetch failure keeps complete text card", func(t *testing.T) {
-		media := &profileFakeMedia{}
+	t.Run("image fetch failure keeps text-only cards", func(t *testing.T) {
+		media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
 		deps, sender, reply := profileMediaDeps(t, body, media, errors.New("avatar fetch down"))
 		cc, _ := researchContext("1334399109", "15492")
 		cc.Reply = reply
 		if err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc); err != nil {
 			t.Fatalf("handler: %v", err)
 		}
-		if len(media.captions) != 0 {
-			t.Fatalf("media sends = %d, want 0", len(media.captions))
-		}
 		if len(sender.sent) != 1 {
-			t.Fatalf("picker sends = %d, want 1", len(sender.sent))
+			t.Fatalf("interactive sends = %d, want one text-only carousel", len(sender.sent))
 		}
-		first := nativeBody(t, sender.sent[0].msg)
-		if !strings.Contains(first, "STALK MLBB - RINGKASAN") || !strings.Contains(first, "ID (Indonesia, Jawa Timur)") {
-			t.Fatalf("fallback first page = %q, want complete summary", first)
+		cards := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage().GetCards()
+		if len(cards) != 3 || cards[0].GetHeader().GetImageMessage() != nil {
+			t.Fatalf("cards=%d firstImage=%v, want 3 text-only cards", len(cards), cards[0].GetHeader().GetImageMessage())
+		}
+		if got := cards[0].GetHeader().GetTitle(); got != "RINGKASAN" {
+			t.Fatalf("summary card title = %q, want RINGKASAN", got)
+		}
+		if !strings.Contains(cards[0].GetBody().GetText(), "ID (Indonesia, Jawa Timur)") {
+			t.Fatalf("summary body = %q", cards[0].GetBody().GetText())
 		}
 	})
 
-	t.Run("media send failure never replays", func(t *testing.T) {
-		sendErr := errors.New("send ambiguous")
-		media := &profileFakeMedia{err: sendErr}
+	t.Run("no interactive sender falls back to one complete text", func(t *testing.T) {
+		media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
 		deps, sender, reply := profileMediaDeps(t, body, media, nil)
+		deps.InteractiveSender = nil
+		cc, _ := researchContext("1334399109", "15492")
+		cc.Reply = reply
+		if err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc); err != nil {
+			t.Fatalf("handler: %v", err)
+		}
+		if len(sender.sent) != 0 {
+			t.Fatalf("picker/interactive sends = %d, want 0", len(sender.sent))
+		}
+		if len(reply.replies) != 1 {
+			t.Fatalf("text replies = %d, want one complete message", len(reply.replies))
+		}
+		joined := reply.replies[0]
+		for _, want := range []string{"STALK MLBB - RINGKASAN", "STALK MLBB - KOLEKSI", "STALK MLBB - STATISTIK", "tautan: https://example.com/u/1334399109", "Grandmaster II"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("fallback missing %q:\n%s", want, joined)
+			}
+		}
+	})
+
+	t.Run("send failure never replays", func(t *testing.T) {
+		sendErr := errors.New("send ambiguous")
+		media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
+		deps, sender, reply := profileMediaDeps(t, body, media, nil)
+		sender.err = sendErr
 		cc, _ := researchContext("1334399109", "15492")
 		cc.Reply = reply
 		err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc)
 		if !errors.Is(err, sendErr) {
 			t.Fatalf("handler err = %v, want wrapped send error", err)
 		}
-		if len(sender.sent) != 0 || len(reply.replies) != 0 {
-			t.Fatalf("ambiguous media send replayed: interactive=%d text=%d", len(sender.sent), len(reply.replies))
+		if len(sender.sent) != 1 || len(reply.replies) != 0 {
+			t.Fatalf("ambiguous send replayed: interactive=%d text=%d", len(sender.sent), len(reply.replies))
 		}
 		if !cc.NoRetry() {
-			t.Fatal("ambiguous media send did not mark no-retry")
+			t.Fatal("ambiguous send did not mark no-retry")
 		}
 	})
+}
+
+func TestRhinAPIProfileCardsAllPlatformsCTAAndNoRawURLs(t *testing.T) {
+	for _, target := range rhinapiStalkTargets {
+		t.Run(target.platform, func(t *testing.T) {
+			link := "https://example.com/profile/" + target.platform
+			profile := rhinapiResearchProfile{
+				Platform: target.platform,
+				Username: "user",
+				Name:     "User",
+				Fields: map[string]any{
+					"url": link,
+				},
+			}
+			cards, sections := rhinapiProfileBuildCards(target, profile)
+			if len(sections) == 0 || len(cards) == 0 {
+				t.Fatalf("platform produced no cards")
+			}
+			joined := ""
+			for _, card := range cards {
+				joined += card.Title + "\n" + card.Body + "\n"
+				if strings.Contains(card.Body, "http://") || strings.Contains(card.Body, "https://") {
+					t.Errorf("card body leaks raw URL: %q", card.Body)
+				}
+			}
+			if cards[0].CTAURL != link || cards[0].CTALabel != "Buka profil" {
+				t.Errorf("summary CTA = %q/%q, want profile link", cards[0].CTAURL, cards[0].CTALabel)
+			}
+			for _, want := range []string{"RINGKASAN", "User", "user"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("cards missing %q:\n%s", want, joined)
+				}
+			}
+		})
+	}
+}
+
+func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
+	igTarget, _ := rhinapiStalkTargetByPlatform("instagram")
+	ig := decodeProfile(t, `{
+		"platform":"instagram","username":"natgeo","name":"National Geographic",
+		"fields":{
+			"url":"https://www.instagram.com/natgeo/",
+			"external_url":"https://www.nationalgeographic.com/",
+			"is_business":true
+		}
+	}`)
+	igCards, _ := rhinapiProfileBuildCards(igTarget, ig)
+	if len(igCards) < 2 {
+		t.Fatalf("instagram cards = %d, want summary + akun", len(igCards))
+	}
+	if igCards[0].CTAURL != "https://www.instagram.com/natgeo/" || igCards[0].CTALabel != "Buka profil" {
+		t.Errorf("instagram summary CTA = %q/%q", igCards[0].CTAURL, igCards[0].CTALabel)
+	}
+	if igCards[1].Title != "AKUN" || igCards[1].CTAURL != "https://www.nationalgeographic.com/" || igCards[1].CTALabel != "Buka tautan" {
+		t.Errorf("instagram account CTA = %#v", igCards[1])
+	}
+	for _, card := range igCards {
+		if strings.Contains(card.Body, "natgeo.com") || strings.Contains(card.Body, "instagram.com") {
+			t.Errorf("instagram body leaked URL: %q", card.Body)
+		}
+	}
+
+	ghTarget, _ := rhinapiStalkTargetByPlatform("github")
+	gh := decodeProfile(t, `{
+		"platform":"github","username":"golang","name":"Go",
+		"fields":{
+			"url":"https://github.com/golang",
+			"blog":"https://go.dev",
+			"repositories":[{"name":"go","description":"The Go programming language","url":"https://github.com/golang/go"}]
+		}
+	}`)
+	ghCards, _ := rhinapiProfileBuildCards(ghTarget, gh)
+	if ghCards[0].CTAURL != "https://go.dev" || ghCards[0].CTALabel != "Buka situs" {
+		t.Errorf("github summary CTA = %q/%q", ghCards[0].CTAURL, ghCards[0].CTALabel)
+	}
+	for _, card := range ghCards {
+		if strings.Contains(card.Body, "go.dev") || strings.Contains(card.Body, "github.com") {
+			t.Errorf("github card body leaked URL: %q", card.Body)
+		}
+	}
+
+	pinTarget, _ := rhinapiStalkTargetByPlatform("pinterest")
+	pin := decodeProfile(t, `{
+		"platform":"pinterest","username":"user","name":"User",
+		"fields":{"url":"https://www.pinterest.com/user/","external_url":"https://example.com/site","boards":2}
+	}`)
+	pinCards, _ := rhinapiProfileBuildCards(pinTarget, pin)
+	if pinCards[0].CTAURL != "https://example.com/site" || pinCards[0].CTALabel != "Buka situs" {
+		t.Errorf("pinterest summary CTA = %q/%q", pinCards[0].CTAURL, pinCards[0].CTALabel)
+	}
+
+	ttTarget, _ := rhinapiStalkTargetByPlatform("tiktok")
+	tt := decodeProfile(t, `{
+		"platform":"tiktok","username":"tiktok","name":"TikTok",
+		"fields":{
+			"url":"https://www.tiktok.com/@tiktok",
+			"recent_videos":[{"caption":"Video satu","url":"https://www.tiktok.com/@tiktok/video/1","views":"40K"}]
+		}
+	}`)
+	ttCards, _ := rhinapiProfileBuildCards(ttTarget, tt)
+	if ttCards[0].CTAURL != "https://www.tiktok.com/@tiktok" || ttCards[0].CTALabel != "Buka profil" {
+		t.Errorf("tiktok summary CTA = %q/%q", ttCards[0].CTAURL, ttCards[0].CTALabel)
+	}
+	if len(ttCards) < 2 || ttCards[1].Title != "MEDIA" || ttCards[1].CTAURL != "https://www.tiktok.com/@tiktok/video/1" || ttCards[1].CTALabel != "Buka video" {
+		t.Errorf("tiktok media CTA = %#v", ttCards)
+	}
+}
+
+func TestRhinAPIProfileCardChunksBoundedWithoutTruncation(t *testing.T) {
+	rows := make([]string, 12)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("baris %d: %s", i+1, strings.Repeat("x", 180))
+	}
+	chunks := rhinapiProfileCardChunks(rows)
+	if len(chunks) < 2 {
+		t.Fatalf("chunks = %d, want multiple bounded cards", len(chunks))
+	}
+	joined := strings.Join(chunks, "\n")
+	for i, chunk := range chunks {
+		if n := utf8.RuneCountInString(chunk); n > rhinapiCardMaxBody {
+			t.Fatalf("chunk %d = %d runes, want <= %d", i+1, n, rhinapiCardMaxBody)
+		}
+	}
+	for i := range rows {
+		if !strings.Contains(joined, fmt.Sprintf("baris %d:", i+1)) {
+			t.Errorf("chunking dropped row %d", i+1)
+		}
+	}
 }

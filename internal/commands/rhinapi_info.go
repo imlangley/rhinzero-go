@@ -459,6 +459,15 @@ func rhinapiIslamiCategoryIndex(selector string, categories []rhinapiIslamiCateg
 }
 
 func (i *rhinapiInfo) renderInfo(ctx context.Context, cc *dispatch.CommandContext, spec rhinapiInfoSpec, data rhinapiInfoData, meta rhinapi.Meta, flags map[string]string) error {
+	if title, intro, cards, ok := rhinapiInfoCarouselCards(spec, data, flags); ok {
+		handled, err := rhinapiCardCarousel(ctx, cc, i.deps, title, intro, cards)
+		if err != nil {
+			return err
+		}
+		if handled {
+			return nil
+		}
+	}
 	title, pages := rhinapiInfoCommandPages(spec, data, flags)
 	if len(pages) == 0 {
 		return &dispatch.UsageError{Message: "RhinAPI tidak mengembalikan rincian yang bisa ditampilkan."}

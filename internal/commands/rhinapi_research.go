@@ -342,10 +342,6 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 		(zone != "" && !rhinapiResearchHandle(zone, rhinapiResearchMaxZoneRunes)) {
 		return &dispatch.UsageError{Message: "Username, ID, atau zona tidak valid. Format: " + hint}
 	}
-	picker, err := rhinapiResearchPicker(deps)
-	if err != nil {
-		return err
-	}
 	client, err := rhinapiResearchClient(deps)
 	if err != nil {
 		return err
@@ -358,57 +354,29 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 	if _, err := client.Get(ctx, rhinapiResearchCapabilityProfile, params, rhinapiResearchMaxOutputBytes, &payload); err != nil {
 		return providerFailureNote("layanan profil publik", fmt.Errorf("stalk %s: %w", target.platform, err))
 	}
-	return rhinapiStalkDeliver(ctx, cc, deps, picker, target, payload)
+	return rhinapiStalkDeliver(ctx, cc, deps, target, payload)
 }
 
-// rhinapiStalkDeliver sends the profile photo with the complete Ringkasan
-// caption when available, then the cached section picker. A photo fetch error
-// falls back to the complete text card; a failed media send is never replayed.
-func rhinapiStalkDeliver(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, picker *RhinAPIPicker, target rhinapiStalkTarget, profile rhinapiResearchProfile) error {
+// rhinapiStalkDeliver builds the section carousel. Any pre-send reason the
+// carousel cannot be used (no interactive sender, too many cards) falls back to
+// one complete text message with the raw source link restored; a send failure
+// after MarkNoRetry is returned and never replayed.
+func rhinapiStalkDeliver(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, target rhinapiStalkTarget, profile rhinapiResearchProfile) error {
 	if err := rhinapiProfileValidate(profile); err != nil {
 		return rhinapiResearchPageError(err)
 	}
-	sections := rhinapiProfileNonEmptySections(target, profile)
-	if len(sections) == 0 {
+	cards, sections := rhinapiProfileBuildCards(target, profile)
+	if len(sections) == 0 || len(cards) == 0 {
 		return rhinapiResearchPageError(errResearchEmpty)
 	}
-	heading := rhinapiProfileHeading(target)
-	mediaSent := false
-	if caption, ok := rhinapiProfileSummaryCaption(target, sections); ok && deps != nil && deps.Media != nil {
-		handled, err := rhinapiStalkSendCarousel(ctx, cc, deps, target, caption, rhinapiProfileMediaItems(profile))
-		if err != nil {
-			return err
-		}
-		if handled {
-			mediaSent = true
-		}
-		if !mediaSent {
-			for _, candidate := range rhinapiProfilePhotoCandidates(profile) {
-				body, err := httpGetBoundedVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, candidate, maxSendImageBytes, nil)
-				if err != nil || validateImageBytes(body) != nil {
-					continue
-				}
-				cc.MarkNoRetry()
-				if err := deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, body); err != nil {
-					return fmt.Errorf("stalk avatar: %w", err)
-				}
-				cc.MarkEffect()
-				mediaSent = true
-				break
-			}
-		}
-	}
-	if mediaSent {
-		if len(sections) == 1 && sections[0].Title == "Ringkasan" {
-			return nil
-		}
-		sections = rhinapiProfileSummaryLast(sections)
-	}
-	pages, err := rhinapiProfileBuildPages(heading, sections)
+	handled, err := rhinapiStalkSendCards(ctx, cc, deps, target, cards)
 	if err != nil {
-		return rhinapiResearchPageError(err)
+		return err
 	}
-	return picker.Show(ctx, cc, "Stalk "+target.label, pages)
+	if handled {
+		return nil
+	}
+	return rhinapiStalkSendComplete(ctx, cc, rhinapiProfileCompleteText(rhinapiProfileHeading(target), sections))
 }
 
 func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {

@@ -1,15 +1,14 @@
-// rhinapi_profile_media.go - profile media extraction + existing carousel
-// delivery for .cek<platform>/stalk results.
+// rhinapi_profile_media.go - profile media extraction and section-card
+// carousel delivery for .cek<platform>/stalk results.
 package commands
 
 import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 )
 
 // rhinapiProfileMedia is one logical media card (profile photo, banner, rank
@@ -108,59 +107,138 @@ func rhinapiProfileMediaItems(profile rhinapiResearchProfile) []rhinapiProfileMe
 	return out
 }
 
-// rhinapiStalkSendCarousel presents profile media through the existing native
-// interactive carousel. It returns handled=false only when nothing was sent and
-// the caller may safely fall back; handled=true with err means the send was
-// attempted (ambiguous) and must not be replayed.
-func rhinapiStalkSendCarousel(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, target rhinapiStalkTarget, summary string, items []rhinapiProfileMedia) (bool, error) {
-	if len(items) == 0 || deps == nil || deps.Media == nil || deps.InteractiveSender == nil {
-		return false, nil
+// rhinapiProfileBuildCards turns profile sections into carousel cards. A
+// single section with more than one media item becomes a media carousel (the
+// section text rides the first media card); any one-card result is left to the
+// caller's complete text fallback because WhatsApp rejects a one-card carousel.
+func rhinapiProfileBuildCards(target rhinapiStalkTarget, profile rhinapiResearchProfile) ([]rhinapiCard, []rhinapiProfileSection) {
+	sections := rhinapiProfileNonEmptySections(target, profile)
+	if len(sections) == 0 {
+		return nil, nil
 	}
-	prep, ok := deps.Media.(menuHeaderPreparer)
-	if !ok {
-		return false, nil
+	media := rhinapiProfileMediaItems(profile)
+	if len(sections) == 1 && len(media) > 1 {
+		if chunks := rhinapiProfileCardChunks(sections[0].Rows); len(chunks) <= 1 {
+			body := ""
+			if len(chunks) == 1 {
+				body = chunks[0]
+			}
+			cards := make([]rhinapiCard, 0, min(len(media), rhinapiCardMaxCards))
+			first := rhinapiCard{
+				Title:     strings.ToUpper(strings.TrimSpace(sections[0].Title)),
+				Body:      body,
+				CTAURL:    sections[0].CTAURL,
+				CTALabel:  sections[0].CTALabel,
+				MediaURLs: append([]string(nil), media[0].URLs...),
+			}
+			cards = append(cards, first)
+			for _, item := range media[1:] {
+				if len(cards) >= rhinapiCardMaxCards {
+					break
+				}
+				cards = append(cards, rhinapiCard{
+					Title:     item.Label,
+					MediaURLs: append([]string(nil), item.URLs...),
+					mediaOnly: true,
+				})
+			}
+			return cards, sections
+		}
 	}
-	ctx = ai.WithArtifactBatch(ctx)
-	cards := make([]interactive.CarouselCard, 0, len(items))
-	for _, item := range items {
-		if len(cards) >= 10 {
+	cards := make([]rhinapiCard, 0, len(sections)+1)
+	for _, section := range sections {
+		chunks := rhinapiProfileCardChunks(section.Rows)
+		if len(chunks) == 0 {
+			chunks = []string{""}
+		}
+		for i, chunk := range chunks {
+			title := strings.ToUpper(strings.TrimSpace(section.Title))
+			if len(chunks) > 1 {
+				title = fmt.Sprintf("%s %d/%d", title, i+1, len(chunks))
+			}
+			card := rhinapiCard{Title: title, Body: chunk}
+			if i == 0 {
+				card.CTAURL = section.CTAURL
+				card.CTALabel = section.CTALabel
+			}
+			cards = append(cards, card)
+		}
+	}
+	if len(media) > 0 && len(cards) > 0 {
+		cards[0].MediaURLs = append([]string(nil), media[0].URLs...)
+		media = media[1:]
+	}
+	for _, item := range media {
+		if len(cards) >= rhinapiCardMaxCards {
 			break
 		}
-		if err := ctx.Err(); err != nil {
-			return false, nil
+		cards = append(cards, rhinapiCard{
+			Title:     item.Label,
+			MediaURLs: append([]string(nil), item.URLs...),
+			mediaOnly: true,
+		})
+	}
+	return cards, sections
+}
+
+func rhinapiProfileCardChunks(rows []string) []string {
+	const limit = rhinapiCardMaxBody
+	var chunks []string
+	var current []string
+	curRunes := 0
+	flush := func() {
+		if len(current) == 0 {
+			return
 		}
-		for _, mediaURL := range item.URLs {
-			body, err := httpGetBoundedVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, mediaURL, maxSendImageBytes, nil)
-			if err != nil || validateImageBytes(body) != nil {
-				continue
+		chunks = append(chunks, strings.Join(current, "\n"))
+		current = nil
+		curRunes = 0
+	}
+	add := func(row string) {
+		rowRunes := utf8.RuneCountInString(row)
+		if curRunes > 0 && curRunes+1+rowRunes > limit {
+			flush()
+		}
+		if curRunes > 0 {
+			curRunes++
+		}
+		current = append(current, row)
+		curRunes += rowRunes
+	}
+	for _, row := range rows {
+		row = strings.TrimSpace(row)
+		if row == "" {
+			continue
+		}
+		if utf8.RuneCountInString(row) <= limit {
+			add(row)
+			continue
+		}
+		for _, part := range rhinapiProfileSplitRow(row, limit) {
+			if part = strings.TrimSpace(part); part != "" {
+				add(part)
 			}
-			leaf, err := prep.PrepareMediaLeaf(ctx, "image", body)
-			if err != nil || leaf == nil || leaf.GetImageMessage() == nil {
-				continue
-			}
-			cards = append(cards, interactive.CarouselCard{
-				ImageLeaf: leaf.GetImageMessage(),
-				Body:      item.Label,
-			})
-			break
 		}
 	}
-	if len(cards) == 0 {
-		return false, nil
-	}
-	msg, err := interactive.BuildCarousel(rhinapiProfileHeading(target), summary, "", cards)
-	if err != nil {
-		return false, nil
-	}
-	if ci := carouselQuoteContextInfo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID); ci != nil {
-		if err := interactive.SetInteractiveContextInfo(msg, ci); err != nil {
-			return false, nil
-		}
+	flush()
+	return chunks
+}
+
+// rhinapiStalkSendCards sends the profile carousel. handled=false means nothing
+// was sent and the complete text fallback is still safe; handled=true with err
+// means the send is ambiguous and must never be replayed.
+func rhinapiStalkSendCards(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, target rhinapiStalkTarget, cards []rhinapiCard) (bool, error) {
+	return rhinapiSendCardCarousel(ctx, cc, deps, rhinapiProfileHeading(target), "", "", cards)
+}
+
+func rhinapiStalkSendComplete(ctx context.Context, cc *dispatch.CommandContext, text string) error {
+	if cc == nil || cc.Reply == nil {
+		return &dispatch.UsageError{Message: "pengirim pesan belum tersedia."}
 	}
 	cc.MarkNoRetry()
-	if err := deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
-		return true, fmt.Errorf("stalk carousel: %w", err)
+	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
+		return fmt.Errorf("stalk teks: %w", err)
 	}
 	cc.MarkEffect()
-	return true, nil
+	return nil
 }
