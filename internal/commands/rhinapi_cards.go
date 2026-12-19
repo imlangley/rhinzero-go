@@ -30,13 +30,15 @@ type rhinapiCard struct {
 	CTALabel  string
 	MediaURLs []string
 
-	image     *waE2E.ImageMessage
-	mediaOnly bool
+	image           *waE2E.ImageMessage
+	mediaOnly       bool
+	generatedHeader bool
 }
 
-// rhinapiSendCardCarousel sends cards as one native carousel. WhatsApp carousels
-// need 2..10 cards (a one-card carousel is the unsupported message the TikTok
-// device test hit), so shorter results keep the caller's complete text fallback.
+// rhinapiSendCardCarousel sends cards as one native carousel. Every card gets
+// a media header: real media when available, otherwise a generated thin themed
+// banner (the device rejects text-only carousel cards). WhatsApp carousels need
+// 2..10 cards, so shorter results keep the caller's complete text fallback.
 // handled=false means nothing was sent and the fallback is safe; handled=true
 // with err means the send was attempted and must not replay.
 func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, heading, intro, footer string, cards []rhinapiCard) (bool, error) {
@@ -80,35 +82,56 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 		return false, err
 	}
 
-	// Media is best-effort: a failed fetch/upload leaves section cards text-only
-	// instead of losing the whole result; media-only cards are dropped.
+	// Real media is best-effort; cards that still have no media get a generated
+	// thin banner because the device client rejects text-only carousel cards.
+	// Media-only cards are dropped when their real media cannot be prepared.
+	var prep menuHeaderPreparer
 	if deps.Media != nil {
-		if prep, ok := deps.Media.(menuHeaderPreparer); ok {
-			mediaCtx := ai.WithArtifactBatch(ctx)
-			for i := range prepared {
-				if len(prepared[i].MediaURLs) == 0 {
+		prep, _ = deps.Media.(menuHeaderPreparer)
+	}
+	if prep != nil {
+		mediaCtx := ai.WithArtifactBatch(ctx)
+		for i := range prepared {
+			if len(prepared[i].MediaURLs) == 0 {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			for _, rawURL := range prepared[i].MediaURLs {
+				mediaURL, err := rhinapiResearchPublicURL(rawURL)
+				if err != nil || mediaURL == "" {
 					continue
 				}
-				if err := ctx.Err(); err != nil {
-					return false, err
+				body, err := httpGetBoundedVia(mediaCtx, deps.ProviderHTTPClient, deps.ProviderLookup, mediaURL, maxSendImageBytes, nil)
+				if err != nil || validateImageBytes(body) != nil {
+					continue
 				}
-				for _, rawURL := range prepared[i].MediaURLs {
-					mediaURL, err := rhinapiResearchPublicURL(rawURL)
-					if err != nil || mediaURL == "" {
-						continue
-					}
-					body, err := httpGetBoundedVia(mediaCtx, deps.ProviderHTTPClient, deps.ProviderLookup, mediaURL, maxSendImageBytes, nil)
-					if err != nil || validateImageBytes(body) != nil {
-						continue
-					}
-					leaf, err := prep.PrepareMediaLeaf(mediaCtx, "image", body)
-					if err != nil || leaf == nil || leaf.GetImageMessage() == nil {
-						continue
-					}
-					prepared[i].image = leaf.GetImageMessage()
-					break
+				leaf, err := prep.PrepareMediaLeaf(mediaCtx, "image", body)
+				if err != nil || leaf == nil || leaf.GetImageMessage() == nil {
+					continue
 				}
+				prepared[i].image = leaf.GetImageMessage()
+				break
 			}
+		}
+		for i := range prepared {
+			if prepared[i].mediaOnly || prepared[i].image != nil {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			header, err := rhinapiCardHeaderJPEG(heading, clampRunes(prepared[i].Title, rhinapiCardMaxTitle))
+			if err != nil {
+				return false, nil
+			}
+			leaf, err := prep.PrepareMediaLeaf(mediaCtx, "image", header)
+			if err != nil || leaf == nil || leaf.GetImageMessage() == nil {
+				return false, nil
+			}
+			prepared[i].image = leaf.GetImageMessage()
+			prepared[i].generatedHeader = true
 		}
 	}
 
@@ -117,20 +140,29 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 		if card.mediaOnly && card.image == nil {
 			continue
 		}
+		if card.image == nil {
+			// No prepared media header means the client would show this carousel
+			// card as unsupported; use the caller's complete text fallback instead.
+			return false, nil
+		}
 		title := clampRunes(card.Title, rhinapiCardMaxTitle)
 		out := interactive.CarouselCard{
-			Title:    title,
-			Body:     card.Body,
-			CTAURL:   card.CTAURL,
-			CTALabel: card.CTALabel,
+			Title:     title,
+			Body:      card.Body,
+			ImageLeaf: card.image,
+			CTAURL:    card.CTAURL,
+			CTALabel:  card.CTALabel,
 		}
-		if card.image != nil {
-			out.ImageLeaf = card.image
-			if card.Body == "" {
+		switch {
+		case card.generatedHeader:
+			out.Body = card.Body
+			if out.Body == "" {
 				out.Body = "*" + title + "*"
-			} else {
-				out.Body = "*" + title + "*\n" + card.Body
 			}
+		case card.Body == "":
+			out.Body = "*" + title + "*"
+		default:
+			out.Body = "*" + title + "*\n" + card.Body
 		}
 		built = append(built, out)
 	}
@@ -140,9 +172,6 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 
 	outerBody := intro
 	hint := "Geser kartu untuk melihat tiap bagian."
-	if len(built) == 1 {
-		hint = "Detail lengkap ada di kartu."
-	}
 	if outerBody != "" {
 		outerBody += "\n\n" + hint
 	} else {

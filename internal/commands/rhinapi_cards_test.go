@@ -8,7 +8,8 @@ import (
 
 func TestRhinAPICardCarouselRequiresTwoCards(t *testing.T) {
 	sender := &pickerTestSender{}
-	deps := &Deps{InteractiveSender: sender}
+	media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
+	deps := &Deps{InteractiveSender: sender, Media: media}
 	cc, reply := researchContext()
 	handled, err := rhinapiSendCardCarousel(context.Background(), cc, deps, "Judul", "", "", []rhinapiCard{{Title: "Satu", Body: "isi"}})
 	if err != nil || handled || len(sender.sent) != 0 || len(reply.replies) != 0 {
@@ -17,12 +18,13 @@ func TestRhinAPICardCarouselRequiresTwoCards(t *testing.T) {
 	cc, reply = researchContext()
 	handled, err = rhinapiSendCardCarousel(context.Background(), cc, deps, "Judul", "", "", []rhinapiCard{
 		{Title: "Satu", Body: "isi"},
-		{Title: "Foto profil", MediaURLs: []string{"https://cdn.example/a.png"}, mediaOnly: true},
+		{Title: "Foto profil", mediaOnly: true},
 	})
 	if err != nil || handled || len(sender.sent) != 0 || len(reply.replies) != 0 {
 		t.Fatalf("post-media-drop one-card carousel handled=%v err=%v sends=%d", handled, err, len(sender.sent))
 	}
 	cc, _ = researchContext()
+	beforeLeaves := media.leaves
 	handled, err = rhinapiSendCardCarousel(context.Background(), cc, deps, "Judul", "", "", []rhinapiCard{
 		{Title: "Satu", Body: "isi"},
 		{Title: "Dua", Body: "isi dua"},
@@ -30,8 +32,30 @@ func TestRhinAPICardCarouselRequiresTwoCards(t *testing.T) {
 	if err != nil || !handled || len(sender.sent) != 1 {
 		t.Fatalf("two-card carousel handled=%v err=%v sends=%d", handled, err, len(sender.sent))
 	}
-	if cards := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage().GetCards(); len(cards) != 2 {
+	cards := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage().GetCards()
+	if len(cards) != 2 {
 		t.Fatalf("two-card carousel = %d cards", len(cards))
+	}
+	for i, card := range cards {
+		if card.GetHeader().GetImageMessage() == nil {
+			t.Fatalf("card %d missing generated header image", i)
+		}
+	}
+	if got := cards[0].GetBody().GetText(); got != "isi" {
+		t.Fatalf("generated header card body = %q, want copyable body only", got)
+	}
+	if media.leaves-beforeLeaves != 2 {
+		t.Fatalf("generated header leaves = %d, want 2", media.leaves-beforeLeaves)
+	}
+	// Without the media preparer no card can get a valid header; never send a
+	// text-only carousel even though there are two cards.
+	cc, _ = researchContext()
+	handled, err = rhinapiSendCardCarousel(context.Background(), cc, &Deps{InteractiveSender: sender}, "Judul", "", "", []rhinapiCard{
+		{Title: "Satu", Body: "isi"},
+		{Title: "Dua", Body: "isi dua"},
+	})
+	if err != nil || handled || len(sender.sent) != 1 {
+		t.Fatalf("no-media-preparer carousel handled=%v err=%v sends=%d", handled, err, len(sender.sent))
 	}
 }
 

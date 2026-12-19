@@ -27,7 +27,8 @@ func TestRhinAPIInfoNewsAndRadioCardsUseCTAs(t *testing.T) {
 		`{"name":"Radio Dua","homepage":"https://radio.example/two","codec":"MP3"}` +
 		`]}}`
 	sender := &pickerTestSender{}
-	deps := &Deps{InteractiveSender: sender}
+	media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
+	deps := &Deps{InteractiveSender: sender, Media: media}
 	deps.RhinAPIPicker = NewRhinAPIPicker(deps)
 	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/v1/info/news" {
@@ -49,8 +50,8 @@ func TestRhinAPIInfoNewsAndRadioCardsUseCTAs(t *testing.T) {
 		t.Fatalf("berita carousel = %v", carousel)
 	}
 	newsCards := carousel.GetCards()
-	if got := newsCards[0].GetHeader().GetTitle(); got != "Judul Satu" {
-		t.Errorf("news card title = %q", got)
+	if newsCards[0].GetHeader().GetImageMessage() == nil {
+		t.Error("news card missing generated header image")
 	}
 	if body := newsCards[0].GetBody().GetText(); !strings.Contains(body, "19 Desember 2026 · Artikel") || !strings.Contains(body, "Ringkasan satu.") {
 		t.Errorf("news card body = %q", body)
@@ -78,6 +79,9 @@ func TestRhinAPIInfoNewsAndRadioCardsUseCTAs(t *testing.T) {
 		t.Fatalf("radio carousel = %v", radioCarousel)
 	}
 	radioCards := radioCarousel.GetCards()
+	if radioCards[0].GetHeader().GetImageMessage() == nil {
+		t.Error("radio card missing generated header image")
+	}
 	if body := radioCards[0].GetBody().GetText(); strings.Contains(body, "https://") || !strings.Contains(body, "Codec AAC") {
 		t.Errorf("radio card body = %q", body)
 	}
@@ -123,11 +127,19 @@ func TestRhinAPIInfoCardsPreferPickerFallbackForOverflowAndMissingSender(t *test
 	if cards[0].CTAURL != "https://example.com/news" {
 		t.Fatalf("one news item CTA = %q", cards[0].CTAURL)
 	}
+	cards, ok = infoGenericCarouselCards("libur", "Kalender Libur", []string{"- 1 Jan — Libur A", "- 2 Jan — Libur B"})
+	if !ok || len(cards) != 2 {
+		t.Fatalf("single-line generic cards = %d ok=%v", len(cards), ok)
+	}
+	if cards[0].Title != "Kalender Libur" || cards[0].Body != "- 1 Jan — Libur A" {
+		t.Fatalf("single-line card lost copyable body: %#v", cards[0])
+	}
 }
 
 func TestRhinAPIInfoGenericSectionsBuildCards(t *testing.T) {
 	sender := &pickerTestSender{}
-	deps := &Deps{InteractiveSender: sender}
+	media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
+	deps := &Deps{InteractiveSender: sender, Media: media}
 	deps.RhinAPIPicker = NewRhinAPIPicker(deps)
 	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/v1/info/earthquake" {
@@ -150,8 +162,8 @@ func TestRhinAPIInfoGenericSectionsBuildCards(t *testing.T) {
 	if len(cards) != 2 {
 		t.Fatalf("gempa cards = %d, want 2", len(cards))
 	}
-	if got := cards[0].GetHeader().GetTitle(); got != "Gempa Satu" {
-		t.Errorf("gempa card title = %q", got)
+	if cards[0].GetHeader().GetImageMessage() == nil {
+		t.Error("gempa card missing generated header image")
 	}
 	if !strings.Contains(cards[0].GetBody().GetText(), "Magnitudo: 5.1") {
 		t.Errorf("gempa card body = %q", cards[0].GetBody().GetText())
@@ -163,7 +175,15 @@ func TestRhinAPIInfoGenericSectionsBuildCards(t *testing.T) {
 		t.Fatalf("cuaca interactive sends = %d, want 2 total", len(sender.sent))
 	}
 	weatherCards := sender.sent[1].msg.GetInteractiveMessage().GetCarouselMessage().GetCards()
-	if len(weatherCards) != 2 || weatherCards[0].GetHeader().GetTitle() != "Lokasi" || weatherCards[1].GetHeader().GetTitle() != "Prakiraan" {
-		t.Fatalf("weather cards = %d titles=%q/%q", len(weatherCards), weatherCards[0].GetHeader().GetTitle(), weatherCards[1].GetHeader().GetTitle())
+	if len(weatherCards) != 2 {
+		t.Fatalf("weather cards = %d, want 2", len(weatherCards))
+	}
+	for i, card := range weatherCards {
+		if card.GetHeader().GetImageMessage() == nil {
+			t.Errorf("weather card %d missing generated header image", i)
+		}
+	}
+	if !strings.Contains(weatherCards[0].GetBody().GetText(), "Cerah") || !strings.Contains(weatherCards[1].GetBody().GetText(), "30°C") {
+		t.Fatalf("weather bodies = %q / %q", weatherCards[0].GetBody().GetText(), weatherCards[1].GetBody().GetText())
 	}
 }

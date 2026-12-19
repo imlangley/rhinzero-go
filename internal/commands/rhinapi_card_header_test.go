@@ -1,0 +1,68 @@
+package commands
+
+import (
+	"bytes"
+	"image"
+	"image/jpeg"
+	"testing"
+)
+
+func TestRhinapiCardHeaderJPEGDesign(t *testing.T) {
+	data, err := rhinapiCardHeaderJPEG("STALK MLBB", "RINGKASAN")
+	if err != nil {
+		t.Fatalf("header: %v", err)
+	}
+	if len(data) < 4<<10 || len(data) > 256<<10 {
+		t.Fatalf("header size = %d bytes, want a small banner", len(data))
+	}
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode header: %v", err)
+	}
+	if img.Bounds().Dx() != rhinapiHeaderWidth || img.Bounds().Dy() != rhinapiHeaderHeight {
+		t.Fatalf("header bounds = %v", img.Bounds())
+	}
+	colors := map[uint32]bool{}
+	bright, dark := 0, 0
+	for y := 0; y < rhinapiHeaderHeight; y += 4 {
+		for x := 0; x < rhinapiHeaderWidth; x += 4 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			luma := (r*299 + g*587 + b*114) / 1000 >> 8
+			if luma > 220 {
+				bright++
+			}
+			if luma < 90 {
+				dark++
+			}
+			colors[uint32(r>>8)<<16|uint32(g>>8)<<8|uint32(b>>8)] = true
+		}
+	}
+	if len(colors) < 20 {
+		t.Fatalf("header has only %d sampled colors, want gradient/design", len(colors))
+	}
+	if bright == 0 || dark == 0 {
+		t.Fatalf("header sampled bright=%d dark=%d, want readable text on dark gradient", bright, dark)
+	}
+	again, err := rhinapiCardHeaderJPEG("STALK MLBB", "RINGKASAN")
+	if err != nil || !bytes.Equal(data, again) {
+		t.Fatalf("header not deterministic: err=%v equal=%v", err, bytes.Equal(data, again))
+	}
+	other, err := rhinapiCardHeaderJPEG("Berita", "Judul lain")
+	if err != nil || bytes.Equal(data, other) {
+		t.Fatalf("different header input produced identical image: err=%v", err)
+	}
+}
+
+func TestRhinapiHeaderLongTitleStaysReadable(t *testing.T) {
+	long := "Judul artikel yang sangat panjang untuk memastikan banner tetap rapi dan tidak rusak"
+	data, err := rhinapiCardHeaderJPEG("Berita", long)
+	if err != nil {
+		t.Fatalf("header: %v", err)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(data)); err != nil {
+		t.Fatalf("decode long-title header: %v", err)
+	}
+	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+		t.Fatalf("image.Decode header: %v", err)
+	}
+}

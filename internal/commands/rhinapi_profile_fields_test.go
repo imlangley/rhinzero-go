@@ -437,17 +437,17 @@ func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 		if cards[0].GetHeader().GetImageMessage() == nil {
 			t.Fatal("summary card missing profile image")
 		}
-		if got := cards[1].GetHeader().GetTitle(); got != "KOLEKSI" {
-			t.Fatalf("second card header = %q, want KOLEKSI", got)
-		}
-		if got := cards[2].GetHeader().GetTitle(); got != "STATISTIK" {
-			t.Fatalf("third card header = %q, want STATISTIK", got)
-		}
 		first := cards[0].GetBody().GetText()
 		for _, want := range []string{"*RINGKASAN*", "_M7_", "ID (Indonesia, Jawa Timur)", "Grandmaster II"} {
 			if !strings.Contains(first, want) {
 				t.Errorf("summary card missing %q:\n%s", want, first)
 			}
+		}
+		if cards[1].GetHeader().GetImageMessage() == nil || !strings.Contains(cards[1].GetBody().GetText(), "hero: 132") {
+			t.Errorf("generated Koleksi header/body = %v / %q", cards[1].GetHeader(), cards[1].GetBody().GetText())
+		}
+		if cards[2].GetHeader().GetImageMessage() == nil || !strings.Contains(cards[2].GetBody().GetText(), "7769 match") {
+			t.Errorf("generated Statistik header/body = %v / %q", cards[2].GetHeader(), cards[2].GetBody().GetText())
 		}
 		buttons := cards[0].GetNativeFlowMessage().GetButtons()
 		if len(buttons) != 1 || buttons[0].GetName() != "cta_url" || !strings.Contains(buttons[0].GetButtonParamsJSON(), `https://example.com/u/1334399109`) {
@@ -464,7 +464,7 @@ func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 		assertNoProviderAttribution(t, first)
 	})
 
-	t.Run("image fetch failure keeps text-only cards", func(t *testing.T) {
+	t.Run("image fetch failure uses generated banner", func(t *testing.T) {
 		media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
 		deps, sender, reply := profileMediaDeps(t, body, media, errors.New("avatar fetch down"))
 		cc, _ := researchContext("1334399109", "15492")
@@ -473,17 +473,24 @@ func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 			t.Fatalf("handler: %v", err)
 		}
 		if len(sender.sent) != 1 {
-			t.Fatalf("interactive sends = %d, want one text-only carousel", len(sender.sent))
+			t.Fatalf("interactive sends = %d, want one carousel with generated headers", len(sender.sent))
 		}
 		cards := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage().GetCards()
-		if len(cards) != 3 || cards[0].GetHeader().GetImageMessage() != nil {
-			t.Fatalf("cards=%d firstImage=%v, want 3 text-only cards", len(cards), cards[0].GetHeader().GetImageMessage())
+		if len(cards) != 3 || cards[0].GetHeader().GetImageMessage() == nil {
+			t.Fatalf("cards=%d firstImage=%v, want 3 media-header cards", len(cards), cards[0].GetHeader().GetImageMessage())
 		}
-		if got := cards[0].GetHeader().GetTitle(); got != "RINGKASAN" {
-			t.Fatalf("summary card title = %q, want RINGKASAN", got)
+		if got := cards[0].GetHeader().GetTitle(); got != "" {
+			t.Fatalf("generated summary card title header = %q, want image header", got)
 		}
-		if !strings.Contains(cards[0].GetBody().GetText(), "ID (Indonesia, Jawa Timur)") {
-			t.Fatalf("summary body = %q", cards[0].GetBody().GetText())
+		bodyText := cards[0].GetBody().GetText()
+		if !strings.Contains(bodyText, "ID (Indonesia, Jawa Timur)") {
+			t.Fatalf("summary body = %q", bodyText)
+		}
+		if strings.Contains(bodyText, "*RINGKASAN*") {
+			t.Fatalf("generated header body duplicates baked title: %q", bodyText)
+		}
+		if media.leaves != 3 {
+			t.Fatalf("generated leaves = %d, want 3 section banners", media.leaves)
 		}
 	})
 

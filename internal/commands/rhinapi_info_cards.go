@@ -91,7 +91,7 @@ func infoCardHeading(section string) (string, string) {
 			return heading, rest
 		}
 	}
-	if strings.HasPrefix(first, "- ") {
+	if strings.HasPrefix(first, "- ") && rest != "" {
 		heading := strings.TrimSpace(strings.TrimPrefix(first, "- "))
 		if heading != "" && utf8.RuneCountInString(heading) <= rhinapiCardMaxTitle {
 			return heading, rest
