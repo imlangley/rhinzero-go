@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"time"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -158,4 +159,44 @@ func TestNoticeAudioFailureAndCancelDoNotClaimSuccess(t *testing.T) {
 			t.Fatalf("sends=%d fetches=%v", len(sends), *fetches)
 		}
 	})
+}
+
+func TestNoticeAudioFetchTimeoutDoesNotBlockNotice(t *testing.T) {
+	prev := nativeFetchTimeout
+	nativeFetchTimeout = 25 * time.Millisecond
+	t.Cleanup(func() { nativeFetchTimeout = prev })
+
+	ctx := context.Background()
+	db, err := store.Open(ctx, store.Options{AppDataPath: filepath.Join(t.TempDir(), "audio-timeout.sqlite")})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	if err := db.AppendAudioURL(ctx, store.WelcomeAudioList, "https://cdn.example/slow.mp3"); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	sends := make([]*waE2E.Message, 0)
+	w, _ := audioTestWelcomer(t, db, &sends, nil)
+	started := make(chan struct{}, 1)
+	w.audioFetchFn = func(ctx context.Context, _ string) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	w.send(ctx, welcomeNotice{ChatJID: "120363000000000001@g.us", Type: noticeTypeText, Text: "halo"})
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("stalled audio fetch blocked notice for %s", elapsed)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("audio fetch was not attempted")
+	}
+	if len(sends) != 1 {
+		t.Fatalf("sends = %d, want primary notice only", len(sends))
+	}
 }

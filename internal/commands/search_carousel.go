@@ -191,7 +191,9 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		})
 		refs = append(refs, imageResultRef(title, result, number))
 	}
-	if len(built) == 0 {
+	if len(built) < 2 {
+		// A carousel needs at least two cards; a single prepared card falls back
+		// to the caller's album/sequential path before any send.
 		return 0, consumed, false, firstErr
 	}
 	if err := ctx.Err(); err != nil {

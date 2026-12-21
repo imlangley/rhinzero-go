@@ -71,7 +71,9 @@ func (w *waAdapter) ProfilePhoto(ctx context.Context, jid string) ([]byte, strin
 // truncated or mislabelled payloads are rejected, never silently sent. Kept
 // free of *waAdapter so the bounds are unit-testable without a client.
 func fetchBoundedProfilePhoto(ctx context.Context, photoURL string) ([]byte, string, error) {
-	data, err := profilePhotoFetch(ctx, photoURL, vision.MaxImageBytes)
+	fetchCtx, cancel := context.WithTimeout(ctx, nativeFetchTimeout)
+	defer cancel()
+	data, err := profilePhotoFetch(fetchCtx, photoURL, vision.MaxImageBytes)
 	if err != nil {
 		return nil, "", fmt.Errorf("wa adapter: profile photo fetch: %w", sanitizePhotoFetchError(err))
 	}

@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/commands"
@@ -159,6 +160,35 @@ func TestFetchBoundedProfilePhotoPreservesContextCancel(t *testing.T) {
 	_, _, err := fetchBoundedProfilePhoto(context.Background(), "https://cdn.example/c")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled preserved, got %v", err)
+	}
+}
+
+func TestFetchBoundedProfilePhotoTimesOutWithoutBlocking(t *testing.T) {
+	prev := nativeFetchTimeout
+	nativeFetchTimeout = 25 * time.Millisecond
+	t.Cleanup(func() { nativeFetchTimeout = prev })
+
+	started := make(chan struct{}, 1)
+	withPhotoFetch(t, func(ctx context.Context, _ string, _ int) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	start := time.Now()
+	_, _, err := fetchBoundedProfilePhoto(context.Background(), "https://cdn.example/slow")
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("stalled profile fetch blocked for %s", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("profile fetch was not attempted")
 	}
 }
 

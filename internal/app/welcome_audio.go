@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"time"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -21,6 +22,11 @@ import (
 // noticeAudioMIME is the fixed MIME v1 uses for this extra send. The shared
 // sender re-sniffs the bytes and refuses a mismatch.
 const noticeAudioMIME = "audio/mpeg"
+
+// nativeFetchTimeout bounds one SafeFetch call on the native notice-audio and
+// profile-photo paths so a stalled CDN cannot pin an ordinary scheduler worker.
+// It is a variable so focused tests can shorten the budget without waiting 15s.
+var nativeFetchTimeout = 15 * time.Second
 
 // noticeAudioFetch is the SSRF-safe bounded GET seam; tests replace it.
 var noticeAudioFetch = func(ctx context.Context, rawURL string, maxBytes int) ([]byte, error) {
@@ -90,12 +96,14 @@ func (w *welcomer) fetchNoticeAudio(ctx context.Context, rawURL string) ([]byte,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	fetchCtx, cancel := context.WithTimeout(ctx, nativeFetchTimeout)
+	defer cancel()
 	var data []byte
 	var err error
 	if w.audioFetchFn != nil {
-		data, err = w.audioFetchFn(ctx, rawURL)
+		data, err = w.audioFetchFn(fetchCtx, rawURL)
 	} else {
-		data, err = noticeAudioFetch(ctx, rawURL, mediaAudioVideoCap)
+		data, err = noticeAudioFetch(fetchCtx, rawURL, mediaAudioVideoCap)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("group notice audio fetch: %w", sanitizePhotoFetchError(err))

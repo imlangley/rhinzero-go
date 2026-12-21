@@ -651,29 +651,32 @@ func TestMenuCTAIgnoresNonHTTPURL(t *testing.T) {
 	}
 }
 
-// TestChunkMenuTextKeepsRowsWhole proves long menus split on complete lines,
-// every chunk keeps the `╭─` header and `╰─` closer, and no command row is lost
-// or duplicated.
+// TestChunkMenuTextKeepsRowsWhole proves native uiCard menus split on complete
+// lines: every chunk keeps the bold heading, the fallback notice rides only the
+// final chunk, and no command row is lost or duplicated.
 func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("╭─ *MENU*\n")
+	commands := make([]dispatch.CommandInfo, 0, 900)
 	for i := 0; i < 900; i++ {
-		fmt.Fprintf(&b, "│ - `!cmd%d` · deskripsi perintah nomor %d\n", i, i)
+		commands = append(commands, dispatch.CommandInfo{
+			Name:        fmt.Sprintf("cmd%d", i),
+			Description: fmt.Sprintf("deskripsi perintah nomor %d", i),
+		})
 	}
-	b.WriteString("╰─")
-	b.WriteString("\n\n- List atau tombol tidak muncul? Ketik `!allmenu`")
-	text := b.String()
+	categories := []dispatch.CatalogEntry{{Category: "umum", Commands: commands}}
+	text := renderMenuList("!", "all", categories) + menuFallbackNotice("!")
+	if got := utf8.RuneCountInString(text); got <= menuTextChunkRunes {
+		t.Fatalf("fixture menu = %d runes, want over %d", got, menuTextChunkRunes)
+	}
 	chunks := chunkMenuText(text)
 	if len(chunks) < 2 {
 		t.Fatalf("chunks = %d, want several", len(chunks))
 	}
-	// Every chunk is a closed card; body rows stay whole.
 	notice := 0
 	for i, chunk := range chunks {
-		if !strings.HasPrefix(chunk, "╭─ *MENU*\n") || !strings.Contains(chunk, "\n╰─") {
-			t.Fatalf("chunk %d is not a framed card: %.40q", i, chunk)
+		if !strings.HasPrefix(chunk, "*MENU*\n") {
+			t.Fatalf("chunk %d lost the native heading: %.60q", i, chunk)
 		}
-		notice += strings.Count(chunk, "tidak muncul?")
+		notice += strings.Count(chunk, "daftar atau tombol ga muncul?")
 		if n := utf8.RuneCountInString(chunk); n > menuTextChunkRunes {
 			t.Fatalf("chunk %d = %d runes, exceeds the cap", i, n)
 		}
@@ -681,11 +684,14 @@ func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 	if notice != 1 {
 		t.Fatalf("fallback notice appears %d times, want 1", notice)
 	}
+	if strings.Contains(chunks[0], "daftar atau tombol ga muncul?") || !strings.Contains(chunks[len(chunks)-1], "daftar atau tombol ga muncul?") {
+		t.Fatal("fallback notice must ride only the final chunk")
+	}
 	// The exact command set survives, in order, once each.
 	var got []string
 	for _, chunk := range chunks {
 		for _, line := range strings.Split(chunk, "\n") {
-			if strings.Contains(line, "`!cmd") {
+			if strings.HasPrefix(line, "- `!cmd") {
 				got = append(got, line)
 			}
 		}
@@ -694,15 +700,30 @@ func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 		t.Fatalf("command rows = %d, want 900 (no loss, no duplicates)", len(got))
 	}
 	for i, line := range got {
-		if want := fmt.Sprintf("│ - `!cmd%d` · deskripsi perintah nomor %d", i, i); line != want {
-			t.Fatalf("row %d reordered or changed: %q", i, line)
+		want := uiItem(uiCommand(fmt.Sprintf("!cmd%d", i)) + " · " + fmt.Sprintf("deskripsi perintah nomor %d", i))
+		if line != want {
+			t.Fatalf("row %d reordered or changed: %q, want %q", i, line, want)
 		}
 	}
-	// Short input is one already-framed chunk, unchanged.
-	short := "╭─ *MENU*\n│ - x\n╰─"
-	one := chunkMenuText(short)
-	if len(one) != 1 || one[0] != short {
-		t.Fatalf("short card re-framed: %v", one)
+	// Short native menus stay one unchanged chunk.
+	short := renderMenuList("!", "umum", []dispatch.CatalogEntry{{Category: "umum", Commands: []dispatch.CommandInfo{{Name: "menu", Description: "Daftar"}}}}) + menuFallbackNotice("!")
+	if one := chunkMenuText(short); len(one) != 1 || one[0] != short {
+		t.Fatalf("short native menu re-framed: %v", one)
+	}
+}
+
+func TestChunkMenuTextKeepsOversizedRowWhole(t *testing.T) {
+	big := "- `!big` · " + strings.Repeat("x", menuTextChunkRunes+100)
+	text := "*MENU*\n" + big + "\n- `!small` · ok"
+	chunks := chunkMenuText(text)
+	if len(chunks) != 2 {
+		t.Fatalf("chunks = %d, want 2", len(chunks))
+	}
+	if chunks[0] != "*MENU*\n"+big {
+		t.Fatal("oversized row was split or reordered")
+	}
+	if chunks[1] != "*MENU*\n- `!small` · ok" {
+		t.Fatalf("trailing row chunk = %q", chunks[1])
 	}
 }
 

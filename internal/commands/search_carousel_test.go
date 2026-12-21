@@ -769,6 +769,95 @@ func TestSearchCarouselAllCandidatesFailed(t *testing.T) {
 	}
 }
 
+func TestSearchCarouselSingleResultReturnsFallback(t *testing.T) {
+	results := []search.Result{{URL: "https://cdn/only.jpg", Source: "https://src/only"}}
+	client := &fakeSearchClient{imageBytes: tinySearchPNG(t)}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	deps := &Deps{Media: media}
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+	sc := &searchCmds{deps: deps, client: client}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, Command: "safebooru"}}
+
+	cards, consumed, handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", results, 0, 0, false, "next", nil)
+	if handled || err != nil {
+		t.Fatalf("handled/err = %v/%v, want false/nil", handled, err)
+	}
+	if cards != 0 || consumed != 1 {
+		t.Fatalf("cards/consumed = %d/%d, want 0/1", cards, consumed)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("interactive sends = %d, want none for a one-card carousel", len(sent))
+	}
+}
+
+func TestSearchCarouselOneUsableCandidateReturnsFallback(t *testing.T) {
+	boom := errors.New("download failed")
+	results := []search.Result{
+		{URL: "https://cdn/a.jpg", Source: "https://src/a"},
+		{URL: "https://cdn/b.jpg", Source: "https://src/b"},
+	}
+	client := &fakeSearchClient{
+		imageBytes:    tinySearchPNG(t),
+		imageErrByURL: map[string]error{results[0].URL: boom},
+	}
+	media := &carouselMedia{fakeMedia: &fakeMedia{}}
+	deps := &Deps{Media: media}
+	var sent []*waE2E.Message
+	withPagerSender(deps, &sent, nil)
+	sc := &searchCmds{deps: deps, client: client}
+	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, Command: "safebooru"}}
+
+	cards, consumed, handled, err := sc.sendBatchAsCarousel(context.Background(), cc, "Safebooru", "miku", results, 0, 0, false, "next", nil)
+	if handled {
+		t.Fatal("one usable candidate must not be sent as a one-card carousel")
+	}
+	if cards != 0 || consumed != len(results) {
+		t.Fatalf("cards/consumed = %d/%d, want 0/%d", cards, consumed, len(results))
+	}
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the first preparation failure", err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("interactive sends = %d, want none", len(sent))
+	}
+}
+
+func TestSearchCarouselSmallBatchFallsBackToSequential(t *testing.T) {
+	cases := []struct {
+		name      string
+		results   []search.Result
+		failFirst bool
+		wantImage int
+	}{
+		{name: "single result", results: pagerResults(1), wantImage: 1},
+		{name: "one usable candidate", results: pagerResults(2), failFirst: true, wantImage: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RHINZERO_BATCH_STYLE", "carousel")
+			client := &fakeSearchClient{results: tc.results, imageBytes: tinySearchPNG(t)}
+			if tc.failFirst {
+				client.imageErrByURL = map[string]error{tc.results[0].URL: errors.New("download failed")}
+			}
+			media := &carouselMedia{fakeMedia: &fakeMedia{}}
+			reg, deps := newSearchHarness(t, client, media)
+			var sent []*waE2E.Message
+			withPagerSender(deps, &sent, nil)
+
+			if _, err := runSearch(t, reg, media, "safebooru", "miku", pagerOpts); err != nil {
+				t.Fatalf("safebooru: %v", err)
+			}
+			if len(sent) != 0 {
+				t.Fatalf("interactive sends = %d, want no one-card carousel", len(sent))
+			}
+			if len(media.images) != tc.wantImage {
+				t.Fatalf("sequential images = %d, want %d", len(media.images), tc.wantImage)
+			}
+		})
+	}
+}
+
 // TestSearchCarouselPrefetchKeepsIndexOrder proves concurrent prefetch does not
 // reorder cards: failed candidates at indexes 1 and 3 are skipped and the three
 // survivors keep their original Result numbers.

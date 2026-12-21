@@ -201,10 +201,14 @@ func (dp *Deps) menuWebURL() string {
 	return ""
 }
 
+// menuFallbackNoticeLead is the stable notice prefix so chunkMenuText can keep
+// the fallback notice attached only to the final menu chunk.
+const menuFallbackNoticeLead = "- daftar atau tombol ga muncul? ketik "
+
 // menuFallbackNotice is the ASCII escape hatch for devices that do not render
 // native lists or buttons. It names both registered text routes.
 func menuFallbackNotice(prefix string) string {
-	return "\n\n- daftar atau tombol ga muncul? ketik " + uiCommand(prefix+"allmenu") + " atau " + uiCommand(prefix+"menuall")
+	return "\n\n" + menuFallbackNoticeLead + uiCommand(prefix+"allmenu") + " atau " + uiCommand(prefix+"menuall")
 }
 
 // menuHeaderPreparer is the optional media seam the WA adapter implements:
@@ -221,41 +225,58 @@ type menuHeaderPreparer interface {
 // the native media caption path (menuAllBody) does not chunk at all.
 const menuTextChunkRunes = 30000
 
-// chunkMenuText splits a rendered menu at line boundaries so every chunk keeps
-// the `╭─ *HEADING*` frame: complete command rows survive exactly once and no
-// hint/notice line is duplicated. A single row longer than the cap stays whole
-// in its own chunk.
+// chunkMenuText splits rendered menu text at line boundaries. Each chunk keeps
+// the first-line heading (e.g. `*MENU*`) when present; complete rows survive
+// exactly once; the trailing fallback notice rides only the final chunk. A
+// single row longer than the cap stays whole in its own chunk.
 func chunkMenuText(text string) []string {
 	if utf8.RuneCountInString(text) <= menuTextChunkRunes {
 		return []string{text}
 	}
-	card, notice, ok := strings.Cut(text, "\n╰─")
-	if !ok || !strings.HasPrefix(card, "╭─") {
-		return []string{text} // not a card: send as one piece
+	body, notice := text, ""
+	if idx := strings.LastIndex(text, "\n\n"+menuFallbackNoticeLead); idx >= 0 {
+		body, notice = text[:idx], text[idx:]
 	}
-	lines := strings.Split(card, "\n")
-	head, body := lines[:1], lines[1:]
-	// Reserve frame and notice space; the notice belongs only to the last chunk.
-	overhead := utf8.RuneCountInString(head[0] + "\n╰─" + notice)
+	lines := strings.Split(body, "\n")
+	head := ""
+	if len(lines) > 1 && len(lines[0]) > 2 && strings.HasPrefix(lines[0], "*") && strings.HasSuffix(lines[0], "*") {
+		head, lines = lines[0], lines[1:]
+	}
+	headerRunes := 0
+	if head != "" {
+		headerRunes = utf8.RuneCountInString(head) + 1
+	}
+	budget := menuTextChunkRunes - headerRunes - utf8.RuneCountInString(notice)
+	if budget < 0 {
+		budget = 0
+	}
 	var chunks []string
 	var cur []string
-	size := overhead
+	curRunes := 0
 	flush := func() {
 		if len(cur) == 0 {
 			return
 		}
-		chunk := append(append([]string{}, head...), cur...)
-		chunk = append(chunk, "╰─")
-		chunks = append(chunks, strings.Join(chunk, "\n"))
+		part := cur
+		if head != "" {
+			part = append([]string{head}, cur...)
+		}
+		chunks = append(chunks, strings.Join(part, "\n"))
 		cur = nil
-		size = overhead
+		curRunes = 0
 	}
-	for _, line := range body {
-		if size+utf8.RuneCountInString(line)+1 > menuTextChunkRunes && len(cur) > 0 {
+	for _, line := range lines {
+		n := utf8.RuneCountInString(line)
+		add := n
+		if len(cur) > 0 {
+			add++ // newline before this row
+		}
+		if len(cur) > 0 && curRunes+add > budget {
 			flush()
+			add = n
 		}
 		cur = append(cur, line)
-		size += utf8.RuneCountInString(line) + 1
+		curRunes += add
 	}
 	flush()
 	if len(chunks) == 0 {
