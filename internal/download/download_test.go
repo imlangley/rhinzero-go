@@ -287,9 +287,10 @@ func TestBuildYTDLPArgsAudio(t *testing.T) {
 }
 
 func TestBuildYTDLPArgsYouTube(t *testing.T) {
+	t.Setenv("YTDLP_YOUTUBE_CLIENT", "")
 	args := BuildYTDLPArgs("https://www.youtube.com/watch?v=abc", t.TempDir(), YTDLPOptions{MaxHeight: 1080})
-	if !slices.Contains(args, "--extractor-args") {
-		t.Errorf("YouTube must carry --extractor-args: %v", args)
+	if slices.Contains(args, "--extractor-args") {
+		t.Errorf("YouTube default must let yt-dlp pick clients: %v", args)
 	}
 	if !slices.Contains(args, "--merge-output-format") {
 		t.Errorf("YouTube video must carry --merge-output-format: %v", args)
@@ -297,6 +298,9 @@ func TestBuildYTDLPArgsYouTube(t *testing.T) {
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "height<=1080") {
 		t.Errorf("max height cap not applied: %s", joined)
+	}
+	if !strings.Contains(joined, "vcodec^=avc1") {
+		t.Errorf("YouTube selector must prefer H.264 mp4 for inline compatibility: %s", joined)
 	}
 }
 

@@ -59,7 +59,7 @@ func TestBlacklistAddDedupeNoOpAndRemove(t *testing.T) {
 	if got := storedBlacklist(t, d.DB); len(got) != 1 || got[0] != "628111@s.whatsapp.net" {
 		t.Fatalf("stored = %v, want one deduped entry", got)
 	}
-	if !strings.Contains(l.sentText, "Berhasil") {
+	if !strings.Contains(l.sentText, "udah gua") {
 		t.Fatalf("add reply = %q", l.sentText)
 	}
 
@@ -68,7 +68,7 @@ func TestBlacklistAddDedupeNoOpAndRemove(t *testing.T) {
 	if err := runBlacklist(d, false, blacklistEnv("628111@s.whatsapp.net")); err != nil {
 		t.Fatalf("re-add: %v", err)
 	}
-	if !strings.Contains(l.sentText, "Tidak ada") {
+	if !strings.Contains(l.sentText, "ga ada") {
 		t.Fatalf("duplicate add reply = %q", l.sentText)
 	}
 
@@ -80,7 +80,7 @@ func TestBlacklistAddDedupeNoOpAndRemove(t *testing.T) {
 	if got := storedBlacklist(t, d.DB); len(got) != 0 {
 		t.Fatalf("stored after remove = %v", got)
 	}
-	if !strings.Contains(l.sentText, "Berhasil") || !strings.Contains(l.sentText, "menghapus") {
+	if !strings.Contains(l.sentText, "udah gua cabut") || !strings.Contains(l.sentText, "blacklist") {
 		t.Fatalf("remove reply = %q", l.sentText)
 	}
 }
@@ -101,7 +101,7 @@ func TestBlacklistExclusions(t *testing.T) {
 	if len(got) != 1 || got[0] != "628111@s.whatsapp.net" {
 		t.Fatalf("stored = %v, want only the plain member", got)
 	}
-	for _, want := range []string{"tidak di-blacklist", "admin", "owner", "bot", "lu sendiri"} {
+	for _, want := range []string{"ga gua blacklist", "admin", "owner", "bot", "lu sendiri"} {
 		if !strings.Contains(l.sentText, want) {
 			t.Fatalf("exclusion note missing %q: %q", want, l.sentText)
 		}
@@ -149,7 +149,7 @@ func TestBlacklistRejectsNonPersonalMentions(t *testing.T) {
 	if got := storedBlacklist(t, d.DB); len(got) != 0 {
 		t.Fatalf("non-personal mentions stored: %v", got)
 	}
-	if !strings.Contains(l.sentText, "bukan JID pengguna") {
+	if !strings.Contains(l.sentText, "bukan akun pengguna") {
 		t.Fatalf("expected a non-user note, got %q", l.sentText)
 	}
 	if len(l.sentMentions) != 0 {

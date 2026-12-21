@@ -132,20 +132,21 @@ func IsEnhanceComplete(ev map[string]any) bool {
 }
 
 // HumanizeEnhanceError maps v1's provider-specific failure text onto a short,
-// SAFE Indonesian explanation. The provider's own text is never echoed back: it
-// can carry the API key or the user's prompt, and it turned out to be the body
-// of the stream event (finding: raw bodies reached Error()/logs). Unknown
-// failures get a generic label, only matched patterns are named.
+// SAFE Indonesian explanation in the bot's own voice. The provider's own text
+// is never echoed back: it can carry the API key or the user's prompt, and it
+// turned out to be the body of the stream event (finding: raw bodies reached
+// Error()/logs). Unknown failures get the same casual outage line other
+// commands use; no HTTP status, provider name or hidden-detail wording exists.
 func HumanizeEnhanceError(msg string) string {
 	switch {
 	case rxWinkToken.MatchString(msg):
-		return "kuota layanan edit video sedang habis. bukan bug bot — coba lagi nanti."
+		return "kuota edit video lagi habis nih, coba lagi nanti ya."
 	case rxCloudflare524.MatchString(msg):
-		return "layanan edit video timeout karena prosesnya terlalu lama. coba video lebih pendek (<30s)."
+		return "prosesnya kelamaan nih, coba video yang lebih pendek ya."
 	case rxStreamCut.MatchString(msg):
-		return "layanan edit video putus koneksi di job panjang / antrean. coba video pendek."
+		return "koneksi ke layanannya putus di tengah jalan, coba video yang lebih pendek ya."
 	default:
-		return "layanan gagal memproses video (detail disembunyikan). coba video pendek / lagi nanti."
+		return "otak gua lagi ga nyambung, coba lagi bentar ya."
 	}
 }
 

@@ -297,7 +297,7 @@ func TestSoundStickerRealFailures(t *testing.T) {
 	d.DownloadMedia = fixtureDownloader(soundVideoFixture(t, 1, false), "video/mp4")
 	cc = &dispatch.CommandContext{Envelope: converterEnvelope("ss", ingest.MediaVideo, nil, "")}
 	if err := d.soundStickerCmd()(context.Background(), cc); !errors.As(err, &usage) ||
-		!strings.Contains(strings.ToLower(usage.Message), "audio") || cc.MediaFailed() || media.calls != 0 {
+		!strings.Contains(strings.ToLower(usage.Message), "suara") || cc.MediaFailed() || media.calls != 0 {
 		t.Fatalf("no-audio video=%v failed=%v calls=%d", err, cc.MediaFailed(), media.calls)
 	}
 	media.err = errors.New("send failed")

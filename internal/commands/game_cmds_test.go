@@ -146,7 +146,7 @@ func TestGameHelpIsDefaultReply(t *testing.T) {
 func TestGameUnknownNameSaysSo(t *testing.T) {
 	h := newGameHarness(t)
 	got := h.reply(t, "g2", userJID, "game", "pong")
-	if !strings.Contains(got, "Game tidak dikenal") || !strings.Contains(got, "pong") {
+	if !strings.Contains(got, "ga kenal game") || !strings.Contains(got, "pong") {
 		t.Fatalf("unknown-game reply = %q", got)
 	}
 }

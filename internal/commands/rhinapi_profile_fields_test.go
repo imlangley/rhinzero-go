@@ -561,7 +561,7 @@ func TestRhinAPIProfileCardsAllPlatformsCTAAndNoRawURLs(t *testing.T) {
 					t.Errorf("card body leaks raw URL: %q", card.Body)
 				}
 			}
-			if cards[0].CTAURL != link || cards[0].CTALabel != "Buka profil" {
+			if cards[0].CTAURL != link || cards[0].CTALabel != "buka profil" {
 				t.Errorf("summary CTA = %q/%q, want profile link", cards[0].CTAURL, cards[0].CTALabel)
 			}
 			for _, want := range []string{"Ringkasan", "User", "user"} {
@@ -587,7 +587,7 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 	if len(igCards) < 2 {
 		t.Fatalf("instagram cards = %d, want summary + akun", len(igCards))
 	}
-	if igCards[0].CTAURL != "https://www.instagram.com/natgeo/" || igCards[0].CTALabel != "Buka profil" {
+	if igCards[0].CTAURL != "https://www.instagram.com/natgeo/" || igCards[0].CTALabel != "buka profil" {
 		t.Errorf("instagram summary CTA = %q/%q", igCards[0].CTAURL, igCards[0].CTALabel)
 	}
 	if igCards[1].Title != "Akun" || igCards[1].CTAURL != "https://www.nationalgeographic.com/" || igCards[1].CTALabel != "Buka tautan" {
@@ -609,7 +609,7 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 		}
 	}`)
 	ghCards, _ := rhinapiProfileBuildCards(ghTarget, gh)
-	if ghCards[0].CTAURL != "https://go.dev" || ghCards[0].CTALabel != "Buka situs" {
+	if ghCards[0].CTAURL != "https://go.dev" || ghCards[0].CTALabel != "buka situs" {
 		t.Errorf("github summary CTA = %q/%q", ghCards[0].CTAURL, ghCards[0].CTALabel)
 	}
 	for _, card := range ghCards {
@@ -624,7 +624,7 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 		"fields":{"url":"https://www.pinterest.com/user/","external_url":"https://example.com/site","boards":2}
 	}`)
 	pinCards, _ := rhinapiProfileBuildCards(pinTarget, pin)
-	if pinCards[0].CTAURL != "https://example.com/site" || pinCards[0].CTALabel != "Buka situs" {
+	if pinCards[0].CTAURL != "https://example.com/site" || pinCards[0].CTALabel != "buka situs" {
 		t.Errorf("pinterest summary CTA = %q/%q", pinCards[0].CTAURL, pinCards[0].CTALabel)
 	}
 
@@ -637,7 +637,7 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 		}
 	}`)
 	ttCards, _ := rhinapiProfileBuildCards(ttTarget, tt)
-	if ttCards[0].CTAURL != "https://www.tiktok.com/@tiktok" || ttCards[0].CTALabel != "Buka profil" {
+	if ttCards[0].CTAURL != "https://www.tiktok.com/@tiktok" || ttCards[0].CTALabel != "buka profil" {
 		t.Errorf("tiktok summary CTA = %q/%q", ttCards[0].CTAURL, ttCards[0].CTALabel)
 	}
 	if len(ttCards) < 2 || ttCards[1].Title != "Media" || ttCards[1].CTAURL != "https://www.tiktok.com/@tiktok/video/1" || ttCards[1].CTALabel != "Buka video" {

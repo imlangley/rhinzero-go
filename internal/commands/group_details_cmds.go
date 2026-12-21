@@ -54,10 +54,10 @@ func (d *Deps) setGroupDetailsCmd(description bool) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		tr := groupDetailsTransportOf(d)
 		if tr == nil {
-			return &dispatch.UsageError{Message: "Fitur grup belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "fitur grup belum nyala, bentar ya."}
 		}
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "Balasan belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "balasan belum siap, bentar ya."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -66,7 +66,7 @@ func (d *Deps) setGroupDetailsCmd(description bool) dispatch.HandlerFunc {
 		if !validGroupDetailText(text, maxRunes) {
 			prefix := menuPrefix(cc.Envelope.Prefix)
 			return &dispatch.UsageError{Message: fmt.Sprintf(
-				"Kirim %s grup baru: `%s%s <%s>` (maksimal %d karakter, tanpa karakter kontrol)",
+				"kirim %s grup baru: `%s%s <%s>` (maksimal %d karakter, tanpa karakter kontrol)",
 				kind, prefix, cmd, kind, maxRunes)}
 		}
 		var err error
@@ -82,6 +82,6 @@ func (d *Deps) setGroupDetailsCmd(description bool) dispatch.HandlerFunc {
 		// reply failure must not make the frame replayable.
 		cc.MarkEffect()
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			kind+" grup berhasil diubah.")
+			kind+" grup udah gua ganti.")
 	}
 }

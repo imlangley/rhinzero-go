@@ -186,9 +186,10 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 				d.Deduper.Mark(env.ChatJID, env.MessageID, outcome, now)
 			}
 			// Single credit/outcome seam for the private transcript. TxID/Cost are
-			// the RESERVED lease (not the actual charged amount after commit/refund);
-			// "ledger"="required" states the credit ledger remains the financial
-			// truth. An insufficient-credit frame has no lease, so nothing is logged.
+			// the RESERVED lease; "charged" reports the final financial verdict
+			// (false after a failed dispatch refunds), and "ledger"="required"
+			// states the credit ledger remains the financial truth. An
+			// insufficient-credit frame has no lease, so nothing is logged.
 			if cc != nil && cc.CreditLease != nil {
 				lease := cc.CreditLease
 				logger.InfoContext(ctx, "credit_outcome",
@@ -197,6 +198,7 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 					slog.String("tx_id", lease.TxID),
 					slog.Int("cost", lease.Cost),
 					slog.Bool("noop", lease.Noop),
+					slog.Bool("charged", lease.Committed),
 					slog.String("ledger", "required"),
 				)
 			}
@@ -247,7 +249,7 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 
 		// Private mode: owners only (v1 cfg.public == false).
 		if d.Config != nil && !d.Config() && !cc.IsOwner {
-			return reject("private_mode", "bot lagi mode privat, hubungi owner buat akses.")
+			return reject("private_mode", "bot lagi mode privat nih, aksesnya tanya owner ya.")
 		}
 		if d.DB != nil && !cc.IsOwner {
 			banned, err := d.DB.UserBanned(ctx, credits.CanonicalUserJID(env.SenderJID), now.UnixMilli())
@@ -267,7 +269,7 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 				logger.Warn("group_ban_check_failed", slog.Any("err", err))
 			} else if banned {
 				return reject("command_banned",
-					fmt.Sprintf("command *%s* dihapus admin dari group ini.", spec.Name))
+					fmt.Sprintf("`%s` lagi diblokir admin di grup ini ya.", spec.Name))
 			}
 		}
 
@@ -286,18 +288,18 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 		// bot-admin.
 		switch {
 		case spec.OwnerOnly && !cc.IsOwner:
-			return reject("owner_only", "command ini khusus owner bot.")
+			return reject("owner_only", "`"+spec.Name+"` khusus owner bot ya.")
 		case spec.GroupOnly && !env.IsGroup:
-			return reject("group_only", "command ini cuma bisa dipakai di dalam group.")
+			return reject("group_only", "`"+spec.Name+"` cuma bisa dipakai di grup ya.")
 		case spec.PrivateOnly && env.IsGroup:
-			return reject("private_only", "command ini cuma bisa dipakai di chat pribadi.")
+			return reject("private_only", "`"+spec.Name+"` khusus chat pribadi ya.")
 		case spec.AdminOnly || spec.BotAdminRequired:
 			cc.IsGroupAdmin, cc.IsBotGroupAdmin = d.admins(ctx, env, logger)
 			if spec.AdminOnly && !cc.IsGroupAdmin && !cc.IsOwner {
-				return reject("admin_only", "command ini khusus admin group.")
+				return reject("admin_only", "`"+spec.Name+"` khusus admin grup ya.")
 			}
 			if spec.BotAdminRequired && !cc.IsBotGroupAdmin && !cc.IsOwner {
-				return reject("bot_admin_required", "jadikan bot admin dulu di group ini.")
+				return reject("bot_admin_required", "jadikan bot admin dulu di grup ini ya.")
 			}
 		}
 
@@ -339,7 +341,7 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 					displayName = spec.Name
 				}
 				return reject("rate_limited",
-					fmt.Sprintf("sabar dulu, command *%s* bisa dipakai lagi dalam %dd.", displayName, secs))
+					fmt.Sprintf("sabar dulu ya, `%s` bisa dipakai lagi dalam %d detik. batasnya %d kali per menit.", displayName, secs, limit))
 			}
 		}
 
@@ -610,12 +612,12 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	if displayName == "" {
 		displayName = specName
 	}
-	prefix := "proses media gagal."
+	prefix := "prosesnya belum beres nih."
 	var note *FailureNote
 	var size *media.SizeError
 	hasSize := errors.As(handlerErr, &size)
 	if handlerErr != nil {
-		prefix = fmt.Sprintf("command *%s* gagal diproses.", displayName)
+		prefix = fmt.Sprintf("`%s` belum kelar nih, coba lagi bentar ya.", displayName)
 		if errors.As(handlerErr, &note) && strings.TrimSpace(note.Note) != "" {
 			prefix = note.Note
 		} else if hasSize {
@@ -623,25 +625,26 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 		}
 	}
 	if cc.effectDone.Load() {
-		prefix = fmt.Sprintf("ada aksi atau kiriman *%s* yang sudah diterima, tetapi penyelesaiannya gagal. jangan ulang otomatis.", displayName)
+		prefix = fmt.Sprintf("aksi atau kiriman `%s` mungkin udah diterima, jadi jangan ulang dulu ya.", displayName)
 		if hasSize {
 			prefix += " " + size.Hint()
 		}
 	}
 	msg := prefix
 	if !noop { // owners / cost-0 commands have no amount to report
+		msg += "\n\n*status kredit*\n"
 		switch {
 		case refundErr != nil || amount <= 0:
 			// Nothing proved a retry is queued or that the refund will succeed,
 			// so promise neither: state the actual amount received.
-			msg += fmt.Sprintf(" refund belum berhasil, hubungi owner (diterima %d dari %d).", amount, cost)
+			msg += fmt.Sprintf("- refund belum berhasil, jadi belum bisa gua pastiin kreditnya balik (diterima %d dari %d). kabarin owner ya.", amount, cost)
 		case amount < int64(cost):
-			msg += fmt.Sprintf(" credit lu cuma direfund %d dari %d, hubungi owner kalau ada kendala ya.", amount, cost)
+			msg += fmt.Sprintf("- baru %d dari %d kredit yang balik; kabarin owner kalau ada kendala ya.", amount, cost)
 		default:
-			msg += fmt.Sprintf(" credit sudah direfund penuh (%d dari %d).", amount, cost)
+			msg += fmt.Sprintf("- kredit balik penuh: %d dari %d.", amount, cost)
 		}
 	} else if note != nil && note.ExplainNoop {
-		msg += " credit lu ga dipotong, jadi ga perlu refund."
+		msg += "\n\n*status kredit*\n- kredit lu ga kepotong, jadi ga perlu refund."
 	}
 	// Detach from a possibly-canceled request ctx with a short bounded budget:
 	// this is the final financial feedback for an already-admitted command, so
@@ -707,10 +710,9 @@ func (d *Dispatcher) creditReply(logger *slog.Logger, ctx context.Context, cc *C
 	if displayName == "" {
 		displayName = cmd
 	}
-	msg := fmt.Sprintf("credit kurang.\ncommand *%s* butuh credit.\nsisa 0 credit, reset nanti.", displayName)
+	msg := fmt.Sprintf("`%s` belum bisa jalan nih, kredit lu kurang.\nsaldo sementara ga kebaca, coba bentar lagi ya.", displayName)
 	if st, err := d.Credits.PeekStatus(ctx, env.SenderJID, env.PushName, cc.IsOwner, nil); err == nil {
-		msg = fmt.Sprintf("credit kurang.\ncommand *%s* butuh credit.\nsisa %d credit, reset %s.",
-			displayName, st.TotalRemaining, st.Window.NextResetLabel)
+		msg = fmt.Sprintf("`%s` belum bisa jalan nih, kredit lu kurang.\nsaldo: %d kredit\nreset: %s", displayName, st.TotalRemaining, st.Window.NextResetLabel)
 	} else {
 		logger.Warn("credit_status_peek_failed", slog.Any("err", err))
 	}

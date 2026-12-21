@@ -193,7 +193,7 @@ func rhinapiStalkSendCards(ctx context.Context, cc *dispatch.CommandContext, dep
 
 func rhinapiStalkSendComplete(ctx context.Context, cc *dispatch.CommandContext, text string) error {
 	if cc == nil || cc.Reply == nil {
-		return &dispatch.UsageError{Message: "pengirim pesan belum tersedia."}
+		return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih, coba lagi bentar ya."}
 	}
 	cc.MarkNoRetry()
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {

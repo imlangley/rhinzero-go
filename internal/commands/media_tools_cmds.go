@@ -80,7 +80,7 @@ const (
 
 // mediaToolsUnavailableHint is the regular-member copy when the RhinAPI or
 // maker provider is not configured. It names the feature, never the env variable.
-const mediaToolsUnavailableHint = "fitur ini belum aktif. hubungi owner buat mengaktifkannya."
+const mediaToolsUnavailableHint = "fitur ini belum aktif nih, bilang owner ya buat ngaktifinnya"
 
 // MediaTooLargeError is the WA adapter's typed oversize rejection: Size is the
 // declared FileLength or the fetched byte count, Cap the kind's inbound bound.
@@ -125,13 +125,13 @@ var enhanceModes = map[string]struct{}{
 }
 
 // enhanceInfo is the v1 locale id.js:448 help block for `.enhance list`.
-const enhanceInfo = "*Enhance Image*\n\n" +
-	"Photo: phox2, phox4\n" +
-	"Anime: anix2, anix4\n" +
-	"Standard: stdx2, stdx4\n" +
-	"Face: cf\n" +
-	"Text: text\n\n" +
-	"Contoh: .enhance phox4"
+const enhanceInfo = "*mode enhance*\n\n" +
+	"- foto: `phox2`, `phox4`\n" +
+	"- anime: `anix2`, `anix4`\n" +
+	"- standar: `stdx2`, `stdx4`\n" +
+	"- wajah: `cf`\n" +
+	"- teks: `text`\n\n" +
+	"contoh: `.enhance phox4`"
 
 var (
 	imageAcceptRe = regexp.MustCompile(`(?i)^image/`)
@@ -479,11 +479,11 @@ func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
 		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("remini", fmt.Errorf("remini: %w", err))
+			return providerFailureNote(fmt.Errorf("remini: %w", err))
 		}
 		if err := validateImageBytes(out.Data); err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("remini", fmt.Errorf("remini: %w", err))
+			return providerFailureNote(fmt.Errorf("remini: %w", err))
 		}
 		caption := ""
 		if meta.ProcessingTime != "" {
@@ -545,11 +545,11 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("enhance", fmt.Errorf("enhance: %w", err))
+			return providerFailureNote(fmt.Errorf("enhance: %w", err))
 		}
 		if err := validateImageBytes(out.Data); err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("enhance", fmt.Errorf("enhance: %w", err))
+			return providerFailureNote(fmt.Errorf("enhance: %w", err))
 		}
 		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "", out.Data); err != nil {
 			return mediaSendFailed(cc, "enhance send", err)
@@ -570,7 +570,7 @@ func parseEnhanceMode(raw string) (string, error) {
 		return "list", nil
 	}
 	if _, ok := enhanceModes[mode]; !ok {
-		return "", &dispatch.UsageError{Message: "Type tidak ada! mungkin salah ketik!\n\n" + enhanceInfo}
+		return "", &dispatch.UsageError{Message: "mode-nya ga ada nih, cek pilihannya ya\n\n" + enhanceInfo}
 	}
 	return mode, nil
 }
@@ -672,7 +672,7 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 		if ct := http.DetectContentType(video); !strings.HasPrefix(ct, "video/") {
 			cc.MarkMediaFailed()
 			return videoEnhanceFailureNote(
-				"hasil enhance bukan video. coba lagi nanti.",
+				"hasil enhance-nya bukan video nih, coba lagi bentar ya.",
 				fmt.Errorf("video enhance: hasil bukan video (content-type %q)", ct))
 		}
 		if err := m.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "nih, coba bandingin sama yang tadi 👀", video); err != nil {
@@ -682,7 +682,7 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 	}
 }
 
-const videoEnhanceTimeoutNote = "layanan belum selesai memproses video sampai batas waktu. coba video lebih pendek / lagi nanti."
+const videoEnhanceTimeoutNote = "prosesnya kelamaan nih, coba video yang lebih pendek ya."
 
 // videoEnhanceFailureNote builds the safe FailureNote while preserving a typed
 // SizeError as a plain wrapped error so the dispatcher's size.Hint() precedence
@@ -703,13 +703,8 @@ func videoEnhancePostFailure(postErr error) error {
 		note = provider.Note
 	}
 	var apiErr *rhinapi.Error
-	if errors.As(postErr, &apiErr) {
-		switch {
-		case apiErr.Status == 524:
-			note = relay.HumanizeEnhanceError("cloudflare 524")
-		case apiErr.Status >= 300:
-			note = fmt.Sprintf("layanan gagal memproses video: balasan HTTP %d (detail disembunyikan). coba video pendek / lagi nanti.", apiErr.Status)
-		}
+	if errors.As(postErr, &apiErr) && apiErr.Status == 524 {
+		note = relay.HumanizeEnhanceError("cloudflare 524")
 	}
 	return videoEnhanceFailureNote(note, wrapped)
 }
@@ -737,11 +732,11 @@ func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("removebg", fmt.Errorf("removebg: %w", err))
+			return providerFailureNote(fmt.Errorf("removebg: %w", err))
 		}
 		if err := validateImageBytes(out.Data); err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("removebg", fmt.Errorf("removebg: %w", err))
+			return providerFailureNote(fmt.Errorf("removebg: %w", err))
 		}
 		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "", out.Data); err != nil {
 			return mediaSendFailed(cc, "removebg send", err)
@@ -773,7 +768,7 @@ func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 			"image_url": {link}, "mode": {"object"},
 		}, maxMediaToolJSON, &out); err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("objectdetection", fmt.Errorf("objectdetection: %w", err))
+			return providerFailureNote(fmt.Errorf("objectdetection: %w", err))
 		}
 		det, err := detectionFromCanonical(out)
 		if err != nil {
@@ -909,34 +904,31 @@ func boundLabel(s string) string {
 // URL is deliberately omitted (it may carry the key); a static label stands in.
 // Missing bounds coordinates are omitted rather than rendered as 0.
 func (d detectionResult) Caption() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Status: %s\n", d.Status)
-	b.WriteString("Image: (hasil deteksi)\n\n")
+	rows := []string{uiFact("hasil", strings.ToLower(d.Status))}
 	for i, o := range d.Objects {
-		fmt.Fprintf(&b, "Object %d:\n", i+1)
-		fmt.Fprintf(&b, "  Label  : %s\n", o.Label)
-		fmt.Fprintf(&b, "  Score  : %.2f%%\n", o.Score*100)
+		rows = append(rows, uiBold(fmt.Sprintf("objek %d", i+1)),
+			uiFact("nama", o.Label), uiFact("cocok", fmt.Sprintf("%.2f%%", o.Score*100)))
 		if o.Bounds != nil {
-			b.WriteString("  Bounds :\n")
+			bounds := []string{}
 			if o.Bounds.X != nil {
-				fmt.Fprintf(&b, "    X     : %g\n", *o.Bounds.X)
+				bounds = append(bounds, fmt.Sprintf("x %g", *o.Bounds.X))
 			}
 			if o.Bounds.Y != nil {
-				fmt.Fprintf(&b, "    Y     : %g\n", *o.Bounds.Y)
+				bounds = append(bounds, fmt.Sprintf("y %g", *o.Bounds.Y))
 			}
 			if o.Bounds.Width != nil {
-				fmt.Fprintf(&b, "    Width : %g\n", *o.Bounds.Width)
+				bounds = append(bounds, fmt.Sprintf("lebar %g", *o.Bounds.Width))
 			}
 			if o.Bounds.Height != nil {
-				fmt.Fprintf(&b, "    Height: %g\n", *o.Bounds.Height)
+				bounds = append(bounds, fmt.Sprintf("tinggi %g", *o.Bounds.Height))
 			}
+			rows = append(rows, uiFact("posisi", strings.Join(bounds, ", ")))
 		}
-		b.WriteString("\n")
 	}
 	if d.Truncated {
-		fmt.Fprintf(&b, "(objek lain dipotong, maks %d)\n", maxDetectionObjects)
+		rows = append(rows, uiNote(fmt.Sprintf("hasil lain ga ditampilin, maks %d objek ya", maxDetectionObjects)))
 	}
-	return b.String()
+	return uiCard("hasil deteksi", rows...)
 }
 
 // ── .img2prompt family (tools.js:327) ──────────────────────────────────────
@@ -962,7 +954,7 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 			"image_url": {link}, "mode": {"prompt"},
 		}, maxMediaToolJSON, &out); err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("img2prompt", fmt.Errorf("img2prompt: %w", err))
+			return providerFailureNote(fmt.Errorf("img2prompt: %w", err))
 		}
 		prompt := strings.TrimSpace(out.Text)
 		if prompt == "" {
@@ -1001,13 +993,13 @@ func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
 		if _, err := m.deps.RhinAPI.Post(ctx, "/v1/ai/audio", url.Values{"mode": {"whatmusic"}},
 			data, rhinAPIAudioMaxInput, maxMediaToolJSON, &out); err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("whatmusic", fmt.Errorf("whatmusic: %w", err))
+			return providerFailureNote(fmt.Errorf("whatmusic: %w", err))
 		}
 		title := whatMusicTitle(out.Artist, out.Title)
 		if title == "" {
 			cc.MarkMediaFailed()
 			return &dispatch.FailureNote{
-				Note:        "lagunya belum kedetect. coba audio yang lebih jelas atau potongan lagu yang lebih panjang.",
+				Note:        "gua belum nangkep lagunya nih, kirim audio yang lebih jelas atau potongan yang lebih panjang ya",
 				Err:         errors.New("whatmusic: layanan tidak mengembalikan judul"),
 				ExplainNoop: true,
 			}
@@ -1080,13 +1072,13 @@ func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 		if _, err := m.deps.RhinAPI.Post(ctx, "/v1/ai/audio", url.Values{"mode": {"transcribe"}},
 			data, rhinAPIAudioMaxInput, maxMediaToolJSON, &out); err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("transcribe", fmt.Errorf("transcribe: %w", err))
+			return providerFailureNote(fmt.Errorf("transcribe: %w", err))
 		}
 		text := strings.TrimSpace(out.Text)
 		if text == "" {
 			cc.MarkMediaFailed()
 			return &dispatch.FailureNote{
-				Note:        "transkrip belum bisa dibuat dari audio ini, coba audio yang lebih jelas.",
+				Note:        "gua belum bisa nangkep omongannya nih, coba kirim audio yang lebih jelas ya",
 				Err:         errors.New("transcribe: layanan tidak mengembalikan transkrip"),
 				ExplainNoop: true,
 			}
@@ -1179,7 +1171,7 @@ func splitIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 		timestamp = strings.TrimSpace(strings.SplitN(after, "--", 2)[0])
 	}
 	if timestamp != "" && !hhmmRe.MatchString(timestamp) {
-		return "", "", &dispatch.UsageError{Message: "format timestamp harus HH:MM, contoh `." + cmd + " halo --timestamp=19:00`"}
+		return "", "", &dispatch.UsageError{Message: "format timestamp-nya harus HH:MM ya, contoh `." + cmd + " halo --timestamp=19:00`"}
 	}
 	if timestamp == "" {
 		timestamp = time.Now().In(wibZone).Format("15:04")
@@ -1215,7 +1207,7 @@ func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1289,7 +1281,7 @@ func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1304,7 +1296,7 @@ func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
 		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("brat", fmt.Errorf("brat: %w", err))
+			return providerFailureNote(fmt.Errorf("brat: %w", err))
 		}
 		if len(out.Data) == 0 {
 			cc.MarkMediaFailed()
@@ -1330,7 +1322,7 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1345,7 +1337,7 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 		}, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote("bratv", fmt.Errorf("bratv: %w", err))
+			return providerFailureNote(fmt.Errorf("bratv: %w", err))
 		}
 		if len(out.Data) == 0 {
 			cc.MarkMediaFailed()
@@ -1458,7 +1450,7 @@ func mediaToolProviderFailed(cc *dispatch.CommandContext, op string, err error) 
 	if errors.As(err, &note) {
 		return wrapped
 	}
-	return providerFailureNote("proses media", wrapped)
+	return providerFailureNote(wrapped)
 }
 
 // redactKey removes the configured XTerm provider key — raw and url-escaped —

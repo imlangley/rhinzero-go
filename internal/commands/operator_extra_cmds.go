@@ -71,7 +71,7 @@ const (
 
 // reactionMenuText is v1 toolkit/set/locale/id.js Data.infos.reaction.menu
 // verbatim (emoji escapes kept so the source file stays ASCII-safe).
-const reactionMenuText = "*reaction command*\n\n" +
+const reactionMenuText = "*menu reaction*\n\n" +
 	"sticker: \U0001F5A8\uFE0F \U0001F5BC\uFE0F \U0001F933\n" +
 	"hapus: \u274C \U0001F5D1\n" +
 	"kick: \U0001F9B5 \U0001F9B6\n" +
@@ -169,58 +169,58 @@ func RegisterOperatorExtraCommands(reg *dispatch.Registry, deps *Deps) error {
 func registerOperatorExtra(reg *dispatch.Registry, oe *operatorExtra) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "cekapikey", Category: "owner", OwnerOnly: true,
-			Description: "Cek status & pemakaian API key layanan (owner)",
+			Description: "cek status & pemakaian API key layanan (owner)",
 			Handler:     oe.apiKeyCmd()},
 		{Name: "update", Category: "owner", OwnerOnly: true,
-			Description: "Update remote sudah dimatikan permanen",
+			Description: "update remote udah dimatiin permanen",
 			Handler:     oe.updateCmd()},
 		{Name: "reloadevents", Category: "owner", OwnerOnly: true,
-			Description: "Tidak ada hot-reload di build Go",
+			Description: "ga ada hot-reload di build Go",
 			Handler:     oe.reloadEventsCmd()},
 		{Name: "getcmd", Aliases: []string{"getevents"}, Category: "owner", OwnerOnly: true,
-			Description: "Metadata registry command (owner)",
+			Description: "metadata registry command (owner)",
 			Handler:     oe.getCmdCmd()},
 		{Name: "aidiag", Category: "owner", OwnerOnly: true, PrivateOnly: true,
-			Description: "Diagnostik AI runtime (owner, DM)",
+			Description: "diagnostik AI runtime (owner, DM)",
 			Handler:     oe.aiDiagCmd()},
 		{Name: "setpp", Category: "owner", OwnerOnly: true,
-			Description: "Set foto profil bot dari gambar (owner)",
+			Description: "set foto profil bot dari gambar (owner)",
 			Handler:     oe.setProfilePhotoCmd()},
 		{Name: "addowner", Category: "owner", OwnerOnly: true,
-			Description: "Tambah owner dari mention/nomor (owner)",
+			Description: "tambah owner dari mention/nomor (owner)",
 			Handler:     oe.ownerListCmd(true)},
 		{Name: "delowner", Category: "owner", OwnerOnly: true,
-			Description: "Hapus owner dari mention/nomor (owner)",
+			Description: "hapus owner dari mention/nomor (owner)",
 			Handler:     oe.ownerListCmd(false)},
 		{Name: "statistic", Aliases: []string{"stats"}, Category: "utility",
-			Description: "Memori & uptime runtime bot",
+			Description: "memori & uptime runtime bot",
 			Handler:     oe.statsCmd()},
 		{Name: "offline", Category: "owner", OwnerOnly: true,
-			Description: "Set bot mode offline DM (owner)",
+			Description: "atur bot mode offline DM (owner)",
 			Handler:     oe.offlineCmd()},
 		{Name: "online", Category: "owner", OwnerOnly: true,
-			Description: "Balikin bot online (owner)",
+			Description: "balikin bot online (owner)",
 			Handler:     oe.onlineCmd()},
 		{Name: "addlinkgc", Aliases: []string{"dellinkgc"}, Category: "owner", OwnerOnly: true,
-			Description: "Tambah/hapus link grup wajib (owner)",
+			Description: "tambah/hapus link grup wajib (owner)",
 			Handler:     oe.linkGCCmd()},
 		{Name: "listlinkgc", Category: "owner", OwnerOnly: true,
-			Description: "Daftar link grup wajib (owner)",
+			Description: "daftar link grup wajib (owner)",
 			Handler:     oe.listLinkGCCmd()},
 		{Name: "masuk", Aliases: []string{"join"}, Category: "owner", OwnerOnly: true,
-			Description: "Join grup dari link undangan (owner)",
+			Description: "join grup dari link undangan (owner)",
 			Handler:     oe.joinCmd()},
 		{Name: "reaction", Aliases: []string{"menureaction", "reactionmenu"}, Category: "utility",
-			Description: "Panduan reaction command",
+			Description: "panduan reaction command",
 			Handler:     oe.reactionMenuCmd()},
 		{Name: "hextorgba", Aliases: []string{"rgbatohex", "change"}, Category: "utility",
-			Description: "Konversi hex <-> rgba",
+			Description: "konversi hex <-> rgba",
 			Handler:     oe.hexColorCmd()},
 		{Name: "getchid", Aliases: []string{"getchannelid", "getsaluranid", "getidsaluran"}, Category: "utility",
-			Description: "Info channel dari link undangan",
+			Description: "info channel dari link undangan",
 			Handler:     oe.newsletterInfoCmd()},
 		{Name: "rch", Category: "utility",
-			Description: "React ke pesan channel",
+			Description: "react ke pesan channel",
 			Handler:     oe.newsletterReactCmd()},
 	}
 	for _, s := range specs {
@@ -235,7 +235,7 @@ func registerOperatorExtra(reg *dispatch.Registry, oe *operatorExtra) error {
 // call that bypassed the dispatcher guard cannot reach the transport.
 func requireOwner(cc *dispatch.CommandContext) error {
 	if cc == nil || !cc.IsOwner {
-		return &dispatch.UsageError{Message: "command ini khusus owner bot"}
+		return &dispatch.UsageError{Message: "ini khusus owner bot ya."}
 	}
 	return nil
 }
@@ -271,14 +271,14 @@ func (oe *operatorExtra) setProfilePhotoCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if oe == nil || oe.deps == nil {
-			return &dispatch.UsageError{Message: "deps belum siap"}
+			return &dispatch.UsageError{Message: "belum siap nih, coba lagi bentar ya."}
 		}
 		setter := ownProfilePhotoSetter(oe, cc)
 		if setter == nil {
-			return &dispatch.UsageError{Message: "adapter WA belum siap - set foto profil butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "belum bisa ganti foto profil nih, coba lagi bentar ya."}
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
+			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -293,7 +293,7 @@ func (oe *operatorExtra) setProfilePhotoCmd() dispatch.HandlerFunc {
 		// Effect is recorded only after the host accepted the setter request.
 		cc.MarkEffect()
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			" foto profil berhasil diubah")
+			"foto profilnya udah diganti ya.")
 	}
 }
 
@@ -347,17 +347,17 @@ func (oe *operatorExtra) apiKeyCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
+			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
 		}
 		if oe == nil || oe.deps == nil || oe.deps.RhinAPI == nil {
-			return &dispatch.UsageError{Message: "layanan cek API key belum aktif."}
+			return &dispatch.UsageError{Message: "fitur cek key belum nyala nih."}
 		}
 		client := oe.deps.RhinAPI
 		key := strings.TrimSpace(cc.Envelope.RawArgs)
 		if key != "" {
 			typed, err := client.WithKey(key)
 			if err != nil {
-				return &dispatch.UsageError{Message: "key yang diketik tidak valid."}
+				return &dispatch.UsageError{Message: "key-nya ga cocok nih."}
 			}
 			client = typed
 		}
@@ -365,13 +365,13 @@ func (oe *operatorExtra) apiKeyCmd() dispatch.HandlerFunc {
 		if _, err := client.Get(ctx, "/v1/auth/key-status", nil, maxKeyCheckerResponse, &d); err != nil {
 			var apiErr *rhinapi.Error
 			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Code == "unauthorized") {
-				return &dispatch.UsageError{Message: "API key ditolak layanan. cek lagi key-nya."}
+				return &dispatch.UsageError{Message: "key-nya ditolak nih, coba cek lagi ya."}
 			}
-			return providerFailureNote("cek API key", err)
+			return providerFailureNote(err)
 		}
 		if strings.TrimSpace(d.ID) == "" && d.RecordedSince == "" &&
 			d.Requests.Total == 0 && len(d.Capabilities) == 0 {
-			return &dispatch.UsageError{Message: "respons status API key kosong. cek lagi key-nya."}
+			return &dispatch.UsageError{Message: "info key-nya kosong nih, coba cek lagi ya."}
 		}
 		return replyText(ctx, cc, renderKeyStatus(d, key))
 	}
@@ -400,48 +400,48 @@ func boundKeyString(s, key string) string {
 // key is redacted from every rendered string; capability rows are capped and
 // each string bounded. Provider attribution is never shown.
 func renderKeyStatus(d keyStatusResponse, key string) string {
-	status := "Aktif"
+	status := "nyala"
 	if !d.Valid {
-		status = "Tidak valid"
+		status = "ga valid"
 	} else if !d.Enabled {
-		status = "Dinonaktifkan"
+		status = "dimatiin"
 	}
-	rows := []string{uiFact("Status API Key", status)}
+	rows := []string{uiFact("status key", status)}
 	if id := boundKeyString(d.ID, key); id != "" {
-		rows = append(rows, uiFact("Nama Key", id))
+		rows = append(rows, uiFact("nama key", id))
 	}
 	if since := boundKeyString(d.RecordedSince, key); since != "" {
-		rows = append(rows, uiFact("Mulai Dicatat", since))
+		rows = append(rows, uiFact("mulai dicatat", since))
 	}
 	if last := boundKeyString(d.LastUsedAt, key); last != "" {
-		rows = append(rows, uiFact("Terakhir Dipakai", last))
+		rows = append(rows, uiFact("terakhir dipakai", last))
 	}
 	if exp := boundKeyString(d.ExpiresAt, key); exp != "" {
-		rows = append(rows, uiFact("Berakhir Pada", exp))
+		rows = append(rows, uiFact("berakhir", exp))
 	}
-	summary := uiCard("API KEY", rows...)
+	summary := uiCard("key", rows...)
 
-	usage := uiCard("PEMAKAIAN",
-		uiFact("Total Panggilan", fmt.Sprintf("%d", d.Requests.Total)),
-		uiFact("Berhasil", fmt.Sprintf("%d", d.Requests.Success)),
-		uiFact("Gagal", fmt.Sprintf("%d", d.Requests.Failed)),
+	usage := uiCard("pemakaian",
+		uiFact("total panggilan", fmt.Sprintf("%d", d.Requests.Total)),
+		uiFact("berhasil", fmt.Sprintf("%d", d.Requests.Success)),
+		uiFact("belum berhasil", fmt.Sprintf("%d", d.Requests.Failed)),
 	)
 	if d.Requests.Total > 0 {
 		rate := d.Requests.SuccessRate
 		if rate == 0 && d.Requests.Success > 0 && d.Requests.Success+d.Requests.Failed > 0 {
 			rate = float64(d.Requests.Success) / float64(d.Requests.Success+d.Requests.Failed)
 		}
-		usage = uiCard("PEMAKAIAN",
-			uiFact("Total Panggilan", fmt.Sprintf("%d", d.Requests.Total)),
-			uiFact("Berhasil", fmt.Sprintf("%d", d.Requests.Success)),
-			uiFact("Gagal", fmt.Sprintf("%d", d.Requests.Failed)),
-			uiFact("Tingkat Berhasil", fmt.Sprintf("%.1f%%", rate*100)),
+		usage = uiCard("pemakaian",
+			uiFact("total panggilan", fmt.Sprintf("%d", d.Requests.Total)),
+			uiFact("berhasil", fmt.Sprintf("%d", d.Requests.Success)),
+			uiFact("belum berhasil", fmt.Sprintf("%d", d.Requests.Failed)),
+			uiFact("tingkat berhasil", fmt.Sprintf("%.1f%%", rate*100)),
 		)
 	}
-	limits := uiCard("BATAS",
-		uiFact("Per Menit", fmt.Sprintf("%d panggilan", d.RateLimit.ClientPerMinute)),
-		uiFact("Profil Per Menit", fmt.Sprintf("%d panggilan", d.RateLimit.ProfilePerMinute)),
-		uiFact("Maksimal Bersamaan", fmt.Sprintf("%d panggilan", d.RateLimit.MaxConcurrent)),
+	limits := uiCard("batas",
+		uiFact("per menit", fmt.Sprintf("%d panggilan", d.RateLimit.ClientPerMinute)),
+		uiFact("profil per menit", fmt.Sprintf("%d panggilan", d.RateLimit.ProfilePerMinute)),
+		uiFact("barengan", fmt.Sprintf("%d panggilan", d.RateLimit.MaxConcurrent)),
 	)
 	cards := []string{summary, usage, limits}
 	if len(d.Capabilities) > 0 {
@@ -465,7 +465,7 @@ func renderKeyStatus(d keyStatusResponse, key string) string {
 			rows = append(rows, uiItem(fmt.Sprintf("%s: %d panggilan, %d gagal", name, c.Requests, c.Failed)))
 		}
 		if len(rows) > 0 {
-			cards = append(cards, uiCard("FITUR PALING DIPAKAI", rows...))
+			cards = append(cards, uiCard("yang paling sering dipakai", rows...))
 		}
 	}
 	return uiJoin(cards...)
@@ -480,7 +480,7 @@ func (oe *operatorExtra) updateCmd() dispatch.HandlerFunc {
 		}
 		// v1 disabled remote updates permanently; nothing is ever fetched or
 		// executed here.
-		return &dispatch.UsageError{Message: "fitur update remote udah dimatiin permanen. deploy/update manual aja biar aman."}
+		return &dispatch.UsageError{Message: "update remote udah dimatiin permanen. deploy/update manual aja ya biar aman."}
 	}
 }
 
@@ -491,7 +491,7 @@ func (oe *operatorExtra) reloadEventsCmd() dispatch.HandlerFunc {
 		}
 		// Go registers command handlers once at boot; there is no JS event
 		// module to reload. Never fake a reload.
-		return &dispatch.UsageError{Message: "build Go ga punya hot-reload event handler. restart layanan buat nerapin perubahan command."}
+		return &dispatch.UsageError{Message: "di build Go belum ada hot-reload; restart layanannya buat nerapin perubahan command ya."}
 	}
 }
 
@@ -511,7 +511,7 @@ func (oe *operatorExtra) getCmdCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "ambil metadata command apa? contoh: .getcmd menu"}
 		}
 		if oe.deps == nil || oe.deps.Router == nil {
-			return &dispatch.UsageError{Message: "registry command belum siap, coba lagi sebentar."}
+			return &dispatch.UsageError{Message: "registry command-nya belum siap nih, coba lagi bentar ya."}
 		}
 		route, ok := oe.deps.Router.Lookup(arg)
 		if !ok {
@@ -659,7 +659,7 @@ func (oe *operatorExtra) ownerListCmd(add bool) dispatch.HandlerFunc {
 			return err
 		}
 		if oe.deps == nil || oe.deps.Config == nil {
-			return &dispatch.UsageError{Message: "config belum dimuat, daftar owner ga bisa diubah sekarang."}
+			return &dispatch.UsageError{Message: "config-nya belum dimuat nih, daftar owner ga bisa diubah sekarang."}
 		}
 		// Canceled admission: never attempt a persistence write for a frame
 		// that can no longer be answered.
@@ -786,12 +786,11 @@ func (oe *operatorExtra) ownerListCmd(add bool) dispatch.HandlerFunc {
 			}
 			return &dispatch.UsageError{Message: "ga ada yang cocok di daftar owner, ga ada yang dihapus."}
 		}
-		verb := "ditambahkan"
+		verb := "tambahin"
 		if !add {
-			verb = "dihapus"
+			verb = "hapus"
 		}
-		return replyText(ctx, cc, fmt.Sprintf("berhasil %s owner %s!", verb,
-			strings.Join(applied, ", ")))
+		return replyText(ctx, cc, fmt.Sprintf("owner %s udah gua %s ya.", strings.Join(applied, ", "), verb))
 	}
 }
 
@@ -860,17 +859,17 @@ func (oe *operatorExtra) offlineCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if oe.deps == nil || oe.deps.Config == nil {
-			return &dispatch.UsageError{Message: "config belum dimuat, mode offline ga bisa diubah sekarang."}
+			return &dispatch.UsageError{Message: "config-nya belum dimuat nih, mode offline ga bisa diubah sekarang."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		reason := strings.TrimSpace(cc.Envelope.RawArgs)
 		if reason == "" {
-			reason = "Tidak diketahui"
+			reason = "ga diketahui"
 		}
 		if len(reason) > maxOfflineReasonBytes {
-			return &dispatch.UsageError{Message: fmt.Sprintf("alasan offline kepanjangan (maks %d byte).", maxOfflineReasonBytes)}
+			return &dispatch.UsageError{Message: fmt.Sprintf("alasan offline-nya kepanjangan (maks %d byte).", maxOfflineReasonBytes)}
 		}
 		now := time.Now().UnixMilli()
 		err := oe.deps.Config.Update(func(fc *config.FileConfig) error {
@@ -880,7 +879,7 @@ func (oe *operatorExtra) offlineCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("offline: %w", err)
 		}
-		return replyText(ctx, cc, fmt.Sprintf("Sekarang *OFFLINE!*\n\n- Dengan alasan: %s", reason))
+		return replyText(ctx, cc, uiCard("offline", uiFact("alasan", reason)))
 	}
 }
 
@@ -890,7 +889,7 @@ func (oe *operatorExtra) onlineCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if oe.deps == nil || oe.deps.Config == nil {
-			return &dispatch.UsageError{Message: "config belum dimuat, mode offline ga bisa diubah sekarang."}
+			return &dispatch.UsageError{Message: "config-nya belum dimuat nih, mode offline ga bisa diubah sekarang."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -902,7 +901,7 @@ func (oe *operatorExtra) onlineCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("online: %w", err)
 		}
-		return replyText(ctx, cc, "Telah kembali online.")
+		return replyText(ctx, cc, "botnya udah online lagi ya.")
 	}
 }
 
@@ -965,7 +964,7 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 		return err
 	}
 	if oe.deps == nil || oe.deps.Config == nil {
-		return &dispatch.UsageError{Message: "config belum dimuat, daftar link grup ga bisa diubah sekarang."}
+		return &dispatch.UsageError{Message: "config-nya belum dimuat nih, daftar link grup ga bisa diubah sekarang."}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1043,22 +1042,22 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 		}
 		return &dispatch.UsageError{Message: "link-nya ga ada di daftar, ga ada yang dihapus."}
 	}
-	verb := "ditambahkan"
+	verb := "tambahin"
 	if !adding {
-		verb = "dihapus"
+		verb = "hapus"
 	}
-	return replyText(ctx, cc, fmt.Sprintf("berhasil %s url:\n%s", verb,
+	return replyText(ctx, cc, fmt.Sprintf("link-nya udah gua %s ya:\n%s", verb,
 		"- "+strings.Join(applied, "\n- ")))
 }
 
 func (oe *operatorExtra) listLinkGCCmd() dispatch.HandlerFunc {
-	empty := "Tidak ada linkgroup yang tersedia!\n\n## *Jika anda ingin menambahkan linkgroup*\n- Ketik: `.addlinkgc linknya`"
+	empty := "belum ada link grup nih.\n\nkalau mau nambahin, ketik `.addlinkgc linknya` ya."
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if err := requireOwner(cc); err != nil {
 			return err
 		}
 		if oe.deps == nil || oe.deps.Config == nil {
-			return &dispatch.UsageError{Message: "config belum dimuat, ga bisa baca daftar link sekarang."}
+			return &dispatch.UsageError{Message: "config-nya belum dimuat nih, ga bisa baca daftar link sekarang."}
 		}
 		snap := oe.deps.Config.Snapshot()
 		if snap == nil || len(snap.Cfg.GCURLs) == 0 {
@@ -1122,16 +1121,16 @@ func (oe *operatorExtra) joinCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
+			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
 		}
 		joiner := groupJoinerOf(oe.deps)
 		if joiner == nil {
-			return &dispatch.UsageError{Message: "adapter join grup belum siap, butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, bentar ya."}
 		}
 		if _, err := joiner.JoinGroupByInvite(ctx, code); err != nil {
 			return fmt.Errorf("masuk: %w", err)
 		}
-		return replyText(ctx, cc, "invite grup diterima.")
+		return replyText(ctx, cc, "undangan grupnya udah diterima ya.")
 	}
 }
 
@@ -1183,17 +1182,17 @@ func (oe *operatorExtra) hexColorCmd() dispatch.HandlerFunc {
 func rgbaToHex(args string) (string, error) {
 	m := regexp.MustCompile(`\(([^)]*)\)`).FindStringSubmatch(args)
 	if m == nil {
-		return "", &dispatch.UsageError{Message: "Format salah! Contoh: rgba(255,87,51,1)"}
+		return "", &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: rgba(255,87,51,1)"}
 	}
 	parts := strings.Split(m[1], ",")
 	if len(parts) != 4 && len(parts) != 3 {
-		return "", &dispatch.UsageError{Message: "Format salah! Contoh: rgba(255,87,51,1)"}
+		return "", &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: rgba(255,87,51,1)"}
 	}
 	components := make([]int, 3)
 	for i := 0; i < 3; i++ {
 		n, err := strconv.Atoi(strings.TrimSpace(parts[i]))
 		if err != nil || n < 0 || n > 255 {
-			return "", &dispatch.UsageError{Message: "Komponen RGB harus angka 0-255."}
+			return "", &dispatch.UsageError{Message: "komponen RGB-nya harus angka 0-255 ya."}
 		}
 		components[i] = n
 	}
@@ -1201,7 +1200,7 @@ func rgbaToHex(args string) (string, error) {
 	if len(parts) == 4 {
 		a, err := strconv.ParseFloat(strings.TrimSpace(parts[3]), 64)
 		if err != nil || math.IsNaN(a) || math.IsInf(a, 0) || a < 0 || a > 1 {
-			return "", &dispatch.UsageError{Message: "Alpha harus angka 0-1."}
+			return "", &dispatch.UsageError{Message: "alpha-nya harus angka 0-1 ya."}
 		}
 		alpha = a
 	}
@@ -1223,19 +1222,19 @@ func hexToRgba(args string) (string, error) {
 	}
 	hex := b.String()
 	if len(hex) != 6 && len(hex) != 8 {
-		return "", &dispatch.UsageError{Message: "Format salah! Contoh: .hextorgba #ff5733"}
+		return "", &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: `.hextorgba #ff5733`"}
 	}
 	r, err1 := strconv.ParseUint(hex[0:2], 16, 8)
 	g, err2 := strconv.ParseUint(hex[2:4], 16, 8)
 	bl, err3 := strconv.ParseUint(hex[4:6], 16, 8)
 	if err1 != nil || err2 != nil || err3 != nil {
-		return "", &dispatch.UsageError{Message: "Format salah! Contoh: .hextorgba #ff5733"}
+		return "", &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: `.hextorgba #ff5733`"}
 	}
 	alpha := 1.0
 	if len(hex) == 8 {
 		a, err := strconv.ParseUint(hex[6:8], 16, 8)
 		if err != nil {
-			return "", &dispatch.UsageError{Message: "Format salah! Contoh: .hextorgba #ff5733"}
+			return "", &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: `.hextorgba #ff5733`"}
 		}
 		alpha = float64(a) / 255
 	}
@@ -1313,11 +1312,11 @@ func (oe *operatorExtra) newsletterInfoCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
+			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
 		}
 		transport, ok := newsletterTransport(oe.deps, cc)
 		if !ok {
-			return &dispatch.UsageError{Message: "adapter newsletter belum siap, butuh koneksi WA aktif."}
+			return &dispatch.UsageError{Message: "fitur channel belum siap karena WhatsApp belum nyambung nih."}
 		}
 		info, err := transport.NewsletterInfoByInvite(ctx, parts[1])
 		if err != nil {
@@ -1359,7 +1358,7 @@ func renderNewsletterInfo(info NewsletterInfo) string {
 const newsletterDefaultEmoji = "\U0001F602"
 
 func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
-	usage := usageText("rhin bakal bantu react ke pesan channel",
+	usage := usageText("gua bakal bantu react ke pesan channel",
 		[]string{".rch https://whatsapp.com/channel/xxxx/12345 "}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
@@ -1378,18 +1377,18 @@ func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
+			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
 		}
 		transport, ok := newsletterTransport(oe.deps, cc)
 		if !ok {
-			return &dispatch.UsageError{Message: "adapter newsletter belum siap, butuh koneksi WA aktif."}
+			return &dispatch.UsageError{Message: "fitur channel belum siap karena WhatsApp belum nyambung nih."}
 		}
 		info, err := transport.NewsletterInfoByInvite(ctx, parts[1])
 		if err != nil {
 			return fmt.Errorf("rch: %w", err)
 		}
 		if info.JID == "" || !strings.HasSuffix(strings.ToLower(info.JID), "@newsletter") {
-			return &dispatch.UsageError{Message: "resolusi channel ga menghasilkan JID newsletter yang valid."}
+			return &dispatch.UsageError{Message: "info channel-nya belum kebaca dengan bener nih, coba lagi ya."}
 		}
 		emoji := firstEmoji(env.RawArgs)
 		if emoji == "" {
@@ -1398,7 +1397,7 @@ func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
 		if err := transport.NewsletterReact(ctx, info.JID, serverID, emoji); err != nil {
 			return fmt.Errorf("rch: %w", err)
 		}
-		return replyText(ctx, cc, "react"+emoji+" sukses")
+		return replyText(ctx, cc, "udah react "+emoji+" ya.")
 	}
 }
 

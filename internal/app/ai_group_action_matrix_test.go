@@ -398,7 +398,7 @@ func TestAIParityGroupActionMatrixNoGroupMismatch(t *testing.T) {
 		if f.tr.effects() != 0 {
 			t.Fatal("mismatched group metadata still mutated")
 		}
-		if !strings.Contains(strings.Join(f.reps.texts, " "), "metadata grup berubah") {
+		if !strings.Contains(strings.Join(f.reps.texts, " "), "info grupnya berubah") {
 			t.Fatalf("mismatch hint=%v", f.reps.texts)
 		}
 	})
@@ -420,7 +420,7 @@ func TestAIParityGroupActionMatrixNoGroupMismatch(t *testing.T) {
 		if f.tr.effects() != 0 {
 			t.Fatal("PN target matched a same-digit LID member")
 		}
-		if !strings.Contains(strings.Join(f.reps.texts, " "), "bukan member") {
+		if !strings.Contains(strings.Join(f.reps.texts, " "), "bukan anggota") {
 			t.Fatalf("LID hint=%v", f.reps.texts)
 		}
 	})
@@ -487,7 +487,7 @@ func TestAIParityGroupNoWorkUnconfigured(t *testing.T) {
 	}
 	hints := 0
 	for _, text := range f.reps.texts {
-		if strings.Contains(text, "belum siap") {
+		if strings.Contains(text, "belum nyala") {
 			hints++
 		}
 	}

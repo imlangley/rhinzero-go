@@ -192,7 +192,7 @@ func TestSetThumbResetAndOwnerOnly(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("setthumb", "reset"), true); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "*Direset*") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "udah gua reset") {
 		t.Fatalf("reset reply = %q", out)
 	}
 	if _, _, ok := h.deps.menuMedia(); ok {
@@ -207,7 +207,7 @@ func TestSetThumbResetAndOwnerOnly(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("setthumb", "reset"), true); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "Gagal") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "gagal reset media menu") {
 		t.Fatalf("failed reset claimed success: %q", out)
 	}
 }

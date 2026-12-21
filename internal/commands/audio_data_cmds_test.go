@@ -358,7 +358,7 @@ func TestDelDataAudioExactDuplicatesAllAndGuards(t *testing.T) {
 	if result := h.dispatch(audioCmdEnv("deldata", "audio welcome https://cdn.example/missing.mp3", nil)); result != dispatch.ResultOK {
 		t.Fatalf("missing delete result = %v", result)
 	}
-	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "tidak tersedia") {
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "ga ada nih") {
 		t.Fatalf("missing delete reply = %v", h.msgr.replies)
 	}
 	for _, args := range []string{

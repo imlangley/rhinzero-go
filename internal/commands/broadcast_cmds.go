@@ -114,21 +114,20 @@ const (
 	groupStatusPreviewDirectPathCap  = 500
 )
 
-// User-facing hints. Single-line (or box) messages only: the dispatcher sends
-// exactly one for a UsageError, so a hint must stand on its own.
+var broadcastUsageHint = uiJoin("kirim pengumuman ke grup pake "+uiCommand(".broadcast <teks>"), uiQuote("alur: draft, mode, target, cek dulu, baru kirim. tambah `--dry-run` buat simulasi aja ya"))
+
 const (
-	broadcastUsageHint       = "`.broadcast <teks>` - kirim pengumuman ke grup.\nAlur: draft -> mode -> target -> preview -> confirm. Tambah `--dry-run` buat preview doang."
-	broadcastNotReady        = "broadcast belum aktif "
-	broadcastNoAdapter       = "adapter grup belum siap - butuh koneksi WA aktif "
-	broadcastEmptyDraft      = "Draft broadcast kosong."
-	broadcastReplayBlocked   = "konten view-once/ephemeral ga boleh di-broadcast ulang "
-	broadcastSWGCUnavailable = "mode *SW grup* belum tersedia di adapter ini (butuh sender status grup)."
-	broadcastSWGCDocRefused  = "mode *SW grup* cuma buat teks/foto/video/stiker/audio - dokumen ga bisa jadi status. Pakai mode *chat grup*."
-	broadcastMediaUnavail    = "media buat broadcast ga bisa diunduh."
-	broadcastBusyHint        = "terlalu banyak sesi broadcast aktif, coba lagi nanti."
-	broadcastCancelledHint   = "Broadcast dibatalin."
-	broadcastOwnerOnlyHint   = "command ini khusus owner bot "
-	broadcastChatOnlyHint    = "broadcast cuma bisa dipakai di chat pribadi atau grup yang valid "
+	broadcastNotReady        = "broadcast-nya belum aktif nih"
+	broadcastNoAdapter       = "gua belum bisa ambil daftar grup nih, bentar ya"
+	broadcastEmptyDraft      = "isi broadcast-nya kosong nih"
+	broadcastReplayBlocked   = "konten sekali lihat atau sementara ga bisa gua terusin ya"
+	broadcastSWGCUnavailable = "mode *sw grup* belum bisa dipake di sini nih"
+	broadcastSWGCDocRefused  = "mode *sw grup* cuma buat teks, foto, video, stiker, atau audio ya. dokumen ga bisa jadi status; pake mode *chat grup* aja"
+	broadcastMediaUnavail    = "medianya ga bisa gua ambil buat broadcast nih"
+	broadcastBusyHint        = "sesi broadcast lagi penuh nih, bentar ya"
+	broadcastCancelledHint   = "oke, broadcast-nya gua batalin ya"
+	broadcastOwnerOnlyHint   = "fitur ini khusus owner ya"
+	broadcastChatOnlyHint    = "broadcast cuma bisa dipake di chat pribadi atau grup yang valid ya"
 )
 
 // ErrBroadcastRetryable marks a transport failure that provably happened
@@ -964,7 +963,7 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 		return broadcastReply(ctx, cc, broadcastCancelledHint)
 	}
 	if !ok {
-		return &dispatch.UsageError{Message: "Pilih tipe: *.broadcast mode 1* (chat grup) atau *.broadcast mode 2* (SW grup). Batal: *.broadcast batal*."}
+		return &dispatch.UsageError{Message: "pilih cara kirim ya: `.broadcast mode 1` buat chat grup atau `.broadcast mode 2` buat sw grup. batal: `.broadcast batal`"}
 	}
 	if mode == broadcastModeSWGC {
 		if _, wired := groupStatusSender(deps); !wired {
@@ -997,14 +996,14 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 	if err != nil {
 		st.drop(key)
 		if errors.Is(err, ErrGroupListRateLimited) {
-			return &dispatch.UsageError{Message: "WhatsApp membatasi daftar grup, coba lagi beberapa menit."}
+			return &dispatch.UsageError{Message: "WhatsApp lagi ngebatesin daftar grup nih, coba lagi beberapa menit ya"}
 		}
 		return fmt.Errorf("broadcast list groups: %w", err)
 	}
 	targets, truncated := broadcastTargets(groups)
 	if len(targets) == 0 {
 		st.drop(key)
-		return &dispatch.UsageError{Message: "Tidak ada group valid buat target broadcast ini."}
+		return &dispatch.UsageError{Message: "ga ada grup yang bisa dipilih buat broadcast nih"}
 	}
 	sess.step = broadcastStepTarget
 	sess.mode = mode
@@ -1112,14 +1111,14 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 	if pageValue, ok := strings.CutPrefix(choice, "page "); ok {
 		page, valid := parseBroadcastIndex(strings.TrimSpace(pageValue))
 		if !valid || page < 1 || page > pages {
-			return &dispatch.UsageError{Message: fmt.Sprintf("Halaman target %d ga tersedia (maks %d).", page, pages)}
+			return &dispatch.UsageError{Message: fmt.Sprintf("halaman target %d ga ada nih (maks %d ya)", page, pages)}
 		}
 		return st.replyTargetPicker(ctx, cc, deps, sess, page)
 	}
 	switch {
 	case choice == "selesai" || choice == "done" || choice == "lanjut" || choice == "next":
 		if len(sess.selected) == 0 {
-			return &dispatch.UsageError{Message: "Belum ada target dipilih. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
+			return &dispatch.UsageError{Message: "belum ada target yang lu pilih nih. pake `.broadcast target semua` atau `.broadcast target 1,3-5` ya"}
 		}
 		return st.enterConfirm(ctx, cc, deps, key, sess, sess.pickSelected())
 	case choice == "reset" || choice == "ulang":
@@ -1131,7 +1130,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 	case strings.HasPrefix(choice, "hapus "):
 		kind, indexes := parseBroadcastSelection(strings.TrimSpace(choice[len("hapus "):]), len(sess.groups))
 		if kind != "indexes" {
-			return &dispatch.UsageError{Message: "Nomor target yang mau dihapus ga valid."}
+			return &dispatch.UsageError{Message: "nomor target yang mau lu hapus ga bener nih"}
 		}
 		sess.selected = removeBroadcastIndexes(sess.selected, indexes)
 		if err := st.set(key, sess); err != nil {
@@ -1158,7 +1157,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 	case "all":
 		return st.enterConfirm(ctx, cc, deps, key, sess, append([]broadcastTarget(nil), sess.groups...))
 	default:
-		return &dispatch.UsageError{Message: "Target ga valid. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
+		return &dispatch.UsageError{Message: "target-nya ga bener nih. pake `.broadcast target semua` atau `.broadcast target 1,3-5` ya"}
 	}
 }
 
@@ -1174,7 +1173,7 @@ func (sess broadcastSession) pickSelected() []broadcastTarget {
 
 func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, key string, sess broadcastSession, targets []broadcastTarget) error {
 	if len(targets) == 0 {
-		return &dispatch.UsageError{Message: "Belum ada target dipilih. Pakai *.broadcast target semua* atau *.broadcast target 1,3-5*."}
+		return &dispatch.UsageError{Message: "belum ada target yang lu pilih nih. pake `.broadcast target semua` atau `.broadcast target 1,3-5` ya"}
 	}
 	sess.step = broadcastStepConfirm
 	sess.targets = targets
@@ -1312,7 +1311,7 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 		return broadcastReply(ctx, cc, broadcastCancelledHint)
 	case "y", "ya", "iya", "yes", "gas", "gass", "kirim":
 	default:
-		return &dispatch.UsageError{Message: "Balas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."}
+		return &dispatch.UsageError{Message: "balas `.broadcast confirm y` buat kirim, atau `.broadcast batal` buat batalin ya"}
 	}
 
 	// Dry-run: nothing is sent and nothing is charged. A UsageError makes the
@@ -1329,8 +1328,8 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 			return err
 		}
 		return broadcastReply(ctx, cc, uiCard("KONFIRMASI EKSTRA", []string{
-			fmt.Sprintf("Target: %d group", len(sess.targets)),
-			"Ini banyak, pakai *.broadcast confirm y* sekali lagi.",
+			fmt.Sprintf("target: %d grup", len(sess.targets)),
+			"ini banyak, pake `.broadcast confirm y` sekali lagi ya",
 		}...))
 	}
 
@@ -1404,12 +1403,12 @@ func broadcastForwardCheck(draft broadcastDraft) error {
 // broadcastForwardSizeHint names the declared size (or says it cannot be read)
 // and the ceiling, plus the only workable alternative for an inline payload.
 func broadcastForwardSizeHint(size uint64, limit int64, inline bool) string {
-	msg := fmt.Sprintf("Ukuran media ga kebaca dari pesan (batas %s).", media.LimitLabel(limit))
+	msg := fmt.Sprintf("ukuran medianya ga kebaca dari pesan nih (batas %s ya).", media.LimitLabel(limit))
 	if size > 0 {
 		msg = media.SizeHint(size, limit)
 	}
 	if inline {
-		msg += " Broadcast chat ga bisa nerusin media ini inline - kirim sebagai dokumen dari chat ini."
+		msg += " broadcast chat ga bisa nerusin media ini inline, kirim sebagai dokumen dari chat ini ya."
 	}
 	return msg
 }
@@ -1477,8 +1476,8 @@ func (st *broadcastState) prepareSWGCMedia(ctx context.Context, cc *dispatch.Com
 // failure, and never returns a retryable error that would replay the batch.
 func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession) error {
 	total := len(sess.targets)
-	if err := broadcastReply(ctx, cc, uiCard("Broadcast", []string{
-		fmt.Sprintf("Mulai kirim ke %d group...", total),
+	if err := broadcastReply(ctx, cc, uiCard("broadcast", []string{
+		fmt.Sprintf("mulai kirim ke %d grup ya...", total),
 	}...)); err != nil {
 		return err
 	}
@@ -1514,8 +1513,8 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 		}
 		if attempted == total || attempted-lastProgress >= 5 {
 			lastProgress = attempted
-			_ = broadcastReply(ctx, cc, uiCard("Broadcast", []string{
-				fmt.Sprintf("Progress: %d/%d", attempted, total),
+			_ = broadcastReply(ctx, cc, uiCard("broadcast", []string{
+				fmt.Sprintf("progress: %d/%d", attempted, total),
 			}...))
 		}
 		if i < total-1 {
@@ -1879,9 +1878,9 @@ func renderBroadcastTargetPage(sess broadcastSession, page int) string {
 	start := (page - 1) * broadcastMaxDisplayed
 	end := min(start+broadcastMaxDisplayed, len(sess.groups))
 	lines := []string{
-		uiFact("Mode", broadcastModeLabel(sess.mode)),
-		uiFact("Total grup", fmt.Sprint(len(sess.groups))),
-		"Pilih target:",
+		uiFact("mode", broadcastModeLabel(sess.mode)),
+		uiFact("total grup", fmt.Sprint(len(sess.groups))),
+		"pilih target ya:",
 	}
 	for i := start; i < end; i++ {
 		mark := " "
@@ -1891,7 +1890,7 @@ func renderBroadcastTargetPage(sess broadcastSession, page int) string {
 		lines = append(lines, fmt.Sprintf("%s %d. %s", mark, i+1, broadcastTargetLabel(sess.groups[i])))
 	}
 	if pages := broadcastTargetPages(len(sess.groups)); pages > 1 {
-		lines = append(lines, uiFact("Halaman", fmt.Sprintf("%d/%d", page, pages)))
+		lines = append(lines, uiFact("halaman", fmt.Sprintf("%d/%d", page, pages)))
 		if page > 1 {
 			lines = append(lines, uiCommand(fmt.Sprintf(".broadcast target page %d", page-1)))
 		}
@@ -1900,13 +1899,13 @@ func renderBroadcastTargetPage(sess broadcastSession, page int) string {
 		}
 	}
 	if sess.truncated {
-		lines = append(lines, fmt.Sprintf("Daftar dibatasi %d grup.", len(sess.groups)))
+		lines = append(lines, fmt.Sprintf("daftar dibatasi %d grup ya", len(sess.groups)))
 	}
 	if len(sess.selected) > 0 {
 		lines = append(lines, fmt.Sprintf("Target terpilih: %d.", len(sess.selected)))
 	}
 	lines = append(lines,
-		"Ketuk grup di daftar, atau "+uiCommand(".broadcast target 1,3-5")+".",
+		"ketuk grup di daftar, atau "+uiCommand(".broadcast target 1,3-5")+".",
 		uiCommand(".broadcast target semua")+" untuk semua, "+
 			uiCommand(".broadcast target selesai")+" buat lanjut, "+
 			uiCommand(".broadcast target reset")+" buat ulang.")
@@ -1916,11 +1915,11 @@ func renderBroadcastTargetPage(sess broadcastSession, page int) string {
 // replyTargetPicker sends one complete target step for the requested page.
 func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession, page int) error {
 	if len(sess.groups) == 0 {
-		return &dispatch.UsageError{Message: "Tidak ada group valid buat target broadcast ini."}
+		return &dispatch.UsageError{Message: "ga ada grup yang bisa dipilih buat broadcast nih"}
 	}
 	pages := broadcastTargetPages(len(sess.groups))
 	if page < 1 || page > pages {
-		return &dispatch.UsageError{Message: fmt.Sprintf("Halaman target %d ga tersedia (maks %d).", page, pages)}
+		return &dispatch.UsageError{Message: fmt.Sprintf("halaman target %d ga ada nih (maks %d ya)", page, pages)}
 	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	body := renderBroadcastTargetPage(sess, page)
@@ -1937,16 +1936,16 @@ func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.Co
 
 func (st *broadcastState) modePrompt(deps *Deps) string {
 	lines := []string{
-		"Draft siap.",
-		"Pilih tipe kirim:",
+		"draft-nya udah siap ya",
+		"pilih cara kirim:",
 		"1. chat grup",
 	}
 	if _, ok := groupStatusSender(deps); ok {
 		lines = append(lines, "2. SW grup")
 	} else {
-		lines = append(lines, "2. SW grup (belum tersedia)")
+		lines = append(lines, "2. sw grup (belum bisa dipake)")
 	}
-	lines = append(lines, "Pakai *.broadcast mode 1* atau *.broadcast mode 2*")
+	lines = append(lines, "pake `.broadcast mode 1` atau `.broadcast mode 2` ya")
 	return uiCard("BROADCAST", lines...)
 }
 
@@ -1965,41 +1964,41 @@ func renderBroadcastPreview(sess broadcastSession) string {
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
-	return uiCard("PREVIEW BROADCAST", lines...) +
-		"\n\nBalas *.broadcast confirm y* buat kirim, atau *.broadcast batal* buat cancel."
+	return uiCard("cek broadcast", lines...) +
+		"\n\nbalas `.broadcast confirm y` buat kirim, atau `.broadcast batal` buat batalin ya"
 }
 
 func renderBroadcastDryRun(sess broadcastSession) string {
 	return uiCard("DRY-RUN BROADCAST", []string{
-		"Ga ada pesan yang dikirim.",
+		"ga ada pesan yang dikirim.",
 		uiFact("Mode", broadcastModeLabel(sess.mode)),
 		uiFact("Target", fmt.Sprintf("%d", len(sess.targets))),
 	}...)
 }
 
 func renderBroadcastRateLimit(used, remaining, requested int) string {
-	return uiCard("RATE LIMIT BROADCAST", []string{
-		"Batas kirim per jam tercapai.",
-		uiFact("Dipakai", fmt.Sprintf("%d/%d", used, broadcastRateCap)),
-		uiFact("Sisa", fmt.Sprintf("%d", remaining)),
-		uiFact("Diminta", fmt.Sprintf("%d", requested)),
-		"Coba lagi nanti (window 1 jam).",
+	return uiCard("batas broadcast", []string{
+		"batas kirim per jamnya udah kepake nih",
+		uiFact("kepake", fmt.Sprintf("%d/%d", used, broadcastRateCap)),
+		uiFact("sisa", fmt.Sprintf("%d", remaining)),
+		uiFact("diminta", fmt.Sprintf("%d", requested)),
+		"coba lagi nanti ya (batas 1 jam)",
 	}...)
 }
 
 func renderBroadcastReport(okCount, failCount, skipCount int, failures []string) string {
 	lines := []string{
-		fmt.Sprintf("berhasil: %d", okCount),
-		fmt.Sprintf("gagal: %d", failCount),
+		uiFact("udah kekirim", fmt.Sprint(okCount)),
+		uiFact("ga kekirim", fmt.Sprint(failCount)),
 	}
 	if skipCount > 0 {
-		lines = append(lines, fmt.Sprintf("tidak terkirim: %d", skipCount))
+		lines = append(lines, uiFact("kelewat", fmt.Sprint(skipCount)))
 	}
 	if len(failures) > 0 {
-		lines = append(lines, "gagal:")
+		lines = append(lines, "yang gagal:")
 		lines = append(lines, failures...)
 	}
-	return uiCard("BROADCAST SELESAI", lines...)
+	return uiCard("broadcast kelar", lines...)
 }
 
 func broadcastModeLabel(mode broadcastMode) string {
@@ -2038,13 +2037,13 @@ func broadcastOwnerLabel(sess broadcastSession) string {
 func broadcastFailureLabel(err error) string {
 	switch {
 	case err == nil:
-		return "unknown"
+		return "ga jelas"
 	case errors.Is(err, context.Canceled):
 		return "dibatalkan"
 	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
+		return "kelamaan"
 	case errors.Is(err, ErrBroadcastRetryable):
-		return "koneksi tidak stabil"
+		return "koneksi ga stabil"
 	default:
 		return "gagal kirim"
 	}

@@ -88,7 +88,7 @@ func (t *manualWarnTokens) release(chatJID, target string) {
 // warnStaleError never tells the admin to add a new warn: the count may be
 // below 3 already, and the truthful next step is to look at the list.
 func warnStaleError() error {
-	return &dispatch.UsageError{Message: "tombol ini udah nggak berlaku. cek warnlist dulu ya."}
+	return &dispatch.UsageError{Message: "tombol ini udah ga berlaku. cek warnlist dulu ya."}
 }
 
 // warnNativeTap rejects typed text even when the token is real: the action
@@ -189,7 +189,7 @@ func (t *manualWarnTokens) offer(chat, scope, group string, actions []string, m 
 		live++
 	}
 	if live+len(actions) > warnConfirmMax {
-		return nil, &dispatch.UsageError{Message: "terlalu banyak konfirmasi warn menunggu. coba lagi nanti ya."}
+		return nil, &dispatch.UsageError{Message: "konfirmasi warn lagi numpuk. bentar ya."}
 	}
 	for k, e := range t.pending {
 		if e.chat == chat && e.target == m.JID {
@@ -224,7 +224,7 @@ func (t *manualWarnTokens) take(env ingest.Envelope, token string) (*warnPending
 	}
 	key := warnTargetKey(e.chat, e.target)
 	if t.busy[key] {
-		return nil, &dispatch.UsageError{Message: "aksi warn buat member ini lagi diproses, sabar ya."}
+		return nil, &dispatch.UsageError{Message: "aksi warn buat member ini lagi diproses, bentar ya."}
 	}
 	delete(t.pending, token)
 	for k, s := range t.pending {
@@ -249,11 +249,11 @@ func (d *Deps) warnOffer(ctx context.Context, cc *dispatch.CommandContext, targe
 	env := cc.Envelope
 	idSender, ok := d.InteractiveSender.(InteractiveIDSender)
 	if d.InteractiveSender == nil || !ok {
-		return &dispatch.UsageError{Message: "tombol konfirmasi warn belum tersedia, coba lagi nanti."}
+		return &dispatch.UsageError{Message: "tombol konfirmasi warn belum nyala, bentar ya."}
 	}
 	scope := confirmScope(env)
 	if scope == "" {
-		return &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap, konfirmasi tidak bisa dibuat."}
+		return &dispatch.UsageError{Message: "konteks chat/pengirimnya belum lengkap, konfirmasi ga bisa dibikin."}
 	}
 	group, err := newOpaqueToken()
 	if err != nil {
@@ -281,7 +281,7 @@ func (d *Deps) warnOffer(ctx context.Context, cc *dispatch.CommandContext, targe
 	}
 	body := fmt.Sprintf("%s udah kena %d peringatan.", who, store.ManualWarnMax)
 	if reason != "" {
-		body += "\n_alasan: " + reason + "_"
+		body += "\n" + uiNote("alasan: "+reason)
 	}
 	body += "\n\nmau gua keluarin dari grup? kalau pilih *Maafkan*, hitungannya balik ke 0. *Batal* biarin tetap 3/3."
 	footer := fmt.Sprintf("cuma admin yang kasih warn ini yang bisa pilih · %d menit", int(warnConfirmTTL.Minutes()))
@@ -318,13 +318,13 @@ func (d *Deps) warnConfirmCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "database belum siap, bentar ya."}
 		}
 		if err := warnActorGuard(cc, true); err != nil {
 			return err
 		}
 		if !warnNativeTap(env) {
-			return &dispatch.UsageError{Message: "tombol ini harus ditekan dari pesan konfirmasi warn ya."}
+			return &dispatch.UsageError{Message: "tombol ini harus dipencet dari pesan konfirmasi warn ya."}
 		}
 		p, err := d.warnStore().take(env, strings.TrimSpace(env.Args[0]))
 		if err != nil {
@@ -342,7 +342,7 @@ func (d *Deps) warnConfirmCmd() dispatch.HandlerFunc {
 		case "kick":
 			return d.warnKick(ctx, cc, p)
 		}
-		return &dispatch.UsageError{Message: "aksi konfirmasi warn tidak dikenal."}
+		return &dispatch.UsageError{Message: "aksi konfirmasi warn ga dikenal."}
 	}
 }
 
@@ -377,7 +377,7 @@ func (d *Deps) warnKick(ctx context.Context, cc *dispatch.CommandContext, p *war
 		return &dispatch.UsageError{Message: "target udah bukan member grup ini."}
 	}
 	if d.warnTargetProtected(m, st.detail, env.SenderJID) {
-		return &dispatch.UsageError{Message: "owner, bot, admin grup, dan diri sendiri ga bisa dikick dari sini."}
+		return &dispatch.UsageError{Message: "owner, bot, admin grup, dan diri sendiri ga bisa gua kick dari sini ya."}
 	}
 	count, err := d.DB.ManualWarnCount(ctx, env.ChatJID, p.target)
 	if err != nil {
@@ -387,7 +387,7 @@ func (d *Deps) warnKick(ctx context.Context, cc *dispatch.CommandContext, p *war
 		return warnStaleError()
 	}
 	if d.GroupsTransport == nil {
-		return &dispatch.UsageError{Message: "fitur kick belum siap, coba lagi nanti."}
+		return &dispatch.UsageError{Message: "fitur kick belum nyala, bentar ya."}
 	}
 	if err := d.GroupsTransport.GroupKick(ctx, env.ChatJID, m.JID); err != nil {
 		return fmt.Errorf("warn kick: %w", err)
@@ -399,8 +399,8 @@ func (d *Deps) warnKick(ctx context.Context, cc *dispatch.CommandContext, p *war
 			d.Logger.Warn("manual_warn_clear_failed", "reason", "counter_clear_failed")
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			mention.Label(m.JID, m.Name)+" udah dikick, tapi hitungan warn-nya gagal gua bersihin. coba cek warnlist ya.")
+			mention.Label(m.JID, m.Name)+" udah gua kick, tapi hitungan warn-nya belum kebersihin. cek warnlist ya.")
 	}
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-		mention.Label(m.JID, m.Name)+" udah dikick. warn 3/3 gua tutup.")
+		mention.Label(m.JID, m.Name)+" udah gua kick. warn 3/3 gua tutup.")
 }

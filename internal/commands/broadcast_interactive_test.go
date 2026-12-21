@@ -109,7 +109,7 @@ func TestBroadcastTargetListPickerShape(t *testing.T) {
 			t.Fatalf("missing target action %q in %v", want, ids)
 		}
 	}
-	if body := renderBroadcastTargetPage(sess, 1); !strings.Contains(body, "Halaman") || !strings.Contains(body, "1/2") {
+	if body := renderBroadcastTargetPage(sess, 1); !strings.Contains(body, "halaman") || !strings.Contains(body, "1/2") {
 		t.Fatalf("target body lost the page fact: %q", body)
 	}
 }
@@ -179,10 +179,10 @@ func TestBroadcastInteractiveStepsAreOneCompleteMessage(t *testing.T) {
 	})
 
 	steps := []struct{ raw, bodyWant string }{
-		{"halo", "Draft siap."},
-		{"mode chat", "Pilih target:"},
+		{"halo", "draft-nya udah siap ya"},
+		{"mode chat", "pilih target ya:"},
 		{"target 1", "Target terpilih: 1."},
-		{"target selesai", "PREVIEW BROADCAST"},
+		{"target selesai", "cek broadcast"},
 	}
 	for i, step := range steps {
 		beforeReplies := h.msgr.replyCount()

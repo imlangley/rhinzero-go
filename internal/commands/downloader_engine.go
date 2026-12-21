@@ -401,6 +401,16 @@ func (e *downloadEngine) recoveryMode(err error, initial downloadMode) (download
 		return e.alternateResolver(initial)
 	}
 	if errors.Is(err, download.ErrAccessChallenge) {
+		// YouTube bot-challenge (2026-12-20 evidence): the proxied repeat of the
+		// same resolver answers the same "not a bot" challenge and only burns
+		// the chain budget. Keep the one distinct-auth retry (cookies toggle),
+		// then go straight to the alternate resolver or the API fallback.
+		if e.platform == download.PlatformYouTube && !initial.proxy {
+			if jar, ok := e.toggleJar(initial); ok {
+				return e.sameResolver(initial, false, jar)
+			}
+			return e.alternateResolver(initial)
+		}
 		if initial.proxy {
 			return e.sameResolver(initial, false, initial.jar)
 		}
@@ -472,7 +482,12 @@ func (e *downloadEngine) dropPendingCache() { e.pendingCacheSet = false }
 // with no xterm/Termai fallback and no extra client construction per call.
 func (e *downloadEngine) resolveAPI(ctx context.Context, dir string) (downloadResolution, error) {
 	api := newDownloadAPI(e.deps.RhinAPI)
-	result, err := api.Resolve(ctx, e.raw, e.platform, apiRequestedMode(e.plan), dir)
+	// Single-media plans materialize one best item for the requested shape so
+	// API format variants never become a WhatsApp album; gallery plans and
+	// API-only mixed-post platforms (Threads) keep all items.
+	single := e.plan.kind != dlImage &&
+		(e.route.Primary != download.ResolverAPI || e.route.Mode != download.ModeMixed)
+	result, err := api.Resolve(ctx, e.raw, e.platform, apiRequestedMode(e.plan), single, dir)
 	if err != nil {
 		return downloadResolution{}, fmt.Errorf("download: API: %w", err)
 	}

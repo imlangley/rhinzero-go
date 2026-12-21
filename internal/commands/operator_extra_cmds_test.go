@@ -152,7 +152,7 @@ func TestAddOwnerCanonicalizesPhoneAndLID(t *testing.T) {
 		ChatJID: "c", Command: "addowner", SenderJID: "628111111111@s.whatsapp.net",
 		MentionedJIDs: []string{"0812-9999-8888@s.whatsapp.net", "555000111@lid"},
 	})
-	if !strings.Contains(out, "berhasil ditambahkan owner") {
+	if !strings.Contains(out, "udah gua tambahin") {
 		t.Fatalf("addowner reply = %q", out)
 	}
 	got := h.deps.Config.Snapshot().Owner
@@ -224,7 +224,7 @@ func TestDelOwnerRemovesValidTarget(t *testing.T) {
 		ChatJID: "c", Command: "delowner", SenderJID: "628111111111@s.whatsapp.net",
 		MentionedJIDs: []string{"628222222222@s.whatsapp.net"},
 	})
-	if !strings.Contains(out, "dihapus") {
+	if !strings.Contains(out, "gua hapus") {
 		t.Fatalf("delowner reply = %q", out)
 	}
 	got := h.deps.Config.Snapshot().Owner
@@ -438,7 +438,7 @@ func TestReloadEventsNoFakeReload(t *testing.T) {
 	h := newExtraHarness(t)
 	_, err := h.call(ingest.Envelope{ChatJID: "c", Command: "reloadevents"})
 	hint := requireUsage(t, err)
-	if !strings.Contains(hint.Message, "hot-reload") || strings.Contains(hint.Message, "success") {
+	if !strings.Contains(hint.Message, "hot-reload") || !strings.Contains(hint.Message, "restart") || strings.Contains(hint.Message, "success") {
 		t.Fatalf("reloadevents hint = %q", hint.Message)
 	}
 }
@@ -467,7 +467,7 @@ func TestApiKeyRedactedUsageReport(t *testing.T) {
 	if seenPath != "/v1/auth/key-status" || seenAuth != "Bearer typed-key" {
 		t.Fatalf("key-status request path=%q auth=%q", seenPath, seenAuth)
 	}
-	for _, want := range []string{"Aktif", "Total Panggilan", "12", "Berhasil", "11", "Gagal", "91.7%", "120", "search web", "7"} {
+	for _, want := range []string{"nyala", "total panggilan", "12", "berhasil", "11", "gagal", "91.7%", "120", "search web", "7"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report missing %q: %q", want, out)
 		}
@@ -517,7 +517,7 @@ func TestApiKeyCancelledContextPropagates(t *testing.T) {
 // hint, and a missing RhinAPI client never pretends to check anything.
 func TestApiKeyUnauthorizedAndUnconfiguredAreHonest(t *testing.T) {
 	h := newExtraHarness(t)
-	if hint := requireUsage(t, h.oe.apiKeyCmd()(context.Background(), ownerCC(h, "cekapikey"))); !strings.Contains(hint.Message, "belum aktif") {
+	if hint := requireUsage(t, h.oe.apiKeyCmd()(context.Background(), ownerCC(h, "cekapikey"))); !strings.Contains(hint.Message, "belum nyala") {
 		t.Fatalf("unconfigured hint = %q", hint.Message)
 	}
 	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -759,7 +759,7 @@ func TestRchReactsAndUsesNewsletterJID(t *testing.T) {
 		ChatJID: "c", Command: "rch", RawArgs: "🔥 fire",
 		URLs: []string{"https://whatsapp.com/channel/ABC123/456"},
 	})
-	if !strings.Contains(out, "sukses") || !strings.Contains(out, "🔥") {
+	if !strings.Contains(out, "udah react") || !strings.Contains(out, "🔥") {
 		t.Fatalf("rch reply = %q", out)
 	}
 	if h.msgr.news.reactJID != "120363000000000001@newsletter" {
@@ -921,7 +921,7 @@ func TestDelOwnerCountsEffectiveOwners(t *testing.T) {
 func TestOfflineOnlineSetsAndClearsConfig(t *testing.T) {
 	h := newExtraHarness(t)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "offline", RawArgs: "istirahat sebentar"})
-	if !strings.Contains(out, "OFFLINE") || !strings.Contains(out, "istirahat sebentar") {
+	if !strings.Contains(out, "offline") || !strings.Contains(out, "istirahat sebentar") {
 		t.Fatalf("offline reply = %q", out)
 	}
 	off := h.deps.Config.Snapshot().Cfg.Offline
@@ -969,7 +969,7 @@ func TestLinkGCAddDeleteList(t *testing.T) {
 	// delete removes it
 	del := h.reply(ingest.Envelope{ChatJID: "c", Command: "dellinkgc",
 		URLs: []string{"https://chat.whatsapp.com/AAA111"}})
-	if !strings.Contains(del, "dihapus") {
+	if !strings.Contains(del, "gua hapus") {
 		t.Fatalf("dellinkgc reply = %q", del)
 	}
 	if len(h.deps.Config.Snapshot().Cfg.GCURLs) != 0 {
@@ -1001,7 +1001,7 @@ func TestLinkGCDeleteMissingIsUsage(t *testing.T) {
 func TestLinkGCListEmpty(t *testing.T) {
 	h := newExtraHarness(t)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "listlinkgc"})
-	if !strings.Contains(out, "Tidak ada linkgroup") {
+	if !strings.Contains(out, "belum ada link grup") {
 		t.Fatalf("empty list = %q", out)
 	}
 }
@@ -1029,7 +1029,7 @@ func TestJoinGroupByInviteSeam(t *testing.T) {
 	h.deps.GroupLister = joiner
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "masuk",
 		URLs: []string{"https://chat.whatsapp.com/INVITE123"}})
-	if !strings.Contains(out, "invite grup diterima") {
+	if !strings.Contains(out, "undangan grupnya udah diterima ya.") {
 		t.Fatalf("join reply = %q", out)
 	}
 	if joiner.calls != 1 || joiner.code != "INVITE123" {
@@ -1140,7 +1140,7 @@ func TestApiKeyShowsDisabledStatus(t *testing.T) {
 		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"id":"primary","valid":true,"enabled":false,"requests":{"total":0,"success":0,"failed":0},"rate_limit":{"client_per_minute":120,"profile_per_minute":10,"max_concurrent":64}}}`), nil
 	}))
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "cekapikey"})
-	for _, want := range []string{"Dinonaktifkan", "primary", "120"} {
+	for _, want := range []string{"dimatiin", "primary", "120"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %q", want, out)
 		}

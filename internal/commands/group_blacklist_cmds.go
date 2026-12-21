@@ -28,34 +28,34 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
-		usage := "Format: " + uiCommand(prefix+"blacklist @user") + " - blacklist member & hapus pesan otomatis."
+		usage := "format: " + uiCommand(prefix+"blacklist @user") + " - blacklist member dan hapus pesannya otomatis."
 		if remove {
-			usage = "Format: " + uiCommand(prefix+"unblacklist @user") + " - cabut member dari blacklist."
+			usage = "format: " + uiCommand(prefix+"unblacklist @user") + " - cabut member dari blacklist."
 		}
 		// v1 `isMention: true`: an explicit mention is required (not a quote).
 		if len(env.MentionedJIDs) == 0 {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "Pengaturan grup belum tersedia."}
+			return &dispatch.UsageError{Message: "pengaturan grup belum siap."}
 		}
 		if d.GroupLister == nil {
-			return &dispatch.UsageError{Message: "Fitur grup belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "fitur grup belum nyala, bentar ya."}
 		}
 		// Adding needs the owner verifier to exclude configured owners; with it
 		// unavailable we fail closed (never silently add an owner).
 		if !remove && isOwnerJID == nil {
-			return &dispatch.UsageError{Message: "Verifikasi owner tidak tersedia, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "verifikasi owner belum siap, bentar ya."}
 		}
 		// Trust comes from live group metadata. The route guard lets an owner
 		// bypass BotAdminRequired, but a delete cannot happen without bot admin,
 		// so the mutation itself requires it regardless of sender.
 		detail, err := d.GroupLister.GroupInfo(ctx, env.ChatJID, env.SenderJID)
 		if err != nil {
-			return &dispatch.UsageError{Message: "Gagal baca data grup, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "data grup ga kebaca, bentar ya."}
 		}
 		if !detail.IsBotAdmin {
-			return &dispatch.UsageError{Message: "Jadikan bot admin dulu di grup ini."}
+			return &dispatch.UsageError{Message: "jadiin bot admin dulu di grup ini ya."}
 		}
 
 		// ADD validates membership; unblacklist intentionally accepts stale
@@ -65,7 +65,7 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 		if !remove {
 			list, err := d.GroupLister.GroupMembers(ctx, env.ChatJID)
 			if err != nil {
-				return &dispatch.UsageError{Message: "gagal baca member grup, coba lagi nanti."}
+				return &dispatch.UsageError{Message: "member grup ga kebaca, bentar ya."}
 			}
 			members = make(map[string]bool, len(list))
 			for _, m := range list {
@@ -100,7 +100,7 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 			// Only real 1:1 identities (phone or LID) can be blacklisted; a group
 			// JID or other server is refused, never derived from digits.
 			if !isPersonalJIDKey(key) {
-				notes = append(notes, uiItem(groupIdentityOr(m, "anggota")+" bukan JID pengguna"))
+				notes = append(notes, uiItem(groupIdentityOr(m, "anggota")+" bukan akun pengguna"))
 				continue
 			}
 			if remove {
@@ -123,7 +123,7 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 				roles = append(roles, "lu sendiri")
 			}
 			if len(roles) > 0 {
-				notes = append(notes, uiItem(fmt.Sprintf("%s tidak di-%s karena dia adalah %s",
+				notes = append(notes, uiItem(fmt.Sprintf("%s ga gua %s karena dia %s",
 					groupIdentityOr(m, "anggota"), verb, strings.Join(roles, " & "))))
 				continue
 			}
@@ -181,20 +181,20 @@ func blacklistReply(remove bool, filtered, notes []string) string {
 	switch {
 	case len(filtered) == 0:
 		if remove {
-			b.WriteString("*Tidak ada* yang dicabut dari blacklist.")
+			b.WriteString("*ga ada* yang gua cabut dari blacklist.")
 		} else {
-			b.WriteString("*Tidak ada* yang di-blacklist.")
+			b.WriteString("*ga ada* yang gua masukin ke blacklist.")
 		}
 	case remove:
-		b.WriteString("*Berhasil* menghapus dari blacklist: " + strings.Join(mentions, ", "))
+		b.WriteString("*udah gua cabut* dari blacklist: " + strings.Join(mentions, ", "))
 	default:
-		b.WriteString("*Berhasil* memblacklist: " + strings.Join(mentions, ", "))
+		b.WriteString("*udah gua masukin ke blacklist* " + strings.Join(mentions, ", "))
 	}
 	for _, n := range notes {
 		b.WriteString("\n" + n)
 	}
 	if !remove && len(filtered) > 0 {
-		b.WriteString("\n\n_Pesan apa pun dari member blacklist akan dihapus otomatis._")
+		b.WriteString("\n\n" + uiNote("pesan dari member blacklist bakal gua hapus otomatis."))
 	}
 	return b.String()
 }

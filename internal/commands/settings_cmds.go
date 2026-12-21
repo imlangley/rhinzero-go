@@ -216,7 +216,7 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if dp.Config == nil || dp.Config.Snapshot() == nil {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				"Pengaturan belum tersedia karena konfigurasi bot belum dimuat.")
+				"pengaturan bot belum siap, konfigurasinya belum dimuat. bentar ya.")
 		}
 		args := cc.Envelope.Args
 		if len(args) == 0 {
@@ -266,7 +266,7 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 			for _, cat := range setHubCategories {
 				cats = append(cats, cat.id)
 			}
-			return &dispatch.UsageError{Message: fmt.Sprintf("Pengaturan tidak dikenal. Pilihan aktif: %s.\nKategori: %s.", strings.Join(keys, ", "), strings.Join(cats, ", "))}
+			return &dispatch.UsageError{Message: fmt.Sprintf("pengaturan itu belum gua kenal nih. yang bisa dipilih: %s.\nkategori: %s.", strings.Join(keys, ", "), strings.Join(cats, ", "))}
 		}
 		if val == "" {
 			return dp.sendSettingActions(ctx, cc, *option)
@@ -309,7 +309,7 @@ var setHubCategories = []setHubCategory{
 		{key: "max_tool_rounds"}, {key: "compaction_token_threshold"},
 		{key: "max_history_tokens"}, {key: "recent_messages_after_compact"},
 	}, hint: func(string) string {
-		return "Berlaku pada giliran AI berikutnya. Model dan environment tidak berubah; 0 mengembalikan default."
+		return "kepake di giliran AI berikutnya. model dan environment tetap; 0 balikin ke default."
 	}},
 	{id: "grup", title: "Grup", items: []setHubItem{
 		{label: "Welcome/leave", key: "setwelcome"},
@@ -326,7 +326,7 @@ var setHubCategories = []setHubCategory{
 		// the row opens this category and the hint below carries the command.
 		{label: "Media menu", key: "media", opener: true},
 	}, hint: func(prefix string) string {
-		return "Pilih pengaturan di bawah. Media menu: reply atau kirim gambar/video lalu " + uiCommand(prefix+"setthumb") + "."
+		return "pilih pengaturan di bawah. buat media menu: reply atau kirim gambar/video lalu " + uiCommand(prefix+"setthumb") + "."
 	}},
 	{id: "lanjutan", title: "Lanjutan", items: []setHubItem{
 		{label: "Badword", key: "badword"},
@@ -453,7 +453,7 @@ func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) err
 	}
 	text := uiJoin(
 		uiCard("PENGATURAN", rows...),
-		uiNote("Pilih kategori di bawah."),
+		uiNote("pilih kategori di bawah."),
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		sections := make([]interactive.ListSection, 0, len(setHubCategories))
@@ -485,9 +485,9 @@ func (dp *Deps) sendSetCategory(ctx context.Context, cc *dispatch.CommandContext
 		}
 	}
 	if len(rows) == 0 {
-		return &dispatch.UsageError{Message: "Kategori ini belum punya pengaturan yang aktif di build ini."}
+		return &dispatch.UsageError{Message: "kategori ini belum punya pengaturan aktif di build ini."}
 	}
-	note := "Pilih pengaturan di bawah."
+	note := "pilih pengaturan di bawah."
 	if cat.hint != nil {
 		note = cat.hint(prefix)
 	}
@@ -510,15 +510,15 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 	example := ""
 	switch option.key {
 	case "call":
-		example = fmt.Sprintf("Contoh: %sset call block.", prefix)
+		example = "contoh: " + uiCommand(prefix+"set call block")
 	case "reactsw":
-		example = fmt.Sprintf("Contoh: %sset reactsw on <emoji1> <emoji2> atau %sset reactsw off.", prefix, prefix)
+		example = "contoh: " + uiCommand(prefix+"set reactsw on <emoji1> <emoji2>") + " atau " + uiCommand(prefix+"set reactsw off")
 	case "public":
-		example = fmt.Sprintf("Contoh: %sset public on, %sset public onlygc, atau %sset public onlyjoingc.", prefix, prefix, prefix)
+		example = "contoh: " + uiCommand(prefix+"set public on") + ", " + uiCommand(prefix+"set public onlygc") + ", atau " + uiCommand(prefix+"set public onlyjoingc")
 	case "batch":
-		example = fmt.Sprintf("Contoh: %sset batch carousel atau %sset batch album.", prefix, prefix)
+		example = "contoh: " + uiCommand(prefix+"set batch carousel") + " atau " + uiCommand(prefix+"set batch album")
 	default:
-		example = fmt.Sprintf("Contoh: %sset %s on atau %sset %s off.", prefix, option.key, prefix, option.key)
+		example = "contoh: " + uiCommand(prefix+"set "+option.key+" on") + " atau " + uiCommand(prefix+"set "+option.key+" off")
 	}
 	text := uiJoin(
 		uiCard("PENGATURAN", uiItem(uiFact(option.label, current))),
@@ -556,7 +556,7 @@ func (dp *Deps) sendAITuningPicker(ctx context.Context, cc *dispatch.CommandCont
 		uiCard("PENGATURAN AI",
 			uiItem(uiFact(option.label, current)),
 			uiItem(fmt.Sprintf("Rentang %d–%d; 0 = default.", option.min, option.max))),
-		uiNote("Berlaku pada giliran AI berikutnya. Model dan environment tidak berubah."),
+		uiNote("kepake di giliran AI berikutnya. model dan environment tetap ya."),
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		rows := make([]interactive.ListRow, 0, len(option.choices)+2)
@@ -640,15 +640,15 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 			uiCard("PESAN SEMENTARA",
 				uiItem(uiFact("Tersimpan", ephemeralLabel(cfg))),
-				uiItem("Konfigurasi disimpan, tetapi koneksi WA belum siap menerapkannya.")))
+				uiItem("udah disimpan, tapi koneksi WA belum siap buat nerapiin. pengaturan belum kepake di WhatsApp.")))
 	}
 	states := ephemeral.ScopeStates{All: triState(cfg.Ephemeral), Group: triState(cfg.EphemeralGroup), Private: triState(cfg.EphemeralPrivate)}
 	if err := dp.EphemeralToggle(ctx, states, scope, enabled); err != nil {
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			"Konfigurasi ephemeral sudah disimpan, tetapi WhatsApp belum berhasil diperbarui. Coba lagi atau hubungi owner.")
+			"pengaturan pesan sementara udah disimpan, tapi WhatsApp belum berhasil diperbarui. coba lagi bentar atau tanya owner ya.")
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-		uiCard("PESAN SEMENTARA", uiItem(fmt.Sprintf("Diperbarui: %s", ephemeralLabel(cfg)))))
+		uiCard("PESAN SEMENTARA", uiItem(uiFact("Diperbarui", ephemeralLabel(cfg)))))
 }
 
 func (dp *Deps) sendEphemeralHub(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -660,7 +660,7 @@ func (dp *Deps) sendEphemeralHub(ctx context.Context, cc *dispatch.CommandContex
 			uiFact("Grup", onOff(cfg.EphemeralGroup > 0)),
 			uiFact("Privat", onOff(cfg.EphemeralPrivate > 0)),
 		),
-		uiNote("ON memasang timer 24 jam, OFF mematikannya."),
+		uiNote("on masang timer 24 jam, off matiinnya."),
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		sections := []interactive.ListSection{
@@ -706,7 +706,7 @@ func (dp *Deps) setMenuType(ctx context.Context, cc *dispatch.CommandContext, va
 		for _, mt := range menuTypeLabels {
 			ids = append(ids, mt.id)
 		}
-		return &dispatch.UsageError{Message: usageText("tipe menu tidak dikenal", []string{prefix + "set menu default"}, ids)}
+		return &dispatch.UsageError{Message: usageText("tipe menu ga dikenal", []string{prefix + "set menu default"}, ids)}
 	}
 	if err := dp.Config.Update(func(fc *config.FileConfig) error {
 		fc.Cfg.Menu.ActiveType = value
@@ -722,7 +722,7 @@ func (dp *Deps) sendMenuTypePicker(ctx context.Context, cc *dispatch.CommandCont
 	label := menuTypeLabel(dp.activeMenuType())
 	text := uiJoin(
 		uiCard("MENU", uiFact("Aktif", label)),
-		uiNote("Pilih tipe menu di bawah."),
+		uiNote("pilih tipe menu di bawah."),
 	)
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
@@ -778,14 +778,14 @@ func (dp *Deps) setPrefix(ctx context.Context, cc *dispatch.CommandContext, valu
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 			uiCard("PENGATURAN", uiItem(uiFact("Prefix", c.label))))
 	}
-	return &dispatch.UsageError{Message: usageText("prefix tidak dikenal", []string{prefix + "set prefix .", prefix + "set prefix !?#/"}, nil)}
+	return &dispatch.UsageError{Message: usageText("prefix-nya ga dikenal", []string{prefix + "set prefix .", prefix + "set prefix !?#/"}, nil)}
 }
 
 func (dp *Deps) sendPrefixPicker(ctx context.Context, cc *dispatch.CommandContext) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	text := uiJoin(
 		uiCard("PREFIX", uiFact("Aktif", prefixLabel(cfg.Prefixes))),
-		uiNote("Pilih simbol trigger command di bawah."),
+		uiNote("pilih simbol trigger command di bawah."),
 	)
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
@@ -844,21 +844,21 @@ func (dp *Deps) setChIDFromLink(ctx context.Context, cc *dispatch.CommandContext
 	}
 	transport, ok := newsletterTransport(dp, cc)
 	if !ok {
-		return &dispatch.UsageError{Message: "adapter newsletter belum siap, butuh koneksi WA aktif. Konfigurasi tidak diubah."}
+		return &dispatch.UsageError{Message: "fitur channel belum siap karena WhatsApp belum nyambung. pengaturan lu belum berubah ya."}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	info, err := transport.NewsletterInfoByInvite(ctx, parts[1])
 	if err != nil {
-		return &dispatch.UsageError{Message: fmt.Sprintf("gagal ambil info channel: %v. Konfigurasi tidak diubah.", err)}
+		return &dispatch.UsageError{Message: "info channel belum bisa diambil. pengaturan lu belum berubah ya."}
 	}
 	jid, err := types.ParseJID(strings.TrimSpace(info.JID))
 	if err != nil || jid.Server != types.NewsletterServer || jid.User == "" {
-		return &dispatch.UsageError{Message: "layanan tidak mengembalikan id channel yang valid. Konfigurasi tidak diubah."}
+		return &dispatch.UsageError{Message: "info channel yang diterima belum valid. pengaturan lu belum berubah ya."}
 	}
 	if strings.TrimSpace(info.Name) == "" {
-		return &dispatch.UsageError{Message: "layanan tidak mengembalikan nama channel. Konfigurasi tidak diubah."}
+		return &dispatch.UsageError{Message: "nama channel belum ada. pengaturan lu belum berubah ya."}
 	}
 	serverID := 0
 	if len(parts) == 3 {
@@ -898,9 +898,9 @@ func (dp *Deps) setChIDFromQuote(ctx context.Context, cc *dispatch.CommandContex
 	}); err != nil {
 		return fmt.Errorf("set chid: %w", err)
 	}
-	note := "URL kanal tidak berubah (kirim link untuk menggantinya)."
+	note := "URL kanalnya ga berubah (kirim link kalau mau ganti)."
 	if strings.TrimSpace(keptURL) == "" {
-		note = "URL kanal masih kosong; kirim link channel untuk mengisinya."
+		note = "URL kanal masih kosong, kirim link channel buat ngisinya."
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 		uiJoin(
@@ -916,7 +916,7 @@ func (dp *Deps) sendChannelStatus(ctx context.Context, cc *dispatch.CommandConte
 	ch := &dp.Config.Snapshot().Cfg.Menu.ChID
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	if note == "" {
-		note = "Kirim " + uiCommand(prefix+"set chid <link>") + " atau reply pesan channel lalu " + uiCommand(prefix+"set chid") + "."
+		note = "kirim " + uiCommand(prefix+"set chid <link>") + " atau reply pesan channel lalu " + uiCommand(prefix+"set chid") + "."
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 		uiJoin(

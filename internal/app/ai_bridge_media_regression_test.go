@@ -240,7 +240,7 @@ func TestAIBridgeVideoEnhanceUsesQuotedVideo(t *testing.T) {
 		t.Fatalf("replies = %q, want one truthful failure line (child bubble suppressed)", replies.texts)
 	}
 	for _, text := range replies.texts {
-		if !strings.Contains(text, "direfund penuh") {
+		if !strings.Contains(text, "kredit balik penuh") {
 			t.Fatalf("reply %q does not state the real refund", text)
 		}
 		if strings.Contains(text, "test-xterm-key") || strings.Contains(text, "SECRET") {
@@ -441,7 +441,7 @@ func TestAIBridgeAudioActionsNeedLiveTranscription(t *testing.T) {
 			if len(p.reqs) != 0 {
 				t.Fatalf("AI turn ran without a transcript: %d provider calls", len(p.reqs))
 			}
-			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "direfund penuh") {
+			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "kredit balik penuh") {
 				t.Fatalf("replies = %q, want one honest transcription-failure line", replies.texts)
 			}
 			rows := bridgeLedger(t, a)
@@ -855,7 +855,7 @@ func TestAIBridgeVideoEnhanceFailureSendsOneLine(t *testing.T) {
 	if len(replies.texts) != 1 {
 		t.Fatalf("failure replies = %q, want exactly one line for one frame", replies.texts)
 	}
-	if !strings.Contains(replies.texts[0], "direfund penuh") {
+	if !strings.Contains(replies.texts[0], "kredit balik penuh") {
 		t.Fatalf("failure reply = %q, must state the real refund", replies.texts[0])
 	}
 	if rows := bridgeLedger(t, a); len(rows) != 2 || rows[0].Status != "refunded" ||
@@ -973,8 +973,8 @@ func TestAIBridgeObjectDetectionSendsCaption(t *testing.T) {
 		t.Fatalf("sent images = %d", len(images))
 	}
 	caps := sent.captionsCopy()
-	if len(caps) != 1 || !strings.Contains(caps[0], "Status: ok") || !strings.Contains(caps[0], "Label  : cat") ||
-		!strings.Contains(caps[0], "X     : 1") {
+	if len(caps) != 1 || !strings.Contains(caps[0], "- hasil: ok") || !strings.Contains(caps[0], "- nama: cat") ||
+		!strings.Contains(caps[0], "x 1") {
 		t.Fatalf("captions = %q", caps)
 	}
 	if len(replies.texts) != 0 {
@@ -1093,7 +1093,7 @@ func TestAIBridgeSSWebSendsScreenshot(t *testing.T) {
 	if images := sent.imageBytes(); len(images) != 1 || !bytes.Equal(images[0], png) {
 		t.Fatalf("sent images = %d", len(images))
 	}
-	if caps := sent.captionsCopy(); len(caps) != 1 || caps[0] != "Result " {
+	if caps := sent.captionsCopy(); len(caps) != 1 || caps[0] != "nih, screenshot dari link lu ya" {
 		t.Fatalf("captions = %q", caps)
 	}
 	if len(replies.texts) != 0 {

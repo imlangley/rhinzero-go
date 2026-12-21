@@ -112,20 +112,20 @@ func (d *documentCommands) resolveDocBytes(ctx context.Context, env ingest.Envel
 func classifyExtractErr(err error, size int) error {
 	switch {
 	case errors.Is(err, document.ErrEncrypted):
-		return &dispatch.UsageError{Message: "PDF-nya kekunci password. unlock dulu abis itu kirim lagi"}
+		return &dispatch.UsageError{Message: "pdf-nya kekunci password nih, buka kuncinya dulu terus kirim ulang ya"}
 	case errors.Is(err, document.ErrNoText):
-		return &dispatch.UsageError{Message: "PDF ini ga punya teks yang kebaca. kemungkinan scan/gambar, bukan PDF teks."}
+		return &dispatch.UsageError{Message: "pdf ini ga ada teks yang kebaca nih, kemungkinan scan/gambar bukan pdf teks"}
 	case errors.Is(err, document.ErrNotPDF):
-		return &dispatch.UsageError{Message: "ini bukan PDF valid."}
+		return &dispatch.UsageError{Message: "ini bukan pdf yang bener ya"}
 	case errors.Is(err, document.ErrEmpty):
-		return &dispatch.UsageError{Message: "file PDF-nya kosong atau ga kebaca."}
+		return &dispatch.UsageError{Message: "file pdf-nya kosong atau ga kebaca nih"}
 	case errors.Is(err, document.ErrTooLarge):
-		return &dispatch.UsageError{Message: "PDF kegedean. " +
+		return &dispatch.UsageError{Message: "pdf-nya kegedean nih. " +
 			media.SizeHint(uint64(size), document.MaxPDFBytes)}
 	case errors.Is(err, document.ErrDependencyMissing):
-		return &dispatch.UsageError{Message: "fitur baca PDF belum tersedia. hubungi owner buat mengaktifkannya."}
+		return &dispatch.UsageError{Message: "baca pdf-nya belum aktif nih, bilang owner ya buat ngaktifinnya"}
 	case errors.Is(err, document.ErrRange):
-		return &dispatch.UsageError{Message: "range halaman PDF ga valid."}
+		return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya"}
 	default:
 		return fmt.Errorf("document: %w", err)
 	}
@@ -137,7 +137,7 @@ func classifyExtractErr(err error, size int) error {
 // automatic docask scan/rank path.
 func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, data []byte, name, mime string, rng *document.PageRange, question string) (document.Result, error) {
 	if !document.IsPDFDocument(mime, name, data) {
-		return document.Result{}, &dispatch.UsageError{Message: "file ini bukan PDF yang support dibaca."}
+		return document.Result{}, &dispatch.UsageError{Message: "file ini bukan pdf yang bisa gua baca ya"}
 	}
 	// Magic-check the real bytes too: a .pdf name with non-PDF bytes must not
 	// reach the extractor (task: InputPDF must magic validate before extract).
@@ -180,7 +180,7 @@ func (d *documentCommands) sendText(ctx context.Context, cc *dispatch.CommandCon
 	}
 	doc, ok := d.deps.Media.(DocumentMessenger)
 	if !ok {
-		return &dispatch.UsageError{Message: "hasilnya kepanjangan buat dikirim sebagai pesan, dan fitur kirim dokumen belum aktif di chat ini."}
+		return &dispatch.UsageError{Message: "hasilnya kepanjangan buat jadi pesan nih, dan kirim dokumennya belum bisa di chat ini"}
 	}
 	fileName := document.SanitizeMeta(baseName, "pdf") + ".txt"
 	if err := doc.SendDocument(ctx, env.ChatJID, env.MessageID, fileName, "text/plain", []byte(text)); err != nil {
@@ -196,7 +196,7 @@ func (d *documentCommands) docInfo() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if !documentPresent(env) {
-			return &dispatch.UsageError{Message: "rhin bakal cek info dokumen yang lu reply\n\ncara pake:\n- .docinfo (reply dokumen)\n- .fileinfo (reply dokumen)"}
+			return &dispatch.UsageError{Message: "gua bakal cek info dokumen dari reply lu ya\n\ncara pake:\n" + uiItem(uiCommand(".docinfo")+" (reply dokumen)") + "\n" + uiItem(uiCommand(".fileinfo")+" (reply dokumen)")}
 		}
 		name, mime, size := documentMeta(env)
 		// isPdf prefers the real bytes; when the download is unavailable the
@@ -221,16 +221,16 @@ func (d *documentCommands) pdfText() dispatch.HandlerFunc {
 		env := cc.Envelope
 		rng, err := document.ParsePageRange(env.RawArgs)
 		if err != nil {
-			return &dispatch.UsageError{Message: "range halaman PDF ga valid."}
+			return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya"}
 		}
 		if !documentPresent(env) {
-			return &dispatch.UsageError{Message: "rhin bakal extract teks dari PDF yang lu reply\n\ncara pake:\n- .pdftext 23-30 (reply PDF)\n- .readpdf hal 23-30 (reply PDF)"}
+			return &dispatch.UsageError{Message: "gua bakal ambil teks dari pdf reply lu ya\n\ncara pake:\n" + uiItem(uiCommand(".pdftext 23-30")+" (reply pdf)") + "\n" + uiItem(uiCommand(".readpdf hal 23-30")+" (reply pdf)")}
 		}
 		data, derr := d.resolveDocBytes(ctx, env)
 		if derr != nil {
 			// Adapter absent is a usage hint; a real download error is not.
 			if d.deps == nil || d.deps.DownloadMedia == nil {
-				return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
+				return &dispatch.UsageError{Message: "gua belum bisa ngambil dokumennya nih, bentar ya"}
 			}
 			return derr
 		}
@@ -252,22 +252,22 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		env := cc.Envelope
 		rawQuestion, rng, aerr := document.SplitDocAskArgs(env.RawArgs)
 		if aerr != nil {
-			return &dispatch.UsageError{Message: "range halaman PDF ga valid."}
+			return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya"}
 		}
 		question, verr := document.ValidateQuestion(rawQuestion)
 		if verr != nil {
 			return &dispatch.UsageError{Message: verr.Error()}
 		}
 		if !documentPresent(env) {
-			return &dispatch.UsageError{Message: "reply PDF lalu tanya isi dokumennya\n\ncara pake:\n- .docask 23-30|ringkas isi dokumen ini (reply PDF)\n- .askpdf hal 23-30 apa poin pentingnya? (reply PDF)"}
+			return &dispatch.UsageError{Message: "reply pdf-nya dulu terus tanya isinya ya\n\ncara pake:\n" + uiItem(uiCommand(".docask 23-30|ringkas isi dokumen ini")+" (reply pdf)") + "\n" + uiItem(uiCommand(".askpdf hal 23-30 apa poin pentingnya?")+" (reply pdf)")}
 		}
 		if d.deps == nil || d.deps.AI == nil || d.deps.AI.Provider == nil || d.deps.AI.DB == nil || d.deps.AI.Tools == nil {
-			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya"}
+			return &dispatch.UsageError{Message: "AI-nya lagi ga bisa dipakai nih, bentar ya"}
 		}
 		data, derr := d.resolveDocBytes(ctx, env)
 		if derr != nil {
 			if d.deps == nil || d.deps.DownloadMedia == nil {
-				return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
+				return &dispatch.UsageError{Message: "gua belum bisa ngambil dokumennya nih, bentar ya"}
 			}
 			return derr
 		}
@@ -300,13 +300,13 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		})
 		if rerr != nil {
 			if errors.Is(rerr, pel.ErrEmptyCompletion) {
-				return &dispatch.UsageError{Message: "ga dapet jawaban dari AI, coba lagi"}
+				return &dispatch.UsageError{Message: "gua belum dapet jawabannya nih, ulang pertanyaannya ya"}
 			}
 			return aiConfigError(fmt.Errorf("document: docask completion: %w", rerr))
 		}
 		answer := strings.TrimSpace(result.Text)
 		if answer == "" {
-			return &dispatch.UsageError{Message: "ga dapet jawaban dari AI, coba lagi"}
+			return &dispatch.UsageError{Message: "gua belum dapet jawabannya nih, ulang pertanyaannya ya"}
 		}
 		ctx = resultRefContext(ctx, "document_analysis", answer, "")
 		return d.sendText(ctx, cc, answer, name)

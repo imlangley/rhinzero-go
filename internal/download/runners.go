@@ -257,13 +257,14 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		args = append(args, "--proxy", opts.ProxyURL)
 	}
 	if isYouTube {
-		// v1 exposes YTDLP_YOUTUBE_CLIENT as the full extractor-args value;
-		// the default keeps the v1 client list.
-		clientArgs := strings.TrimSpace(os.Getenv("YTDLP_YOUTUBE_CLIENT"))
-		if clientArgs == "" {
-			clientArgs = "youtube:player_client=android,web,web_safari"
+		// Only an explicit operator override forces a client list. yt-dlp
+		// 2026.12.12's own selection works with the cookie jar, while forcing
+		// v1's old android,web,web_safari list with cookies returns only
+		// storyboards (2026-12-21 production evidence), so no media format is
+		// ever available. Let yt-dlp choose unless YTDLP_YOUTUBE_CLIENT is set.
+		if clientArgs := strings.TrimSpace(os.Getenv("YTDLP_YOUTUBE_CLIENT")); clientArgs != "" {
+			args = append(args, "--extractor-args", clientArgs)
 		}
-		args = append(args, "--extractor-args", clientArgs)
 	}
 
 	switch {
@@ -277,8 +278,8 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 	case isYouTube:
 		args = append(args,
 			"-f", fmt.Sprintf(
-				"b[ext=mp4][height<=%d]/bv*[ext=mp4][height<=%d]+ba[ext=m4a]/best[height<=%d]/best",
-				maxHeight, maxHeight, maxHeight),
+				"bv*[ext=mp4][vcodec^=avc1][height<=%d]+ba[ext=m4a]/bv*[ext=mp4][height<=%d]+ba[ext=m4a]/bv*[height<=%d]+ba/b[height<=%d]/best",
+				maxHeight, maxHeight, maxHeight, maxHeight),
 			"--merge-output-format", "mp4",
 			"--fixup", "never",
 		)

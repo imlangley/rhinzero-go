@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"html"
-	"strconv"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -16,10 +15,24 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
 
-// providerFailureNote turns a provider/transport error into a safe FailureNote.
-// Usage errors, size errors and already-authored notes are left untouched so
-// the dispatcher's existing refund/hint precedence never regresses.
-func providerFailureNote(subject string, err error) error {
+// Persona failure lines keep plain-command errors in the same casual voice as
+// .rhin; internal causes stay in logs, never in the user-facing note.
+const (
+	personaOutageNote      = "otak gua lagi ga nyambung, coba lagi bentar ya."
+	personaBusyNote        = "lagi rame banget nih, coba lagi bentar ya."
+	personaUnsupportedNote = "yang ini belum bisa gua lakuin, maaf ya."
+	personaBadInputNote    = "permintaannya ga kebaca nih, coba cek lagi ya."
+	personaNotFoundNote    = "datanya ga ketemu nih, coba yang lain ya."
+	personaNoDataNote      = "datanya lagi ga beres nih, coba lagi bentar ya."
+	personaUploadNote      = "upload medianya gagal nih, coba lagi bentar ya."
+)
+
+// providerFailureNote turns a provider/transport error into the same in-persona
+// failure note .rhin uses: no HTTP status, provider name or hidden-detail
+// wording reaches the user, while the typed cause stays wrapped for logs and
+// errors.Is/As. Usage, size and canceled causes are left untouched so the
+// dispatcher precedence never regresses.
+func providerFailureNote(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -38,33 +51,24 @@ func providerFailureNote(subject string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	if strings.TrimSpace(subject) == "" {
-		subject = "permintaan"
-	}
-	message := subject + " gagal: layanan sedang bermasalah, coba lagi nanti."
+	message := personaOutageNote
 	lower := strings.ToLower(err.Error())
-	if strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") {
-		message = subject + " gagal: koneksi ke layanan timeout, coba lagi nanti."
-	} else if strings.Contains(lower, "429") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "rate limit") {
-		message = subject + " gagal: layanan sedang membatasi permintaan, coba lagi sebentar."
+	if strings.Contains(lower, "429") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "rate limit") {
+		message = personaBusyNote
 	}
 	var apiErr *rhinapi.Error
 	if errors.As(err, &apiErr) {
 		switch {
 		case apiErr.Status == 429 || apiErr.Code == "rate_limited":
-			message = subject + " gagal: layanan sedang membatasi permintaan, coba lagi sebentar."
+			message = personaBusyNote
 		case apiErr.Code == "unsupported_capability" || apiErr.Code == "unsupported":
-			message = subject + " gagal: fitur ini belum didukung layanan."
+			message = personaUnsupportedNote
 		case apiErr.Status == 400:
-			message = subject + " gagal: permintaan ditolak layanan (parameter atau format tidak didukung)."
+			message = personaBadInputNote
 		case apiErr.Status == 404 || apiErr.Code == "not_found":
-			message = subject + " gagal: data tidak ditemukan di layanan."
+			message = personaNotFoundNote
 		case apiErr.Code == "upstream_invalid":
-			message = subject + " gagal: data dari sumber belum tersedia atau tidak sesuai, coba lagi nanti."
-		case apiErr.Status >= 500:
-			message = subject + " gagal: layanan sedang bermasalah (HTTP " + strconv.Itoa(apiErr.Status) + "), coba lagi nanti."
-		case apiErr.Status == 0:
-			message = subject + " gagal: layanan tidak bisa dihubungi, coba lagi nanti."
+			message = personaNoDataNote
 		}
 	}
 	return &dispatch.FailureNote{Note: message, Err: err, ExplainNoop: true}
@@ -97,12 +101,7 @@ func uploadFailureNote(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	message := "upload media gagal: layanan penyimpanan sementara sedang bermasalah, coba lagi nanti."
-	var apiErr *rhinapi.Error
-	if errors.As(err, &apiErr) && apiErr.Status >= 400 {
-		message = "upload media gagal: layanan penyimpanan sementara sedang bermasalah (HTTP " + strconv.Itoa(apiErr.Status) + "), coba lagi nanti."
-	}
-	return &dispatch.FailureNote{Note: message, Err: err, ExplainNoop: true}
+	return &dispatch.FailureNote{Note: personaUploadNote, Err: err, ExplainNoop: true}
 }
 
 // decodeProviderText turns HTML entities from upstream text into display text

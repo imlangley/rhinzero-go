@@ -85,6 +85,7 @@ type apiRawItem struct {
 	url      string
 	format   string
 	quality  string
+	size     int64
 	required string
 }
 
@@ -100,6 +101,7 @@ type apiDownloadMedia struct {
 	Quality string `json:"quality"`
 	Format  string `json:"format"`
 	URL     string `json:"url"`
+	Size    any    `json:"size"`
 }
 
 // apiPlatformParam maps the bot's platform identity onto RhinAPI's
@@ -135,9 +137,11 @@ func APIPlatformSupported(platform Platform) bool {
 }
 
 // Resolve fetches one canonical download.social result through RhinAPI and
-// materializes every returned media item into dir in canonical order. requested
-// selects YouTube's mp4 vs mp3 format; other platforms do not send format.
-func (c APIClient) Resolve(ctx context.Context, raw string, platform Platform, requested MediaMode, dir string) (APIResult, error) {
+// materializes the returned media. single selects one best item for the
+// requested mode (video/audio requests); false keeps the full gallery/mixed
+// list. requested also selects YouTube's mp4 vs mp3 format; other platforms do
+// not send format.
+func (c APIClient) Resolve(ctx context.Context, raw string, platform Platform, requested MediaMode, single bool, dir string) (APIResult, error) {
 	svcPlatform, ok := apiPlatformParam(platform)
 	if !ok {
 		return APIResult{}, fmt.Errorf("%w: %s", ErrAPINoEndpoint, platform)
@@ -171,6 +175,7 @@ func (c APIClient) Resolve(ctx context.Context, raw string, platform Platform, r
 			rawItems[i].required = requiredFormat
 		}
 	}
+	rawItems = selectAPIRawItems(rawItems, requested, requiredFormat, single)
 	result, err := c.materialize(ctx, platform, rawItems, mediaMeta, dir)
 	if err != nil {
 		return APIResult{}, err
@@ -220,6 +225,7 @@ func parseAPIDownload(data apiDownloadData, platform Platform, provider string) 
 			url:     u,
 			format:  apiNormalizeFormat(m.Format),
 			quality: strings.TrimSpace(m.Quality),
+			size:    apiItemSize(m.Size),
 		})
 	}
 	if len(rawItems) == 0 {

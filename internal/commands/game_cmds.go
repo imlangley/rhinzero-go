@@ -64,7 +64,7 @@ func (dp *Deps) gameCmd() dispatch.HandlerFunc {
 			if r := []rune(shown); len(r) > 30 {
 				shown = string(r[:30])
 			}
-			return &dispatch.UsageError{Message: fmt.Sprintf("Game tidak dikenal: %q. Ketik %s untuk daftar.",
+			return &dispatch.UsageError{Message: fmt.Sprintf("gua ga kenal game %q nih. ketik %s buat lihat daftarnya.",
 				shown, uiCommand(prefix+"game"))}
 		}
 		if dp.GameRenderer == nil {

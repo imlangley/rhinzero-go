@@ -452,7 +452,7 @@ func TestBroadcastNoValidGroupsIsUsage(t *testing.T) {
 		t.Fatalf("draft: %v", err)
 	}
 	hint := requireUsage(t, h.runArgs("mode chat"))
-	if !strings.Contains(hint.Message, "Tidak ada group valid") {
+	if !strings.Contains(hint.Message, "ga ada grup yang bisa dipilih") {
 		t.Fatalf("no-groups hint = %q", hint.Message)
 	}
 }
@@ -487,7 +487,7 @@ func TestBroadcastGroupListRateLimitIsUsageHint(t *testing.T) {
 		t.Fatalf("draft: %v", err)
 	}
 	hint := requireUsage(t, h.runArgs("mode chat"))
-	if !strings.Contains(hint.Message, "membatasi daftar grup") {
+	if !strings.Contains(hint.Message, "ngebatesin daftar grup") {
 		t.Fatalf("rate-limit hint = %q", hint.Message)
 	}
 	if got := h.lister.callCount(); got != 1 {
@@ -565,7 +565,7 @@ func TestBroadcastCancelDropsDraft(t *testing.T) {
 	if err := h.runArgs("batal"); err != nil {
 		t.Fatalf("batal: %v", err)
 	}
-	if !strings.Contains(h.msgr.lastReply(t), "dibatalin") {
+	if !strings.Contains(h.msgr.lastReply(t), "batalin") {
 		t.Fatalf("cancel reply = %q", h.msgr.lastReply(t))
 	}
 	if _, ok := h.state.get(broadcastTestKey(), h.now); ok {
@@ -600,7 +600,7 @@ func TestBroadcastDryRunSendsNothing(t *testing.T) {
 	}
 
 	hint := requireUsage(t, h.runArgs("confirm y"))
-	if !strings.Contains(hint.Message, "Ga ada pesan yang dikirim") {
+	if !strings.Contains(hint.Message, "ga ada pesan yang dikirim") {
 		t.Fatalf("dry-run body = %q", hint.Message)
 	}
 	if got := len(h.msgr.sent()); got != 0 {
@@ -772,7 +772,7 @@ func TestBroadcastRejectsViewOnceAndEphemeral(t *testing.T) {
 			env.Media = ingest.MediaInfo{Kind: ingest.MediaImage}
 			env.Raw = leaf
 			hint := requireUsage(t, h.run(env))
-			if !strings.Contains(hint.Message, "view-once/ephemeral") {
+			if !strings.Contains(hint.Message, "sekali lihat atau sementara") {
 				t.Fatalf("replay hint = %q", hint.Message)
 			}
 			if h.lister.callCount() != 0 || len(h.msgr.sent()) != 0 {
@@ -797,7 +797,7 @@ func TestBroadcastHourlyCapRefusesWholeBatch(t *testing.T) {
 	h.reachConfirm("halo")
 
 	hint := requireUsage(t, h.runArgs("confirm y"))
-	if !strings.Contains(hint.Message, "Batas kirim per jam") {
+	if !strings.Contains(hint.Message, "batas kirim per jam") {
 		t.Fatalf("rate-limit body = %q", hint.Message)
 	}
 	if got := len(h.msgr.sent()); got != 0 {
@@ -880,10 +880,10 @@ func TestBroadcastCancellationStopsRemainingTargets(t *testing.T) {
 		t.Fatalf("sends after cancel = %d, want 1", got)
 	}
 	usage := requireUsage(t, err)
-	if !strings.Contains(usage.Message, "berhasil: 1") {
+	if !strings.Contains(usage.Message, "udah kekirim: 1") {
 		t.Fatalf("report must count only the ACKed send:\n%s", usage.Message)
 	}
-	if !strings.Contains(usage.Message, "tidak terkirim: 3") {
+	if !strings.Contains(usage.Message, "kelewat: 3") {
 		t.Fatalf("report must state the unsent remainder:\n%s", usage.Message)
 	}
 	if !errors.Is(err, context.Canceled) {
@@ -906,7 +906,7 @@ func TestBroadcastFailuresCountOnlyAckSuccess(t *testing.T) {
 	if got := len(h.msgr.sent()); got != 2 {
 		t.Fatalf("ACKed sends = %d, want 2", got)
 	}
-	if !strings.Contains(usage.Message, "berhasil: 2") || !strings.Contains(usage.Message, "gagal: 1") {
+	if !strings.Contains(usage.Message, "udah kekirim: 2") || !strings.Contains(usage.Message, "ga kekirim: 1") {
 		t.Fatalf("report must be truthful and partial:\n%s", usage.Message)
 	}
 	// A partial batch is consumed once: the frame is a UsageError (served), so
@@ -944,7 +944,7 @@ func TestBroadcastRetriesOnlyProvablyPreSendFailure(t *testing.T) {
 		if got := len(h.msgr.sent()); got != 1 {
 			t.Fatalf("ACKed sends = %d, want 1", got)
 		}
-		if report := h.msgr.lastReply(t); !strings.Contains(report, "berhasil: 1") || !strings.Contains(report, "gagal: 0") {
+		if report := h.msgr.lastReply(t); !strings.Contains(report, "udah kekirim: 1") || !strings.Contains(report, "ga kekirim: 0") {
 			t.Fatalf("report = %s", report)
 		}
 	})
@@ -960,7 +960,7 @@ func TestBroadcastRetriesOnlyProvablyPreSendFailure(t *testing.T) {
 		if n := h.msgr.attempts(target); n != 1 {
 			t.Fatalf("timeout attempts = %d, want 1 (ambiguous, never retried)", n)
 		}
-		if !strings.Contains(usage.Message, "timeout") {
+		if !strings.Contains(usage.Message, "kelamaan") {
 			t.Fatalf("report should name the timeout:\n%s", usage.Message)
 		}
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -998,7 +998,7 @@ func TestBroadcastLargeTargetNeedsSecondConfirm(t *testing.T) {
 	if got := len(h.msgr.sent()); got != broadcastLargeConfirm+1 {
 		t.Fatalf("sends = %d, want %d", got, broadcastLargeConfirm+1)
 	}
-	if report := h.msgr.lastReply(t); !strings.Contains(report, "berhasil: 51") {
+	if report := h.msgr.lastReply(t); !strings.Contains(report, "udah kekirim: 51") {
 		t.Fatalf("report = %s", report)
 	}
 }
@@ -1113,7 +1113,7 @@ func TestBroadcastSWGCModeIsNotFaked(t *testing.T) {
 		t.Fatalf("draft: %v", err)
 	}
 	hint := requireUsage(t, h.runArgs("mode swgc"))
-	if !strings.Contains(hint.Message, "belum tersedia") {
+	if !strings.Contains(hint.Message, "belum bisa dipake") {
 		t.Fatalf("swgc hint = %q", hint.Message)
 	}
 	if h.lister.callCount() != 0 || len(h.msgr.sent()) != 0 {
@@ -1680,7 +1680,7 @@ func TestBroadcastRejectsNestedAndExpiringReplay(t *testing.T) {
 			env.Media = ingest.MediaInfo{Kind: ingest.MediaImage}
 			env.Raw = raw
 			hint := requireUsage(t, h.run(env))
-			if !strings.Contains(hint.Message, "view-once/ephemeral") {
+			if !strings.Contains(hint.Message, "sekali lihat atau sementara") {
 				t.Fatalf("replay hint = %q", hint.Message)
 			}
 			if h.lister.callCount() != 0 || len(h.msgr.sent()) != 0 {
@@ -1703,7 +1703,7 @@ func TestBroadcastQuoteTextReplayRefused(t *testing.T) {
 		}},
 	}
 	hint := requireUsage(t, h.run(env))
-	if !strings.Contains(hint.Message, "view-once/ephemeral") {
+	if !strings.Contains(hint.Message, "sekali lihat atau sementara") {
 		t.Fatalf("quote-text replay hint = %q", hint.Message)
 	}
 	if h.lister.callCount() != 0 || len(h.msgr.sent()) != 0 {

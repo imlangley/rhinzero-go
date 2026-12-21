@@ -36,8 +36,8 @@ func TestRhinAPIUploadFailureNamesUploadPhaseWithoutAttribution(t *testing.T) {
 	if !errors.As(err, &note) {
 		t.Fatalf("err = %v, want FailureNote", err)
 	}
-	if !strings.Contains(note.Note, "upload media gagal") || !strings.Contains(note.Note, "HTTP 503") {
-		t.Fatalf("note = %q, want upload phase + HTTP status", note.Note)
+	if note.Note != personaUploadNote || strings.Contains(note.Note, "HTTP") {
+		t.Fatalf("note = %q, want the persona upload note without HTTP status", note.Note)
 	}
 	var apiErr *rhinapi.Error
 	if !errors.As(err, &apiErr) || apiErr.Status != 503 {
@@ -48,13 +48,13 @@ func TestRhinAPIUploadFailureNamesUploadPhaseWithoutAttribution(t *testing.T) {
 }
 
 func TestRhinAPIPickerNestedFailureUsesChildNote(t *testing.T) {
-	child := &dispatch.FailureNote{Note: "proses media gagal: layanan sedang bermasalah (HTTP 503), coba lagi nanti.", Err: errors.New("maker.image: 503")}
+	child := &dispatch.FailureNote{Note: personaOutageNote, Err: errors.New("maker.image: 503")}
 	err := rhinapiPickActionFailure(dispatch.NestedInvocation{Command: "canvas", RawArgs: "kiss"}, child)
 	var note *dispatch.FailureNote
 	if !errors.As(err, &note) {
 		t.Fatalf("err = %v, want FailureNote", err)
 	}
-	for _, want := range []string{"aksi `canvas kiss` gagal", "layanan sedang bermasalah"} {
+	for _, want := range []string{"aksi `canvas kiss` gagal", personaOutageNote} {
 		if !strings.Contains(note.Note, want) {
 			t.Fatalf("note = %q, want %q", note.Note, want)
 		}
@@ -84,7 +84,7 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		{"berita fields only", []string{"cnn"}, `{"source":"cnn","items":[{"title":"Judul Lain","url":"https://example.com/other","fields":{"published_at":"19 Desember 2026","summary":"Isi ringkasan."}}]}`,
 			[]string{"Judul Lain", "19 Desember 2026", "Isi ringkasan.", "https://example.com/other"}, []string{"published_at", "summary:", "provider:"}},
 		{"berita date type", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","date":"19 Desember 2026","type":"News","fields":{"published_at":"19 Desember 2026"}}]}`,
-			[]string{"Judul Kompas", "19 Desember 2026 · News", "Ringkasan tidak disertakan"}, []string{"Tanggal tidak disertakan", "published_at"}},
+			[]string{"Judul Kompas", "19 Desember 2026 · News", "ringkasannya belum disertakan"}, []string{"tanggalnya belum disertakan", "published_at"}},
 		{"tv live", []string{"antv"}, `{"items":[{"title":"Sinema Spesial Horor : Tumbal 97","fields":{"program":"Sinema Spesial Horor : Tumbal 97","time":"00:00WIB"}}]}`,
 			[]string{"Sinema Spesial Horor : Tumbal 97", "Tayang: 00:00 WIB"}, []string{"program:", "time:", "Acara:", "00:00WIB"}},
 		{"tv program", []string{"antv"}, `{"items":[{"title":"Jadwal Malam","fields":{"program":"Sinema Spesial","time":"20:00"}}]}`,
@@ -215,7 +215,7 @@ func TestRhinAPIInfoIslamiDoaRejectsNumericIDAndListsCategories(t *testing.T) {
 		t.Fatalf("islami doa list: %v", err)
 	}
 	joined := strings.Join(reply.replies, "\n")
-	for _, want := range []string{"Doa Keseharian", "Doa Bangun Tidur", "Pilih kategori untuk melihat detail."} {
+	for _, want := range []string{"Doa Keseharian", "Doa Bangun Tidur", "pilih kategori buat lihat detailnya ya"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("islami doa list missing %q:\n%s", want, joined)
 		}
@@ -275,7 +275,7 @@ func TestRhinAPIInfoIslamiCategorySelectorAndDetailIDs(t *testing.T) {
 	seen = nil
 	err := infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "hizib"}, &pickerTestMessenger{}, false)
 	var note *dispatch.FailureNote
-	if !errors.As(err, &note) || !strings.Contains(note.Note, "detail wirid belum tersedia dari sumber") || strings.Contains(note.Note, "HTTP 502") {
+	if !errors.As(err, &note) || !strings.Contains(note.Note, "detail wirid belum bisa diambil") || strings.Contains(note.Note, "HTTP 502") {
 		t.Fatalf("islami wirid hizib err = %v, want honest detail-unavailable FailureNote", err)
 	}
 	if len(seen) != 2 || seen[0] != "wirid:" || seen[1] != "wirid:hizib" {
@@ -292,7 +292,7 @@ func TestRhinAPIInfoIslamiCategorySelectorAndDetailIDs(t *testing.T) {
 	seen = nil
 	err = infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "hizib503"}, &pickerTestMessenger{}, false)
 	var note503 *dispatch.FailureNote
-	if !errors.As(err, &note503) || !strings.Contains(note503.Note, "detail wirid belum tersedia dari sumber") || strings.Contains(note503.Note, "HTTP 503") {
+	if !errors.As(err, &note503) || !strings.Contains(note503.Note, "detail wirid belum bisa diambil") || strings.Contains(note503.Note, "HTTP 503") {
 		t.Fatalf("islami wirid hizib503 err = %v, want same honest detail-unavailable FailureNote", err)
 	}
 	if len(seen) != 2 || seen[0] != "wirid:" || seen[1] != "wirid:hizib503" {
@@ -307,7 +307,7 @@ func TestRhinAPIInfoIslamiCategorySelectorAndDetailIDs(t *testing.T) {
 	seen = nil
 	err = infoTestCall(t, context.Background(), router, "islami", []string{"wirid", "tidak-ada"}, &pickerTestMessenger{}, false)
 	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak ditemukan") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "ga ketemu") {
 		t.Fatalf("islami wirid unknown err = %v, want not-found hint", err)
 	}
 	if len(seen) != 1 || seen[0] != "wirid:" {
@@ -337,14 +337,14 @@ func TestRhinAPIInfoNewsMissingDateSummaryStatedHonestly(t *testing.T) {
 		{
 			"antara no date summary", "antara",
 			`{"data":{"source":"antara","items":[{"title":"Judul Antara","url":"https://example.com/a","poster":"https://example.com/p.jpg"}]}}`,
-			[]string{"Judul Antara", "https://example.com/a", "Tanggal tidak disertakan", "Ringkasan tidak disertakan"},
+			[]string{"Judul Antara", "https://example.com/a", "tanggalnya belum disertakan", "ringkasannya belum disertakan"},
 			[]string{"Ringkasan:", "Tanggal:"},
 		},
 		{
 			"kompas date only", "kompas",
 			`{"data":{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","fields":{"published_at":"19 Desember 2026"}}]}}`,
-			[]string{"Judul Kompas", "19 Desember 2026", "Ringkasan tidak disertakan"},
-			[]string{"Tanggal tidak disertakan"},
+			[]string{"Judul Kompas", "19 Desember 2026", "ringkasannya belum disertakan"},
+			[]string{"tanggalnya belum disertakan"},
 		},
 		{
 			"antara article utm stripped", "antara",
@@ -425,7 +425,7 @@ func TestRhinAPIInfoInteractiveLongNewsAndIslamiCategories(t *testing.T) {
 	}
 	doaMsg := sender.sent[1].msg
 	doaText := nativeBody(t, doaMsg)
-	if utf8Len(doaText) > 900 || !strings.Contains(doaText, "Pilih kategori untuk melihat detail.") {
+	if utf8Len(doaText) > 900 || !strings.Contains(doaText, "pilih kategori buat lihat detailnya ya") {
 		t.Fatalf("islami doa body len=%d body=%q", utf8Len(doaText), doaText)
 	}
 	if rows := nativeListRowIDs(t, doaMsg); len(rows) != 10 {
@@ -435,10 +435,10 @@ func TestRhinAPIInfoInteractiveLongNewsAndIslamiCategories(t *testing.T) {
 
 func TestRhinAPIProviderFailureNoteUnsupportedIsHonest(t *testing.T) {
 	apiErr := &rhinapi.Error{Status: http.StatusBadRequest, Code: "unsupported_capability"}
-	err := providerFailureNote("proses media", apiErr)
+	err := providerFailureNote(apiErr)
 	var note *dispatch.FailureNote
-	if !errors.As(err, &note) || !strings.Contains(note.Note, "belum didukung layanan") {
-		t.Fatalf("err = %v, want honest unsupported FailureNote", err)
+	if !errors.As(err, &note) || note.Note != personaUnsupportedNote {
+		t.Fatalf("err = %v, want persona unsupported FailureNote", err)
 	}
 	var gotErr *rhinapi.Error
 	if !errors.As(err, &gotErr) || gotErr.Status != http.StatusBadRequest {
@@ -450,10 +450,10 @@ func TestRhinAPIProviderFailureNoteUnsupportedIsHonest(t *testing.T) {
 
 func TestRhinAPIProviderFailureNoteUpstreamInvalidIsHonest(t *testing.T) {
 	apiErr := &rhinapi.Error{Status: http.StatusBadGateway, Code: "upstream_invalid"}
-	err := providerFailureNote("berita", apiErr)
+	err := providerFailureNote(apiErr)
 	var note *dispatch.FailureNote
-	if !errors.As(err, &note) || !strings.Contains(note.Note, "belum tersedia atau tidak sesuai") || strings.Contains(note.Note, "HTTP 502") {
-		t.Fatalf("err = %v, want honest upstream_invalid FailureNote", err)
+	if !errors.As(err, &note) || note.Note != personaNoDataNote || strings.Contains(note.Note, "HTTP") {
+		t.Fatalf("err = %v, want honest persona upstream_invalid FailureNote", err)
 	}
 	var gotErr *rhinapi.Error
 	if !errors.As(err, &gotErr) || gotErr.Code != "upstream_invalid" {
@@ -470,7 +470,7 @@ func TestRhinAPIInfoNewsUnavailableChannelHonest(t *testing.T) {
 	}))
 	err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "berita", []string{"jkt48"}, &pickerTestMessenger{}, false)
 	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "kanal berita ini tidak tersedia") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "kanal beritanya ga ada") {
 		t.Fatalf("berita 404 err = %v, want honest channel-unavailable hint", err)
 	}
 	assertNoProviderAttribution(t, usage.Message)
@@ -567,7 +567,7 @@ func TestRhinAPIWhatMusicUnknownIsHonest(t *testing.T) {
 	cc := h.cc("whatmusic", ingest.MediaAudio, "")
 	err := h.m.whatMusicCmd()(context.Background(), cc)
 	var note *dispatch.FailureNote
-	if !errors.As(err, &note) || !strings.Contains(note.Note, "belum kedetect") {
+	if !errors.As(err, &note) || !strings.Contains(note.Note, "belum nangkep lagunya") {
 		t.Fatalf("whatmusic unknown err = %v, want honest not-detected note", err)
 	}
 	if len(h.msgr.replies) != 0 {

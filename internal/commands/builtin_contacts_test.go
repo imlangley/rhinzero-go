@@ -142,7 +142,7 @@ func TestBuildOwnerContactsVcardInjection(t *testing.T) {
 // dikonfigurasi" when neither menu.ownerContacts nor FileConfig.Owner is set.
 func TestOwnerContactsNoConfig(t *testing.T) {
 	h := newHarness(t)
-	if got := h.reply(t, "own-no-cfg", userJID, "owner"); !strings.Contains(got, "kontak owner belum dikonfigurasi") {
+	if got := h.reply(t, "own-no-cfg", userJID, "owner"); !strings.Contains(got, "kontak owner belum diatur") {
 		t.Fatalf("owner reply = %q, want no-config message", got)
 	}
 }

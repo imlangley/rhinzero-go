@@ -236,7 +236,7 @@ func RegisterRhinAPIResearchCommands(reg *dispatch.Registry, deps *Deps) error {
 		specs = append(specs, dispatch.RouteSpec{
 			Name:         target.command,
 			Category:     "profil",
-			Description:  "Profil publik " + target.label,
+			Description:  "cek profil publik " + target.label,
 			FreeMenuArgs: []string{""},
 			Handler:      rhinapiStalkTargetHandler(deps, target),
 		})
@@ -264,14 +264,14 @@ func rhinapiStalkUsage(prefix string, target rhinapiStalkTarget) string {
 
 func rhinapiResearchClient(deps *Deps) (*rhinapi.Client, error) {
 	if deps == nil || deps.RhinAPI == nil {
-		return nil, &dispatch.UsageError{Message: "Layanan belum tersedia."}
+		return nil, &dispatch.UsageError{Message: "layanannya belum nyala nih, coba lagi bentar ya."}
 	}
 	return deps.RhinAPI, nil
 }
 
 func rhinapiResearchPicker(deps *Deps) (*RhinAPIPicker, error) {
 	if deps == nil || deps.RhinAPIPicker == nil {
-		return nil, &dispatch.UsageError{Message: "Menu pilihan belum tersedia."}
+		return nil, &dispatch.UsageError{Message: "menu pilihannya belum nyala nih, coba lagi bentar ya."}
 	}
 	return deps.RhinAPIPicker, nil
 }
@@ -294,12 +294,12 @@ func rhinapiStalkHandler(deps *Deps) dispatch.HandlerFunc {
 		target, ok := rhinapiStalkTargetByPlatform(strings.ToLower(strings.TrimSpace(args[0])))
 		if !ok {
 			if len(args) == 1 {
-				return &dispatch.UsageError{Message: "Platform tidak dikenal. Ketik " + prefix + "stalk untuk daftar perintah."}
+				return &dispatch.UsageError{Message: "platformnya ga dikenal nih. ketik " + prefix + "stalk buat lihat daftar perintah ya."}
 			}
-			return &dispatch.UsageError{Message: "Platform tidak dikenal. Format: " + prefix + "stalk <platform> <username|id> [zone]"}
+			return &dispatch.UsageError{Message: "platformnya ga dikenal nih. format: " + prefix + "stalk <platform> <username|id> [zone]"}
 		}
 		if len(args) == 1 {
-			return &dispatch.UsageError{Message: "Format: " + rhinapiStalkUsage(prefix, target)}
+			return &dispatch.UsageError{Message: "format: " + rhinapiStalkUsage(prefix, target)}
 		}
 		return rhinapiStalkLookup(ctx, cc, deps, target, args[1:])
 	}
@@ -317,18 +317,18 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 	switch target.argKind {
 	case rhinapiStalkArgsUsername, rhinapiStalkArgsGameID:
 		if len(args) != 1 {
-			return &dispatch.UsageError{Message: "Format: " + hint}
+			return &dispatch.UsageError{Message: "format: " + hint}
 		}
 	case rhinapiStalkArgsGameZoneOptional:
 		if len(args) < 1 || len(args) > 2 {
-			return &dispatch.UsageError{Message: "Format: " + hint}
+			return &dispatch.UsageError{Message: "format: " + hint}
 		}
 	case rhinapiStalkArgsGameZoneRequired:
 		if len(args) != 2 {
-			return &dispatch.UsageError{Message: "Format: " + hint + " (zone wajib)"}
+			return &dispatch.UsageError{Message: "format: " + hint + " (zone wajib ya)"}
 		}
 	default:
-		return &dispatch.UsageError{Message: "Format: " + hint}
+		return &dispatch.UsageError{Message: "format: " + hint}
 	}
 	username := strings.TrimSpace(args[0])
 	zone := ""
@@ -340,7 +340,7 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 	}
 	if !rhinapiResearchHandle(username, rhinapiResearchMaxUsernameRunes) ||
 		(zone != "" && !rhinapiResearchHandle(zone, rhinapiResearchMaxZoneRunes)) {
-		return &dispatch.UsageError{Message: "Username, ID, atau zona tidak valid. Format: " + hint}
+		return &dispatch.UsageError{Message: "username, ID, atau zonanya ga valid nih. format: " + hint}
 	}
 	client, err := rhinapiResearchClient(deps)
 	if err != nil {
@@ -352,7 +352,7 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 	}
 	var payload rhinapiResearchProfile
 	if _, err := client.Get(ctx, rhinapiResearchCapabilityProfile, params, rhinapiResearchMaxOutputBytes, &payload); err != nil {
-		return providerFailureNote("layanan profil publik", fmt.Errorf("stalk %s: %w", target.platform, err))
+		return providerFailureNote(fmt.Errorf("stalk %s: %w", target.platform, err))
 	}
 	return rhinapiStalkDeliver(ctx, cc, deps, target, payload)
 }
@@ -388,7 +388,7 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("Pilih Katalog", prefix+"cari <katalog> <kata kunci>", "cari", rhinapiResearchCatalogSources)
+			pages := rhinapiResearchMenuPages("pilih katalog", prefix+"cari <katalog> <kata kunci>", "cari", rhinapiResearchCatalogSources)
 			if err := picker.Show(ctx, cc, "Cari", pages); err != nil {
 				return err
 			}
@@ -398,13 +398,13 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: prefix + "cari <katalog> <kata kunci>"}
 		}
 		if len(args) < 2 {
-			return &dispatch.UsageError{Message: "Format: " + prefix + "cari <katalog> <kata kunci>"}
+			return &dispatch.UsageError{Message: "format: " + prefix + "cari <katalog> <kata kunci>"}
 		}
 		source := strings.ToLower(strings.TrimSpace(args[0]))
 		query := strings.TrimSpace(strings.Join(args[1:], " "))
 		if !rhinapiResearchContains(rhinapiResearchCatalogSources, source) || !rhinapiResearchASCII(source) ||
 			!rhinapiResearchValidField(query, rhinapiResearchMaxQueryRunes) {
-			return &dispatch.UsageError{Message: "Katalog atau kata kunci tidak valid."}
+			return &dispatch.UsageError{Message: "katalog atau kata kuncinya ga valid nih."}
 		}
 		picker, err := rhinapiResearchPicker(deps)
 		if err != nil {
@@ -418,7 +418,7 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 		params := url.Values{"source": {source}, "q": {query}}
 		meta, err := client.Get(ctx, rhinapiResearchCapabilityCatalog, params, rhinapiResearchMaxOutputBytes, &payload)
 		if err != nil {
-			return providerFailureNote("pencarian katalog", fmt.Errorf("cari: %w", err))
+			return providerFailureNote(fmt.Errorf("cari: %w", err))
 		}
 		pages, err := rhinapiResearchItemPages("Katalog", payload.Source, meta.Provider, prefix+"cari <katalog> <kata kunci>", payload.Items)
 		if err != nil {
@@ -437,7 +437,7 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("Pilih Platform Video", prefix+"carivideo <youtube|tiktok> <kata kunci>", "carivideo", rhinapiResearchVideoSources)
+			pages := rhinapiResearchMenuPages("pilih platform video", prefix+"carivideo <youtube|tiktok> <kata kunci>", "carivideo", rhinapiResearchVideoSources)
 			if err := picker.Show(ctx, cc, "Cari Video", pages); err != nil {
 				return err
 			}
@@ -447,13 +447,13 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: prefix + "carivideo <youtube|tiktok> <kata kunci>"}
 		}
 		if len(args) < 2 {
-			return &dispatch.UsageError{Message: "Format: " + prefix + "carivideo <youtube|tiktok> <kata kunci>"}
+			return &dispatch.UsageError{Message: "format: " + prefix + "carivideo <youtube|tiktok> <kata kunci>"}
 		}
 		source := rhinapiResearchVideoSource(args[0])
 		query := strings.TrimSpace(strings.Join(args[1:], " "))
 		if !rhinapiResearchContains(rhinapiResearchVideoSources, source) ||
 			!rhinapiResearchValidField(query, rhinapiResearchMaxQueryRunes) {
-			return &dispatch.UsageError{Message: "Platform atau kata kunci video tidak valid."}
+			return &dispatch.UsageError{Message: "platform atau kata kunci videonya ga valid nih."}
 		}
 		picker, err := rhinapiResearchPicker(deps)
 		if err != nil {
@@ -467,7 +467,7 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 		params := url.Values{"platform": {source}, "q": {query}}
 		meta, err := client.Get(ctx, rhinapiResearchCapabilityVideo, params, rhinapiResearchMaxOutputBytes, &payload)
 		if err != nil {
-			return providerFailureNote("pencarian video", fmt.Errorf("carivideo: %w", err))
+			return providerFailureNote(fmt.Errorf("carivideo: %w", err))
 		}
 		pages, err := rhinapiResearchVideoPages(meta.Provider, prefix+"carivideo <youtube|tiktok> <kata kunci>", payload.Items)
 		if err != nil {
@@ -482,11 +482,11 @@ func rhinapiKBBIHandler(deps *Deps) dispatch.HandlerFunc {
 		args := cc.Envelope.Args
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		if len(args) == 0 {
-			return &dispatch.UsageError{Message: "Format: " + prefix + "kbbi <kata>"}
+			return &dispatch.UsageError{Message: "format: " + prefix + "kbbi <kata>"}
 		}
 		word := strings.TrimSpace(strings.Join(args, " "))
 		if !rhinapiResearchValidField(word, rhinapiResearchMaxWordRunes) {
-			return &dispatch.UsageError{Message: "Kata KBBI tidak valid."}
+			return &dispatch.UsageError{Message: "kata KBBI-nya ga valid nih."}
 		}
 		picker, err := rhinapiResearchPicker(deps)
 		if err != nil {
@@ -500,7 +500,7 @@ func rhinapiKBBIHandler(deps *Deps) dispatch.HandlerFunc {
 		params := url.Values{"q": {word}}
 		meta, err := client.Get(ctx, rhinapiResearchCapabilityDictionary, params, rhinapiResearchMaxOutputBytes, &payload)
 		if err != nil {
-			return providerFailureNote("kamus KBBI", fmt.Errorf("kbbi: %w", err))
+			return providerFailureNote(fmt.Errorf("kbbi: %w", err))
 		}
 		pages, err := rhinapiResearchDictionaryPages(prefix+"kbbi <kata>", payload, meta.Provider)
 		if err != nil {
@@ -580,9 +580,9 @@ func rhinapiResearchPublicURL(raw string) (string, error) {
 
 func rhinapiResearchPageError(err error) error {
 	if errors.Is(err, errResearchEmpty) {
-		return &dispatch.UsageError{Message: "Layanan tidak mengembalikan hasil."}
+		return &dispatch.UsageError{Message: "layanannya ga ngasih hasil nih, coba lagi bentar ya."}
 	}
-	return providerFailureNote("hasil layanan", fmt.Errorf("rhinapi research payload: %w", err))
+	return providerFailureNote(fmt.Errorf("rhinapi research payload: %w", err))
 }
 
 func rhinapiResearchMenuPages(heading, hint, command string, values []string) []RhinAPIPage {
@@ -624,7 +624,7 @@ func rhinapiStalkLegacyMenuPages() []RhinAPIPage {
 			choices = append(choices, RhinAPIChoice{Title: target.command, Command: target.command, RawArgs: ""})
 		}
 		pages = append(pages, RhinAPIPage{
-			Body:    uiCard("PILIH PLATFORM", uiCommand("Pilih platform di bawah, lalu kirim username/ID sesuai format.")),
+			Body:    uiCard("PILIH PLATFORM", "pilih platform di bawah, terus kirim username/ID sesuai format ya."),
 			Choices: choices,
 		})
 	}
@@ -684,7 +684,7 @@ func rhinapiResearchItemPages(heading string, _, _ string, hint string, items []
 			title = rhinapiResearchDisplay(item.Subtitle, 120)
 		}
 		if title == "" {
-			title = "Tanpa judul"
+			title = "ga ada judul"
 		}
 		itemRows := []string{uiItem(fmt.Sprintf("%d. %s", index+1, title))}
 		if subtitle := rhinapiResearchDisplay(item.Subtitle, 160); subtitle != "" && subtitle != title {
@@ -805,7 +805,7 @@ func rhinapiResearchVideoPages(_ string, hint string, items []rhinapiResearchVid
 	for index, item := range items {
 		title := rhinapiResearchDisplay(item.Title, 120)
 		if title == "" {
-			title = "Tanpa judul"
+			title = "ga ada judul"
 		}
 		author := rhinapiResearchDisplay(string(item.Author), 80)
 		if author == "" {

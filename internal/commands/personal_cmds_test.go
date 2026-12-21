@@ -331,7 +331,7 @@ func TestRemindListInGroupDMsOwnerNotGroup(t *testing.T) {
 func TestRemindListEmpty(t *testing.T) {
 	h := newPersonalHarness(t)
 	h.run(t, "remind", "list", false)
-	if got := h.msgr.last().Text; got != "Belum ada reminder aktif." {
+	if got := h.msgr.last().Text; got != "belum ada reminder aktif nih." {
 		t.Fatalf("empty list = %q", got)
 	}
 }
@@ -631,7 +631,7 @@ func TestChecklistDoneMarksItemAndCompletes(t *testing.T) {
 	}
 	// Fully done checklist leaves the active list.
 	h.run(t, "checklist", "list", false)
-	if got := h.msgr.last().Text; got != "belum ada checklist aktif." {
+	if got := h.msgr.last().Text; got != "belum ada checklist aktif nih." {
 		t.Fatalf("list after completion = %q", got)
 	}
 }

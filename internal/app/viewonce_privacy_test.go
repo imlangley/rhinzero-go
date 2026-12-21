@@ -92,7 +92,7 @@ func TestViewOnceCachedWrapperRefusedByGroupStatus(t *testing.T) {
 	if len(cap.leaves) != 0 {
 		t.Fatalf("downloads = %d, want 0", len(cap.leaves))
 	}
-	if !strings.Contains(strings.Join(replies.texts, " "), "view-once") {
+	if !strings.Contains(strings.Join(replies.texts, " "), "sekali lihat") {
 		t.Fatalf("replies = %q, want the replay refusal", replies.texts)
 	}
 }
@@ -119,7 +119,7 @@ func TestViewOnceCachedWrapperRefusedBySetResponse(t *testing.T) {
 	if len(keys) != 0 {
 		t.Fatalf("custom response persisted: %v", keys)
 	}
-	if !strings.Contains(strings.Join(replies.texts, " "), "view-once") {
+	if !strings.Contains(strings.Join(replies.texts, " "), "sekali lihat") {
 		t.Fatalf("replies = %q, want the custom refusal", replies.texts)
 	}
 }

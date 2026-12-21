@@ -277,7 +277,7 @@ func TestPdfTextInvalidRangeIsUsage(t *testing.T) {
 
 func TestPdfTextNonPDFIsUsage(t *testing.T) {
 	h := newDocHarness(t, []byte("this is not a pdf at all"))
-	h.wantUsage(t, "pdftext", "", "bukan PDF")
+	h.wantUsage(t, "pdftext", "", "bukan pdf")
 }
 
 func TestPdfTextEncryptedIsUsage(t *testing.T) {
@@ -300,7 +300,7 @@ func TestPdfTextDependencyMissingIsUsage(t *testing.T) {
 	h := newDocHarness(t, samplePDF)
 	// No Run seam + bogus binary names: Available() fails on LookPath.
 	withExtractor(t, &document.Extractor{PDFToText: "definitely-not-a-real-binary-zzz", PDFInfo: "definitely-not-a-real-binary-zzz"})
-	h.wantUsage(t, "pdftext", "", "belum tersedia")
+	h.wantUsage(t, "pdftext", "", "belum aktif")
 }
 
 func TestPdfTextClampedRangeNoticesTruthfully(t *testing.T) {
@@ -531,7 +531,7 @@ func TestDocAskEmptyCompletionRetainsUserTurn(t *testing.T) {
 	if !ok {
 		t.Fatalf("err = %v, want *dispatch.UsageError", err)
 	}
-	if !strings.Contains(ue.Message, "ga dapet jawaban") {
+	if !strings.Contains(ue.Message, "dapet jawaban") {
 		t.Errorf("usage message = %q", ue.Message)
 	}
 	if len(h.media.replies) != 0 {
@@ -586,7 +586,7 @@ func TestDocumentUnavailableCopyIsHonest(t *testing.T) {
 		t.Errorf("too-large copy = %q, want honest 15 MiB", tooLarge.Message)
 	}
 	missing := requireUsage(t, classifyExtractErr(document.ErrDependencyMissing, 0))
-	if !strings.Contains(missing.Message, "belum tersedia") || strings.Contains(missing.Message, "pdftotext") {
+	if !strings.Contains(missing.Message, "belum aktif") || strings.Contains(missing.Message, "pdftotext") {
 		t.Errorf("dependency-missing copy = %q, want feature status without the binary name", missing.Message)
 	}
 }

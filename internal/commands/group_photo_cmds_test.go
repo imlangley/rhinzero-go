@@ -162,7 +162,7 @@ func TestSetppgcSuccessSendsNormalizedJPEG(t *testing.T) {
 	if w, ht := img.Bounds().Dx(), img.Bounds().Dy(); w > profilePhotoSide || ht > profilePhotoSide {
 		t.Fatalf("payload %dx%d exceeds %d box", w, ht, profilePhotoSide)
 	}
-	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "foto profil grup berhasil diubah") {
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "foto profil grup udah gua ganti") {
 		t.Fatalf("success replies = %v", h.msgr.replies)
 	}
 }

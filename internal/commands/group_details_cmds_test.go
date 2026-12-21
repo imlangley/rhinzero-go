@@ -137,7 +137,7 @@ func TestAIParityGroupDetailsRoutesAndGuards(t *testing.T) {
 	if fake.nameCalls != 1 || fake.jid != groupJID || fake.text != "Tim Baru" {
 		t.Fatalf("transport = calls %d jid %q text %q", fake.nameCalls, fake.jid, fake.text)
 	}
-	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "nama grup berhasil diubah") {
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "nama grup udah gua ganti") {
 		t.Fatalf("success reply = %v", h.msgr.replies)
 	}
 }

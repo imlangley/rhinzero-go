@@ -242,7 +242,7 @@ func TestAIParityGroupConfirmFlow(t *testing.T) {
 		if f.actions.kicks != 0 {
 			t.Fatalf("nonmember kicked: %d", f.actions.kicks)
 		}
-		if !strings.Contains(strings.Join(f.replies.texts, " "), "bukan member") {
+		if !strings.Contains(strings.Join(f.replies.texts, " "), "bukan anggota") {
 			t.Fatalf("stale-target hint=%q", f.replies.texts)
 		}
 	})
@@ -565,7 +565,7 @@ func TestAIParityBulkResetClickSameChatNoDeadlock(t *testing.T) {
 	close(release)
 	select {
 	case text := <-reply.got:
-		if !strings.Contains(text, "di-reset") {
+		if !strings.Contains(text, "direset") {
 			t.Fatalf("status=%q", text)
 		}
 	case <-time.After(5 * time.Second):

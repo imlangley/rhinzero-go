@@ -216,7 +216,7 @@ func TestAIOutputRuntimeSendListOpaqueScopedOneShot(t *testing.T) {
 	if got := outputRuntimeTapList(a, rows[0], passiveUser, foreign, "list-ai-foreign"); got != dispatch.ResultOK {
 		t.Fatalf("foreign tap = %v", got)
 	}
-	if len(p.reqs) != providerCalls || len(replies.texts) != replyCount+1 || !strings.Contains(replies.texts[replyCount], "tidak dikenal") {
+	if len(p.reqs) != providerCalls || len(replies.texts) != replyCount+1 || !strings.Contains(replies.texts[replyCount], "ga dikenal") {
 		t.Fatalf("foreign tap leaked work: provider=%d replies=%q", len(p.reqs), replies.texts)
 	}
 	// The consumed choice and its sibling are dead for the owner too.
@@ -224,7 +224,7 @@ func TestAIOutputRuntimeSendListOpaqueScopedOneShot(t *testing.T) {
 	if got := outputRuntimeTapList(a, rows[0], passiveUser, passiveUser, "list-ai-replay"); got != dispatch.ResultOK {
 		t.Fatalf("replay tap = %v", got)
 	}
-	if len(p.reqs) != providerCalls || len(replies.texts) != replyCount+1 || !strings.Contains(replies.texts[replyCount], "tidak dikenal") {
+	if len(p.reqs) != providerCalls || len(replies.texts) != replyCount+1 || !strings.Contains(replies.texts[replyCount], "ga dikenal") {
 		t.Fatalf("replay produced a second effect: provider=%d replies=%q", len(p.reqs), replies.texts)
 	}
 	if got := outputRuntimeTapList(a, rows[1], passiveUser, passiveUser, "list-ai-sibling"); got != dispatch.ResultOK {
@@ -344,7 +344,7 @@ func TestAIOutputRuntimeLongAnswerDeliveryRoundTrip(t *testing.T) {
 	if len(docs.docs) != 1 {
 		t.Fatalf("file replay sent a second doc")
 	}
-	if !strings.Contains(replies.texts[len(replies.texts)-1], "tidak dikenal") {
+	if !strings.Contains(replies.texts[len(replies.texts)-1], "ga dikenal") {
 		t.Fatalf("file replay reply = %q", replies.texts)
 	}
 
@@ -374,7 +374,7 @@ func TestAIOutputRuntimeLongAnswerDeliveryRoundTrip(t *testing.T) {
 	if got := outputRuntimeTap(a, ownerFile, passiveUser, "628123123123@s.whatsapp.net", "answer-foreign"); got != dispatch.ResultOK {
 		t.Fatalf("foreign tap = %v", got)
 	}
-	if len(docs.docs) != 1 || !strings.Contains(replies.texts[len(replies.texts)-1], "tidak dikenal") {
+	if len(docs.docs) != 1 || !strings.Contains(replies.texts[len(replies.texts)-1], "ga dikenal") {
 		t.Fatalf("foreign tap leaked the answer: docs=%d replies=%q", len(docs.docs), replies.texts)
 	}
 	if got := outputRuntimeTap(a, ownerFile, passiveUser, passiveUser, "answer-owner"); got != dispatch.ResultOK {

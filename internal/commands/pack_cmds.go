@@ -291,10 +291,10 @@ func packListBody(packs []pack.PackInfo, page int, prefix string) string {
 	}
 	lines := []string{
 		fmt.Sprintf("%d pack · %d sticker (%d animated)", len(packs), total, animated),
-		fmt.Sprintf("Pilih pack buat dikirim ke chat ini, atau ketik %spack send <nomor>.", prefix),
+		fmt.Sprintf("pilih pack buat dikirim ke chat ini, atau ketik %spack send <nomor> ya.", prefix),
 	}
 	if pages := packPageCount(len(packs)); pages > 1 {
-		lines = append(lines, fmt.Sprintf("Halaman %d/%d", page, pages))
+		lines = append(lines, fmt.Sprintf("halaman %d/%d", page, pages))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -323,13 +323,13 @@ func buildPackPicker(prefix string, packs []pack.PackInfo, body string, page int
 	nav := interactive.ListSection{Title: "Navigasi"}
 	if page > 1 {
 		nav.Rows = append(nav.Rows, interactive.ListRow{
-			Title: "Halaman sebelumnya",
+			Title: "sebelumnya",
 			RowID: fmt.Sprintf("%spack list %d", prefix, page-1),
 		})
 	}
 	if page < packPageCount(len(packs)) {
 		nav.Rows = append(nav.Rows, interactive.ListRow{
-			Title: "Halaman berikutnya",
+			Title: "berikutnya",
 			RowID: fmt.Sprintf("%spack list %d", prefix, page+1),
 		})
 	}

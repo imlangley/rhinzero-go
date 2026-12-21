@@ -43,7 +43,7 @@ var menuMediaTypes = map[string]bool{"default": true, "linkpreview": true, "cata
 func (dp *Deps) menu() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if dp.Router == nil {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "Menu belum tersedia. Coba lagi sebentar ya.")
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "menu-nya belum siap nih, coba lagi bentar ya.")
 		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		botName := dp.botDisplayName()
@@ -99,7 +99,7 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 				rows = append(rows, uiItem(menuCategoryLabel(cat.Category)))
 			}
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				fmt.Sprintf("Kategori %q tidak ada.\n\n%s", arg, uiCard("KATEGORI", rows...)))
+				fmt.Sprintf("gua ga nemu kategori %q nih.\n\n%s", arg, uiCard("KATEGORI", rows...)))
 		}
 		// --content ports v1's submenu: the command list quotes the per-category
 		// order card (others.js:341-370).
@@ -160,7 +160,7 @@ func (dp *Deps) menuAllBody(ctx context.Context, cc *dispatch.CommandContext, pr
 func (dp *Deps) menuAll() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if dp.Router == nil {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "Menu belum tersedia. Coba lagi sebentar ya.")
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "menu-nya belum siap nih, coba lagi bentar ya.")
 		}
 		return dp.menuAllBody(ctx, cc, menuPrefix(cc.Envelope.Prefix), false)
 	}
@@ -204,7 +204,7 @@ func (dp *Deps) menuWebURL() string {
 // menuFallbackNotice is the ASCII escape hatch for devices that do not render
 // native lists or buttons. It names both registered text routes.
 func menuFallbackNotice(prefix string) string {
-	return "\n\n- List atau tombol tidak muncul? Ketik " + uiCommand(prefix+"allmenu") + " atau " + uiCommand(prefix+"menuall")
+	return "\n\n- daftar atau tombol ga muncul? ketik " + uiCommand(prefix+"allmenu") + " atau " + uiCommand(prefix+"menuall")
 }
 
 // menuHeaderPreparer is the optional media seam the WA adapter implements:
@@ -316,9 +316,9 @@ func unsupportedMenuVariant(variant string) string {
 	switch variant {
 	case "rich":
 		// Not ported by operator decision; never claim pending support.
-		return "Varian rich tidak di-port. Gunakan tipe menu lain."
+		return "menu rich ga tersedia. pakai tipe menu lain ya."
 	default:
-		return "Varian " + variant + " belum punya jalur pengiriman yang jujur."
+		return "menu " + variant + " belum bisa dikirim nih, coba tipe lain ya."
 	}
 }
 
@@ -741,6 +741,8 @@ var menuCategoryLabels = map[string]string{
 	"umum": "Umum", "owner": "Owner", "ai": "AI & gambar", "maker": "Stiker & gambar",
 	"download": "Unduhan", "utility": "Alat & utilitas", "group": "Grup", "media": "Media",
 	"game": "Permainan", "lainnya": "Lainnya", "profil": "Profil publik",
+	"converter": "Konversi", "games": "Permainan", "hiburan": "Hiburan", "info": "Info",
+	"personal": "Personal", "religi": "Religi", "rhinapi": "Katalog", "search": "Cari",
 }
 
 func menuCategoryLabel(category string) string {
@@ -862,7 +864,7 @@ func renderMenuList(prefix, filter string, categories []dispatch.CatalogEntry) s
 		}
 	}
 	if filter == "all" {
-		rows = append(rows, "Ketik "+uiCommand(prefix+"menu <kategori>")+" buat filter.")
+		rows = append(rows, "ketik "+uiCommand(prefix+"menu <kategori>")+" buat nyaring daftar ya.")
 	}
 	return uiCard(heading, rows...)
 }

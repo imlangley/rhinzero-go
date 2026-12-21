@@ -131,12 +131,12 @@ func (o *AIOutputs) RememberDownloadPlatform(env ingest.Envelope, platform strin
 			}
 		}
 		if _, exists := o.platforms[scope]; !exists && len(o.platforms) >= aiOutputMaxChoices {
-			return &dispatch.UsageError{Message: "terlalu banyak pilihan download menunggu; coba lagi nanti."}
+			return &dispatch.UsageError{Message: "pilihan download yang nunggu kebanyakan nih; coba lagi bentar ya."}
 		}
 		o.platforms[scope] = aiPlatformChoice{platform: platform, expires: now.Add(aiOutputChoiceTTL)}
 		return nil
 	}
-	return &dispatch.UsageError{Message: "platform atau konteks download tidak valid."}
+	return &dispatch.UsageError{Message: "platform atau konteks download-nya ga valid nih."}
 }
 
 // PreparePlatformDownload peeks before admission: duplicates cannot consume a
@@ -196,13 +196,13 @@ func (o *AIOutputs) SetResume(fn func(context.Context, *dispatch.CommandContext,
 func (o *AIOutputs) Register(reg *dispatch.Registry) error {
 	if err := reg.Register(dispatch.RouteSpec{
 		Name: "ai_choice", Category: "ai", Hidden: true,
-		Description: "Lanjut pilihan AI (token sekali pakai)",
+		Description: "lanjutin pilihan AI (token sekali pakai)",
 		Handler:     o.choiceHandler(),
 	}); err != nil {
 		return err
 	}
 	// Only a semantic continuation starts a new paid AI text turn.
-	return reg.Register(dispatch.RouteSpec{Name: "ai_continue", Category: "ai", Hidden: true, Description: "Lanjut percakapan AI", Handler: o.choiceHandler()})
+	return reg.Register(dispatch.RouteSpec{Name: "ai_continue", Category: "ai", Hidden: true, Description: "lanjutin percakapan AI", Handler: o.choiceHandler()})
 }
 
 func newOpaqueToken() (string, error) {
@@ -227,7 +227,7 @@ func (o *AIOutputs) choiceActionID(env ingest.Envelope, token string) string {
 func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query string, text, fileName string, files []aiOutputFile) (string, error) {
 	scope := confirmScope(env)
 	if scope == "" {
-		return "", &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap, pilihan AI tidak bisa dibuat."}
+		return "", &dispatch.UsageError{Message: "konteks chat/pengirim ga lengkap nih, pilihan AI ga bisa dibuat."}
 	}
 	token, err := newOpaqueToken()
 	if err != nil {
@@ -242,7 +242,7 @@ func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query st
 	}
 	if len(o.pending) >= aiOutputMaxChoices {
 		o.mu.Unlock()
-		return "", &dispatch.UsageError{Message: "terlalu banyak pilihan AI yang menunggu. coba lagi nanti ya."}
+		return "", &dispatch.UsageError{Message: "pilihan AI yang nunggu kebanyakan nih. coba lagi bentar ya."}
 	}
 	o.pending[token] = &aiPendingChoice{
 		token: token, scope: scope, kind: kind, label: label, query: query, group: group,
@@ -257,13 +257,13 @@ func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query st
 func (o *AIOutputs) takePending(env ingest.Envelope, token string) (*aiPendingChoice, error) {
 	scope := confirmScope(env)
 	if scope == "" || strings.TrimSpace(token) == "" {
-		return nil, &dispatch.UsageError{Message: "pilihan AI tidak dikenal atau sudah kadaluarsa."}
+		return nil, &dispatch.UsageError{Message: "pilihan AI-nya ga dikenal atau udah kedaluwarsa nih."}
 	}
 	o.mu.Lock()
 	p := o.pending[token]
 	if p == nil || p.scope != scope || !time.Now().Before(p.exp) {
 		o.mu.Unlock()
-		return nil, &dispatch.UsageError{Message: "pilihan AI tidak dikenal atau sudah kadaluarsa."}
+		return nil, &dispatch.UsageError{Message: "pilihan AI-nya ga dikenal atau udah kedaluwarsa nih."}
 	}
 	delete(o.pending, token)
 	if p.group != "" {
@@ -279,7 +279,7 @@ func (o *AIOutputs) takePending(env ingest.Envelope, token string) (*aiPendingCh
 
 func (o *AIOutputs) sendButtons(ctx context.Context, env ingest.Envelope, text, footer string, buttons []interactive.QuickReply) error {
 	if o.deps == nil || o.deps.InteractiveSender == nil {
-		return &dispatch.UsageError{Message: "tombol interaktif belum tersedia."}
+		return &dispatch.UsageError{Message: "tombol interaktifnya belum siap nih."}
 	}
 	actions := make([]interactive.QuickReply, len(buttons))
 	for i, button := range buttons {
@@ -298,7 +298,7 @@ func (o *AIOutputs) sendButtons(ctx context.Context, env ingest.Envelope, text, 
 
 func (o *AIOutputs) sendList(ctx context.Context, env ingest.Envelope, title, body, buttonText, footer string, sections []interactive.ListSection) error {
 	if o.deps == nil || o.deps.InteractiveSender == nil {
-		return &dispatch.UsageError{Message: "pilihan interaktif belum tersedia."}
+		return &dispatch.UsageError{Message: "pilihan interaktifnya belum siap nih."}
 	}
 	actions := make([]interactive.ListSection, len(sections))
 	for i, section := range sections {
@@ -323,7 +323,7 @@ func (o *AIOutputs) sendList(ctx context.Context, env ingest.Envelope, title, bo
 
 func (o *AIOutputs) replyText(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, text string) error {
 	if reply == nil {
-		return &dispatch.UsageError{Message: "pengirim pesan belum tersedia."}
+		return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih."}
 	}
 	return reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
 }
@@ -351,7 +351,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 	var cfg aiOutputCfg
 	if len(req.Cfg) > 0 {
 		if err := json.Unmarshal(req.Cfg, &cfg); err != nil {
-			return false, &dispatch.UsageError{Message: "konfigurasi keluaran AI tidak valid."}
+			return false, &dispatch.UsageError{Message: "konfigurasi keluaran AI-nya ga valid nih."}
 		}
 	}
 	text := strings.TrimSpace(req.Msg)
@@ -409,7 +409,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		return true, nil
 	case "send_button":
 		if o.resume == nil || len(cfg.Buttons) == 0 || len(cfg.Buttons) > aiOutputMaxButtons {
-			return false, &dispatch.UsageError{Message: "tombol AI tidak tersedia."}
+			return false, &dispatch.UsageError{Message: "tombol AI-nya belum siap."}
 		}
 		buttons := make([]interactive.QuickReply, 0, len(cfg.Buttons))
 		tokens := make([]string, 0, len(cfg.Buttons))
@@ -421,7 +421,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		for _, b := range cfg.Buttons {
 			label := strings.TrimSpace(b.DisplayText)
 			if label == "" || len([]rune(label)) > 80 {
-				return false, &dispatch.UsageError{Message: "label tombol AI tidak valid."}
+				return false, &dispatch.UsageError{Message: "label tombol AI-nya ga valid nih."}
 			}
 			token, err := o.addPending(env, group, "semantic", label, cfg.Query, "", "", nil)
 			if err != nil {
@@ -430,7 +430,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 			tokens = append(tokens, token)
 			buttons = append(buttons, interactive.QuickReply{Title: label, ID: token})
 		}
-		if err := o.sendButtons(ctx, env, fallback(text, "Pilih salah satu:"), cfg.Footer, buttons); err != nil {
+		if err := o.sendButtons(ctx, env, fallback(text, "pilih salah satu ya:"), cfg.Footer, buttons); err != nil {
 			o.mu.Lock()
 			for _, token := range tokens {
 				delete(o.pending, token)
@@ -448,7 +448,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 			sections = downloadPlatformSections()
 		}
 		if o.resume == nil || len(sections) == 0 || len(sections) > 10 {
-			return false, &dispatch.UsageError{Message: "daftar pilihan AI tidak tersedia."}
+			return false, &dispatch.UsageError{Message: "daftar pilihan AI-nya belum siap."}
 		}
 		out := make([]interactive.ListSection, 0, len(sections))
 		group, err := newOpaqueToken()
@@ -459,20 +459,20 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		rows := 0
 		for _, sec := range sections {
 			if strings.TrimSpace(sec.Title) == "" || len(sec.Rows) == 0 {
-				return false, &dispatch.UsageError{Message: "daftar pilihan AI tidak valid."}
+				return false, &dispatch.UsageError{Message: "daftar pilihan AI-nya ga valid."}
 			}
 			listRows := make([]interactive.ListRow, 0, len(sec.Rows))
 			for _, row := range sec.Rows {
 				label := strings.TrimSpace(row.Title)
 				if label == "" || len([]rune(label)) > 80 {
-					return false, &dispatch.UsageError{Message: "label pilihan AI tidak valid."}
+					return false, &dispatch.UsageError{Message: "label pilihannya ga valid."}
 				}
 				if desc := strings.TrimSpace(row.Description); desc != "" && len([]rune(desc)) <= 120 {
 					label += " · " + desc
 				}
 				rows++
 				if rows > aiOutputMaxRows {
-					return false, &dispatch.UsageError{Message: "daftar pilihan AI terlalu panjang."}
+					return false, &dispatch.UsageError{Message: "daftar pilihannya kepanjangan."}
 				}
 				kind := "semantic"
 				switch cmd {
@@ -503,7 +503,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 	case "download_format", "download_choice":
 		url := sourceDownloadURL(env)
 		if url == "" || o.resume == nil {
-			return false, &dispatch.UsageError{Message: "link asli tidak tersedia untuk dipilih formatnya."}
+			return false, &dispatch.UsageError{Message: "link aslinya belum ada buat pilih formatnya nih."}
 		}
 		choices := []struct{ label, kind string }{{"MP4", "download_mp4"}, {"MP3", "download_mp3"}, {"Batal", "cancel"}}
 		buttons := make([]interactive.QuickReply, 0, len(choices))
@@ -525,11 +525,11 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		return true, nil
 	case "voice_limit":
 		if cfg.VoiceLimit <= 0 {
-			return false, &dispatch.UsageError{Message: "batas voice AI belum tersedia dari konfigurasi."}
+			return false, &dispatch.UsageError{Message: "batas voice AI belum diatur nih."}
 		}
 		return true, o.replyText(ctx, reply, env, fmt.Sprintf("batas voice AI: %d karakter sekali kirim.", cfg.VoiceLimit))
 	}
-	return false, &dispatch.UsageError{Message: "jenis keluaran AI tidak dikenal."}
+	return false, &dispatch.UsageError{Message: "jenis keluaran AI-nya ga dikenal nih."}
 }
 
 func fallback(v, def string) string {
@@ -555,7 +555,7 @@ type aiAnswerState struct {
 func sanitizeAnswerDelivery(text string, cfg aiOutputCfg, env ingest.Envelope) (aiAnswerState, []aiOutputFile, error) {
 	if len(text) > aiOutputMaxText {
 		return aiAnswerState{}, nil, &dispatch.UsageError{Message: fmt.Sprintf(
-			"jawaban AI terlalu besar untuk dikirim lengkap (%d byte, maksimal %d byte); minta bagian yang lebih kecil.",
+			"jawabannya kegedean buat dikirim lengkap nih (%d byte, maksimal %d byte). minta jawabannya dibagi jadi bagian lebih kecil ya.",
 			len(text), aiOutputMaxText)}
 	}
 	state := aiAnswerState{text: text, fileName: "rhin-answer.md"}
@@ -570,16 +570,16 @@ func sanitizeAnswerDelivery(text string, cfg aiOutputCfg, env ingest.Envelope) (
 	seen := map[string]bool{}
 	for _, f := range cfg.Delivery.Files {
 		if len(files) >= aiOutputMaxFiles {
-			return state, nil, &dispatch.UsageError{Message: "terlalu banyak file untuk jawaban AI."}
+			return state, nil, &dispatch.UsageError{Message: "file jawaban AI-nya kebanyakan nih."}
 		}
 		path := safeZipEntry(f.Path)
 		if path == "" || seen[path] {
-			return state, nil, &dispatch.UsageError{Message: "nama file jawaban AI tidak valid."}
+			return state, nil, &dispatch.UsageError{Message: "nama file jawaban AI-nya ga valid nih."}
 		}
 		seen[path] = true
 		total += len(f.Content)
 		if total > aiOutputMaxBytes {
-			return state, nil, &dispatch.UsageError{Message: "file jawaban AI terlalu besar: " +
+			return state, nil, &dispatch.UsageError{Message: "file jawaban AI-nya kegedean: " +
 				media.SizeHint(uint64(total), aiOutputMaxBytes) + "."}
 		}
 		files = append(files, aiOutputFile{path: path, content: f.Content})
@@ -733,7 +733,7 @@ func (o *AIOutputs) choiceHandler() dispatch.HandlerFunc {
 			switch suffix {
 			case "chat", "file", "cancel":
 			default:
-				return &dispatch.UsageError{Message: "pilihan jawaban AI tidak dikenal."}
+				return &dispatch.UsageError{Message: "pilihan jawaban AI-nya ga dikenal nih."}
 			}
 			dispatch.MarkNoRetry(ctx)
 			if err := o.deliverAnswer(ctx, cc.Reply, env, p, suffix); err != nil {
@@ -743,10 +743,10 @@ func (o *AIOutputs) choiceHandler() dispatch.HandlerFunc {
 			return nil
 		}
 		if suffix != "" {
-			return &dispatch.UsageError{Message: "pilihan AI tidak dikenal."}
+			return &dispatch.UsageError{Message: "pilihan AI-nya ga dikenal nih."}
 		}
 		if o.resume == nil {
-			return &dispatch.UsageError{Message: "pilihan AI tidak bisa dilanjutkan."}
+			return &dispatch.UsageError{Message: "pilihan AI-nya ga bisa dilanjutin nih."}
 		}
 		if err := o.resume(ctx, cc, p.kind, p.label, p.query); err != nil {
 			return err
@@ -764,7 +764,7 @@ func (o *AIOutputs) deliverAnswer(ctx context.Context, reply dispatch.ReplyMesse
 	case "file":
 		doc, ok := o.deps.Media.(DocumentMessenger)
 		if !ok {
-			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen."}
+			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih."}
 		}
 		if len(p.files) > 1 {
 			buf, err := buildAnswerZip(p.files)
@@ -779,7 +779,7 @@ func (o *AIOutputs) deliverAnswer(ctx context.Context, reply dispatch.ReplyMesse
 		}
 		return doc.SendDocument(ctx, env.ChatJID, env.MessageID, name, mime, []byte(content))
 	}
-	return &dispatch.UsageError{Message: "pilihan jawaban AI tidak dikenal."}
+	return &dispatch.UsageError{Message: "pilihan jawaban AI-nya ga dikenal nih."}
 }
 
 // answerMIME mirrors the v1 aiAnswerDeliveryFlow.js MIME table for single-file

@@ -206,7 +206,7 @@ var (
 // downloadAPIResolver is the command-side seam; download.APIClient owns the
 // real canonical gateway adapter and never imports commands (no cycle).
 type downloadAPIResolver interface {
-	Resolve(ctx context.Context, raw string, platform download.Platform, requested download.MediaMode, dir string) (download.APIResult, error)
+	Resolve(ctx context.Context, raw string, platform download.Platform, requested download.MediaMode, single bool, dir string) (download.APIResult, error)
 }
 
 // newDownloadAPI wraps the one shared RhinAPI client built at boot; it never
@@ -251,33 +251,33 @@ func registerDownloaderCommands(reg *dispatch.Registry, deps *Deps) error {
 			"ig", "fb", "x", "xdl", "twdl", "twitdl", "reddit", "rd",
 			"soundcloud", "sc", "bandcamp", "mixcloud", "mc",
 			"ytmusic", "ytm",
-		}, Category: "download", AllowReaction: true, Description: "Unduh media dari URL (yt-dlp)",
+		}, Category: "download", AllowReaction: true, Description: "unduh media dari URL",
 			Handler: deps.ytdlpCmd()},
 		// One canonical command per output shape so the plan always follows the
 		// word the user actually typed (v1: ytDlpMode(cht.cmd)).
-		{Name: "ytmp4", Category: "download", Description: "YouTube jadi video MP4",
+		{Name: "ytmp4", Category: "download", Description: "video YouTube jadi MP4",
 			Handler: deps.ytdlpCmd()},
-		{Name: "ytmp3", Category: "download", Description: "YouTube jadi MP3 (dokumen)",
+		{Name: "ytmp3", Category: "download", Description: "audio YouTube jadi MP3 (dokumen)",
 			Handler: deps.ytdlpCmd()},
 		{Name: "ytm4a", Aliases: []string{"play"},
-			Category: "download", AllowReaction: true, Description: "YouTube jadi audio M4A",
+			Category: "download", AllowReaction: true, Description: "audio YouTube jadi M4A",
 			Handler: deps.ytdlpCmd()},
-		{Name: "playvn", Category: "download", Description: "YouTube jadi voice note",
+		{Name: "playvn", Category: "download", Description: "audio YouTube jadi voice note",
 			Handler: deps.ytdlpCmd()},
 		{Name: "tiktok", Aliases: []string{"tiktokdl", "tt", "ttdl", "tikdl", "ttdown"},
-			Category: "download", AllowReaction: true, Description: "TikTok video",
+			Category: "download", AllowReaction: true, Description: "video TikTok",
 			Handler: deps.ytdlpCmd()},
 		{Name: "facebookdl", Aliases: []string{"fbdl", "facebook"},
-			Category: "download", AllowReaction: true, Description: "Facebook video",
+			Category: "download", AllowReaction: true, Description: "video Facebook",
 			Handler: deps.ytdlpCmd()},
 		{Name: "instagramdl", Aliases: []string{"igdl", "instagram"},
-			Category: "download", AllowReaction: true, Description: "Instagram post/reels",
+			Category: "download", AllowReaction: true, Description: "post/reels Instagram",
 			Handler: deps.ytdlpCmd()},
 		{Name: "pinterestdl", Aliases: []string{"pindl", "pinsearch"},
-			Category: "download", AllowReaction: true, Description: "Pinterest media (gallery-dl)",
+			Category: "download", AllowReaction: true, Description: "media Pinterest",
 			Handler: deps.galleryDLCmd()},
 		{Name: "threadsdl", Aliases: []string{"threaddl"},
-			Category: "download", AllowReaction: true, Description: "Threads media (RhinAPI)",
+			Category: "download", AllowReaction: true, Description: "media Threads",
 			Handler: deps.ytdlpCmd()},
 	}
 	for _, s := range specs {
@@ -307,7 +307,7 @@ func resolveDownloadURL(args []string, quotedText string) string {
 
 // downloaderUnavailableMessage is the v1 offline hint shown when the queue or
 // media adapter is not wired (download tests / degraded boots).
-const downloaderUnavailableMessage = "downloader lagi offline, coba lagi nanti ya."
+const downloaderUnavailableMessage = "fitur unduhnya lagi offline nih, coba lagi bentar ya."
 
 // ytdlpCmd builds the shared yt-dlp queue handler. The output shape is chosen
 // per dispatch from the envelope's own command word, so aliases keep their v1
@@ -408,13 +408,10 @@ func DownloadPriorityFor(env *config.Env, frame ingest.Envelope) download.Priori
 // queue. Counts come from the rejection error, not a later racy Status call.
 func DownloadQueueFullMessage(q *download.Queue, err error) string {
 	var full *download.QueueFullError
-	if errors.As(err, &full) && q != nil {
-		if q.Name() == "gallery-dl" {
-			return fmt.Sprintf("gallery-dl sedang penuh (%d/%d). Coba lagi beberapa menit.", full.Queued, full.Max)
-		}
-		return fmt.Sprintf("Download lagi penuh (%d/%d). Coba lagi beberapa menit.", full.Queued, full.Max)
+	if errors.As(err, &full) {
+		return fmt.Sprintf("antrean download lagi penuh nih (%d/%d). coba lagi beberapa menit ya.", full.Queued, full.Max)
 	}
-	return "antrian download penuh, coba lagi beberapa menit lagi ya."
+	return "antrean download-nya lagi penuh, coba lagi beberapa menit ya."
 }
 
 // runDownload is the shared queue front-end: validate URL → ⏳ → queue job
@@ -444,14 +441,14 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 		return &dispatch.UsageError{Message: usage}
 	}
 	if err := download.ValidatePublicURL(url); err != nil {
-		return &dispatch.UsageError{Message: "URL download tidak valid atau tidak aman."}
+		return &dispatch.UsageError{Message: "link download-nya ga valid atau ga aman nih."}
 	}
 	if (env.Command == "threadsdl" || env.Command == "threaddl") && download.PlanForURL(url).Platform != download.PlatformThreads {
-		return &dispatch.UsageError{Message: "Kasih link Threads dari threads.net atau threads.com ya."}
+		return &dispatch.UsageError{Message: "kasih link Threads dari threads.net atau threads.com ya."}
 	}
 	if plan.kind == dlAudioDoc {
 		if _, doc := d.Media.(DocumentMessenger); !doc {
-			return &dispatch.UsageError{Message: "Adapter belum bisa kirim dokumen."}
+			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih."}
 		}
 	}
 	extraReact(ctx, cc, download.ReactPending)
@@ -482,10 +479,10 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	if err := <-done; err != nil {
 		extraReact(ctx, cc, download.ReactError)
 		if errors.Is(err, download.ErrNoResolver) {
-			return &dispatch.UsageError{Message: "link ini belum didukung untuk download. Coba link media dari platform lain."}
+			return &dispatch.UsageError{Message: "link ini belum bisa gua unduh nih. coba link media dari platform lain ya."}
 		}
 		if errors.Is(err, rhinapi.ErrNotConfigured) && download.PlanForURL(url).Platform == download.PlatformThreads {
-			return &dispatch.UsageError{Message: "Downloader Threads belum dikonfigurasi."}
+			return &dispatch.UsageError{Message: "fitur unduh Threads belum nyala nih, bilang owner ya."}
 		}
 		cc.MarkMediaFailed()
 		return fmt.Errorf("download: %w", err)
@@ -546,7 +543,7 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	engine := d.newDownloadEngine(dir, url, quotedID, route, plan, platform)
 	res, err := engine.resolve(resolveCtx)
 	if err != nil {
-		return withDownloadSizeHint(err, plan.maxBytes)
+		return downloaderFailureNote(withDownloadSizeHint(err, plan.maxBytes))
 	}
 
 	// Result references are attached at the ACTUAL content send (after
@@ -1541,6 +1538,47 @@ func grewWhileReading(size, limit int64) error {
 // renders its Hint automatically).
 func sizeReject(err error) error {
 	return fmt.Errorf("%w: %w", download.ErrFileTooLarge, err)
+}
+
+// downloaderFailureNote routes resolver/API/transport failures through the same
+// persona note layer as the other commands: the user sees only the bot's casual
+// voice while typed causes stay wrapped for errors.Is/As and logs. A typed size
+// error (or the uncounted-size hint note) keeps the dispatcher's numeric hint
+// precedence untouched, and cancellation is never reworded.
+func downloaderFailureNote(err error) error {
+	if err == nil {
+		return nil
+	}
+	var size *media.SizeError
+	if errors.As(err, &size) {
+		return err
+	}
+	var note *dispatch.FailureNote
+	if errors.As(err, &note) {
+		return err
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	switch {
+	case errors.Is(err, download.ErrRateLimited):
+		return &dispatch.FailureNote{Note: personaBusyNote, Err: err, ExplainNoop: true}
+	case errors.Is(err, download.ErrUnavailable):
+		return &dispatch.FailureNote{Note: "medianya ga bisa gua unduh nih, kayaknya udah ilang/private. coba link lain ya.", Err: err, ExplainNoop: true}
+	case errors.Is(err, download.ErrUnsupportedURL):
+		return &dispatch.FailureNote{Note: "linknya ga kebaca nih, coba link lain ya.", Err: err, ExplainNoop: true}
+	case errors.Is(err, download.ErrAccessChallenge):
+		return &dispatch.FailureNote{Note: "situsnya minta verifikasi login nih, coba lagi nanti ya.", Err: err, ExplainNoop: true}
+	case errors.Is(err, download.ErrDependencyMissing):
+		return &dispatch.FailureNote{Note: "modul unduhnya belum terpasang nih, laporin owner ya.", Err: err, ExplainNoop: true}
+	}
+	return personaProviderOutageNote(err)
+}
+
+// personaProviderOutageNote wraps an unclassified failure in the shared
+// persona outage line (same layer as .rhin and providerFailureNote).
+func personaProviderOutageNote(err error) error {
+	return &dispatch.FailureNote{Note: personaOutageNote, Err: err, ExplainNoop: true}
 }
 
 // withDownloadSizeHint handles a resolver size failure (yt-dlp/gallery-dl refuse

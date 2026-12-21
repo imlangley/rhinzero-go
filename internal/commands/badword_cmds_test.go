@@ -54,7 +54,7 @@ func TestBadwordParsingAndTruthfulCounts(t *testing.T) {
 	if len(got) != 3 { // kata1, kata2, ab
 		t.Fatalf("stored = %v, want 3 words", got)
 	}
-	if r := lastReply(h); !strings.Contains(r, "Ditambahkan") || !strings.Contains(r, "kata1") {
+	if r := lastReply(h); !strings.Contains(r, "udah gua tambahin") || !strings.Contains(r, "kata1") {
 		t.Fatalf("add reply = %q", r)
 	}
 
@@ -63,7 +63,7 @@ func TestBadwordParsingAndTruthfulCounts(t *testing.T) {
 	if err := runBadword(d, h, "add|kata1", ""); err != nil {
 		t.Fatalf("re-add: %v", err)
 	}
-	if r := lastReply(h); !strings.Contains(r, "Tidak ada") {
+	if r := lastReply(h); !strings.Contains(r, "ga ada") {
 		t.Fatalf("duplicate add reply = %q, want a no-op", r)
 	}
 
@@ -81,14 +81,14 @@ func TestBadwordParsingAndTruthfulCounts(t *testing.T) {
 	if err := runBadword(d, h, "delete|kata1", ""); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if r := lastReply(h); !strings.Contains(r, "Dihapus") {
+	if r := lastReply(h); !strings.Contains(r, "udah gua hapus") {
 		t.Fatalf("delete reply = %q", r)
 	}
 	h.replies = nil
 	if err := runBadword(d, h, "del|nosuch", ""); err != nil {
 		t.Fatalf("delete absent: %v", err)
 	}
-	if r := lastReply(h); !strings.Contains(r, "Tidak ada") {
+	if r := lastReply(h); !strings.Contains(r, "ga ada") {
 		t.Fatalf("absent delete reply = %q, want a no-op", r)
 	}
 

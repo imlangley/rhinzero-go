@@ -146,9 +146,9 @@ func TestRhinAPIDownloadExtraSpotifyCanonicalWireAndCard(t *testing.T) {
 	}
 	info := msgr.replies[len(msgr.replies)-1]
 	for _, want := range []string{
-		"SPOTIFY", "track: Lagu", "artists: A, B", "album: Album",
-		"released: 2024-01-01", "duration: 2:05", "popularity: 77",
-		"url: https://open.spotify.com/track/x",
+		"SPOTIFY", "lagu: Lagu", "penyanyi: A, B", "album: Album",
+		"rilis: 2024-01-01", "durasi: 2:05", "popularitas: 77",
+		"link: https://open.spotify.com/track/x",
 	} {
 		if !strings.Contains(info, want) {
 			t.Fatalf("info card missing %q:\n%s", want, info)
@@ -183,7 +183,7 @@ func TestRhinAPIDownloadExtraSpotifyDurationFallbackAndMissingFields(t *testing.
 			t.Fatal(err)
 		}
 		info := msgr.replies[len(msgr.replies)-1]
-		if !strings.Contains(info, "duration: 2:05") {
+		if !strings.Contains(info, "durasi: 2:05") {
 			t.Fatalf("canonical duration fallback missing:\n%s", info)
 		}
 	})
@@ -214,12 +214,12 @@ func TestRhinAPIDownloadExtraSpotifyDurationFallbackAndMissingFields(t *testing.
 		if !strings.Contains(info, "*SPOTIFY*") {
 			t.Fatalf("missing SPOTIFY header:\n%s", info)
 		}
-		for _, want := range []string{"track: -", "artists: -", "album: -", "released: -", "duration: -", "popularity: -", "url: -"} {
+		for _, want := range []string{"lagu: -", "penyanyi: -", "album: -", "rilis: -", "durasi: -", "popularitas: -", "link: -"} {
 			if strings.Contains(info, want) {
 				t.Fatalf("missing metadata rendered placeholder %q:\n%s", want, info)
 			}
 		}
-		for _, bad := range []string{"by rhinzu", "0:00", "duration: 0"} {
+		for _, bad := range []string{"by rhinzu", "0:00", "durasi: 0"} {
 			if strings.Contains(info, bad) {
 				t.Fatalf("missing metadata rendered false value %q:\n%s", bad, info)
 			}

@@ -45,7 +45,7 @@ func rhinapiProfileSections(target rhinapiStalkTarget, profile rhinapiResearchPr
 		}
 		if link := rhinapiProfilePublicLink(profile.Fields, "url", "profile_url"); link != "" {
 			sections[i].CTAURL = link
-			sections[i].CTALabel = "Buka profil"
+			sections[i].CTALabel = "buka profil"
 		}
 	}
 	return sections
@@ -745,7 +745,7 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 	var summaryLink, summaryCTALabel string
 	if site := rhinapiProfilePublicLink(f, "blog", "website"); site != "" {
 		summaryLink = site
-		summaryCTALabel = "Buka situs"
+		summaryCTALabel = "buka situs"
 	}
 	rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 	rhinapiProfileAddField(&summary, f, "updated_at", "diperbarui")
@@ -865,7 +865,7 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 		rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 		if link := rhinapiProfilePublicLink(f, "external_url"); link != "" {
 			summaryLink = link
-			summaryCTALabel = "Buka situs"
+			summaryCTALabel = "buka situs"
 		}
 		if boards := rhinapiProfileListField(f, "sample_boards"); len(boards) > 0 {
 			var names []string
@@ -1037,7 +1037,7 @@ func rhinapiProfilePhotoCandidates(profile rhinapiResearchProfile) []string {
 func rhinapiProfileHeading(target rhinapiStalkTarget) string {
 	heading := "STALK " + strings.ToUpper(target.platform)
 	if strings.TrimSpace(target.platform) == "" {
-		heading = "STALK RHINAPI"
+		heading = "STALK"
 	}
 	return heading
 }

@@ -27,7 +27,7 @@ import (
 
 // uploadUnavailableHint is the regular-member copy when the upload service is
 // absent/unconfigured. It names the feature, never the env variable.
-const uploadUnavailableHint = "fitur upload ini belum aktif. hubungi owner buat mengaktifkannya."
+const uploadUnavailableHint = "fitur upload ini belum aktif nih, bilang owner ya buat ngaktifinnya"
 
 // utilDeps is the per-handler fetch seam: tests override the func fields,
 // production uses the default HTTP implementations.
@@ -93,7 +93,7 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "emojimix", Hidden: true, Category: "media",
 			Description: "Gabungin dua emoji jadi sticker", Handler: u.emojiMixCmd()},
 		{Name: "gtts", Category: "utility",
-			Description: "Teks jadi suara (Google TTS)", Handler: u.ttsCmd()},
+			Description: "teks jadi suara", Handler: u.ttsCmd()},
 		{Name: "lyrics", Aliases: []string{"lirik", "liriksearch"}, Category: "utility",
 			Description: "Cari lirik lagu", Handler: u.lyricsCmd()},
 		{Name: "getviewonce", Aliases: []string{"rvo", "rvome"}, Category: "utility", AdminOnly: true,
@@ -126,7 +126,7 @@ func (u *utilRegistry) xterm() (baseURL, key string, ok bool) {
 // ── .ssweb — webpage screenshot; .ss belongs to sound stickers. ────────────
 
 func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
-	usage := usageText("rhin bakal ambil screenshot dari link yang kamu kirim",
+	usage := usageText("gua bakal screenshot link yang lu kirim ya",
 		[]string{".ssweb https://contoh.com"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
@@ -144,7 +144,7 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "link-nya ga valid atau ga aman buat di-screenshot"}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
 		}
 		// v1: https://image.thum.io/get/width/1900/crop/1000/fullpage/<url>
 		screenshotURL := "https://image.thum.io/get/width/1900/crop/1000/fullpage/" + target
@@ -153,7 +153,7 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("ssweb: %w", err)
 		}
-		if err := u.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "Result ", data); err != nil {
+		if err := u.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "nih, screenshot dari link lu ya", data); err != nil {
 			return fmt.Errorf("ssweb send: %w", err)
 		}
 		return nil
@@ -179,11 +179,11 @@ type uploadResult struct {
 
 func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 	usages := map[string]string{
-		"termaicdn": usageText("rhin bakal ubah media kamu jadi link",
+		"termaicdn": usageText("gua bakal ubah media lu jadi link ya",
 			[]string{".tourl (reply media)"}, []string{".termaicdn (reply media)", ".upload (reply media)", ".cdn (reply media)"}),
-		"catbox": usageText("rhin bakal ubah media kamu jadi link",
+		"catbox": usageText("gua bakal ubah media lu jadi link ya",
 			[]string{".catbox (reply media)"}, nil),
-		"tmpfiles": usageText("rhin bakal ubah media kamu jadi link",
+		"tmpfiles": usageText("gua bakal ubah media lu jadi link ya",
 			[]string{".tmpfiles (reply media)"}, []string{".tmpfile (reply media)"}),
 	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -299,10 +299,10 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			key = u.deps.Env.TenorAPIKey
 		}
 		if key == "" {
-			return &dispatch.UsageError{Message: "emojimix belum dikonfigurasi"}
+			return &dispatch.UsageError{Message: "emojimix-nya belum aktif nih, bilang owner ya buat ngaktifinnya"}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
 		}
 		// v1 maker.js:881 requests png_transparent (a still PNG) and renders a
 		// sticker from it — NOT a GIF video.
@@ -323,13 +323,13 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("emojimix response: %w", err)
 		}
 		if len(payload.Results) < 1 {
-			return &dispatch.UsageError{Message: "emoji ga support"}
+			return &dispatch.UsageError{Message: "kombinasi emoji ini ga ada nih, coba yang lain ya"}
 		}
 		// v1 maker.js:886 reads the result's top-level `url` (the requested
 		// png_transparent media), not media_formats.
 		pngURL := payload.Results[0].URL
 		if pngURL == "" {
-			return &dispatch.UsageError{Message: "emoji ga support"}
+			return &dispatch.UsageError{Message: "kombinasi emoji ini ga ada nih, coba yang lain ya"}
 		}
 		png, err := u.ud.fetchGet(ctx, pngURL, 10<<20, regexp.MustCompile(`(?i)^image/`))
 		if err != nil {
@@ -461,7 +461,7 @@ var gttsSplitRe = regexp.MustCompile(`[¡!()\[\]¶;|°•—«»≤≥‹›\n ]
 func utf16Length(s string) int { return len(utf16.Encode([]rune(s))) }
 
 func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
-	usage := usageText("teks jadi suara", []string{".gtts id|halo", ".gtts en|hello"}, nil)
+	usage := usageText("gua ubah teks jadi suara ya", []string{".gtts id|halo", ".gtts en|hello"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		lang, text, _ := strings.Cut(strings.TrimSpace(env.RawArgs), "|")
@@ -470,7 +470,7 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap - butuh koneksi WA aktif"}
+			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
 		}
 		// v1 services/tts/gtts.js: chunk at MAX_CHARS=200 and fetch each part
 		// with total/idx/textlen so long text is never silently truncated.
@@ -479,7 +479,7 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if utf16Length(text) > gttsMaxInputUnits {
-			return &dispatch.UsageError{Message: fmt.Sprintf("teks terlalu panjang (maksimal %d karakter)", gttsMaxInputUnits)}
+			return &dispatch.UsageError{Message: fmt.Sprintf("teksnya kepanjangan nih (maks %d karakter ya)", gttsMaxInputUnits)}
 		}
 		var audio []byte
 		chunks := gttsChunks(text, gttsMaxChars)
@@ -686,14 +686,14 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 		t, err := u.fetchLyrics(ctx, query)
 		if err != nil {
 			if errors.Is(err, errLyricsUnconfigured) {
-				return &dispatch.UsageError{Message: "fitur lirik belum aktif. hubungi owner buat mengaktifkannya."}
+				return &dispatch.UsageError{Message: "fitur lirik belum aktif nih, bilang owner ya buat ngaktifinnya"}
 			}
 			if errors.Is(err, errLyricsNotFound) {
-				return &dispatch.UsageError{Message: "ga nemu liriknya. mesinnya lebih jago kalo query-nya judul + penyanyi, coba lagi sertakan nama artisnya."}
+				return &dispatch.UsageError{Message: "gua ga nemu liriknya nih. coba cari pake judul lagu + nama penyanyinya ya"}
 			}
 			// Preserve transport/context/bad-envelope/service errors and their
 			// cause chain instead of masking them as "not found".
-			return providerFailureNote("lirik", err)
+			return providerFailureNote(err)
 		}
 		var rows []string
 		if v := strings.TrimSpace(decodeProviderText(t.TrackName)); v != "" {

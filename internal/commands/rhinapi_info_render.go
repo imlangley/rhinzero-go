@@ -251,7 +251,7 @@ func rhinapiInfoSections(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[s
 	case "kripto":
 		title = "Harga Kripto"
 		sections = infoCryptoSections(data)
-		sections = append(sections, "_Data harga, bukan nasihat investasi._")
+		sections = append(sections, "_data harga, bukan nasihat investasi._")
 	case "primbon":
 		title = "Primbon"
 		sections = infoPrimbonSections(data)
@@ -390,7 +390,7 @@ func infoWeatherSections(data rhinapiInfoData) []string {
 	if len(forecast) > 0 {
 		out = append(out, strings.Join(forecast, "\n"))
 	} else {
-		out = append(out, uiFact("Catatan", "prakiraan cuaca belum tersedia dari layanan; data di atas hanya lokasi."))
+		out = append(out, uiFact("Catatan", "prakiraan cuacanya belum bisa diambil nih; data di atas cuma lokasi."))
 	}
 	return out
 }
@@ -718,10 +718,10 @@ func infoNewsSections(data rhinapiInfoData) []string {
 	if len(out) > 0 {
 		var notes []string
 		if !hasDate {
-			notes = append(notes, "_Tanggal tidak disertakan layanan untuk kanal ini._")
+			notes = append(notes, "_tanggalnya belum disertakan buat kanal ini._")
 		}
 		if !hasSummary {
-			notes = append(notes, "_Ringkasan tidak disertakan layanan untuk kanal ini._")
+			notes = append(notes, "_ringkasannya belum disertakan buat kanal ini._")
 		}
 		out = append(notes, out...)
 	}
@@ -1264,7 +1264,7 @@ func infoAksaraSections(data rhinapiInfoData) []string {
 		lines = append(lines, uiFact("Arah", label))
 	}
 	if text := infoClean(data.Text); text != "" {
-		lines = append(lines, "Hasil:", text)
+		lines = append(lines, uiBold("Hasil"), text)
 	}
 	if len(lines) == 0 {
 		return nil

@@ -51,13 +51,13 @@ func TestCatalogMenuGuidanceCostAndGroupFooter(t *testing.T) {
 			interactiveText += button.GetButtonParamsJSON() + "\n"
 		}
 	}
-	for _, want := range []string{"*Anime*", "1 kredit per ambil data", "pindah halaman gratis", ".anime search <judul>", "Rekomendasi", "Sedang tayang", "Jadwal rilis", "Cari judul"} {
+	for _, want := range []string{"*Anime*", "1 kredit tiap ambil data", "pindah halaman gratis", ".anime search <judul>", "Rekomendasi", "Sedang tayang", "Jadwal rilis", "Cari judul"} {
 		if !strings.Contains(interactiveText, want) {
 			t.Errorf("menu missing %q in body/buttons:\n%s", want, interactiveText)
 		}
 	}
 	footer := catalogInteractive(t, msg).GetFooter().GetText()
-	if !strings.Contains(footer, "Tombol untuk yang mencari") {
+	if !strings.Contains(footer, "tombol buat yang nyari") {
 		t.Fatalf("group menu footer = %q", footer)
 	}
 	pages := (&catalogAnimeDomain).menuPages(".")

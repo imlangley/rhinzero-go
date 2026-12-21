@@ -82,7 +82,7 @@ func BenchmarkLocalDownloadBuildYTDLPArgs(b *testing.B) {
 			b.Fatalf("input must be last arg: %v", args)
 		}
 		joined := strings.Join(args, " ")
-		for _, want := range []string{"--ignore-config", "--max-filesize", "--paths", "height<=720", "--extractor-args"} {
+		for _, want := range []string{"--ignore-config", "--max-filesize", "--paths", "height<=720", "vcodec^=avc1"} {
 			if !strings.Contains(joined, want) {
 				b.Fatalf("missing %q in %v", want, args)
 			}

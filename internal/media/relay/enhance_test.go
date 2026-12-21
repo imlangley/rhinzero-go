@@ -101,14 +101,14 @@ func TestEnhanceCompleteClassification(t *testing.T) {
 }
 
 func TestHumanizeEnhanceError(t *testing.T) {
-	if got := HumanizeEnhanceError("Wink token are exhausted: add new meitu/wink"); !strings.Contains(got, "kuota layanan edit video") {
+	if got := HumanizeEnhanceError("Wink token are exhausted: add new meitu/wink"); !strings.Contains(got, "kuota edit video") {
 		t.Fatalf("wink humanize = %q", got)
 	}
-	if got := HumanizeEnhanceError("cloudflare 524 timeout"); !strings.Contains(got, "layanan edit video timeout") {
+	if got := HumanizeEnhanceError("cloudflare 524 timeout"); !strings.Contains(got, "kelamaan") {
 		t.Fatalf("524 humanize = %q", got)
 	}
-	if got := HumanizeEnhanceError("something else"); strings.Contains(got, "something else") || !strings.Contains(got, "detail disembunyikan") {
-		t.Fatalf("unknown must be a safe generic label, got %q", got)
+	if got := HumanizeEnhanceError("something else"); strings.Contains(got, "something else") || strings.Contains(got, "detail disembunyikan") || !strings.Contains(got, "otak gua") {
+		t.Fatalf("unknown must be the safe persona line, got %q", got)
 	}
 	// An unknown failure carries only the safe generic label.
 	leak := "ea4ff-key-SECRET private prompt"
@@ -143,10 +143,10 @@ func TestEnhanceFailureIsTypedSafe(t *testing.T) {
 		wantNote   string
 		wantErrSub string
 	}{
-		{"status-524", `{"status":524}` + "\n", "layanan edit video timeout", "layanan edit video timeout"},
-		{"unknown-secret", `{"status":"failed","msg":"secret-key https://provider.invalid"}` + "\n", "detail disembunyikan", "detail disembunyikan"},
-		{"stream-cut", `{"status":"processing","progress":10}` + "\n", "putus koneksi", "without result"},
-		{"completed-no-url", `{"status":"done"}` + "\n", "detail disembunyikan", "without video url"},
+		{"status-524", `{"status":524}` + "\n", "kelamaan", "kelamaan"},
+		{"unknown-secret", `{"status":"failed","msg":"secret-key https://provider.invalid"}` + "\n", "otak gua", "otak gua"},
+		{"stream-cut", `{"status":"processing","progress":10}` + "\n", "putus di tengah jalan", "without result"},
+		{"completed-no-url", `{"status":"done"}` + "\n", "otak gua", "without video url"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,7 +193,7 @@ func TestScanEnhanceStreamWholeBodyJSONNoNewlines(t *testing.T) {
 
 func TestScanEnhanceStreamFailureEventWins(t *testing.T) {
 	_, err := ScanEnhanceStream(context.Background(), strings.NewReader("{\"status\":\"failed\",\"msg\":\"wink tokens are exhausted\"}\n"), 1<<20)
-	if err == nil || !strings.Contains(err.Error(), "kuota layanan edit video") {
+	if err == nil || !strings.Contains(err.Error(), "kuota edit video") {
 		t.Fatalf("err = %v, want humanized wink failure", err)
 	}
 }

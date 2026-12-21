@@ -64,7 +64,7 @@ func transcribeOfflineAudio(ctx context.Context, m *mediaToolsRegistry, env inge
 	var out canonicalTextResult
 	if _, err := m.deps.RhinAPI.Post(ctx, "/v1/ai/audio", url.Values{"mode": {"transcribe"}},
 		data, rhinAPIAudioMaxInput, maxMediaToolJSON, &out); err != nil {
-		return "", providerFailureNote("transkripsi audio", fmt.Errorf("offline transcribe service: %w", err))
+		return "", providerFailureNote(fmt.Errorf("offline transcribe service: %w", err))
 	}
 	text := strings.TrimSpace(out.Text)
 	if text == "" {
@@ -76,7 +76,7 @@ func transcribeOfflineAudio(ctx context.Context, m *mediaToolsRegistry, env inge
 	}
 	text = strings.TrimSpace(m.redactKey(text))
 	if _, ok := boundReply(text); !ok {
-		return "", providerFailureNote("transkripsi audio", fmt.Errorf("offline transcribe: transcript too long (%d bytes)", len(text)))
+		return "", providerFailureNote(fmt.Errorf("offline transcribe: transcript too long (%d bytes)", len(text)))
 	}
 	return text, nil
 }

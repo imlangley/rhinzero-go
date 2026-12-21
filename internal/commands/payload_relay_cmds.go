@@ -170,7 +170,7 @@ func (p *PayloadRelay) Register(reg *dispatch.Registry) error {
 func (p *PayloadRelay) colongHandler() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "Balasan belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "gua belum bisa bales nih, bentar ya"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -178,27 +178,27 @@ func (p *PayloadRelay) colongHandler() dispatch.HandlerFunc {
 		env := cc.Envelope
 		if env.Quoted == nil {
 			prefix := menuPrefix(env.Prefix)
-			return &dispatch.UsageError{Message: "Balas pesan yang mau disalin dulu.\n\nCara:\n- " + prefix + "colong (reply pesan)\n- " + prefix + "c (reply pesan)"}
+			return &dispatch.UsageError{Message: "reply dulu pesan yang mau lu salin ya\n\ncara pake:\n" + uiItem(uiCommand(prefix+"colong")+" (reply pesan)") + "\n" + uiItem(uiCommand(prefix+"c")+" (reply pesan)")}
 		}
 		if env.Quoted.RawQuoted == nil {
-			return &dispatch.UsageError{Message: "Pesan itu tidak ada di penyimpanan (mungkin dikirim sebelum bot restart)."}
+			return &dispatch.UsageError{Message: "pesan itu udah ga bisa gua ambil nih, mungkin kekirim sebelum gua restart"}
 		}
 		if strings.TrimSpace(env.SenderJID) == "" || strings.TrimSpace(env.ChatJID) == "" {
-			return &dispatch.UsageError{Message: "Pengirim atau chat tidak dikenali."}
+			return &dispatch.UsageError{Message: "pengirim atau chatnya ga ketauan nih"}
 		}
 		if size := proto.Size(env.Quoted.RawQuoted); size > payloadRelayMaxProto {
-			return &dispatch.UsageError{Message: fmt.Sprintf("Pesannya terlalu besar buat di-relay: %d byte (batas %s).", size, media.LimitLabel(payloadRelayMaxProto))}
+			return &dispatch.UsageError{Message: fmt.Sprintf("pesannya kegedean buat gua colong nih: %d byte (batas %s ya)", size, media.LimitLabel(payloadRelayMaxProto))}
 		}
 		raw := proto.Clone(env.Quoted.RawQuoted).(*waE2E.Message)
 		if !relayPayloadSupported(raw) {
-			return &dispatch.UsageError{Message: "Payload itu bukan konten pesan biasa (protocol/kontrol), ga bisa di-colong."}
+			return &dispatch.UsageError{Message: "isinya bukan pesan biasa nih, ga bisa gua colong ya"}
 		}
 		rendered, err := (protojson.MarshalOptions{Multiline: true, Indent: "  "}).Marshal(raw)
 		if err != nil {
-			return &dispatch.UsageError{Message: "Payload pesan tidak bisa dibaca."}
+			return &dispatch.UsageError{Message: "isi pesannya ga bisa gua baca nih"}
 		}
 		if len(rendered) > payloadRelayMaxText {
-			return &dispatch.UsageError{Message: "Payload pesan terlalu besar buat dikirim lewat DM."}
+			return &dispatch.UsageError{Message: "isi pesannya kegedean buat dikirim ke dm lu nih"}
 		}
 		code, err := p.remember(env.SenderJID, raw)
 		if err != nil {
@@ -206,7 +206,7 @@ func (p *PayloadRelay) colongHandler() dispatch.HandlerFunc {
 		}
 		// v1 order: reply the code in the current chat, then DM the payload.
 		prefix := menuPrefix(env.Prefix)
-		instruction := fmt.Sprintf("Payload lengkap dikirim via chat pribadi. Ketik *%scp %s* di chat mana aja buat nampilin ulang pesannya (berlaku 10 menit, cuma lu yang bisa).", prefix, code)
+		instruction := fmt.Sprintf("isi lengkapnya udah gua kirim ke chat pribadi lu ya\n\nketik %s di chat mana aja buat nampilin ulang ya (berlaku 10 menit, cuma lu yang bisa)", uiCommand(prefix+"cp "+code))
 		if err := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, instruction); err != nil {
 			p.drop(code)
 			return err
@@ -224,7 +224,7 @@ func (p *PayloadRelay) colongHandler() dispatch.HandlerFunc {
 func (p *PayloadRelay) playHandler() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "Balasan belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "gua belum bisa bales nih, bentar ya"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -233,12 +233,12 @@ func (p *PayloadRelay) playHandler() dispatch.HandlerFunc {
 		msg, err := p.take(strings.TrimSpace(env.RawArgs), env.SenderJID)
 		if err != nil {
 			if errors.Is(err, errPayloadCodeNotOwner) {
-				return &dispatch.UsageError{Message: "Kode itu bukan punya lu."}
+				return &dispatch.UsageError{Message: "kode itu bukan punya lu ya"}
 			}
-			return &dispatch.UsageError{Message: "Kode ga ada atau udah kedaluwarsa (berlaku 10 menit). Colong ulang aja."}
+			return &dispatch.UsageError{Message: "kode ga ada atau udah kedaluwarsa nih (berlaku 10 menit). colong ulang aja ya"}
 		}
 		if !relayPayloadSupported(msg) {
-			return &dispatch.UsageError{Message: "Payload itu bukan konten pesan biasa (protocol/kontrol), ga bisa dikirim ulang."}
+			return &dispatch.UsageError{Message: "isinya bukan pesan biasa nih, ga bisa gua kirim ulang ya"}
 		}
 		if err := cc.Reply.Send(ctx, env.ChatJID, msg); err != nil {
 			return fmt.Errorf("colongplay send: %w", err)
@@ -327,5 +327,5 @@ func (p *PayloadRelay) newCodeLocked() (string, error) {
 			return code, nil
 		}
 	}
-	return "", &dispatch.UsageError{Message: "Kode relay sedang penuh, coba lagi nanti."}
+	return "", &dispatch.UsageError{Message: "kode colongnya lagi penuh nih, bentar ya"}
 }

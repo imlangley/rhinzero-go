@@ -76,7 +76,7 @@ type AudioMimeSender interface {
 
 // converterAdapterNotReady is the no-work hint when the live WhatsApp adapter is
 // absent, matching the shared phrasing used across the media families.
-const converterAdapterNotReady = "adapter media belum siap, butuh koneksi WA aktif"
+const converterAdapterNotReady = "adapter media belum siap nih, bentar ya"
 
 // ── registration ───────────────────────────────────────────────────────────
 
@@ -192,7 +192,7 @@ func (d *Deps) toVideoCmd() dispatch.HandlerFunc {
 		if sendsGif {
 			cap, okCap := d.Media.(GifVideoSender)
 			if !okCap {
-				return &dispatch.UsageError{Message: "adapter belum bisa kirim GIF-play, coba `.tomp4` dulu"}
+				return &dispatch.UsageError{Message: "mode gif-nya belum bisa gua kirim nih, pakai `.tomp4` dulu ya"}
 			}
 			gifSender = cap
 		}
@@ -259,7 +259,7 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 		if !voiceNote {
 			cap, okCap := d.Media.(AudioMimeSender)
 			if !okCap {
-				return &dispatch.UsageError{Message: "adapter belum bisa kirim MP3 berlabel, coba `.tovn` dulu"}
+				return &dispatch.UsageError{Message: "mp3-nya belum bisa gua kirim nih, pakai `.tovn` dulu ya"}
 			}
 			mimeSender = cap
 		}
@@ -296,7 +296,7 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 // ── .textdoc / .todoc ──────────────────────────────────────────────────────
 
 func (d *Deps) textDocCmd() dispatch.HandlerFunc {
-	const usage = "`.textdoc <teks>` - tulis teks setelah command"
+	const usage = "`.textdoc <teks>` - tulis teksnya abis command ya"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		text := strings.TrimSpace(env.RawArgs)
@@ -314,14 +314,14 @@ func (d *Deps) textDocCmd() dispatch.HandlerFunc {
 		}
 		sender, okCap := d.Media.(DocumentMessenger)
 		if !okCap {
-			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen PDF"}
+			return &dispatch.UsageError{Message: "gua belum bisa kirim pdf-nya nih"}
 		}
 		// Helvetica (a built-in Type1 font) can only draw the Windows-1252 set
 		// without embedding a font we do not ship. Refuse honestly rather than
 		// silently swapping user text for '?'.
 		if r, bad := unsupportedPDFRune(text); bad {
 			return &dispatch.UsageError{Message: fmt.Sprintf(
-				"karakter %q ga bisa dirender PDF Helvetica. ganti ke huruf latin/umum ya, atau kirim sebagai teks biasa", string(r))}
+				"karakter %q ga bisa gua tulis di pdf-nya nih, ganti huruf latin biasa ya atau kirim teksnya aja", string(r))}
 		}
 		buf := buildTextPDF(text)
 		if err := sender.SendDocument(ctx, env.ChatJID, env.MessageID, "text.pdf", "application/pdf", buf); err != nil {

@@ -128,7 +128,7 @@ func TestTextPerfRenderMenuListPreallocOutput(t *testing.T) {
 		"- `!about` · Info\n" +
 		"*CUSTOM*\n" +
 		"- `!x`\n" +
-		"- Ketik `!menu <kategori>` buat filter."
+		"- ketik `!menu <kategori>` buat nyaring daftar ya."
 	if got := renderMenuList("!", "all", categories); got != want {
 		t.Fatalf("renderMenuList = %q, want %q", got, want)
 	}

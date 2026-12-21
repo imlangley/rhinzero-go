@@ -160,7 +160,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("remind: %w", err)
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, reminder ga bisa disimpan."}
+			return &dispatch.UsageError{Message: "database-nya belum siap nih, reminder ga bisa disimpan."}
 		}
 		args := cc.Envelope.RawArgs
 		switch personalSubcommand(args) {
@@ -217,7 +217,7 @@ func (d *Deps) remindList(ctx context.Context, cc *dispatch.CommandContext, args
 		if page > 1 {
 			return &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong.", page)}
 		}
-		return replyText(ctx, cc, "Belum ada reminder aktif.")
+		return replyText(ctx, cc, "belum ada reminder aktif nih.")
 	}
 	end := min(personalReminderPageSize, len(rems))
 	hasNext := len(rems) > end
@@ -645,7 +645,7 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("checklist: %w", err)
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, checklist ga bisa disimpan."}
+			return &dispatch.UsageError{Message: "database-nya belum siap nih, checklist ga bisa disimpan."}
 		}
 		args := cc.Envelope.RawArgs
 		switch personalSubcommand(args) {
@@ -703,7 +703,7 @@ func (d *Deps) checklistList(ctx context.Context, cc *dispatch.CommandContext, a
 	}
 	if offset >= len(lists) {
 		if len(lists) == 0 && page == 1 {
-			return replyText(ctx, cc, "belum ada checklist aktif.")
+			return replyText(ctx, cc, "belum ada checklist aktif nih.")
 		}
 		return &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong.", page)}
 	}

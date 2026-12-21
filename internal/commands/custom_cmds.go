@@ -119,7 +119,7 @@ func customQuotedLeaf(env ingest.Envelope) (string, *waE2E.Message, error) {
 	}
 	inner, wrapperKind := ingest.UnwrapMessage(env.Quoted.RawQuoted)
 	if wrapperKind != "" || inner == nil {
-		return "", nil, &dispatch.UsageError{Message: "pesan ephemeral/view-once ga bisa disimpan sebagai custom."}
+		return "", nil, &dispatch.UsageError{Message: "pesan sekali lihat atau sementara ga bisa disimpan jadi respon ya."}
 	}
 	// Bound the payload with proto.Size BEFORE any marshal/clone copy: an
 	// oversize quoted media must never be serialized into RAM just to be
@@ -146,7 +146,7 @@ func customPayloadUsage(err error, size int) error {
 	case errors.Is(err, store.ErrCustomPayloadTooLarge):
 		return &dispatch.UsageError{Message: fmt.Sprintf("ukuran pesan targetnya %d byte (harus 1–%d byte).", size, store.MaxCustomResponseBytes)}
 	case errors.Is(err, store.ErrCustomKindUnsupported), errors.Is(err, store.ErrCustomPayloadCorrupt):
-		return &dispatch.UsageError{Message: "pesan itu ga bisa disimpan (harus teks/image/video/audio/document/sticker tanpa quote/mention)."}
+		return &dispatch.UsageError{Message: "pesan itu ga bisa disimpan ya. harus teks, image, video, audio, dokumen, atau stiker tanpa quote/mention."}
 	default:
 		return err
 	}
@@ -295,7 +295,7 @@ func (c *customCommands) setResponseCmd() dispatch.HandlerFunc {
 		}
 		trigger := store.NormalizeCustomTrigger(cc.Envelope.RawArgs)
 		if trigger == "" {
-			return &dispatch.UsageError{Message: "Reply pesan targetnya dulu, lalu tulis caption: " +
+			return &dispatch.UsageError{Message: "reply pesan targetnya dulu, terus tulis caption: " +
 				uiCommand(menuPrefix(cc.Envelope.Prefix)+"setrespon <teks pemicu>")}
 		}
 		// Byte bound on the normalized trigger, checked before any copy.
@@ -323,8 +323,8 @@ func (c *customCommands) setResponseCmd() dispatch.HandlerFunc {
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		return replyCustom(ctx, cc, uiJoin(
 			uiCard("RESPON DISET", uiFact("Jenis", kind)),
-			uiNote(fmt.Sprintf("Pesan dengan teks \"%s\" akan direspon dengan pesan itu.", cc.Envelope.RawArgs)),
-			uiNote("Lihat: "+uiCommand(prefix+"listrespon")+" · Hapus: "+uiCommand(prefix+"delrespon <teks>")),
+			uiNote(fmt.Sprintf("kalau ada pesan \"%s\", gua bakal bales pakai pesan yang lu pilih ya.", cc.Envelope.RawArgs)),
+			uiNote("lihat: "+uiCommand(prefix+"listrespon")+" · hapus: "+uiCommand(prefix+"delrespon <teks>")),
 		))
 	}
 }
@@ -342,7 +342,7 @@ func (c *customCommands) delResponseCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("delrespon: %w", err)
 			}
 			if len(keys) == 0 {
-				return replyCustom(ctx, cc, "Belum ada respon tersimpan.")
+				return replyCustom(ctx, cc, "belum ada respon yang disimpan nih.")
 			}
 			rows := make([]string, 0, len(keys))
 			for _, k := range keys {
@@ -354,11 +354,11 @@ func (c *customCommands) delResponseCmd() dispatch.HandlerFunc {
 		key := store.NormalizeCustomTrigger(raw)
 		if err := c.deps.DB.DeleteCustomResponse(ctx, cc.Envelope.ChatJID, key); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return &dispatch.UsageError{Message: fmt.Sprintf("Respon \"%s\" tidak ditemukan.", raw)}
+				return &dispatch.UsageError{Message: fmt.Sprintf("gua ga nemu respon \"%s\" nih.", raw)}
 			}
 			return fmt.Errorf("delrespon: %w", err)
 		}
-		return replyCustom(ctx, cc, fmt.Sprintf("Respon \"%s\" dihapus.", raw))
+		return replyCustom(ctx, cc, fmt.Sprintf("respon \"%s\" udah gua hapus.", raw))
 	}
 }
 
@@ -373,7 +373,7 @@ func (c *customCommands) listResponseCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("listrespon: %w", err)
 		}
 		if len(keys) == 0 {
-			return replyCustom(ctx, cc, "Belum ada respon tersimpan.")
+			return replyCustom(ctx, cc, "belum ada respon yang disimpan nih.")
 		}
 		rows := make([]string, 0, len(keys)+1)
 		rows = append(rows, uiNote(fmt.Sprintf("Total: %d respon", len(keys))), "")
@@ -408,14 +408,14 @@ func (c *customCommands) setCmdCmd() dispatch.HandlerFunc {
 		}
 		command, args := mediaCommandParts(cc.Envelope.RawArgs)
 		if command == "" {
-			return &dispatch.UsageError{Message: "Reply media dengan caption: " +
+			return &dispatch.UsageError{Message: "reply media pakai caption: " +
 				uiCommand(menuPrefix(cc.Envelope.Prefix)+"setcmd <command>")}
 		}
 		if c.deps.Router == nil {
-			return &dispatch.UsageError{Message: "Router belum siap, command belum bisa divalidasi."}
+			return &dispatch.UsageError{Message: "daftar perintahnya belum siap nih, coba lagi bentar ya."}
 		}
 		if _, ok := c.deps.Router.Lookup(command); !ok {
-			return &dispatch.UsageError{Message: fmt.Sprintf("Command *%s* ga dikenal.", command)}
+			return &dispatch.UsageError{Message: fmt.Sprintf("gua ga kenal perintah *%s* nih.", command)}
 		}
 		kind, leaf, err := customQuotedLeaf(cc.Envelope)
 		if err != nil {
@@ -461,7 +461,7 @@ func (c *customCommands) delCmdCmd() dispatch.HandlerFunc {
 		rec, err := c.deps.DB.GetCustomMediaCommand(ctx, cc.Envelope.ChatJID, hash)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return &dispatch.UsageError{Message: "Belum ada mapping buat media itu."}
+				return &dispatch.UsageError{Message: "belum ada perintah yang nyambung ke media itu nih."}
 			}
 			return fmt.Errorf("delcmd: %w", err)
 		}

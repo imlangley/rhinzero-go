@@ -68,13 +68,13 @@ var inviteLinkRe = regexp.MustCompile(`^(?:https?://)?chat\.whatsapp\.com/([A-Za
 func RegisterGroupExtraCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "getpp", Category: "group",
-			Description: "Ambil foto profil orang (tag atau reply)",
+			Description: "ambil foto profil orang (tag atau reply)",
 			Handler:     deps.getProfilePhotoCmd()},
 		{Name: "getppgc", Category: "group", GroupOnly: true,
-			Description: "Ambil foto profil grup",
+			Description: "ambil foto profil grup",
 			Handler:     deps.getGroupProfilePhotoCmd()},
 		{Name: "inviteinfo", Category: "group",
-			Description: "Info grup dari link undangan",
+			Description: "info grup dari link undangan",
 			Handler:     deps.inviteInfoCmd()},
 	}
 	for _, s := range specs {
@@ -168,16 +168,16 @@ func (d *Deps) getProfilePhotoCmd() dispatch.HandlerFunc {
 		}
 		canonical, _, ok := personalTarget(target)
 		if !ok {
-			return &dispatch.UsageError{Message: "Cuma bisa ambil foto profil orang (bukan grup/saluran)."}
+			return &dispatch.UsageError{Message: "foto profil cuma bisa diambil dari orang ya, bukan grup atau saluran."}
 		}
 		// Everything below this line may reach the network, so every
 		// configuration gap is answered BEFORE the fetch.
 		if d.Media == nil {
-			return &dispatch.UsageError{Message: "Pengiriman media belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "media belum siap dikirim, bentar ya."}
 		}
 		native := groupNativeOf(d)
 		if native == nil {
-			return &dispatch.UsageError{Message: "Fitur foto profil belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "fitur foto profil belum nyala, bentar ya."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -206,14 +206,14 @@ func (d *Deps) getGroupProfilePhotoCmd() dispatch.HandlerFunc {
 		}
 		env := cc.Envelope
 		if !env.IsGroup || !strings.HasSuffix(env.ChatJID, "@g.us") {
-			return &dispatch.UsageError{Message: "command ini cuma buat di grup"}
+			return &dispatch.UsageError{Message: "ini cuma buat di grup ya."}
 		}
 		if d.Media == nil {
-			return &dispatch.UsageError{Message: "Pengiriman media belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "media belum siap dikirim, bentar ya."}
 		}
 		native := groupNativeOf(d)
 		if native == nil {
-			return &dispatch.UsageError{Message: "Fitur foto profil belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "fitur foto profil belum nyala, bentar ya."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -243,7 +243,7 @@ func (d *Deps) inviteInfoCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		m := inviteLinkRe.FindStringSubmatch(strings.TrimSpace(env.RawArgs))
 		if m == nil {
-			return &dispatch.UsageError{Message: "Kirim link grup yang valid: https://chat.whatsapp.com/..."}
+			return &dispatch.UsageError{Message: "kirim link grup yang bener ya: https://chat.whatsapp.com/..."}
 		}
 		code := m[1]
 		if len(code) > maxInviteCodeLen {
@@ -252,11 +252,11 @@ func (d *Deps) inviteInfoCmd() dispatch.HandlerFunc {
 		// Cancelled / unreplyable / unconfigured are all answered before the
 		// client call.
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "Info grup belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "info grup belum nyala, bentar ya."}
 		}
 		native := groupNativeOf(d)
 		if native == nil {
-			return &dispatch.UsageError{Message: "Info grup belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "info grup belum nyala, bentar ya."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -312,10 +312,10 @@ func renderInviteInfo(det GroupInviteDetail, code string) string {
 	created := jakartaDateTime(det.Created, "2006-01-02 15:04")
 	desc := strings.TrimSpace(det.Topic)
 	if desc == "" {
-		desc = "Tidak ada deskripsi"
+		desc = "ga ada deskripsi"
 	}
 	text := uiCard("INFO GRUP",
-		uiFact("Nama", boundRunes(subjectOr(det.Subject, "Tanpa Subjek"), inviteSubjectRuneCap)),
+		uiFact("Nama", boundRunes(subjectOr(det.Subject, "tanpa subjek"), inviteSubjectRuneCap)),
 		uiFact("ID", det.JID),
 		uiFact("Dibuat", created),
 		uiFact("Pembuat", inviteOwnerLabel(det.Owner)),

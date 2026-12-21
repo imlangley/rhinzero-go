@@ -71,7 +71,7 @@ func (d *Deps) stickerMetadata() sticker.Metadata {
 // downloadable payload. It must not name a specific command (requireMedia is
 // shared by .s/.swm/.burik/.smeme/.triggered/.ss) and must not claim the media
 // expired or was deleted — only that the bot has nothing to work with.
-const unavailableMediaHint = "Media pada pesan/reply ini tidak tersedia untuk bot. Kirim ulang media biasa lalu jalankan perintahnya."
+const unavailableMediaHint = "medianya ga bisa gua ambil nih, kirim ulang medianya terus jalanin lagi ya"
 
 // requireMedia resolves the input media for a maker command. On miss (no
 // attachment/quoted media, or no adapter wired) it returns ok=false with a
@@ -116,7 +116,7 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 		if mode == "wm" {
 			pack = strings.TrimSpace(cc.Envelope.RawArgs)
 			if pack == "" {
-				return &dispatch.UsageError{Message: "bikin sticker dengan watermark teks"}
+				return &dispatch.UsageError{Message: "kasih nama pack buat watermark stikernya dulu ya"}
 			}
 		} else if raw := strings.TrimSpace(cc.Envelope.RawArgs); raw != "" {
 			// `.s teks` (bottom text) and `.s atas|bawah` render a meme; empty
@@ -191,7 +191,7 @@ func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 		if errors.Is(err, errSoundNoAudio) {
 			// No audio is a no-work outcome: one clear hint and a full refund,
 			// never the generic media-failure line.
-			return &dispatch.UsageError{Message: "video ini nggak ada audionya, jadi nggak bisa dijadiin stiker suara. kirim video yang ada suaranya ya"}
+			return &dispatch.UsageError{Message: "video ini ga ada suaranya nih, jadi ga bisa gua jadiin stiker suara ya. kirim video yang ada suaranya ya"}
 		}
 		if err != nil {
 			cc.MarkMediaFailed()
@@ -397,13 +397,13 @@ var (
 	// never as this INPUT hint. The MiB figure is ffmpeg.MaxConvertInputBytes —
 	// the same bound Burik enforces, not an extra invented limit.
 	burikInputHint = fmt.Sprintf(
-		"media `.burik`/`.blur` ditolak: INPUT tidak terbaca atau melebihi batas (file %d MiB, sisi 8192 px, area 32 Mi piksel, durasi video/audio 600 detik); coba file lebih kecil",
+		"file `input`-nya ga kebaca atau kebesaran nih buat `.burik`/`.blur`: maks file %d MiB, sisi 8192 px, area 32 Mi piksel, durasi video/audio 600 detik ya. pakai file yang lebih kecil ya",
 		ffmpeg.MaxConvertInputBytes>>20,
 	)
 	// burikAudioAdapterHint is the full-refund copy when the adapter lacks the
 	// explicit-MIME audio verb. It applies to EVERY burik audio/voice route
 	// (all MP3 non-PTT), so it must not suggest a voice-note workaround.
-	burikAudioAdapterHint = "adapter WhatsApp belum bisa kirim audio MP3 berlabel; `.burik` gambar/video masih bisa"
+	burikAudioAdapterHint = "audio mp3-nya belum bisa gua kirim nih; `.burik` buat gambar/video masih bisa ya"
 )
 
 // burikPlan maps the resolved input kind to the ffmpeg target. v1

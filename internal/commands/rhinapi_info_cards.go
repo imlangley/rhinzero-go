@@ -178,10 +178,10 @@ func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard,
 	}
 	var notes []string
 	if !hasDate {
-		notes = append(notes, "_Tanggal tidak disertakan layanan untuk kanal ini._")
+		notes = append(notes, "_tanggalnya belum disertakan buat kanal ini._")
 	}
 	if !hasSummary {
-		notes = append(notes, "_Ringkasan tidak disertakan layanan untuk kanal ini._")
+		notes = append(notes, "_ringkasannya belum disertakan buat kanal ini._")
 	}
 	return "Berita", strings.Join(notes, "\n"), cards, true
 }

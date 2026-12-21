@@ -431,12 +431,8 @@ func searchUsage(description string, usage ...string) string {
 }
 
 // unavailable is the "wiring not ready" no-work path (nil client or media).
-func unavailable(reason string) error {
-	text := "fitur pencarian gambar belum siap "
-	if reason != "" {
-		text += " (" + reason + ")"
-	}
-	return &dispatch.UsageError{Message: text}
+func unavailable() error {
+	return &dispatch.UsageError{Message: "fitur pencarian gambar belum siap nih, coba lagi bentar ya."}
 }
 
 // interactiveTap reports whether the frame is a button/list tap rather than a
@@ -490,15 +486,14 @@ func (sc *searchCmds) actorIsGroupAdmin(ctx context.Context, cc *dispatch.Comman
 // failProvider classifies a provider error the same way for every family. A
 // missing provider configuration (ErrProviderUnavailable) is a typed no-work
 // outcome: full refund, one hint, NO MarkMediaFailed. Any other error is a real
-// failure the dispatcher refunds with the media ratio. reason, when non-empty,
-// is appended to the wiring hint (e.g. which env var is missing).
+// failure the dispatcher refunds with the media ratio.
 func failProvider(cc *dispatch.CommandContext, label, reason string, err error) error {
 	if errors.Is(err, search.ErrProviderUnavailable) {
-		return unavailable(reason)
+		return unavailable()
 	}
 	cc.MarkMediaFailed()
 	wrapped := fmt.Errorf("%s: %w", label, err)
-	return providerFailureNote("pencarian gambar", wrapped)
+	return providerFailureNote(wrapped)
 }
 
 // ready reports whether the provider client and media messenger are wired.
@@ -948,7 +943,7 @@ func (sc *searchCmds) imageResults(
 	fetch func(context.Context, search.Args) ([]search.Result, error),
 ) error {
 	if !sc.ready() {
-		return unavailable("")
+		return unavailable()
 	}
 	args := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 	if args.Text == "" {
@@ -973,7 +968,7 @@ func (sc *searchCmds) imageResults(
 		text: args.Text, amount: args.Amount, page: args.Page,
 	}, len(results) >= args.Amount, 0); err != nil {
 		cc.MarkMediaFailed()
-		return providerFailureNote("pengiriman gambar", fmt.Errorf("%s: %w", title, err))
+		return providerFailureNote(fmt.Errorf("%s: %w", title, err))
 	}
 	return nil
 }
@@ -1019,7 +1014,7 @@ func (sc *searchCmds) randomResults(
 	}
 	if len(results) == 0 {
 		if continuation {
-			return &dispatch.UsageError{Message: "ga ada gambar baru yang belum dikirim, coba lagi nanti ya."}
+			return &dispatch.UsageError{Message: "ga ada gambar baru yang belum dikirim nih, coba lagi bentar ya."}
 		}
 		return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
 	}
@@ -1027,7 +1022,7 @@ func (sc *searchCmds) randomResults(
 		text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
 	}, len(results) >= q.Amount, 0)
 	if err != nil {
-		return providerFailureNote("pengiriman gambar", fmt.Errorf("%s: %w", title, err))
+		return providerFailureNote(fmt.Errorf("%s: %w", title, err))
 	}
 	if sent == len(results) {
 		urls := make([]string, 0, len(results))
@@ -1127,7 +1122,7 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		".pin [kata kunci] --geser 10 --page 2")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
@@ -1200,7 +1195,7 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 		".pinstik [kata kunci]")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		// Flags are command options, never part of the Pinterest query (an AI
 		// planner can send --geser/--page even for this single-pick command).
@@ -1213,7 +1208,7 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 			return failProvider(cc, "pinstik", "", err)
 		}
 		if len(urls) == 0 {
-			return &dispatch.UsageError{Message: "Tidak ditemukan!"}
+			return &dispatch.UsageError{Message: "ga nemu hasil nih."}
 		}
 		pool := urls
 		if len(pool) > search.MaxPinterestPicks {
@@ -1250,7 +1245,7 @@ func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 		".gimg [kata kunci] --geser 10")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
@@ -1283,7 +1278,7 @@ func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 				return failProvider(cc, "gis", "", err)
 			}
 			if len(fetched) == 0 {
-				return &dispatch.UsageError{Message: "Tidak ditemukan!"}
+				return &dispatch.UsageError{Message: "ga nemu hasil nih."}
 			}
 			pool = pickUnique(fetched, len(fetched))
 			if q.Page > 1 {
@@ -1377,25 +1372,25 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 		".pinvid [kata kunci] --geser 3")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: usageText}
 		}
 		if q.Page > 1 {
-			return &dispatch.UsageError{Message: "pinvid belum dukung halaman, ulangi perintah buat hasil baru ya."}
+			return &dispatch.UsageError{Message: "pinvid belum bisa pindah halaman nih, ulangi perintahnya buat hasil baru ya."}
 		}
 		albumStyle := sc.deps.batchAlbumRequested(cc.Envelope.RawArgs)
 		if q.Amount > 1 {
 			if albumStyle {
 				if _, ok := sc.deps.Media.(GalleryAlbumMessenger); !ok {
-					return &dispatch.UsageError{Message: "mode album belum aktif untuk pinvid; pakai .set batch carousel ya."}
+					return &dispatch.UsageError{Message: "mode album-nya belum nyala buat pinvid nih; pakai `.set batch carousel` ya."}
 				}
 			} else if sc.deps.InteractiveSender == nil {
-				return &dispatch.UsageError{Message: "pinvid banyak video butuh kirim carousel yang belum aktif di sini; coba --geser 1 ya."}
+				return &dispatch.UsageError{Message: "pinvid buat banyak video butuh carousel yang belum nyala di sini nih; coba `--geser 1` ya."}
 			} else if _, ok := sc.deps.Media.(menuHeaderPreparer); !ok {
-				return &dispatch.UsageError{Message: "pinvid banyak video butuh kirim carousel yang belum aktif di sini; coba --geser 1 ya."}
+				return &dispatch.UsageError{Message: "pinvid buat banyak video butuh carousel yang belum nyala di sini nih; coba `--geser 1` ya."}
 			}
 		}
 		pins, err := sc.client.PinterestVideos(ctx, q.Text)
@@ -1403,7 +1398,7 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 			return failProvider(cc, "pinvid", "", err)
 		}
 		if len(pins) == 0 {
-			return &dispatch.UsageError{Message: "Video tidak ditemukan!"}
+			return &dispatch.UsageError{Message: "ga nemu video nih."}
 		}
 		if len(pins) > q.Amount {
 			pins = pins[:q.Amount]
@@ -1463,7 +1458,7 @@ func (sc *searchCmds) pinVideoBytes(ctx context.Context, pin search.Pin) ([]byte
 func (sc *searchCmds) sendPinterestVideoCarousel(ctx context.Context, cc *dispatch.CommandContext, query string, pins []search.Pin) error {
 	prep, ok := sc.deps.Media.(menuHeaderPreparer)
 	if !ok || sc.deps.InteractiveSender == nil {
-		return &dispatch.UsageError{Message: "pinvid banyak video butuh kirim carousel yang belum aktif di sini; coba --geser 1 ya."}
+		return &dispatch.UsageError{Message: "pinvid buat banyak video butuh carousel yang belum nyala di sini nih; coba `--geser 1` ya."}
 	}
 	cards := make([]interactive.CarouselCard, 0, len(pins))
 	for i, pin := range pins {
@@ -1511,7 +1506,7 @@ func (sc *searchCmds) sendPinterestVideoCarousel(ctx context.Context, cc *dispat
 func (sc *searchCmds) sendPinterestVideoAlbum(ctx context.Context, cc *dispatch.CommandContext, pins []search.Pin) error {
 	album, ok := sc.deps.Media.(GalleryAlbumMessenger)
 	if !ok {
-		return &dispatch.UsageError{Message: "mode album belum aktif untuk pinvid; pakai .set batch carousel ya."}
+		return &dispatch.UsageError{Message: "mode album-nya belum nyala buat pinvid nih; pakai `.set batch carousel` ya."}
 	}
 	to, err := types.ParseJID(cc.Envelope.ChatJID)
 	if err != nil {
@@ -1550,7 +1545,7 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 		".animesearch (reply gambar/sticker dengan caption .animesearch)")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if sc.client == nil || sc.deps == nil || sc.deps.DownloadMedia == nil || sc.deps.Media == nil {
-			return unavailable("")
+			return unavailable()
 		}
 		env := cc.Envelope
 		hasMedia := env.Media.Kind != ingest.MediaNone ||
@@ -1572,7 +1567,7 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 			return failProvider(cc, "animesearch", "", err)
 		}
 		if len(matches) == 0 {
-			return &dispatch.UsageError{Message: "Tidak ditemukan informasi anime untuk gambar yang diberikan."}
+			return &dispatch.UsageError{Message: "ga nemu info anime dari gambar ini nih."}
 		}
 		best := matches[0]
 		caption := search.AnimeCaption(best)
@@ -1619,7 +1614,7 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 		".danbooru hatsune miku --nsfw --confirm (R-18, owner/admin)")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
@@ -1633,7 +1628,7 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 			// NSFW is private-only in code. A group request is refused before any
 			// roster lookup, consent prompt or provider call, even for an admin.
 			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "Mode NSFW cuma bisa di private chat, bukan di grup."}
+				return &dispatch.UsageError{Message: "mode NSFW cuma bisa di chat private ya, bukan di grup."}
 			}
 			// v1 search.js:949 gates private use to owner/admin. The route is not
 			// AdminOnly, so cc.IsGroupAdmin is never filled here; resolve the
@@ -1671,7 +1666,7 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		// v1 warns before NSFW and needs an explicit confirmation
@@ -1681,10 +1676,10 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 			// NSFW is private-only in code; a group request never reaches the
 			// consent step or the provider.
 			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "Mode NSFW cuma bisa di private chat, bukan di grup."}
+				return &dispatch.UsageError{Message: "mode NSFW cuma bisa di chat private ya, bukan di grup."}
 			}
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: "Mode NSFW bisa nunjukin konten eksplisit. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: "mode NSFW bisa nunjukin konten eksplisit. tambahin `--confirm` kalau mau lanjut ya."}
 			}
 			allowNSFW = true
 		}
@@ -1705,7 +1700,7 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		return sc.randomResults(ctx, cc, "NekosAPI", q, "", func(ctx context.Context, args search.Args) ([]search.Result, error) {
@@ -1747,7 +1742,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
@@ -1757,7 +1752,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			// NSFW is private-only in code: a group request is refused before any
 			// consent prompt or provider call, even for an admin.
 			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "Mode NSFW cuma bisa di private chat, bukan di grup."}
+				return &dispatch.UsageError{Message: "mode NSFW cuma bisa di chat private ya, bukan di grup."}
 			}
 			// Every fresh request needs one Ya/Batal tap, even when the legacy
 			// --confirm flag or an interactive frame type is present. Only the
@@ -1765,7 +1760,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			// a pager tap is a new request and asks again.
 			if !isConfirmedSearch(ctx) {
 				if sc.deps == nil || sc.deps.Confirms == nil || sc.deps.InteractiveSender == nil {
-					return &dispatch.UsageError{Message: "konfirmasi Pixiv NSFW belum tersedia, coba lagi nanti."}
+					return &dispatch.UsageError{Message: "konfirmasi Pixiv NSFW-nya belum bisa dipakai nih, coba lagi bentar ya."}
 				}
 				rawArgs := fmt.Sprintf("%s --geser %d --page %d --confirm", q.Text, q.Amount, q.Page)
 				inv := dispatch.NestedInvocation{
@@ -1773,7 +1768,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 				}
 				if err := sc.deps.Confirms.Offer(ctx, cc.Reply, cc.Envelope,
 					"Cari artwork Pixiv NSFW (R-18/eksplisit)?",
-					"pencarian NSFW jalan setelah kamu tap", "Ya, cari",
+					"pencarian NSFW bakal jalan setelah lu tap", "Ya, cari",
 					ConfirmPayload{Kind: "image_search", Inv: inv}); err != nil {
 					return err
 				}

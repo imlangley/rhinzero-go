@@ -63,27 +63,27 @@ const (
 func RegisterRhinAPIMediaCommands(reg *dispatch.Registry, deps *Deps) error {
 	m := newRhinapiNewMedia(deps)
 	specs := []dispatch.RouteSpec{
-		{Name: "ocr", Category: "media", Description: "OCR teks pada gambar", Handler: m.aiTextCmd("ocr", ocrUsage)},
-		{Name: "deskripsikan", Category: "media", Description: "Deskripsikan gambar", Handler: m.aiTextCmd("describe", describeUsage)},
-		{Name: "terjemahkan", Aliases: []string{"translate"}, Category: "media", Description: "Terjemahkan teks", Handler: m.translateCmd()},
-		{Name: "deteksi", Aliases: []string{"deteksaiteks"}, Category: "media", Description: "Deteksi teks AI pada teks", Handler: m.detectTextCmd()},
+		{Name: "ocr", Category: "media", Description: "baca teks di gambar (OCR)", Handler: m.aiTextCmd("ocr", ocrUsage)},
+		{Name: "deskripsikan", Category: "media", Description: "deskripsiin gambar", Handler: m.aiTextCmd("describe", describeUsage)},
+		{Name: "terjemahkan", Aliases: []string{"translate"}, Category: "media", Description: "terjemahin teks", Handler: m.translateCmd()},
+		{Name: "deteksi", Aliases: []string{"deteksaiteks"}, Category: "media", Description: "cek teks bikinan AI", Handler: m.detectTextCmd()},
 
-		{Name: "colorize", Category: "media", Description: "Colorize gambar", Handler: m.imageEditCmd("colorize", colorizeUsage)},
-		{Name: "unblur", Category: "media", Description: "Unblur gambar", Handler: m.imageEditCmd("unblur", unblurUsage)},
+		{Name: "colorize", Category: "media", Description: "warnain gambar", Handler: m.imageEditCmd("colorize", colorizeUsage)},
+		{Name: "unblur", Category: "media", Description: "pertajam gambar yang blur", Handler: m.imageEditCmd("unblur", unblurUsage)},
 		{Name: "clay", Category: "media", Description: "Efek tanah liat", Handler: m.imageEditCmd("clay", clayUsage)},
 		{Name: "zombie", Category: "media", Description: "Efek zombie", Handler: m.imageEditCmd("zombie", zombieUsage)},
 		{Name: "baby", Category: "media", Description: "Gabung dua wajah jadi bayi", Handler: m.babyCmd()},
-		{Name: "editfilter", Category: "media", Description: "Filter gambar AI", Handler: m.imageEditCmd("filter", editFilterUsage)},
+		{Name: "editfilter", Category: "media", Description: "filter gambar pakai AI", Handler: m.imageEditCmd("filter", editFilterUsage)},
 
 		{Name: "kompresvideo", Category: "media", Description: "Kompres video di server", Handler: m.compressVideoCmd()},
 		{Name: "subtitleyt", Category: "media", Description: "Ambil subtitle YouTube", Handler: m.subtitleCmd()},
 
-		{Name: "canvas", Category: "maker", Description: "Buat gambar dari style", FreeMenuArgs: []string{""}, Handler: m.canvasCmd()},
+		{Name: "canvas", Category: "maker", Description: "bikin gambar dari style", FreeMenuArgs: []string{""}, Handler: m.canvasCmd()},
 		{Name: "igqc", Category: "maker", Description: "Chat QC gaya Instagram", Handler: m.chatQCCmd("igqc", igqcUsage)},
 		{Name: "ttqc", Category: "maker", Description: "Chat QC gaya TikTok", Handler: m.chatQCCmd("ttqc", ttqcUsage)},
-		{Name: "textpro", Category: "maker", Description: "Text-effect TextPro", Handler: m.textEffectCmd("textpro", textProUsage)},
-		{Name: "photooxy", Category: "maker", Description: "Text-effect PhotoOxy", Handler: m.textEffectCmd("photooxy", photoOxyUsage)},
-		{Name: "ephoto360", Category: "maker", Description: "Text-effect EPhoto360", Handler: m.textEffectCmd("ephoto360", ephoto360Usage)},
+		{Name: "textpro", Category: "maker", Description: "efek teks TextPro", Handler: m.textEffectCmd("textpro", textProUsage)},
+		{Name: "photooxy", Category: "maker", Description: "efek teks PhotoOxy", Handler: m.textEffectCmd("photooxy", photoOxyUsage)},
+		{Name: "ephoto360", Category: "maker", Description: "efek teks EPhoto360", Handler: m.textEffectCmd("ephoto360", ephoto360Usage)},
 	}
 	for _, spec := range specs {
 		if err := reg.Register(spec); err != nil {
@@ -136,7 +136,7 @@ func (m *rhinapiNewMedia) aiTextCmd(mode, usage string) dispatch.HandlerFunc {
 			return mediaToolProviderFailed(cc, "ai.image-text", err)
 		}
 		if strings.TrimSpace(out.Text) == "" {
-			return &dispatch.FailureNote{Note: "layanan tidak mengembalikan teks dari gambar ini.", Err: errors.New("empty ai.image-text result"), ExplainNoop: true}
+			return &dispatch.FailureNote{Note: "gambarnya belum keproses nih, coba lagi bentar ya.", Err: errors.New("empty ai.image-text result"), ExplainNoop: true}
 		}
 		return m.sendResultText(ctx, cc, out.Text, "result")
 	}
@@ -165,7 +165,7 @@ func (m *rhinapiNewMedia) translateCmd() dispatch.HandlerFunc {
 			if rhinapiErrorCodeIs(err, "upstream_invalid") {
 				cc.MarkMediaFailed()
 				return &dispatch.FailureNote{
-					Note:        "terjemahan gagal: belum ada terjemahan yang valid untuk teks atau bahasa ini, coba teks lain.",
+					Note:        "belum ada terjemahan yang pas buat teks/bahasa ini nih, coba teks lain ya.",
 					Err:         fmt.Errorf("ai.translate: %w", err),
 					ExplainNoop: true,
 				}
@@ -180,10 +180,10 @@ func (m *rhinapiNewMedia) translateCmd() dispatch.HandlerFunc {
 			if errors.As(err, &note) {
 				return wrapped
 			}
-			return providerFailureNote("terjemahan", wrapped)
+			return providerFailureNote(wrapped)
 		}
 		if strings.TrimSpace(out.Text) == "" {
-			return &dispatch.FailureNote{Note: "layanan tidak mengembalikan hasil terjemahan.", Err: errors.New("empty ai.translate result"), ExplainNoop: true}
+			return &dispatch.FailureNote{Note: "terjemahannya kosong nih, coba lagi bentar ya.", Err: errors.New("empty ai.translate result"), ExplainNoop: true}
 		}
 		return m.sendResultText(ctx, cc, out.Text, "result")
 	}
@@ -238,7 +238,7 @@ func (m *rhinapiNewMedia) detectTextCmd() dispatch.HandlerFunc {
 			lines = append(lines, "teks: "+v)
 		}
 		if len(lines) == 0 {
-			return &dispatch.FailureNote{Note: "ai.detect: respons kosong", Err: errors.New("empty ai.detect result")}
+			return &dispatch.FailureNote{Note: "hasil deteksinya kosong nih, coba lagi ya.", Err: errors.New("empty ai.detect result")}
 		}
 		lines = append(lines, "catatan: hasil deteksi AI cuma indikasi, bukan bukti pasti.")
 		return m.sendResultText(ctx, cc, strings.Join(lines, "\n"), "result")
@@ -317,7 +317,7 @@ func (m *rhinapiNewMedia) babyCmd() dispatch.HandlerFunc {
 			return mediaToolProviderFailed(cc, "baby attached download", err)
 		}
 		if err := validateBabyInput(attached); err != nil {
-			return &dispatch.UsageError{Message: "gambar pertama tidak bisa dipakai: " + err.Error()}
+			return &dispatch.UsageError{Message: "gambar pertamanya ga bisa dipakai nih: " + err.Error()}
 		}
 		quotedEnv := env
 		quotedEnv.Raw = nil
@@ -327,7 +327,7 @@ func (m *rhinapiNewMedia) babyCmd() dispatch.HandlerFunc {
 			return mediaToolProviderFailed(cc, "baby quoted download", err)
 		}
 		if err := validateBabyInput(quoted); err != nil {
-			return &dispatch.UsageError{Message: "gambar kedua tidak bisa dipakai: " + err.Error()}
+			return &dispatch.UsageError{Message: "gambar keduanya ga bisa dipakai nih: " + err.Error()}
 		}
 		cc.MarkNoRetry()
 		first, err := rhinAPIUpload(ctx, m.deps, attached)
@@ -439,7 +439,7 @@ func (m *rhinapiNewMedia) subtitleCmd() dispatch.HandlerFunc {
 		}
 		rendered := renderTranscript(out.Title, out.Channel, out.Text, out.Lines)
 		if rendered == "" {
-			return &dispatch.FailureNote{Note: "layanan tidak mengembalikan transkrip untuk video ini.", Err: errors.New("empty transcript result"), ExplainNoop: true}
+			return &dispatch.FailureNote{Note: "transkripnya belum keproses nih, coba lagi bentar ya.", Err: errors.New("empty transcript result"), ExplainNoop: true}
 		}
 		return m.sendResultText(ctx, cc, rendered, "subtitle")
 	}
@@ -579,7 +579,7 @@ func (m *rhinapiNewMedia) offerCanvasStyles(ctx context.Context, cc *dispatch.Co
 		body := uiCard("CANVAS", canvasUsage, strings.Join(canvasStyles[i:end], ", "))
 		pages = append(pages, RhinAPIPage{Body: body, Choices: choices})
 	}
-	if err := m.deps.RhinAPIPicker.Show(ctx, cc, "Pilih style canvas", pages); err != nil {
+	if err := m.deps.RhinAPIPicker.Show(ctx, cc, "pilih style canvas", pages); err != nil {
 		return err
 	}
 	return &dispatch.UsageError{Message: ""}

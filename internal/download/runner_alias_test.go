@@ -115,8 +115,10 @@ func TestMaxFileMBOverride(t *testing.T) {
 	}
 }
 
-// TestYouTubeClientOverride pins the v1 YTDLP_YOUTUBE_CLIENT override: the
-// value is the full extractor-args string, and the default stays v1's list.
+// TestYouTubeClientOverride pins the YTDLP_YOUTUBE_CLIENT override: the value
+// is the full extractor-args string, and the default leaves client selection to
+// yt-dlp (2026-12-21: forcing the old list with cookies returned only
+// storyboards, so no media format was available).
 func TestYouTubeClientOverride(t *testing.T) {
 	const url = "https://www.youtube.com/watch?v=fixture"
 	t.Setenv("YTDLP_YOUTUBE_CLIENT", "youtube:player_client=default,-web")
@@ -126,8 +128,8 @@ func TestYouTubeClientOverride(t *testing.T) {
 	}
 	t.Setenv("YTDLP_YOUTUBE_CLIENT", "")
 	args = strings.Join(BuildYTDLPArgs(url, t.TempDir(), YTDLPOptions{}), " ")
-	if !strings.Contains(args, "--extractor-args youtube:player_client=android,web,web_safari") {
-		t.Fatalf("default client list missing: %s", args)
+	if strings.Contains(args, "--extractor-args") {
+		t.Fatalf("default must not force a client list: %s", args)
 	}
 }
 

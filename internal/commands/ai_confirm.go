@@ -84,7 +84,7 @@ func (c *Confirms) SetGroupExecutor(fn func(context.Context, dispatch.NestedInvo
 func (c *Confirms) Register(reg *dispatch.Registry) error {
 	return reg.Register(dispatch.RouteSpec{
 		Name: "ai_confirm", Category: "ai", Hidden: true,
-		Description: "Konfirmasi tombol sekali pakai (bulk reset / aksi grup / pencarian NSFW)",
+		Description: "konfirmasi sekali pakai (reset massal / aksi grup / pencarian NSFW)",
 		Handler:     c.confirmHandler(),
 	})
 }
@@ -104,12 +104,12 @@ func (c *Confirms) Offer(ctx context.Context, _ dispatch.ReplyMessenger, env ing
 		return err
 	}
 	if c == nil || c.deps == nil || c.deps.InteractiveSender == nil {
-		return &dispatch.UsageError{Message: "tombol konfirmasi belum tersedia."}
+		return &dispatch.UsageError{Message: "tombol konfirmasinya belum siap nih."}
 	}
 	prompt = strings.TrimSpace(prompt)
 	confirmLabel = strings.TrimSpace(confirmLabel)
 	if prompt == "" || confirmLabel == "" || len([]rune(confirmLabel)) > 80 {
-		return &dispatch.UsageError{Message: "prompt/konfirmasi tidak valid."}
+		return &dispatch.UsageError{Message: "prompt atau konfirmasinya ga valid nih."}
 	}
 	group, err := newOpaqueToken()
 	if err != nil {
@@ -149,7 +149,7 @@ func (c *Confirms) Offer(ctx context.Context, _ dispatch.ReplyMessenger, env ing
 func (c *Confirms) addEntry(env ingest.Envelope, group, action string, payload ConfirmPayload) (string, error) {
 	scope := confirmScope(env)
 	if scope == "" {
-		return "", &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap, konfirmasi tidak bisa dibuat."}
+		return "", &dispatch.UsageError{Message: "konteks chat atau pengirimnya kurang, jadi konfirmasi belum bisa dibikin."}
 	}
 	token, err := newOpaqueToken()
 	if err != nil {
@@ -164,7 +164,7 @@ func (c *Confirms) addEntry(env ingest.Envelope, group, action string, payload C
 	}
 	if len(c.pending) >= aiConfirmMax {
 		c.mu.Unlock()
-		return "", &dispatch.UsageError{Message: "terlalu banyak konfirmasi menunggu. coba lagi nanti ya."}
+		return "", &dispatch.UsageError{Message: "konfirmasi yang nunggu kebanyakan nih. coba lagi bentar ya."}
 	}
 	c.pending[token] = &confirmEntry{
 		group: group, scope: scope, action: action,
@@ -179,13 +179,13 @@ func (c *Confirms) addEntry(env ingest.Envelope, group, action string, payload C
 func (c *Confirms) takeEntry(env ingest.Envelope, token string) (*confirmEntry, error) {
 	scope := confirmScope(env)
 	if scope == "" || strings.TrimSpace(token) == "" {
-		return nil, &dispatch.UsageError{Message: "konfirmasi tidak dikenal atau sudah kadaluarsa."}
+		return nil, &dispatch.UsageError{Message: "konfirmasinya ga dikenal atau udah kedaluwarsa."}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.pending[token]
 	if !ok || e.scope != scope || !time.Now().Before(e.exp) {
-		return nil, &dispatch.UsageError{Message: "konfirmasi tidak dikenal atau sudah kadaluarsa."}
+		return nil, &dispatch.UsageError{Message: "konfirmasinya ga dikenal atau udah kedaluwarsa."}
 	}
 	delete(c.pending, token)
 	if e.group != "" {
@@ -230,12 +230,12 @@ func (c *Confirms) confirmHandler() dispatch.HandlerFunc {
 			return nil
 		case "confirm":
 		default:
-			return &dispatch.UsageError{Message: "konfirmasi tidak dikenal."}
+			return &dispatch.UsageError{Message: "konfirmasinya ga dikenal."}
 		}
 		switch e.kind {
 		case "group_action":
 			if c.executor == nil {
-				return &dispatch.UsageError{Message: "aksi grup belum bisa dijalankan dari tombol ini."}
+				return &dispatch.UsageError{Message: "aksi grupnya belum bisa jalan dari tombol ini."}
 			}
 			if err := c.checkCurrentTarget(ctx, cc, e.inv); err != nil {
 				return err
@@ -251,7 +251,7 @@ func (c *Confirms) confirmHandler() dispatch.HandlerFunc {
 			// dispatch on this fresh click frame. The consent marker tells the
 			// child it may run the provider without offering again.
 			if c.executor == nil {
-				return &dispatch.UsageError{Message: "pencarian NSFW belum bisa dijalankan dari tombol ini."}
+				return &dispatch.UsageError{Message: "pencarian NSFW belum bisa jalan dari tombol ini."}
 			}
 			if err := c.executor(withConfirmedSearch(ctx), e.inv); err != nil {
 				return err
@@ -265,7 +265,7 @@ func (c *Confirms) confirmHandler() dispatch.HandlerFunc {
 			}
 			return c.runBulkReset(ctx, cc, e.bulkScope)
 		}
-		return &dispatch.UsageError{Message: "aksi konfirmasi tidak dikenal."}
+		return &dispatch.UsageError{Message: "aksi konfirmasinya ga dikenal."}
 	}
 }
 
@@ -280,10 +280,10 @@ func (c *Confirms) checkCurrentTarget(ctx context.Context, cc *dispatch.CommandC
 		return nil
 	}
 	if c.deps == nil || c.deps.GroupLister == nil {
-		return &dispatch.UsageError{Message: "metadata grup belum tersedia, aksi dibatalkan."}
+		return &dispatch.UsageError{Message: "info grupnya belum ada, aksi dibatalin."}
 	}
 	if len(inv.Args) == 0 || strings.TrimSpace(inv.Args[0]) == "" {
-		return &dispatch.UsageError{Message: "target aksi tidak tersedia."}
+		return &dispatch.UsageError{Message: "target aksinya belum ada."}
 	}
 	chat := strings.TrimSpace(cc.Envelope.ChatJID)
 	info, err := c.deps.GroupLister.GroupInfo(ctx, chat, cc.Envelope.SenderJID)
@@ -291,7 +291,7 @@ func (c *Confirms) checkCurrentTarget(ctx context.Context, cc *dispatch.CommandC
 		return fmt.Errorf("ai confirm target: %w", err)
 	}
 	if strings.TrimSpace(info.JID) != chat {
-		return &dispatch.UsageError{Message: "metadata grup berubah, aksi dibatalkan."}
+		return &dispatch.UsageError{Message: "info grupnya berubah, aksi dibatalin."}
 	}
 	members, err := c.deps.GroupLister.GroupMembers(ctx, chat)
 	if err != nil {
@@ -302,18 +302,18 @@ func (c *Confirms) checkCurrentTarget(ctx context.Context, cc *dispatch.CommandC
 			return nil
 		}
 	}
-	return &dispatch.UsageError{Message: "target bukan member grup ini sekarang."}
+	return &dispatch.UsageError{Message: "targetnya udah bukan anggota grup ini."}
 }
 
 func (c *Confirms) runBulkReset(ctx context.Context, cc *dispatch.CommandContext, scope string) error {
 	d := c.deps
 	if d == nil || d.DB == nil {
-		return &dispatch.UsageError{Message: "database belum siap, reset batal."}
+		return &dispatch.UsageError{Message: "database belum siap, resetnya dibatalin ya."}
 	}
 	if d.RunAIReset == nil {
 		// No barrier runtime (e.g. headless): never delete behind live/queued
 		// turns just because the scheduler is absent.
-		return &dispatch.UsageError{Message: "reset massal butuh runtime scheduler yang aktif."}
+		return &dispatch.UsageError{Message: "reset massal butuh scheduler yang lagi aktif."}
 	}
 	groupOnly := false
 	switch scope {
@@ -321,7 +321,7 @@ func (c *Confirms) runBulkReset(ctx context.Context, cc *dispatch.CommandContext
 		groupOnly = true
 	case "private_all":
 	default:
-		return &dispatch.UsageError{Message: "scope reset massal tidak dikenal."}
+		return &dispatch.UsageError{Message: "pilihan reset massalnya ga dikenal."}
 	}
 	ids, err := d.DB.AIChatIDs(ctx, groupOnly)
 	if err != nil {
@@ -350,9 +350,9 @@ func (c *Confirms) runBulkReset(ctx context.Context, cc *dispatch.CommandContext
 	text := ""
 	switch {
 	case len(ids) == 0:
-		text = "tidak ada chat AI di namespace itu."
+		text = "ga ada chat AI di bagian itu."
 	case done == len(ids):
-		text = fmt.Sprintf("memori AI di %d chat di-reset.", done)
+		text = fmt.Sprintf("memori AI di %d chat udah direset.", done)
 	case done == 0:
 		// No history changed: retain the real cause instead of hiding it behind
 		// a generic usage hint.
@@ -362,16 +362,16 @@ func (c *Confirms) runBulkReset(ctx context.Context, cc *dispatch.CommandContext
 		if firstErr != nil {
 			return fmt.Errorf("ai confirm bulk reset: %w", firstErr)
 		}
-		return &dispatch.UsageError{Message: "reset massal tidak mengubah chat apa pun."}
+		return &dispatch.UsageError{Message: "reset massal ga mengubah chat mana pun."}
 	case canceled:
 		if failed > 0 {
-			text = fmt.Sprintf("reset selesai untuk %d dari %d chat; %d gagal, sisanya dibatalkan.",
+			text = fmt.Sprintf("udah beres reset %d dari %d chat; %d belum berhasil, sisanya dibatalin.",
 				done, len(ids), failed)
 		} else {
-			text = fmt.Sprintf("reset selesai untuk %d dari %d chat; sisanya dibatalkan.", done, len(ids))
+			text = fmt.Sprintf("udah beres reset %d dari %d chat; sisanya dibatalin.", done, len(ids))
 		}
 	default:
-		text = fmt.Sprintf("reset selesai untuk %d dari %d chat; %d gagal: %s",
+		text = fmt.Sprintf("udah beres reset %d dari %d chat; %d belum berhasil (%s).",
 			done, len(ids), failed, aiResetReason(firstErr))
 	}
 	cc.MarkEffect()

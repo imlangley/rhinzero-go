@@ -209,11 +209,11 @@ func TestOnUnknownIsUsage(t *testing.T) {
 func TestOnOffIdempotentNotice(t *testing.T) {
 	h := newGIHarness(t)
 	h.reply("on", "mute")
-	if out := h.reply("on", "mute"); !strings.Contains(out, "sudah aktif") {
+	if out := h.reply("on", "mute"); !strings.Contains(out, "udah aktif") {
 		t.Fatalf("double-on reply = %q", out)
 	}
 	h.reply("off", "mute")
-	if out := h.reply("off", "mute"); !strings.Contains(out, "sudah non-aktif") {
+	if out := h.reply("off", "mute"); !strings.Contains(out, "udah non-aktif") {
 		t.Fatalf("double-off reply = %q", out)
 	}
 }
@@ -392,7 +392,7 @@ func TestOpenCloseSchedulesWeeklyAndDefaultToday(t *testing.T) {
 				if out := h.reply("schedule", "info"); !strings.Contains(out, "Senin") || !strings.Contains(out, "22:30") {
 					t.Fatalf("weekly schedule info = %q", out)
 				}
-				if out := h.reply("schedule", "list"); !strings.Contains(out, "Tidak ada jadwal") {
+				if out := h.reply("schedule", "list"); !strings.Contains(out, "ga ada jadwal") {
 					t.Fatalf("message schedule list = %q", out)
 				}
 			}
@@ -484,7 +484,7 @@ func TestAFKSetNativeMentionNameAndWIB(t *testing.T) {
 	if !strings.Contains(out, "Budi Santoso (@628999000111)") {
 		t.Fatalf("readable name/handle missing: %q", out)
 	}
-	if !strings.Contains(out, "- Waktu: ") || !strings.Contains(out, " WIB") {
+	if !strings.Contains(out, "- waktu: ") || !strings.Contains(out, " WIB") {
 		t.Fatalf("WIB label missing: %q", out)
 	}
 	assertJakartaStamp(t, out)
@@ -552,7 +552,7 @@ func TestAFKSetPlainFallbackHasNoFakeHandle(t *testing.T) {
 // of the current Jakarta wall clock.
 func assertJakartaStamp(t *testing.T, out string) {
 	t.Helper()
-	const marker = "- Waktu: "
+	const marker = "- waktu: "
 	i := strings.Index(out, marker)
 	if i < 0 || len(out) < i+len(marker)+19 {
 		t.Fatalf("no timestamp in %q", out)

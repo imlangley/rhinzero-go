@@ -128,13 +128,13 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 		"- Grup · 1 perintah",
 		"Pilih kategori di bawah.",
 		"Semua perintah: `!menu all`",
-		"List atau tombol tidak muncul? Ketik `!allmenu`",
+		"daftar atau tombol ga muncul? ketik `!allmenu`",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}
 	}
-	if n := strings.Count(summary, "List atau tombol tidak muncul?"); n != 1 {
+	if n := strings.Count(summary, "daftar atau tombol ga muncul?"); n != 1 {
 		t.Fatalf("fallback hint appears %d times, want 1:\n%s", n, summary)
 	}
 	assertThemeCodepoints(t, "summary", summary)
@@ -143,7 +143,7 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 	if !strings.HasPrefix(list, "*MENU*\n*UMUM*\n- `!menu` · Daftar semua perintah\n*GRUP*\n") {
 		t.Fatalf("list card shape changed:\n%s", list)
 	}
-	if !strings.Contains(list, "Ketik `!menu <kategori>` buat filter.") {
+	if !strings.Contains(list, "ketik `!menu <kategori>` buat nyaring daftar ya.") {
 		t.Fatalf("all-menu hint missing:\n%s", list)
 	}
 	assertFramedCard(t, "list", list)
@@ -162,4 +162,44 @@ func TestConvertedScreensUseThemeGlyphs(t *testing.T) {
 	assertThemeCodepoints(t, "keychecker", renderKeyStatus(kc, "k"))
 	assertThemeCodepoints(t, "newsletter", renderNewsletterInfo(NewsletterInfo{Name: "Kanal", Subscribers: 3}))
 	assertThemeCodepoints(t, "download", buildDownloadCaption(download.MediaMetadata{Title: "Judul", ViewCount: 12}, download.PlatformTikTok, 2048, "video.mp4"))
+}
+
+// TestNormalizedMessagesUseWhatsAppFormatting pins the native markers the
+// normalized user-facing templates rely on: bold headings/labels, bullets,
+// inline commands, italic notes, blockquotes and numbered steps.
+func TestNormalizedMessagesUseWhatsAppFormatting(t *testing.T) {
+	card := uiCard("hasil",
+		uiFact("nama", "Ana"),
+		uiItem("pakai "+uiCommand(".menu")),
+		uiQuote("contoh: `.menu`"),
+		uiNote("coba lagi bentar ya"),
+		uiBold("objek 1"))
+	for _, want := range []string{
+		"*hasil*", "- nama: Ana", "- pakai `.menu`", "> contoh: `.menu`", "_coba lagi bentar ya_", "*objek 1*",
+	} {
+		if !strings.Contains(card, want) {
+			t.Fatalf("card %q missing %q", card, want)
+		}
+	}
+	if got := uiSteps("satu", "", "dua"); got != "1. satu\n2. dua" {
+		t.Fatalf("steps = %q, want WhatsApp numbering", got)
+	}
+}
+
+// TestPersonaFailureNotesAvoidTechnicalLeaks keeps the shared failure notes in
+// the Rhin voice without HTTP codes, provider/source labels or hidden-detail
+// wording.
+func TestPersonaFailureNotesAvoidTechnicalLeaks(t *testing.T) {
+	for _, note := range []string{
+		personaOutageNote, personaBusyNote, personaUnsupportedNote,
+		personaBadInputNote, personaNotFoundNote, personaNoDataNote, personaUploadNote,
+		offlineTranscribeFailure,
+	} {
+		lower := strings.ToLower(note)
+		for _, banned := range []string{"http", "provider", "rhinapi", "yt-dlp", "gallery-dl", "detail disembunyikan"} {
+			if strings.Contains(lower, banned) {
+				t.Errorf("persona note %q leaks %q", note, banned)
+			}
+		}
+	}
 }

@@ -77,15 +77,15 @@ func RegisterExtraDownloadCommands(reg *dispatch.Registry, deps *Deps) error {
 	e := newExtraDownloader(deps)
 	specs := []dispatch.RouteSpec{
 		{Name: "mediafire", Aliases: []string{"mediafiredl"}, Category: "download", AllowReaction: true,
-			Description: "Unduh file dari MediaFire", Handler: e.mediaFireCmd()},
+			Description: "unduh file dari MediaFire", Handler: e.mediaFireCmd()},
 		{Name: "spotify", Aliases: []string{"spotdl", "spodl", "spdl"}, Category: "download", AllowReaction: true,
-			Description: "Unduh lagu dari Spotify", Handler: e.spotifyCmd()},
+			Description: "unduh lagu dari Spotify", Handler: e.spotifyCmd()},
 		{Name: "gitclone", Category: "download", AllowReaction: true,
-			Description: "Unduh arsip repo GitHub (zip)", Handler: e.gitCloneCmd()},
+			Description: "unduh arsip repo GitHub (zip)", Handler: e.gitCloneCmd()},
 		{Name: "ytdl", Aliases: []string{"youtubedl", "youtubedownloader"}, Category: "download",
-			Description: "Pilih format unduhan YouTube", Handler: e.ytdlPickerCmd()},
+			Description: "pilih format unduhan YouTube", Handler: e.ytdlPickerCmd()},
 		{Name: "ytdlpstatus", Aliases: []string{"ytdlpcek"}, Category: "download",
-			Description: "Status downloader yt-dlp (owner)", OwnerOnly: true,
+			Description: "status downloader yt-dlp (owner)", OwnerOnly: true,
 			Handler: e.ytdlpStatusCmd()},
 	}
 	for _, spec := range specs {
@@ -396,7 +396,7 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
 		if _, ok := e.deps.Media.(DocumentMessenger); !ok {
-			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen"}
+			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih"}
 		}
 		if !urlHostIs(raw, "mediafire.com") || extraURLValid(raw) != nil {
 			return &dispatch.UsageError{Message: "link MediaFire-nya ga valid atau ga aman"}
@@ -459,7 +459,7 @@ const spotifyUsage = "`.spotify <url>` - kasih link lagu Spotify yang mau diundu
 
 // spotifyUnavailableHint is the regular-member copy when the shared RhinAPI
 // client is absent. It names the feature, never the env variable.
-const spotifyUnavailableHint = "fitur Spotify belum aktif. hubungi owner buat mengaktifkannya."
+const spotifyUnavailableHint = "unduh lagu spotify-nya belum aktif nih, bilang owner ya buat ngaktifinnya"
 
 // spotifyTrack is the local card/document view built from the canonical
 // download.social data+fields. TrackDuration follows v1's seconds policy using
@@ -827,36 +827,34 @@ func spotifyAudioStem(name string) (string, bool) {
 var errNotAudio = errors.New("spotify: respons provider bukan audio")
 
 func formatSpotifyTrack(t *spotifyTrack) string {
-	// v1 downloader.js:852 treats trackDuration as SECONDS and formats
-	// minutes = floor((duration % 3600) / 60), seconds = duration % 60.
 	// Missing optional fields are omitted instead of printed as "-".
-	lines := []string{"*SPOTIFY*"}
+	rows := []string{}
 	if v := strings.TrimSpace(t.TrackName); v != "" {
-		lines = append(lines, "track: "+v)
+		rows = append(rows, uiFact("lagu", v))
 	}
 	if v := spotifyArtists(t.Artists); v != "" {
-		lines = append(lines, "artists: "+v)
+		rows = append(rows, uiFact("penyanyi", v))
 	}
 	if v := strings.TrimSpace(t.AlbumName); v != "" {
-		lines = append(lines, "album: "+v)
+		rows = append(rows, uiFact("album", v))
 	}
 	if v := strings.TrimSpace(t.AlbumReleaseDate); v != "" {
-		lines = append(lines, "released: "+v)
+		rows = append(rows, uiFact("rilis", v))
 	}
 	if t.TrackDurationKnown {
 		seconds := int64(t.TrackDuration)
 		if seconds < 0 {
 			seconds = 0
 		}
-		lines = append(lines, fmt.Sprintf("duration: %d:%02d", (seconds%3600)/60, seconds%60))
+		rows = append(rows, uiFact("durasi", fmt.Sprintf("%d:%02d", (seconds%3600)/60, seconds%60)))
 	}
 	if v := strings.TrimSpace(spotifyScalar(t.TrackPopularity)); v != "" {
-		lines = append(lines, "popularity: "+v)
+		rows = append(rows, uiFact("popularitas", v))
 	}
 	if v := strings.TrimSpace(t.TrackURL); v != "" {
-		lines = append(lines, "url: "+v)
+		rows = append(rows, uiFact("link", v))
 	}
-	return strings.Join(lines, "\n")
+	return uiCard("SPOTIFY", rows...)
 }
 
 func spotifyArtists(raw json.RawMessage) string {
@@ -905,7 +903,7 @@ func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
 		if _, ok := e.deps.Media.(DocumentMessenger); !ok {
-			return &dispatch.UsageError{Message: "adapter belum bisa kirim dokumen"}
+			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih"}
 		}
 		extraReact(ctx, cc, download.ReactPending)
 
@@ -1088,11 +1086,16 @@ func planForYTDLMode(mode string) (downloadPlan, bool) {
 }
 
 func ytdlPickerText(raw string) string {
-	return "*YouTube Download*\nURL: " + raw + "\n\nPilih format:\n" +
-		"`.ytdl " + raw + " mp3` - audio MP3 (dokumen)\n" +
-		"`.ytdl " + raw + " m4a` - audio M4A\n" +
-		"`.ytdl " + raw + " mp4` - video MP4\n" +
-		"`.ytdl " + raw + " vn` - voice note"
+	return uiJoin(
+		uiCard("YOUTUBE DOWNLOAD", uiFact("url", raw)),
+		"pilih formatnya ya:",
+		uiSteps(
+			uiCommand(".ytdl "+raw+" mp3")+" - audio MP3 (dokumen)",
+			uiCommand(".ytdl "+raw+" m4a")+" - audio M4A",
+			uiCommand(".ytdl "+raw+" mp4")+" - video MP4",
+			uiCommand(".ytdl "+raw+" vn")+" - voice note",
+		),
+	)
 }
 
 // ── .ytdlpstatus (owner) ────────────────────────────────────────────────────
@@ -1110,7 +1113,7 @@ func (e *extraDownloader) ytdlpStatusCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		binary, lookErr := extraLookPath(download.YTDLPBinary)
 		if lookErr != nil || binary == "" {
-			return &dispatch.UsageError{Message: "yt-dlp belum terpasang di host ini"}
+			return &dispatch.UsageError{Message: "alat unduhnya belum ada di sini nih"}
 		}
 		version := ""
 		if len(env.Args) > 0 && strings.EqualFold(strings.TrimSpace(env.Args[0]), "version") {
@@ -1138,19 +1141,19 @@ func (e *extraDownloader) ytdlpStatusCmd() dispatch.HandlerFunc {
 			st := e.deps.Queue.Status()
 			queue = fmt.Sprintf("%d antri / maks %d (%d aktif)", st.Queued, st.Max, st.Active)
 		}
-		lines := []string{"yt-dlp ready", "binary: " + binary}
+		lines := []string{uiFact("yt-dlp", "siap"), uiFact("program", binary)}
 		if version != "" {
-			lines = append(lines, "version: "+version)
+			lines = append(lines, uiFact("versi", version))
 		}
 		lines = append(lines,
-			"ffmpeg: "+ffmpeg,
-			fmt.Sprintf("limit: download %s (single file) / inline %s / buffer %s / dokumen %s",
+			uiFact("ffmpeg", ffmpeg),
+			uiFact("batas", fmt.Sprintf("unduh %s (satu file) / kirim langsung %s / buffer %s / dokumen %s",
 				media.LimitLabel(planVideo.maxBytes), media.LimitLabel(maxInlineVideoBytes),
-				media.LimitLabel(maxDownloadBytes), media.LimitLabel(maxDocumentBytes)),
-			fmt.Sprintf("worker: %d", concurrency),
-			"queue: "+queue,
+				media.LimitLabel(maxDownloadBytes), media.LimitLabel(maxDocumentBytes))),
+			uiFact("worker", fmt.Sprint(concurrency)),
+			uiFact("antrean", queue),
 		)
-		return extraReplyText(ctx, cc, strings.Join(lines, "\n"))
+		return extraReplyText(ctx, cc, uiCard("status unduhan", lines...))
 	}
 }
 

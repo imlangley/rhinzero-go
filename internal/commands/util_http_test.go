@@ -228,8 +228,8 @@ func TestEmojiMixMediaFormatsOnlyIsUnsupported(t *testing.T) {
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "emojimix", RawArgs: "a+b"}, Reply: msgr}
 	err := u.emojiMixCmd()(context.Background(), cc)
-	if !isUsageErr(err, "emoji ga support") {
-		t.Fatalf("media_formats-only body err = %v, want usage 'emoji ga support'", err)
+	if !isUsageErr(err, "kombinasi emoji") {
+		t.Fatalf("media_formats-only body err = %v, want usage 'kombinasi emoji'", err)
 	}
 }
 
@@ -457,7 +457,7 @@ func TestGttsInputCapBeforeAnyRequest(t *testing.T) {
 	}
 	text := strings.Repeat("a", gttsMaxInputUnits+1)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "gtts", RawArgs: "id|" + text}, Reply: msgr}
-	if !isUsageErr(u.ttsCmd()(context.Background(), cc), "teks terlalu panjang") {
+	if !isUsageErr(u.ttsCmd()(context.Background(), cc), "kepanjangan") {
 		t.Fatal("over-cap text must be a UsageError")
 	}
 	if hits != 0 {

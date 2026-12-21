@@ -441,7 +441,7 @@ func (c *catalogDomain) handler(deps *Deps) dispatch.HandlerFunc {
 		}
 		op, ok := c.ops[name]
 		if !ok {
-			return &dispatch.UsageError{Message: prefix + c.command + " tidak punya operasi " + clampRunes(name, 32) + ".\n" + c.usageHint(prefix)}
+			return &dispatch.UsageError{Message: prefix + c.command + " ga punya opsi " + clampRunes(name, 32) + " nih.\n" + c.usageHint(prefix)}
 		}
 		req, err := parseCatalogArgs(prefix+c.command+" ", op, tokens[1:])
 		if err != nil {
@@ -454,7 +454,7 @@ func (c *catalogDomain) handler(deps *Deps) dispatch.HandlerFunc {
 func (c *catalogDomain) showMenu(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, prefix string) error {
 	picker := c.picker(deps)
 	if picker == nil {
-		return &dispatch.UsageError{Message: "menu interaktif belum tersedia."}
+		return &dispatch.UsageError{Message: "menunya belum nyala nih, coba lagi bentar ya."}
 	}
 	if err := picker.Show(ctx, cc, c.title, c.menuPages(prefix)); err != nil {
 		return err
@@ -509,14 +509,14 @@ func (c *catalogDomain) menuPages(prefix string) []RhinAPIPage {
 	}
 	choices = append(choices, RhinAPIChoice{Title: "Cari judul", Jump: 2})
 	home := uiCard(c.title,
-		"Pilih mode di bawah, atau salin contoh pencarian:",
+		"pilih mode di bawah, atau salin contoh pencarian ya:",
 		uiCommand(searchExample),
-		"_1 kredit per ambil data; pindah halaman gratis._",
+		"_1 kredit tiap ambil data; pindah halaman gratis._",
 	)
 	search := uiCard("Cari "+c.title,
-		"Pilih salah satu: salin command di bawah lalu ganti <judul>.",
+		"pilih salah satu: salin command di bawah terus ganti <judul> ya.",
 		uiCommand(searchExample),
-		"_Pencarian yang dijalankan adalah fetch baru (1 kredit)._",
+		"_tiap pencarian ngambil data baru (1 kredit)._",
 	)
 	pages := []RhinAPIPage{
 		{Body: home, Choices: append([]RhinAPIChoice(nil), choices...)},
@@ -529,7 +529,7 @@ func (c *catalogDomain) menuPages(prefix string) []RhinAPIPage {
 		}
 		days = append(days, RhinAPIChoice{Title: "Kembali", Jump: 1})
 		pages = append(pages, RhinAPIPage{
-			Body:    uiCard("Jadwal Anime", "Pilih hari rilis.", "_1 kredit per ambil data._"),
+			Body:    uiCard("Jadwal Anime", "pilih hari rilis ya.", "_1 kredit tiap ambil data._"),
 			Choices: days,
 		})
 	}
@@ -550,10 +550,10 @@ func parseCatalogArgs(prefix string, op catalogOp, tokens []string) (catalogRequ
 			name := strings.TrimPrefix(t, "--")
 			def, ok := op.param(name)
 			if name == "" || !ok {
-				return r, &dispatch.UsageError{Message: prefix + "opsi --" + clampRunes(name, 32) + " tidak didukung " + op.name + "."}
+				return r, &dispatch.UsageError{Message: prefix + "opsi --" + clampRunes(name, 32) + " ga didukung buat " + op.name + "."}
 			}
 			if _, dup := r.flags[name]; dup {
-				return r, &dispatch.UsageError{Message: prefix + "opsi --" + name + " diberikan dua kali."}
+				return r, &dispatch.UsageError{Message: prefix + "opsi --" + name + " ditulis dua kali nih."}
 			}
 			i++
 			var vals []string
@@ -562,7 +562,7 @@ func parseCatalogArgs(prefix string, op catalogOp, tokens []string) (catalogRequ
 				i++
 			}
 			if len(vals) == 0 {
-				return r, &dispatch.UsageError{Message: prefix + "opsi --" + name + " butuh nilai."}
+				return r, &dispatch.UsageError{Message: prefix + "opsi --" + name + " butuh nilai nih."}
 			}
 			val, err := catalogValidateParam(def, strings.Join(vals, " "))
 			if err != nil {
@@ -573,7 +573,7 @@ func parseCatalogArgs(prefix string, op catalogOp, tokens []string) (catalogRequ
 			continue
 		}
 		if op.textParam == "" {
-			return r, &dispatch.UsageError{Message: prefix + "argumen bebas tidak didukung " + op.name + ". Gunakan opsi."}
+			return r, &dispatch.UsageError{Message: prefix + "argumen bebas ga didukung buat " + op.name + ". pakai opsi ya."}
 		}
 		free = append(free, t)
 		i++
@@ -581,7 +581,7 @@ func parseCatalogArgs(prefix string, op catalogOp, tokens []string) (catalogRequ
 	if len(free) > 0 {
 		def, ok := op.param(op.textParam)
 		if !ok {
-			return r, &dispatch.UsageError{Message: prefix + op.name + " tidak menerima teks bebas."}
+			return r, &dispatch.UsageError{Message: prefix + op.name + " ga nerima teks bebas nih."}
 		}
 		val, err := catalogValidateParam(def, strings.Join(free, " "))
 		if err != nil {
@@ -592,23 +592,23 @@ func parseCatalogArgs(prefix string, op catalogOp, tokens []string) (catalogRequ
 	}
 	for _, req := range op.required {
 		if strings.TrimSpace(r.params.Get(req)) == "" {
-			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh " + req + "."}
+			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh " + req + " nih."}
 		}
 	}
 	if op.idOrURL && r.params.Get("id") == "" && r.params.Get("url") == "" {
-		return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --id atau --url."}
+		return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --id atau --url nih."}
 	}
 	if op.idOrURL && r.params.Get("id") != "" && r.params.Get("url") != "" {
-		return r, &dispatch.UsageError{Message: prefix + op.name + " isi tepat satu --id atau --url."}
+		return r, &dispatch.UsageError{Message: prefix + op.name + " isi salah satu aja: --id atau --url."}
 	}
 	switch op.route {
 	case "/v1/anime/sources":
 		if r.params.Get("server") == "" && (r.params.Get("title") == "" || r.params.Get("episode") == "") {
-			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --server, atau --title dan --episode."}
+			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --server, atau --title dan --episode ya."}
 		}
 	case "/v1/movie/sources":
 		if (r.params.Get("season") == "") != (r.params.Get("episode") == "") {
-			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --season dan --episode bersama."}
+			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --season dan --episode bareng ya."}
 		}
 	}
 	return r, nil
@@ -617,14 +617,14 @@ func parseCatalogArgs(prefix string, op catalogOp, tokens []string) (catalogRequ
 func catalogValidateParam(def catalogParam, val string) (string, error) {
 	val = strings.TrimSpace(val)
 	if val == "" {
-		return "", errors.New("tidak boleh kosong")
+		return "", errors.New("ga boleh kosong")
 	}
 	if utf8.RuneCountInString(val) > def.maxLen {
-		return "", fmt.Errorf("maksimal %d karakter", def.maxLen)
+		return "", fmt.Errorf("maksimal %d karakter ya", def.maxLen)
 	}
 	if (def.name == "url" || def.name == "id" && strings.Contains(val, "://")) &&
 		(len(val) > 2048 || catalogSafeURL(val) == "") {
-		return "", errors.New("URL harus http/https publik yang valid")
+		return "", errors.New("link-nya harus URL http/https publik yang valid")
 	}
 	if len(def.enum) > 0 {
 		val = strings.ToLower(val)
@@ -633,7 +633,7 @@ func catalogValidateParam(def catalogParam, val string) (string, error) {
 				return val, nil
 			}
 		}
-		return "", errors.New("nilai tidak dikenal")
+		return "", errors.New("nilainya ga dikenal")
 	}
 	return val, nil
 }
@@ -656,11 +656,11 @@ func catalogFetch(ctx context.Context, deps *Deps, route string, params url.Valu
 func catalogFetchError(err error, prefix, opName string) error {
 	switch {
 	case errors.Is(err, errCatalogEmpty):
-		return &dispatch.UsageError{Message: prefix + opName + " tidak menemukan hasil. Coba kata kunci lain atau pilih mode di menu."}
+		return &dispatch.UsageError{Message: prefix + opName + " ga nemu hasil nih. coba kata kunci lain atau pilih mode di menu ya."}
 	case errors.Is(err, rhinapi.ErrNotConfigured):
-		return &dispatch.UsageError{Message: "Layanan belum terkonfigurasi."}
+		return &dispatch.UsageError{Message: "layanannya belum nyala nih, coba lagi bentar ya."}
 	default:
-		return providerFailureNote("katalog", err)
+		return providerFailureNote(err)
 	}
 }
 
@@ -782,7 +782,7 @@ func (c *catalogDomain) runOp(ctx context.Context, cc *dispatch.CommandContext, 
 		}
 		return c.deliver(ctx, cc, deps, c.dramaDetailPage(op, meta, req.flags, data))
 	default:
-		return &dispatch.UsageError{Message: prefix + op.name + " belum tersedia."}
+		return &dispatch.UsageError{Message: prefix + op.name + " belum nyala nih, coba lagi bentar ya."}
 	}
 }
 
@@ -807,7 +807,7 @@ type catalogPaginator struct {
 
 func (p catalogPaginator) pages() ([]RhinAPIPage, error) {
 	if len(p.segments) == 0 {
-		p.segments = []catalogSegment{{text: "- tidak ada hasil"}}
+		p.segments = []catalogSegment{{text: "- ga ada hasil"}}
 	}
 	limit := p.maxBody
 	if limit <= 0 || limit > rhinapiPickMaxBody {
@@ -851,7 +851,7 @@ func (p catalogPaginator) pages() ([]RhinAPIPage, error) {
 	}
 	flush()
 	if len(pages) > rhinapiPickMaxPages {
-		return nil, &dispatch.UsageError{Message: "hasil terlalu banyak untuk ditampilkan."}
+		return nil, &dispatch.UsageError{Message: "hasilnya kebanyakan buat ditampilin nih."}
 	}
 	return pages, nil
 }
@@ -859,7 +859,7 @@ func (p catalogPaginator) pages() ([]RhinAPIPage, error) {
 func (c *catalogDomain) deliver(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, p catalogPaginator) error {
 	picker := c.picker(deps)
 	if picker == nil {
-		return &dispatch.UsageError{Message: "menu interaktif belum tersedia."}
+		return &dispatch.UsageError{Message: "menunya belum nyala nih, coba lagi bentar ya."}
 	}
 	pages, err := p.pages()
 	if err != nil {
@@ -1106,7 +1106,7 @@ func catalogLinkSegment(label, raw string) (catalogSegment, bool) {
 			clean.WriteRune(r)
 		}
 	}
-	return catalogSegment{text: "  " + label + ": " + clampRunes(clean.String(), 256) + " (tautan tidak tervalidasi)"}, true
+	return catalogSegment{text: "  " + label + ": " + clampRunes(clean.String(), 256) + " (tautannya belum tervalidasi)"}, true
 }
 
 func catalogMirrorSegments(mirrors []catalogMirror) []catalogSegment {
@@ -1143,7 +1143,7 @@ func catalogMirrorCTA(mirrors []catalogMirror, label string) []interactive.CTA {
 	return nil
 }
 
-const catalogLinkNote = "_Tautan eksternal; bot tidak mengunduh atau memutar otomatis._"
+const catalogLinkNote = "_tautan eksternal; bot ga ngunduh atau muter otomatis._"
 
 // --- renderers ---------------------------------------------------------
 
@@ -1443,7 +1443,7 @@ func (c *catalogDomain) comicChapterPage(op catalogOp, meta rhinapi.Meta, flags 
 			continue
 		}
 		// Keep a trace of every page even when the upstream URL is unsafe.
-		p.segments = append(p.segments, catalogSegment{text: "  " + label + ": tautan tidak aman"})
+		p.segments = append(p.segments, catalogSegment{text: "  " + label + ": tautannya ga aman"})
 	}
 	if prev := d.Prev.String(); prev != "" {
 		p.segments = append(p.segments, catalogSegment{text: uiFact("Sebelumnya", prev)})

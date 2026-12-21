@@ -61,7 +61,7 @@ func vhdFailureNote(t *testing.T, err error) *dispatch.FailureNote {
 	return note
 }
 
-const vhdNoopStatus = "credit lu ga dipotong, jadi ga perlu refund."
+const vhdNoopStatus = "kredit lu ga kepotong, jadi ga perlu refund."
 
 func TestVideoEnhanceProviderFailureOwnerNoopStatus(t *testing.T) {
 	h, mh, d := newVHDDispatchHarness(t, true)
@@ -79,12 +79,12 @@ func TestVideoEnhanceProviderFailureOwnerNoopStatus(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one outcome message", h.msgr.replies)
 	}
 	reply := h.msgr.replies[0]
-	for _, want := range []string{"layanan gagal memproses video", "detail disembunyikan", vhdNoopStatus} {
+	for _, want := range []string{personaOutageNote, vhdNoopStatus} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("owner reply = %q, want %q", reply, want)
 		}
 	}
-	for _, banned := range []string{"command *vhd* gagal diproses", "credit sudah direfund", "direfund penuh", "dari 20", "refund belum berhasil", "provider"} {
+	for _, banned := range []string{"command *vhd* gagal diproses", "credit sudah direfund", "direfund penuh", "dari 20", "refund belum berhasil", "provider", "HTTP", "detail disembunyikan"} {
 		if strings.Contains(reply, banned) {
 			t.Fatalf("owner Noop reply %q must not claim a refund (%q)", reply, banned)
 		}
@@ -151,12 +151,12 @@ func TestVideoEnhanceProviderFailurePaidStatus(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one outcome message", h.msgr.replies)
 	}
 	reply := h.msgr.replies[0]
-	for _, want := range []string{"layanan gagal memproses video", "credit sudah direfund penuh (20 dari 20)."} {
+	for _, want := range []string{personaOutageNote, "kredit balik penuh: 20 dari 20."} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("paid reply = %q, want %q", reply, want)
 		}
 	}
-	for _, banned := range []string{"command *vhd* gagal diproses", "credit lu ga dipotong", "provider"} {
+	for _, banned := range []string{"command *vhd* gagal diproses", "kredit lu ga kepotong", "provider", "HTTP", "detail disembunyikan"} {
 		if strings.Contains(reply, banned) {
 			t.Fatalf("paid reply %q must not contain %q", reply, banned)
 		}
@@ -198,11 +198,11 @@ func TestVideoEnhanceProviderFailureNotes(t *testing.T) {
 		wantNote  string
 		wantCause error
 	}{
-		{"unknown-secret", http.StatusInternalServerError, `{"error":{"code":"upstream_unavailable","message":"decode failed key=fixture-key-LEAK url=https://provider.invalid?key=sk-FIXTURE","retryable":false,"outcome_unknown":true}}`, nil, "detail disembunyikan", nil},
-		{"wink", 0, "", wink, "kuota layanan edit video", nil},
-		{"cloudflare", 524, `{"status":524,"detail":"cloudflare 524 timeout"}`, nil, "layanan edit video timeout", nil},
-		{"stream-cut", 0, "", streamCut, "putus koneksi", nil},
-		{"transport-cause", 0, "", boom, "detail disembunyikan", boom},
+		{"unknown-secret", http.StatusInternalServerError, `{"error":{"code":"upstream_unavailable","message":"decode failed key=fixture-key-LEAK url=https://provider.invalid?key=sk-FIXTURE","retryable":false,"outcome_unknown":true}}`, nil, personaOutageNote, nil},
+		{"wink", 0, "", wink, "kuota edit video", nil},
+		{"cloudflare", 524, `{"status":524,"detail":"cloudflare 524 timeout"}`, nil, "kelamaan", nil},
+		{"stream-cut", 0, "", streamCut, "putus di tengah jalan", nil},
+		{"transport-cause", 0, "", boom, personaOutageNote, boom},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestVideoEnhanceProviderTimeoutNote(t *testing.T) {
 	cc := h.cc("vhd", ingest.MediaVideo, "")
 	err := h.m.videoEnhanceCmd()(context.Background(), cc)
 	note := vhdFailureNote(t, err)
-	if !strings.Contains(note.Note, "batas waktu") || !note.ExplainNoop {
+	if !strings.Contains(note.Note, "kelamaan") || !note.ExplainNoop {
 		t.Fatalf("timeout note = %+v, want honest timeout note with ExplainNoop", note)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || !cc.MediaFailed() || len(h.media.videos) != 0 {
@@ -284,10 +284,10 @@ func TestVideoEnhanceHTTPStatusIsSafeAndKnown524(t *testing.T) {
 		wantNote   string
 		wantErrSub string
 	}{
-		{"cloudflare524", 524, secretBody, "layanan edit video timeout", "HTTP 524"},
-		{"json-status-400", 400, secretBody, "HTTP 400", "HTTP 400"},
-		{"other-status", 500, strings.Repeat("x", 5000), "HTTP 500", "HTTP 500"},
-		{"redirect-not-success", 302, `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`, "HTTP 302", "HTTP 302"},
+		{"cloudflare524", 524, secretBody, "kelamaan", "HTTP 524"},
+		{"json-status-400", 400, secretBody, personaOutageNote, "HTTP 400"},
+		{"other-status", 500, strings.Repeat("x", 5000), personaOutageNote, "HTTP 500"},
+		{"redirect-not-success", 302, `{"status":"done","video":{"url":"https://cdn.termai.cc/out.mp4"}}`, personaOutageNote, "HTTP 302"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -321,9 +321,14 @@ func TestVideoEnhanceHTTPStatusIsSafeAndKnown524(t *testing.T) {
 			if body.n <= 0 || body.n > len(tc.body) || int64(body.n) > media.MaxDownloadBytes {
 				t.Fatalf("body read = %d bytes, want 1..%d bounded by the service cap", body.n, len(tc.body))
 			}
+			for _, leak := range []string{"secret-body", "fixture-key-LEAK", "sk-FIXTURE", "provider.invalid", "HTTP", "detail disembunyikan"} {
+				if strings.Contains(note.Note, leak) {
+					t.Fatalf("note leaked %q: %q", leak, note.Note)
+				}
+			}
 			for _, leak := range []string{"secret-body", "fixture-key-LEAK", "sk-FIXTURE", "provider.invalid"} {
-				if strings.Contains(note.Note, leak) || strings.Contains(err.Error(), leak) {
-					t.Fatalf("error leaked %q: note=%q err=%q", leak, note.Note, err.Error())
+				if strings.Contains(err.Error(), leak) {
+					t.Fatalf("error leaked %q: %q", leak, err.Error())
 				}
 			}
 			if !cc.MediaFailed() || calls != 1 || len(h.media.videos) != 0 {
@@ -354,7 +359,7 @@ func TestVideoEnhanceResultStageFailuresAreSafe(t *testing.T) {
 			status:      http.StatusOK,
 			contentType: "application/json",
 			body:        []byte(`{"status":"done","video":{"url":"http://user:pass@cdn.example/out.mp4"},"secret":"sk-LEAK"}`),
-			wantNote:    "detail disembunyikan",
+			wantNote:    personaOutageNote,
 		},
 	}
 	for _, tc := range cases {

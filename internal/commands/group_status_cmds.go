@@ -29,7 +29,7 @@ import (
 
 // groupStatusSentMsg is the acknowledgement for a published group status. It
 // promises nothing about how (or whether) WhatsApp renders it.
-const groupStatusSentMsg = "Pesan status grup dikirim. Cek tampilannya di WhatsApp."
+const groupStatusSentMsg = "status grup udah dikirim. cek tampilannya di WhatsApp ya."
 
 // RegisterGroupStatusCommands registers .upswgc (+ .swgroup/.swgc aliases). The
 // parent calls it after RegisterAll; the routes follow the v1 gate exactly.
@@ -37,7 +37,7 @@ func RegisterGroupStatusCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "upswgc", Aliases: []string{"swgroup", "swgc"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "Kirim status/story ke grup (teks/media)",
+			Description: "status/story grup (teks/media)",
 			Handler:     deps.groupStatusCmd()},
 	}
 	for _, s := range specs {
@@ -82,7 +82,7 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 		}
 		env := cc.Envelope
 		if !env.IsGroup || !strings.HasSuffix(env.ChatJID, "@g.us") {
-			return &dispatch.UsageError{Message: "command ini cuma buat di grup"}
+			return &dispatch.UsageError{Message: "ini cuma buat di grup ya."}
 		}
 		// Quote-first selection, identical to adapter.downloadMedia: the quoted
 		// media wins whenever it carries any, else the attached leaf. The kind,
@@ -100,7 +100,7 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 			var ok bool
 			mediaKind, ok = statusMediaKind(kind)
 			if !ok {
-				return &dispatch.UsageError{Message: "kirim atau reply media (foto/video/stiker/audio) buat status grup"}
+				return &dispatch.UsageError{Message: "kirim atau reply foto/video/stiker/audio buat status grup ya."}
 			}
 		}
 		// Refuse view-once/ephemeral BEFORE any download/publish. The SELECTED
@@ -169,7 +169,7 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: broadcastMediaUnavail}
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "status grup belum siap - balasan belum terpasang"}
+			return &dispatch.UsageError{Message: "status grup belum siap, balasan belum nyala."}
 		}
 		if err := ctx.Err(); err != nil {
 			return err

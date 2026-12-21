@@ -1,19 +1,21 @@
 // ui_text.go — the one WhatsApp text theme for user-facing command output.
 //
-// WhatsApp-native formatting inside one light frame: *bold* headings, _italic_
-// hints and `inline` commands. No arrows, emoji or pseudo-fonts; the middle dot
-// separates facts inside a line. One blank line separates blocks and a hint
-// appears once per reply.
+// WhatsApp-native formatting: *bold* headings/labels, _italic_ hints and notes,
+// `inline` commands, "> " blockquotes, "- " bullets and "1. " numbered steps.
+// No box frames, arrows, emoji or pseudo-fonts; the middle dot separates facts
+// inside a line. One blank line separates blocks and a hint appears once per
+// reply.
 //
 // Card shape:
 //
-//	╭─ *HEADING*
-//	│ Label: value
-//	│ - list row
-//	╰─
+//	*HEADING*
+//	- Label: value
+//	- list row
+//	_hint_
 package commands
 
 import (
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -122,6 +124,43 @@ func uiNote(text string) string { return "_" + strings.TrimSpace(text) + "_" }
 // uiWarn marks a recoverable user error with the next step on its own line.
 // Plain ASCII only: the theme allows no decorative non-ASCII.
 func uiWarn(text string) string { return "! " + strings.TrimSpace(text) }
+
+// uiBold marks one short label or status word in WhatsApp bold, skipping empty
+// input so callers never emit "**".
+func uiBold(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	return "*" + text + "*"
+}
+
+// uiSteps renders an ordered multi-step list using WhatsApp native numbering.
+// Empty items are skipped; single-item callers should still use uiItem.
+func uiSteps(items ...string) string {
+	lines := make([]string, 0, len(items))
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%d. %s", len(lines)+1, item))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// uiQuote renders a multi-line hint/notice as a WhatsApp blockquote.
+func uiQuote(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = "> " + strings.TrimSpace(line)
+	}
+	return strings.Join(lines, "\n")
+}
 
 // uiJoin stacks cards with one blank line between them.
 func uiJoin(cards ...string) string {

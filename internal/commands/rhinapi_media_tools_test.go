@@ -214,12 +214,12 @@ func TestRhinAPIMediaToolsObjectDetectionRouteAndBounds(t *testing.T) {
 		t.Fatalf("detect query = %v", q)
 	}
 	caption := captioner.lastCaption
-	for _, want := range []string{"Status: ok", "Object 1:", "Label  : cat", "Score  : 91.00%", "X     : 1", "Y     : 2", "Object 2:", "Label  : dog"} {
+	for _, want := range []string{"*hasil deteksi*", "- hasil: ok", "*objek 1*", "- nama: cat", "- cocok: 91.00%", "- posisi: x 1, y 2", "*objek 2*", "- nama: dog"} {
 		if !strings.Contains(caption, want) {
 			t.Fatalf("caption missing %q:\n%s", want, caption)
 		}
 	}
-	for _, banned := range []string{"Width :", "Height:"} {
+	for _, banned := range []string{"lebar", "tinggi"} {
 		if strings.Contains(caption, banned) {
 			t.Fatalf("caption must omit absent bounds coordinates: found %q\n%s", banned, caption)
 		}
@@ -577,7 +577,7 @@ func TestRhinAPIMediaToolsVideoEnhanceTimeoutNote(t *testing.T) {
 	cc := h.cc("vhd", ingest.MediaVideo, "")
 	err := h.m.videoEnhanceCmd()(context.Background(), cc)
 	note := vhdFailureNote(t, err)
-	if !strings.Contains(note.Note, "batas waktu") || !note.ExplainNoop {
+	if !strings.Contains(note.Note, "kelamaan") || !note.ExplainNoop {
 		t.Fatalf("timeout note = %+v, want honest timeout note", note)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || !cc.MediaFailed() || len(h.media.videos) != 0 {

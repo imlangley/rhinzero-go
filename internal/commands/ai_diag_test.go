@@ -24,7 +24,7 @@ import (
 
 // diagCard is the one heading the owner card must carry; the guard-rejection
 // bubble must NOT carry it.
-const diagCard = "DIAGNOSTIK AI"
+const diagCard = "kondisi AI"
 
 type diagHarness struct {
 	h     *extraHarness
@@ -228,15 +228,14 @@ func TestAIDiagSnapshotIsBoundedAndSanitized(t *testing.T) {
 
 	diagRequireAll(t, out,
 		diagCard, "v1.2.3", "abc123", "1h 30m",
+		"commit: abc123", "uptime: 1h 30m",
 		"Diambil: 2026-12-08 17:00:00 WIB",
-		"Scheduler: aktif",
-		"AI (antre/jalan/drop): 3/2/7", "Worker/limit: 8/16",
-		"Readiness: degraded", "Sampel readiness: 2026-12-08 16:59:00 WIB",
-		"belum diamati", // provider/rate-limit is NOT a health probe
-		"store",
+		"antrean: aktif",
+		"AI (nunggu/jalan/terlewat): 3/2/7", "pekerja/batas: 8/16",
+		"status: degraded", "dicek: 2026-12-08 16:59:00 WIB",
+		"belum kelihatan", "store",
 		"unknown", // hostile first tool name/status and first check are neutralized
-		"search_web", "42ms", "web_fetch", "error", "120ms", "gateway_http", "HTTP 429", "terpotong",
-		"tool_07", "8 dari 12",
+		"search_web · beres · 42ms", "web_fetch · belum berhasil · 120ms", "ringkasan dipotong", "8 dari 12",
 	)
 	diagRequireNone(t, out,
 		"tool_08", "tool_09", "tool_10", "tool_11",
@@ -259,7 +258,7 @@ func TestAIDiagUnobservedReadinessIsNotHealth(t *testing.T) {
 		t.Fatalf("replies = %d, want exactly one", len(d.h.msgr.replies))
 	}
 	out := d.h.msgr.replies[0]
-	diagRequireAll(t, out, diagCard, "Readiness: belum diamati", "Sampel readiness: belum diamati")
+	diagRequireAll(t, out, diagCard, "status: belum diamati", "dicek: belum diamati")
 	diagRequireNone(t, out, "sehat", "aman")
 }
 
@@ -287,13 +286,13 @@ func TestAIDiagTimestampsRenderWIB(t *testing.T) {
 	out := d.h.msgr.replies[0]
 	diagRequireAll(t, out,
 		"Diambil: 2026-12-15 03:39:29 WIB",
-		"Sampel readiness: 2026-12-15 03:31:58 WIB",
+		"dicek: 2026-12-15 03:31:58 WIB",
 	)
 	diagRequireNone(t, out, "2026-12-14T", "20:39:29Z", "20:31:58Z")
 	d.snap.GeneratedAt = time.Date(2026, 12, 14, 10, 39, 29, 0, time.UTC)
 	d.snap.ReadinessAt = "2026-12-14T10:31:58Z"
 	diagRequireAll(t, renderAIDiag(d.snap, true, time.Time{}),
-		"Diambil: 2026-12-14 17:39:29 WIB", "Sampel readiness: 2026-12-14 17:31:58 WIB")
+		"Diambil: 2026-12-14 17:39:29 WIB", "dicek: 2026-12-14 17:31:58 WIB")
 }
 
 // TestAIDiagReadinessTimestampFallback keeps the cached stamp safe: an empty,
@@ -313,7 +312,7 @@ func TestAIDiagReadinessTimestampFallback(t *testing.T) {
 				t.Fatalf("replies = %d, want exactly one", len(d.h.msgr.replies))
 			}
 			out := d.h.msgr.replies[0]
-			diagRequireAll(t, out, "Sampel readiness: belum diamati")
+			diagRequireAll(t, out, "dicek: belum diamati")
 			if s := strings.TrimSpace(at); s != "" {
 				diagRequireNone(t, out, s)
 			}

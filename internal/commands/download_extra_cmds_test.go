@@ -1085,17 +1085,17 @@ func TestYTDLPStatusReportsLocalState(t *testing.T) {
 	if !strings.Contains(out, "ffmpeg: missing") {
 		t.Fatalf("ffmpeg not reported missing:\n%s", out)
 	}
-	if !strings.Contains(out, "version: 2024.08.06") {
+	if !strings.Contains(out, "versi: 2024.08.06") {
 		t.Fatalf("version not reported:\n%s", out)
 	}
-	if !strings.Contains(out, "binary: C:\\tools\\yt-dlp.exe") || !strings.Contains(out, "queue:") {
+	if !strings.Contains(out, "program: C:\\tools\\yt-dlp.exe") || !strings.Contains(out, "antrean:") {
 		t.Fatalf("status card incomplete:\n%s", out)
 	}
 	// Every cap is reported with its real number: single-file download, inline,
 	// buffered RAM and the document ceiling.
 	for _, want := range []string{
-		"download " + media.LimitLabel(planVideo.maxBytes),
-		"inline " + media.LimitLabel(maxInlineVideoBytes),
+		"unduh " + media.LimitLabel(planVideo.maxBytes),
+		"kirim langsung " + media.LimitLabel(maxInlineVideoBytes),
 		"buffer " + media.LimitLabel(maxDownloadBytes),
 		"dokumen " + media.LimitLabel(maxDocumentBytes),
 	} {
@@ -1109,7 +1109,7 @@ func TestYTDLPStatusMissingBinaryIsUsage(t *testing.T) {
 	withExtraLookPath(t, func(string) (string, error) { return "", errors.New("not found") })
 	deps := extraDeps(t, &fakeMedia{})
 	cc, _ := extraCommandContext("ytdlpstatus", "")
-	wantUsageError(t, newExtraDownloader(deps).ytdlpStatusCmd()(context.Background(), cc), "yt-dlp")
+	wantUsageError(t, newExtraDownloader(deps).ytdlpStatusCmd()(context.Background(), cc), "alat unduh")
 }
 
 // failExec is a local ExecRunner that fails every invocation, used to prove a

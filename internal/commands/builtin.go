@@ -411,27 +411,27 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 	}
 	specs := []dispatch.RouteSpec{
 		{Name: "menu", Aliases: []string{"m", "commands", "help", "guide", "panduan", "cara"}, Category: "umum", AllowReaction: true,
-			Description: "Daftar semua perintah", Handler: deps.menu()},
+			Description: "daftar semua perintah", Handler: deps.menu()},
 		{Name: "allmenu", Category: "umum", AllowReaction: true,
-			Description: "Daftar semua perintah (teks)", Handler: deps.menuAll()},
+			Description: "daftar semua perintah (teks)", Handler: deps.menuAll()},
 		{Name: "menuall", Category: "umum", AllowReaction: true,
-			Description: "Daftar semua perintah (teks)", Handler: deps.menuAll()},
+			Description: "daftar semua perintah (teks)", Handler: deps.menuAll()},
 		{Name: "setthumb", Aliases: []string{"setvideo"}, Category: "owner", OwnerOnly: true,
-			Description: "Atur media menu (owner)", Handler: deps.setMenuMedia()},
+			Description: "atur media menu (owner)", Handler: deps.setMenuMedia()},
 		{Name: "owner", Aliases: []string{"ownercontact", "kontakowner", "contactowner", "ownercontacts"}, Category: "umum",
-			Description: "Kontak owner bot", Handler: deps.ownerContacts()},
+			Description: "kontak owner bot", Handler: deps.ownerContacts()},
 		{Name: "about", Aliases: []string{"info", "ping", "runtime"}, Category: "umum",
-			Description: "Info bot, versi & latensi", Handler: deps.about()},
+			Description: "info bot, versi & latensi", Handler: deps.about()},
 		{Name: "profile", Aliases: []string{"limit", "credit", "credits", "me", "status", "myplan", "balance", "cek", "whoami", "prof", "saldo"}, Category: "umum",
-			Description: "Status credit & affinity kamu", Handler: deps.profile()},
+			Description: "status credit & affinity lu", Handler: deps.profile()},
 		{Name: "pricing", Aliases: []string{"plan", "plans", "topup", "buycredit"}, Category: "umum",
-			Description: "Daftar harga plan & topup", Handler: deps.pricing()},
+			Description: "daftar harga plan & topup", Handler: deps.pricing()},
 		{Name: "affinity", Aliases: []string{"tier", "tiers", "level", "xp", "aff", "cekaffinity"}, Category: "umum",
-			Description: "Ladder affinity & XP", Handler: deps.affinity()},
+			Description: "ladder affinity & XP", Handler: deps.affinity()},
 		{Name: "set", Category: "owner", OwnerOnly: true,
-			Description: "Pengaturan runtime bot (owner)", Handler: deps.set()},
+			Description: "pengaturan runtime bot (owner)", Handler: deps.set()},
 		{Name: "d", Aliases: []string{"del", "delete"}, Category: "umum", AllowReaction: true,
-			Description: "Hapus pesan bot yang di-reply", Handler: deps.del()},
+			Description: "hapus pesan bot yang di-reply", Handler: deps.del()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -576,7 +576,7 @@ func (dp *Deps) ownerContacts() dispatch.HandlerFunc {
 		}
 		contacts := buildOwnerContacts(raw, defaults, fallback, ownerName)
 		if len(contacts) == 0 {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "kontak owner belum dikonfigurasi")
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "kontak owner belum diatur nih")
 		}
 		if displayName == "" {
 			displayName = fmt.Sprintf("%d Kontak", len(contacts))
@@ -700,7 +700,7 @@ func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64, displayN
 		rows = append(rows, uiFact("Chat Type", "Private"))
 	}
 	if isOwner {
-		rows = append(rows, fmt.Sprintf("Verified Owner (%s)", ownerName))
+		rows = append(rows, fmt.Sprintf("owner terverifikasi (%s)", ownerName))
 	}
 	if st.Affinity.NextTier != "" {
 		rows = append(rows, uiFact("Next", fmt.Sprintf("%s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext)))
@@ -769,7 +769,7 @@ func (dp *Deps) affinity() dispatch.HandlerFunc {
 			return fmt.Errorf("affinity: %w", err)
 		}
 		rows := []string{
-			uiFact("Kamu", affinityLabel(st)),
+			uiFact("level", affinityLabel(st)),
 			uiFact("XP", fmt.Sprintf("%d", st.XP)),
 		}
 		if st.Affinity.NextTier != "" {

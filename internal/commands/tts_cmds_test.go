@@ -255,7 +255,7 @@ func TestVoiceCatalogIsUsageNoReply(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
 	for _, args := range []string{"", "list", "LIST"} {
 		h.media.replies = nil
-		h.wantUsage(t, "voice", args, "3 tersedia")
+		h.wantUsage(t, "voice", args, "3 pilihan")
 	}
 }
 
@@ -264,7 +264,7 @@ func TestVoiceCatalogIsUsageNoReply(t *testing.T) {
 // the original casing.
 func TestVoiceDefaultCatalogListingLowercases(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{})
-	h.wantUsage(t, "voice", "list", "18 tersedia")
+	h.wantUsage(t, "voice", "list", "18 pilihan")
 	// Re-run to capture the full card via a fresh UsageError.
 	var ue *dispatch.UsageError
 	if err := h.run(t, "voice", "list"); !errors.As(err, &ue) {
@@ -282,9 +282,9 @@ func TestVoiceDefaultCatalogListingLowercases(t *testing.T) {
 
 func TestVoiceUnknownVoiceAndMissingTextAreUsage(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
-	h.wantUsage(t, "voice", "nobody halo", "voice ga ada")
+	h.wantUsage(t, "voice", "nobody halo", "voice-nya ga ada")
 	h.wantUsage(t, "voice", "prabowo", "VOICE") // no text -> catalog
-	h.wantUsage(t, "prabowo", "", "Harap sertakan teks")
+	h.wantUsage(t, "prabowo", "", "tulis teks yang mau diomongin")
 }
 
 func TestElevenLabsMissingArgsIsUsage(t *testing.T) {
@@ -672,7 +672,7 @@ func runVoice(t *testing.T, router *dispatch.Router, media *fakeMedia, cmd, args
 func TestVoiceCatalogUsesIndonesianPrefixText(t *testing.T) {
 	v := &voiceCommands{voices: []string{"Prabowo", "Myka"}}
 	card := v.catalog("!")
-	for _, want := range []string{"VOICE", "2 tersedia", "`prabowo`", "!voice", "!prabowo"} {
+	for _, want := range []string{"VOICE", "2 pilihan", "`prabowo`", "!voice", "!prabowo"} {
 		if !strings.Contains(card, want) {
 			t.Errorf("catalog missing %q:\n%s", want, card)
 		}

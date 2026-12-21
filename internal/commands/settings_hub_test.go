@@ -69,7 +69,7 @@ func TestSetChIDProviderFailureLeavesConfig(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("set", "chid", "https://whatsapp.com/channel/new"), true); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "Konfigurasi tidak diubah") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "pengaturan lu belum berubah") {
 		t.Fatalf("provider failure reply = %q", out)
 	}
 	if ch := channelChID(t, h); ch.NewsletterJID != "120363000000000009@newsletter" || ch.ChannelURL != "https://whatsapp.com/channel/old" {
@@ -106,7 +106,7 @@ func TestSetChIDFromQuotedChannelKeepsOldURL(t *testing.T) {
 	if ch.ChannelURL != "https://whatsapp.com/channel/lama" {
 		t.Fatalf("quoted path changed URL to %q", ch.ChannelURL)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "URL kanal tidak berubah") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "URL kanalnya ga berubah") {
 		t.Fatalf("quoted reply = %q", out)
 	}
 }

@@ -38,13 +38,13 @@ var badwordGuardRoutes = []string{
 func RegisterModerationCommands(reg *dispatch.Registry, deps *Deps, isOwnerJID OwnerVerifier) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "blacklist", Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "Blacklist member (pesannya dihapus otomatis)",
+			Description: "blacklist member (pesannya dihapus otomatis)",
 			Handler:     deps.blacklistCmd(isOwnerJID, false)},
 		{Name: "unblacklist", Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "Cabut member dari blacklist",
+			Description: "cabut member dari blacklist",
 			Handler:     deps.blacklistCmd(isOwnerJID, true)},
 		{Name: "badword", Category: "owner", OwnerOnly: true,
-			Description: "Kelola kata terlarang global (add/delete/list)",
+			Description: "kelola kata terlarang global (add/delete/list)",
 			Handler:     deps.badwordCmd()},
 	}
 	for _, s := range specs {
@@ -59,7 +59,7 @@ func (d *Deps) badwordCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "pengaturan belum tersedia."}
+			return &dispatch.UsageError{Message: "pengaturan belum siap, bentar ya."}
 		}
 		// v1: `let [act, input] = cht.q.split("|")`. The action is case-sensitive
 		// in v1; keep it verbatim but trimmed.
@@ -74,31 +74,31 @@ func (d *Deps) badwordCmd() dispatch.HandlerFunc {
 		switch act {
 		case "add":
 			if len(words) == 0 {
-				return &dispatch.UsageError{Message: "Format: `.badword add|kata1,kata2`"}
+				return &dispatch.UsageError{Message: "pakenya `.badword add|kata1,kata2` ya."}
 			}
 			added, err := d.DB.AddBadwords(ctx, words)
 			if err != nil {
 				if errors.Is(err, store.ErrBadwordFull) {
-					return &dispatch.UsageError{Message: fmt.Sprintf("list badword penuh (maks %d kata).", store.MaxBadwords)}
+					return &dispatch.UsageError{Message: fmt.Sprintf("list badword udah penuh (maks %d kata).", store.MaxBadwords)}
 				}
 				return fmt.Errorf("badword add: %w", err)
 			}
-			text := "*Tidak ada* kata baru yang ditambahkan (sudah ada di list)."
+			text := "*ga ada* kata baru yang ditambahkan, udah ada di list."
 			if len(added) > 0 {
-				text = "*Ditambahkan* ke list badword: " + strings.Join(added, ", ")
+				text = "*udah gua tambahin* ke list badword: " + strings.Join(added, ", ")
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
 		case "delete", "d", "del":
 			if len(words) == 0 {
-				return &dispatch.UsageError{Message: "Format: `.badword delete|kata`"}
+				return &dispatch.UsageError{Message: "pakenya `.badword delete|kata` ya."}
 			}
 			removed, err := d.DB.DeleteBadwords(ctx, words)
 			if err != nil {
 				return fmt.Errorf("badword delete: %w", err)
 			}
-			text := "*Tidak ada* kata yang dihapus (tidak ada di list)."
+			text := "ga ada kata yang dihapus nih, emang belum ada di list."
 			if removed > 0 {
-				text = fmt.Sprintf("*Dihapus* %d kata dari list badword.", removed)
+				text = fmt.Sprintf("*udah gua hapus* %d kata dari list badword.", removed)
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
 		case "list":
@@ -108,7 +108,7 @@ func (d *Deps) badwordCmd() dispatch.HandlerFunc {
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, renderBadwordList(all))
 		default:
-			return &dispatch.UsageError{Message: "Aksi tidak valid. Pilihan: add, delete, list."}
+			return &dispatch.UsageError{Message: "aksi itu ga valid. pilih add, delete, atau list ya."}
 		}
 	}
 }

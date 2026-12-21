@@ -389,7 +389,7 @@ func TestAIParityDocumentActionMatrix(t *testing.T) {
 		if got := a.HandleInboundMessage(context.Background(), matrixDocEvent("pdftext-empty", ".pdftext")); got != dispatch.ResultOK {
 			t.Fatalf("no-text dispatch = %v", got)
 		}
-		if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "ga punya teks") {
+		if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "ga ada teks") {
 			t.Fatalf("no-text hint = %q, want exactly one honest hint", replies.texts)
 		}
 		rows := passiveLedger(t, a)

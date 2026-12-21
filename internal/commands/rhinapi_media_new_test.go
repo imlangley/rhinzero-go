@@ -180,8 +180,8 @@ func TestRhinAPITranslateUnavailableHonest(t *testing.T) {
 	cc := h.cc("terjemahkan", ingest.MediaNone, "id how are you")
 	err := m.translateCmd()(context.Background(), cc)
 	var note *dispatch.FailureNote
-	if !errors.As(err, &note) || !strings.Contains(note.Note, "terjemahan gagal: layanan sedang bermasalah (HTTP 503)") || strings.Contains(note.Note, "proses media") {
-		t.Fatalf("err = %v, want translate-specific 503 FailureNote", err)
+	if !errors.As(err, &note) || note.Note != personaOutageNote || strings.Contains(note.Note, "HTTP") || strings.Contains(note.Note, "proses media") {
+		t.Fatalf("err = %v, want persona outage FailureNote", err)
 	}
 	if !cc.MediaFailed() {
 		t.Fatal("translate 503 lost its media-failure contract")
@@ -202,7 +202,7 @@ func TestRhinAPITranslateUpstreamInvalidHonest(t *testing.T) {
 	cc := h.cc("terjemahkan", ingest.MediaNone, "en halo dunia")
 	err := m.translateCmd()(context.Background(), cc)
 	var note *dispatch.FailureNote
-	if !errors.As(err, &note) || !strings.Contains(note.Note, "terjemahan gagal: belum ada terjemahan yang valid") || strings.Contains(note.Note, "HTTP 502") {
+	if !errors.As(err, &note) || !strings.Contains(note.Note, "belum ada terjemahan yang pas") || strings.Contains(note.Note, "HTTP 502") {
 		t.Fatalf("err = %v, want honest translate FailureNote", err)
 	}
 	if !cc.MediaFailed() {

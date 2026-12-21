@@ -91,7 +91,7 @@ func TestPayloadRelayRequiresQuote(t *testing.T) {
 	env := ingest.Envelope{ChatJID: relayGroup, SenderJID: userJID, Command: "colong",
 		Quoted: &ingest.QuotedMessage{}}
 	err = relayCommand(t, p, env, &relayCapture{})
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "penyimpanan") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "sebelum gua restart") {
 		t.Fatalf("missing payload = %v, want missing hint", err)
 	}
 }

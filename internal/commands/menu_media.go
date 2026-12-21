@@ -175,7 +175,7 @@ func (dp *Deps) setMenuMedia() dispatch.HandlerFunc {
 			label = "video"
 		}
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			fmt.Sprintf("*Berhasil* mengatur media menu (%s).", label))
+			fmt.Sprintf("*sip*, media menu (%s) udah gua atur.", label))
 	}
 }
 
@@ -190,16 +190,16 @@ func (dp *Deps) resetMenuMedia(ctx context.Context, cc *dispatch.CommandContext)
 		}
 		if len(failed) > 0 {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				"*Gagal* mereset media menu ("+strings.Join(failed, ", ")+"); media lama masih tersimpan.")
+				"gua gagal reset media menu ("+strings.Join(failed, ", ")+"), media lama masih kepake ya.")
 		}
 		// Verify the active record is really gone before claiming success.
 		if _, err := os.Lstat(menuMediaPath(dir)); err == nil {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				"*Gagal* mereset media menu; file aktif masih ada.")
+				"gua gagal reset media menu, file aktifnya masih ada ya.")
 		}
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-		"*Direset* media menu.")
+		"media menu udah gua reset.")
 }
 
 // menuMediaSeconds returns the trusted duration for an attached or quoted
@@ -236,7 +236,7 @@ func normalizeMenuMedia(data []byte, env ingest.Envelope) (string, error) {
 	}
 	// Decode validates the image; the re-encode happens later.
 	if _, _, err := image.DecodeBounded(bytes.NewReader(data), menuImageInputCap, 8192); err != nil {
-		return "", &dispatch.UsageError{Message: "media harus berupa gambar atau video MP4"}
+		return "", &dispatch.UsageError{Message: "kirim gambar atau video MP4 ya"}
 	}
 	return menuMediaImage, nil
 }
@@ -250,7 +250,7 @@ func encodeMenuMedia(kind string, data []byte) ([]byte, error) {
 	}
 	img, _, err := image.DecodeBounded(bytes.NewReader(data), menuImageInputCap, 8192)
 	if err != nil {
-		return nil, &dispatch.UsageError{Message: "gambar tidak bisa dibaca"}
+		return nil, &dispatch.UsageError{Message: "gambarnya ga kebaca nih"}
 	}
 	fit := imaging.Fit(img, menuImageSide, menuImageSide, imaging.Lanczos)
 	var out bytes.Buffer

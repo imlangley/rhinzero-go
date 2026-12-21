@@ -31,7 +31,7 @@ import (
 
 const (
 	carigambarRoute     = "carigambar"
-	carigambarUsageText = "cari gambar dari Bing/wallpaper/Yande.re/Konachan/Google/Pinterest/Auto (RhinAPI, SFW)"
+	carigambarUsageText = "cari gambar SFW, pilih salah satu: bing, wallpaper, yande, konachan, google, pinterest, atau auto"
 	carigambarMaxQ      = 100 // search.image q max_len in the contract spec
 	carigambarMaxJSON   = 4 << 20
 )
@@ -75,7 +75,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 			return sc.carigambarPicker(ctx, cc)
 		}
 		if !sc.ready() {
-			return unavailable("")
+			return unavailable()
 		}
 		if !carigambarSourceSet[source] {
 			return &dispatch.UsageError{Message: searchUsage(carigambarUsageText,
@@ -83,7 +83,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 				".carigambar bing pemandangan --geser 3 --page 2")}
 		}
 		if sc.deps.RhinAPI == nil {
-			return unavailable("RhinAPI")
+			return unavailable()
 		}
 		// search.ParseArgs is the shared parser: --geser clamps into 1..MaxAmount
 		// and --page into 1..MaxPage. The fallback amount is ONE, not the
@@ -97,11 +97,11 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		// This route is SFW-only. Reject the flags explicitly instead of
 		// silently dropping a user's NSFW request, and reuse no consent guard.
 		if q.NSFW || q.Confirm {
-			return &dispatch.UsageError{Message: "carigambar hanya menyajikan hasil aman (SFW); --nsfw/--confirm tidak didukung."}
+			return &dispatch.UsageError{Message: "carigambar cuma nampilin hasil aman (SFW) ya; --nsfw/--confirm ga dipakai di sini."}
 		}
 
 		if utf8.RuneCountInString(q.Text) > carigambarMaxQ {
-			return &dispatch.UsageError{Message: fmt.Sprintf("kata kunci terlalu panjang: maksimal %d karakter, jangan dipotong diam-diam.", carigambarMaxQ)}
+			return &dispatch.UsageError{Message: fmt.Sprintf("kata kuncinya kepanjangan: maksimal %d karakter ya.", carigambarMaxQ)}
 		}
 		params := url.Values{
 			"q":      {q.Text},
@@ -122,14 +122,14 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		}
 		if _, err := sc.deps.RhinAPI.Get(ctx, "/v1/search/image", params, carigambarMaxJSON, &data); err != nil {
 			if errors.Is(err, rhinapi.ErrNotConfigured) {
-				return unavailable("RhinAPI")
+				return unavailable()
 			}
 			var apiErr *rhinapi.Error
 			if errors.As(err, &apiErr) && apiErr.Code == "not_found" {
 				return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
 			}
 			cc.MarkMediaFailed()
-			return providerFailureNote("carigambar", fmt.Errorf("carigambar: %w", err))
+			return providerFailureNote(fmt.Errorf("carigambar: %w", err))
 		}
 		trimmed := bytes.TrimSpace(data.Items)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '[' {
@@ -164,7 +164,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		cc.MarkNoRetry()
 		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Cari Gambar "+source, q.Text,
 			results, 0, pager, hasNext, 0); err != nil {
-			return providerFailureNote("carigambar", fmt.Errorf("carigambar: %w", err))
+			return providerFailureNote(fmt.Errorf("carigambar: %w", err))
 		}
 		return nil
 	}

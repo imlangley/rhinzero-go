@@ -91,9 +91,9 @@ func GroupStatusStickerGuard(data []byte) error {
 // is unreadable) beside the local 1..limit ms bound.
 func groupStatusStickerDurationHint(ms uint64, readable bool, limitMS int) string {
 	if !readable {
-		return fmt.Sprintf("Durasi stiker animasi status ga kebaca (batasnya %d ms).", limitMS)
+		return fmt.Sprintf("durasi stiker animasi status ga kebaca (batasnya %d ms).", limitMS)
 	}
-	return fmt.Sprintf("Durasi stiker animasi status %d ms, batasnya %d ms.", ms, limitMS)
+	return fmt.Sprintf("durasi stiker animasi status %d ms, batasnya %d ms.", ms, limitMS)
 }
 
 // statusInlineLimit is the byte ceiling for one status media kind. Each value is
@@ -144,13 +144,13 @@ func GroupStatusVideoLimit(data []byte, declaredSeconds uint32) error {
 // groupStatusDurationHint renders the measured length rounded UP (a 90.4 s clip
 // is not shown as "90 detik") beside the limit.
 func groupStatusDurationHint(seconds float64, limit int) string {
-	return fmt.Sprintf("Durasi video status %d detik, batasnya %d detik.", int(math.Ceil(seconds)), limit)
+	return fmt.Sprintf("durasi video status %d detik, batasnya %d detik.", int(math.Ceil(seconds)), limit)
 }
 
 // groupStatusDurationUnknownHint refuses a video whose length neither the
 // container nor the leaf metadata can prove, naming the limit.
 func groupStatusDurationUnknownHint(limit int) string {
-	return fmt.Sprintf("Durasi video status ga bisa dibaca dari file maupun metadata. Batasnya %d detik - kirim video yang lebih pendek.", limit)
+	return fmt.Sprintf("durasi video status ga bisa dibaca dari file maupun metadata. batasnya %d detik, kirim video yang lebih pendek ya.", limit)
 }
 
 // groupStatusMP4Seconds reads the movie duration declared by an ISO-BMFF

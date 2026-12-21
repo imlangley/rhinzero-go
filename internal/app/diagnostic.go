@@ -28,7 +28,7 @@ var diagRuntimeEvents = map[string]bool{"command_latency": true, "credit_outcome
 // diagAttrAllow is the allowlist of slog attribute keys copied into an event's
 // Meta. Only scalar values are copied (see diagScalar), so a whitelisted key
 // carrying a struct/body is omitted rather than stringified.
-var diagAttrAllow = map[string]bool{"cmd": true, "msg_id": true, "tx_id": true, "cost": true, "noop": true, "outcome": true, "status": true, "name": true, "ledger": true, "model": true, "elapsed_ms": true, "duration_ms": true, "truncated": true, "tool": true, "tools_invoked": true, "tool_rounds": true, "input_tokens": true, "output_tokens": true, "total_tokens": true, "refundstatus": true, "ok": true, "usage_available": true, "tier": true, "attempt": true, "fetch_class": true, "http_status": true}
+var diagAttrAllow = map[string]bool{"cmd": true, "msg_id": true, "tx_id": true, "cost": true, "noop": true, "charged": true, "outcome": true, "status": true, "name": true, "ledger": true, "model": true, "elapsed_ms": true, "duration_ms": true, "truncated": true, "tool": true, "tools_invoked": true, "tool_rounds": true, "input_tokens": true, "output_tokens": true, "total_tokens": true, "refundstatus": true, "ok": true, "usage_available": true, "tier": true, "attempt": true, "fetch_class": true, "http_status": true}
 
 // diagSensitiveCommands are owner commands whose raw args may carry a credential
 // (e.g. a typed API key); their frames are always stored content-free.

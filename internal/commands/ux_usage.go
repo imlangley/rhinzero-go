@@ -19,7 +19,11 @@ func usageText(desc string, examples, alts []string) string {
 		fmt.Fprintf(&b, "- %s\n", uiCommand(u))
 	}
 	if len(alts) > 0 {
-		fmt.Fprintf(&b, "\nalternatif: %s", strings.Join(alts, ", "))
+		rendered := make([]string, len(alts))
+		for i, alt := range alts {
+			rendered[i] = uiCommand(alt)
+		}
+		fmt.Fprintf(&b, "\nalternatif: %s", strings.Join(rendered, ", "))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

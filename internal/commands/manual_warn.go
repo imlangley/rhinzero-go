@@ -34,7 +34,7 @@ type warnGroupState struct {
 // different group is refused, never trusted.
 func (d *Deps) warnGroupState(ctx context.Context, chatJID string) (warnGroupState, error) {
 	if d == nil || d.GroupLister == nil {
-		return warnGroupState{}, &dispatch.UsageError{Message: "metadata grup belum siap, coba lagi nanti."}
+		return warnGroupState{}, &dispatch.UsageError{Message: "metadata grup belum siap, bentar ya."}
 	}
 	if snap, ok := d.GroupLister.(GroupSnapshotter); ok {
 		s, err := snap.GroupSnapshot(ctx, chatJID, "")
@@ -68,7 +68,7 @@ func (d *Deps) warnGroupState(ctx context.Context, chatJID string) (warnGroupSta
 // group at all): a wrong-group roster must never authorize a mutation.
 func warnSameGroup(detailJID, chatJID string) error {
 	if strings.TrimSpace(detailJID) != strings.TrimSpace(chatJID) {
-		return &dispatch.UsageError{Message: "metadata grup gak cocok, coba lagi ya."}
+		return &dispatch.UsageError{Message: "metadata grupnya ga cocok, coba lagi ya."}
 	}
 	return nil
 }
@@ -200,10 +200,10 @@ func (d *Deps) warnTargetProtected(m GroupMemberName, detail GroupDetail, actorJ
 // mutation needs it.
 func warnActorGuard(cc *dispatch.CommandContext, needBot bool) error {
 	if cc == nil || !cc.IsGroupAdmin {
-		return &dispatch.UsageError{Message: "command ini khusus admin grup."}
+		return &dispatch.UsageError{Message: "ini khusus admin grup ya."}
 	}
 	if needBot && !cc.IsBotGroupAdmin {
-		return &dispatch.UsageError{Message: "jadikan bot admin dulu di group ini."}
+		return &dispatch.UsageError{Message: "jadiin bot admin dulu di grup ini ya."}
 	}
 	return nil
 }
@@ -242,7 +242,7 @@ func (d *Deps) warnSendNotice(ctx context.Context, cc *dispatch.CommandContext, 
 	say := func(who string) string {
 		text := fmt.Sprintf("%s, ini peringatan %d/%d ya. jangan diulang lagi.", who, count, store.ManualWarnMax)
 		if reason != "" {
-			text += "\n_alasan: " + reason + "_"
+			text += "\n" + uiNote("alasan: "+reason)
 		}
 		return text
 	}
@@ -266,7 +266,7 @@ func (d *Deps) warnCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "database belum siap, bentar ya."}
 		}
 		if err := warnActorGuard(cc, true); err != nil {
 			return err
@@ -284,11 +284,11 @@ func (d *Deps) warnCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if d.warnTargetProtected(target, st.detail, env.SenderJID) {
-			return &dispatch.UsageError{Message: "owner, bot, admin grup, dan diri sendiri ga bisa dikasih warn manual."}
+			return &dispatch.UsageError{Message: "owner, bot, admin grup, dan diri sendiri ga bisa kena warn manual ya."}
 		}
 		tokens := d.warnStore()
 		if !tokens.claim(env.ChatJID, target.JID) {
-			return &dispatch.UsageError{Message: "aksi warn buat member ini lagi diproses, sabar ya."}
+			return &dispatch.UsageError{Message: "aksi warn buat member ini lagi diproses, bentar ya."}
 		}
 		defer tokens.release(env.ChatJID, target.JID)
 		reason := manualWarnReason(env.RawArgs)
@@ -371,7 +371,7 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "database belum siap, bentar ya."}
 		}
 		if err := warnActorGuard(cc, false); err != nil {
 			return err
@@ -380,7 +380,7 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 		if len(env.Args) > 0 {
 			n, err := strconv.Atoi(strings.TrimSpace(env.Args[0]))
 			if err != nil || n < 1 {
-				return &dispatch.UsageError{Message: "nomor halaman harus angka mulai 1."}
+				return &dispatch.UsageError{Message: "nomor halaman harus angka mulai 1 ya."}
 			}
 			page = n
 		}
@@ -400,7 +400,7 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 		}
 		if total == 0 {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"belum ada member yang kena warn manual di grup ini.")
+				"belum ada member kena warn manual di grup ini.")
 		}
 		roster := d.warnRosterIndex(ctx, env.ChatJID)
 		mentionsOK := d.GroupLister != nil
@@ -445,7 +445,7 @@ func (d *Deps) warnAdjustCmd(clear bool) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "database belum siap, bentar ya."}
 		}
 		if err := warnActorGuard(cc, false); err != nil {
 			return err
@@ -468,7 +468,7 @@ func (d *Deps) warnAdjustCmd(clear bool) dispatch.HandlerFunc {
 		}
 		tokens := d.warnStore()
 		if !tokens.claim(env.ChatJID, target.JID) {
-			return &dispatch.UsageError{Message: "aksi warn buat member ini lagi diproses, sabar ya."}
+			return &dispatch.UsageError{Message: "aksi warn buat member ini lagi diproses, bentar ya."}
 		}
 		defer tokens.release(env.ChatJID, target.JID)
 		count, err := d.DB.ManualWarnCount(ctx, env.ChatJID, target.JID)
@@ -476,7 +476,7 @@ func (d *Deps) warnAdjustCmd(clear bool) dispatch.HandlerFunc {
 			return fmt.Errorf("warn adjust count: %w", err)
 		}
 		if count == 0 {
-			return &dispatch.UsageError{Message: "member ini belum punya warn manual."}
+			return &dispatch.UsageError{Message: "member ini belum punya warn manual ya."}
 		}
 		if clear {
 			if err := d.DB.ManualWarnClear(ctx, env.ChatJID, target.JID); err != nil {
@@ -494,9 +494,9 @@ func (d *Deps) warnAdjustCmd(clear bool) dispatch.HandlerFunc {
 		d.warnInvalidate(env, target.JID)
 		if count == 0 {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"warn "+mention.Label(target.JID, target.Name)+" udah bersih.")
+				"warn "+mention.Label(target.JID, target.Name)+" udah bersih ya.")
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("warn %s dikurangi, sekarang %d/%d.", mention.Label(target.JID, target.Name), count, store.ManualWarnMax))
+			fmt.Sprintf("warn %s gua kurangin, sekarang %d/%d.", mention.Label(target.JID, target.Name), count, store.ManualWarnMax))
 	}
 }

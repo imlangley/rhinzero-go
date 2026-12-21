@@ -664,7 +664,10 @@ func TestPixivUnavailableIsTypedUsage(t *testing.T) {
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
 	cc, err := runSearch(t, reg, media, "pixiv", "hatsune miku")
-	wantUsage(t, media, err, "PIXIV_REFRESH_TOKEN")
+	wantUsage(t, media, err, "belum siap")
+	if strings.Contains(err.Error(), "PIXIV_REFRESH_TOKEN") {
+		t.Fatalf("unavailable hint leaked env name: %v", err)
+	}
 	if cc.MediaFailed() {
 		t.Error("unavailable provider wrongly marked media failed")
 	}
@@ -707,7 +710,7 @@ func TestPixivNsfwMissingConfirmWiringIsUsage(t *testing.T) {
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media) // no Confirms, no InteractiveSender
 	_, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm")
-	wantUsage(t, media, err, "belum tersedia")
+	wantUsage(t, media, err, "belum bisa dipakai")
 	if client.called("Pixiv:nsfw") {
 		t.Fatal("provider called with no confirmation surface")
 	}
@@ -1038,7 +1041,7 @@ func TestPinstikEmptyResultsTypedUsage(t *testing.T) {
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
 	cc, err := runSearch(t, reg, media, "pinstik", "anime")
-	wantUsage(t, media, err, "Tidak ditemukan")
+	wantUsage(t, media, err, "ga nemu hasil")
 	if cc.MediaFailed() {
 		t.Error("empty pinstik wrongly marked media failed")
 	}
@@ -1160,7 +1163,7 @@ func TestGoogleImageEmptyIsTypedUsage(t *testing.T) {
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media)
 	_, err := runSearch(t, reg, media, "gis", "x")
-	wantUsage(t, media, err, "Tidak ditemukan")
+	wantUsage(t, media, err, "ga nemu hasil")
 }
 
 // ── animesearch ────────────────────────────────────────────────────────────

@@ -144,14 +144,14 @@ func TestRhinAPIQuizAnswerCorrectIncorrect(t *testing.T) {
 	if err := quizCall(t, router, quizCC("chat@g.us", "u@s.whatsapp.net", "jawab", "salah", []string{"salah"}, reply)); err != nil {
 		t.Fatalf("wrong answer: %v", err)
 	}
-	if len(reply.texts) != 1 || !strings.Contains(reply.texts[0], "Belum tepat") {
+	if len(reply.texts) != 1 || !strings.Contains(reply.texts[0], "belum tepat") {
 		t.Fatalf("wrong reply=%q", reply.texts)
 	}
 	reply.texts = nil
 	if err := quizCall(t, router, quizCC("chat@g.us", "u@s.whatsapp.net", "jawab", "  JAKARTA!! ", []string{"  JAKARTA!! "}, reply)); err != nil {
 		t.Fatalf("correct answer: %v", err)
 	}
-	if len(reply.texts) != 1 || !strings.Contains(reply.texts[0], "Benar") {
+	if len(reply.texts) != 1 || !strings.Contains(reply.texts[0], "benar!") {
 		t.Fatalf("correct reply=%q", reply.texts)
 	}
 	reply.texts = nil
@@ -185,16 +185,16 @@ func TestRhinAPIQuizFamily100SolvedTracking(t *testing.T) {
 		quizRequireLeakFree(t, nil, reply.texts, "family100 "+text)
 		return reply.texts[0]
 	}
-	if out := answer("kompor"); !strings.Contains(out, "Masih ada") {
+	if out := answer("kompor"); !strings.Contains(out, "masih ada") {
 		t.Fatalf("first family100 answer = %q", out)
 	}
-	if out := answer("Kompor"); !strings.Contains(out, "sudah kamu jawab") {
+	if out := answer("Kompor"); !strings.Contains(out, "udah lu jawab") {
 		t.Fatalf("repeat family100 answer = %q", out)
 	}
-	if out := answer("panci"); !strings.Contains(out, "Masih ada") {
+	if out := answer("panci"); !strings.Contains(out, "masih ada") {
 		t.Fatalf("second family100 answer = %q", out)
 	}
-	if out := answer("tebakan-sintetis"); !strings.Contains(out, "Benar") {
+	if out := answer("tebakan-sintetis"); !strings.Contains(out, "benar!") {
 		t.Fatalf("final family100 answer = %q", out)
 	}
 }
@@ -252,7 +252,7 @@ func TestRhinAPIQuizExpiryAndCancel(t *testing.T) {
 	if err := quizCall(t, router, quizCC("c@g.us", "u@s.whatsapp.net", "batalkuis", "", nil, reply)); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
-	if len(reply.texts) != 1 || !strings.Contains(reply.texts[0], "dibatalkan") {
+	if len(reply.texts) != 1 || !strings.Contains(reply.texts[0], "dibatalin") {
 		t.Fatalf("cancel reply=%q", reply.texts)
 	}
 	err = quizCall(t, router, quizCC("c@g.us", "u@s.whatsapp.net", "batalkuis", "", nil, reply))

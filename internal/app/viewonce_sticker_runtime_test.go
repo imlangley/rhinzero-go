@@ -458,7 +458,7 @@ func TestViewOnceMetadataOnlyNoCacheUnavailable(t *testing.T) {
 	if len(cap.leaves) != 0 || cap.sendCalls != 0 {
 		t.Fatalf("downloads=%d sends=%d, want none", len(cap.leaves), cap.sendCalls)
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "Kirim ulang media biasa") {
+	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "kirim ulang medianya") {
 		t.Fatalf("hint = %q, want the shared re-send hint", replies.texts)
 	}
 }
@@ -528,7 +528,7 @@ func TestViewOnceNoPayloadHonestHint(t *testing.T) {
 	if len(cap.leaves) != 0 || cap.sendCalls != 0 {
 		t.Fatalf("downloads=%d sends=%d, want none", len(cap.leaves), cap.sendCalls)
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "Kirim ulang media biasa") {
+	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "kirim ulang medianya") {
 		t.Fatalf("hint = %q, want the single shared re-send hint", replies.texts)
 	}
 	assertEmptyCapture(t, st, dm)
@@ -548,7 +548,7 @@ func TestViewOnceExpiredHonestHint(t *testing.T) {
 	if len(cap.leaves) != 1 || cap.sendCalls != 0 {
 		t.Fatalf("downloads=%d sends=%d, want one download and no send", len(cap.leaves), cap.sendCalls)
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "Kirim ulang media biasa") {
+	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "kirim ulang medianya") {
 		t.Fatalf("hint = %q, want the single shared re-send hint", replies.texts)
 	}
 	assertEmptyCapture(t, st, dm)

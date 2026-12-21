@@ -78,9 +78,9 @@ const (
 )
 
 const (
-	rhinapiPickStale      = "Pilihan ini tidak dikenal atau sudah kedaluwarsa. Mulai lagi dari menu command."
-	rhinapiPickNoMenu     = "Menu pilihan belum tersedia."
-	rhinapiPickNoExecutor = "Aksi ini belum bisa dijalankan dari tombol."
+	rhinapiPickStale      = "pilihan ini ga dikenal atau udah kedaluwarsa nih. mulai lagi dari menu command ya."
+	rhinapiPickNoMenu     = "menu pilihannya belum nyala nih, coba lagi bentar ya."
+	rhinapiPickNoExecutor = "aksi ini belum bisa dijalanin dari tombol."
 )
 
 // RhinAPIChoice is one trusted selectable action. Command is the registered
@@ -187,7 +187,7 @@ func (p *RhinAPIPicker) Register(reg *dispatch.Registry) error {
 	}
 	return reg.Register(dispatch.RouteSpec{
 		Name: "rhinapi_pick", Category: "rhinapi", Hidden: true,
-		Description: "Pilih hasil layanan (token sekali pakai)",
+		Description: "pilih hasil layanan (token sekali pakai)",
 		Handler:     p.pickHandler(),
 	})
 }
@@ -214,7 +214,7 @@ func (p *RhinAPIPicker) Show(ctx context.Context, cc *dispatch.CommandContext, t
 	}
 	scope := confirmScope(cc.Envelope)
 	if scope == "" {
-		return &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap, menu tidak bisa dibuat."}
+		return &dispatch.UsageError{Message: "konteks chat/pengirim ga lengkap nih, menunya ga bisa dibuat."}
 	}
 	title = strings.TrimSpace(title)
 	if title == "" {
@@ -248,11 +248,11 @@ func (p *RhinAPIPicker) Show(ctx context.Context, cc *dispatch.CommandContext, t
 // usage error before any state or send exists.
 func rhinapiFreezePages(pages []RhinAPIPage) ([]rhinapiPageState, int, error) {
 	if len(pages) == 0 {
-		return nil, 0, &dispatch.UsageError{Message: "tidak ada halaman pilihan untuk ditampilkan."}
+		return nil, 0, &dispatch.UsageError{Message: "ga ada halaman pilihan buat ditampilin nih."}
 	}
 	if len(pages) > rhinapiPickMaxPages {
 		return nil, 0, &dispatch.UsageError{
-			Message: fmt.Sprintf("halaman pilihan kebanyakan (maks %d).", rhinapiPickMaxPages),
+			Message: fmt.Sprintf("halaman pilihannya kebanyakan nih (maks %d).", rhinapiPickMaxPages),
 		}
 	}
 	out := make([]rhinapiPageState, len(pages))
@@ -260,17 +260,17 @@ func rhinapiFreezePages(pages []RhinAPIPage) ([]rhinapiPageState, int, error) {
 	for i, page := range pages {
 		body := page.Body
 		if strings.TrimSpace(body) == "" {
-			return nil, 0, &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong.", i+1)}
+			return nil, 0, &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong nih.", i+1)}
 		}
 		if utf8.RuneCountInString(body) > rhinapiPickMaxBody {
 			return nil, 0, &dispatch.UsageError{
-				Message: fmt.Sprintf("halaman %d kepanjangan (maks %d karakter); pecah jadi beberapa halaman.",
+				Message: fmt.Sprintf("halaman %d kepanjangan nih (maks %d karakter); pecah jadi beberapa halaman ya.",
 					i+1, rhinapiPickMaxBody),
 			}
 		}
 		if len(page.Choices) > rhinapiPickMaxChoices {
 			return nil, 0, &dispatch.UsageError{
-				Message: fmt.Sprintf("halaman %d punya %d pilihan (maks %d).",
+				Message: fmt.Sprintf("halaman %d isinya %d pilihan (maks %d).",
 					i+1, len(page.Choices), rhinapiPickMaxChoices),
 			}
 		}
@@ -328,18 +328,18 @@ func rhinapiFreezePages(pages []RhinAPIPage) ([]rhinapiPageState, int, error) {
 			label := strings.TrimSpace(choice.Title)
 			if label == "" {
 				return nil, 0, &dispatch.UsageError{
-					Message: fmt.Sprintf("pilihan %d di halaman %d tanpa judul.", j+1, i+1),
+					Message: fmt.Sprintf("pilihan %d di halaman %d ga ada judulnya nih.", j+1, i+1),
 				}
 			}
 			if choice.Jump != 0 {
 				if choice.Jump < 1 || choice.Jump > len(pages) || choice.Jump == i+1 {
 					return nil, 0, &dispatch.UsageError{
-						Message: fmt.Sprintf("pilihan %d di halaman %d menuju halaman tidak valid.", j+1, i+1),
+						Message: fmt.Sprintf("pilihan %d di halaman %d ngarah ke halaman yang ga valid nih.", j+1, i+1),
 					}
 				}
 				if strings.TrimSpace(choice.Command) != "" || strings.TrimSpace(choice.RawArgs) != "" {
 					return nil, 0, &dispatch.UsageError{
-						Message: fmt.Sprintf("pilihan %d di halaman %d mencampur navigasi dan aksi.", j+1, i+1),
+						Message: fmt.Sprintf("pilihan %d di halaman %d nyampur navigasi dan aksi nih.", j+1, i+1),
 					}
 				}
 				state.rows = append(state.rows, rhinapiRowState{
@@ -370,11 +370,11 @@ func rhinapiFreezePages(pages []RhinAPIPage) ([]rhinapiPageState, int, error) {
 func rhinapiTrustedInvocation(choice RhinAPIChoice) (dispatch.NestedInvocation, error) {
 	command := strings.ToLower(strings.TrimSpace(choice.Command))
 	if !rhinapiCommandWord(command) {
-		return dispatch.NestedInvocation{}, &dispatch.UsageError{Message: "operasi pilihan tidak valid."}
+		return dispatch.NestedInvocation{}, &dispatch.UsageError{Message: "operasi pilihannya ga valid nih."}
 	}
 	raw := strings.TrimSpace(choice.RawArgs)
 	if len(raw) > rhinapiPickMaxRawArgs {
-		return dispatch.NestedInvocation{}, &dispatch.UsageError{Message: "argumen pilihan kepanjangan."}
+		return dispatch.NestedInvocation{}, &dispatch.UsageError{Message: "argumen pilihannya kepanjangan nih."}
 	}
 	return dispatch.NestedInvocation{Command: command, RawArgs: raw}, nil
 }
@@ -437,7 +437,7 @@ func (p *RhinAPIPicker) addSession(scope, title string, pages []rhinapiPageState
 	p.pruneLocked(now)
 	if len(p.sessions) >= rhinapiPickMaxSessions || p.bytes+cost > rhinapiPickMaxBytes {
 		return nil, &dispatch.UsageError{
-			Message: "terlalu banyak menu yang menunggu. coba lagi nanti ya.",
+			Message: "menu yang nunggu kebanyakan nih. coba lagi bentar ya.",
 		}
 	}
 	p.sessions[id] = session
@@ -524,7 +524,7 @@ func (p *RhinAPIPicker) sendCards(ctx context.Context, cc *dispatch.CommandConte
 // replyComplete sends the one complete text message of this request.
 func (p *RhinAPIPicker) replyComplete(ctx context.Context, cc *dispatch.CommandContext, text string) error {
 	if cc.Reply == nil {
-		return &dispatch.UsageError{Message: "pengirim pesan belum tersedia."}
+		return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih, coba lagi bentar ya."}
 	}
 	cc.MarkNoRetry()
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {
@@ -544,7 +544,7 @@ func rhinapiPageMessage(prefix, title string, pages []rhinapiPageState, page int
 
 func rhinapiPickChatFooter(cc *dispatch.CommandContext) string {
 	if cc != nil && strings.HasSuffix(cc.Envelope.ChatJID, "@g.us") {
-		return "Tombol untuk yang mencari."
+		return "tombol buat yang nyari."
 	}
 	return ""
 }
@@ -717,7 +717,7 @@ func rhinapiPickActionFailure(inv dispatch.NestedInvocation, err error) error {
 	if raw := strings.TrimSpace(inv.RawArgs); raw != "" {
 		label += " " + raw
 	}
-	note := "aksi " + uiCommand(clampRunes(label, 60)) + " gagal dijalankan."
+	note := "aksi " + uiCommand(clampRunes(label, 60)) + " gagal dijalanin nih."
 	var child *dispatch.FailureNote
 	if errors.As(err, &child) && strings.TrimSpace(child.Note) != "" {
 		note = "aksi " + uiCommand(clampRunes(label, 60)) + " gagal: " + child.Note

@@ -121,7 +121,7 @@ func TestManualWarnButtonResponseVariants(t *testing.T) {
 		wantCount int
 		wantReply string
 	}{
-		{"kick", 0, 0, "udah dikick"},
+		{"kick", 0, 0, "udah gua kick"},
 		{"forgive", 1, 0, "reset ke 0"},
 		{"cancel", 2, store.ManualWarnMax, "tetap 3/3"},
 	}
@@ -188,7 +188,7 @@ func TestManualWarnButtonQuoteBinding(t *testing.T) {
 			if res != dispatch.ResultOK || len(h.groups.calls) != 0 || warnCount(t, h, warnTargetJID) != store.ManualWarnMax {
 				t.Fatalf("bad quote tap result=%v kicks=%v count=%d", res, h.groups.calls, warnCount(t, h, warnTargetJID))
 			}
-			if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+			if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 				t.Fatalf("bad quote reply = %v", msgr.replies)
 			}
 			// The bad-quote tap must not consume the real prompt.
@@ -216,7 +216,7 @@ func TestManualWarnButtonRejectsTextForeignExpired(t *testing.T) {
 		if res != dispatch.ResultOK || len(h.groups.calls) != 0 || warnCount(t, h, warnTargetJID) != store.ManualWarnMax {
 			t.Fatalf("typed text result=%v kicks=%v count=%d", res, h.groups.calls, warnCount(t, h, warnTargetJID))
 		}
-		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "harus ditekan") {
+		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "harus dipencet") {
 			t.Fatalf("typed text reply = %v", msgr.replies)
 		}
 		good := warnRealTap(t, "tap-good-text", warnGroupJIDStr, userJID, "buttons", buttons[0].ID, "Kick", it.ids[0])
@@ -244,7 +244,7 @@ func TestManualWarnButtonRejectsTextForeignExpired(t *testing.T) {
 		if res != dispatch.ResultOK || len(h.groups.calls) != 0 || warnCount(t, h, warnTargetJID) != store.ManualWarnMax {
 			t.Fatalf("expired tap result=%v kicks=%v count=%d", res, h.groups.calls, warnCount(t, h, warnTargetJID))
 		}
-		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 			t.Fatalf("expired reply = %v", msgr.replies)
 		}
 	})
@@ -258,7 +258,7 @@ func TestManualWarnButtonRejectsTextForeignExpired(t *testing.T) {
 		if res != dispatch.ResultOK || len(h.groups.calls) != 0 {
 			t.Fatalf("foreign tap result=%v kicks=%v", res, h.groups.calls)
 		}
-		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 			t.Fatalf("foreign reply = %v", msgr.replies)
 		}
 		otherChat := warnRealTap(t, "tap-other-chat", "999@g.us", userJID, "buttons", buttons[0].ID, "Kick", it.ids[0])
@@ -266,7 +266,7 @@ func TestManualWarnButtonRejectsTextForeignExpired(t *testing.T) {
 		if res != dispatch.ResultOK || len(h.groups.calls) != 0 {
 			t.Fatalf("other-chat tap result=%v kicks=%v", res, h.groups.calls)
 		}
-		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 			t.Fatalf("other-chat reply = %v", msgr.replies)
 		}
 		good := warnRealTap(t, "tap-good-foreign", warnGroupJIDStr, userJID, "buttons", buttons[0].ID, "Kick", it.ids[0])
@@ -285,7 +285,7 @@ func TestManualWarnButtonRejectsTextForeignExpired(t *testing.T) {
 		if res != dispatch.ResultOK || len(h.groups.calls) != 0 || warnCount(t, h, warnTargetJID) != store.ManualWarnMax {
 			t.Fatalf("protected target result=%v kicks=%v count=%d", res, h.groups.calls, warnCount(t, h, warnTargetJID))
 		}
-		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga bisa dikick") {
+		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga bisa gua kick") {
 			t.Fatalf("protected target reply = %v", msgr.replies)
 		}
 	})
@@ -303,7 +303,7 @@ func TestManualWarnButtonRejectsTextForeignExpired(t *testing.T) {
 		if res != dispatch.ResultOK || len(h.groups.calls) != 1 {
 			t.Fatalf("sibling tap result=%v kicks=%v", res, h.groups.calls)
 		}
-		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 			t.Fatalf("sibling reply = %v", msgr.replies)
 		}
 		replay := warnRealTap(t, "tap-replay", warnGroupJIDStr, userJID, "buttons", buttons[0].ID, "Kick", it.ids[0])
@@ -311,7 +311,7 @@ func TestManualWarnButtonRejectsTextForeignExpired(t *testing.T) {
 		if res != dispatch.ResultOK || len(h.groups.calls) != 1 {
 			t.Fatalf("replay tap result=%v kicks=%v", res, h.groups.calls)
 		}
-		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 			t.Fatalf("replay reply = %v", msgr.replies)
 		}
 	})

@@ -2,7 +2,6 @@ package download_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -54,15 +53,10 @@ func queueFullMessage(t *testing.T, name string) string {
 }
 
 func TestQueueFullMessagesFollowV1(t *testing.T) {
-	yt := queueFullMessage(t, "yt-dlp")
-	if yt != "Download lagi penuh (1/1). Coba lagi beberapa menit." {
-		t.Fatalf("yt-dlp full message = %q", yt)
-	}
-	gal := queueFullMessage(t, "gallery-dl")
-	if gal != "gallery-dl sedang penuh (1/1). Coba lagi beberapa menit." {
-		t.Fatalf("gallery-dl full message = %q", gal)
-	}
-	if strings.Contains(gal, "Download lagi") {
-		t.Fatal("gallery text reused the yt-dlp wording")
+	const want = "antrean download lagi penuh nih (1/1). coba lagi beberapa menit ya."
+	for _, name := range []string{"yt-dlp", "gallery-dl"} {
+		if got := queueFullMessage(t, name); got != want {
+			t.Fatalf("%s full message = %q, want %q", name, got, want)
+		}
 	}
 }

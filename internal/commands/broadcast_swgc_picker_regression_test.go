@@ -183,14 +183,14 @@ func TestBroadcastWizardTextFallbackWithoutSender(t *testing.T) {
 	if got := h.msgr.replyCount(); got != 1 {
 		t.Fatalf("draft replies = %d, want exactly 1 fallback", got)
 	}
-	if body := h.msgr.lastReply(t); !strings.Contains(body, "Draft siap.") {
+	if body := h.msgr.lastReply(t); !strings.Contains(body, "draft-nya udah siap ya") {
 		t.Fatalf("mode fallback lost its body: %q", body)
 	}
 	if err := h.runArgs("mode chat"); err != nil {
 		t.Fatalf("mode: %v", err)
 	}
 	body := h.msgr.lastReply(t)
-	for _, want := range []string{"Pilih target:", ".broadcast target 1,3-5", ".broadcast target semua"} {
+	for _, want := range []string{"pilih target ya:", ".broadcast target 1,3-5", ".broadcast target semua"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("target fallback missing %q: %q", want, body)
 		}

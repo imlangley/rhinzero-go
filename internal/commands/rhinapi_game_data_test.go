@@ -220,7 +220,7 @@ func TestRhinAPIGameDataEmptyAndOversize(t *testing.T) {
 		g := &rhinAPIGameData{deps: deps}
 		err := g.mlbbCmd()(context.Background(), gameDataCC("tier", msgr))
 		var usage *dispatch.UsageError
-		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak ada data") {
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "ga ada data") {
 			t.Fatalf("empty result err = %v", err)
 		}
 		if len(msgr.replies) != 0 {

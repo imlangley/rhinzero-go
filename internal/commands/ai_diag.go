@@ -106,7 +106,7 @@ func (oe *operatorExtra) aiDiagCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap, coba lagi sebentar."}
+			return &dispatch.UsageError{Message: "jalur balasannya belum siap, coba lagi bentar ya."}
 		}
 		// Canceled admission: read no snapshot and send no card.
 		if err := ctx.Err(); err != nil {
@@ -174,22 +174,22 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 	}
 
 	summaryRows := []string{
-		uiFact("Versi", version),
-		uiFact("Commit", commit),
-		uiFact("Uptime", uptime),
+		uiFact("versi", version),
+		uiFact("commit", commit),
+		uiFact("uptime", uptime),
 	}
 	if takenAt != "" {
 		summaryRows = append(summaryRows, uiFact("Diambil", takenAt))
 	}
 	summaryRows = append(summaryRows,
-		uiFact("Scheduler", scheduler),
-		uiFact("AI (antre/jalan/drop)", aiRow),
-		uiFact("Worker/limit", workerRow),
+		uiFact("antrean", scheduler),
+		uiFact("AI (nunggu/jalan/terlewat)", aiRow),
+		uiFact("pekerja/batas", workerRow),
 	)
 	if wired && snap.SchedulerAvailable {
-		summaryRows = append(summaryRows, uiFact("Drop sejak boot", fmt.Sprintf("%d", snap.AIDropped)))
+		summaryRows = append(summaryRows, uiFact("terlewat sejak nyala", fmt.Sprintf("%d", snap.AIDropped)))
 	}
-	summary := uiCard("DIAGNOSTIK AI", summaryRows...)
+	summary := uiCard("kondisi AI", summaryRows...)
 
 	checkRows := make([]string, 0, diagMaxChecks)
 	if wired {
@@ -201,14 +201,14 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 		}
 	}
 	if len(checkRows) == 0 {
-		checkRows = append(checkRows, uiFact("Gagal", "belum diamati"))
+		checkRows = append(checkRows, uiFact("yang bermasalah", "belum kelihatan"))
 	}
-	readinessCard := uiCard("READINESS",
-		uiFact("Readiness", readiness),
-		uiFact("Sampel readiness", readinessAt),
-		uiFact("Rate-limit layanan", "belum diamati"),
+	readinessCard := uiCard("kesiapan",
+		uiFact("status", readiness),
+		uiFact("dicek", readinessAt),
+		uiFact("batas layanan", "belum kelihatan"),
 	)
-	readinessCard = uiJoin(readinessCard, uiCard("CHECK GAGAL", checkRows...))
+	readinessCard = uiJoin(readinessCard, uiCard("yang perlu dicek", checkRows...))
 
 	toolRows := make([]string, 0, diagMaxTools)
 	total := 0
@@ -218,35 +218,30 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 			if i >= diagMaxTools {
 				break
 			}
+			status := map[string]string{
+				"ok": "beres", "error": "belum berhasil", "denied": "ga diizinkan",
+				"duplicate": "terlewat", "capped": "dibatasi", "invalid_args": "input ga cocok",
+				"unknown": "belum diketahui",
+			}[diagCleanStatus(t.Status)]
 			row := fmt.Sprintf("%s · %s · %dms",
-				diagCleanToken(t.Name, diagMaxName, "unknown"),
-				diagCleanStatus(t.Status), t.DurationMS)
-			if t.Name == "web_fetch" && t.Status == "error" {
-				class, code := tools.SafeFetchMetadata(t.FetchClass, t.HTTPStatus)
-				if class != "" {
-					row += " · " + class
-				}
-				if code != 0 {
-					row += fmt.Sprintf(" · HTTP %d", code)
-				}
-			}
+				diagCleanToken(t.Name, diagMaxName, "unknown"), status, t.DurationMS)
 			if t.Truncated {
-				row += " · terpotong"
+				row += " · ringkasan dipotong"
 			}
 			toolRows = append(toolRows, uiItem(row))
 		}
 	}
 	if len(toolRows) == 0 {
-		toolRows = append(toolRows, uiFact("Tool", "belum diamati"))
+		toolRows = append(toolRows, uiFact("aktivitas", "belum kelihatan"))
 	}
-	toolsCard := uiCard("TOOL TERAKHIR", toolRows...)
+	toolsCard := uiCard("aktivitas terakhir", toolRows...)
 
 	cards := []string{summary, readinessCard, toolsCard}
 	if total > diagMaxTools {
-		cards = append(cards, uiNote(fmt.Sprintf("Menampilkan %d dari %d tool terakhir.", diagMaxTools, total)))
+		cards = append(cards, uiNote(fmt.Sprintf("yang ditampilin %d dari %d aktivitas terakhir.", diagMaxTools, total)))
 	}
 	if !wired {
-		cards = append(cards, uiNote("Diagnostik runtime belum tersedia di instance ini."))
+		cards = append(cards, uiNote("info kondisi bot belum tersedia nih."))
 	}
 	return uiJoin(cards...)
 }

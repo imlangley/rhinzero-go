@@ -49,7 +49,7 @@ import (
 // generic failure when the gateway base URL is missing (v1 had a default).
 func aiConfigError(err error) error {
 	if errors.Is(err, provider.ErrAPINotConfigured) {
-		return &dispatch.UsageError{Message: "fitur AI belum aktif karena API gateway belum diatur. hubungi owner bot ya."}
+		return &dispatch.UsageError{Message: "fitur AI belum nyala nih. bilang owner bot ya."}
 	}
 	return err
 }
@@ -74,30 +74,30 @@ func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		// .rhin — AI chat + optional vision turn
 		{Name: "rhin", Aliases: []string{"autoai", "aichat", "ai_interactive"},
-			Category: "ai", AllowReaction: true, Description: "AI chat (PEL tool loop)",
+			Category: "ai", AllowReaction: true, Description: "ngobrol pakai AI",
 			Handler: deps.rhinCommand()},
 		{Name: "resetaichat", Aliases: []string{"clearsesichat"},
-			Category: "ai", Description: "Reset sesi AI chat ini",
+			Category: "ai", Description: "reset sesi chat AI ini",
 			Handler: deps.resetAIChat()},
 		// .txt2img — text → image
 		{Name: "txt2img", Aliases: []string{"text2img", "stablediffusion"},
-			Category: "ai", Description: "Generate gambar dari teks",
+			Category: "ai", Description: "bikin gambar dari teks",
 			Handler: deps.txt2img()},
 		// .imageedit — i2i with attached/replied image. v1 ai.js:50-63 puts
 		// img2img/i2i/image2image here, and sdimg2img is an i2i alias too
 		// (isI2i branch of the txt2img handler), so it moves off txt2img.
 		{Name: "imageedit", Aliases: []string{"edit", "i2i", "img2img", "image2image", "sdimg2img"},
-			Category: "ai", Description: "Edit gambar (reply gambar + prompt)",
+			Category: "ai", Description: "edit gambar (reply gambar + prompt)",
 			Handler: deps.imageEdit()},
 		// .aipreset — style preset list or apply + image
 		{Name: "aipreset", Aliases: dynamicPresetAliases(),
-			Category: "ai", Description: "AI preset style (naruto/ghibli/disney...)",
+			Category: "ai", Description: "preset style AI (naruto/ghibli/disney...)",
 			Handler: deps.aiPreset()},
 		// .aiedit — color/style edit list or apply + image. dynamicEditAliases
 		// drops any name a preset already claims so registration never
 		// collides; ghibli is edit-only now, so it registers here.
 		{Name: "aiedit", Aliases: dynamicEditAliases(),
-			Category: "ai", AllowReaction: true, Description: "AI edit gaya/warna (ironman/chibi...)",
+			Category: "ai", AllowReaction: true, Description: "edit gaya/warna pakai AI (ironman/chibi...)",
 			Handler: deps.aiEdit()},
 	}
 	for _, s := range specs {
@@ -255,7 +255,7 @@ func aiReplyParts(text string, partResponse bool) []string {
 func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.AI == nil {
-			return &dispatch.UsageError{Message: "fitur AI lagi offline nih, coba lagi nanti ya"}
+			return &dispatch.UsageError{Message: "fitur AI lagi ga bisa dipakai nih, coba lagi bentar ya"}
 		}
 		if cc.Reply == nil {
 			return errors.New("rhin: reply transport unavailable")
@@ -836,14 +836,14 @@ func aiImageInputHint(size int) string {
 	if size > vision.MaxImageBytes {
 		return media.SizeHint(uint64(size), int64(vision.MaxImageBytes))
 	}
-	return "gambar tidak didukung, pakai JPEG/PNG/WebP ukuran maksimal " + media.LimitLabel(int64(vision.MaxImageBytes)) + " ya."
+	return "gambarnya ga didukung nih, pakai JPEG/PNG/WebP maksimal " + media.LimitLabel(int64(vision.MaxImageBytes)) + " ya."
 }
 
 // downloadAIImage downloads and validates ONE pinned image leaf. It never
 // decides which leaf: the caller pins it (current leaf or the shared quote).
 func (d *Deps) downloadAIImage(ctx context.Context, target ingest.Envelope) (ai.MediaPart, bool, error) {
 	if d.DownloadMedia == nil {
-		return ai.MediaPart{}, true, &dispatch.UsageError{Message: "butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return ai.MediaPart{}, true, &dispatch.UsageError{Message: "gambarnya belum bisa gua ambil dari pesan ini nih."}
 	}
 	data, mime, err := d.DownloadMedia(ctx, target)
 	if err != nil {
@@ -874,7 +874,7 @@ func (d *Deps) extractAIDocument(ctx context.Context, env ingest.Envelope) (stri
 		return "", nil
 	}
 	if d.DownloadMedia == nil {
-		return "", &dispatch.UsageError{Message: "butuh dokumen dari pesan / reply, tapi adapter media belum siap."}
+		return "", &dispatch.UsageError{Message: "dokumennya belum bisa gua ambil dari pesan ini nih."}
 	}
 	data, _, err := d.DownloadMedia(ctx, target)
 	if err != nil {
@@ -904,7 +904,7 @@ func (d *Deps) transcribeCurrentAudio(ctx context.Context, env ingest.Envelope) 
 		return "", nil
 	}
 	if d.DownloadMedia == nil {
-		return "", &dispatch.UsageError{Message: "butuh audio dari pesan, tapi adapter media belum siap."}
+		return "", &dispatch.UsageError{Message: "audionya belum bisa gua ambil dari pesan ini nih."}
 	}
 	data, _, err := d.DownloadMedia(ctx, clearQuoted(env))
 	if err != nil {
@@ -932,7 +932,7 @@ func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (
 		return "", nil
 	}
 	if d.DownloadMedia == nil {
-		return "", &dispatch.UsageError{Message: "butuh audio dari reply, tapi adapter media belum siap."}
+		return "", &dispatch.UsageError{Message: "audionya belum bisa gua ambil dari reply itu nih."}
 	}
 	// Download the quoted leaf itself. The shared adapter is quote-first, but
 	// clearing the current leaf makes the target explicit and avoids any live
@@ -1007,7 +1007,7 @@ func resetPickerFooter(owner bool) string {
 func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, sesi AI tidak bisa di-reset."}
+			return &dispatch.UsageError{Message: "database-nya belum siap nih, sesi AI ga bisa di-reset."}
 		}
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
@@ -1035,7 +1035,7 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 			return nil
 		case "current":
 			if env.IsGroup && !cc.IsOwner && !d.senderIsGroupAdmin(ctx, env) {
-				return &dispatch.UsageError{Message: "Di grup, reset memori AI cuma buat admin/owner."}
+				return &dispatch.UsageError{Message: "di grup, reset memori AI cuma buat admin/owner ya."}
 			}
 			if err := d.DB.ResetAIChat(ctx, env.ChatJID); err != nil {
 				return fmt.Errorf("resetaichat: %w", err)
@@ -1049,10 +1049,10 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 			// D1: bulk scopes are owner-only AND need one explicit Ya tap; the
 			// row is never touched by the offer itself.
 			if !cc.IsOwner {
-				return &dispatch.UsageError{Message: "reset massal cuma buat owner bot."}
+				return &dispatch.UsageError{Message: "reset massal cuma buat owner bot ya."}
 			}
 			if d.Confirms == nil || d.InteractiveSender == nil {
-				return &dispatch.UsageError{Message: "konfirmasi reset massal belum tersedia, coba lagi nanti."}
+				return &dispatch.UsageError{Message: "konfirmasi reset massalnya belum siap nih, coba lagi bentar ya."}
 			}
 			names := map[string]string{"private_all": "semua chat pribadi", "group_all": "semua grup"}
 			prompt := "Reset PERMANEN memori AI untuk " + names[scope] +
@@ -1123,17 +1123,17 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 	switch token {
 	case "on-group", "off-group", "on-private", "off-private", "on-all", "off-all", "on-partResponse", "off-partResponse":
 		if !cc.IsOwner {
-			return &dispatch.UsageError{Message: "Pengaturan AI scope ini cuma buat owner."}
+			return &dispatch.UsageError{Message: "pengaturan AI scope ini cuma buat owner ya."}
 		}
 	}
 	if env.IsGroup && !cc.IsOwner && !d.senderIsGroupAdmin(ctx, env) {
-		return &dispatch.UsageError{Message: "Di dalam grup, hanya Admin Grup atau Owner yang bisa mengatur AI."}
+		return &dispatch.UsageError{Message: "di grup, cuma admin grup atau owner yang bisa atur AI ya."}
 	}
 	value := strings.HasPrefix(token, "on")
 	switch token {
 	case "on", "off":
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, preferensi AI tidak bisa diubah."}
+			return &dispatch.UsageError{Message: "database-nya belum siap nih, preferensi AI ga bisa diubah."}
 		}
 		if env.IsGroup {
 			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) { f.AIInteractive = &value }); err != nil {
@@ -1153,7 +1153,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 		}
 		if env.IsGroup {
 			if d.DB == nil {
-				return &dispatch.UsageError{Message: "database belum siap, preferensi grup tidak bisa diubah."}
+				return &dispatch.UsageError{Message: "database-nya belum siap nih, preferensi grup ga bisa diubah."}
 			}
 			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) { f.AIInteractive = &value }); err != nil {
 				return fmt.Errorf("rhin toggle: %w", err)
@@ -1166,7 +1166,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 			return err
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, preferensi private tidak bisa diubah."}
+			return &dispatch.UsageError{Message: "database-nya belum siap nih, preferensi private ga bisa diubah."}
 		}
 		if err := d.DB.SetAIInteractiveOverride(ctx, env.SenderJID, value); err != nil {
 			return fmt.Errorf("rhin toggle: %w", err)
@@ -1176,7 +1176,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 			return err
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, preferensi AI tidak bisa diubah."}
+			return &dispatch.UsageError{Message: "database-nya belum siap nih, preferensi AI ga bisa diubah."}
 		}
 		if err := d.DB.SetAllAIInteractive(ctx, value); err != nil {
 			return fmt.Errorf("rhin toggle: %w", err)
@@ -1195,7 +1195,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 // atomic config manager; it never changes defaults, only the named field.
 func (d *Deps) setAIInteractiveConfig(ctx context.Context, apply func(*config.AIInteractive)) error {
 	if d.Config == nil {
-		return &dispatch.UsageError{Message: "konfigurasi belum dimuat, pengaturan AI tidak bisa diubah."}
+		return &dispatch.UsageError{Message: "konfigurasinya belum dimuat nih, pengaturan AI ga bisa diubah."}
 	}
 	if err := d.Config.Update(func(fc *config.FileConfig) error {
 		apply(&fc.Cfg.AIInteractive)
@@ -1290,7 +1290,7 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 		env := cc.Envelope
 		if env.Media.Kind == ingest.MediaNone && (env.Quoted == nil || env.Quoted.Media.Kind == ingest.MediaNone) {
 			// Missing required input: not a media failure, just a usage miss.
-			return &dispatch.UsageError{Message: "reply/attach gambar yang mau di-edit, terus ketik `.imageedit [prompt]`\nContoh: `.imageedit bikin anime style`"}
+			return &dispatch.UsageError{Message: "reply/attach gambar yang mau diedit, terus ketik `.imageedit [prompt]`\ncontoh: `.imageedit bikin anime style`"}
 		}
 		prompt := env.RawArgs
 		if prompt == "" {
@@ -1311,10 +1311,10 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandContext, presetOrEdit, freeText string) error {
 	env := cc.Envelope
 	if d.ImageEditP == nil {
-		return &dispatch.UsageError{Message: "image editor lagi ga aktif, coba lagi nanti."}
+		return &dispatch.UsageError{Message: "image editor-nya lagi ga aktif nih, coba lagi bentar ya."}
 	}
 	if d.Media == nil {
-		return &dispatch.UsageError{Message: "butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+		return &dispatch.UsageError{Message: "gambarnya belum bisa gua ambil dari pesan/reply itu nih."}
 	}
 	// v1 ai.js:350-385: the imageedit family turns a sticker source back into a
 	// real sticker with EXIF; animated stickers are rejected (isNoAnimated).
@@ -1329,7 +1329,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 	var image []byte
 	if env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone) {
 		if d.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: "butuh gambar dari pesan / reply, tapi adapter media belum siap."}
+			return &dispatch.UsageError{Message: "gambarnya belum bisa gua ambil dari pesan/reply itu nih."}
 		}
 		data, mime, err := d.DownloadMedia(ctx, env)
 		if err != nil {
@@ -1450,7 +1450,7 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 			}
 		}
 		if _, ok := vision.FindPreset(presetArg); !ok {
-			return &dispatch.UsageError{Message: "preset ga ditemukan, ketik `.aipreset` buat liat daftar preset.\nContoh: `.aipreset naruto`"}
+			return &dispatch.UsageError{Message: "preset-nya ga ketemu nih. ketik `.aipreset` buat lihat daftarnya.\ncontoh: `.aipreset naruto`"}
 		}
 		return d.imageEditWithPrompt(ctx, cc, presetArg, prompt)
 	}
@@ -1480,7 +1480,7 @@ func (d *Deps) aiEdit() dispatch.HandlerFunc {
 			}
 		}
 		if _, ok := vision.FindEdit(editArg); !ok {
-			return &dispatch.UsageError{Message: "edit ga ditemukan, ketik `.aiedit` buat liat daftar edit.\nContoh: `.aiedit ironman`"}
+			return &dispatch.UsageError{Message: "edit-nya ga ketemu nih. ketik `.aiedit` buat lihat daftarnya.\ncontoh: `.aiedit ironman`"}
 		}
 		return d.imageEditWithPrompt(ctx, cc, editArg, prompt)
 	}

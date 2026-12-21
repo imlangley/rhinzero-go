@@ -81,7 +81,7 @@ func TestAPIMaterializeFetchesMediaToRAM(t *testing.T) {
 		return apiMediaResponse(r, bytes.NewReader(body), int64(len(body))), nil
 	})
 	dir := t.TempDir()
-	result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, dir)
+	result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, true, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestAPIMaterializeRejections(t *testing.T) {
 				}, nil
 			})
 			dir := t.TempDir()
-			_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, dir)
+			_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, true, dir)
 			for _, want := range tc.want {
 				if !errors.Is(err, want) {
 					t.Fatalf("err = %v, want %v", err, want)
@@ -249,7 +249,7 @@ func TestAPIMaterializeWriteFailureKeepsDestination(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dest, "keep", "marker"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Resolve(context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, dir); err == nil {
+	if _, err := client.Resolve(context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, true, dir); err == nil {
 		t.Fatal("Resolve succeeded over a non-empty destination directory")
 	}
 	if _, err := os.Stat(filepath.Join(dest, "keep", "marker")); err != nil {

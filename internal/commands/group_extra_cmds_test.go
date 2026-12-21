@@ -493,7 +493,7 @@ func TestInviteOwnerLabelNamespaceAware(t *testing.T) {
 
 func TestRenderInviteInfoFallbacks(t *testing.T) {
 	out := renderInviteInfo(GroupInviteDetail{JID: grpGroupJID}, "Code1")
-	if !strings.Contains(out, "Tanpa Subjek") || !strings.Contains(out, "Tidak ada deskripsi") {
+	if !strings.Contains(out, "tanpa subjek") || !strings.Contains(out, "ga ada deskripsi") {
 		t.Fatalf("missing fallbacks:\n%s", out)
 	}
 	if !strings.Contains(out, "Pembuat: -") {

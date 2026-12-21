@@ -302,7 +302,7 @@ func TestManualWarnFlow(t *testing.T) {
 	if got := warnCount(t, h, warnTargetJID); got != 0 {
 		t.Fatalf("count after kick = %d, want 0", got)
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "udah dikick") {
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "udah gua kick") {
 		t.Fatalf("kick reply = %v", msgr.replies)
 	}
 
@@ -315,7 +315,7 @@ func TestManualWarnFlow(t *testing.T) {
 	if len(h.groups.calls) != 1 {
 		t.Fatalf("sibling tap kicked again: %v", h.groups.calls)
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 		t.Fatalf("stale sibling reply = %v", msgr.replies)
 	}
 }
@@ -562,7 +562,7 @@ func TestManualWarnForeignAndStale(t *testing.T) {
 	if res != dispatch.ResultOK || len(h.groups.calls) != 0 {
 		t.Fatalf("foreign tap result=%v kicks=%v", res, h.groups.calls)
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 		t.Fatalf("foreign reply = %v", msgr.replies)
 	}
 
@@ -592,7 +592,7 @@ func TestManualWarnProtectedAndIsolation(t *testing.T) {
 		if res != dispatch.ResultOK {
 			t.Fatalf("protected %s = %v, want usage outcome", target, res)
 		}
-		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga bisa dikasih warn") {
+		if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga bisa kena warn") {
 			t.Fatalf("protected %s reply = %v", target, msgr.replies)
 		}
 	}
@@ -729,7 +729,7 @@ func TestManualWarnCrossAdminStale(t *testing.T) {
 	if res != dispatch.ResultOK || len(h.groups.calls) != 0 {
 		t.Fatalf("old prompt kick result=%v calls=%v", res, h.groups.calls)
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 		t.Fatalf("old prompt reply = %v", msgr.replies)
 	}
 
@@ -770,7 +770,7 @@ func TestManualWarnPlainTextAndCancel(t *testing.T) {
 	if res != dispatch.ResultOK || len(h.groups.calls) != 0 || warnCount(t, h, warnTargetJID) != store.ManualWarnMax {
 		t.Fatalf("plain text result=%v kicks=%v count=%d", res, h.groups.calls, warnCount(t, h, warnTargetJID))
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "harus ditekan") {
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "harus dipencet") {
 		t.Fatalf("plain text reply = %v", msgr.replies)
 	}
 
@@ -788,7 +788,7 @@ func TestManualWarnPlainTextAndCancel(t *testing.T) {
 	if res != dispatch.ResultOK || len(h.groups.calls) != 0 {
 		t.Fatalf("replayed cancel result=%v kicks=%v", res, h.groups.calls)
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "nggak berlaku") {
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "ga berlaku") {
 		t.Fatalf("replayed cancel reply = %v", msgr.replies)
 	}
 }

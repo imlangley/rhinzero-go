@@ -103,7 +103,7 @@ func TestRhinAPIProfileTikTokSingleSectionFallbackAndMediaCarousel(t *testing.T)
 			t.Errorf("first media card = %+v", first)
 		}
 		buttons := first.GetNativeFlowMessage().GetButtons()
-		if len(buttons) != 1 || !strings.Contains(buttons[0].GetButtonParamsJSON(), `"display_text":"Buka profil"`) {
+		if len(buttons) != 1 || !strings.Contains(buttons[0].GetButtonParamsJSON(), `"display_text":"buka profil"`) {
 			t.Errorf("TikTok summary CTA = %v", buttons)
 		}
 		if second.GetHeader().GetImageMessage() == nil {

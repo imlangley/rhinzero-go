@@ -25,17 +25,18 @@ func BenchmarkRhinAPIPerfDownloadResolve(b *testing.B) {
 		raw       string
 		svcBody   string
 		media     map[string][]byte
+		single    bool
 		wantItems int
 	}
 	cases := []dlCase{
 		{
-			name: "youtube_video", platform: PlatformYouTube, requested: ModeVideo,
+			name: "youtube_video", platform: PlatformYouTube, requested: ModeVideo, single: true,
 			raw:     "https://www.youtube.com/watch?v=perf",
 			svcBody: `{"data":{"platform":"youtube","title":"YT","medias":[{"type":"video","format":"mp4","quality":"hd","url":"https://cdn.perf.example/y.mp4"}]},"meta":{"provider":"irengcloud"}}`,
 			media:   map[string][]byte{"https://cdn.perf.example/y.mp4": apiMP4()}, wantItems: 1,
 		},
 		{
-			name: "youtube_audio", platform: PlatformYouTube, requested: ModeAudio,
+			name: "youtube_audio", platform: PlatformYouTube, requested: ModeAudio, single: true,
 			raw:     "https://www.youtube.com/watch?v=perf",
 			svcBody: `{"data":{"platform":"youtube","title":"YT","medias":[{"type":"audio","format":"mp3","quality":"hd","url":"https://cdn.perf.example/y.mp3"}]},"meta":{"provider":"irengcloud"}}`,
 			media:   map[string][]byte{"https://cdn.perf.example/y.mp3": apiMP3()}, wantItems: 1,
@@ -55,31 +56,31 @@ func BenchmarkRhinAPIPerfDownloadResolve(b *testing.B) {
 			}, wantItems: 3,
 		},
 		{
-			name: "instagram", platform: PlatformInstagram, requested: ModeVideo,
+			name: "instagram", platform: PlatformInstagram, requested: ModeVideo, single: true,
 			raw:     "https://www.instagram.com/p/perf/",
 			svcBody: `{"data":{"platform":"instagram","medias":[{"type":"video","format":"mp4","quality":"hd","url":"https://cdn.perf.example/i.mp4"}]},"meta":{"provider":"prexzy"}}`,
 			media:   map[string][]byte{"https://cdn.perf.example/i.mp4": apiMP4()}, wantItems: 1,
 		},
 		{
-			name: "facebook", platform: PlatformFacebook, requested: ModeVideo,
+			name: "facebook", platform: PlatformFacebook, requested: ModeVideo, single: true,
 			raw:     "https://www.facebook.com/watch/?v=1",
 			svcBody: `{"data":{"platform":"facebook","medias":[{"type":"video","format":"mp4","quality":"hd","url":"https://cdn.perf.example/f.mp4"}]},"meta":{"provider":"prexzy"}}`,
 			media:   map[string][]byte{"https://cdn.perf.example/f.mp4": apiMP4()}, wantItems: 1,
 		},
 		{
-			name: "pinterest", platform: PlatformPinterest, requested: ModeVideo,
+			name: "pinterest", platform: PlatformPinterest, requested: ModeVideo, single: true,
 			raw:     "https://pin.it/perf",
 			svcBody: `{"data":{"platform":"pinterest","medias":[{"type":"video","format":"mp4","url":"https://cdn.perf.example/p.mp4"}]},"meta":{"provider":"prexzy"}}`,
 			media:   map[string][]byte{"https://cdn.perf.example/p.mp4": apiMP4()}, wantItems: 1,
 		},
 		{
-			name: "x_twitter", platform: PlatformX, requested: ModeVideo,
+			name: "x_twitter", platform: PlatformX, requested: ModeVideo, single: true,
 			raw:     "https://x.com/user/status/1",
 			svcBody: `{"data":{"platform":"twitter","medias":[{"type":"video","format":"mp4","url":"https://cdn.perf.example/x.mp4"}]},"meta":{"provider":"prexzy"}}`,
 			media:   map[string][]byte{"https://cdn.perf.example/x.mp4": apiMP4()}, wantItems: 1,
 		},
 		{
-			name: "threads_mixed", platform: PlatformThreads, requested: ModeVideo,
+			name: "threads_mixed", platform: PlatformThreads, requested: ModeVideo, single: false,
 			raw: "https://www.threads.net/@u/post/1",
 			svcBody: `{"data":{"platform":"threads","medias":[
 				{"type":"image","format":"png","quality":"sd","url":"https://cdn.perf.example/th.png"},
@@ -113,7 +114,7 @@ func BenchmarkRhinAPIPerfDownloadResolve(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				res, err := client.Resolve(context.Background(), tc.raw, tc.platform, tc.requested, dir)
+				res, err := client.Resolve(context.Background(), tc.raw, tc.platform, tc.requested, tc.single, dir)
 				if err != nil {
 					b.Fatalf("Resolve: %v", err)
 				}

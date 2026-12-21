@@ -662,7 +662,7 @@ func TestConverterTextDocUnsupportedRuneRefused(t *testing.T) {
 		t.Fatal("unsupported text still produced a document (silent data loss)")
 	}
 	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "Helvetica") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "ga bisa gua tulis di pdf") {
 		t.Fatalf("usage message = %v, want the unsupported-charset hint", err)
 	}
 }

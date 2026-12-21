@@ -275,7 +275,7 @@ func TestDispatchHandlerErrorSendsOneMessage(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one failure message", p.msgr.replies)
 	}
 	reply := p.msgr.replies[0]
-	if !strings.Contains(reply, "paid") || !strings.Contains(reply, "refund") {
+	if !strings.Contains(reply, "`paid`") || !strings.Contains(reply, "kredit balik penuh") {
 		t.Fatalf("failure reply missing command/refund: %q", reply)
 	}
 	for _, leak := range []string{"provider.example", "sk-LEAK", "https://"} {
@@ -303,7 +303,7 @@ func TestDispatchFailureNoteKeepsRefund(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one failure message", p.msgr.replies)
 	}
 	reply := p.msgr.replies[0]
-	if !strings.Contains(reply, "otak gua") || !strings.Contains(reply, "refund") {
+	if !strings.Contains(reply, "otak gua") || !strings.Contains(reply, "kredit balik penuh") {
 		t.Fatalf("failure reply = %q, want note plus refund", reply)
 	}
 	for _, leak := range []string{"dial tcp", "provider.example", "https://"} {
@@ -319,7 +319,7 @@ func TestDispatchFailureNoteKeepsRefund(t *testing.T) {
 // wrapped provider cause stays out of the reply.
 func TestDispatchFailureNoteNoopStatusIsOptIn(t *testing.T) {
 	const note = "provider gagal memproses video (detail disembunyikan). coba video pendek / lagi nanti."
-	const noopStatus = "credit lu ga dipotong, jadi ga perlu refund."
+	const noopStatus = "kredit lu ga kepotong, jadi ga perlu refund."
 	for _, tc := range []struct {
 		name        string
 		explainNoop bool
@@ -392,13 +392,13 @@ func TestDispatchFailureNotePaidLedgerRefundedTruth(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one outcome", p.msgr.replies)
 	}
 	reply := p.msgr.replies[0]
-	if !strings.Contains(reply, note) || !strings.Contains(reply, "direfund penuh") {
+	if !strings.Contains(reply, note) || !strings.Contains(reply, "kredit balik penuh") {
 		t.Fatalf("paid reply = %q, want note plus truthful refund", reply)
 	}
-	if strings.Contains(reply, "credit lu ga dipotong") {
+	if strings.Contains(reply, "kredit lu ga kepotong") {
 		t.Fatalf("paid reply %q must not use the Noop sentence", reply)
 	}
-	if strings.Contains(reply, "command *paid* gagal diproses") {
+	if strings.Contains(reply, "belum kelar nih") {
 		t.Fatalf("paid reply kept the generic prefix: %q", reply)
 	}
 	for _, leak := range []string{"provider.example", "sk-LEAK", "https://"} {
@@ -423,12 +423,12 @@ func TestUserFacingFeedbackUsesTypedAlias(t *testing.T) {
 	env := dmEnv("alias-fb", "ig")
 	cc := &CommandContext{Envelope: env, Reply: p.msgr}
 	p.d.refundFeedback(context.Background(), logger, cc, env, "instagram", 1, false, 1, nil, errors.New("boom"))
-	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "*ig*") || strings.Contains(reply, "instagram") {
+	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "`ig`") || strings.Contains(reply, "instagram") {
 		t.Fatalf("refund feedback = %q, want typed trigger ig", reply)
 	}
 
 	p.d.creditReply(logger, context.Background(), cc, env, "instagram")
-	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "*ig*") || strings.Contains(reply, "instagram") {
+	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "`ig`") || strings.Contains(reply, "instagram") {
 		t.Fatalf("credit feedback = %q, want typed trigger ig", reply)
 	}
 
@@ -438,7 +438,7 @@ func TestUserFacingFeedbackUsesTypedAlias(t *testing.T) {
 	if got := p.d.Dispatch(context.Background(), dmEnv("alias-rate-2", "ig"), time.Now()); got != ResultGuardRejected {
 		t.Fatalf("second typed dispatch = %v, want rate-limited", got)
 	}
-	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "*ig*") || strings.Contains(reply, "instagram") {
+	if reply := p.msgr.replies[len(p.msgr.replies)-1]; !strings.Contains(reply, "`ig`") || strings.Contains(reply, "instagram") {
 		t.Fatalf("rate-limit feedback = %q, want typed trigger ig", reply)
 	}
 }

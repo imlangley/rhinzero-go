@@ -192,7 +192,7 @@ func TestSetAITuningTapsPersistAcrossSnapshotAndFile(t *testing.T) {
 			if len(sh.sent) != 1 || len(sh.h.msgr.replies) != 0 {
 				t.Fatalf("category delivery interactive=%d text=%d", len(sh.sent), len(sh.h.msgr.replies))
 			}
-			if body := nativeBody(t, sh.sent[0]); !strings.Contains(body, "giliran AI berikutnya") || !strings.Contains(body, "environment tidak berubah") {
+			if body := nativeBody(t, sh.sent[0]); !strings.Contains(body, "giliran AI berikutnya") || !strings.Contains(body, "environment tetap") {
 				t.Fatalf("category body hid the restart boundary: %q", body)
 			}
 			entry := rowID(t, sh.lastRowIDs(t), "set "+tc.key)

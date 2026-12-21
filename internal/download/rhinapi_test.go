@@ -111,7 +111,7 @@ func TestRhinAPIDownloadYouTubeAudioAndVideo(t *testing.T) {
 					return tc.body, nil
 				},
 			}
-			result, err := client.Resolve(context.Background(), "https://www.youtube.com/watch?v=abc", PlatformYouTube, tc.requested, t.TempDir())
+			result, err := client.Resolve(context.Background(), "https://www.youtube.com/watch?v=abc", PlatformYouTube, tc.requested, true, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +277,7 @@ func TestRhinAPIDownloadPlatformsAndMediaOrder(t *testing.T) {
 					return body, nil
 				},
 			}
-			result, err := client.Resolve(context.Background(), "https://source.example/post", tc.platform, ModeVideo, t.TempDir())
+			result, err := client.Resolve(context.Background(), "https://source.example/post", tc.platform, ModeVideo, false, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -354,7 +354,7 @@ func TestRhinAPIDownloadMetadataPlaceholdersAndIncomplete(t *testing.T) {
 				LookupIP: publicAPILookup,
 				Fetch:    func(context.Context, string, int64) ([]byte, error) { return body, nil },
 			}
-			result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+			result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, false, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -375,7 +375,7 @@ func TestRhinAPIDownloadMetadataPlaceholdersAndIncomplete(t *testing.T) {
 
 func TestRhinAPIDownloadUnconfiguredAndUnsupportedPlatform(t *testing.T) {
 	_, err := (APIClient{LookupIP: publicAPILookup}).Resolve(
-		context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, t.TempDir())
+		context.Background(), "https://source.example/post", PlatformYouTube, ModeVideo, true, t.TempDir())
 	if !errors.Is(err, ErrAPINoEndpoint) || !errors.Is(err, rhinapi.ErrNotConfigured) {
 		t.Fatalf("unconfigured err = %v, want ErrAPINoEndpoint + ErrNotConfigured", err)
 	}
@@ -386,7 +386,7 @@ func TestRhinAPIDownloadUnconfiguredAndUnsupportedPlatform(t *testing.T) {
 	})
 	for _, platform := range []Platform{PlatformSpotify, PlatformSoundCloud, PlatformUnknown} {
 		_, err := (APIClient{RhinAPI: service, LookupIP: publicAPILookup}).Resolve(
-			context.Background(), "https://source.example/post", platform, ModeVideo, t.TempDir())
+			context.Background(), "https://source.example/post", platform, ModeVideo, true, t.TempDir())
 		if !errors.Is(err, ErrAPINoEndpoint) {
 			t.Fatalf("%s err = %v, want ErrAPINoEndpoint", platform, err)
 		}
@@ -449,7 +449,7 @@ func TestRhinAPIDownloadErrorContract(t *testing.T) {
 					return nil, errors.New("must not be called")
 				},
 			}
-			_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+			_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, true, t.TempDir())
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
@@ -473,7 +473,7 @@ func TestRhinAPIDownloadErrorContract(t *testing.T) {
 			}, "irengcloud")), nil
 		})
 		_, err := (APIClient{RhinAPI: service, LookupIP: publicAPILookup}).Resolve(
-			context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+			context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, true, t.TempDir())
 		if !errors.Is(err, ErrAPINoMedia) {
 			t.Fatalf("err = %v, want ErrAPINoMedia", err)
 		}
@@ -494,7 +494,7 @@ func TestRhinAPIDownloadCancelPreservesCause(t *testing.T) {
 		cancel()
 	}()
 	_, err := (APIClient{RhinAPI: service, LookupIP: publicAPILookup}).Resolve(
-		ctx, "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+		ctx, "https://source.example/post", PlatformTikTok, ModeVideo, true, t.TempDir())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled preserved", err)
 	}
@@ -581,7 +581,7 @@ func TestRhinAPIDownloadMediaBytesAndFormat(t *testing.T) {
 				LookupIP: publicAPILookup,
 				Fetch:    func(context.Context, string, int64) ([]byte, error) { return tc.body, nil },
 			}
-			result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+			result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, true, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -623,7 +623,7 @@ func TestRhinAPIDownloadAACNotRelabeledMP3(t *testing.T) {
 		LookupIP: publicAPILookup,
 		Fetch:    func(context.Context, string, int64) ([]byte, error) { return apiAAC(), nil },
 	}
-	result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+	result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, true, t.TempDir())
 	if err != nil {
 		if !errors.Is(err, ErrAPIMediaRejected) {
 			t.Fatalf("err = %v, want ErrAPIMediaRejected or safe AAC result", err)
@@ -651,7 +651,7 @@ func TestRhinAPIDownloadRejectsDeclaredFormatByteMismatch(t *testing.T) {
 		Fetch:    func(context.Context, string, int64) ([]byte, error) { return apiOgg(), nil },
 	}
 	dir := t.TempDir()
-	_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, dir)
+	_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, true, dir)
 	if !errors.Is(err, ErrAPIMediaRejected) {
 		t.Fatalf("err = %v, want ErrAPIMediaRejected for declared mp3 with Ogg bytes", err)
 	}
@@ -675,7 +675,7 @@ func TestRhinAPIDownloadYouTubeRequestedFormatByteMismatch(t *testing.T) {
 		Fetch:    func(context.Context, string, int64) ([]byte, error) { return apiOgg(), nil },
 	}
 	dir := t.TempDir()
-	_, err := client.Resolve(context.Background(), "https://www.youtube.com/watch?v=abc", PlatformYouTube, ModeAudio, dir)
+	_, err := client.Resolve(context.Background(), "https://www.youtube.com/watch?v=abc", PlatformYouTube, ModeAudio, true, dir)
 	if !errors.Is(err, ErrAPIMediaRejected) {
 		t.Fatalf("err = %v, want ErrAPIMediaRejected for requested mp3 with Ogg bytes", err)
 	}
@@ -709,7 +709,7 @@ func TestRhinAPIDownloadMediaRejections(t *testing.T) {
 					return tc.body, tc.fetchErr
 				},
 			}
-			_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+			_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, true, t.TempDir())
 			for _, want := range tc.want {
 				if !errors.Is(err, want) {
 					t.Fatalf("err = %v, want %v", err, want)
@@ -744,7 +744,7 @@ func TestRhinAPIDownloadMediaPublicURLAndNoBearer(t *testing.T) {
 			return rhinapiResponse(r, http.StatusOK, apiMP4()), nil
 		})},
 	}
-	result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+	result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, true, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +777,7 @@ func TestRhinAPIDownloadRejectsPrivateMediaURLBeforeFetch(t *testing.T) {
 			return nil, errors.New("private URL was fetched")
 		},
 	}
-	_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+	_, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, true, t.TempDir())
 	if !errors.Is(err, ErrAPINoMedia) || atomic.LoadInt32(&metadataCalls) != 1 || atomic.LoadInt32(&mediaCalls) != 0 {
 		t.Fatalf("err=%v metadataCalls=%d mediaCalls=%d", err, metadataCalls, mediaCalls)
 	}
@@ -804,7 +804,7 @@ func TestRhinAPIDownloadCapsMediaItems(t *testing.T) {
 			return apiMP4(), nil
 		},
 	}
-	result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, t.TempDir())
+	result, err := client.Resolve(context.Background(), "https://source.example/post", PlatformTikTok, ModeVideo, false, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

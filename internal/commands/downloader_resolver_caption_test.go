@@ -439,6 +439,7 @@ func TestUnknownRouteFailsClosed(t *testing.T) {
 type apiResolveCall struct {
 	platform download.Platform
 	mode     download.MediaMode
+	single   bool
 	raw      string
 }
 
@@ -450,9 +451,9 @@ type fakeAPIResolver struct {
 	errs   []error
 }
 
-func (f *fakeAPIResolver) Resolve(_ context.Context, raw string, platform download.Platform, mode download.MediaMode, dir string) (download.APIResult, error) {
+func (f *fakeAPIResolver) Resolve(_ context.Context, raw string, platform download.Platform, mode download.MediaMode, single bool, dir string) (download.APIResult, error) {
 	index := len(f.calls)
-	f.calls = append(f.calls, apiResolveCall{platform: platform, mode: mode, raw: raw})
+	f.calls = append(f.calls, apiResolveCall{platform: platform, mode: mode, single: single, raw: raw})
 	if index < len(f.errs) && f.errs[index] != nil {
 		return download.APIResult{}, f.errs[index]
 	}
@@ -512,8 +513,8 @@ func TestAPIRunAfterBothLocalResolversFail(t *testing.T) {
 	if err := (&Deps{Media: media, TempDir: t.TempDir()}).downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planVideo); err != nil {
 		t.Fatal(err)
 	}
-	if len(api.calls) != 1 || api.calls[0].platform != download.PlatformYouTube || api.calls[0].mode != download.ModeVideo {
-		t.Fatalf("API calls = %+v", api.calls)
+	if len(api.calls) != 1 || api.calls[0].platform != download.PlatformYouTube || api.calls[0].mode != download.ModeVideo || !api.calls[0].single {
+		t.Fatalf("API calls = %+v, want one single-media YouTube resolve", api.calls)
 	}
 	if len(media.videoCaptions) != 1 || !strings.Contains(media.videoCaptions[0], "API Judul") ||
 		!strings.Contains(media.videoCaptions[0], "YOUTUBE") || !strings.Contains(media.videoCaptions[0], "Views: 42") {
@@ -592,6 +593,9 @@ func TestAPIMultiItemCaptionOnlyOnFirst(t *testing.T) {
 	}
 	if len(api.calls) != 1 || len(exec.calls) != 2 || len(media.imageCaptions) != 2 {
 		t.Fatalf("API=%+v local=%v captions=%d", api.calls, exec.calls, len(media.imageCaptions))
+	}
+	if api.calls[0].single {
+		t.Fatalf("gallery API call = %+v, want multi-item selection kept", api.calls[0])
 	}
 	if !strings.Contains(media.imageCaptions[0], "API Galeri") || !strings.Contains(media.imageCaptions[0], "TIKTOK") || media.imageCaptions[1] != "" {
 		t.Fatalf("caption placement = %q / %q", media.imageCaptions[0], media.imageCaptions[1])

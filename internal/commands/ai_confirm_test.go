@@ -297,7 +297,7 @@ func TestAIParityBulkResetStopsOnCancel(t *testing.T) {
 		t.Fatalf("calls=%v, want the loop to stop before the third chat", calls)
 	}
 	last := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(last, "1 dari 3") || !strings.Contains(last, "dibatalkan") {
+	if !strings.Contains(last, "1 dari 3") || !strings.Contains(last, "dibatalin") {
 		t.Fatalf("partial status=%q", last)
 	}
 }

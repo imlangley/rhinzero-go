@@ -36,7 +36,7 @@ func TestRegisterAllConfiguredVoiceCatalogAndAliasCost(t *testing.T) {
 	}
 	route, _ := router.Lookup("voice")
 	var usage *dispatch.UsageError
-	if err := route.Spec.Handler(context.Background(), &dispatch.CommandContext{Envelope: ingest.Envelope{Command: "voice", RawArgs: "list"}}); !errors.As(err, &usage) || !strings.Contains(usage.Message, "`fixturevoice`") || !strings.Contains(usage.Message, "2 tersedia") {
+	if err := route.Spec.Handler(context.Background(), &dispatch.CommandContext{Envelope: ingest.Envelope{Command: "voice", RawArgs: "list"}}); !errors.As(err, &usage) || !strings.Contains(usage.Message, "`fixturevoice`") || !strings.Contains(usage.Message, "2 pilihan") {
 		t.Fatal("voice listing did not use the configured catalog")
 	}
 	if _, err := h.db.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {

@@ -350,7 +350,7 @@ func TestAIParityNestedFailureNoReplayAndCancel(t *testing.T) {
 		if len(p.msgr.replies) != 1 {
 			t.Fatalf("replies = %q, want the child's truthful refund line", p.msgr.replies)
 		}
-		if !strings.Contains(p.msgr.replies[0], "*paid*") || !strings.Contains(p.msgr.replies[0], "direfund penuh") {
+		if !strings.Contains(p.msgr.replies[0], "`paid`") || !strings.Contains(p.msgr.replies[0], "kredit balik penuh") {
 			t.Fatalf("child refund not visible: %q", p.msgr.replies[0])
 		}
 		var refunded int
@@ -389,12 +389,12 @@ func TestAIParityNestedFailureNoReplayAndCancel(t *testing.T) {
 			t.Fatalf("replies = %q, want one truthful child line and one outer line", p.msgr.replies)
 		}
 		joined := strings.Join(p.msgr.replies, "\n")
-		for _, want := range []string{"*paid*", "*rhin*"} {
+		for _, want := range []string{"`paid`", "`rhin`"} {
 			if !strings.Contains(joined, want) {
 				t.Fatalf("missing %q in %q", want, joined)
 			}
 		}
-		if strings.Count(joined, "direfund penuh") != 2 {
+		if strings.Count(joined, "kredit balik penuh") != 2 {
 			t.Fatalf("refund truth = %q, want both ledgers reported", joined)
 		}
 		var refunded int

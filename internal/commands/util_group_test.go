@@ -178,7 +178,7 @@ func TestTagAllBlockedByAntitagall(t *testing.T) {
 	if lister.sentText != "" || len(lister.sentMentions) != 0 {
 		t.Fatalf("blocked tagall sent text=%q mentions=%v", lister.sentText, lister.sentMentions)
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[len(msgr.replies)-1], "tidak diizinkan") {
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[len(msgr.replies)-1], "ga boleh") {
 		t.Fatalf("blocked tagall reply=%v", msgr.replies)
 	}
 }
@@ -623,7 +623,7 @@ func TestOpenCloseBadDurationUsage(t *testing.T) {
 	msgr := &captureMessenger{}
 	deps := &Deps{DB: db, GroupsTransport: &fakeGroups{}}
 	out := requireUsage(t, runHandler(t, deps, msgr, "closetime", "garbage", true)).Message
-	if !strings.Contains(out, "Format durasi salah") {
+	if !strings.Contains(out, "format durasinya belum bener") {
 		t.Fatalf("closetime bad-duration reply = %q", out)
 	}
 }
@@ -766,7 +766,7 @@ func TestEmojiMixUsageOnBadArg(t *testing.T) {
 func TestEmojiMixNotConfigured(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "emojimix", RawArgs: "😀+😎"}, Reply: msgr}
-	if hint := requireUsage(t, u.emojiMixCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "belum dikonfigurasi") || len(msgr.replies) != 0 {
+	if hint := requireUsage(t, u.emojiMixCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "belum aktif") || len(msgr.replies) != 0 {
 		t.Fatalf("emojimix should be unconfigured: %v", msgr.replies)
 	}
 }

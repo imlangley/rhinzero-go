@@ -18,7 +18,7 @@ func TestUsageTextWrapsExamplesInInlineCommand(t *testing.T) {
 		"\n\ncara pake:\n",
 		"- `!set public on`\n",
 		"- `!set public off`\n",
-		"\nalternatif: on, off",
+		"\nalternatif: `on`, `off`",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("usageText missing %q in:\n%s", want, got)

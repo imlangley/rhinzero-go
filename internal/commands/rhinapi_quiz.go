@@ -111,11 +111,11 @@ func RegisterRhinAPIQuizCommands(reg *dispatch.Registry, deps *Deps) error {
 func (q *rhinapiQuiz) register(reg *dispatch.Registry) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "kuis", Category: "game", FreeMenuArgs: []string{"", "list", "menu"},
-			Description: "Kuis RhinAPI: daftar jenis / mulai ronde baru", Handler: q.startCmd()},
+			Description: "kuis: lihat jenis atau mulai ronde baru", Handler: q.startCmd()},
 		{Name: "jawab", Category: "game",
-			Description: "Jawab ronde kuis aktif (gratis)", Handler: q.answerCmd()},
+			Description: "jawab ronde kuis aktif (gratis)", Handler: q.answerCmd()},
 		{Name: "batalkuis", Category: "game",
-			Description: "Batalkan ronde kuis aktif (gratis)", Handler: q.cancelCmd()},
+			Description: "batalin ronde kuis aktif (gratis)", Handler: q.cancelCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -250,14 +250,14 @@ func quizPromptText(prefix, quizType string, d rhinapiQuizQuestion) string {
 	case strings.TrimSpace(d.Question) != "":
 		rows = append(rows, d.Question)
 	case strings.TrimSpace(d.AudioURL) != "":
-		rows = append(rows, "Dengarkan audio soal ini dari tautan di bawah, lalu jawab.")
+		rows = append(rows, "dengerin audio soalnya dari link di bawah, terus jawab ya.")
 	case strings.TrimSpace(d.ImageURL) != "":
-		rows = append(rows, "Perhatikan gambar soal ini, lalu jawab.")
+		rows = append(rows, "perhatiin gambar soalnya, terus jawab ya.")
 	}
 	if strings.TrimSpace(d.AudioURL) != "" {
 		rows = append(rows, uiFact("Audio", strings.TrimSpace(d.AudioURL)))
 	}
-	rows = append(rows, "Jawab: "+uiCommand(prefix+"jawab <jawaban>")+" · Batal: "+uiCommand(prefix+"batalkuis"))
+	rows = append(rows, "jawab: "+uiCommand(prefix+"jawab <jawaban>")+" · batal: "+uiCommand(prefix+"batalkuis"))
 	return uiCard("KUIS", rows...)
 }
 
@@ -426,7 +426,7 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 			args = env.Args
 		}
 		if len(args) > 1 {
-			return &dispatch.UsageError{Message: "gunakan satu jenis kuis saja. Ketik " + uiCommand(prefix+"kuis") + " buat daftar."}
+			return &dispatch.UsageError{Message: "pakai satu jenis kuis aja ya. ketik " + uiCommand(prefix+"kuis") + " buat lihat daftarnya."}
 		}
 		arg := ""
 		if len(args) == 1 {
@@ -437,27 +437,27 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 		}
 		if _, ok := rhinapiQuizTypeSet[arg]; !ok {
 			return &dispatch.UsageError{Message: fmt.Sprintf(
-				"jenis kuis tidak dikenal: %q. Ketik %s buat daftarnya.",
+				"jenis kuisnya ga dikenal nih: %q. ketik %s buat lihat daftarnya ya.",
 				clampRunes(arg, 30), uiCommand(prefix+"kuis"))}
 		}
 		scope := confirmScope(env)
 		if scope == "" {
-			return &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap, kuis tidak bisa dimulai."}
+			return &dispatch.UsageError{Message: "konteks chat/pengirim ga lengkap nih, kuisnya ga bisa dimulai."}
 		}
 		fetch := q.fetchQuiz
 		if fetch == nil && q.deps != nil && q.deps.RhinAPI != nil {
 			fetch = q.fetchDefault
 		}
 		if fetch == nil {
-			return &dispatch.UsageError{Message: "kuis belum tersedia. hubungi owner buat mengaktifkannya."}
+			return &dispatch.UsageError{Message: "kuisnya belum nyala nih. hubungi owner buat aktifin ya."}
 		}
 		round, status := q.store.reserve(scope, arg)
 		switch status {
 		case rhinapiQuizResTaken:
-			return &dispatch.UsageError{Message: "kamu masih punya ronde aktif. jawab dengan " +
-				uiCommand(prefix+"jawab <jawaban>") + " atau batalkan dengan " + uiCommand(prefix+"batalkuis") + "."}
+			return &dispatch.UsageError{Message: "lu masih punya ronde aktif nih. jawab pakai " +
+				uiCommand(prefix+"jawab <jawaban>") + " atau batalin pakai " + uiCommand(prefix+"batalkuis") + " ya."}
 		case rhinapiQuizResFull:
-			return &dispatch.UsageError{Message: "terlalu banyak ronde kuis yang menunggu. coba lagi nanti ya."}
+			return &dispatch.UsageError{Message: "ronde kuis yang nunggu kebanyakan nih. coba lagi bentar ya."}
 		}
 		// The provider call starts here: never auto-replay this frame.
 		cc.MarkNoRetry()
@@ -465,7 +465,7 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 		if err != nil {
 			q.store.release(scope, round)
 			if errors.Is(err, errQuizUnconfigured) {
-				return &dispatch.UsageError{Message: "kuis belum tersedia. hubungi owner buat mengaktifkannya."}
+				return &dispatch.UsageError{Message: "kuisnya belum nyala nih. hubungi owner buat aktifin ya."}
 			}
 			return err
 		}
@@ -475,13 +475,13 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("rhinapi quiz soal: %w", verr)
 		}
 		if !q.store.attachAnswers(scope, round, set) {
-			return &dispatch.UsageError{Message: "ronde kuis sudah dibatalkan."}
+			return &dispatch.UsageError{Message: "ronde kuisnya udah dibatalin nih."}
 		}
 		prompt := quizPromptText(prefix, arg, data)
 		if strings.TrimSpace(data.ImageURL) != "" {
 			if q.deps == nil || q.deps.Media == nil {
 				q.store.release(scope, round)
-				return &dispatch.UsageError{Message: "pengiriman gambar kuis belum tersedia."}
+				return &dispatch.UsageError{Message: "pengiriman gambar kuisnya belum nyala nih."}
 			}
 			img, ierr := q.fetchImage(ctx, strings.TrimSpace(data.ImageURL))
 			if ierr != nil {
@@ -489,7 +489,7 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("rhinapi quiz gambar: %w", ierr)
 			}
 			if !q.store.live(scope, round) {
-				return &dispatch.UsageError{Message: "ronde kuis sudah dibatalkan."}
+				return &dispatch.UsageError{Message: "ronde kuisnya udah dibatalin nih."}
 			}
 			if serr := q.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, prompt, img); serr != nil {
 				// Ambiguous send: drop the round, offer no false answer path.
@@ -499,10 +499,10 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 		} else {
 			if cc.Reply == nil {
 				q.store.release(scope, round)
-				return &dispatch.UsageError{Message: "pengirim pesan belum tersedia."}
+				return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih."}
 			}
 			if !q.store.live(scope, round) {
-				return &dispatch.UsageError{Message: "ronde kuis sudah dibatalkan."}
+				return &dispatch.UsageError{Message: "ronde kuisnya udah dibatalin nih."}
 			}
 			if serr := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, prompt); serr != nil {
 				q.store.release(scope, round)
@@ -515,7 +515,7 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 		if !q.store.activate(scope, round) {
 			// Cancelled while the prompt was in flight; the prompt may have
 			// landed but no answerable round remains.
-			return &dispatch.UsageError{Message: "ronde kuis sudah dibatalkan."}
+			return &dispatch.UsageError{Message: "ronde kuisnya udah dibatalin nih."}
 		}
 		return nil
 	}
@@ -525,7 +525,7 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 // complete command syntax in the text fallback). It performs no API call.
 func (q *rhinapiQuiz) listCmd(ctx context.Context, cc *dispatch.CommandContext) error {
 	if q == nil || q.deps == nil || q.deps.RhinAPIPicker == nil {
-		return &dispatch.UsageError{Message: "menu kuis belum tersedia."}
+		return &dispatch.UsageError{Message: "menu kuisnya belum nyala nih."}
 	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	var pages []RhinAPIPage
@@ -533,7 +533,7 @@ func (q *rhinapiQuiz) listCmd(ctx context.Context, cc *dispatch.CommandContext) 
 		end := min(i+rhinapiQuizTypesPerPage, len(rhinapiQuizTypes))
 		rows := []string{
 			uiFact("Jenis", fmt.Sprintf("%d", len(rhinapiQuizTypes))),
-			"Pilih jenis buat mulai ronde baru (1 kredit). Jawab/batal gratis.",
+			"pilih jenis buat mulai ronde baru (1 kredit). jawab/batal gratis.",
 		}
 		var choices []RhinAPIChoice
 		for _, t := range rhinapiQuizTypes[i:end] {
@@ -542,7 +542,7 @@ func (q *rhinapiQuiz) listCmd(ctx context.Context, cc *dispatch.CommandContext) 
 		}
 		pages = append(pages, RhinAPIPage{Body: uiCard("KUIS", rows...), Choices: choices})
 	}
-	if err := q.deps.RhinAPIPicker.Show(ctx, cc, "Kuis RhinAPI", pages); err != nil {
+	if err := q.deps.RhinAPIPicker.Show(ctx, cc, "kuis", pages); err != nil {
 		return err
 	}
 	// The menu itself is the complete reply: refund the paid .kuis frame so a
@@ -559,28 +559,28 @@ func (q *rhinapiQuiz) answerCmd() dispatch.HandlerFunc {
 		prefix := menuPrefix(env.Prefix)
 		input := strings.TrimSpace(strings.Join(env.Args, " "))
 		if input == "" {
-			return &dispatch.UsageError{Message: "jawab apa? ketik " + uiCommand(prefix+"jawab <jawaban>") + "."}
+			return &dispatch.UsageError{Message: "jawab apa nih? ketik " + uiCommand(prefix+"jawab <jawaban>") + " ya."}
 		}
 		if utf8.RuneCountInString(input) > rhinapiQuizMaxAnswerInput {
-			return &dispatch.UsageError{Message: "jawaban kepanjangan."}
+			return &dispatch.UsageError{Message: "jawabannya kepanjangan nih."}
 		}
 		scope := confirmScope(env)
 		if scope == "" {
-			return &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap."}
+			return &dispatch.UsageError{Message: "konteks chat/pengirimnya ga lengkap nih."}
 		}
 		switch q.store.answer(scope, quizNormalizeAnswer(input)) {
 		case rhinapiQuizAnsNone:
-			return &dispatch.UsageError{Message: "tidak ada ronde kuis aktif. mulai dengan " + uiCommand(prefix+"kuis") + "."}
+			return &dispatch.UsageError{Message: "ga ada ronde kuis aktif nih. mulai pakai " + uiCommand(prefix+"kuis") + " ya."}
 		case rhinapiQuizAnsPending:
-			return &dispatch.UsageError{Message: "ronde kuis kamu sedang dibuat, sebentar ya."}
+			return &dispatch.UsageError{Message: "ronde kuis lu lagi dibuat nih, bentar ya."}
 		case rhinapiQuizAnsWrong:
-			return q.replyOnce(ctx, cc, "Belum tepat. Coba jawab lagi ya.")
+			return q.replyOnce(ctx, cc, "belum tepat nih. coba jawab lagi ya.")
 		case rhinapiQuizAnsRepeat:
-			return q.replyOnce(ctx, cc, "Itu sudah kamu jawab benar tadi. Lanjut jawaban lain ya.")
+			return q.replyOnce(ctx, cc, "itu udah lu jawab benar tadi. lanjut jawaban lain ya.")
 		case rhinapiQuizAnsMore:
-			return q.replyOnce(ctx, cc, "Betul! Masih ada jawaban lain di ronde ini, lanjutkan.")
+			return q.replyOnce(ctx, cc, "betul! masih ada jawaban lain di ronde ini, lanjutin ya.")
 		default: // rhinapiQuizAnsDone (never echo the answer back)
-			return q.replyOnce(ctx, cc, "Benar! Ronde selesai. Mulai lagi: "+uiCommand(prefix+"kuis"))
+			return q.replyOnce(ctx, cc, "benar! ronde selesai. mulai lagi: "+uiCommand(prefix+"kuis"))
 		}
 	}
 }
@@ -594,12 +594,12 @@ func (q *rhinapiQuiz) cancelCmd() dispatch.HandlerFunc {
 		prefix := menuPrefix(env.Prefix)
 		scope := confirmScope(env)
 		if scope == "" {
-			return &dispatch.UsageError{Message: "konteks chat/pengirim tidak lengkap."}
+			return &dispatch.UsageError{Message: "konteks chat/pengirimnya ga lengkap nih."}
 		}
 		if !q.store.cancel(scope) {
-			return &dispatch.UsageError{Message: "tidak ada ronde kuis aktif. mulai dengan " + uiCommand(prefix+"kuis") + "."}
+			return &dispatch.UsageError{Message: "ga ada ronde kuis aktif nih. mulai pakai " + uiCommand(prefix+"kuis") + " ya."}
 		}
-		return q.replyOnce(ctx, cc, "Ronde kuis dibatalkan.")
+		return q.replyOnce(ctx, cc, "ronde kuisnya dibatalin.")
 	}
 }
 
@@ -607,7 +607,7 @@ func (q *rhinapiQuiz) cancelCmd() dispatch.HandlerFunc {
 // is marked no-retry first so a failed receipt can never replay the turn.
 func (q *rhinapiQuiz) replyOnce(ctx context.Context, cc *dispatch.CommandContext, text string) error {
 	if cc == nil || cc.Reply == nil {
-		return &dispatch.UsageError{Message: "pengirim pesan belum tersedia."}
+		return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih."}
 	}
 	cc.MarkNoRetry()
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {

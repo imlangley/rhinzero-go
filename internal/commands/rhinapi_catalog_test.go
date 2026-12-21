@@ -242,7 +242,7 @@ func TestCatalogNoArgMenuStaticAndFree(t *testing.T) {
 				t.Fatalf("choices = %d, want 1..10", len(rows))
 			}
 			body := nativeBody(t, msgs[0])
-			if !strings.Contains(body, "cara pake") && !strings.Contains(body, "Pilih") {
+			if !strings.Contains(body, "cara pake") && !strings.Contains(body, "pilih mode") {
 				t.Errorf("menu body missing guidance: %q", body)
 			}
 		})
@@ -256,7 +256,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 		h := newCatHarness(t, nil)
 		err := h.invoke("anime", "search", "x", "--page", "2")
 		var usage *dispatch.UsageError
-		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak didukung") {
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "ga didukung") {
 			t.Fatalf("err = %v, want unsupported-option usage", err)
 		}
 		if len(h.rt.snapshot()) != 0 {
@@ -267,7 +267,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 		h := newCatHarness(t, nil)
 		err := h.invoke("anime", "search", "x", "--source", "bogus")
 		var usage *dispatch.UsageError
-		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "nilai tidak dikenal") {
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "nilainya ga dikenal") {
 			t.Fatalf("err = %v, want enum usage", err)
 		}
 	})
@@ -309,7 +309,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 		})
 		err := h.invoke("anime", "detail", "--id", "x")
 		var usage *dispatch.UsageError
-		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "tidak menemukan hasil") {
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "ga nemu hasil") {
 			t.Fatalf("err = %v, want empty usage", err)
 		}
 		if len(h.messages()) != 0 {
@@ -354,7 +354,7 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 		cc := &dispatch.CommandContext{Envelope: env, Reply: &pickerTestMessenger{}}
 		err := route.Spec.Handler(context.Background(), cc)
 		var usage *dispatch.UsageError
-		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "belum terkonfigurasi") {
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, "belum nyala") {
 			t.Fatalf("err = %v, want unconfigured usage", err)
 		}
 	})

@@ -163,7 +163,7 @@ func (g *rhinAPIGameData) ready(ctx context.Context) error {
 		return fmt.Errorf("game data: %w", err)
 	}
 	if g == nil || g.deps == nil || g.deps.RhinAPI == nil {
-		return &dispatch.UsageError{Message: "RhinAPI belum tersedia"}
+		return &dispatch.UsageError{Message: "layanannya belum nyala nih, coba lagi bentar ya."}
 	}
 	return nil
 }
@@ -179,14 +179,14 @@ func (g *rhinAPIGameData) mlbbCmd() dispatch.HandlerFunc {
 		}
 		mode := strings.ToLower(args[0])
 		if !containsGameDataValue(gameDataMLBBModes, mode) {
-			return &dispatch.UsageError{Message: "mode mlbb: " + strings.Join(gameDataMLBBModes, "/")}
+			return &dispatch.UsageError{Message: "mode mlbb-nya ga ada nih. pilih salah satu: " + strings.Join(gameDataMLBBModes, "/")}
 		}
 		q, _, err := gameDataQuery(args[1:], nil)
 		if err != nil {
 			return err
 		}
 		if q == "" && (mode == "build" || mode == "counter" || mode == "synergy") {
-			return &dispatch.UsageError{Message: "mode " + mode + " butuh nama hero/query. Contoh: .mlbb " + mode + " layla"}
+			return &dispatch.UsageError{Message: "mode " + mode + " butuh nama hero/query. contoh: .mlbb " + mode + " layla"}
 		}
 		params := url.Values{"mode": {mode}}
 		if q != "" {
@@ -211,17 +211,17 @@ func (g *rhinAPIGameData) gameCatalogCmd() dispatch.HandlerFunc {
 		}
 		source := strings.ToLower(args[0])
 		if !containsGameDataValue(gameDataCatalogSources, source) {
-			return &dispatch.UsageError{Message: "pilihan kataloggame: " + strings.Join(gameDataCatalogSources, "/")}
+			return &dispatch.UsageError{Message: "pilihan kataloggame-nya: " + strings.Join(gameDataCatalogSources, "/")}
 		}
 		q, platform, err := gameDataQuery(args[1:], gameDataPlatforms)
 		if err != nil {
 			return err
 		}
 		if q != "" && source != "pokemon" && source != "dragonball" {
-			return &dispatch.UsageError{Message: "kataloggame: query hanya untuk source pokemon dan dragonball."}
+			return &dispatch.UsageError{Message: "query cuma bisa buat pokemon dan dragonball ya."}
 		}
 		if platform != "" && source != "giveaway" && source != "free-game" {
-			return &dispatch.UsageError{Message: "kataloggame: --platform hanya untuk source giveaway dan free-game."}
+			return &dispatch.UsageError{Message: "--platform cuma bisa buat giveaway dan free-game ya."}
 		}
 		params := url.Values{"source": {source}}
 		if q != "" {
@@ -248,24 +248,24 @@ func gameDataQuery(args []string, platformValues []string) (q, platform string, 
 		arg := args[i]
 		if arg != "--platform" {
 			if strings.HasPrefix(arg, "-") {
-				return "", "", &dispatch.UsageError{Message: "argumen tidak dikenal: " + gameDataClean(arg, 32)}
+				return "", "", &dispatch.UsageError{Message: "argumennya ga kebaca: " + gameDataClean(arg, 32)}
 			}
 			words = append(words, arg)
 			continue
 		}
 		if seenPlatform || platformValues == nil || i+1 >= len(args) {
-			return "", "", &dispatch.UsageError{Message: "kataloggame: --platform " + strings.Join(gameDataPlatforms, "|")}
+			return "", "", &dispatch.UsageError{Message: "pilihan --platform: " + strings.Join(gameDataPlatforms, "|")}
 		}
 		seenPlatform = true
 		platform = strings.ToLower(args[i+1])
 		if !containsGameDataValue(platformValues, platform) {
-			return "", "", &dispatch.UsageError{Message: "kataloggame: --platform " + strings.Join(gameDataPlatforms, "|")}
+			return "", "", &dispatch.UsageError{Message: "pilihan --platform: " + strings.Join(gameDataPlatforms, "|")}
 		}
 		i++
 	}
 	q = strings.Join(words, " ")
 	if utf8.RuneCountInString(q) > gameDataMaxQ {
-		return "", "", &dispatch.UsageError{Message: fmt.Sprintf("query terlalu panjang (maks %d karakter)", gameDataMaxQ)}
+		return "", "", &dispatch.UsageError{Message: fmt.Sprintf("query-nya kepanjangan, maks %d karakter ya.", gameDataMaxQ)}
 	}
 	return q, platform, nil
 }
@@ -287,11 +287,11 @@ func (g *rhinAPIGameData) showPicker(ctx context.Context, cc *dispatch.CommandCo
 		return fmt.Errorf("game data picker: %w", err)
 	}
 	if g == nil || g.deps == nil {
-		return &dispatch.UsageError{Message: "pilihan belum tersedia"}
+		return &dispatch.UsageError{Message: "pilihannya belum nyala nih, coba lagi bentar ya."}
 	}
 	p := g.deps.RhinAPIPicker
 	if p == nil {
-		return &dispatch.UsageError{Message: "pilihan belum tersedia"}
+		return &dispatch.UsageError{Message: "pilihannya belum nyala nih, coba lagi bentar ya."}
 	}
 	pages := []RhinAPIPage{{Body: title}}
 	for _, v := range values {
@@ -309,7 +309,7 @@ func (g *rhinAPIGameData) fetch(ctx context.Context, route string, params url.Va
 	var out gameDataResponse
 	client := g.client()
 	if client == nil {
-		return out, rhinapi.Meta{}, &dispatch.UsageError{Message: "RhinAPI belum tersedia"}
+		return out, rhinapi.Meta{}, &dispatch.UsageError{Message: "layanannya belum nyala nih, coba lagi bentar ya."}
 	}
 	if err := ctx.Err(); err != nil {
 		return out, rhinapi.Meta{}, fmt.Errorf("game data %s: %w", route, err)
@@ -318,10 +318,10 @@ func (g *rhinAPIGameData) fetch(ctx context.Context, route string, params url.Va
 	// transport/body-limit failure keeps its typed cause through %w.
 	meta, err := client.Get(ctx, route, params, gameDataMaxBody, &out)
 	if err != nil {
-		return out, meta, providerFailureNote("data game", fmt.Errorf("game data %s: %w", route, err))
+		return out, meta, providerFailureNote(fmt.Errorf("game data %s: %w", route, err))
 	}
 	if len(out.Items) == 0 {
-		return out, meta, &dispatch.UsageError{Message: "tidak ada data untuk query itu"}
+		return out, meta, &dispatch.UsageError{Message: "ga ada data buat query itu nih, coba kata kunci lain ya."}
 	}
 	return out, meta, nil
 }
@@ -335,11 +335,11 @@ func (g *rhinAPIGameData) render(ctx context.Context, cc *dispatch.CommandContex
 	}
 	p := g.deps.RhinAPIPicker
 	if p == nil {
-		return &dispatch.UsageError{Message: "pilihan belum tersedia"}
+		return &dispatch.UsageError{Message: "pilihannya belum nyala nih, coba lagi bentar ya."}
 	}
 	pages := gameDataPages(heading, resp, provider, fieldKey)
 	if len(pages) == 0 {
-		return &dispatch.UsageError{Message: "tidak ada data untuk query itu"}
+		return &dispatch.UsageError{Message: "ga ada data buat query itu nih, coba kata kunci lain ya."}
 	}
 	if err := p.Show(ctx, cc, heading, pages); err != nil {
 		return fmt.Errorf("game data reply: %w", err)

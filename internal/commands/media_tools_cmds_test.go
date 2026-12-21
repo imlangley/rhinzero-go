@@ -562,7 +562,7 @@ func TestParseEnhanceModeExactV1List(t *testing.T) {
 	}
 	// Anything else is a usage error carrying the mode list.
 	hint := requireUsage(t, second(parseEnhanceMode("phox8")))
-	if !strings.Contains(hint.Message, "Type tidak ada") || !strings.Contains(hint.Message, "phox2") {
+	if !strings.Contains(hint.Message, "mode-nya ga ada") || !strings.Contains(hint.Message, "phox2") {
 		t.Errorf("bad-mode hint = %q", hint.Message)
 	}
 }
@@ -574,7 +574,7 @@ func TestEnhanceListReturnsUsageWithoutMediaOrProvider(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	cc := h.cc("enhance", ingest.MediaNone, "list")
 	usage := requireUsage(t, h.m.enhanceCmd()(context.Background(), cc))
-	if !strings.Contains(usage.Message, "Standard: stdx2, stdx4") || len(h.msgr.replies) != 0 {
+	if !strings.Contains(usage.Message, "standar: `stdx2`, `stdx4`") || len(h.msgr.replies) != 0 {
 		t.Fatalf("enhance list usage = %q, handler replies=%v", usage.Message, h.msgr.replies)
 	}
 	if h.gets != 0 {
@@ -1158,7 +1158,7 @@ func TestVideoEnhanceAdapterOversizeKeepsFailureRefund(t *testing.T) {
 		t.Fatalf("replies = %v, want one outcome message", h.msgr.replies)
 	}
 	reply := h.msgr.replies[0]
-	for _, want := range []string{strconv.FormatUint(size, 10), "100 MB", "direfund penuh"} {
+	for _, want := range []string{strconv.FormatUint(size, 10), "100 MB", "kredit balik penuh"} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("reply = %q, want %q", reply, want)
 		}
@@ -1289,10 +1289,9 @@ func TestObjectDetectionCaptionMatchesV1(t *testing.T) {
 	if len(captioner.images) != 1 {
 		t.Fatalf("images = %d", len(captioner.images))
 	}
-	// The caption is the v1 tools.js:824-836 block, minus the provider URL
-	// (which can carry the key).
+	// The caption uses the shared WhatsApp-native result card and omits the URL.
 	got := captioner.lastCaption
-	for _, want := range []string{"Status: ok", "Image: (hasil deteksi)", "Object 1:", "Label  : cat", "Score  : 91.00%", "X     : 1", "Height: 4"} {
+	for _, want := range []string{"*hasil deteksi*", "- hasil: ok", "*objek 1*", "- nama: cat", "- cocok: 91.00%", "posisi: x 1, y 2, lebar 3, tinggi 4"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("caption missing %q:\n%s", want, got)
 		}

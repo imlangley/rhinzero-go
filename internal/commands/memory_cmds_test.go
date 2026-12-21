@@ -306,7 +306,7 @@ func TestAIParityMemoryControlInspect(t *testing.T) {
 		t.Fatalf("replies = %v", h.msgr.replies)
 	}
 	out := h.msgr.replies[0]
-	for _, want := range []string{"Fakta pribadi", "- hobi: baca", "- nama: Budi", "memory forget-all confirm"} {
+	for _, want := range []string{"fakta pribadi", "- hobi: baca", "- nama: Budi", "memory forget-all confirm"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("inspect missing %q:\n%s", want, out)
 		}
@@ -319,7 +319,7 @@ func TestAIParityMemoryControlInspect(t *testing.T) {
 			t.Fatalf("inspect leaked %q:\n%s", leak, out)
 		}
 	}
-	if !strings.Contains(out, "password: (disembunyikan)") || !strings.Contains(out, "kontak: (disembunyikan)") {
+	if !strings.Contains(out, "password: (gua ga tampilin demi keamanan)") || !strings.Contains(out, "kontak: (gua ga tampilin demi keamanan)") {
 		t.Fatalf("sensitive legacy values not masked:\n%s", out)
 	}
 	if len(h.facts(t, memoryOwner, memoryOwner)) != 5 {
@@ -336,7 +336,7 @@ func TestAIParityMemoryControlForget(t *testing.T) {
 	if err := h.call(memoryEnv("forget NAMA")); err != nil {
 		t.Fatalf("forget: %v", err)
 	}
-	if !strings.Contains(h.msgr.replies[0], "Fakta `nama` dihapus") {
+	if !strings.Contains(h.msgr.replies[0], "fakta `nama` udah gua hapus") {
 		t.Fatalf("forget reply = %q", h.msgr.replies[0])
 	}
 	if facts := h.facts(t, memoryOwner, memoryOwner); len(facts) != 1 || facts[0].Key != "hobi" {

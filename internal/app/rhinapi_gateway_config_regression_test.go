@@ -169,8 +169,8 @@ func TestRhinAPIGatewayMissingEnvReportsUnavailableWithoutWork(t *testing.T) {
 		image                bool
 	}{
 		{"removebg", "removebg-missing-env", ".removebg", "fitur ini belum aktif", true},
-		{"cekmlbb", "cekmlbb-missing-env", ".cekmlbb 34032190 2048", "Layanan belum tersedia.", false},
-		{"kbbi", "kbbi-missing-env", ".kbbi hebat", "Layanan belum tersedia.", false},
+		{"cekmlbb", "cekmlbb-missing-env", ".cekmlbb 34032190 2048", "layanannya belum nyala nih", false},
+		{"kbbi", "kbbi-missing-env", ".kbbi hebat", "layanannya belum nyala nih", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			replies.texts = nil

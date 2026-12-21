@@ -109,7 +109,7 @@ func TestSetppSuccessRequestsOwnPhoto(t *testing.T) {
 	if len(setter.gotPhoto) == 0 {
 		t.Fatal("setter got empty photo")
 	}
-	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "foto profil berhasil diubah") {
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "foto profilnya udah diganti ya.") {
 		t.Fatalf("success replies = %v", h.msgr.replies)
 	}
 }

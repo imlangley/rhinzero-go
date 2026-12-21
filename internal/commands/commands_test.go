@@ -177,7 +177,7 @@ func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 		t.Fatalf("category filter broken:\n%s", filtered)
 	}
 	bad := h.reply(t, "m3", userJID, "menu", "nope")
-	if !strings.Contains(bad, "tidak ada") {
+	if !strings.Contains(bad, "ga nemu kategori") {
 		t.Fatalf("unknown category feedback missing:\n%s", bad)
 	}
 }
@@ -252,7 +252,7 @@ func TestProfileGroupRedactsBalance(t *testing.T) {
 func TestProfileOwnerShowsSoulbound(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "p3", ownerJID, "profile")
-	if !strings.Contains(out, "Owner") || !strings.Contains(out, "Soulbound") || !strings.Contains(out, "Verified Owner (") {
+	if !strings.Contains(out, "Owner") || !strings.Contains(out, "Soulbound") || !strings.Contains(out, "owner terverifikasi (") {
 		t.Fatalf("owner profile missing soulbound:\n%s", out)
 	}
 }
