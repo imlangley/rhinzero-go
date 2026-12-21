@@ -189,6 +189,35 @@ func TestRhinEmptyTurnSkipsProvider(t *testing.T) {
 	}
 }
 
+func TestAIInfoCardPropagatesCancelledContext(t *testing.T) {
+	h, _ := rhinHarness(t)
+	ctx := context.Background()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := h.deps.DB.SetAIInteractiveOverride(ctx, ownerJID, true); err != nil {
+		t.Fatal(err)
+	}
+	privateEnv := uxEnvelope("rhin")
+	if got := h.deps.aiInfoCard(ctx, privateEnv); !strings.Contains(got, "AI chat ini") || !strings.Contains(got, "override") {
+		t.Fatalf("live private info card = %q", got)
+	}
+	if got := h.deps.aiInfoCard(cancelled, privateEnv); strings.Contains(got, "AI chat ini") {
+		t.Fatalf("cancelled context still read the private override: %q", got)
+	}
+	const group = "120363021212121298@g.us"
+	if err := h.deps.DB.SetGroupFeature(ctx, group, func(f *store.GroupFeatures) { b := true; f.AIInteractive = &b }); err != nil {
+		t.Fatal(err)
+	}
+	groupEnv := uxEnvelope("rhin")
+	groupEnv.ChatJID, groupEnv.IsGroup = group, true
+	if got := h.deps.aiInfoCard(ctx, groupEnv); !strings.Contains(got, "AI chat ini") {
+		t.Fatalf("live group info card = %q", got)
+	}
+	if got := h.deps.aiInfoCard(cancelled, groupEnv); strings.Contains(got, "AI chat ini") {
+		t.Fatalf("cancelled context still read group features: %q", got)
+	}
+}
+
 // TestRhinPassesUserTextAndContext: a real text turn sends the actual user
 // words to the provider and carries the per-turn profile block.
 func TestRhinPassesUserTextAndContext(t *testing.T) {

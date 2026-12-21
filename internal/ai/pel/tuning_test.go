@@ -1,8 +1,10 @@
 package pel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,6 +43,38 @@ func TestAIParityEffectiveTuningSnapshotAndReload(t *testing.T) {
 	}
 	if requests[1].Tier != ai.TierFast {
 		t.Fatal("invalid optional pattern did not safely fall back to default")
+	}
+}
+
+func TestAIParityInvalidShortReplyPatternWarnedOnce(t *testing.T) {
+	fc := &config.FileConfig{}
+	fc.Cfg.AIConfig.ShortReplyPattern = "[invalid"
+	mgr := config.NewManager(filepath.Join(t.TempDir(), "config.json"), fc)
+	p := providerFunc(func(_ context.Context, _ ai.ChatRequest) (ai.ChatResponse, error) {
+		return ai.ChatResponse{Text: "jawaban"}, nil
+	})
+	e := testEngine(t, p, tools.NewCatalog(nil, tools.CatalogOptions{}), testDB(t))
+	e.ConfigMgr = mgr
+	var log bytes.Buffer
+	e.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	for _, chat := range []string{"bad1@lid", "bad2@lid", "bad3@lid"} {
+		if _, err := e.RunTurn(context.Background(), TurnRequest{ChatJID: chat, SenderJID: chat, Text: "oi"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(log.String(), `"ai_short_reply_pattern_invalid"`); got != 1 {
+		t.Fatalf("invalid pattern warnings = %d, want 1; log=%s", got, log.String())
+	}
+	if err := mgr.Update(func(fc *config.FileConfig) error {
+		fc.Cfg.AIConfig.ShortReplyPattern = "^halo$"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := e.effectiveTuning()
+	b := e.effectiveTuning()
+	if a.shortReply == nil || a.shortReply != b.shortReply {
+		t.Fatal("compiled short-reply pattern was not reused from the cache")
 	}
 }
 

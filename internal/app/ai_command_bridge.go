@@ -75,7 +75,17 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	// answered with it. Explicit `.neko` and a user-picked chooser never reach
 	// this bridge.
 	if aiNekoRealCatQuery(req, aiTurnUserText(env)) {
-		return a.aiActionNoWork(ctx, dispatcher, env, "NekosAPI cuma punya gambar neko/anime, bukan kucing asli. Untuk kucing asli, pakai .openimg atau .gis ya.")
+		cmdPrefix := strings.TrimSpace(env.Prefix)
+		if cmdPrefix == "" && a.ConfigMgr != nil {
+			if snap := a.ConfigMgr.Snapshot(); snap != nil && len(snap.Cfg.Prefixes) > 0 {
+				cmdPrefix = strings.TrimSpace(snap.Cfg.Prefixes[0])
+			}
+		}
+		if cmdPrefix == "" {
+			cmdPrefix = "."
+		}
+		return a.aiActionNoWork(ctx, dispatcher, env,
+			"sumber itu cuma punya gambar neko/anime, bukan kucing asli. buat kucing asli, pakai "+cmdPrefix+"openimg atau "+cmdPrefix+"gis ya.")
 	}
 	if req.Output {
 		if outputs == nil || dispatcher.Reply == nil {

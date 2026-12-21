@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,13 +54,19 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 		}
 		arg := ""
 		submenu := false
+		page := 1
 		if len(cc.Envelope.Args) > 0 {
 			// v1 matches the category on the first token; --content may ride the
-			// same token ("umum --content") or follow it.
+			// same token ("umum --content") or follow it. --page=N navigates the
+			// bounded category picker.
 			fields := strings.Fields(cc.Envelope.Args[0])
 			for _, f := range append(fields, cc.Envelope.Args[1:]...) {
 				if f == "--content" {
 					submenu = true
+					continue
+				}
+				if n, ok := parseListPageArg(f); ok {
+					page = n
 					continue
 				}
 				if arg == "" {
@@ -81,9 +88,9 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			if !cc.IsOwner {
 				arg = dp.activeMenuType()
 			}
-			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, arg, categories)
+			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, arg, categories, page)
 		case arg == "":
-			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, dp.activeMenuType(), categories)
+			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, dp.activeMenuType(), categories, page)
 		}
 
 		filtered := make([]dispatch.CatalogEntry, 0, 1)
@@ -348,12 +355,12 @@ func unsupportedMenuVariant(variant string) string {
 // rides its body. Text is sent only when interactive delivery is unavailable,
 // construction fails before any send, or the server definitively rejects the
 // stanza. An ambiguous send error is returned without replaying the menu.
-func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, role, variant string, categories []dispatch.CatalogEntry) error {
+func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, role, variant string, categories []dispatch.CatalogEntry, page int) error {
 	summary := uiJoin(dp.menuHeaderCard(botName, cc.Envelope.PushName, role, prefix, categories),
 		renderMenuSummary(botName, cc.Envelope.PushName, role, prefix, categories))
 
 	if variant == "location" || variant == "interactive-product" || variant == "interactive-order" {
-		sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, summary, interactive.ListHeaderMedia{}, categories)
+		sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, summary, interactive.ListHeaderMedia{}, categories, page)
 		if err != nil {
 			return err
 		}
@@ -385,7 +392,7 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 				// body is a bare placeholder after it).
 				body = ""
 			}
-			sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, interactive.ListHeaderMedia{}, categories)
+			sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, interactive.ListHeaderMedia{}, categories, page)
 			if err != nil {
 				return err
 			}
@@ -412,7 +419,7 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 		if err := dp.replyMenuCatalogText(ctx, cc, summary); err != nil {
 			return err
 		}
-		_, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, "", interactive.ListHeaderMedia{}, categories)
+		_, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, "", interactive.ListHeaderMedia{}, categories, page)
 		return err
 	}
 
@@ -425,7 +432,7 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 			body = "Web: " + url + "\n" + body
 		}
 	}
-	sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, header, categories)
+	sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, header, categories, page)
 	if err != nil {
 		return err
 	}
@@ -592,6 +599,53 @@ func quoteParticipant(env ingest.Envelope) string {
 	return env.SenderJID
 }
 
+// menuPickerRow builds one category row: native list rows carry title+id only
+// (a description field would collapse the row into a divergent two-line entry).
+func menuPickerRow(prefix string, cat dispatch.CatalogEntry) interactive.ListRow {
+	return interactive.ListRow{
+		Title: listRowTitle(fmt.Sprintf("%s · %d", menuCategoryLabel(cat.Category), len(cat.Commands))),
+		RowID: prefix + "menu " + cat.Category,
+	}
+}
+
+// menuPickerRows returns the bounded rows for one category-picker page. A
+// short category list fits one page; larger lists paginate 8 content rows so
+// two navigation rows still keep the total within listMaxRows.
+func menuPickerRows(prefix, variant string, categories []dispatch.CatalogEntry, requestedPage int) ([]interactive.ListRow, int, int) {
+	total := len(categories)
+	if total <= listMaxRows {
+		rows := make([]interactive.ListRow, 0, total)
+		for _, cat := range categories {
+			rows = append(rows, menuPickerRow(prefix, cat))
+		}
+		return rows, 1, 1
+	}
+	pages := listPageCount(total, listPageRows)
+	page := clampListPage(requestedPage, pages)
+	start := (page - 1) * listPageRows
+	end := min(start+listPageRows, total)
+	rows := make([]interactive.ListRow, 0, end-start+2)
+	for _, cat := range categories[start:end] {
+		rows = append(rows, menuPickerRow(prefix, cat))
+	}
+	if variant == "" {
+		variant = "default"
+	}
+	if page > 1 {
+		rows = append(rows, interactive.ListRow{
+			Title: listRowTitle(fmt.Sprintf("Sebelumnya · %d/%d", page-1, pages)),
+			RowID: prefix + "menu " + variant + " --page=" + strconv.Itoa(page-1),
+		})
+	}
+	if page < pages {
+		rows = append(rows, interactive.ListRow{
+			Title: listRowTitle(fmt.Sprintf("Berikutnya · %d/%d", page+1, pages)),
+			RowID: prefix + "menu " + variant + " --page=" + strconv.Itoa(page+1),
+		})
+	}
+	return rows, page, pages
+}
+
 // menuInteractiveLeaf returns the interactive node whether the builder wrapped
 // it in a view-once envelope or not.
 func menuInteractiveLeaf(msg *waE2E.Message) *waE2E.InteractiveMessage {
@@ -606,23 +660,15 @@ func menuInteractiveLeaf(msg *waE2E.Message) *waE2E.InteractiveMessage {
 // delivery is unavailable or construction failed before any send, and
 // (true, err) for an ambiguous send error. A definitive server rejection also
 // returns (false, nil): that stanza was not delivered, so text fallback is safe.
-func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, variant, body string, header interactive.ListHeaderMedia, categories []dispatch.CatalogEntry) (bool, error) {
+func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, variant, body string, header interactive.ListHeaderMedia, categories []dispatch.CatalogEntry, requestedPage int) (bool, error) {
 	if dp.InteractiveSender == nil || len(categories) == 0 {
 		return false, nil
 	}
+	rows, _, _ := menuPickerRows(prefix, variant, categories, requestedPage)
 	section := interactive.ListSection{
 		Title:          "Menu",
 		HighlightLabel: fmt.Sprintf("%d KATEGORI", len(categories)),
-		Rows:           make([]interactive.ListRow, 0, len(categories)),
-	}
-	for _, cat := range categories {
-		// Native list rows carry title+id only. A description field makes
-		// WhatsApp collapse the row into a two-line entry; the v1 menu set it
-		// on some screens only, which is exactly the inconsistency v2 removes.
-		section.Rows = append(section.Rows, interactive.ListRow{
-			Title: fmt.Sprintf("%s · %d", menuCategoryLabel(cat.Category), len(cat.Commands)),
-			RowID: prefix + "menu " + cat.Category,
-		})
+		Rows:           rows,
 	}
 	var quickReplies []interactive.QuickReply
 	if _, ok := dp.Router.Lookup("owner"); ok {

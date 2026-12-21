@@ -12,17 +12,21 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	"go.mau.fi/whatsmeow"
 )
 
 const (
@@ -72,6 +76,30 @@ type aiOutputSection struct {
 	Rows  []aiOutputRow `json:"rows"`
 }
 
+// aiListChoice is one normalized selectable row kept for pagination and the
+// text fallback. title is also the semantic label for resume.
+type aiListChoice struct {
+	title, kind, query string
+}
+
+type aiListSection struct {
+	title string
+	rows  []aiListChoice
+}
+
+// aiListSpec is the immutable list state shared by every page-navigation token.
+type aiListSpec struct {
+	title, body, button, footer string
+	sections                    []aiListSection
+}
+
+type aiListPageRef struct {
+	spec *aiListSpec
+	page int
+}
+
+const aiListPageKind = "list_page"
+
 type aiOutputDelivery struct {
 	Offer     bool             `json:"offer"`
 	OfferText string           `json:"offerText"`
@@ -106,6 +134,7 @@ type aiPendingChoice struct {
 	exp                                     time.Time
 	text, fileName                          string
 	files                                   []aiOutputFile
+	listPage                                *aiListPageRef
 }
 
 type aiOutputFile struct {
@@ -224,7 +253,7 @@ func (o *AIOutputs) choiceActionID(env ingest.Envelope, token string) string {
 	return menuPrefix(env.Prefix) + command + " " + token
 }
 
-func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query string, text, fileName string, files []aiOutputFile) (string, error) {
+func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query string, text, fileName string, files []aiOutputFile, nav *aiListPageRef) (string, error) {
 	scope := confirmScope(env)
 	if scope == "" {
 		return "", &dispatch.UsageError{Message: "konteks chat/pengirim ga lengkap nih, pilihan AI ga bisa dibuat."}
@@ -246,7 +275,7 @@ func (o *AIOutputs) addPending(env ingest.Envelope, group, kind, label, query st
 	}
 	o.pending[token] = &aiPendingChoice{
 		token: token, scope: scope, kind: kind, label: label, query: query, group: group,
-		exp: now.Add(aiOutputChoiceTTL), text: text, fileName: fileName, files: files,
+		exp: now.Add(aiOutputChoiceTTL), text: text, fileName: fileName, files: files, listPage: nav,
 	}
 	o.mu.Unlock()
 	return token, nil
@@ -296,9 +325,172 @@ func (o *AIOutputs) sendButtons(ctx context.Context, env ingest.Envelope, text, 
 	return nil
 }
 
-func (o *AIOutputs) sendList(ctx context.Context, env ingest.Envelope, title, body, buttonText, footer string, sections []interactive.ListSection) error {
+func (o *AIOutputs) dropPendingGroup(group string) {
+	if group == "" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for token, choice := range o.pending {
+		if choice.group == group {
+			delete(o.pending, token)
+		}
+	}
+}
+
+func paginateAIListSections(sections []aiListSection) [][]aiListSection {
+	total := 0
+	for _, sec := range sections {
+		total += len(sec.rows)
+	}
+	if total <= listMaxRows {
+		return [][]aiListSection{sections}
+	}
+	pages := make([][]aiListSection, 0, listPageCount(total, listPageRows))
+	var cur []aiListSection
+	used := 0
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		pages = append(pages, cur)
+		cur = nil
+		used = 0
+	}
+	for _, sec := range sections {
+		for start := 0; start < len(sec.rows); start += listPageRows {
+			end := min(start+listPageRows, len(sec.rows))
+			chunk := aiListSection{title: sec.title, rows: sec.rows[start:end]}
+			if used+len(chunk.rows) > listPageRows {
+				flush()
+			}
+			cur = append(cur, chunk)
+			used += len(chunk.rows)
+		}
+	}
+	flush()
+	if len(pages) == 0 {
+		pages = [][]aiListSection{{}}
+	}
+	return pages
+}
+
+// uniqueListTitle clamps a display title and disambiguates rows that would
+// otherwise truncate to the same label.
+func uniqueListTitle(title string, used map[string]struct{}) string {
+	base := listRowTitle(title)
+	if base == "" {
+		base = "Pilihan"
+	}
+	if _, exists := used[base]; !exists {
+		used[base] = struct{}{}
+		return base
+	}
+	for n := 2; ; n++ {
+		suffix := fmt.Sprintf(" (%d)", n)
+		room := listMaxTitleRunes - utf8.RuneCountInString(suffix)
+		if room < 1 {
+			room = 1
+		}
+		runes := []rune(base)
+		if len(runes) > room {
+			runes = runes[:room]
+		}
+		candidate := string(runes) + suffix
+		if _, exists := used[candidate]; !exists {
+			used[candidate] = struct{}{}
+			return candidate
+		}
+	}
+}
+
+// renderAIListText builds the complete text list used when interactive list
+// delivery is unavailable, rejects the stanza, or cannot be constructed.
+func renderAIListText(spec *aiListSpec) string {
+	rows := make([]string, 0)
+	used := map[string]struct{}{}
+	for _, sec := range spec.sections {
+		if sec.title != "" {
+			rows = append(rows, sec.title)
+		}
+		for _, row := range sec.rows {
+			rows = append(rows, uiItem(uniqueListTitle(row.title, used)))
+		}
+	}
+	card := uiCard(fallback(spec.title, "PILIHAN"), rows...)
+	if body := strings.TrimSpace(spec.body); body != "" {
+		return body + "\n\n" + card
+	}
+	return card
+}
+
+// deliverListPage renders one bounded page of an AI list, registers its
+// one-shot pending choices and sends it. Every page holds at most 10 rows and
+// titles stay within 24 runes; navigation rows consume the same budget.
+func (o *AIOutputs) deliverListPage(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, spec *aiListSpec, requestedPage int) error {
+	pages := paginateAIListSections(spec.sections)
+	page := clampListPage(requestedPage, len(pages))
+	group, err := newOpaqueToken()
+	if err != nil {
+		return err
+	}
+	out := make([]interactive.ListSection, 0, len(pages[page-1])+1)
+	used := map[string]struct{}{}
+	for _, sec := range pages[page-1] {
+		listRows := make([]interactive.ListRow, 0, len(sec.rows))
+		for _, row := range sec.rows {
+			token, err := o.addPending(env, group, row.kind, row.title, row.query, "", "", nil, nil)
+			if err != nil {
+				o.dropPendingGroup(group)
+				return err
+			}
+			listRows = append(listRows, interactive.ListRow{Title: uniqueListTitle(row.title, used), RowID: token})
+		}
+		out = append(out, interactive.ListSection{Title: sec.title, Rows: listRows})
+	}
+	if len(pages) > 1 {
+		nav := make([]interactive.ListRow, 0, 2)
+		appendNav := func(target int) error {
+			label := fmt.Sprintf("Berikutnya · %d/%d", target, len(pages))
+			if target < page {
+				label = fmt.Sprintf("Sebelumnya · %d/%d", target, len(pages))
+			}
+			token, err := o.addPending(env, group, aiListPageKind, label, "", "", "", nil, &aiListPageRef{spec: spec, page: target})
+			if err != nil {
+				return err
+			}
+			nav = append(nav, interactive.ListRow{Title: uniqueListTitle(label, used), RowID: token})
+			return nil
+		}
+		if page > 1 {
+			if err := appendNav(page - 1); err != nil {
+				o.dropPendingGroup(group)
+				return err
+			}
+		}
+		if page < len(pages) {
+			if err := appendNav(page + 1); err != nil {
+				o.dropPendingGroup(group)
+				return err
+			}
+		}
+		if len(nav) > 0 {
+			out = append(out, interactive.ListSection{Title: "Halaman", Rows: nav})
+		}
+	}
+	sentInteractive, err := o.sendList(ctx, reply, env, spec.title, spec.body, spec.button, spec.footer, out, renderAIListText(spec))
+	if err != nil || !sentInteractive {
+		o.dropPendingGroup(group)
+	}
+	return err
+}
+
+// sendList delivers one interactive list. An absent adapter, a build failure
+// and a definitive server rejection fall back to the complete text list; an
+// ambiguous transport error keeps its cause and is never replayed as text.
+func (o *AIOutputs) sendList(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, title, body, buttonText, footer string, sections []interactive.ListSection, fallbackText string) (bool, error) {
 	if o.deps == nil || o.deps.InteractiveSender == nil {
-		return &dispatch.UsageError{Message: "pilihan interaktifnya belum siap nih."}
+		return false, o.replyText(ctx, reply, env, fallbackText)
 	}
 	actions := make([]interactive.ListSection, len(sections))
 	for i, section := range sections {
@@ -312,13 +504,17 @@ func (o *AIOutputs) sendList(ctx context.Context, env ingest.Envelope, title, bo
 	msg, err := interactive.BuildListMessageWithHeader(title, body, buttonText, footer,
 		interactive.ListHeaderMedia{}, actions, nil, nil, buttonText)
 	if err != nil {
-		return fmt.Errorf("ai output list: %w", err)
+		slog.Warn("ai_output_list_build_failed", "err", err.Error())
+		return false, o.replyText(ctx, reply, env, fallbackText)
 	}
 	dispatch.MarkNoRetry(ctx)
 	if err := o.deps.InteractiveSender.SendInteractive(ctx, env.ChatJID, msg); err != nil {
-		return fmt.Errorf("ai output list: %w", err)
+		if errors.Is(err, whatsmeow.ErrServerReturnedError) {
+			return false, o.replyText(ctx, reply, env, fallbackText)
+		}
+		return false, fmt.Errorf("ai output list: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 func (o *AIOutputs) replyText(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, text string) error {
@@ -371,7 +567,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		if err != nil {
 			return false, err
 		}
-		token, err := o.addPending(env, "", "ai_answer", "", "", state.text, state.fileName, files)
+		token, err := o.addPending(env, "", "ai_answer", "", "", state.text, state.fileName, files, nil)
 		if err != nil {
 			return false, err
 		}
@@ -423,7 +619,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 			if label == "" || len([]rune(label)) > 80 {
 				return false, &dispatch.UsageError{Message: "label tombol AI-nya ga valid nih."}
 			}
-			token, err := o.addPending(env, group, "semantic", label, cfg.Query, "", "", nil)
+			token, err := o.addPending(env, group, "semantic", label, cfg.Query, "", "", nil, nil)
 			if err != nil {
 				return false, err
 			}
@@ -450,18 +646,13 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		if o.resume == nil || len(sections) == 0 || len(sections) > 10 {
 			return false, &dispatch.UsageError{Message: "daftar pilihan AI-nya belum siap."}
 		}
-		out := make([]interactive.ListSection, 0, len(sections))
-		group, err := newOpaqueToken()
-		if err != nil {
-			return false, err
-		}
-		pendingGroup = group
+		normalized := make([]aiListSection, 0, len(sections))
 		rows := 0
 		for _, sec := range sections {
 			if strings.TrimSpace(sec.Title) == "" || len(sec.Rows) == 0 {
 				return false, &dispatch.UsageError{Message: "daftar pilihan AI-nya ga valid."}
 			}
-			listRows := make([]interactive.ListRow, 0, len(sec.Rows))
+			listRows := make([]aiListChoice, 0, len(sec.Rows))
 			for _, row := range sec.Rows {
 				label := strings.TrimSpace(row.Title)
 				if label == "" || len([]rune(label)) > 80 {
@@ -481,13 +672,9 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 				case "download_platform_list":
 					kind = "download_platform:" + strings.TrimPrefix(row.ID, "platform_")
 				}
-				token, err := o.addPending(env, group, kind, label, cfg.Query, "", "", nil)
-				if err != nil {
-					return false, err
-				}
-				listRows = append(listRows, interactive.ListRow{Title: label, RowID: token})
+				listRows = append(listRows, aiListChoice{title: label, kind: kind, query: cfg.Query})
 			}
-			out = append(out, interactive.ListSection{Title: sec.Title, Rows: listRows})
+			normalized = append(normalized, aiListSection{title: sec.Title, rows: listRows})
 		}
 		body := fallback(text, "Pilih dari menu:")
 		if cmd == "image_source_chooser" {
@@ -496,7 +683,8 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 				body = text
 			}
 		}
-		if err := o.sendList(ctx, env, cfg.Title, body, cfg.ButtonText, cfg.Footer, out); err != nil {
+		spec := &aiListSpec{title: cfg.Title, body: body, button: cfg.ButtonText, footer: cfg.Footer, sections: normalized}
+		if err := o.deliverListPage(ctx, reply, env, spec, 1); err != nil {
 			return true, err
 		}
 		return true, nil
@@ -513,7 +701,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		}
 		pendingGroup = group
 		for _, c := range choices {
-			token, err := o.addPending(env, group, c.kind, c.label, url, "", "", nil)
+			token, err := o.addPending(env, group, c.kind, c.label, url, "", "", nil, nil)
 			if err != nil {
 				return false, err
 			}
@@ -744,6 +932,13 @@ func (o *AIOutputs) choiceHandler() dispatch.HandlerFunc {
 		}
 		if suffix != "" {
 			return &dispatch.UsageError{Message: "pilihan AI-nya ga dikenal nih."}
+		}
+		if p.kind == aiListPageKind && p.listPage != nil {
+			if err := o.deliverListPage(ctx, cc.Reply, env, p.listPage.spec, p.listPage.page); err != nil {
+				return err
+			}
+			cc.MarkEffect()
+			return nil
 		}
 		if o.resume == nil {
 			return &dispatch.UsageError{Message: "pilihan AI-nya ga bisa dilanjutin nih."}

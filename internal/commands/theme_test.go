@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/buildinfo"
 	"github.com/imlangley/rhinzero-go/internal/config"
@@ -165,80 +166,101 @@ func TestMenuInteractiveFooterFallback(t *testing.T) {
 }
 
 // TestMenuInteractiveFullInventory pins the full registered inventory on the
-// native-flow list: 37 routes across exactly 6 categories, one row per route,
-// unique runnable ids — using the same RegisterAll wiring as boot (smoke
-// harness pattern), not the builtin-only test harness.
+// native-flow list: every visible category appears once across bounded pages,
+// each page stays within the row/title limits, and footer/buttons stay intact.
 func TestMenuInteractiveFullInventory(t *testing.T) {
 	sh := newSmokeHarness(t)
-	var sent *waE2E.Message
+	var sent []*waE2E.Message
 	sh.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
-		sent = msg
+		sent = append(sent, msg)
 		return nil
 	})
-	env := ingest.Envelope{
-		MessageID: "menu-inv-1", ChatJID: userJID, SenderJID: userJID,
-		Timestamp: time.Now(), Kind: ingest.KindMessage,
-		Prefix: ".", Command: "menu",
-	}
 	route, ok := sh.router.Lookup("menu")
 	if !ok {
 		t.Fatal("menu not registered in RegisterAll fixture")
 	}
-	cc := &dispatch.CommandContext{
-		Envelope: env, Timer: observability.StartTiming("menu", observability.ChatDM),
-		Reply: sh.media,
-	}
-	if err := route.Spec.Handler(context.Background(), cc); err != nil {
-		t.Fatal(err)
-	}
-	if sent == nil {
-		t.Fatal("RegisterAll menu did not send interactive list")
-	}
-	im := sent.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
-	var bp struct {
-		Sections []struct {
-			Title string `json:"title"`
-			Rows  []struct {
+	seen := make(map[string]bool)
+	nextArgs := []string(nil)
+	for page := 1; page <= 20; page++ {
+		env := ingest.Envelope{
+			MessageID: fmt.Sprintf("menu-inv-%d", page), ChatJID: userJID, SenderJID: userJID,
+			Timestamp: time.Now(), Kind: ingest.KindMessage,
+			Prefix: ".", Command: "menu", Args: nextArgs, RawArgs: strings.Join(nextArgs, " "),
+		}
+		cc := &dispatch.CommandContext{
+			Envelope: env, Timer: observability.StartTiming("menu", observability.ChatDM),
+			Reply: sh.media,
+		}
+		if err := route.Spec.Handler(context.Background(), cc); err != nil {
+			t.Fatal(err)
+		}
+		if len(sent) != page {
+			t.Fatalf("page %d sends = %d", page, len(sent))
+		}
+		msg := sent[page-1]
+		im := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+		buttons := im.GetNativeFlowMessage().GetButtons()
+		if len(buttons) != 4 || buttons[0].GetName() != "single_select" || buttons[1].GetName() != "single_select" ||
+			buttons[2].GetName() != "quick_reply" || buttons[3].GetName() != "quick_reply" {
+			t.Fatalf("native-flow buttons changed: %+v", buttons)
+		}
+		var bp struct {
+			Sections []struct {
 				Title string `json:"title"`
-				ID    string `json:"id"`
-			} `json:"rows"`
-		} `json:"sections"`
-	}
-	var sectionsJSON string
-	for _, btn := range im.GetNativeFlowMessage().GetButtons() {
-		if strings.Contains(btn.GetButtonParamsJSON(), `"sections"`) {
-			sectionsJSON = btn.GetButtonParamsJSON()
+				Rows  []struct {
+					Title string `json:"title"`
+					ID    string `json:"id"`
+				} `json:"rows"`
+			} `json:"sections"`
+		}
+		var sectionsJSON string
+		for _, btn := range buttons {
+			if strings.Contains(btn.GetButtonParamsJSON(), `"sections"`) {
+				sectionsJSON = btn.GetButtonParamsJSON()
+				break
+			}
+		}
+		if sectionsJSON == "" {
+			t.Fatal("menu has no sections payload")
+		}
+		if err := json.Unmarshal([]byte(sectionsJSON), &bp); err != nil {
+			t.Fatalf("decode menu params: %v", err)
+		}
+		if len(bp.Sections) != 1 {
+			t.Fatalf("menu sections = %d, want 1 category picker", len(bp.Sections))
+		}
+		total := 0
+		nextArgs = nil
+		for _, sec := range bp.Sections {
+			for _, row := range sec.Rows {
+				total++
+				if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
+					t.Fatalf("menu row %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
+				}
+				if strings.Contains(row.ID, "--page=") {
+					if strings.HasPrefix(row.Title, "Berikutnya") {
+						nextArgs = strings.Fields(strings.TrimPrefix(row.ID, "."))[1:]
+					}
+					continue
+				}
+				if !strings.HasPrefix(row.ID, ".menu ") || seen[row.ID] {
+					t.Fatalf("menu row not a unique category selector: %+v", row)
+				}
+				seen[row.ID] = true
+				if strings.TrimSpace(strings.TrimPrefix(row.ID, ".menu")) == "" {
+					t.Fatalf("row id %q names no category", row.ID)
+				}
+			}
+		}
+		if total > listMaxRows {
+			t.Fatalf("menu page %d rows = %d, max %d", page, total, listMaxRows)
+		}
+		if nextArgs == nil {
 			break
 		}
 	}
-	if sectionsJSON == "" {
-		t.Fatal("menu has no sections payload")
-	}
-	if err := json.Unmarshal([]byte(sectionsJSON), &bp); err != nil {
-		t.Fatalf("decode menu params: %v", err)
-	}
-	// Final UI mandate: one category picker section whose rows select a
-	// category (".menu <kategori>"), not one section per category. Every
-	// non-owner DM category registered in the router must appear.
-	if len(bp.Sections) != 1 {
-		t.Fatalf("menu sections = %d, want 1 category picker", len(bp.Sections))
-	}
-	seen := make(map[string]bool)
-	total := 0
-	for _, sec := range bp.Sections {
-		for _, row := range sec.Rows {
-			total++
-			if !strings.HasPrefix(row.ID, ".menu ") || seen[row.ID] {
-				t.Fatalf("menu row not a unique category selector: %+v", row)
-			}
-			seen[row.ID] = true
-			if strings.TrimSpace(strings.TrimPrefix(row.ID, ".menu")) == "" {
-				t.Fatalf("row id %q names no category", row.ID)
-			}
-		}
-	}
-	if want := len(visibleMenuCategories(sh.router, false, false)); total != want {
-		t.Fatalf("menu rows = %d, want %d visible router categories", total, want)
+	if want := len(visibleMenuCategories(sh.router, false, false)); len(seen) != want {
+		t.Fatalf("menu category rows across pages = %d, want %d visible router categories", len(seen), want)
 	}
 }
 

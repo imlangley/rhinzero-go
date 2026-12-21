@@ -67,6 +67,39 @@ func TestRhinAPIBabyInputCap(t *testing.T) {
 	}
 }
 
+func TestRhinAPIBabyInputErrorsStayUserSafe(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{"empty", nil},
+		{"oversize", make([]byte, media.MaxMediaToolBytes+1)},
+		{"not-image", []byte("bukan gambar")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateBabyInput(tc.data)
+			if err == nil {
+				t.Fatal("invalid baby input accepted")
+			}
+			for _, leak := range []string{"content-type", "unknown format", "byte", "16777217"} {
+				if strings.Contains(strings.ToLower(err.Error()), leak) {
+					t.Fatalf("validation error leaks %q: %q", leak, err.Error())
+				}
+			}
+			usage := babyInputUsage("pertamanya", err)
+			if !strings.HasPrefix(usage.Message, "gambar pertamanya ") {
+				t.Fatalf("usage message = %q", usage.Message)
+			}
+			for _, leak := range []string{"content-type", "unknown format", "byte", "16777217"} {
+				if strings.Contains(strings.ToLower(usage.Message), leak) {
+					t.Fatalf("usage error leaks %q: %q", leak, usage.Message)
+				}
+			}
+		})
+	}
+}
+
 func TestRhinAPICanvasStylesUniqueAndPaginated(t *testing.T) {
 	if len(canvasStyles) != 16 {
 		t.Fatalf("canvasStyles = %d, want 16 approved styles", len(canvasStyles))

@@ -1117,7 +1117,7 @@ func aiControlToken(env ingest.Envelope) (string, bool) {
 func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext, token string) error {
 	env := cc.Envelope
 	if token == "" {
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, d.aiInfoCard(env))
+		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, d.aiInfoCard(ctx, env))
 	}
 	// v1 ai.js:221: every group/private/all/partResponse scope is owner-only.
 	switch token {
@@ -1233,7 +1233,7 @@ func aiControlTarget(token string) string {
 // aiInfoCard renders the noarg card from LIVE fields only: global defaults,
 // the current chat's own toggle, and the real usage — never a capability that
 // is not wired.
-func (d *Deps) aiInfoCard(env ingest.Envelope) string {
+func (d *Deps) aiInfoCard(ctx context.Context, env ingest.Envelope) string {
 	prefix := menuPrefix(env.Prefix)
 	var snap *config.FileConfig
 	if d.Config != nil {
@@ -1251,10 +1251,10 @@ func (d *Deps) aiInfoCard(env ingest.Envelope) string {
 	}
 	if d.DB != nil {
 		if env.IsGroup {
-			if f, err := d.DB.GetGroupFeatures(context.Background(), env.ChatJID); err == nil {
+			if f, err := d.DB.GetGroupFeatures(ctx, env.ChatJID); err == nil {
 				rows = append(rows, uiFact("AI chat ini", groupAIState(f, snap)))
 			}
-		} else if on, set, err := d.DB.GetAIInteractiveOverride(context.Background(), env.SenderJID); err == nil && set {
+		} else if on, set, err := d.DB.GetAIInteractiveOverride(ctx, env.SenderJID); err == nil && set {
 			rows = append(rows, uiFact("AI chat ini", onOffLabel(on)+" (override)"))
 		}
 	}

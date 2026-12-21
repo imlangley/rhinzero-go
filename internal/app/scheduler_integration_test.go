@@ -224,11 +224,11 @@ func TestOwnerBypassesAutoAIGuard(t *testing.T) {
 		t.Fatalf("enable auto-AI + owner: %v", err)
 	}
 	guard := ingest.Envelope{ChatJID: "628222@s.whatsapp.net", SenderJID: "6281111111111@s.whatsapp.net", RawText: "kode OTP 123456 masuk"}
-	if !a.ResolveAutoAI(guard) {
+	if !a.ResolveAutoAI(context.Background(), guard) {
 		t.Fatal("owner's OTP-looking DM must bypass the auto-AI guard")
 	}
 	nonOwner := ingest.Envelope{ChatJID: "628222@s.whatsapp.net", SenderJID: "6289999999999@s.whatsapp.net", RawText: "kode OTP 123456 masuk"}
-	if a.ResolveAutoAI(nonOwner) {
+	if a.ResolveAutoAI(context.Background(), nonOwner) {
 		t.Fatal("a non-owner OTP-looking DM must be skipped")
 	}
 }

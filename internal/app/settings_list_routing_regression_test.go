@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -119,21 +120,42 @@ func TestSetListMediaMenuTapOpensCategory(t *testing.T) {
 				t.Fatalf(".set delivery interactive=%d text=%v", len(interactive.sent), replies.texts)
 			}
 			var rowID string
-			for _, row := range settingsListRows(t, interactive.sent[0]) {
-				if row.Title == "Media menu" {
-					rowID = row.ID
+			for page := 1; page <= 20 && rowID == ""; page++ {
+				var nextID string
+				for _, row := range settingsListRows(t, interactive.sent[len(interactive.sent)-1]) {
+					if row.Title == "Media menu" {
+						rowID = row.ID
+					}
+					if strings.HasPrefix(row.Title, "Berikutnya") {
+						nextID = row.ID
+					}
+				}
+				if rowID != "" || nextID == "" {
+					break
+				}
+				before := len(interactive.sent)
+				click := settingsSelection(event(fmt.Sprintf("set-page-%d", page), tc.chat, owner, ""), nextID, tc.nativeFlow)
+				if got := a.HandleInboundMessage(context.Background(), click); got != dispatch.ResultOK {
+					t.Fatalf(".set page %d dispatch = %v", page+1, got)
+				}
+				if len(interactive.sent) != before+1 {
+					t.Fatalf(".set page %d interactive=%d, want one page", page+1, len(interactive.sent)-before)
 				}
 			}
 			if !strings.HasSuffix(rowID, "set media") {
 				t.Fatalf("Media menu row id = %q, want the media category target", rowID)
 			}
+			if len(replies.texts) != 0 {
+				t.Fatalf("pagination sent a text bubble: %v", replies.texts)
+			}
 
+			beforeTap := len(interactive.sent)
 			click := settingsSelection(event("set-media-tap", tc.chat, owner, ""), rowID, tc.nativeFlow)
 			if got := a.HandleInboundMessage(context.Background(), click); got != dispatch.ResultOK {
 				t.Fatalf("Media menu tap dispatch = %v", got)
 			}
-			if len(interactive.sent) != 2 {
-				t.Fatalf("tap delivery interactive=%d, want one category card", len(interactive.sent))
+			if len(interactive.sent) != beforeTap+1 {
+				t.Fatalf("tap delivery interactive=%d, want one category card", len(interactive.sent)-beforeTap)
 			}
 			if len(replies.texts) != 0 {
 				t.Fatalf("tap sent a second text bubble: %v", replies.texts)
@@ -146,13 +168,14 @@ func TestSetListMediaMenuTapOpensCategory(t *testing.T) {
 			}
 
 			// Control: typed `.set media` reaches the same view.
+			beforeDirect := len(interactive.sent)
 			if got := a.HandleInboundMessage(context.Background(), event("set-media-direct", tc.chat, owner, ".set media")); got != dispatch.ResultOK {
 				t.Fatalf("direct .set media dispatch = %v", got)
 			}
-			if len(interactive.sent) != 3 {
-				t.Fatalf("direct .set media interactive=%d", len(interactive.sent))
+			if len(interactive.sent) != beforeDirect+1 {
+				t.Fatalf("direct .set media interactive=%d", len(interactive.sent)-beforeDirect)
 			}
-			tapped, direct := interactive.sent[1], interactive.sent[2]
+			tapped, direct := interactive.sent[beforeTap], interactive.sent[beforeDirect]
 			if settingsListBody(t, tapped) != settingsListBody(t, direct) {
 				t.Fatalf("tap body %q != .set media body %q", settingsListBody(t, tapped), settingsListBody(t, direct))
 			}

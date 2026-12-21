@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -81,12 +82,14 @@ func TestSetBatchShowsChoicesAndPersists(t *testing.T) {
 	if len(sent) != 2 || len(h.msgr.replies) != 1 {
 		t.Fatalf("media category deliveries: interactive=%d text=%v", len(sent), h.msgr.replies)
 	}
-	var mediaRows []string
-	for _, row := range decodeList(t, sent[1]).Sections[0].Rows {
-		mediaRows = append(mediaRows, row.Title)
+	body := menuInteractive(sent[1]).GetBody().GetText()
+	if !strings.Contains(body, "Tampilan banyak media") || !strings.Contains(body, "Album") {
+		t.Fatalf("media category body missing current mode: %q", body)
 	}
-	if out := strings.Join(mediaRows, "\n"); !strings.Contains(out, "Tampilan banyak media · Album") {
-		t.Fatalf("media category missing current mode: %q", out)
+	for _, row := range decodeList(t, sent[1]).Sections[0].Rows {
+		if utf8.RuneCountInString(row.Title) > listMaxTitleRunes {
+			t.Fatalf("media category row %q exceeds %d runes", row.Title, listMaxTitleRunes)
+		}
 	}
 }
 

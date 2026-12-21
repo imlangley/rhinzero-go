@@ -53,6 +53,24 @@ func TestOpenTwiceMigrationIdempotent(t *testing.T) {
 	}
 }
 
+func TestWriteTxPreservesOriginalAndRollbackErrors(t *testing.T) {
+	db := newTestDB(t)
+	origErr := errors.New("synthetic tx failure")
+	got := db.WriteTx(context.Background(), func(tx *sql.Tx) error {
+		// End the transaction early so the rollback fails too.
+		if err := tx.Rollback(); err != nil {
+			return err
+		}
+		return origErr
+	})
+	if !errors.Is(got, origErr) {
+		t.Fatalf("WriteTx error %v does not wrap the original failure", got)
+	}
+	if !errors.Is(got, sql.ErrTxDone) {
+		t.Fatalf("WriteTx error %v does not wrap the rollback failure", got)
+	}
+}
+
 func TestLaterMigrationsApplyOnceToExistingVersionSixDB(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "app.sqlite")

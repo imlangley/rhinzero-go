@@ -570,16 +570,16 @@ func TestHandleInboundMessageAutoAI(t *testing.T) {
 	sender := "6281111111111@s.whatsapp.net"
 
 	env := ingest.Envelope{ChatJID: chat, SenderJID: sender}
-	if !a.ResolveAutoAI(env) {
+	if !a.ResolveAutoAI(context.Background(), env) {
 		t.Fatal("ResolveAutoAI should be true for private DM with ai_interactive.private on")
 	}
 	env.IsGroup = true
-	if a.ResolveAutoAI(env) {
+	if a.ResolveAutoAI(context.Background(), env) {
 		t.Fatal("ResolveAutoAI must be false for groups")
 	}
 	env.IsGroup = false
 	env.Command = "menu"
-	if a.ResolveAutoAI(env) {
+	if a.ResolveAutoAI(context.Background(), env) {
 		t.Fatal("ResolveAutoAI must be false for explicit commands")
 	}
 

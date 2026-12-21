@@ -70,6 +70,86 @@ func fullInventoryHarness(t *testing.T) *harness {
 	return h
 }
 
+// TestMenuPickerPagesStayWithinListBounds proves the live category picker
+// pages at the WhatsApp row bound: every page stays within 10 rows and 24-rune
+// row titles, navigation targets real routes, and every category is reachable.
+func TestMenuPickerPagesStayWithinListBounds(t *testing.T) {
+	h := fullInventoryHarness(t)
+	var sent []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		return nil
+	})
+	if err := invokeUX(t, h, uxEnvelope("menu"), true); err != nil {
+		t.Fatal(err)
+	}
+	categories := visibleMenuCategories(h.router, true, false)
+	if len(categories) <= listMaxRows {
+		t.Fatalf("menu fixture categories = %d, need >%d to exercise pagination", len(categories), listMaxRows)
+	}
+	seen := map[string]bool{}
+	nextArgs := []string(nil)
+	for page := 1; page <= len(categories)+1; page++ {
+		if page > 1 {
+			env := uxEnvelope("menu")
+			env.Args = nextArgs
+			env.RawArgs = strings.Join(nextArgs, " ")
+			if err := invokeUX(t, h, env, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(sent) != page {
+			t.Fatalf("page %d sends = %d", page, len(sent))
+		}
+		payload := decodeList(t, sent[page-1])
+		rows := 0
+		nextArgs = nil
+		for _, sec := range payload.Sections {
+			for _, row := range sec.Rows {
+				rows++
+				if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
+					t.Fatalf("menu row %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
+				}
+				if row.Description != nil {
+					t.Fatalf("menu row %q carries a description", row.ID)
+				}
+				fields := strings.Fields(strings.TrimPrefix(row.ID, "!"))
+				if len(fields) == 0 {
+					t.Fatalf("menu row id %q is empty", row.ID)
+				}
+				if _, ok := h.router.Lookup(fields[0]); !ok {
+					t.Fatalf("menu row %q target %q is not registered", row.ID, fields[0])
+				}
+				hasPage := false
+				for _, f := range fields[1:] {
+					if strings.HasPrefix(f, "--page=") {
+						hasPage = true
+					}
+				}
+				if hasPage {
+					if strings.HasPrefix(row.Title, "Berikutnya") {
+						nextArgs = fields[1:]
+					}
+					continue
+				}
+				if seen[row.ID] {
+					t.Fatalf("menu row %q repeated across pages", row.ID)
+				}
+				seen[row.ID] = true
+			}
+		}
+		if rows > listMaxRows {
+			t.Fatalf("menu page %d rows = %d, max %d", page, rows, listMaxRows)
+		}
+		if nextArgs == nil {
+			break
+		}
+	}
+	if len(seen) != len(categories) {
+		t.Fatalf("menu category rows across pages = %d, want %d", len(seen), len(categories))
+	}
+}
+
 func fullMenuAliases() []ingest.Envelope {
 	return []ingest.Envelope{
 		uxEnvelope("allmenu"),

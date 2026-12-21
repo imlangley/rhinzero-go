@@ -700,7 +700,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// interactive.js:1205), so an eligible DM keeps its prose text until the
 	// post-ingress cap check below rather than becoming an ordinary AI turn.
 	offlineCandidate := a.offlineCandidate(env)
-	if env.Command == "" && !offlineCandidate && !stickerReply && a.ResolveAutoAI(env) {
+	if env.Command == "" && !offlineCandidate && !stickerReply && a.ResolveAutoAI(ctx, env) {
 		autoAI = true
 		env.Command = "rhin"
 		env.RawArgs = strings.TrimSpace(env.RawText)
@@ -2315,7 +2315,7 @@ func jidUserPart(jid string) string {
 // routes the frame — the bot's nickname as a prefix, a bot mention, or a reply
 // to the bot. An untriggered group frame is NOT a ghost AI turn; it falls
 // through to moderation/AFK instead.
-func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
+func (a *App) ResolveAutoAI(ctx context.Context, env ingest.Envelope) bool {
 	if env.Command != "" {
 		return false
 	}
@@ -2329,7 +2329,7 @@ func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
 	isOwner := owner != nil && owner(env.SenderJID, env.SenderLID)
 
 	if env.IsGroup {
-		return a.resolveGroupAutoAI(env, cfg, isOwner)
+		return a.resolveGroupAutoAI(ctx, env, cfg, isOwner)
 	}
 	// A validated PN sender may carry an explicit `.on/.off ai` override in
 	// their own profile; unset inherits the configured default. A LID-only
@@ -2337,7 +2337,7 @@ func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
 	// profile fails closed instead of guessing.
 	enabled := cfg.Cfg.AIInteractive.Private
 	if key, ok := credits.PhoneUserJID(env.SenderJID); ok && a.Store != nil {
-		v, set, err := a.Store.GetAIInteractiveOverride(context.Background(), key)
+		v, set, err := a.Store.GetAIInteractiveOverride(ctx, key)
 		if err != nil {
 			return false
 		}
@@ -2359,8 +2359,8 @@ func (a *App) ResolveAutoAI(env ingest.Envelope) bool {
 // resolveGroupAutoAI implements the group branch of ResolveAutoAI with the real
 // per-group toggle and trigger (see ResolveAutoAI). Never leaks private fields:
 // it only reads the public nickname and the frame's own mention/quote.
-func (a *App) resolveGroupAutoAI(env ingest.Envelope, snap *config.FileConfig, isOwner bool) bool {
-	features, err := a.Store.GetGroupFeatures(context.Background(), env.ChatJID)
+func (a *App) resolveGroupAutoAI(ctx context.Context, env ingest.Envelope, snap *config.FileConfig, isOwner bool) bool {
+	features, err := a.Store.GetGroupFeatures(ctx, env.ChatJID)
 	if err != nil {
 		// Corrupt/unreadable state: fail closed, never a ghost AI turn.
 		a.Logger.Warn("group_features_load_failed", "err", err)

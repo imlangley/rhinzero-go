@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -117,6 +120,150 @@ func TestAIParityOutputOversizedAnswerNeverTruncated(t *testing.T) {
 	if !errors.As(err, &usage) || len(*sent) != 0 || len(o.pending) != 0 {
 		t.Fatalf("oversized answer silently accepted: err=%v sends=%d pending=%d", err, len(*sent), len(o.pending))
 	}
+}
+
+func TestAIOutputListPagesRespectBounds(t *testing.T) {
+	h, o, sent, _ := outputHarness(t)
+	prefix := strings.Repeat("x", 30)
+	rows := make([]aiOutputRow, 0, 12)
+	for i := 0; i < 12; i++ {
+		rows = append(rows, aiOutputRow{Title: fmt.Sprintf("%s%02d", prefix, i), ID: fmt.Sprintf("id%d", i)})
+	}
+	cfg, _ := json.Marshal(aiOutputCfg{Sections: []aiOutputSection{{Title: "Pilihan", Rows: rows}}})
+	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*sent) != 1 {
+		t.Fatalf("first list sends = %d", len(*sent))
+	}
+	contentRows := 0
+	nextID := ""
+	for page := 0; page < 2; page++ {
+		msg := (*sent)[page]
+		payload := decodeList(t, msg)
+		rowCount := 0
+		titles := map[string]bool{}
+		for _, sec := range payload.Sections {
+			for _, row := range sec.Rows {
+				rowCount++
+				if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
+					t.Fatalf("row title %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
+				}
+				if titles[row.Title] {
+					t.Fatalf("duplicate row title on page %d: %q", page+1, row.Title)
+				}
+				titles[row.Title] = true
+				switch {
+				case strings.HasPrefix(row.Title, "Berikutnya"):
+					nextID = row.ID
+				case strings.HasPrefix(row.Title, "Sebelumnya"):
+				default:
+					contentRows++
+				}
+			}
+		}
+		if rowCount > listMaxRows {
+			t.Fatalf("page %d rows = %d, max %d", page+1, rowCount, listMaxRows)
+		}
+		if page == 0 {
+			if nextID == "" {
+				t.Fatal("first page lacks a next-page row")
+			}
+			if err := clickChoice(t, h, nextID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if contentRows != len(rows) {
+		t.Fatalf("content rows across pages = %d, want %d", contentRows, len(rows))
+	}
+}
+
+func TestAIOutputDownloadPlatformListPaginatesWithinBounds(t *testing.T) {
+	h, o, sent, _ := outputHarness(t)
+	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "download_platform_list", Msg: "pilih"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*sent) != 1 {
+		t.Fatalf("first list sends = %d", len(*sent))
+	}
+	seen := map[string]bool{}
+	content := 0
+	for page := 0; page < 2; page++ {
+		payload := decodeList(t, (*sent)[page])
+		rows := 0
+		nextID := ""
+		for _, sec := range payload.Sections {
+			for _, row := range sec.Rows {
+				rows++
+				if utf8.RuneCountInString(row.Title) > listMaxTitleRunes {
+					t.Fatalf("row title %q exceeds %d runes", row.Title, listMaxTitleRunes)
+				}
+				switch {
+				case strings.HasPrefix(row.Title, "Berikutnya"):
+					nextID = row.ID
+				case strings.HasPrefix(row.Title, "Sebelumnya"):
+				default:
+					content++
+					if seen[row.Title] {
+						t.Fatalf("duplicate platform row %q", row.Title)
+					}
+					seen[row.Title] = true
+				}
+			}
+		}
+		if rows > listMaxRows {
+			t.Fatalf("page %d rows = %d, max %d", page+1, rows, listMaxRows)
+		}
+		if page == 0 {
+			if nextID == "" {
+				t.Fatal("first page lacks a next-page row")
+			}
+			if err := clickChoice(t, h, nextID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if content != 13 {
+		t.Fatalf("platform rows across pages = %d, want 13", content)
+	}
+}
+
+func TestAIOutputSendListTextFallback(t *testing.T) {
+	t.Run("definitive rejection", func(t *testing.T) {
+		h, o, sent, _ := outputHarness(t)
+		h.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
+			return whatsmeow.ErrServerReturnedError
+		})
+		cfg, _ := json.Marshal(aiOutputCfg{Sections: []aiOutputSection{{
+			Title: "Menu", Rows: []aiOutputRow{{Title: "Ya", ID: "yes"}, {Title: "Tidak", ID: "no"}},
+		}}})
+		if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); err != nil {
+			t.Fatal(err)
+		}
+		if len(*sent) != 0 {
+			t.Fatalf("interactive sends after definitive rejection = %d", len(*sent))
+		}
+		if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "Ya") || !strings.Contains(h.msgr.replies[0], "Tidak") {
+			t.Fatalf("text fallback = %v", h.msgr.replies)
+		}
+		o.mu.Lock()
+		left := len(o.pending)
+		o.mu.Unlock()
+		if left != 0 {
+			t.Fatalf("pending choices left after fallback = %d", left)
+		}
+	})
+	t.Run("build failure", func(t *testing.T) {
+		h, o, _, _ := outputHarness(t)
+		ok, err := o.sendList(context.Background(), h.msgr, uxEnvelope("rhin"), "Judul", "body", "Pilih", "", nil, "daftar teks lengkap")
+		if err != nil || ok {
+			t.Fatalf("sendList = %v/%v, want fallback text", ok, err)
+		}
+		if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "daftar teks lengkap") {
+			t.Fatalf("text fallback = %v", h.msgr.replies)
+		}
+	})
 }
 
 func TestAIParityOutputButtonsOpaqueAndOneShot(t *testing.T) {
@@ -390,7 +537,7 @@ func TestAIParityOutputInvalidAndExpired(t *testing.T) {
 		t.Fatalf("unknown output = %v", err)
 	}
 	// Expired token is a no-work, and cancellation never reaches the provider.
-	token, err := o.addPending(uxEnvelope("rhin"), "g1", "semantic", "label", "", "", "", nil)
+	token, err := o.addPending(uxEnvelope("rhin"), "g1", "semantic", "label", "", "", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

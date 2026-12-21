@@ -49,6 +49,11 @@ type Engine struct {
 	// the mutex covers shared engines. SQL rows are never expired by this state.
 	compactionMu       sync.Mutex
 	compactionCooldown map[string]int64
+	// shortReplyCache memoizes compiled ShortReplyPattern regexes by pattern
+	// string; shortReplyWarned keeps invalid-pattern warnings to one per value.
+	shortReplyMu     sync.Mutex
+	shortReplyCache  map[string]*regexp.Regexp
+	shortReplyWarned map[string]struct{}
 }
 
 // TurnRequest is one user turn. ChatJID and SenderJID are canonical,
@@ -157,10 +162,7 @@ func (e *Engine) effectiveTuning() effectiveAITuning {
 		}
 	}
 	pattern := cfg.ShortReplyPattern
-	var short *regexp.Regexp
-	if pattern != "" && len(pattern) <= 2048 {
-		short, _ = regexp.Compile("(?i)" + pattern)
-	}
+	short := e.shortReply(pattern)
 	rounds := e.Config.MaxToolRounds
 	if cfg.MaxToolRounds > 0 {
 		rounds = cfg.MaxToolRounds
@@ -177,6 +179,38 @@ func (e *Engine) effectiveTuning() effectiveAITuning {
 			KeepRecentMessages: cfg.RecentMessagesAfterCompact,
 		},
 	}
+}
+
+// shortReply returns the cached compiled ShortReplyPattern (nil when unset or
+// invalid). Invalid patterns fall back to default and warn once per distinct
+// value instead of recompiling or re-logging every turn.
+func (e *Engine) shortReply(pattern string) *regexp.Regexp {
+	if pattern == "" || len(pattern) > 2048 {
+		return nil
+	}
+	e.shortReplyMu.Lock()
+	defer e.shortReplyMu.Unlock()
+	if e.shortReplyCache == nil {
+		e.shortReplyCache = make(map[string]*regexp.Regexp)
+		e.shortReplyWarned = make(map[string]struct{})
+	}
+	if re, ok := e.shortReplyCache[pattern]; ok {
+		return re
+	}
+	re, err := regexp.Compile("(?i)" + pattern)
+	if err != nil {
+		re = nil
+		if _, warned := e.shortReplyWarned[pattern]; !warned {
+			e.shortReplyWarned[pattern] = struct{}{}
+			logger := e.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("ai_short_reply_pattern_invalid", "err", err.Error())
+		}
+	}
+	e.shortReplyCache[pattern] = re
+	return re
 }
 
 // QuotedContext is one replied-to bubble for prompt attribution.

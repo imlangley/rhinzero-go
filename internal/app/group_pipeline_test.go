@@ -485,23 +485,23 @@ func TestGroupAutoAIGate(t *testing.T) {
 	sender := "6281111111111@s.whatsapp.net"
 
 	// Global off, per-group unset: no trigger, no route.
-	if a.ResolveAutoAI(ingest.Envelope{ChatJID: chat, SenderJID: sender, IsGroup: true, RawText: "rhin halo"}) {
+	if a.ResolveAutoAI(ctx, ingest.Envelope{ChatJID: chat, SenderJID: sender, IsGroup: true, RawText: "rhin halo"}) {
 		t.Fatal("group auto-AI must be off by default")
 	}
 	// Per-group toggle ON but no trigger: still no route (no ghost).
 	if err := a.Store.SetGroupFeature(ctx, chat, func(f *store.GroupFeatures) { b := true; f.AIInteractive = &b }); err != nil {
 		t.Fatal(err)
 	}
-	if a.ResolveAutoAI(ingest.Envelope{ChatJID: chat, SenderJID: sender, IsGroup: true, RawText: "halo biasa"}) {
+	if a.ResolveAutoAI(ctx, ingest.Envelope{ChatJID: chat, SenderJID: sender, IsGroup: true, RawText: "halo biasa"}) {
 		t.Fatal("an untriggered group frame must not route to AI")
 	}
 	// Trigger: the bot's nickname prefix now routes it.
-	if !a.ResolveAutoAI(ingest.Envelope{ChatJID: chat, SenderJID: sender, IsGroup: true, RawText: "rhin halo"}) {
+	if !a.ResolveAutoAI(ctx, ingest.Envelope{ChatJID: chat, SenderJID: sender, IsGroup: true, RawText: "rhin halo"}) {
 		t.Fatal("nickname prefix must trigger group auto-AI when the group toggle is on")
 	}
 
 	// A mention of the bot also triggers.
-	if !a.ResolveAutoAI(ingest.Envelope{
+	if !a.ResolveAutoAI(ctx, ingest.Envelope{
 		ChatJID: chat, SenderJID: sender, IsGroup: true, RawText: "hey bot",
 		MentionedJIDs: []string{a.pending.cmdDeps.BotJID},
 	}) {
@@ -523,17 +523,17 @@ func TestPrivateAutoAIOverride(t *testing.T) {
 	}
 
 	// Global default is OFF and nobody has an override: no route.
-	if a.ResolveAutoAI(dm(alice, "halo")) {
+	if a.ResolveAutoAI(ctx, dm(alice, "halo")) {
 		t.Fatal("private auto-AI must be off by default")
 	}
 	// Alice opts in: only alice routes.
 	if err := a.Store.SetAIInteractiveOverride(ctx, alice, true); err != nil {
 		t.Fatal(err)
 	}
-	if !a.ResolveAutoAI(dm(alice, "halo")) {
+	if !a.ResolveAutoAI(ctx, dm(alice, "halo")) {
 		t.Fatal("alice's explicit .on ai must route her DM")
 	}
-	if a.ResolveAutoAI(dm(bob, "halo")) {
+	if a.ResolveAutoAI(ctx, dm(bob, "halo")) {
 		t.Fatal("bob must not inherit alice's override")
 	}
 	// Explicit off beats a global ON.
@@ -543,18 +543,49 @@ func TestPrivateAutoAIOverride(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !a.ResolveAutoAI(dm(bob, "halo")) {
+	if !a.ResolveAutoAI(ctx, dm(bob, "halo")) {
 		t.Fatal("unset user must inherit global ON")
 	}
 	if err := a.Store.SetAIInteractiveOverride(ctx, alice, false); err != nil {
 		t.Fatal(err)
 	}
-	if a.ResolveAutoAI(dm(alice, "halo")) {
+	if a.ResolveAutoAI(ctx, dm(alice, "halo")) {
 		t.Fatal("explicit .off ai must override global ON")
 	}
 	// LID-only sender has no trusted PN key: inherits global, never digit-matched.
-	if !a.ResolveAutoAI(ingest.Envelope{ChatJID: "123@lid", SenderJID: "999@lid", RawText: "halo"}) {
+	if !a.ResolveAutoAI(ctx, ingest.Envelope{ChatJID: "123@lid", SenderJID: "999@lid", RawText: "halo"}) {
 		t.Fatal("LID-only sender must inherit the global default (ON)")
+	}
+}
+
+// TestAutoAIPropagatesCancelledContext proves the request-path store reads
+// honor the caller context instead of context.Background().
+func TestAutoAIPropagatesCancelledContext(t *testing.T) {
+	a, _ := e2eApp(t)
+	ctx := context.Background()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	const alice = "6281" + "1111" + "1111@s.whatsapp.net"
+	dm := ingest.Envelope{ChatJID: alice, SenderJID: alice, RawText: "halo"}
+	if err := a.Store.SetAIInteractiveOverride(ctx, alice, true); err != nil {
+		t.Fatal(err)
+	}
+	if !a.ResolveAutoAI(ctx, dm) {
+		t.Fatal("override should route with a live context")
+	}
+	if a.ResolveAutoAI(cancelled, dm) {
+		t.Fatal("cancelled context was not propagated to the override read")
+	}
+	group := "120363021212121299@g.us"
+	if err := a.Store.SetGroupFeature(ctx, group, func(f *store.GroupFeatures) { b := true; f.AIInteractive = &b }); err != nil {
+		t.Fatal(err)
+	}
+	groupEnv := ingest.Envelope{ChatJID: group, SenderJID: alice, IsGroup: true, RawText: "rhin halo"}
+	if !a.ResolveAutoAI(ctx, groupEnv) {
+		t.Fatal("group toggle should route with a live context")
+	}
+	if a.ResolveAutoAI(cancelled, groupEnv) {
+		t.Fatal("cancelled context was not propagated to the group features read")
 	}
 }
 

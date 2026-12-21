@@ -220,7 +220,7 @@ func (db *DB) WriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	}
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
-			return fmt.Errorf("store: tx: %v (rollback: %w)", err, rbErr)
+			return fmt.Errorf("store: tx: %w (rollback: %w)", err, rbErr)
 		}
 		return err
 	}

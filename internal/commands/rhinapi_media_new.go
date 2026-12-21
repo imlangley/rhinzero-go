@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
@@ -302,10 +303,10 @@ func (m *rhinapiNewMedia) babyCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: babyUsage}
 		}
 		if size := env.Media.Size; size > uint64(media.MaxMediaToolBytes) {
-			return &dispatch.UsageError{Message: media.SizeHint(size, media.MaxMediaToolBytes)}
+			return babyTooLargeUsage("pertamanya")
 		}
 		if size := env.Quoted.Media.Size; size > uint64(media.MaxMediaToolBytes) {
-			return &dispatch.UsageError{Message: media.SizeHint(size, media.MaxMediaToolBytes)}
+			return babyTooLargeUsage("keduanya")
 		}
 		// Both image leaves must resolve to different inbound messages; do not
 		// let a self-quote satisfy the two-image operation.
@@ -317,7 +318,7 @@ func (m *rhinapiNewMedia) babyCmd() dispatch.HandlerFunc {
 			return mediaToolProviderFailed(cc, "baby attached download", err)
 		}
 		if err := validateBabyInput(attached); err != nil {
-			return &dispatch.UsageError{Message: "gambar pertamanya ga bisa dipakai nih: " + err.Error()}
+			return babyInputUsage("pertamanya", err)
 		}
 		quotedEnv := env
 		quotedEnv.Raw = nil
@@ -327,7 +328,7 @@ func (m *rhinapiNewMedia) babyCmd() dispatch.HandlerFunc {
 			return mediaToolProviderFailed(cc, "baby quoted download", err)
 		}
 		if err := validateBabyInput(quoted); err != nil {
-			return &dispatch.UsageError{Message: "gambar keduanya ga bisa dipakai nih: " + err.Error()}
+			return babyInputUsage("keduanya", err)
 		}
 		cc.MarkNoRetry()
 		first, err := rhinAPIUpload(ctx, m.deps, attached)
@@ -358,16 +359,40 @@ func babyGenderAllowed(v string) bool {
 	return false
 }
 
+// babyInputError keeps user-facing text free of decoder/content-type details
+// while retaining the raw cause for structured logs only.
+type babyInputError struct {
+	msg   string
+	cause error
+}
+
+func (e *babyInputError) Error() string { return e.msg }
+func (e *babyInputError) Unwrap() error { return e.cause }
+
+func babyTooLargeUsage(which string) *dispatch.UsageError {
+	return &dispatch.UsageError{Message: fmt.Sprintf("gambar %s kegedean nih, maksimal %d MB.", which, media.MaxMediaToolBytes>>20)}
+}
+
+func babyInputUsage(which string, err error) *dispatch.UsageError {
+	if cause := errors.Unwrap(err); cause != nil {
+		slog.Warn("baby_input_invalid", "which", which, "err", cause.Error())
+	}
+	return &dispatch.UsageError{Message: "gambar " + which + " " + err.Error()}
+}
+
 // validateBabyInput caps one staged image at the local tool limit and checks it
 // is a decodable image before any upload.
 func validateBabyInput(data []byte) error {
 	if len(data) == 0 {
-		return errors.New("gambar kosong")
+		return &babyInputError{msg: "kosong nih, kirim ulang gambarnya ya."}
 	}
 	if int64(len(data)) > media.MaxMediaToolBytes {
-		return fmt.Errorf("gambar terlalu besar (%d byte; maks %d)", len(data), media.MaxMediaToolBytes)
+		return &babyInputError{msg: fmt.Sprintf("kegedean nih, maksimal %d MB.", media.MaxMediaToolBytes>>20)}
 	}
-	return validateImageBytes(data)
+	if err := validateImageBytes(data); err != nil {
+		return &babyInputError{msg: "ga bisa dibaca nih, coba pakai gambar lain ya.", cause: err}
+	}
+	return nil
 }
 
 // compressVideoCmd POSTs the raw bounded video bytes to ai.video-compress.
