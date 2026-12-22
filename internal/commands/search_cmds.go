@@ -939,7 +939,7 @@ func (sc *searchCmds) sendSearchPager(ctx context.Context, cc *dispatch.CommandC
 
 // imageResults is the shared body for the plain image providers.
 func (sc *searchCmds) imageResults(
-	ctx context.Context, cc *dispatch.CommandContext, title, usageText string,
+	ctx context.Context, cc *dispatch.CommandContext, title string, usage func(prefix string) string,
 	fetch func(context.Context, search.Args) ([]search.Result, error),
 ) error {
 	if !sc.ready() {
@@ -947,7 +947,7 @@ func (sc *searchCmds) imageResults(
 	}
 	args := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 	if args.Text == "" {
-		return &dispatch.UsageError{Message: usageText}
+		return &dispatch.UsageError{Message: usage(menuPrefix(cc.Envelope.Prefix))}
 	}
 	results, err := fetch(ctx, args.Args())
 	if err != nil {
@@ -1117,10 +1117,11 @@ func (sc *searchCmds) sendImageBatchWithStyle(
 // ── .pin / .pinterest / .pinterestsearch ───────────────────────────────────
 
 func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
-	usageText := searchUsage("cari gambar pinterest",
-		".pinterest [kata kunci]",
-		".pin [kata kunci] --geser 10 --page 2")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usageText := searchUsage("cari gambar pinterest",
+			prefix+"pinterest [kata kunci]",
+			prefix+"pin [kata kunci] --geser 10 --page 2")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1190,10 +1191,11 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 // Deps.stickerMetadata() (『 R 』 pack + publisher) so every sticker the bot
 // emits carries one watermark.
 func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
-	usageText := searchUsage("ubah hasil pinterest jadi sticker",
-		".pinsticker [kata kunci]",
-		".pinstik [kata kunci]")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usageText := searchUsage("ubah hasil pinterest jadi sticker",
+			prefix+"pinsticker [kata kunci]",
+			prefix+"pinstik [kata kunci]")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1240,10 +1242,11 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 // ── .gis / .googleimage family ─────────────────────────────────────────────
 
 func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
-	usageText := searchUsage("cari gambar di google",
-		".googleimage [kata kunci]",
-		".gimg [kata kunci] --geser 10")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usageText := searchUsage("cari gambar di google",
+			prefix+"googleimage [kata kunci]",
+			prefix+"gimg [kata kunci] --geser 10")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1367,10 +1370,11 @@ func pickUnique(pool []string, n int) []string {
 // ── .pinvid family ─────────────────────────────────────────────────────────
 
 func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
-	usageText := searchUsage("cari video pinterest",
-		".pinterestvideo [kata kunci]",
-		".pinvid [kata kunci] --geser 3")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usageText := searchUsage("cari video pinterest",
+			prefix+"pinterestvideo [kata kunci]",
+			prefix+"pinvid [kata kunci] --geser 3")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1385,7 +1389,7 @@ func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 		if q.Amount > 1 {
 			if albumStyle {
 				if _, ok := sc.deps.Media.(GalleryAlbumMessenger); !ok {
-					return &dispatch.UsageError{Message: "mode album-nya belum nyala buat pinvid nih; pakai `.set batch carousel` ya."}
+					return &dispatch.UsageError{Message: "mode album-nya belum nyala buat pinvid nih; pakai " + uiCommand(prefix+"set batch carousel") + " ya."}
 				}
 			} else if sc.deps.InteractiveSender == nil {
 				return &dispatch.UsageError{Message: "pinvid buat banyak video butuh carousel yang belum nyala di sini nih; coba `--geser 1` ya."}
@@ -1506,7 +1510,7 @@ func (sc *searchCmds) sendPinterestVideoCarousel(ctx context.Context, cc *dispat
 func (sc *searchCmds) sendPinterestVideoAlbum(ctx context.Context, cc *dispatch.CommandContext, pins []search.Pin) error {
 	album, ok := sc.deps.Media.(GalleryAlbumMessenger)
 	if !ok {
-		return &dispatch.UsageError{Message: "mode album-nya belum nyala buat pinvid nih; pakai `.set batch carousel` ya."}
+		return &dispatch.UsageError{Message: "mode album-nya belum nyala buat pinvid nih; pakai " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"set batch carousel") + " ya."}
 	}
 	to, err := types.ParseJID(cc.Envelope.ChatJID)
 	if err != nil {
@@ -1541,9 +1545,10 @@ func (sc *searchCmds) sendPinterestVideoAlbum(ctx context.Context, cc *dispatch.
 // third-party CDN and no TERMAI_CDN_KEY is needed. The image is the
 // user-provided reply/attachment only — never an automatic chat photo.
 func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
-	usageText := searchUsage("cari anime dari gambar atau sticker",
-		".animesearch (reply gambar/sticker dengan caption .animesearch)")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usageText := searchUsage("cari anime dari gambar atau sticker",
+			prefix+"animesearch (reply gambar/sticker dengan caption "+prefix+"animesearch)")
 		if sc.client == nil || sc.deps == nil || sc.deps.DownloadMedia == nil || sc.deps.Media == nil {
 			return unavailable()
 		}
@@ -1591,10 +1596,10 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 // ── .safebooru / .booru ────────────────────────────────────────────────────
 
 func (sc *searchCmds) safebooruCmd() dispatch.HandlerFunc {
-	usageText := searchUsage("cari gambar anime/fanart safe dari Safebooru",
-		".safebooru hatsune miku",
-		".booru touhou --geser 10")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := func(prefix string) string {
+			return searchUsage("cari gambar anime/fanart safe dari Safebooru", prefix+"safebooru hatsune miku", prefix+"booru touhou --geser 10")
+		}
 		return sc.imageResults(ctx, cc, "Safebooru", usageText,
 			func(ctx context.Context, args search.Args) ([]search.Result, error) {
 				return sc.client.Safebooru(ctx, args)
@@ -1609,10 +1614,11 @@ func (sc *searchCmds) safebooruCmd() dispatch.HandlerFunc {
 // owner or group admin. v1 asked for the confirmation interactively; here the
 // flag IS the confirmation, so no pending-state is invented.
 func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
-	usageText := searchUsage("cari gambar anime/fanart dari Danbooru",
-		".danbooru hatsune miku",
-		".danbooru hatsune miku --nsfw --confirm (R-18, owner/admin)")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usageText := searchUsage("cari gambar anime/fanart dari Danbooru",
+			prefix+"danbooru hatsune miku",
+			prefix+"danbooru hatsune miku --nsfw --confirm (R-18, owner/admin)")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1712,10 +1718,10 @@ func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 // ── .openimg / .openverse ──────────────────────────────────────────────────
 
 func (sc *searchCmds) openverseCmd() dispatch.HandlerFunc {
-	usageText := searchUsage("cari gambar open-license dari Openverse",
-		".openimg sunset beach",
-		".openverse mountain landscape --geser 10")
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := func(prefix string) string {
+			return searchUsage("cari gambar open-license dari Openverse", prefix+"openimg sunset beach", prefix+"openverse mountain landscape --geser 10")
+		}
 		return sc.imageResults(ctx, cc, "Openverse", usageText,
 			func(ctx context.Context, args search.Args) ([]search.Result, error) {
 				return sc.client.Openverse(ctx, args)
@@ -1728,25 +1734,29 @@ func (sc *searchCmds) openverseCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 	nsfw := mode == search.PixivNSFW
 	description := "cari artwork safe dari Pixiv"
-	usageLines := []string{".pixiv_safe hatsune miku", ".pixiv hatsune miku --geser 10"}
 	title := "Pixiv Safe"
 	if nsfw {
 		description = "cari artwork NSFW dari Pixiv"
-		usageLines = []string{".pixiv_nsfw hatsune miku"}
 		title = "Pixiv NSFW"
 	}
-	usageText := searchUsage(description, usageLines...)
+	usageText := func(prefix string) string {
+		if nsfw {
+			return searchUsage(description, prefix+"pixiv_nsfw hatsune miku")
+		}
+		return searchUsage(description, prefix+"pixiv_safe hatsune miku", prefix+"pixiv hatsune miku --geser 10")
+	}
 	emptyText := "ga nemu artwork safe yang cocok."
 	if nsfw {
 		emptyText = "ga nemu artwork NSFW yang cocok."
 	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
 		if !sc.ready() {
 			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
 		if q.Text == "" {
-			return &dispatch.UsageError{Message: usageText}
+			return &dispatch.UsageError{Message: usageText(prefix)}
 		}
 		if nsfw {
 			// NSFW is private-only in code: a group request is refused before any

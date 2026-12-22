@@ -165,9 +165,9 @@ func animeEpisodeValue(v any) any {
 	return nil
 }
 
-// AnimeCaption renders the match as the shared framed card (v1's emoji caption
-// at search.js:762-768 is replaced). The frame is inlined because this package
-// cannot import the commands theme without a cycle.
+// AnimeCaption renders the match in the shared WhatsApp-native card style
+// (bold heading + "- Label: value" bullets) without importing the commands
+// theme (which would create an import cycle).
 func AnimeCaption(match AnimeMatch) string {
 	episode := "Unknown"
 	if match.Episode != nil {
@@ -179,7 +179,7 @@ func AnimeCaption(match AnimeMatch) string {
 	if filename == "" {
 		filename = "Unknown"
 	}
-	return fmt.Sprintf("╭─ *ANIME FOUND*\n│ Episode: %s\n│ Similarity: %.2f%%\n│ File: %s\n│ Preview Video: `%s`\n│ Anilist Link: `%s`\n╰─",
+	return fmt.Sprintf("*ANIME FOUND*\n- Episode: %s\n- Similarity: %.2f%%\n- File: %s\n- Preview Video: `%s`\n- Anilist Link: `%s`",
 		episode, match.Similarity*100, filename, match.Video, anilistLink(match.Anilist))
 }
 

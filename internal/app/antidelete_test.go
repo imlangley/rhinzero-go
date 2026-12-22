@@ -155,8 +155,11 @@ func TestAntideleteBodyAndLabel(t *testing.T) {
 	if !strings.Contains(body, "user: 628111 / Budi") || !strings.Contains(body, "tipe: gambar") {
 		t.Fatalf("body = %q", body)
 	}
-	if !strings.Contains(antideleteNoteText, "matiin: .off antidelete") {
-		t.Fatalf("note = %q", antideleteNoteText)
+	if got := antideleteNoteText("."); !strings.Contains(got, "matiin: .off antidelete") {
+		t.Fatalf("note = %q", got)
+	}
+	if got := antideleteNoteText(""); !strings.Contains(got, "matiin: off antidelete") {
+		t.Fatalf("no-prefix note = %q", got)
 	}
 	if got := antideleteTypeLabel(convLeaf("x")); got != "teks" {
 		t.Fatalf("conversation label = %q", got)

@@ -320,7 +320,8 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		// so the lease is refunded in full; an empty user turn would otherwise
 		// produce the "empty room" hallucination.
 		if text == "" && len(images) == 0 {
-			return &dispatch.UsageError{Message: "mau ngobrol apa? ketik `.rhin <pesan>` atau kirim/reply gambar buat dianalisa."}
+			prefix := menuPrefix(env.Prefix)
+			return &dispatch.UsageError{Message: "mau ngobrol apa? ketik " + uiCommand(prefix+"rhin <pesan>") + " atau kirim/reply gambar buat dianalisa."}
 		}
 
 		req := pel.TurnRequest{
@@ -1007,7 +1008,7 @@ func resetPickerFooter(owner bool) string {
 func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database-nya belum siap nih, sesi AI ga bisa di-reset."}
+			return &dispatch.UsageError{Message: "data AI-nya belum siap nih, sesi AI ga bisa di-reset."}
 		}
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
@@ -1056,7 +1057,7 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 			}
 			names := map[string]string{"private_all": "semua chat pribadi", "group_all": "semua grup"}
 			prompt := "Reset PERMANEN memori AI untuk " + names[scope] +
-				"? Aksi ini tidak bisa dibatalkan."
+				"? Aksi ini ga bisa dibatalin."
 			if err := d.Confirms.Offer(ctx, cc.Reply, env, prompt, "sekali tap, langsung jalan", "Ya, reset",
 				ConfirmPayload{Kind: "reset_bulk", Scope: scope}); err != nil {
 				return err
@@ -1133,7 +1134,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 	switch token {
 	case "on", "off":
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database-nya belum siap nih, preferensi AI ga bisa diubah."}
+			return &dispatch.UsageError{Message: "data AI-nya belum siap nih, preferensi AI ga bisa diubah."}
 		}
 		if env.IsGroup {
 			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) { f.AIInteractive = &value }); err != nil {
@@ -1153,7 +1154,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 		}
 		if env.IsGroup {
 			if d.DB == nil {
-				return &dispatch.UsageError{Message: "database-nya belum siap nih, preferensi grup ga bisa diubah."}
+				return &dispatch.UsageError{Message: "data AI-nya belum siap nih, preferensi grup ga bisa diubah."}
 			}
 			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) { f.AIInteractive = &value }); err != nil {
 				return fmt.Errorf("rhin toggle: %w", err)
@@ -1166,7 +1167,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 			return err
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database-nya belum siap nih, preferensi private ga bisa diubah."}
+			return &dispatch.UsageError{Message: "data AI-nya belum siap nih, preferensi private ga bisa diubah."}
 		}
 		if err := d.DB.SetAIInteractiveOverride(ctx, env.SenderJID, value); err != nil {
 			return fmt.Errorf("rhin toggle: %w", err)
@@ -1176,7 +1177,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 			return err
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database-nya belum siap nih, preferensi AI ga bisa diubah."}
+			return &dispatch.UsageError{Message: "data AI-nya belum siap nih, preferensi AI ga bisa diubah."}
 		}
 		if err := d.DB.SetAllAIInteractive(ctx, value); err != nil {
 			return fmt.Errorf("rhin toggle: %w", err)
@@ -1277,7 +1278,8 @@ func groupAIState(f store.GroupFeatures, snap *config.FileConfig) string {
 func (d *Deps) txt2img() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if strings.TrimSpace(cc.Envelope.RawArgs) == "" {
-			return &dispatch.UsageError{Message: "buat gambar dari teks, kasih prompt-nya. contoh: `.txt2img kucing oren lucu`"}
+			prefix := menuPrefix(cc.Envelope.Prefix)
+			return &dispatch.UsageError{Message: "buat gambar dari teks, kasih prompt-nya. contoh: " + uiCommand(prefix+"txt2img kucing oren lucu")}
 		}
 		return d.imageEditWithPrompt(ctx, cc, "", cc.Envelope.RawArgs)
 	}
@@ -1290,7 +1292,8 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 		env := cc.Envelope
 		if env.Media.Kind == ingest.MediaNone && (env.Quoted == nil || env.Quoted.Media.Kind == ingest.MediaNone) {
 			// Missing required input: not a media failure, just a usage miss.
-			return &dispatch.UsageError{Message: "reply/attach gambar yang mau diedit, terus ketik `.imageedit [prompt]`\ncontoh: `.imageedit bikin anime style`"}
+			prefix := menuPrefix(env.Prefix)
+			return &dispatch.UsageError{Message: "reply/attach gambar yang mau diedit, terus ketik " + uiCommand(prefix+"imageedit [prompt]") + "\ncontoh: " + uiCommand(prefix+"imageedit bikin anime style")}
 		}
 		prompt := env.RawArgs
 		if prompt == "" {
@@ -1429,6 +1432,7 @@ func stickerInputToPNG(data []byte) ([]byte, error) {
 func (d *Deps) aiPreset() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
 		presetArg, prompt := "", ""
 		if env.Command != "aipreset" {
 			// Alias invocation (.naruto): the command word IS the preset, and
@@ -1441,7 +1445,7 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 			// .aipreset / .aipreset list is an informational catalogue: refund
 			// the lease in full (no paid catalogue) and send the list once.
 			if len(args) == 0 || strings.EqualFold(args[0], "list") {
-				return &dispatch.UsageError{Message: vision.PresetList()}
+				return &dispatch.UsageError{Message: vision.PresetList(prefix)}
 			}
 			presetArg = strings.ToLower(args[0])
 			// preset + optional prompt text.
@@ -1450,7 +1454,7 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 			}
 		}
 		if _, ok := vision.FindPreset(presetArg); !ok {
-			return &dispatch.UsageError{Message: "preset-nya ga ketemu nih. ketik `.aipreset` buat lihat daftarnya.\ncontoh: `.aipreset naruto`"}
+			return &dispatch.UsageError{Message: "preset-nya ga ketemu nih. ketik " + uiCommand(prefix+"aipreset") + " buat lihat daftarnya.\ncontoh: " + uiCommand(prefix+"aipreset naruto")}
 		}
 		return d.imageEditWithPrompt(ctx, cc, presetArg, prompt)
 	}
@@ -1461,6 +1465,7 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 func (d *Deps) aiEdit() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
 		editArg, prompt := "", ""
 		if env.Command != "aiedit" {
 			// Alias invocation (.ironman): the command word IS the edit, and
@@ -1471,7 +1476,7 @@ func (d *Deps) aiEdit() dispatch.HandlerFunc {
 			args := env.Args
 			// .aiedit / .aiedit list is informational: full refund via usage.
 			if len(args) == 0 || strings.EqualFold(args[0], "list") {
-				return &dispatch.UsageError{Message: vision.EditList()}
+				return &dispatch.UsageError{Message: vision.EditList(prefix)}
 			}
 			editArg = strings.ToLower(args[0])
 			// edit + optional prompt text.
@@ -1480,7 +1485,7 @@ func (d *Deps) aiEdit() dispatch.HandlerFunc {
 			}
 		}
 		if _, ok := vision.FindEdit(editArg); !ok {
-			return &dispatch.UsageError{Message: "edit-nya ga ketemu nih. ketik `.aiedit` buat lihat daftarnya.\ncontoh: `.aiedit ironman`"}
+			return &dispatch.UsageError{Message: "edit-nya ga ketemu nih. ketik " + uiCommand(prefix+"aiedit") + " buat lihat daftarnya.\ncontoh: " + uiCommand(prefix+"aiedit ironman")}
 		}
 		return d.imageEditWithPrompt(ctx, cc, editArg, prompt)
 	}

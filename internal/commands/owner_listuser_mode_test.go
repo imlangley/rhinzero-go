@@ -53,7 +53,7 @@ func TestListUserModeFilters(t *testing.T) {
 	}
 
 	premiumOut := h.reply(ownerEnv("listuser", "premium"))
-	if !strings.Contains(premiumOut, "belum tersedia") || !strings.Contains(premiumOut, "tidak diport ke Go") {
+	if !strings.Contains(premiumOut, "belum bisa dipakai") || !strings.Contains(premiumOut, "datanya belum ada") {
 		t.Fatalf("premium must stop with evidence, not a dataset: %q", premiumOut)
 	}
 	if strings.Contains(premiumOut, "628111000003") {

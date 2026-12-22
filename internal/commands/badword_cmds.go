@@ -2,7 +2,7 @@
 // 1273-1311) and the route opt-in for its dispatcher guard
 // (helpers/eventHub/dispatcher.js:168-183). Ported with regression tests.
 //
-// `.badword add|a,b` / `.badword delete|a` (alias d/del) / `.badword list`.
+// `badword add|a,b` / `badword delete|a` (alias d/del) / `badword list`.
 // Words also come from the quoted message when no `|input` was typed; words
 // shorter than 2 characters are dropped and the list is deduped, matching v1.
 package commands
@@ -58,6 +58,7 @@ func RegisterModerationCommands(reg *dispatch.Registry, deps *Deps, isOwnerJID O
 func (d *Deps) badwordCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
 		if d.DB == nil {
 			return &dispatch.UsageError{Message: "pengaturan belum siap, bentar ya."}
 		}
@@ -74,7 +75,7 @@ func (d *Deps) badwordCmd() dispatch.HandlerFunc {
 		switch act {
 		case "add":
 			if len(words) == 0 {
-				return &dispatch.UsageError{Message: "pakenya `.badword add|kata1,kata2` ya."}
+				return &dispatch.UsageError{Message: "pakenya " + uiCommand(prefix+"badword add|kata1,kata2") + " ya."}
 			}
 			added, err := d.DB.AddBadwords(ctx, words)
 			if err != nil {
@@ -90,7 +91,7 @@ func (d *Deps) badwordCmd() dispatch.HandlerFunc {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
 		case "delete", "d", "del":
 			if len(words) == 0 {
-				return &dispatch.UsageError{Message: "pakenya `.badword delete|kata` ya."}
+				return &dispatch.UsageError{Message: "pakenya " + uiCommand(prefix+"badword delete|kata") + " ya."}
 			}
 			removed, err := d.DB.DeleteBadwords(ctx, words)
 			if err != nil {

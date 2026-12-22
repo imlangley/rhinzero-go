@@ -305,7 +305,11 @@ func lastArg(args []string) string {
 // ownerTargetUsage is the truthful per-command usage text shown when the
 // target (or a required value) is missing. Unknown commands get no borrowed
 // example value (v1 formatCreditTargetTutorial).
-func ownerTargetUsage(cmd string) string {
+func ownerTargetUsage(cmd string, prefixes ...string) string {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	var value, note string
 	switch cmd {
 	case "setplan":
@@ -330,10 +334,10 @@ func ownerTargetUsage(cmd string) string {
 	lines := []string{
 		"tag/reply/isi nomor usernya dulu.",
 		"Format yang support:",
-		"- ." + cmd + " @user" + suffix,
-		"- reply chat user terus ." + cmd + suffix,
-		"- ." + cmd + " 628xxxxxxxxxx" + suffix,
-		"- ." + cmd + " 08xxxxxxxxxx" + suffix,
+		"- " + uiCommand(prefix+cmd+" @user"+suffix),
+		"- reply chat user terus " + uiCommand(prefix+cmd+suffix),
+		"- " + uiCommand(prefix+cmd+" 628xxxxxxxxxx"+suffix),
+		"- " + uiCommand(prefix+cmd+" 08xxxxxxxxxx"+suffix),
 	}
 	if note != "" {
 		lines = append(lines, note)
@@ -374,12 +378,16 @@ func replyText(ctx context.Context, cc *dispatch.CommandContext, text string) er
 func displayNumber(jid string) string { return strings.SplitN(jid, "@", 2)[0] }
 
 // targetFailureText maps a resolution failure onto the honest reply.
-func targetFailureText(cmd string, err error) string {
+func targetFailureText(cmd string, err error, prefixes ...string) string {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	if errors.Is(err, errTargetOpaqueLID) {
 		return "target-nya cuma kebaca sebagai LID (tanpa nomor HP), jadi ga bisa dipakai buat command ini.\n" +
-			"tag/reply user dari nomor HP-nya, atau tulis nomornya langsung.\n\n" + ownerTargetUsage(cmd)
+			"tag/reply user dari nomor HP-nya, atau tulis nomornya langsung.\n\n" + ownerTargetUsage(cmd, prefix)
 	}
-	return ownerTargetUsage(cmd)
+	return ownerTargetUsage(cmd, prefix)
 }
 
 // ── registration ───────────────────────────────────────────────────────────
@@ -428,11 +436,11 @@ func (d *Deps) setPlanCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		target, err := resolveOwnerTarget(cc.Envelope)
 		if err != nil {
-			return replyText(ctx, cc, targetFailureText(cmd, err))
+			return replyText(ctx, cc, targetFailureText(cmd, err, menuPrefix(cc.Envelope.Prefix)))
 		}
 		plan := lastArg(argsWithoutTarget(cc.Envelope, target.JID))
 		if plan == "" {
-			return replyText(ctx, cc, ownerTargetUsage(cmd))
+			return replyText(ctx, cc, ownerTargetUsage(cmd, menuPrefix(cc.Envelope.Prefix)))
 		}
 		if plan == "owner" {
 			// The owner plan is the unlimited sentinel, not a sellable tier:
@@ -466,11 +474,11 @@ func (d *Deps) addCreditCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		target, err := resolveOwnerTarget(cc.Envelope)
 		if err != nil {
-			return replyText(ctx, cc, targetFailureText(cmd, err))
+			return replyText(ctx, cc, targetFailureText(cmd, err, menuPrefix(cc.Envelope.Prefix)))
 		}
 		amount, ok := numericArg(argsWithoutTarget(cc.Envelope, target.JID))
 		if !ok || amount <= 0 {
-			return replyText(ctx, cc, ownerTargetUsage(cmd))
+			return replyText(ctx, cc, ownerTargetUsage(cmd, menuPrefix(cc.Envelope.Prefix)))
 		}
 		if amount > maxTopupAmount {
 			return replyText(ctx, cc, fmt.Sprintf("jumlah kegedean, maksimal %d credit per sekali tambah.", maxTopupAmount))
@@ -497,7 +505,7 @@ func (d *Deps) setAffinityCmd(isOwnerJID OwnerVerifier) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		target, err := resolveOwnerTarget(cc.Envelope)
 		if err != nil {
-			return replyText(ctx, cc, targetFailureText(cmd, err))
+			return replyText(ctx, cc, targetFailureText(cmd, err, menuPrefix(cc.Envelope.Prefix)))
 		}
 		tier := lastArg(argsWithoutTarget(cc.Envelope, target.JID))
 		if tier == "" || !isKnownTier(tier) {
@@ -569,7 +577,7 @@ func (d *Deps) resetCreditCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		target, err := resolveOwnerTarget(cc.Envelope)
 		if err != nil {
-			return replyText(ctx, cc, targetFailureText(cmd, err))
+			return replyText(ctx, cc, targetFailureText(cmd, err, menuPrefix(cc.Envelope.Prefix)))
 		}
 		if err := d.DB.ResetDailyWindow(ctx, target.JID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -618,7 +626,7 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 			mode, known = "all", true // numeric first arg is always a page number
 		}
 		if !known {
-			return replyText(ctx, cc, "mode listuser ga dikenal.\npilihan: afk, premium, banned.\n\nnomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser"))
+			return replyText(ctx, cc, "mode listuser ga dikenal.\npilihan: afk, premium, banned.\n\nnomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser", menuPrefix(cc.Envelope.Prefix)))
 		}
 		if mode != "all" {
 			return d.listUserByMode(ctx, cc, mode)
@@ -628,7 +636,7 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 		if len(cc.Envelope.Args) > 0 {
 			n, err := strconv.Atoi(cc.Envelope.Args[0])
 			if err != nil || n < 1 {
-				return replyText(ctx, cc, "nomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser"))
+				return replyText(ctx, cc, "nomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser", menuPrefix(cc.Envelope.Prefix)))
 			}
 			page = n
 		}
@@ -660,7 +668,8 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 				fmt.Sprintf("Plan: %s · Topup: %d · XP: %d", u.Plan, u.Credits, u.XP))
 		}
 		if int64(offset+len(users)) < total {
-			rows = append(rows, uiFact("Berikutnya", uiCommand(fmt.Sprintf(".listuser %d", page+1))))
+			prefix := menuPrefix(cc.Envelope.Prefix)
+			rows = append(rows, uiFact("Berikutnya", uiCommand(fmt.Sprintf("%slistuser %d", prefix, page+1))))
 		}
 		return replyText(ctx, cc, uiCard("LIST USER", rows...))
 	}
@@ -694,7 +703,8 @@ func profileBanDeadline(raw string) (int64, bool) {
 // stopped with evidence instead of inventing a dataset.
 func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, mode string) error {
 	if mode == "premium" {
-		return replyText(ctx, cc, ".listuser premium belum tersedia: state premium v1 tidak diport ke Go, jadi tidak ada dataset yang bisa dibuktikan.")
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		return replyText(ctx, cc, "daftar user premium belum bisa dipakai nih: datanya belum ada di bot ini. coba "+uiCommand(prefix+"listuser")+" buat daftar biasa ya.")
 	}
 	now := time.Now().UnixMilli()
 	var b strings.Builder
@@ -762,7 +772,7 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		target, err := resolveOwnerTarget(cc.Envelope)
 		if err != nil {
-			return replyText(ctx, cc, targetFailureText(cmd, err))
+			return replyText(ctx, cc, targetFailureText(cmd, err, menuPrefix(cc.Envelope.Prefix)))
 		}
 		if !ban {
 			if err := d.DB.ClearBanned(ctx, target.JID); err != nil {
@@ -779,7 +789,7 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 
 		dur, ok := parseBanDuration(argsWithoutTarget(cc.Envelope, target.JID))
 		if !ok || dur <= 0 {
-			return replyText(ctx, cc, ownerTargetUsage(cmd))
+			return replyText(ctx, cc, ownerTargetUsage(cmd, menuPrefix(cc.Envelope.Prefix)))
 		}
 		// v1 owner.js:1501 extends from an active ban's deadline
 		// (max(activeUntil, now) + duration); the store does the read+write in

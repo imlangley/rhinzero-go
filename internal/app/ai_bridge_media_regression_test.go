@@ -381,8 +381,8 @@ func TestAIBridgeSSWebURLMustComeFromMessage(t *testing.T) {
 		if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_ssweb") {
 			t.Fatal("action_ssweb not offered")
 		}
-		if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "adapter media belum siap") {
-			t.Fatalf("replies = %q, want the ssweb media-adapter hint", replies.texts)
+		if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "koneksi WhatsApp") {
+			t.Fatalf("replies = %q, want the ssweb media-connection hint", replies.texts)
 		}
 		rows := bridgeLedger(t, a)
 		if len(rows) != 2 || rows[1].Command != "ssweb" || rows[1].Cost != 5 ||

@@ -195,7 +195,7 @@ func TestRhinAPICanvasNoArgMenuIsFreeAndOffline(t *testing.T) {
 	}
 
 	ccLong := h.cc("canvas", ingest.MediaNone, "kiss "+strings.Repeat("é", 201))
-	if err := m.canvasCmd()(context.Background(), ccLong); !errors.As(err, &usage) || usage.Message != canvasUsage {
+	if err := m.canvasCmd()(context.Background(), ccLong); !errors.As(err, &usage) || usage.Message != canvasUsageFor("") {
 		t.Fatalf("overlong canvas text = %v, want usage rejection (no truncation)", err)
 	}
 }

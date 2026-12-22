@@ -230,14 +230,14 @@ func TestResolverSizeFailureNamesTheLimit(t *testing.T) {
 	if !errors.As(err, &note) {
 		t.Fatalf("err = %v, want a dispatch.FailureNote", err)
 	}
-	for _, want := range []string{"tidak dilaporkan", media.LimitLabel(maxDownloadBytes)} {
+	for _, want := range []string{"ga kebaca otomatis", media.LimitLabel(maxDownloadBytes)} {
 		if !strings.Contains(note.Note, want) {
 			t.Fatalf("note %q missing %q", note.Note, want)
 		}
 	}
-	for _, banned := range []string{"setidaknya", "minimal", "200000001"} {
+	for _, banned := range []string{"setidaknya", "minimal", "200000001", "CLI", "tidak dilaporkan"} {
 		if strings.Contains(note.Note, banned) {
-			t.Fatalf("note %q must not claim an unreported size (%q)", note.Note, banned)
+			t.Fatalf("note %q must not claim an unreported size or internal tool (%q)", note.Note, banned)
 		}
 	}
 

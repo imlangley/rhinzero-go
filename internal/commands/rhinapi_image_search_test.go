@@ -222,6 +222,7 @@ func TestCarigambarSafetyFilters(t *testing.T) {
 				cgOKItem(t, 3, "e"),
 				cgOKItem(t, 4, ""),
 				cgOKItem(t, 5, "safe"),
+				cgOKItem(t, 6, "s"),
 			}
 			h := newCgHarness(t, func(url.Values) (int, string) {
 				return http.StatusOK, cgEnvelope("[" + strings.Join(items, ",") + "]")
@@ -229,11 +230,11 @@ func TestCarigambarSafetyFilters(t *testing.T) {
 			if _, err := runCg(t, h, source+" miku --geser 10"); err != nil {
 				t.Fatalf("handler: %v", err)
 			}
-			if h.client.imageCalls != 1 {
-				t.Fatalf("%s imageRequests = %d, want only the 's' post", source, h.client.imageCalls)
+			if h.client.imageCalls != 2 {
+				t.Fatalf("%s imageRequests = %d, want only the two 's' posts", source, h.client.imageCalls)
 			}
-			if h.media.leaves != 1 || len(h.media.images) != 0 {
-				t.Fatalf("prepared leaves = %d, bubble images = %d, want 1/0", h.media.leaves, len(h.media.images))
+			if h.media.leaves != 2 || len(h.media.images) != 0 {
+				t.Fatalf("prepared leaves = %d, bubble images = %d, want 2/0", h.media.leaves, len(h.media.images))
 			}
 		})
 	}
@@ -402,13 +403,13 @@ func TestCarigambarGatewayFailures(t *testing.T) {
 // ".carigambar <source> <query> ..." and triggers a fresh gateway page request.
 func TestCarigambarNextTapPreservesSource(t *testing.T) {
 	h := newCgHarness(t, func(url.Values) (int, string) {
-		return http.StatusOK, cgEnvelope(`[` + cgOKItem(t, 1, "s") + `]`)
+		return http.StatusOK, cgEnvelope(`[` + cgOKItem(t, 1, "s") + `,` + cgOKItem(t, 2, "s") + `]`)
 	})
-	if _, err := runCg(t, h, "konachan miku", pagerOpts); err != nil {
+	if _, err := runCg(t, h, "konachan miku --geser 2", pagerOpts); err != nil {
 		t.Fatalf("first turn: %v", err)
 	}
 	nextID := carouselNextIDOf(t, carouselCards(t, h.sent[0]))
-	if want := ".carigambar konachan miku --geser 1 --page 2"; nextID != want {
+	if want := ".carigambar konachan miku --geser 2 --page 2"; nextID != want {
 		t.Fatalf("nextID = %q, want %q", nextID, want)
 	}
 	if _, err := runCg(t, h, strings.TrimPrefix(nextID, "."+carigambarRoute+" ")); err != nil {
@@ -429,15 +430,15 @@ func TestCarigambarNextTapPreservesSource(t *testing.T) {
 // guarded-image refetch after the send outcome became unknown.
 func TestCarigambarAmbiguousSendDoesNotRetry(t *testing.T) {
 	h := newCgHarness(t, func(url.Values) (int, string) {
-		return http.StatusOK, cgEnvelope(`[` + cgOKItem(t, 1, "g") + `]`)
+		return http.StatusOK, cgEnvelope(`[` + cgOKItem(t, 1, "g") + `,` + cgOKItem(t, 2, "g") + `]`)
 	})
 	withPagerSender(h.deps, &h.sent, errors.New("send outcome unknown"))
-	_, err := runCg(t, h, "bing x")
+	_, err := runCg(t, h, "bing x --geser 2")
 	if err == nil {
 		t.Fatal("ambiguous send must surface an error")
 	}
-	if len(h.reqs) != 1 || h.client.imageCalls != 1 {
-		t.Fatalf("retry after ambiguous send: gateway=%d imageRequests=%d, want 1/1",
+	if len(h.reqs) != 1 || h.client.imageCalls != 2 {
+		t.Fatalf("retry after ambiguous send: gateway=%d imageRequests=%d, want 1/2",
 			len(h.reqs), h.client.imageCalls)
 	}
 }
@@ -535,9 +536,9 @@ func TestCarigambarOversizeQueryRejectedBeforeFetch(t *testing.T) {
 func TestCarigambarHasMoreControlsNext(t *testing.T) {
 	t.Run("false_no_next", func(t *testing.T) {
 		h := newCgHarness(t, func(url.Values) (int, string) {
-			return http.StatusOK, `{"data":{"items":[` + cgOKItem(t, 1, "g") + `],"returned":1,"has_more":false},"meta":{}}`
+			return http.StatusOK, `{"data":{"items":[` + cgOKItem(t, 1, "g") + `,` + cgOKItem(t, 2, "g") + `],"returned":2,"has_more":false},"meta":{}}`
 		})
-		if _, err := runCg(t, h, "bing miku", pagerOpts); err != nil {
+		if _, err := runCg(t, h, "bing miku --geser 2", pagerOpts); err != nil {
 			t.Fatalf("handler: %v", err)
 		}
 		if len(h.sent) != 1 {
@@ -551,13 +552,13 @@ func TestCarigambarHasMoreControlsNext(t *testing.T) {
 
 	t.Run("true_next", func(t *testing.T) {
 		h := newCgHarness(t, func(url.Values) (int, string) {
-			return http.StatusOK, `{"data":{"items":[` + cgOKItem(t, 1, "g") + `],"returned":1,"has_more":true},"meta":{}}`
+			return http.StatusOK, `{"data":{"items":[` + cgOKItem(t, 1, "g") + `,` + cgOKItem(t, 2, "g") + `],"returned":2,"has_more":true},"meta":{}}`
 		})
-		if _, err := runCg(t, h, "bing miku", pagerOpts); err != nil {
+		if _, err := runCg(t, h, "bing miku --geser 2", pagerOpts); err != nil {
 			t.Fatalf("handler: %v", err)
 		}
 		cards := carouselCards(t, h.sent[0])
-		if next := carouselNextIDOf(t, cards); next != ".carigambar bing miku --geser 1 --page 2" {
+		if next := carouselNextIDOf(t, cards); next != ".carigambar bing miku --geser 2 --page 2" {
 			t.Fatalf("next id = %q", next)
 		}
 	})

@@ -1,5 +1,5 @@
-// audio_data_cmds.go — owner `.setdata audio <welcome|leave> <URL>`, plus
-// `.getdata audio <list>` / `.deldata audio <list> <url|all>` listing/removal
+// audio_data_cmds.go — owner `setdata audio <welcome|leave> <URL>`, plus
+// `getdata audio <list>` / `deldata audio <list> <url|all>` listing/removal
 // (v1 helpers/Events/owner.js:1337-1340,1346-1389,1453-1471). v1 pushed the
 // raw URL into Data.audio[list], or downloaded a quoted audio, uploaded it via
 // TermaiCdn, and pushed the returned path. Go keeps the same append/list/delete
@@ -72,10 +72,12 @@ func registerAudioData(reg *dispatch.Registry, a *audioDataRegistry) error {
 	return nil
 }
 
-const audioDataUsage = "*set audio*\n\n" +
-	"1. reply audio + `.setdata audio <welcome|leave>`\n" +
-	"2. `.setdata audio <welcome|leave> <url>`\n\n" +
-	"_list-nya: welcome, leave_"
+func audioDataUsage(prefix string) string {
+	return strings.TrimSpace("*set audio*\n\n" +
+		"1. reply audio + " + uiCommand(prefix+"setdata audio <welcome|leave>") + "\n" +
+		"2. " + uiCommand(prefix+"setdata audio <welcome|leave> <url>") + "\n\n" +
+		"_list-nya: welcome, leave_")
+}
 
 func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -87,22 +89,22 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 		}
 		args := cc.Envelope.Args
 		if len(args) < 2 || !strings.EqualFold(args[0], "audio") {
-			return &dispatch.UsageError{Message: audioDataUsage}
+			return &dispatch.UsageError{Message: audioDataUsage(menuPrefix(cc.Envelope.Prefix))}
 		}
 		list := strings.ToLower(args[1])
 		if !store.ValidAudioList(list) {
-			return &dispatch.UsageError{Message: audioDataUsage}
+			return &dispatch.UsageError{Message: audioDataUsage(menuPrefix(cc.Envelope.Prefix))}
 		}
 
 		audioURL := ""
 		if len(args) > 2 {
 			audioURL = strings.TrimSpace(strings.Join(args[2:], " "))
 			if audioURL == "" {
-				return &dispatch.UsageError{Message: audioDataUsage}
+				return &dispatch.UsageError{Message: audioDataUsage(menuPrefix(cc.Envelope.Prefix))}
 			}
 		} else {
 			if !audioDataQuoted(cc.Envelope) || a.deps.DownloadMedia == nil {
-				return &dispatch.UsageError{Message: audioDataUsage}
+				return &dispatch.UsageError{Message: audioDataUsage(menuPrefix(cc.Envelope.Prefix))}
 			}
 			data, mime, err := a.deps.DownloadMedia(ctx, cc.Envelope)
 			if err != nil {
@@ -183,7 +185,7 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 }
 
 // audioListArgs reads only the v1 audio subset. No generic store bucket is
-// exposed: `.getdata fquoted`, `.deldata fquoted`, etc. stay unported.
+// exposed: `getdata fquoted`, `deldata fquoted`, etc. stay unported.
 func audioListArgs(cc *dispatch.CommandContext, usage string) (string, error) {
 	args := cc.Envelope.Args
 	if len(args) < 2 || !strings.EqualFold(args[0], "audio") {
@@ -219,7 +221,8 @@ func (a *audioDataRegistry) getDataCmd() dispatch.HandlerFunc {
 		if a == nil || a.deps == nil || a.deps.DB == nil {
 			return &dispatch.UsageError{Message: "tempat nyimpen audionya belum siap nih"}
 		}
-		list, err := audioListArgs(cc, "*daftar yang ada*\n\n"+uiItem("audio")+"\n\n"+uiQuote("contoh: "+uiCommand(".getdata audio welcome")))
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		list, err := audioListArgs(cc, "*daftar yang ada*\n\n"+uiItem("audio")+"\n\n"+uiQuote("contoh: "+uiCommand(prefix+"getdata audio welcome")))
 		if err != nil {
 			return err
 		}
@@ -229,7 +232,7 @@ func (a *audioDataRegistry) getDataCmd() dispatch.HandlerFunc {
 		}
 		return replyText(ctx, cc, uiJoin(
 			audioListCard(list, urls),
-			uiQuote("buat hapus audio dari daftar:\n"+uiCommand(fmt.Sprintf(".deldata audio %s <url>", list)))))
+			uiQuote("buat hapus audio dari daftar:\n"+uiCommand(fmt.Sprintf("%sdeldata audio %s <url>", prefix, list)))))
 	}
 }
 
@@ -241,7 +244,8 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 		if a == nil || a.deps == nil || a.deps.DB == nil {
 			return &dispatch.UsageError{Message: "tempat nyimpen audionya belum siap nih"}
 		}
-		list, err := audioListArgs(cc, "*daftar yang ada*\n\n"+uiItem("audio")+"\n\n"+uiQuote("contoh: "+uiCommand(".deldata audio welcome <url|all>")))
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		list, err := audioListArgs(cc, "*daftar yang ada*\n\n"+uiItem("audio")+"\n\n"+uiQuote("contoh: "+uiCommand(prefix+"deldata audio welcome <url|all>")))
 		if err != nil {
 			return err
 		}
@@ -253,8 +257,8 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 		if len(args) < 3 {
 			return replyText(ctx, cc, uiJoin(
 				uiCard("hapus audio",
-					uiItem("satu audio: "+uiCommand(fmt.Sprintf(".deldata audio %s <url>", list))),
-					uiItem("semua audio di daftar "+list+": "+uiCommand(fmt.Sprintf(".deldata audio %s all", list)))),
+					uiItem("satu audio: "+uiCommand(fmt.Sprintf("%sdeldata audio %s <url>", prefix, list))),
+					uiItem("semua audio di daftar "+list+": "+uiCommand(fmt.Sprintf("%sdeldata audio %s all", prefix, list)))),
 				audioListCard(list, current)))
 		}
 		target := strings.TrimSpace(strings.Join(args[2:], " "))
@@ -319,7 +323,7 @@ func audioDataIsMP3(data []byte) bool {
 	return len(data) >= 2 && data[0] == 0xff && data[1]&0xe0 == 0xe0
 }
 
-// audioDataRhinAPIUpload is the shared .setdata audio upload binding: one raw
+// audioDataRhinAPIUpload is the shared setdata audio upload binding: one raw
 // POST to RhinAPI tools.tourl; no legacy Termai CDN endpoint remains.
 func audioDataRhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, error) {
 	return rhinAPIUpload(ctx, deps, data)

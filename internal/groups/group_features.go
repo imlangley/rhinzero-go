@@ -531,13 +531,13 @@ func warnTexts(warnType string) (warn, kick string) {
 		return "bot lain kedeteksi cuy. mute grupnya ato jadiin mode self.",
 			"ditendang gara-gara ga matiin bot, mampus"
 	case "antilink":
-		return "jangan ngirim link gaje di sini bro", "ditendang gara-gara nyebar link"
+		return "jangan ngirim link gaje di sini ya", "ditendang gara-gara nyebar link"
 	case "antitoxic":
-		return "mulut lu dijaga bro, jangan toxic", "ditendang gara-gara kelewat toxic"
+		return "mulut lu dijaga ya, jangan toxic", "ditendang gara-gara kelewat toxic"
 	case "antitagall":
 		return "jangan hidetag atau tagall sembarangan wooi", "ditendang gara-gara tagall gajelas"
 	case "antitagsw":
-		return "ga usah tag-tag status di grup ini bro", "ditendang gara-gara kepo ngetag status"
+		return "ga usah tag-tag status di grup ini ya", "ditendang gara-gara kepo ngetag status"
 	default: // media family (antiimg/antivid/antistk/antiaud/antivoice/antidoct)
 		return "dilarang kirim " + warnType + " di sini yak", "ditendang gara-gara ngirim " + warnType
 	}

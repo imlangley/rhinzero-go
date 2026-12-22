@@ -1,5 +1,5 @@
-// converter_cmds.go — the v1 converter family (.toimg, .tomp4/.togif,
-// .webp2jpg/.webp2png, .tomp3/.tovn, .textdoc). Every handler is a closure
+// converter_cmds.go — the v1 converter family (toimg, tomp4/togif,
+// webp2jpg/webp2png, tomp3/tovn, textdoc). Every handler is a closure
 // over Deps; conversion runs through internal/media/ffmpeg (bounded, discrete
 // argv).
 //
@@ -76,7 +76,7 @@ type AudioMimeSender interface {
 
 // converterAdapterNotReady is the no-work hint when the live WhatsApp adapter is
 // absent, matching the shared phrasing used across the media families.
-const converterAdapterNotReady = "adapter media belum siap nih, bentar ya"
+const converterAdapterNotReady = "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"
 
 // ── registration ───────────────────────────────────────────────────────────
 
@@ -156,11 +156,11 @@ func (d *Deps) converterMedia(ctx context.Context, cc *dispatch.CommandContext, 
 	return data, env.MessageID, nil
 }
 
-// ── .toimage / .toimg ──────────────────────────────────────────────────────
+// ── toimage / toimg ──────────────────────────────────────────────────────
 
 func (d *Deps) toImageCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach sticker dengan caption `.toimg`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usage := "reply/attach sticker dengan caption " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"toimg")
 		data, quotedID, err := d.converterMedia(ctx, cc, usage,
 			ingest.MediaSticker, ingest.MediaAnimatedSticker)
 		if err != nil {
@@ -178,12 +178,13 @@ func (d *Deps) toImageCmd() dispatch.HandlerFunc {
 	}
 }
 
-// ── .tomp4 / .tovideo / .togif / .mp4 ──────────────────────────────────────
+// ── tomp4 / tovideo / togif / mp4 ──────────────────────────────────────
 
 func (d *Deps) toVideoCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach sticker atau video dengan caption `.tomp4` (`.togif` untuk mode GIF)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		// .togif is a GIF-play MP4 (v1 gifPlayback intent), never a real .gif
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := "reply/attach sticker atau video dengan caption " + uiCommand(prefix+"tomp4") + " (" + uiCommand(prefix+"togif") + " buat mode GIF)"
+		// togif is a GIF-play MP4 (v1 gifPlayback intent), never a real GIF
 		// labelled as video. The verb is checked BEFORE the encode: a missing
 		// capability is a cheap usage refund, never wasted CPU on a file the
 		// adapter then cannot send.
@@ -192,7 +193,7 @@ func (d *Deps) toVideoCmd() dispatch.HandlerFunc {
 		if sendsGif {
 			cap, okCap := d.Media.(GifVideoSender)
 			if !okCap {
-				return &dispatch.UsageError{Message: "mode gif-nya belum bisa gua kirim nih, pakai `.tomp4` dulu ya"}
+				return &dispatch.UsageError{Message: "mode GIF-nya belum bisa gua kirim nih, pakai " + uiCommand(prefix+"tomp4") + " dulu ya"}
 			}
 			gifSender = cap
 		}
@@ -219,11 +220,12 @@ func (d *Deps) toVideoCmd() dispatch.HandlerFunc {
 	}
 }
 
-// ── .webp2jpg / .webp2png (+ aliases) ──────────────────────────────────────
+// ── webp2jpg / webp2png (+ aliases) ──────────────────────────────────────
 
 func (d *Deps) webpRasterCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach sticker/image dengan caption `.webp2jpg` atau `.webp2png`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := "reply/attach sticker/image dengan caption " + uiCommand(prefix+"webp2jpg") + " atau " + uiCommand(prefix+"webp2png")
 		data, quotedID, err := d.converterMedia(ctx, cc, usage,
 			ingest.MediaSticker, ingest.MediaAnimatedSticker, ingest.MediaImage)
 		if err != nil {
@@ -245,12 +247,13 @@ func (d *Deps) webpRasterCmd() dispatch.HandlerFunc {
 	}
 }
 
-// ── .tomp3 / .toaudio / .tovn / .mp3 ───────────────────────────────────────
+// ── tomp3 / toaudio / tovn / mp3 ───────────────────────────────────────
 
 func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach video atau audio dengan caption `.tomp3` (`.tovn` untuk voice note)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		// .tovn rides the core SendAudio(pctt) verb. .tomp3 needs the explicit
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := "reply/attach video atau audio dengan caption " + uiCommand(prefix+"tomp3") + " (" + uiCommand(prefix+"tovn") + " buat voice note)"
+		// tovn rides the core SendAudio(pctt) verb. tomp3 needs the explicit
 		// audio/mpeg label, so its capability is checked BEFORE the download and
 		// encode: a missing verb is a cheap full refund, never wasted CPU or a
 		// burned charge on audio the adapter cannot label.
@@ -259,7 +262,7 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 		if !voiceNote {
 			cap, okCap := d.Media.(AudioMimeSender)
 			if !okCap {
-				return &dispatch.UsageError{Message: "mp3-nya belum bisa gua kirim nih, pakai `.tovn` dulu ya"}
+				return &dispatch.UsageError{Message: "mp3-nya belum bisa gua kirim nih, pakai " + uiCommand(prefix+"tovn") + " dulu ya"}
 			}
 			mimeSender = cap
 		}
@@ -268,7 +271,7 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		// .tovn produces a real OGG/Opus stream sent as ptt (v1 mislabeled an
+		// tovn produces a real OGG/Opus stream sent as ptt (v1 mislabeled an
 		// mp3 as a voice note; WhatsApp expects Opus for ptt).
 		if voiceNote {
 			out, cerr := ffmpeg.Convert(ctx, data, ffmpeg.FormatOpus)
@@ -293,12 +296,12 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 	}
 }
 
-// ── .textdoc / .todoc ──────────────────────────────────────────────────────
+// ── textdoc / todoc ──────────────────────────────────────────────────────
 
 func (d *Deps) textDocCmd() dispatch.HandlerFunc {
-	const usage = "`.textdoc <teks>` - tulis teksnya abis command ya"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		usage := uiCommand(menuPrefix(env.Prefix)+"textdoc <teks>") + " - tulis teksnya abis command ya"
 		text := strings.TrimSpace(env.RawArgs)
 		// v1 also accepted the quoted message text as the source.
 		if text == "" && env.Quoted != nil {

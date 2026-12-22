@@ -114,7 +114,11 @@ const (
 	groupStatusPreviewDirectPathCap  = 500
 )
 
-var broadcastUsageHint = uiJoin("kirim pengumuman ke grup pake "+uiCommand(".broadcast <teks>"), uiQuote("alur: draft, mode, target, cek dulu, baru kirim. tambah `--dry-run` buat simulasi aja ya"))
+func broadcastUsageHintFor(prefix string) string {
+	return uiJoin("kirim pengumuman ke grup pake "+uiCommand(prefix+"broadcast <teks>"), uiQuote("alur: draft, mode, target, cek dulu, baru kirim. tambah `--dry-run` buat simulasi aja ya"))
+}
+
+var broadcastUsageHint = broadcastUsageHintFor(".")
 
 const (
 	broadcastNotReady        = "broadcast-nya belum aktif nih"
@@ -467,7 +471,7 @@ func (st *broadcastState) startDraft(ctx context.Context, cc *dispatch.CommandCo
 	if err := st.open(key, cc.Envelope, draft, dryRun); err != nil {
 		return err
 	}
-	return broadcastReplyMode(ctx, cc, deps, st.modePrompt(deps))
+	return broadcastReplyMode(ctx, cc, deps, st.modePrompt(deps, menuPrefix(cc.Envelope.Prefix)))
 }
 
 // open stores a fresh draft session, replacing any previous one for this
@@ -571,7 +575,7 @@ func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, err
 		textJIDs = ingest.MentionedJIDsOf(env.Quoted.RawQuoted)
 	}
 	if text == "" {
-		return broadcastDraft{}, &dispatch.UsageError{Message: broadcastUsageHint}
+		return broadcastDraft{}, &dispatch.UsageError{Message: broadcastUsageHintFor(menuPrefix(env.Prefix))}
 	}
 	if len(text) > broadcastMaxDraftBytes {
 		return broadcastDraft{}, &dispatch.UsageError{Message: "teks broadcast kegedean (maks 4 KB)."}
@@ -963,7 +967,8 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 		return broadcastReply(ctx, cc, broadcastCancelledHint)
 	}
 	if !ok {
-		return &dispatch.UsageError{Message: "pilih cara kirim ya: `.broadcast mode 1` buat chat grup atau `.broadcast mode 2` buat sw grup. batal: `.broadcast batal`"}
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		return &dispatch.UsageError{Message: "pilih cara kirim ya: " + uiCommand(prefix+"broadcast mode 1") + " buat chat grup atau " + uiCommand(prefix+"broadcast mode 2") + " buat sw grup. batal: " + uiCommand(prefix+"broadcast batal")}
 	}
 	if mode == broadcastModeSWGC {
 		if _, wired := groupStatusSender(deps); !wired {
@@ -1107,6 +1112,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		return fmt.Errorf("broadcast: %w", err)
 	}
 	choice := strings.ToLower(strings.TrimSpace(value))
+	prefix := menuPrefix(cc.Envelope.Prefix)
 	pages := broadcastTargetPages(len(sess.groups))
 	if pageValue, ok := strings.CutPrefix(choice, "page "); ok {
 		page, valid := parseBroadcastIndex(strings.TrimSpace(pageValue))
@@ -1118,7 +1124,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 	switch {
 	case choice == "selesai" || choice == "done" || choice == "lanjut" || choice == "next":
 		if len(sess.selected) == 0 {
-			return &dispatch.UsageError{Message: "belum ada target yang lu pilih nih. pake `.broadcast target semua` atau `.broadcast target 1,3-5` ya"}
+			return &dispatch.UsageError{Message: "belum ada target yang lu pilih nih. pake " + uiCommand(prefix+"broadcast target semua") + " atau " + uiCommand(prefix+"broadcast target 1,3-5") + " ya"}
 		}
 		return st.enterConfirm(ctx, cc, deps, key, sess, sess.pickSelected())
 	case choice == "reset" || choice == "ulang":
@@ -1157,7 +1163,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 	case "all":
 		return st.enterConfirm(ctx, cc, deps, key, sess, append([]broadcastTarget(nil), sess.groups...))
 	default:
-		return &dispatch.UsageError{Message: "target-nya ga bener nih. pake `.broadcast target semua` atau `.broadcast target 1,3-5` ya"}
+		return &dispatch.UsageError{Message: "target-nya ga bener nih. pake " + uiCommand(prefix+"broadcast target semua") + " atau " + uiCommand(prefix+"broadcast target 1,3-5") + " ya"}
 	}
 }
 
@@ -1172,8 +1178,9 @@ func (sess broadcastSession) pickSelected() []broadcastTarget {
 }
 
 func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, key string, sess broadcastSession, targets []broadcastTarget) error {
+	prefix := menuPrefix(cc.Envelope.Prefix)
 	if len(targets) == 0 {
-		return &dispatch.UsageError{Message: "belum ada target yang lu pilih nih. pake `.broadcast target semua` atau `.broadcast target 1,3-5` ya"}
+		return &dispatch.UsageError{Message: "belum ada target yang lu pilih nih. pake " + uiCommand(prefix+"broadcast target semua") + " atau " + uiCommand(prefix+"broadcast target 1,3-5") + " ya"}
 	}
 	sess.step = broadcastStepConfirm
 	sess.targets = targets
@@ -1181,8 +1188,7 @@ func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.Command
 	if err := st.set(key, sess); err != nil {
 		return err
 	}
-	body := renderBroadcastPreview(sess)
-	prefix := menuPrefix(cc.Envelope.Prefix)
+	body := renderBroadcastPreview(sess, prefix)
 	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
 		return interactive.BuildNativeFlowQuickReplies("Preview Broadcast", body, "", []interactive.QuickReply{
 			{Title: "Kirim", ID: prefix + "broadcast confirm y"},
@@ -1311,7 +1317,8 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 		return broadcastReply(ctx, cc, broadcastCancelledHint)
 	case "y", "ya", "iya", "yes", "gas", "gass", "kirim":
 	default:
-		return &dispatch.UsageError{Message: "balas `.broadcast confirm y` buat kirim, atau `.broadcast batal` buat batalin ya"}
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		return &dispatch.UsageError{Message: "balas " + uiCommand(prefix+"broadcast confirm y") + " buat kirim, atau " + uiCommand(prefix+"broadcast batal") + " buat batalin ya"}
 	}
 
 	// Dry-run: nothing is sent and nothing is charged. A UsageError makes the
@@ -1327,9 +1334,10 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
+		prefix := menuPrefix(cc.Envelope.Prefix)
 		return broadcastReply(ctx, cc, uiCard("KONFIRMASI EKSTRA", []string{
 			fmt.Sprintf("target: %d grup", len(sess.targets)),
-			"ini banyak, pake `.broadcast confirm y` sekali lagi ya",
+			"ini banyak, pake " + uiCommand(prefix+"broadcast confirm y") + " sekali lagi ya",
 		}...))
 	}
 
@@ -1874,7 +1882,11 @@ func broadcastTargetPageActions(prefix string, sess broadcastSession, page int) 
 // renderBroadcastTargetPage is the complete body of one target step: mode,
 // selected count, this page's numbered groups, page position and instructions.
 // The same string is the text fallback when native actions are unavailable.
-func renderBroadcastTargetPage(sess broadcastSession, page int) string {
+func renderBroadcastTargetPage(sess broadcastSession, page int, prefixes ...string) string {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	start := (page - 1) * broadcastMaxDisplayed
 	end := min(start+broadcastMaxDisplayed, len(sess.groups))
 	lines := []string{
@@ -1892,10 +1904,10 @@ func renderBroadcastTargetPage(sess broadcastSession, page int) string {
 	if pages := broadcastTargetPages(len(sess.groups)); pages > 1 {
 		lines = append(lines, uiFact("halaman", fmt.Sprintf("%d/%d", page, pages)))
 		if page > 1 {
-			lines = append(lines, uiCommand(fmt.Sprintf(".broadcast target page %d", page-1)))
+			lines = append(lines, uiCommand(fmt.Sprintf("%sbroadcast target page %d", prefix, page-1)))
 		}
 		if page < pages {
-			lines = append(lines, uiCommand(fmt.Sprintf(".broadcast target page %d", page+1)))
+			lines = append(lines, uiCommand(fmt.Sprintf("%sbroadcast target page %d", prefix, page+1)))
 		}
 	}
 	if sess.truncated {
@@ -1905,10 +1917,10 @@ func renderBroadcastTargetPage(sess broadcastSession, page int) string {
 		lines = append(lines, fmt.Sprintf("Target terpilih: %d.", len(sess.selected)))
 	}
 	lines = append(lines,
-		"ketuk grup di daftar, atau "+uiCommand(".broadcast target 1,3-5")+".",
-		uiCommand(".broadcast target semua")+" untuk semua, "+
-			uiCommand(".broadcast target selesai")+" buat lanjut, "+
-			uiCommand(".broadcast target reset")+" buat ulang.")
+		"ketuk grup di daftar, atau "+uiCommand(prefix+"broadcast target 1,3-5")+".",
+		uiCommand(prefix+"broadcast target semua")+" untuk semua, "+
+			uiCommand(prefix+"broadcast target selesai")+" buat lanjut, "+
+			uiCommand(prefix+"broadcast target reset")+" buat ulang.")
 	return uiCard("TARGET BROADCAST", lines...)
 }
 
@@ -1922,7 +1934,7 @@ func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.Co
 		return &dispatch.UsageError{Message: fmt.Sprintf("halaman target %d ga ada nih (maks %d ya)", page, pages)}
 	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	body := renderBroadcastTargetPage(sess, page)
+	body := renderBroadcastTargetPage(sess, page, prefix)
 	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
 		rows, buttons := broadcastTargetPageActions(prefix, sess, page)
 		return interactive.BuildListMessageWithActions(
@@ -1934,7 +1946,11 @@ func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.Co
 
 // ── rendering (v1 broadcastInteractive.js bodies) ──────────────────────────
 
-func (st *broadcastState) modePrompt(deps *Deps) string {
+func (st *broadcastState) modePrompt(deps *Deps, prefixes ...string) string {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	lines := []string{
 		"draft-nya udah siap ya",
 		"pilih cara kirim:",
@@ -1945,14 +1961,18 @@ func (st *broadcastState) modePrompt(deps *Deps) string {
 	} else {
 		lines = append(lines, "2. sw grup (belum bisa dipake)")
 	}
-	lines = append(lines, "pake `.broadcast mode 1` atau `.broadcast mode 2` ya")
+	lines = append(lines, "pake "+uiCommand(prefix+"broadcast mode 1")+" atau "+uiCommand(prefix+"broadcast mode 2")+" ya")
 	return uiCard("BROADCAST", lines...)
 }
 
-func renderBroadcastPreview(sess broadcastSession) string {
+func renderBroadcastPreview(sess broadcastSession, prefixes ...string) string {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	lines := []string{
 		uiFact("Mode", broadcastModeLabel(sess.mode)),
-		uiFact("Dry-run", map[bool]string{true: "ya", false: "tidak"}[sess.dryRun]),
+		uiFact("Dry-run", map[bool]string{true: "ya", false: "ga"}[sess.dryRun]),
 		uiFact("Isi", broadcastDraftLabel(sess.draft)),
 		uiFact("Footer", "Broadcast from "+broadcastOwnerLabel(sess)),
 		fmt.Sprintf("Target (%d):", len(sess.targets)),
@@ -1965,7 +1985,7 @@ func renderBroadcastPreview(sess broadcastSession) string {
 		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
 	}
 	return uiCard("cek broadcast", lines...) +
-		"\n\nbalas `.broadcast confirm y` buat kirim, atau `.broadcast batal` buat batalin ya"
+		"\n\nbalas " + uiCommand(prefix+"broadcast confirm y") + " buat kirim, atau " + uiCommand(prefix+"broadcast batal") + " buat batalin ya"
 }
 
 func renderBroadcastDryRun(sess broadcastSession) string {

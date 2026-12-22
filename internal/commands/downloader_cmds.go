@@ -97,7 +97,7 @@ var compressDownloadImage = mediaffmpeg.CompressImageToFit
 // downloadPlan is the output shape one command must produce. It is resolved
 // from the *actual* command word that fired (v1 sendYtDlpDownload's
 // `options.cmd || cht.cmd` → ytDlpMode), never from the canonical route a
-// typed alias happened to land on: `.playvn` is a voice note while `.ytmp4`
+// typed alias happened to land on: `playvn` is a voice note while `ytmp4`
 // is a video even though both share the same yt-dlp family.
 type downloadPlan struct {
 	kind     dlKind
@@ -155,7 +155,7 @@ func planForCommand(cmd string) downloadPlan {
 	}
 }
 
-// DocumentMessenger is the optional document-send surface `.ytmp3` needs. It
+// DocumentMessenger is the optional document-send surface `ytmp3` needs. It
 // is declared here (not in the shared builtin surface) so the adapter can add
 // it without widening every MediaMessenger fake; when the live adapter lacks
 // it the MP3 command fails clearly instead of mis-sending audio bytes as a
@@ -311,18 +311,18 @@ const downloaderUnavailableMessage = "fitur unduhnya lagi offline nih, coba lagi
 
 // ytdlpCmd builds the shared yt-dlp queue handler. The output shape is chosen
 // per dispatch from the envelope's own command word, so aliases keep their v1
-// meaning (see planForCommand), with v1's inline mode token (`.yt <url> audio`)
+// meaning (see planForCommand), with v1's inline mode token (`yt <url> audio`)
 // taking precedence exactly like ytDlpMode(cmd) after v1's mode mapping.
 func (d *Deps) ytdlpCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		word := downloadCommandWord(cc.Envelope)
 		plan := planForCommand(word)
-		return d.runDownload(ctx, cc, d.Queue, plan, usageForCommand(cc.Envelope.Command, plan))
+		return d.runDownload(ctx, cc, d.Queue, plan, usageForCommand(cc.Envelope.Command, plan, menuPrefix(cc.Envelope.Prefix)))
 	}
 }
 
 // downloadCommandWord resolves the effective output command for one frame:
-// v1's inline mode token (`.yt <link> audio|m4a|mp3|vn|video|mp4|song|music`)
+// v1's inline mode token (`yt <link> audio|m4a|mp3|vn|video|mp4|song|music`)
 // wins over the typed command — but only on the generic download family, where
 // v1 consulted the token; the dedicated shape commands (ytmp4/ytmp3/playvn…)
 // keep their own meaning. The URL itself is never consumed as a mode token.
@@ -351,7 +351,7 @@ func downloadCommandWord(env ingest.Envelope) string {
 // galleryDLCmd drives the gallery-dl queue (pinterest and friends).
 func (d *Deps) galleryDLCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		return d.runDownload(ctx, cc, d.GalleryQueue, planImage, usageForCommand(cc.Envelope.Command, planImage))
+		return d.runDownload(ctx, cc, d.GalleryQueue, planImage, usageForCommand(cc.Envelope.Command, planImage, menuPrefix(cc.Envelope.Prefix)))
 	}
 }
 
@@ -372,28 +372,37 @@ var downloaderTypedUsage = map[string]struct{}{
 	"threadsdl": {}, "threaddl": {},
 }
 
-// usageForCommand prefers the typed trigger over the output shape, so `.tt` or
-// `.ig` never answer with the generic `.yt` hint. Unknown aliases keep the
+// usageForCommand prefers the typed trigger over the output shape, so `tt` or
+// `ig` never answer with the generic `yt` hint. Unknown aliases keep the
 // shape hint.
-func usageForCommand(cmd string, plan downloadPlan) string {
+func usageForCommand(cmd string, plan downloadPlan, prefixes ...string) string {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	cmd = strings.ToLower(strings.TrimSpace(cmd))
 	if _, ok := downloaderTypedUsage[cmd]; ok {
-		return fmt.Sprintf(" `.%s <url>` - kasih link yang mau diunduh ya", cmd)
+		return uiCommand(prefix+cmd+" <url>") + " - kasih link yang mau diunduh ya"
 	}
-	return usageForPlan(plan)
+	return usageForPlan(plan, prefix)
 }
 
 // usageForPlan is the per-shape usage hint (v1 showUsage per command).
-func usageForPlan(plan downloadPlan) string {
+func usageForPlan(plan downloadPlan, prefixes ...string) string {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
+	command := func(name string) string { return uiCommand(prefix + name + " <url>") }
 	switch plan.kind {
 	case dlAudioVN:
-		return " `.playvn <url>` - kasih link yang mau dijadikan voice note ya"
+		return command("playvn") + " - kasih link yang mau dijadikan voice note ya"
 	case dlAudioDoc, dlAudio:
-		return " `.ytmp3 <url>` / `.play <url>` - kasih link yang mau diunduh ya"
+		return command("ytmp3") + " / " + command("play") + " - kasih link yang mau diunduh ya"
 	case dlImage:
-		return " `.pindl <url>` - kasih link Pinterest yang mau diunduh ya"
+		return command("pindl") + " - kasih link Pinterest yang mau diunduh ya"
 	default:
-		return " `.yt <url>` - kasih link yang mau diunduh ya"
+		return command("yt") + " - kasih link yang mau diunduh ya"
 	}
 }
 
@@ -1583,7 +1592,7 @@ func personaProviderOutageNote(err error) error {
 
 // withDownloadSizeHint handles a resolver size failure (yt-dlp/gallery-dl refuse
 // before any bytes reach this lane) that carries no byte count of its own. The
-// CLI does not report the actual size, so the note says that explicitly and names
+// The downloader does not report the actual size, so the note says that explicitly and names
 // the numeric limit; it never invents a size or parses stderr. A failure that
 // already carries a typed size (exact or minimum) is returned unchanged.
 func withDownloadSizeHint(err error, limit int64) error {
@@ -1595,7 +1604,7 @@ func withDownloadSizeHint(err error, limit int64) error {
 		return err
 	}
 	return &dispatch.FailureNote{
-		Note: fmt.Sprintf("file kebesaran: ukuran aktual tidak dilaporkan CLI (batas unduhan %s).", media.LimitLabel(limit)),
+		Note: fmt.Sprintf("file-nya kegedean nih, ukurannya ga kebaca otomatis (batas unduhan %s).", media.LimitLabel(limit)),
 		Err:  err,
 	}
 }

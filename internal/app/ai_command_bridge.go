@@ -75,15 +75,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	// answered with it. Explicit `.neko` and a user-picked chooser never reach
 	// this bridge.
 	if aiNekoRealCatQuery(req, aiTurnUserText(env)) {
-		cmdPrefix := strings.TrimSpace(env.Prefix)
-		if cmdPrefix == "" && a.ConfigMgr != nil {
-			if snap := a.ConfigMgr.Snapshot(); snap != nil && len(snap.Cfg.Prefixes) > 0 {
-				cmdPrefix = strings.TrimSpace(snap.Cfg.Prefixes[0])
-			}
-		}
-		if cmdPrefix == "" {
-			cmdPrefix = "."
-		}
+		cmdPrefix := resolveDisplayPrefix(a.ConfigMgr, env.Prefix)
 		return a.aiActionNoWork(ctx, dispatcher, env,
 			"sumber itu cuma punya gambar neko/anime, bukan kucing asli. buat kucing asli, pakai "+cmdPrefix+"openimg atau "+cmdPrefix+"gis ya.")
 	}
@@ -137,7 +129,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 			inv = dispatch.NestedInvocation{Command: req.Command, RawArgs: req.RawArgs, Args: []string{target}}
 		}
 		if err := deps.Confirms.Offer(ctx, dispatcher.Reply, env, aiConfirmGroupPrompt(req),
-			"aksi grup jalan setelah kamu tap", "Ya, jalankan", commands.ConfirmPayload{Kind: "group_action", Inv: inv}); err != nil {
+			"tap dulu biar gua jalanin di grup.", "Ya, jalankan", commands.ConfirmPayload{Kind: "group_action", Inv: inv}); err != nil {
 			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: confirm group action: %w", err)
 		}
 		return ai.ToolResult{Terminal: true, AwaitingInput: true, Content: "confirmation sent"}, nil
@@ -171,7 +163,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		confirmed.RawArgs = strings.TrimSpace("--confirm " + confirmed.RawArgs)
 		confirmed.Args = strings.Fields(confirmed.RawArgs)
 		if err := deps.Confirms.Offer(ctx, dispatcher.Reply, env, aiNSFWSearchPrompt(req.Source),
-			"pencarian NSFW jalan setelah kamu tap", "Ya, cari",
+			"pencarian NSFW jalan setelah lu tap.", "Ya, cari",
 			commands.ConfirmPayload{Kind: "image_search", Inv: confirmed}); err != nil {
 			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: confirm nsfw search: %w", err)
 		}
@@ -629,7 +621,7 @@ func aiConfirmGroupPrompt(req actions.Request) string {
 			return "Ubah " + map[string]string{"setname": "nama", "setdesc": "deskripsi"}[req.Source] + " grup jadi: " + val + "?"
 		}
 	case "kick", "add", "promote", "demote":
-		return "Yakin mau " + req.Source + " member yang kamu tag/kutip?"
+		return "Yakin mau " + req.Source + " member yang lu tag/kutip?"
 	}
 	return "Yakin mau jalankan " + req.Source + " di grup ini?"
 }

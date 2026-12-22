@@ -155,14 +155,14 @@ func NewPayloadRelay() *PayloadRelay {
 func (p *PayloadRelay) Register(reg *dispatch.Registry) error {
 	if err := reg.Register(dispatch.RouteSpec{
 		Name: "colong", Aliases: []string{"c"}, Category: "utility",
-		Description: "Salin payload lengkap pesan yang di-reply (via DM)",
+		Description: "Salin pesan lengkap yang di-reply (via DM)",
 		Handler:     p.colongHandler(),
 	}); err != nil {
 		return err
 	}
 	return reg.Register(dispatch.RouteSpec{
 		Name: "colongplay", Aliases: []string{"cp"}, Category: "utility", Hidden: true,
-		Description: "Tampilkan ulang payload .colong sekali pakai",
+		Description: "Tampilkan ulang salinan sekali pakai",
 		Handler:     p.playHandler(),
 	})
 }

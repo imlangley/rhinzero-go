@@ -1061,11 +1061,10 @@ func newsletterForwardedInfo(raw *waE2E.Message) (jid, name string, serverID int
 	return parsed.String(), name, int(info.GetServerMessageID()), true
 }
 
+// menuPrefix returns the active command prefix. Empty means no-prefix mode, so
+// hints render as `menu`, never `.menu`.
 func menuPrefix(prefix string) string {
-	if prefix == "" {
-		return "."
-	}
-	return prefix
+	return strings.TrimSpace(prefix)
 }
 
 func parseOnOff(value string) (bool, bool) {

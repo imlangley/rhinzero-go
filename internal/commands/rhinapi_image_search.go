@@ -77,10 +77,11 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		if !sc.ready() {
 			return unavailable()
 		}
+		prefix := menuPrefix(cc.Envelope.Prefix)
 		if !carigambarSourceSet[source] {
 			return &dispatch.UsageError{Message: searchUsage(carigambarUsageText,
-				".carigambar <bing|wallpaper|yande|konachan|google|pinterest|auto> [kata kunci]",
-				".carigambar bing pemandangan --geser 3 --page 2")}
+				prefix+"carigambar <bing|wallpaper|yande|konachan|google|pinterest|auto> [kata kunci]",
+				prefix+"carigambar bing pemandangan --geser 3 --page 2")}
 		}
 		if sc.deps.RhinAPI == nil {
 			return unavailable()
@@ -91,8 +92,8 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		q := search.ParseArgs(stripBatchFlags(rest), 1)
 		if q.Text == "" {
 			return &dispatch.UsageError{Message: searchUsage(carigambarUsageText,
-				".carigambar "+source+" [kata kunci]",
-				".carigambar "+source+" pemandangan --geser 3")}
+				prefix+"carigambar "+source+" [kata kunci]",
+				prefix+"carigambar "+source+" pemandangan --geser 3")}
 		}
 		// This route is SFW-only. Reject the flags explicitly instead of
 		// silently dropping a user's NSFW request, and reuse no consent guard.
@@ -157,7 +158,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		}
 
 		// The source is part of pager.text so both the carousel's last-card
-		// "Lagi" and the album pager rebuild ".carigambar <source> <query> ...".
+		// "Lagi" and the album pager rebuild the same source+query invocation.
 		// Without it a tap would silently re-run the default source.
 		pager := searchPager{text: source + " " + q.Text, amount: q.Amount, page: q.Page}
 		// One gateway call has happened; a later failure must not be replayed.
@@ -175,15 +176,16 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 // makes the dispatcher refund silently with no second bubble (same contract as
 // the catalog families' showMenu).
 func (sc *searchCmds) carigambarPicker(ctx context.Context, cc *dispatch.CommandContext) error {
+	prefix := menuPrefix(cc.Envelope.Prefix)
 	usage := searchUsage(carigambarUsageText,
-		".carigambar <bing|wallpaper|yande|konachan|google|pinterest|auto> [kata kunci]")
+		prefix+"carigambar <bing|wallpaper|yande|konachan|google|pinterest|auto> [kata kunci]")
 	if sc.deps == nil || sc.deps.RhinAPIPicker == nil {
 		return &dispatch.UsageError{Message: usage}
 	}
 	choices := make([]RhinAPIChoice, 0, len(carigambarSources))
 	// RawArgs is the source ALONE: the nested dispatcher already prefixes
-	// Command (carigambar), so "carigambar <source>" would become
-	// ".carigambar carigambar <source>" and an unknown source. A source-only
+	// Command (carigambar), so "carigambar <source>" would become a duplicate
+	// command and an unknown source. A source-only
 	// tap answers the guidance usage without any fetch (free).
 	for _, source := range carigambarSources {
 		choices = append(choices, RhinAPIChoice{

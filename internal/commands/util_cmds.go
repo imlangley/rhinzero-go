@@ -126,10 +126,10 @@ func (u *utilRegistry) xterm() (baseURL, key string, ok bool) {
 // ── .ssweb — webpage screenshot; .ss belongs to sound stickers. ────────────
 
 func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
-	usage := usageText("gua bakal screenshot link yang lu kirim ya",
-		[]string{".ssweb https://contoh.com"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		usage := usageText("gua bakal screenshot link yang lu kirim ya",
+			[]string{menuPrefix(env.Prefix) + "ssweb https://contoh.com"}, nil)
 		target := ""
 		if len(env.Args) > 0 {
 			target = strings.TrimSpace(env.Args[0])
@@ -144,7 +144,7 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "link-nya ga valid atau ga aman buat di-screenshot"}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
 		}
 		// v1: https://image.thum.io/get/width/1900/crop/1000/fullpage/<url>
 		screenshotURL := "https://image.thum.io/get/width/1900/crop/1000/fullpage/" + target
@@ -178,16 +178,17 @@ type uploadResult struct {
 }
 
 func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
-	usages := map[string]string{
-		"termaicdn": usageText("gua bakal ubah media lu jadi link ya",
-			[]string{".tourl (reply media)"}, []string{".termaicdn (reply media)", ".upload (reply media)", ".cdn (reply media)"}),
-		"catbox": usageText("gua bakal ubah media lu jadi link ya",
-			[]string{".catbox (reply media)"}, nil),
-		"tmpfiles": usageText("gua bakal ubah media lu jadi link ya",
-			[]string{".tmpfiles (reply media)"}, []string{".tmpfile (reply media)"}),
-	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
+		usages := map[string]string{
+			"termaicdn": usageText("gua bakal ubah media lu jadi link ya",
+				[]string{prefix + "tourl (reply media)"}, []string{prefix + "termaicdn (reply media)", prefix + "upload (reply media)", prefix + "cdn (reply media)"}),
+			"catbox": usageText("gua bakal ubah media lu jadi link ya",
+				[]string{prefix + "catbox (reply media)"}, nil),
+			"tmpfiles": usageText("gua bakal ubah media lu jadi link ya",
+				[]string{prefix + "tmpfiles (reply media)"}, []string{prefix + "tmpfile (reply media)"}),
+		}
 		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 		if !hasMedia || u.deps == nil || u.deps.DownloadMedia == nil {
 			return &dispatch.UsageError{Message: usages[provider]}
@@ -287,9 +288,9 @@ func isHTTPSPublicURL(raw string) bool {
 // ── .emojimix / .mix — tenor emoji kitchen (v1 maker.js:870). ───────────────
 
 func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
-	usage := usageText("gabungin dua emoji jadi sticker", []string{".emojimix emoji+emoji"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		usage := usageText("gabungin dua emoji jadi sticker", []string{menuPrefix(env.Prefix) + "emojimix emoji+emoji"}, nil)
 		parts := strings.SplitN(strings.TrimSpace(env.RawArgs), "+", 2)
 		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
 			return &dispatch.UsageError{Message: usage}
@@ -302,7 +303,7 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "emojimix-nya belum aktif nih, bilang owner ya buat ngaktifinnya"}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
 		}
 		// v1 maker.js:881 requests png_transparent (a still PNG) and renders a
 		// sticker from it — NOT a GIF video.
@@ -461,16 +462,17 @@ var gttsSplitRe = regexp.MustCompile(`[¡!()\[\]¶;|°•—«»≤≥‹›\n ]
 func utf16Length(s string) int { return len(utf16.Encode([]rune(s))) }
 
 func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
-	usage := usageText("gua ubah teks jadi suara ya", []string{".gtts id|halo", ".gtts en|hello"}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
+		usage := usageText("gua ubah teks jadi suara ya", []string{prefix + "gtts id|halo", prefix + "gtts en|hello"}, nil)
 		lang, text, _ := strings.Cut(strings.TrimSpace(env.RawArgs), "|")
 		lang, text = strings.TrimSpace(lang), strings.TrimSpace(text)
 		if lang == "" || text == "" {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
 		}
 		// v1 services/tts/gtts.js: chunk at MAX_CHARS=200 and fetch each part
 		// with total/idx/textlen so long text is never silently truncated.
@@ -676,9 +678,10 @@ func LyricsLookupText(ctx context.Context, deps *Deps, query string) (string, er
 }
 
 func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
-	usage := usageText("cari lirik lagu", []string{".lirik [judul lagu]"}, []string{".liriksearch", ".lyrics"})
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
+		usage := usageText("cari lirik lagu", []string{prefix + "lirik [judul lagu]"}, []string{prefix + "liriksearch", prefix + "lyrics"})
 		query := strings.TrimSpace(env.RawArgs)
 		if query == "" {
 			return &dispatch.UsageError{Message: usage}
@@ -751,7 +754,7 @@ func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 			}
 		}
 		if env.Quoted == nil || (!fromStore && !viewOnceWrapper(raw)) || u.deps.Media == nil || u.deps.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: "gua ga bisa ngintip foto/video 1x lihat bro"}
+			return &dispatch.UsageError{Message: "gua ga bisa ngintip foto/video 1x lihat, coba reply atau tag dulu ya"}
 		}
 		// v1 others.js:902 isMention: getMentions falls back to the quoted participant, so a reply counts.
 		if len(env.MentionedJIDs) == 0 && env.Quoted.Participant == "" {

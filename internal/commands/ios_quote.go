@@ -34,7 +34,7 @@ type localNameSource interface {
 func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext, text, timestamp string) error {
 	env := cc.Envelope
 	if d.Media == nil {
-		return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif"}
+		return &dispatch.UsageError{Message: "butuh koneksi WhatsApp yang aktif dulu nih"}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -72,14 +72,14 @@ func (d *Deps) iosQuoteInput(ctx context.Context, env ingest.Envelope, text, tim
 	text = strings.TrimSpace(text)
 	if text == "" {
 		if env.Quoted == nil {
-			return quote.Input{}, &dispatch.UsageError{Message: iqcUsage}
+			return quote.Input{}, &dispatch.UsageError{Message: iqcReplyUsage(env)}
 		}
 		content := mention.Passive(strings.TrimSpace(env.Quoted.Text), ingest.MentionedJIDsOf(env.Quoted.RawQuoted))
 		if content == "" {
 			content = strings.TrimSpace(ingest.DescribeQuotedSpecialContent(env.Quoted.RawQuoted))
 		}
 		if content == "" {
-			return quote.Input{}, &dispatch.UsageError{Message: iqcUsage}
+			return quote.Input{}, &dispatch.UsageError{Message: iqcReplyUsage(env)}
 		}
 		in.Text = truncateRunes(content, maxMediaToolText)
 		in.SenderName = d.iosQuoteName(ctx, env)
@@ -100,6 +100,14 @@ func (d *Deps) iosQuoteInput(ctx context.Context, env ingest.Envelope, text, tim
 		in.Quote = q
 	}
 	return in, nil
+}
+
+func iqcReplyUsage(env ingest.Envelope) string {
+	cmd := strings.TrimSpace(env.Command)
+	if cmd == "" {
+		cmd = "iqc"
+	}
+	return iqcUsageFor(menuPrefix(env.Prefix), cmd)
 }
 
 // truncateRunes bounds reply-sourced text without rejecting it; the quoted

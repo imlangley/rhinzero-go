@@ -392,7 +392,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 			if res.FeedbackSent {
 				return &dispatch.UsageError{}
 			}
-			return &dispatch.UsageError{Message: "aksi tidak bisa dijalankan, coba lagi."}
+			return &dispatch.UsageError{Message: "aksi ga bisa dijalankan, coba lagi."}
 		}
 		if !res.EffectDone {
 			return errors.New("app: confirmed group action completed without an effect")
@@ -638,6 +638,12 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 			return dispatch.ResultFailed
 		}
 		env = hydrated
+	}
+	// Prefix-mode prose (auto-AI, custom triggers) has no matched prefix, but
+	// its output buttons/hints still need the live prefix to stay clickable.
+	// Explicit no-prefix mode resolves to "" and stays prefix-less.
+	if env.Prefix == "" {
+		env.Prefix = resolveDisplayPrefix(a.ConfigMgr, "")
 	}
 	if wiring != nil && wiring.reactionTargets != nil && env.Kind == ingest.KindMessage && evt.Message != nil {
 		if leaf := reactionTargetLeaf(env, evt); leaf != nil {
@@ -1117,7 +1123,7 @@ func (a *App) reserveJoinNotice(sender string, now time.Time) bool {
 
 func onlyJoinGCNotice(links []string) string {
 	var b strings.Builder
-	b.WriteString("lu mesti join salah satu grup ini dulu bro:\n\n")
+	b.WriteString("lu mesti join salah satu grup ini dulu ya:\n\n")
 	for i, link := range links {
 		if i >= 20 {
 			break
@@ -1295,7 +1301,7 @@ func (a *App) offlineTurn(ctx context.Context, cc *dispatch.CommandContext, deps
 			return &dispatch.UsageError{Message: "fitur transkrip audio belum siap."}
 		}
 		if deps.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap, butuh koneksi WA aktif."}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya."}
 		}
 		data, _, err := deps.DownloadMedia(ctx, env)
 		if err != nil {
@@ -1371,20 +1377,20 @@ func (a *App) offlineImages(ctx context.Context, deps *commands.Deps, env ingest
 		return nil, nil
 	}
 	if deps.DownloadMedia == nil {
-		return nil, &dispatch.UsageError{Message: "butuh gambar dari pesan atau reply, tapi adapter media belum siap."}
+		return nil, &dispatch.UsageError{Message: "butuh gambar dari pesan atau reply, tapi koneksi WhatsApp-nya belum siap nih."}
 	}
 	data, mime, err := deps.DownloadMedia(ctx, env)
 	if err != nil {
 		return nil, fmt.Errorf("offline media download: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, &dispatch.UsageError{Message: "gambarnya kosong atau tidak terbaca, kirim ulang."}
+		return nil, &dispatch.UsageError{Message: "gambarnya kosong atau ga kebaca, kirim ulang ya."}
 	}
 	if len(data) > vision.MaxImageBytes {
 		return nil, &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), vision.MaxImageBytes)}
 	}
 	if mime, err = vision.ValidateImage(data, mime); err != nil {
-		return nil, &dispatch.UsageError{Message: "gambar tidak didukung, pakai JPEG/PNG/WebP ya."}
+		return nil, &dispatch.UsageError{Message: "gambarnya ga didukung, pakai JPEG/PNG/WebP ya."}
 	}
 	return []ai.MediaPart{{MimeType: mime, Data: data}}, nil
 }
@@ -1883,6 +1889,27 @@ func (a *App) handleAntiDeleteRevoke(ctx context.Context, env ingest.Envelope) d
 	return dispatch.ResultOK
 }
 
+// resolveDisplayPrefix resolves the live command prefix for hints rendered
+// outside a command handler. A nil prefix list keeps ingest's "." default; an
+// explicit empty list is no-prefix mode.
+func resolveDisplayPrefix(mgr *config.Manager, envPrefix string) string {
+	if p := strings.TrimSpace(envPrefix); p != "" {
+		return p
+	}
+	if mgr != nil {
+		if snap := mgr.Snapshot(); snap != nil {
+			if snap.Cfg.Prefixes == nil {
+				return "."
+			}
+			if len(snap.Cfg.Prefixes) == 0 {
+				return ""
+			}
+			return strings.TrimSpace(snap.Cfg.Prefixes[0])
+		}
+	}
+	return "."
+}
+
 // sendAntiDelete mirrors v1's intent (interactive.js:1016-1051): a short notice,
 // then the resurrected leaf as a forward. It returns false when a send failed so
 // the caller journals an honest failed outcome instead of a fake success.
@@ -1898,7 +1925,7 @@ func (a *App) sendAntiDelete(ctx context.Context, wiring *pendingWiring, env ing
 		return false
 	}
 	notice := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: proto.String(antideleteBody(entry.sender, entry.push, entry.leaf) + "\n\n" + antideleteNoteText),
+		Text: proto.String(antideleteBody(entry.sender, entry.push, entry.leaf) + "\n\n" + antideleteNoteText(resolveDisplayPrefix(a.ConfigMgr, env.Prefix))),
 	}}
 	if err := reply.Send(ctx, env.ChatJID, notice); err != nil {
 		a.Logger.Warn("antidelete_notice_failed", "err", err)

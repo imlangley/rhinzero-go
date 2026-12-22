@@ -160,7 +160,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("remind: %w", err)
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database-nya belum siap nih, reminder ga bisa disimpan."}
+			return &dispatch.UsageError{Message: "data pengingatnya belum siap nih, coba bentar lagi ya"}
 		}
 		args := cc.Envelope.RawArgs
 		switch personalSubcommand(args) {
@@ -645,7 +645,7 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("checklist: %w", err)
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database-nya belum siap nih, checklist ga bisa disimpan."}
+			return &dispatch.UsageError{Message: "data checklist-nya belum siap nih, coba bentar lagi ya"}
 		}
 		args := cc.Envelope.RawArgs
 		switch personalSubcommand(args) {

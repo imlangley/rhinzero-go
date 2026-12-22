@@ -1006,7 +1006,7 @@ func TestVideoEnhanceFetchedBytesOverWACapIsUsage(t *testing.T) {
 	}
 	cc := h.cc("vhd", ingest.MediaVideo, "") // no FileLength: only bytes can gate
 	hint := requireUsage(t, h.m.videoEnhanceCmd()(context.Background(), cc))
-	for _, want := range []string{"kebesaran", strconv.Itoa(size), "100 MB", "kompres", "potong", ".vhd"} {
+	for _, want := range []string{"kebesaran", strconv.Itoa(size), "100 MB", "kompres", "potong", "`vhd`"} {
 		if !strings.Contains(hint.Message, want) {
 			t.Fatalf("fetched-bytes hint = %q, want %q", hint.Message, want)
 		}
@@ -1037,7 +1037,7 @@ func TestVideoEnhanceAdapterOversizeNamesSizeAndKeepsFailure(t *testing.T) {
 	if !errors.As(err, &note) {
 		t.Fatalf("err = %v, want a dispatch.FailureNote", err)
 	}
-	for _, want := range []string{"kebesaran", strconv.FormatUint(size, 10), "100 MB", "kompres", "potong", ".vidhd"} {
+	for _, want := range []string{"kebesaran", strconv.FormatUint(size, 10), "100 MB", "kompres", "potong", "`vidhd`"} {
 		if !strings.Contains(note.Note, want) {
 			t.Fatalf("failure note = %q, want %q", note.Note, want)
 		}
@@ -1576,7 +1576,7 @@ func TestMediaToolsOversizedInputRefused(t *testing.T) {
 	}
 	cc := h.cc("remini", ingest.MediaImage, "")
 	hint := requireUsage(t, h.m.reminiCmd()(context.Background(), cc))
-	for _, want := range []string{"kebesaran", strconv.Itoa(size), "16 MiB", ".remini"} {
+	for _, want := range []string{"kebesaran", strconv.Itoa(size), "16 MiB", "`remini`"} {
 		if !strings.Contains(hint.Message, want) {
 			t.Fatalf("hint = %q, want %q", hint.Message, want)
 		}

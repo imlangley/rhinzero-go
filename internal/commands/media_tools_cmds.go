@@ -124,14 +124,16 @@ var enhanceModes = map[string]struct{}{
 	"stdx2": {}, "stdx4": {}, "cf": {}, "text": {},
 }
 
-// enhanceInfo is the v1 locale id.js:448 help block for `.enhance list`.
-const enhanceInfo = "*mode enhance*\n\n" +
-	"- foto: `phox2`, `phox4`\n" +
-	"- anime: `anix2`, `anix4`\n" +
-	"- standar: `stdx2`, `stdx4`\n" +
-	"- wajah: `cf`\n" +
-	"- teks: `text`\n\n" +
-	"contoh: `.enhance phox4`"
+// enhanceInfo is the v1 locale id.js:448 help block for the enhance list mode.
+func enhanceInfo(prefix string) string {
+	return "*mode enhance*\n\n" +
+		"- foto: `phox2`, `phox4`\n" +
+		"- anime: `anix2`, `anix4`\n" +
+		"- standar: `stdx2`, `stdx4`\n" +
+		"- wajah: `cf`\n" +
+		"- teks: `text`\n\n" +
+		"contoh: " + uiCommand(prefix+"enhance phox4")
+}
 
 var (
 	imageAcceptRe = regexp.MustCompile(`(?i)^image/`)
@@ -456,14 +458,24 @@ func validateImageBytes(data []byte) error {
 	return nil
 }
 
+// menuPrefixFor reads the invoking prefix from an optional command context.
+func menuPrefixFor(cc *dispatch.CommandContext) string {
+	if cc == nil {
+		return ""
+	}
+	return menuPrefix(cc.Envelope.Prefix)
+}
+
 // ── .remini / .hd (tools.js:218) ────────────────────────────────────────────
 
-const reminiUsage = "reply/attach gambar dengan caption `.remini` biar gua naikin kualitasnya"
+func reminiUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"remini") + " biar gua naikin kualitasnya"
+}
 
 func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: reminiUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
+			usage: reminiUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -515,21 +527,24 @@ func parseRemini(body []byte) (imageURL, runTime string, err error) {
 
 // ── .enhance / .upscale (tools.js:359) ─────────────────────────────────────
 
-const enhanceUsage = "reply/attach gambar dengan caption `.enhance [mode]` (default stdx4)"
+func enhanceUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"enhance [mode]") + " (default stdx4)"
+}
 
 func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		mode, modeErr := parseEnhanceMode(cc.Envelope.RawArgs)
+		prefix := menuPrefixFor(cc)
+		mode, modeErr := parseEnhanceMode(cc.Envelope.RawArgs, prefix)
 		if modeErr != nil {
 			return modeErr
 		}
 		if mode == "list" {
-			return &dispatch.UsageError{Message: enhanceInfo}
+			return &dispatch.UsageError{Message: enhanceInfo(prefix)}
 		}
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: enhanceUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
+			usage: enhanceUsage(prefix), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -561,7 +576,11 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 // parseEnhanceMode validates the optional mode word (v1 tools.js:374-391).
 // "list" is a help request; an unknown word is a usage error carrying the mode
 // list, exactly like v1's "Type tidak ada!" reply.
-func parseEnhanceMode(raw string) (string, error) {
+func parseEnhanceMode(raw string, prefixes ...string) (string, error) {
+	prefix := ""
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	mode := strings.ToLower(strings.TrimSpace(raw))
 	if mode == "" {
 		return "stdx4", nil
@@ -570,7 +589,7 @@ func parseEnhanceMode(raw string) (string, error) {
 		return "list", nil
 	}
 	if _, ok := enhanceModes[mode]; !ok {
-		return "", &dispatch.UsageError{Message: "mode-nya ga ada nih, cek pilihannya ya\n\n" + enhanceInfo}
+		return "", &dispatch.UsageError{Message: "mode-nya ga ada nih, cek pilihannya ya\n\n" + enhanceInfo(prefix)}
 	}
 	return mode, nil
 }
@@ -711,12 +730,14 @@ func videoEnhancePostFailure(postErr error) error {
 
 // ── .removebg / .rbg / .rmbg (tools.js:760) ────────────────────────────────
 
-const removeBgUsage = "reply/attach gambar dengan caption `.removebg` biar background-nya gua hapus"
+func removeBgUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"removebg") + " biar background-nya gua hapus"
+}
 
 func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: removeBgUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
+			usage: removeBgUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -747,12 +768,14 @@ func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 
 // ── .objectdetection (tools.js:794) ────────────────────────────────────────
 
-const objectDetectionUsage = "reply/attach gambar dengan caption `.objectdetection` biar gua deteksi objeknya"
+func objectDetectionUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"objectdetection") + " biar gua deteksi objeknya"
+}
 
 func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: objectDetectionUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
+			usage: objectDetectionUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -933,12 +956,14 @@ func (d detectionResult) Caption() string {
 
 // ── .img2prompt family (tools.js:327) ──────────────────────────────────────
 
-const img2PromptUsage = "reply/attach gambar dengan caption `.img2prompt` biar gua bikin deskripsinya"
+func img2PromptUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"img2prompt") + " biar gua bikin deskripsinya"
+}
 
 func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: img2PromptUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
+			usage: img2PromptUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -977,12 +1002,14 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 
 // ── .whatmusic family (tools.js:554 + services/media/musixsearch.js) ───────
 
-const whatMusicUsage = "reply/attach audio dengan caption `.whatmusic` biar gua tebak lagunya"
+func whatMusicUsage(prefix string) string {
+	return "reply/attach audio dengan caption " + uiCommand(prefix+"whatmusic") + " biar gua tebak lagunya"
+}
 
 func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: whatMusicUsage, accept: isAudioKind, maxBytes: rhinAPIAudioMaxInput,
+			usage: whatMusicUsage(menuPrefixFor(cc)), accept: isAudioKind, maxBytes: rhinAPIAudioMaxInput,
 			needRhinAPI: true, validate: validateAudioInput,
 		})
 		if !ok {
@@ -1056,12 +1083,14 @@ func parseWhatMusic(body []byte) (string, error) {
 
 // ── .transcribe family (tools.js:582 + services/media/transcribe.js) ───────
 
-const transcribeUsage = "reply/attach audio dengan caption `.transcribe` biar gua ubah jadi teks"
+func transcribeUsage(prefix string) string {
+	return "reply/attach audio dengan caption " + uiCommand(prefix+"transcribe") + " biar gua ubah jadi teks"
+}
 
 func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: transcribeUsage, accept: isAudioKind, maxBytes: rhinAPIAudioMaxInput,
+			usage: transcribeUsage(menuPrefixFor(cc)), accept: isAudioKind, maxBytes: rhinAPIAudioMaxInput,
 			needRhinAPI: true, validate: validateAudioInput,
 		})
 		if !ok {
@@ -1145,11 +1174,14 @@ func parseTranscribeDepth(body []byte, depth int) (string, error) {
 
 // ── .iqc / .iqc-wa (maker.js:746) ──────────────────────────────────────────
 
-const iqcUsage = "`.iqc <teks>` atau `.iqc <teks> --timestamp=19:00`"
+// iqcUsageFor renders the IQC hint with the live command prefix.
+func iqcUsageFor(prefix, cmd string) string {
+	return uiCommand(prefix+cmd+" <teks>") + " atau " + uiCommand(prefix+cmd+" <teks> --timestamp=19:00")
+}
 
 func (m *mediaToolsRegistry) iqcCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		text, timestamp, err := splitIQCArgs(cc.Envelope.RawArgs, cc.Envelope.Command)
+		text, timestamp, err := splitIQCArgs(cc.Envelope.RawArgs, cc.Envelope.Command, menuPrefixFor(cc))
 		if err != nil {
 			return err
 		}
@@ -1161,7 +1193,11 @@ func (m *mediaToolsRegistry) iqcCmd() dispatch.HandlerFunc {
 // text is allowed only so a reply can supply the content (iosQuoteSticker
 // enforces text-or-reply). The timestamp must be HH:MM when given, otherwise
 // the WIB clock is used.
-func splitIQCArgs(raw, cmd string) (text, timestamp string, err error) {
+func splitIQCArgs(raw, cmd string, prefixes ...string) (text, timestamp string, err error) {
+	prefix := ""
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	text = strings.TrimSpace(strings.SplitN(raw, "--", 2)[0])
 	if len(text) > maxMediaToolText {
 		return "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(maxMediaToolText) + " karakter"}
@@ -1171,7 +1207,7 @@ func splitIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 		timestamp = strings.TrimSpace(strings.SplitN(after, "--", 2)[0])
 	}
 	if timestamp != "" && !hhmmRe.MatchString(timestamp) {
-		return "", "", &dispatch.UsageError{Message: "format timestamp-nya harus HH:MM ya, contoh `." + cmd + " halo --timestamp=19:00`"}
+		return "", "", &dispatch.UsageError{Message: "format timestamp-nya harus HH:MM ya, contoh " + uiCommand(prefix+cmd+" halo --timestamp=19:00")}
 	}
 	if timestamp == "" {
 		timestamp = time.Now().In(wibZone).Format("15:04")
@@ -1180,13 +1216,17 @@ func splitIQCArgs(raw, cmd string) (text, timestamp string, err error) {
 }
 
 // parseIQCArgs keeps the non-reply contract: text is mandatory.
-func parseIQCArgs(raw, cmd string) (text, timestamp string, err error) {
-	text, timestamp, err = splitIQCArgs(raw, cmd)
+func parseIQCArgs(raw, cmd string, prefixes ...string) (text, timestamp string, err error) {
+	text, timestamp, err = splitIQCArgs(raw, cmd, prefixes...)
 	if err != nil {
 		return "", "", err
 	}
 	if text == "" {
-		return "", "", &dispatch.UsageError{Message: "`." + cmd + " <teks>` atau `." + cmd + " <teks> --timestamp=19:00`"}
+		prefix := ""
+		if len(prefixes) > 0 {
+			prefix = menuPrefix(prefixes[0])
+		}
+		return "", "", &dispatch.UsageError{Message: iqcUsageFor(prefix, cmd)}
 	}
 	return text, timestamp, nil
 }
@@ -1197,17 +1237,19 @@ var wibZone = time.FixedZone("WIB", 7*60*60)
 
 // ── .ngl / .fake-ngl (maker.js:788) ────────────────────────────────────────
 
-const nglUsage = "`.ngl <teks>` atau `.ngl <teks> --backgroundColor=dark --emoji=whatsapp`"
+func nglUsage(prefix string) string {
+	return uiCommand(prefix+"ngl <teks>") + " atau " + uiCommand(prefix+"ngl <teks> --backgroundColor=dark --emoji=whatsapp")
+}
 
 func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		text, emoji, background, err := parseNGLArgs(env.RawArgs)
+		text, emoji, background, err := parseNGLArgs(env.RawArgs, menuPrefixFor(cc))
 		if err != nil {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1238,10 +1280,14 @@ func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 // parseNGLArgs splits v1's `text --emoji=... --backgroundColor=...` shape. Text
 // is required and bounded (refused, never truncated). v1 has no allowlist for
 // the two flags, so values are passed through but bounded to the service cap.
-func parseNGLArgs(raw string) (text, emoji, background string, err error) {
+func parseNGLArgs(raw string, prefixes ...string) (text, emoji, background string, err error) {
+	prefix := ""
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	text = strings.TrimSpace(strings.SplitN(raw, "--", 2)[0])
 	if text == "" {
-		return "", "", "", &dispatch.UsageError{Message: nglUsage}
+		return "", "", "", &dispatch.UsageError{Message: nglUsage(prefix)}
 	}
 	if utf8.RuneCountInString(text) > rhinAPIMakerChatMaxText {
 		return "", "", "", &dispatch.UsageError{Message: "teksnya kepanjangan, maks " + strconv.Itoa(rhinAPIMakerChatMaxText) + " karakter"}
@@ -1270,18 +1316,23 @@ func flagValue(raw, prefix, def string) string {
 
 // ── .brat / .bratv families (maker.js:736,821) ─────────────────────────────
 
-const bratUsage = "`.brat <teks>` atau `.brat <teks> --emoji=whatsapp`"
-const bratvUsage = "`.bratvid <teks>` atau `.bratvid <teks> --emoji=whatsapp`"
+func bratUsage(prefix string) string {
+	return uiCommand(prefix+"brat <teks>") + " atau " + uiCommand(prefix+"brat <teks> --emoji=whatsapp")
+}
+
+func bratvUsage(prefix string) string {
+	return uiCommand(prefix+"bratvid <teks>") + " atau " + uiCommand(prefix+"bratvid <teks> --emoji=whatsapp")
+}
 
 func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		text, emoji, hd, err := parseBratArgs(env.RawArgs, env.Command, bratUsage)
+		text, emoji, hd, err := parseBratArgs(env.RawArgs, env.Command, bratUsage(menuPrefixFor(cc)))
 		if err != nil {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1317,12 +1368,12 @@ func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
 func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		text, emoji, hd, err := parseBratvArgs(env.RawArgs, env.Command)
+		text, emoji, hd, err := parseBratvArgs(env.RawArgs, env.Command, menuPrefixFor(cc))
 		if err != nil {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "adapter media belum siap nih, bentar ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1359,8 +1410,12 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 // parseBratvArgs splits v1's `text --emoji=...` shape; `hd` is true when the
 // TYPED command contains "hd" (v1 `cht.cmd.includes("hd")`, i.e. .bratvidhd).
 // Text is required and bounded (refused, never truncated).
-func parseBratvArgs(raw, cmd string) (text, emoji string, hd bool, err error) {
-	return parseBratArgs(raw, cmd, bratvUsage)
+func parseBratvArgs(raw, cmd string, prefixes ...string) (text, emoji string, hd bool, err error) {
+	prefix := ""
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
+	return parseBratArgs(raw, cmd, bratvUsage(prefix))
 }
 
 func parseBratArgs(raw, cmd, usage string) (text, emoji string, hd bool, err error) {
@@ -1388,12 +1443,14 @@ func stickerInputIsAnimated(data []byte) bool {
 
 // ── .pinkgreen (maker.js:903) ──────────────────────────────────────────────
 
-const pinkGreenUsage = "reply/attach gambar dengan caption `.pinkgreen`"
+func pinkGreenUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"pinkgreen")
+}
 
 func (m *mediaToolsRegistry) pinkGreenCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: pinkGreenUsage, accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
+			usage: pinkGreenUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			validate: validateImageBytes,
 		})
 		if !ok {

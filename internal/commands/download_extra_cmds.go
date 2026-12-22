@@ -1,7 +1,7 @@
 // download_extra_cmds.go — bounded parity for the remaining v1 downloader.js
-// handlers: MediaFire (.mediafire), Spotify (.spotify), GitHub archive
-// (.gitclone), the YouTube format picker (.ytdl) and the owner yt-dlp status
-// card (.ytdlpstatus). New-file scope only: the parent patch owns registration
+// handlers: MediaFire (mediafire), Spotify (spotify), GitHub archive
+// (gitclone), the YouTube format picker (ytdl) and the owner yt-dlp status
+// card (ytdlpstatus). New-file scope only: the parent patch owns registration
 // ordering/costs. Every network read goes through the package's SSRF-safe seams
 // (public-URL validation, per-hop redirect re-validation, dial-time IP pin);
 // payloads are read into a bounded RAM buffer (<=200 MB) and sent from it, and
@@ -70,8 +70,8 @@ type extraDownloader struct {
 
 func newExtraDownloader(deps *Deps) *extraDownloader { return &extraDownloader{deps: deps} }
 
-// RegisterExtraDownloadCommands registers .mediafire, .spotify, .gitclone,
-// .ytdl and the owner .ytdlpstatus card. The parent calls it after RegisterAll;
+// RegisterExtraDownloadCommands registers mediafire, spotify, gitclone,
+// ytdl and the owner ytdlpstatus card. The parent calls it after RegisterAll;
 // it must not collide with any existing route (proven by the focused test).
 func RegisterExtraDownloadCommands(reg *dispatch.Registry, deps *Deps) error {
 	e := newExtraDownloader(deps)
@@ -137,9 +137,13 @@ func extraFetchBounded(ctx context.Context, rawURL string, cap int64, acceptRe *
 	return data, nil
 }
 
-// ── .mediafire ──────────────────────────────────────────────────────────────
+// ── mediafire ──────────────────────────────────────────────────────────────
 
-const mediaFireUsage = "`.mediafire <url>` - kasih link MediaFire yang mau diunduh ya"
+const mediaFireUsage = "mediafire <url> - kasih link MediaFire yang mau diunduh ya"
+
+func mediaFireUsageForPrefix(prefix string) string {
+	return strings.TrimSpace(uiCommand(prefix+"mediafire <url>") + " - kasih link MediaFire yang mau diunduh ya")
+}
 
 // extraDownloadData is the minimal canonical download.social data shape this
 // file consumes; it deliberately does not import service packages/types.
@@ -388,9 +392,10 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 			return err
 		}
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
 		raw := resolveDownloadURL(env.Args, quotedText(env))
 		if raw == "" {
-			return &dispatch.UsageError{Message: mediaFireUsage}
+			return &dispatch.UsageError{Message: mediaFireUsageForPrefix(prefix)}
 		}
 		if e.deps.Media == nil {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
@@ -453,9 +458,13 @@ func extraFail(ctx context.Context, cc *dispatch.CommandContext, err error) erro
 	return err
 }
 
-// ── .spotify ────────────────────────────────────────────────────────────────
+// ── spotify ────────────────────────────────────────────────────────────────
 
-const spotifyUsage = "`.spotify <url>` - kasih link lagu Spotify yang mau diunduh ya"
+const spotifyUsage = "spotify <url> - kasih link lagu Spotify yang mau diunduh ya"
+
+func spotifyUsageForPrefix(prefix string) string {
+	return strings.TrimSpace(uiCommand(prefix+"spotify <url>") + " - kasih link lagu Spotify yang mau diunduh ya")
+}
 
 // spotifyUnavailableHint is the regular-member copy when the shared RhinAPI
 // client is absent. It names the feature, never the env variable.
@@ -546,9 +555,10 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 			return err
 		}
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
 		raw := resolveDownloadURL(env.Args, quotedText(env))
 		if raw == "" {
-			return &dispatch.UsageError{Message: spotifyUsage}
+			return &dispatch.UsageError{Message: spotifyUsageForPrefix(prefix)}
 		}
 		if e.deps.RhinAPI == nil {
 			return &dispatch.UsageError{Message: spotifyUnavailableHint}
@@ -557,7 +567,7 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
 		if !strings.Contains(raw, "://") {
-			return &dispatch.UsageError{Message: "`.spotify` butuh link lagu Spotify, bukan kata kunci; contoh `.spotify https://open.spotify.com/track/...`"}
+			return &dispatch.UsageError{Message: uiCommand(prefix+"spotify") + " butuh link lagu Spotify, bukan kata kunci; contoh " + uiCommand(prefix+"spotify https://open.spotify.com/track/...")}
 		}
 		if !urlHostIs(raw, "spotify.com") || extraURLValid(raw) != nil {
 			return &dispatch.UsageError{Message: "link Spotify-nya ga valid atau ga aman"}
@@ -881,9 +891,13 @@ func spotifyScalar(raw json.RawMessage) string {
 	return ""
 }
 
-// ── .gitclone ───────────────────────────────────────────────────────────────
+// ── gitclone ───────────────────────────────────────────────────────────────
 
-const gitCloneUsage = "`.gitclone https://github.com/owner/repo` - kasih link repo GitHub ya"
+const gitCloneUsage = "gitclone https://github.com/owner/repo - kasih link repo GitHub ya"
+
+func gitCloneUsageForPrefix(prefix string) string {
+	return strings.TrimSpace(uiCommand(prefix+"gitclone https://github.com/owner/repo") + " - kasih link repo GitHub ya")
+}
 
 func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -891,13 +905,14 @@ func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 			return err
 		}
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
 		raw := resolveDownloadURL(env.Args, quotedText(env))
 		if raw == "" {
-			return &dispatch.UsageError{Message: gitCloneUsage}
+			return &dispatch.UsageError{Message: gitCloneUsageForPrefix(prefix)}
 		}
 		owner, repo, err := parseGitHubRepo(raw)
 		if err != nil {
-			return &dispatch.UsageError{Message: gitCloneUsage}
+			return &dispatch.UsageError{Message: gitCloneUsageForPrefix(prefix)}
 		}
 		if e.deps.Media == nil {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
@@ -998,9 +1013,13 @@ func validZipArchive(data []byte) bool {
 	return true
 }
 
-// ── .ytdl picker ────────────────────────────────────────────────────────────
+// ── ytdl picker ────────────────────────────────────────────────────────────
 
-const ytdlUsage = "`.ytdl <url> [mp3|m4a|mp4|vn]` - kasih link YouTube + format ya"
+const ytdlUsage = "ytdl <url> [mp3|m4a|mp4|vn] - kasih link YouTube + format ya"
+
+func ytdlUsageForPrefix(prefix string) string {
+	return strings.TrimSpace(uiCommand(prefix+"ytdl <url> [mp3|m4a|mp4|vn]") + " - kasih link YouTube + format ya")
+}
 
 // ytdlPickerCmd is the text-first port of v1's interactive picker: the bare
 // URL replies with explicit follow-up commands (UsageError: no work yet, so the
@@ -1014,9 +1033,10 @@ func (e *extraDownloader) ytdlPickerCmd() dispatch.HandlerFunc {
 			return err
 		}
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
 		raw := resolveDownloadURL(env.Args, quotedText(env))
 		if raw == "" {
-			return &dispatch.UsageError{Message: ytdlUsage}
+			return &dispatch.UsageError{Message: ytdlUsageForPrefix(prefix)}
 		}
 		canonical, ok := parseYouTubeURL(raw)
 		if !ok {
@@ -1026,14 +1046,14 @@ func (e *extraDownloader) ytdlPickerCmd() dispatch.HandlerFunc {
 		}
 		mode := ytdlModeToken(env.Args)
 		if mode == "" {
-			return &dispatch.UsageError{Message: ytdlPickerText(canonical)}
+			return &dispatch.UsageError{Message: ytdlPickerText(canonical, prefix)}
 		}
 		plan, ok := planForYTDLMode(mode)
 		if !ok {
-			return &dispatch.UsageError{Message: ytdlPickerText(canonical)}
+			return &dispatch.UsageError{Message: ytdlPickerText(canonical, prefix)}
 		}
 		cc.Envelope.Args = []string{canonical, mode}
-		return e.deps.runDownload(ctx, cc, e.deps.Queue, plan, usageForPlan(plan))
+		return e.deps.runDownload(ctx, cc, e.deps.Queue, plan, usageForPlan(plan, prefix))
 	}
 }
 
@@ -1085,20 +1105,24 @@ func planForYTDLMode(mode string) (downloadPlan, bool) {
 	return downloadPlan{}, false
 }
 
-func ytdlPickerText(raw string) string {
+func ytdlPickerText(raw string, prefixes ...string) string {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
 	return uiJoin(
 		uiCard("YOUTUBE DOWNLOAD", uiFact("url", raw)),
 		"pilih formatnya ya:",
 		uiSteps(
-			uiCommand(".ytdl "+raw+" mp3")+" - audio MP3 (dokumen)",
-			uiCommand(".ytdl "+raw+" m4a")+" - audio M4A",
-			uiCommand(".ytdl "+raw+" mp4")+" - video MP4",
-			uiCommand(".ytdl "+raw+" vn")+" - voice note",
+			uiCommand(prefix+"ytdl "+raw+" mp3")+" - audio MP3 (dokumen)",
+			uiCommand(prefix+"ytdl "+raw+" m4a")+" - audio M4A",
+			uiCommand(prefix+"ytdl "+raw+" mp4")+" - video MP4",
+			uiCommand(prefix+"ytdl "+raw+" vn")+" - voice note",
 		),
 	)
 }
 
-// ── .ytdlpstatus (owner) ────────────────────────────────────────────────────
+// ── ytdlpstatus (owner) ────────────────────────────────────────────────────
 
 // ytdlpStatusCmd reports the real local state: binary via LookPath, worker/queue
 // load from the live Queue, and a discrete bounded `--version` only when asked.

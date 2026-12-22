@@ -41,7 +41,7 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 			Category: "maker", Description: "Sticker dengan pack|author kustom",
 			Handler: deps.stickerCmd("wm")},
 		{Name: "burik", Aliases: []string{"burikan", "blur"},
-			Category: "maker", AllowReaction: true, Description: "Gambar/video/audio jadi burik; `.blur` untuk blur",
+			Category: "maker", AllowReaction: true, Description: "Gambar/video/audio jadi burik atau blur",
 			Handler: deps.burikCmd()},
 		{Name: "smeme", Aliases: []string{"stickermeme", "stikermeme"},
 			Category: "maker", Description: "Sticker meme; `teks` bawah, `|teks` atas, atau `atas|bawah`",
@@ -167,8 +167,9 @@ type SoundStickerMessenger interface {
 }
 
 func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach video yang ada audionya: `.sa` / `.ss` / `.soundsticker` (maks 10 detik)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := "reply/attach video yang ada audionya: " + uiCommand(prefix+"sa") + " / " + uiCommand(prefix+"ss") + " / " + uiCommand(prefix+"soundsticker") + " (maks 10 detik)"
 		kind := cc.Envelope.Media.Kind
 		if q := cc.Envelope.Quoted; q != nil && q.Media.Kind != ingest.MediaNone {
 			kind = q.Media.Kind
@@ -396,15 +397,29 @@ var (
 	// cap failures keep their own cause and are reported as pipeline failures,
 	// never as this INPUT hint. The MiB figure is ffmpeg.MaxConvertInputBytes —
 	// the same bound Burik enforces, not an extra invented limit.
-	burikInputHint = fmt.Sprintf(
-		"file `input`-nya ga kebaca atau kebesaran nih buat `.burik`/`.blur`: maks file %d MiB, sisi 8192 px, area 32 Mi piksel, durasi video/audio 600 detik ya. pakai file yang lebih kecil ya",
-		ffmpeg.MaxConvertInputBytes>>20,
-	)
-	// burikAudioAdapterHint is the full-refund copy when the adapter lacks the
-	// explicit-MIME audio verb. It applies to EVERY burik audio/voice route
-	// (all MP3 non-PTT), so it must not suggest a voice-note workaround.
-	burikAudioAdapterHint = "audio mp3-nya belum bisa gua kirim nih; `.burik` buat gambar/video masih bisa ya"
+	burikInputHint = burikInputHintText(".")
 )
+
+func burikInputHintText(prefix string) string {
+	return fmt.Sprintf(
+		"file `input`-nya ga kebaca atau kebesaran nih buat %s/%s: maks file %d MiB, sisi 8192 px, area 32 Mi piksel, durasi video/audio 600 detik ya. pakai file yang lebih kecil ya",
+		uiCommand(prefix+"burik"), uiCommand(prefix+"blur"), ffmpeg.MaxConvertInputBytes>>20,
+	)
+}
+
+func burikInputHintFor(prefix string) string {
+	if menuPrefix(prefix) == "." {
+		return burikInputHint
+	}
+	return burikInputHintText(prefix)
+}
+
+// burikAudioAdapterHintText is the full-refund copy when the adapter lacks the
+// explicit-MIME audio verb. It applies to EVERY burik audio/voice route
+// (all MP3 non-PTT), so it must not suggest a voice-note workaround.
+func burikAudioAdapterHintText(prefix string) string {
+	return "audio mp3-nya belum bisa gua kirim nih; " + uiCommand(prefix+"burik") + " buat gambar/video masih bisa ya"
+}
 
 // burikPlan maps the resolved input kind to the ffmpeg target. v1
 // maker.js:953-1047: image/sticker/animated -> JPEG (animated uses its first
@@ -427,9 +442,10 @@ func burikPlan(env ingest.Envelope) (target ffmpeg.Format, ok bool) {
 }
 
 func (d *Deps) burikCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach gambar, video, atau audio dengan caption `.burik` (`.blur` buat blur)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
+		prefix := menuPrefix(env.Prefix)
+		usage := "reply/attach gambar, video, atau audio dengan caption " + uiCommand(prefix+"burik") + " (" + uiCommand(prefix+"blur") + " buat blur)"
 		target, ok := burikPlan(env)
 		if !ok {
 			return &dispatch.UsageError{Message: usage}
@@ -441,7 +457,7 @@ func (d *Deps) burikCmd() dispatch.HandlerFunc {
 		if target == ffmpeg.FormatMP3 {
 			cap, okCap := d.Media.(AudioMimeSender)
 			if !okCap {
-				return &dispatch.UsageError{Message: burikAudioAdapterHint}
+				return &dispatch.UsageError{Message: burikAudioAdapterHintText(prefix)}
 			}
 			mimeSender = cap
 		}
@@ -454,7 +470,7 @@ func (d *Deps) burikCmd() dispatch.HandlerFunc {
 			if errors.Is(err, ffmpeg.ErrBurikInput) {
 				// INPUT policy, not a pipeline failure: keep the cause joined for
 				// logs while the dispatcher refunds in full and says one hint.
-				return errors.Join(&dispatch.UsageError{Message: burikInputHint}, err)
+				return errors.Join(&dispatch.UsageError{Message: burikInputHintFor(prefix)}, err)
 			}
 			cc.MarkMediaFailed()
 			return fmt.Errorf("burik: %w", err)
@@ -522,14 +538,15 @@ func (d *Deps) renderMemeSticker(ctx context.Context, cc *dispatch.CommandContex
 }
 
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach gambar dengan caption `.smeme teks` (teks bawah) atau `.smeme teks atas | teks bawah`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := "reply/attach gambar dengan caption " + uiCommand(prefix+"smeme teks") + " (teks bawah) atau " + uiCommand(prefix+"smeme teks atas | teks bawah")
 		// v1 renderMemeSticker throws "Sertakan teks meme" on empty text;
 		// validate it BEFORE the media fetch so a missing caption is a pure
 		// usage outcome with no side effect.
 		top, bottom := splitMemeText(cc.Envelope.RawArgs)
 		if top == "" && bottom == "" {
-			return &dispatch.UsageError{Message: "sertakan teks meme ya, contoh `.smeme teks bawah` atau `.smeme atas | bawah`"}
+			return &dispatch.UsageError{Message: "sertakan teks meme ya, contoh " + uiCommand(prefix+"smeme teks bawah") + " atau " + uiCommand(prefix+"smeme atas | bawah")}
 		}
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
@@ -546,7 +563,7 @@ func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 
 func (d *Deps) qcCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		text, ts, err := splitIQCArgs(cc.Envelope.RawArgs, "qc")
+		text, ts, err := splitIQCArgs(cc.Envelope.RawArgs, "qc", menuPrefix(cc.Envelope.Prefix))
 		if err != nil {
 			return err
 		}
@@ -557,8 +574,9 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 // ── .triggered (triggered-image, triggered-video) ──────────────────────────
 
 func (d *Deps) triggeredCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach gambar dengan caption `.triggered`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := "reply/attach gambar dengan caption " + uiCommand(prefix+"triggered")
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr

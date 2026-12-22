@@ -64,6 +64,10 @@ var (
 	ErrDependencyMissing = errors.New("document: pdftotext/pdfinfo missing")
 	// ErrRange means the requested page range is malformed (reversed/<=0).
 	ErrRange = errors.New("document: invalid page range")
+	// ErrQuestionEmpty means the docask question was empty after trimming.
+	ErrQuestionEmpty = errors.New("pertanyaannya kosong")
+	// ErrQuestionTooLong means the docask question exceeded MaxQuestionChars.
+	ErrQuestionTooLong = errors.New("pertanyaannya kepanjangan")
 )
 
 // PageRange is a resolved 1-based inclusive page window.
@@ -486,15 +490,15 @@ func pageSuffix(pageCount int) string {
 func ValidateQuestion(question string) (string, error) {
 	raw := strings.TrimSpace(question)
 	if raw == "" {
-		return "", errors.New("pertanyaannya kosong. contoh: .docask ringkas isi dokumen ini")
+		return "", ErrQuestionEmpty
 	}
 	if runeLen(raw) > MaxQuestionChars {
-		return "", errors.New("pertanyaannya kepanjangan")
+		return "", ErrQuestionTooLong
 	}
 	clean := wsRunRe.ReplaceAllString(questionCtlRe.ReplaceAllString(crlfRe.ReplaceAllString(raw, "\n"), ""), " ")
 	clean = strings.TrimSpace(truncateRunes(clean, MaxQuestionChars))
 	if clean == "" {
-		return "", errors.New("pertanyaannya kosong. contoh: .docask ringkas isi dokumen ini")
+		return "", ErrQuestionEmpty
 	}
 	return clean, nil
 }

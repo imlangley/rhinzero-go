@@ -1228,10 +1228,11 @@ func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
 				var hasMedia bool
 				text, hasMedia = hidetagQuoteText(env)
 				if text == "" {
+					prefix := menuPrefix(env.Prefix)
 					if hasMedia {
-						return &dispatch.UsageError{Message: "Pesan yang dibales cuma media tanpa caption. Tulis teksnya setelah .h atau bales pesan teks."}
+						return &dispatch.UsageError{Message: "Pesan yang dibales cuma media tanpa caption. Tulis teksnya setelah " + uiCommand(prefix+"h") + " atau bales pesan teks."}
 					}
-					return &dispatch.UsageError{Message: "Tulis teks setelah .h atau bales pesan teks/caption yang mau dikirim."}
+					return &dispatch.UsageError{Message: "Tulis teks setelah " + uiCommand(prefix+"h") + " atau bales pesan teks/caption yang mau dikirim."}
 				}
 				// Legacy @digits in an old quote must not inherit ping semantics
 				// from this send's hidden target list.
@@ -1936,14 +1937,14 @@ func boolMark(b bool) string {
 	if b {
 		return "ya"
 	}
-	return "tidak"
+	return "ga"
 }
 
 func yesNo(b bool) string {
 	if b {
 		return "Ya"
 	}
-	return "Tidak"
+	return "Ga"
 }
 
 // parseDuration parses v1 parseTimeString input ("1 hari 2 jam 30 menit",

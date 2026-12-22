@@ -253,12 +253,12 @@ func TestMakerDownloaderNoWorkIsFullRefundOneReplyNoWork(t *testing.T) {
 		{
 			name: "qc-no-adapter", cmd: "qc", media: ingest.MediaNone, args: "halo dunia",
 			prep:    func(h *usageHarness) { h.deps.Media = nil },
-			wantSub: "adapter media",
+			wantSub: "koneksi WhatsApp",
 		},
 		{
 			name: "brat-no-adapter", cmd: "brat", media: ingest.MediaNone, args: "halo",
 			prep:    func(h *usageHarness) { h.deps.Media = nil },
-			wantSub: "adapter media",
+			wantSub: "koneksi WhatsApp",
 		},
 		{
 			name: "ytdlp-queue-offline", cmd: "ytdlp", media: ingest.MediaNone, args: "https://example.com/v",
@@ -438,15 +438,15 @@ func TestSuccessfulMakerChargeAndShape(t *testing.T) {
 // `.yt` shape hint. A generic alias keeps the shape fallback.
 func TestDownloaderUsageHintNamesTypedCommand(t *testing.T) {
 	cases := []struct{ cmd, want string }{
-		{"yt", " `.yt <url>` - kasih link yang mau diunduh ya"},
-		{"tt", " `.tt <url>` - kasih link yang mau diunduh ya"},
-		{"tiktok", " `.tiktok <url>` - kasih link yang mau diunduh ya"},
-		{"tiktokdl", " `.tiktokdl <url>` - kasih link yang mau diunduh ya"},
-		{"ig", " `.ig <url>` - kasih link yang mau diunduh ya"},
-		{"instagram", " `.instagram <url>` - kasih link yang mau diunduh ya"},
-		{"igdl", " `.igdl <url>` - kasih link yang mau diunduh ya"},
-		{"fb", " `.fb <url>` - kasih link yang mau diunduh ya"},
-		{"ytdlp", " `.yt <url>` - kasih link yang mau diunduh ya"},
+		{"yt", "`.yt <url>` - kasih link yang mau diunduh ya"},
+		{"tt", "`.tt <url>` - kasih link yang mau diunduh ya"},
+		{"tiktok", "`.tiktok <url>` - kasih link yang mau diunduh ya"},
+		{"tiktokdl", "`.tiktokdl <url>` - kasih link yang mau diunduh ya"},
+		{"ig", "`.ig <url>` - kasih link yang mau diunduh ya"},
+		{"instagram", "`.instagram <url>` - kasih link yang mau diunduh ya"},
+		{"igdl", "`.igdl <url>` - kasih link yang mau diunduh ya"},
+		{"fb", "`.fb <url>` - kasih link yang mau diunduh ya"},
+		{"ytdlp", "`.yt <url>` - kasih link yang mau diunduh ya"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {

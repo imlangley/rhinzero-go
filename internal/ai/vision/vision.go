@@ -153,7 +153,15 @@ func FindEdit(name string) (Edit, bool) {
 // it can never advertise a name that `.aipreset <name>` would reject. v1's own
 // text listed `ghibli` under Style/Effect even though aifilters never carried
 // it; we do not reproduce that inconsistency (ghibli is an edit, not a preset).
-func PresetList() string {
+func catalogPrefix(prefixes []string) string {
+	if len(prefixes) > 0 {
+		return strings.TrimSpace(prefixes[0])
+	}
+	return "."
+}
+
+func PresetList(prefixes ...string) string {
+	prefix := catalogPrefix(prefixes)
 	groups := []struct {
 		name  string
 		items []string
@@ -174,13 +182,14 @@ func PresetList() string {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("_ketik_ `.aipreset [nama]` _atau langsung_ `.naruto` _(contoh)_")
+	fmt.Fprintf(&b, "_ketik_ `%saipreset [nama]` _atau langsung_ `%snaruto` _(contoh)_", prefix, prefix)
 	return b.String()
 }
 
 // EditList renders the .aiedit list reply from the ACTUAL Edits table (5 shown
 // per group, matching v1's layout). Names not in the catalog are never listed.
-func EditList() string {
+func EditList(prefixes ...string) string {
+	prefix := catalogPrefix(prefixes)
 	groups := []struct {
 		name  string
 		items []string
@@ -207,7 +216,7 @@ func EditList() string {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("_ketik_ `.aiedit [nama]` _atau langsung_ `.ironman` _(contoh)_")
+	fmt.Fprintf(&b, "_ketik_ `%saiedit [nama]` _atau langsung_ `%sironman` _(contoh)_", prefix, prefix)
 	return b.String()
 }
 

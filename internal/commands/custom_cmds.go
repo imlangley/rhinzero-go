@@ -440,7 +440,7 @@ func (c *customCommands) setCmdCmd() dispatch.HandlerFunc {
 			}
 			return fmt.Errorf("setcmd: %w", err)
 		}
-		return replyCustom(ctx, cc, uiCard("CMD DISET", uiFact("Jenis", kind), uiFact("Perintah", cc.Envelope.RawArgs)))
+		return replyCustom(ctx, cc, uiCard("perintah disimpan", uiFact("Jenis", kind), uiFact("Perintah", cc.Envelope.RawArgs)))
 	}
 }
 
@@ -472,6 +472,6 @@ func (c *customCommands) delCmdCmd() dispatch.HandlerFunc {
 		if err := c.deps.DB.DeleteCustomMediaCommand(ctx, cc.Envelope.ChatJID, hash); err != nil {
 			return fmt.Errorf("delcmd: %w", err)
 		}
-		return replyCustom(ctx, cc, uiCard("CMD DIHAPUS", uiFact("Perintah", label)))
+		return replyCustom(ctx, cc, uiCard("perintah dihapus", uiFact("Perintah", label)))
 	}
 }

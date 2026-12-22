@@ -69,7 +69,7 @@ func rhinapiProfileScalarText(value any) string {
 		if v {
 			return "ya"
 		}
-		return "tidak"
+		return "ga"
 	case float64:
 		return strconv.FormatFloat(v, 'f', -1, 64)
 	case int:

@@ -336,7 +336,7 @@ func (d *Deps) warnConfirmCmd() dispatch.HandlerFunc {
 		switch p.action {
 		case "cancel":
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"oke, tetap 3/3. gak ada yang gua kick.")
+				"oke, tetap 3/3. ga ada yang gua kick.")
 		case "forgive":
 			return d.warnForgive(ctx, cc, p)
 		case "kick":

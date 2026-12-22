@@ -37,26 +37,79 @@ func newRhinapiNewMedia(deps *Deps) *rhinapiNewMedia {
 	return &rhinapiNewMedia{mediaToolsRegistry: newMediaToolsRegistry(deps)}
 }
 
-const (
-	ocrUsage        = "reply/attach gambar dengan caption `.ocr` buat baca teks di gambar"
-	describeUsage   = "reply/attach gambar dengan caption `.deskripsikan` buat dapet deskripsi gambar"
-	translateUsage  = "cara pake: `.terjemahkan <id|en|ja|ko|ar|zh|ms|es|fr|de> <teks>`\ncontoh: `.terjemahkan en halo dunia`"
-	detectTextUsage = "cara pake: `.deteksi <teks>` buat cek apakah teks ditulis AI"
-	colorizeUsage   = "reply/attach gambar dengan caption `.colorize` buat pewarnaan otomatis"
-	unblurUsage     = "reply/attach gambar dengan caption `.unblur` buat pertajam gambar"
-	clayUsage       = "reply/attach gambar dengan caption `.clay` buat efek tanah liat"
-	zombieUsage     = "reply/attach gambar dengan caption `.zombie` buat efek zombie"
-	babyUsage       = "attach gambar pertama + reply gambar kedua dengan caption `.baby <boy|girl|random>` (dua gambar berbeda)"
-	editFilterUsage = "reply/attach gambar dengan caption `.editfilter <kode filter>` buat filter AI (prompt wajib, maks 500 karakter)"
-	compressUsage   = "reply/attach video dengan caption `.kompresvideo` buat kompresi di server"
-	subtitleUsage   = "cara pake: `.subtitleyt <link youtube>` buat ambil subtitle"
-	canvasUsage     = "cara pake: `.canvas <style> [teks]` — `.canvas` tanpa argumen buat lihat daftar style"
-	igqcUsage       = "cara pake: `.igqc <teks>` buat chat QC gaya Instagram"
-	ttqcUsage       = "cara pake: `.ttqc <teks>` buat chat QC gaya TikTok"
-	textProUsage    = "cara pake: `.textpro <url-tema> <teks>` (url halaman efek https, maks 512 karakter)\ncontoh: `.textpro https://textpro.me/neon-text-effect-online-879.html halo`"
-	photoOxyUsage   = "cara pake: `.photooxy <url-tema> <teks>` (url halaman efek https, maks 512 karakter)"
-	ephoto360Usage  = "cara pake: `.ephoto360 <url-tema> <teks>` (url halaman efek https, maks 512 karakter)"
-)
+func ocrUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"ocr") + " buat baca teks di gambar"
+}
+
+func describeUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"deskripsikan") + " buat dapet deskripsi gambar"
+}
+
+func translateUsage(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"terjemahkan <id|en|ja|ko|ar|zh|ms|es|fr|de> <teks>") +
+		"\ncontoh: " + uiCommand(prefix+"terjemahkan en halo dunia")
+}
+
+func detectTextUsage(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"deteksi <teks>") + " buat cek apakah teks ditulis AI"
+}
+
+func colorizeUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"colorize") + " buat pewarnaan otomatis"
+}
+
+func unblurUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"unblur") + " buat pertajam gambar"
+}
+
+func clayUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"clay") + " buat efek tanah liat"
+}
+
+func zombieUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"zombie") + " buat efek zombie"
+}
+
+func babyUsage(prefix string) string {
+	return "attach gambar pertama + reply gambar kedua dengan caption " + uiCommand(prefix+"baby <boy|girl|random>") + " (dua gambar berbeda)"
+}
+
+func editFilterUsage(prefix string) string {
+	return "reply/attach gambar dengan caption " + uiCommand(prefix+"editfilter <kode filter>") + " buat filter AI (prompt wajib, maks 500 karakter)"
+}
+
+func compressUsage(prefix string) string {
+	return "reply/attach video dengan caption " + uiCommand(prefix+"kompresvideo") + " buat kompresi di server"
+}
+
+func subtitleUsage(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"subtitleyt <link youtube>") + " buat ambil subtitle"
+}
+
+func canvasUsageFor(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"canvas <style> [teks]") + " — " + uiCommand(prefix+"canvas") + " tanpa argumen buat lihat daftar style"
+}
+
+func igqcUsage(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"igqc <teks>") + " buat chat QC gaya Instagram"
+}
+
+func ttqcUsage(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"ttqc <teks>") + " buat chat QC gaya TikTok"
+}
+
+func textProUsage(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"textpro <url-tema> <teks>") +
+		" (url halaman efek https, maks 512 karakter)\ncontoh: " + uiCommand(prefix+"textpro https://textpro.me/neon-text-effect-online-879.html halo")
+}
+
+func photoOxyUsage(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"photooxy <url-tema> <teks>") + " (url halaman efek https, maks 512 karakter)"
+}
+
+func ephoto360Usage(prefix string) string {
+	return "cara pake: " + uiCommand(prefix+"ephoto360 <url-tema> <teks>") + " (url halaman efek https, maks 512 karakter)"
+}
 
 // RegisterRhinAPIMediaCommands registers the R8 new ops. The parent calls this
 // alongside the other RhinAPI families before Freeze(); costs/actions are wired
@@ -110,17 +163,18 @@ func (m *rhinapiNewMedia) imageInput(usage string) toolInput {
 // aiTextCmd handles ocr (mode=ocr) and deskripsikan (mode=describe) with one
 // staged image URL and one bounded GET; the complete service text is sent as a
 // single card, never truncated.
-func (m *rhinapiNewMedia) aiTextCmd(mode, usage string) dispatch.HandlerFunc {
+func (m *rhinapiNewMedia) aiTextCmd(mode string, usage func(prefix string) string) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := usage(menuPrefix(cc.Envelope.Prefix))
 		if _, err := m.rhinAPIClient(); err != nil {
 			return err
 		}
-		data, _, ok, err := m.toolMedia(ctx, cc, m.imageInput(usage))
+		data, _, ok, err := m.toolMedia(ctx, cc, m.imageInput(usageText))
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return &dispatch.UsageError{Message: usage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		cc.MarkNoRetry()
 		u, err := rhinAPIUpload(ctx, m.deps, data)
@@ -152,7 +206,7 @@ func (m *rhinapiNewMedia) translateCmd() dispatch.HandlerFunc {
 		}
 		to, text, err := parseTranslateArgs(cc.Envelope.RawArgs)
 		if err != nil {
-			return &dispatch.UsageError{Message: translateUsage}
+			return &dispatch.UsageError{Message: translateUsage(menuPrefix(cc.Envelope.Prefix))}
 		}
 		cc.MarkNoRetry()
 		var out struct {
@@ -199,7 +253,7 @@ func (m *rhinapiNewMedia) detectTextCmd() dispatch.HandlerFunc {
 		}
 		text := cc.Envelope.RawArgs
 		if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 2000 {
-			return &dispatch.UsageError{Message: detectTextUsage}
+			return &dispatch.UsageError{Message: detectTextUsage(menuPrefix(cc.Envelope.Prefix))}
 		}
 		cc.MarkNoRetry()
 		var out struct {
@@ -249,8 +303,9 @@ func (m *rhinapiNewMedia) detectTextCmd() dispatch.HandlerFunc {
 // imageEditCmd handles the single-image, non-duplicate ai.image-edit styles.
 // One staged URL, one bounded GET, one send; no fallback after send. The
 // "filter" style additionally requires a prompt (service rejects empty prompt).
-func (m *rhinapiNewMedia) imageEditCmd(style, usage string) dispatch.HandlerFunc {
+func (m *rhinapiNewMedia) imageEditCmd(style string, usage func(prefix string) string) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := usage(menuPrefix(cc.Envelope.Prefix))
 		if _, err := m.rhinAPIClient(); err != nil {
 			return err
 		}
@@ -258,15 +313,15 @@ func (m *rhinapiNewMedia) imageEditCmd(style, usage string) dispatch.HandlerFunc
 		if style == "filter" {
 			prompt = strings.TrimSpace(cc.Envelope.RawArgs)
 			if prompt == "" || utf8.RuneCountInString(prompt) > 500 {
-				return &dispatch.UsageError{Message: usage}
+				return &dispatch.UsageError{Message: usageText}
 			}
 		}
-		data, _, ok, err := m.toolMedia(ctx, cc, m.imageInput(usage))
+		data, _, ok, err := m.toolMedia(ctx, cc, m.imageInput(usageText))
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return &dispatch.UsageError{Message: usage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		cc.MarkNoRetry()
 		u, err := rhinAPIUpload(ctx, m.deps, data)
@@ -291,8 +346,9 @@ func (m *rhinapiNewMedia) imageEditCmd(style, usage string) dispatch.HandlerFunc
 // (boy|girl|random). Each is capped, validated and staged exactly once.
 func (m *rhinapiNewMedia) babyCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := babyUsage(menuPrefix(cc.Envelope.Prefix))
 		if m.deps == nil || m.deps.Media == nil || m.deps.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: babyUsage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		if _, err := m.rhinAPIClient(); err != nil {
 			return err
@@ -300,7 +356,7 @@ func (m *rhinapiNewMedia) babyCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		gender := strings.ToLower(strings.TrimSpace(env.RawArgs))
 		if !babyGenderAllowed(gender) || env.Media.Kind != ingest.MediaImage || env.Quoted == nil || env.Quoted.Media.Kind != ingest.MediaImage {
-			return &dispatch.UsageError{Message: babyUsage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		if size := env.Media.Size; size > uint64(media.MaxMediaToolBytes) {
 			return babyTooLargeUsage("pertamanya")
@@ -311,7 +367,7 @@ func (m *rhinapiNewMedia) babyCmd() dispatch.HandlerFunc {
 		// Both image leaves must resolve to different inbound messages; do not
 		// let a self-quote satisfy the two-image operation.
 		if env.Quoted.StanzaID != "" && env.Quoted.StanzaID == env.MessageID {
-			return &dispatch.UsageError{Message: babyUsage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		attached, _, err := m.deps.DownloadMedia(ctx, clearQuoted(env))
 		if err != nil {
@@ -399,11 +455,12 @@ func validateBabyInput(data []byte) error {
 // The 64 MiB service cap (67108864) gates before the POST; no local ffmpeg.
 func (m *rhinapiNewMedia) compressVideoCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := compressUsage(menuPrefix(cc.Envelope.Prefix))
 		if _, err := m.rhinAPIClient(); err != nil {
 			return err
 		}
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage:        compressUsage,
+			usage:        usageText,
 			accept:       isVideoKind,
 			maxBytes:     rhinapiCompressMaxInput,
 			needRhinAPI:  true,
@@ -414,7 +471,7 @@ func (m *rhinapiNewMedia) compressVideoCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if !ok {
-			return &dispatch.UsageError{Message: compressUsage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		cc.MarkNoRetry()
 		out, _, err := m.deps.RhinAPI.PostBinary(ctx, "/v1/ai/video-compress", nil, data,
@@ -444,11 +501,11 @@ func (m *rhinapiNewMedia) subtitleCmd() dispatch.HandlerFunc {
 		}
 		raw := strings.TrimSpace(cc.Envelope.RawArgs)
 		if raw == "" || utf8.RuneCountInString(raw) > 512 {
-			return &dispatch.UsageError{Message: subtitleUsage}
+			return &dispatch.UsageError{Message: subtitleUsage(menuPrefix(cc.Envelope.Prefix))}
 		}
 		link, ok := parseYouTubeURL(raw)
 		if !ok {
-			return &dispatch.UsageError{Message: subtitleUsage}
+			return &dispatch.UsageError{Message: subtitleUsage(menuPrefix(cc.Envelope.Prefix))}
 		}
 		cc.MarkNoRetry()
 		var out struct {
@@ -560,17 +617,18 @@ func formatDetectScore(score float64) string {
 // for one explicit style. Local-equivalent styles are not offered.
 func (m *rhinapiNewMedia) canvasCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := canvasUsageFor(menuPrefix(cc.Envelope.Prefix))
 		tokens := strings.Fields(cc.Envelope.RawArgs)
 		if len(tokens) == 0 {
 			return m.offerCanvasStyles(ctx, cc)
 		}
 		style := strings.ToLower(tokens[0])
 		if !canvasStyleAllowed(style) {
-			return &dispatch.UsageError{Message: canvasUsage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cc.Envelope.RawArgs), tokens[0]))
 		if utf8.RuneCountInString(text) > 200 {
-			return &dispatch.UsageError{Message: canvasUsage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		if _, err := m.rhinAPIClient(); err != nil {
 			return err
@@ -601,7 +659,7 @@ func (m *rhinapiNewMedia) offerCanvasStyles(ctx context.Context, cc *dispatch.Co
 				Title: style, Command: "canvas", RawArgs: style,
 			})
 		}
-		body := uiCard("CANVAS", canvasUsage, strings.Join(canvasStyles[i:end], ", "))
+		body := uiCard("CANVAS", canvasUsageFor(menuPrefix(cc.Envelope.Prefix)), strings.Join(canvasStyles[i:end], ", "))
 		pages = append(pages, RhinAPIPage{Body: body, Choices: choices})
 	}
 	if err := m.deps.RhinAPIPicker.Show(ctx, cc, "pilih style canvas", pages); err != nil {
@@ -611,14 +669,15 @@ func (m *rhinapiNewMedia) offerCanvasStyles(ctx context.Context, cc *dispatch.Co
 }
 
 // chatQCCmd handles maker.chat styles igqc/ttqc with one explicit text.
-func (m *rhinapiNewMedia) chatQCCmd(style, usage string) dispatch.HandlerFunc {
+func (m *rhinapiNewMedia) chatQCCmd(style string, usage func(prefix string) string) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := usage(menuPrefix(cc.Envelope.Prefix))
 		if _, err := m.rhinAPIClient(); err != nil {
 			return err
 		}
 		text := strings.TrimSpace(cc.Envelope.RawArgs)
 		if text == "" || utf8.RuneCountInString(text) > 500 {
-			return &dispatch.UsageError{Message: usage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		cc.MarkNoRetry()
 		out, _, err := m.deps.RhinAPI.GetBinary(ctx, "/v1/maker/chat", url.Values{
@@ -634,14 +693,15 @@ func (m *rhinapiNewMedia) chatQCCmd(style, usage string) dispatch.HandlerFunc {
 
 // textEffectCmd handles maker.text-effect styles with an explicit user theme
 // (Specs gives no theme enum, so the string is passed verbatim and bounded).
-func (m *rhinapiNewMedia) textEffectCmd(style, usage string) dispatch.HandlerFunc {
+func (m *rhinapiNewMedia) textEffectCmd(style string, usage func(prefix string) string) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usageText := usage(menuPrefix(cc.Envelope.Prefix))
 		if _, err := m.rhinAPIClient(); err != nil {
 			return err
 		}
 		theme, text, err := parseThemeTextArgs(cc.Envelope.RawArgs, 512, 100)
 		if err != nil || catalogSafeURL(theme) == "" || !strings.HasPrefix(strings.ToLower(theme), "https://") {
-			return &dispatch.UsageError{Message: usage}
+			return &dispatch.UsageError{Message: usageText}
 		}
 		cc.MarkNoRetry()
 		out, _, err := m.deps.RhinAPI.GetBinary(ctx, "/v1/maker/text-effect", url.Values{

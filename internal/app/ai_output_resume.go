@@ -42,10 +42,10 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 			switch source {
 			case "pinterest", "pinterestvideo", "googleimage", "openimg", "safebooru", "danbooru", "pixiv_safe", "pixiv_nsfw", "waifu", "neko":
 			default:
-				return &dispatch.UsageError{Message: "source gambar tidak dikenal."}
+				return &dispatch.UsageError{Message: "source gambarnya ga dikenal."}
 			}
 			if strings.TrimSpace(query) == "" || strings.Contains(strings.ToLower(query), "--confirm") {
-				return &dispatch.UsageError{Message: "query gambar tidak valid; kirim subjek gambarnya lagi."}
+				return &dispatch.UsageError{Message: "query gambarnya ga valid; kirim subjek gambarnya lagi ya."}
 			}
 			if env.IsGroup && aiNSFWQueryIntent(source, query) {
 				// NSFW is private-only in code: a group picker tap never reaches
@@ -65,7 +65,7 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 				}
 				confirmed.Args = strings.Fields(confirmed.RawArgs)
 				if err := deps.Confirms.Offer(ctx, dispatcher.Reply, env, aiNSFWSearchPrompt(source),
-					"pencarian NSFW jalan setelah kamu tap", "Ya, cari",
+					"pencarian NSFW jalan setelah lu tap.", "Ya, cari",
 					commands.ConfirmPayload{Kind: "image_search", Inv: confirmed}); err != nil {
 					return err
 				}
@@ -80,7 +80,7 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 			switch platform {
 			case "youtube", "tiktok", "instagram", "facebook", "x", "reddit", "soundcloud", "bandcamp", "mixcloud", "ytmusic", "spotify", "mediafire", "pinterest":
 			default:
-				return &dispatch.UsageError{Message: "platform download tidak dikenal."}
+				return &dispatch.UsageError{Message: "platform download-nya ga dikenal."}
 			}
 			if err := outputs.RememberDownloadPlatform(env, platform); err != nil {
 				return err

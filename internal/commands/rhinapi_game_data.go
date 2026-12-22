@@ -186,7 +186,7 @@ func (g *rhinAPIGameData) mlbbCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if q == "" && (mode == "build" || mode == "counter" || mode == "synergy") {
-			return &dispatch.UsageError{Message: "mode " + mode + " butuh nama hero/query. contoh: .mlbb " + mode + " layla"}
+			return &dispatch.UsageError{Message: "mode " + mode + " butuh nama hero/query. contoh: " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"mlbb "+mode+" layla")}
 		}
 		params := url.Values{"mode": {mode}}
 		if q != "" {

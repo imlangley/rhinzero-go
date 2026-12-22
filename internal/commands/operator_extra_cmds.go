@@ -265,8 +265,8 @@ func ownProfilePhotoSetter(oe *operatorExtra, cc *dispatch.CommandContext) OwnPr
 }
 
 func (oe *operatorExtra) setProfilePhotoCmd() dispatch.HandlerFunc {
-	const usage = "reply/attach gambar untuk foto profil bot: `.setpp`"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usage := "reply/attach gambar untuk foto profil bot: " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"setpp")
 		if err := requireOwner(cc); err != nil {
 			return err
 		}
@@ -508,7 +508,7 @@ func (oe *operatorExtra) getCmdCmd() dispatch.HandlerFunc {
 		}
 		arg := strings.ToLower(strings.TrimSpace(cc.Envelope.RawArgs))
 		if arg == "" {
-			return &dispatch.UsageError{Message: "ambil metadata command apa? contoh: .getcmd menu"}
+			return &dispatch.UsageError{Message: "ambil metadata command apa? contoh: " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"getcmd menu")}
 		}
 		if oe.deps == nil || oe.deps.Router == nil {
 			return &dispatch.UsageError{Message: "registry command-nya belum siap nih, coba lagi bentar ya."}
@@ -652,9 +652,10 @@ func (oe *operatorExtra) ownerListCmd(add bool) dispatch.HandlerFunc {
 	if add {
 		cmd = "addowner"
 	}
-	usage := usageText("atur daftar owner bot (config.json owner)",
-		[]string{"." + cmd + " @user"}, []string{"." + cmd + " 628xxxxxxxxxx"})
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := usageText("atur daftar owner bot (config.json owner)",
+			[]string{prefix + cmd + " @user"}, []string{prefix + cmd + " 628xxxxxxxxxx"})
 		if err := requireOwner(cc); err != nil {
 			return err
 		}
@@ -970,9 +971,10 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 		return err
 	}
 	adding := strings.EqualFold(cc.Envelope.Command, "addlinkgc")
+	prefix := menuPrefix(cc.Envelope.Prefix)
 	usage := usageText("tambah link grup wajib",
-		[]string{".addlinkgc https://chat.whatsapp.com/xxxx"},
-		[]string{".dellinkgc https://chat.whatsapp.com/xxxx"})
+		[]string{prefix + "addlinkgc https://chat.whatsapp.com/xxxx"},
+		[]string{prefix + "dellinkgc https://chat.whatsapp.com/xxxx"})
 	links := collectGCURLs(cc.Envelope)
 	if len(links) == 0 {
 		return &dispatch.UsageError{Message: usage + "\n(link harus https://chat.whatsapp.com/...)"}
@@ -1051,8 +1053,8 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 }
 
 func (oe *operatorExtra) listLinkGCCmd() dispatch.HandlerFunc {
-	empty := "belum ada link grup nih.\n\nkalau mau nambahin, ketik `.addlinkgc linknya` ya."
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		empty := "belum ada link grup nih.\n\nkalau mau nambahin, ketik " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"addlinkgc linknya") + " ya."
 		if err := requireOwner(cc); err != nil {
 			return err
 		}
@@ -1100,9 +1102,10 @@ func groupJoinerOf(d *Deps) GroupJoiner {
 }
 
 func (oe *operatorExtra) joinCmd() dispatch.HandlerFunc {
-	usage := usageText("join grup dari link undangan (owner)",
-		[]string{".masuk https://chat.whatsapp.com/xxxx"}, []string{".join https://chat.whatsapp.com/xxxx"})
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := usageText("join grup dari link undangan (owner)",
+			[]string{prefix + "masuk https://chat.whatsapp.com/xxxx"}, []string{prefix + "join https://chat.whatsapp.com/xxxx"})
 		if err := requireOwner(cc); err != nil {
 			return err
 		}
@@ -1155,9 +1158,10 @@ func (oe *operatorExtra) reactionMenuCmd() dispatch.HandlerFunc {
 // ── .hextorgba / .rgbatohex / .change ──────────────────────────────────────
 
 func (oe *operatorExtra) hexColorCmd() dispatch.HandlerFunc {
-	usage := usageText("rhin bakal ubah warna dari hex ke rgba atau sebaliknya",
-		[]string{".hextorgba #ff5733"}, []string{".rgbatohex rgba(255,87,51,1)"})
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := usageText("rhin bakal ubah warna dari hex ke rgba atau sebaliknya",
+			[]string{prefix + "hextorgba #ff5733"}, []string{prefix + "rgbatohex rgba(255,87,51,1)"})
 		args := strings.TrimSpace(cc.Envelope.RawArgs)
 		if args == "" {
 			return &dispatch.UsageError{Message: usage}
@@ -1169,7 +1173,7 @@ func (oe *operatorExtra) hexColorCmd() dispatch.HandlerFunc {
 			}
 			return replyText(ctx, cc, out)
 		}
-		out, err := hexToRgba(args)
+		out, err := hexToRgba(args, prefix)
 		if err != nil {
 			return &dispatch.UsageError{Message: err.Error()}
 		}
@@ -1213,7 +1217,12 @@ func rgbaToHex(args string) (string, error) {
 
 // hexToRgba converts #rrggbb/#rrggbbaa to "rgba(r, g, b, a)". Non-hex noise is
 // stripped like v1; the remaining length must be exactly 6 or 8.
-func hexToRgba(args string) (string, error) {
+func hexToRgba(args string, prefixes ...string) (string, error) {
+	prefix := "."
+	if len(prefixes) > 0 {
+		prefix = menuPrefix(prefixes[0])
+	}
+	badFormat := &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: " + uiCommand(prefix+"hextorgba #ff5733")}
 	var b strings.Builder
 	for _, r := range args {
 		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
@@ -1222,19 +1231,19 @@ func hexToRgba(args string) (string, error) {
 	}
 	hex := b.String()
 	if len(hex) != 6 && len(hex) != 8 {
-		return "", &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: `.hextorgba #ff5733`"}
+		return "", badFormat
 	}
 	r, err1 := strconv.ParseUint(hex[0:2], 16, 8)
 	g, err2 := strconv.ParseUint(hex[2:4], 16, 8)
 	bl, err3 := strconv.ParseUint(hex[4:6], 16, 8)
 	if err1 != nil || err2 != nil || err3 != nil {
-		return "", &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: `.hextorgba #ff5733`"}
+		return "", badFormat
 	}
 	alpha := 1.0
 	if len(hex) == 8 {
 		a, err := strconv.ParseUint(hex[6:8], 16, 8)
 		if err != nil {
-			return "", &dispatch.UsageError{Message: "formatnya belum bener nih. contoh: `.hextorgba #ff5733`"}
+			return "", badFormat
 		}
 		alpha = float64(a) / 255
 	}
@@ -1288,10 +1297,11 @@ func parseChannelURL(raw string) ([]string, bool) {
 }
 
 func (oe *operatorExtra) newsletterInfoCmd() dispatch.HandlerFunc {
-	usage := usageText("rhin bakal bantu ambil id channel dari link channel",
-		[]string{".getchid https://whatsapp.com/channel/xxxx"},
-		[]string{".getchannelid ...", ".getsaluranid ...", ".getidsaluran ..."})
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := usageText("rhin bakal bantu ambil id channel dari link channel",
+			[]string{prefix + "getchid https://whatsapp.com/channel/xxxx"},
+			[]string{prefix + "getchannelid ...", prefix + "getsaluranid ...", prefix + "getidsaluran ..."})
 		env := cc.Envelope
 		var link string
 		if len(env.URLs) > 0 {
@@ -1327,7 +1337,7 @@ func (oe *operatorExtra) newsletterInfoCmd() dispatch.HandlerFunc {
 }
 
 func renderNewsletterInfo(info NewsletterInfo) string {
-	status := "Tidak terverifikasi"
+	status := "Belum terverifikasi"
 	if info.Verified {
 		status = "Terverifikasi"
 	}
@@ -1358,9 +1368,10 @@ func renderNewsletterInfo(info NewsletterInfo) string {
 const newsletterDefaultEmoji = "\U0001F602"
 
 func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
-	usage := usageText("gua bakal bantu react ke pesan channel",
-		[]string{".rch https://whatsapp.com/channel/xxxx/12345 "}, nil)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		usage := usageText("gua bakal bantu react ke pesan channel",
+			[]string{prefix + "rch https://whatsapp.com/channel/xxxx/12345 "}, nil)
 		env := cc.Envelope
 		if len(env.URLs) == 0 || strings.TrimSpace(env.RawArgs) == "" {
 			return &dispatch.UsageError{Message: usage}
