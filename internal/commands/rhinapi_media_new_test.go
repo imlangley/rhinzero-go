@@ -117,8 +117,8 @@ func TestRhinAPICanvasStylesUniqueAndPaginated(t *testing.T) {
 		}
 	}
 	pages := (len(canvasStyles) + rhinapiPickMaxChoices - 1) / rhinapiPickMaxChoices
-	if pages != 2 {
-		t.Fatalf("canvas pages = %d, want 2 (max %d rows/page)", pages, rhinapiPickMaxChoices)
+	if pages != 1 {
+		t.Fatalf("canvas pages = %d, want one full list (max %d rows)", pages, rhinapiPickMaxChoices)
 	}
 }
 

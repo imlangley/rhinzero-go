@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/observability"
@@ -122,110 +121,86 @@ func TestAIParityOutputOversizedAnswerNeverTruncated(t *testing.T) {
 	}
 }
 
-func TestAIOutputListPagesRespectBounds(t *testing.T) {
-	h, o, sent, _ := outputHarness(t)
-	prefix := strings.Repeat("x", 30)
+func TestAIOutputListFullSetNoPagination(t *testing.T) {
+	h, o, sent, calls := outputHarness(t)
 	rows := make([]aiOutputRow, 0, 12)
 	for i := 0; i < 12; i++ {
-		rows = append(rows, aiOutputRow{Title: fmt.Sprintf("%s%02d", prefix, i), ID: fmt.Sprintf("id%d", i)})
+		rows = append(rows, aiOutputRow{Title: fmt.Sprintf("Pilihan %02d", i), ID: fmt.Sprintf("id%d", i)})
 	}
 	cfg, _ := json.Marshal(aiOutputCfg{Sections: []aiOutputSection{{Title: "Pilihan", Rows: rows}}})
 	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); err != nil {
 		t.Fatal(err)
 	}
 	if len(*sent) != 1 {
-		t.Fatalf("first list sends = %d", len(*sent))
+		t.Fatalf("full list sends = %d, want 1", len(*sent))
 	}
-	contentRows := 0
-	nextID := ""
-	for page := 0; page < 2; page++ {
-		msg := (*sent)[page]
-		payload := decodeList(t, msg)
-		rowCount := 0
-		titles := map[string]bool{}
-		for _, sec := range payload.Sections {
-			for _, row := range sec.Rows {
-				rowCount++
-				if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
-					t.Fatalf("row title %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
-				}
-				if titles[row.Title] {
-					t.Fatalf("duplicate row title on page %d: %q", page+1, row.Title)
-				}
-				titles[row.Title] = true
-				switch {
-				case strings.HasPrefix(row.Title, "Berikutnya"):
-					nextID = row.ID
-				case strings.HasPrefix(row.Title, "Sebelumnya"):
-				default:
-					contentRows++
-				}
-			}
-		}
-		if rowCount > listMaxRows {
-			t.Fatalf("page %d rows = %d, max %d", page+1, rowCount, listMaxRows)
-		}
-		if page == 0 {
-			if nextID == "" {
-				t.Fatal("first page lacks a next-page row")
-			}
-			if err := clickChoice(t, h, nextID); err != nil {
-				t.Fatal(err)
-			}
-		}
+	payload := decodeList(t, (*sent)[0])
+	if len(payload.Sections) != 1 || len(payload.Sections[0].Rows) != len(rows) {
+		t.Fatalf("sections/rows = %d/%d, want 1/%d", len(payload.Sections), len(payload.Sections[0].Rows), len(rows))
 	}
-	if contentRows != len(rows) {
-		t.Fatalf("content rows across pages = %d, want %d", contentRows, len(rows))
+	titles := map[string]bool{}
+	var ids []string
+	for _, row := range payload.Sections[0].Rows {
+		if strings.HasPrefix(row.Title, "Berikutnya") || strings.HasPrefix(row.Title, "Sebelumnya") || strings.EqualFold(row.Title, "Halaman") {
+			t.Fatalf("navigation row leaked: %q", row.Title)
+		}
+		if titles[row.Title] {
+			t.Fatalf("duplicate row title: %q", row.Title)
+		}
+		titles[row.Title] = true
+		ids = append(ids, row.ID)
+	}
+	if len(ids) != len(rows) {
+		t.Fatalf("row ids = %d, want %d", len(ids), len(rows))
+	}
+	if err := clickChoice(t, h, ids[len(ids)-1]); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || (*calls)[0].label != "Pilihan 11" {
+		t.Fatalf("resume = %+v, want last row label", *calls)
 	}
 }
 
-func TestAIOutputDownloadPlatformListPaginatesWithinBounds(t *testing.T) {
+func TestAIOutputDownloadPlatformListFullSet(t *testing.T) {
 	h, o, sent, _ := outputHarness(t)
 	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "download_platform_list", Msg: "pilih"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(*sent) != 1 {
-		t.Fatalf("first list sends = %d", len(*sent))
+		t.Fatalf("full list sends = %d, want 1", len(*sent))
+	}
+	var raw struct {
+		Sections []struct {
+			Title          string `json:"title"`
+			HighlightLabel string `json:"highlight_label"`
+			Rows           []struct {
+				Title string `json:"title"`
+				ID    string `json:"id"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(menuSectionsButton(t, (*sent)[0]).GetButtonParamsJSON()), &raw); err != nil {
+		t.Fatal(err)
 	}
 	seen := map[string]bool{}
 	content := 0
-	for page := 0; page < 2; page++ {
-		payload := decodeList(t, (*sent)[page])
-		rows := 0
-		nextID := ""
-		for _, sec := range payload.Sections {
-			for _, row := range sec.Rows {
-				rows++
-				if utf8.RuneCountInString(row.Title) > listMaxTitleRunes {
-					t.Fatalf("row title %q exceeds %d runes", row.Title, listMaxTitleRunes)
-				}
-				switch {
-				case strings.HasPrefix(row.Title, "Berikutnya"):
-					nextID = row.ID
-				case strings.HasPrefix(row.Title, "Sebelumnya"):
-				default:
-					content++
-					if seen[row.Title] {
-						t.Fatalf("duplicate platform row %q", row.Title)
-					}
-					seen[row.Title] = true
-				}
-			}
+	for _, sec := range raw.Sections {
+		if sec.HighlightLabel != "" {
+			t.Fatalf("generic section %q carries a section-total badge %q", sec.Title, sec.HighlightLabel)
 		}
-		if rows > listMaxRows {
-			t.Fatalf("page %d rows = %d, max %d", page+1, rows, listMaxRows)
-		}
-		if page == 0 {
-			if nextID == "" {
-				t.Fatal("first page lacks a next-page row")
+		for _, row := range sec.Rows {
+			if strings.HasPrefix(row.Title, "Berikutnya") || strings.HasPrefix(row.Title, "Sebelumnya") {
+				t.Fatalf("navigation row leaked: %q", row.Title)
 			}
-			if err := clickChoice(t, h, nextID); err != nil {
-				t.Fatal(err)
+			if seen[row.Title] {
+				t.Fatalf("duplicate platform row %q", row.Title)
 			}
+			seen[row.Title] = true
+			content++
 		}
 	}
 	if content != 13 {
-		t.Fatalf("platform rows across pages = %d, want 13", content)
+		t.Fatalf("platform rows = %d, want 13", content)
 	}
 }
 
@@ -537,7 +512,7 @@ func TestAIParityOutputInvalidAndExpired(t *testing.T) {
 		t.Fatalf("unknown output = %v", err)
 	}
 	// Expired token is a no-work, and cancellation never reaches the provider.
-	token, err := o.addPending(uxEnvelope("rhin"), "g1", "semantic", "label", "", "", "", nil, nil)
+	token, err := o.addPending(uxEnvelope("rhin"), "g1", "semantic", "label", "", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

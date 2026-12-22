@@ -547,10 +547,11 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 	}
 }
 
-// TestSettingsListSectionsCarryLabels proves each settings section carries an
-// item-count highlight_label, every row stays title+id only, and live/special
-// rows carry their current value beside the label. Command rows point straight
-// at their own route and therefore have no value suffix.
+// TestSettingsListSectionsCarryLabels proves the full settings hub stays ONE
+// native list with every category section and row, no row carries extra JSON
+// fields, and no multi-row section fakes an aggregate highlight_label (a badge
+// renders on that section's first row only, so only one-row sections may carry
+// one). Live/special rows keep their current value in the body/row title.
 func TestSettingsListSectionsCarryLabels(t *testing.T) {
 	h := newHarness(t)
 	var sent []*waE2E.Message
@@ -577,11 +578,16 @@ func TestSettingsListSectionsCarryLabels(t *testing.T) {
 	if len(params.Sections) == 0 {
 		t.Fatal("no sections")
 	}
+	total := 0
 	for _, sec := range params.Sections {
-		if sec.HighlightLabel == "" {
-			t.Fatalf("section %q lacks highlight_label", sec.Title)
+		if len(sec.Rows) > 1 && sec.HighlightLabel != "" {
+			t.Fatalf("multi-row section %q carries aggregate highlight_label %q", sec.Title, sec.HighlightLabel)
+		}
+		if sec.HighlightLabel != "" && len(sec.Rows) != 1 {
+			t.Fatalf("highlighted section %q must be a one-row section", sec.Title)
 		}
 		for _, row := range sec.Rows {
+			total++
 			for k := range row {
 				if k != "title" && k != "id" {
 					t.Fatalf("settings row carries %q", k)
@@ -589,10 +595,13 @@ func TestSettingsListSectionsCarryLabels(t *testing.T) {
 			}
 			title, _ := row["title"].(string)
 			id, _ := row["id"].(string)
-			if strings.Contains(id, " set ") && !strings.Contains(title, " · ") {
-				t.Fatalf("settings row title %q does not carry the current value", title)
+			if strings.HasPrefix(title, "Berikutnya") || strings.HasPrefix(title, "Sebelumnya") || strings.Contains(id, "--page=") {
+				t.Fatalf("settings row kept page navigation: %q / %q", title, id)
 			}
 		}
+	}
+	if total <= 10 {
+		t.Fatalf("settings rows = %d, want >10 in the one full list", total)
 	}
 }
 

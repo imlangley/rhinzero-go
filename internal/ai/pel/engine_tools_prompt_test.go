@@ -86,7 +86,7 @@ func TestToolListComputedOnceForPlanningOnly(t *testing.T) {
 		t.Fatal("planning round offered no tools")
 	}
 	block := planning.Messages[0].Text
-	if strings.Count(block, "[AVAILABLE TOOL CAPABILITIES]") != 1 || !strings.Contains(block, "- test_availability_probe:") {
+	if strings.Count("\n"+block, "\n[AVAILABLE TOOL CAPABILITIES]") != 1 || !strings.Contains(block, "- test_availability_probe:") {
 		t.Fatalf("planning tool block missing/duplicated:\n%s", block)
 	}
 	synthesis := reqs[len(reqs)-1]

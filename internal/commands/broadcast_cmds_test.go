@@ -589,7 +589,7 @@ func TestBroadcastDryRunSendsNothing(t *testing.T) {
 	h.reachConfirm("--dry-run pengumuman penting")
 
 	preview := h.msgr.lastReply(t)
-	if !strings.Contains(preview, "Dry-run: ya") {
+	if !strings.Contains(preview, "*Dry-run*: ya") {
 		t.Fatalf("preview missing dry-run marker:\n%s", preview)
 	}
 	if !strings.Contains(preview, "pengumuman penting") {
@@ -880,10 +880,10 @@ func TestBroadcastCancellationStopsRemainingTargets(t *testing.T) {
 		t.Fatalf("sends after cancel = %d, want 1", got)
 	}
 	usage := requireUsage(t, err)
-	if !strings.Contains(usage.Message, "udah kekirim: 1") {
+	if !strings.Contains(usage.Message, "*Udah kekirim*: 1") {
 		t.Fatalf("report must count only the ACKed send:\n%s", usage.Message)
 	}
-	if !strings.Contains(usage.Message, "kelewat: 3") {
+	if !strings.Contains(usage.Message, "*Kelewat*: 3") {
 		t.Fatalf("report must state the unsent remainder:\n%s", usage.Message)
 	}
 	if !errors.Is(err, context.Canceled) {
@@ -906,7 +906,7 @@ func TestBroadcastFailuresCountOnlyAckSuccess(t *testing.T) {
 	if got := len(h.msgr.sent()); got != 2 {
 		t.Fatalf("ACKed sends = %d, want 2", got)
 	}
-	if !strings.Contains(usage.Message, "udah kekirim: 2") || !strings.Contains(usage.Message, "ga kekirim: 1") {
+	if !strings.Contains(usage.Message, "*Udah kekirim*: 2") || !strings.Contains(usage.Message, "*Ga kekirim*: 1") {
 		t.Fatalf("report must be truthful and partial:\n%s", usage.Message)
 	}
 	// A partial batch is consumed once: the frame is a UsageError (served), so
@@ -944,7 +944,7 @@ func TestBroadcastRetriesOnlyProvablyPreSendFailure(t *testing.T) {
 		if got := len(h.msgr.sent()); got != 1 {
 			t.Fatalf("ACKed sends = %d, want 1", got)
 		}
-		if report := h.msgr.lastReply(t); !strings.Contains(report, "udah kekirim: 1") || !strings.Contains(report, "ga kekirim: 0") {
+		if report := h.msgr.lastReply(t); !strings.Contains(report, "*Udah kekirim*: 1") || !strings.Contains(report, "*Ga kekirim*: 0") {
 			t.Fatalf("report = %s", report)
 		}
 	})
@@ -998,7 +998,7 @@ func TestBroadcastLargeTargetNeedsSecondConfirm(t *testing.T) {
 	if got := len(h.msgr.sent()); got != broadcastLargeConfirm+1 {
 		t.Fatalf("sends = %d, want %d", got, broadcastLargeConfirm+1)
 	}
-	if report := h.msgr.lastReply(t); !strings.Contains(report, "udah kekirim: 51") {
+	if report := h.msgr.lastReply(t); !strings.Contains(report, "*Udah kekirim*: 51") {
 		t.Fatalf("report = %s", report)
 	}
 }

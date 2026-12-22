@@ -1,9 +1,32 @@
 package commands
 
-import "testing"
+import (
+	"strings"
+	"testing"
 
-// TestCaptionBytesUsesBinaryUnits proves the size label matches the 1024-based
-// division: KiB/MiB/GiB, never KB/MB/GB. The byte caps themselves are untouched.
+	"github.com/imlangley/rhinzero-go/internal/download"
+)
+
+func TestDownloadCaptionUsesHumanIndonesianMetadata(t *testing.T) {
+	caption := buildDownloadCaption(download.MediaMetadata{Title: "Video", Format: "137+140", Duration: 12, ViewCount: 1400}, download.PlatformYouTube, 1024, "hasil.mp4")
+	for _, want := range []string{"*YOUTUBE*", "*Judul*: Video", "*Media*: Video · MP4", "*Ditonton*: 1.4K", "*Durasi*: 0:12", "*Ukuran*: 1.0 KiB", "_nih videonya._"} {
+		if !strings.Contains(caption, want) {
+			t.Errorf("caption missing %q: %s", want, caption)
+		}
+	}
+	if strings.Contains(caption, "137+140") || strings.Contains(caption, "Format ID") {
+		t.Fatalf("caption exposes downloader format identifier: %s", caption)
+	}
+	staleAudio := buildDownloadCaption(download.MediaMetadata{Format: "mp4"}, download.PlatformYouTube, 20, "hasil.mp3")
+	if !strings.Contains(staleAudio, "Audio · MP3") || strings.Contains(staleAudio, "Video · MP4") {
+		t.Fatalf("actual output extension must take precedence: %s", staleAudio)
+	}
+	knownQuality := buildDownloadCaption(download.MediaMetadata{Format: "298 - 720p ... +140"}, download.PlatformYouTube, 20, "hasil.mp4")
+	if !strings.Contains(knownQuality, "Kualitas*: 720p") || strings.Contains(knownQuality, "298 -") {
+		t.Fatalf("known quality or format ID rendering = %s", knownQuality)
+	}
+}
+
 func TestCaptionBytesUsesBinaryUnits(t *testing.T) {
 	cases := []struct {
 		bytes int64

@@ -375,7 +375,7 @@ func TestRhinAPIQuizConcurrentStartSingleFetch(t *testing.T) {
 }
 
 // TestRhinAPIQuizListViaPickerNoFetch: .kuis (and list/menu aliases) render all
-// 29 types through the shared picker, 10 per page, with zero provider calls.
+// 29 types in one full picker list, with zero provider calls and no nav rows.
 func TestRhinAPIQuizListViaPickerNoFetch(t *testing.T) {
 	calls := 0
 	picker := NewRhinAPIPicker(&Deps{})
@@ -407,9 +407,12 @@ func TestRhinAPIQuizListViaPickerNoFetch(t *testing.T) {
 		if len(reply.texts) != 1 {
 			t.Fatalf("list %q replies=%d", raw, len(reply.texts))
 		}
-		// Page 1 fallback: first types present, nav rendered as a command.
-		if !strings.Contains(reply.texts[0], "family100") {
-			t.Fatalf("list %q page1 = %q", raw, reply.texts[0])
+		// Full fallback mirror: first and last types present in one complete list.
+		if !strings.Contains(reply.texts[0], "family100") || !strings.Contains(reply.texts[0], "tebakemoji") {
+			t.Fatalf("list %q incomplete = %q", raw, reply.texts[0])
+		}
+		if strings.Contains(reply.texts[0], "Berikutnya") || strings.Contains(reply.texts[0], "Sebelumnya") {
+			t.Fatalf("list %q still carries navigation: %q", raw, reply.texts[0])
 		}
 	}
 	if calls != 0 {

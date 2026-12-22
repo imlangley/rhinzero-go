@@ -228,11 +228,11 @@ func TestAIDiagSnapshotIsBoundedAndSanitized(t *testing.T) {
 
 	diagRequireAll(t, out,
 		diagCard, "v1.2.3", "abc123", "1h 30m",
-		"commit: abc123", "uptime: 1h 30m",
-		"Diambil: 2026-12-08 17:00:00 WIB",
-		"antrean: aktif",
-		"AI (nunggu/jalan/terlewat): 3/2/7", "pekerja/batas: 8/16",
-		"status: degraded", "dicek: 2026-12-08 16:59:00 WIB",
+		"*Commit*: abc123", "*Uptime*: 1h 30m",
+		"*Diambil*: 2026-12-08 17:00:00 WIB",
+		"*Antrean*: aktif",
+		"*AI (nunggu/jalan/terlewat)*: 3/2/7", "*Pekerja/batas*: 8/16",
+		"*Status*: degraded", "*Dicek*: 2026-12-08 16:59:00 WIB",
 		"belum kelihatan", "store",
 		"unknown", // hostile first tool name/status and first check are neutralized
 		"search_web · beres · 42ms", "web_fetch · belum berhasil · 120ms", "ringkasan dipotong", "8 dari 12",
@@ -258,7 +258,7 @@ func TestAIDiagUnobservedReadinessIsNotHealth(t *testing.T) {
 		t.Fatalf("replies = %d, want exactly one", len(d.h.msgr.replies))
 	}
 	out := d.h.msgr.replies[0]
-	diagRequireAll(t, out, diagCard, "status: belum diamati", "dicek: belum diamati")
+	diagRequireAll(t, out, diagCard, "*Status*: belum diamati", "*Dicek*: belum diamati")
 	diagRequireNone(t, out, "sehat", "aman")
 }
 
@@ -285,14 +285,14 @@ func TestAIDiagTimestampsRenderWIB(t *testing.T) {
 	}
 	out := d.h.msgr.replies[0]
 	diagRequireAll(t, out,
-		"Diambil: 2026-12-15 03:39:29 WIB",
-		"dicek: 2026-12-15 03:31:58 WIB",
+		"*Diambil*: 2026-12-15 03:39:29 WIB",
+		"*Dicek*: 2026-12-15 03:31:58 WIB",
 	)
 	diagRequireNone(t, out, "2026-12-14T", "20:39:29Z", "20:31:58Z")
 	d.snap.GeneratedAt = time.Date(2026, 12, 14, 10, 39, 29, 0, time.UTC)
 	d.snap.ReadinessAt = "2026-12-14T10:31:58Z"
 	diagRequireAll(t, renderAIDiag(d.snap, true, time.Time{}),
-		"Diambil: 2026-12-14 17:39:29 WIB", "dicek: 2026-12-14 17:31:58 WIB")
+		"*Diambil*: 2026-12-14 17:39:29 WIB", "*Dicek*: 2026-12-14 17:31:58 WIB")
 }
 
 // TestAIDiagReadinessTimestampFallback keeps the cached stamp safe: an empty,
@@ -312,7 +312,7 @@ func TestAIDiagReadinessTimestampFallback(t *testing.T) {
 				t.Fatalf("replies = %d, want exactly one", len(d.h.msgr.replies))
 			}
 			out := d.h.msgr.replies[0]
-			diagRequireAll(t, out, "dicek: belum diamati")
+			diagRequireAll(t, out, "*Dicek*: belum diamati")
 			if s := strings.TrimSpace(at); s != "" {
 				diagRequireNone(t, out, s)
 			}

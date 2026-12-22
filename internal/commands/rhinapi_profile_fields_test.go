@@ -63,13 +63,13 @@ func TestRhinAPIProfileMLBBTrimAndTailoring(t *testing.T) {
 	target, _ := rhinapiStalkTargetByPlatform("mlbb")
 	joined := profilePagesText(t, target, profile)
 	for _, want := range []string{
-		"STALK MLBB · Ringkasan", "STALK MLBB · Koleksi", "STALK MLBB · Statistik", "STALK MLBB · Aktivitas", "STALK MLBB · Mode",
-		"_M7_", "1334399109", "ID (Indonesia, Jawa Timur)", "server: 15492", "status akun: Verified",
-		"peringkat: Grandmaster II", "peringkat tertinggi: Mythical Glory", "peringkat pvp: 4047", "poin peringkat: 65",
-		"umur akun: 4 Tahun 13 Hari",
-		"Kolektor Terhormat IV", "Rp 45472675", "hero: 132", "skin: 349",
-		"7769 match", "WR 49.35%", "mode Classic: 607 main", "mode Ranked: 5085 main", "mode Brawl: 2072 main",
-		"Helcurt", "hero teratas 1: Layla", "role Marksman: 32.1%",
+		"*STALK MLBB · Ringkasan*", "*STALK MLBB · Koleksi*", "*STALK MLBB · Statistik*", "*STALK MLBB · Aktivitas*", "*STALK MLBB · Mode*",
+		"_M7_", "1334399109", "*Wilayah*: ID (Indonesia, Jawa Timur)", "*Server*: 15492", "*Status akun*: Verified",
+		"*Peringkat*: Grandmaster II", "*Peringkat tertinggi*: Mythical Glory", "*Peringkat pvp*: 4047", "*Poin peringkat*: 65",
+		"*Umur akun*: 4 Tahun 13 Hari",
+		"Kolektor Terhormat IV", "Rp 45472675", "*Hero*: 132", "*Skin*: 349",
+		"7769 match", "WR 49.35%", "*Mode Classic*: 607 main", "*Mode Ranked*: 5085 main", "*Mode Brawl*: 2072 main",
+		"Helcurt", "*Hero teratas 1*: Layla", "*Role Marksman*: 32.1%",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("profile reply missing %q:\n%s", want, joined)
@@ -102,16 +102,16 @@ func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
 	}`)
 	gh := profilePagesText(t, githubTarget, github)
 	for _, want := range []string{
-		"STALK GITHUB · Ringkasan", "STALK GITHUB · Aktivitas",
-		"pengikut: 13182", "mengikuti: 0", "repo publik: 62", "gist publik: 0",
-		"tautan: https://go.dev", "dibuat: 05/01/2013 18:00:52",
-		"repo 1:", "Go", "The Go programming language",
+		"*STALK GITHUB · Ringkasan*", "*STALK GITHUB · Aktivitas*",
+		"*Pengikut*: 13182", "*Mengikuti*: 0", "*Repo publik*: 62", "*Gist publik*: 0",
+		"*Tautan*: https://go.dev", "*Dibuat*: 05/01/2013 18:00:52",
+		"*Repo 1*: go · Go · ★ 0 · fork 19 · The Go programming language",
 	} {
 		if !strings.Contains(gh, want) {
 			t.Errorf("github reply missing %q:\n%s", want, gh)
 		}
 	}
-	if strings.Count(gh, "13182") != 1 || strings.Count(gh, "repo publik: 62") != 1 {
+	if strings.Count(gh, "13182") != 1 || strings.Count(gh, "*Repo publik*: 62") != 1 {
 		t.Errorf("github stats duplicated:\n%s", gh)
 	}
 	for _, banned := range []string{"dup-bio", "urls", "api.github.com", "face_id", "followers:", "public_repos"} {
@@ -132,10 +132,10 @@ func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
 	}`)
 	igText := profilePagesText(t, igTarget, ig)
 	for _, want := range []string{
-		"STALK INSTAGRAM · Ringkasan", "STALK INSTAGRAM · Statistik",
-		"Instagram", "instagram", "Discover what's new on Instagram", "kategori: mega influencer",
-		"pengikut: 680000000", "mengikuti: 1", "postingan: 12", "verifikasi: true",
-		"rata-rata suka: 0", "rata-rata komentar: 0", "tingkat interaksi: 0.00%",
+		"*STALK INSTAGRAM · Ringkasan*", "*STALK INSTAGRAM · Statistik*",
+		"Instagram", "instagram", "Discover what's new on Instagram", "*Kategori*: mega influencer",
+		"*Pengikut*: 680000000", "*Mengikuti*: 1", "*Postingan*: 12", "*Verifikasi*: true",
+		"*Rata-rata suka*: 0", "*Rata-rata komentar*: 0", "*Tingkat interaksi*: 0.00%",
 	} {
 		if !strings.Contains(igText, want) {
 			t.Errorf("instagram reply missing %q:\n%s", want, igText)
@@ -164,10 +164,10 @@ func TestRhinAPIProfileGitHubSocialTikTokTailoring(t *testing.T) {
 	}`)
 	tt := profilePagesText(t, ttTarget, tiktok)
 	for _, want := range []string{
-		"STALK TIKTOK · Ringkasan", "STALK TIKTOK · Media",
-		"pengikut: 98038352", "mengikuti: 2", "suka: 472963505", "postingan: 1654", "teman: 2",
-		"dibuat: 02/28/2015 17:22:29", "terverifikasi: ya",
-		"video 1: Video satu", "video 2: Video dua", "video 3: Video tiga",
+		"*STALK TIKTOK · Ringkasan*", "*STALK TIKTOK · Media*",
+		"*Pengikut*: 98038352", "*Mengikuti*: 2", "*Suka*: 472963505", "*Postingan*: 1654", "*Teman*: 2",
+		"*Dibuat*: 02/28/2015 17:22:29", "*Terverifikasi*: ya",
+		"*Video 1*: Video satu", "*Video 2*: Video dua", "*Video 3*: Video tiga",
 	} {
 		if !strings.Contains(tt, want) {
 			t.Errorf("tiktok reply missing %q:\n%s", want, tt)
@@ -191,7 +191,7 @@ func TestRhinAPIProfileFlattenedLiveShapes(t *testing.T) {
 		"fields":{"region_code":"ID","account_status":"Verified"}
 	}`)
 	mlbbText := profilePagesText(t, mlbbTarget, mlbb)
-	for _, want := range []string{"wilayah: ID (Indonesia, Jawa Timur)", "server: 15492", "status akun: Verified"} {
+	for _, want := range []string{"*Wilayah*: ID (Indonesia, Jawa Timur)", "*Server*: 15492", "*Status akun*: Verified"} {
 		if !strings.Contains(mlbbText, want) {
 			t.Errorf("mlbb live shape missing %q:\n%s", want, mlbbText)
 		}
@@ -214,9 +214,9 @@ func TestRhinAPIProfileFlattenedLiveShapes(t *testing.T) {
 	}`)
 	gh := profilePagesText(t, githubTarget, github)
 	for _, want := range []string{
-		"pengikut: 200000", "mengikuti: 0", "repo publik: 10", "gist publik: 2", "tautan: https://example.com",
-		"dibuat: 2010-01-01", "diperbarui: 2026-01-01",
-		"repo 1: linux · C · ★ 200 · fork 100 · kernel",
+		"*Pengikut*: 200000", "*Mengikuti*: 0", "*Repo publik*: 10", "*Gist publik*: 2", "*Tautan*: https://example.com",
+		"*Dibuat*: 2010-01-01", "*Diperbarui*: 2026-01-01",
+		"*Repo 1*: linux · C · ★ 200 · fork 100 · kernel",
 	} {
 		if !strings.Contains(gh, want) {
 			t.Errorf("github flattened live shape missing %q:\n%s", want, gh)
@@ -238,7 +238,7 @@ func TestRhinAPIProfileFlattenedLiveShapes(t *testing.T) {
 		}
 	}`)
 	igText := profilePagesText(t, igTarget, ig)
-	for _, want := range []string{"kategori: mega influencer", "pengikut: 1000", "postingan: 12", "rata-rata suka: 10", "tingkat interaksi: 0.5%"} {
+	for _, want := range []string{"*Kategori*: mega influencer", "*Pengikut*: 1000", "*Postingan*: 12", "*Rata-rata suka*: 10", "*Tingkat interaksi*: 0.5%"} {
 		if !strings.Contains(igText, want) {
 			t.Errorf("instagram flattened live shape missing %q:\n%s", want, igText)
 		}
@@ -249,10 +249,25 @@ func TestRhinAPIProfileFlattenedLiveShapes(t *testing.T) {
 	}
 }
 
+func TestRhinAPIProfileListPagesKeepAllDetailsAndCTAs(t *testing.T) {
+	sections := []rhinapiProfileSection{
+		{Title: "Ringkasan", Rows: []string{"*Nama*: Akun", "- *Pengikut*: 120"}, CTAURL: "https://example.com/profile", CTALabel: "Buka Profil"},
+		{Title: "Aktivitas", Rows: []string{"- *Video*: Judul lengkap"}},
+	}
+	pages, err := rhinapiProfileListPages("STALK TIKTOK", sections)
+	if err != nil || len(pages) != 1 || len(pages[0].Choices) != 2 || pages[0].Choices[0].Detail == nil || pages[0].Choices[1].Detail == nil || len(pages[0].Choices[0].Detail.CTAs) != 1 || pages[0].Choices[0].Detail.CTAs[0].Text != "Buka Profil" || !strings.Contains(pages[0].Body, "120") || !strings.Contains(pages[0].Choices[1].Detail.Body, "Judul lengkap") {
+		t.Fatalf("profile list pages = %#v err=%v", pages, err)
+	}
+	one, err := rhinapiProfileListPages("STALK TIKTOK", sections[:1])
+	if err != nil || len(one) != 1 || len(one[0].Choices) != 1 || one[0].Choices[0].Detail == nil || one[0].Choices[0].Title != "Ringkasan" || !strings.Contains(one[0].Choices[0].Detail.Body, "120") {
+		t.Fatalf("single-section profile pages = %#v err=%v", one, err)
+	}
+}
+
 func TestRhinAPIProfileBuildPagesBoundedAndJumps(t *testing.T) {
 	rows := make([]string, 30)
 	for i := range rows {
-		rows[i] = fmt.Sprintf("baris %d: %s", i+1, strings.Repeat("x", 200))
+		rows[i] = fmt.Sprintf("*Baris %d*: %s", i+1, strings.Repeat("x", 200))
 	}
 	sections := []rhinapiProfileSection{{Title: "Aktivitas", Rows: rows}}
 	pages, err := rhinapiProfileBuildPages("STALK TEST", sections)
@@ -386,12 +401,12 @@ func TestRhinAPIProfileMediaCarouselUsesExistingCarousel(t *testing.T) {
 		labels = append(labels, card.GetBody().GetText())
 	}
 	joined := strings.Join(labels, " | ")
-	for _, want := range []string{"*Ringkasan", "nama: Langley", "Banner", "Lencana peringkat", "Ikon peringkat tertinggi", "Pencapaian: Quickdraw"} {
+	for _, want := range []string{"*Ringkasan", "*Nama*: Langley", "Banner", "Lencana peringkat", "Ikon peringkat tertinggi", "*Pencapaian: Quickdraw*"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("carousel card text %q missing %q", joined, want)
 		}
 	}
-	for _, want := range []string{"diperbarui: 2026-11-25T07:04:54Z", "dibuat: 2020-11-12T15:10:35Z"} {
+	for _, want := range []string{"*Diperbarui*: 2026-11-25T07:04:54Z", "*Dibuat*: 2020-11-12T15:10:35Z"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("carousel summary card missing %q:\n%s", want, joined)
 		}
@@ -441,7 +456,12 @@ func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 			}
 			joined += card.GetBody().GetText() + "\n"
 		}
-		for _, want := range []string{"*Ringkasan", "_M7_", "ID (Indonesia, Jawa Timur)", "Grandmaster II", "hero: 132", "7769 match"} {
+		for _, want := range []string{
+			"*Ringkasan 1/2*", "*Nama*: _M7_", "*Username*: 1334399109",
+			"*Wilayah*: ID (Indonesia, Jawa Timur)", "*Server*: 15492", "*Status akun*: Verified",
+			"*Peringkat*: Grandmaster II", "*Peringkat tertinggi*: Mythical Glory (77 bintang)",
+			"*Hero*: 132", "*Skin*: 349", "*Karier*: 7769 match · WR 49.35%",
+		} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("cards missing %q:\n%s", want, joined)
 			}
@@ -511,7 +531,7 @@ func TestRhinAPIProfileMediaFirstAndTextFallback(t *testing.T) {
 			t.Fatalf("text replies = %d, want one complete message", len(reply.replies))
 		}
 		joined := reply.replies[0]
-		for _, want := range []string{"STALK MLBB · Ringkasan", "STALK MLBB · Koleksi", "STALK MLBB · Statistik", "tautan: https://example.com/u/1334399109", "Grandmaster II"} {
+		for _, want := range []string{"*STALK MLBB · Ringkasan*", "*STALK MLBB · Koleksi*", "*STALK MLBB · Statistik*", "*Tautan*: https://example.com/u/1334399109", "Grandmaster II"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("fallback missing %q:\n%s", want, joined)
 			}
@@ -561,7 +581,7 @@ func TestRhinAPIProfileCardsAllPlatformsCTAAndNoRawURLs(t *testing.T) {
 					t.Errorf("card body leaks raw URL: %q", card.Body)
 				}
 			}
-			if cards[0].CTAURL != link || cards[0].CTALabel != "buka profil" {
+			if cards[0].CTAURL != link || cards[0].CTALabel != "Buka Profil" {
 				t.Errorf("summary CTA = %q/%q, want profile link", cards[0].CTAURL, cards[0].CTALabel)
 			}
 			for _, want := range []string{"Ringkasan", "User", "user"} {
@@ -587,10 +607,10 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 	if len(igCards) < 2 {
 		t.Fatalf("instagram cards = %d, want summary + akun", len(igCards))
 	}
-	if igCards[0].CTAURL != "https://www.instagram.com/natgeo/" || igCards[0].CTALabel != "buka profil" {
+	if igCards[0].CTAURL != "https://www.instagram.com/natgeo/" || igCards[0].CTALabel != "Buka Profil" {
 		t.Errorf("instagram summary CTA = %q/%q", igCards[0].CTAURL, igCards[0].CTALabel)
 	}
-	if igCards[1].Title != "Akun" || igCards[1].CTAURL != "https://www.nationalgeographic.com/" || igCards[1].CTALabel != "Buka tautan" {
+	if igCards[1].Title != "Akun" || igCards[1].CTAURL != "https://www.nationalgeographic.com/" || igCards[1].CTALabel != "Buka Tautan" {
 		t.Errorf("instagram account CTA = %#v", igCards[1])
 	}
 	for _, card := range igCards {
@@ -609,7 +629,7 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 		}
 	}`)
 	ghCards, _ := rhinapiProfileBuildCards(ghTarget, gh)
-	if ghCards[0].CTAURL != "https://go.dev" || ghCards[0].CTALabel != "buka situs" {
+	if ghCards[0].CTAURL != "https://go.dev" || ghCards[0].CTALabel != "Buka Situs" {
 		t.Errorf("github summary CTA = %q/%q", ghCards[0].CTAURL, ghCards[0].CTALabel)
 	}
 	for _, card := range ghCards {
@@ -624,7 +644,7 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 		"fields":{"url":"https://www.pinterest.com/user/","external_url":"https://example.com/site","boards":2}
 	}`)
 	pinCards, _ := rhinapiProfileBuildCards(pinTarget, pin)
-	if pinCards[0].CTAURL != "https://example.com/site" || pinCards[0].CTALabel != "buka situs" {
+	if pinCards[0].CTAURL != "https://example.com/site" || pinCards[0].CTALabel != "Buka Situs" {
 		t.Errorf("pinterest summary CTA = %q/%q", pinCards[0].CTAURL, pinCards[0].CTALabel)
 	}
 
@@ -637,10 +657,10 @@ func TestRhinAPIProfileSourceLinksBecomeCTAs(t *testing.T) {
 		}
 	}`)
 	ttCards, _ := rhinapiProfileBuildCards(ttTarget, tt)
-	if ttCards[0].CTAURL != "https://www.tiktok.com/@tiktok" || ttCards[0].CTALabel != "buka profil" {
+	if ttCards[0].CTAURL != "https://www.tiktok.com/@tiktok" || ttCards[0].CTALabel != "Buka Profil" {
 		t.Errorf("tiktok summary CTA = %q/%q", ttCards[0].CTAURL, ttCards[0].CTALabel)
 	}
-	if len(ttCards) < 2 || ttCards[1].Title != "Media" || ttCards[1].CTAURL != "https://www.tiktok.com/@tiktok/video/1" || ttCards[1].CTALabel != "Buka video" {
+	if len(ttCards) < 2 || ttCards[1].Title != "Media" || ttCards[1].CTAURL != "https://www.tiktok.com/@tiktok/video/1" || ttCards[1].CTALabel != "Buka Video" {
 		t.Errorf("tiktok media CTA = %#v", ttCards)
 	}
 }
@@ -660,9 +680,14 @@ func TestRhinAPIProfileCardChunksBoundedWithoutTruncation(t *testing.T) {
 			t.Fatalf("chunk %d = %d runes, want <= %d", i+1, n, rhinapiCardMaxBody)
 		}
 	}
+	gotRows := strings.Split(joined, "\n")
+	if len(gotRows) != len(rows) {
+		t.Fatalf("chunking returned %d rows, want %d", len(gotRows), len(rows))
+	}
 	for i := range rows {
-		if !strings.Contains(joined, fmt.Sprintf("baris %d:", i+1)) {
-			t.Errorf("chunking dropped row %d", i+1)
+		want := fmt.Sprintf("- *Baris %d*: %s", i+1, strings.Repeat("x", 180))
+		if gotRows[i] != want {
+			t.Errorf("chunked row %d = %q, want %q", i+1, gotRows[i], want)
 		}
 	}
 }

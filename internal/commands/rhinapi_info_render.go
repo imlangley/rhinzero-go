@@ -272,6 +272,9 @@ func rhinapiInfoSections(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[s
 
 // rhinapiInfoCommandPages selects a schema-aware renderer for one info command.
 func rhinapiInfoCommandPages(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[string]string) (string, []RhinAPIPage) {
+	if spec.name == "berita" {
+		return "Berita", infoNewsArticlePages(data)
+	}
 	title, sections := rhinapiInfoSections(spec, data, flags)
 	if len(sections) == 0 {
 		return title, nil

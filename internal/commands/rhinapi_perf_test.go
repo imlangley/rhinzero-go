@@ -633,16 +633,16 @@ func benchPerfPhases(b *testing.B) {
 		}
 	})
 	b.Run("phase/picker-render", func(b *testing.B) {
-		pages := []rhinapiPageState{{
+		view := rhinapiPickView{
 			body: "Isi halaman",
-			rows: []rhinapiRowState{{
+			sections: []rhinapiPickSection{{title: "Pilihan", rows: []rhinapiRowState{{
 				title: "Pilih", token: "tok",
 				inv: dispatch.NestedInvocation{Command: "stalk", RawArgs: "github user"},
-			}},
-		}}
+			}}}},
+		}
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			msg, err := rhinapiPageMessage("rhinapi", "Perf", pages, 0)
+			msg, err := rhinapiListMessage("rhinapi", "Perf", view, "")
 			if err != nil || msg == nil {
 				b.Fatalf("picker render: msg=%v err=%v", msg, err)
 			}
@@ -650,11 +650,11 @@ func benchPerfPhases(b *testing.B) {
 	})
 }
 
-// Cached picker navigation: seed one two-page session once, then measure only
-// the cached tap handler. A nav token never consumes a session, so repeated
-// invocations do real work rather than hitting a no-op cache miss.
+// Cached picker detail: seed one full-list session with a semantic cached
+// detail choice, then measure only the free detail tap handler. Detail tokens
+// are reusable and never fetch or charge.
 func benchPerfCachedNav(b *testing.B, h *perfRhinAPIHarness) {
-	b.Run("navigation/cached-pick", func(b *testing.B) {
+	b.Run("detail/cached-pick", func(b *testing.B) {
 		ctx := context.Background()
 		cc := &dispatch.CommandContext{
 			Envelope: perfEnv("rhinapi_pick", nil),
@@ -662,23 +662,23 @@ func benchPerfCachedNav(b *testing.B, h *perfRhinAPIHarness) {
 			Reply:    h.sink,
 		}
 		pages := []RhinAPIPage{
-			{Body: "Halaman satu", Choices: []RhinAPIChoice{{Title: "A", Command: "cari", RawArgs: "github query"}}},
-			{Body: "Halaman dua"},
+			{Body: "Halaman satu", Choices: []RhinAPIChoice{{Title: "Rincian", Jump: 2}}},
+			{Body: "Halaman dua", Choices: []RhinAPIChoice{{Title: "A", Command: "cari", RawArgs: "github query"}}},
 		}
-		if err := h.deps.RhinAPIPicker.Show(ctx, cc, "Perf Nav", pages); err != nil {
+		if err := h.deps.RhinAPIPicker.Show(ctx, cc, "Perf Detail", pages); err != nil {
 			b.Fatalf("seed picker: %v", err)
 		}
 		token := ""
 		h.deps.RhinAPIPicker.mu.Lock()
 		for t, entry := range h.deps.RhinAPIPicker.tokens {
-			if entry.nav {
+			if !entry.action && !entry.cards && entry.view > 0 {
 				token = t
 				break
 			}
 		}
 		h.deps.RhinAPIPicker.mu.Unlock()
 		if token == "" {
-			b.Fatal("seed picker: no navigation token")
+			b.Fatal("seed picker: no cached detail token")
 		}
 
 		args := []string{token}

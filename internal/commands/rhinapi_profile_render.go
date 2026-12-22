@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 )
 
 type rhinapiProfileSection struct {
@@ -45,7 +47,7 @@ func rhinapiProfileSections(target rhinapiStalkTarget, profile rhinapiResearchPr
 		}
 		if link := rhinapiProfilePublicLink(profile.Fields, "url", "profile_url"); link != "" {
 			sections[i].CTAURL = link
-			sections[i].CTALabel = "buka profil"
+			sections[i].CTALabel = "Buka Profil"
 		}
 	}
 	return sections
@@ -559,7 +561,7 @@ func rhinapiProfileInstagramSections(profile rhinapiResearchProfile) []rhinapiPr
 		section := rhinapiProfileSection{Title: "Akun", Rows: account}
 		if accountLink != "" {
 			section.CTAURL = accountLink
-			section.CTALabel = "Buka tautan"
+			section.CTALabel = "Buka Tautan"
 		}
 		sections = append(sections, section)
 	}
@@ -697,7 +699,7 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 			section := rhinapiProfileSection{Title: "Media", Rows: rows}
 			if mediaLink != "" {
 				section.CTAURL = mediaLink
-				section.CTALabel = "Buka video"
+				section.CTALabel = "Buka Video"
 			}
 			sections = append(sections, section)
 		}
@@ -745,7 +747,7 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 	var summaryLink, summaryCTALabel string
 	if site := rhinapiProfilePublicLink(f, "blog", "website"); site != "" {
 		summaryLink = site
-		summaryCTALabel = "buka situs"
+		summaryCTALabel = "Buka Situs"
 	}
 	rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 	rhinapiProfileAddField(&summary, f, "updated_at", "diperbarui")
@@ -865,7 +867,7 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 		rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 		if link := rhinapiProfilePublicLink(f, "external_url"); link != "" {
 			summaryLink = link
-			summaryCTALabel = "buka situs"
+			summaryCTALabel = "Buka Situs"
 		}
 		if boards := rhinapiProfileListField(f, "sample_boards"); len(boards) > 0 {
 			var names []string
@@ -1073,7 +1075,7 @@ func rhinapiProfileNonEmptySections(target rhinapiStalkTarget, profile rhinapiRe
 func rhinapiProfileFallbackRows(section rhinapiProfileSection) []string {
 	rows := append([]string(nil), section.Rows...)
 	if section.CTAURL != "" {
-		rows = append(rows, uiFact("tautan", section.CTAURL))
+		rows = append(rows, uiFact("Tautan", section.CTAURL))
 	}
 	return rows
 }
@@ -1095,6 +1097,26 @@ func rhinapiProfilePages(target rhinapiStalkTarget, profile rhinapiResearchProfi
 		return nil, errResearchEmpty
 	}
 	return rhinapiProfileBuildPages(rhinapiProfileHeading(target), sections)
+}
+
+func rhinapiProfileListPages(heading string, sections []rhinapiProfileSection) ([]RhinAPIPage, error) {
+	if len(sections) == 0 {
+		return nil, errResearchEmpty
+	}
+	choices := make([]RhinAPIChoice, 0, len(sections))
+	for _, section := range sections {
+		detail := &RhinAPIDetail{Body: uiCard(strings.TrimSpace(section.Title), section.Rows...)}
+		if section.CTAURL != "" {
+			detail.CTAs = []interactive.CTA{{Text: section.CTALabel, URL: section.CTAURL}}
+		}
+		choices = append(choices, RhinAPIChoice{Title: strings.TrimSpace(section.Title), Detail: detail})
+	}
+	firstRows := sections[0].Rows
+	return []RhinAPIPage{{
+		Title:   heading,
+		Body:    uiCard(heading, firstRows...),
+		Choices: choices,
+	}}, nil
 }
 
 func rhinapiProfileBuildPages(heading string, sections []rhinapiProfileSection) ([]RhinAPIPage, error) {

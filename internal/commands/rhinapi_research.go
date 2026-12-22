@@ -228,15 +228,24 @@ func RegisterRhinAPIResearchCommands(reg *dispatch.Registry, deps *Deps) error {
 		// Hidden legacy route keeps `.stalk <platform> ...` and the AI action
 		// working; the visible catalog lists the unambiguous per-platform words.
 		{Name: "stalk", Category: "profil", Hidden: true, FreeMenuArgs: stalkFree, Handler: rhinapiStalkHandler(deps)},
-		{Name: "cari", FreeMenuArgs: cariFree, Handler: rhinapiCariHandler(deps)},
-		{Name: "carivideo", FreeMenuArgs: videoFree, Handler: rhinapiCariVideoHandler(deps)},
-		{Name: "kbbi", Handler: rhinapiKBBIHandler(deps)},
+		{Name: "cari", Category: "search", Description: "Cari katalog publik (musik, resep, npm, dll)",
+			FreeMenuArgs: cariFree,
+			Usage:        []string{"{c}cari <katalog> <kata kunci>", "{c}cari"},
+			Handler:      rhinapiCariHandler(deps)},
+		{Name: "carivideo", Category: "search", Description: "Cari video YouTube/TikTok",
+			FreeMenuArgs: videoFree,
+			Usage:        []string{"{c}carivideo <youtube|tiktok> <kata kunci>", "{c}carivideo"},
+			Handler:      rhinapiCariVideoHandler(deps)},
+		{Name: "kbbi", Category: "search", Description: "Cari arti kata di KBBI",
+			Usage:   []string{"{c}kbbi <kata>"},
+			Handler: rhinapiKBBIHandler(deps)},
 	}
 	for _, target := range rhinapiStalkTargets {
 		specs = append(specs, dispatch.RouteSpec{
 			Name:         target.command,
 			Category:     "profil",
 			Description:  "cek profil publik " + target.label,
+			Usage:        []string{rhinapiStalkUsage("{c}", target)},
 			FreeMenuArgs: []string{""},
 			Handler:      rhinapiStalkTargetHandler(deps, target),
 		})
@@ -357,10 +366,8 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 	return rhinapiStalkDeliver(ctx, cc, deps, target, payload)
 }
 
-// rhinapiStalkDeliver builds the section carousel. Any pre-send reason the
-// carousel cannot be used (no interactive sender, too many cards) falls back to
-// one complete text message with the raw source link restored; a send failure
-// after MarkNoRetry is returned and never replayed.
+// rhinapiStalkDeliver uses the proven cached native picker for TikTok as a
+// compatibility mitigation; other platforms keep their existing carousel path.
 func rhinapiStalkDeliver(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, target rhinapiStalkTarget, profile rhinapiResearchProfile) error {
 	if err := rhinapiProfileValidate(profile); err != nil {
 		return rhinapiResearchPageError(err)
@@ -368,6 +375,18 @@ func rhinapiStalkDeliver(ctx context.Context, cc *dispatch.CommandContext, deps 
 	cards, sections := rhinapiProfileBuildCards(target, profile)
 	if len(sections) == 0 || len(cards) == 0 {
 		return rhinapiResearchPageError(errResearchEmpty)
+	}
+	if target.platform == "tiktok" {
+		picker, err := rhinapiResearchPicker(deps)
+		if err != nil {
+			return err
+		}
+		pages, err := rhinapiProfileListPages(rhinapiProfileHeading(target), sections)
+		if err != nil {
+			return err
+		}
+		cc.MarkNoRetry()
+		return picker.Show(ctx, cc, "Profil TikTok", pages)
 	}
 	handled, err := rhinapiStalkSendCards(ctx, cc, deps, target, cards)
 	if err != nil {

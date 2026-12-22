@@ -425,21 +425,33 @@ func TestListUserPagesAreBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first := h.reply(ownerEnv("listuser"))
-	if strings.Count(first, "@s.whatsapp.net") != 0 {
-		t.Fatalf("listuser leaked raw JIDs: %q", first)
+	// Default .listuser is the complete list (no hidden page crop).
+	complete := h.reply(ownerEnv("listuser"))
+	if strings.Count(complete, "@s.whatsapp.net") != 0 {
+		t.Fatalf("listuser leaked raw JIDs: %q", complete)
 	}
-	if n := strings.Count(first, "- Plan:"); n != listPageSize {
+	if n := strings.Count(complete, "Plan:"); n != listPageSize+3 {
+		t.Fatalf("complete rows = %d, want %d", n, listPageSize+3)
+	}
+	if strings.Contains(complete, ".listuser 2") {
+		t.Fatalf("complete list advertised another page: %q", complete)
+	}
+	if !strings.HasPrefix(complete, "*Daftar User*") {
+		t.Fatalf("complete list missing bold heading: %q", complete)
+	}
+	if strings.Contains(complete, "- 1.") || !strings.Contains(complete, "\n1. ") {
+		t.Fatalf("numbering is double-bulleted or missing: %q", complete)
+	}
+	// Explicit page compatibility stays bounded.
+	first := h.reply(ownerEnv("listuser", "1"))
+	if n := strings.Count(first, "Plan:"); n != listPageSize {
 		t.Fatalf("page 1 rows = %d, want %d", n, listPageSize)
 	}
 	if !strings.Contains(first, ".listuser 2") {
 		t.Fatalf("page 1 missing next-page hint: %q", first)
 	}
-	if !strings.HasPrefix(first, "*LIST USER*") {
-		t.Fatalf("page 1 missing bold heading: %q", first)
-	}
 	second := h.reply(ownerEnv("listuser", "2"))
-	if n := strings.Count(second, "- Plan:"); n != 3 {
+	if n := strings.Count(second, "Plan:"); n != 3 {
 		t.Fatalf("page 2 rows = %d, want 3", n)
 	}
 	if strings.Contains(second, ".listuser 3") {
@@ -447,10 +459,10 @@ func TestListUserPagesAreBounded(t *testing.T) {
 	}
 }
 
-// TestOwnerListHidesRawLID proves the owner user list shows a phone number bare
-// but never prints an explicit LID's digits (the list path bypasses the PN-only
-// resolver, so it must use the shared display helper).
-func TestOwnerListHidesRawLID(t *testing.T) {
+// TestListUserTraceableIdentity proves the owner list keeps the full PN, keeps
+// an unresolved LID opaque and traceable (full raw LID JID labelled), and never
+// falls back to the old indistinguishable "anggota (LID)" label.
+func TestListUserTraceableIdentity(t *testing.T) {
 	h := newOwnerHarness(t)
 	ctx := context.Background()
 	pn := "628111000001@s.whatsapp.net"
@@ -462,13 +474,16 @@ func TestOwnerListHidesRawLID(t *testing.T) {
 	}
 	out := h.reply(ownerEnv("listuser"))
 	if !strings.Contains(out, "628111000001") {
-		t.Fatalf("phone number not shown bare: %q", out)
+		t.Fatalf("full phone number not shown: %q", out)
 	}
-	if strings.Contains(out, "30168034869324") || strings.Contains(out, "@lid") {
-		t.Fatalf("raw LID leaked: %q", out)
+	if strings.Contains(out, "@s.whatsapp.net") {
+		t.Fatalf("raw PN JID leaked: %q", out)
 	}
-	if !strings.Contains(out, "anggota (LID)") {
-		t.Fatalf("LID not rendered as neutral label: %q", out)
+	if !strings.Contains(out, "ID WhatsApp (LID): `30168034869324@lid`") {
+		t.Fatalf("unresolved LID not traceable with full raw JID: %q", out)
+	}
+	if strings.Contains(out, "anggota (LID)") {
+		t.Fatalf("old indistinguishable LID label returned: %q", out)
 	}
 }
 

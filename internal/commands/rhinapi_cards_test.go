@@ -1,10 +1,53 @@
 package commands
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"strings"
 	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
+
+func TestRhinAPIProfileFitJPEGLetterboxesWithoutCrop(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 40, 80))
+	for y := 0; y < 10; y++ {
+		for x := 0; x < 40; x++ {
+			src.Set(x, y, color.RGBA{R: 255, A: 255})
+		}
+	}
+	for y := 70; y < 80; y++ {
+		for x := 0; x < 40; x++ {
+			src.Set(x, y, color.RGBA{B: 255, A: 255})
+		}
+	}
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	out, err := rhinapiProfileFitJPEG(encoded.Bytes())
+	if err != nil {
+		t.Fatalf("fit profile: %v", err)
+	}
+	got, err := jpeg.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode fit profile: %v", err)
+	}
+	if got.Bounds().Dx() != rhinapiProfileFitWidth || got.Bounds().Dy() != rhinapiProfileFitHeight {
+		t.Fatalf("fit dimensions = %v", got.Bounds())
+	}
+	// The source stays at native 40x80 size, centered in the 1000x750 canvas.
+	// Its colored bands are therefore visible around the vertical center.
+	if r, _, _, _ := got.At(rhinapiProfileFitWidth/2, 337).RGBA(); r < 50000 {
+		t.Fatal("top source band was cropped or not preserved")
+	}
+	if _, _, b, _ := got.At(rhinapiProfileFitWidth/2, 412).RGBA(); b < 50000 {
+		t.Fatal("bottom source band was cropped or not preserved")
+	}
+}
 
 func TestRhinAPICardCarouselRequiresTwoCards(t *testing.T) {
 	sender := &pickerTestSender{}
@@ -32,7 +75,12 @@ func TestRhinAPICardCarouselRequiresTwoCards(t *testing.T) {
 	if err != nil || !handled || len(sender.sent) != 1 {
 		t.Fatalf("two-card carousel handled=%v err=%v sends=%d", handled, err, len(sender.sent))
 	}
-	cards := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage().GetCards()
+	inner, _ := ingest.UnwrapMessage(sender.sent[0].msg)
+	interactive := inner.GetInteractiveMessage()
+	if outer := interactive.GetBody().GetText(); outer != "" {
+		t.Errorf("empty intro rendered nonempty outer body: %q", outer)
+	}
+	cards := interactive.GetCarouselMessage().GetCards()
 	if len(cards) != 2 {
 		t.Fatalf("two-card carousel = %d cards", len(cards))
 	}
@@ -59,14 +107,14 @@ func TestRhinAPICardCarouselRequiresTwoCards(t *testing.T) {
 	}
 }
 
-func TestRhinAPIProfileTikTokSingleSectionFallbackAndMediaCarousel(t *testing.T) {
+func TestRhinAPIProfileTikTokUsesNativeCompatibilityPicker(t *testing.T) {
 	target, _ := rhinapiStalkTargetByPlatform("tiktok")
 	oneBody := `{"data":{"platform":"tiktok","username":"langliey","name":"Langliey",` +
 		`"avatar_url":"https://cdn.example/avatar.png",` +
 		`"fields":{"display_name":"Langliey","is_private":false,"likes":"10","posts":"2",` +
 		`"url":"https://www.tiktok.com/@langliey"}},"meta":{"provider":"unit-test"}}`
 
-	t.Run("one section and one media stays text", func(t *testing.T) {
+	t.Run("one section and one media uses list", func(t *testing.T) {
 		media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
 		deps, sender, reply := profileMediaDeps(t, oneBody, media, nil)
 		cc, _ := researchContext("langliey")
@@ -74,15 +122,23 @@ func TestRhinAPIProfileTikTokSingleSectionFallbackAndMediaCarousel(t *testing.T)
 		if err := rhinapiStalkTargetHandler(deps, target)(context.Background(), cc); err != nil {
 			t.Fatalf("handler: %v", err)
 		}
-		if len(sender.sent) != 0 {
-			t.Fatalf("one-card result sent %d carousels, want complete text", len(sender.sent))
+		if len(sender.sent) != 1 {
+			t.Fatalf("TikTok compatibility sends=%d", len(sender.sent))
 		}
-		if len(reply.replies) != 1 || !strings.Contains(reply.replies[0], "tautan: https://www.tiktok.com/@langliey") {
-			t.Fatalf("fallback replies = %v", reply.replies)
+		wrapped, _ := ingest.UnwrapMessage(sender.sent[0].msg)
+		if wrapped == nil {
+			t.Fatal("missing wrapped outbound message")
+		}
+		wire := wrapped.GetInteractiveMessage()
+		if wire == nil || wire.GetNativeFlowMessage() == nil {
+			t.Fatalf("TikTok compatibility picker sends=%d, want native list", len(sender.sent))
+		}
+		if len(reply.replies) != 0 {
+			t.Fatalf("TikTok list emitted duplicate text: %v", reply.replies)
 		}
 	})
 
-	t.Run("one section with two media uses media carousel", func(t *testing.T) {
+	t.Run("one section with two media uses cached native picker", func(t *testing.T) {
 		body := strings.Replace(oneBody, `"url":"https://www.tiktok.com/@langliey"`, `"url":"https://www.tiktok.com/@langliey","banner_url":"https://cdn.example/banner.png"`, 1)
 		media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
 		deps, sender, reply := profileMediaDeps(t, body, media, nil)
@@ -92,22 +148,24 @@ func TestRhinAPIProfileTikTokSingleSectionFallbackAndMediaCarousel(t *testing.T)
 			t.Fatalf("handler: %v", err)
 		}
 		if len(sender.sent) != 1 || len(reply.replies) != 0 {
-			t.Fatalf("sends=%d replies=%d, want one media carousel", len(sender.sent), len(reply.replies))
+			t.Fatalf("sends=%d replies=%d, want one native compatibility list", len(sender.sent), len(reply.replies))
 		}
-		carousel := sender.sent[0].msg.GetInteractiveMessage().GetCarouselMessage()
-		if carousel == nil || len(carousel.GetCards()) != 2 {
-			t.Fatalf("TikTok carousel = %v, want 2 media cards", carousel)
+		wrapped, _ := ingest.UnwrapMessage(sender.sent[0].msg)
+		if wrapped == nil {
+			t.Fatal("missing wrapped outbound message")
 		}
-		first, second := carousel.GetCards()[0], carousel.GetCards()[1]
-		if first.GetHeader().GetImageMessage() == nil || !strings.Contains(first.GetBody().GetText(), "*Ringkasan*") {
-			t.Errorf("first media card = %+v", first)
+		wire := wrapped.GetInteractiveMessage()
+		if wire == nil || wire.GetNativeFlowMessage() == nil {
+			t.Fatalf("TikTok sent unsupported carousel rather than compatibility list")
 		}
-		buttons := first.GetNativeFlowMessage().GetButtons()
-		if len(buttons) != 1 || !strings.Contains(buttons[0].GetButtonParamsJSON(), `"display_text":"buka profil"`) {
-			t.Errorf("TikTok summary CTA = %v", buttons)
+		if !strings.Contains(wire.GetBody().GetText(), "STALK TIKTOK") {
+			t.Fatal("TikTok compatibility list omitted profile summary")
 		}
-		if second.GetHeader().GetImageMessage() == nil {
-			t.Error("second TikTok card missing banner image")
+		if len(wire.GetNativeFlowMessage().GetButtons()) == 0 {
+			t.Fatal("TikTok compatibility list omitted native choice rows")
+		}
+		if outer := wire.GetBody().GetText(); strings.Contains(outer, "Geser kartu") {
+			t.Errorf("outer body has carousel preface: %q", outer)
 		}
 	})
 }

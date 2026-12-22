@@ -260,7 +260,7 @@ func TestBroadcastIntegrityPartialBatchTruthfulOutcome(t *testing.T) {
 		t.Fatalf("final reports = %d, want exactly 1 (%v)", reports, replies)
 	}
 	last := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(last, "udah kekirim: 2") || !strings.Contains(last, "ga kekirim: 1") {
+	if !strings.Contains(last, "*Udah kekirim*: 2") || !strings.Contains(last, "*Ga kekirim*: 1") {
 		t.Fatalf("final report not truthful:\n%s", last)
 	}
 	if after := h.balance(t); after != before {
@@ -466,7 +466,7 @@ func TestBroadcastIntegrityChatTypeMatrix(t *testing.T) {
 				}
 				seen[s.chat] = true
 			}
-			if report := h.msgr.lastReply(t); !strings.Contains(report, "udah kekirim: 3") {
+			if report := h.msgr.lastReply(t); !strings.Contains(report, "*Udah kekirim*: 3") {
 				t.Fatalf("owner %s final report = %q", tc.name, report)
 			}
 			if after := h.balance(t); after != before {

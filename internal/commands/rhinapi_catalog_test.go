@@ -239,7 +239,7 @@ func TestCatalogNoArgMenuStaticAndFree(t *testing.T) {
 			}
 			rows := nativeListRowIDs(t, msgs[0])
 			if len(rows) == 0 || len(rows) > rhinapiPickMaxChoices {
-				t.Fatalf("choices = %d, want 1..10", len(rows))
+				t.Fatalf("choices = %d, want 1..%d", len(rows), rhinapiPickMaxChoices)
 			}
 			body := nativeBody(t, msgs[0])
 			if !strings.Contains(body, "cara pake") && !strings.Contains(body, "pilih mode") {
@@ -360,9 +360,8 @@ func TestCatalogUsageAndTypedErrors(t *testing.T) {
 	})
 }
 
-// ---- CP3: picker nav cache vs paid detail, no replay ------------------
-
-func TestCatalogPickerNavCachedDetailPaidNoReplay(t *testing.T) {
+// ---- CP3: picker full list vs paid detail, no replay -------------------
+func TestCatalogPickerFullListPaidDetailNoReplay(t *testing.T) {
 	items := make([]string, 0, 11)
 	for i := 0; i < 11; i++ {
 		items = append(items, fmt.Sprintf(`{"id":"id%d","title":"Judul %d","url":"https://example.invalid/i%d"}`, i, i, i))
@@ -377,30 +376,21 @@ func TestCatalogPickerNavCachedDetailPaidNoReplay(t *testing.T) {
 	if err := h.invoke("anime", "search", "x", "--source", "otakudesu"); err != nil {
 		t.Fatalf("search: %v", err)
 	}
+	if len(h.messages()) != 1 {
+		t.Fatalf("full list frames = %d, want 1", len(h.messages()))
+	}
 	first := h.messages()[0]
 	rows := nativeListRowIDs(t, first)
-	if len(rows) != rhinapiPickMaxChoices {
-		t.Fatalf("page 0 choices = %d, want %d", len(rows), rhinapiPickMaxChoices)
+	if len(rows) != 11 {
+		t.Fatalf("full list choices = %d, want 11 in one list", len(rows))
 	}
-	nav := pickerQuickIDs(t, first)
-	if len(nav) == 0 {
-		t.Fatal("no next navigation quick reply")
-	}
-	nextID := nav[len(nav)-1]
-	if _, err := pickerTap(t, h.router, h.reply, h.env, nextID); err != nil {
-		t.Fatalf("nav tap: %v", err)
+	if nav := pickerQuickIDs(t, first); len(nav) != 0 {
+		t.Fatalf("full list quick replies = %v, want no navigation", nav)
 	}
 	if got := len(h.rt.snapshot()); got != 1 {
-		t.Fatalf("nav tap caused %d fetches, want 1 (cached)", got)
+		t.Fatalf("initial search fetches = %d, want 1", got)
 	}
-	if len(h.messages()) != 2 {
-		t.Fatalf("frames after nav = %d, want 2", len(h.messages()))
-	}
-	var detailID string
-	for _, id := range rows {
-		detailID = id
-		break
-	}
+	detailID := rows[0]
 	if _, err := pickerTap(t, h.router, h.reply, h.env, detailID); err != nil {
 		t.Fatalf("detail tap: %v", err)
 	}
@@ -454,8 +444,7 @@ func TestCatalogUnsafeIDTextOnlyAndAttribution(t *testing.T) {
 	}
 }
 
-// ---- CP3: no chapter page is discarded across pages -------------------
-
+// ---- CP3: no chapter page is discarded across cached details ------------
 func TestCatalogChapterPagesNotDiscarded(t *testing.T) {
 	const pageCount = 6
 	pages := make([]string, 0, pageCount)
@@ -467,33 +456,40 @@ func TestCatalogChapterPagesNotDiscarded(t *testing.T) {
 	if err := h.invoke("komik", "chapter", "--id", "manga", "--chapter", "1"); err != nil {
 		t.Fatalf("invoke: %v", err)
 	}
-	seen := map[string]bool{}
-	for pageIndex := 0; pageIndex < 2; pageIndex++ {
-		msgs := h.messages()
-		if len(msgs) != pageIndex+1 {
-			t.Fatalf("frames = %d at page %d, want %d", len(msgs), pageIndex, pageIndex+1)
+	if len(h.messages()) != 1 {
+		t.Fatalf("root frames = %d, want one full list", len(h.messages()))
+	}
+	root := h.messages()[0]
+	if utf8.RuneCountInString(nativeBody(t, root)) > rhinapiPickMaxBody {
+		t.Fatalf("root body exceeds %d", rhinapiPickMaxBody)
+	}
+	var detailIDs []string
+	for _, row := range pickerListRows(t, root) {
+		if row.SecTitle == "Rincian" {
+			detailIDs = append(detailIDs, row.ID)
 		}
-		msg := msgs[pageIndex]
-		body := nativeBody(t, msg)
+	}
+	if len(detailIDs) == 0 {
+		t.Fatal("overflow chapter pages have no cached detail rows")
+	}
+	for _, id := range detailIDs {
+		if _, err := pickerTap(t, h.router, h.reply, h.env, id); err != nil {
+			t.Fatalf("cached detail tap: %v", err)
+		}
+	}
+	seen := map[string]bool{}
+	all := append(append([]string(nil), h.bodies()...), h.reply.replies...)
+	for _, body := range all {
 		if utf8.RuneCountInString(body) > rhinapiPickMaxBody {
-			t.Fatalf("page %d body = %d runes > %d", pageIndex, utf8.RuneCountInString(body), rhinapiPickMaxBody)
+			t.Fatalf("cached body = %d runes > %d", utf8.RuneCountInString(body), rhinapiPickMaxBody)
 		}
 		for i := 0; i < pageCount; i++ {
 			needle := fmt.Sprintf("https://example.invalid/page/%d/", i)
 			if strings.Contains(body, needle) {
 				if seen[needle] {
-					t.Errorf("chapter page %d rendered twice", i)
+					t.Fatalf("chapter page %d rendered twice", i)
 				}
 				seen[needle] = true
-			}
-		}
-		if pageIndex == 0 {
-			nav := pickerQuickIDs(t, msg)
-			if len(nav) != 1 {
-				t.Fatalf("first page nav = %v, want only next", nav)
-			}
-			if _, err := pickerTap(t, h.router, h.reply, h.env, nav[0]); err != nil {
-				t.Fatalf("next tap: %v", err)
 			}
 		}
 	}
@@ -501,6 +497,6 @@ func TestCatalogChapterPagesNotDiscarded(t *testing.T) {
 		t.Fatalf("rendered %d/%d chapter pages", len(seen), pageCount)
 	}
 	if got := len(h.rt.snapshot()); got != 1 {
-		t.Fatalf("pagination caused %d fetches, want 1", got)
+		t.Fatalf("cached detail taps caused %d fetches, want 1", got)
 	}
 }

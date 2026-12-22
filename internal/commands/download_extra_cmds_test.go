@@ -1082,13 +1082,13 @@ func TestYTDLPStatusReportsLocalState(t *testing.T) {
 	out := msgr.replies[len(msgr.replies)-1]
 	// ffmpeg LookPath fails in this stub, so it must honestly say "missing",
 	// never a false "system".
-	if !strings.Contains(out, "ffmpeg: missing") {
+	if !strings.Contains(out, "*Ffmpeg*: missing") {
 		t.Fatalf("ffmpeg not reported missing:\n%s", out)
 	}
-	if !strings.Contains(out, "versi: 2024.08.06") {
+	if !strings.Contains(out, "*Versi*: 2024.08.06") {
 		t.Fatalf("version not reported:\n%s", out)
 	}
-	if !strings.Contains(out, "program: C:\\tools\\yt-dlp.exe") || !strings.Contains(out, "antrean:") {
+	if !strings.Contains(out, "*Program*: C:\\tools\\yt-dlp.exe") || !strings.Contains(out, "*Antrean*:") {
 		t.Fatalf("status card incomplete:\n%s", out)
 	}
 	// Every cap is reported with its real number: single-file download, inline,

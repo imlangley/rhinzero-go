@@ -120,7 +120,7 @@ func TestPersonalRemindSeriesCreateOneCharge(t *testing.T) {
 		t.Fatalf("create also sent text: %+v", h.msgr.replies)
 	}
 	body := nativeBody(t, h.pagers[0].msg)
-	for _, want := range []string{"seri reminder jadi", "Jadwal: tiap senin 07:00 WIB", "Jumlah: 4 kali"} {
+	for _, want := range []string{"seri reminder jadi", "*Jadwal*: tiap senin 07:00 WIB", "*Jumlah*: 4 kali"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("create body missing %q: %q", want, body)
 		}
@@ -242,7 +242,7 @@ func TestPersonalRemindSeriesSnooze(t *testing.T) {
 	if d := row.DueAt - time.Now().UnixMilli(); d < 14*60*1000 || d > 16*60*1000 {
 		t.Fatalf("snooze due offset = %d ms, want ~15m", d)
 	}
-	if last := h.msgr.last().Text; !strings.Contains(last, "ditunda") || !strings.Contains(last, "Versi: 1") {
+	if last := h.msgr.last().Text; !strings.Contains(last, "ditunda") || !strings.Contains(last, "*Versi*: 1") {
 		t.Fatalf("snooze receipt = %q", last)
 	}
 	if got := h.committed(t, userJID); got != 1 {
@@ -529,7 +529,7 @@ func TestPersonalReminderSeriesBodiesIncludeStoredText(t *testing.T) {
 		{"show", formatReminderShow(r, &s)},
 		{"series_show", formatReminderSeriesShow(s)},
 	} {
-		if !strings.Contains(tc.body, "Isi: "+text) {
+		if !strings.Contains(tc.body, "*Isi*: "+text) {
 			t.Fatalf("%s body missing stored text %q: %q", tc.name, text, tc.body)
 		}
 	}

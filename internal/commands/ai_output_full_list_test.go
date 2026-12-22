@@ -1,0 +1,237 @@
+package commands
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/observability"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+)
+
+func aiFullListPayload(t *testing.T, msg *waE2E.Message) (titles, ids []string, badges []string) {
+	t.Helper()
+	var raw struct {
+		Sections []struct {
+			Title          string `json:"title"`
+			HighlightLabel string `json:"highlight_label"`
+			Rows           []struct {
+				Title string `json:"title"`
+				ID    string `json:"id"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(menuSectionsButton(t, msg).GetButtonParamsJSON()), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, sec := range raw.Sections {
+		if sec.HighlightLabel != "" {
+			if len(sec.Rows) != 1 {
+				t.Fatalf("badge %q on multi-row section %q", sec.HighlightLabel, sec.Title)
+			}
+			badges = append(badges, sec.HighlightLabel)
+		}
+		for _, row := range sec.Rows {
+			titles = append(titles, row.Title)
+			ids = append(ids, row.ID)
+		}
+	}
+	return titles, ids, badges
+}
+
+// TestAIOutputFullListOver20AndDuplicateTitles proves >20 choices stay in one
+// full list with no navigation rows, duplicate labels are visible and
+// disambiguated, and the last row still resumes its own semantic label.
+func TestAIOutputFullListOver20AndDuplicateTitles(t *testing.T) {
+	h, o, sent, calls := outputHarness(t)
+	first := make([]aiOutputRow, 0, 13)
+	first = append(first, aiOutputRow{Title: "Pilih", ID: "dup-a"}, aiOutputRow{Title: "Pilih", ID: "dup-b"})
+	for i := 0; i < 11; i++ {
+		first = append(first, aiOutputRow{Title: fmt.Sprintf("Opsi %02d", i), ID: fmt.Sprintf("a%d", i)})
+	}
+	second := make([]aiOutputRow, 0, 12)
+	for i := 0; i < 12; i++ {
+		second = append(second, aiOutputRow{Title: fmt.Sprintf("Opsi %02d", i), ID: fmt.Sprintf("b%d", i)})
+	}
+	cfg, _ := json.Marshal(aiOutputCfg{Sections: []aiOutputSection{
+		{Title: "Aksi", Rows: first},
+		{Title: "Lainnya", Rows: second},
+	}})
+	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*sent) != 1 {
+		t.Fatalf("full list sends = %d, want 1", len(*sent))
+	}
+	titles, ids, badges := aiFullListPayload(t, (*sent)[0])
+	if len(titles) != 25 || len(ids) != 25 {
+		t.Fatalf("rows = %d ids = %d, want 25", len(titles), len(ids))
+	}
+	if len(badges) != 0 {
+		t.Fatalf("generic rows carried badges: %v", badges)
+	}
+	seen := map[string]bool{}
+	for _, title := range titles {
+		if strings.Contains(title, "Berikutnya") || strings.Contains(title, "Sebelumnya") || title == "Halaman" {
+			t.Fatalf("navigation row leaked: %q", title)
+		}
+		if seen[title] {
+			t.Fatalf("duplicate visible title: %q", title)
+		}
+		seen[title] = true
+	}
+	if err := clickChoice(t, h, ids[24]); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || (*calls)[0].label != "Opsi 11" {
+		t.Fatalf("resume = %+v, want Opsi 11", *calls)
+	}
+}
+
+// TestAIOutputFullListLongTitlesStayNativeComplete proves long shared-prefix
+// labels never disable the native list: every row gets a concise ordinal title
+// within the row bound, the full original labels stay in the grouped body
+// legend, and the last row still executes its own semantic choice.
+func TestAIOutputFullListLongTitlesStayNativeComplete(t *testing.T) {
+	h, o, sent, calls := outputHarness(t)
+	rows := make([]aiOutputRow, 0, 24)
+	for i := 0; i < 24; i++ {
+		rows = append(rows, aiOutputRow{
+			Title: fmt.Sprintf("Judul Pilihan Sangat Panjang Sekali %02d", i+1),
+			ID:    fmt.Sprintf("id%d", i+1),
+		})
+	}
+	cfg, _ := json.Marshal(aiOutputCfg{Sections: []aiOutputSection{{Title: "Aksi", Rows: rows}}})
+	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*sent) != 1 || len(h.msgr.replies) != 0 {
+		t.Fatalf("sends=%d text=%d, want one native list", len(*sent), len(h.msgr.replies))
+	}
+	titles, ids, badges := aiFullListPayload(t, (*sent)[0])
+	if len(titles) != 24 || len(ids) != 24 || len(badges) != 0 {
+		t.Fatalf("rows=%d ids=%d badges=%v", len(titles), len(ids), badges)
+	}
+	seen := map[string]bool{}
+	for _, title := range titles {
+		if len([]rune(title)) > aiOutputRowTitleRune || seen[title] {
+			t.Fatalf("row title %q invalid/duplicate (max %d)", title, aiOutputRowTitleRune)
+		}
+		seen[title] = true
+	}
+	body := menuInteractive((*sent)[0]).GetBody().GetText()
+	if !strings.Contains(body, "Judul Pilihan Sangat Panjang Sekali 24") || !strings.Contains(body, "Pilihan Lengkap") {
+		t.Fatalf("full label legend missing: %q", body)
+	}
+	if err := clickChoice(t, h, ids[23]); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || (*calls)[0].label != "Judul Pilihan Sangat Panjang Sekali 24" {
+		t.Fatalf("resume = %+v, want full last label", *calls)
+	}
+}
+
+// TestAIOutputFullListOverResourceCapFailsWholeBeforeSend proves a list over
+// the existing pending-choice cap fails honestly and never sends partial rows.
+func TestAIOutputFullListOverResourceCapFailsWholeBeforeSend(t *testing.T) {
+	h, o, sent, _ := outputHarness(t)
+	rows := make([]aiOutputRow, 0, aiOutputMaxChoices+1)
+	for i := 0; i <= aiOutputMaxChoices; i++ {
+		rows = append(rows, aiOutputRow{Title: fmt.Sprintf("Opsi %02d", i), ID: fmt.Sprintf("id%d", i)})
+	}
+	cfg, _ := json.Marshal(aiOutputCfg{Sections: []aiOutputSection{{Title: "Aksi", Rows: rows}}})
+	var usage *dispatch.UsageError
+	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); !errors.As(err, &usage) {
+		t.Fatalf("oversize list = %v, want UsageError", err)
+	}
+	if len(*sent) != 0 || len(h.msgr.replies) != 0 {
+		t.Fatalf("oversize list sent something: interactive=%d text=%d", len(*sent), len(h.msgr.replies))
+	}
+	o.mu.Lock()
+	left := len(o.pending)
+	o.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("oversize list left %d pending choices", left)
+	}
+}
+
+// TestAIOutputFullListScopedOneShotAndNoReplay proves a full-list row token is
+// chat+actor scoped, one-shot, and an ambiguous send has no text replay.
+func TestAIOutputFullListScopedOneShotAndNoReplay(t *testing.T) {
+	h, o, sent, calls := outputHarness(t)
+	cfg, _ := json.Marshal(aiOutputCfg{Sections: []aiOutputSection{{Title: "Aksi", Rows: []aiOutputRow{
+		{Title: "Satu", ID: "1"}, {Title: "Dua", ID: "2"},
+	}}}})
+	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	_, ids, _ := aiFullListPayload(t, (*sent)[0])
+	if len(ids) != 2 {
+		t.Fatalf("ids = %v", ids)
+	}
+	action, token, _ := strings.Cut(ids[0], " ")
+	command := strings.TrimLeft(action, ".!/#")
+	foreign := uxEnvelope(command, token)
+	foreign.SenderJID = "628123123123@s.whatsapp.net"
+	route, ok := h.router.Lookup(command)
+	if !ok {
+		t.Fatal("choice route missing")
+	}
+	var usage *dispatch.UsageError
+	err := route.Spec.Handler(context.Background(), &dispatch.CommandContext{
+		Envelope: foreign, Timer: observability.StartTiming(command, observability.ChatDM), Reply: h.msgr,
+	})
+	if !errors.As(err, &usage) {
+		t.Fatalf("foreign tap = %v, want UsageError", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("foreign tap resumed %d times", len(*calls))
+	}
+	if err := clickChoice(t, h, ids[1]); err != nil {
+		t.Fatalf("owner row after foreign tap: %v", err)
+	}
+	if len(*calls) != 1 || (*calls)[0].label != "Dua" {
+		t.Fatalf("resume = %+v, want Dua", *calls)
+	}
+	for _, id := range ids {
+		if err := clickChoice(t, h, id); !errors.As(err, &usage) {
+			t.Fatalf("replay %q = %v, want UsageError", id, err)
+		}
+	}
+
+	// Cancellation before send creates no state and sends nothing.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	beforeSent, beforeReplies := len(*sent), len(h.msgr.replies)
+	if _, err := o.Execute(canceled, h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled list = %v, want context.Canceled", err)
+	}
+	if len(*sent) != beforeSent || len(h.msgr.replies) != beforeReplies {
+		t.Fatal("canceled list sent something")
+	}
+
+	// Ambiguous send keeps the cause and never falls back to text.
+	ambiguous := errors.New("ambiguous send")
+	sends := 0
+	h.deps.InteractiveSender = interactiveSenderFunc(func(context.Context, string, *waE2E.Message) error {
+		sends++
+		return ambiguous
+	})
+	beforeReplies = len(h.msgr.replies)
+	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); !errors.Is(err, ambiguous) {
+		t.Fatalf("ambiguous list = %v, want cause", err)
+	}
+	if sends != 1 || len(h.msgr.replies) != beforeReplies {
+		t.Fatalf("ambiguous send sends=%d newReplies=%d", sends, len(h.msgr.replies)-beforeReplies)
+	}
+	o.mu.Lock()
+	left := len(o.pending)
+	o.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("ambiguous send left %d pending choices", left)
+	}
+}

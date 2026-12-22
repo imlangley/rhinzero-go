@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -54,19 +53,17 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 		}
 		arg := ""
 		submenu := false
-		page := 1
 		if len(cc.Envelope.Args) > 0 {
 			// v1 matches the category on the first token; --content may ride the
-			// same token ("umum --content") or follow it. --page=N navigates the
-			// bounded category picker.
+			// same token ("umum --content") or follow it. Legacy --page tokens
+			// are ignored: the category picker is one full list.
 			fields := strings.Fields(cc.Envelope.Args[0])
 			for _, f := range append(fields, cc.Envelope.Args[1:]...) {
 				if f == "--content" {
 					submenu = true
 					continue
 				}
-				if n, ok := parseListPageArg(f); ok {
-					page = n
+				if strings.HasPrefix(f, "--page=") {
 					continue
 				}
 				if arg == "" {
@@ -88,15 +85,15 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			if !cc.IsOwner {
 				arg = dp.activeMenuType()
 			}
-			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, arg, categories, page)
+			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, arg, categories)
 		case arg == "":
-			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, dp.activeMenuType(), categories, page)
+			return dp.sendMenuVariant(ctx, cc, prefix, botName, role, dp.activeMenuType(), categories)
 		}
 
 		filtered := make([]dispatch.CatalogEntry, 0, 1)
-		category := strings.ToLower(strings.TrimSpace(arg))
+		category := canonicalMenuCategory(arg)
 		for _, cat := range categories {
-			if strings.EqualFold(cat.Category, category) {
+			if canonicalMenuCategory(cat.Category) == category {
 				filtered = append(filtered, cat)
 			}
 		}
@@ -355,12 +352,12 @@ func unsupportedMenuVariant(variant string) string {
 // rides its body. Text is sent only when interactive delivery is unavailable,
 // construction fails before any send, or the server definitively rejects the
 // stanza. An ambiguous send error is returned without replaying the menu.
-func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, role, variant string, categories []dispatch.CatalogEntry, page int) error {
+func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, role, variant string, categories []dispatch.CatalogEntry) error {
 	summary := uiJoin(dp.menuHeaderCard(botName, cc.Envelope.PushName, role, prefix, categories),
 		renderMenuSummary(botName, cc.Envelope.PushName, role, prefix, categories))
 
 	if variant == "location" || variant == "interactive-product" || variant == "interactive-order" {
-		sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, summary, interactive.ListHeaderMedia{}, categories, page)
+		sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, summary, interactive.ListHeaderMedia{}, categories)
 		if err != nil {
 			return err
 		}
@@ -392,7 +389,7 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 				// body is a bare placeholder after it).
 				body = ""
 			}
-			sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, interactive.ListHeaderMedia{}, categories, page)
+			sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, interactive.ListHeaderMedia{}, categories)
 			if err != nil {
 				return err
 			}
@@ -419,7 +416,7 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 		if err := dp.replyMenuCatalogText(ctx, cc, summary); err != nil {
 			return err
 		}
-		_, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, "", interactive.ListHeaderMedia{}, categories, page)
+		_, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, "", interactive.ListHeaderMedia{}, categories)
 		return err
 	}
 
@@ -432,7 +429,7 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 			body = "Web: " + url + "\n" + body
 		}
 	}
-	sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, header, categories, page)
+	sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, header, categories)
 	if err != nil {
 		return err
 	}
@@ -603,47 +600,24 @@ func quoteParticipant(env ingest.Envelope) string {
 // (a description field would collapse the row into a divergent two-line entry).
 func menuPickerRow(prefix string, cat dispatch.CatalogEntry) interactive.ListRow {
 	return interactive.ListRow{
-		Title: listRowTitle(fmt.Sprintf("%s · %d", menuCategoryLabel(cat.Category), len(cat.Commands))),
+		Title: menuCategoryLabel(cat.Category),
 		RowID: prefix + "menu " + cat.Category,
 	}
 }
 
-// menuPickerRows returns the bounded rows for one category-picker page. A
-// short category list fits one page; larger lists paginate 8 content rows so
-// two navigation rows still keep the total within listMaxRows.
-func menuPickerRows(prefix, variant string, categories []dispatch.CatalogEntry, requestedPage int) ([]interactive.ListRow, int, int) {
-	total := len(categories)
-	if total <= listMaxRows {
-		rows := make([]interactive.ListRow, 0, total)
-		for _, cat := range categories {
-			rows = append(rows, menuPickerRow(prefix, cat))
-		}
-		return rows, 1, 1
-	}
-	pages := listPageCount(total, listPageRows)
-	page := clampListPage(requestedPage, pages)
-	start := (page - 1) * listPageRows
-	end := min(start+listPageRows, total)
-	rows := make([]interactive.ListRow, 0, end-start+2)
-	for _, cat := range categories[start:end] {
-		rows = append(rows, menuPickerRow(prefix, cat))
-	}
-	if variant == "" {
-		variant = "default"
-	}
-	if page > 1 {
-		rows = append(rows, interactive.ListRow{
-			Title: listRowTitle(fmt.Sprintf("Sebelumnya · %d/%d", page-1, pages)),
-			RowID: prefix + "menu " + variant + " --page=" + strconv.Itoa(page-1),
+// menuPickerSections renders the FULL category picker as one single-row section
+// per category. The highlight badge is that row's own visible command count
+// ("8 Fitur"), never a section/list total, and there are no navigation rows.
+func menuPickerSections(prefix string, categories []dispatch.CatalogEntry) []interactive.ListSection {
+	sections := make([]interactive.ListSection, 0, len(categories))
+	for _, cat := range categories {
+		sections = append(sections, interactive.ListSection{
+			Title:          menuCategoryLabel(cat.Category),
+			HighlightLabel: fmt.Sprintf("%d Fitur", len(cat.Commands)),
+			Rows:           []interactive.ListRow{menuPickerRow(prefix, cat)},
 		})
 	}
-	if page < pages {
-		rows = append(rows, interactive.ListRow{
-			Title: listRowTitle(fmt.Sprintf("Berikutnya · %d/%d", page+1, pages)),
-			RowID: prefix + "menu " + variant + " --page=" + strconv.Itoa(page+1),
-		})
-	}
-	return rows, page, pages
+	return sections
 }
 
 // menuInteractiveLeaf returns the interactive node whether the builder wrapped
@@ -655,21 +629,17 @@ func menuInteractiveLeaf(msg *waE2E.Message) *waE2E.InteractiveMessage {
 	return msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
 }
 
-// sendMenuList builds and sends the native category picker. It reports
+// sendMenuList builds and sends the ONE native category picker: every visible
+// category in one scrollable full list, no pages or navigation rows. It reports
 // (true, nil) once the picker was accepted, (false, nil) when interactive
 // delivery is unavailable or construction failed before any send, and
 // (true, err) for an ambiguous send error. A definitive server rejection also
 // returns (false, nil): that stanza was not delivered, so text fallback is safe.
-func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, variant, body string, header interactive.ListHeaderMedia, categories []dispatch.CatalogEntry, requestedPage int) (bool, error) {
+func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, variant, body string, header interactive.ListHeaderMedia, categories []dispatch.CatalogEntry) (bool, error) {
 	if dp.InteractiveSender == nil || len(categories) == 0 {
 		return false, nil
 	}
-	rows, _, _ := menuPickerRows(prefix, variant, categories, requestedPage)
-	section := interactive.ListSection{
-		Title:          "Menu",
-		HighlightLabel: fmt.Sprintf("%d KATEGORI", len(categories)),
-		Rows:           rows,
-	}
+	sections := menuPickerSections(prefix, categories)
 	var quickReplies []interactive.QuickReply
 	if _, ok := dp.Router.Lookup("owner"); ok {
 		quickReplies = append(quickReplies, interactive.QuickReply{Title: "Kontak owner", ID: prefix + "owner"})
@@ -688,7 +658,7 @@ func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, p
 		// interactive after it (others.js:669-680).
 		title = ""
 	}
-	msg, err := interactive.BuildListMessageWithHeader(title, body, "Menu", botName, header, []interactive.ListSection{section}, quickReplies, ctas, "Pilih kategori")
+	msg, err := interactive.BuildListMessageWithHeader(title, body, "Menu", botName, header, sections, quickReplies, ctas, "Pilih kategori")
 	if err != nil {
 		slog.Warn("menu_build_failed", "variant", variant, "err", err.Error())
 		return false, nil
@@ -775,31 +745,75 @@ func (dp *Deps) sendMenuMedia(ctx context.Context, cc *dispatch.CommandContext, 
 }
 
 func visibleMenuCategories(router *dispatch.Router, owner, group bool) []dispatch.CatalogEntry {
-	if owner && group {
-		return router.Categories()
-	}
 	cats := router.Categories()
-	visible := make([]dispatch.CatalogEntry, 0, len(cats))
-	for _, cat := range cats {
-		if strings.EqualFold(cat.Category, "group") && !group {
-			continue
-		}
-		if owner {
-			visible = append(visible, cat)
-			continue
-		}
-		entry := dispatch.CatalogEntry{Category: cat.Category}
-		for _, cmd := range cat.Commands {
-			if cmd.OwnerOnly {
+	if !owner || !group {
+		visible := make([]dispatch.CatalogEntry, 0, len(cats))
+		for _, cat := range cats {
+			if strings.EqualFold(cat.Category, "group") && !group {
 				continue
 			}
-			entry.Commands = append(entry.Commands, cmd)
+			if owner {
+				visible = append(visible, cat)
+				continue
+			}
+			entry := dispatch.CatalogEntry{Category: cat.Category}
+			for _, cmd := range cat.Commands {
+				if cmd.OwnerOnly {
+					continue
+				}
+				entry.Commands = append(entry.Commands, cmd)
+			}
+			if len(entry.Commands) > 0 {
+				visible = append(visible, entry)
+			}
 		}
-		if len(entry.Commands) > 0 {
-			visible = append(visible, entry)
-		}
+		cats = visible
 	}
-	return visible
+	return mergeMenuCategories(cats)
+}
+
+// canonicalMenuCategory collapses the duplicated game/games catalog key into
+// one presentation category ("games" is the `game` command alias); other keys
+// pass through lower-cased.
+func canonicalMenuCategory(category string) string {
+	cat := strings.ToLower(strings.TrimSpace(category))
+	if cat == "games" {
+		return "game"
+	}
+	return cat
+}
+
+// mergeMenuCategories merges the duplicated game/games catalog entries into one
+// Permainan presentation carrying BOTH categories' commands (v1 kept one
+// catalog; the router's two registration lanes must not become two rows).
+// Catalogs without the alias are returned unchanged, preserving the caller's
+// slice for the immutable owner+group path.
+func mergeMenuCategories(cats []dispatch.CatalogEntry) []dispatch.CatalogEntry {
+	seen := make(map[string]struct{}, len(cats))
+	duplicate := false
+	for _, cat := range cats {
+		key := canonicalMenuCategory(cat.Category)
+		if _, ok := seen[key]; ok {
+			duplicate = true
+			break
+		}
+		seen[key] = struct{}{}
+	}
+	if !duplicate {
+		return cats
+	}
+	out := make([]dispatch.CatalogEntry, 0, len(cats))
+	pos := make(map[string]int, len(cats))
+	for _, cat := range cats {
+		key := canonicalMenuCategory(cat.Category)
+		if i, ok := pos[key]; ok {
+			out[i].Commands = append(out[i].Commands, cat.Commands...)
+			continue
+		}
+		pos[key] = len(out)
+		out = append(out, cat)
+	}
+	return out
 }
 
 // menuCategoryLabels is immutable: rebuilt once at init instead of on every

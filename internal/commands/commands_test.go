@@ -187,7 +187,7 @@ func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 func TestAboutIdentityAndUptime(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "a1", userJID, "about")
-	for _, want := range []string{"TestBot", "Uptime", "Latensi", "1h 30m"} {
+	for _, want := range []string{"TestBot", "*Uptime*", "*Latensi dispatch*", "1h 30m"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("about missing %q:\n%s", want, out)
 		}
@@ -210,7 +210,7 @@ func TestProfileDMShowsBalance(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.reply(t, "p1", userJID, "profile")
-	for _, want := range []string{"STATUS", "Free", "Topup: 123", "WIB", "Nama: Tester", "Total Chat: 7", "Chat Type: Private"} {
+	for _, want := range []string{"*STATUS*", "Free", "*Topup*: 123", "WIB", "*Nama*: Tester", "*Total Chat*: 7", "*Chat Type*: Private"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("profile missing %q:\n%s", want, out)
 		}
@@ -242,7 +242,7 @@ func TestProfileGroupRedactsBalance(t *testing.T) {
 	if !strings.Contains(out, "Affinity") {
 		t.Fatalf("group profile dropped public affinity:\n%s", out)
 	}
-	for _, want := range []string{"Nama: Tester", "Total Chat: 0", "Chat Type: Group"} {
+	for _, want := range []string{"*Nama*: Tester", "*Total Chat*: 0", "*Chat Type*: Group"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("group profile missing public field %q:\n%s", want, out)
 		}
@@ -252,7 +252,7 @@ func TestProfileGroupRedactsBalance(t *testing.T) {
 func TestProfileOwnerShowsSoulbound(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "p3", ownerJID, "profile")
-	if !strings.Contains(out, "Owner") || !strings.Contains(out, "Soulbound") || !strings.Contains(out, "owner terverifikasi (") {
+	if !strings.Contains(out, "*Status*: Owner") || !strings.Contains(out, "*Affinity*: Soulbound (Owner)") || !strings.Contains(out, "owner terverifikasi (") {
 		t.Fatalf("owner profile missing soulbound:\n%s", out)
 	}
 }
@@ -261,7 +261,7 @@ func TestProfileAliasesDispatchSameCard(t *testing.T) {
 	h := newHarness(t)
 	for i, alias := range []string{"profile", "whoami", "prof", "saldo"} {
 		out := h.reply(t, fmt.Sprintf("pa%d", i), userJID, alias)
-		if !strings.Contains(out, "STATUS") || !strings.Contains(out, "6281****11") {
+		if !strings.Contains(out, "*STATUS*") || !strings.Contains(out, "6281****11") {
 			t.Fatalf("alias %q card = %q", alias, out)
 		}
 	}
@@ -294,10 +294,10 @@ func TestProfileOwnerTargetByMentionAndPhone(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := h.msgr.replies[len(h.msgr.replies)-1]
-			if !strings.Contains(out, "6281****11") || !strings.Contains(out, "Nama: Target") || !strings.Contains(out, "Topup: 321") {
+			if !strings.Contains(out, "6281****11") || !strings.Contains(out, "*Nama*: Target") || !strings.Contains(out, "*Topup*: 321") {
 				t.Fatalf("owner target card = %q", out)
 			}
-			if strings.Contains(out, "Status: Owner") {
+			if strings.Contains(out, "*Status*: Owner") {
 				t.Fatalf("non-owner target rendered as owner:\n%s", out)
 			}
 		})
@@ -329,7 +329,7 @@ func TestProfileNonOwnerPinnedToSelf(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(out, "6281****11") || !strings.Contains(out, "Topup: 7") {
+	if !strings.Contains(out, "6281****11") || !strings.Contains(out, "*Nama*: Self") || !strings.Contains(out, "*Topup*: 7") {
 		t.Fatalf("self-pinned card = %q", out)
 	}
 	if strings.Contains(out, "999") || strings.Contains(out, "628999999999") {
@@ -361,8 +361,8 @@ func TestProfileGroupOwnerTargetStaysRedacted(t *testing.T) {
 			t.Fatalf("group profile leaked %q:\n%s", leak, out)
 		}
 	}
-	if !strings.Contains(out, "Affinity") {
-		t.Fatalf("group profile dropped public affinity:\n%s", out)
+	if !strings.Contains(out, "*Status*: Owner") || !strings.Contains(out, "*Affinity*: Soulbound (Owner)") {
+		t.Fatalf("group profile dropped public fields:\n%s", out)
 	}
 }
 

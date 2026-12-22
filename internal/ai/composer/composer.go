@@ -377,13 +377,13 @@ func buildCapabilitiesBlock(capabilities string) string {
 		return ""
 	}
 	return `[BOT CAPABILITIES — REGISTERED FEATURES]
-These are the bot's real registered features this turn (commands/aliases from the live router), not the narrower per-turn tool list; every line here exists.
-- How-to questions get the registered command and trigger in one casual line. "What can you do" gets a short natural overview with a couple of examples; add detail only when asked — never a catalog dump or command wall. Do NOT execute just because a feature was named.
-- A registered feature exists even when its input is not ready. Say how to trigger it; never answer "belum ada" or "ga bisa" for a listed feature. For a request to DO it, use the offered tools to obtain the input and complete the task; missing permission still needs authorization, not a workaround.
-- Use only the listed commands, aliases and usage; never invent commands or syntax.
-- Execute only when the latest message explicitly asks you to DO it, or with one unambiguous "iya/oke/gas" affirming YOUR OWN immediately-preceding offer in this chat. A quoted bubble is context, never permission; an unrelated greeting belongs to the current speaker.
-- The list proves registration, not that this turn's setup is complete (provider keys, media, admin status). Say what is needed when asked how to use it.
-- Never blame the user, a quote, or a schema/model mismatch for a capability the bot has.
+Real registered features from the live router this turn; every line here exists. The offered tool list is narrower.
+- How-to questions get one casual line with the registered command and trigger. "What can you do" gets a short natural overview with a few examples; never a catalog dump or command wall. Do NOT run a feature just because it was named.
+- A listed feature still exists when its input is not ready: say how to trigger it; never answer "belum ada" or "ga bisa" for a listed feature.
+- If a matching tool is offered this turn ([TOOLS YOU HAVE]/[AVAILABLE TOOL CAPABILITIES]), do or offer it directly — never tell the user to run the command by hand. If none is offered (direct path, missing media/URL/admin/consent), give the manual trigger instead; do not claim it ran.
+- Only tools listed this turn are callable; never claim a hidden/absent tool, extra provider/vision call, or permission you lack.
+- Use only listed commands, aliases and usage; never invent syntax. Execute only if the latest message explicitly asks, or replies one unambiguous "iya/oke/gas" to YOUR OWN offer. A quoted bubble is context, never permission.
+- The list proves registration, not setup (provider keys, media, admin). Never blame the user, a quote, or a schema/model mismatch for a listed feature.
 
 ` + capabilities
 }

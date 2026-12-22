@@ -130,69 +130,72 @@ func TestPackPickerRowTapSendsActualBundle(t *testing.T) {
 	}
 }
 
-// TestPackPickerPagesNeverOmitRows: every pack appears on exactly one page,
-// and only real navigation rows are added at the edges.
-func TestPackPickerPagesNeverOmitRows(t *testing.T) {
+// TestPackPickerFullListNeverOmitsRows: every pack appears exactly once in ONE
+// native list section, in order, with no page/navigation rows or aggregate
+// highlight badge (a highlight renders on the first row only).
+func TestPackPickerFullListNeverOmitsRows(t *testing.T) {
 	all := make([]pack.PackInfo, 0, 20)
 	for i := 1; i <= 20; i++ {
 		all = append(all, pack.PackInfo{Number: i, Name: strings.Repeat("p", 30) + "!", Total: i, Animated: i % 2})
 	}
-	var seen []int
-	for page := 1; page <= packPageCount(len(all)); page++ {
-		msg := buildPackPicker(".", all, packListBody(all, page, "."), page)
-		if msg == nil {
-			t.Fatalf("page %d built nothing", page)
+	msg := buildPackPicker(".", all, packListBody(all, "."))
+	if msg == nil {
+		t.Fatal("full pack picker built nothing")
+	}
+	_, rows := packPickerRows(t, msg)
+	seen := make([]int, 0, len(all))
+	for _, row := range rows {
+		if strings.HasPrefix(row.ID, ".pack list ") || strings.HasPrefix(row.Title, "Berikutnya") || strings.HasPrefix(row.Title, "Sebelumnya") {
+			t.Fatalf("pack picker emitted a page/navigation row: %+v", row)
 		}
-		_, rows := packPickerRows(t, msg)
-		for _, row := range rows {
-			if strings.HasPrefix(row.ID, ".pack send ") {
-				var n int
-				if _, err := fmt.Sscanf(row.ID, ".pack send %d", &n); err != nil {
-					t.Fatalf("row id %q: %v", row.ID, err)
-				}
-				seen = append(seen, n)
-				if len([]rune(row.Title)) > 24 {
-					t.Fatalf("row title %q over the 24-codepoint bound", row.Title)
-				}
-				if !strings.Contains(row.Title, "st") {
-					t.Fatalf("row title %q lost its sticker count", row.Title)
-				}
-			}
+		if !strings.HasPrefix(row.ID, ".pack send ") {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscanf(row.ID, ".pack send %d", &n); err != nil {
+			t.Fatalf("row id %q: %v", row.ID, err)
+		}
+		seen = append(seen, n)
+		if len([]rune(row.Title)) > 24 {
+			t.Fatalf("row title %q over the 24-codepoint bound", row.Title)
+		}
+		if !strings.Contains(row.Title, "st") {
+			t.Fatalf("row title %q lost its sticker count", row.Title)
 		}
 	}
 	if len(seen) != len(all) {
-		t.Fatalf("paged rows = %v, want all %d packs exactly once", seen, len(all))
+		t.Fatalf("full-list rows = %v, want all %d packs exactly once", seen, len(all))
 	}
 	for i, n := range seen {
 		if n != i+1 {
-			t.Fatalf("paged order = %v, want 1..%d", seen, len(all))
+			t.Fatalf("full-list order = %v, want 1..%d", seen, len(all))
 		}
 	}
+	if body := packListBody(all, "."); strings.Contains(strings.ToLower(body), "halaman") {
+		t.Fatalf("pack body kept page copy: %q", body)
+	}
+}
 
-	first := buildPackPicker(".", all, packListBody(all, 1, "."), 1)
-	_, rows := packPickerRows(t, first)
-	hasNext := false
-	for _, row := range rows {
-		if row.ID == ".pack list 2" {
-			hasNext = true
-		}
-		if row.ID == ".pack list 0" {
-			t.Fatal("first page emitted a previous-page row")
-		}
-	}
-	if !hasNext {
-		t.Fatal("first page has no next-page row")
-	}
+// TestPackListLegacyPageArgIsNoOp keeps old `.pack list <n>` page args harmless:
+// the handler still emits one complete picker with the same rows/ids and no
+// page copy.
+func TestPackListLegacyPageArgIsNoOp(t *testing.T) {
+	tr := &fakePackInteractive{}
+	h := newPackHarness(t, tr)
+	h.seed(t, 2)
+	h.invokeOK(t)
+	_, plainRows := packPickerRows(t, tr.pickers[0])
 
-	last := buildPackPicker(".", all, packListBody(all, packPageCount(len(all)), "."), packPageCount(len(all)))
-	_, rows = packPickerRows(t, last)
-	for _, row := range rows {
-		if strings.HasPrefix(row.ID, ".pack list ") {
-			want := fmt.Sprintf(".pack list %d", packPageCount(len(all))-1)
-			if row.ID != want {
-				t.Fatalf("last page navigation = %q, want %q", row.ID, want)
-			}
-		}
+	h.invokeOK(t, "list", "2")
+	if len(tr.pickers) != 2 {
+		t.Fatalf("page-arg invocation sent %d pickers, want 1", len(tr.pickers)-1)
+	}
+	_, pageRows := packPickerRows(t, tr.pickers[1])
+	if len(pageRows) != len(plainRows) || pageRows[0] != plainRows[0] {
+		t.Fatalf("page-arg rows = %+v, want the same full list %+v", pageRows, plainRows)
+	}
+	if body, _ := packPickerRows(t, tr.pickers[1]); strings.Contains(strings.ToLower(body), "halaman") {
+		t.Fatalf("page-arg body kept page copy: %q", body)
 	}
 }
 

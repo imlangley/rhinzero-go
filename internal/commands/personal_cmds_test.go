@@ -305,6 +305,11 @@ func TestRemindListDMSendsInPlace(t *testing.T) {
 	if !strings.Contains(out.Text, "minum obat") || !strings.Contains(out.Text, "rmd_") {
 		t.Fatalf("list body = %q", out.Text)
 	}
+	for _, banned := range []string{"Halaman", "Sebelumnya", "Berikutnya", ".remind list 2"} {
+		if strings.Contains(out.Text, banned) {
+			t.Fatalf("list body kept pager copy %q: %q", banned, out.Text)
+		}
+	}
 }
 
 func TestRemindListInGroupDMsOwnerNotGroup(t *testing.T) {
@@ -422,8 +427,16 @@ func TestRemindHelpFallbacks(t *testing.T) {
 	h := newPersonalHarness(t)
 	for _, args := range []string{"", "help", "ngawur"} {
 		h.run(t, "remind", args, false)
-		if got := h.msgr.last().Text; !strings.Contains(got, "personal reminder") {
-			t.Fatalf("args %q help = %q", args, got)
+		got := h.msgr.last().Text
+		for _, want := range []string{"Pengingat Personal", ".remind 1m tes", ".remind list", "1. "} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("args %q help missing %q: %q", args, want, got)
+			}
+		}
+		for _, banned := range []string{"halaman", "Halaman", "Sebelumnya", "Berikutnya"} {
+			if strings.Contains(got, banned) {
+				t.Fatalf("args %q help kept pager copy %q: %q", args, banned, got)
+			}
 		}
 	}
 }
@@ -442,7 +455,7 @@ func TestChecklistAddAndList(t *testing.T) {
 	h := newPersonalHarness(t)
 	h.run(t, "checklist", "add Belanja|beras, telur, susu", false)
 	out := h.msgr.last().Text
-	if !strings.Contains(out, "checklist jadi") || !strings.Contains(out, "Progres: 0/3") {
+	if !strings.Contains(out, "checklist jadi") || !strings.Contains(out, "Progres") || !strings.Contains(out, "0/3") {
 		t.Fatalf("add reply = %q", out)
 	}
 
@@ -480,40 +493,31 @@ func TestChecklistAddReplyPreviewBoundaries(t *testing.T) {
 					t.Fatalf("stored item %d = %+v", i+1, item)
 				}
 			}
-			// The creation reply is now ONE bounded detail page: receipt + page 1
-			// facts + the first ten items, with the next-page command when the
-			// checklist spans more than one page.
-			pages := (count + personalChecklistPageSize - 1) / personalChecklistPageSize
+			// The creation reply is ONE complete detail: receipt + facts + every
+			// item, with no pages or next-page command.
 			got := h.msgr.last()
 			if got.ChatJID != userJID || len(h.msgr.sent) != 1 {
 				t.Fatalf("creation reply = %+v, want one owner DM", got)
 			}
 			for _, want := range []string{
 				fmt.Sprintf("checklist jadi. %d item.", count),
-				"Judul: Belanja",
-				"ID: " + list.ChecklistID,
-				fmt.Sprintf("Progres: 0/%d", count),
-				fmt.Sprintf("Halaman: 1/%d", pages),
+				"Belanja",
+				list.ChecklistID,
+				fmt.Sprintf("0/%d", count),
 			} {
 				if !strings.Contains(got.Text, want) {
 					t.Fatalf("creation reply missing %q:\n%s", want, got.Text)
 				}
 			}
-			for i := 0; i < min(count, personalChecklistPageSize); i++ {
+			for i := 0; i < count; i++ {
 				if want := fmt.Sprintf("- [ ] %d. %s", i+1, items[i]); !strings.Contains(got.Text, want) {
-					t.Fatalf("page 1 missing %q:\n%s", want, got.Text)
+					t.Fatalf("creation reply missing item %q:\n%s", want, got.Text)
 				}
 			}
-			if count > personalChecklistPageSize {
-				if want := ".checklist show " + list.ChecklistID + " 2"; !strings.Contains(got.Text, want) {
-					t.Fatalf("page 1 missing next page %q:\n%s", want, got.Text)
+			for _, banned := range []string{"Halaman", "Navigasi", "Berikutnya", "Sebelumnya", "... dan", ".checklist show " + list.ChecklistID + " 2"} {
+				if strings.Contains(got.Text, banned) {
+					t.Fatalf("creation reply kept pager copy %q:\n%s", banned, got.Text)
 				}
-				if strings.Contains(got.Text, fmt.Sprintf("- [ ] 11. %s", items[10])) {
-					t.Fatalf("page 1 leaked item 11:\n%s", got.Text)
-				}
-			}
-			if strings.Contains(got.Text, "... dan") {
-				t.Fatalf("old 30-item truncation leaked:\n%s", got.Text)
 			}
 		})
 	}
@@ -525,7 +529,7 @@ func TestChecklistAddGroupDMsPreview(t *testing.T) {
 	if len(h.msgr.sent) != 2 {
 		t.Fatalf("creation sent %d replies, want DM + group ack", len(h.msgr.sent))
 	}
-	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "Judul: Belanja") || !strings.Contains(detail.Text, "- [ ] 1. beras") {
+	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "Belanja") || !strings.Contains(detail.Text, "- [ ] 1. beras") {
 		t.Fatalf("creation preview not DM'd: %+v", detail)
 	}
 	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "detail checklist-nya udah gua kirim ke DM lu." {
@@ -537,7 +541,7 @@ func TestChecklistAddReplyFailurePropagates(t *testing.T) {
 	h := newPersonalHarness(t)
 	sendErr := errors.New("reply failed")
 	cc := &dispatch.CommandContext{
-		Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID, RawArgs: "add Belanja|beras"},
+		Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID, Prefix: ".", RawArgs: "add Belanja|beras"},
 		Reply:    &errMessenger{err: sendErr},
 	}
 	if err := h.deps.checklistCmd()(context.Background(), cc); !errors.Is(err, sendErr) {
@@ -555,7 +559,7 @@ func TestChecklistAddDBFailureDoesNotReplySuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	cc := &dispatch.CommandContext{
-		Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID, RawArgs: "add Belanja|beras"},
+		Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID, Prefix: ".", RawArgs: "add Belanja|beras"},
 		Reply:    h.msgr,
 	}
 	err := h.deps.checklistCmd()(context.Background(), cc)
@@ -726,8 +730,16 @@ func TestChecklistHelpFallbacks(t *testing.T) {
 	h := newPersonalHarness(t)
 	for _, args := range []string{"", "help", "ngawur"} {
 		h.run(t, "checklist", args, false)
-		if got := h.msgr.last().Text; !strings.Contains(got, "personal checklist") {
-			t.Fatalf("args %q help = %q", args, got)
+		got := h.msgr.last().Text
+		for _, want := range []string{"Checklist Personal", ".checklist add Belanja|beras, telur, susu", ".checklist list", "1. "} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("args %q help missing %q: %q", args, want, got)
+			}
+		}
+		for _, banned := range []string{"halaman", "Halaman", "Sebelumnya", "Berikutnya"} {
+			if strings.Contains(got, banned) {
+				t.Fatalf("args %q help kept pager copy %q: %q", args, banned, got)
+			}
 		}
 	}
 }

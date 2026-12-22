@@ -467,7 +467,7 @@ func TestApiKeyRedactedUsageReport(t *testing.T) {
 	if seenPath != "/v1/auth/key-status" || seenAuth != "Bearer typed-key" {
 		t.Fatalf("key-status request path=%q auth=%q", seenPath, seenAuth)
 	}
-	for _, want := range []string{"nyala", "total panggilan", "12", "berhasil", "11", "gagal", "91.7%", "120", "search web", "7"} {
+	for _, want := range []string{"*Status key*: nyala", "*Total panggilan*: 12", "*Berhasil*: 11", "*Belum berhasil*: 1", "*Tingkat berhasil*: 91.7%", "*Per menit*: 120 panggilan", "*Profil per menit*: 10 panggilan", "*Barengan*: 64 panggilan", "*Auth key status*: 7 panggilan, 0 gagal", "*Search web*: 5 panggilan, 1 gagal"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report missing %q: %q", want, out)
 		}
@@ -564,7 +564,7 @@ func TestStatsDeterministicMemoryNonEmpty(t *testing.T) {
 	h := newExtraHarness(t)
 	h.deps.StartedAt = time.Now().Add(-90 * time.Minute)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "stats"})
-	for _, want := range []string{"STATISTIK BOT", "Go:", "Heap Alloc", "Uptime", "1h"} {
+	for _, want := range []string{"*STATISTIK BOT*", "*Go*:", "*Goroutine*:", "*Uptime*:", "*MEMORI PROSES*", "*Heap Alloc*:", "*Heap Sys*:", "*Stack Inuse*:", "*Sys*:", "*GC*:", "1h"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stats missing %q: %q", want, out)
 		}
@@ -705,7 +705,7 @@ func TestGetChidRendersInfo(t *testing.T) {
 		ChatJID: "c", Command: "getchid",
 		URLs: []string{"https://whatsapp.com/channel/ABC123"},
 	})
-	for _, want := range []string{"ID:", "Contoh", "Terverifikasi", "Pengikut", "inviteXYZ"} {
+	for _, want := range []string{"*ID*:", "Contoh", "Terverifikasi", "Pengikut", "inviteXYZ"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("info missing %q: %q", want, out)
 		}

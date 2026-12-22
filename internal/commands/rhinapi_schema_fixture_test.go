@@ -48,6 +48,8 @@ func TestRhinAPIStalkSplitCommandsAndRealProfileShapes(t *testing.T) {
 	for _, target := range rhinapiStalkTargets {
 		if route, ok := router.Lookup(target.command); !ok || route.Spec.Name != target.command || route.Spec.Hidden {
 			t.Fatalf("stalk command %q registration = %+v ok=%v", target.command, route, ok)
+		} else if got := strings.Join(route.Spec.Usage, "\n"); got != rhinapiStalkUsage("{c}", target) {
+			t.Fatalf("stalk command %q tutorial = %q, want handler-owned syntax", target.command, got)
 		}
 	}
 	if route, ok := router.Lookup("stalk"); !ok || !route.Spec.Hidden {
@@ -78,7 +80,7 @@ func TestRhinAPIStalkSplitCommandsAndRealProfileShapes(t *testing.T) {
 		t.Fatalf("stalkmlbb query = %v", gotQuery)
 	}
 	joined := strings.Join(reply.replies, "\n")
-	if !strings.Contains(joined, "Player Satu") || !strings.Contains(joined, "server: 2048") || strings.Contains(joined, "by rhinzu") {
+	if !strings.Contains(joined, "Player Satu") || !strings.Contains(joined, "*Server*: 2048") || strings.Contains(joined, "by rhinzu") {
 		t.Fatalf("stalkmlbb reply = %q", joined)
 	}
 
@@ -116,7 +118,7 @@ func TestRhinAPIGameDataRealShapesAndValidation(t *testing.T) {
 			t.Fatalf("handler: %v", err)
 		}
 		got := msgr.replies[0]
-		for _, want := range []string{"Sun", "Peringkat: 5.46", "Grup: counter_heroes"} {
+		for _, want := range []string{"Sun", "*Peringkat*: 5.46", "*Grup*: counter_heroes"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("build reply missing %q: %s", want, got)
 			}
@@ -135,7 +137,7 @@ func TestRhinAPIGameDataRealShapesAndValidation(t *testing.T) {
 			t.Fatalf("handler: %v", err)
 		}
 		got := msgr.replies[0]
-		for _, want := range []string{"Ban rate: 52.49", "Peringkat: 976.73"} {
+		for _, want := range []string{"*Ban rate*: 52.49", "*Peringkat*: 976.73"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("tier reply missing %q: %s", want, got)
 			}
@@ -146,10 +148,10 @@ func TestRhinAPIGameDataRealShapesAndValidation(t *testing.T) {
 			source, body string
 			wants        []string
 		}{
-			{"pokemon", `{"data":{"source":"pokemon","items":[{"id":"25","title":"pikachu","type":"electric","fields":{"abilities":"static","base_experience":"112","height":"4","types":"electric","weight":"60"}}]},"meta":{"request_id":"req","provider":"pokeapi","attempts":1}}`, []string{"Kemampuan: static", "Pengalaman dasar: 112", "Tipe: electric"}},
-			{"dragonball", `{"data":{"source":"dragonball","items":[{"id":"1","title":"Goku","type":"Saiyan","fields":{"affiliation":"Z Fighter","gender":"Male","ki":"60.000.000","maxki":"90 Sextillion","race":"Saiyan"}}]},"meta":{"request_id":"req","provider":"dragonball","attempts":1}}`, []string{"Afiliasi: Z Fighter", "Gender: Male", "Ki: 60.000.000", "Ki maksimum: 90 Sextillion", "Ras: Saiyan"}},
-			{"giveaway", `{"data":{"source":"giveaway","items":[{"id":"3887","title":"Giveaway","fields":{"end_date":"2026-12-25","platforms":"PC","status":"Active","type":"Game","worth":"$29.99"}}]},"meta":{"request_id":"req","provider":"gamerpower","attempts":1}}`, []string{"Berakhir: 2026-12-25", "Platform: PC", "Nilai: $29.99"}},
-			{"free-game", `{"data":{"source":"free-game","items":[{"id":"540","title":"Overwatch","fields":{"developer":"Blizzard Entertainment","genre":"Shooter","platform":"PC (Windows)","publisher":"Activision Blizzard","release_date":"2022-10-04"}}]},"meta":{"request_id":"req","provider":"freetogame","attempts":1}}`, []string{"Pengembang: Blizzard Entertainment", "Genre: Shooter", "Rilis: 2022-10-04"}},
+			{"pokemon", `{"data":{"source":"pokemon","items":[{"id":"25","title":"pikachu","type":"electric","fields":{"abilities":"static","base_experience":"112","height":"4","types":"electric","weight":"60"}}]},"meta":{"request_id":"req","provider":"pokeapi","attempts":1}}`, []string{"*Kemampuan*: static", "*Pengalaman dasar*: 112", "*Tipe*: electric"}},
+			{"dragonball", `{"data":{"source":"dragonball","items":[{"id":"1","title":"Goku","type":"Saiyan","fields":{"affiliation":"Z Fighter","gender":"Male","ki":"60.000.000","maxki":"90 Sextillion","race":"Saiyan"}}]},"meta":{"request_id":"req","provider":"dragonball","attempts":1}}`, []string{"*Afiliasi*: Z Fighter", "*Gender*: Male", "*Ki*: 60.000.000", "*Ki maksimum*: 90 Sextillion", "*Ras*: Saiyan"}},
+			{"giveaway", `{"data":{"source":"giveaway","items":[{"id":"3887","title":"Giveaway","fields":{"end_date":"2026-12-25","platforms":"PC","status":"Active","type":"Game","worth":"$29.99"}}]},"meta":{"request_id":"req","provider":"gamerpower","attempts":1}}`, []string{"*Berakhir*: 2026-12-25", "*Platform*: PC", "*Nilai*: $29.99"}},
+			{"free-game", `{"data":{"source":"free-game","items":[{"id":"540","title":"Overwatch","fields":{"developer":"Blizzard Entertainment","genre":"Shooter","platform":"PC (Windows)","publisher":"Activision Blizzard","release_date":"2022-10-04"}}]},"meta":{"request_id":"req","provider":"freetogame","attempts":1}}`, []string{"*Pengembang*: Blizzard Entertainment", "*Genre*: Shooter", "*Rilis*: 2022-10-04"}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.source, func(t *testing.T) {
@@ -231,9 +233,9 @@ func TestRhinAPIInfoRealShapesAndValidation(t *testing.T) {
 		{"islami", `{"data":{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"}]}}`, []string{"doa"}, []string{"Doa Keseharian", "Doa Bangun Tidur"}},
 		{"primbon", `{"data":{"title":"zodiak","type":"zodiak","fields":{"zodiak":"Ramalan Capricorn sintetis"}}}`, []string{"--type", "zodiak", "--date", "1990-01-01"}, []string{"Ramalan Capricorn sintetis"}},
 		{"berita", `{"data":{"source":"tribunnews","items":[{"title":"Judul Berita","published_at":"2026-12-17 23:18:33"}]}}`, []string{"tribunnews"}, []string{"Judul Berita", "2026-12-17 23:18:33"}},
-		{"lokasi", `{"data":{"mode":"country","items":[{"title":"Malaysia","day":"neighbors"}]}}`, []string{"country", "Malaysia"}, []string{"Negara tetangga: Malaysia"}},
-		{"random", `{"data":{"source":"meal","title":"Banana den Forno","text":"Resep sederhana","url":"https://93.184.216.34/meal","fields":{"strcategory":"Dessert"}}}`, []string{"meal"}, []string{"Banana den Forno", "Resep sederhana", "https://93.184.216.34/meal", "Kategori: Dessert"}},
-		{"random", `{"data":{"title":"Kimetsu","artist":"Sabito","text":"Kutipan","source":"anime-quote"}}`, []string{"anime-quote"}, []string{"Kimetsu", "Artis: Sabito", "Kutipan"}},
+		{"lokasi", `{"data":{"mode":"country","items":[{"title":"Malaysia","day":"neighbors"}]}}`, []string{"country", "Malaysia"}, []string{"*Negara tetangga*: Malaysia"}},
+		{"random", `{"data":{"source":"meal","title":"Banana den Forno","text":"Resep sederhana","url":"https://93.184.216.34/meal","fields":{"strcategory":"Dessert"}}}`, []string{"meal"}, []string{"Banana den Forno", "Resep sederhana", "https://93.184.216.34/meal", "*Kategori*: Dessert"}},
+		{"random", `{"data":{"title":"Kimetsu","artist":"Sabito","text":"Kutipan","source":"anime-quote"}}`, []string{"anime-quote"}, []string{"Kimetsu", "*Artis*: Sabito", "Kutipan"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -259,6 +261,8 @@ func TestRhinAPIInfoRealShapesAndValidation(t *testing.T) {
 		args []string
 	}{
 		{"cuaca", []string{"--q", "Jakarta", "--adm4", "31.71.01.1001"}},
+		{"cuaca", []string{"Yogyakarta", "--q", "Jakarta"}},
+		{"cuaca", []string{"31.71.01.1001", "Jakarta"}},
 		{"krl", []string{"--from", "A"}},
 		{"shalat", []string{"--mode", "cities", "--city", "Jakarta"}},
 		{"quran", []string{"--mode", "surah"}},
@@ -300,7 +304,7 @@ func TestRhinAPICatalogRealShapesAndValidation(t *testing.T) {
 			chapterChoice = seg.choice
 		}
 	}
-	for _, want := range []string{"Judul Komik", "Jenis: Manhwa", "Fantasy, Romance", "Chapter 54", "Chapter 53"} {
+	for _, want := range []string{"Judul Komik", "*Jenis*: Manhwa", "Fantasy, Romance", "Chapter 54", "Chapter 53"} {
 		if !strings.Contains(body.String(), want) {
 			t.Errorf("comic detail missing %q: %s", want, body.String())
 		}
@@ -317,7 +321,7 @@ func TestRhinAPICatalogRealShapesAndValidation(t *testing.T) {
 		movieBody.WriteString(seg.text)
 		movieBody.WriteString("\n")
 	}
-	for _, want := range []string{"Rating: 6.813", "Rilis: 2026-12-16"} {
+	for _, want := range []string{"*Rating*: 6.813", "*Rilis*: 2026-12-16"} {
 		if !strings.Contains(movieBody.String(), want) {
 			t.Errorf("movie detail missing %q: %s", want, movieBody.String())
 		}
@@ -376,6 +380,23 @@ func TestRhinAPICatalogRealShapesAndValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCatalogUsageMetadataIncludesRequiredArguments(t *testing.T) {
+	for _, tc := range []struct {
+		domain *catalogDomain
+		want   string
+	}{
+		{&catalogAnimeDomain, "{c}anime search <q>"},
+		{&catalogAnimeDomain, "{c}anime episode --id <id>"},
+		{&catalogAnimeDomain, "{c}anime sources --title <title> --episode <episode>"},
+		{&catalogComicDomain, "{c}komik chapter --id <id> --chapter <chapter>"},
+		{&catalogMovieDomain, "{c}film detail --id <id>"},
+	} {
+		if lines := strings.Join(catalogUsageLines(tc.domain), "\n"); !strings.Contains(lines, tc.want) {
+			t.Errorf("catalog usage missing required syntax %q:\n%s", tc.want, lines)
+		}
 	}
 }
 

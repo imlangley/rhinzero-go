@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -71,5 +72,37 @@ func TestYouTubeAPIFallbackSendsSingleBestVariant(t *testing.T) {
 	}
 	if got := len(exec.snapshot()); got != 1 {
 		t.Fatalf("local CLI calls=%d, want one before API fallback", got)
+	}
+}
+
+func TestYouTubeMP3APIFallbackSendsSingleBestAudioDocument(t *testing.T) {
+	const bestURL = "https://cdn.example/a320"
+	body := canonicalDownloadJSON(t, map[string]any{
+		"platform": "youtube", "title": "One MP3",
+		"medias": []any{
+			map[string]any{"type": "audio", "format": "mp3", "quality": "128kbps", "size": 1000, "url": "https://cdn.example/a128"},
+			map[string]any{"type": "audio", "format": "mp3", "quality": "320kbps", "size": 3000, "url": bestURL},
+			map[string]any{"type": "video", "format": "mp4", "quality": "720p", "size": 5000, "url": "https://cdn.example/v720"},
+		},
+	})
+	exec := &engineExec{run: func(int, download.ExecOptions) error { return download.ErrNoMedia }}
+	media := &routingMedia{fakeMedia: &fakeMedia{}}
+	d := engineDeps(t, exec, nil, media, nil)
+	payload := []byte("ID3one-mp3")
+	apiN, mediaN := withDownloadAPI(t, d, body, map[string][]byte{bestURL: payload})
+	if err := d.downloadAndSend(context.Background(), "chat", "m1", "https://www.youtube.com/watch?v=synthetic", planForCommand("ytmp3")); err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(apiN) != 1 || atomic.LoadInt32(mediaN) != 1 {
+		t.Fatalf("API calls=%d media fetches=%d, want exactly one best audio", atomic.LoadInt32(apiN), atomic.LoadInt32(mediaN))
+	}
+	if len(media.docs) != 1 || len(media.audios)+len(media.videos)+len(media.images) != 0 {
+		t.Fatalf("sends docs=%d audio=%d video=%d image=%d, want one MP3 document", len(media.docs), len(media.audios), len(media.videos), len(media.images))
+	}
+	if doc := media.docs[0]; doc.mime != "audio/mpeg" || !strings.HasSuffix(doc.name, ".mp3") || string(doc.data) != string(payload) {
+		t.Fatalf("MP3 document name=%q mime=%q bytes=%d", doc.name, doc.mime, len(doc.data))
+	}
+	if calls := len(exec.snapshot()); calls != 1 {
+		t.Fatalf("local CLI calls=%d, want one before fallback", calls)
 	}
 }

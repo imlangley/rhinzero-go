@@ -3,13 +3,21 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/disintegration/imaging"
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
@@ -33,9 +41,11 @@ type rhinapiCard struct {
 	MediaURLs []string
 	Buttons   []interactive.QuickReply
 
-	image           *waE2E.ImageMessage
-	mediaOnly       bool
-	generatedHeader bool
+	image             *waE2E.ImageMessage
+	mediaOnly         bool
+	generatedHeader   bool
+	suppressBodyTitle bool
+	profileFit        bool
 }
 
 // rhinapiSendCardCarousel sends cards as one native carousel. Every card gets
@@ -111,6 +121,12 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 				if err != nil || validateImageBytes(body) != nil {
 					continue
 				}
+				if prepared[i].profileFit {
+					body, err = rhinapiProfileFitJPEG(body)
+					if err != nil {
+						continue
+					}
+				}
 				leaf, err := prep.PrepareMediaLeaf(mediaCtx, "image", body)
 				if err != nil || leaf == nil || leaf.GetImageMessage() == nil {
 					continue
@@ -127,7 +143,7 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 				return false, err
 			}
 			brand := deps.botDisplayName()
-			header, err := rhinapiCardHeaderJPEG(heading, clampRunes(prepared[i].Title, rhinapiCardMaxTitle), brand)
+			header, err := rhinapiCardHeaderJPEG(heading, prepared[i].Title, brand)
 			if err != nil {
 				return false, nil
 			}
@@ -160,6 +176,8 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 			CTALabel:  card.CTALabel,
 		}
 		switch {
+		case card.suppressBodyTitle:
+			out.Body = card.Body
 		case card.generatedHeader:
 			out.Body = card.Body
 			if out.Body == "" {
@@ -177,12 +195,6 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 	}
 
 	outerBody := intro
-	hint := "_Geser kartu untuk melihat tiap bagian._"
-	if outerBody != "" {
-		outerBody += "\n\n" + hint
-	} else {
-		outerBody = hint
-	}
 	if utf8.RuneCountInString(outerBody) > rhinapiCardMaxIntro {
 		return false, nil
 	}
@@ -203,9 +215,27 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 	return true, nil
 }
 
-// rhinapiCardCarousel sends cards when the interactive sender exists. It is the
-// one-line bridge for callers that keep their existing complete text/picker
-// fallback.
+const rhinapiProfileFitWidth = 1000
+const rhinapiProfileFitHeight = 750
+
+func rhinapiProfileFitJPEG(data []byte) ([]byte, error) {
+	img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), vision.MaxImageBytes, vision.MaxImageDimension)
+	if err != nil {
+		return nil, fmt.Errorf("decode profile image: %w", err)
+	}
+	fit := imaging.Fit(img, rhinapiProfileFitWidth, rhinapiProfileFitHeight, imaging.Lanczos)
+	canvas := image.NewRGBA(image.Rect(0, 0, rhinapiProfileFitWidth, rhinapiProfileFitHeight))
+	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{C: color.NRGBA{R: 18, G: 24, B: 38, A: 255}}, image.Point{}, draw.Src)
+	offset := image.Pt((rhinapiProfileFitWidth-fit.Bounds().Dx())/2, (rhinapiProfileFitHeight-fit.Bounds().Dy())/2)
+	draw.Draw(canvas, image.Rectangle{Min: offset, Max: offset.Add(fit.Bounds().Size())}, fit, fit.Bounds().Min, draw.Src)
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, canvas, &jpeg.Options{Quality: 90}); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// rhinapiCardCarousel sends cards when supported; caller owns a no-replay fallback.
 func rhinapiCardCarousel(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, heading, intro string, cards []rhinapiCard) (bool, error) {
 	if deps == nil || deps.InteractiveSender == nil {
 		return false, nil

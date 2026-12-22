@@ -214,7 +214,7 @@ func TestRhinAPIMediaToolsObjectDetectionRouteAndBounds(t *testing.T) {
 		t.Fatalf("detect query = %v", q)
 	}
 	caption := captioner.lastCaption
-	for _, want := range []string{"*hasil deteksi*", "- hasil: ok", "*objek 1*", "- nama: cat", "- cocok: 91.00%", "- posisi: x 1, y 2", "*objek 2*", "- nama: dog"} {
+	for _, want := range []string{"*hasil deteksi*", "- *Hasil*: ok", "*objek 1*", "- *Nama*: cat", "- *Cocok*: 91.00%", "- *Posisi*: x 1, y 2", "*objek 2*", "- *Nama*: dog"} {
 		if !strings.Contains(caption, want) {
 			t.Fatalf("caption missing %q:\n%s", want, caption)
 		}

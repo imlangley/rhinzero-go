@@ -385,6 +385,42 @@ func catalogOpsNames(m map[string]catalogOp) []string {
 	return names
 }
 
+// catalogUsageLines exposes the handler-owned usageHint syntax as display-only
+// route metadata, with search first so the most common query keeps its shape.
+func catalogUsageLines(c *catalogDomain) []string {
+	names := catalogOpsNames(c.ops)
+	lines := make([]string, 0, len(names))
+	add := func(name string) {
+		if op, ok := c.ops[name]; ok {
+			usage := "{c}" + c.command + " " + name
+			if op.textParam != "" {
+				usage += " <" + op.textParam + ">"
+			}
+			for _, required := range op.required {
+				if required != op.textParam {
+					usage += " --" + required + " <" + required + ">"
+				}
+			}
+			if op.idOrURL {
+				usage += " --id <id>"
+			}
+			if op.kind == catRenderAnimeSources {
+				usage += " --title <title> --episode <episode>"
+			}
+			lines = append(lines, usage+" — "+op.desc)
+		}
+	}
+	if _, ok := c.ops["search"]; ok {
+		add("search")
+	}
+	for _, name := range names {
+		if name != "search" {
+			add(name)
+		}
+	}
+	return lines
+}
+
 // RegisterRhinAPICatalogCommands wires the four R9 catalog commands. Cost is
 // owned by the parent cost table; this lane only declares routes and handlers.
 func RegisterRhinAPICatalogCommands(reg *dispatch.Registry, deps *Deps) error {
@@ -398,6 +434,7 @@ func RegisterRhinAPICatalogCommands(reg *dispatch.Registry, deps *Deps) error {
 			Category:     "rhinapi",
 			Description:  desc,
 			FreeMenuArgs: []string{"", "menu", "help", "ops"},
+			Usage:        catalogUsageLines(domain),
 			Handler:      domain.handler(deps),
 		}); err != nil {
 			return err

@@ -1291,7 +1291,7 @@ func TestObjectDetectionCaptionMatchesV1(t *testing.T) {
 	}
 	// The caption uses the shared WhatsApp-native result card and omits the URL.
 	got := captioner.lastCaption
-	for _, want := range []string{"*hasil deteksi*", "- hasil: ok", "*objek 1*", "- nama: cat", "- cocok: 91.00%", "posisi: x 1, y 2, lebar 3, tinggi 4"} {
+	for _, want := range []string{"*hasil deteksi*", "- *Hasil*: ok", "*objek 1*", "- *Nama*: cat", "- *Cocok*: 91.00%", "- *Posisi*: x 1, y 2, lebar 3, tinggi 4"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("caption missing %q:\n%s", want, got)
 		}

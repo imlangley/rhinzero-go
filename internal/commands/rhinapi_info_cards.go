@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 )
 
-// rhinapiInfoCarouselCards returns card carousel payloads for info families
-// where each result is a titled section with optional source link/media. Other
-// families keep their existing paginated picker document.
+// rhinapiInfoCarouselCards builds only payloads representable by the native
+// carousel. Callers must use the article picker for overflow or one result.
 func rhinapiInfoCarouselCards(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[string]string) (title, intro string, cards []rhinapiCard, ok bool) {
 	switch spec.name {
 	case "berita":
@@ -78,112 +79,124 @@ func infoGenericCarouselCards(specName, title string, sections []string) ([]rhin
 	return cards, true
 }
 
-// infoCardHeading pulls an existing bold or bullet heading out of a rendered
-// info section so the carousel title is the author's heading, not a generic
-// "Bagian N". Long single-line sections stay whole in the body.
 func infoCardHeading(section string) (string, string) {
 	lines := strings.Split(section, "\n")
 	first := strings.TrimSpace(lines[0])
 	rest := strings.TrimSpace(strings.Join(lines[1:], "\n"))
 	if len(first) > 2 && strings.HasPrefix(first, "*") && strings.HasSuffix(first, "*") {
-		if heading := strings.TrimSpace(strings.Trim(first, "*")); heading != "" &&
-			utf8.RuneCountInString(heading) <= rhinapiCardMaxTitle {
-			return heading, rest
+		if heading := strings.TrimSpace(strings.Trim(first, "*")); heading != "" && utf8.RuneCountInString(heading) <= rhinapiCardMaxTitle {
+			return heading, strings.TrimSpace(rest)
 		}
 	}
-	if strings.HasPrefix(first, "- ") && rest != "" {
-		heading := strings.TrimSpace(strings.TrimPrefix(first, "- "))
-		if heading != "" && utf8.RuneCountInString(heading) <= rhinapiCardMaxTitle {
-			return heading, rest
+	if strings.HasPrefix(first, "- ") {
+		fact := strings.TrimSpace(strings.TrimPrefix(first, "- "))
+		if label, value, ok := resultCardSplitFact(fact); ok && utf8.RuneCountInString(label) <= rhinapiCardMaxTitle {
+			return label, strings.TrimSpace(strings.Join(append([]string{value}, lines[1:]...), "\n"))
+		}
+		if fact != "" && utf8.RuneCountInString(fact) <= rhinapiCardMaxTitle {
+			return fact, strings.TrimSpace(rest)
 		}
 	}
 	return "", section
 }
 
-func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard, bool) {
-	var cards []rhinapiCard
-	hasDate, hasSummary := false, false
+func infoNewsArticleBody(it rhinapiInfoItem) string {
+	title := infoClean(it.Title)
+	date := infoClean(it.Date)
+	if date == "" {
+		date = infoClean(it.PublishedAt)
+	}
+	if date == "" {
+		date = infoItemField(it, "published_at", "date", "tanggal")
+	}
+	kind := infoNewsType(it.Type)
+	if kind == "" {
+		kind = infoNewsType(infoItemField(it, "type", "kind", "category"))
+	}
+	var lines []string
+	if title != "" {
+		lines = append(lines, "*"+title+"*")
+	}
+	if date != "" && kind != "" {
+		lines = append(lines, "_"+date+" · "+kind+"_")
+	} else if date != "" || kind != "" {
+		lines = append(lines, "_"+date+kind+"_")
+	}
+	summary := infoItemField(it, "summary", "description")
+	if summary == "" {
+		summary = infoClean(it.Description)
+	}
+	if summary != "" {
+		lines = append(lines, summary)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func infoNewsArticleChoices(data rhinapiInfoData) []RhinAPIChoice {
+	choices := make([]RhinAPIChoice, 0, len(data.Items))
 	for _, it := range data.Items {
 		title := infoClean(it.Title)
 		if title == "" {
 			continue
 		}
-		date := infoClean(it.Date)
-		if date == "" {
-			date = infoClean(it.PublishedAt)
+		detail := &RhinAPIDetail{Body: infoNewsArticleBody(it)}
+		if link := infoNewsURL(it.URL); link != "" {
+			detail.CTAs = []interactive.CTA{{Text: "Baca Berita", URL: link}}
 		}
-		if date == "" {
-			date = infoItemField(it, "published_at", "date", "tanggal")
-		}
-		if date != "" {
-			hasDate = true
-		}
-		kind := infoNewsType(it.Type)
-		if kind == "" {
-			kind = infoNewsType(infoItemField(it, "type", "kind", "category"))
-		}
-		var meta []string
-		if date != "" {
-			meta = append(meta, date)
-		}
-		if kind != "" {
-			meta = append(meta, kind)
-		}
-		if date != "" {
-			hasDate = true
-		}
-		summary := infoItemField(it, "summary", "description")
-		if summary == "" {
-			summary = infoClean(it.Description)
-		}
-		if summary != "" {
-			hasSummary = true
-		}
-		var bodyLines []string
-		if len(meta) > 0 {
-			bodyLines = append(bodyLines, "_"+strings.Join(meta, " · ")+"_")
-		}
-		if summary != "" {
-			bodyLines = append(bodyLines, summary)
+		choices = append(choices, RhinAPIChoice{Title: title, Detail: detail})
+	}
+	return choices
+}
+
+func infoNewsArticlePages(data rhinapiInfoData) []RhinAPIPage {
+	choices := infoNewsArticleChoices(data)
+	if len(choices) == 0 {
+		return nil
+	}
+	if len(choices) == 1 {
+		return []RhinAPIPage{{Title: "Berita", Body: choices[0].Detail.Body, CTAs: choices[0].Detail.CTAs}}
+	}
+	return []RhinAPIPage{{
+		Title:   "Berita",
+		Body:    uiCard("Berita", uiFact("Artikel", fmt.Sprintf("%d artikel tersedia. Pilih judul untuk melihat ringkasan dan tautan.", len(choices)))),
+		Choices: choices,
+	}}
+}
+
+// infoNewsCarouselCards returns 2..10 article cards only; single/overflow
+// results use infoNewsArticlePages so every article remains selectable.
+func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard, bool) {
+	if len(data.Items) < 2 || len(data.Items) > rhinapiCardMaxCards {
+		return "", "", nil, false
+	}
+	var cards []rhinapiCard
+	for _, it := range data.Items {
+		title := infoClean(it.Title)
+		if title == "" {
+			return "", "", nil, false
 		}
 		link := infoNewsURL(it.URL)
 		image := rhinapiInfoSafeURL(it.ImageURL)
 		if image == "" {
 			image = rhinapiInfoSafeURL(infoItemField(it, "image_url", "image", "thumbnail"))
 		}
-		chunks := resultCardChunks(strings.Join(bodyLines, "\n"))
-		for i, chunk := range chunks {
-			cardTitle := title
-			if len(chunks) > 1 {
-				cardTitle = fmt.Sprintf("%s %d/%d", title, i+1, len(chunks))
-			}
-			card := rhinapiCard{Title: cardTitle, Body: chunk}
-			if i == 0 {
-				if link != "" {
-					card.CTAURL = link
-					card.CTALabel = "Baca berita"
-				}
-				if image != "" {
-					card.MediaURLs = []string{image}
-				}
-			}
-			cards = append(cards, card)
-			if len(cards) > rhinapiCardMaxCards {
-				return "", "", nil, false
-			}
+		card := rhinapiCard{Title: title, Body: infoNewsArticleBody(it), suppressBodyTitle: true}
+		if link != "" {
+			card.CTAURL = link
+			card.CTALabel = "Baca Berita"
+		}
+		if image != "" {
+			card.MediaURLs = []string{image}
+		}
+		cards = append(cards, card)
+		if len(cards) > rhinapiCardMaxCards {
+			return "", "", nil, false
 		}
 	}
-	if len(cards) == 0 || len(cards) > rhinapiCardMaxCards {
+	if len(cards) < 2 {
 		return "", "", nil, false
 	}
-	var notes []string
-	if !hasDate {
-		notes = append(notes, "_tanggalnya belum disertakan buat kanal ini._")
-	}
-	if !hasSummary {
-		notes = append(notes, "_ringkasannya belum disertakan buat kanal ini._")
-	}
-	return "Berita", strings.Join(notes, "\n"), cards, true
+	return "Berita", "", cards, true
 }
 
 func infoRadioCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard, bool) {
@@ -235,11 +248,9 @@ func infoRadioCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard
 			if i == 0 {
 				switch {
 				case stream != "":
-					card.CTAURL = stream
-					card.CTALabel = "Putar radio"
+					card.CTAURL, card.CTALabel = stream, "Putar Radio"
 				case home != "":
-					card.CTAURL = home
-					card.CTALabel = "Buka situs"
+					card.CTAURL, card.CTALabel = home, "Buka Situs"
 				}
 			}
 			cards = append(cards, card)
@@ -248,7 +259,7 @@ func infoRadioCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard
 			}
 		}
 	}
-	if len(cards) == 0 || len(cards) > rhinapiCardMaxCards {
+	if len(cards) < 2 {
 		return "", "", nil, false
 	}
 	return "Radio", "", cards, true

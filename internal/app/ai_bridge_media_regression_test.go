@@ -974,8 +974,8 @@ func TestAIBridgeObjectDetectionSendsCaption(t *testing.T) {
 		t.Fatalf("sent images = %d", len(images))
 	}
 	caps := sent.captionsCopy()
-	if len(caps) != 1 || !strings.Contains(caps[0], "- hasil: ok") || !strings.Contains(caps[0], "- nama: cat") ||
-		!strings.Contains(caps[0], "x 1") {
+	if len(caps) != 1 || !strings.Contains(caps[0], "- *Hasil*: ok") || !strings.Contains(caps[0], "- *Nama*: cat") ||
+		!strings.Contains(caps[0], "- *Cocok*: 91.00%") || !strings.Contains(caps[0], "- *Posisi*: x 1, y 2, lebar 3, tinggi 4") {
 		t.Fatalf("captions = %q", caps)
 	}
 	if len(replies.texts) != 0 {

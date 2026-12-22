@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -10,8 +9,6 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
-	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 func rhinAPIPickerRuntimeClient(t *testing.T, status int, calls *int) *rhinapi.Client {
@@ -36,27 +33,6 @@ func rhinAPIPickerRuntimeClient(t *testing.T, status int, calls *int) *rhinapi.C
 	return c
 }
 
-func rhinAPIPickerRuntimeNextID(t *testing.T, msg *waE2E.Message) string {
-	t.Helper()
-	leaf, _ := ingest.UnwrapMessage(msg)
-	for _, button := range leaf.GetInteractiveMessage().GetNativeFlowMessage().GetButtons() {
-		if button.GetName() != "quick_reply" {
-			continue
-		}
-		var params struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal([]byte(button.GetButtonParamsJSON()), &params); err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasPrefix(params.ID, ".rhinapi_pick ") {
-			return params.ID
-		}
-	}
-	t.Fatal("cached page did not carry its next-page id")
-	return ""
-}
-
 func rhinAPIPickerRuntimeNetCost(t *testing.T, a *App) int64 {
 	t.Helper()
 	var net int64
@@ -71,7 +47,7 @@ func rhinAPIPickerRuntimeNetCost(t *testing.T, a *App) int64 {
 
 // Uses the ids actually sent in native payloads, through inbound normalization,
 // the real dispatcher and SQLite ledger; it does not call the picker handler.
-func TestRhinAPIPickerRuntimeCachedNavScopedActionAndCredits(t *testing.T) {
+func TestRhinAPIPickerRuntimeFullListScopedActionAndCredits(t *testing.T) {
 	a, replies, _, sender := outputRuntimeApp(t)
 	nativeSeedUser(t, a, passiveUser)
 	calls := 0
@@ -82,17 +58,16 @@ func TestRhinAPIPickerRuntimeCachedNavScopedActionAndCredits(t *testing.T) {
 	if calls != 0 || len(sender.sent) != 1 || len(replies.texts) != 0 || rhinAPIPickerRuntimeNetCost(t, a) != 0 {
 		t.Fatalf("menu calls=%d interactive=%d text=%q", calls, len(sender.sent), replies.texts)
 	}
-	next := rhinAPIPickerRuntimeNextID(t, sender.sent[0])
-	if got := outputRuntimeTap(a, next, passiveUser, passiveUser, "picker-next"); got != dispatch.ResultOK {
-		t.Fatalf("cached nav = %v", got)
+	rows := outputRuntimeListRows(t, sender.sent[0])
+	if len(rows) < 11 {
+		t.Fatalf("full quiz menu rows = %d, want >10 in one list", len(rows))
 	}
-	if calls != 0 || len(sender.sent) != 2 || rhinAPIPickerRuntimeNetCost(t, a) != 0 {
-		t.Fatalf("navigation fetched or charged: calls=%d sends=%d", calls, len(sender.sent))
+	for _, id := range rows {
+		if !strings.HasPrefix(id, ".rhinapi_pick ") || strings.Contains(id, "jawaban-sintetis") {
+			t.Fatalf("row not opaque: %q", id)
+		}
 	}
-	row := outputRuntimeListRows(t, sender.sent[1])[0]
-	if !strings.HasPrefix(row, ".rhinapi_pick ") || strings.Contains(row, "jawaban-sintetis") {
-		t.Fatalf("row not opaque: %q", row)
-	}
+	row := rows[len(rows)-1]
 	foreign := "628123123123@s.whatsapp.net"
 	nativeSeedUser(t, a, foreign)
 	if got := outputRuntimeTapList(a, row, passiveUser, foreign, "picker-foreign"); got != dispatch.ResultOK {

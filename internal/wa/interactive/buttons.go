@@ -30,9 +30,9 @@ type ListRow struct {
 	RowID string `json:"id"`
 }
 
-// ListSection is one collapsible section of rows. HighlightLabel is the small
-// right-aligned count WhatsApp shows next to the section title (v1
-// highlight_label); empty omits it.
+// ListSection groups rows. WhatsApp renders HighlightLabel on the FIRST row,
+// not the section heading: use one-row sections for row-specific count/value
+// badges. Empty omits the badge; list totals belong in the message body.
 type ListSection struct {
 	Title          string    `json:"title"`
 	HighlightLabel string    `json:"highlight_label,omitempty"`

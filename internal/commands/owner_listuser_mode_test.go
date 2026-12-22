@@ -63,8 +63,9 @@ func TestListUserModeFilters(t *testing.T) {
 		t.Fatalf("invalid mode reply = %q", out)
 	}
 
-	// Filtered output stays owner-DM private: display numbers only, no raw JID
-	// or per-user balance/history. Paged default is unchanged.
+	// Filtered output stays owner-DM private: PN rows stay bare numbers (no raw
+	// PN JID), LID rows stay labelled opaque IDs, and no balance/history leaks.
+	// Explicit page compatibility is unchanged.
 	for _, out := range []string{afkOut, banOut} {
 		if strings.Contains(out, "@s.whatsapp.net") || strings.Contains(out, "topup:") || strings.Contains(out, "plan:") {
 			t.Fatalf("filtered list leaked profile detail: %q", out)

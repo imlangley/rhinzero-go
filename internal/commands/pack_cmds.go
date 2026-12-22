@@ -22,9 +22,9 @@
 // (helpers/Events/pack.js showPackPicker): rows carry counts and route to the
 // guarded `.pack send <n>` command using the INVOKING prefix (v1 hardcoded ".",
 // which broke prefix-changing users). Typed commands remain fully supported.
-// More packs than one WhatsApp single-select page holds are bounded-paginated
-// with real next/previous rows so nothing is silently dropped. Pack delivery
-// goes through the injectable PackTransport; the same live object also
+// Every pack in the chat is in ONE scrollable native list (no pages or
+// navigation rows; the chat scope is bounded by pack.ActiveEntryCap). Pack
+// delivery goes through the injectable PackTransport; the same live object also
 // implements SendInteractive, so the picker needs no extra runtime wiring.
 package commands
 
@@ -115,9 +115,10 @@ func packCmd(pd *PackDeps) dispatch.HandlerFunc {
 		case "send", "kirim":
 			return packSend(ctx, cc, pd)
 		case "list", "daftar":
-			return packList(ctx, cc, pd, packPageArg(env.Args, 1))
+			// Old `.pack list <n>` page args are ignored: one full list.
+			return packList(ctx, cc, pd)
 		default: // "", unknown sub-commands
-			return packList(ctx, cc, pd, 1)
+			return packList(ctx, cc, pd)
 		}
 	}
 }
@@ -220,7 +221,7 @@ func packInfo(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) er
 // or construction failed BEFORE any send. Any send error keeps its cause and
 // is returned without a second delivery. Packs are re-read for the invoking chat, so
 // a stale/foreign tap can never fetch another chat's pack.
-func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps, page int) error {
+func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps) error {
 	env := cc.Envelope
 	packs, err := pd.Store.List(ctx, env.ChatJID)
 	if err != nil {
@@ -229,10 +230,9 @@ func packList(ctx context.Context, cc *dispatch.CommandContext, pd *PackDeps, pa
 	if len(packs) == 0 {
 		return &dispatch.UsageError{Message: packEmptyHint(menuPrefix(env.Prefix))}
 	}
-	page = clampPackPage(page, packPageCount(len(packs)))
 	if sender, ok := pd.Transport.(packInteractiveSender); ok {
 		prefix := menuPrefix(env.Prefix)
-		if msg := buildPackPicker(prefix, packs, packListBody(packs, page, prefix), page); msg != nil {
+		if msg := buildPackPicker(prefix, packs, packListBody(packs, prefix)); msg != nil {
 			cc.MarkNoRetry()
 			sendErr := sender.SendInteractive(ctx, env.ChatJID, msg)
 			if sendErr == nil {
@@ -250,40 +250,8 @@ type packInteractiveSender interface {
 	SendInteractive(ctx context.Context, chatJID string, msg *waE2E.Message) error
 }
 
-// packPageSize leaves room inside one WhatsApp single-select page for the
-// next/previous navigation rows (10 rows is the client bound).
-const packPageSize = 8
-
-func packPageCount(total int) int {
-	if total <= 0 {
-		return 1
-	}
-	return (total + packPageSize - 1) / packPageSize
-}
-
-func clampPackPage(page, pages int) int {
-	if page < 1 {
-		return 1
-	}
-	if page > pages {
-		return pages
-	}
-	return page
-}
-
-// packPageArg reads the optional page for `.pack list <n>`.
-func packPageArg(args []string, fallback int) int {
-	if len(args) >= 2 {
-		if n, err := strconv.Atoi(strings.TrimSpace(args[1])); err == nil {
-			return n
-		}
-	}
-	return fallback
-}
-
-// packListBody is the picker's single body: pool count/status, the instruction,
-// and the page position when the list is bounded.
-func packListBody(packs []pack.PackInfo, page int, prefix string) string {
+// packListBody is the picker's single body: pool count/status and instruction.
+func packListBody(packs []pack.PackInfo, prefix string) string {
 	total, animated := 0, 0
 	for _, p := range packs {
 		total += p.Total
@@ -293,50 +261,28 @@ func packListBody(packs []pack.PackInfo, page int, prefix string) string {
 		fmt.Sprintf("%d pack · %d sticker (%d animated)", len(packs), total, animated),
 		fmt.Sprintf("pilih pack buat dikirim ke chat ini, atau ketik %spack send <nomor> ya.", prefix),
 	}
-	if pages := packPageCount(len(packs)); pages > 1 {
-		lines = append(lines, fmt.Sprintf("halaman %d/%d", page, pages))
-	}
 	return strings.Join(lines, "\n")
 }
 
-// buildPackPicker renders one bounded page of rows. Row ids stay well inside
-// WhatsApp's limits: the id is prefix + a registered `.pack send <n>` /
-// `.pack list <n>` command and never a JID. Titles are counted in codepoints;
-// the count suffix is reserved first so it is never the part truncated away.
-func buildPackPicker(prefix string, packs []pack.PackInfo, body string, page int) *waE2E.Message {
-	page = clampPackPage(page, packPageCount(len(packs)))
-	start := (page - 1) * packPageSize
-	end := min(start+packPageSize, len(packs))
+// buildPackPicker renders ALL chat packs in one native list. Row ids stay well
+// inside WhatsApp's limits: the id is prefix + a registered `.pack send <n>`
+// command and never a JID. Titles are counted in codepoints; the count suffix
+// is reserved first so it is never the part truncated away. There are no page
+// or navigation rows, and the section carries no aggregate badge (a badge
+// renders on the first row, not the whole list).
+func buildPackPicker(prefix string, packs []pack.PackInfo, body string) *waE2E.Message {
 	section := interactive.ListSection{
-		Title:          "Pack",
-		HighlightLabel: fmt.Sprintf("%d PACK", len(packs)),
-		Rows:           make([]interactive.ListRow, 0, end-start),
+		Title: "Pack",
+		Rows:  make([]interactive.ListRow, 0, len(packs)),
 	}
-	for _, p := range packs[start:end] {
+	for _, p := range packs {
 		suffix := fmt.Sprintf(" · %d stiker/%d animasi", p.Total, p.Animated)
 		section.Rows = append(section.Rows, interactive.ListRow{
-			Title: clampRunes(p.Name, max(1, 24-len([]rune(suffix)))) + suffix,
+			Title: clampRunes(p.Name, max(1, listMaxTitleRunes-len([]rune(suffix)))) + suffix,
 			RowID: fmt.Sprintf("%spack send %d", prefix, p.Number),
 		})
 	}
-	sections := []interactive.ListSection{section}
-	nav := interactive.ListSection{Title: "Navigasi"}
-	if page > 1 {
-		nav.Rows = append(nav.Rows, interactive.ListRow{
-			Title: "sebelumnya",
-			RowID: fmt.Sprintf("%spack list %d", prefix, page-1),
-		})
-	}
-	if page < packPageCount(len(packs)) {
-		nav.Rows = append(nav.Rows, interactive.ListRow{
-			Title: "berikutnya",
-			RowID: fmt.Sprintf("%spack list %d", prefix, page+1),
-		})
-	}
-	if len(nav.Rows) > 0 {
-		sections = append(sections, nav)
-	}
-	msg, err := interactive.BuildListMessage("Sticker Pack", body, "Pilih Pack", "", sections, "Pilih pack")
+	msg, err := interactive.BuildListMessage("Sticker Pack", body, "Pilih Pack", "", []interactive.ListSection{section}, "Pilih pack")
 	if err != nil {
 		slog.Warn("pack_list_build_failed", "err", err.Error())
 		return nil

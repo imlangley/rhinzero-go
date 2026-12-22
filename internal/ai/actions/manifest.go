@@ -106,7 +106,7 @@ func buildCatalog() []Descriptor {
 		action("remind", "remind", "Create a personal reminder: a one-shot time or a bounded recurring series.", always, remindArgs(),
 			msgField(),
 			enumField("action", "add or preview", true, "add", "preview"),
-			boundedText("duration", "relative duration, absolute WIB time, or bounded series (max 30x/90d) such as 10 menit, besok jam 8 pagi, tiap jumat 19:30", true, 64),
+			boundedText("duration", "relative duration (e.g. 1m, 10 menit), absolute WIB time, or bounded series (max 30x/90d) such as besok jam 8 pagi, tiap jumat 19:30", true, 64),
 			boundedText("text", "reminder text", true, 512)),
 		action("checklist", "checklist", "Create a persistent checklist with a title and concrete items.", always, checklistArgs(),
 			msgField(),

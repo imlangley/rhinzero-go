@@ -317,7 +317,7 @@ func TestGalleryCarouselAllImages(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("interactive sends = %d, want the carousel", len(sent))
 	}
-	if body := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(body, "DOWNLOAD") || !strings.Contains(body, "File: a.png") {
+	if body := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(body, "*DOWNLOAD*") || !strings.Contains(body, "*Judul*: a.png") {
 		t.Fatalf("carousel body = %q, want the metadata caption inside it", body)
 	}
 	cards := carouselCards(t, sent[0])

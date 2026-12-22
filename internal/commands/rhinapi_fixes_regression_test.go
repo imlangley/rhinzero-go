@@ -76,21 +76,21 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		ban   []string
 	}{
 		{"cuaca", []string{"--adm4", "31.71.01.1001"}, `{"items":[{"title":"Gambir","fields":{"adm4":"31.71.01.1001","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","lat":"-6.17","lon":"106.82","timezone":"Asia/Jakarta","weather_desc":"Hujan Ringan","local_datetime":"2026-12-18 13:00:00","temperature_c":"29","humidity":"81","ws":"4.6","wd":"N"}}]}`,
-			[]string{"Lokasi: Gambir", "Provinsi: DKI Jakarta", "- 2026-12-18 13:00 · Hujan Ringan · 29°C · kelembapan 81% · angin 4.6 N"}, []string{"request", "provider:", "Cuaca:"}},
+			[]string{"*Lokasi*: Gambir", "*Provinsi*: DKI Jakarta", "- 2026-12-18 13:00 · Hujan Ringan · 29°C · kelembapan 81% · angin 4.6 N"}, []string{"request", "provider:", "Cuaca:"}},
 		{"gempa", nil, `{"items":[{"title":"Pusat gempa di Kolaka Timur","date":"2026-12-17T02:48:19+00:00","fields":{"magnitude":"2.8","kedalaman":"10 km","tanggal":"17 Des 2026","jam":"09:48:19 WIB","lintang":"4.07 LS","bujur":"121.81 BT","dirasakan":"II - III Kolaka Timur","potensi":"Gempa ini dirasakan","attribution":"BMKG","datetime":"2026-12-17T02:48:19+00:00"}}]}`,
-			[]string{"Magnitudo: 2.8", "Kedalaman: 10 km", "Dirasakan: II - III Kolaka Timur", "Potensi: Gempa ini dirasakan"}, []string{"BMKG", "attribution", "datetime:"}},
+			[]string{"*Magnitudo*: 2.8", "*Kedalaman*: 10 km", "*Dirasakan*: II - III Kolaka Timur", "*Potensi*: Gempa ini dirasakan"}, []string{"BMKG", "attribution", "datetime:"}},
 		{"berita", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Berita","url":"https://example.com/news","type":"News","date":"18 Desember 2026","fields":{"published_at":"18 Desember 2026","summary":"Ringkasan berita singkat."}}]}`,
 			[]string{"Judul Berita", "18 Desember 2026", "Ringkasan berita singkat.", "https://example.com/news"}, []string{"published_at", "provider:"}},
 		{"berita fields only", []string{"cnn"}, `{"source":"cnn","items":[{"title":"Judul Lain","url":"https://example.com/other","fields":{"published_at":"19 Desember 2026","summary":"Isi ringkasan."}}]}`,
 			[]string{"Judul Lain", "19 Desember 2026", "Isi ringkasan.", "https://example.com/other"}, []string{"published_at", "summary:", "provider:"}},
 		{"berita date type", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","date":"19 Desember 2026","type":"News","fields":{"published_at":"19 Desember 2026"}}]}`,
-			[]string{"Judul Kompas", "19 Desember 2026 · News", "ringkasannya belum disertakan"}, []string{"tanggalnya belum disertakan", "published_at"}},
+			[]string{"Judul Kompas", "19 Desember 2026 · News"}, []string{"tanggalnya belum disertakan", "ringkasannya belum disertakan", "published_at"}},
 		{"tv live", []string{"antv"}, `{"items":[{"title":"Sinema Spesial Horor : Tumbal 97","fields":{"program":"Sinema Spesial Horor : Tumbal 97","time":"00:00WIB"}}]}`,
-			[]string{"Sinema Spesial Horor : Tumbal 97", "Tayang: 00:00 WIB"}, []string{"program:", "time:", "Acara:", "00:00WIB"}},
+			[]string{"Sinema Spesial Horor : Tumbal 97", "*Tayang*: 00:00 WIB"}, []string{"program:", "time:", "*Acara*:", "00:00WIB"}},
 		{"tv program", []string{"antv"}, `{"items":[{"title":"Jadwal Malam","fields":{"program":"Sinema Spesial","time":"20:00"}}]}`,
-			[]string{"Jadwal Malam", "Acara: Sinema Spesial", "Tayang: 20:00"}, []string{"program:", "time:"}},
+			[]string{"Jadwal Malam", "*Acara*: Sinema Spesial", "*Tayang*: 20:00"}, []string{"program:", "time:"}},
 		{"shalat schedule", []string{"schedule", "Jakarta", "2026-12-17"}, `{"city":"Jakarta","date":"2026-12-17","items":[{"title":"imsak","text":"04:02"},{"title":"subuh","text":"04:12"}]}`,
-			[]string{"Kota: Jakarta", "Imsak: 04:02", "Subuh: 04:12"}, []string{"judul:", "teks:"}},
+			[]string{"*Kota*: Jakarta", "*Imsak*: 04:02", "*Subuh*: 04:12"}, []string{"judul:", "teks:"}},
 		{"shalat cities", []string{"cities"}, `{"items":[{"id":"317","title":"Aceh Barat"}]}`,
 			[]string{"- Aceh Barat"}, []string{"id:"}},
 		{"quran surah", []string{"surah", "1"}, `{"mode":"surah","title":"Al-Fatihah","translation":"Pembukaan","items":[{"number":"1","text":"Bismillah","translation":"Dengan nama Allah"}]}`,
@@ -104,9 +104,9 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		{"islami", []string{"doa"}, `{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"}]}`,
 			[]string{"Doa Keseharian", "- Doa Bangun Tidur"}, []string{"id:"}},
 		{"lokasi", []string{"country", "Indonesia"}, `{"mode":"country","items":[{"title":"Malaysia","day":"neighbors"},{"title":"Papua New Guinea","day":"neighbors"}]}`,
-			[]string{"Negara tetangga: Malaysia, Papua New Guinea"}, []string{"hari:", "neighbors"}},
+			[]string{"*Negara tetangga*: Malaysia, Papua New Guinea"}, []string{"hari:", "neighbors"}},
 		{"bola", []string{"live"}, `{"mode":"live","items":[{"title":"Ajax vs Getafe","subtitle":"Conference League","date":"2026-12-17T20:00:00Z","fields":{"score":"1 - 2","status":"RESULT","league":"Conference League","channel":"Johan Cruijff ArenA","home":"Ajax","away":"Getafe"}}]}`,
-			[]string{"Ajax vs Getafe", "Skor 1 - 2", "Selesai", "Stadion: Johan Cruijff ArenA"}, []string{"away:", "home:", "status:"}},
+			[]string{"Ajax vs Getafe", "Skor 1 - 2", "Selesai", "*Stadion*: Johan Cruijff ArenA"}, []string{"away:", "home:", "status:"}},
 		{"kripto", []string{"btc"}, `{"items":[{"id":"BTC","title":"Bitcoin","fields":{"pair":"BTCUSDT","price_usd":"45685.65","price_idr":"840268582.08","change_24h_percent":"3.771","high_24h_usd":"46493.32","low_24h_usd":"43762.17"}}]}`,
 			[]string{"Bitcoin (BTC)", "US$ 45685.65", "Rp 840268582", "+3.77%", "bukan nasihat investasi"}, []string{"change_24h_percent:", "price_usd:"}},
 		{"primbon", []string{"--type", "zodiak", "--date", "2020-01-01"}, `{"type":"zodiak","title":"zodiak","fields":{"zodiak":"` + longPrimbon + `"}}`,
@@ -114,17 +114,17 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		{"primbon tafsir", []string{"--type", "tafsirmimpi", "--q", "ular"}, `{"title":"ular","text":"Solusi - Menanggulangi akibat dari tafsir mimpi yang buruk","type":"tafsirmimpi","fields":{"keyword":"ular","total":"0"}}`,
 			[]string{"ular", "Solusi - Menanggulangi"}, []string{"keyword", "total:", "request", "provider:"}},
 		{"radio", []string{"--q", "prambors"}, `{"stations":[{"id":"uuid","name":"Prambors FM","stream_url":"https://radio.example/stream","codec":"AAC","homepage":"https://radio.example","tags":"pop","fields":{"bitrate":"64","codec":"AAC","homepage":"https://radio.example","popularity":"783","source":"otakudesu-community","tags":"pop"}}]}`,
-			[]string{"- Prambors FM", "Stream: https://radio.example/stream", "Codec AAC", "64 kbps", "Popularitas 783", "Tag: pop"}, []string{"uuid", "otakudesu-community", "source:"}},
+			[]string{"- Prambors FM", "*Stream*: https://radio.example/stream", "Codec AAC", "64 kbps", "Popularitas 783", "*Tag*: pop"}, []string{"uuid", "otakudesu-community", "source:"}},
 		{"whois", []string{"example.com"}, `{"domain":"example.com","registrar":"Registrar","created_at":"1995-08-14","expires_at":"2027-08-13","status":["client delete prohibitedclient transfer prohibited"],"nameservers":["ns1.example.com"]}`,
-			[]string{"Domain: example.com", "Status: client delete prohibited", "Status: client transfer prohibited", "Nameserver: ns1.example.com"}, []string{"request", "provider:"}},
+			[]string{"*Domain*: example.com", "*Status*: client delete prohibited", "*Status*: client transfer prohibited", "*Nameserver*: ns1.example.com"}, []string{"request", "provider:"}},
 		{"whois live", []string{"example.com"}, `{"domain":"example.com","registrar":"Registrar","status":["client delete prohibited","client transfer prohibited","client update prohibited"],"nameservers":["elliott.ns.cloudflare.com","hera.ns.cloudflare.com"]}`,
-			[]string{"Status: client delete prohibited", "Status: client transfer prohibited", "Status: client update prohibited", "Nameserver: elliott.ns.cloudflare.com", "Nameserver: hera.ns.cloudflare.com"}, []string{"request", "provider:", "Status: client delete prohibitedclient"}},
+			[]string{"*Status*: client delete prohibited", "*Status*: client transfer prohibited", "*Status*: client update prohibited", "*Nameserver*: elliott.ns.cloudflare.com", "*Nameserver*: hera.ns.cloudflare.com"}, []string{"request", "provider:", "*Status*: client delete prohibitedclient"}},
 		{"aksara", []string{"l2j", "aku"}, `{"direction":"latin-jawa","text":"ꦲꦏꦸ"}`,
-			[]string{"Arah: Latin → Jawa", "ꦲꦏꦸ"}, []string{"request", "provider:"}},
+			[]string{"*Arah*: Latin → Jawa", "ꦲꦏꦸ"}, []string{"request", "provider:"}},
 		{"random meal", []string{"meal"}, `{"source":"meal","title":"Paella","text":"Langkah memasak.","url":"https://example.com/meal","fields":{"idmeal":"53151","strcategory":"Seafood","strcountry":"Spain","strarea":"Spanish","stryoutube":"https://youtube.com/watch?v=x","strtags":"unknown"}}`,
-			[]string{"Paella", "Kategori: Seafood", "Negara: Spain", "Daerah: Spanish", "YouTube: https://youtube.com/watch?v=x"}, []string{"idmeal", "strcategory:", "request", "provider:"}},
+			[]string{"Paella", "*Kategori*: Seafood", "*Negara*: Spain", "*Daerah*: Spanish", "*YouTube*: https://youtube.com/watch?v=x"}, []string{"idmeal", "strcategory:", "request", "provider:"}},
 		{"random anime-quote", []string{"anime-quote"}, `{"source":"anime-quote","title":"Fairy Tail","artist":"Makarov","text":"Kutipan"}`,
-			[]string{"Fairy Tail", "Artis: Makarov", "Kutipan"}, []string{"sumber:", "request", "provider:"}},
+			[]string{"Fairy Tail", "*Artis*: Makarov", "Kutipan"}, []string{"sumber:", "request", "provider:"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,11 +171,11 @@ func TestRhinAPIInfoWeatherForecastLiveShape(t *testing.T) {
 		t.Fatalf("cuaca: %v", err)
 	}
 	joined := strings.Join(reply.replies, "\n")
-	if got := strings.Count(joined, "Lokasi: Gambir"); got != 1 {
+	if got := strings.Count(joined, "*Lokasi*: Gambir"); got != 1 {
 		t.Fatalf("location header count = %d, want 1 (not repeated per forecast item):\n%s", got, joined)
 	}
 	for _, want := range []string{
-		"Provinsi: DKI Jakarta",
+		"*Provinsi*: DKI Jakarta",
 		"- 2026-12-18 13:00 · Hujan Ringan · 29°C · kelembapan 81% · angin 4.6 N",
 		"- 2026-12-18 16:00 · Berawan · 28°C · kelembapan 83% · angin 1 SW",
 	} {
@@ -337,20 +337,20 @@ func TestRhinAPIInfoNewsMissingDateSummaryStatedHonestly(t *testing.T) {
 		{
 			"antara no date summary", "antara",
 			`{"data":{"source":"antara","items":[{"title":"Judul Antara","url":"https://example.com/a","poster":"https://example.com/p.jpg"}]}}`,
-			[]string{"Judul Antara", "https://example.com/a", "tanggalnya belum disertakan", "ringkasannya belum disertakan"},
-			[]string{"Ringkasan:", "Tanggal:"},
+			[]string{"Judul Antara", "https://example.com/a"},
+			[]string{"*Ringkasan*:", "*Tanggal*:", "tanggalnya belum disertakan", "ringkasannya belum disertakan"},
 		},
 		{
 			"kompas date only", "kompas",
 			`{"data":{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","fields":{"published_at":"19 Desember 2026"}}]}}`,
-			[]string{"Judul Kompas", "19 Desember 2026", "ringkasannya belum disertakan"},
-			[]string{"tanggalnya belum disertakan"},
+			[]string{"Judul Kompas", "19 Desember 2026"},
+			[]string{"tanggalnya belum disertakan", "ringkasannya belum disertakan", "*Ringkasan*:"},
 		},
 		{
 			"antara article utm stripped", "antara",
 			`{"data":{"source":"antara","items":[{"title":"Judul Antara","url":"https://www.antaranews.com/berita/5928353/gulkarmat?utm_source=antaranews&utm_medium=desktop&utm_campaign=editor_picks&id=7","type":"article","date":"19 Desember 2026"}]}}`,
 			[]string{"Judul Antara", "https://www.antaranews.com/berita/5928353/gulkarmat?id=7", "19 Desember 2026 · Artikel"},
-			[]string{"utm_", "· article"},
+			[]string{"utm_", "· article", "ringkasannya belum disertakan"},
 		},
 	}
 	for _, tc := range cases {
@@ -428,8 +428,8 @@ func TestRhinAPIInfoInteractiveLongNewsAndIslamiCategories(t *testing.T) {
 	if utf8Len(doaText) > 900 || !strings.Contains(doaText, "pilih kategori buat lihat detailnya ya") {
 		t.Fatalf("islami doa body len=%d body=%q", utf8Len(doaText), doaText)
 	}
-	if rows := nativeListRowIDs(t, doaMsg); len(rows) != 10 {
-		t.Fatalf("islami doa category rows = %d, want 10 on page 1", len(rows))
+	if rows := nativeListRowIDs(t, doaMsg); len(rows) != 12 {
+		t.Fatalf("islami doa category rows = %d, want 12 in one full list", len(rows))
 	}
 }
 
@@ -588,7 +588,7 @@ func TestRhinAPIResearchProfileBioControlAndEntities(t *testing.T) {
 		t.Fatalf("cektiktok: %v", err)
 	}
 	joined := strings.Join(reply.replies, "\n")
-	for _, want := range []string{"orca enthusiast", "meg fan 'quoted' 🔎", "pengikut: 10"} {
+	for _, want := range []string{"orca enthusiast", "meg fan 'quoted' 🔎", "*Pengikut*: 10"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("profile missing %q:\n%s", want, joined)
 		}
@@ -643,7 +643,7 @@ func TestRhinAPICatalogNoRawFieldsAndLongChapterPagination(t *testing.T) {
 		t.Fatalf("anime search: %v", err)
 	}
 	body := strings.Join(h.bodies(), "\n")
-	for _, want := range []string{"Boruto", "Episode 11", "Popular manga", "Lisensi: CC-BY"} {
+	for _, want := range []string{"Boruto", "Episode 11", "Popular manga", "*Lisensi*: CC-BY"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("catalog missing %q:\n%s", want, body)
 		}
@@ -653,7 +653,8 @@ func TestRhinAPICatalogNoRawFieldsAndLongChapterPagination(t *testing.T) {
 			t.Fatalf("catalog leaked %q:\n%s", bad, body)
 		}
 	}
-	// 30 long page URLs must be paginated, not dumped into one bubble.
+	// All 30 chapter image URLs fit in the bounded root body; none may require
+	// a cached pagination tap or a second upstream request.
 	pages := make([]string, 0, 30)
 	for i := 0; i < 30; i++ {
 		pages = append(pages, `"https://example.invalid/page/`+strconv.Itoa(i)+`/`+strings.Repeat("x", 180)+`"`)
@@ -663,46 +664,26 @@ func TestRhinAPICatalogNoRawFieldsAndLongChapterPagination(t *testing.T) {
 	if err := h2.invoke("komik", "chapter", "--id", "manga", "--chapter", "1"); err != nil {
 		t.Fatalf("komik chapter: %v", err)
 	}
-	seen := map[string]bool{}
-	for page := 0; page < 12; page++ {
-		msgs := h2.messages()
-		if len(msgs) != page+1 {
-			t.Fatalf("chapter frames = %d at page %d, want %d", len(msgs), page, page+1)
-		}
-		body := nativeBody(t, msgs[page])
-		assertNoProviderAttribution(t, body)
-		if utf8Len(body) > rhinapiPickMaxBody {
-			t.Fatalf("chapter page body too long: %d", utf8Len(body))
-		}
-		for i := 0; i < 30; i++ {
-			needle := "/page/" + strconv.Itoa(i) + "/"
-			if strings.Contains(body, needle) {
-				if seen[needle] {
-					t.Fatalf("chapter page %d rendered twice", i)
-				}
-				seen[needle] = true
-			}
-		}
-		var next string
-		navIDs := pickerQuickIDs(t, msgs[page])
-		switch {
-		case len(navIDs) > 1:
-			next = navIDs[len(navIDs)-1] // [prev, next]: take next
-		case len(navIDs) == 1 && page == 0:
-			next = navIDs[0]
-		}
-		if next == "" {
-			break
-		}
-		if _, err := pickerTap(t, h2.router, h2.reply, h2.env, next); err != nil {
-			t.Fatalf("chapter next tap: %v", err)
-		}
+	msgs := h2.messages()
+	if len(msgs) != 1 || len(h2.reply.replies) != 0 {
+		t.Fatalf("chapter sends=%d text=%d, want one complete native message", len(msgs), len(h2.reply.replies))
 	}
-	if len(seen) != 30 {
-		t.Fatalf("rendered %d/30 chapter pages across pagination", len(seen))
+	body = nativeBody(t, msgs[0])
+	assertNoProviderAttribution(t, body)
+	if utf8Len(body) > rhinapiPickMaxBody {
+		t.Fatalf("chapter body too long: %d", utf8Len(body))
+	}
+	if navIDs := pickerQuickIDs(t, msgs[0]); len(navIDs) != 0 {
+		t.Fatalf("chapter retained pagination actions: %v", navIDs)
+	}
+	for i := 0; i < 30; i++ {
+		needle := "/page/" + strconv.Itoa(i) + "/"
+		if count := strings.Count(body, needle); count != 1 {
+			t.Fatalf("chapter image %d appears %d times, want exactly once", i, count)
+		}
 	}
 	if len(h2.rt.snapshot()) != 1 {
-		t.Fatalf("chapter pagination refetched: %d calls", len(h2.rt.snapshot()))
+		t.Fatalf("chapter full view refetched: %d calls", len(h2.rt.snapshot()))
 	}
 }
 

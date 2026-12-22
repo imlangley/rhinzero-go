@@ -29,7 +29,7 @@ func TestToolCapabilityGuideMentionsOfferedFamilies(t *testing.T) {
 	for _, want := range []string{
 		"[TOOLS YOU HAVE", "Web:", "Waktu:", "Anime/manga:", "Lirik:",
 		"Info & statistik", "Foto profil:", "Unduh media", "Cari gambar/fanart", "Olah media",
-		"Reminder & checklist", "Aksi admin grup", "Pilihan interaktif", "Menu bot",
+		"Reminder", "Aksi admin grup", "Pilihan interaktif", "Menu bot",
 		"[TOOL USAGE]",
 	} {
 		if !strings.Contains(guide, want) {
@@ -96,11 +96,62 @@ func TestToolCapabilityGuideOnlyOnPlanningPath(t *testing.T) {
 func TestToolCapabilityGuideBudget(t *testing.T) {
 	var all []string
 	for _, g := range capabilityGuideGroups {
-		all = append(all, g.names...)
+		for _, item := range g.items {
+			all = append(all, item.tool)
+		}
 	}
 	guide := buildToolCapabilityGuide(specsOf(all...))
+	if strings.Contains(guide, "Tool lain ditawarkan:") {
+		t.Errorf("mapped aliases incorrectly counted as unmapped tools:\n%s", guide)
+	}
 	if got := Estimate(guide); got > 350 {
 		t.Errorf("capability guide %d tokens, budget 350:\n%s", got, guide)
 	}
 	t.Logf("capability guide: %d chars, ~%d tokens (all families)", len(guide), Estimate(guide))
+}
+
+// (e) A partial catalog advertises only capabilities whose own tool is offered:
+// an absent sibling inside the same family is never listed as callable.
+func TestToolCapabilityGuidePartialCatalogIsTruthful(t *testing.T) {
+	cases := []struct {
+		tool   string
+		want   []string
+		forbid []string
+	}{
+		{"action_sticker", []string{"Olah media", "stiker"}, []string{"sound sticker", "transkrip", "PDF", "voice", "Aksi admin", "Unduh media"}},
+		{"action_kick", []string{"Aksi admin grup", "kick"}, []string{"promote", "hidetag", "reset link", "Olah media"}},
+		{"action_remind", []string{"Reminder", "reminder"}, []string{"checklist", "Olah media"}},
+		{"action_pinterest", []string{"Cari gambar/fanart", "Pinterest"}, []string{"Google Images", "Pixiv", "Olah media"}},
+		{"web_search", []string{"Web:", "cari web"}, []string{"baca URL", "Waktu:", "web_crawl"}},
+	}
+	for _, tc := range cases {
+		guide := buildToolCapabilityGuide(specsOf(tc.tool))
+		for _, want := range tc.want {
+			if !strings.Contains(guide, want) {
+				t.Errorf("%s guide missing %q:\n%s", tc.tool, want, guide)
+			}
+		}
+		for _, absent := range tc.forbid {
+			if strings.Contains(guide, absent) {
+				t.Errorf("%s guide advertises absent %q:\n%s", tc.tool, absent, guide)
+			}
+		}
+	}
+}
+
+// (f) An offered tool with no curated plain-language mapping is still
+// acknowledged honestly by count and pointed at the complete offered list,
+// instead of leaving the guide empty or inventing a capability.
+func TestToolCapabilityGuideAcknowledgesUnmappedTool(t *testing.T) {
+	guide := buildToolCapabilityGuide(specsOf("action_rhinapi_info_cuaca"))
+	for _, want := range []string{"[TOOLS YOU HAVE", "Tool lain ditawarkan: 1", "[AVAILABLE TOOL CAPABILITIES]", "schema"} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("unmapped tool guide missing %q:\n%s", want, guide)
+		}
+	}
+	for _, absent := range []string{"Web:", "Olah media", "Aksi admin grup", "web_crawl"} {
+		if strings.Contains(guide, absent) {
+			t.Errorf("unmapped tool guide advertised absent %q:\n%s", absent, guide)
+		}
+	}
 }

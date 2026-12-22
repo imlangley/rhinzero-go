@@ -80,7 +80,7 @@ func rhinapiActions() []Descriptor {
 		action("rhinapi_jawab", "jawab", "Submit a free-text answer to the current quiz in this chat.", always, text, msgField(), boundedText("text", "answer", true, 200)))
 
 	info := []Descriptor{
-		infoAction("cuaca", "Weather forecast metadata by location or BMKG area code.", flagArgs("adm4", "q"), boundedText("adm4", "optional BMKG area code", false, 16), boundedText("q", "location or area code", false, 100)),
+		infoAction("cuaca", "Weather forecast for a named city/location or BMKG area code; supply exactly one of q or adm4.", flagArgs("adm4", "q"), boundedText("adm4", "optional BMKG area code; omit q when supplied", false, 16), boundedText("q", "named city/location (e.g. Yogyakarta); omit adm4 when supplied", false, 100)),
 		infoAction("gempa", "Current earthquake information.", noArgs),
 		infoAction("libur", "Holiday lookup by optional date.", flagArgs("date"), boundedText("date", "YYYY, YYYY-MM or YYYY-MM-DD", false, 10)),
 		infoAction("krl", "KRL schedule lookup.", flagArgs("from", "to", "station"), boundedText("from", "origin", false, 64), boundedText("to", "destination", false, 64), boundedText("station", "single station", false, 64)),

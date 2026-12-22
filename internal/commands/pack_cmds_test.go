@@ -375,7 +375,7 @@ func TestPackMetaOwnerRouteSetsGlobalIdentity(t *testing.T) {
 
 func TestPackCopyUsesInvokingPrefixAndExplicitCounts(t *testing.T) {
 	all := []pack.PackInfo{{Number: 1, Name: "Tim", Total: 3, Animated: 1}}
-	msg := buildPackPicker("!", all, packListBody(all, 1, "!"), 1)
+	msg := buildPackPicker("!", all, packListBody(all, "!"))
 	if msg == nil {
 		t.Fatal("picker built nothing")
 	}
@@ -409,19 +409,18 @@ func TestPackPickerNavigationHasNoArrows(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		all = append(all, pack.PackInfo{Number: i, Name: "pack", Total: i, Animated: 0})
 	}
-	msg := buildPackPicker("!", all, packListBody(all, 1, "!"), 1)
+	msg := buildPackPicker("!", all, packListBody(all, "!"))
 	_, rows := packPickerRows(t, msg)
-	foundNav := false
+	if len(rows) != len(all) {
+		t.Fatalf("rows = %d, want the full list of %d packs", len(rows), len(all))
+	}
 	for _, row := range rows {
 		if strings.ContainsAny(row.Title, "◀▶") {
-			t.Errorf("navigation title %q still carries a decorative arrow", row.Title)
+			t.Errorf("row title %q still carries a decorative arrow", row.Title)
 		}
-		if row.ID == "!pack list 2" {
-			foundNav = true
+		if strings.Contains(row.ID, "pack list") {
+			t.Errorf("picker still emits a page navigation row %q", row.ID)
 		}
-	}
-	if !foundNav {
-		t.Fatal("first page has no next-page row")
 	}
 }
 

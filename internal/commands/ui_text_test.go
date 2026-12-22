@@ -33,7 +33,7 @@ func assertThemeCodepoints(t *testing.T, name, out string) {
 // A change here changes the whole bot's look, so it must be deliberate.
 func TestUICardFrame(t *testing.T) {
 	got := uiCard("STATUS", uiFact("Plan", "Free"), uiFact("Kosong", ""), uiItem("Umum · 7 perintah"))
-	want := "*STATUS*\n- Plan: Free\n- Kosong\n- Umum · 7 perintah"
+	want := "*STATUS*\n- *Plan*: Free\n- *Kosong*\n- Umum · 7 perintah"
 	if got != want {
 		t.Fatalf("card = %q, want %q", got, want)
 	}
@@ -41,8 +41,22 @@ func TestUICardFrame(t *testing.T) {
 	assertFramedCard(t, "card", got)
 }
 
-// TestUICardFramesMultilineRows proves a raw multiline row frames every logical
-// line and a heading is bolded exactly once.
+// TestUICardPreservesStepsAndMultilineCode checks native syntax and code whitespace.
+func TestUICardPreservesStepsAndMultilineCode(t *testing.T) {
+	got := uiCard("Bantuan", uiSteps("langkah satu", "langkah dua"), "```go\n\n  url := \"x\"\n```", "`inline`", "~dibatalkan~", "_miring_", "> kutipan", "https://example.com/a_b")
+	for _, want := range []string{"1. langkah satu", "2. langkah dua", "```go\n\n  url := \"x\"\n```", "`inline`", "~dibatalkan~", "_miring_", "> kutipan", "https://example.com/a_b"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("card %q lost %q", got, want)
+		}
+	}
+	if strings.Contains(got, "- 1. langkah") || strings.Contains(got, "- 2. langkah") || strings.Contains(got, "- url :=") || strings.Contains(got, "- `inline`") || strings.Contains(got, "- ~dibatalkan~") || strings.Contains(got, "- _miring_") || strings.Contains(got, "- > kutipan") {
+		t.Fatalf("ordered, code, or native syntax was changed: %q", got)
+	}
+	if !strings.Contains(got, "```go\n\n  url := \"x\"\n```") {
+		t.Fatalf("fenced code whitespace was not preserved: %q", got)
+	}
+}
+
 func TestUICardFramesMultilineRows(t *testing.T) {
 	got := uiCard("STATUS", "baris satu\nbaris dua")
 	want := "*STATUS*\n- baris satu\n- baris dua"
@@ -55,18 +69,26 @@ func TestUICardFramesMultilineRows(t *testing.T) {
 	assertFramedCard(t, "multiline", got)
 }
 
-// assertFramedCard pins the positive frame contract: a bold heading on the
-// `╭─` line, every body line prefixed `│ `, and a final `╰─`.
+// assertFramedCard checks a bold heading and WhatsApp-native body lines.
 func assertFramedCard(t *testing.T, name, out string) {
 	t.Helper()
+	inCode := false
 	lines := strings.Split(out, "\n")
 	if len(lines) < 2 || !strings.HasPrefix(lines[0], "*") || !strings.HasSuffix(lines[0], "*") || strings.HasPrefix(lines[0], "- ") {
 		t.Fatalf("%s frame header = %q", name, lines[0])
 	}
 	for _, line := range lines[1:] {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inCode = !inCode
+			continue
+		}
+		if line == "" || inCode || isOrderedListLine(line) {
+			continue
+		}
 		native := strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "> ") || strings.HasPrefix(line, "! ") ||
 			strings.HasPrefix(line, "_") || strings.HasPrefix(line, "`") ||
-			(strings.HasPrefix(line, "*") && strings.HasSuffix(line, "*") && len(line) > 2)
+			(strings.HasPrefix(line, "*") && strings.HasSuffix(line, "*") && len(line) > 2) ||
+			(strings.HasPrefix(line, "~") && strings.HasSuffix(line, "~") && len(line) > 2)
 		if !native {
 			t.Fatalf("%s body line %q is not WhatsApp-native", name, line)
 		}
@@ -127,7 +149,7 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 		"- Umum · 1 perintah",
 		"- Grup · 1 perintah",
 		"Pilih kategori di bawah.",
-		"Semua perintah: `!menu all`",
+		"*Semua perintah*: `!menu all`",
 		"daftar atau tombol ga muncul? ketik `!allmenu`",
 	} {
 		if !strings.Contains(summary, want) {
@@ -175,7 +197,7 @@ func TestNormalizedMessagesUseWhatsAppFormatting(t *testing.T) {
 		uiNote("coba lagi bentar ya"),
 		uiBold("objek 1"))
 	for _, want := range []string{
-		"*hasil*", "- nama: Ana", "- pakai `.menu`", "> contoh: `.menu`", "_coba lagi bentar ya_", "*objek 1*",
+		"*hasil*", "- *Nama*: Ana", "- pakai `.menu`", "> contoh: `.menu`", "_coba lagi bentar ya_", "*objek 1*",
 	} {
 		if !strings.Contains(card, want) {
 			t.Fatalf("card %q missing %q", card, want)

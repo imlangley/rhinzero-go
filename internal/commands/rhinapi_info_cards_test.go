@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -53,14 +54,14 @@ func TestRhinAPIInfoNewsAndRadioCardsUseCTAs(t *testing.T) {
 	if newsCards[0].GetHeader().GetImageMessage() == nil {
 		t.Error("news card missing generated header image")
 	}
-	if body := newsCards[0].GetBody().GetText(); !strings.Contains(body, "19 Desember 2026 · Artikel") || !strings.Contains(body, "Ringkasan satu.") {
+	if body := newsCards[0].GetBody().GetText(); !strings.Contains(body, "*Judul Satu*") || !strings.Contains(body, "19 Desember 2026 · Artikel") || !strings.Contains(body, "Ringkasan satu.") {
 		t.Errorf("news card body = %q", body)
 	} else if strings.Contains(body, "https://") {
 		t.Errorf("news card body leaks URL: %q", body)
 	}
 	buttons := infoCarouselCardButtons(t, newsCards[0])
 	if len(buttons) != 1 || buttons[0].GetName() != "cta_url" ||
-		!strings.Contains(buttons[0].GetButtonParamsJSON(), `"display_text":"Baca berita"`) ||
+		!strings.Contains(buttons[0].GetButtonParamsJSON(), `"display_text":"Baca Berita"`) ||
 		!strings.Contains(buttons[0].GetButtonParamsJSON(), `https://example.com/news/1?id=7`) {
 		t.Errorf("news CTA buttons = %v", buttons)
 	}
@@ -82,17 +83,17 @@ func TestRhinAPIInfoNewsAndRadioCardsUseCTAs(t *testing.T) {
 	if radioCards[0].GetHeader().GetImageMessage() == nil {
 		t.Error("radio card missing generated header image")
 	}
-	if body := radioCards[0].GetBody().GetText(); strings.Contains(body, "https://") || !strings.Contains(body, "Codec: AAC") {
+	if body := radioCards[0].GetBody().GetText(); strings.Contains(body, "https://") || !strings.Contains(body, "*Codec*: AAC") {
 		t.Errorf("radio card body = %q", body)
 	}
 	streamButtons := infoCarouselCardButtons(t, radioCards[0])
 	if len(streamButtons) != 1 || !strings.Contains(streamButtons[0].GetButtonParamsJSON(), `https://radio.example/one`) ||
-		!strings.Contains(streamButtons[0].GetButtonParamsJSON(), `"display_text":"Putar radio"`) {
+		!strings.Contains(streamButtons[0].GetButtonParamsJSON(), `"display_text":"Putar Radio"`) {
 		t.Errorf("radio stream CTA = %v", streamButtons)
 	}
 	homeButtons := infoCarouselCardButtons(t, radioCards[1])
 	if len(homeButtons) != 1 || !strings.Contains(homeButtons[0].GetButtonParamsJSON(), `https://radio.example/two`) ||
-		!strings.Contains(homeButtons[0].GetButtonParamsJSON(), `"display_text":"Buka situs"`) {
+		!strings.Contains(homeButtons[0].GetButtonParamsJSON(), `"display_text":"Buka Situs"`) {
 		t.Errorf("radio home CTA = %v", homeButtons)
 	}
 	var combined strings.Builder
@@ -109,30 +110,38 @@ func TestRhinAPIInfoNewsAndRadioCardsUseCTAs(t *testing.T) {
 	assertNoProviderAttribution(t, combined.String())
 }
 
-func TestRhinAPIInfoCardsPreferPickerFallbackForOverflowAndMissingSender(t *testing.T) {
+func TestRhinAPIInfoNewsCachedPickerPreservesAllArticlesAndCTA(t *testing.T) {
 	if _, _, cards, ok := infoNewsCarouselCards(rhinapiInfoData{}); ok || len(cards) != 0 {
 		t.Fatal("empty news data must not build cards")
 	}
-	items := make([]rhinapiInfoItem, 11)
+	items := make([]rhinapiInfoItem, 20)
 	for i := range items {
-		items[i] = rhinapiInfoItem{Title: "Judul", URL: "https://example.com/news"}
+		items[i] = rhinapiInfoItem{Title: fmt.Sprintf("Judul %02d", i+1), URL: "https://example.com/news"}
 	}
 	if _, _, cards, ok := infoNewsCarouselCards(rhinapiInfoData{Items: items}); ok || len(cards) != 0 {
-		t.Fatal("more than 10 news items must keep picker pagination")
+		t.Fatal("20 news items must not be represented as carousel")
 	}
-	title, intro, cards, ok := infoNewsCarouselCards(rhinapiInfoData{Items: items[:1]})
-	if !ok || title != "Berita" || len(cards) != 1 || len(intro) == 0 {
-		t.Fatalf("one news item cards = %q %q %d ok=%v", title, intro, len(cards), ok)
+	if pages := infoNewsArticlePages(rhinapiInfoData{Items: items}); len(pages) != 1 || len(pages[0].Choices) != 20 || pages[0].Choices[0].Title != "Judul 01" || pages[0].Choices[19].Title != "Judul 20" || pages[0].Choices[0].Detail == nil || pages[0].Choices[0].Detail.Body != "*Judul 01*" || len(pages[0].Choices[0].Detail.CTAs) != 1 || pages[0].Choices[0].Detail.CTAs[0].Text != "Baca Berita" || pages[0].Choices[0].Detail.CTAs[0].URL != "https://example.com/news" {
+		t.Fatalf("20-news cached picker = %#v", pages)
 	}
-	if cards[0].CTAURL != "https://example.com/news" {
-		t.Fatalf("one news item CTA = %q", cards[0].CTAURL)
+	items[0].Fields = rhinapiInfoFields{"summary": "Ringkasan yang tersedia"}
+	if pages := infoNewsArticlePages(rhinapiInfoData{Items: items[:1]}); len(pages) != 1 || len(pages[0].Choices) != 0 || pages[0].Body != "*Judul 01*\nRingkasan yang tersedia" {
+		t.Fatalf("one news item detail = %#v", pages)
 	}
-	cards, ok = infoGenericCarouselCards("libur", "Kalender Libur", []string{"- 1 Jan — Libur A", "- 2 Jan — Libur B"})
+	if pages := infoNewsArticlePages(rhinapiInfoData{Items: []rhinapiInfoItem{{Title: "Judul Penuh", URL: "https://example.com/news"}}}); len(pages) != 1 || len(pages[0].Choices) != 0 || pages[0].Body != "*Judul Penuh*" || len(pages[0].CTAs) != 1 || pages[0].CTAs[0].Text != "Baca Berita" || pages[0].CTAs[0].URL != "https://example.com/news" {
+		t.Fatalf("empty summary must omit field, preserve title and CTA: %#v", pages)
+	}
+	if _, _, empty, ok := infoNewsCarouselCards(rhinapiInfoData{Items: []rhinapiInfoItem{{Title: "Tanpa Ringkasan"}, {Title: "Artikel Lain"}}}); !ok || len(empty) != 2 || empty[0].Title != "Tanpa Ringkasan" || empty[0].Body != "*Tanpa Ringkasan*" {
+		t.Fatalf("empty-summary article carousel cards = %#v ok=%v", empty, ok)
+	}
+	cards, ok := infoGenericCarouselCards("libur", "Kalender Libur", []string{"- 1 Jan — Libur A", "- 2 Jan — Libur B"})
 	if !ok || len(cards) != 2 {
-		t.Fatalf("single-line generic cards = %d ok=%v", len(cards), ok)
+		t.Fatalf("single-line generic cards = %#v ok=%v", cards, ok)
 	}
-	if cards[0].Title != "Kalender Libur" || cards[0].Body != "- 1 Jan — Libur A" {
-		t.Fatalf("single-line card lost copyable body: %#v", cards[0])
+	for i, want := range []string{"1 Jan — Libur A", "2 Jan — Libur B"} {
+		if cards[i].Title != want || cards[i].Body != "" {
+			t.Errorf("generic card %d = %#v, want full title %q without duplicate body", i+1, cards[i], want)
+		}
 	}
 }
 
@@ -165,7 +174,7 @@ func TestRhinAPIInfoGenericSectionsBuildCards(t *testing.T) {
 	if cards[0].GetHeader().GetImageMessage() == nil {
 		t.Error("gempa card missing generated header image")
 	}
-	if !strings.Contains(cards[0].GetBody().GetText(), "Magnitudo: 5.1") {
+	if !strings.Contains(cards[0].GetBody().GetText(), "*Magnitudo*: 5.1") {
 		t.Errorf("gempa card body = %q", cards[0].GetBody().GetText())
 	}
 	if err := infoTestCall(t, context.Background(), router, "cuaca", []string{"--adm4", "31.71"}, reply, false); err != nil {

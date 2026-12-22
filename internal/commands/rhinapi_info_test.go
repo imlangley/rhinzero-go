@@ -222,6 +222,8 @@ func TestRhinAPIInfoFlagsJoinFreeText(t *testing.T) {
 		want string
 	}{
 		{"cuaca", []string{"--q", "Jakarta", "Selatan"}, "q", "Jakarta Selatan"},
+		{"Yogyakarta positional", []string{"Yogyakarta"}, "q", "Yogyakarta"},
+		{"multi-word positional", []string{"Kota", "Jakarta", "Selatan"}, "q", "Kota Jakarta Selatan"},
 		{"quran", []string{"--mode", "search", "--q", "hati", "tenang"}, "q", "hati tenang"},
 		{"primbon", []string{"--type", "artinama", "--name", "Budi", "Santoso"}, "name", "Budi Santoso"},
 	}
@@ -233,7 +235,11 @@ func TestRhinAPIInfoFlagsJoinFreeText(t *testing.T) {
 				got = r.URL.Query().Get(tc.key)
 				return rhinAPIJSONResponse(nil, http.StatusOK, `{"data":{"items":[{"title":"ok"}]}}`), nil
 			}))
-			if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), tc.name, tc.args, &pickerTestMessenger{}, false); err != nil {
+			command := tc.name
+			if command == "Yogyakarta positional" || command == "multi-word positional" {
+				command = "cuaca"
+			}
+			if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), command, tc.args, &pickerTestMessenger{}, false); err != nil {
 				t.Fatalf("handler: %v", err)
 			}
 			if got != tc.want {
@@ -287,7 +293,7 @@ func infoArgs(name string) []string {
 	return nil
 }
 
-func TestRhinAPIInfoSharedPickerCachedNavNoRefetch(t *testing.T) {
+func TestRhinAPIInfoSharedPickerFullListCachedDetailNoRefetch(t *testing.T) {
 	var calls atomic.Int32
 	deps := &Deps{}
 	deps.RhinAPIPicker = NewRhinAPIPicker(deps)
@@ -313,24 +319,26 @@ func TestRhinAPIInfoSharedPickerCachedNavNoRefetch(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("initial calls=%d", calls.Load())
 	}
-	if len(sender.sent) == 0 {
-		t.Fatal("no interactive menu sent")
+	if len(sender.sent) != 1 {
+		t.Fatalf("interactive sends = %d, want one full list", len(sender.sent))
 	}
-	var token string
-	for _, id := range pickerQuickIDs(t, sender.sent[0].msg) {
-		if strings.HasPrefix(id, ".rhinapi_pick ") {
-			token = id
-			break
-		}
+	rows := nativeListRowIDs(t, sender.sent[0].msg)
+	if len(rows) != 25 {
+		t.Fatalf("news full list rows = %d, want 25 in one list", len(rows))
 	}
-	if token == "" {
-		t.Fatal("no cached navigation token")
+	if quick := pickerQuickIDs(t, sender.sent[0].msg); len(quick) != 0 {
+		t.Fatalf("news full list quick replies = %v, want no nav", quick)
 	}
 	before := calls.Load()
-	if _, err := pickerTap(t, router, reply, env, token); err != nil {
-		t.Fatalf("tap: %v", err)
+	if _, err := pickerTap(t, router, reply, env, rows[0]); err != nil {
+		t.Fatalf("cached detail tap: %v", err)
 	}
 	if calls.Load() != before {
-		t.Fatalf("tap refetched: %d -> %d", before, calls.Load())
+		t.Fatalf("cached detail refetched: %d -> %d", before, calls.Load())
+	}
+	// A detail without actions/CTAs is body-only: one complete text card, no
+	// second interactive message and no refetch.
+	if len(reply.replies) == 0 || !strings.Contains(reply.replies[len(reply.replies)-1], "Berita A") {
+		t.Fatalf("cached article detail missing: sends=%d replies=%q", len(sender.sent), reply.replies)
 	}
 }

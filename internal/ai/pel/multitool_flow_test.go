@@ -185,7 +185,7 @@ func TestMultiToolRoundTwoSystemRefreshedWithProducedMediaConsumer(t *testing.T)
 	if !strings.Contains(systems[0], "- action_sticker:") {
 		t.Fatalf("planning prompt does not list the newly offered consumer:\n%s", systems[0])
 	}
-	if strings.Count(systems[0], "[AVAILABLE TOOL CAPABILITIES]") != 1 ||
+	if strings.Count("\n"+systems[0], "\n[AVAILABLE TOOL CAPABILITIES]") != 1 ||
 		strings.Count(systems[0], "[TOOLS YOU HAVE") != 1 || !strings.Contains(systems[0], "[TOOL USAGE]") {
 		t.Fatalf("refreshed prompt duplicated or lost its instructions:\n%s", systems[0])
 	}

@@ -148,10 +148,46 @@ func pickerTextIDs(text string) []string {
 	return ids
 }
 
-// TestRhinAPIPickerTenRowsAndCachedPaging covers the 10-row native page, the
-// complete body (not the clamped UI title), and free cached navigation that
-// never invokes the action executor or builds a second session.
-func TestRhinAPIPickerTenRowsAndCachedPaging(t *testing.T) {
+type pickerListRow struct {
+	SecTitle string
+	Badge    string
+	Title    string
+	ID       string
+}
+
+func pickerListRows(t *testing.T, msg *waE2E.Message) []pickerListRow {
+	t.Helper()
+	var out []pickerListRow
+	for _, b := range nativeButtons(t, msg) {
+		if b.GetName() != "single_select" {
+			continue
+		}
+		var params struct {
+			Sections []struct {
+				Title          string `json:"title"`
+				HighlightLabel string `json:"highlight_label"`
+				Rows           []struct {
+					Title string `json:"title"`
+					ID    string `json:"id"`
+				} `json:"rows"`
+			} `json:"sections"`
+		}
+		if err := json.Unmarshal([]byte(b.GetButtonParamsJSON()), &params); err != nil {
+			t.Fatalf("list params: %v", err)
+		}
+		for _, sec := range params.Sections {
+			for _, row := range sec.Rows {
+				out = append(out, pickerListRow{SecTitle: sec.Title, Badge: sec.HighlightLabel, Title: row.Title, ID: row.ID})
+			}
+		}
+	}
+	return out
+}
+
+// TestRhinAPIPickerFullListNoNavigation covers the complete scrollable list:
+// >20 choices from folded pages arrive as ONE message, the complete body is
+// kept, duplicate labels are visibly disambiguated and nothing navigates.
+func TestRhinAPIPickerFullListNoNavigation(t *testing.T) {
 	sender := &pickerTestSender{}
 	msgr := &pickerTestMessenger{}
 	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
@@ -162,77 +198,61 @@ func TestRhinAPIPickerTenRowsAndCachedPaging(t *testing.T) {
 		return nil
 	})
 
-	choices := make([]RhinAPIChoice, 10)
-	for i := range choices {
-		choices[i] = RhinAPIChoice{
-			Title:   fmt.Sprintf("Pilihan %d", i+1),
-			Command: "testop",
-			RawArgs: fmt.Sprintf("arg-%d", i+1),
+	makeChoices := func(prefix string, n int) []RhinAPIChoice {
+		out := make([]RhinAPIChoice, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, RhinAPIChoice{Title: fmt.Sprintf("%s %02d", prefix, i+1), Command: "testop", RawArgs: fmt.Sprintf("arg-%s-%d", prefix, i+1)})
 		}
+		return out
 	}
-	body := "ISI HALAMAN PERTAMA LENGKAP: " + strings.Repeat("isi ", 59) + "isi"
+	first := makeChoices("Opsi", 13)
+	first = append(first, RhinAPIChoice{Title: "Opsi 01", Command: "testop", RawArgs: "dup"})
+	body1 := "ISI PERTAMA LENGKAP: " + strings.Repeat("isi ", 10) + "isi"
 	title := strings.Repeat("JUDUL PANJANG ", 10)
 	pages := []RhinAPIPage{
-		{Body: body, Choices: choices},
-		{Body: "HALAMAN KEDUA LENGKAP"},
+		{Body: body1, Choices: first},
+		{Body: "ISI KEDUA LENGKAP", Choices: makeChoices("Lain", 12)},
 	}
 	ctx := context.Background()
 	if err := p.Show(ctx, pickerCC(userJID, userJID, msgr), title, pages); err != nil {
-		t.Fatalf("Show page 1: %v", err)
+		t.Fatalf("Show: %v", err)
 	}
 	if len(sender.sent) != 1 {
-		t.Fatalf("page 1 sends = %d, want 1", len(sender.sent))
+		t.Fatalf("full list sends = %d, want 1", len(sender.sent))
 	}
-	page1 := sender.sent[0].msg
-	if got := nativeBody(t, page1); got != body {
-		t.Fatalf("page 1 body changed/truncated:\n got: %q\nwant: %q", got, body)
+	msg := sender.sent[0].msg
+	if got := nativeBody(t, msg); !strings.HasPrefix(got, body1+"\n\nISI KEDUA LENGKAP") || !strings.Contains(got, "Pilihan Lengkap") {
+		t.Fatalf("body mismatch/legend missing: %q", got)
 	}
-	rows := nativeListRowIDs(t, page1)
-	if len(rows) != 10 {
-		t.Fatalf("page 1 rows = %d, want 10", len(rows))
+	rows := pickerListRows(t, msg)
+	if len(rows) != 26 {
+		t.Fatalf("rows = %d, want 26", len(rows))
 	}
-	quick := pickerQuickIDs(t, page1)
-	if len(quick) != 1 {
-		t.Fatalf("page 1 quick replies = %v, want only next", quick)
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.Badge != "" {
+			t.Fatalf("generic row %q carries badge %q", row.Title, row.Badge)
+		}
+		if strings.Contains(row.Title, "Berikutnya") || strings.Contains(row.Title, "Sebelumnya") || row.Title == "Halaman" {
+			t.Fatalf("navigation row leaked: %q", row.Title)
+		}
+		if seen[row.Title] {
+			t.Fatalf("duplicate visible row title: %q", row.Title)
+		}
+		seen[row.Title] = true
+	}
+	if quick := pickerQuickIDs(t, msg); len(quick) != 0 {
+		t.Fatalf("full list quick replies = %v, want none", quick)
 	}
 	sessions, tokens, _ := pickerCounts(p)
-	if sessions != 1 {
-		t.Fatalf("sessions after page 1 = %d, want 1", sessions)
+	if sessions != 1 || tokens != len(rows) {
+		t.Fatalf("store sessions=%d tokens=%d, want 1/%d", sessions, tokens, len(rows))
 	}
-	beforeTokens := tokens
-
-	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), quick[0]); err != nil {
-		t.Fatalf("tap next: %v", err)
+	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[len(rows)-1].ID); err != nil {
+		t.Fatalf("last row tap: %v", err)
 	}
-	if len(sender.sent) != 2 {
-		t.Fatalf("after next sends = %d, want 2", len(sender.sent))
-	}
-	page2 := sender.sent[1].msg
-	if got := nativeBody(t, page2); got != "HALAMAN KEDUA LENGKAP" {
-		t.Fatalf("page 2 body = %q, want cached page 2", got)
-	}
-	quick2 := pickerQuickIDs(t, page2)
-	if len(quick2) != 1 {
-		t.Fatalf("page 2 quick replies = %v, want only prev", quick2)
-	}
-	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), quick2[0]); err != nil {
-		t.Fatalf("tap prev: %v", err)
-	}
-	if len(sender.sent) != 3 {
-		t.Fatalf("after prev sends = %d, want 3", len(sender.sent))
-	}
-	if got := nativeBody(t, sender.sent[2].msg); got != body {
-		t.Fatalf("returned page 1 body mismatch: %q", got)
-	}
-	if got := len(nativeListRowIDs(t, sender.sent[2].msg)); got != 10 {
-		t.Fatalf("returned page 1 rows = %d, want 10", got)
-	}
-	if execCalls != 0 {
-		t.Fatalf("navigation invoked executor %d times, want 0", execCalls)
-	}
-	sessions, tokens, _ = pickerCounts(p)
-	if sessions != 1 || tokens != beforeTokens {
-		t.Fatalf("navigation changed store: sessions=%d tokens=%d, want 1/%d", sessions, tokens, beforeTokens)
+	if execCalls != 1 {
+		t.Fatalf("last row tap invoked executor %d times, want 1", execCalls)
 	}
 }
 
@@ -487,8 +507,8 @@ func TestRhinAPIPickerAmbigSendNoFallbackDropsState(t *testing.T) {
 }
 
 // TestRhinAPIPickerMissingSenderFallbackComplete proves the pre-send fallback
-// carries the whole body, every current choice and navigation in command
-// syntax, and that those ids still work (free navigation, one-shot action).
+// carries the whole folded body and every choice in command syntax, and that
+// those ids still work (one-shot action). There is no navigation to carry.
 func TestRhinAPIPickerMissingSenderFallbackComplete(t *testing.T) {
 	msgr := &pickerTestMessenger{}
 	p := NewRhinAPIPicker(&Deps{})
@@ -513,24 +533,15 @@ func TestRhinAPIPickerMissingSenderFallbackComplete(t *testing.T) {
 		t.Fatalf("fallback replies = %d, want 1", len(msgr.replies))
 	}
 	text := msgr.replies[0]
-	if !strings.Contains(text, body1) {
+	if !strings.Contains(text, body1) || !strings.Contains(text, "BADAN KEDUA LENGKAP") {
 		t.Fatalf("fallback missing complete body: %q", text)
 	}
 	if !strings.Contains(text, "Aksi") {
 		t.Fatalf("fallback missing choice label: %q", text)
 	}
 	ids := pickerTextIDs(text)
-	if len(ids) != 2 {
-		t.Fatalf("fallback ids = %v, want choice + next", ids)
-	}
-	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), ids[1]); err != nil {
-		t.Fatalf("tap fallback next: %v", err)
-	}
-	if len(msgr.replies) != 2 || !strings.Contains(msgr.replies[1], "BADAN KEDUA LENGKAP") {
-		t.Fatalf("fallback next reply = %v", msgr.replies)
-	}
-	if calls != 0 {
-		t.Fatalf("fallback navigation invoked executor %d times", calls)
+	if len(ids) != 1 {
+		t.Fatalf("fallback ids = %v, want only the choice", ids)
 	}
 	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), ids[0]); err != nil {
 		t.Fatalf("tap fallback action: %v", err)
@@ -538,7 +549,7 @@ func TestRhinAPIPickerMissingSenderFallbackComplete(t *testing.T) {
 	if calls != 1 || gotInv.Command != "testop" || gotInv.RawArgs != "x" {
 		t.Fatalf("fallback action calls=%d inv=%+v, want 1 testop/x", calls, gotInv)
 	}
-	if len(msgr.replies) != 2 {
+	if len(msgr.replies) != 1 {
 		t.Fatalf("fallback action added replies: %v", msgr.replies)
 	}
 }
@@ -580,8 +591,10 @@ func TestRhinAPIPickerNoChoicesSinglePageText(t *testing.T) {
 	}
 }
 
-// TestRhinAPIPickerRejectsOversizePayload proves no silent truncation: 11
-// choices, a >8000-rune body and >100 pages are refused before state/send.
+// TestRhinAPIPickerRejectsOversizePayload proves no silent truncation: ordinary
+// full-list choices (25) are accepted, while an oversized single body, too many
+// choices, mixed Jump/action kinds and an excess input chunk slice are refused
+// before state/send.
 func TestRhinAPIPickerRejectsOversizePayload(t *testing.T) {
 	sender := &pickerTestSender{}
 	msgr := &pickerTestMessenger{}
@@ -589,26 +602,119 @@ func TestRhinAPIPickerRejectsOversizePayload(t *testing.T) {
 	ctx := context.Background()
 	cc := pickerCC(userJID, userJID, msgr)
 
-	choices11 := make([]RhinAPIChoice, rhinapiPickMaxChoices+1)
-	for i := range choices11 {
-		choices11[i] = RhinAPIChoice{Title: fmt.Sprintf("C%d", i+1), Command: "testop"}
+	choicesFull := make([]RhinAPIChoice, 25)
+	for i := range choicesFull {
+		choicesFull[i] = RhinAPIChoice{Title: fmt.Sprintf("C%d", i+1), Command: "testop"}
 	}
-	pickerRequireUsage(t, p.Offer(ctx, cc, "J", "BODY", choices11), "11 choices")
+	if err := p.Offer(ctx, cc, "J", "BODY", choicesFull); err != nil {
+		t.Fatalf("full choices: %v", err)
+	}
+	if len(sender.sent) != 1 || len(pickerListRows(t, sender.sent[0].msg)) != len(choicesFull) {
+		t.Fatalf("full-choice offer was not one full list")
+	}
+	sender.sent = nil
+	msgr.replies = nil
+	p2 := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	cc2 := pickerCC(userJID, userJID, msgr)
 
 	oversizeBody := strings.Repeat("a", rhinapiPickMaxBody+1)
-	pickerRequireUsage(t, p.Offer(ctx, cc, "J", oversizeBody, nil), "oversize body")
+	pickerRequireUsage(t, p2.Offer(ctx, cc2, "J", oversizeBody, nil), "oversize body")
+
+	tooManyChoices := make([]RhinAPIChoice, rhinapiPickMaxChoices+1)
+	for i := range tooManyChoices {
+		tooManyChoices[i] = RhinAPIChoice{Title: fmt.Sprintf("C%d", i+1), Command: "testop"}
+	}
+	pickerRequireUsage(t, p2.Offer(ctx, cc2, "J", "BODY", tooManyChoices), "too many choices")
+
+	mixedJump := []RhinAPIPage{
+		{Body: "A", Choices: []RhinAPIChoice{{Title: "Lompat", Jump: 2, Command: "testop"}}},
+		{Body: "B"},
+	}
+	pickerRequireUsage(t, p2.Show(ctx, cc2, "J", mixedJump), "mixed jump/action")
 
 	tooManyPages := make([]RhinAPIPage, rhinapiPickMaxPages+1)
 	for i := range tooManyPages {
 		tooManyPages[i] = RhinAPIPage{Body: "x"}
 	}
-	pickerRequireUsage(t, p.Show(ctx, cc, "J", tooManyPages), "101 pages")
+	pickerRequireUsage(t, p2.Show(ctx, cc2, "J", tooManyPages), "excess input chunks")
 
 	if len(sender.sent) != 0 || len(msgr.replies) != 0 {
 		t.Fatalf("rejected payload sent something: interactive=%d text=%d", len(sender.sent), len(msgr.replies))
 	}
-	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+	if s, tok, b := pickerCounts(p2); s != 0 || tok != 0 || b != 0 {
 		t.Fatalf("rejected payload left state: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+}
+
+// TestRhinAPIPickerAggregateBudgetRejectedBeforeSend proves an oversized
+// aggregate payload (tokens + stored text over the existing 2 MiB budget) is
+// refused before any token mint or send, even when each page/row is otherwise
+// within the native bounds.
+func TestRhinAPIPickerAggregateBudgetRejectedBeforeSend(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	cc := pickerCC(userJID, userJID, msgr)
+	raw := strings.Repeat("r", rhinapiPickMaxRawArgs)
+	pad := strings.Repeat("t", 120)
+	choices := make([]RhinAPIChoice, rhinapiPickMaxChoices)
+	for i := range choices {
+		choices[i] = RhinAPIChoice{
+			Title:   fmt.Sprintf("%s-%03d", pad, i),
+			Command: "testop",
+			RawArgs: raw,
+		}
+	}
+	pickerRequireUsage(t, p.Offer(context.Background(), cc, "J", "BODY", choices), "aggregate budget")
+	if len(sender.sent) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("aggregate oversize sent something: interactive=%d text=%d", len(sender.sent), len(msgr.replies))
+	}
+	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+		t.Fatalf("aggregate oversize left state: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+}
+
+// TestRhinAPIPickerDetailBudgetRejectedBeforeSend proves nested cached-detail
+// actions cannot explode allocation/token minting past the same 2 MiB budget.
+func TestRhinAPIPickerDetailBudgetRejectedBeforeSend(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	cc := pickerCC(userJID, userJID, msgr)
+	raw := strings.Repeat("r", rhinapiPickMaxRawArgs)
+	actions := make([]RhinAPIChoice, 50)
+	for i := range actions {
+		actions[i] = RhinAPIChoice{Title: "A", Command: "testop", RawArgs: raw}
+	}
+	detail := &RhinAPIDetail{Body: "DETAIL", Choices: actions}
+	choices := make([]RhinAPIChoice, 20)
+	for i := range choices {
+		choices[i] = RhinAPIChoice{Title: fmt.Sprintf("D%02d", i), Detail: detail}
+	}
+	pickerRequireUsage(t, p.Offer(context.Background(), cc, "J", "BODY", choices), "detail budget")
+	if len(sender.sent) != 0 || len(msgr.replies) != 0 {
+		t.Fatalf("detail oversize sent something: interactive=%d text=%d", len(sender.sent), len(msgr.replies))
+	}
+	if s, tok, b := pickerCounts(p); s != 0 || tok != 0 || b != 0 {
+		t.Fatalf("detail oversize left state: sessions=%d tokens=%d bytes=%d", s, tok, b)
+	}
+}
+
+// TestRhinAPIPickerFullListBoundaryAccepted keeps the exact 500-row native
+// payload bound usable as one full scrollable list.
+func TestRhinAPIPickerFullListBoundaryAccepted(t *testing.T) {
+	sender := &pickerTestSender{}
+	msgr := &pickerTestMessenger{}
+	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
+	choices := make([]RhinAPIChoice, rhinapiPickMaxChoices)
+	for i := range choices {
+		choices[i] = RhinAPIChoice{Title: fmt.Sprintf("C%d", i+1), Command: "testop"}
+	}
+	if err := p.Offer(context.Background(), pickerCC(userJID, userJID, msgr), "J", "BODY", choices); err != nil {
+		t.Fatalf("boundary full list: %v", err)
+	}
+	if len(sender.sent) != 1 || len(pickerListRows(t, sender.sent[0].msg)) != rhinapiPickMaxChoices {
+		t.Fatalf("boundary list was not one %d-row native list", rhinapiPickMaxChoices)
 	}
 }
 
@@ -617,13 +723,13 @@ func TestRhinAPIPickerRejectsOversizePayload(t *testing.T) {
 func TestRhinAPIPickerSessionAndByteCapsReclaim(t *testing.T) {
 	ctx := context.Background()
 
-	// Session cap: 128 tiny 2-page documents fit; #129 is refused until expiry
+	// Session cap: 128 tiny folded menus fit; #129 is refused until expiry
 	// reclaims the store.
 	sender := &pickerTestSender{}
 	msgr := &pickerTestMessenger{}
 	p := NewRhinAPIPicker(&Deps{InteractiveSender: sender})
 	cc := pickerCC(userJID, userJID, msgr)
-	tinyPages := []RhinAPIPage{{Body: "A"}, {Body: "B"}}
+	tinyPages := []RhinAPIPage{{Body: "A", Choices: []RhinAPIChoice{{Title: "Satu", Command: "testop"}}}, {Body: "B"}}
 	for i := 0; i < rhinapiPickMaxSessions; i++ {
 		if err := p.Show(ctx, cc, "CAP", tinyPages); err != nil {
 			t.Fatalf("session %d: %v", i+1, err)
@@ -644,17 +750,19 @@ func TestRhinAPIPickerSessionAndByteCapsReclaim(t *testing.T) {
 		t.Fatalf("sessions after reclaim = %d, want 1", s)
 	}
 
-	// Byte cap: ~800 KiB per 100-page document, so the third offer exceeds 2 MiB
-	// and is refused; after lazy expiry the byte counter is freed for a new one.
+	// Byte cap: large choices make each folded session ~1 MiB, so the third
+	// offer exceeds 2 MiB and is refused; expiry frees the byte counter.
 	bigSender := &pickerTestSender{}
 	bigMsgr := &pickerTestMessenger{}
 	bp := NewRhinAPIPicker(&Deps{InteractiveSender: bigSender})
 	bcc := pickerCC(userJID, userJID, bigMsgr)
-	bigBody := strings.Repeat("b", rhinapiPickMaxBody)
-	bigPages := make([]RhinAPIPage, rhinapiPickMaxPages)
-	for i := range bigPages {
-		bigPages[i] = RhinAPIPage{Body: bigBody}
+	bigChoices := make([]RhinAPIChoice, 240)
+	bigRaw := strings.Repeat("r", rhinapiPickMaxRawArgs-96)
+	for i := range bigChoices {
+		bigChoices[i] = RhinAPIChoice{Title: fmt.Sprintf("C%d", i+1), Command: "testop", RawArgs: bigRaw}
 	}
+	bigBody := strings.Repeat("b", rhinapiPickMaxBody)
+	bigPages := []RhinAPIPage{{Body: bigBody, Choices: bigChoices}}
 	for i := 0; i < 2; i++ {
 		if err := bp.Show(ctx, bcc, "CAP", bigPages); err != nil {
 			t.Fatalf("big session %d: %v", i+1, err)
@@ -673,8 +781,8 @@ func TestRhinAPIPickerSessionAndByteCapsReclaim(t *testing.T) {
 		t.Fatalf("small offer after byte expiry: %v", err)
 	}
 	s, tok, b := pickerCounts(bp)
-	if s != 1 || tok != 2 {
-		t.Fatalf("after byte reclaim sessions=%d tokens=%d, want 1/2", s, tok)
+	if s != 1 || tok != 1 {
+		t.Fatalf("after byte reclaim sessions=%d tokens=%d, want 1/1", s, tok)
 	}
 	if b >= len(bigBody) {
 		t.Fatalf("byte counter not reclaimed: %d, want well below %d", b, len(bigBody))

@@ -124,11 +124,12 @@ func rhinapiProfileBuildCards(target rhinapiStalkTarget, profile rhinapiResearch
 			}
 			cards := make([]rhinapiCard, 0, min(len(media), rhinapiCardMaxCards))
 			first := rhinapiCard{
-				Title:     strings.TrimSpace(sections[0].Title),
-				Body:      body,
-				CTAURL:    sections[0].CTAURL,
-				CTALabel:  sections[0].CTALabel,
-				MediaURLs: append([]string(nil), media[0].URLs...),
+				Title:      strings.TrimSpace(sections[0].Title),
+				profileFit: true,
+				Body:       body,
+				CTAURL:     sections[0].CTAURL,
+				CTALabel:   sections[0].CTALabel,
+				MediaURLs:  append([]string(nil), media[0].URLs...),
 			}
 			cards = append(cards, first)
 			for _, item := range media[1:] {
@@ -136,9 +137,10 @@ func rhinapiProfileBuildCards(target rhinapiStalkTarget, profile rhinapiResearch
 					break
 				}
 				cards = append(cards, rhinapiCard{
-					Title:     item.Label,
-					MediaURLs: append([]string(nil), item.URLs...),
-					mediaOnly: true,
+					Title:      item.Label,
+					MediaURLs:  append([]string(nil), item.URLs...),
+					mediaOnly:  true,
+					profileFit: true,
 				})
 			}
 			return cards, sections
@@ -155,7 +157,7 @@ func rhinapiProfileBuildCards(target rhinapiStalkTarget, profile rhinapiResearch
 			if len(chunks) > 1 {
 				title = fmt.Sprintf("%s %d/%d", title, i+1, len(chunks))
 			}
-			card := rhinapiCard{Title: title, Body: chunk}
+			card := rhinapiCard{Title: title, Body: chunk, profileFit: i == 0 && len(media) > 0}
 			if i == 0 {
 				card.CTAURL = section.CTAURL
 				card.CTALabel = section.CTALabel
@@ -164,6 +166,7 @@ func rhinapiProfileBuildCards(target rhinapiStalkTarget, profile rhinapiResearch
 		}
 	}
 	if len(media) > 0 && len(cards) > 0 {
+		cards[0].profileFit = true
 		cards[0].MediaURLs = append([]string(nil), media[0].URLs...)
 		media = media[1:]
 	}

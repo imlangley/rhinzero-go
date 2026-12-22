@@ -14,8 +14,9 @@ import (
 // listPayload decodes the single_select button params of a built list message.
 type listPayload struct {
 	Sections []struct {
-		Title string `json:"title"`
-		Rows  []struct {
+		Title          string `json:"title"`
+		HighlightLabel string `json:"highlight_label"`
+		Rows           []struct {
 			Title       string  `json:"title"`
 			Description *string `json:"description"`
 			ID          string  `json:"id"`

@@ -17,12 +17,12 @@ const (
 // resultCardFact formats one fact as a native WhatsApp bullet; non-fact prose
 // is preserved verbatim.
 func resultCardFact(label, value string) string {
-	label = strings.TrimSpace(label)
+	label = resultCardLabel(label)
 	value = strings.TrimSpace(value)
 	if label == "" || value == "" {
 		return ""
 	}
-	return "- " + label + ": " + value
+	return "- *" + label + "*: " + value
 }
 
 func resultCardLabel(label string) string {

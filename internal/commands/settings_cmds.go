@@ -219,13 +219,18 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 				"pengaturan bot belum siap, konfigurasinya belum dimuat. bentar ya.")
 		}
 		args := cc.Envelope.Args
-		if len(args) == 0 {
-			return dp.sendSetHub(ctx, cc, 1)
-		}
-		if len(args) == 1 {
-			if page, ok := parseListPageArg(args[0]); ok {
-				return dp.sendSetHub(ctx, cc, page)
+		// Legacy --page tokens are ignored: the settings hub is one full list.
+		if len(args) > 0 {
+			kept := make([]string, 0, len(args))
+			for _, a := range args {
+				if !strings.HasPrefix(strings.TrimSpace(a), "--page=") {
+					kept = append(kept, a)
+				}
 			}
+			args = kept
+		}
+		if len(args) == 0 {
+			return dp.sendSetHub(ctx, cc)
 		}
 		key := strings.ToLower(args[0])
 		val := ""
@@ -451,67 +456,22 @@ func (dp *Deps) deliverSettingCard(ctx context.Context, cc *dispatch.CommandCont
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 }
 
-type setHubSection struct {
-	title string
-	rows  []interactive.ListRow
-}
-
-// paginateSetHubSections packs whole categories into list pages. A hub that
-// already fits one list stays on one page; a larger hub pages 8 content rows
-// so two navigation rows still keep the total within listMaxRows.
-func paginateSetHubSections(sections []setHubSection) [][]setHubSection {
-	total := 0
-	for _, sec := range sections {
-		total += len(sec.rows)
-	}
-	if total <= listMaxRows {
-		if len(sections) == 0 {
-			return [][]setHubSection{{}}
-		}
-		return [][]setHubSection{sections}
-	}
-	pages := make([][]setHubSection, 0, listPageCount(total, listPageRows))
-	var cur []setHubSection
-	used := 0
-	flush := func() {
-		if len(cur) == 0 {
-			return
-		}
-		pages = append(pages, cur)
-		cur = nil
-		used = 0
-	}
-	for _, sec := range sections {
-		for start := 0; start < len(sec.rows); start += listPageRows {
-			end := min(start+listPageRows, len(sec.rows))
-			chunk := setHubSection{title: sec.title, rows: sec.rows[start:end]}
-			if used+len(chunk.rows) > listPageRows {
-				flush()
-			}
-			cur = append(cur, chunk)
-			used += len(chunk.rows)
-		}
-	}
-	flush()
-	if len(pages) == 0 {
-		pages = [][]setHubSection{{}}
-	}
-	return pages
-}
-
-func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext, requestedPage int) error {
+// sendSetHub sends the ONE full settings hub list: every category keeps its
+// logical section title and ALL of its rows in one scrollable list, with no
+// pages or navigation rows. Category sections carry no highlight badge: a
+// badge renders on the section's first row, so a grouped multi-row section has
+// no row-owned value to describe there.
+func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	sections := make([]setHubSection, 0, len(setHubCategories))
+	sections := make([]interactive.ListSection, 0, len(setHubCategories))
 	for _, cat := range setHubCategories {
 		catRows := dp.setCategoryRows(cat, cfg, prefix, true)
 		if len(catRows) == 0 {
 			continue
 		}
-		sections = append(sections, setHubSection{title: cat.title, rows: catRows})
+		sections = append(sections, interactive.ListSection{Title: cat.title, Rows: catRows})
 	}
-	pages := paginateSetHubSections(sections)
-	page := clampListPage(requestedPage, len(pages))
 	rows := make([]string, 0, len(liveSettingOptions)+4)
 	for _, option := range liveSettingOptions {
 		rows = append(rows, uiFact(option.label, option.get(cfg)))
@@ -521,44 +481,12 @@ func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext, req
 			rows = append(rows, uiFact(label, value))
 		}
 	}
-	note := "pilih kategori di bawah."
-	if len(pages) > 1 {
-		note = fmt.Sprintf("pilih kategori di bawah (halaman %d/%d).", page, len(pages))
-	}
 	text := uiJoin(
 		uiCard("PENGATURAN", rows...),
-		uiNote(note),
+		uiNote("pilih kategori di bawah."),
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
-		out := make([]interactive.ListSection, 0, len(pages[page-1])+1)
-		for _, sec := range pages[page-1] {
-			out = append(out, interactive.ListSection{
-				Title:          sec.title,
-				HighlightLabel: fmt.Sprintf("%d ITEM", len(sec.rows)),
-				Rows:           sec.rows,
-			})
-		}
-		nav := make([]interactive.ListRow, 0, 2)
-		if page > 1 {
-			nav = append(nav, interactive.ListRow{
-				Title: listRowTitle(fmt.Sprintf("Sebelumnya · %d/%d", page-1, len(pages))),
-				RowID: fmt.Sprintf("%sset --page=%d", prefix, page-1),
-			})
-		}
-		if page < len(pages) {
-			nav = append(nav, interactive.ListRow{
-				Title: listRowTitle(fmt.Sprintf("Berikutnya · %d/%d", page+1, len(pages))),
-				RowID: fmt.Sprintf("%sset --page=%d", prefix, page+1),
-			})
-		}
-		if len(nav) > 0 {
-			out = append(out, interactive.ListSection{
-				Title:          "Halaman",
-				HighlightLabel: fmt.Sprintf("%d/%d", page, len(pages)),
-				Rows:           nav,
-			})
-		}
-		return interactive.BuildListMessage("Pengaturan bot", text, "Menu", dp.botDisplayName(), out)
+		return interactive.BuildListMessage("Pengaturan bot", text, "Menu", dp.botDisplayName(), sections)
 	})
 }
 
@@ -587,7 +515,7 @@ func (dp *Deps) sendSetCategory(ctx context.Context, cc *dispatch.CommandContext
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		return interactive.BuildListMessage(cat.title, text, "Menu", dp.botDisplayName(),
-			[]interactive.ListSection{{Title: cat.title, HighlightLabel: fmt.Sprintf("%d ITEM", len(rows)), Rows: dp.setCategoryRows(cat, cfg, prefix, false)}})
+			[]interactive.ListSection{{Title: cat.title, Rows: dp.setCategoryRows(cat, cfg, prefix, false)}})
 	})
 }
 
@@ -754,8 +682,8 @@ func (dp *Deps) sendEphemeralHub(ctx context.Context, cc *dispatch.CommandContex
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		sections := []interactive.ListSection{
-			{Title: "Grup", HighlightLabel: "GRUP", Rows: []interactive.ListRow{{Title: "Nyalakan grup", RowID: prefix + "set ephemeral group-on"}, {Title: "Matikan grup", RowID: prefix + "set ephemeral group-off"}}},
-			{Title: "Privat", HighlightLabel: "PRIBADI", Rows: []interactive.ListRow{{Title: "Nyalakan privat", RowID: prefix + "set ephemeral priv-on"}, {Title: "Matikan privat", RowID: prefix + "set ephemeral priv-off"}}},
+			{Title: "Grup", Rows: []interactive.ListRow{{Title: "Nyalakan grup", RowID: prefix + "set ephemeral group-on"}, {Title: "Matikan grup", RowID: prefix + "set ephemeral group-off"}}},
+			{Title: "Privat", Rows: []interactive.ListRow{{Title: "Nyalakan privat", RowID: prefix + "set ephemeral priv-on"}, {Title: "Matikan privat", RowID: prefix + "set ephemeral priv-off"}}},
 			{Title: "Semua chat", Rows: []interactive.ListRow{{Title: "Nyalakan semua", RowID: prefix + "set ephemeral on"}, {Title: "Matikan semua", RowID: prefix + "set ephemeral off"}}},
 		}
 		return interactive.BuildListMessage("Pesan sementara", text, "Menu", dp.botDisplayName(), sections)

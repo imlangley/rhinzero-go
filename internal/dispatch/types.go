@@ -164,7 +164,11 @@ type RouteSpec struct {
 	// trimmed RawArgs word (case-insensitive); "" matches a no-argument
 	// trigger. A charged fetch must never opt in by prefix — list only its
 	// exact no-fetch words. A caller-supplied cost override still wins.
-	FreeMenuArgs    []string
+	FreeMenuArgs []string
+	// Usage lists exact invocation shapes owned by the handler, e.g.
+	// "{c}remind 1m tes". {c} is replaced with the live invoke prefix. It is
+	// display-only metadata for capability tutorials; it never changes dispatch.
+	Usage           []string
 	RateLimitPerMin int // 0 = unlimited
 	Handler         HandlerFunc
 }

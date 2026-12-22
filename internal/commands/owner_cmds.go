@@ -24,9 +24,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -46,6 +48,10 @@ const listPageSize = 20
 
 // maxListOffset caps paging so a single command can never walk the whole DB.
 const maxListOffset = 10_000
+
+// listUserTextMaxRunes bounds one complete .listuser text reply. Above it the
+// command reports the full list is too large instead of sending a cropped list.
+const listUserTextMaxRunes = 30_000
 
 // affinityTiers is the owner-facing tier ladder in rank order (v1
 // AFFINITY_TIERS keys). soulbound is listed last: it is grantable only to a
@@ -544,7 +550,7 @@ func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
 	const perTierLimit = 25
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		var b strings.Builder
-		b.WriteString(" AFFINITY LIST\n")
+		b.WriteString(uiBold("Affinity List") + "\n")
 		total := 0
 		for _, t := range affinityTiers {
 			users, err := d.DB.ListProfilesByAffinity(ctx, t.Key, perTierLimit)
@@ -557,7 +563,11 @@ func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
 			total += len(users)
 			fmt.Fprintf(&b, "\n%s (%d)\n", t.Label, len(users))
 			for _, u := range users {
-				fmt.Fprintf(&b, "- %s\n", ownerListDisplay(u.JID))
+				ident, err := d.listUserIdentity(ctx, u)
+				if err != nil {
+					return fmt.Errorf("affinitylist: %w", err)
+				}
+				fmt.Fprintf(&b, "- %s\n", ident)
 			}
 			if len(users) == perTierLimit {
 				fmt.Fprintf(&b, "  ... maksimal %d per tier\n", perTierLimit)
@@ -597,8 +607,8 @@ func (d *Deps) resetCreditCmd() dispatch.HandlerFunc {
 
 // ── .listuser ──────────────────────────────────────────────────────────────
 
-// listUserMode reads the v1 substring mode (owner.js:2190-2197). "all" keeps
-// the Go paged listing. Premium is recognized only to report that no Go state
+// listUserMode reads the v1 substring mode (owner.js:2190-2197). "all" is the
+// complete Go listing. Premium is recognized only to report that no Go state
 // proves v1's time-boxed premium grant; it is never synthesized from a plan.
 func listUserMode(args []string) (string, bool) {
 	if len(args) == 0 {
@@ -621,58 +631,187 @@ func listUserMode(args []string) (string, bool) {
 func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		args := cc.Envelope.Args
-		mode, known := listUserMode(args)
 		if len(args) > 0 && isDigits(args[0]) {
-			mode, known = "all", true // numeric first arg is always a page number
+			return d.listUserPage(ctx, cc, args[0])
 		}
+		mode, known := listUserMode(args)
 		if !known {
 			return replyText(ctx, cc, "mode listuser ga dikenal.\npilihan: afk, premium, banned.\n\nnomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser", menuPrefix(cc.Envelope.Prefix)))
 		}
 		if mode != "all" {
 			return d.listUserByMode(ctx, cc, mode)
 		}
-		maxPage := maxListOffset/listPageSize + 1
-		page := 1
-		if len(cc.Envelope.Args) > 0 {
-			n, err := strconv.Atoi(cc.Envelope.Args[0])
-			if err != nil || n < 1 {
-				return replyText(ctx, cc, "nomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser", menuPrefix(cc.Envelope.Prefix)))
+		return d.listUserComplete(ctx, cc)
+	}
+}
+
+// listUserIdentity renders one owner-only profile identity. A phone keeps its
+// full verified number (the explicit .listuser exception; never masked). A LID
+// stays opaque: use a stored PN mapping when available, else a trustworthy
+// persisted name, and always the full raw LID JID so distinct unresolved LIDs
+// remain traceable. No network lookup and no PN derived from LID digits.
+func (d *Deps) listUserIdentity(ctx context.Context, u store.Profile) (string, error) {
+	jid := mention.Canonical(u.JID)
+	switch {
+	case strings.HasSuffix(jid, "@s.whatsapp.net"):
+		return strings.SplitN(jid, "@", 2)[0], nil
+	case strings.HasSuffix(jid, "@lid"):
+		phone := ""
+		if pn := phoneJID(u.LID); pn != "" {
+			phone = displayNumber(pn)
+		}
+		if phone == "" && d != nil && d.DB != nil {
+			var mapped string
+			// Stored v1 PN/LID mapping; missing or ambiguous rows never resolve.
+			err := d.DB.QueryRowContext(ctx,
+				`SELECT CASE WHEN COUNT(DISTINCT jid) = 1 THEN MIN(jid) ELSE '' END
+				 FROM user_profiles WHERE lid = ?`, jid).Scan(&mapped)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return "", ctxErr
+				}
+				return "", fmt.Errorf("listuser lid mapping: %w", err)
 			}
-			page = n
+			if pn := phoneJID(mapped); pn != "" {
+				phone = displayNumber(pn)
+			}
 		}
-		// Bounded BEFORE the multiply: a huge page must never wrap (page-1)*size
-		// into a small offset and silently read page 1 again.
-		if page > maxPage {
-			return replyText(ctx, cc, fmt.Sprintf("halaman kegedean, maksimal halaman %d.", maxPage))
+		if phone != "" {
+			return phone + " · ID WhatsApp (LID): " + uiCommand(jid), nil
 		}
-		offset := (page - 1) * listPageSize
-		total, err := d.DB.CountProfiles(ctx)
-		if err != nil {
-			return fmt.Errorf("listuser count: %w", err)
+		if name := d.listUserPersistedName(ctx, jid, u.PushName); name != "" {
+			return name + " · ID WhatsApp (LID): " + uiCommand(jid), nil
 		}
-		users, err := d.DB.ListProfilesPage(ctx, listPageSize, offset)
+		return "ID WhatsApp (LID): " + uiCommand(jid), nil
+	default:
+		raw := strings.TrimSpace(u.JID)
+		if raw == "" {
+			raw = strings.TrimSpace(u.LID)
+		}
+		if raw == "" {
+			return "-", nil
+		}
+		return "ID WhatsApp: " + uiCommand(raw), nil
+	}
+}
+
+func (d *Deps) listUserPersistedName(ctx context.Context, jid, raw string) string {
+	if name := ownerSafeListName(jid, raw); name != "" {
+		return name
+	}
+	if d != nil {
+		if src, ok := d.Media.(localNameSource); ok {
+			return ownerSafeListName(jid, src.LocalDisplayName(ctx, jid))
+		}
+	}
+	return ""
+}
+
+func ownerSafeListName(jid, raw string) string {
+	neutral := mention.Label(jid, "")
+	name := mention.Label(jid, raw)
+	if name == neutral {
+		return ""
+	}
+	return name
+}
+
+func (d *Deps) listUserEntry(ctx context.Context, index int, u store.Profile) (string, error) {
+	ident, err := d.listUserIdentity(ctx, u)
+	if err != nil {
+		return "", err
+	}
+	head := fmt.Sprintf("%d. %s", index, ident)
+	if u.Banned {
+		head += " · Banned"
+	}
+	return head + fmt.Sprintf("\n   Plan: %s · Topup: %d · XP: %d", u.Plan, u.Credits, u.XP), nil
+}
+
+func listUserTooLargeText(total int64, prefix string) string {
+	maxPage := maxListOffset/listPageSize + 1
+	return fmt.Sprintf("daftar user terlalu besar buat satu pesan (total %d user). pakai %s buat lihat per halaman (maksimal halaman %d).",
+		total, uiCommand(prefix+"listuser 1"), maxPage)
+}
+
+// listUserComplete renders the full owner listing in one message when it fits
+// the safe text bound, otherwise reports the list too large instead of
+// silently cropping it.
+func (d *Deps) listUserComplete(ctx context.Context, cc *dispatch.CommandContext) error {
+	total, err := d.DB.CountProfiles(ctx)
+	if err != nil {
+		return fmt.Errorf("listuser count: %w", err)
+	}
+	if total == 0 {
+		return replyText(ctx, cc, "belum ada user tercatat.")
+	}
+	maxPage := maxListOffset/listPageSize + 1
+	if total > int64(maxPage*listPageSize) {
+		return replyText(ctx, cc, listUserTooLargeText(total, menuPrefix(cc.Envelope.Prefix)))
+	}
+	lines := []string{uiBold("Daftar User"), uiFact("Total", fmt.Sprintf("%d user", total))}
+	used := utf8.RuneCountInString(lines[0]) + 1 + utf8.RuneCountInString(lines[1])
+	for page := 1; page <= maxPage; page++ {
+		users, err := d.DB.ListProfilesPage(ctx, listPageSize, (page-1)*listPageSize)
 		if err != nil {
 			return fmt.Errorf("listuser: %w", err)
 		}
-		if len(users) == 0 {
-			return replyText(ctx, cc, fmt.Sprintf("halaman %d kosong. total user tercatat: %d", page, total))
-		}
-		rows := []string{uiFact("Halaman", fmt.Sprintf("%d · total %d user", page, total))}
 		for i, u := range users {
-			ban := ""
-			if u.Banned {
-				ban = " · BANNED"
+			entry, err := d.listUserEntry(ctx, (page-1)*listPageSize+i+1, u)
+			if err != nil {
+				return err
 			}
-			rows = append(rows,
-				uiItem(fmt.Sprintf("%d. %s%s", offset+i+1, ownerListDisplay(u.JID), ban)),
-				fmt.Sprintf("Plan: %s · Topup: %d · XP: %d", u.Plan, u.Credits, u.XP))
+			need := utf8.RuneCountInString(entry) + 1
+			if used+need > listUserTextMaxRunes {
+				return replyText(ctx, cc, listUserTooLargeText(total, menuPrefix(cc.Envelope.Prefix)))
+			}
+			lines = append(lines, entry)
+			used += need
 		}
-		if int64(offset+len(users)) < total {
-			prefix := menuPrefix(cc.Envelope.Prefix)
-			rows = append(rows, uiFact("Berikutnya", uiCommand(fmt.Sprintf("%slistuser %d", prefix, page+1))))
+		if len(users) < listPageSize {
+			break
 		}
-		return replyText(ctx, cc, uiCard("LIST USER", rows...))
 	}
+	return replyText(ctx, cc, strings.Join(lines, "\n"))
+}
+
+// listUserPage preserves the explicit .listuser <n> page compatibility.
+func (d *Deps) listUserPage(ctx context.Context, cc *dispatch.CommandContext, rawPage string) error {
+	maxPage := maxListOffset/listPageSize + 1
+	// Bounded BEFORE the multiply: a huge page must never wrap (page-1)*size
+	// into a small offset and silently read page 1 again.
+	page, err := strconv.Atoi(rawPage)
+	if err != nil || page < 1 {
+		return replyText(ctx, cc, "nomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser", menuPrefix(cc.Envelope.Prefix)))
+	}
+	if page > maxPage {
+		return replyText(ctx, cc, fmt.Sprintf("halaman kegedean, maksimal halaman %d.", maxPage))
+	}
+	offset := (page - 1) * listPageSize
+	total, err := d.DB.CountProfiles(ctx)
+	if err != nil {
+		return fmt.Errorf("listuser count: %w", err)
+	}
+	users, err := d.DB.ListProfilesPage(ctx, listPageSize, offset)
+	if err != nil {
+		return fmt.Errorf("listuser: %w", err)
+	}
+	if len(users) == 0 {
+		return replyText(ctx, cc, fmt.Sprintf("halaman %d kosong. total user tercatat: %d", page, total))
+	}
+	lines := []string{uiBold("Daftar User"), uiFact("Halaman", fmt.Sprintf("%d · total %d user", page, total))}
+	for i, u := range users {
+		entry, err := d.listUserEntry(ctx, offset+i+1, u)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, entry)
+	}
+	if int64(offset+len(users)) < total {
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		lines = append(lines, uiFact("Berikutnya", uiCommand(fmt.Sprintf("%slistuser %d", prefix, page+1))))
+	}
+	return replyText(ctx, cc, strings.Join(lines, "\n"))
 }
 
 // profileBanDeadline reads one epoch-ms ban deadline from a profile's preserved
@@ -708,7 +847,14 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 	}
 	now := time.Now().UnixMilli()
 	var b strings.Builder
-	fmt.Fprintf(&b, "*LIST USER %s*\n\n", strings.ToUpper(mode))
+	modeLabel := mode
+	switch mode {
+	case "afk":
+		modeLabel = "AFK"
+	case "banned":
+		modeLabel = "Banned"
+	}
+	fmt.Fprintf(&b, "%s\n\n", uiBold("Daftar User "+modeLabel))
 	count := 0
 	for page := 1; page <= maxListOffset/listPageSize+1; page++ {
 		users, err := d.DB.ListProfilesPage(ctx, listPageSize, (page-1)*listPageSize)
@@ -749,16 +895,20 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 				}
 			}
 			count++
-			fmt.Fprintf(&b, "%d. %s\n%s", count, ownerListDisplay(u.JID), detail)
+			ident, err := d.listUserIdentity(ctx, u)
+			if err != nil {
+				return fmt.Errorf("listuser %s: %w", mode, err)
+			}
+			fmt.Fprintf(&b, "%d. %s\n%s", count, ident, detail)
 		}
 		if len(users) < listPageSize {
 			break
 		}
 	}
 	if count == 0 {
-		return replyText(ctx, cc, fmt.Sprintf("belom ada user %s", mode))
+		return replyText(ctx, cc, fmt.Sprintf("belum ada user %s", mode))
 	}
-	fmt.Fprintf(&b, "Total `%d user`", count)
+	fmt.Fprintf(&b, "%s", uiFact("Total", fmt.Sprintf("%d user", count)))
 	return replyText(ctx, cc, b.String())
 }
 

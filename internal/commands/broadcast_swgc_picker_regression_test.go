@@ -126,7 +126,7 @@ func TestBroadcastWizardTapIDsRouteToSelectionAndConfirm(t *testing.T) {
 		targetIDs = append(targetIDs, row.ID)
 	}
 	tap(targetIDs[0])
-	if body := broadcastInteractiveLeaf(t, sent[2]).GetBody().GetText(); !strings.Contains(body, "Target terpilih: 1.") {
+	if body := broadcastInteractiveLeaf(t, sent[2]).GetBody().GetText(); !strings.Contains(body, "*Target terpilih*: 1.") {
 		t.Fatalf("target tap did not update the picker body: %q", body)
 	}
 	selectionIDs := broadcastQuickReplyIDs(t, sent[2])
@@ -190,7 +190,7 @@ func TestBroadcastWizardTextFallbackWithoutSender(t *testing.T) {
 		t.Fatalf("mode: %v", err)
 	}
 	body := h.msgr.lastReply(t)
-	for _, want := range []string{"pilih target ya:", ".broadcast target 1,3-5", ".broadcast target semua"} {
+	for _, want := range []string{"Pilih target ya:", ".broadcast target 1,3-5", ".broadcast target semua"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("target fallback missing %q: %q", want, body)
 		}

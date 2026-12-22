@@ -10,6 +10,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -102,7 +103,8 @@ func TestAIHowToQuestionAnswersFromCapabilitiesWithoutExecuting(t *testing.T) {
 		t.Fatalf("provider completions = %d, want 1", len(p.reqs))
 	}
 	sys := capabilitySystemPrompt(p.reqs[0])
-	for _, want := range []string{"[BOT CAPABILITIES", ".soundsticker", ".stikeraudio", "maks 10 detik"} {
+	for _, want := range []string{"[BOT CAPABILITIES", ".soundsticker", ".stikeraudio", "maks 10 detik",
+		"do or offer it directly", "If none is offered", "Only tools listed this turn are callable"} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("provider prompt missing capability %q", want)
 		}
@@ -172,5 +174,139 @@ func capabilityQuotedEvent(id, chat, sender, text, quoted string) *events.Messag
 				QuotedMessage: &waE2E.Message{Conversation: proto.String(quoted)},
 			},
 		}},
+	}
+}
+
+// TestCapabilityGuideRuntimeNoPrefixConfig proves explicit empty prefixes use
+// bare names while nil prefixes keep the "." default.
+func TestCapabilityGuideRuntimeNoPrefixConfig(t *testing.T) {
+	router := capabilityRuntimeRouter(t)
+	a := &App{pending: &pendingWiring{cmdDeps: &commands.Deps{Router: router}}}
+	env := ingest.Envelope{ChatJID: "6281111111111@s.whatsapp.net", SenderJID: "6281111111111@s.whatsapp.net", RawText: "help"}
+	turn := pel.TurnContext{UserText: "help", Access: &composer.AccessInput{}}
+
+	a.ConfigMgr = config.NewManager("", &config.FileConfig{Cfg: config.RuntimeCfg{Prefixes: []string{}}})
+	guide := a.aiCapabilityGuide(a.pending, env, turn)
+	if !strings.Contains(guide, "Tanpa prefix") || !capabilityGuideHas(guide, "", "menu") || capabilityGuideHas(guide, ".", "menu") {
+		t.Fatalf("no-prefix config guide wrong:\n%s", guide)
+	}
+
+	a.ConfigMgr = config.NewManager("", &config.FileConfig{Cfg: config.RuntimeCfg{}})
+	guide = a.aiCapabilityGuide(a.pending, env, turn)
+	if !capabilityGuideHas(guide, ".", "menu") {
+		t.Fatalf("nil-prefix config lost '.' default:\n%s", guide)
+	}
+}
+
+// TestCapabilityGuideLiveRouterTutorialsAndCoverage drives the real booted
+// router: every permitted visible command and category is in the full index,
+// every alias retrieves its real tutorial (including later aliases past the
+// display cap), hidden routes stay hidden, and live how-to queries surface the
+// actual usage metadata from the router/action manifest.
+func TestCapabilityGuideLiveRouterTutorialsAndCoverage(t *testing.T) {
+	a, _ := e2eApp(t)
+	routes := a.Router.Routes()
+	accs := []capabilityAccess{
+		{isOwner: true},
+		{isOwner: true, isGroup: true, adminKnown: true, isAdmin: true, isBotAdmin: true},
+	}
+	checked := map[string]bool{}
+	for _, acc := range accs {
+		guide := buildCapabilityGuide(routes, ".", "", acc)
+		if len(guide) > capabilityGuideBudget {
+			t.Fatalf("live guide = %d chars, budget %d", len(guide), capabilityGuideBudget)
+		}
+		if !strings.Contains(guide, "Indeks fitur terdaftar") {
+			t.Fatalf("live guide lost full-name index:\n%s", guide)
+		}
+		for _, r := range routes {
+			if !capabilityAllowed(r.Spec, acc) {
+				if r.Spec.Hidden && capabilityGuideHas(guide, ".", r.Spec.Name) {
+					t.Errorf("hidden route .%s leaked into live guide", r.Spec.Name)
+				}
+				continue
+			}
+			checked[r.Spec.Name] = true
+			if !capabilityGuideHas(guide, ".", r.Spec.Name) {
+				t.Errorf("live guide missing permitted command .%s", r.Spec.Name)
+			}
+			if cat := capabilityCategory(r.Spec); !strings.Contains(guide, cat) {
+				t.Errorf("live guide missing category %q for .%s", cat, r.Spec.Name)
+			}
+			for _, rawAlias := range r.Spec.Aliases {
+				alias := strings.ToLower(strings.TrimSpace(rawAlias))
+				if alias == "" {
+					continue
+				}
+				got := buildCapabilityGuide(routes, ".", alias, acc)
+				relevant, _, ok := strings.Cut(got, "Indeks fitur terdaftar")
+				if !ok {
+					t.Fatalf("alias %q of .%s lost full index", alias, r.Spec.Name)
+				}
+				display := capabilityClean(alias, 32)
+				if !capabilityGuideHas(relevant, ".", r.Spec.Name) || !capabilityGuideHas(relevant, ".", display) {
+					t.Errorf("alias %q of .%s missing from relevant tutorial:\n%s", alias, r.Spec.Name, relevant)
+				}
+				if desc := capabilityClean(r.Spec.Description, 140); desc != "" && !strings.Contains(relevant, desc) {
+					t.Errorf("alias %q of .%s lost description %q:\n%s", alias, r.Spec.Name, desc, relevant)
+				}
+			}
+		}
+	}
+	for _, want := range []string{"soundsticker", "remind", "cuaca", "cektiktok", "menu", "kbbi"} {
+		if !checked[want] {
+			t.Errorf("live router coverage never checked expected command %q", want)
+		}
+	}
+
+	plain := capabilityAccess{}
+	examples := []struct {
+		query string
+		want  []string
+	}{
+		{"bikin audiosticker dari video", []string{".soundsticker", ".audiosticker", "maks 10 detik"}},
+		{"cara remind 1m minum obat", []string{".remind", "Reminder personal", ".remind 1m tes"}},
+		{"cuaca Yogyakarta", []string{".cuaca", "Prakiraan cuaca", ".cuaca <nama/lokasi>", "contoh: .cuaca Yogyakarta"}},
+		{"stalk tiktok", []string{".cektiktok", "cek profil publik TikTok", ".cektiktok <username>"}},
+		{"cekmlbb", []string{".cekmlbb", ".cekmlbb <id> <zone>"}},
+		{"help", []string{".menu", ".help", "daftar semua perintah"}},
+	}
+	for _, tc := range examples {
+		guide := buildCapabilityGuide(routes, ".", tc.query, plain)
+		relevant, _, ok := strings.Cut(guide, "Indeks fitur terdaftar")
+		if !ok || !strings.Contains(relevant, "Fitur paling relevan") {
+			t.Fatalf("query %q produced no relevant tutorial:\n%s", tc.query, guide)
+		}
+		// The relevant usage must never cost the full-name index.
+		if !strings.Contains(guide, "Indeks fitur terdaftar (nama):") && !strings.Contains(guide, "Indeks fitur terdaftar:") {
+			t.Errorf("query %q lost full-name index:\n%s", tc.query, guide)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(relevant, want) {
+				t.Errorf("query %q missing %q:\n%s", tc.query, want, relevant)
+			}
+		}
+	}
+	for _, name := range []string{"cuaca", "remind"} {
+		route, ok := a.Router.Lookup(name)
+		if !ok || len(route.Spec.Usage) == 0 {
+			t.Fatalf("live route %s missing registered usage metadata", name)
+		}
+		guide := buildCapabilityGuide(routes, ".", name, plain)
+		usage := capabilityUsage(route.Spec.Usage, ".")
+		if usage == "" || !strings.Contains(guide, usage) {
+			t.Errorf("%s tutorial missing registered usage %q:\n%s", name, usage, guide)
+		}
+		if strings.Contains(guide, "Kategori fitur:") {
+			t.Errorf("%s tutorial degraded to category counts:\n%s", name, guide)
+		}
+	}
+
+	overview := buildCapabilityGuide(routes, ".", "apa yang bisa bot lakukan", plain)
+	if strings.Contains(overview, "Fitur paling relevan") {
+		t.Errorf("overview query invented relevance:\n%s", overview)
+	}
+	if !capabilityGuideHas(overview, ".", "soundsticker") || !capabilityGuideHas(overview, ".", "cuaca") {
+		t.Errorf("overview query dropped full index:\n%s", overview)
 	}
 }

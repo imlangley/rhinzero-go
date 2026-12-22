@@ -13,10 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 )
+
+var rhinapiInfoADM4Pattern = regexp.MustCompile(`^[0-9]{2}(\.[0-9]{2}){1,2}(\.[0-9]{4})?$`)
 
 const (
 	rhinapiInfoMaxOutputBytes = 1 << 20
@@ -174,7 +177,7 @@ func RegisterRhinAPIInfoCommands(reg *dispatch.Registry, deps *Deps) error {
 	}
 	i := &rhinapiInfo{deps: deps, picker: deps.RhinAPIPicker}
 	specs := []rhinapiInfoSpec{
-		{name: "cuaca", capability: "info.weather", route: "/v1/info/weather", category: "info", descr: "Prakiraan cuaca.", flags: []rhinapiInfoFlag{{name: "adm4", maxLen: 16, pattern: `^[0-9]{2}(\.[0-9]{2}){1,2}(\.[0-9]{4})?$`}, {name: "q", maxLen: 100}}, positional: fixedInfoPositional("adm4", "q"), menu: []string{"{c}cuaca --adm4 31.71.01.1001", "{c}cuaca --q <nama/lokasi>"}},
+		{name: "cuaca", capability: "info.weather", route: "/v1/info/weather", category: "info", descr: "Prakiraan cuaca.", flags: []rhinapiInfoFlag{{name: "adm4", maxLen: 16, pattern: `^[0-9]{2}(\.[0-9]{2}){1,2}(\.[0-9]{4})?$`}, {name: "q", maxLen: 100}}, positional: func(map[string]string) []string { return []string{"q"} }, menu: []string{"{c}cuaca <nama/lokasi>", "contoh: {c}cuaca Yogyakarta", "bisa juga: {c}cuaca --q Yogyakarta"}},
 		{name: "gempa", capability: "info.earthquake", route: "/v1/info/earthquake", category: "info", descr: "Gempa terkini.", noMenu: true},
 		{name: "libur", capability: "info.holiday", route: "/v1/info/holiday", category: "info", descr: "Kalender hari libur.", flags: []rhinapiInfoFlag{{name: "date", maxLen: 10, pattern: `^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$`}}, positional: fixedInfoPositional("date"), menu: []string{"{c}libur 2026", "{c}libur 2026-12", "{c}libur 2026-12-16"}},
 		{name: "krl", capability: "info.krl", route: "/v1/info/krl", category: "info", descr: "Jadwal KRL.", flags: []rhinapiInfoFlag{{name: "from", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}, {name: "to", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}, {name: "station", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}}, positional: fixedInfoPositional("from", "to", "station"), menu: []string{"{c}krl --from <stasiun> --to <stasiun>", "{c}krl --station <stasiun>"}},
@@ -228,6 +231,11 @@ func RegisterRhinAPIInfoCommands(reg *dispatch.Registry, deps *Deps) error {
 			spec.noMenu = true
 		}
 		route := dispatch.RouteSpec{Name: spec.name, Aliases: aliases, Category: spec.category, Description: spec.descr, Handler: i.command(spec)}
+		for _, line := range spec.menu {
+			if strings.Contains(line, "{c}") {
+				route.Usage = append(route.Usage, line)
+			}
+		}
 		if spec.noMenu {
 			route.FreeMenuArgs = nil
 		} else {
@@ -317,6 +325,9 @@ func (i *rhinapiInfo) fetchAndRender(ctx context.Context, cc *dispatch.CommandCo
 	}
 	if rhinapiInfoEmpty(data) {
 		return &dispatch.UsageError{Message: "ga ada hasil buat permintaan ini nih, coba yang lain ya."}
+	}
+	if spec.name == "cuaca" && flags["q"] != "" && rhinapiInfoWeatherMismatch(flags["q"], data) {
+		return &dispatch.UsageError{Message: "prakiraan yang ditemukan untuk lokasi lain. Perjelas nama kota/kabupaten beserta provinsinya; contoh " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"cuaca Yogyakarta") + "."}
 	}
 	if spec.name == "random" {
 		return i.renderRandom(ctx, cc, spec, data, meta)
@@ -582,6 +593,25 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 		}
 	}
 	positional := []string{}
+	if spec.name == "cuaca" {
+		_, hasQ := flags["q"]
+		_, hasADM4 := flags["adm4"]
+		if (hasQ && hasADM4) || (len(rest) > 0 && (hasQ || hasADM4)) {
+			return nil, &dispatch.UsageError{Message: "isi satu lokasi aja, contoh " + uiCommand(prefix+"cuaca Yogyakarta") + "."}
+		}
+	}
+	if spec.name == "cuaca" && len(rest) > 0 {
+		if rhinapiInfoADM4Pattern.MatchString(rest[0]) {
+			if len(rest) != 1 {
+				return nil, &dispatch.UsageError{Message: "lokasinya harus satu nama kota/kabupaten saja."}
+			}
+			flags["adm4"] = rest[0]
+			rest = nil
+		} else {
+			flags["q"] = strings.Join(rest, " ")
+			rest = nil
+		}
+	}
 	if spec.positional != nil {
 		preview := make(map[string]string, len(flags)+1)
 		for k, v := range flags {
@@ -668,13 +698,72 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 	return flags, nil
 }
 
-// rhinapiInfoValidateCombo mirrors the gateway's parameter combination rules
-// so impossible requests are rejected before any billed fetch.
+// rhinapiInfoWeatherMismatch detects a known provider location that excludes the query.
+func rhinapiInfoWeatherMismatch(query string, data rhinapiInfoData) bool {
+	requested := rhinapiInfoLocationParts(query)
+	if len(requested) == 0 {
+		return false
+	}
+	root := []string{data.Location, data.City}
+	locations := []string{strings.Join(root, " ")}
+	for _, item := range data.Items {
+		// Titles can be generic forecast headings; only typed location fields count.
+		fields := append(append([]string(nil), root...), item.Location, item.City, item.Region,
+			infoItemField(item, "desa"), infoItemField(item, "kecamatan"),
+			infoItemField(item, "kotkab", "kota", "kabupaten"), infoItemField(item, "provinsi"))
+		locations = append(locations, strings.Join(fields, " "))
+	}
+	known := false
+	for _, location := range locations {
+		parts := rhinapiInfoLocationParts(location)
+		if len(parts) == 0 {
+			continue
+		}
+		known = true
+		if rhinapiInfoLocationMatches(requested, parts) {
+			return false
+		}
+	}
+	return known
+}
+
+func rhinapiInfoLocationParts(value string) []string {
+	words := strings.FieldsFunc(strings.ToLower(value), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	out := words[:0]
+	for _, word := range words {
+		switch word {
+		case "kota", "kabupaten", "kab", "adm":
+			continue
+		}
+		out = append(out, word)
+	}
+	return out
+}
+
+func rhinapiInfoLocationMatches(requested, actual []string) bool {
+	for _, word := range requested {
+		found := false
+		for _, candidate := range actual {
+			if word == candidate {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return len(requested) > 0
+}
+
+// rhinapiInfoValidateCombo mirrors gateway parameter combinations to reject invalid billed fetches.
 func rhinapiInfoValidateCombo(prefix, name string, flags map[string]string) error {
 	switch name {
 	case "cuaca":
 		if (flags["adm4"] == "") == (flags["q"] == "") {
-			return &dispatch.UsageError{Message: "isi salah satu aja: --adm4 atau --q."}
+			return &dispatch.UsageError{Message: "isi satu lokasi aja, contoh " + uiCommand(prefix+"cuaca Yogyakarta") + "."}
 		}
 	case "krl":
 		route := flags["from"] != "" || flags["to"] != ""

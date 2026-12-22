@@ -49,7 +49,7 @@ func (rg *Registry) Register(spec RouteSpec) error {
 	if err := rg.claim(name, "", spec.Name); err != nil {
 		return err
 	}
-	route := &CompiledRoute{Spec: spec}
+	route := &CompiledRoute{Spec: cloneRouteSpec(spec)}
 	for _, a := range spec.Aliases {
 		if err := rg.claim(strings.ToLower(strings.TrimSpace(a)), spec.Name, spec.Name); err != nil {
 			return err
@@ -61,6 +61,15 @@ func (rg *Registry) Register(spec RouteSpec) error {
 	}
 	rg.routes = append(rg.routes, route)
 	return nil
+}
+
+// cloneRouteSpec deep-copies the slice fields so the frozen router never shares
+// mutable metadata with a caller's RouteSpec literal.
+func cloneRouteSpec(spec RouteSpec) RouteSpec {
+	spec.Aliases = append([]string(nil), spec.Aliases...)
+	spec.FreeMenuArgs = append([]string(nil), spec.FreeMenuArgs...)
+	spec.Usage = append([]string(nil), spec.Usage...)
+	return spec
 }
 
 // claim checks one key; owner names the canonical command an alias belongs to
@@ -111,7 +120,7 @@ func (rg *Registry) Freeze() *Router {
 	r.routes = make([]CompiledRoute, len(rg.routes))
 	idxOf := make(map[string]int, len(rg.routes))
 	for i, old := range rg.routes {
-		r.routes[i] = CompiledRoute{Spec: old.Spec}
+		r.routes[i] = CompiledRoute{Spec: cloneRouteSpec(old.Spec)}
 		idxOf[strings.ToLower(old.Spec.Name)] = i
 	}
 	for key, old := range rg.byCmd {

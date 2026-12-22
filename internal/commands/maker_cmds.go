@@ -33,24 +33,31 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "s", Aliases: []string{"sticker", "setiker", "stiker", "stc", "stkr"},
 			Category: "maker", AllowReaction: true, Description: "Sticker; `teks` bawah, `|teks` atas, atau `atas|bawah`",
+			Usage:   []string{"{c}s", "{c}s teks", "{c}s |teks", "{c}s atas|bawah"},
 			Handler: deps.stickerCmd("")},
 		{Name: "soundsticker", Aliases: []string{"sndsticker", "sndstik", "stikersuara", "ss", "sa", "stikeraudio", "audiosticker", "soundstiker"},
 			Category: "maker", Description: "Sticker animasi bersuara dari video (maks 10 detik)",
+			Usage:   []string{"{c}soundsticker"},
 			Handler: deps.soundStickerCmd()},
 		{Name: "swm", Aliases: []string{"stickerwm", "setikerwm", "colongstiker", "colongstc", "colongsticker"},
 			Category: "maker", Description: "Sticker dengan pack|author kustom",
+			Usage:   []string{"{c}swm <nama pack>"},
 			Handler: deps.stickerCmd("wm")},
 		{Name: "burik", Aliases: []string{"burikan", "blur"},
 			Category: "maker", AllowReaction: true, Description: "Gambar/video/audio jadi burik atau blur",
+			Usage:   []string{"{c}burik", "{c}blur"},
 			Handler: deps.burikCmd()},
 		{Name: "smeme", Aliases: []string{"stickermeme", "stikermeme"},
 			Category: "maker", Description: "Sticker meme; `teks` bawah, `|teks` atas, atau `atas|bawah`",
+			Usage:   []string{"{c}smeme teks bawah", "{c}smeme atas | bawah"},
 			Handler: deps.smemeCmd()},
 		{Name: "qc", Aliases: []string{"quoted"},
 			Category: "maker", Description: "Bubble chat bergaya WA",
+			Usage:   []string{"{c}qc <teks> [--timestamp=HH:MM]"},
 			Handler: deps.qcCmd()},
 		{Name: "triggered", Aliases: []string{"triggered-image", "triggered-video"},
 			Category: "maker", Description: "Efek triggered GIF",
+			Usage:   []string{"{c}triggered"},
 			Handler: deps.triggeredCmd()},
 	}
 	for _, s := range specs {
@@ -169,7 +176,9 @@ type SoundStickerMessenger interface {
 func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usage := "reply/attach video yang ada audionya: " + uiCommand(prefix+"sa") + " / " + uiCommand(prefix+"ss") + " / " + uiCommand(prefix+"soundsticker") + " (maks 10 detik)"
+		command := fallback(cc.Envelope.Command, "soundsticker")
+		usage := uiJoin(uiBold("Stiker Suara"), "kirim video yang ada suaranya dulu ya. gua pakai maksimal 10 detik.",
+			uiSteps("Lampirkan video, atau balas pesan videonya.", "Ketik "+uiCommand(prefix+command)+"."))
 		kind := cc.Envelope.Media.Kind
 		if q := cc.Envelope.Quoted; q != nil && q.Media.Kind != ingest.MediaNone {
 			kind = q.Media.Kind

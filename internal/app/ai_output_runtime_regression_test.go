@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -72,31 +73,38 @@ func outputRuntimeButtonID(t *testing.T, msg *waE2E.Message, index int) string {
 // first, so scan every native-flow button for the one with sections.
 func outputRuntimeListRows(t *testing.T, msg *waE2E.Message) []string {
 	t.Helper()
+	ids, _ := outputRuntimeListRowsAndTitles(t, msg)
+	return ids
+}
+
+func outputRuntimeListRowsAndTitles(t *testing.T, msg *waE2E.Message) (ids, titles []string) {
+	t.Helper()
 	leaf, _ := ingest.UnwrapMessage(msg)
 	buttons := leaf.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()
 	for _, button := range buttons {
 		var params struct {
 			Sections []struct {
 				Rows []struct {
-					ID string `json:"id"`
+					Title string `json:"title"`
+					ID    string `json:"id"`
 				} `json:"rows"`
 			} `json:"sections"`
 		}
 		if err := json.Unmarshal([]byte(button.GetButtonParamsJSON()), &params); err != nil {
 			continue
 		}
-		var ids []string
 		for _, section := range params.Sections {
 			for _, row := range section.Rows {
 				ids = append(ids, row.ID)
+				titles = append(titles, row.Title)
 			}
 		}
 		if len(ids) > 0 {
-			return ids
+			return ids, titles
 		}
 	}
 	t.Fatalf("no list button with rows among %d buttons", len(buttons))
-	return nil
+	return nil, nil
 }
 
 func outputRuntimeTap(a *App, id, chat, sender, msgID string) dispatch.Result {
@@ -232,6 +240,96 @@ func TestAIOutputRuntimeSendListOpaqueScopedOneShot(t *testing.T) {
 	}
 	if len(p.reqs) != providerCalls {
 		t.Fatalf("sibling of a consumed choice still ran: provider=%d", len(p.reqs))
+	}
+}
+
+// TestAIOutputRuntimeSendListFullOver20 proves a model send_list with >20
+// rows across sections arrives as ONE full scrollable list, duplicate labels
+// are visibly disambiguated, no navigation rows appear, and row tokens stay
+// one-shot and actor-scoped through real inbound normalization.
+func TestAIOutputRuntimeSendListFullOver20(t *testing.T) {
+	a, replies, _, sender := outputRuntimeApp(t)
+	mkRows := func(prefix string, n int) []map[string]any {
+		rows := make([]map[string]any, 0, n)
+		for i := 0; i < n; i++ {
+			rows = append(rows, map[string]any{"title": fmt.Sprintf("%s %02d", prefix, i+1), "id": fmt.Sprintf("%s-%d", prefix, i+1)})
+		}
+		return rows
+	}
+	first := []map[string]any{
+		{"title": "Sama", "id": "dup-a"},
+		{"title": "Sama", "id": "dup-b"},
+	}
+	first = append(first, mkRows("Opsi", 7)...)
+	args, err := json.Marshal(map[string]any{
+		"msg": "pilih", "buttonText": "Pilih",
+		"sections": []map[string]any{
+			{"title": "Aksi", "rows": first},
+			{"title": "Bagian Dua", "rows": mkRows("Dua", 9)},
+			{"title": "Bagian Tiga", "rows": mkRows("Tiga", 7)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_send_list", string(args)))
+	bridgeDispatch(t, a, dmEvent("list-full-ai", passiveUser, passiveUser, "kasih pilihan lengkap"))
+	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_send_list") {
+		t.Fatalf("list action not offered: reqs=%d", len(p.reqs))
+	}
+	if len(sender.sent) != 1 || len(replies.texts) != 0 {
+		t.Fatalf("full list sends=%d text=%q", len(sender.sent), replies.texts)
+	}
+	rows, titles := outputRuntimeListRowsAndTitles(t, sender.sent[0])
+	if len(rows) != 25 {
+		t.Fatalf("rows = %d, want 25", len(rows))
+	}
+	seen := map[string]bool{}
+	for _, title := range titles {
+		if strings.Contains(title, "Berikutnya") || strings.Contains(title, "Sebelumnya") || title == "Halaman" {
+			t.Fatalf("navigation row leaked: %q", title)
+		}
+		if seen[title] {
+			t.Fatalf("duplicate visible title: %q", title)
+		}
+		seen[title] = true
+	}
+	if !seen["1. Sama"] || !seen["2. Sama"] {
+		t.Fatalf("duplicate titles not visibly disambiguated: %v", titles)
+	}
+	leaf, _ := ingest.UnwrapMessage(sender.sent[0])
+	for _, b := range leaf.GetInteractiveMessage().GetNativeFlowMessage().GetButtons() {
+		if b.GetName() == "quick_reply" {
+			t.Fatalf("full list carried a quick-reply navigation button: %s", b.GetButtonParamsJSON())
+		}
+	}
+
+	foreign := "628123123123@s.whatsapp.net"
+	if _, err := a.Store.GetOrCreateProfile(context.Background(), foreign, "foreign"); err != nil {
+		t.Fatalf("foreign profile: %v", err)
+	}
+	if err := a.Store.AddCredits(context.Background(), foreign, 10); err != nil {
+		t.Fatalf("foreign credits: %v", err)
+	}
+	providerCalls := len(p.reqs)
+	if got := outputRuntimeTapList(a, rows[len(rows)-1], passiveUser, foreign, "list-full-foreign"); got != dispatch.ResultOK {
+		t.Fatalf("foreign tap = %v", got)
+	}
+	if len(p.reqs) != providerCalls || !strings.Contains(replies.texts[len(replies.texts)-1], "ga dikenal") {
+		t.Fatalf("foreign tap leaked work: provider=%d replies=%q", len(p.reqs), replies.texts)
+	}
+	if got := outputRuntimeTapList(a, rows[len(rows)-1], passiveUser, passiveUser, "list-full-owner"); got != dispatch.ResultOK {
+		t.Fatalf("owner tap = %v", got)
+	}
+	if len(p.reqs) != providerCalls+1 || !strings.Contains(lastUserText(p.reqs[len(p.reqs)-1]), "Tiga 07") {
+		t.Fatalf("owner continuation provider=%d text=%q", len(p.reqs), lastUserText(p.reqs[len(p.reqs)-1]))
+	}
+	repliesBefore := len(replies.texts)
+	if got := outputRuntimeTapList(a, rows[0], passiveUser, passiveUser, "list-full-sibling"); got != dispatch.ResultOK {
+		t.Fatalf("sibling tap = %v", got)
+	}
+	if len(p.reqs) != providerCalls+1 || len(replies.texts) != repliesBefore+1 || !strings.Contains(replies.texts[repliesBefore], "ga dikenal") {
+		t.Fatalf("sibling of consumed choice still ran: provider=%d replies=%q", len(p.reqs), replies.texts)
 	}
 }
 

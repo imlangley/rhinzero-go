@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -119,34 +118,24 @@ func TestSetListMediaMenuTapOpensCategory(t *testing.T) {
 			if len(interactive.sent) != 1 || len(replies.texts) != 0 {
 				t.Fatalf(".set delivery interactive=%d text=%v", len(interactive.sent), replies.texts)
 			}
+			rows := settingsListRows(t, interactive.sent[0])
+			if len(rows) <= 10 {
+				t.Fatalf(".set hub rows = %d, want >10 in one full list", len(rows))
+			}
 			var rowID string
-			for page := 1; page <= 20 && rowID == ""; page++ {
-				var nextID string
-				for _, row := range settingsListRows(t, interactive.sent[len(interactive.sent)-1]) {
-					if row.Title == "Media menu" {
-						rowID = row.ID
-					}
-					if strings.HasPrefix(row.Title, "Berikutnya") {
-						nextID = row.ID
-					}
+			for _, row := range rows {
+				if strings.HasPrefix(row.Title, "Berikutnya") || strings.HasPrefix(row.Title, "Sebelumnya") || strings.Contains(row.ID, "--page=") {
+					t.Fatalf(".set hub kept page navigation: %+v", row)
 				}
-				if rowID != "" || nextID == "" {
-					break
-				}
-				before := len(interactive.sent)
-				click := settingsSelection(event(fmt.Sprintf("set-page-%d", page), tc.chat, owner, ""), nextID, tc.nativeFlow)
-				if got := a.HandleInboundMessage(context.Background(), click); got != dispatch.ResultOK {
-					t.Fatalf(".set page %d dispatch = %v", page+1, got)
-				}
-				if len(interactive.sent) != before+1 {
-					t.Fatalf(".set page %d interactive=%d, want one page", page+1, len(interactive.sent)-before)
+				if row.Title == "Media menu" {
+					rowID = row.ID
 				}
 			}
 			if !strings.HasSuffix(rowID, "set media") {
 				t.Fatalf("Media menu row id = %q, want the media category target", rowID)
 			}
 			if len(replies.texts) != 0 {
-				t.Fatalf("pagination sent a text bubble: %v", replies.texts)
+				t.Fatalf("settings list sent a text bubble: %v", replies.texts)
 			}
 
 			beforeTap := len(interactive.sent)

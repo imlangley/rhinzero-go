@@ -7,6 +7,30 @@ import (
 
 func testHandler(context.Context, *CommandContext) error { return nil }
 
+// Frozen routes own their slice metadata: mutating the caller's literal after
+// Register must not change the catalog or lookup result.
+func TestFreezeClonesRouteMetadataSlices(t *testing.T) {
+	aliases := []string{"a"}
+	free := []string{""}
+	usage := []string{"{c}tool x"}
+	reg := NewRegistry()
+	if err := reg.Register(RouteSpec{Name: "tool", Aliases: aliases, FreeMenuArgs: free, Usage: usage, Handler: testHandler}); err != nil {
+		t.Fatal(err)
+	}
+	aliases[0], free[0], usage[0] = "changed", "changed", "changed"
+	r := reg.Freeze()
+	route, ok := r.Lookup("a")
+	if !ok {
+		t.Fatal("alias a missing after caller mutation")
+	}
+	if route.Spec.Aliases[0] != "a" || route.Spec.FreeMenuArgs[0] != "" || route.Spec.Usage[0] != "{c}tool x" {
+		t.Fatalf("registered metadata mutated: %+v", route.Spec)
+	}
+	if _, ok := r.Lookup("changed"); ok {
+		t.Fatal("mutated alias became dispatchable")
+	}
+}
+
 // Hidden routes stay dispatchable by name but never reach the .menu catalog.
 func TestBuildCatalogSkipsHiddenRoutes(t *testing.T) {
 	reg := NewRegistry()

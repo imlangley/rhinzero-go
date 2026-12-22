@@ -18,7 +18,7 @@ func TestResultCardChunksFormatAndPreserveOverflow(t *testing.T) {
 	}
 	joined := strings.Join(chunks, "\n")
 	for i := 1; i <= 12; i++ {
-		want := fmt.Sprintf("Fakta %d: nilai %d", i, i)
+		want := fmt.Sprintf("*Fakta %d*: nilai %d", i, i)
 		if !strings.Contains(joined, want) {
 			t.Errorf("chunking dropped %q", want)
 		}
@@ -31,7 +31,20 @@ func TestResultCardChunksFormatAndPreserveOverflow(t *testing.T) {
 			t.Errorf("chunk %d runes=%d > %d", i, n, resultCardMaxRunes)
 		}
 	}
-	if !strings.HasPrefix(chunks[0], "- Fakta 1: nilai 1") {
-		t.Fatalf("fact not formatted as native bullet: %q", chunks[0])
+	if !strings.HasPrefix(chunks[0], "- *Fakta 1*: nilai 1") {
+		t.Fatalf("fact not formatted as bold native label: %q", chunks[0])
+	}
+}
+
+func TestResultCardFormattingPreservesNativeSyntaxAndContent(t *testing.T) {
+	input := "nama: *Ana*\n- tautan: https://example.com/a_b?x=1\n> kutipan: Teks\n`kode: x`\n```go\nvar x = 1\n```\n_teks miring_\n~batal~\n1. langkah"
+	got := strings.Join(resultCardChunks(input), "\n")
+	for _, want := range []string{
+		"- *Nama*: *Ana*", "- *Tautan*: https://example.com/a_b?x=1", "> kutipan: Teks",
+		"`kode: x`", "```go", "var x = 1", "```", "_teks miring_", "~batal~", "1. langkah",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("formatted result %q missing preserved %q", got, want)
+		}
 	}
 }

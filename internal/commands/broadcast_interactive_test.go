@@ -87,12 +87,12 @@ func TestBroadcastTargetListPickerShape(t *testing.T) {
 		targets = append(targets, broadcastTarget{JID: broadcastTestGroupJID(i), Subject: subject})
 	}
 	sess := broadcastSession{mode: broadcastModeChat, groups: targets}
-	rows, buttons := broadcastTargetPageActions("!", sess, 1)
-	if len(rows) != broadcastMaxDisplayed {
-		t.Fatalf("rows = %d, want %d", len(rows), broadcastMaxDisplayed)
+	rows, buttons := broadcastTargetActions("!", sess)
+	if len(rows) != len(targets) {
+		t.Fatalf("rows = %d, want all %d targets in one full list", len(rows), len(targets))
 	}
-	if rows[0].RowID != "!broadcast target 1" || rows[49].RowID != "!broadcast target 50" {
-		t.Fatalf("row ids = %q ... %q", rows[0].RowID, rows[49].RowID)
+	if rows[0].RowID != "!broadcast target 1" || rows[49].RowID != "!broadcast target 50" || rows[59].RowID != "!broadcast target 60" {
+		t.Fatalf("row ids = %q ... %q", rows[0].RowID, rows[len(rows)-1].RowID)
 	}
 	if got := len([]rune(rows[0].Title)); got != broadcastTargetRowRunes {
 		t.Fatalf("clamped title runes = %d, want %d", got, broadcastTargetRowRunes)
@@ -103,14 +103,59 @@ func TestBroadcastTargetListPickerShape(t *testing.T) {
 	}
 	for _, want := range []string{
 		"!broadcast target semua", "!broadcast target selesai",
-		"!broadcast target reset", "!broadcast batal", "!broadcast target page 2",
+		"!broadcast target reset", "!broadcast batal",
 	} {
 		if _, ok := ids[want]; !ok {
 			t.Fatalf("missing target action %q in %v", want, ids)
 		}
 	}
-	if body := renderBroadcastTargetPage(sess, 1); !strings.Contains(body, "halaman") || !strings.Contains(body, "1/2") {
-		t.Fatalf("target body lost the page fact: %q", body)
+	for id := range ids {
+		if strings.Contains(id, " page ") {
+			t.Fatalf("target picker kept a page button: %q", id)
+		}
+	}
+	if body := renderBroadcastTargets(sess); strings.Contains(strings.ToLower(body), "halaman") || !strings.Contains(body, "60. Grup 59") {
+		t.Fatalf("target body lost the complete list or kept page copy: %q", body)
+	}
+}
+
+func TestBroadcastTargetOverflowRejectsWholeListBeforePicker(t *testing.T) {
+	h := newBroadcastHarness(t)
+	h.seedGroups(broadcastMaxTargets + 1)
+	var sent []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		return nil
+	})
+	if err := h.runArgs("pengumuman"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(sent)
+	usage := requireUsage(t, h.runArgs("mode chat"))
+	if !strings.Contains(usage.Message, "terlalu banyak") || !strings.Contains(usage.Message, "200") {
+		t.Fatalf("overflow hint = %q, want explicit resource limit", usage.Message)
+	}
+	if len(sent) != before || len(h.msgr.sent()) != 0 {
+		t.Fatalf("overflow sent partial picker or broadcast: picker=%d payload=%d", len(sent)-before, len(h.msgr.sent()))
+	}
+	if _, ok := h.state.get(broadcastTestKey(), h.now); ok {
+		t.Fatal("overflow left a partial broadcast draft reachable")
+	}
+}
+
+func TestBroadcastTargetBoundAppliesAfterIdentityFiltering(t *testing.T) {
+	groups := make([]GroupSummary, broadcastMaxTargets)
+	for i := range groups {
+		groups[i] = GroupSummary{JID: broadcastTestGroupJID(i), Subject: "Grup"}
+	}
+	groups = append(groups, groups[0], GroupSummary{JID: "123@lid"}, GroupSummary{JID: "123@s.whatsapp.net"})
+	targets, overflow := broadcastTargets(groups)
+	if overflow || len(targets) != broadcastMaxTargets {
+		t.Fatalf("valid unique targets=%d overflow=%v, want %d/false", len(targets), overflow, broadcastMaxTargets)
+	}
+	groups = append(groups, GroupSummary{JID: broadcastTestGroupJID(broadcastMaxTargets), Subject: "Extra"})
+	if targets, overflow := broadcastTargets(groups); !overflow || len(targets) != 0 {
+		t.Fatalf("overflow returned %d partial targets, flag=%v", len(targets), overflow)
 	}
 }
 
@@ -180,8 +225,8 @@ func TestBroadcastInteractiveStepsAreOneCompleteMessage(t *testing.T) {
 
 	steps := []struct{ raw, bodyWant string }{
 		{"halo", "draft-nya udah siap ya"},
-		{"mode chat", "pilih target ya:"},
-		{"target 1", "Target terpilih: 1."},
+		{"mode chat", "Pilih target ya:"},
+		{"target 1", "*Target terpilih*: 1."},
 		{"target selesai", "cek broadcast"},
 	}
 	for i, step := range steps {
@@ -230,9 +275,10 @@ func TestBroadcastInteractiveSendFailureReturnsCauseWithoutReplay(t *testing.T) 
 	}
 }
 
-func TestBroadcastTargetPickerPaginatesAllGroups(t *testing.T) {
+func TestBroadcastTargetPickerListsAllGroups(t *testing.T) {
 	h := newBroadcastHarness(t)
-	h.seedGroups(broadcastMaxDisplayed + 1)
+	const totalGroups = 60
+	h.seedGroups(totalGroups)
 	var sent []*waE2E.Message
 	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
 		sent = append(sent, msg)
@@ -245,40 +291,55 @@ func TestBroadcastTargetPickerPaginatesAllGroups(t *testing.T) {
 		t.Fatalf("mode: %v", err)
 	}
 	section := broadcastListSection(t, sent[len(sent)-1])
-	if len(section.Rows) != broadcastMaxDisplayed {
-		t.Fatalf("page 1 rows = %d, want %d", len(section.Rows), broadcastMaxDisplayed)
+	if len(section.Rows) != totalGroups {
+		t.Fatalf("target picker rows = %d, want all %d groups", len(section.Rows), totalGroups)
 	}
-	if last := section.Rows[len(section.Rows)-1].ID; last != ".broadcast target 50" {
-		t.Fatalf("page 1 last row id = %q", last)
+	if last := section.Rows[len(section.Rows)-1].ID; last != ".broadcast target 60" {
+		t.Fatalf("last row id = %q, want the stable 60th target", last)
+	}
+	if section.HighlightLabel != "" {
+		t.Fatalf("target list carries aggregate highlight %q, want none", section.HighlightLabel)
 	}
 	ids := broadcastQuickReplyIDs(t, sent[len(sent)-1])
-	if ids[".broadcast target page 2"] == "" {
-		t.Fatalf("page 1 has no next-page action: %v", ids)
+	for id := range ids {
+		if strings.Contains(id, " page ") {
+			t.Fatalf("target picker kept page action %q", id)
+		}
+	}
+	if ids[".broadcast target selesai"] == "" {
+		t.Fatalf("target picker lost Selesai action: %v", ids)
+	}
+	if body := broadcastInteractiveLeaf(t, sent[len(sent)-1]).GetBody().GetText(); strings.Contains(strings.ToLower(body), "halaman") || !strings.Contains(body, "60. "+section.Rows[59].Title) {
+		t.Fatalf("target body lost full list or kept page copy: %q", body)
+	}
+
+	// Old page tap is a harmless no-op returning the same complete list.
+	before := len(sent)
+	if err := h.runArgs("target page 2"); err != nil {
+		t.Fatalf("legacy page tap: %v", err)
+	}
+	if len(sent) != before+1 {
+		t.Fatalf("legacy page tap sent %d messages, want 1 full list", len(sent)-before)
+	}
+	if again := broadcastListSection(t, sent[len(sent)-1]); len(again.Rows) != totalGroups {
+		t.Fatalf("legacy page tap rows = %d, want full %d", len(again.Rows), totalGroups)
 	}
 
 	// The exact id emitted by the picker routes through ingest as command text.
 	_, tapID := ingest.ExtractText(&waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
 		InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
 			NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
-				ParamsJSON: proto.String(`{"id":".broadcast target page 2"}`),
+				ParamsJSON: proto.String(`{"id":".broadcast target 51"}`),
 			},
 		},
 	}})
-	if tapID != ".broadcast target page 2" {
-		t.Fatalf("page tap id = %q", tapID)
+	if tapID != ".broadcast target 51" {
+		t.Fatalf("row tap id = %q", tapID)
 	}
 	if err := h.runArgs(strings.TrimPrefix(strings.TrimPrefix(tapID, "."), "broadcast ")); err != nil {
-		t.Fatalf("page 2 tap: %v", err)
+		t.Fatalf("51st target tap: %v", err)
 	}
-	section = broadcastListSection(t, sent[len(sent)-1])
-	if len(section.Rows) != 1 || section.Rows[0].ID != ".broadcast target 51" {
-		t.Fatalf("page 2 rows = %v, want the stable 51st target", section.Rows)
-	}
-	ids = broadcastQuickReplyIDs(t, sent[len(sent)-1])
-	if ids[".broadcast target page 1"] == "" {
-		t.Fatalf("page 2 has no previous-page action: %v", ids)
-	}
-	if body := broadcastInteractiveLeaf(t, sent[len(sent)-1]).GetBody().GetText(); !strings.Contains(body, "2/2") {
-		t.Fatalf("page 2 body lost the page fact: %q", body)
+	if body := broadcastInteractiveLeaf(t, sent[len(sent)-1]).GetBody().GetText(); !strings.Contains(body, "* 51. "+section.Rows[50].Title) || !strings.Contains(body, "*Target terpilih*: 1.") {
+		t.Fatalf("51st target tap did not select the stable target: %q", body)
 	}
 }

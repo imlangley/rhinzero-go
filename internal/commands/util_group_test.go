@@ -528,7 +528,7 @@ func TestInfoGCRendersFields(t *testing.T) {
 		t.Fatalf("infogc: %v", err)
 	}
 	out := msgr.replies[len(msgr.replies)-1]
-	for _, want := range []string{"Grup X", "Jumlah Member: 5", "628000", "ya"} {
+	for _, want := range []string{"*Nama*: Grup X", "*Jumlah Member*: 5", "628000", "*Bot admin*: ya"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("infogc missing %q:\n%s", want, out)
 		}

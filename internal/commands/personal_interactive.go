@@ -1,11 +1,10 @@
 // personal_interactive.go — one-complete-message native builders for the
-// personal reminder/checklist pages, plus their action ids.
+// personal reminder/checklist lists, plus their action ids.
 //
-// v1 printed the list as text and (in this port) a second native pager followed
-// it. W2 delivers ONE native message per request: the body carries the status,
-// details and navigation, and the same payload carries the actionable rows.
-// Every row id is a plain registered command (no raw JID, no opaque token), so
-// the normal inbound router parses a tap exactly like typed text.
+// Each request delivers ONE full native message (no pages or navigation rows):
+// the body carries the full status/details and the same payload carries every
+// actionable row. Every row id is a plain registered command (no raw JID, no
+// opaque token), so the normal inbound router parses a tap exactly like typed text.
 package commands
 
 import (
@@ -25,8 +24,8 @@ func personalShowID(prefix, id string) string {
 	return personalPrefix(prefix) + "checklist show " + id
 }
 
-func personalShowPageID(prefix, id string, page int) string {
-	return fmt.Sprintf("%schecklist show %s %d", personalPrefix(prefix), id, page)
+func personalReminderShowID(prefix, id string) string {
+	return personalPrefix(prefix) + "remind show " + id
 }
 
 func personalDoneItemID(prefix, id string, position int) string {
@@ -49,134 +48,73 @@ func personalItemPosition(selector string) (int, bool) {
 	return position, true
 }
 
-// personalReceiptPage maps a mutated stable position to the detail page that
-// shows it. Pages slice by ordinal, not by position, so a checklist with deleted
-// gaps must map the item's ordinal index instead of dividing the stable position:
-// a done item maps to its own ordinal, and a just-deleted item maps to the
-// nearest surviving item that shifted into its old slot (clamped to the last).
-func personalReceiptPage(items []store.ChecklistItem, position int) int {
-	idx := 0
-	for _, it := range items {
-		if it.Position == position {
-			return idx/personalChecklistPageSize + 1
-		}
-		if it.Position < position {
-			idx++
-		}
-	}
-	if idx >= len(items) {
-		idx = len(items) - 1
-	}
-	if idx < 0 {
-		idx = 0
-	}
-	return idx/personalChecklistPageSize + 1
-}
-
-// pageReplies returns the native prev/next quick replies for one list page.
-func personalPageReplies(page int, hasNext bool, prefix, command string) []interactive.QuickReply {
-	var buttons []interactive.QuickReply
-	if page > 1 {
-		buttons = append(buttons, interactive.QuickReply{
-			Title: "Sebelumnya",
-			ID:    fmt.Sprintf("%s%s list %d", personalPrefix(prefix), command, page-1),
+// buildReminderListMessage builds ONE full native list (no pages) whose rows
+// select a reminder by stable role-free id; tapping routes to `.remind show`.
+func buildReminderListMessage(rems []store.Reminder, prefix string) (*waE2E.Message, error) {
+	rows := make([]interactive.ListRow, 0, len(rems))
+	for i, r := range rems {
+		// The ordinal keeps clamped long texts visibly distinct; the body carries
+		// the full text and id.
+		rows = append(rows, interactive.ListRow{
+			Title: listRowTitle(fmt.Sprintf("%d. %s", i+1, r.Text)),
+			RowID: personalReminderShowID(prefix, r.ReminderID),
 		})
 	}
-	if hasNext {
-		buttons = append(buttons, interactive.QuickReply{
-			Title: "Berikutnya",
-			ID:    fmt.Sprintf("%s%s list %d", personalPrefix(prefix), command, page+1),
-		})
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("reminder list has no rows")
 	}
-	return buttons
+	body := formatReminderList(rems)
+	sections := []interactive.ListSection{{Title: "Reminder", Rows: rows}}
+	return interactive.BuildListMessageWithActions(
+		"Pengingat Personal", body, "Pilih Reminder", "",
+		sections, nil, nil)
 }
 
-// detailReplies returns the native prev/next quick replies for one detail page.
-func personalDetailReplies(prefix, id string, page int, hasNext bool) []interactive.QuickReply {
-	var buttons []interactive.QuickReply
-	if page > 1 {
-		buttons = append(buttons, interactive.QuickReply{Title: "Sebelumnya", ID: personalShowPageID(prefix, id, page-1)})
-	}
-	if hasNext {
-		buttons = append(buttons, interactive.QuickReply{Title: "Berikutnya", ID: personalShowPageID(prefix, id, page+1)})
-	}
-	return buttons
-}
-
-// buildReminderPageMessage packs the full reminder page (same body text as the
-// v1 parity list) into one native message with prev/next actions. With no
-// navigation there is nothing to make interactive, so the caller keeps the text
-// fallback; the list is never split into a separate pager message.
-func buildReminderPageMessage(rems []store.Reminder, start, page int, hasNext bool, prefix string) (*waE2E.Message, error) {
-	buttons := personalPageReplies(page, hasNext, prefix, "remind")
-	if len(buttons) == 0 {
-		return nil, fmt.Errorf("reminder page has no navigation")
-	}
-	body := formatReminderList(rems, start, page, hasNext, prefix)
-	return interactive.BuildNativeFlowQuickReplies("PERSONAL", body, fmt.Sprintf("Halaman %d", page), buttons)
-}
-
-// checklistPageBody is the status/navigation body of one checklist list page.
-// The checklists themselves live in the picker rows, so a 10-list page stays a
-// single native message instead of a long text card plus a separate pager.
-func checklistPageBody(count, page int, hasNext bool, prefix string) string {
-	rows := []string{
-		uiFact("Halaman", fmt.Sprint(page)),
+// checklistListBody is the status body of the full checklist picker. The
+// checklists themselves live in the rows, so one message holds the whole set.
+func checklistListBody(count int) string {
+	return uiCard("Checklist Personal",
 		uiFact("Jumlah", fmt.Sprint(count)),
-		uiNote("Ketuk daftar buat buka detail item."),
-	}
-	var nav []string
-	if page > 1 {
-		nav = append(nav, uiCommand(fmt.Sprintf("%schecklist list %d", personalPrefix(prefix), page-1)))
-	}
-	if hasNext {
-		nav = append(nav, uiCommand(fmt.Sprintf("%schecklist list %d", personalPrefix(prefix), page+1)))
-	}
-	if len(nav) > 0 {
-		rows = append(rows, uiFact("Navigasi", strings.Join(nav, " · ")))
-	}
-	return uiCard("PERSONAL CHECKLIST", rows...)
+		uiNote("Ketuk checklist untuk membuka detail item."))
 }
 
-// buildChecklistListMessage builds one native list whose rows select a stable
-// checklist by role-free id; selecting a row routes to `.checklist show <id>`.
-func buildChecklistListMessage(lists []store.Checklist, page int, hasNext bool, prefix string) (*waE2E.Message, error) {
+// buildChecklistListMessage builds ONE full native list whose rows select a
+// stable checklist by role-free id; selecting a row routes to `.checklist show`.
+func buildChecklistListMessage(lists []store.Checklist, prefix string) (*waE2E.Message, error) {
 	rows := make([]interactive.ListRow, 0, len(lists))
-	for _, c := range lists {
+	for i, c := range lists {
 		done := 0
 		for _, it := range c.Items {
 			if it.Done {
 				done++
 			}
 		}
+		// The ordinal keeps duplicate/long titles visibly unambiguous; the body
+		// fallback carries the full title, id and progress.
 		rows = append(rows, interactive.ListRow{
-			Title: clampRunes(fmt.Sprintf("%s (%d/%d)", c.Title, done, len(c.Items)), 24),
+			Title: listRowTitle(fmt.Sprintf("%d. %s", i+1, c.Title)),
 			RowID: personalShowID(prefix, c.ChecklistID),
 		})
 	}
 	if len(rows) == 0 {
-		return nil, fmt.Errorf("checklist page has no rows")
+		return nil, fmt.Errorf("checklist list has no rows")
 	}
-	body := checklistPageBody(len(lists), page, hasNext, prefix)
+	body := checklistListBody(len(lists))
 	sections := []interactive.ListSection{{Title: "Checklist", Rows: rows}}
 	return interactive.BuildListMessageWithActions(
-		"PERSONAL CHECKLIST", body, "Pilih checklist", "",
-		sections, personalPageReplies(page, hasNext, prefix, "checklist"), nil)
+		"Checklist Personal", body, "Pilih Checklist", "",
+		sections, nil, nil)
 }
 
-// formatChecklistDetailPage renders one bounded detail page: an optional
-// mutation receipt first, then the status facts, the page's items and text
-// navigation. The same string is the interactive body and the text fallback.
-func formatChecklistDetailPage(c store.Checklist, page int, pageItems []store.ChecklistItem, hasNext bool, prefix, receipt string) string {
+// formatChecklistDetail renders one complete detail (no pages): an optional
+// mutation receipt first, then the status facts and every item. The same string
+// is the interactive body and the text fallback.
+func formatChecklistDetail(c store.Checklist, receipt string) string {
 	done := 0
 	for _, it := range c.Items {
 		if it.Done {
 			done++
 		}
-	}
-	totalPages := (len(c.Items) + personalChecklistPageSize - 1) / personalChecklistPageSize
-	if totalPages < 1 {
-		totalPages = 1
 	}
 	var rows []string
 	if receipt != "" {
@@ -186,30 +124,19 @@ func formatChecklistDetailPage(c store.Checklist, page int, pageItems []store.Ch
 		uiFact("Judul", c.Title),
 		uiFact("ID", c.ChecklistID),
 		uiFact("Progres", fmt.Sprintf("%d/%d", done, len(c.Items))),
-		uiFact("Halaman", fmt.Sprintf("%d/%d", page, totalPages)),
 	)
-	for _, it := range pageItems {
+	for _, it := range c.Items {
 		rows = append(rows, personalChecklistItemRow(it))
 	}
-	var nav []string
-	if page > 1 {
-		nav = append(nav, uiCommand(personalShowPageID(prefix, c.ChecklistID, page-1)))
-	}
-	if hasNext {
-		nav = append(nav, uiCommand(personalShowPageID(prefix, c.ChecklistID, page+1)))
-	}
-	if len(nav) > 0 {
-		rows = append(rows, uiFact("Navigasi", strings.Join(nav, " · ")))
-	}
-	return uiCard("CHECKLIST", rows...)
+	return uiCard("Checklist", rows...)
 }
 
-// buildChecklistDetailMessage builds one native detail page: the body above plus
-// per-item actions. Open items offer "+Selesai <n>"; every item offers
+// buildChecklistDetailMessage builds ONE complete detail: the body above plus
+// every item's actions. Open items offer "+Selesai <n>"; every item offers
 // "Hapus <n>" so a done item can still be removed without an undo path.
-func buildChecklistDetailMessage(c store.Checklist, page int, pageItems []store.ChecklistItem, hasNext bool, prefix, receipt string) (*waE2E.Message, error) {
+func buildChecklistDetailMessage(c store.Checklist, prefix, receipt string) (*waE2E.Message, error) {
 	var markRows, deleteRows []interactive.ListRow
-	for _, it := range pageItems {
+	for _, it := range c.Items {
 		if !it.Done {
 			markRows = append(markRows, interactive.ListRow{
 				Title: fmt.Sprintf("+Selesai %d", it.Position),
@@ -223,18 +150,18 @@ func buildChecklistDetailMessage(c store.Checklist, page int, pageItems []store.
 	}
 	var sections []interactive.ListSection
 	if len(markRows) > 0 {
-		sections = append(sections, interactive.ListSection{Title: "Tandai selesai", Rows: markRows})
+		sections = append(sections, interactive.ListSection{Title: "Tandai Selesai", Rows: markRows})
 	}
 	if len(deleteRows) > 0 {
-		sections = append(sections, interactive.ListSection{Title: "Hapus item", Rows: deleteRows})
+		sections = append(sections, interactive.ListSection{Title: "Hapus Item", Rows: deleteRows})
 	}
 	if len(sections) == 0 {
 		return nil, fmt.Errorf("checklist detail has no actions")
 	}
-	body := formatChecklistDetailPage(c, page, pageItems, hasNext, prefix, receipt)
+	body := formatChecklistDetail(c, receipt)
 	return interactive.BuildListMessageWithActions(
-		"CHECKLIST", body, "Aksi item", "",
-		sections, personalDetailReplies(prefix, c.ChecklistID, page, hasNext), nil)
+		"Checklist", body, "Aksi Item", "",
+		sections, nil, nil)
 }
 
 // sendPersonalInteractive sends ONE native message. A group target goes to the
@@ -280,33 +207,14 @@ func (d *Deps) replyPersonalComplete(ctx context.Context, cc *dispatch.CommandCo
 	return d.sendPersonalInteractive(ctx, cc, msg, groupAck)
 }
 
-// deliverChecklistDetail renders one bounded detail page for a show or a
-// mutation receipt. A user-typed page beyond the last is a UsageError; a
-// mutation receipt clamps to the last page so a delete that shrinks the list
-// still answers instead of refunding a durable change.
-func (d *Deps) deliverChecklistDetail(ctx context.Context, cc *dispatch.CommandContext, c store.Checklist, page int, receipt string) error {
-	totalPages := (len(c.Items) + personalChecklistPageSize - 1) / personalChecklistPageSize
-	if totalPages < 1 {
-		totalPages = 1
-	}
-	if page < 1 {
-		return &dispatch.UsageError{Message: "nomor halaman harus angka mulai dari 1."}
-	}
-	if page > totalPages {
-		if receipt == "" {
-			return &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong.", page)}
-		}
-		page = totalPages
-	}
-	offset := (page - 1) * personalChecklistPageSize
-	end := min(offset+personalChecklistPageSize, len(c.Items))
-	pageItems := c.Items[offset:end]
-	hasNext := end < len(c.Items)
+// deliverChecklistDetail renders the full checklist detail for a show or a
+// mutation receipt as ONE complete message (no pages).
+func (d *Deps) deliverChecklistDetail(ctx context.Context, cc *dispatch.CommandContext, c store.Checklist, receipt string) error {
 	prefix := cc.Envelope.Prefix
-	fallback := formatChecklistDetailPage(c, page, pageItems, hasNext, prefix, receipt)
+	fallback := formatChecklistDetail(c, receipt)
 	return d.replyPersonalComplete(ctx, cc,
 		func() (*waE2E.Message, error) {
-			return buildChecklistDetailMessage(c, page, pageItems, hasNext, prefix, receipt)
+			return buildChecklistDetailMessage(c, prefix, receipt)
 		},
 		fallback, "detail checklist-nya udah gua kirim ke DM lu.")
 }
@@ -330,7 +238,7 @@ func personalCancelSeriesID(prefix, seriesID string) string {
 
 // formatReminderSeriesCreated is the one-message series receipt body.
 func formatReminderSeriesCreated(s store.ReminderSeries) string {
-	return uiCard("PERSONAL REMINDER",
+	return uiCard("Pengingat Personal",
 		"seri reminder jadi.",
 		uiFact("ID", s.SeriesID),
 		uiFact("Isi", s.Text),
@@ -349,7 +257,7 @@ func (d *Deps) replyRemindSeriesCreated(ctx context.Context, cc *dispatch.Comman
 	fallback := body + "\n" + uiCommand(personalCancelSeriesID(cc.Envelope.Prefix, s.SeriesID))
 	return d.replyPersonalComplete(ctx, cc,
 		func() (*waE2E.Message, error) {
-			return interactive.BuildNativeFlowQuickReplies("PERSONAL REMINDER", body, "Seri",
+			return interactive.BuildNativeFlowQuickReplies("Pengingat Personal", body, "Seri",
 				[]interactive.QuickReply{{Title: "Batalkan seri", ID: personalCancelSeriesID(cc.Envelope.Prefix, s.SeriesID)}})
 		},
 		fallback, "seri reminder lu udah gua set. detail-nya udah gua kirim ke DM lu.")
@@ -378,7 +286,7 @@ func formatReminderShow(r store.Reminder, series *store.ReminderSeries) string {
 			uiFact("Jumlah", fmt.Sprintf("%d kali", series.TotalCount)),
 			uiFact("Seri status", series.Status))
 	}
-	return uiCard("PERSONAL REMINDER", rows...)
+	return uiCard("Pengingat Personal", rows...)
 }
 
 // reminderShowButtons returns the action set valid for r's current state. A
@@ -417,7 +325,7 @@ func (d *Deps) replyReminderShow(ctx context.Context, cc *dispatch.CommandContex
 
 // formatReminderSeriesShow is the owner-only series detail body.
 func formatReminderSeriesShow(s store.ReminderSeries) string {
-	return uiCard("PERSONAL REMINDER",
+	return uiCard("Pengingat Personal",
 		uiFact("ID", s.SeriesID),
 		uiFact("Isi", s.Text),
 		uiFact("Status", s.Status),
@@ -448,7 +356,7 @@ func buildReminderActionsMessage(body, footer string, buttons []interactive.Quic
 	if len(buttons) == 0 {
 		return nil, fmt.Errorf("reminder has no available action")
 	}
-	return interactive.BuildNativeFlowQuickReplies("PERSONAL REMINDER", body, footer, buttons)
+	return interactive.BuildNativeFlowQuickReplies("Pengingat Personal", body, footer, buttons)
 }
 
 // personalActionFallback appends every available command (with its expected

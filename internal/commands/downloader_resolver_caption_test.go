@@ -28,9 +28,9 @@ func TestDownloadCaptionFieldsClampAndControlStrip(t *testing.T) {
 	}
 	caption := buildDownloadCaption(meta, download.PlatformTikTok, 0, "video.mp4")
 	for _, want := range []string{
-		"*TIKTOK*", "File: Judul bersih", "Uploader: @akun",
-		"Views: 1.5K", "Likes: 2.0M", "Duration: 1:01:01",
-		"Uploaded: 2026-11-25", "Format: mp4", "Size: 2.0 KiB",
+		"*TIKTOK*", "*Judul*: Judul bersih", "*Media*: Video · MP4", "*Kanal*: @akun",
+		"*Ditonton*: 1.5K", "*Disukai*: 2.0M", "*Durasi*: 1:01:01",
+		"*Diunggah*: 2026-11-25", "*Ukuran*: 2.0 KiB",
 	} {
 		if !strings.Contains(caption, want) {
 			t.Errorf("caption missing %q: %s", want, caption)
@@ -50,7 +50,7 @@ func TestDownloadCaptionFieldsClampAndControlStrip(t *testing.T) {
 		t.Fatalf("clamped caption len=%d suffix=%q", len([]rune(long)), long[len(long)-8:])
 	}
 	fallback := buildDownloadCaption(download.MediaMetadata{}, download.PlatformPinterest, 1234, "pin.jpg")
-	if !strings.Contains(fallback, "PINTEREST") || !strings.Contains(fallback, "pin.jpg") || !strings.Contains(fallback, "Size:") {
+	if !strings.Contains(fallback, "PINTEREST") || !strings.Contains(fallback, "pin.jpg") || !strings.Contains(fallback, "*Ukuran*: 1.2 KiB") {
 		t.Fatalf("metadata-miss caption = %s", fallback)
 	}
 }
@@ -208,7 +208,7 @@ func TestVideoCaptionComesFromYtMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(media.videoCaptions) != 1 || !strings.Contains(media.videoCaptions[0], "Judul Asli") ||
-		!strings.Contains(media.videoCaptions[0], "9.0K") || !strings.Contains(media.videoCaptions[0], "YOUTUBE") {
+		!strings.Contains(media.videoCaptions[0], "9.0K") || !strings.Contains(media.videoCaptions[0], "*YOUTUBE*") {
 		t.Fatalf("video captions = %q", media.videoCaptions)
 	}
 	if exec.invocations != 1 || len(exec.args) != 1 {
@@ -231,8 +231,8 @@ func TestBadInfoJsonStillShipsVerifiedMedia(t *testing.T) {
 	if err := d.downloadAndSend(context.Background(), "chat", "", "https://www.youtube.com/watch?v=abc", planVideo); err != nil {
 		t.Fatal(err)
 	}
-	if len(media.videoCaptions) != 1 || !strings.Contains(media.videoCaptions[0], "YOUTUBE") ||
-		!strings.Contains(media.videoCaptions[0], "video.mp4") || !strings.Contains(media.videoCaptions[0], "Size:") {
+	if len(media.videoCaptions) != 1 || !strings.Contains(media.videoCaptions[0], "*YOUTUBE*") ||
+		!strings.Contains(media.videoCaptions[0], "*Judul*: video.mp4") || !strings.Contains(media.videoCaptions[0], "*Media*: Video · MP4") || !strings.Contains(media.videoCaptions[0], "*Ukuran*: 23 B") {
 		t.Fatalf("fallback caption = %q", media.videoCaptions)
 	}
 	if strings.Contains(media.videoCaptions[0], "broken") {
@@ -251,7 +251,7 @@ func TestAudioAndDocumentCaptionsReachTheirSendPath(t *testing.T) {
 	if err := d.downloadAndSend(context.Background(), "chat", "", "https://soundcloud.com/track/abc", planForCommand("play")); err != nil {
 		t.Fatal(err)
 	}
-	if len(audio.audioCaptions) != 1 || !strings.Contains(audio.audioCaptions[0], "SOUNDCLOUD") {
+	if len(audio.audioCaptions) != 1 || !strings.Contains(audio.audioCaptions[0], "*SOUNDCLOUD*") {
 		t.Fatalf("audio captions = %q / replies = %q", audio.audioCaptions, audio.replies)
 	}
 	if len(audio.replies) != 0 {
@@ -263,7 +263,7 @@ func TestAudioAndDocumentCaptionsReachTheirSendPath(t *testing.T) {
 	if err := d.downloadAndSend(context.Background(), "chat", "", "https://youtube.com/watch?v=abc", planForCommand("ytmp3")); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.docCaptions) != 1 || !strings.Contains(doc.docCaptions[0], "YOUTUBE") {
+	if len(doc.docCaptions) != 1 || !strings.Contains(doc.docCaptions[0], "*YOUTUBE*") {
 		t.Fatalf("document captions = %q", doc.docCaptions)
 	}
 	if len(doc.replies) != 0 {
@@ -309,7 +309,7 @@ func TestGalleryCaptionOnlyOnFirstSequentialItem(t *testing.T) {
 	if len(media.imageCaptions) != 2 {
 		t.Fatalf("sequential images = %d, want 2", len(media.imageCaptions))
 	}
-	for _, want := range []string{"TIKTOK", "Judul Galeri", "@galeri", "Views: 7"} {
+	for _, want := range []string{"*TIKTOK*", "*Judul*: Judul Galeri", "*Kanal*: @galeri", "*Ditonton*: 7"} {
 		if !strings.Contains(media.imageCaptions[0], want) {
 			t.Errorf("first caption missing %q: %s", want, media.imageCaptions[0])
 		}
@@ -517,7 +517,7 @@ func TestAPIRunAfterBothLocalResolversFail(t *testing.T) {
 		t.Fatalf("API calls = %+v, want one single-media YouTube resolve", api.calls)
 	}
 	if len(media.videoCaptions) != 1 || !strings.Contains(media.videoCaptions[0], "API Judul") ||
-		!strings.Contains(media.videoCaptions[0], "YOUTUBE") || !strings.Contains(media.videoCaptions[0], "Views: 42") {
+		!strings.Contains(media.videoCaptions[0], "*YOUTUBE*") || !strings.Contains(media.videoCaptions[0], "*Ditonton*: 42") {
 		t.Fatalf("API caption = %q", media.videoCaptions)
 	}
 }

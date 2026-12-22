@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // fullInventoryHarness uses the boot-equivalent registration (RegisterAll plus
@@ -70,10 +72,11 @@ func fullInventoryHarness(t *testing.T) *harness {
 	return h
 }
 
-// TestMenuPickerPagesStayWithinListBounds proves the live category picker
-// pages at the WhatsApp row bound: every page stays within 10 rows and 24-rune
-// row titles, navigation targets real routes, and every category is reachable.
-func TestMenuPickerPagesStayWithinListBounds(t *testing.T) {
+// TestMenuPickerFullListWithoutPagination proves the live category picker is
+// ONE full scrollable list at the real inventory size (>10 categories): one
+// single-row section per category, a row-owned "N Fitur" badge, no page rows
+// or navigation copy, and every emitted row id routes to its category view.
+func TestMenuPickerFullListWithoutPagination(t *testing.T) {
 	h := fullInventoryHarness(t)
 	var sent []*waE2E.Message
 	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
@@ -84,69 +87,168 @@ func TestMenuPickerPagesStayWithinListBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	categories := visibleMenuCategories(h.router, true, false)
-	if len(categories) <= listMaxRows {
-		t.Fatalf("menu fixture categories = %d, need >%d to exercise pagination", len(categories), listMaxRows)
+	if len(categories) <= 10 {
+		t.Fatalf("menu fixture categories = %d, need >10 to exercise full scroll", len(categories))
+	}
+	if len(sent) != 1 {
+		t.Fatalf("menu sends = %d, want exactly one full list", len(sent))
+	}
+	payload := decodeList(t, sent[0])
+	if len(payload.Sections) != len(categories) {
+		t.Fatalf("menu sections = %d, want %d category sections", len(payload.Sections), len(categories))
 	}
 	seen := map[string]bool{}
-	nextArgs := []string(nil)
-	for page := 1; page <= len(categories)+1; page++ {
-		if page > 1 {
-			env := uxEnvelope("menu")
-			env.Args = nextArgs
-			env.RawArgs = strings.Join(nextArgs, " ")
-			if err := invokeUX(t, h, env, true); err != nil {
-				t.Fatal(err)
-			}
+	labels := map[string]bool{}
+	for i, sec := range payload.Sections {
+		if len(sec.Rows) != 1 {
+			t.Fatalf("section %q rows = %d, want one category row", sec.Title, len(sec.Rows))
 		}
-		if len(sent) != page {
-			t.Fatalf("page %d sends = %d", page, len(sent))
+		row := sec.Rows[0]
+		if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
+			t.Fatalf("menu row %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
 		}
-		payload := decodeList(t, sent[page-1])
-		rows := 0
-		nextArgs = nil
-		for _, sec := range payload.Sections {
-			for _, row := range sec.Rows {
-				rows++
-				if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
-					t.Fatalf("menu row %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
-				}
-				if row.Description != nil {
-					t.Fatalf("menu row %q carries a description", row.ID)
-				}
-				fields := strings.Fields(strings.TrimPrefix(row.ID, "!"))
-				if len(fields) == 0 {
-					t.Fatalf("menu row id %q is empty", row.ID)
-				}
-				if _, ok := h.router.Lookup(fields[0]); !ok {
-					t.Fatalf("menu row %q target %q is not registered", row.ID, fields[0])
-				}
-				hasPage := false
-				for _, f := range fields[1:] {
-					if strings.HasPrefix(f, "--page=") {
-						hasPage = true
-					}
-				}
-				if hasPage {
-					if strings.HasPrefix(row.Title, "Berikutnya") {
-						nextArgs = fields[1:]
-					}
-					continue
-				}
-				if seen[row.ID] {
-					t.Fatalf("menu row %q repeated across pages", row.ID)
-				}
-				seen[row.ID] = true
-			}
+		if row.Description != nil {
+			t.Fatalf("menu row %q carries a description", row.ID)
 		}
-		if rows > listMaxRows {
-			t.Fatalf("menu page %d rows = %d, max %d", page, rows, listMaxRows)
+		if row.Title != sec.Title || row.Title != menuCategoryLabel(categories[i].Category) {
+			t.Fatalf("menu labels section=%q row=%q want=%q", sec.Title, row.Title, menuCategoryLabel(categories[i].Category))
 		}
-		if nextArgs == nil {
-			break
+		if strings.ContainsAny(row.Title, "0123456789") {
+			t.Fatalf("menu row title %q carries a count", row.Title)
+		}
+		if labels[row.Title] {
+			t.Fatalf("duplicate visible menu category %q", row.Title)
+		}
+		labels[row.Title] = true
+		wantHighlight := fmt.Sprintf("%d Fitur", len(categories[i].Commands))
+		if sec.HighlightLabel != wantHighlight {
+			t.Fatalf("section %q highlight = %q, want row-owned badge %q", sec.Title, sec.HighlightLabel, wantHighlight)
+		}
+		if strings.Contains(row.ID, "--page=") {
+			t.Fatalf("menu emitted a page row: %+v", row)
+		}
+		fields := strings.Fields(strings.TrimPrefix(row.ID, "!"))
+		if len(fields) == 0 || fields[0] != "menu" {
+			t.Fatalf("menu row id %q is not a menu category target", row.ID)
+		}
+		if _, ok := h.router.Lookup(fields[0]); !ok {
+			t.Fatalf("menu row %q target %q is not registered", row.ID, fields[0])
+		}
+		if seen[row.ID] {
+			t.Fatalf("menu row %q repeated", row.ID)
+		}
+		seen[row.ID] = true
+
+		// Tap-to-effect: decode the emitted row id through the real inbound
+		// native-flow tap extractor, then run its command target.
+		_, tapID := ingest.ExtractText(&waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+			InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
+				NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+					ParamsJSON: proto.String(`{"id":"` + row.ID + `"}`),
+				},
+			},
+		}})
+		if tapID != row.ID {
+			t.Fatalf("row tap id = %q, want %q", tapID, row.ID)
+		}
+		if err := invokeUX(t, h, uxEnvelope(fields[0], fields[1:]...), true); err != nil {
+			t.Fatalf("tap %q: %v", row.ID, err)
+		}
+		reply := h.msgr.replies[len(h.msgr.replies)-1]
+		if strings.Contains(reply, "ga nemu kategori") || len(categories[i].Commands) == 0 || !strings.Contains(reply, uiCommand("!"+categories[i].Commands[0].Name)) {
+			t.Fatalf("tap %q did not open its category view: %q", row.ID, reply)
 		}
 	}
 	if len(seen) != len(categories) {
-		t.Fatalf("menu category rows across pages = %d, want %d", len(seen), len(categories))
+		t.Fatalf("menu category rows = %d, want %d", len(seen), len(categories))
+	}
+}
+
+// TestMenuLegacyPageArgIsNoOp keeps `.menu --page=N` harmless: it returns the
+// same complete full list, never a page slice or navigation state.
+func TestMenuLegacyPageArgIsNoOp(t *testing.T) {
+	h := fullInventoryHarness(t)
+	var sent []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		return nil
+	})
+	if err := invokeUX(t, h, uxEnvelope("menu"), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := invokeUX(t, h, uxEnvelope("menu", "--page=2"), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("menu sends = %d, want 2", len(sent))
+	}
+	a, b := decodeList(t, sent[0]), decodeList(t, sent[1])
+	if len(a.Sections) != len(b.Sections) {
+		t.Fatalf("page arg changed sections: %d != %d", len(b.Sections), len(a.Sections))
+	}
+	for i := range a.Sections {
+		if len(a.Sections[i].Rows) != len(b.Sections[i].Rows) || a.Sections[i].Rows[0].ID != b.Sections[i].Rows[0].ID {
+			t.Fatalf("page arg changed section %d: %+v != %+v", i, b.Sections[i], a.Sections[i])
+		}
+	}
+}
+
+// TestMenuGameGamesMergedPresentationAndSelectors proves the duplicated
+// game/games catalog categories become ONE Permainan section/row carrying both
+// categories' commands, while both selectors still open that same merged view.
+func TestMenuGameGamesMergedPresentationAndSelectors(t *testing.T) {
+	h := newHarness(t)
+	noop := func(context.Context, *dispatch.CommandContext) error { return nil }
+	reg := dispatch.NewRegistry()
+	for _, spec := range []dispatch.RouteSpec{
+		{Name: "menu", Category: "umum", Handler: h.deps.menu()},
+		{Name: "game", Aliases: []string{"games"}, Category: "game", Handler: noop},
+		{Name: "mlbb", Category: "games", Handler: noop},
+		{Name: "kataloggame", Category: "games", Handler: noop},
+	} {
+		if err := reg.Register(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.router = reg.Freeze()
+	h.deps.Router = h.router
+	var sent []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		sent = append(sent, msg)
+		return nil
+	})
+	if err := invokeUX(t, h, uxEnvelope("menu"), true); err != nil {
+		t.Fatal(err)
+	}
+	payload := decodeList(t, sent[0])
+	permainan := 0
+	for _, sec := range payload.Sections {
+		if sec.Title == "Permainan" {
+			permainan++
+			if len(sec.Rows) != 1 || sec.Rows[0].Title != "Permainan" || sec.Rows[0].ID != "!menu game" {
+				t.Fatalf("Permainan section = %+v, want one row !menu game", sec.Rows)
+			}
+			if sec.HighlightLabel != "3 Fitur" {
+				t.Fatalf("Permainan highlight = %q, want merged count 3 Fitur", sec.HighlightLabel)
+			}
+		}
+	}
+	if permainan != 1 {
+		t.Fatalf("Permainan sections = %d, want exactly 1 merged category", permainan)
+	}
+	if _, ok := h.router.Lookup("games"); !ok {
+		t.Fatal("game alias games was dropped")
+	}
+	for _, sel := range []string{"game", "games"} {
+		if err := invokeUX(t, h, uxEnvelope("menu", sel), true); err != nil {
+			t.Fatal(err)
+		}
+		reply := h.msgr.replies[len(h.msgr.replies)-1]
+		for _, want := range []string{"!game", "!mlbb", "!kataloggame"} {
+			if !strings.Contains(reply, uiCommand(want)) {
+				t.Fatalf(".menu %s lost command %q: %q", sel, want, reply)
+			}
+		}
 	}
 }
 

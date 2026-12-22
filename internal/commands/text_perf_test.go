@@ -81,10 +81,19 @@ func TestTextPerfUICardSplitSeqEquivalence(t *testing.T) {
 		{"HEAD\nING", "\n", "x\ny\n", "z"},
 		{"  spaced  ", "│ unicode · middle dot", "a\n\nb"},
 	}
-	for i, c := range cases {
-		got, want := uiCard(c[0], c[1:]...), legacyUICard(c[0], c[1:]...)
-		if got != want {
-			t.Errorf("case %d: uiCard = %q, want %q", i, got, want)
+	want := []string{
+		legacyUICard(cases[0][0], cases[0][1:]...),
+		"- satu\n- dua\n\n- trailing\n\n- leading",
+		"*HEAD\nING*\n\n- x\n- y\n\n- z",
+		"*spaced*\n- │ unicode · middle dot\n- a\n\n- b",
+	}
+	got, legacy := uiCard(cases[0][0], cases[0][1:]...), legacyUICard(cases[0][0], cases[0][1:]...)
+	if got != legacy || got != want[0] {
+		t.Errorf("unchanged case: uiCard = %q, legacy %q, want %q", got, legacy, want[0])
+	}
+	for i := 1; i < len(cases); i++ {
+		if got := uiCard(cases[i][0], cases[i][1:]...); got != want[i] {
+			t.Errorf("changed case %d: uiCard = %q, want %q", i, got, want[i])
 		}
 	}
 }

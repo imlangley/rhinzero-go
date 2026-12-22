@@ -5,6 +5,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -305,7 +306,7 @@ func TestRhinAPIGameDataNoRawJSONDump(t *testing.T) {
 	if strings.Contains(got, "rahasia") || strings.Contains(got, "{") || strings.Contains(got, `"win_rate"`) {
 		t.Fatalf("raw/unknown field dumped: %s", got)
 	}
-	if !strings.Contains(got, "Win rate: 0.53") || !strings.Contains(got, "Pick rate: 12") {
+	if !strings.Contains(got, "*Win rate*: 0.53") || !strings.Contains(got, "*Pick rate*: 12") {
 		t.Fatalf("typed provider fields missing: %s", got)
 	}
 	for _, banned := range []string{"Sumber:", "Penyedia:", "jere", "provider:"} {
@@ -340,8 +341,48 @@ func TestRhinAPIGameDataQueryParser(t *testing.T) {
 	}
 }
 
+func gameDataLongItemsJSON(n int) string {
+	fields := []string{"roles", "lanes", "win_rate", "pick_rate", "ban_rate", "damage", "category", "score"}
+	entries := make([]string, 0, n)
+	for i := 1; i <= n; i++ {
+		parts := make([]string, 0, len(fields))
+		for _, key := range fields {
+			// Distinct per item+field so the renderer cannot dedupe them away;
+			// this fixture must really overflow the picker's 8000-rune body.
+			val := fmt.Sprintf("%d-%s-", i, key)
+			val += strings.Repeat("f", 160-len(val))
+			parts = append(parts, fmt.Sprintf(`"%s":"%s"`, key, val))
+		}
+		entries = append(entries, fmt.Sprintf(`{"id":"%d","title":"Hero %d","subtitle":"%s","fields":{%s}}`,
+			i, i, strings.Repeat("s", 180), strings.Join(parts, ",")))
+	}
+	return `{"data":{"mode":"build","items":[` + strings.Join(entries, ",") + `]},"meta":{"request_id":"req","provider":"jere","attempts":1}}`
+}
+
+func gameDataLongFixtureOverflows(t *testing.T, body string) {
+	t.Helper()
+	var payload struct {
+		Data gameDataResponse `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		t.Fatalf("decode game fixture: %v", err)
+	}
+	pages := gameDataPages("MLBB · build", payload.Data, "jere", "build")
+	if len(pages) < 2 {
+		t.Fatalf("game fixture pages = %d, want >= 2", len(pages))
+	}
+	total := 0
+	for _, page := range pages {
+		total += utf8.RuneCountInString(page.Body)
+	}
+	if total <= rhinapiPickMaxBody {
+		t.Fatalf("game fixture joined body = %d runes, want > %d to prove overflow", total, rhinapiPickMaxBody)
+	}
+}
+
 // A real dispatcher/store proves static noarg menus cost no credits (and don't
-// count usage), fetched data costs one credit, and cached navigation costs zero credits.
+// count usage), fetched data costs one credit, and cached detail taps cost zero
+// credits while keeping every item reachable.
 func TestRhinAPIGameDataRealDispatcherCosts(t *testing.T) {
 	ctx := context.Background()
 	db, err := store.Open(ctx, store.Options{AppDataPath: filepath.Join(t.TempDir(), "game.sqlite")})
@@ -355,11 +396,8 @@ func TestRhinAPIGameDataRealDispatcherCosts(t *testing.T) {
 	if err := db.SetDailyCredits(ctx, userJID, 0, credits.WIBWindow(time.Now()).Key); err != nil {
 		t.Fatalf("drain daily: %v", err)
 	}
-	var entries []string
-	for i := 1; i <= 12; i++ {
-		entries = append(entries, fmt.Sprintf(`{"id":"%d","title":"Hero %d","fields":{}}`, i, i))
-	}
-	body := `{"data":{"mode":"build","items":[` + strings.Join(entries, ",") + `]},"meta":{"request_id":"req","provider":"jere","attempts":1}}`
+	body := gameDataLongItemsJSON(12)
+	gameDataLongFixtureOverflows(t, body)
 	fetches := 0
 	client := newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		fetches++
@@ -439,25 +477,47 @@ func TestRhinAPIGameDataRealDispatcherCosts(t *testing.T) {
 		t.Fatalf("fetch accounting: balance=%d tx=%d commands=%d fetches=%d", balance(), transactions(), profile.CommandCount, fetches)
 	}
 
-	// A cached next-page tap uses the real picker route and costs no credit or
-	// provider call; command usage itself still records that tap.
-	quick := pickerQuickIDs(t, sender.sent[len(sender.sent)-1].msg)
-	if len(quick) != 1 {
-		t.Fatalf("first result page quick replies = %v", quick)
+	// Overflowed game data must expose every page as a cached detail row on the
+	// real picker root; tapping all of them costs no extra fetch/credit.
+	var detailIDs []string
+	for _, row := range pickerListRows(t, sender.sent[len(sender.sent)-1].msg) {
+		if row.SecTitle == "Rincian" {
+			detailIDs = append(detailIDs, row.ID)
+		}
 	}
-	parts := strings.Fields(quick[0])
-	if len(parts) != 2 {
-		t.Fatalf("next-page id = %q", quick[0])
+	if len(detailIDs) < 2 {
+		t.Fatalf("overflow game data cached detail rows = %d, want >1 chunk", len(detailIDs))
 	}
-	if got := dispatchOne("game-next", "rhinapi_pick", parts[1], []string{parts[1]}); got != dispatch.ResultOK {
-		t.Fatalf("navigation result = %v", got)
+	for n, detailID := range detailIDs {
+		parts := strings.Fields(detailID)
+		if len(parts) != 2 {
+			t.Fatalf("detail id = %q", detailID)
+		}
+		if got := dispatchOne(fmt.Sprintf("game-detail-%d", n), "rhinapi_pick", parts[1], []string{parts[1]}); got != dispatch.ResultOK {
+			t.Fatalf("cached detail %d result = %v", n, got)
+		}
 	}
 	profile, err = db.GetProfile(ctx, credits.CanonicalUserJID(userJID))
 	if err != nil {
-		t.Fatalf("navigation profile: %v", err)
+		t.Fatalf("detail profile: %v", err)
 	}
-	if balance() != 0 || transactions() != 1 || profile.CommandCount != 2 || fetches != 1 {
-		t.Fatalf("navigation accounting: balance=%d tx=%d commands=%d fetches=%d", balance(), transactions(), profile.CommandCount, fetches)
+	wantCommands := int64(1 + len(detailIDs))
+	if balance() != 0 || transactions() != 1 || profile.CommandCount != wantCommands || fetches != 1 {
+		t.Fatalf("detail accounting: balance=%d tx=%d commands=%d want=%d fetches=%d", balance(), transactions(), profile.CommandCount, wantCommands, fetches)
+	}
+	lines := map[string]bool{}
+	for _, text := range reply.replies {
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			line = strings.TrimPrefix(line, "- ")
+			lines[line] = true
+		}
+	}
+	for i := 1; i <= 12; i++ {
+		want := fmt.Sprintf("%d. Hero %d", i, i)
+		if !lines[want] {
+			t.Fatalf("cached detail replies missing item %q: %v", want, reply.replies)
+		}
 	}
 }
 
@@ -489,14 +549,11 @@ func TestRhinAPIGameDataPagesAllItems(t *testing.T) {
 	}
 }
 
-// Navigation reuses the picker's cached pages: one upstream fetch, then all
-// items reachable via opaque prev/next IDs without a second call.
+// Cached details reuse the picker's frozen chunks: one upstream fetch, then
+// every item stays reachable via opaque detail IDs without a second call.
 func TestRhinAPIGameDataCachedPagingOneFetch(t *testing.T) {
-	var entries []string
-	for i := 1; i <= 12; i++ {
-		entries = append(entries, fmt.Sprintf(`{"id":"%d","title":"Hero %d","fields":{}}`, i, i))
-	}
-	body := `{"data":{"mode":"build","items":[` + strings.Join(entries, ",") + `]},"meta":{"request_id":"req","provider":"jere","attempts":1}}`
+	body := gameDataLongItemsJSON(12)
+	gameDataLongFixtureOverflows(t, body)
 	fetches := 0
 	deps, _ := gameDataDeps(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		fetches++
@@ -517,22 +574,29 @@ func TestRhinAPIGameDataCachedPagingOneFetch(t *testing.T) {
 	if fetches != 1 || len(sender.sent) != 1 {
 		t.Fatalf("fetches=%d sends=%d, want 1/1", fetches, len(sender.sent))
 	}
-	if rows := nativeListRowIDs(t, sender.sent[0].msg); len(rows) != 0 {
-		t.Fatalf("result pages must not offer fake detail rows: %v", rows)
+	if body := nativeBody(t, sender.sent[0].msg); strings.Contains(body, strings.Repeat("f", 160)) {
+		t.Fatal("root body joined overflow details instead of concise overview")
 	}
-	quick := pickerQuickIDs(t, sender.sent[0].msg)
-	if len(quick) != 1 {
-		t.Fatalf("page 1 quick replies = %v, want next only", quick)
+	if quick := pickerQuickIDs(t, sender.sent[0].msg); len(quick) != 0 {
+		t.Fatalf("root quick replies = %v, want no navigation", quick)
 	}
-	if _, err := pickerTap(t, router, msgr, cc.Envelope, quick[0]); err != nil {
-		t.Fatalf("tap next: %v", err)
+	var detailIDs []string
+	for _, row := range pickerListRows(t, sender.sent[0].msg) {
+		if row.SecTitle == "Rincian" {
+			detailIDs = append(detailIDs, row.ID)
+		}
+	}
+	if len(detailIDs) < 2 {
+		t.Fatalf("cached detail rows = %d, want >1 chunk", len(detailIDs))
+	}
+	if _, err := pickerTap(t, router, msgr, cc.Envelope, detailIDs[len(detailIDs)-1]); err != nil {
+		t.Fatalf("tap cached detail: %v", err)
 	}
 	if fetches != 1 {
-		t.Fatalf("navigation refetched: fetches = %d", fetches)
+		t.Fatalf("cached detail refetched: fetches = %d", fetches)
 	}
-	last := nativeBody(t, sender.sent[len(sender.sent)-1].msg)
-	if !strings.Contains(last, "Hero 12") {
-		t.Fatalf("last page missing final item: %q", last)
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[len(msgr.replies)-1], "Hero 12") {
+		t.Fatalf("last cached detail missing final item: %v", msgr.replies)
 	}
 }
 

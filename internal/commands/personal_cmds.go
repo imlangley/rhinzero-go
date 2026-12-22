@@ -2,19 +2,19 @@
 // helpers/Events/personal.js + services/personal/{reminders,checklists}.js).
 //
 // v1 stored reminders/checklists as JSON documents in the app-data collection
-// facade and replied in the current chat. v2 keeps the exact subcommands,
-// argument grammar, caps and reply strings but persists through normalized,
-// owner-scoped tables (store/personal_repo.go). The one deliberate privacy
-// deviation: a list/private-detail output is never printed into a group room;
-// it is delivered to the owner's canonical DM and the group sees only an
-// acknowledgement (v1 printed it in the group).
+// facade and replied in the current chat. v2 keeps the v1 subcommands, argument
+// grammar, caps and reply strings, adds the operator shorthand
+// (".remind 1m tes" = one-shot without the "add"/pipe form), and persists
+// through normalized, owner-scoped tables (store/personal_repo.go). The one
+// deliberate privacy deviation: a list/private-detail output is never printed
+// into a group room; it is delivered to the owner's canonical DM and the group
+// sees only an acknowledgement (v1 printed it in the group).
 package commands
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,13 +35,12 @@ const (
 	personalMaxItemChar     = 200
 	personalMaxItems        = 50
 
-	// One list page is bounded like v1's default limits. Reminders page through
-	// the store by offset because failed rows are not bounded by the active cap.
-	personalReminderPageSize  = 20
-	personalChecklistPageSize = 10
-	// A list previews this many items per checklist; .checklist show prints one
-	// checklist in full.
-	personalChecklistPreview = 5
+	// Reminder list rows are collected from the paged query into one full list;
+	// this is the hard safety bound before an explicit too-large error (no silent
+	// omission). A list previews this many items per checklist; .checklist show
+	// prints one checklist in full.
+	personalReminderListFetchMax = 1000
+	personalChecklistPreview     = 5
 
 	personalDMFailureNote = "detail personal gagal gua kirim ke DM lu. coba command-nya dari DM gua ya."
 )
@@ -59,7 +58,15 @@ var (
 func RegisterPersonalCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "remind", Aliases: []string{"reminder", "ingatkan"}, Category: "personal",
-			Description: "Reminder personal (add/list/done/delete)", Handler: deps.remindCmd()},
+			Description: "Reminder personal (1m/absolut/seri; add/list/done/delete)",
+			Usage: []string{
+				"{c}remind 1m tes",
+				"{c}remind besok jam 7 pagi rapat",
+				"{c}remind tiap senin jam 7 pagi 4 kali rapat",
+				"{c}remind add 10 menit|minum obat",
+				"{c}remind list",
+			},
+			Handler: deps.remindCmd()},
 		{Name: "checklist", Aliases: []string{"todo"}, Category: "personal",
 			Description: "Checklist/todo personal (add/list/done/delete)", Handler: deps.checklistCmd()},
 	}
@@ -98,41 +105,10 @@ func personalOwner(cc *dispatch.CommandContext) string {
 	return credits.CanonicalUserJID(cc.Envelope.SenderJID)
 }
 
-// personalPrefix returns the invoking prefix, defaulting to "." like v1.
+// personalPrefix returns the invoking prefix exactly: an explicit empty prefix
+// is no-prefix mode, so hints render "remind ...", never ".remind ...".
 func personalPrefix(prefix string) string {
-	if prefix == "" {
-		return "."
-	}
-	return prefix
-}
-
-// personalPageArg parses an optional 1-based page token. There is no arbitrary
-// page ceiling: the store query pages by offset, so a big page simply returns an
-// empty page. personalPageOffset refuses only pages whose row offset cannot be
-// represented as an int.
-func personalPageArg(raw string) (int, error) {
-	if raw == "" {
-		return 1, nil
-	}
-	page, err := strconv.Atoi(raw)
-	if err != nil || page < 1 {
-		return 0, &dispatch.UsageError{Message: "nomor halaman harus angka mulai dari 1."}
-	}
-	return page, nil
-}
-
-// personalListPage reads the optional 1-based page after "list".
-func personalListPage(args string) (int, error) {
-	return personalPageArg(personalArg(args, 1))
-}
-
-// personalPageOffset converts a 1-based page to a row offset, rejecting a page
-// whose (page-1)*size would overflow int before it reaches the query.
-func personalPageOffset(page, size int) (int, error) {
-	if page-1 > math.MaxInt/size {
-		return 0, &dispatch.UsageError{Message: "nomor halaman kegedean."}
-	}
-	return (page - 1) * size, nil
+	return strings.TrimSpace(prefix)
 }
 
 // replyPersonalPrivate renders private detail output without leaking it into a
@@ -167,7 +143,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 		case "add":
 			return d.remindAdd(ctx, cc, args)
 		case "list":
-			return d.remindList(ctx, cc, args)
+			return d.remindList(ctx, cc)
 		case "show", "lihat":
 			return d.remindShow(ctx, cc, personalArg(args, 1))
 		case "done", "selesai":
@@ -192,40 +168,114 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 			cc.MarkNoRetry()
 			return replyText(ctx, cc, "reminder "+id+" dibatalin")
 		default:
+			now := time.Now()
+			if durationText, text, ok := splitPersonalRemindShorthand(args, now); ok {
+				return d.remindSchedule(ctx, cc, durationText, text, now)
+			}
+			// A recurrence-looking arg that did not split is a malformed series
+			// (or missing text), never a silent one-shot or help.
+			if recurrenceWordRe.MatchString(args) {
+				return d.remindSchedule(ctx, cc, strings.TrimSpace(args), "", now)
+			}
 			return replyText(ctx, cc, remindHelp(cc.Envelope.Prefix))
 		}
 	}
 }
 
-// remindList renders one bounded page. The offset query plus a lookahead row
-// proves has-more without a count query; the text always carries the page
-// commands so a missing interactive sender never strands the user.
-func (d *Deps) remindList(ctx context.Context, cc *dispatch.CommandContext, args string) error {
-	page, err := personalListPage(args)
-	if err != nil {
-		return err
+// personalRecurrenceTailRe matches a recurrence end modifier at the start of
+// reminder text, so a malformed series (e.g. "31 kali" over cap or an invalid
+// "sampai" date) is an error instead of a shorter default-horizon series.
+var personalRecurrenceTailRe = regexp.MustCompile(`(?i)^(?:\d{1,3}\s+kali\b|sampai\b)`)
+
+// splitPersonalRemindShorthand splits ".remind 1m tes", ".remind 10 menit|tes"
+// or an absolute/series expression without the "add" prefix into a parseable
+// time expression and its exact reminder text. An explicit "|" always wins and
+// its full left side must parse. Without "|", the longest parseable prefix wins
+// so multi-word expressions like "besok jam 7 pagi" stay intact, but text that
+// starts with a recurrence end modifier is never split off a shorter prefix.
+func splitPersonalRemindShorthand(args string, now time.Time) (string, string, bool) {
+	args = strings.TrimSpace(args)
+	if durationText, text, hasPipe := strings.Cut(args, "|"); hasPipe {
+		durationText, text = strings.TrimSpace(durationText), strings.TrimSpace(text)
+		if durationText == "" {
+			return "", "", false
+		}
+		if recurrenceWordRe.MatchString(durationText) {
+			if _, _, ok := parsePersonalReminderSeries(durationText, now); ok {
+				return durationText, text, true
+			}
+			return "", "", false
+		}
+		if _, ok := parsePersonalReminderTime(durationText, now); ok {
+			return durationText, text, true
+		}
+		return "", "", false
 	}
-	offset, err := personalPageOffset(page, personalReminderPageSize)
-	if err != nil {
-		return err
+	fields := strings.Fields(args)
+	if len(fields) < 2 {
+		return "", "", false
 	}
-	rems, err := d.DB.ListRemindersPage(ctx, personalOwner(cc), personalReminderPageSize+1, offset)
+	for i := len(fields) - 1; i >= 1; i-- {
+		durationText := strings.Join(fields[:i], " ")
+		text := strings.Join(fields[i:], " ")
+		if recurrenceWordRe.MatchString(durationText) {
+			if personalRecurrenceTailRe.MatchString(text) {
+				continue
+			}
+			if _, _, ok := parsePersonalReminderSeries(durationText, now); ok {
+				return durationText, text, true
+			}
+			continue
+		}
+		if _, ok := parsePersonalReminderTime(durationText, now); ok {
+			return durationText, text, true
+		}
+	}
+	return "", "", false
+}
+
+// collectReminders reads every reminder row across the store pages into one full
+// list. The hard fetch bound makes an oversized account an explicit too-large
+// error instead of a silent truncation.
+func (d *Deps) collectReminders(ctx context.Context, owner string) ([]store.Reminder, bool, error) {
+	const pageSize = 20
+	var all []store.Reminder
+	for offset := 0; offset < personalReminderListFetchMax; {
+		limit := min(pageSize, personalReminderListFetchMax-offset)
+		page, err := d.DB.ListRemindersPage(ctx, owner, limit, offset)
+		if err != nil {
+			return nil, false, err
+		}
+		all = append(all, page...)
+		if len(page) < limit {
+			return all, false, nil
+		}
+		offset += len(page)
+	}
+	more, err := d.DB.ListRemindersPage(ctx, owner, 1, personalReminderListFetchMax)
+	if err != nil {
+		return nil, false, err
+	}
+	return all, len(more) > 0, nil
+}
+
+// remindList renders every active reminder as ONE full native list (no pages).
+// The body keeps the full text and IDs for clients without a native list.
+func (d *Deps) remindList(ctx context.Context, cc *dispatch.CommandContext) error {
+	rems, tooMany, err := d.collectReminders(ctx, personalOwner(cc))
 	if err != nil {
 		return fmt.Errorf("remind list: %w", err)
 	}
+	if tooMany {
+		return &dispatch.UsageError{Message: fmt.Sprintf("daftar reminder terlalu banyak untuk ditampilkan (lebih dari %d). selesaikan atau hapus beberapa dulu.", personalReminderListFetchMax)}
+	}
 	if len(rems) == 0 {
-		if page > 1 {
-			return &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong.", page)}
-		}
 		return replyText(ctx, cc, "belum ada reminder aktif nih.")
 	}
-	end := min(personalReminderPageSize, len(rems))
-	hasNext := len(rems) > end
-	pageReminders := rems[:end]
-	detail := formatReminderList(pageReminders, offset, page, hasNext, cc.Envelope.Prefix)
+	detail := formatReminderList(rems)
 	return d.replyPersonalComplete(ctx, cc,
 		func() (*waE2E.Message, error) {
-			return buildReminderPageMessage(pageReminders, offset, page, hasNext, cc.Envelope.Prefix)
+			return buildReminderListMessage(rems, cc.Envelope.Prefix)
 		},
 		detail, "list-nya udah gua kirim ke DM lu ya.")
 }
@@ -238,11 +288,16 @@ func (d *Deps) remindAdd(ctx context.Context, cc *dispatch.CommandContext, args 
 	body = strings.TrimSpace(body)
 	sep := strings.Index(body, "|")
 	if sep < 0 {
-		return &dispatch.UsageError{Message: "formatnya: " + personalPrefix(cc.Envelope.Prefix) + "remind add 10 menit|minum obat"}
+		p := personalPrefix(cc.Envelope.Prefix)
+		return &dispatch.UsageError{Message: "formatnya: " + p + "remind 1m minum obat atau " + p + "remind add 1m|minum obat. tulis durasi dulu lalu isi reminder-nya."}
 	}
-	durationText := strings.TrimSpace(body[:sep])
-	text := strings.TrimSpace(body[sep+1:])
-	now := time.Now()
+	return d.remindSchedule(ctx, cc, strings.TrimSpace(body[:sep]), strings.TrimSpace(body[sep+1:]), time.Now())
+}
+
+// remindSchedule validates one parsed duration/time expression plus its text and
+// persists exactly one reminder or bounded series. Both "add" and the shorthand
+// route share this path so cost, caps and exactly-once behavior stay identical.
+func (d *Deps) remindSchedule(ctx context.Context, cc *dispatch.CommandContext, durationText, text string, now time.Time) error {
 	// Recurrence is decided BEFORE the one-shot parse: an explicit "tiap/setiap"
 	// is a series, and a malformed series is a UsageError, never silently read as
 	// a single near-future reminder.
@@ -488,9 +543,9 @@ func (d *Deps) remindSnoozeReceipt(ctx context.Context, owner string, r store.Re
 		return "", err
 	}
 	if next > 0 {
-		rows = append(rows, uiFact("Berikutnya tetap", formatPersonalTime(next)))
+		rows = append(rows, uiFact("Kejadian lanjutan", formatPersonalTime(next)))
 	}
-	return uiCard("PERSONAL REMINDER", rows...), nil
+	return uiCard("Pengingat Personal", rows...), nil
 }
 
 // remindNextOccurrence returns the due time of the occurrence right after r in
@@ -606,35 +661,37 @@ func validateReminderText(text string, dueAtMS, nowMS int64) string {
 	return ""
 }
 
-func formatReminderList(rems []store.Reminder, start, page int, hasNext bool, prefix string) string {
-	rows := []string{uiFact("Halaman", fmt.Sprint(page))}
+func formatReminderList(rems []store.Reminder) string {
+	rows := make([]string, 0, 1+len(rems)*4)
 	for i, r := range rems {
 		rows = append(rows,
-			fmt.Sprintf("%d. *%s*", start+i+1, r.Text),
+			fmt.Sprintf("%d. *%s*", i+1, r.Text),
 			uiFact("ID", r.ReminderID),
 			uiFact("Waktu", formatPersonalTime(r.DueAt)),
 			uiFact("Status", r.Status))
 	}
-	if hasNext {
-		rows = append(rows, uiFact("Berikutnya", uiCommand(fmt.Sprintf("%sremind list %d", personalPrefix(prefix), page+1))))
-	}
-	if page > 1 {
-		rows = append(rows, uiFact("Sebelumnya", uiCommand(fmt.Sprintf("%sremind list %d", personalPrefix(prefix), page-1))))
-	}
-	return uiCard("PERSONAL REMINDER", rows...)
+	return uiCard("Pengingat Personal", rows...)
 }
 
 func remindHelp(prefix string) string {
 	p := personalPrefix(prefix)
-	return uiCard("personal reminder",
-		uiCommand(p+"remind add 10 menit|minum obat"),
-		uiCommand(p+"remind add tiap senin jam 7 pagi 4 kali|rapat"),
-		uiCommand(p+"remind list [halaman]"),
-		uiCommand(p+"remind show <id>"),
-		uiCommand(p+"remind done <id> [versi]"),
-		uiCommand(p+"remind snooze <id> <versi>"),
-		uiCommand(p+"remind cancelseries <seri>"),
-		uiCommand(p+"remind delete <id>"))
+	return uiJoin(
+		uiCard("Pengingat Personal",
+			uiFact("Simpan", uiCommand(p+"remind 1m tes")),
+			uiFact("Absolut (WIB)", uiCommand(p+"remind besok jam 7 pagi rapat")),
+			uiFact("Berulang", uiCommand(p+"remind tiap senin jam 7 pagi 4 kali rapat")),
+			uiFact("Daftar", uiCommand(p+"remind list")),
+			uiFact("Detail", uiCommand(p+"remind show <id>")),
+			uiFact("Selesai", uiCommand(p+"remind done <id> [versi]")),
+			uiFact("Tunda", uiCommand(p+"remind snooze <id> <versi>")),
+			uiFact("Batalkan", uiCommand(p+"remind delete <id>")),
+			uiFact("Batalkan seri", uiCommand(p+"remind cancelseries <seri>"))),
+		uiSteps(
+			"Tulis durasi lalu isi, contoh "+uiCommand(p+"remind 1m tes")+".",
+			"Reminder dikirim ke DM kamu, bukan ke grup.",
+			"Waktu absolut memakai WIB; seri dibatasi 30 kali atau 90 hari."),
+		uiNote("Format lama "+uiCommand(p+"remind add 10 menit|minum obat")+" tetap bisa dipakai."),
+	)
 }
 
 // ── .checklist ─────────────────────────────────────────────────────────────
@@ -652,9 +709,9 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 		case "add":
 			return d.checklistAdd(ctx, cc, args)
 		case "list":
-			return d.checklistList(ctx, cc, args)
+			return d.checklistList(ctx, cc)
 		case "show", "lihat":
-			return d.checklistShow(ctx, cc, personalArg(args, 1), personalArg(args, 2))
+			return d.checklistShow(ctx, cc, personalArg(args, 1))
 		case "done", "selesai", "cek":
 			id := personalArg(args, 1)
 			sel := personalArg(args, 2)
@@ -684,50 +741,34 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 	}
 }
 
-// checklistList renders one bounded page as ONE native message: the body carries
-// the page status/navigation and the picker rows select `.checklist show <id>`.
-// Active checklists are capped at MaxActiveChecklists, so one bounded read covers
-// every page and the page number only slices in memory.
-func (d *Deps) checklistList(ctx context.Context, cc *dispatch.CommandContext, args string) error {
-	page, err := personalListPage(args)
-	if err != nil {
-		return err
-	}
-	offset, err := personalPageOffset(page, personalChecklistPageSize)
-	if err != nil {
-		return err
-	}
+// checklistList renders every active checklist as ONE full native list (no
+// pages). Active checklists are capped at MaxActiveChecklists, so a single
+// bounded read covers the complete set; an impossible over-cap result is an
+// explicit too-large error, never a silent omission.
+func (d *Deps) checklistList(ctx context.Context, cc *dispatch.CommandContext) error {
 	lists, err := d.DB.ListChecklists(ctx, personalOwner(cc), store.MaxActiveChecklists+1)
 	if err != nil {
 		return fmt.Errorf("checklist list: %w", err)
 	}
-	if offset >= len(lists) {
-		if len(lists) == 0 && page == 1 {
-			return replyText(ctx, cc, "belum ada checklist aktif nih.")
-		}
-		return &dispatch.UsageError{Message: fmt.Sprintf("halaman %d kosong.", page)}
+	if len(lists) > store.MaxActiveChecklists {
+		return &dispatch.UsageError{Message: fmt.Sprintf("daftar checklist terlalu banyak untuk ditampilkan (lebih dari %d). arsipkan beberapa dulu.", store.MaxActiveChecklists)}
 	}
-	end := min(offset+personalChecklistPageSize, len(lists))
-	hasNext := len(lists) > end
-	pageLists := lists[offset:end]
-	detail := formatChecklistList(pageLists, offset, page, hasNext, cc.Envelope.Prefix)
+	if len(lists) == 0 {
+		return replyText(ctx, cc, "belum ada checklist aktif nih.")
+	}
+	detail := formatChecklistList(lists, cc.Envelope.Prefix)
 	return d.replyPersonalComplete(ctx, cc,
 		func() (*waE2E.Message, error) {
-			return buildChecklistListMessage(pageLists, page, hasNext, cc.Envelope.Prefix)
+			return buildChecklistListMessage(lists, cc.Envelope.Prefix)
 		},
 		detail, "list-nya udah gua kirim ke DM lu ya.")
 }
 
-// checklistShow prints one bounded detail page for an active OR completed
-// (not-archived) checklist through the owner-scoped single-row getter. A typed
-// page beyond the last is a no-work hint, never a truncated list.
-func (d *Deps) checklistShow(ctx context.Context, cc *dispatch.CommandContext, id, pageRaw string) error {
+// checklistShow prints one checklist in full through the owner-scoped
+// single-row getter (no detail pages).
+func (d *Deps) checklistShow(ctx context.Context, cc *dispatch.CommandContext, id string) error {
 	if !store.ValidChecklistID(id) {
 		return &dispatch.UsageError{Message: "id checklist ga valid."}
-	}
-	page, err := personalPageArg(pageRaw)
-	if err != nil {
-		return err
 	}
 	c, err := d.DB.GetChecklist(ctx, personalOwner(cc), id)
 	if err != nil {
@@ -736,7 +777,7 @@ func (d *Deps) checklistShow(ctx context.Context, cc *dispatch.CommandContext, i
 		}
 		return fmt.Errorf("checklist show: %w", err)
 	}
-	return d.deliverChecklistDetail(ctx, cc, c, page, "")
+	return d.deliverChecklistDetail(ctx, cc, c, "")
 }
 
 func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, args string) error {
@@ -771,9 +812,9 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 	// into a second checklist.
 	cc.MarkEffect()
 	cc.MarkNoRetry()
-	// One complete interactive page replaces the old 30-item text truncation:
-	// the body carries the creation receipt plus page 1 and its navigation.
-	return d.deliverChecklistDetail(ctx, cc, list, 1,
+	// One complete interactive detail replaces the old 30-item text truncation:
+	// the body carries the creation receipt plus every item and all actions.
+	return d.deliverChecklistDetail(ctx, cc, list,
 		fmt.Sprintf("checklist jadi. %d item.", len(list.Items)))
 }
 
@@ -802,12 +843,12 @@ func (d *Deps) checklistDone(ctx context.Context, cc *dispatch.CommandContext, i
 	cc.MarkEffect()
 	cc.MarkNoRetry()
 	receipt := fmt.Sprintf("sip, item %s udah beres.", selector)
-	return d.deliverChecklistDetail(ctx, cc, list, personalReceiptPage(list.Items, position), receipt)
+	return d.deliverChecklistDetail(ctx, cc, list, receipt)
 }
 
 // checklistDeleteItem removes one item, keeping the other positions stable.
 // Removing the last item archives the checklist, so the receipt becomes a plain
-// text stating the real final status instead of a page that no longer exists.
+// text stating the real final status instead of a detail that no longer exists.
 func (d *Deps) checklistDeleteItem(ctx context.Context, cc *dispatch.CommandContext, id, selector string) error {
 	if !store.ValidChecklistID(id) {
 		return &dispatch.UsageError{Message: "id checklist ga valid."}
@@ -838,7 +879,7 @@ func (d *Deps) checklistDeleteItem(ctx context.Context, cc *dispatch.CommandCont
 			fmt.Sprintf("item %s udah gua hapus. checklist-nya kosong jadi diarsipin.", selector))
 	}
 	receipt := fmt.Sprintf("item %s udah dihapus.", selector)
-	return d.deliverChecklistDetail(ctx, cc, list, personalReceiptPage(list.Items, position), receipt)
+	return d.deliverChecklistDetail(ctx, cc, list, receipt)
 }
 
 // validateChecklistInput applies v1 validateChecklistInput (title/items caps).
@@ -865,8 +906,8 @@ func validateChecklistInput(title string, items []string) string {
 	return ""
 }
 
-func formatChecklistList(lists []store.Checklist, start, page int, hasNext bool, prefix string) string {
-	rows := []string{uiFact("Halaman", fmt.Sprint(page))}
+func formatChecklistList(lists []store.Checklist, prefix string) string {
+	rows := make([]string, 0, 1+len(lists)*5)
 	for i, c := range lists {
 		done := 0
 		for _, it := range c.Items {
@@ -875,7 +916,7 @@ func formatChecklistList(lists []store.Checklist, start, page int, hasNext bool,
 			}
 		}
 		rows = append(rows,
-			fmt.Sprintf("%d. *%s*", start+i+1, c.Title),
+			fmt.Sprintf("%d. *%s*", i+1, c.Title),
 			uiFact("ID", c.ChecklistID),
 			uiFact("Progres", fmt.Sprintf("%d/%d", done, len(c.Items))))
 		shown := min(len(c.Items), personalChecklistPreview)
@@ -887,13 +928,7 @@ func formatChecklistList(lists []store.Checklist, start, page int, hasNext bool,
 				len(c.Items)-shown, personalPrefix(prefix), c.ChecklistID))
 		}
 	}
-	if hasNext {
-		rows = append(rows, uiFact("Berikutnya", uiCommand(fmt.Sprintf("%schecklist list %d", personalPrefix(prefix), page+1))))
-	}
-	if page > 1 {
-		rows = append(rows, uiFact("Sebelumnya", uiCommand(fmt.Sprintf("%schecklist list %d", personalPrefix(prefix), page-1))))
-	}
-	return uiCard("PERSONAL CHECKLIST", rows...)
+	return uiCard("Checklist Personal", rows...)
 }
 
 // personalChecklistItemRow renders one checkbox row; unchecked stays "[ ]".
@@ -907,13 +942,19 @@ func personalChecklistItemRow(it store.ChecklistItem) string {
 
 func checklistHelp(prefix string) string {
 	p := personalPrefix(prefix)
-	return uiCard("personal checklist",
-		uiCommand(p+"checklist add Belanja|beras, telur, susu"),
-		uiCommand(p+"checklist list [halaman]"),
-		uiCommand(p+"checklist show <id> [halaman]"),
-		uiCommand(p+"checklist done <checklistId> <nomor>"),
-		uiCommand(p+"checklist deleteitem <checklistId> <nomor>"),
-		uiCommand(p+"checklist delete <checklistId>"))
+	return uiJoin(
+		uiCard("Checklist Personal",
+			uiFact("Tambah", uiCommand(p+"checklist add Belanja|beras, telur, susu")),
+			uiFact("Daftar", uiCommand(p+"checklist list")),
+			uiFact("Detail", uiCommand(p+"checklist show <id>")),
+			uiFact("Selesai item", uiCommand(p+"checklist done <id> <nomor>")),
+			uiFact("Hapus item", uiCommand(p+"checklist deleteitem <id> <nomor>")),
+			uiFact("Arsipkan", uiCommand(p+"checklist delete <id>"))),
+		uiSteps(
+			"Tulis judul lalu item dipisah koma setelah "+uiCommand("|")+".",
+			"Ketuk baris checklist atau aksi item untuk membuka detail."),
+		uiNote("Daftar dan detail menampilkan semua data."),
+	)
 }
 
 // ── time helpers ───────────────────────────────────────────────────────────

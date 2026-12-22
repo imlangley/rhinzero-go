@@ -39,29 +39,86 @@ func buildDownloadCaption(meta download.MediaMetadata, platform download.Platfor
 		name = "-"
 	}
 
-	rows := []string{uiFact("File", name)}
+	rows := []string{uiFact("Judul", name)}
+	if quality := captionQuality(meta.Format); quality != "" {
+		rows = append(rows, uiFact("Kualitas", quality))
+	}
+	if kind := captionMediaKind(fileName, meta.Format); kind != "" {
+		rows = append(rows, uiFact("Media", kind))
+	}
 	if uploader != "" {
-		rows = append(rows, uiFact("Uploader", uploader))
+		rows = append(rows, uiFact("Kanal", uploader))
 	}
 	if meta.ViewCount > 0 {
-		rows = append(rows, uiFact("Views", captionCount(meta.ViewCount)))
+		rows = append(rows, uiFact("Ditonton", captionCount(meta.ViewCount)))
 	}
 	if meta.LikeCount > 0 {
-		rows = append(rows, uiFact("Likes", captionCount(meta.LikeCount)))
+		rows = append(rows, uiFact("Disukai", captionCount(meta.LikeCount)))
 	}
 	if meta.Duration > 0 {
-		rows = append(rows, uiFact("Duration", captionDuration(meta.Duration)))
+		rows = append(rows, uiFact("Durasi", captionDuration(meta.Duration)))
 	}
 	if meta.UploadDate != "" {
-		rows = append(rows, uiFact("Uploaded", captionDate(meta.UploadDate)))
-	}
-	if format := captionField(meta.Format); format != "" {
-		rows = append(rows, uiFact("Format", format))
+		rows = append(rows, uiFact("Diunggah", captionDate(meta.UploadDate)))
 	}
 	if size > 0 {
-		rows = append(rows, uiFact("Size", captionBytes(size)))
+		rows = append(rows, uiFact("Ukuran", captionBytes(size)))
 	}
-	return clampDownloadCaption(uiCard(strings.ToUpper(string(meta.Platform)), rows...))
+	heading := "Unduhan"
+	if meta.Platform != download.PlatformUnknown {
+		heading = strings.ToUpper(string(meta.Platform))
+	}
+	status := "nih hasil unduhannya."
+	if strings.HasPrefix(strings.ToLower(captionMediaKind(fileName, meta.Format)), "video") {
+		status = "nih videonya."
+	} else if strings.HasPrefix(strings.ToLower(captionMediaKind(fileName, meta.Format)), "audio") {
+		status = "nih audionya."
+	}
+	return clampDownloadCaption(uiJoin(uiCard(heading, rows...), uiNote(status)))
+}
+
+func captionQuality(format string) string {
+	fields := strings.Fields(strings.TrimSpace(format))
+	for _, field := range fields {
+		field = strings.Trim(field, "()[]{};,")
+		lower := strings.ToLower(field)
+		if strings.HasSuffix(lower, "p") && len(lower) > 1 {
+			if _, err := strconv.Atoi(strings.TrimSuffix(lower, "p")); err == nil {
+				return lower
+			}
+		}
+	}
+	return ""
+}
+
+func captionMediaKind(fileName, format string) string {
+	for _, candidate := range []string{fileName, format} {
+		candidate = strings.ToLower(strings.TrimSpace(candidate))
+		if dot := strings.LastIndex(candidate, "."); dot >= 0 {
+			candidate = candidate[dot+1:]
+		}
+		switch candidate {
+		case "mp3":
+			return "Audio · MP3"
+		case "m4a":
+			return "Audio · M4A"
+		case "opus", "ogg":
+			return "Audio · " + strings.ToUpper(candidate)
+		case "mp4":
+			return "Video · MP4"
+		case "webm":
+			return "Video · WebM"
+		case "mkv":
+			return "Video · MKV"
+		case "jpg", "jpeg":
+			return "Gambar · JPEG"
+		case "png":
+			return "Gambar · PNG"
+		case "gif":
+			return "Gambar · GIF"
+		}
+	}
+	return ""
 }
 
 func captionField(s string) string {

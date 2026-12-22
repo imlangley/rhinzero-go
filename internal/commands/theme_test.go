@@ -25,8 +25,7 @@ import (
 // while keeping the semantic fixes (empty completion, revoke, input validation)
 // locked.
 
-// TestAboutUsesNativeHeading pins the framed .about card: bold brand heading on
-// the `╭─` line and one framed fact per line.
+// TestAboutUsesNativeHeading checks the bold brand heading and formatted facts.
 func TestAboutUsesNativeHeading(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "theme-a1", userJID, "about")
@@ -34,10 +33,10 @@ func TestAboutUsesNativeHeading(t *testing.T) {
 	if !strings.HasPrefix(out, "*TestBot*\n") {
 		t.Fatalf("about missing bold heading:\n%s", out)
 	}
-	if !strings.Contains(out, "\n- Uptime: ") {
+	if !strings.Contains(out, "\n- *Uptime*: ") {
 		t.Fatalf("about missing uptime line:\n%s", out)
 	}
-	if !strings.Contains(out, "\n- Latensi dispatch: ") {
+	if !strings.Contains(out, "\n- *Latensi dispatch*: ") {
 		t.Fatalf("about missing latency line:\n%s", out)
 	}
 	assertFramedCard(t, "about", out)
@@ -81,8 +80,8 @@ func TestSetHubKeepsAllSixKeysAndValues(t *testing.T) {
 	}
 	out := h.reply(t, "set-keys", ownerJID, "set")
 	for _, want := range []string{
-		"Mode akses publik: On", "Indikator mengetik: Off", "Baca chat pribadi: Off", "Baca chat grup: On",
-		"Preview tautan: Off", "Pesan sementara: Grup On · Privat Off",
+		"*Mode akses publik*: On", "*Indikator mengetik*: Off", "*Baca chat pribadi*: Off", "*Baca chat grup*: On",
+		"*Preview tautan*: Off", "*Pesan sementara*: Grup On · Privat Off",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("set hub missing %q:\n%s", want, out)
@@ -165,9 +164,10 @@ func TestMenuInteractiveFooterFallback(t *testing.T) {
 	}
 }
 
-// TestMenuInteractiveFullInventory pins the full registered inventory on the
-// native-flow list: every visible category appears once across bounded pages,
-// each page stays within the row/title limits, and footer/buttons stay intact.
+// TestMenuInteractiveFullInventory pins the full registered inventory on ONE
+// native-flow list: every visible category appears once, one single-row section
+// per category with its own "N Fitur" badge, no pages/navigation rows, and
+// footer/buttons stay intact.
 func TestMenuInteractiveFullInventory(t *testing.T) {
 	sh := newSmokeHarness(t)
 	var sent []*waE2E.Message
@@ -179,88 +179,85 @@ func TestMenuInteractiveFullInventory(t *testing.T) {
 	if !ok {
 		t.Fatal("menu not registered in RegisterAll fixture")
 	}
-	seen := make(map[string]bool)
-	nextArgs := []string(nil)
-	for page := 1; page <= 20; page++ {
-		env := ingest.Envelope{
-			MessageID: fmt.Sprintf("menu-inv-%d", page), ChatJID: userJID, SenderJID: userJID,
-			Timestamp: time.Now(), Kind: ingest.KindMessage,
-			Prefix: ".", Command: "menu", Args: nextArgs, RawArgs: strings.Join(nextArgs, " "),
-		}
-		cc := &dispatch.CommandContext{
-			Envelope: env, Timer: observability.StartTiming("menu", observability.ChatDM),
-			Reply: sh.media,
-		}
-		if err := route.Spec.Handler(context.Background(), cc); err != nil {
-			t.Fatal(err)
-		}
-		if len(sent) != page {
-			t.Fatalf("page %d sends = %d", page, len(sent))
-		}
-		msg := sent[page-1]
-		im := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
-		buttons := im.GetNativeFlowMessage().GetButtons()
-		if len(buttons) != 4 || buttons[0].GetName() != "single_select" || buttons[1].GetName() != "single_select" ||
-			buttons[2].GetName() != "quick_reply" || buttons[3].GetName() != "quick_reply" {
-			t.Fatalf("native-flow buttons changed: %+v", buttons)
-		}
-		var bp struct {
-			Sections []struct {
-				Title string `json:"title"`
-				Rows  []struct {
-					Title string `json:"title"`
-					ID    string `json:"id"`
-				} `json:"rows"`
-			} `json:"sections"`
-		}
-		var sectionsJSON string
-		for _, btn := range buttons {
-			if strings.Contains(btn.GetButtonParamsJSON(), `"sections"`) {
-				sectionsJSON = btn.GetButtonParamsJSON()
-				break
-			}
-		}
-		if sectionsJSON == "" {
-			t.Fatal("menu has no sections payload")
-		}
-		if err := json.Unmarshal([]byte(sectionsJSON), &bp); err != nil {
-			t.Fatalf("decode menu params: %v", err)
-		}
-		if len(bp.Sections) != 1 {
-			t.Fatalf("menu sections = %d, want 1 category picker", len(bp.Sections))
-		}
-		total := 0
-		nextArgs = nil
-		for _, sec := range bp.Sections {
-			for _, row := range sec.Rows {
-				total++
-				if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
-					t.Fatalf("menu row %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
-				}
-				if strings.Contains(row.ID, "--page=") {
-					if strings.HasPrefix(row.Title, "Berikutnya") {
-						nextArgs = strings.Fields(strings.TrimPrefix(row.ID, "."))[1:]
-					}
-					continue
-				}
-				if !strings.HasPrefix(row.ID, ".menu ") || seen[row.ID] {
-					t.Fatalf("menu row not a unique category selector: %+v", row)
-				}
-				seen[row.ID] = true
-				if strings.TrimSpace(strings.TrimPrefix(row.ID, ".menu")) == "" {
-					t.Fatalf("row id %q names no category", row.ID)
-				}
-			}
-		}
-		if total > listMaxRows {
-			t.Fatalf("menu page %d rows = %d, max %d", page, total, listMaxRows)
-		}
-		if nextArgs == nil {
+	env := ingest.Envelope{
+		MessageID: "menu-inv-1", ChatJID: userJID, SenderJID: userJID,
+		Timestamp: time.Now(), Kind: ingest.KindMessage,
+		Prefix: ".", Command: "menu",
+	}
+	cc := &dispatch.CommandContext{
+		Envelope: env, Timer: observability.StartTiming("menu", observability.ChatDM),
+		Reply: sh.media,
+	}
+	if err := route.Spec.Handler(context.Background(), cc); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("menu sends = %d, want exactly one full list", len(sent))
+	}
+	im := sent[0].GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	buttons := im.GetNativeFlowMessage().GetButtons()
+	if len(buttons) != 4 || buttons[0].GetName() != "single_select" || buttons[1].GetName() != "single_select" ||
+		buttons[2].GetName() != "quick_reply" || buttons[3].GetName() != "quick_reply" {
+		t.Fatalf("native-flow buttons changed: %+v", buttons)
+	}
+	var sectionsJSON string
+	for _, btn := range buttons {
+		if strings.Contains(btn.GetButtonParamsJSON(), `"sections"`) {
+			sectionsJSON = btn.GetButtonParamsJSON()
 			break
 		}
 	}
-	if want := len(visibleMenuCategories(sh.router, false, false)); len(seen) != want {
-		t.Fatalf("menu category rows across pages = %d, want %d visible router categories", len(seen), want)
+	if sectionsJSON == "" {
+		t.Fatal("menu has no sections payload")
+	}
+	var bp struct {
+		Sections []struct {
+			Title          string `json:"title"`
+			HighlightLabel string `json:"highlight_label"`
+			Rows           []struct {
+				Title string `json:"title"`
+				ID    string `json:"id"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(sectionsJSON), &bp); err != nil {
+		t.Fatalf("decode menu params: %v", err)
+	}
+	categories := visibleMenuCategories(sh.router, false, false)
+	if len(bp.Sections) != len(categories) {
+		t.Fatalf("menu sections = %d, want %d category sections", len(bp.Sections), len(categories))
+	}
+	if len(categories) <= 10 {
+		t.Fatalf("menu fixture categories = %d, want >10 to exercise full scroll", len(categories))
+	}
+	seen := make(map[string]bool, len(categories))
+	for i, sec := range bp.Sections {
+		if len(sec.Rows) != 1 {
+			t.Fatalf("section %q rows = %d, want one category row", sec.Title, len(sec.Rows))
+		}
+		row := sec.Rows[0]
+		if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
+			t.Fatalf("menu row %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
+		}
+		if sec.Title != row.Title {
+			t.Fatalf("section title %q != row title %q", sec.Title, row.Title)
+		}
+		if want := fmt.Sprintf("%d Fitur", len(categories[i].Commands)); sec.HighlightLabel != want {
+			t.Fatalf("section %q highlight = %q, want its own row badge %q", sec.Title, sec.HighlightLabel, want)
+		}
+		if strings.Contains(row.ID, "--page=") || strings.Contains(row.Title, "Berikutnya") || strings.Contains(row.Title, "Sebelumnya") {
+			t.Fatalf("menu emitted page/navigation row: %+v", row)
+		}
+		if !strings.HasPrefix(row.ID, ".menu ") || seen[row.ID] {
+			t.Fatalf("menu row not a unique category selector: %+v", row)
+		}
+		seen[row.ID] = true
+		if strings.TrimSpace(strings.TrimPrefix(row.ID, ".menu")) == "" {
+			t.Fatalf("row id %q names no category", row.ID)
+		}
+	}
+	if next := visibleMenuCategories(sh.router, false, false); len(seen) != len(next) {
+		t.Fatalf("menu category rows = %d, want %d visible router categories", len(seen), len(next))
 	}
 }
 
@@ -315,9 +312,9 @@ func TestAboutPreservesBuildInfoFacts(t *testing.T) {
 	version, commit, goVer := buildinfo.Summary()
 	out := h.reply(t, "about-facts", userJID, "about")
 	for _, want := range []string{
-		"Versi: " + version,
-		"Go: " + goVer,
-		"Commit: " + commit,
+		"*Versi*: " + version,
+		"*Go*: " + goVer,
+		"*Commit*: " + commit,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("about lost buildinfo fact %q:\n%s", want, out)

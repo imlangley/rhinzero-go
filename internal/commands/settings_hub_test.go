@@ -165,9 +165,11 @@ func registerHubCommands(t *testing.T, h *harness) *dispatch.Router {
 	return router
 }
 
-// TestSetHubCategoriesResolveAndSerializeClean proves every section/row target
-// is a real route, no row carries a description, every hub page stays within
-// the list bounds, and pagination reaches every setting exactly once.
+// TestSetHubCategoriesResolveAndSerializeClean proves the ONE full hub list
+// carries every category section and setting row, row targets are real routes,
+// no row carries a description, no page/navigation rows or aggregate badges
+// exist (a highlighted section is one-row), and every setting is reached in
+// the single reply.
 func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
 	h := newHarness(t)
 	router := registerHubCommands(t, h)
@@ -180,60 +182,51 @@ func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(sent) != 1 {
-		t.Fatalf("interactive sends = %d", len(sent))
+		t.Fatalf("interactive sends = %d, want one full hub list", len(sent))
 	}
+	payload := decodeList(t, sent[0])
 	seen := map[string]bool{}
-	nextArgs := []string(nil)
-	for page := 1; page <= len(setHubCategories)+2; page++ {
-		if page > 1 {
-			env := uxEnvelope("set")
-			env.Args = nextArgs
-			env.RawArgs = strings.Join(nextArgs, " ")
-			if err := invokeUX(t, h, env, true); err != nil {
-				t.Fatal(err)
+	rows := 0
+	for _, section := range payload.Sections {
+		if section.Title == "Halaman" || strings.HasPrefix(section.Title, "Halaman") {
+			t.Fatalf("hub kept a page-navigation section: %q", section.Title)
+		}
+		if len(section.Rows) > 1 && section.HighlightLabel != "" {
+			t.Fatalf("section %q has aggregate highlight %q on %d rows", section.Title, section.HighlightLabel, len(section.Rows))
+		}
+		if section.HighlightLabel != "" && len(section.Rows) != 1 {
+			t.Fatalf("highlighted section %q must have one row", section.Title)
+		}
+		for _, row := range section.Rows {
+			rows++
+			if row.Description != nil {
+				t.Fatalf("row %q carries a description", row.ID)
 			}
-		}
-		if len(sent) != page {
-			t.Fatalf("page %d interactive sends = %d, want %d", page, len(sent), page)
-		}
-		payload := decodeList(t, sent[page-1])
-		rows := 0
-		nextArgs = nil
-		for _, section := range payload.Sections {
-			for _, row := range section.Rows {
-				rows++
-				if row.Description != nil {
-					t.Fatalf("row %q carries a description", row.ID)
-				}
-				if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
-					t.Fatalf("row %q title = %d runes, max %d", row.Title, got, listMaxTitleRunes)
-				}
-				fields := strings.Fields(strings.TrimPrefix(row.ID, "!"))
-				if len(fields) == 0 || len(fields) > 2 {
-					t.Fatalf("row id %q is not a command target", row.ID)
-				}
-				target := fields[0]
-				if _, ok := router.Lookup(target); !ok {
-					t.Fatalf("row %q target %q is not registered", row.ID, target)
-				}
-				if len(fields) == 2 && strings.HasPrefix(fields[1], "--page=") {
-					if strings.HasPrefix(row.Title, "Berikutnya") {
-						nextArgs = fields[1:]
-					}
-					continue
-				}
-				if seen[row.ID] {
-					t.Fatalf("hub row %q repeated across pages", row.ID)
-				}
-				seen[row.ID] = true
+			if strings.HasPrefix(row.Title, "Berikutnya") || strings.HasPrefix(row.Title, "Sebelumnya") {
+				t.Fatalf("hub emitted a navigation row: %+v", row)
 			}
+			if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
+				t.Fatalf("row %q title = %d runes, max %d", row.Title, got, listMaxTitleRunes)
+			}
+			fields := strings.Fields(strings.TrimPrefix(row.ID, "!"))
+			if len(fields) == 0 || len(fields) > 2 {
+				t.Fatalf("row id %q is not a command target", row.ID)
+			}
+			if fields[0] == "set" && len(fields) == 2 && strings.HasPrefix(fields[1], "--page=") {
+				t.Fatalf("hub emitted a page row: %q", row.ID)
+			}
+			target := fields[0]
+			if _, ok := router.Lookup(target); !ok {
+				t.Fatalf("row %q target %q is not registered", row.ID, target)
+			}
+			if seen[row.ID] {
+				t.Fatalf("hub row %q repeated", row.ID)
+			}
+			seen[row.ID] = true
 		}
-		if rows > listMaxRows {
-			t.Fatalf("hub page %d rows = %d, max %d", page, rows, listMaxRows)
-		}
-		if nextArgs == nil {
-			break
-		}
+	}
+	if rows <= 10 {
+		t.Fatalf("hub rows = %d, want >10 in the full list", rows)
 	}
 	cfg := &h.deps.Config.Snapshot().Cfg
 	expected := map[string]bool{}
@@ -243,12 +236,22 @@ func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
 		}
 	}
 	if len(seen) != len(expected) {
-		t.Fatalf("hub rows across pages = %d, want %d", len(seen), len(expected))
+		t.Fatalf("hub rows = %d, want %d", len(seen), len(expected))
 	}
 	for id := range expected {
 		if !seen[id] {
-			t.Fatalf("hub pages never reached %q", id)
+			t.Fatalf("hub list never reached %q", id)
 		}
+	}
+	// Old page args are harmless no-ops: the same full list is returned.
+	if err := invokeUX(t, h, uxEnvelope("set", "--page=2"), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("page-arg hub sends = %d, want 2", len(sent))
+	}
+	if a, b := decodeList(t, sent[0]), decodeList(t, sent[1]); len(a.Sections) != len(b.Sections) {
+		t.Fatalf("page arg changed hub sections: %d != %d", len(b.Sections), len(a.Sections))
 	}
 	// Unknown categories are one usage reply listing the real ids.
 	if err := invokeUX(t, h, uxEnvelope("set", "nope"), true); err != nil {
@@ -316,28 +319,13 @@ func TestSetMediaMenuRowOpensCategory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rowID, section string
-	nextArgs := []string(nil)
-	for page := 1; page <= len(setHubCategories)+2 && rowID == ""; page++ {
-		if page > 1 {
-			env := uxEnvelope("set")
-			env.Args = nextArgs
-			env.RawArgs = strings.Join(nextArgs, " ")
-			if err := invokeUX(t, h, env, true); err != nil {
-				t.Fatal(err)
+	for _, sec := range decodeList(t, sent[0]).Sections {
+		for _, row := range sec.Rows {
+			if strings.Contains(row.ID, "setthumb") {
+				t.Fatalf("hub advertises the media-upload command as a row: %q", row.ID)
 			}
-		}
-		nextArgs = nil
-		for _, sec := range decodeList(t, sent[len(sent)-1]).Sections {
-			for _, row := range sec.Rows {
-				if strings.Contains(row.ID, "setthumb") {
-					t.Fatalf("hub advertises the media-upload command as a row: %q", row.ID)
-				}
-				if row.Title == "Media menu" {
-					rowID, section = row.ID, sec.Title
-				}
-				if strings.HasPrefix(row.Title, "Berikutnya") {
-					nextArgs = strings.Fields(strings.TrimPrefix(row.ID, "!"))[1:]
-				}
+			if row.Title == "Media menu" {
+				rowID, section = row.ID, sec.Title
 			}
 		}
 	}

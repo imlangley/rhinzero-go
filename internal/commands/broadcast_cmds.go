@@ -24,9 +24,10 @@
 //     payload. If the sender is absent or a payload cannot be built, the same
 //     body plus explicit commands is sent as text BEFORE any send; a native
 //     send failure returns its cause and is never replayed as text.
-//   - Paged native target rows use stable 1-based indexes into the session's
-//     group list across all pages, so every target stays tappable up to the
-//     bounded cap (broadcastMaxTargets), not only the first page.
+//   - Native target rows use stable 1-based indexes into the session's group
+//     list and ship ALL groups in one full scrollable list (no pages or
+//     navigation rows); every target stays tappable up to the bounded cap
+//     (broadcastMaxTargets), not only the first legacy page.
 //   - Targets come ONLY from Deps.GroupLister.ListGroups (groups the bot has
 //     joined) and only numeric @g.us ids. v1 unions store chats + preferences,
 //     which can surface a chat the bot no longer participates in; joined groups
@@ -92,9 +93,11 @@ const (
 	broadcastMaxDraftBytes   = 4096
 	broadcastMaxCaptionBytes = 1024
 	broadcastMaxLeafBytes    = 256 << 10
-	broadcastMaxDisplayed    = 50
-	broadcastTargetRowRunes  = 48
-	broadcastMaxFailures     = 20
+	// broadcastMaxDisplayed bounds only the confirm PREVIEW's target listing;
+	// the target picker itself is one full native list, never sliced by this.
+	broadcastMaxDisplayed   = 50
+	broadcastTargetRowRunes = 48
+	broadcastMaxFailures    = 20
 
 	// The status media ceilings live in statusInlineLimit (group_status_media.go);
 	// the precise per-kind check (sticker static vs animated, the 90 s video
@@ -301,7 +304,6 @@ type broadcastSession struct {
 	groups    []broadcastTarget
 	selected  []int
 	targets   []broadcastTarget
-	truncated bool
 	dryRun    bool
 	largeOK   bool
 	mediaData []byte
@@ -1005,7 +1007,11 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 		}
 		return fmt.Errorf("broadcast list groups: %w", err)
 	}
-	targets, truncated := broadcastTargets(groups)
+	targets, overflow := broadcastTargets(groups)
+	if overflow {
+		st.drop(key)
+		return &dispatch.UsageError{Message: fmt.Sprintf("grup yang bisa dipilih terlalu banyak buat satu daftar (maksimal %d). broadcast belum dimulai.", broadcastMaxTargets)}
+	}
 	if len(targets) == 0 {
 		st.drop(key)
 		return &dispatch.UsageError{Message: "ga ada grup yang bisa dipilih buat broadcast nih"}
@@ -1015,11 +1021,10 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 	sess.groups = targets
 	sess.selected = nil
 	sess.targets = nil
-	sess.truncated = truncated
 	if err := st.set(key, sess); err != nil {
 		return err
 	}
-	return st.replyTargetPicker(ctx, cc, deps, sess, 1)
+	return st.replyTargetPicker(ctx, cc, deps, sess)
 }
 
 func normalizeBroadcastMode(value string) (broadcastMode, bool, bool) {
@@ -1075,15 +1080,13 @@ func broadcastTargets(groups []GroupSummary) ([]broadcastTarget, bool) {
 		if subject == "" {
 			subject = jid
 		}
+		if len(out) == broadcastMaxTargets {
+			return nil, true
+		}
 		out = append(out, broadcastTarget{JID: jid, Subject: subject})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Subject < out[j].Subject })
-	truncated := false
-	if len(out) > broadcastMaxTargets {
-		out = out[:broadcastMaxTargets]
-		truncated = true
-	}
-	return out, truncated
+	return out, false
 }
 
 // isBroadcastGroupJID accepts only "<digits>@g.us". That rejects phone JIDs,
@@ -1113,13 +1116,9 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 	}
 	choice := strings.ToLower(strings.TrimSpace(value))
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	pages := broadcastTargetPages(len(sess.groups))
-	if pageValue, ok := strings.CutPrefix(choice, "page "); ok {
-		page, valid := parseBroadcastIndex(strings.TrimSpace(pageValue))
-		if !valid || page < 1 || page > pages {
-			return &dispatch.UsageError{Message: fmt.Sprintf("halaman target %d ga ada nih (maks %d ya)", page, pages)}
-		}
-		return st.replyTargetPicker(ctx, cc, deps, sess, page)
+	if strings.HasPrefix(choice, "page ") {
+		// Old page taps are a harmless no-op: the target picker is one full list.
+		return st.replyTargetPicker(ctx, cc, deps, sess)
 	}
 	switch {
 	case choice == "selesai" || choice == "done" || choice == "lanjut" || choice == "next":
@@ -1132,7 +1131,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		return st.replyTargetPicker(ctx, cc, deps, sess, 1)
+		return st.replyTargetPicker(ctx, cc, deps, sess)
 	case strings.HasPrefix(choice, "hapus "):
 		kind, indexes := parseBroadcastSelection(strings.TrimSpace(choice[len("hapus "):]), len(sess.groups))
 		if kind != "indexes" {
@@ -1142,7 +1141,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		return st.replyTargetPicker(ctx, cc, deps, sess, broadcastPageForIndex(indexes[len(indexes)-1]))
+		return st.replyTargetPicker(ctx, cc, deps, sess)
 	}
 
 	kind, indexes := parseBroadcastSelection(value, len(sess.groups))
@@ -1155,11 +1154,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 		if err := st.set(key, sess); err != nil {
 			return err
 		}
-		page := 1
-		if len(indexes) > 0 {
-			page = broadcastPageForIndex(indexes[len(indexes)-1])
-		}
-		return st.replyTargetPicker(ctx, cc, deps, sess, page)
+		return st.replyTargetPicker(ctx, cc, deps, sess)
 	case "all":
 		return st.enterConfirm(ctx, cc, deps, key, sess, append([]broadcastTarget(nil), sess.groups...))
 	default:
@@ -1831,30 +1826,12 @@ func broadcastReplyMode(ctx context.Context, cc *dispatch.CommandContext, deps *
 	}, body)
 }
 
-// broadcastTargetPages reports how many bounded 50-row pages the picker needs.
-func broadcastTargetPages(total int) int {
-	if total <= 0 {
-		return 1
-	}
-	return (total + broadcastMaxDisplayed - 1) / broadcastMaxDisplayed
-}
-
-func broadcastPageForIndex(index int) int {
-	if index < 0 {
-		return 1
-	}
-	return index/broadcastMaxDisplayed + 1
-}
-
-// broadcastTargetPageActions returns the page's row ids and the action buttons
-// for that page. Row ids use the session's stable 1-based index, not a page-local
-// one, so a row keeps selecting the same group on every page.
-func broadcastTargetPageActions(prefix string, sess broadcastSession, page int) ([]interactive.ListRow, []interactive.QuickReply) {
-	pages := broadcastTargetPages(len(sess.groups))
-	start := (page - 1) * broadcastMaxDisplayed
-	end := min(start+broadcastMaxDisplayed, len(sess.groups))
-	rows := make([]interactive.ListRow, 0, end-start)
-	for i := start; i < end; i++ {
+// broadcastTargetActions returns ALL target rows and the selection action
+// buttons in one full list. Row ids use the session's stable 1-based index; no
+// page rows/buttons exist.
+func broadcastTargetActions(prefix string, sess broadcastSession) ([]interactive.ListRow, []interactive.QuickReply) {
+	rows := make([]interactive.ListRow, 0, len(sess.groups))
+	for i := range sess.groups {
 		rows = append(rows, interactive.ListRow{
 			Title: clampRunes(broadcastTargetLabel(sess.groups[i]), broadcastTargetRowRunes),
 			RowID: fmt.Sprintf("%sbroadcast target %d", prefix, i+1),
@@ -1866,52 +1843,28 @@ func broadcastTargetPageActions(prefix string, sess broadcastSession, page int) 
 		{Title: "Reset", ID: prefix + "broadcast target reset"},
 		{Title: "Batal", ID: prefix + "broadcast batal"},
 	}
-	if page > 1 {
-		buttons = append(buttons, interactive.QuickReply{
-			Title: "Sebelumnya", ID: fmt.Sprintf("%sbroadcast target page %d", prefix, page-1),
-		})
-	}
-	if page < pages {
-		buttons = append(buttons, interactive.QuickReply{
-			Title: "Berikutnya", ID: fmt.Sprintf("%sbroadcast target page %d", prefix, page+1),
-		})
-	}
 	return rows, buttons
 }
 
-// renderBroadcastTargetPage is the complete body of one target step: mode,
-// selected count, this page's numbered groups, page position and instructions.
-// The same string is the text fallback when native actions are unavailable.
-func renderBroadcastTargetPage(sess broadcastSession, page int, prefixes ...string) string {
+// renderBroadcastTargets is the complete body of the target step: mode, the
+// selected marker and ALL numbered groups. The same string is the text fallback
+// when native actions are unavailable.
+func renderBroadcastTargets(sess broadcastSession, prefixes ...string) string {
 	prefix := "."
 	if len(prefixes) > 0 {
 		prefix = menuPrefix(prefixes[0])
 	}
-	start := (page - 1) * broadcastMaxDisplayed
-	end := min(start+broadcastMaxDisplayed, len(sess.groups))
 	lines := []string{
 		uiFact("mode", broadcastModeLabel(sess.mode)),
 		uiFact("total grup", fmt.Sprint(len(sess.groups))),
-		"pilih target ya:",
+		"Pilih target ya:",
 	}
-	for i := start; i < end; i++ {
+	for i := range sess.groups {
 		mark := " "
 		if slices.Contains(sess.selected, i) {
 			mark = "*"
 		}
 		lines = append(lines, fmt.Sprintf("%s %d. %s", mark, i+1, broadcastTargetLabel(sess.groups[i])))
-	}
-	if pages := broadcastTargetPages(len(sess.groups)); pages > 1 {
-		lines = append(lines, uiFact("halaman", fmt.Sprintf("%d/%d", page, pages)))
-		if page > 1 {
-			lines = append(lines, uiCommand(fmt.Sprintf("%sbroadcast target page %d", prefix, page-1)))
-		}
-		if page < pages {
-			lines = append(lines, uiCommand(fmt.Sprintf("%sbroadcast target page %d", prefix, page+1)))
-		}
-	}
-	if sess.truncated {
-		lines = append(lines, fmt.Sprintf("daftar dibatasi %d grup ya", len(sess.groups)))
 	}
 	if len(sess.selected) > 0 {
 		lines = append(lines, fmt.Sprintf("Target terpilih: %d.", len(sess.selected)))
@@ -1924,22 +1877,19 @@ func renderBroadcastTargetPage(sess broadcastSession, page int, prefixes ...stri
 	return uiCard("TARGET BROADCAST", lines...)
 }
 
-// replyTargetPicker sends one complete target step for the requested page.
-func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession, page int) error {
+// replyTargetPicker sends the ONE complete target step: every joined group in
+// one scrollable native list (no pages, no navigation rows, no aggregate badge).
+func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession) error {
 	if len(sess.groups) == 0 {
 		return &dispatch.UsageError{Message: "ga ada grup yang bisa dipilih buat broadcast nih"}
 	}
-	pages := broadcastTargetPages(len(sess.groups))
-	if page < 1 || page > pages {
-		return &dispatch.UsageError{Message: fmt.Sprintf("halaman target %d ga ada nih (maks %d ya)", page, pages)}
-	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	body := renderBroadcastTargetPage(sess, page, prefix)
+	body := renderBroadcastTargets(sess, prefix)
 	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
-		rows, buttons := broadcastTargetPageActions(prefix, sess, page)
+		rows, buttons := broadcastTargetActions(prefix, sess)
 		return interactive.BuildListMessageWithActions(
 			"Target Broadcast", body, "Pilih target", "",
-			[]interactive.ListSection{{Title: "Target Broadcast", HighlightLabel: fmt.Sprintf("%d GRUP", len(rows)), Rows: rows}},
+			[]interactive.ListSection{{Title: "Target Broadcast", Rows: rows}},
 			buttons, nil)
 	}, body)
 }

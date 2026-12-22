@@ -449,7 +449,7 @@ func TestInviteInfoExtractsCodeAndRenders(t *testing.T) {
 		t.Fatalf("code = %q, want the bare code", native.inviteCode)
 	}
 	out := reply.replies[len(reply.replies)-1]
-	for _, want := range []string{"Grup Uji", grpGroupJID, "6281****11", "chat.whatsapp.com/AbC-123_xyz"} {
+	for _, want := range []string{"*Nama*: Grup Uji", grpGroupJID, "*Anggota*: 7", "*Pembuat*: 6281****11", "chat.whatsapp.com/AbC-123_xyz"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("invite output missing %q:\n%s", want, out)
 		}
@@ -493,10 +493,10 @@ func TestInviteOwnerLabelNamespaceAware(t *testing.T) {
 
 func TestRenderInviteInfoFallbacks(t *testing.T) {
 	out := renderInviteInfo(GroupInviteDetail{JID: grpGroupJID}, "Code1")
-	if !strings.Contains(out, "tanpa subjek") || !strings.Contains(out, "ga ada deskripsi") {
+	if !strings.Contains(out, "*Nama*: tanpa subjek") || !strings.Contains(out, "*Deskripsi*: ga ada deskripsi") {
 		t.Fatalf("missing fallbacks:\n%s", out)
 	}
-	if !strings.Contains(out, "Pembuat: -") {
+	if !strings.Contains(out, "*Pembuat*: -") {
 		t.Fatalf("unknown owner not rendered as '-':\n%s", out)
 	}
 }

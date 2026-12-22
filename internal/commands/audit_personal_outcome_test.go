@@ -186,8 +186,7 @@ func TestAuditPersonalGroupListDMFailureStaysFailure(t *testing.T) {
 	if _, err := h.db.GetOrCreateProfile(ctx, userJID, "User"); err != nil {
 		t.Fatal(err)
 	}
-	// Seed a paginated list so the private DM is the native one-message path
-	// (a single reminder has no navigation and falls back to text).
+	// Seed several reminders so the private DM is the full native-list path.
 	base := time.Now().Add(time.Hour).UnixMilli()
 	for i := 1; i <= 25; i++ {
 		if _, err := h.db.CreateReminder(ctx, store.CreateReminderInput{
@@ -242,84 +241,121 @@ func TestAuditPersonalGroupListDMFailureStaysFailure(t *testing.T) {
 	}
 }
 
-// TestAuditPersonalReminderPagination proves the bounded page, truthful
-// has-more/previous hint and the native pager.
-func TestAuditPersonalReminderPagination(t *testing.T) {
+// TestAuditPersonalReminderListFullNativeList proves one full native reminder
+// list: every fetched row is present with a stable show id, no page/halaman
+// copy or navigation buttons exist, and a real tapped row opens the detail
+// whose action completes exactly once with duplicate/foreign guards.
+func TestAuditPersonalReminderListFullNativeList(t *testing.T) {
 	h := newPersonalDispatchHarness(t, true)
 	ctx := context.Background()
+	if _, err := h.db.GetOrCreateProfile(ctx, userJID, "User"); err != nil {
+		t.Fatal(err)
+	}
 	base := time.Now().UnixMilli() + 60_000
+	wantIDs := make(map[string]string, 25)
 	for i := 1; i <= 25; i++ {
-		if _, err := h.db.CreateReminder(ctx, store.CreateReminderInput{
+		rem, err := h.db.CreateReminder(ctx, store.CreateReminderInput{
 			OwnerJID: userJID, ChatJID: userJID, SourceChatJID: userJID,
 			Text: fmt.Sprintf("rem-%02d", i), DueAt: base + int64(i)*1000,
-		}, base); err != nil {
+		}, base)
+		if err != nil {
 			t.Fatal(err)
 		}
+		wantIDs[rem.ReminderID] = rem.Text
 	}
 
-	if got := h.dispatch("audit-rem-page1", "remind", "list", false); got != dispatch.ResultOK {
-		t.Fatalf("page 1 = %v", got)
+	if got := h.dispatch("audit-rem-list", "remind", "list", false); got != dispatch.ResultOK {
+		t.Fatalf("list = %v", got)
 	}
-	page1 := h.lastPager(t)
-	if page1.chat != userJID {
-		t.Fatalf("page 1 chat = %q, want the owner DM", page1.chat)
+	sent := h.lastPager(t)
+	if sent.chat != userJID {
+		t.Fatalf("list chat = %q, want the owner DM", sent.chat)
 	}
-	body1 := nativeBody(t, page1.msg)
-	if n := strings.Count(body1, "ID: rmd_"); n != 20 {
-		t.Fatalf("page 1 rows = %d, want 20", n)
+	body := nativeBody(t, sent.msg)
+	ids := nativeListRowIDs(t, sent.msg)
+	if len(ids) != 25 {
+		t.Fatalf("list rows = %d, want 25 full rows", len(ids))
 	}
-	if !strings.Contains(body1, "Halaman: 1") || !strings.Contains(body1, ".remind list 2") {
-		t.Fatalf("page 1 missing next hint: %q", body1)
-	}
-	if strings.Contains(body1, "rem-21") {
-		t.Fatalf("page 1 leaked page 2 content: %q", body1)
-	}
-	if ids := pagerButtonIDs(t, page1.msg); len(ids) != 1 || ids[0] != ".remind list 2" {
-		t.Fatalf("page 1 buttons = %v, want [.remind list 2]", ids)
-	}
-
-	if got := h.dispatch("audit-rem-page2", "remind", "list 2", false); got != dispatch.ResultOK {
-		t.Fatalf("page 2 = %v", got)
-	}
-	page2 := h.lastPager(t)
-	body2 := nativeBody(t, page2.msg)
-	if n := strings.Count(body2, "ID: rmd_"); n != 5 {
-		t.Fatalf("page 2 rows = %d, want 5", n)
-	}
-	for _, want := range []string{"Halaman: 2", "rem-21", ".remind list 1"} {
-		if !strings.Contains(body2, want) {
-			t.Fatalf("page 2 missing %q: %q", want, body2)
+	for remID, text := range wantIDs {
+		if !strings.Contains(body, text) || !strings.Contains(body, remID) {
+			t.Fatalf("list body missing %s/%s: %q", remID, text, body)
+		}
+		if !slices.Contains(ids, ".remind show "+remID) {
+			t.Fatalf("list rows missing stable show id for %s: %v", remID, ids)
 		}
 	}
-	if strings.Contains(body2, ".remind list 3") {
-		t.Fatalf("last page advertised another page: %q", body2)
+	for _, banned := range []string{"Halaman", "Navigasi", "Sebelumnya", "Berikutnya", ".remind list 2"} {
+		if strings.Contains(body, banned) {
+			t.Fatalf("list body kept pager copy %q: %q", banned, body)
+		}
 	}
-	if ids := pagerButtonIDs(t, page2.msg); len(ids) != 1 || ids[0] != ".remind list 1" {
-		t.Fatalf("page 2 buttons = %v, want [.remind list 1]", ids)
+	if buttons := pagerButtonIDs(t, sent.msg); len(buttons) != 0 {
+		t.Fatalf("list kept navigation buttons: %v", buttons)
 	}
+	assertPersonalSectionsNoGroupBadge(t, sent.msg)
 
-	beforePagers := len(h.pagers)
-	if got := h.dispatch("audit-rem-page3", "remind", "list 3", false); got != dispatch.ResultOK {
-		t.Fatalf("empty page = %v, want a served UsageError", got)
+	// Tap the last emitted show row (input -> detail), then its Selesai action.
+	showTap := ids[len(ids)-1]
+	if got := h.tap(t, "audit-rem-show", showTap, false); got != dispatch.ResultOK {
+		t.Fatalf("show tap = %v", got)
 	}
-	if last := h.msgr.last(); !strings.Contains(last.Text, "halaman 3 kosong") {
-		t.Fatalf("empty page hint = %q", last.Text)
+	showMsg := h.lastPager(t).msg
+	showIDs := pagerButtonIDs(t, showMsg)
+	var doneID string
+	for _, id := range showIDs {
+		if strings.Contains(id, "remind done ") {
+			doneID = id
+			break
+		}
 	}
-	if len(h.pagers) != beforePagers {
-		t.Fatal("empty page sent an interactive message")
+	if doneID == "" {
+		t.Fatalf("show actions missing done id: %v", showIDs)
+	}
+	remID := strings.Fields(showTap)[2]
+	if got := h.tap(t, "audit-rem-done", doneID, false); got != dispatch.ResultOK {
+		t.Fatalf("done tap = %v", got)
+	}
+	row, err := h.db.GetReminder(ctx, userJID, remID)
+	if err != nil || row.Status != store.ReminderDone {
+		t.Fatalf("done effect = %+v, %v", row, err)
+	}
+	// Same frame duplicate is free; fresh repeated frame is a served no-change.
+	if got := h.tap(t, "audit-rem-done", doneID, false); got != dispatch.ResultDuplicate {
+		t.Fatalf("duplicate done = %v", got)
+	}
+	if got := h.tap(t, "audit-rem-done-2", doneID, false); got != dispatch.ResultOK {
+		t.Fatalf("repeat done = %v", got)
+	}
+	// Foreign owner cannot complete a reminder.
+	if got := h.tapAs(t, "audit-rem-foreign", doneID, "628777777777@s.whatsapp.net"); got != dispatch.ResultOK {
+		t.Fatalf("foreign done = %v", got)
+	}
+	if row, err := h.db.GetReminder(ctx, userJID, remID); err != nil || row.Status != store.ReminderDone {
+		t.Fatalf("foreign/repeat mutated done row: %+v, %v", row, err)
+	}
+	// list + show + tapped done are the only committed charges.
+	if got := h.committed(t, userJID); got != 3 {
+		t.Fatalf("committed = %d, want 3 (list, show, done)", got)
 	}
 }
 
-// TestAuditPersonalChecklistPaginationAndDetail proves a checklist page is
-// bounded per checklist while .checklist show keeps every item reachable.
-func TestAuditPersonalChecklistPaginationAndDetail(t *testing.T) {
+// TestAuditPersonalChecklistFullListAndDetail proves the checklist picker and
+// detail are full native lists (all 13 checklists, all 10 items/actions), with
+// no page/halaman copy or Pager buttons and a real row tap through the handler.
+func TestAuditPersonalChecklistFullListAndDetail(t *testing.T) {
 	h := newPersonalDispatchHarness(t, true)
 	ctx := context.Background()
 	base := time.Now().UnixMilli()
+	if _, err := h.db.GetOrCreateProfile(ctx, userJID, "User"); err != nil {
+		t.Fatal(err)
+	}
+	wantShow := make(map[string]bool, 13)
 	for i := 1; i <= 12; i++ {
-		if _, err := h.db.CreateChecklist(ctx, userJID, fmt.Sprintf("list-%02d", i), []string{"satu"}, base+int64(i)); err != nil {
+		c, err := h.db.CreateChecklist(ctx, userJID, fmt.Sprintf("list-%02d", i), []string{"satu"}, base+int64(i))
+		if err != nil {
 			t.Fatal(err)
 		}
+		wantShow[".checklist show "+c.ChecklistID] = true
 	}
 	items := make([]string, 10)
 	for i := range items {
@@ -329,61 +365,102 @@ func TestAuditPersonalChecklistPaginationAndDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantShow[".checklist show "+big.ChecklistID] = true
 
-	if got := h.dispatch("audit-chk-page1", "checklist", "list", false); got != dispatch.ResultOK {
-		t.Fatalf("page 1 = %v", got)
+	if got := h.dispatch("audit-chk-list", "checklist", "list", false); got != dispatch.ResultOK {
+		t.Fatalf("list = %v", got)
 	}
-	page1 := h.lastPager(t)
-	body1 := nativeBody(t, page1.msg)
-	if strings.Contains(body1, "barang-10") {
-		t.Fatalf("list body embedded item detail: %q", body1)
+	listMsg := h.lastPager(t).msg
+	body := nativeBody(t, listMsg)
+	if strings.Contains(body, "barang-10") {
+		t.Fatalf("list body embedded item detail: %q", body)
 	}
-	if !strings.Contains(body1, "Halaman: 1") {
-		t.Fatalf("page 1 body missing the page fact: %q", body1)
+	for _, banned := range []string{"Halaman", "Navigasi", "Sebelumnya", "Berikutnya", ".checklist list 2"} {
+		if strings.Contains(body, banned) {
+			t.Fatalf("list body kept pager copy %q: %q", banned, body)
+		}
 	}
-	rows1 := nativeListRowIDs(t, page1.msg)
-	if len(rows1) != 10 {
-		t.Fatalf("page 1 picker rows = %d, want 10", len(rows1))
+	rows := nativeListRowIDs(t, listMsg)
+	if len(rows) != 13 {
+		t.Fatalf("picker rows = %d, want all 13 checklists", len(rows))
 	}
-	if !slices.Contains(rows1, ".checklist show "+big.ChecklistID) {
-		t.Fatalf("page 1 has no show row for the big checklist: %v", rows1)
+	for id := range wantShow {
+		if !slices.Contains(rows, id) {
+			t.Fatalf("picker rows missing %q: %v", id, rows)
+		}
 	}
-	if ids := pagerButtonIDs(t, page1.msg); len(ids) != 1 || ids[0] != ".checklist list 2" {
-		t.Fatalf("page 1 buttons = %v, want [.checklist list 2]", ids)
+	if buttons := pagerButtonIDs(t, listMsg); len(buttons) != 0 {
+		t.Fatalf("picker kept navigation buttons: %v", buttons)
 	}
+	assertPersonalSectionsNoGroupBadge(t, listMsg)
 
-	if got := h.dispatch("audit-chk-page2", "checklist", "list 2", false); got != dispatch.ResultOK {
-		t.Fatalf("page 2 = %v", got)
+	if got := h.tap(t, "audit-chk-show", ".checklist show "+big.ChecklistID, false); got != dispatch.ResultOK {
+		t.Fatalf("show tap = %v", got)
 	}
-	page2 := h.lastPager(t)
-	body2 := nativeBody(t, page2.msg)
-	rows2 := nativeListRowIDs(t, page2.msg)
-	if len(rows2) != 3 {
-		t.Fatalf("page 2 rows = %d, want 3", len(rows2))
-	}
-	if !strings.Contains(body2, "Halaman: 2") {
-		t.Fatalf("page 2 missing the page fact: %q", body2)
-	}
-	if ids := pagerButtonIDs(t, page2.msg); len(ids) != 1 || ids[0] != ".checklist list 1" {
-		t.Fatalf("page 2 buttons = %v, want [.checklist list 1]", ids)
-	}
-
-	if got := h.dispatch("audit-chk-show", "checklist", "show "+big.ChecklistID, false); got != dispatch.ResultOK {
-		t.Fatalf("show = %v", got)
-	}
-	detail := nativeBody(t, h.lastPager(t).msg)
-	for _, want := range []string{"Besar", "barang-01", "barang-10", "Progres: 0/10"} {
+	showMsg := h.lastPager(t).msg
+	detail := nativeBody(t, showMsg)
+	for _, want := range []string{"Besar", "barang-01", "barang-10", "0/10"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("detail missing %q: %q", want, detail)
 		}
 	}
-	drows := nativeListRowIDs(t, h.lastPager(t).msg)
+	if strings.Contains(detail, "Halaman") || strings.Contains(detail, "Navigasi") {
+		t.Fatalf("detail kept page copy: %q", detail)
+	}
+	drows := nativeListRowIDs(t, showMsg)
 	for _, want := range []string{
 		".checklist done " + big.ChecklistID + " 1",
+		".checklist done " + big.ChecklistID + " 10",
+		".checklist deleteitem " + big.ChecklistID + " 1",
 		".checklist deleteitem " + big.ChecklistID + " 10",
 	} {
 		if !slices.Contains(drows, want) {
 			t.Fatalf("detail rows missing %q: %v", want, drows)
+		}
+	}
+	if len(drows) != 20 {
+		t.Fatalf("detail rows = %d, want 20 (10 selesai + 10 hapus)", len(drows))
+	}
+	if buttons := pagerButtonIDs(t, showMsg); len(buttons) != 0 {
+		t.Fatalf("detail kept navigation buttons: %v", buttons)
+	}
+	assertPersonalSectionsNoGroupBadge(t, showMsg)
+}
+
+// assertPersonalSectionsNoGroupBadge proves every native section is
+// unambiguous: a highlight badge is only allowed on a one-row section, and
+// personal lists currently omit badges rather than printing group totals.
+func assertPersonalSectionsNoGroupBadge(t *testing.T, msg *waE2E.Message) {
+	t.Helper()
+	for _, b := range nativeButtons(t, msg) {
+		if b.GetName() != "single_select" {
+			continue
+		}
+		var params struct {
+			Sections []struct {
+				Title          string `json:"title"`
+				HighlightLabel string `json:"highlight_label"`
+				Rows           []struct {
+					Title string `json:"title"`
+					ID    string `json:"id"`
+				} `json:"rows"`
+			} `json:"sections"`
+		}
+		if err := json.Unmarshal([]byte(b.GetButtonParamsJSON()), &params); err != nil {
+			t.Fatalf("list params: %v", err)
+		}
+		for _, s := range params.Sections {
+			if s.HighlightLabel != "" && len(s.Rows) != 1 {
+				t.Fatalf("section %q badge %q covers %d rows, want one-row sections only", s.Title, s.HighlightLabel, len(s.Rows))
+			}
+			for _, r := range s.Rows {
+				if strings.Contains(r.Title, "Sebelumnya") || strings.Contains(r.Title, "Berikutnya") || strings.Contains(r.ID, " list ") {
+					t.Fatalf("row kept pagination: %+v", r)
+				}
+				if strings.Contains(r.Title, "Halaman") {
+					t.Fatalf("row kept page copy: %+v", r)
+				}
+			}
 		}
 	}
 }

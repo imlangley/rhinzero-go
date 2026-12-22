@@ -189,9 +189,10 @@ func TestPersonalChecklistTapLedgerRealDispatch(t *testing.T) {
 	}
 }
 
-// TestPersonalChecklistDetailPaginationGaps proves a 50-item checklist with
-// deleted positions is fully reachable across pages with no position math bug.
-func TestPersonalChecklistDetailPaginationGaps(t *testing.T) {
+// TestPersonalChecklistDetailFullWithGaps proves a 50-item checklist with
+// deleted positions opens as ONE full detail: every surviving item and each
+// stable-position action is present, with no page/halaman copy or pager.
+func TestPersonalChecklistDetailFullWithGaps(t *testing.T) {
 	h := newPersonalDispatchHarness(t, false)
 	ctx := context.Background()
 	items := make([]string, 50)
@@ -208,38 +209,37 @@ func TestPersonalChecklistDetailPaginationGaps(t *testing.T) {
 		}
 	}
 
-	if got := h.tap(t, "gp-1", ".checklist show "+c.ChecklistID+" 1", false); got != dispatch.ResultOK {
-		t.Fatalf("page 1 = %v", got)
+	if got := h.tap(t, "gp-1", ".checklist show "+c.ChecklistID, false); got != dispatch.ResultOK {
+		t.Fatalf("show = %v", got)
 	}
-	body1 := nativeBody(t, h.lastPager(t).msg)
-	if !strings.Contains(body1, "item-01") || !strings.Contains(body1, "item-03") || !strings.Contains(body1, "Halaman: 1/5") {
-		t.Fatalf("page 1 body = %q", body1)
+	msg := h.lastPager(t).msg
+	body := nativeBody(t, msg)
+	for _, want := range []string{"item-01", "item-03", "item-50", "0/48"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("detail body missing %q: %q", want, body)
+		}
 	}
-	if rows := nativeListRowIDs(t, h.lastPager(t).msg); !slices.Contains(rows, ".checklist deleteitem "+c.ChecklistID+" 3") {
-		t.Fatalf("page 1 rows lost the stable position 3: %v", rows)
+	for _, banned := range []string{"Halaman", "Navigasi", "Sebelumnya", "Berikutnya", ".checklist show " + c.ChecklistID + " 2"} {
+		if strings.Contains(body, banned) {
+			t.Fatalf("detail body kept pager copy %q: %q", banned, body)
+		}
 	}
-
-	if got := h.tap(t, "gp-2", ".checklist show "+c.ChecklistID+" 2", false); got != dispatch.ResultOK {
-		t.Fatalf("page 2 = %v", got)
+	rows := nativeListRowIDs(t, msg)
+	for _, pos := range []int{1, 3, 50} {
+		for _, want := range []string{
+			".checklist done " + c.ChecklistID + " " + fmt.Sprint(pos),
+			".checklist deleteitem " + c.ChecklistID + " " + fmt.Sprint(pos),
+		} {
+			if !slices.Contains(rows, want) {
+				t.Fatalf("detail rows missing stable position action %q: %v", want, rows)
+			}
+		}
 	}
-	body2 := nativeBody(t, h.lastPager(t).msg)
-	if !strings.Contains(body2, "Halaman: 2/5") || !strings.Contains(body2, "item-13") {
-		t.Fatalf("page 2 body = %q", body2)
+	if got := len(rows); got != 48*2 {
+		t.Fatalf("detail rows = %d, want %d (48 selesai + 48 hapus)", got, 48*2)
 	}
-
-	if got := h.tap(t, "gp-5", ".checklist show "+c.ChecklistID+" 5", false); got != dispatch.ResultOK {
-		t.Fatalf("page 5 = %v", got)
-	}
-	body5 := nativeBody(t, h.lastPager(t).msg)
-	if !strings.Contains(body5, "item-50") || !strings.Contains(body5, "Halaman: 5/5") {
-		t.Fatalf("page 5 body = %q", body5)
-	}
-
-	if got := h.tap(t, "gp-6", ".checklist show "+c.ChecklistID+" 6", false); got != dispatch.ResultOK {
-		t.Fatalf("page 6 = %v, want a served UsageError", got)
-	}
-	if !strings.Contains(h.msgr.last().Text, "halaman 6 kosong") {
-		t.Fatalf("wrong page hint = %q", h.msgr.last().Text)
+	if ids := pagerButtonIDs(t, msg); len(ids) != 0 {
+		t.Fatalf("detail kept pager buttons: %v", ids)
 	}
 
 	// A raw JID is not a checklist id: it never reaches a row in another namespace.
@@ -251,10 +251,10 @@ func TestPersonalChecklistDetailPaginationGaps(t *testing.T) {
 	}
 }
 
-// TestPersonalChecklistReceiptPageByOrdinal proves a mutation receipt shows the
-// page that actually holds the affected item after earlier deletes shifted the
-// ordinals, not the page implied by the stable position.
-func TestPersonalChecklistReceiptPageByOrdinal(t *testing.T) {
+// TestPersonalChecklistReceiptKeepsFullDetail proves a mutation receipt stays
+// one complete detail after deletes shifted positions: the affected item and
+// every surviving item are still visible, with no page math.
+func TestPersonalChecklistReceiptKeepsFullDetail(t *testing.T) {
 	h := newPersonalDispatchHarness(t, false)
 	ctx := context.Background()
 	items := make([]string, 50)
@@ -265,8 +265,6 @@ func TestPersonalChecklistReceiptPageByOrdinal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Delete positions 2..20 so stable position 31 sits at ordinal 11 (page 2),
-	// while (31-1)/10+1 would wrongly name page 4.
 	for pos := 2; pos <= 20; pos++ {
 		if _, err := h.db.DeleteChecklistItem(ctx, userJID, c.ChecklistID, pos, time.Now().UnixMilli()); err != nil {
 			t.Fatalf("seed gap at %d: %v", pos, err)
@@ -276,12 +274,18 @@ func TestPersonalChecklistReceiptPageByOrdinal(t *testing.T) {
 		t.Fatalf("done pos31 = %v", got)
 	}
 	body := nativeBody(t, h.lastPager(t).msg)
-	if !strings.Contains(body, "Halaman: 2/4") || !strings.Contains(body, "item-31") {
-		t.Fatalf("done receipt page = %q, want page 2 holding item-31", body)
+	for _, want := range []string{"item-31", "item-01", "item-50", "1/31", "sip, item 31 udah beres."} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("done receipt missing %q: %q", want, body)
+		}
+	}
+	if strings.Contains(body, "Halaman") {
+		t.Fatalf("done receipt kept page copy: %q", body)
+	}
+	if rows := nativeListRowIDs(t, h.lastPager(t).msg); !slices.Contains(rows, ".checklist deleteitem "+c.ChecklistID+" 31") {
+		t.Fatalf("receipt lost item 31 actions: %v", rows)
 	}
 
-	// 11 items, delete position 10: the receipt must stay on page 1 and name the
-	// nearest surviving item (11), not a page the item never occupied.
 	h2 := newPersonalDispatchHarness(t, false)
 	c2, err := h2.db.CreateChecklist(ctx, userJID, "Kecil",
 		[]string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"}, time.Now().UnixMilli())
@@ -292,8 +296,13 @@ func TestPersonalChecklistReceiptPageByOrdinal(t *testing.T) {
 		t.Fatalf("delete pos10 = %v", got)
 	}
 	body2 := nativeBody(t, h2.lastPager(t).msg)
-	if !strings.Contains(body2, "Halaman: 1/1") || !strings.Contains(body2, "11. k") {
-		t.Fatalf("delete receipt page = %q, want page 1 holding the survivor k", body2)
+	for _, want := range []string{"11. k", "1. a", "item 10 udah dihapus."} {
+		if !strings.Contains(body2, want) {
+			t.Fatalf("delete receipt missing %q: %q", want, body2)
+		}
+	}
+	if strings.Contains(body2, "Halaman") {
+		t.Fatalf("delete receipt kept page copy: %q", body2)
 	}
 }
 
