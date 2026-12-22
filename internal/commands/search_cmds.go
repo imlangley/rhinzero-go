@@ -29,7 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -1216,7 +1216,7 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 		if len(pool) > search.MaxPinterestPicks {
 			pool = pool[:search.MaxPinterestPicks]
 		}
-		rawURL := pool[rand.Intn(len(pool))] //nolint:gosec // cosmetic pick, not security
+		rawURL := pool[rand.IntN(len(pool))] //nolint:gosec // cosmetic pick, not security
 		data, err := sc.client.Image(ctx, rawURL)
 		if err != nil {
 			cc.MarkMediaFailed()

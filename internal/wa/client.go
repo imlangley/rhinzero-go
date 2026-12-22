@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -226,7 +227,7 @@ func (s *Service) pump(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case h := <-s.evtCh:
-			h()
+			s.runCallback("pump", h)
 		}
 	}
 }
@@ -239,9 +240,26 @@ func (s *Service) aux(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case f := <-s.auxCh:
-			f()
+			s.runCallback("aux", f)
 		}
 	}
+}
+
+// runCallback isolates one queued callback: a panic is logged with its stack
+// and the worker continues with the next item instead of crashing the bot.
+func (s *Service) runCallback(lane string, fn func()) {
+	if fn == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.opts.Logger.Error("wa_callback_panic",
+				"lane", lane,
+				"err", observability.RedactString(fmt.Sprint(r)),
+				"stack", string(debug.Stack()))
+		}
+	}()
+	fn()
 }
 
 // enqueueAux routes bounded auxiliary transport work onto the fixed lane. It

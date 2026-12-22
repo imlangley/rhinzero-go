@@ -13,6 +13,7 @@ linters:
     - unused
     - gocritic
     - misspell
+    - bodyclose
   exclusions:
     generated: lax
     presets:

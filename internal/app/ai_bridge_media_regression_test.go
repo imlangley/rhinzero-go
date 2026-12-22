@@ -607,12 +607,13 @@ func bridgePublicLookup() tools.LookupFunc {
 	}
 }
 
-// bridgeMediaProviderRoutes serves the RhinAPI routes the migrated media tools
-// use. Image staging is RhinAPI tools.tourl; remini returns binary with the
-// X-Rhin-Processing-Time header, and objectdetection returns canonical
-// ai.detect data plus an annotated image URL downloaded through the guarded GET.
-func bridgeMediaProviderRoutes(png []byte) func(*http.Request, []byte) *http.Response {
-	return func(req *http.Request, _ []byte) *http.Response {
+// mediaProviderRoutes wires the fake transport to serve the RhinAPI routes the
+// migrated media tools use. Image staging is RhinAPI tools.tourl; remini returns
+// binary with the X-Rhin-Processing-Time header, and objectdetection returns
+// canonical ai.detect data plus an annotated image URL downloaded through the
+// guarded GET.
+func (f *bridgeProviderHTTP) mediaProviderRoutes(png []byte) {
+	f.serve = func(req *http.Request, _ []byte) *http.Response {
 		path := req.URL.Path
 		switch {
 		case req.Method == http.MethodPost && path == "/v1/tools/tourl":
@@ -872,7 +873,7 @@ func TestAIBridgeRemoveBgSendsGuardedResult(t *testing.T) {
 	png := bridgePNG(t)
 	dl := &bridgeMediaDownload{}
 	a.pending.cmdDeps.DownloadMedia = dl.fn(png, "image/png")
-	fake.serve = bridgeMediaProviderRoutes(png)
+	fake.mediaProviderRoutes(png)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_removebg", `{}`))
 	event := passiveEvent("rmbg-ok", passiveChat, passiveUser, passiveQuoted("hapus background", passiveImage("")))
 	bridgeDispatch(t, a, event)
@@ -919,7 +920,7 @@ func TestAIBridgeReminiSendsGuardedResult(t *testing.T) {
 	a, _, sent, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(png, "image/png")
-	fake.serve = bridgeMediaProviderRoutes(png)
+	fake.mediaProviderRoutes(png)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_remini", `{}`))
 	event := passiveEvent("remini-ok", passiveChat, passiveUser, passiveQuoted("naikin kualitas", passiveImage("")))
 	bridgeDispatch(t, a, event)
@@ -956,7 +957,7 @@ func TestAIBridgeObjectDetectionSendsCaption(t *testing.T) {
 	a, replies, sent, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(png, "image/png")
-	fake.serve = bridgeMediaProviderRoutes(png)
+	fake.mediaProviderRoutes(png)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_objectdetection", `{}`))
 	event := passiveEvent("obj-ok", passiveChat, passiveUser, passiveQuoted("deteksi objek", passiveImage("")))
 	bridgeDispatch(t, a, event)
@@ -998,7 +999,7 @@ func TestAIBridgeImg2PromptReturnsRealPrompt(t *testing.T) {
 	a, replies, sent, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(png, "image/png")
-	fake.serve = bridgeMediaProviderRoutes(png)
+	fake.mediaProviderRoutes(png)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_img2prompt", `{}`))
 	event := passiveEvent("i2p-ok", passiveChat, passiveUser, passiveQuoted("bikin prompt", passiveImage("")))
 	bridgeDispatch(t, a, event)
@@ -1036,7 +1037,7 @@ func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 	a, replies, _, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(png, "image/png")
-	fake.serve = bridgeMediaProviderRoutes(png)
+	fake.mediaProviderRoutes(png)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_tourl", `{}`))
 	event := passiveEvent("tourl-ok", passiveChat, passiveUser, passiveQuoted("jadiin link", passiveImage("")))
 	bridgeDispatch(t, a, event)
@@ -1076,7 +1077,7 @@ func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 func TestAIBridgeSSWebSendsScreenshot(t *testing.T) {
 	a, replies, sent, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
-	fake.serve = bridgeMediaProviderRoutes(png)
+	fake.mediaProviderRoutes(png)
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_ssweb", `{"args":"https://example.com"}`))
 	event := passiveEvent("ssweb-ok", passiveChat, passiveUser,
 		bridgeTextEvent("ssweb-ok", "screenshot https://example.com dong"))

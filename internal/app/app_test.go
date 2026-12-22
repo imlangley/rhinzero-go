@@ -163,7 +163,11 @@ func TestHermeticLifecycle(t *testing.T) {
 	}
 
 	// After shutdown the server is closed: new connections must fail.
-	if _, err := http.Get(base + "/livez"); err == nil {
+	resp, err := http.Get(base + "/livez")
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil {
 		t.Fatal("expected connection error after shutdown, got none")
 	}
 }

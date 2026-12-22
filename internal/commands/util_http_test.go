@@ -154,7 +154,10 @@ func TestUploadPostNeverFollowsForeignRedirect(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, "https://c.termai.cc/api/upload?key=SECRET", strings.NewReader("payload"))
 	// Mirror the production composition: httpPostForm wraps the Do error in
 	// sanitizeFetchError before returning it.
-	_, doErr := c.Do(req)
+	resp, doErr := c.Do(req)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if doErr == nil {
 		t.Fatal("foreign-origin redirect must fail")
 	}

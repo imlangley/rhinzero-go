@@ -25,7 +25,7 @@ The runtime boots an HTTP server (default `:8080`, override with `PORT`) exposin
 
 ## Quick start
 
-Prerequisites: Go 1.27.4 (`GOTOOLCHAIN=auto`), `make`, `golangci-lint` for linting.
+Prerequisites: Go 1.27.5 (`GOTOOLCHAIN=auto`), `make`, `golangci-lint` for linting.
 
 ```bash
 cp .env.example .env                      # then fill in your values locally — never commit .env

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/diagnostics"
@@ -26,9 +25,6 @@ import (
 // with snooze/done/cancel-series buttons carrying the live command prefix, so a
 // tap routes through the normal inbound parser.
 func reminderOccurrenceDelivery(send func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wa.SendResult, error), prefix string) jobs.OccurrenceSendFunc {
-	if prefix == "" {
-		prefix = "."
-	}
 	return func(ctx context.Context, d jobs.ReminderDelivery) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -74,16 +70,13 @@ func reminderOccurrenceDelivery(send func(context.Context, types.JID, *waE2E.Mes
 }
 
 // personalReminderPrefix resolves the live command prefix used by reminder
-// notification buttons, falling back to "." like v1 and the inbound default.
+// notification buttons. A nil prefix list keeps the "." default; an explicit
+// empty list is no-prefix mode, so buttons stay prefix-less.
 func personalReminderPrefix(a *App) string {
-	if a != nil && a.ConfigMgr != nil {
-		if snap := a.ConfigMgr.Snapshot(); snap != nil && len(snap.Cfg.Prefixes) > 0 {
-			if p := strings.TrimSpace(snap.Cfg.Prefixes[0]); p != "" {
-				return p
-			}
-		}
+	if a == nil {
+		return "."
 	}
-	return "."
+	return resolveDisplayPrefix(a.ConfigMgr, "")
 }
 
 func reminderDelivery(send func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wa.SendResult, error)) jobs.SendFunc {

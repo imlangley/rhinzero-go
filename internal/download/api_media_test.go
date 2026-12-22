@@ -207,7 +207,10 @@ func TestAPIOpenAPIGetKeepsTransportCause(t *testing.T) {
 			return nil, fmt.Errorf("dial: %w", sentinel)
 		})},
 	}
-	_, err := client.openAPIGet(context.Background(), "https://cdn.example/x")
+	resp, err := client.openAPIGet(context.Background(), "https://cdn.example/x")
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if !errors.Is(err, sentinel) || !errors.Is(err, ErrAPITransient) {
 		t.Fatalf("err = %v, want sentinel + ErrAPITransient", err)
 	}

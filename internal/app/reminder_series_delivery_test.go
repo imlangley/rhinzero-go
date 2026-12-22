@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/jobs"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
@@ -120,6 +121,64 @@ func TestReminderOccurrenceDeliveryBuildsStructuredNotification(t *testing.T) {
 	}
 	if id := string(gotExtra.ID); id != "RMD"+snoozed.ReminderID+"v1" {
 		t.Fatalf("snoozed transport id = %q, want versioned", id)
+	}
+}
+
+// TestReminderOccurrenceDeliveryPrefixModes proves reminder action buttons use
+// the live "." default, and stay prefix-less when the config explicitly selects
+// no-prefix mode.
+func TestReminderOccurrenceDeliveryPrefixModes(t *testing.T) {
+	tests := []struct {
+		name       string
+		configure  func(*config.FileConfig) error
+		wantPrefix string
+	}{
+		{name: "default dot", wantPrefix: "."},
+		{
+			name: "explicit no-prefix",
+			configure: func(fc *config.FileConfig) error {
+				fc.Cfg.Prefixes = []string{}
+				return nil
+			},
+			wantPrefix: "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := e2eApp(t)
+			if tc.configure != nil {
+				if err := a.ConfigMgr.Update(tc.configure); err != nil {
+					t.Fatalf("update config: %v", err)
+				}
+			}
+			prefix := personalReminderPrefix(a)
+			if prefix != tc.wantPrefix {
+				t.Fatalf("personalReminderPrefix = %q, want %q", prefix, tc.wantPrefix)
+			}
+			occ := store.Reminder{
+				ChatJID: reminderSeriesOwner, SourceChatJID: reminderSeriesOwner,
+				ReminderID: "rmd_prefix", SeriesID: "rms_prefix",
+				OccurrenceIndex: 1, OccurrenceVersion: 3,
+			}
+			var got *waE2E.Message
+			send := func(_ context.Context, _ types.JID, msg *waE2E.Message, ex *whatsmeow.SendRequestExtra) (wa.SendResult, error) {
+				got = msg
+				return wa.SendResult{ID: ex.ID}, nil
+			}
+			if err := reminderOccurrenceDelivery(send, prefix)(context.Background(), jobs.ReminderDelivery{
+				Reminder: occ, MessageID: "RMD" + occ.ReminderID, Text: jobs.ReminderMessagePrefix + "minum obat",
+			}); err != nil {
+				t.Fatalf("deliver: %v", err)
+			}
+			wantIDs := []string{
+				tc.wantPrefix + "remind snooze " + occ.ReminderID + " 3",
+				tc.wantPrefix + "remind done " + occ.ReminderID + " 3",
+				tc.wantPrefix + "remind cancelseries " + occ.SeriesID,
+			}
+			if ids := quickReplyIDs(t, got); !equalStrings(ids, wantIDs) {
+				t.Fatalf("button ids = %v, want %v", ids, wantIDs)
+			}
+		})
 	}
 }
 

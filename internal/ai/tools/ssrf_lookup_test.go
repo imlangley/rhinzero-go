@@ -81,7 +81,11 @@ func TestPublicHTTPClientWithLookupRejectsPrivateRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
-	if _, err := client.Do(req); !errors.Is(err, ErrPrivateAddress) {
+	resp, err := client.Do(req)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, ErrPrivateAddress) {
 		t.Fatalf("redirect err = %v, want ErrPrivateAddress", err)
 	}
 	if calls != 1 {
