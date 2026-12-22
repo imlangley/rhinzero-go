@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-linux:
+    name: Test (Linux + race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: Remote update offline checks (Linux)
+        run: python3 -m unittest discover -s deploy -p test_update_remote.py
+      - name: Normalize performance budget (uninstrumented)
+        run: go test -count=1 ./internal/wa/ingest -run '^TestNormalizeUnderBudget$'
+      - name: go test -race
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -shuffle=on -coverprofile=coverage.txt ./...
+      - name: Cross-build static binary (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -o dist/rhinzero ./cmd/rhinzero
+      - name: Verify live config never tracked
+        run: |
+          if git ls-files --error-unmatch config.json >/dev/null 2>&1 || \
+             git ls-files --error-unmatch configs/config.json >/dev/null 2>&1; then
+            echo "ERROR: live config.json must never be tracked"
+            exit 1
+          fi
+
+  lint:
+    name: Lint (golangci-lint v2.15.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: golangci/golangci-lint-action@v9.3.0
+        with:
+          version: v2.15.0
+          args: --timeout=5m
+
+  build-windows:
+    name: Build & Test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: go test (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        # Timing is gated uninstrumented on production Linux, not the shared Windows runner.
+        run: go test -skip '^TestNormalizeUnderBudget$' ./...
+      - name: Update script offline checks
+        run: |
+          pwsh -NoProfile -File deploy/test_update.ps1
+          python -m unittest discover -s deploy -p test_update_remote.py
+      - name: Cross-compile linux/amd64 from Windows
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -o dist/rhinzero ./cmd/rhinzero

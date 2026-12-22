@@ -68,8 +68,13 @@ venv/
 /benchmark/
 /benchmarks/
 
-# Any dot-prefixed local directory is local-only.
+# Any dot-prefixed local directory is local-only, except the public CI workflow.
 .*/
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/ci.yml
 
 # Throwaway spikes
 /tmp/
