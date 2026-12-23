@@ -8,14 +8,11 @@ Report privately via the GitHub **Security** tab → **Report a vulnerability**.
 
 Include: description, reproduction steps, potential impact, and a suggested fix if available.
 
-**Response timeline**: initial acknowledgement within 48 hours; fix timeline depends on severity (critical 1–7 days, high 7–14 days, medium 14–30 days).
+This is a hobby project: reports are handled on a best-effort basis, the most severe first.
 
 ## Supported Versions
 
-| Version | Supported |
-|---------|-----------|
-| 1.x     | ✅        |
-| 0.x     | ✅ (until 1.0 GA) |
+Only the latest commit on `main` is supported.
 
 ## Security Essentials
 
@@ -42,7 +39,7 @@ Never paste, commit, or attach any of the following to issues, PRs, or logs:
 - Validate and sanitize user-provided URLs before fetching; reject non-ASCII model-invented URLs.
 - Never log API keys, tokens, JIDs, or phone numbers — redact sensitive fields.
 - Keep AI tool permission, eligibility, repeat limits, and output validation in runtime code, not removable prose.
-- Keep evidence-status/honesty invariants (never present unverified memory as fact, never dismiss a user's specific claim) in runtime code and persona files — they are locked by tests, not docs.
+- Keep honesty rules (never present unverified memory as fact, never dismiss a user's specific claim) in runtime code and persona files, locked by tests.
 
 ### Opt-in private conversation diagnostics
 
@@ -56,17 +53,10 @@ bytes or view-once/session/credential contents may be archived. See
 scope and evidence limitations; unknown unlabelled secrets cannot be reliably
 identified by pattern matching, so restricted access remains necessary.
 
-## Updates
+## Dependencies
 
 ```bash
 go get -u ./...
 go mod tidy
 go test ./...
 ```
-
-Dependency updates are automated weekly via Dependabot (`gomod` and `github-actions`).
-
-## Contact
-
-- **GitHub Security Advisory** (preferred)
-- **Email**: see the maintainer's GitHub profile

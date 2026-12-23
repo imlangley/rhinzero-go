@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest an improvement to rhinzero-go
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** never paste `.auth/` files, `config.json`, `.env`, tokens, cookies,
+        phone numbers, or real JIDs (`@s.whatsapp.net` / `@g.us`).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do, and what blocks you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should happen instead? Keep it minimal — the smallest change that keeps existing behavior.
+    validations:
+      required: true
+  - type: checkboxes
+    id: parity
+    attributes:
+      label: Is this a v1 behavior?
+      options:
+        - label: This exists in rhinzero v1 and is missing/incomplete in v2
+        - label: This is new behavior (explanation above)

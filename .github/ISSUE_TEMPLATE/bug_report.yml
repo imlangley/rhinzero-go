@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a problem with rhinzero-go
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** never paste `.auth/` files, `config.json`, `.env`, tokens, cookies,
+        phone numbers, or real JIDs (`@s.whatsapp.net` / `@g.us`). Redact logs before attaching.
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Output of `./dist/rhinzero -version`, or the commit you built from.
+      placeholder: rhinzero v0.1.0 (commit=abc123def456)
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Expected vs actual behavior. Redact all identifiers.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      placeholder: |
+        1. Start with config X (redacted)
+        2. Send /command Y
+        3. Observe Z
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: JSON slog output, with JIDs/phone numbers/paths redacted.
+      render: shell

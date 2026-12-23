@@ -1,11 +1,7 @@
-# Operator-local: never commit
-/AGENTS.md
-/.ignore
+# Secrets and live config (templates: .env.example, configs/config.example.json)
 .env
 .env.*
 !.env.example
-
-# Live config & backups (template lives at configs/config.example.json; live config.json is NEVER tracked or packaged)
 /config.json
 /config.json.bak*
 /config.json.invalid*
@@ -14,35 +10,32 @@
 configs/config.json
 configs/config.json.bak*
 configs/config.json.invalid*
-
-# Runtime state / session / secrets
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
-.auth/
-.cookies/
-.bin/
-.tmp/
-.backups/
-.updates/
-.cache/
-.python/
-.runtime-temp.env*
-.update.lock
-deploy/update.local.json
 *.pem
 *.key
 *.p12
 *.pfx
-data/*
-# impact.ttf is Microsoft-licensed: never commit (operator-owned runtime font,
-# loaded via RHINZERO_MEME_FONT or /opt/rhinzero/data/impact.ttf). The tracked
-# thumbnail template lives at assets/thumbnail.jpg (also operator-local).
-!data/README.md
-/assets/thumbnail.jpg
-*.log
 
-# Build & test artifacts
+# Runtime state and WhatsApp session
+.auth/
+.cookies/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.bin/
+.tmp/
+.cache/
+.python/
+.backups/
+.updates/
+.runtime-temp.env*
+.update.lock
+*.log
+data/*
+!data/README.md
+# operator-local image
+/assets/thumbnail.jpg
+
+# Build and test output
 /dist/
 /bin/
 /rhinzero
@@ -60,50 +53,25 @@ venv/
 *.orig
 *.rej
 
-# Operator-local: never commit these workspace artifacts
-/spikes/
+# Local-only workspace: notes, deploy tooling, experiments, agent state
+/AGENTS.md
+/.ignore
+CLAUDE.md
 /plans/
-/dist/
 /deploy/
 /benchmark/
 /benchmarks/
+/spikes/
+/tmp/
+graphify-out/
+.opencode*
 
-# Any dot-prefixed local directory is local-only, except the public CI workflow.
+# Dot-prefixed directories are local, except the public GitHub files
 .*/
 !/.github/
 /.github/*
+!/.github/ISSUE_TEMPLATE/
+!/.github/PULL_REQUEST_TEMPLATE.md
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/ci.yml
-
-# Throwaway spikes
-/tmp/
-/spikes/
-
-# Agent / editor state
-.openchamber/
-.opencode*
-.claude/
-CLAUDE.md
-.omo/
-.sisyphus/
-.kiro/
-graphify-out/
-
-# Working notes stay local (operator 2026-11-26): the ledger, STACK.md, the parity
-# decisions and the distilled v1 contracts are tracked; per-lane notes and
-# generated inventory data are not.
-plans/native-sticker-pack-port.md
-plans/porting-detail-*.md
-plans/stack-audit-*.md
-plans/v1-reading/*
-!plans/v1-reading/README.md
-!plans/v1-reading/coverage.md
-!plans/v1-reading/porting-contracts.md
-!plans/v1-reading/inventory.py
-!plans/v1-reading/test_inventory.py
-
-# BEGIN oh-my-opencode-slim worktrees
-.slim/worktrees/
-.slim/worktrees.json
-# END oh-my-opencode-slim worktrees

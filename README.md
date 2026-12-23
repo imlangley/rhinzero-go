@@ -1,127 +1,96 @@
 # rhinzero-go
 
-Generation 2 of [rhinzero](https://github.com/imlangley/rhinzero) — a WhatsApp automation bot rewritten in **pure Go**, built on [`whatsmeow`](https://github.com/tulir/whatsmeow) for the WhatsApp multi-device protocol and [`modernc.org/sqlite`](https://gitlab.com/cznic/sqlite) (CGO-free SQLite) for storage.
+[![CI](https://github.com/imlangley/rhinzero-go/actions/workflows/ci.yml/badge.svg)](https://github.com/imlangley/rhinzero-go/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Single static binary. No Node.js, no CGO, no external database server.**
+Rhin, a WhatsApp bot written in pure Go on [`whatsmeow`](https://github.com/tulir/whatsmeow) and [`modernc.org/sqlite`](https://gitlab.com/cznic/sqlite). One static binary: no Node.js, no CGO, no database server. It is the second generation of an earlier Node.js bot.
 
-## Architecture
+The bot talks to its users in Indonesian.
 
-```
-cmd/rhinzero/        the bot: flags, config, health server, graceful shutdown
-cmd/chatlog/         reads the private diagnostic recording
-internal/
-  app/               lifecycle, message pipeline, scheduler, WhatsApp adapters
-  wa/                whatsmeow session, pairing, message parsing, interactive messages
-  dispatch/          command routing, permissions, rate limits, credits per command
-  commands/          every command and its texts
-  ai/                chat providers, prompt, tools, actions the AI may run
-  credits/ store/    prices and the SQLite data
-  media/ download/   ffmpeg, stickers, documents, search, yt-dlp and gallery-dl
-  rhinapi/ xterm/    clients for the capability gateway and Termai
-  groups/ jobs/      moderation rules, reminders, cleanup
-  config/ health/    settings, readiness
-  netguard/          blocks private and local addresses
-persona/             the bot's prompt, loaded at start
-```
+> **Unofficial client.** This project is not affiliated with WhatsApp or Meta. Automating an account can get it banned; use a number you can afford to lose.
 
-The bot opens an HTTP server (default `:8080`, override with `PORT`) for the health endpoints, then connects to WhatsApp and starts handling messages.
+## Features
 
-### Health endpoints
+- AI chat with tools (needs an OpenAI-compatible `/chat/completions` service)
+- Stickers, memes, quote images, sticker packs, audio and video conversion
+- Downloaders for common social and video sites
+- Search and information lookups
+- Group moderation, welcome messages, reminders, games
+- Per-user credits and plans
 
-| Endpoint  | Purpose                                  |
-|-----------|------------------------------------------|
-| `/health` | Overall status + uptime (JSON)           |
-| `/livez`  | Liveness probe for orchestrators         |
-| `/readyz` | Readiness probe |
+## Requirements
+
+- Go, version in `go.mod` (`GOTOOLCHAIN=auto` fetches it)
+- Optional tools on `PATH` or in `.bin/`: `ffmpeg`, `yt-dlp`, `gallery-dl`, `cwebp`. Features that need a missing tool do not work.
+- A WhatsApp account to link
 
 ## Quick start
 
-Prerequisites: Go (version in `go.mod`, `GOTOOLCHAIN=auto`), `make`, `golangci-lint` for linting.
-
 ```bash
-cp .env.example .env                      # then fill in your values locally — never commit .env
-cp configs/config.example.json config.json  # live config, git-ignored; keep owner fields empty in tracked templates
+cp .env.example .env                        # set WA_PHONE_NUMBER and BOT_OWNER_NUMBERS
+cp configs/config.example.json config.json  # runtime settings
 make build
 ./dist/rhinzero
 ```
 
-Check `./dist/rhinzero -version`, or hit `http://localhost:8080/health` once running.
+On first start the bot prints a pairing code; enter it in WhatsApp under **Linked devices**. Set `WA_PAIRING_MODE=qr` to pair with a QR image instead.
 
-### RhinAPI integration
+`.env`, `config.json` and the session in `.auth/` are git-ignored. Keep them that way.
 
-`RHINAPI_BASE_URL` and `RHINAPI_API_KEY` configure the standalone capability
-gateway, independently of RhinAI's `RHIN_API_BASE_URL` / `RHIN_API_KEY`. Set the
-gateway URL explicitly; neither its URL nor its key inherits another provider's
-settings. A blank URL disables the gateway without a startup network probe;
-migrated commands then report the feature unavailable (for example
-`fitur ini belum aktif...` or `RhinAPI belum tersedia.`).
-The key is optional only when the gateway itself permits keyless access; use
-authenticated HTTPS for remote access or a trusted same-host loopback endpoint.
+### Configuration
 
-Lyrics commands and the AI `search_lyrics` tool share the gateway client, as do
-the unified upload aliases, supported downloader fallbacks, media tools, TTS,
-public search, stalk/catalog/info utilities, quiz/game data, and Threads
-delivery. Upload replies name the actual provider; `.catbox` and `.tmpfiles`
-no longer select a particular host. Saved quoted-audio URLs require a known
-durable provider.
+Every setting is described in [`.env.example`](.env.example). External services are optional and not included:
 
-RhinAI stays primary for web search and image generation/editing. RhinAPI is a
-compatible fallback, not a second generation attempt after an ambiguous failure.
-Unsupported semantic options skip that fallback. Chat remains RhinAI-only, and
-web fetch keeps its existing implementation. Each integrated route keeps its
-explicit tariff and existing local fallback/guard contract. Client calls are
-bounded, cancellable, do not retry automatically, and never follow redirects
-carrying credentials.
+| Settings | Used for | When empty |
+|----------|----------|------------|
+| `RHIN_API_BASE_URL`, `RHIN_API_KEY`, `AI_MODEL` | AI chat, image generation, web search | AI features are unavailable |
+| `RHINAPI_BASE_URL`, `RHINAPI_API_KEY` | lookups, uploads, media tools, download fallback | those commands say the feature is not available |
 
-### Cross-compile (Linux/amd64, static)
+### Health endpoints
+
+Served on `:8080` (change with `PORT`): `/health` (status and uptime), `/livez` (liveness), `/readyz` (readiness).
+
+## Running in production
+
+Production target is Linux/amd64.
 
 ```bash
-make build-linux   # produces dist/rhinzero-linux-amd64
+make build-linux   # dist/rhinzero-linux-amd64
 ```
 
-## Development
+Run it under a process manager that restarts on failure: the bot exits non-zero when the WhatsApp session ends. `rhinzero -check` validates settings and storage and exits, which suits a pre-start step.
+
+## Layout
+
+```
+cmd/rhinzero/        the bot: flags, boot, graceful shutdown
+cmd/chatlog/         reader for the private diagnostic recording
+internal/
+  app/               lifecycle, message pipeline, scheduler, WhatsApp adapters
+  wa/                session, pairing, message parsing, interactive messages
+  dispatch/          routing, permissions, rate limits, credits per command
+  commands/          commands and their texts
+  ai/                providers, prompt, tools, actions the AI may run
+  credits/ store/    prices and SQLite data
+  media/ download/   ffmpeg, stickers, documents, search, yt-dlp, gallery-dl
+  rhinapi/ xterm/    clients for external services
+  groups/ jobs/      moderation rules, reminders, cleanup
+  config/ health/    settings, readiness
+  netguard/          blocks private and local addresses
+persona/             the bot's prompt, loaded at start
+docs/                design decisions and reference notes
+```
+
+## Contributing and security
 
 ```bash
 make test   # go test -shuffle=on ./...
-make vet    # go vet ./...
-make lint   # golangci-lint run
+make vet
+make lint   # golangci-lint
 ```
 
-Project-local tool binaries live in `.bin/` (git-ignored). Prepend it to PATH so
-`make lint` and the ffmpeg/yt-dlp/gallery-dl consumers resolve those exact
-versions; the production unit does the same via `deploy/rhinzero-go.service`.
-`GALLERY_DL_BINARY` can override only the gallery-dl path (see `.env.example`).
-
-Static sticker encoding prefers the host's `cwebp` (validated with 1.6.0), or
-`CWEBP_BINARY` when set. Small stills and rendered quotes try lossless WebP
-before the byte-budget ladder; an existing 512px sticker can reuse its pixels.
-Without cwebp, the pure-Go/FFmpeg fallback remains. Animated/video/audio paths
-still use FFmpeg. The cwebp input safety cap is 16 MiB, 8192px per side and
-32 Mi pixels; static stickers must fit 100 KiB including EXIF. No CGO is needed.
-
-CI runs these gates on every push. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the workflow, commit rules, and secret hygiene. Security issues go through [`SECURITY.md`](SECURITY.md) — never a public issue.
-
-## Update an existing server
-
-Use [`deploy/update.ps1`](deploy/update.ps1) from PowerShell 7 with installed
-OpenSSH and Go. The remote server requires Python 3; no Paramiko or extra Python
-package is needed. Copy `deploy/update.example.json` to
-`deploy/update.local.json`, then set the host and SSH identity path locally.
-The local config, keys, build outputs, backups and staging files are git-ignored.
-
-```powershell
-pwsh -NoProfile -File deploy/update.ps1 -DryRun  # inspect; no build or network
-pwsh -NoProfile -File deploy/update.ps1          # build + upload; service untouched
-pwsh -NoProfile -File deploy/update.ps1 -Apply   # backup, swap, restart and verify
-```
-
-Run only from a clean commit matching local `origin/main`; fetch and fast-forward
-`main` first. Upload mode is not a deployment. `-Apply` refuses an inactive Go
-service or an active Node service. It never imports data, replaces operator
-config/session, or starts Node. Review [`deploy/UPDATE_RUNBOOK.md`](deploy/UPDATE_RUNBOOK.md)
-before the first live update. A failed or ambiguous update needs inspection;
-the script never restores databases or retries a mutation automatically.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) for the code in this repository. The emoji images in `internal/media/quote/assets/emoji/` are Apple artwork and are **not** covered by that license. Fonts are not bundled; see [data/README.md](data/README.md).
