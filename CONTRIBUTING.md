@@ -12,7 +12,7 @@ make lint         # golangci-lint run
 make build-linux  # CGO_ENABLED=0 linux/amd64
 ```
 
-CI runs tests with the race detector on Linux, the tests on Windows, and the linter. `make hooks` installs a pre-commit format and vet check.
+CI runs the tests and the linter on Linux, with the race detector everywhere except `commands`, `media/pack` and `media/quote`. `make hooks` installs a pre-commit format and vet check.
 
 ## Guidelines
 

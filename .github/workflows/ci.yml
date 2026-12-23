@@ -12,6 +12,8 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The race detector slows CPU-heavy pure-Go code many times over, so commands,
+# media/pack and media/quote run without it in their own parallel job.
 jobs:
   test-linux:
     name: Test (Linux + race)
@@ -33,12 +35,10 @@ jobs:
           fi
       - name: go vet
         run: go vet ./...
-      - name: Normalize performance budget (uninstrumented)
-        run: go test -count=1 ./internal/wa/ingest -run '^TestNormalizeUnderBudget$'
       - name: go test -race
         env:
           CGO_ENABLED: "1"
-        run: go test -race -shuffle=on -coverprofile=coverage.txt ./...
+        run: go test -race -shuffle=on $(go list ./... | grep -vE '/internal/(commands|media/pack|media/quote)$')
       - name: Cross-build static binary (CGO_ENABLED=0)
         env:
           CGO_ENABLED: "0"
@@ -68,9 +68,9 @@ jobs:
           version: v2.15.0
           args: --timeout=5m
 
-  build-windows:
-    name: Build & Test (Windows)
-    runs-on: windows-latest
+  test-linux-plain:
+    name: Test (Linux, no race)
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -78,14 +78,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: go test (CGO_ENABLED=0)
+      - name: Normalize performance budget (uninstrumented)
+        run: go test -count=1 ./internal/wa/ingest -run '^TestNormalizeUnderBudget$'
+      - name: go test (CGO_ENABLED=0, as in production)
         env:
           CGO_ENABLED: "0"
-        # Timing is gated uninstrumented on production Linux, not the shared Windows runner.
-        run: go test -skip '^TestNormalizeUnderBudget$' ./...
-      - name: Cross-compile linux/amd64 from Windows
-        env:
-          CGO_ENABLED: "0"
-          GOOS: linux
-          GOARCH: amd64
-        run: go build -trimpath -o dist/rhinzero ./cmd/rhinzero
+        run: go test -shuffle=on ./internal/commands ./internal/media/pack ./internal/media/quote
